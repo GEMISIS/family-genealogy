@@ -304,7 +304,21 @@ export function seededDatabase(raw: RawData): PgliteDb {
     seededDumps.set(key, dump);
   }
   const from = dump;
-  return new PgliteDb({ from: () => from });
+  const db = new PgliteDb({ from: () => from });
+  opened.add(db);
+  return db;
+}
+
+/**
+ * Every database a test opened through `seededDatabase` or `makeApp`. Each is a whole Postgres in
+ * memory, so they are closed after the test that opened them (test/setup.ts): left open, a test file
+ * holds several gigabytes by its last test.
+ */
+const opened = new Set<PgliteDb>();
+export async function closeDatabases(): Promise<void> {
+  const all = [...opened];
+  opened.clear();
+  await Promise.all(all.map((db) => db.close().catch(() => undefined)));
 }
 
 /** `extras`: also publish service by war, places to see and the saved-copy list (a current data build). */
