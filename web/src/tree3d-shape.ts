@@ -66,6 +66,9 @@ export interface TreeNode {
   /** a place: the confirmed ancestors born there, and the earliest year */
   count?: number;
   from?: number;
+  /** a grandchild's acorn: the child it lies beside */
+  via?: string;
+  /** a place in the tree's frame; an acorn's is in the view's own frame (it does not turn with the tree) */
   pos: V3;
 }
 export interface Limb {
@@ -275,31 +278,53 @@ export function buildTree(data: TreeData): TreeModel {
   }
   for (let i = 0; i < 7; i++) { const az = rnd() * TAU; root(az, 0.22 + rnd() * 0.16, 0.06 + rnd() * 0.1, TR * 0.28, TR * 0.03); }
 
-  /* acorns: each child at a seeded spot on the ground, clear of the trunk and of each other; each
-     grandchild close beside its parent's acorn */
-  const acorns: V3[] = [], kids = (data.descendants || []).filter((d) => d.gen === -1), kidAt = new Map<string, V3>();
-  const clear = (q: V3, gap: number): boolean => acorns.every((a) => Math.hypot(a[0] - q[0], a[2] - q[2]) >= gap);
-  const drop = (pick: () => V3, gap: number): V3 => { let q = pick(); for (let k = 0; k < 60 && !clear(q, gap); k++) q = pick(); acorns.push(q); return q; };
-  const kidBase = rnd() * TAU;
-  kids.forEach((d, i) => {
-    /* children spread round the trunk, each in a share of the circle of its own */
-    const q = drop(() => { const az = kidBase + (TAU * (i + 0.2 + rnd() * 0.6)) / kids.length, r = 0.5 + rnd() * 0.45; return [Math.cos(az) * r, 0.015, Math.sin(az) * r]; }, 0.34);
-    kidAt.set(d.id, q);
-    nodes.push({ id: d.id, name: d.name, years: d.years || '', rel: d.rel || '', kind: 'acorn', gen: -1, ahn: 0, side: 2, more: 0, pos: q });
-  });
-  (data.descendants || []).forEach((d) => {
-    const at = d.gen === -2 && d.via ? kidAt.get(d.via) : undefined;
-    if (!at) return;
-    const q = drop(() => { const az = rnd() * TAU, r = 0.15 + rnd() * 0.08; return [at[0] + Math.cos(az) * r, 0.012, at[2] + Math.sin(az) * r]; }, 0.13);
-    nodes.push({ id: d.id, name: d.name, years: d.years || '', rel: d.rel || '', kind: 'acorn', gen: -2, ahn: 0, side: 2, more: 0, pos: q });
-  });
-
   let rxz = 0, ymin = 0, ymax = H;
   const see = (x: number, y: number, z: number): void => { rxz = Math.max(rxz, Math.hypot(x, z)); ymin = Math.min(ymin, y); ymax = Math.max(ymax, y); };
   for (const l of limbs) for (let i = 0; i < l.pts.length; i += 4) see(l.pts[i], l.pts[i + 1], l.pts[i + 2]);
   for (const f of leaves) see(f.pos[0], f.pos[1] + 0.03, f.pos[2]);
-  for (const q of acorns) see(q[0], q[1] + 0.05, q[2]);
+  /* acorns: children and grandchildren lying on the lawn in front of the tree. Their places are in the view's
+     own frame (see layAcorns), so the drawing projects them without the turn: they stay put while the tree turns. */
+  const kids = (data.descendants || []).filter((d) => d.gen === -1), kidIds = new Set(kids.map((k) => k.id));
+  const grand = (data.descendants || []).filter((d) => d.gen === -2 && !!d.via && kidIds.has(d.via));
+  const lawn = layAcorns(kids, grand as { id: string; via: string }[], true, acornSeed(data.root.id), lawnReach(rxz));
+  for (const d of kids.concat(grand)) nodes.push({ id: d.id, name: d.name, years: d.years || '', rel: d.rel || '', kind: 'acorn', gen: d.gen, ahn: 0, side: 2, more: 0, via: d.gen === -2 ? d.via : undefined, pos: lawn.get(d.id)! });
+  /* the lawn lies inside the reach already counted, so the bounds (and lawnReach(bounds.rxz) in the drawing) do not change */
+
   return { nodes, limbs, leaves, gens: G, bounds: { rxz, ymin, ymax } };
+}
+
+/* ---------- the acorns' lawn ---------- */
+/** Where the acorns lie, in the view's own frame (x to the right, z toward the back: the viewer is at -z), not the
+    tree's: an arc across the grass in front of the trunk and to both sides. Each child has a share of the arc
+    (more for one with more grandchildren), its grandchildren just beyond it, side by side. `wide`: a wide stage
+    spreads the arc further round; a narrow one keeps it to the front and, past four children, in two rows. `reach`:
+    how far the grass goes from the trunk (the lawn keeps inside it).
+    Deterministic for the seed. */
+/** how far from the trunk the acorns may lie, for a tree whose widest reach is rxz: inside the grass the drawing paints */
+export function lawnReach(rxz: number): number { return Math.max(1.15, Math.min(1.9, rxz * 0.9)); }
+/** what the acorns' lawn is seeded with, for a person */
+export function acornSeed(rootId: string): number { return hashStr(rootId + ':acorns'); }
+export function layAcorns(kids: { id: string }[], grand: { id: string; via: string }[], wide: boolean, seed: number, reach = 1.5): Map<string, V3> {
+  const rnd = rng(seed), out = new Map<string, V3>(), deg = Math.PI / 180;
+  const per = kids.map((k) => grand.filter((g) => g.via === k.id));
+  const weight = per.map((g) => 1 + 0.75 * Math.min(g.length, 4)), total = weight.reduce((a, b) => a + b, 0);
+  const span = (wide ? 170 : 120) * deg * Math.min(1, 0.6 + 0.2 * kids.length), rows = !wide && kids.length > 4, gap = Math.max(0.24, reach * 0.17);
+  let at = -span / 2;
+  /* one child alone sits off to the side, clear of the trunk's foot and its name */
+  if (kids.length === 1) at = -38 * deg - span / 2;
+  kids.forEach((k, i) => {
+    const share = (span * weight[i]) / total, th = at + share / 2 + (rnd() - 0.5) * share * 0.12;
+    at += share;
+    /* out toward the edge of the grass (`reach`), the grandchildren a step beyond */
+    const r = Math.max(0.9, (rows ? (i % 2 ? 0.8 : 0.56) : wide ? 0.8 : 0.72) * reach) + (rnd() - 0.5) * 0.05;
+    out.set(k.id, [Math.sin(th) * r, 0.015, -Math.cos(th) * r]);
+    const g = per[i], step = Math.min(16 * deg, (share * 0.9) / Math.max(1, g.length));
+    g.forEach((x, j) => {
+      const t2 = th + (j - (g.length - 1) / 2) * step, r2 = r + gap;
+      out.set(x.id, [Math.sin(t2) * r2, 0.012, -Math.cos(t2) * r2]);
+    });
+  });
+  return out;
 }
 
 /* ---------- the confirmed line ---------- */

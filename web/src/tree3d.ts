@@ -24,8 +24,8 @@
    loop only while something moves, stops when the page is hidden or the canvas is off screen, and does
    not turn by itself under prefers-reduced-motion. The shape and the screen maths are in tree3d-shape.ts
    (no DOM; tested in tree3d.test.ts). */
-import { TRUNK_HEIGHT as H, TRUNK_RADIUS as TR0, buildTree, chooseRoots, confirmedAncestors, genOf, regionMiddle, hashStr, hitTest, placeBoxes, project, rng, yawToFront } from './tree3d-shape.ts';
-import type { Box, Camera, Projected, TreeDescendant, TreeModel, TreeNode, TreePlace } from './tree3d-shape.ts';
+import { TRUNK_HEIGHT as H, TRUNK_RADIUS as TR0, acornSeed, layAcorns, lawnReach, buildTree, chooseRoots, confirmedAncestors, genOf, regionMiddle, hashStr, hitTest, placeBoxes, project, rng, yawToFront } from './tree3d-shape.ts';
+import type { Box, V3, Camera, Projected, TreeDescendant, TreeModel, TreeNode, TreePlace } from './tree3d-shape.ts';
 /* the page builds the model with this module's own copy, so one import gives it everything */
 export { buildTree, chooseRoots, confirmedAncestors, genOf, regionMiddle };
 export type { TreeDescendant, TreeModel, TreeNode, TreePlace };
@@ -115,19 +115,32 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     for (let k = 0; k < 8; k++) {
       c.yaw = (k * TAU) / 8;
       for (let i = 0; i < W.length; i += 8) { project([W[i], W[i + 1], W[i + 2]], c, pp); x0 = Math.min(x0, pp.x); x1 = Math.max(x1, pp.x); y0 = Math.min(y0, pp.y); y1 = Math.max(y1, pp.y); }
-      for (const n of model.nodes) { project(n.pos, c, pp); x0 = Math.min(x0, pp.x); x1 = Math.max(x1, pp.x); y0 = Math.min(y0, pp.y); y1 = Math.max(y1, pp.y); }
+      for (let i = 0; i < model.nodes.length; i++) { project(lawnAt(i), c, pp); x0 = Math.min(x0, pp.x); x1 = Math.max(x1, pp.x); y0 = Math.min(y0, pp.y); y1 = Math.max(y1, pp.y); }
       for (const l of model.leaves) { project(l.pos, c, pp); x0 = Math.min(x0, pp.x); x1 = Math.max(x1, pp.x); y0 = Math.min(y0, pp.y); y1 = Math.max(y1, pp.y); }
     }
     ext = { key, x0, x1, y0, y1 };
     return ext;
   }
   function keepTop(): number { const t = o.reserveTop ? o.reserveTop() : 0; return t > 0 ? Math.min(ch * 0.25, t + 6) : Math.min(104, ch * (cw < 520 ? 0.13 : 0.16)); }
+  /* the acorns' places for the stage's width: spread further round on a wide stage, kept to the front (in two rows
+     past four children) on a narrow one */
+  let lawnWide: boolean | null = null, lawn = new Map<string, V3>();
+  const selfId = (model.nodes.find((n) => n.kind === 'self') || { id: '' }).id;
+  function lawnAt(i: number): V3 { const n = model.nodes[i]; return lawn.get(n.id) || n.pos; }
+  function layLawn(): void {
+    const wide = cw >= 600;
+    if (wide === lawnWide) return;
+    lawnWide = wide;
+    const acorns = model.nodes.filter((n) => n.kind === 'acorn');
+    lawn = layAcorns(acorns.filter((n) => n.gen === -1), acorns.filter((n) => n.gen === -2 && n.via).map((n) => ({ id: n.id, via: n.via! })), wide, acornSeed(selfId), lawnReach(b.rxz));
+  }
   function fit(): void {
     const r = stage.getBoundingClientRect();
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     cw = Math.max(1, Math.round(r.width)); ch = Math.max(1, Math.round(r.height));
     canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr);
     canvas.style.width = cw + 'px'; canvas.style.height = ch + 'px';
+    layLawn();
     const top = keepTop(), bottom = model.nodes.some((n) => n.kind === 'place') ? 40 : 12;
     /* the tree as seen from eight turns, at the scale of one: what must fit (the widest turn may be wider than any one view) */
     const e = extents(), sw = (cw * (cw < 520 ? 1.08 : 0.96)) / (e.x1 - e.x0), sh = (ch - top - bottom) / (e.y1 - e.y0);
@@ -165,7 +178,9 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     const t0 = performance.now();
     const pp: Projected = { x: 0, y: 0, z: 0, s: 0 };
     for (let i = 0, n = W.length / 4; i < n; i++) { project([W[i * 4], W[i * 4 + 1], W[i * 4 + 2]], cam, pp); P[i * 4] = pp.x; P[i * 4 + 1] = pp.y; P[i * 4 + 2] = pp.z; P[i * 4 + 3] = pp.s; }
-    model.nodes.forEach((n, i) => { project(n.pos, cam, nodeP[i]); });
+    /* the acorns lie on the lawn in the view's own frame: projected without the turn */
+    const still: Camera = { ...cam, yaw: 0 };
+    model.nodes.forEach((n, i) => { project(n.kind === 'acorn' ? lawnAt(i) : n.pos, n.kind === 'acorn' ? still : cam, nodeP[i]); });
     model.leaves.forEach((l, i) => { project(l.pos, cam, leafP[i]); });
     for (const it of items) it.z = it.t === 0 ? (P[pieces[it.i].i0 * 4 + 2] + P[pieces[it.i].i1 * 4 + 2]) / 2 : it.t === 1 ? leafP[it.i].z : nodeP[it.i].z - size * (model.nodes[it.i].kind === 'acorn' ? 0.01 : 0.22); /* a marker sits on its fork: drawn over the limbs that meet there (an acorn lies on the ground: its own depth) */
     items.sort((a, c) => c.z - a.z);
@@ -319,7 +334,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   function acornSize(i: number): number { const n = model.nodes[i]; return Math.max(n.gen === -1 ? 15 : 10, Math.min(n.gen === -1 ? 30 : 20, nodeP[i].s * (n.gen === -1 ? 0.13 : 0.085))); }
   /* nut and cap, in the bark's browns, lying a little tipped (seeded by the person, turning with the tree), the cap's rim in gold */
   function acorn(i: number, on: boolean): void {
-    const p = nodeP[i], f = fog(p.z), h = acornSize(i), w = h * 0.62, tilt = ((hashStr(model.nodes[i].id) % 100) / 100 - 0.5) * 1.4 + Math.sin(cam.yaw) * 0.15;
+    const p = nodeP[i], f = fog(p.z), h = acornSize(i), w = h * 0.62, tilt = ((hashStr(model.nodes[i].id) % 100) / 100 - 0.5) * 1.4;
     ctx.save(); ctx.translate(p.x, p.y - h * 0.35); ctx.rotate(tilt);
     /* a soft shadow on the grass */
     ctx.fillStyle = mix(pal.dark, pal.bg, 0.3, 0.25); ctx.beginPath(); ctx.ellipse(0, h * 0.55, w * 0.8, h * 0.16, 0, 0, TAU); ctx.fill();
@@ -347,7 +362,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   /* names: the nearest people (and the trunk, and whoever is pointed at) get one, while there is room */
   const FONT = '"IM Fell English", "Iowan Old Style", Georgia, serif', UI = '"IBM Plex Sans", system-ui, sans-serif';
   function short(name: string): string { if (name.length <= 24) return name; const w = name.split(/\s+/); return w.length > 2 ? w[0] + ' ' + w[w.length - 1] : name.slice(0, 23) + '…'; }
-  const nameW = new Float32Array(model.nodes.length).fill(-1), placeCount = model.nodes.filter((n) => n.kind === 'place').length;
+  const nameW = new Float32Array(model.nodes.length).fill(-1), placeCount = model.nodes.filter((n) => n.kind === 'place').length, acornCount = model.nodes.filter((n) => n.kind === 'acorn').length;
   function nameFont(n: TreeNode): string { return (n.kind === 'self' ? '600 18px ' : n.kind === 'place' && cw < 520 ? '14px ' : '15px ') + FONT; }
   function subFont(n: TreeNode): string { return (n.kind === 'place' && cw < 520 ? '500 10.5px ' : '500 11.5px ') + UI; }
   function placeSub(n: TreeNode): string { const c = n.count || 0; return c.toLocaleString('en-US') + (c === 1 ? ' ancestor' : ' ancestors') + (n.from ? ' · from ' + n.from : ''); }
@@ -377,12 +392,12 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   }
   function box(i: number): Box { return boxes(i)[0]; }
   function labels(dt: number): boolean {
-    const all = model.nodes.map((_, i) => i), max = (cw < 520 ? 4 : 9) + placeCount;
+    const all = model.nodes.map((_, i) => i), max = (cw < 520 ? 4 : 9) + placeCount + acornCount;
     const lit = (i: number): boolean => i === hoverIdx || model.nodes[i].id === focusId;
     /* the trunk first, then the places (every root keeps its name while it is clear of the others, nearest first), then the people nearest */
-    const want = (i: number): number => { const n = model.nodes[i]; return (lit(i) ? -100 : n.kind === 'self' ? -50 : n.kind === 'place' ? -40 : 0) + (nodeP[i].z - cam.dist) / size + (n.kind === 'anc' ? n.gen * 0.08 : n.kind === 'acorn' ? -n.gen * 0.08 : 0); };
+    const want = (i: number): number => { const n = model.nodes[i]; return (lit(i) ? -100 : n.kind === 'self' ? -50 : n.kind === 'acorn' ? (n.gen === -1 ? -45 : -35) : n.kind === 'place' ? -40 : 0) + (nodeP[i].z - cam.dist) / size + (n.kind === 'anc' ? n.gen * 0.08 : 0); };
     /* people: only the near half of the tree is named; whoever is pointed at or in focus has the page's card instead (or, with no card, a name of their own) */
-    const cand = all.filter((i) => (lit(i) ? !o.onHover : model.nodes[i].kind === 'self' || model.nodes[i].kind === 'place' || nodeP[i].z < cam.dist + size * 0.1)).sort((x, y) => want(x) - want(y));
+    const cand = all.filter((i) => (lit(i) ? !o.onHover : model.nodes[i].kind !== 'anc' || nodeP[i].z < cam.dist + size * 0.1)).sort((x, y) => want(x) - want(y));
     const keep = new Set<number>();
     for (const [k, a] of placeBoxes(cand.map(boxes), cw, ch, max, keepTop())) {
       const i = cand[k];
@@ -484,7 +499,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
       const i = id ? model.nodes.findIndex((n) => n.id === id) : -1;
       if (i >= 0) {
         const n = model.nodes[i];
-        if (n.kind !== 'self' && Math.hypot(n.pos[0], n.pos[2]) > 0.05) yawT = yawToFront(n.pos);
+        if (n.kind !== 'self' && n.kind !== 'acorn' && Math.hypot(n.pos[0], n.pos[2]) > 0.05) yawT = yawToFront(n.pos); /* an acorn does not turn: nothing to bring forward */
         spin = 0;
       } else idleUntil = performance.now() + 2500;
       if (o.onHover) {

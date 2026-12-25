@@ -3,7 +3,7 @@
    Every person here is invented. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { arc, buildTree, chooseRoots, confirmedAncestors, genOf, hitTest, placeBoxes, placeLabels, project, regionMiddle, yawToFront } from './tree3d-shape.ts';
+import { acornSeed, arc, buildTree, layAcorns, chooseRoots, confirmedAncestors, genOf, hitTest, placeBoxes, placeLabels, project, regionMiddle, yawToFront } from './tree3d-shape.ts';
 import type { Camera, LinePerson, TreeAncestor, TreeData, TreePlace, V3 } from './tree3d-shape.ts';
 
 /** a full pedigree of `gens` generations above the root (Ahnentafel 2 … 2^(gens+1) - 1) */
@@ -186,19 +186,31 @@ test('placeLabels: in order, inside, never overlapping, at most max', () => {
   assert.deepEqual(placeLabels(boxes, 400, 300, 2), [0, 2]);
 });
 
-test('buildTree: children are acorns on the ground, clear of the trunk and each other; grandchildren beside their parent', () => {
+test('acorns: on the lawn in front of the tree, clear of the trunk and of each other; grandchildren beside their parent', () => {
   const m = buildTree(data(pedigree(2), 6, { descendants: [
     { id: 'k1', name: 'Kid One', years: '', gen: -1 }, { id: 'k2', name: 'Kid Two', years: '', gen: -1 }, { id: 'k3', name: 'Kid Three', years: '', gen: -1 },
     { id: 'g1', name: 'Grand One', years: '', gen: -2, via: 'k1' }, { id: 'g2', name: 'Grand Two', years: '', gen: -2, via: 'k1' }, { id: 'g3', name: 'Grand Three', years: '', gen: -2, via: 'nobody' },
   ] }));
   const acorns = m.nodes.filter((n) => n.kind === 'acorn');
   assert.deepEqual(acorns.map((n) => n.id), ['k1', 'k2', 'k3', 'g1', 'g2'], 'a grandchild without a drawn parent is left out');
-  const flat = (a: V3, b: V3): number => Math.hypot(a[0] - b[0], a[2] - b[2]);
-  for (const n of acorns) { assert.ok(Math.abs(n.pos[1]) < 0.05, 'on the ground'); assert.ok(Math.hypot(n.pos[0], n.pos[2]) > 0.3, 'clear of the trunk'); }
-  for (let i = 0; i < acorns.length; i++) for (let j = i + 1; j < acorns.length; j++) assert.ok(flat(acorns[i].pos, acorns[j].pos) > 0.08, acorns[i].id + ' and ' + acorns[j].id + ' apart');
-  const k1 = acorns.find((n) => n.id === 'k1')!;
-  for (const g of acorns.filter((n) => n.gen === -2)) assert.ok(flat(g.pos, k1.pos) < 0.3, g.id + ' beside its parent');
+  assert.equal(acorns.find((n) => n.id === 'g1')!.via, 'k1');
   assert.equal(buildTree(data(pedigree(2))).nodes.filter((n) => n.kind === 'acorn').length, 0, 'no descendants: no acorns');
+  const flat = (a: V3, b: V3): number => Math.hypot(a[0] - b[0], a[2] - b[2]);
+  const kids = [{ id: 'k1' }, { id: 'k2' }, { id: 'k3' }, { id: 'k4' }, { id: 'k5' }, { id: 'k6' }];
+  const grand = [{ id: 'g1', via: 'k1' }, { id: 'g2', via: 'k1' }, { id: 'g3', via: 'k1' }, { id: 'g4', via: 'k4' }];
+  for (const wide of [true, false]) for (const n of [1, 2, 3, 6]) {
+    const ks = kids.slice(0, n), gs = grand.filter((g) => ks.some((k) => k.id === g.via)), lawn = layAcorns(ks, gs, wide, acornSeed('root-1'));
+    assert.deepEqual(lawn, layAcorns(ks, gs, wide, acornSeed('root-1')), 'deterministic');
+    const pts = [...lawn.entries()];
+    assert.equal(pts.length, ks.length + gs.length);
+    for (const [id, p] of pts) {
+      assert.ok(Math.abs(p[1]) < 0.05, id + ' on the ground');
+      assert.ok(p[2] < 0, id + ' in front of the trunk');
+      assert.ok(Math.hypot(p[0], p[2]) > 0.85, id + ' well clear of the trunk');
+    }
+    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) assert.ok(flat(pts[i][1], pts[j][1]) > 0.2, pts[i][0] + ' and ' + pts[j][0] + ' apart (' + (wide ? 'wide' : 'narrow') + ', ' + n + ')');
+    for (const g of gs) assert.ok(flat(lawn.get(g.id)!, lawn.get(g.via)!) < 0.5, g.id + ' beside its parent');
+  }
 });
 
 test('placeBoxes: a label takes the first clear place offered; nothing above the top kept for the caption', () => {
