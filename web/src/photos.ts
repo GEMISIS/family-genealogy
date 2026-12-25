@@ -185,6 +185,8 @@ const V: {
   list: Media[]; i: number; open: boolean; back: Element | null;
   /** the address was pushed when the viewer opened (Back closes it) or the page was opened at a picture's own address */
   pushed: boolean; routed: boolean;
+  /** the address of the page the viewer was opened over, while `pushed` (where the browser's Back returns to) */
+  under: string;
   z: number; tx: number; ty: number; fw: number; fh: number; left: number; top: number;
   /** "Show who is who" stays on from picture to picture */
   show: boolean; hot: string | null;
@@ -195,7 +197,7 @@ const V: {
   /** goes up each time the viewer opens: what was asked for an earlier opening is dropped */
   read: number;
   draft: Draft | null; done: Done | null; msg: string; err: string;
-} = { list: [], i: 0, open: false, back: null, pushed: false, routed: false, z: 1, tx: 0, ty: 0, fw: 0, fh: 0, left: 0, top: 0, show: false, hot: null, marked: null, waiting: null, changed: new Map(), read: 0, draft: null, done: null, msg: '', err: '' };
+} = { list: [], i: 0, open: false, back: null, pushed: false, routed: false, under: '', z: 1, tx: 0, ty: 0, fw: 0, fh: 0, left: 0, top: 0, show: false, hot: null, marked: null, waiting: null, changed: new Map(), read: 0, draft: null, done: null, msg: '', err: '' };
 try { V.show = localStorage.getItem('fh-who') === '1'; } catch (e) { }
 
 function cur(): Media { return V.list[V.i]; }
@@ -398,7 +400,7 @@ function address(): void {
   if (!inRecord(m)) return;
   const to = '#photo-' + enc(m.id);
   if (V.routed || V.pushed) history.replaceState(history.state, '', to);
-  else { history.pushState({ fhPhoto: 1 }, '', to); V.pushed = true; }
+  else { V.under = location.hash; history.pushState({ fhPhoto: 1 }, '', to); V.pushed = true; }
 }
 function openViewer(list: Media[], i: number, routed?: boolean): void {
   if (!list.length || i < 0 || i >= list.length) return;
@@ -433,11 +435,17 @@ function closeViewer(): void {
 }
 v.lightbox = (list, i) => { openViewer(list, i); };
 v.closeLightbox = () => { V.pushed = V.routed = false; shut(); };
-/* the phone's Back (or the browser's) while the viewer is open: close it, and leave the page as it is */
+/* The address changed while the viewer is open. Back (the phone's or the browser's) returns to the page the
+   viewer was opened over: close the viewer and leave that page as it is, so the router is not asked to draw it
+   again. Any other address is somewhere new (a person's name in the viewer was chosen, a link was followed):
+   close the viewer and let the router go there. Browsers fire popstate for a followed #link as well as for
+   Back, so the two are told apart by where the address now points; swallowing both left the old page showing
+   under the new address until the page was reloaded. */
 window.addEventListener('popstate', () => {
   if (!V.open || !V.pushed || /^#photo-/.test(location.hash)) return;
+  const back = location.hash === V.under;
   V.pushed = false; shut();
-  swallow = true; setTimeout(() => { swallow = false; }, 800);
+  if (back) { swallow = true; setTimeout(() => { swallow = false; }, 800); }
 });
 /* this module loads before the router, so this listener runs before the router's */
 window.addEventListener('hashchange', (e) => { if (swallow) { swallow = false; e.stopImmediatePropagation(); } });
