@@ -3,6 +3,7 @@
    The Tree, Places and times, Stories and Photos are modules of their own (tree.ts, times.ts, stories.ts,
    photos.ts). */
 import './ui.ts';
+import { reloadIfUpdated } from './fresh.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { extrasOf } from './life-api.ts';
@@ -154,16 +155,82 @@ v.home = () => {
     ['#photos', 'Photos', 'Portraits, places and papers.'],
   ];
   show('<div class="wrap home">' + A.startSwitcher() +
-    '<section class="home-hero ' + sideClass(p) + '"><p class="eyebrow">' + esc(u.shortName()) + '</p>' +
+    '<section class="home-hero home-compact ' + sideClass(p) + '"><p class="eyebrow">' + esc(u.shortName()) + '</p>' +
     '<div class="home-who"><a class="home-face" href="#p-' + esc(p.id) + '" aria-label="Open the profile of ' + esc(p.name) + '">' + avatar(p) + '</a>' +
     '<div class="home-name"><h1>' + esc(p.name) + '</h1><p class="home-years">' + esc([u.when(p), own ? 'This is you' : ''].filter(Boolean).join(' · ')) + '</p></div></div>' +
     '<p class="hero-lede">' + lede + (n.leads ? '<span class="home-leads">' + leadsSaid(n.leads) + ': the tree can show ' + (n.leads === 1 ? 'it' : 'them') + ', dashed.</span>' : '') + '</p>' +
-    (stats.length ? '<dl class="home-stats" aria-label="In numbers, for ' + esc(whose) + ' family">' + stats.map((x) => '<div><dt>' + x[1] + '</dt><dd>' + esc(x[0]) + '</dd></div>').join('') + '</dl>' : '') + '</section>' +
+    '</section>' + homeTreeStage(p, own, n.leads) +
+    /* the numbers follow the tree they count */
+    (stats.length ? '<dl class="home-stats home-stats-after" aria-label="In numbers, for ' + esc(whose) + ' family">' + stats.map((x) => '<div><dt>' + x[1] + '</dt><dd>' + esc(x[0]) + '</dd></div>').join('') + '</dl>' : '') +
     '<nav class="home-cards" aria-label="Where to go">' + cards.map((c) => '<a class="home-card" href="' + c[0] + '"><b>' + c[1] + '</b><span>' + c[2] + '</span></a>').join('') + '</nav></div>');
   A.bindStartSwitcher(main());
+  mountHomeTree(p, own);
   u.title('');
 };
 function main(): HTMLElement { return u.main; }
+
+/* ---------- the tree on Home: the starting person's ancestry grown in 3D (tree3d.ts, loaded on demand) ---------- */
+type Tree3dModule = typeof import('./tree3d.ts');
+let tree3dLib: Tree3dModule | null = null, homeTree: { stage: HTMLElement; tree: { destroy(): void } } | null = null;
+function dropHomeTree(): void { if (homeTree) { homeTree.tree.destroy(); homeTree = null; } }
+window.addEventListener('hashchange', () => { setTimeout(() => { if (homeTree && !document.contains(homeTree.stage)) dropHomeTree(); }, 0); });
+/* how many generations the tree draws: five where the stage is phone-narrow, six where there is room for them */
+function homeGens(): number { return Math.min(document.documentElement.clientWidth, window.innerWidth || 9999) < 600 ? 5 : 6; }
+function genWord(g: number): string { return g === -1 ? 'Children' : g === -2 ? 'Grandchildren' : g === 1 ? 'Parents' : g === 2 ? 'Grandparents' : g === 3 ? 'Great-grandparents' : (g - 2) + (g - 2 === 2 ? 'nd' : g - 2 === 3 ? 'rd' : 'th') + ' great-grandparents'; }
+function homeTreeStage(p: LightPerson, own: boolean, leads: number): string {
+  const first = A.firstName(p);
+  return '<section class="t3" aria-labelledby="t3-cap">' +
+    '<div class="t3-stage" id="t3-stage"><canvas id="t3-canvas" aria-hidden="true"></canvas>' +
+    '<div class="t3-cap" id="t3-cap"><span class="t3-eyebrow">' + (own ? 'Your family tree' : 'The family tree of') + '</span><b>' + esc(p.name) + '</b></div>' +
+    '<div class="t3-tip" id="t3-tip" hidden aria-hidden="true"></div>' +
+    '<nav class="t3-list" id="t3-list" aria-label="' + esc((own ? 'Your' : first + '’s') + ' family on the tree, generation by generation') + '"><p class="note">Growing the tree…</p></nav></div>' +
+    '<div class="t3-bar"><p class="hint t3-hint">' + (own ? 'You are the trunk; ' : esc(first) + ' is the trunk; ') + 'each fork is a couple, each twig an ancestor' + ((st.KIDS[p.id] || []).length ? ', and the roots are ' + (own ? 'your' : esc(first) + '’s') + ' children and grandchildren. ' : '. ') + '<span class="t3-mouse">Drag to turn it; choose a name to open the profile.</span><span class="t3-touch">Swipe sideways to turn it; tap a name to open the profile.</span></p>' +
+    '<div class="t3-acts">' + (leads ? '<label class="ck" for="t3-leads"><input type="checkbox" id="t3-leads"' + (st.showLeads ? ' checked' : '') + '> Show unproven leads</label>' : '') +
+    '<a class="btn" href="#tree">Open the full tree</a></div></div></section>';
+}
+function mountHomeTree(p: LightPerson, own: boolean): void {
+  dropHomeTree();
+  const stage = u.$('t3-stage');
+  if (!stage) return;
+  const leadsBox = u.$('t3-leads', HTMLInputElement);
+  if (leadsBox) leadsBox.addEventListener('change', () => { st.showLeads = leadsBox.checked; const y = window.scrollY; v.home(0); window.scrollTo(0, y); const again = u.$('t3-leads'); if (again) again.focus({ preventScroll: true }); });
+  const go = (lib: Tree3dModule): void => {
+    if (!document.contains(stage)) return;
+    const maxGen = homeGens(), anc = A.ancestors();
+    const ancestors = anc.map((a) => { const q = P(a.id)!; return { id: a.id, name: q.name, years: u.when(q), ahn: a.ahn, lead: !!a.lead, status: q.status, rel: a.gen <= maxGen ? A.rel(a.id) : '' }; });
+    /* the roots: children and grandchildren, by proven parents (the index's own children lists) */
+    const kidsOf = (id: string): LightPerson[] => (st.KIDS[id] || []).map(P).filter(known).sort(byBirth);
+    const line = (q: LightPerson, gen: number, via?: string): { id: string; name: string; years: string; gen: number; via?: string; rel: string } => ({ id: q.id, name: q.name, years: u.when(q), gen, via, rel: A.rel(q.id) });
+    const descendants = kidsOf(p.id).slice(0, 10).flatMap((k) => [line(k, -1)].concat(kidsOf(k.id).map((g) => line(g, -2, k.id))));
+    const model = lib.buildTree({ root: { id: p.id, name: p.name, years: u.when(p), rel: own ? 'you' : '' }, ancestors, descendants, maxGen });
+    /* the text alternative, and what Tab walks through: the same people, generation by generation, each a link */
+    const byGen = new Map<number, typeof model.nodes>();
+    model.nodes.forEach((x) => { if (x.kind === 'self') return; const l = byGen.get(x.gen) || []; l.push(x); byGen.set(x.gen, l); });
+    const gens = [...byGen.keys()].sort((a, c) => (a > 0 && c > 0 ? a - c : c - a));
+    const said = (x: (typeof model.nodes)[number]): string => [x.name, x.years, x.rel, x.lead ? 'unproven lead' : '', x.more ? x.more.toLocaleString('en-US') + ' more ' + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond, on the full tree' : ''].filter(Boolean).join(', ');
+    const list = u.el('t3-list');
+    list.innerHTML = '<ol><li><a href="#p-' + esc(p.id) + '" data-t3="' + esc(p.id) + '">' + esc([p.name, own ? 'you' : '', 'the trunk'].filter(Boolean).join(', ')) + '</a></li>' +
+      gens.filter((g) => g > 0).concat(gens.filter((g) => g < 0)).map((g) => '<li><span>' + genWord(g) + '</span><ul>' + byGen.get(g)!.map((x) => '<li><a href="#p-' + esc(x.id) + '" data-t3="' + esc(x.id) + '">' + esc(said(x)) + '</a></li>').join('') + '</ul></li>').join('') + '</ol>';
+    const tip = u.el('t3-tip'), canvas = u.el('t3-canvas', HTMLCanvasElement);
+    const place = (at: { x: number; y: number }): void => { tip.style.left = Math.round(Math.max(90, Math.min(stage.clientWidth - 90, at.x))) + 'px'; tip.style.top = Math.round(at.y) + 'px'; };
+    const tree = lib.createTree3d({
+      stage, canvas, model, reduced: u.reduced,
+      onPick: (id) => { location.hash = 'p-' + id; },
+      onHover: (x, at) => {
+        if (!x || !at) { tip.hidden = true; return; }
+        tip.innerHTML = '<b>' + esc(x.name) + '</b>' + (x.years ? '<span>' + esc(x.years) + '</span>' : '') + (x.rel ? '<span>' + esc(x.rel.charAt(0).toUpperCase() + x.rel.slice(1)) + '</span>' : '') +
+          (x.lead ? '<span class="t3-lead">An unproven lead</span>' : '') + (x.more ? '<span class="t3-more">' + x.more.toLocaleString('en-US') + ' more ' + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond this twig</span>' : '');
+        tip.hidden = false; place(at);
+      },
+      onTrack: place,
+    });
+    homeTree = { stage, tree };
+    list.addEventListener('focusin', (e) => { const a = e.target instanceof HTMLElement ? e.target.closest<HTMLElement>('[data-t3]') : null; if (a) tree.focus(a.dataset.t3 || null); });
+    list.addEventListener('focusout', (e) => { if (!(e.relatedTarget instanceof Node) || !list.contains(e.relatedTarget)) tree.focus(null); });
+  };
+  if (tree3dLib) go(tree3dLib);
+  else import('./tree3d.ts').then((m) => { tree3dLib = m; go(m); }, () => { reloadIfUpdated(); const l = u.$('t3-list'); if (l) l.innerHTML = '<p class="note">The tree could not be drawn here. <a href="#tree">Open the full tree</a>.</p>'; });
+}
 /* ---------- person (full record loaded on demand) ---------- */
 function facts(p: Person): string {
   /* label, value, and 1 when the value is already HTML */
