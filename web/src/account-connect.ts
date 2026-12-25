@@ -119,7 +119,7 @@ function stepsHtml(p: Product, url: string): string {
     (p.after ? '<p class="note">' + p.after + '</p>' : '') +
     '<p class="cx-next"><b>What happens next:</b> your assistant opens this site and asks you to sign in. That is how it gets your permission. You can disconnect it at any time.</p>' +
     (p.id === 'other' ? '<details class="ac-more"><summary>My assistant cannot do the sign-in step</summary><div class="ac-more-body">' +
-      '<p>Some assistants and tools only take a key instead. Make a personal access token under <b>Advanced</b> at the bottom of this page, and give it to your assistant as the header <code>Authorization: Bearer</code> followed by the token.</p>' +
+      '<p>Some assistants and tools only take a key instead. Make a personal access token under <b>Advanced</b>, the last tab of this page, and give it to your assistant as the header <code>Authorization: Bearer</code> followed by the token.</p>' +
       '<p>Treat a token like a password: anyone who has it can read the family record as you.</p>' +
       '<button type="button" class="btn quiet small" id="cx-to-tokens">Make a token</button></div></details>' : '');
 }

@@ -166,7 +166,8 @@ function route(): void {
   else if (hsh === 'walls') { v.walls(n); nav = 'walls'; }
   else if ((m = hsh.match(/^wall-(.+)$/))) { v.wall(m[1], n); nav = 'walls'; }
   else if (st.api && isPublic(hsh)) { v[hsh](n); nav = ''; }
-  else if (st.api && hsh === 'account') { v.account(n); nav = 'account'; }
+  /* #account and its tabs (#account-signin …): a change of tab on the page already showing is not a new page */
+  else if (st.api && (m = hsh.match(/^account(?:-([a-z]+))?$/))) { if (v.account(n, m[1] || '') === true) { setNav('account'); return; } nav = 'account'; }
   else if (st.api && (m = hsh.match(/^suggest(?:-(.+))?$/))) { v.suggest(m[1] || null); nav = 'suggest'; }
   else if (st.api && hsh === 'mine') { v.mine(n); nav = 'mine'; }
   else if (st.api && /^admin/.test(hsh) && !isAdmin) { u.problem('Admin', { message: 'The admin pages are only for administrators.' }); nav = ''; }

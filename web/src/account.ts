@@ -67,7 +67,9 @@ declare module './core.ts' {
     confirm(n?: number): void;
     forgot(n?: number): void;
     reset(n?: number): void;
-    account(n?: number): void;
+    /** the account page at one of its tabs (`#account-<tab>`; none: the first, or the last one shown in this visit).
+        True when the page was showing already and only the tab changed: the router then leaves focus and scroll alone. */
+    account(n?: number, tab?: string): boolean | void;
     /** the suggestion form, about that person when one is named */
     suggest(personId?: string | null): void;
     mine(seq: number): void;
@@ -465,12 +467,32 @@ v.reset = () => {
   u.title('Set a new password');
 };
 
-/* ---------- account ---------- */
-v.account = () => {
+/* ---------- account ----------
+   One tab per part, each with its own address (#account is the first; #account-signin, -assistant, -research,
+   -advanced the others), so that a part can be linked to and Back steps through the tabs. Changing tab shows one
+   panel and hides the others: nothing is drawn again, so a half-typed name or an open disclosure stays as it was. */
+type AcTab = 'you' | 'signin' | 'assistant' | 'research' | 'advanced';
+/* [tab, its label, the id of the panel's heading] */
+const AC_TABS: readonly (readonly [AcTab, string, string])[] = [['you', 'You', 'ac-you'], ['signin', 'Signing in', 'ac-sign'], ['assistant', 'AI assistant', 'ac-ai'], ['research', 'Research', 'ac-res'], ['advanced', 'Advanced', 'ac-adv']];
+function acTab(s: string | null | undefined): AcTab | null { const t = AC_TABS.find((x) => x[0] === s); return t ? t[0] : null; }
+function acHash(t: AcTab): string { return t === 'you' ? '#account' : '#account-' + t; }
+/* the tab last shown in this visit (a reload starts again at the first), for a plain #account from elsewhere */
+let acLast: AcTab | null = null;
+/* shows a tab of the page that is showing: `how` says what happens to the address (a click adds a step to the
+   history, the arrow keys replace it, the router has already moved it); `into` moves focus to the panel's heading */
+let acShow: ((t: AcTab, how: 'push' | 'replace' | 'none', into?: boolean) => void) | null = null;
+v.account = (n, tab) => {
+  const want = acTab(tab);
+  if (acShow && u.$('ac-tabs')) { acShow(want || 'you', 'none'); return true; }
   const me: Partial<User> = st.user || {}, mcp = location.origin + '/mcp';
-  const card = (id: string, title: string, inner: string): string => '<section class="panel ac-card" aria-labelledby="' + id + '"><h2 id="' + id + '" class="ac-h">' + title + '</h2>' + inner + '</section>';
+  const card = (id: string, title: string, inner: string): string => {
+    const t = AC_TABS.find((x) => x[2] === id) || AC_TABS[0];
+    return '<section class="panel ac-card" role="tabpanel" id="ac-p-' + t[0] + '" aria-labelledby="ac-t-' + t[0] + '" hidden><h2 id="' + id + '" class="ac-h" tabindex="-1">' + title + '</h2>' + inner + '</section>';
+  };
   const more = (summary: string, inner: string, id = ''): string => '<details class="ac-more"' + (id ? ' id="' + id + '"' : '') + '><summary>' + summary + '</summary><div class="ac-more-body">' + inner + '</div></details>';
-  u.show('<div class="wrap narrow acct"><div class="page-h"><h1>Your account</h1>' + (me.isAdmin ? '<p>You are an administrator.</p>' : '') + '</div>' +
+  const tabs = '<div class="ac-tabs-box"><div class="ac-tabs" id="ac-tabs" role="tablist" aria-label="Parts of your account">' +
+    AC_TABS.map((t) => '<a href="' + acHash(t[0]) + '" role="tab" id="ac-t-' + t[0] + '" aria-controls="ac-p-' + t[0] + '" aria-selected="false" tabindex="-1" data-tab="' + t[0] + '">' + t[1] + '</a>').join('') + '</div></div>';
+  u.show('<div class="wrap narrow acct"><div class="page-h"><h1>Your account</h1>' + (me.isAdmin ? '<p>You are an administrator.</p>' : '') + '</div>' + tabs + '<div class="ac-panels">' +
     card('ac-you', 'You',
       '<div id="me-person"></div>' +
       '<form id="f-me" class="form" novalidate>' + u.formTop() +
@@ -487,10 +509,12 @@ v.account = () => {
       more('More about this', '<p id="me-consent-more"></p><h3 class="ac-sub" id="ac-open-h">Where research is welcome now</h3><p>Suggestions, from you or an assistant, can be sent about these parts of the family. Everything else stays closed until someone in that branch switches this on.</p><div id="open-branches" aria-labelledby="ac-open-h"><p class="note">Loading the open branches…</p></div>')) +
     card('ac-adv', 'Advanced',
       '<p>For people who set up tools by hand. Most people never need this.</p>' +
-      more('Personal access tokens', '<p>A token is a key that lets one tool reach the family record as you, without the sign-in step. It works for that alone, stops working after a year, and you can have up to ten. Give each a label so you know where it is used, and revoke any you no longer need.</p>' +
+      /* the tab is its own place now, so the tokens are shown open rather than behind a disclosure */
+      '<div class="ac-tokens" id="ac-tokens"><h3 class="ac-sub">Personal access tokens</h3><p>A token is a key that lets one tool reach the family record as you, without the sign-in step. It works for that alone, stops working after a year, and you can have up to ten. Give each a label so you know where it is used, and revoke any you no longer need.</p>' +
         '<form id="f-tok" class="form inline" novalidate>' + u.formTop() + field({ id: 'tok-label', label: 'Label for the new token', hint: 'For example “Claude on my laptop”.', required: true, attrs: ' maxlength="60"' }) + '<button class="btn" type="submit" id="tok-go">Create token</button></form>' +
-        '<div id="tok-new" hidden></div><div id="tok-list"><p class="note">Loading your tokens…</p></div>', 'ac-tokens')) +
-    '</div>');
+        '<div id="tok-new" hidden></div><div id="tok-list"><p class="note">Loading your tokens…</p></div></div>') +
+    '</div></div>');
+  wireTabs(want || acLast || 'you', !want);
   const form = u.el('f-me', HTMLFormElement); u.wireForm(form);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -503,7 +527,8 @@ v.account = () => {
   });
   drawConsent();
   drawOpen();
-  wireConnect(mcp, () => { const d = u.el('ac-tokens', HTMLDetailsElement); d.open = true; u.el('tok-label').focus(); });
+  /* "Make a token" (an assistant that cannot do the sign-in step): over to Advanced, at the box for the label */
+  wireConnect(mcp, () => { if (acShow) acShow('advanced', 'push'); u.el('tok-label').focus(); });
   u.el('ac-out').addEventListener('click', () => { A.signOut(); });
   drawMe();
   drawTokens();
@@ -526,7 +551,65 @@ v.account = () => {
     }, (e: StoreError) => { u.busy(btn, false); u.showErrors(tf, errorFor(e)); });
   });
   u.title('Your account');
+  return false;
 };
+/* The tabs (the ARIA tabs pattern): only the chosen one is in the tab order; the arrow keys, Home and End move
+   along them and show each at once; Enter or Space on the chosen one goes into its panel. A click (and Back)
+   adds or follows a step in the history. On a phone the row scrolls sideways, the chosen tab kept in sight. */
+/* the row's soft edge on the side where there is more to scroll to */
+function acEdges(list: HTMLElement): void {
+  const more = list.scrollWidth > list.clientWidth + 1;
+  list.classList.toggle('fade-l', more && list.scrollLeft > 2);
+  list.classList.toggle('fade-r', more && list.scrollLeft + list.clientWidth < list.scrollWidth - 2);
+}
+window.addEventListener('resize', () => { const list = u.$('ac-tabs'); if (list) acEdges(list); });
+function wireTabs(first: AcTab, plain: boolean): void {
+  const list = u.el('ac-tabs'), tabs = Array.from(list.querySelectorAll<HTMLAnchorElement>('[role=tab]'));
+  const at = (t: AcTab): HTMLAnchorElement => tabs.find((a) => a.dataset.tab === t) || tabs[0];
+  const edges = (): void => { acEdges(list); };
+  /* the chosen tab in sight, with a little of its neighbour showing so that the row reads as one that goes on */
+  const inView = (a: HTMLElement): void => {
+    if (list.scrollWidth <= list.clientWidth + 1) return;
+    const l = a.offsetLeft, r = l + a.offsetWidth, pad = 36; /* the row is the tabs' offset parent (site.css) */
+    if (l - pad < list.scrollLeft) list.scrollLeft = Math.max(0, l - pad);
+    else if (r + pad > list.scrollLeft + list.clientWidth) list.scrollLeft = r + pad - list.clientWidth;
+  };
+  acShow = (t, how, into) => {
+    if (!list.isConnected) return;
+    tabs.forEach((a) => {
+      const on = a.dataset.tab === t;
+      a.setAttribute('aria-selected', on ? 'true' : 'false'); a.tabIndex = on ? 0 : -1;
+      const p = u.$('ac-p-' + (a.dataset.tab || '')); if (p) p.hidden = !on;
+    });
+    acLast = t;
+    if (how !== 'none' && location.hash !== acHash(t)) { if (how === 'push') history.pushState(null, '', acHash(t)); else history.replaceState(history.state, '', acHash(t)); }
+    inView(at(t)); edges();
+    if (into) { const h = u.$('ac-p-' + t)?.querySelector<HTMLElement>('.ac-h'); if (h) h.focus(); }
+  };
+  list.addEventListener('click', (e) => {
+    const a = u.hit(e, '[role=tab]');
+    if (!(a instanceof HTMLAnchorElement) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; /* a new window or tab: the link's own address */
+    e.preventDefault();
+    const t = acTab(a.dataset.tab); if (!t || !acShow) return;
+    acShow(t, 'push');
+  });
+  list.addEventListener('keydown', (e) => {
+    const i = tabs.findIndex((a) => a === document.activeElement); if (i < 0 || !acShow) return;
+    let j = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') j = (i + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') j = (i + tabs.length - 1) % tabs.length;
+    else if (e.key === 'Home') j = 0;
+    else if (e.key === 'End') j = tabs.length - 1;
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); const t = acTab(tabs[i].dataset.tab); if (t) acShow(t, 'none', true); return; }
+    if (j < 0) return;
+    e.preventDefault();
+    const t = acTab(tabs[j].dataset.tab); if (!t) return;
+    acShow(t, 'replace'); tabs[j].focus();
+  });
+  list.addEventListener('scroll', edges, { passive: true });
+  /* a plain #account from elsewhere in this visit reopens the tab last shown, and the address says which */
+  acShow(first, plain && first !== 'you' ? 'replace' : 'none');
+}
 const CONSENT_TEXT = 'Open my branch of the family for research. Any signed-in relative, and the research agents they connect, may then send in findings about me, my ancestors and my descendants. Everything still waits for an admin to approve it, and you can switch this off at any time.';
 function drawConsent(): void {
   const box = u.$('me-consent-box'); if (!box) return;

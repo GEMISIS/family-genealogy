@@ -2349,3 +2349,48 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 /* account-connect.ts: a whole message to copy (an assistant that is set up by asking it in a chat) */
 .cx-msg { display: grid; gap: .5rem; justify-items: start; }
 .cx-msg textarea { width: 100%; min-height: 6.5rem; resize: vertical; font: inherit; line-height: 1.45; padding: .6rem .75rem; border: 1px solid var(--rule, currentColor); border-radius: .5rem; background: transparent; color: inherit; }
+
+/* ---------- account page: one tab per part (account.ts wireTabs) ----------
+   The strip of tabs sits under the page's title, in the house's pill style (the Tree and Admin strips). Where the
+   five do not fit on one line (a phone) the strip scrolls sideways, snaps to a tab, keeps the chosen one in sight
+   and fades softly at the side where there is more. Only the chosen tab's panel is shown. */
+.acct .page-h { padding-bottom: 14px; }
+.ac-tabs-box { margin: 0 0 18px; min-width: 0; }
+.ac-tabs { position: relative; display: flex; gap: 2px; width: max-content; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-inline: 36px; padding: 3px; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); }
+.ac-tabs::-webkit-scrollbar { display: none; }
+.ac-tabs a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 999px; font: 500 15px/1.2 var(--ui); color: var(--muted); text-decoration: none; white-space: nowrap; scroll-snap-align: start; -webkit-tap-highlight-color: transparent; }
+.ac-tabs a:hover { color: var(--ink); background: var(--paper); }
+.ac-tabs a[aria-selected="true"] { background: var(--ink); color: var(--paper); }
+.ac-tabs a:focus-visible { outline: 2px solid var(--acorn); outline-offset: -2px; }
+.ac-tabs.fade-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent); }
+.ac-tabs.fade-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 44px), transparent); }
+.ac-tabs.fade-l.fade-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); }
+@media (prefers-reduced-motion: no-preference) { .ac-tabs { scroll-behavior: smooth; } }
+.acct .ac-card { margin: 0 0 22px; }
+.acct .ac-card[hidden] { display: none; }
+/* the panel's heading takes focus when a tab is chosen from the keyboard: a ring then, never for a tap */
+.acct .ac-h:focus { outline: none; }
+.acct .ac-h:focus-visible { outline: 2px solid var(--acorn); outline-offset: 4px; border-radius: 4px; }
+.acct .ac-tokens { display: grid; gap: 12px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.acct .ac-tokens > p { margin: 0; }
+.acct .ac-tokens .tbl { font-size: 14px; }
+@media (max-width: 720px) {
+  .acct .page-h { padding-bottom: 10px; }
+  .ac-tabs-box { margin-bottom: 14px; }
+  .ac-tabs a { padding: 0 15px; }
+}
+/* a wide screen (the header on one row): the tabs as a column beside the panel, as on a settings page, kept in
+   sight while a long panel scrolls */
+@media (min-width: 1041px) {
+  .wrap.acct { max-width: 1080px; display: grid; grid-template-columns: 200px minmax(0, 1fr); column-gap: 32px; align-items: start; }
+  .acct > .page-h { grid-column: 1 / -1; }
+  .ac-tabs-box { position: sticky; top: 84px; }
+  .ac-tabs { flex-direction: column; width: 100%; border-radius: 14px; padding: 4px; }
+  .ac-tabs a { justify-content: flex-start; border-radius: 10px; }
+}
+/* a phone: five tabs do not fit on one line, so two rows of whole tabs (three, then two), all in sight at once */
+@media (max-width: 560px) {
+  .ac-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; border-radius: 14px; overflow: visible; -webkit-mask-image: none; mask-image: none; }
+  .ac-tabs a { grid-column: span 2; padding: 4px 6px; border-radius: 10px; white-space: normal; text-align: center; }
+  .ac-tabs a:nth-child(n+4) { grid-column: span 3; }
+}
