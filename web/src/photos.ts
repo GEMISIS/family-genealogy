@@ -35,7 +35,7 @@ import { photosApi, tagsIn } from './photos-api.ts';
 import type { Candidate, DeclinedTag, NewPersonProposal, PendingTag, PhotoTag, PhotoView, Region, TagAnswer, TagBody, TagDecision } from './photos-api.ts';
 import { parentsLine, personDialog, personDialogOpen, proposedYears, relationWords } from './personfield.ts';
 import type { PersonChoice, SendResult } from './personfield.ts';
-import { proposalProblem, sameName } from './person-match.ts';
+import { candidateIds, proposalProblem, sameName } from './person-match.ts';
 import { placeCard, placeTabs, readingRows, toPicture, toScreen, whereWords } from './photo-geometry.ts';
 import type { TabPlace } from './photo-geometry.ts';
 import type { Media, PersonLine, StoreError } from './types.ts';
@@ -970,10 +970,12 @@ function quickIds(m: Media, not: string | null): { label: string; ids: string[] 
   const unplaced = tags.filter((t) => !t.region && t.person !== not).map((t) => t.person);
   return { label: unplaced.length ? 'Named on this picture, and recent' : 'Recent', ids: unplaced.concat(recent().filter((id) => st.P[id] && id !== not && unplaced.indexOf(id) < 0 && !marked.has(id))).slice(0, 6) };
 }
-/* the entries of the same name as someone proposed (the server's `namesake_exists` does not list them to the page) */
+/* the entries of the same name as someone proposed: the fallback when the server's `namesake_exists` lists no candidates */
 function namesakeIds(name: string, not: string | null): string[] {
   return sameName(name, st.index.filter((p) => p.id !== not), 8).filter((h, _i, all) => h.whole || !all.some((x) => x.whole)).map((h) => h.person.id);
 }
+/* the server's own candidates when its answer lists them (those the page knows), else null */
+function serverNamesakes(e: StoreError): string[] | null { const ids = candidateIds(e.body); const known = ids ? ids.filter((id) => !!st.P[id]) : []; return known.length ? known : null; }
 /* Sends who the box is: an add for a box being drawn, or ONE replace for "This is someone else". The dialog stays
    open until it is done; an administrator's namesake turns it to the dialog's namesake step. */
 function sendWho(m: Media, c: PersonChoice, how: { replacing?: string; region?: Region | null; again?: string | null }): Promise<SendResult> {
@@ -996,7 +998,7 @@ function sendWho(m: Media, c: PersonChoice, how: { replacing?: string; region?: 
     if (a.applied && a.personId && fresh) { V.link = { href: '#p-' + a.personId, text: 'Open ' + name + '’s profile' }; newPeople(); }
     return true;
   }, (e: StoreError): SendResult => {
-    if (e.code === 'namesake_exists' && 'newPerson' in c) return { namesakes: namesakeIds(c.newPerson.name, how.replacing || null) };
+    if (e.code === 'namesake_exists' && 'newPerson' in c) return { namesakes: serverNamesakes(e) || namesakeIds(c.newPerson.name, how.replacing || null) };
     return { error: e.message };
   });
 }

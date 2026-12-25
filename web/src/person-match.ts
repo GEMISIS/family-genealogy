@@ -111,3 +111,15 @@ export function proposalProblem(p: NewPersonProposal): { field: 'name' | 'note' 
   if (p.note && /[<>]/.test(p.note)) return { field: 'note', msg: 'The note cannot contain < or >.' };
   return null;
 }
+
+/** The ids in the `candidates` of a `409 namesake_exists` body (rows of `{personId, …}`), in order, once each; null when the body has none. */
+export function candidateIds(body: unknown, max = 8): string[] | null {
+  const c = body && typeof body === 'object' ? (body as Record<string, unknown>).candidates : null;
+  if (!Array.isArray(c) || !c.length) return null;
+  const ids: string[] = [];
+  for (const row of c) {
+    const id = row && typeof row === 'object' ? (row as Record<string, unknown>).personId : null;
+    if (typeof id === 'string' && id && ids.indexOf(id) < 0) ids.push(id);
+  }
+  return ids.length ? ids.slice(0, max) : null;
+}

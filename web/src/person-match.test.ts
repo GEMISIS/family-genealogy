@@ -1,7 +1,7 @@
 /* npx tsx --test web/src/person-match.test.ts   (names typed for someone new: web/src/person-match.ts) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { childOf, foldName, nameWords, proposalProblem, proposedYears, relationWords, sameName } from './person-match.ts';
+import { candidateIds, childOf, foldName, nameWords, proposalProblem, proposedYears, relationWords, sameName } from './person-match.ts';
 
 const people = [
   { id: 'abel-rowan-1915', name: 'Abel Rowan' },
@@ -63,4 +63,11 @@ test('a proposal is checked against the API’s bounds', () => {
   assert.equal(proposalProblem({ name: 'Ada <b>' })?.field, 'name');
   assert.equal(proposalProblem({ name: 'Ada Rowan', living: true, died: '1990' })?.field, 'died');
   assert.equal(proposalProblem({ name: 'Ada Rowan', note: 'x'.repeat(301) })?.field, 'note');
+});
+
+test('the server\'s candidates become ids; none means the caller guesses', () => {
+  assert.deepEqual(candidateIds({ candidates: [{ personId: 'a' }, { personId: 'b' }, { personId: 'a' }, { name: 'x' }] }), ['a', 'b']);
+  assert.equal(candidateIds({ candidates: [] }), null);
+  assert.equal(candidateIds({}), null);
+  assert.equal(candidateIds(undefined), null);
 });

@@ -1236,4 +1236,6 @@ export interface ActionReportAnswer {
 export interface StoreError extends Error {
   status: number;
   code: string;
+  /** the parsed JSON error body, whole (e.g. `candidates` of `namesake_exists`, `now` of `changed_since`) */
+  body?: Record<string, unknown>;
 }

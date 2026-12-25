@@ -154,7 +154,7 @@ function yearOf(p: Dated): number { const m = knownYears((p.born && p.born.d) ||
 function byBirth(a: Dated, b: Dated): number { return (yearOf(a) || 9999) - (yearOf(b) || 9999); }
 function byGen(a: LightPerson, b: LightPerson): number { return (a.gen == null ? 99 : a.gen) - (b.gen == null ? 99 : b.gen) || byBirth(a, b); }
 function byName(a: LightPerson, b: LightPerson): number { return a.name.localeCompare(b.name); }
-function fail(status: number, code: string, message?: string): StoreError { return Object.assign(new Error(message || code), { status, code }); }
+function fail(status: number, code: string, message?: string, body?: Record<string, unknown>): StoreError { return Object.assign(new Error(message || code), body ? { status, code, body } : { status, code }); }
 function num(v: number | string | null | undefined, d: number, max?: number): number { let n = parseInt(String(v), 10); if (isNaN(n) || n < 0) n = d; return max != null ? Math.min(n, max) : n; }
 function list<T>(j: Listed<T>, key: string): T[] { return Array.isArray(j) ? j : (j && (j[key] || j.items)) || []; }
 function isRecord(j: unknown): j is Record<string, unknown> { return typeof j === 'object' && j !== null; }
@@ -462,7 +462,7 @@ function send(method: string, path: string, body?: unknown, options?: CallOpts):
     }
     if (r.status === 304) return { notModified: true };
     return parse(r).then((j) => {
-      if (!r.ok) throw fail(r.status, word(j, 'error') || 'http_' + r.status, word(j, 'message') || friendly(r.status));
+      if (!r.ok) throw fail(r.status, word(j, 'error') || 'http_' + r.status, word(j, 'message') || friendly(r.status), isRecord(j) ? j : undefined);
       lastOk = Date.now();
       return j;
     });

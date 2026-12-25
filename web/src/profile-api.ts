@@ -7,8 +7,8 @@
      GET  /api/sources?q=                    → "A source already in the record"
      GET  /api/sources/{n}                   → one source (a field's sources are not in a person's answer)
 
-   A refusal comes as the store's StoreError ({status, code, message}); the extra fields of a refusal (`now` of
-   `409 changed_since`) are not kept by the store, so the editor reads the page again instead. */
+   A refusal comes as the store's StoreError ({status, code, message, body}); `body` is the whole
+   error answer (`now` of `409 changed_since` holds only the changed fields, so the editor still reads the page again). */
 import { api, enc } from './store.ts';
 import type { ChangeAnswer, ProfileChange, ProfileEdit } from './profile-core.ts';
 import type { Source, SourcesResult } from './types.ts';
