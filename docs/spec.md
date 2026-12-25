@@ -137,7 +137,7 @@ push (README, "Before you push").
   at creation; the app client's tokens can neither read nor write it). One app client, **no secret**, with only
   `ALLOW_ADMIN_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH` (so the browser never talks to Cognito; the
   Lambda does, with IAM).
-  Token revocation on; ID token 1 h; refresh token 30 days; a sign-in may wait 15 minutes between the
+  Token revocation on; ID token 1 h (renewed silently); refresh token 365 days; a sign-in may wait 15 minutes between the
   password and the second factor (`AuthSessionValidity`). Password: min 10, mixed case + digit. Account
   recovery: email first, phone second (never "email only", which Cognito does not combine with emailed
   sign-in codes).
@@ -175,7 +175,7 @@ push (README, "Before you push").
   session string) waits in the table as `SIGNIN#<sha256(handle)>`/`META`; page script can read neither. After
   the second factor the Lambda sets:
   - `fh_id` = Cognito ID token; `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600`
-  - `fh_rt` = Cognito refresh token; `HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=2592000`
+  - `fh_rt` = Cognito refresh token; `HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=31536000`
 - Every request to a protected route verifies `fh_id` (signature, issuer, audience, `token_use=id`,
   expiry) with `aws-jwt-verify`. Expired → 401 `{error:"expired"}`; the app calls
   `POST /api/auth/refresh` and retries once.
@@ -1395,6 +1395,21 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   `accountRecovery`, `authSessionValidity`, `ses.EmailIdentity`); CloudFormation applies `EnabledMfas` with
   `SetUserPoolMfaConfig` semantics, so there is no custom resource. One L1 property is set directly: the wording of
   the sign-in code email (`EmailAuthenticationSubject`/`Message`). cdk-nag's MFA finding (COG2) passes unsuppressed.
+- **Security notices.** After something important about an account has changed, the API itself emails the
+  account's own address a short notice (`core/notices.ts`, through the `Mailer` port: SES v2 `SendEmail` from
+  `emailFrom` in AWS, kept in memory in tests, one printed line on the dev server). Sent once, after the change
+  succeeded, never for an ordinary sign-in: a password reset completed (`POST /api/auth/reset`); every enrolment
+  of a second step (an authenticator app set up, with or without emailed codes as a backup, or emailed codes
+  turned on), the first one and each after a reset (`/api/auth/mfa/setup/*`); an admin's "Reset two-factor" (it
+  says the member will be asked to set it up again); admin rights given or removed; the account disabled,
+  enabled again (`/api/admin/users/{sub}/disable`, or `hide`/`unhide` with `kind: account`) or removed. Each
+  says what changed and when (UTC), "if this was you, there is nothing to do", and what to do if not (reset the
+  password from the sign-in page, tell a family administrator), with one button to `#login`; never a password,
+  code, IP address or anyone else's name. The look matches the Cognito emails (`infra/lib/email-templates.ts`),
+  with a plain-text part. Sending never fails the request or holds it longer than 3 s; a failure is one log
+  line (`notice_failed`, with the notice's kind and no address). Templates for a password changed from the
+  account page, emailed codes turned off and a changed address (the old address hears of the new one masked,
+  `g•••@example.org`) exist, but no route makes those changes yet.
 - **Passkeys** are not built. They can coexist with required MFA: a passkey with user verification satisfies it
   as the first factor when the pool's `WebAuthnConfiguration.FactorConfiguration` is
   `MULTI_FACTOR_WITH_USER_VERIFICATION` (a passkey is never a second factor after a password).
@@ -1492,8 +1507,13 @@ section is the detail. `docs/database.md` describes every table and query.
 - `POST /api/setup/identity` `{confirm: true|false}` → the status. Yes settles identity (`state: "details"`).
   No removes the link (the account is unlinked) and leaves an admin notice.
 - `POST /api/setup/identity/search` `{name, birthSurname?, born, parentName?}` →
-  `{candidates: [{ref, name, birthYear, parents: [names]}], attemptsLeft}`: at most 3, only living adults whose
-  name is the same or close **and** whose birth year is the same. `name` needs a first name and a surname and
+  `{candidates: [{ref, name, birthYear, parents: [names]}], attemptsLeft}`: at most 3, never anyone who has died
+  or is a child. First those whose name is the same or close **and** whose birth year is the same; then living
+  people with **no birth year on record** and no account whose name matches strictly (a typed surname, or the
+  birth surname, is the surname of one of their names or "also known as" names, and the typed first name is
+  the first given name of one of them or a one-word known name: "Gil Quill" finds "Gil Oren Quill", "Oren
+  Quill" does not; no typos, case, accents and Jr/Sr aside). A parent's name, when given, ranks within each
+  group (`birthYear: null` shows as "year of birth not on record"). `name` needs a first name and a surname and
   `born` a year (`400 invalid_input`); 6 searches a day per account (`429 too_many_attempts`); each is logged
   as counts. `ref` is an opaque handle (15 minutes, this account, single use), never a person id.
 - `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`.
@@ -1555,10 +1575,21 @@ section is the detail. `docs/database.md` describes every table and query.
   `{ok, personId, linkStatus}`. `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
   `POST …/admin` `{isAdmin}` (`409 last_admin`), `…/disable` `{disabled}`, `…/mfa-reset`, `…/remove` `{reason}`.
 - Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since}],
-  requests: [{id, sub, email, details, created}]}`. `POST /api/admin/identity/requests/{id}/decision`
-  `{decision: "approve", person: {name, …fields a patch may set}, parents?: [ids]}` | `{decision: "approve",
-  existingPersonId}` | `{decision: "decline", note?}` → `{id, status, sub, personId?}`. `existingPersonId` must be
-  someone living who is not a child (`400 invalid_person`), as for an invite. Approving links the account and
+  requests: [{id, sub, email, details, created, candidates}]}`. `candidates` are the entries already in the
+  record the request may be about, at most 10, closest first: `[{personId, name, born, died, living, minor,
+  parents: [names], hasAccount, match}]` (`born`/`died` years or null). There is no privacy cap here: living or
+  not, children too. `match` is `name-and-year` (the name fits, same or close, and the birth year is the one
+  they gave), then `name` (the name matches strictly, as in the member's search, and no year contradicts it),
+  then `name-other-year`; a parent named in the request ranks within each. The admin page shows them first,
+  each with "Link to this person" (the `existingPersonId` approval below), and only then "None of these: add as
+  a new person", which asks "There is already a <name> in the record. Add a second person anyway?".
+  `POST /api/admin/identity/requests/{id}/decision`
+  `{decision: "approve", person: {name, …fields a patch may set}, parents?: [ids], allowDuplicate?: true}` |
+  `{decision: "approve", existingPersonId}` | `{decision: "decline", note?}` → `{id, status, sub, personId?}`.
+  `existingPersonId` must be someone living who is not a child (`400 invalid_person`), as for an invite.
+  Making a person while someone with the same normalised full name (name or "also known as"; case, accents,
+  punctuation and spacing aside) is in the record answers `409 namesake_exists` `{error, message, candidates}`
+  (the namesakes first, then the likely entries) and makes nothing, unless `allowDuplicate` is `true`. Approving links the account and
   does **not** settle it: every first link is confirmed by the member, so at their next request `GET /api/setup`
   is `{state: "confirm-identity", settled: false, identity: {mode: "confirm", person}}` and they answer
   "Is this you?" once, also when the administrator made that person for them. (No: the link goes and the

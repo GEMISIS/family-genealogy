@@ -2,11 +2,14 @@ import { Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import type * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
+import { invitationEmail, signInCodeEmail, verificationEmail } from './email-templates';
 
 export const ADMINS_GROUP = 'admins';
 
 export interface AuthProps {
   siteTitle: string;
+  /** The site's origin (https://<domainName>): the emails link to its sign-in pages. */
+  siteUrl: string;
   /**
    * Send the pool's email through this verified SES domain and offer emailed sign-in codes as a
    * second factor. Without it the pool uses Cognito's built-in sender, which cannot carry sign-in
@@ -39,6 +42,9 @@ export class Auth extends Construct {
   constructor(scope: Construct, id: string, props: AuthProps) {
     super(scope, id);
     const stack = Stack.of(this);
+    const site = { siteTitle: props.siteTitle, siteUrl: props.siteUrl };
+    const invitation = invitationEmail(site);
+    const verification = verificationEmail(site);
 
     // --- user pool ----------------------------------------------------------------------------
     this.userPool = new cognito.UserPool(this, 'UserPool', {
@@ -79,16 +85,9 @@ export class Auth extends Construct {
       // It is sent both when someone registers with an invite (the code is typed on the page where
       // they registered) and when an administrator creates a user directly in the pool (the code is
       // the temporary password of the first sign-in).
-      userInvitation: {
-        emailSubject: `Your code for ${props.siteTitle}`.slice(0, 140),
-        emailBody: 'Your code for {username} is {####}. If you have just registered, enter it on the page where you registered. If an administrator made the account for you, sign in with it as your password and choose your own. It works for one day.',
-      },
+      userInvitation: { emailSubject: invitation.subject, emailBody: invitation.body },
       // The code template: password reset and the verification of a changed email address.
-      userVerification: {
-        emailSubject: 'Confirm your email',
-        emailBody: 'Your confirmation code is {####}',
-        emailStyle: cognito.VerificationEmailStyle.CODE,
-      },
+      userVerification: { emailSubject: verification.subject, emailBody: verification.body, emailStyle: cognito.VerificationEmailStyle.CODE },
       mfa: cognito.Mfa.REQUIRED,
       mfaSecondFactor: { sms: false, otp: true, email: props.sesEmail !== undefined },
       email: props.sesEmail
@@ -108,8 +107,9 @@ export class Auth extends Construct {
     if (props.sesEmail) {
       // The sign-in code email. Only valid while email is an MFA factor, hence only with SES.
       const cfnPool = this.userPool.node.defaultChild as cognito.CfnUserPool;
-      cfnPool.emailAuthenticationSubject = `Your sign-in code for ${props.siteTitle}`.slice(0, 140);
-      cfnPool.emailAuthenticationMessage = 'Your sign-in code is {####}. It works once and only for a few minutes. If you did not just sign in, change your password.';
+      const signIn = signInCodeEmail(site);
+      cfnPool.emailAuthenticationSubject = signIn.subject;
+      cfnPool.emailAuthenticationMessage = signIn.body;
     }
 
     new cognito.UserPoolGroup(this, 'AdminsGroup', {
@@ -128,7 +128,8 @@ export class Auth extends Construct {
       preventUserExistenceErrors: true,
       idTokenValidity: Duration.hours(1),
       accessTokenValidity: Duration.hours(1),
-      refreshTokenValidity: Duration.days(30),
+      // a year, like the cookie that carries it (services/api/src/core/session.ts): signing in again needs the second factor, so it is not asked often
+      refreshTokenValidity: Duration.days(365),
       // how long a sign-in may sit between the password and the second factor (the most Cognito
       // allows): setting up an authenticator app for the first time takes a few minutes
       authSessionValidity: Duration.minutes(15),

@@ -11,7 +11,7 @@ import './ui.ts';
 import { A, FH, st, u, v, routes } from './core.ts';
 import type { RouteDef } from './core.ts';
 import { store } from './store.ts';
-import './setup-api.ts'; /* what `User` says about the setup (settled, setup, unlinked) */
+import { setupSkip } from './setup-api.ts'; /* and what `User` says about the setup (settled, setup, unlinked) */
 import type { StoreError, Story, User } from './types.ts';
 
 declare module './core.ts' {
@@ -52,6 +52,8 @@ A.current = (n) => n === seq;
 function gated(): boolean { return st.api && !!st.user && st.user.settled === false; }
 A.gated = gated;
 /* the first-sign-in setup has steps left (identity, or the later ones a member may skip) */
+/* an administrator tied to nobody who chose "Skip for now" on "Who are you?" (setup.ts): their landing page is the admin pages */
+function adminSkipped(): boolean { return gated() && !!st.user && st.user.isAdmin && st.user.unlinked === true && setupSkip.has(st.user.sub); }
 function setupPending(): boolean { return st.api && !!st.user && (st.user.settled === false || (!!st.user.setup && st.user.setup !== 'done')); }
 
 /* ---------- header ---------- */
@@ -81,7 +83,7 @@ A.drawHeader = () => {
   me.querySelectorAll<HTMLElement>('a[data-nav]:not([data-setup])').forEach((a) => {
     a.hidden = gate ? !('admin' in a.dataset && admin) : 'admin' in a.dataset ? !admin : false;
   });
-  u.el('foot-lede').textContent = st.loaded ? 'Compiled for ' + u.rootsAnd() + '. Every link in this record carries its evidence grade and its sources; where the paper runs out, the record says so.' : (st.api ? 'A private family record. Relatives join by invitation.' : '');
+  u.el('foot-lede').textContent = st.loaded ? 'Every link in this record carries its evidence grade and its sources; where the paper runs out, the record says so.' : (st.api ? 'A private family record. Relatives join by invitation.' : '');
   u.el('foot-meta').textContent = st.loaded && st.meta.built ? 'Record last compiled ' + st.meta.built + ' · ' + st.meta.people + ' people · ' + st.meta.sources + ' sources.' : '';
   /* the research pages are not in the navigation: the footer leads to them, with where the research stands */
   const w = st.meta.walls;
@@ -127,7 +129,7 @@ function route(): void {
      none of its data is asked for. An admin page is never shown to anyone else, whatever else it says. */
   if (gated()) {
     if (own && (own.def.admin ? isAdmin : !!own.def.open)) { own.def.view(n, own.hit); setNav(own.def.nav || ''); focusMain(); return; }
-    if (hsh !== 'setup') location.replace('#setup');
+    if (hsh !== 'setup') location.replace(adminSkipped() ? '#admin' : '#setup');
     return;
   }
   if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password')) { location.replace('#home'); return; }
@@ -269,7 +271,7 @@ A.signedIn = (user, fresh) => {
     dropRecord(); takeNext(); A.drawHeader();
     /* an administrator who is not settled still has the admin pages: a page load that asked for one stays there */
     const asked = registered((location.hash || '').slice(1));
-    if (user.isAdmin && asked && asked.def.admin) route(); else toSetup();
+    if (user.isAdmin && asked && asked.def.admin) route(); else if (adminSkipped()) location.replace('#admin'); else toSetup();
     return;
   }
   A.drawHeader();

@@ -45,6 +45,7 @@ import { HttpError, error, fromNodeRequest, sendNodeResponse } from './http';
 import { MemoryAuthProvider } from './memory/auth';
 import { FileArchiveStore, FileBlobStore } from './memory/blobs';
 import { MemoryKV } from './memory/kv';
+import { ConsoleMailer } from './memory/mail';
 import { createApp } from './router';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -306,6 +307,8 @@ async function main(): Promise<void> {
     blobs,
     images: localImageProcessor(blobs),
     archive: new FileArchiveStore(LOCAL_ARCHIVE, scanDir),
+    // security notices: one line each in this terminal, never sent
+    mailer: new ConsoleMailer(),
     log: (event, fields) => {
       if (event === 'request' && !verbose) return;
       console.log(`[api] ${event}${fields ? ' ' + JSON.stringify(fields) : ''}`);

@@ -16,7 +16,7 @@
     "rebuild": "tsx tools/rebuild.ts",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p web && npm run typecheck --workspaces --if-present",
     "test": "npm run test:tools && npm run test --workspaces --if-present",
-    "test:tools": "tsx --test tools/*.test.ts scripts/*.test.ts scripts/lib/*.test.ts",
+    "test:tools": "tsx --test tools/*.test.ts scripts/*.test.ts scripts/lib/*.test.ts infra/lib/*.test.ts web/src/*.test.ts",
     "check-public": "tsx scripts/check-public.ts",
     "deploy": "tsx scripts/deploy.ts"
   },

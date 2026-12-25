@@ -25,7 +25,8 @@
   "include": [
     "tools/**/*.ts",
     "scripts/**/*.ts",
-    "web/build.ts"
+    "web/build.ts",
+    "web/src/*.test.ts"
   ],
   "exclude": [
     "scripts/db-*.ts",

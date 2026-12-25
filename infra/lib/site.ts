@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Duration, RemovalPolicy, Annotations } from 'aws-cdk-lib';
 import * as acm from 'aws-cdk-lib/aws-certificatemanager';
@@ -23,6 +23,53 @@ export const WEB_EXCLUDES = [
   // the app's sources and build files: only the built bundle (web/dist, from `npm run build:web`) is deployed
   'src', 'src/**', 'build.ts', 'tsconfig.json',
 ];
+
+const escapeHtml = (s: string): string =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+/** Where the share card is served (scripts/share-card.ts writes web/dist/share-card.png; dist/ is uploaded as it is). */
+export const SHARE_CARD_PATH = 'dist/share-card.png';
+export const SHARE_DESCRIPTION =
+  'A private family record: the family tree, stories, photographs and the places they lived. Relatives join by invitation.';
+
+/**
+ * The public sign-in page with its title and link-preview tags filled in. Preview bots do not run
+ * JavaScript, so this must be in the HTML served at /. Only the site title and generic words appear.
+ * Without an image (CI has none) the card tags are left out.
+ */
+export function renderIndexHtml(html: string, opts: { title: string; origin: string; withImage: boolean }): string {
+  const t = escapeHtml(opts.title);
+  const url = escapeHtml(opts.origin + '/');
+  const d = escapeHtml(SHARE_DESCRIPTION);
+  const meta = (attr: string, k: string, v: string): string => `<meta ${attr}="${k}" content="${v}">`;
+  const tags = [
+    meta('name', 'description', d),
+    meta('property', 'og:type', 'website'),
+    meta('property', 'og:site_name', t),
+    meta('property', 'og:title', t),
+    meta('property', 'og:description', d),
+    meta('property', 'og:url', url),
+  ];
+  if (opts.withImage) {
+    const img = escapeHtml(`${opts.origin}/${SHARE_CARD_PATH}`);
+    tags.push(
+      meta('property', 'og:image', img),
+      meta('property', 'og:image:width', '1200'),
+      meta('property', 'og:image:height', '630'),
+      meta('property', 'og:image:alt', t),
+      meta('name', 'twitter:card', 'summary_large_image'),
+      meta('name', 'twitter:title', t),
+      meta('name', 'twitter:description', d),
+      meta('name', 'twitter:image', img),
+    );
+  } else {
+    tags.push(meta('name', 'twitter:card', 'summary'), meta('name', 'twitter:title', t), meta('name', 'twitter:description', d));
+  }
+  // function replacers: the values may contain "$"
+  return html
+    .replace(/<title>[^<]*<\/title>/, () => `<title>${t}</title>`)
+    .replace(/<\/title>/, () => `</title>\n${tags.join('\n')}`);
+}
 
 export interface SiteProps {
   domainName: string;
@@ -183,8 +230,13 @@ export class Site extends Construct {
     if (hasWeb && existsSync(join(props.webDir, 'src')) && !existsSync(join(props.webDir, 'dist', 'main.js'))) {
       Annotations.of(this).addWarningV2('fh:web-not-built', 'web/dist/main.js is missing: run `npm run build:web` before deploying (scripts/deploy.ts does).');
     }
+    // index.html is not uploaded as it is: the title and the link-preview tags are filled in here
+    // (infra/lib/site.ts renderIndexHtml) so that bots which run no JavaScript can read them.
+    const indexPath = join(props.webDir, 'index.html');
+    const hasIndex = hasWeb && existsSync(indexPath);
+    const hasCard = hasWeb && existsSync(join(props.webDir, SHARE_CARD_PATH));
     const shell = hasWeb
-      ? s3deploy.Source.asset(props.webDir, { exclude: WEB_EXCLUDES })
+      ? s3deploy.Source.asset(props.webDir, { exclude: hasIndex ? [...WEB_EXCLUDES, 'index.html'] : WEB_EXCLUDES })
       : s3deploy.Source.data(
           'index.html',
           '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">' +
@@ -197,8 +249,14 @@ export class Site extends Construct {
       `window.FH = ${JSON.stringify({ mode: 'api', title: props.siteTitle, ...(props.siteShortName ? { shortName: props.siteShortName } : {}), geo: hasGeo })};\n`,
     );
 
+    const sources = [shell, runtimeConfig];
+    if (hasIndex) {
+      const html = renderIndexHtml(readFileSync(indexPath, 'utf8'), { title: props.siteTitle, origin: this.siteUrl, withImage: hasCard });
+      sources.push(s3deploy.Source.data('index.html', html));
+    }
+
     new s3deploy.BucketDeployment(this, 'DeployShell', {
-      sources: [shell, runtimeConfig],
+      sources,
       destinationBucket: this.bucket,
       prune: true, // removes anything not in web/ (including any stray data/ or p/ objects)
       distribution: this.distribution,

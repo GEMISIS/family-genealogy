@@ -2133,3 +2133,17 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
   .src-files > summary { padding: 9px 0; }
   .up-list.plain li a[href^="#admin-sources"] { display: inline-block; padding: 9px 0; }
 }
+
+/* setup: date of birth as year, month and day; one row when they fit, wrapping cleanly when not */
+.dob-row { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: start; }
+.dob-row > .field { flex: 1 1 9.5em; }
+.dob-row > .dob-y { flex: 0 1 6.5em; }
+.dob-row select:disabled { opacity: .6; }
+
+/* picture forms: what the photo itself said (photo-hints.ts), under the date and under the place; a year that may be a guess ("about 1998") */
+.dob-row > .dob-y.dob-loose { flex: 0 1 9em; }
+.photo-note { margin: -6px 0 14px; font: 14px/1.45 var(--ui); color: var(--muted); overflow-wrap: anywhere; }
+.photo-note:empty { margin: 0; }
+.photo-note p { margin: 0; }
+.photo-note b { color: var(--ink); }
+.photo-note .btn { margin-left: 6px; min-height: 40px; }

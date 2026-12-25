@@ -12,6 +12,8 @@ import { A, addRoute, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { setupApi } from './setup-api.ts';
 import { cropControl } from './crop.ts';
+import { dateField, dateParts, dateRead, dateSet, dateText, dateWire } from './datefield.ts';
+import { photoHints } from './photo-hints.ts';
 import { looksLikeStreetAddress, megabytes, PICTURE_ACCEPT, PICTURE_MAX_BYTES, PICTURE_REFUSAL, pictureProblem, pictureSrc, sendPicture, storyApi, yearIn } from './story-api.ts';
 import type { CropControl } from './crop.ts';
 import type { SetupLaterStep, SetupStatus } from './setup-api.ts';
@@ -420,17 +422,34 @@ interface Meta {
   dirty(): boolean;
   reset(): void;
 }
+/* The date a picture was taken, from its control: '' when empty. The year must hold a year from the first
+   photograph to now ("about 1998" is fine); a date kept from before the control existed is let through unchanged. */
+function whenIn(id: string, was: string, errs: FormError[]): string {
+  const d = dateRead(id), s = dateText(d).trim();
+  if (!s) return '';
+  if (s === was) return s;
+  const y = /(^|\D)(\d{4})(\D|$)/.exec(d.year), n = y ? Number(y[2]) : 0;
+  if (!d.year) errs.push({ id, msg: 'Add the year it was taken, or leave the month empty.' });
+  else if (s.length > 80) errs.push({ id, msg: 'The date can be at most 80 characters.' });
+  else if (/[<>]/.test(s)) errs.push({ id, msg: 'The date must be plain text: leave out < and >.' });
+  else if (!y || n < 1826 || n > THIS_YEAR) errs.push({ id, msg: 'Give the year it was taken with four digits, from 1826 to ' + THIS_YEAR + ' (“about 1998” is fine).' });
+  return s;
+}
 /* `more`: who is in it and a caption as well (a profile picture has only when and where) */
 function metaHtml(p: string, pic: StoryPicture | null, more: boolean): string {
-  return '<div class="story-row pair">' + field({ id: p + '-when', label: 'When it was taken', optional: true, hint: 'A date or just a year: “3 May 2001”, “about 1998”.', value: pic ? pic.takenDate : '', attrs: ' maxlength="80" autocomplete="off"' }) +
-    field({ id: p + '-place', label: 'Where it was taken', optional: true, hint: STREET, value: pic ? pic.place : '', attrs: ' maxlength="120" autocomplete="off"' }) + '</div>' +
+  /* the date as the setup's date of birth asks it (datefield.ts), with a year that may be a guess; under each, what the photo said (photo-hints.ts) */
+  return dateField(p + '-when', 'When it was taken', false, pic ? pic.takenDate : '', { loose: true, hint: 'The year is enough (“about 1998” is fine). Add the month and the day if you know them.' }) +
+    '<div class="photo-note" id="' + p + '-when-note" aria-live="polite"></div>' +
+    field({ id: p + '-place', label: 'Where it was taken', optional: true, hint: STREET, value: pic ? pic.place : '', attrs: ' maxlength="120" autocomplete="off"' }) +
+    '<div class="photo-note" id="' + p + '-place-note" aria-live="polite"></div>' +
     (more ? '<div class="field"><div id="' + p + '-who"></div><ul class="story-people" id="' + p + '-people" aria-label="The other people in this picture"></ul></div>' +
       field({ id: p + '-cap', label: 'Caption', optional: true, textarea: true, rows: 2, hint: 'What the picture shows, in a sentence or two.', value: pic ? pic.caption : '', attrs: ' maxlength="400"' }) : '');
 }
 function metaWire(p: string, cx: Ctx, pic: StoryPicture | null, more: boolean): Meta {
   /* the member is always in their own picture: the API adds them, so they are not listed */
   let chosen: PersonLine[] = pic ? pic.people.filter((id) => id !== cx.story.personId).map(personOf) : [], touched = false;
-  const people = more ? u.el(p + '-people') : null;
+  const people = more ? u.el(p + '-people') : null, was = dateText(dateParts(pic ? pic.takenDate : ''));
+  dateWire(p + '-when');
   function drawPeople(): void {
     if (!people) return;
     people.innerHTML = chosen.map((x) => '<li><span class="chip ' + u.sideClass(x) + '">' + u.avatar(x) + '<span class="chip-t"><span class="chip-n">' + esc(x.name) + '</span><span class="chip-y">' + esc(u.when(x) || x.rel || '') + '</span></span></span><button type="button" class="btn quiet small" data-rm="' + esc(x.id) + '">Remove<span class="sr"> ' + esc(x.name) + '</span></button></li>').join('');
@@ -451,14 +470,14 @@ function metaWire(p: string, cx: Ctx, pic: StoryPicture | null, more: boolean): 
   }
   return {
     read: (isNew) => {
-      const errs: FormError[] = [], when = plain(p + '-when', 'The date', 80, errs), place = placeIn(p + '-place', errs), cap = more ? plain(p + '-cap', 'The caption', 400, errs) : '';
+      const errs: FormError[] = [], when = whenIn(p + '-when', was, errs), place = placeIn(p + '-place', errs), cap = more ? plain(p + '-cap', 'The caption', 400, errs) : '';
       const body: StoryPicturePatch = {};
       if (isNew) { if (when) body.takenDate = when; if (place) body.place = place; if (cap) body.caption = cap; if (chosen.length) body.people = chosen.map((c) => c.id); }
       else { body.takenDate = when || null; body.place = place || null; if (more) { body.caption = cap || null; body.people = chosen.map((c) => c.id); } }
       return { body, errs };
     },
-    dirty: () => !!(touched || val(p + '-when') !== (pic ? pic.takenDate : '') || val(p + '-place') !== (pic ? pic.place : '') || (more && val(p + '-cap') !== (pic ? pic.caption : ''))),
-    reset: () => { set(p + '-when', ''); set(p + '-place', ''); if (more) set(p + '-cap', ''); chosen = []; touched = false; drawPeople(); },
+    dirty: () => !!(touched || dateText(dateRead(p + '-when')) !== was || val(p + '-place') !== (pic ? pic.place : '') || (more && val(p + '-cap') !== (pic ? pic.caption : ''))),
+    reset: () => { dateSet(p + '-when', { year: '', month: 0, day: 0 }); set(p + '-place', ''); if (more) set(p + '-cap', ''); chosen = []; touched = false; drawPeople(); },
   };
 }
 
@@ -486,14 +505,14 @@ interface PictureFormOptions {
 function pictureForm(box: HTMLElement, cx: Ctx, o: PictureFormOptions): Block {
   const p = o.p;
   box.innerHTML = '<form class="form story-form" id="' + p + '-form" novalidate>' + (o.title ? '<h3 class="story-form-h">' + esc(o.title) + '</h3>' : '') + (o.intro ? '<p class="note">' + o.intro + '</p>' : '') + u.formTop() +
-    '<div class="field"><label for="' + p + '-file">' + (o.profile ? 'A picture of you' : 'The picture') + '</label><p class="hint" id="' + p + '-file-hint">A JPEG or PNG file, up to ' + megabytes(PICTURE_MAX_BYTES) + '. It is saved afresh before anyone sees it, without what a camera writes into a file (where and when it was taken).</p>' +
+    '<div class="field"><label for="' + p + '-file">' + (o.profile ? 'A picture of you' : 'The picture') + '</label><p class="hint" id="' + p + '-file-hint">A JPEG or PNG file, up to ' + megabytes(PICTURE_MAX_BYTES) + '. It is saved afresh before anyone sees it, without what a camera writes into a file (where and when it was taken); this page only reads that, on your device, to help fill in the form.</p>' +
     '<input type="file" id="' + p + '-file" accept="' + PICTURE_ACCEPT + '" aria-describedby="' + p + '-file-hint ' + p + '-file-err"><p class="field-err" id="' + p + '-file-err" hidden></p></div>' +
     '<div id="' + p + '-view" hidden></div>' + metaHtml(p, null, !o.profile) +
     '<div class="story-progress" id="' + p + '-prog" hidden><progress id="' + p + '-bar" max="100" value="0" aria-label="Sending the picture"></progress><span id="' + p + '-pct" role="status"></span></div>' +
     '<div class="actions"><button class="btn" type="submit" id="' + p + '-go">' + esc(o.submit) + '</button>' + (o.extra || '') + (o.cancel ? '<button class="btn quiet" type="button" id="' + p + '-cancel">Cancel</button>' : '') + '</div></form>';
   const form = u.el(p + '-form', HTMLFormElement), input = u.el(p + '-file', HTMLInputElement), view = u.el(p + '-view'), go = u.el(p + '-go');
   const prog = u.el(p + '-prog'), bar = u.el(p + '-bar', HTMLProgressElement), pct = u.el(p + '-pct');
-  const meta = metaWire(p, cx, null, !o.profile);
+  const meta = metaWire(p, cx, null, !o.profile), hints = photoHints({ when: p + '-when', whenNote: p + '-when-note', place: p + '-place', placeNote: p + '-place-note' });
   let file: File | null = null, url = '', crop: CropControl | null = null, sent: { file: File; id: string } | null = null, sending = false;
 
   function drop(): void {
@@ -509,6 +528,8 @@ function pictureForm(box: HTMLElement, cx: Ctx, o: PictureFormOptions): Block {
     const problem = pictureProblem(f);
     if (problem) { refuse(problem); return; }
     file = f; url = URL.createObjectURL(f); view.hidden = false;
+    /* when and where, from what the camera wrote into the file: only into what is still empty, and the place only as an offer */
+    hints.chosen(f, () => file === f);
     /* a file the browser cannot draw is one the server could not read either */
     if (o.profile) { const c = crop = cropControl(view, { id: p + '-crop', src: url }); c.ready.then((ok) => { if (!ok && file === f) refuse(PICTURE_REFUSAL); }); }
     else {
@@ -543,7 +564,7 @@ function pictureForm(box: HTMLElement, cx: Ctx, o: PictureFormOptions): Block {
       return storyApi.addPicture(Object.assign({ uploadId }, body));
     }).then((pic) => {
       sending = false; u.busy(go, false); prog.hidden = true;
-      drop(); input.value = ''; meta.reset();
+      drop(); input.value = ''; meta.reset(); hints.clear();
       changed(cx, () => { o.saved(pic); }, true);
     }, (e: StoreError) => {
       sending = false; u.busy(go, false); prog.hidden = true;

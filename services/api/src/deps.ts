@@ -7,6 +7,8 @@
  * because they go through `createDeps` as well.
  */
 import type { AdminService } from './core/admin';
+import type { NoticeService } from './core/notices';
+import { createNoticeService } from './core/notices';
 import { createAdminService } from './core/admin';
 import type { ActionService } from './core/actions';
 import { createActionService } from './core/actions';
@@ -43,7 +45,7 @@ import type { DocStore } from './db/documents';
 import { createDocStore } from './db/documents';
 import type { Db } from './db/types';
 import { isDuplicate } from './db/types';
-import type { AuthProvider, BlobStore, IdClaims, IdTokenVerifier, ImageProcessor, KV } from './ports';
+import type { AuthProvider, BlobStore, IdClaims, IdTokenVerifier, ImageProcessor, KV, Mailer } from './ports';
 
 export interface AppConfig {
   /** The one origin the site is served from, e.g. `https://family.example.org` (no trailing slash). */
@@ -87,6 +89,10 @@ export interface BaseDeps {
   log?: Logger;
   /** Replaces the HTTPS fetch of OAuth client metadata documents (tests). Default: oauth/cimd.ts. */
   fetchClientMetadata?: ClientMetadataFetcher;
+  /** Sends the security notices (SES in AWS). Without one, notices are logged as not sent. */
+  mailer?: Mailer;
+  /** How long a request waits for a notice to be handed to the mailer (default 3000 ms). */
+  noticeTimeoutMs?: number;
 }
 
 export interface AppDeps {
@@ -125,6 +131,8 @@ export interface AppDeps {
   admin: AdminService;
   /** The first-sign-in setup and "Is this you?". */
   setup: SetupService;
+  /** Security notices to an account's own address, sent after the change succeeded. Never throws. */
+  notices: NoticeService;
   /** A member's own story: their homes, events and pictures. */
   story: StoryService;
   /** Picture tags by selection: an administrator's applies at once, a member's waits as a suggestion. */
@@ -247,7 +255,16 @@ export function createDeps(base: BaseDeps): AppDeps {
     accounts.delete(sub);
     profiles.forget(sub);
   };
-  const admin = createAdminService({ db, tree, auth, tokens, uploads, blobs: base.blobs, archive: base.archive, now, log, forgetUser });
+  const notices = createNoticeService({
+    site: { siteTitle: base.config.siteTitle, siteOrigin: base.config.siteOrigin },
+    mailer: base.mailer,
+    // the identity provider holds the address an account signs in with; the row is the fallback
+    addressOf: async (sub) => (await auth.getUser(sub).catch(() => null))?.email || (await profiles.get(sub, { fresh: true })).email,
+    now,
+    log,
+    timeoutMs: base.noticeTimeoutMs,
+  });
+  const admin = createAdminService({ db, tree, auth, tokens, uploads, blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
 
   const mode = base.config.selfContributions ?? 'approve-first';
   const setup = createSetupService({ db, kv, docs, tree, profiles, admin, mode, now, log, forgetUser });
@@ -274,6 +291,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     uploads,
     admin,
     setup,
+    notices,
     story,
     tags,
     facts,

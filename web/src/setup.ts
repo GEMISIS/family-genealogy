@@ -9,13 +9,16 @@
      find      it is tied to nobody: name and birth year → at most three candidates → "This is me",
                or "None of these" → a note for the administrators
      waiting   that note is with the administrators (the API gives back what was sent, in any browser)
+     skipped   "Skip for now" on find: a page state only (setup-api.ts `setupSkip`), the record stays closed. A member
+               sees a holding page; an administrator goes to the admin pages (the router sends them there later too)
      settled   the later steps (details, picture, life), drawn by story.ts through `v.setupSteps`
                into the element `SETUP_STEP_BOX`; this module draws the page around them
 
    When the last step is done or skipped the record is opened at the member's own profile. */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
-import { SETUP_STEP_BOX, setupApi } from './setup-api.ts';
+import { SETUP_STEP_BOX, setupApi, setupSkip } from './setup-api.ts';
+import { dateField, dateRead, dateText, dateWire } from './datefield.ts';
 import type { SetupCandidate, SetupIdentityRequest, SetupLaterStep, SetupPersonCard, SetupPersonRequest, SetupRequestDetails, SetupSearch, SetupStatus, SetupStepId, SetupStepStatus, SetupStepsView } from './setup-api.ts';
 import type { FormError } from './ui.ts';
 import type { StoreError } from './types.ts';
@@ -51,6 +54,9 @@ function sentRows(d: SetupRequestDetails | undefined): [string, string][] {
   const rows: [string, string][] = [['Your name', d.name], ['Birth surname', d.birthSurname], ['Born', d.born], ['How you are related', d.relation], ['Your parents', d.parents], ['Husband, wife or partner', d.spouse]];
   return rows.filter((x) => !!x[1]);
 }
+
+/* ---------- date of birth: a year, and a month and a day if the member likes (datefield.ts) ---------- */
+const dobField = dateField, dobRead = dateRead, dobText = dateText, dobWire = dateWire;
 
 /* ---------- the page around every step ---------- */
 function stepList(s: SetupStatus): string {
@@ -119,6 +125,12 @@ function apply(n: number, s: SetupStatus, moved: boolean): void {
 function draw(n: number, s: SetupStatus, moved: boolean): void {
   if (st.user && st.user.setup !== s.state) { st.user = Object.assign({}, st.user, { setup: s.state }); A.drawHeader(); }
   if (over(s)) { finish(); return; }
+  /* "Skip for now" holds only while the account is tied to nobody */
+  if (s.settled || s.identity.mode !== 'find') setupSkip.clear();
+  else if (st.user && setupSkip.has(st.user.sub)) {
+    /* an administrator opening this page on purpose (from their menu) gets the form; the router lands them on the admin pages */
+    if (!st.user.isAdmin) { holdStep(moved); return; }
+  }
   walked = true;
   const box = shell(s), step = laterStep(s);
   if (s.settled && step) later(n, s, step, box);
@@ -214,14 +226,15 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
     '<p>Your account is not linked to anyone in the family tree yet. Give your name and when you were born, and we look for you in the record. You are shown at most three people, and only those who match both.</p>' +
     '<form id="f-find" class="form" novalidate>' + u.formTop() +
     field({ id: 'su-name', label: 'Your full name', required: true, autocomplete: 'name', value: mine.name, hint: 'A first name and a surname, as the family knows you.', attrs: ' maxlength="120"' }) +
-    '<div class="two">' + field({ id: 'su-birthname', label: 'Birth surname, if different', optional: true, autocomplete: 'off', value: mine.birthSurname, hint: 'The surname you were born with.', attrs: ' maxlength="80"' }) +
-    field({ id: 'su-born', label: 'Date of birth, or just the year', required: true, autocomplete: 'off', value: mine.born, hint: 'For example 14 March 1950, or 1950.', attrs: ' maxlength="40"' }) + '</div>' +
+    field({ id: 'su-birthname', label: 'Birth surname, if different', optional: true, autocomplete: 'off', value: mine.birthSurname, hint: 'The surname you were born with.', attrs: ' maxlength="80"' }) +
+    dobField('su-born', 'When you were born', true, mine.born) +
     field({ id: 'su-parent', label: 'The name of one of your parents', optional: true, autocomplete: 'off', value: mine.parentName, hint: 'It helps when two people share a name.', attrs: ' maxlength="120"' }) +
-    '<div class="actions"><button class="btn" type="submit" id="su-find">Look for me</button></div></form>' +
+    '<div class="actions"><button class="btn" type="submit" id="su-find">Look for me</button>' + skipButton() + '</div></form>' +
     '<div id="su-results" class="setup-results" aria-live="polite"></div></section>';
   const form = u.el('f-find', HTMLFormElement), results = u.el('su-results'), go = u.el('su-find', HTMLButtonElement);
+  dobWire('su-born'); wireSkip(n, keep);
   const again = u.$('su-again'); if (again) again.addEventListener('click', () => { keep(); requestStep(n, box, last); focusHead(true); });
-  function keep(): SetupSearch { typed = { name: val('su-name'), birthSurname: val('su-birthname'), born: val('su-born'), parentName: val('su-parent') }; return typed; }
+  function keep(): SetupSearch { typed = { name: val('su-name'), birthSurname: val('su-birthname'), born: dobText(dobRead('su-born')), parentName: val('su-parent') }; return typed; }
   /* the way on when nobody matches: a note for the administrators */
   function noneButton(label: string): string { return '<button type="button" class="btn quiet" id="su-none">' + esc(label) + '</button>'; }
   function wireNone(): void { const b = u.$('su-none'); if (b) b.addEventListener('click', () => { keep(); requestStep(n, box, last); focusHead(true); }); }
@@ -229,7 +242,7 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
     results.innerHTML = (list.length ?
       '<h3 class="h3" id="su-res-h" tabindex="-1">Is one of these you?</h3><ul class="setup-cands">' + list.map((c, i) => '<li>' + personCard(c, '<button type="button" class="btn" data-claim="' + i + '" aria-label="This is me: ' + esc(c.name) + ', ' + esc(born(c)) + '">This is me</button>') + '</li>').join('') + '</ul>' +
       '<div class="actions">' + noneButton('None of these is me') + '</div>' :
-      '<h3 class="h3" id="su-res-h" tabindex="-1">Nobody matches</h3><p>Nobody in the record has that name and that year of birth. Check the spelling and the year, try the surname you were born with, or tell the administrators who you are: they can add you.</p>' +
+      '<h3 class="h3" id="su-res-h" tabindex="-1">Nobody matches</h3><p>Nobody in the record matches that name and year of birth. Check the spelling of your first name and surname and the year, try the surname you were born with, or tell the administrators who you are: they can find your entry or add you.</p>' +
       '<div class="actions">' + noneButton('Tell the administrators who I am') + '</div>') +
       '<p class="note" id="su-left">' + esc(attemptsLine(left)) + '</p>';
     if (left <= 0) go.disabled = true;
@@ -261,7 +274,8 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
     e.preventDefault();
     const f = keep(), errs: FormError[] = [];
     if (f.name.split(/\s+/).filter((w) => w.length > 1).length < 2) errs.push({ id: 'su-name', msg: f.name ? 'Give your full name: a first name and a surname.' : 'Enter your full name.' });
-    if (!/\b\d{4}\b/.test(f.born)) errs.push({ id: 'su-born', msg: f.born ? 'Include the year you were born, with four digits (for example 1950).' : 'Enter your date of birth, or at least the year.' });
+    const y = val('su-born');
+    if (!/^\d{4}$/.test(y)) errs.push({ id: 'su-born', msg: y ? 'Give the year you were born with four digits (for example 1950).' : 'Enter the year you were born.' });
     if (u.showErrors(form, errs)) return;
     const body: SetupSearch = { name: f.name, born: f.born };
     if (f.birthSurname) body.birthSurname = f.birthSurname;
@@ -296,21 +310,26 @@ function requestStep(n: number, box: HTMLElement, last: SetupIdentityRequest | u
     '<form id="f-req" class="form" novalidate>' + u.formTop() +
     field({ id: 'su-r-name', label: 'Your full name', required: true, autocomplete: 'name', value: t.name, attrs: ' maxlength="120"' }) +
     field({ id: 'su-r-relation', label: 'How you are related to the family', required: true, textarea: true, rows: 3, hint: 'For example whose child or grandchild you are, or who you are married to.', attrs: ' maxlength="1000"' }) +
-    '<div class="two">' + field({ id: 'su-r-birthname', label: 'Birth surname, if different', optional: true, autocomplete: 'off', value: t.birthSurname, attrs: ' maxlength="80"' }) +
-    field({ id: 'su-r-born', label: 'Date or year of birth', optional: true, autocomplete: 'off', value: t.born, attrs: ' maxlength="40"' }) + '</div>' +
+    field({ id: 'su-r-birthname', label: 'Birth surname, if different', optional: true, autocomplete: 'off', value: t.birthSurname, attrs: ' maxlength="80"' }) +
+    dobField('su-r-born', 'When you were born', false, t.born) +
     field({ id: 'su-r-parents', label: 'Your parents’ names', optional: true, autocomplete: 'off', value: t.parentName, attrs: ' maxlength="300"' }) +
     field({ id: 'su-r-spouse', label: 'Your husband’s, wife’s or partner’s name', optional: true, autocomplete: 'off', attrs: ' maxlength="200"' }) +
-    '<div class="actions"><button class="btn" type="submit" id="su-send">Send to the administrators</button><button class="btn quiet" type="button" id="su-back">Back to the search</button></div></form></section>';
+    '<div class="actions"><button class="btn" type="submit" id="su-send">Send to the administrators</button><button class="btn quiet" type="button" id="su-back">Back to the search</button>' + skipButton() + '</div></form></section>';
   const form = u.el('f-req', HTMLFormElement);
-  u.el('su-back').addEventListener('click', () => { findStep(n, box, last); focusHead(true); });
+  /* what is typed here is kept too, for "Back to the search" and for coming back after "Skip for now" */
+  const keep = (): void => { typed = { name: val('su-r-name'), birthSurname: val('su-r-birthname'), born: dobText(dobRead('su-r-born')), parentName: val('su-r-parents') }; };
+  dobWire('su-r-born'); wireSkip(n, keep);
+  u.el('su-back').addEventListener('click', () => { keep(); findStep(n, box, last); focusHead(true); });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const body: SetupPersonRequest = { name: val('su-r-name'), relation: val('su-r-relation') }, errs: FormError[] = [];
     if (body.name.length < 3) errs.push({ id: 'su-r-name', msg: 'Enter your full name.' });
     else if (/[<>]/.test(body.name + val('su-r-birthname'))) errs.push({ id: 'su-r-name', msg: 'A name cannot contain < or >.' });
     if (body.relation.length < 3) errs.push({ id: 'su-r-relation', msg: 'Say how you are related to the family: whose child you are, or who you are married to.' });
+    const dob = dobRead('su-r-born');
+    if ((dob.year || dob.month) && !/^\d{4}$/.test(dob.year)) errs.push({ id: 'su-r-born', msg: dob.year ? 'Give the year you were born with four digits (for example 1950).' : 'Add the year you were born, or leave the month empty.' });
     if (u.showErrors(form, errs)) return;
-    const more: [keyof SetupPersonRequest, string][] = [['birthSurname', val('su-r-birthname')], ['born', val('su-r-born')], ['parents', val('su-r-parents')], ['spouse', val('su-r-spouse')]];
+    const more: [keyof SetupPersonRequest, string][] = [['birthSurname', val('su-r-birthname')], ['born', dob.year ? dobText(dob) : ''], ['parents', val('su-r-parents')], ['spouse', val('su-r-spouse')]];
     more.forEach(([k, x]) => { if (x) body[k] = x; });
     const btn = u.el('su-send'); u.busy(btn, true, 'Sending…');
     setupApi.request(body).then((s) => {
@@ -323,6 +342,30 @@ function requestStep(n: number, box: HTMLElement, last: SetupIdentityRequest | u
       failed(form, err);
     });
   });
+}
+
+/* ---------- identity: "Skip for now" ---------- */
+function skipButton(): string { return '<button class="btn quiet" type="button" id="su-skip-who">Skip for now</button>'; }
+/* `keep` saves what was typed, for when the member comes back to the form */
+function wireSkip(n: number, keep: () => void): void {
+  u.el('su-skip-who').addEventListener('click', () => {
+    const me = st.user;
+    if (!me || !A.current(n)) return;
+    keep(); setupSkip.set(me.sub);
+    if (me.isAdmin) location.assign('#admin'); else holdStep(true);
+  });
+}
+/* A member who skipped: signed in, nothing of the record shown, and nothing asked of the API. */
+function holdStep(moved: boolean): void {
+  const me = st.user;
+  u.show('<div class="wrap narrow setup"><section class="panel setup-hold" aria-labelledby="su-h"><h1 id="su-h" class="setup-q" tabindex="-1">You are signed in</h1>' +
+    '<p>The family record opens once your account is linked to your place in the family tree.</p>' +
+    '<p>An administrator can do that for you: ask the person who invited you. Or look for yourself in the tree whenever you are ready.</p>' +
+    '<p class="note">Signed in as <b>' + esc(me ? me.email : '') + '</b>.</p>' +
+    '<div class="actions"><button type="button" class="btn" id="su-hold-find">Find myself now</button><button type="button" class="btn quiet" id="su-hold-out">Sign out</button></div></section></div>');
+  u.el('su-hold-find').addEventListener('click', () => { setupSkip.clear(); A.route(); });
+  u.el('su-hold-out').addEventListener('click', () => { A.signOut(); });
+  focusHead(moved);
 }
 
 /* ---------- identity: waiting for an administrator ---------- */

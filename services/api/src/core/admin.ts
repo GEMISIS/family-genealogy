@@ -32,6 +32,7 @@ import { JourneyError, journeyContext, validateJourney } from './journeys';
 import { validatePatch } from './overlays';
 import { PatchError, applyOps } from './patch';
 import { iso } from './profile';
+import type { NoticeService } from './notices';
 import type { TreeService } from './snapshot';
 import { patchContext } from './suggestions';
 import type { TokenService } from './tokens';
@@ -136,6 +137,8 @@ export interface AdminDeps {
   now: () => number;
   log?: (event: string, fields?: Record<string, unknown>) => void;
   forgetUser(sub: string): void;
+  /** Tells an account holder when their account was disabled, enabled again or removed. */
+  notices?: NoticeService;
 }
 
 const UNDOABLE = new Set(['person', 'source', 'parent_link', 'partnership', 'journey']);
@@ -819,6 +822,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
         // hiding an account is disabling it: instant, and undone by enabling it again
         if (id === admin.sub) return refuse(400, 'cannot_change_self', 'You cannot disable your own account.');
         if (!(await db.query('SELECT 1 FROM fh.account WHERE id = $1', [id])).length) return notFound('account');
+        // whether this changes anything, for the notice: none when it was disabled (or enabled) already
+        const was = await deps.auth.getUser(id).catch(() => null);
         // The row first, so open sessions end even if the provider call fails half-way. An unlinked
         // account has no status to change (it has no person): its tokens are made stale instead, and
         // the identity provider, which is disabled next, refuses to renew them.
@@ -828,6 +833,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
         else await db.execute("UPDATE fh.account SET status = 'active', updated_at = $2 WHERE id = $1 AND status = 'disabled'", [id, at]);
         deps.forgetUser(id);
         await writeAudit(db, nowMs, admin, { action: hidden ? 'account-disabled' : 'account-enabled', kind: 'account', target: id, reason: reason ?? '' });
+        if (was && was.enabled === hidden) await deps.notices?.send(was.email || (await deps.notices.addressOf(id)), { kind: hidden ? 'account-disabled' : 'account-enabled' });
         return { kind, id, hidden };
       }
       await write(() =>
@@ -880,6 +886,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
       if (kind === 'account') {
         if (id === admin.sub) return refuse(400, 'cannot_change_self', 'You cannot remove your own account.');
         if (!(await db.query('SELECT 1 FROM fh.account WHERE id = $1', [id])).length) return notFound('account');
+        // the address the notice goes to, read while the identity still exists
+        const address = (await deps.notices?.addressOf(id)) ?? null;
         // sessions and agent tokens end first, then the identity, then the row; the person row stays
         await db.execute("UPDATE fh.account SET status = CASE WHEN person_id IS NULL THEN status ELSE 'disabled' END, valid_after = $3, updated_at = $2 WHERE id = $1", [id, at, Math.floor(nowMs / 1000) + 1]);
         await deps.auth.setDisabled(id, true).catch(() => undefined);
@@ -891,6 +899,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
         });
         deps.forgetUser(id);
         deps.log?.('admin_removed', { kind, by: admin.sub });
+        await deps.notices?.send(address, { kind: 'account-removed' });
         return { kind, id, versions: 0, detail };
       }
 

@@ -39,7 +39,7 @@ jobs:
 
       - name: tool and script tests, and a build of the sample family
         run: |
-          npx tsx --test tools/*.test.ts scripts/*.test.ts scripts/lib/*.test.ts
+          npx tsx --test tools/*.test.ts scripts/*.test.ts scripts/lib/*.test.ts infra/lib/*.test.ts web/src/*.test.ts
           npx tsx tools/build.ts --workspace sample
 
       - name: web build (esbuild, web/src -> web/dist)

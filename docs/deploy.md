@@ -115,6 +115,15 @@ permissions (`--require-approval broadening`). The first deploy takes 10-20 minu
 CloudFront distribution and the DNS-validated certificate. Outputs are saved to
 `infra/cdk-outputs.json` (git-ignored); the scripts read the live stack outputs themselves.
 
+**The link preview.** Pasting the site's address into iMessage, WhatsApp or Slack shows a card with the
+family name and a line saying it is a private record. The deploy makes it from `infra/config.json`:
+`scripts/share-card.ts` draws `web/dist/share-card.png` (1200×630: the oak picture darkened, the
+`siteShortName`, or the `siteTitle` without one, in a serif face), and the stack fills the title and
+the Open Graph tags into the `index.html` it uploads, pointing at `/dist/share-card.png`. It shows
+only the name and generic words, nothing from behind the sign-in. Chat apps keep a card for a while;
+to see a change at once, paste the address with `?v=2` on the end. Without the image (an offline
+synth) the tags that need it are left out.
+
 What the stack creates for the data: an Aurora DSQL cluster for the tree, accounts, invites and
 suggestions (empty after the deploy); a DynamoDB table for things that expire (tokens, OAuth codes,
 rate counters, sign-ins waiting for their second factor); a data bucket (pictures, uploads, database
@@ -139,7 +148,7 @@ node -e 'const t=require("./cdk.out/FamilyHistoryStack.template.json");console.l
 
 **Deploying over a site that is already in use.** Self sign-up is switched off in the user pool and
 its two Lambda triggers are removed; nobody's account or password is touched, and people who are
-signed in stay signed in until their session runs out (at most 30 days). The database is new and
+signed in stay signed in until their session runs out (at most a year). The database is new and
 empty, so do steps 5 and 6 straight after this deploy: until then the site cannot show the tree.
 
 Later deploys are the same command. Run step 5 again after any deploy that adds a migration. The
@@ -429,6 +438,14 @@ that is also the second factor, so someone who signs in with emailed codes (alon
 cannot use "Forgot your password?" on their own. An admin resets their two-factor sign-in first;
 they then reset the password and set two-factor up again. With an authenticator app only, password
 reset by email works as before.
+
+**Security notices.** The API emails an account holder when their password was reset, their second
+step was set up or reset, their admin rights changed, or their account was disabled, enabled or
+removed. It sends them itself through SES (`ses:SendEmail`, from `emailFrom` on the stack's domain
+identity only), whether or not `emailViaSes` is on. Until SES production access is granted (step 2
+above), only notices to addresses on the site's own domain arrive; the rest are refused by SES, and
+each refusal is one `notice_failed` line in the api function's log. The change itself always goes
+through. Nothing needs switching on once access is granted.
 
 ## Alerts
 

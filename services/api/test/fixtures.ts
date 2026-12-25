@@ -24,6 +24,8 @@ import type { MemoryAuthOptions } from '../src/memory/auth';
 import { MemoryAuthProvider } from '../src/memory/auth';
 import { MemoryBlobStore } from '../src/memory/blobs';
 import { MemoryKV } from '../src/memory/kv';
+import { MemoryMailer } from '../src/memory/mail';
+import type { MailMessage, Mailer } from '../src/ports';
 import type { App } from '../src/router';
 import { createApp } from '../src/router';
 
@@ -267,6 +269,8 @@ export interface TestApp {
   now(): number;
   advance(ms: number): void;
   log: { event: string; fields?: Record<string, unknown> }[];
+  /** Every email the API itself sent (security notices), oldest first. Empty when `makeApp` was given its own mailer. */
+  outbox: MailMessage[];
 }
 
 /**
@@ -322,7 +326,7 @@ export async function closeDatabases(): Promise<void> {
 }
 
 /** `extras`: also publish service by war, places to see and the saved-copy list (a current data build). */
-export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review' } = {}): TestApp {
+export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review'; mailer?: Mailer; noticeTimeoutMs?: number } = {}): TestApp {
   let clock = START;
   const now = () => clock;
   const given = opts.raw ?? fixtureRaw();
@@ -359,6 +363,7 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
     return user;
   };
   const log: TestApp['log'] = [];
+  const mailer = new MemoryMailer();
   const inner = createApp({
     config: { siteOrigin: ORIGIN, extraOrigins: [], siteTitle: 'Test family', secureCookies: true, selfContributions: opts.selfContributions },
     // the real image processing (sharp), run in this process against the in-memory bucket
@@ -371,6 +376,8 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
     archive: opts.archive === false ? undefined : archive,
     now,
     log: (event, fields) => log.push({ event, fields }),
+    mailer: opts.mailer ?? mailer,
+    noticeTimeoutMs: opts.noticeTimeoutMs,
     // tests look at what they just wrote: no trusting a loaded tree for a while
     treeRevalidateMs: 0,
   });
@@ -381,7 +388,7 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
       return inner.handle(req);
     },
   };
-  return { app, kv, db, auth, blobs, archive, now, advance: (ms) => (clock += ms), log };
+  return { app, kv, db, auth, blobs, archive, now, advance: (ms) => (clock += ms), log, outbox: mailer.sent };
 }
 
 /**

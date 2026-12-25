@@ -385,3 +385,24 @@ export class ImageError extends Error {
 export interface ImageProcessor {
   process(job: ImageJob): Promise<ImageResult>;
 }
+
+// ---------------------------------------------------------------------------------------------
+// email the API sends itself (security notices)
+// ---------------------------------------------------------------------------------------------
+
+/** One email: a single recipient, an HTML body and its plain-text alternative. */
+export interface MailMessage {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}
+
+/**
+ * Sends email from the site's own address. `aws/mail.ts` sends through Amazon SES; `memory/mail.ts`
+ * keeps what was sent (tests) or prints a line about it (local server). May throw: callers that must
+ * not fail because of email (core/notices.ts) catch it themselves.
+ */
+export interface Mailer {
+  send(message: MailMessage): Promise<void>;
+}

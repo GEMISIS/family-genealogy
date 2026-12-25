@@ -49,7 +49,7 @@ function clean(outdir: string): void {
   const rel = path.relative(outdir, WEB);
   if (rel === '' || !rel.startsWith('..')) throw new Error(`buildWeb: will not empty ${outdir}: it contains the app's own folder`);
   if (!existsSync(outdir)) return;
-  const foreign = readdirSync(outdir, { recursive: true, encoding: 'utf8' }).filter((f) => !/(^|[\\/])(chunks|\.DS_Store)$|\.js$|\.js\.map$|\.css$|\.css\.map$/.test(f));
+  const foreign = readdirSync(outdir, { recursive: true, encoding: 'utf8' }).filter((f) => !/(^|[\\/])(chunks|\.DS_Store|share-card\.png)$|\.js$|\.js\.map$|\.css$|\.css\.map$/.test(f));
   if (foreign.length) throw new Error(`buildWeb: will not empty ${outdir}: it holds files that are not bundles (${foreign.slice(0, 3).join(', ')})`);
   rmSync(outdir, { recursive: true, force: true });
 }

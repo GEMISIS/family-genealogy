@@ -4,6 +4,7 @@ import { CognitoAuthProvider, CognitoIdTokenVerifier } from './cognito';
 import { DsqlDb } from '../db/pg';
 import { requireEnv } from './env';
 import { LambdaImageProcessor } from './images';
+import { SesMailer } from './mail';
 import { DynamoKV } from './dynamo';
 import { S3BlobStore } from './s3';
 
@@ -51,6 +52,9 @@ export function awsBaseDeps(env: NodeJS.ProcessEnv = process.env): BaseDeps {
     blobs: new S3BlobStore(requireEnv(env, 'DATA_BUCKET')),
     // optional so a stack deployed before the archive grant existed keeps working (copies then answer 404)
     archive: env.ARCHIVE_BUCKET ? new S3BlobStore(env.ARCHIVE_BUCKET) : undefined,
+    // security notices go out through SES from the stack's verified domain; without EMAIL_FROM (a stack
+    // deployed before this existed) they are logged as not sent
+    mailer: env.EMAIL_FROM ? new SesMailer(env.EMAIL_FROM, { configurationSet: env.EMAIL_CONFIGURATION_SET || undefined }) : undefined,
     log: jsonLog,
   };
 }

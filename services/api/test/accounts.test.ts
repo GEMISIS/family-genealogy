@@ -4,10 +4,11 @@
  * setup with "Is this you?".
  */
 import { describe, expect, it } from 'vitest';
-import { nameScore } from '../src/core/setup';
+import { nameScore, strictName } from '../src/core/setup';
 import { totpNow } from '../src/core/totp';
 import type { Reply, TestApp } from './fixtures';
-import { ADMIN_EMAIL, Client, PASSWORD, goodSources, inviteFor, makeApp, secondFactor, signIn, signInAdmin, signUpRelative } from './fixtures';
+import { ADMIN_EMAIL, Client, PASSWORD, fixtureRaw, goodSources, inviteFor, makeApp, secondFactor, signIn, signInAdmin, signUpRelative } from './fixtures';
+import type { Person } from '../src/core/types';
 
 const TEMP = 'Temp-Pass-1234';
 const hasSession = (r: Reply) => r.setCookies.some((s) => /^fh_(id|rt)=[^;]/.test(s));
@@ -442,5 +443,120 @@ describe('"Is this you?"', () => {
     expect(zoe).toMatchObject({ name: 'Zoe Quince', parents: ['lee', 'uma'], living: 1 });
     expect((await c.get('/api/setup')).body).toMatchObject({ state: 'details', identity: { mode: 'settled' } });
     expect((await admin.get('/api/admin/changes?table=person&row=zoe-quince')).body.changes[0]).toMatchObject({ action: 'create', canUndo: true });
+  });
+});
+
+/* Most living people have no birth year on record: a family of namesakes to find them by name, and to keep
+   administrators from adding someone a second time. */
+function quillApp() {
+  const raw = fixtureRaw();
+  const q = (id: string, name: string, extra: Partial<Person> = {}): Person => ({ id, name, sex: 'M', side: 'p', group: 'alder', status: 'confirmed', years: '', rel: '', gen: null, parents: [], spouses: [], src: [], ...extra });
+  raw.people.push(
+    q('gil-a', 'Gil Quill', { living: 1 }),
+    q('gil-b', 'Gil Oren Quill', { living: 1 }),
+    q('gil-c', 'Gil Quill', { living: 1, born: { d: '1980' } }),
+    q('gil-d', 'Gil Quill', { living: 1, born: { d: '1990' } }),
+    q('gil-e', 'Gil Quill', { died: { d: '2001' }, parents: ['nil'] }),
+    q('gil-f', 'Gil Quill', { living: 1, minor: 1, parents: ['nil'] }),
+    q('gil-g', 'Gidwin Quill', { living: 1, aka: ['Gil Quill'], parents: ['hal'] }),
+    q('gil-h', 'Bo Gil Quill', { living: 1 }),
+    q('gil-i', 'Gil Quill', { living: 1, parents: ['nil'] }),
+    q('gil-j', 'Gil Quill', { living: 1 }),
+  );
+  return makeApp({ raw });
+}
+type Card = { name: string; birthYear: number | null; parents: string[] };
+type Likely = { personId: string; name: string; born: number | null; living: boolean; minor: boolean; hasAccount: boolean; match: string; parents: string[] };
+
+describe('finding yourself when your birth year is not on record', () => {
+  it('matches a name strictly: the surname and the first or a known name, never a middle name alone', () => {
+    expect(strictName({ name: 'Gil Quill' }, { name: 'Gil Oren Quill' })).toBe(true);
+    expect(strictName({ name: 'gil  QUILL' }, { name: 'Gíl Quill Jr' })).toBe(true);
+    expect(strictName({ name: 'Oren Quill' }, { name: 'Gil Oren Quill' })).toBe(false);
+    expect(strictName({ name: 'Gil Quill' }, { name: 'Gidwin Quill', aka: ['Gil'] })).toBe(true);
+    expect(strictName({ name: 'Gil Quil' }, { name: 'Gil Quill' })).toBe(false);
+    expect(strictName({ name: 'Gil Novak', birthSurname: 'Quill' }, { name: 'Gil Quill' })).toBe(true);
+    expect(strictName({ name: 'Quill' }, { name: 'Gil Quill' })).toBe(false);
+  });
+
+  it('offers living adults with no birth year on a name match, after name-and-year matches, three at most', async () => {
+    const t = quillApp();
+    await signUpRelative(t, await inviteFor(t, 'gil-i'), 'taken@family.test');
+    t.auth.adminCreateUser({ email: 'gil@family.test', temporaryPassword: TEMP });
+    const { c } = await firstSignIn(t, 'gil@family.test');
+    const search = async (body: Record<string, unknown>): Promise<Card[]> => (await c.post('/api/setup/identity/search', body)).body.candidates;
+    // the one born in that year first, then name-only matches (in record order); the cap holds
+    const both = await search({ name: 'Gil Quill', born: '1980' });
+    expect(both).toEqual([{ ref: expect.any(String), name: 'Gil Quill', birthYear: 1980, parents: [] }, expect.objectContaining({ name: 'Gil Quill', birthYear: null, parents: [] }), expect.objectContaining({ name: 'Gil Oren Quill', birthYear: null })]);
+    expect(Object.keys(both[1]).sort()).toEqual(['birthYear', 'name', 'parents', 'ref']);
+    // a parent who matches ranks a name-only match first among them
+    expect((await search({ name: 'Gil Quill', born: '1980', parentName: 'Hal Fenn' })).map((x) => x.name)).toEqual(['Gil Quill', 'Gidwin Quill', 'Gil Quill']);
+    // a year that contradicts the one on record still excludes: only those with no year are left
+    const other = await search({ name: 'Gil Quill', born: '4 May 1985' });
+    expect(other).toHaveLength(3);
+    expect(other.every((x) => x.birthYear === null)).toBe(true);
+    // the one with an account, the one who died, the child (all children of Nil Stone) and the middle-name match are never offered,
+    // even when the parent's name would put them first
+    const nil = await search({ name: 'Gil Quill', born: '1985', parentName: 'Nil' });
+    expect(nil.some((x) => x.parents.includes('Nil Stone'))).toBe(false);
+    expect(nil.some((x) => x.name === 'Bo Gil Quill')).toBe(false);
+    expect(nil).toHaveLength(3);
+    // a middle name alone finds nobody without a year
+    expect(await search({ name: 'Oren Quill', born: '1985' })).toEqual([]);
+  });
+});
+
+describe('approving a request to be added when the person is already in the record', () => {
+  async function requested(t: ReturnType<typeof makeApp>, email: string) {
+    t.auth.adminCreateUser({ email, temporaryPassword: TEMP });
+    const { c } = await firstSignIn(t, email);
+    await c.post('/api/setup/identity/request', { name: 'Gil Quill', born: '1985', parents: 'Hal Fenn', relation: 'Grandson of Hal Fenn.' });
+    return { c, sub: (await c.get('/api/me')).body.user.sub as string };
+  }
+  const people = async (t: ReturnType<typeof makeApp>) => Number((await t.db.query<{ n: number }>('SELECT count(*)::int AS n FROM fh.person'))[0].n);
+
+  it('shows the administrators the likely entries, and linking one makes no new person', async () => {
+    const t = quillApp();
+    const admin = await signInAdmin(t);
+    await signUpRelative(t, await inviteFor(t, 'gil-i'), 'taken@family.test');
+    const { c, sub } = await requested(t, 'gil@family.test');
+    const req = (await admin.get('/api/admin/identity')).body.requests.find((r: { sub: string }) => r.sub === sub);
+    const cands: Likely[] = req.candidates;
+    // living or not, children too, with or without an account; the one whose parent matches first; never a middle name alone
+    expect(cands[0]).toMatchObject({ personId: 'gil-g', name: 'Gidwin Quill', match: 'name', parents: ['Hal Fenn'], hasAccount: false, living: true });
+    expect(cands.map((x) => x.personId).sort()).toEqual(['gil-a', 'gil-b', 'gil-c', 'gil-d', 'gil-e', 'gil-f', 'gil-g', 'gil-i', 'gil-j']);
+    expect(cands.find((x) => x.personId === 'gil-i')).toMatchObject({ hasAccount: true });
+    expect(cands.find((x) => x.personId === 'gil-e')).toMatchObject({ living: false, died: 2001 });
+    expect(cands.find((x) => x.personId === 'gil-f')).toMatchObject({ minor: true });
+    expect(cands.find((x) => x.personId === 'gil-c')).toMatchObject({ born: 1980, match: 'name-other-year' });
+    expect(cands.slice(-2).map((x) => x.match)).toEqual(['name-other-year', 'name-other-year']);
+    // linking goes the existing way: the account is tied to that entry and nobody is added
+    const before = await people(t);
+    expect((await admin.post(`/api/admin/identity/requests/${req.id}/decision`, { decision: 'approve', existingPersonId: 'gil-g' })).body).toMatchObject({ status: 'approved', sub, personId: 'gil-g' });
+    expect(await people(t)).toBe(before);
+    expect(await account(t, 'gil@family.test')).toMatchObject({ person_id: 'gil-g' });
+    expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'confirm', person: { name: 'Gidwin Quill' } });
+  });
+
+  it('will not make a second person of the same name unless the page says so', async () => {
+    const t = quillApp();
+    const admin = await signInAdmin(t);
+    const { sub } = await requested(t, 'gil@family.test');
+    const req = (await admin.get('/api/admin/identity')).body.requests.find((r: { sub: string }) => r.sub === sub);
+    const before = await people(t);
+    const refused = await admin.post(`/api/admin/identity/requests/${req.id}/decision`, { decision: 'approve', person: { name: 'gil  quill' } });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ error: 'namesake_exists', message: expect.stringContaining('There is already a Gil Quill in the record') });
+    expect(refused.body.candidates.length).toBeGreaterThan(0);
+    expect(refused.body.candidates.length).toBeLessThanOrEqual(10);
+    expect(refused.body.candidates[0]).toMatchObject({ name: 'Gil Quill' });
+    expect(await people(t)).toBe(before);
+    expect((await t.db.query<{ status: string }>('SELECT status FROM fh.identity_request WHERE id = $1', [req.id]))[0].status).toBe('pending');
+    // only an explicit true will do
+    expect((await admin.post(`/api/admin/identity/requests/${req.id}/decision`, { decision: 'approve', person: { name: 'Gil Quill' }, allowDuplicate: 'yes' })).body.error).toBe('namesake_exists');
+    const made = (await admin.post(`/api/admin/identity/requests/${req.id}/decision`, { decision: 'approve', person: { name: 'Gil Quill' }, allowDuplicate: true })).body;
+    expect(made).toMatchObject({ status: 'approved', sub, personId: expect.stringMatching(/^gil-quill/) });
+    expect(await people(t)).toBe(before + 1);
+    expect(await account(t, 'gil@family.test')).toMatchObject({ person_id: made.personId });
   });
 });

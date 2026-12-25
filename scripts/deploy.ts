@@ -70,6 +70,8 @@ async function main(): Promise<void> {
   // the browser app: web/src -> web/dist
   if (!existsSync(join(REPO_ROOT, 'web', 'build.ts'))) die('web/build.ts is missing; the browser app cannot be built');
   runTs(join('web', 'build.ts'));
+  // the link-preview image, made from infra/config.json; after the web build, which empties web/dist
+  runTs(join('scripts', 'share-card.ts'));
 
   // --- diff + confirm + deploy ---------------------------------------------------------------------
   run('npx', ['cdk', 'diff', STACK_NAME, '--profile', config.awsProfile, '--no-notices'], INFRA, env);

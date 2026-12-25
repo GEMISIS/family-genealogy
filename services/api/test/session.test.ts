@@ -26,7 +26,7 @@ describe('cookies', () => {
   });
 
   it('builds the refresh cookie exactly as specified, scoped to /api/auth', () => {
-    expect(refreshCookie('r3fr3sh', true)).toBe('fh_rt=r3fr3sh; HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=2592000');
+    expect(refreshCookie('r3fr3sh', true)).toBe('fh_rt=r3fr3sh; HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=31536000');
   });
 
   it('drops Secure only when told to (local http)', () => {

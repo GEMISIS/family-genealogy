@@ -103,12 +103,27 @@ export interface IdentityRequestDetails {
   relation?: string;
 }
 
+/** An entry already in the record that a request may be about (core/setup.ts `LikelyPerson`). */
+export interface IdentityCandidate {
+  personId: string;
+  name: string;
+  born: number | null;
+  died: number | null;
+  living: boolean;
+  minor: boolean;
+  parents: string[];
+  hasAccount: boolean;
+  match: 'name-and-year' | 'name' | 'name-other-year';
+}
+
 export interface IdentityRequest {
   id: string;
   sub: string;
   email: string;
   details: IdentityRequestDetails | null;
   created: string | null;
+  /** Likely existing entries, closest first, at most ten. */
+  candidates?: IdentityCandidate[];
 }
 
 export interface IdentityQueue {
@@ -128,7 +143,7 @@ export interface NewPersonInput {
 
 export type IdentityDecision =
   | { decision: 'approve'; existingPersonId: string }
-  | { decision: 'approve'; person: NewPersonInput; parents?: string[] }
+  | { decision: 'approve'; person: NewPersonInput; parents?: string[]; allowDuplicate?: true }
   | { decision: 'decline'; note?: string };
 
 export interface IdentityDecided {

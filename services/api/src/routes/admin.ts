@@ -196,7 +196,8 @@ export const adminRoutes: Route[] = [
       if (admins.length <= 1 && admins.some((u) => u.sub === params.sub)) return error(409, 'last_admin', 'This is the only administrator. Make someone else an administrator first.');
     }
     if (params.sub === user.sub) return error(400, 'cannot_change_self', 'You cannot change your own admin rights.');
-    if (!(await deps.auth.getUser(params.sub))) return error(404, 'not_found');
+    const target = await deps.auth.getUser(params.sub);
+    if (!target) return error(404, 'not_found');
     try {
       await deps.auth.setAdmin(params.sub, body.isAdmin);
     } catch (e) {
@@ -208,6 +209,8 @@ export const adminRoutes: Route[] = [
     deps.forgetUser(params.sub);
     await writeAudit(deps.db, deps.now(), user, { action: 'role-changed', target: params.sub, reason: '', detail: { admin: body.isAdmin } });
     deps.log('admin_changed', { target: params.sub, isAdmin: body.isAdmin, by: user.sub });
+    // the account holder hears of it, when it was a change
+    if (target.isAdmin !== body.isAdmin) await deps.notices.send(target.email, { kind: body.isAdmin ? 'admin-granted' : 'admin-removed' });
     return json(200, { ok: true });
   }),
 
@@ -272,7 +275,8 @@ export const adminRoutes: Route[] = [
   adminOnly('POST', '/api/admin/users/:sub/mfa-reset', async ({ params, user, deps }) => {
     if (!isSub(params.sub)) return error(404, 'not_found');
     if (params.sub === user.sub) return error(400, 'cannot_change_self', 'You cannot reset your own two-factor sign-in. Ask another admin.');
-    if (!(await deps.auth.getUser(params.sub))) return error(404, 'not_found');
+    const target = await deps.auth.getUser(params.sub);
+    if (!target) return error(404, 'not_found');
     try {
       await deps.auth.resetMfa(params.sub);
     } catch (e) {
@@ -285,6 +289,8 @@ export const adminRoutes: Route[] = [
     deps.forgetUser(params.sub);
     await writeAudit(deps.db, nowMs, user, { action: 'two-factor-reset', target: params.sub, reason: '' });
     deps.log('mfa_reset', { target: params.sub, by: user.sub });
+    // until they enrol again the password alone opens enrolment: the holder must know at once
+    await deps.notices.send(target.email, { kind: 'second-step-reset' });
     return json(200, { ok: true });
   }),
 

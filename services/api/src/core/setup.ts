@@ -11,16 +11,21 @@
  *      shown that person's name, birth year and parents' names, and asked. Yes settles it. No
  *      removes the link and tells the administrators; the member goes on as unlinked.
  *  (b) An unlinked account types its own name and birth date. The server looks for people whose
- *      name is the same or close AND whose birth year is the same, and shows at most three, each
- *      as name, birth year and parents' names only. It is never a list to browse: both a name and a
- *      year are needed, attempts are limited per account per day, and each is logged. Saying yes
+ *      name is the same or close AND whose birth year is the same, and, since most living people
+ *      have no birth year on record, also for living people with no birth year whose name matches
+ *      strictly (`strictName`: the same surname and the same first or known name; a typed year cannot
+ *      contradict a year that is not on record). It shows at most three, name-and-year matches
+ *      first, each as name, birth year and parents' names only. It is never a list to browse: both a
+ *      name and a year are needed, attempts are limited per account per day, and each is logged. Saying yes
  *      links the account as `self-confirmed`: the member can use the site at once, administrators
  *      are told and can confirm or undo it, and the member's branch opens for others' research
  *      only once an administrator has confirmed the link. A person who already has an account
  *      cannot be claimed, and the answer does not say whose account it is.
  *  (c) Nobody matches: the member says who they are and how they are related, which becomes a
- *      request for the administrators (approve: a person row is made and linked; decline: with a
- *      note). The member waits, still without family data.
+ *      request for the administrators. The administrators are shown the likely existing entries for
+ *      it (`likelyPeople`) and approve by linking one of them, or by making a person row (refused as
+ *      `namesake_exists` while someone of the same full name is in the record, unless the page says
+ *      `allowDuplicate`), or decline with a note. The member waits, still without family data.
  */
 import { randomBytes } from 'node:crypto';
 import type { DocStore } from '../db/documents';
@@ -43,14 +48,16 @@ export class SetupError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** More fields for the answer's body, beside `error` and `message`. */
+    readonly extra?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'SetupError';
   }
 }
 
-const refuse = (status: number, code: string, message: string): never => {
-  throw new SetupError(status, code, message);
+const refuse = (status: number, code: string, message: string, extra?: Record<string, unknown>): never => {
+  throw new SetupError(status, code, message, extra);
 };
 
 /** All that is shown of a person before identity is settled. */
@@ -63,6 +70,21 @@ export interface PersonCard {
 export interface Candidate extends PersonCard {
   /** An opaque handle for `claim`, good for a quarter of an hour and for this account only. Never a person id. */
   ref: string;
+}
+
+/** For administrators: an entry already in the record that a request to be added may be about. */
+export interface LikelyPerson {
+  personId: string;
+  name: string;
+  born: number | null;
+  died: number | null;
+  living: boolean;
+  minor: boolean;
+  parents: string[];
+  hasAccount: boolean;
+  /** `name-and-year`: the name fits and the birth year is the one they gave; `name`: the name matches and no
+   *  year contradicts it (none on record, or none given); `name-other-year`: the name matches, the years differ. */
+  match: 'name-and-year' | 'name' | 'name-other-year';
 }
 
 export interface IdentityRequestView {
@@ -126,6 +148,8 @@ export interface SetupService {
 
 export const FIND_ATTEMPTS_PER_DAY = 6;
 export const MAX_CANDIDATES = 3;
+/** How many likely existing entries an administrator is shown for a request. */
+export const MAX_ADMIN_CANDIDATES = 10;
 const CANDIDATE_TTL_SECONDS = 900;
 
 /** Edit distance of at most one (a typo, a missing letter), for names of four letters or more. */
@@ -139,6 +163,79 @@ function near(a: string, b: string): boolean {
 }
 
 const words = (s: string): string[] => squash(fold(s)).split(' ').filter((w) => w.length > 1);
+const SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv']);
+const nameWords = (s: string): string[] => words(s).filter((w) => !SUFFIXES.has(w));
+/** A name folded for comparing whole names: case, accents, punctuation and spacing do not count. */
+export const fullName = (s: string): string => squash(fold(s));
+
+/**
+ * The strict match used when no birth year backs it up: a typed surname (the last word of the name, or the
+ * birth surname) is exactly the surname of one of the person's names (their name or an "also known as"),
+ * and the typed first name is exactly the first given name of one of them, or a one-word known name. So
+ * "Gil Quill" matches "Gil Oren Quill" and one known as "Gil", but a middle name alone ("Oren Quill") does
+ * not, and nor does a typo. Accents, case and Jr/Sr do not count.
+ */
+export function strictName(typed: { name: string; birthSurname?: string }, person: { name: string; aka?: string[] }): boolean {
+  const given = nameWords(typed.name);
+  if (given.length < 2) return false;
+  const typedSurnames = [given[given.length - 1], ...nameWords(typed.birthSurname ?? '').slice(-1)];
+  const firsts = new Set<string>(), surnames = new Set<string>();
+  for (const n of [person.name, ...(person.aka ?? [])]) {
+    const w = typeof n === 'string' ? nameWords(n) : [];
+    if (!w.length) continue;
+    firsts.add(w[0]);
+    if (w.length > 1) surnames.add(w[w.length - 1]);
+  }
+  return firsts.has(given[0]) && typedSurnames.some((s) => surnames.has(s));
+}
+
+/** Whether one of a person's parents has a name with one of these (folded) words in it. */
+function parentFits(idx: Snapshot['index'], i: number, typed: string[]): boolean {
+  return typed.length > 0 && idx.parents[i].some((j) => typed.some((w) => words(idx.people[j].name).includes(w)));
+}
+
+/**
+ * For administrators: the entries already in the record that a request to be added may be about, closest
+ * first, at most ten. Unlike the member's own search there is no privacy cap: living or not, children too,
+ * with or without an account (the page says which can be linked).
+ */
+export function likelyPeople(snap: Snapshot, typed: { name: string; birthSurname?: string; born?: string; parents?: string }, accounts: Set<string>): LikelyPerson[] {
+  const idx = snap.index;
+  if (nameWords(typed.name).length < 2) return [];
+  const year = yearIn(typed.born ?? '');
+  const parentWords = words(typed.parents ?? '');
+  const whole = fullName(typed.name);
+  const found: { i: number; tier: number; parent: boolean; same: boolean; score: number }[] = [];
+  for (let i = 0; i < idx.people.length; i++) {
+    const p = idx.people[i];
+    const theirs = yearIn(p.born?.d);
+    const score = nameScore(typed, p);
+    const strict = strictName(typed, p);
+    const tier = year !== null && theirs === year && score ? 0 : strict && (theirs === null || year === null) ? 1 : strict ? 2 : -1;
+    if (tier < 0) continue;
+    const same = [p.name, ...(p.aka ?? [])].some((n) => typeof n === 'string' && fullName(n) === whole);
+    found.push({ i, tier, parent: parentFits(idx, i, parentWords), same, score });
+  }
+  found.sort((a, b) => a.tier - b.tier || Number(b.parent) - Number(a.parent) || Number(b.same) - Number(a.same) || b.score - a.score || a.i - b.i);
+  return found.slice(0, MAX_ADMIN_CANDIDATES).map(({ i, tier }) => likelyEntry(snap, i, LIKELY_MATCH[tier], accounts));
+}
+
+const LIKELY_MATCH = ['name-and-year', 'name', 'name-other-year'] as const;
+
+function likelyEntry(snap: Snapshot, i: number, match: LikelyPerson['match'], accounts: Set<string>): LikelyPerson {
+  const idx = snap.index, p = idx.people[i];
+  return {
+    personId: p.id,
+    name: p.name,
+    born: yearIn(p.born?.d),
+    died: yearIn(p.died?.d),
+    living: p.living === 1 && !p.died,
+    minor: p.minor === 1,
+    parents: idx.parents[i].map((j) => idx.people[j].name),
+    hasAccount: accounts.has(p.id),
+    match,
+  };
+}
 
 /** How well a typed name fits a person: 0 no match; higher is closer. The first name and a surname must both fit. */
 export function nameScore(typed: { name: string; birthSurname?: string }, person: { name: string; aka?: string[] }): number {
@@ -160,6 +257,13 @@ export function nameScore(typed: { name: string; birthSurname?: string }, person
   return best;
 }
 
+/** What a member typed in a request, as text for matching. */
+function typedIn(details: unknown): { name: string; birthSurname: string; born: string; parents: string } {
+  const d = isPlainObject(details) ? details : {};
+  const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+  return { name: text(d.name), birthSurname: text(d.birthSurname), born: text(d.born), parents: text(d.parents) };
+}
+
 export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree: TreeService; profiles: ProfileService; admin: AdminService; mode: 'approve-first' | 'publish-then-review'; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void; forgetUser(sub: string): void }): SetupService {
   const { db, kv, docs, tree, profiles, now } = deps;
   const nowIso = () => new Date(now()).toISOString();
@@ -170,6 +274,8 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     const p = snap.index.people[i];
     return { name: p.name, birthYear: yearIn(p.born?.d) ?? null, parents: snap.index.parents[i].map((j) => snap.index.people[j].name) };
   }
+
+  const linkedPeople = async (): Promise<Set<string>> => new Set((await db.query<Row>('SELECT person_id FROM fh.account WHERE person_id IS NOT NULL')).map((r) => String(r.person_id)));
 
   const requestView = (r: Row): IdentityRequestView => ({ id: String(r.id), status: r.status as IdentityRequestView['status'], note: typeof r.note === 'string' ? r.note : '', created: iso(r.created_at as Date) ?? '', decidedAt: iso(r.decided_at as Date | null) });
 
@@ -261,17 +367,27 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       const snap = await tree.get();
       const idx = snap.index;
       const parentWords = words(parentName);
-      const scored: { i: number; score: number }[] = [];
+      const linked = await linkedPeople();
+      const scored: { i: number; tier: number; parent: boolean; score: number }[] = [];
       for (let i = 0; i < idx.people.length; i++) {
         const p = idx.people[i];
-        // someone who could hold an account, born in that very year, whose name fits
-        if (p.died || p.minor === 1 || yearIn(p.born?.d) !== year) continue;
-        const score = nameScore({ name, birthSurname }, p);
-        if (!score) continue;
-        const parentFits = parentWords.length > 0 && idx.parents[i].some((j) => parentWords.some((w) => words(idx.people[j].name).includes(w)));
-        scored.push({ i, score: score + (parentFits ? 2 : 0) });
+        // never someone who has died or is a child
+        if (p.died || p.minor === 1) continue;
+        const theirs = yearIn(p.born?.d);
+        let tier: number;
+        if (theirs === year) {
+          // born in that very year, and the name fits (close is enough: the year backs it up)
+          if (!nameScore({ name, birthSurname }, p)) continue;
+          tier = 0;
+        } else if (theirs === null && p.living === 1 && !linked.has(p.id) && strictName({ name, birthSurname }, p)) {
+          // no birth year on record, so the year cannot contradict it: living, no account yet, and the name
+          // matches strictly (the surname, and the first or a known name)
+          tier = 1;
+        } else continue;
+        scored.push({ i, tier, parent: parentFits(idx, i, parentWords), score: nameScore({ name, birthSurname }, p) });
       }
-      scored.sort((a, b) => b.score - a.score || a.i - b.i);
+      // name and year first, then name only; within each, a parent who matches, then the closer name
+      scored.sort((a, b) => a.tier - b.tier || Number(b.parent) - Number(a.parent) || b.score - a.score || a.i - b.i);
       const top = scored.slice(0, MAX_CANDIDATES);
       const refs: Record<string, string> = {};
       const candidates: Candidate[] = top.map(({ i }) => {
@@ -282,7 +398,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       // the handles live a quarter of an hour, for this account, and replace any earlier ones
       await kv.put({ pk: `IDFIND#${user.sub}`, sk: 'META', type: 'identity-candidates', refs, ttl: Math.floor(now() / 1000) + CANDIDATE_TTL_SECONDS });
       // counts only: never the name or the date that was typed
-      deps.log?.('identity_search', { sub: user.sub, candidates: candidates.length, matched: scored.length });
+      deps.log?.('identity_search', { sub: user.sub, candidates: candidates.length, matched: scored.length, nameOnly: scored.filter((x) => x.tier === 1).length });
       const used = await kv.get<{ pk: string; sk: string; n?: number }>(`RATE#${user.sub}`, `find-me#${nowIso().slice(0, 10)}`);
       return { candidates, attemptsLeft: Math.max(0, FIND_ATTEMPTS_PER_DAY - Number(used?.n ?? 0)) };
     },
@@ -355,9 +471,11 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       const snap = await tree.get();
       const self = await db.query<Row>("SELECT id, email, given_name, family_name, person_id, identity_settled_at FROM fh.account WHERE link_state = 'self-confirmed' ORDER BY identity_settled_at DESC");
       const requests = await db.query<Row>("SELECT r.id, r.account_id, r.details, r.created_at, a.email FROM fh.identity_request r JOIN fh.account a ON a.id = r.account_id WHERE r.status = 'pending' ORDER BY r.created_at");
+      const linked = requests.length ? await linkedPeople() : new Set<string>();
       return {
         selfConfirmed: self.map((a) => ({ sub: a.id, email: a.email, name: `${a.given_name ?? ''} ${a.family_name ?? ''}`.trim(), personId: a.person_id, personName: card(snap, String(a.person_id))?.name ?? null, since: iso(a.identity_settled_at as Date | null) })),
-        requests: requests.map((r) => ({ id: r.id, sub: r.account_id, email: r.email, details: r.details, created: iso(r.created_at as Date) })),
+        // each with the entries already in the record it may be about, so that nobody is added twice
+        requests: requests.map((r) => ({ id: r.id, sub: r.account_id, email: r.email, details: r.details, created: iso(r.created_at as Date), candidates: likelyPeople(snap, typedIn(r.details), linked) })),
       };
     },
 
@@ -384,6 +502,21 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         personId = body.existingPersonId;
       } else {
         if (!isPlainObject(body.person)) return refuse(400, 'invalid_input', 'Send the person to create as {person: {name, …}}, or {existingPersonId}.');
+        // someone of the same full name is in the record already: only make a second one when the page says so
+        const newName = typeof body.person.name === 'string' ? fullName(body.person.name) : '';
+        if (newName && body.allowDuplicate !== true) {
+          const snap = await tree.get();
+          const namesakes: number[] = [];
+          snap.index.people.forEach((p, i) => { if ([p.name, ...(p.aka ?? [])].some((n) => typeof n === 'string' && fullName(n) === newName)) namesakes.push(i); });
+          if (namesakes.length) {
+            const linked = await linkedPeople();
+            // the namesakes first, then whatever else is likely for what the member wrote
+            const first = namesakes.map((i) => likelyEntry(snap, i, 'name', linked));
+            const rest = likelyPeople(snap, { ...typedIn(request.details), name: String(body.person.name) }, linked).filter((c) => !first.some((f) => f.personId === c.personId));
+            const candidates = [...first, ...rest].slice(0, MAX_ADMIN_CANDIDATES);
+            return refuse(409, 'namesake_exists', `There is already a ${snap.index.people[namesakes[0]].name} in the record. Link the account to that person, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
+          }
+        }
         const parents = Array.isArray(body.parents) ? body.parents : [];
         // the admin service validates every field like any other new person; a member is living
         const person = await deps.admin.createPerson(admin, { person: { ...body.person, living: 1, parents }, reason: `Identity request ${id}` }).catch((e: unknown) => {

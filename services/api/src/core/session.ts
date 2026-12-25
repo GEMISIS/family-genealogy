@@ -2,7 +2,7 @@
  * Browser sessions: the two cookies, the CSRF rule, and turning a request into a user.
  *
  *   fh_id  Cognito ID token   HttpOnly; Secure; SameSite=Lax;    Path=/;         Max-Age=3600
- *   fh_rt  refresh token      HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=2592000
+ *   fh_rt  refresh token      HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=31536000
  *
  * Both are set only when a sign-in has passed its second factor. Between the password and that
  * moment the browser holds one more cookie, which is nothing but a random handle to the pending
@@ -28,7 +28,8 @@ export const SIGNIN_COOKIE = 'fh_mfa';
 export const ADMINS_GROUP = 'admins';
 
 export const ID_MAX_AGE = 3600;
-export const REFRESH_MAX_AGE = 30 * 24 * 3600;
+/** A year: a relative who comes back every few months is still signed in. The pool's refresh token lasts as long (infra/lib/auth.ts). */
+export const REFRESH_MAX_AGE = 365 * 24 * 3600;
 export const REGISTRATION_MAX_AGE = 24 * 3600;
 /** As long as Cognito keeps a sign-in open between its steps (the app client's 15 minutes). */
 export const SIGNIN_MAX_AGE = 15 * 60;

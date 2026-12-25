@@ -7,7 +7,7 @@ import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { adminApi } from './admin-api.ts';
-import type { AdminAccount, IdentityRequest, NewPersonInput, SelfConfirmedLink, UnlinkedAccount } from './admin-api.ts';
+import type { AdminAccount, IdentityCandidate, IdentityDecision, IdentityRequest, NewPersonInput, SelfConfirmedLink, UnlinkedAccount } from './admin-api.ts';
 import { accountsBySub, busy, buttons, flashAt, part, personName, personPicker, reasonForm, refreshTabs, safeId, say, stamp, whoIs } from './admin.ts';
 import type { FormError } from './ui.ts';
 import type { StoreError } from './types.ts';
@@ -261,20 +261,51 @@ const REQUEST_REFUSED: Record<string, string> = {
   invalid_person: 'An account belongs to someone who can use it: choose someone in the record who is living and not a child.',
   already_decided: 'Another administrator has decided this request already.',
   not_found: 'That request is no longer there.',
+  namesake_exists: 'Someone of that name is in the record already.',
 };
 type Way = 'existing' | 'new' | 'decline';
 const WAYS: readonly (readonly [Way, string])[] = [['existing', 'They are in the tree already'], ['new', 'Add them to the tree'], ['decline', 'Decline']];
+/* with likely entries shown above, the ways read on from them */
+const WAYS_AFTER: readonly (readonly [Way, string])[] = [['existing', 'Someone else in the tree'], ['new', 'None of these: add as a new person'], ['decline', 'Decline']];
+
+/* Why a likely entry cannot be linked to an account, or '' when it can. */
+function cannotLink(c: IdentityCandidate): string {
+  return c.hasAccount ? 'Already has an account' : !c.living ? 'Not living' : c.minor ? 'A child' : '';
+}
+function candidateYears(c: IdentityCandidate): string {
+  const b = c.born ? 'born ' + c.born : 'year of birth not on record';
+  return c.died ? b + ', died ' + c.died : b;
+}
 
 /* One request from a member who is not in the tree: what they wrote, and the three ways to settle it. */
 function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done: (said: string) => void): HTMLElement {
   const el = document.createElement('article'), rid = safeId(x.id), d = x.details || {}, acct = account ? account.name || account.email : x.email, asked = d.name || acct;
   el.className = 'card sg st-pending';
+  const cands = x.candidates || [], ways = cands.length ? WAYS_AFTER : WAYS;
   const wrote: [string, string | undefined][] = [['Full name', d.name], ['Birth surname', d.birthSurname], ['Born', d.born], ['Parents', d.parents], ['Husband, wife or partner', d.spouse], ['How they are related', d.relation]];
   el.innerHTML = '<header class="card-h"><span class="status pending">Waiting for you</span><h2>' + esc(asked) + ' asks to be added</h2><p class="note">From the account of ' + esc(acct) + ' <span class="note">(' + esc(x.email) + ')</span>' + (x.created ? ' · sent ' + esc(u.date(x.created)) : '') + '</p></header>' +
     '<p class="fam-label">What they wrote</p><dl class="facts small">' + wrote.filter((w) => w[1]).map((w) => '<dt>' + w[0] + '</dt><dd>' + esc(w[1]) + '</dd>').join('') + '</dl>' +
-    '<div class="decide"><div class="seg idn-ways" role="group" aria-label="What to do with the request of ' + esc(asked) + '">' + WAYS.map((w) => '<button type="button" data-way="' + w[0] + '" aria-pressed="false">' + w[1] + '</button>').join('') + '</div>' +
-    '<div class="idn-way" id="idn-w-' + rid + '"><p class="hint">Choose one of the three. Look for them in the tree first: under another spelling, or a birth surname.</p></div></div>';
+    (cands.length ? '<p class="fam-label">Already in the record?</p><p class="hint">People whose names match what they wrote, closest first. Link the account to one of them rather than adding them a second time.</p><ul class="idn-cands">' +
+      cands.map((c, i) => {
+        const why = cannotLink(c);
+        return '<li><div><a href="#p-' + esc(c.personId) + '">' + esc(c.name) + '</a> <span class="note">· ' + esc(candidateYears(c)) + (c.parents.length ? ' · parents ' + esc(c.parents.join(' and ')) : '') + '</span></div>' +
+          (why ? '<span class="note">' + esc(why) + '</span>' : '<button type="button" class="btn small" data-cand="' + i + '">Link to this person<span class="sr">: ' + esc(c.name) + '</span></button>') + '</li>';
+      }).join('') + '</ul><p class="field-err" id="idn-c-err-' + rid + '" role="alert" hidden></p>' : '') +
+    '<div class="decide"><div class="seg idn-ways" role="group" aria-label="What to do with the request of ' + esc(asked) + '">' + ways.map((w) => '<button type="button" data-way="' + w[0] + '" aria-pressed="false">' + w[1] + '</button>').join('') + '</div>' +
+    '<div class="idn-way" id="idn-w-' + rid + '"><p class="hint">' + (cands.length ? 'None of the people above? ' : '') + 'Choose one of the three. Look for them in the tree first: under another spelling, or a birth surname.</p></div></div>';
   const box = part(el, '.idn-way', HTMLElement);
+  buttons(el, '[data-cand]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const c = cands[+(b.dataset.cand || 0)];
+      if (!c) return;
+      busy(b, true, 'Linking…');
+      adminApi.decideRequest(x.id, { decision: 'approve', existingPersonId: c.personId }).then(() => { done('The account of ' + acct + ' is now linked to ' + c.name + '. They will be asked “Is this you?” at their next visit.'); }, (e: StoreError) => {
+        busy(b, false);
+        if (e.code === 'already_decided' || e.code === 'not_found') { done(say(e, REQUEST_REFUSED)); return; }
+        const err = u.el('idn-c-err-' + rid); err.textContent = say(e, REQUEST_REFUSED); err.hidden = false;
+      });
+    });
+  });
   const refused = (form: HTMLFormElement, go: HTMLElement, pickerId: string) => (e: StoreError): void => {
     busy(go, false);
     u.showErrors(form, [{ id: (e.code === 'person_taken' || e.code === 'invalid_person') && pickerId ? pickerId : '', msg: say(e, REQUEST_REFUSED) }]);
@@ -333,12 +364,26 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
         if (val(id('place'))) born.p = val(id('place'));
         if (born.d || born.p) person.born = born;
         const parents = [a, b].filter((p) => !!p).map((p) => (p ? p.id : ''));
-        busy(go, true, 'Adding…');
-        adminApi.decideRequest(x.id, parents.length ? { decision: 'approve', person: person, parents: parents } : { decision: 'approve', person: person }).then(() => {
-          /* someone new is in the record: what is in memory is read again */
-          store.invalidate(); A.reloadIndex();
-          done(name + ' was added to the tree and the account of ' + acct + ' is linked to them. They will be asked “Is this you?” at their next visit.');
-        }, refused(form, go, ''));
+        const send = (anyway: boolean): void => {
+          const body: IdentityDecision = parents.length ? { decision: 'approve', person: person, parents: parents } : { decision: 'approve', person: person };
+          if (anyway && body.decision === 'approve' && 'person' in body) body.allowDuplicate = true;
+          busy(go, true, 'Adding…');
+          adminApi.decideRequest(x.id, body).then(() => {
+            /* someone new is in the record: what is in memory is read again */
+            store.invalidate(); A.reloadIndex();
+            done(name + ' was added to the tree and the account of ' + acct + ' is linked to them. They will be asked “Is this you?” at their next visit.');
+          }, (e: StoreError) => {
+            /* someone of that very name is in the record (the page may be older than the record): ask, then send again */
+            if (e.code === 'namesake_exists' && !anyway) { busy(go, false); confirmSecond(e.message.replace(/ Link the account.*$/, '')); return; }
+            refused(form, go, '')(e);
+          });
+        };
+        const confirmSecond = (title: string): void => {
+          u.ask({ title: title.replace(/\.$/, '') + '. Add a second person anyway?', body: '<p>If they are that person, go back and use “Link to this person” instead, so that nobody is in the record twice.</p>', ok: 'Add a second person', cancel: 'Go back' }).then((yes) => { if (yes) send(true); });
+        };
+        /* there are likely entries above: say which one is closest before adding someone new */
+        if (cands.length) confirmSecond('There is already a ' + cands[0].name + ' in the record.');
+        else send(false);
       });
       u.el(id('name')).focus();
     } else {
@@ -358,7 +403,7 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
       u.el(id).focus();
     }
   }
-  buttons(el, '[data-way]').forEach((b) => { b.addEventListener('click', () => { const w = WAYS.find((y) => y[0] === b.dataset.way); if (w) draw(w[0]); }); });
+  buttons(el, '[data-way]').forEach((b) => { b.addEventListener('click', () => { const w = ways.find((y) => y[0] === b.dataset.way); if (w) draw(w[0]); }); });
   return el;
 }
 

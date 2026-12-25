@@ -1,0 +1,356 @@
+/**
+ * Security notices: a short email to an account's own address after something important about the
+ * account has changed (its password, its second sign-in step, its address, its admin rights, or
+ * whether it may sign in at all). Never for an ordinary sign-in.
+ *
+ * Each notice says what changed and when (UTC), that there is nothing to do if it was the account
+ * holder, and what to do if it was not. It never carries a password, a code, an IP address or the
+ * name of anybody else.
+ *
+ * The look is the same family as the emails Amazon Cognito sends (infra/lib/email-templates.ts, a
+ * separate workspace, so the layout is repeated here rather than imported): a light card on a soft
+ * background, the site's dark green header band and button, serif headings, tables and inline
+ * styles only, no images, scripts or tracking. Every notice also has a plain-text alternative.
+ *
+ * Sending never fails or holds up the request that caused it: `send` catches every error, waits
+ * at most `timeoutMs`, and logs one line (`notice_sent` / `notice_failed`) with the notice's kind
+ * and no address. Until the SES account has production access, mail to addresses outside the
+ * site's own domain is refused and shows up here as `notice_failed`.
+ */
+import type { Mailer, MailMessage } from '../ports';
+
+export type Notice =
+  | { kind: 'password-changed' }
+  | { kind: 'password-reset' }
+  /** An authenticator app was set up (first time or again); `emailBackup`: emailed codes were turned on with it. */
+  | { kind: 'authenticator-set-up'; emailBackup?: boolean }
+  | { kind: 'email-codes-on' }
+  | { kind: 'email-codes-off' }
+  | { kind: 'second-step-reset' }
+  /** To the old address. `newAddress` is shown masked only. */
+  | { kind: 'email-changed-old'; newAddress: string }
+  | { kind: 'email-changed-new' }
+  | { kind: 'admin-granted' }
+  | { kind: 'admin-removed' }
+  | { kind: 'account-disabled' }
+  | { kind: 'account-enabled' }
+  | { kind: 'account-removed' };
+
+export type NoticeKind = Notice['kind'];
+
+export interface NoticeSite {
+  siteTitle: string;
+  /** https origin without a trailing slash. */
+  siteOrigin: string;
+}
+
+// ---------------------------------------------------------------------------------------------
+// rendering
+// ---------------------------------------------------------------------------------------------
+
+const SUBJECT_MAX = 140;
+
+const OAK = '#1f4a32';
+const BAND = '#17261c';
+const INK = '#1d2820';
+const MUTED = '#56645a';
+const PAPER = '#e6ebdf';
+const CARD = '#fbfcf8';
+const RULE = '#d3dbcb';
+const WASH = '#eef2e8';
+const SERIF = "Georgia,'Times New Roman',serif";
+const SANS = "-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+
+export function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** e.g. "25 December 2026 at 14:05 UTC". */
+export function whenUtc(ms: number): string {
+  const d = new Date(ms);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} at ${hh}:${mm} UTC`;
+}
+
+/** An address with all but the first letter of its local part hidden: `g•••@example.org`. */
+export function maskEmail(address: string): string {
+  const at = address.lastIndexOf('@');
+  if (at < 1) return '•••';
+  return `${address[0]}•••${address.slice(at)}`;
+}
+
+const origin = (site: NoticeSite) => site.siteOrigin.replace(/\/+$/, '');
+const route = (site: NoticeSite, name: 'login' | 'forgot') => `${origin(site)}/#${name}`;
+const plainAddress = (site: NoticeSite) => origin(site).replace(/^https?:\/\//, '');
+/** One line for headers and subjects: no line breaks. */
+const oneLine = (s: string) => s.replace(/[\r\n\t]+/g, ' ').trim();
+
+const p = (html: string, extra = ''): string => `<p style="margin:0 0 16px;font-family:${SANS};font-size:16px;line-height:1.55;color:${INK};${extra}">${html}</p>`;
+
+const h2 = (text: string): string => `<h2 style="margin:24px 0 8px;font-family:${SERIF};font-weight:normal;font-size:19px;line-height:1.3;color:${OAK};">${text}</h2>`;
+
+/** The "what / when" box. Values are HTML already escaped. */
+function facts(rows: [string, string][]): string {
+  const cells = rows
+    .map(
+      ([k, v], i) =>
+        `<tr><td valign="top" width="72" style="padding:${i ? '8px' : '0'} 12px 0 0;font-family:${SANS};font-size:14px;line-height:1.5;color:${MUTED};">${k}</td><td valign="top" style="padding:${i ? '8px' : '0'} 0 0;font-family:${SANS};font-size:16px;line-height:1.5;color:${INK};font-weight:bold;">${v}</td></tr>`,
+    )
+    .join('');
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 20px;"><tr><td style="background:${WASH};border:1px solid ${RULE};border-radius:8px;padding:14px 16px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${cells}</table>
+</td></tr></table>`;
+}
+
+function button(href: string, label: string): string {
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 20px;"><tr><td bgcolor="${OAK}" style="background:${OAK};border-radius:6px;">
+<a href="${href}" style="display:inline-block;padding:13px 26px;font-family:${SANS};font-size:16px;font-weight:bold;line-height:1.2;color:#ffffff;text-decoration:none;border-radius:6px;">${label}</a>
+</td></tr></table>`;
+}
+
+function steps(items: string[]): string {
+  const rows = items
+    .map(
+      (t, i) =>
+        `<tr><td valign="top" width="28" style="padding:0 0 8px;font-family:${SANS};font-size:16px;line-height:1.55;font-weight:bold;color:${OAK};">${i + 1}.</td><td valign="top" style="padding:0 0 8px;font-family:${SANS};font-size:16px;line-height:1.55;color:${INK};">${t}</td></tr>`,
+    )
+    .join('');
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 8px;">${rows}</table>`;
+}
+
+function layout(site: NoticeSite, preheader: string, heading: string, inner: string): string {
+  const title = escapeHtml(site.siteTitle);
+  const address = escapeHtml(plainAddress(site));
+  return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light"><title>${title}</title></head>
+<body style="margin:0;padding:0;background:${PAPER};">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:${PAPER};font-size:1px;line-height:1px;">${escapeHtml(preheader)}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${PAPER}" style="background:${PAPER};"><tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;">
+<tr><td bgcolor="${BAND}" style="background:${BAND};border-radius:10px 10px 0 0;padding:22px 28px;font-family:${SERIF};font-size:24px;line-height:1.25;color:#e4e9dd;">${title}</td></tr>
+<tr><td bgcolor="${CARD}" style="background:${CARD};border:1px solid ${RULE};border-top:0;border-radius:0 0 10px 10px;padding:28px 28px 20px;">
+<h1 style="margin:0 0 16px;font-family:${SERIF};font-weight:normal;font-size:26px;line-height:1.25;color:${INK};">${escapeHtml(heading)}</h1>
+${inner}
+</td></tr>
+<tr><td style="padding:18px 28px 0;text-align:center;font-family:${SANS};font-size:13px;line-height:1.5;color:${MUTED};">
+<strong style="color:${INK};">${title}</strong><br>${address}<br>This is a private family record. Relatives join by invitation.
+</td></tr>
+</table>
+</td></tr></table>
+</body></html>`;
+}
+
+/**
+ * Who could have made the change, which decides the "if this was not you" part:
+ *  own:   the account holder (password, second step, address): reset the password, tell an administrator;
+ *  admin: an administrator, at the holder's request or not: ask an administrator about it;
+ *  final: the account can no longer sign in: no button, only who to ask.
+ */
+type Who = 'own' | 'admin' | 'final';
+
+interface Spec {
+  subject: string;
+  heading: string;
+  /** The "what" line of the box, plain text. */
+  what: string;
+  /** The opening sentence, plain text; `{site}` is replaced by the site's title. */
+  lead: string;
+  /** Further paragraphs, plain text, before "if this was you". */
+  more?: string[];
+  who: Who;
+}
+
+function specOf(n: Notice): Spec {
+  switch (n.kind) {
+    case 'password-changed':
+      return { subject: 'Your password was changed', heading: 'Your password was changed', what: 'Password changed', lead: 'The password of your account on {site} was changed from your account page.', who: 'own' };
+    case 'password-reset':
+      return { subject: 'Your password was reset', heading: 'Your password was reset', what: 'Password reset', lead: 'The password of your account on {site} was reset with a code sent to this address.', who: 'own' };
+    case 'authenticator-set-up':
+      return {
+        subject: 'An authenticator app was set up for your account',
+        heading: 'Your second sign-in step was set up',
+        what: n.emailBackup ? 'Authenticator app set up, emailed codes on' : 'Authenticator app set up',
+        lead: 'An authenticator app was set up as the second step of signing in to your account on {site}. If an app was set up before, that one no longer works.',
+        more: n.emailBackup ? ['Codes sent to this address were turned on as well, as a backup.'] : undefined,
+        who: 'own',
+      };
+    case 'email-codes-on':
+      return { subject: 'Emailed sign-in codes were turned on', heading: 'Emailed sign-in codes were turned on', what: 'Emailed codes turned on', lead: 'Codes sent to this address can now be used as the second step of signing in to your account on {site}.', who: 'own' };
+    case 'email-codes-off':
+      return { subject: 'Emailed sign-in codes were turned off', heading: 'Emailed sign-in codes were turned off', what: 'Emailed codes turned off', lead: 'Codes sent to this address can no longer be used as the second step of signing in to your account on {site}.', who: 'own' };
+    case 'second-step-reset':
+      return {
+        subject: 'Your second sign-in step was reset',
+        heading: 'Your second sign-in step was reset',
+        what: 'Second step reset by an administrator',
+        lead: 'A family administrator reset the second step of signing in to your account on {site}, and you were signed out everywhere.',
+        more: ['The next time you sign in, you will be asked to set it up again, for example with an authenticator app on your phone.'],
+        who: 'admin',
+      };
+    case 'email-changed-old':
+      return { subject: 'Your email address was changed', heading: 'Your email address was changed', what: `Address changed to ${maskEmail(n.newAddress)}`, lead: 'The email address of your account on {site} was changed to a new one. Messages about your account now go there, not here.', who: 'own' };
+    case 'email-changed-new':
+      return { subject: 'This is now your sign-in address', heading: 'This is your new sign-in address', what: 'Email address changed', lead: 'This address is now the one you sign in to {site} with. Messages about your account will come here.', who: 'own' };
+    case 'admin-granted':
+      return { subject: 'You are now an administrator', heading: 'You are now an administrator', what: 'Administrator rights given', lead: 'A family administrator gave your account on {site} administrator rights. They take effect the next time you sign in or reload the site.', who: 'admin' };
+    case 'admin-removed':
+      return { subject: 'Your administrator rights were removed', heading: 'Your administrator rights were removed', what: 'Administrator rights removed', lead: 'A family administrator removed the administrator rights of your account on {site}. You can still sign in as a member.', who: 'admin' };
+    case 'account-disabled':
+      return { subject: 'Your account was disabled', heading: 'Your account was disabled', what: 'Account disabled by an administrator', lead: 'A family administrator disabled your account on {site}. You were signed out everywhere and cannot sign in until it is enabled again.', who: 'final' };
+    case 'account-enabled':
+      return { subject: 'Your account was enabled again', heading: 'Your account was enabled again', what: 'Account enabled by an administrator', lead: 'A family administrator enabled your account on {site} again. You can sign in as before.', who: 'admin' };
+    case 'account-removed':
+      return { subject: 'Your account was removed', heading: 'Your account was removed', what: 'Account removed by an administrator', lead: 'A family administrator removed your account on {site}. You can no longer sign in with this address. Your entry in the family record stays.', who: 'final' };
+  }
+}
+
+/** The subject, HTML and plain text of one notice. Pure. */
+export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { subject: string; html: string; text: string } {
+  const spec = specOf(notice);
+  const title = oneLine(site.siteTitle);
+  const when = whenUtc(atMs);
+  const login = route(site, 'login');
+  const forgot = route(site, 'forgot');
+  const fill = (s: string) => s.replace('{site}', title);
+  const lead = fill(spec.lead);
+  const more = (spec.more ?? []).map(fill);
+
+  const yes = spec.who === 'own' ? 'If this was you, there is nothing to do.' : spec.who === 'admin' ? 'If you asked for this or expected it, there is nothing to do.' : 'If you expected this, there is nothing to do.';
+  const htmlNot: string[] = [];
+  const textNot: string[] = [];
+  if (spec.who === 'own' || notice.kind === 'second-step-reset') {
+    htmlNot.push(
+      h2(spec.who === 'own' ? 'If this was not you' : 'If you did not ask for this'),
+      steps([
+        `Reset your password straight away: open the <a href="${forgot}" style="color:${OAK};font-weight:bold;">sign-in page</a> and choose <strong>Forgot your password?</strong>`,
+        'Tell a family administrator, so they can check your account.',
+      ]),
+    );
+    textNot.push(spec.who === 'own' ? 'If this was not you:' : 'If you did not ask for this:', `1. Reset your password straight away: ${forgot}`, '2. Tell a family administrator, so they can check your account.');
+  } else {
+    const ask = spec.who === 'final' ? 'If this comes as a surprise, please ask a family administrator about it.' : 'If it comes as a surprise, tell a family administrator.';
+    htmlNot.push(p(ask));
+    textNot.push(ask);
+  }
+
+  const inner = [
+    p(escapeHtml(lead)),
+    facts([
+      ['What', escapeHtml(spec.what)],
+      ['When', escapeHtml(when)],
+    ]),
+    ...more.map((m) => p(escapeHtml(m))),
+    p(escapeHtml(yes)),
+    ...htmlNot,
+    spec.who === 'final' ? '' : button(login, 'Go to the sign-in page'),
+    p('This is an automatic security notice. It is sent whenever something important about your account changes. Replies to it are not read.', `font-size:14px;color:${MUTED};margin:8px 0 0;`),
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const text = [
+    title,
+    '',
+    spec.heading,
+    '',
+    lead,
+    '',
+    `What: ${spec.what}`,
+    `When: ${when}`,
+    '',
+    ...more.flatMap((m) => [m, '']),
+    yes,
+    '',
+    ...textNot,
+    '',
+    ...(spec.who === 'final' ? [] : [`Sign-in page: ${login}`, '']),
+    'This is an automatic security notice. It is sent whenever something important about your account changes. Replies to it are not read.',
+    '',
+    `${title} · ${plainAddress(site)}`,
+  ].join('\n');
+
+  return {
+    subject: oneLine(`${spec.subject} · ${title}`).slice(0, SUBJECT_MAX),
+    html: layout(site, `${spec.what}, ${when}.`, spec.heading, inner),
+    text,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// sending
+// ---------------------------------------------------------------------------------------------
+
+export interface NoticeService {
+  /** Sends one notice to `to`. Never throws, and waits at most the configured time. Nothing happens without an address. */
+  send(to: string | null | undefined, notice: Notice): Promise<void>;
+  /** The address of an account (the identity provider's, else the account row's), or null. Never throws. */
+  addressOf(sub: string): Promise<string | null>;
+  /** `addressOf` then `send`. */
+  toAccount(sub: string, notice: Notice): Promise<void>;
+}
+
+export interface NoticeDeps {
+  site: NoticeSite;
+  /** Without one, notices are only logged as not sent. */
+  mailer?: Mailer;
+  addressOf(sub: string): Promise<string | null | undefined>;
+  now: () => number;
+  log: (event: string, fields?: Record<string, unknown>) => void;
+  /** How long a request waits for the mail service (default 3000 ms). */
+  timeoutMs?: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 3000;
+
+export function createNoticeService(deps: NoticeDeps): NoticeService {
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  const addressOf = async (sub: string): Promise<string | null> => {
+    try {
+      const a = await deps.addressOf(sub);
+      return typeof a === 'string' && a.includes('@') ? a : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const send = async (to: string | null | undefined, notice: Notice): Promise<void> => {
+    const kind = notice.kind;
+    if (!to || !to.includes('@')) {
+      deps.log('notice_failed', { notice: kind, reason: 'no_address' });
+      return;
+    }
+    if (!deps.mailer) {
+      deps.log('notice_not_sent', { notice: kind, reason: 'no_mailer' });
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const message: MailMessage = { to, ...renderNotice(deps.site, notice, deps.now()) };
+      const late = new Promise<'late'>((resolve) => {
+        timer = setTimeout(() => resolve('late'), timeoutMs);
+        timer.unref?.();
+      });
+      const outcome = await Promise.race([deps.mailer.send(message).then(() => 'sent' as const), late]);
+      if (outcome === 'late') deps.log('notice_failed', { notice: kind, reason: 'timeout' });
+      else deps.log('notice_sent', { notice: kind });
+    } catch (e) {
+      // the address is never logged, and nor is the provider's message (it can quote the address)
+      deps.log('notice_failed', { notice: kind, reason: e instanceof Error ? e.name : 'unknown' });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  return {
+    send,
+    addressOf,
+    async toAccount(sub, notice) {
+      await send(await addressOf(sub), notice);
+    },
+  };
+}

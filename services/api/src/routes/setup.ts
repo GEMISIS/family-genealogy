@@ -21,6 +21,7 @@ async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
   try {
     return await run();
   } catch (e) {
+    if (e instanceof SetupError && e.extra) return json(e.status, { error: e.code, message: e.message, ...e.extra });
     if (e instanceof SetupError || e instanceof StoryError) return error(e.status, e.code, e.message);
     throw e;
   }
@@ -75,9 +76,11 @@ export const setupRoutes: Route[] = [
     await deps.setup.dismissNotice(params.id);
     return json(200, ok);
   }),
-  // links members made themselves (to confirm or undo) and requests from people who are not in the tree
+  // links members made themselves (to confirm or undo) and requests from people who are not in the tree,
+  // each request with `candidates`: the entries already in the record it may be about (at most ten)
   adminOnly('GET', '/api/admin/identity', async ({ deps }) => json(200, await deps.setup.identityQueue())),
-  // {decision: "approve", person: {name, …}, parents?: [ids]} | {decision: "approve", existingPersonId} | {decision: "decline", note?}
+  // {decision: "approve", person: {name, …}, parents?: [ids], allowDuplicate?: true} | {decision: "approve", existingPersonId} | {decision: "decline", note?}
+  // (making a person while one of the same full name is in the record: 409 namesake_exists {candidates} unless allowDuplicate)
   adminOnly('POST', '/api/admin/identity/requests/:id/decision', ({ req, params, user, deps }) => answering(async () => json(200, await deps.setup.decideRequest(user, params.id, readJsonBody(req))))),
   // confirms a link a member made themselves: from then on their consent can open their branch
   adminOnly('POST', '/api/admin/users/:sub/link/confirm', async ({ params, user, deps }) => {

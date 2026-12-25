@@ -145,9 +145,11 @@ async function signedIn(deps: AppDeps, handle: string, tokens: AuthTokens, enrol
   return json(200, { user: userView(session.user, snap) }, { cookies: [...sessionCookies(tokens, secure), clearSignInCookie(secure)] });
 }
 
+/** Every enrolment, the first one and each after an administrator's reset, ends here; the holder is told by email. */
 async function recordEnrolment(deps: AppDeps, sub: string, mfa: 'totp' | 'email' | 'totp+email'): Promise<void> {
   await deps.profiles.patch(sub, { mfa, mfaSetAt: new Date(deps.now()).toISOString() });
   deps.log('mfa_enrolled', { sub, mfa });
+  await deps.notices.toAccount(sub, mfa === 'email' ? { kind: 'email-codes-on' } : { kind: 'authenticator-set-up', emailBackup: mfa === 'totp+email' });
 }
 
 /** The sub behind a pending sign-in, for the enrolment record when no tokens were issued. */
@@ -572,6 +574,8 @@ export const authRoutes: Route[] = [
       }
       throw e;
     }
+    // only after a reset that went through (its code proved the mailbox)
+    await deps.notices.send(email, { kind: 'password-reset' });
     return json(200, { ok: true });
   }),
 ];

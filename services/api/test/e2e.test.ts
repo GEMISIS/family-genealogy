@@ -64,7 +64,7 @@ describe('the whole journey', () => {
     const idCookie = login.setCookies.find((s) => s.startsWith('fh_id='))!;
     const rtCookie = login.setCookies.find((s) => s.startsWith('fh_rt='))!;
     expect(idCookie).toMatch(/^fh_id=[^;]+; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=3600$/);
-    expect(rtCookie).toMatch(/^fh_rt=[^;]+; HttpOnly; Secure; SameSite=Strict; Path=\/api\/auth; Max-Age=2592000$/);
+    expect(rtCookie).toMatch(/^fh_rt=[^;]+; HttpOnly; Secure; SameSite=Strict; Path=\/api\/auth; Max-Age=31536000$/);
     expect(JSON.stringify(login.body)).not.toContain(c.cookie('fh_id')!);
 
     // me

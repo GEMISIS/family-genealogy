@@ -130,6 +130,19 @@ export const SETUP_STEP_BOX = 'setup-step';
  */
 export type SetupStepsView = (n: number, status: SetupStatus, refresh: () => void) => void;
 
+/**
+ * "Skip for now" on "Who are you?": remembered in this browser (local storage, so it outlasts the tab and a
+ * sign-out) for the one account that chose it. It is a page state only and opens nothing: the API still refuses an
+ * account tied to nobody everything but `/api/me`, `/api/auth/*` and `/api/setup*`. A member then sees a holding
+ * page instead of the form; an administrator lands on the admin pages.
+ */
+const SKIP_KEY = 'fh-setup-skipped';
+export const setupSkip = {
+  has(sub: string | undefined): boolean { try { return !!sub && localStorage.getItem(SKIP_KEY) === sub; } catch (e) { return false; } },
+  set(sub: string): void { try { localStorage.setItem(SKIP_KEY, sub); } catch (e) { } },
+  clear(): void { try { localStorage.removeItem(SKIP_KEY); } catch (e) { } },
+};
+
 export const setupApi = {
   status: (): Promise<SetupStatus> => api<SetupStatus>('GET', '/api/setup'),
   /** "Is this you?": yes settles identity; no removes the link and tells the administrators. */

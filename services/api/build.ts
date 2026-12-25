@@ -15,7 +15,8 @@ const entries: Record<string, string> = {
 
 // The Node 26 Lambda runtime ships the AWS SDK v3 clients; these are the ones the code imports.
 // Everything else is bundled: aws-jwt-verify, node-postgres, and @aws-sdk/dsql-signer (not relied on
-// to be in the runtime). pg-native and pg-cloudflare are optional requires of pg that are never loaded.
+// to be in the runtime), and @aws-sdk/client-sesv2 (the security notices; bundled here as in the CDK
+// bundle, whose external list is infra/lib/service-function.ts). pg-native and pg-cloudflare are optional requires of pg that are never loaded.
 // sharp (the image function) is a native library: it is installed beside the bundle, never inside it.
 const EXTERNAL = ['@aws-sdk/client-cognito-identity-provider', '@aws-sdk/client-dynamodb', '@aws-sdk/client-s3', '@aws-sdk/lib-dynamodb', '@aws-sdk/s3-request-presigner', '@aws-sdk/client-lambda', 'pg-native', 'pg-cloudflare', 'sharp'];
 

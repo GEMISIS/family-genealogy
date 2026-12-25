@@ -63,6 +63,7 @@ export class FamilyHistoryStack extends Stack {
     // --- auth: user pool (no self sign-up), client, admins group ---------------------------------
     const auth = new Auth(this, 'Auth', {
       siteTitle: config.siteTitle,
+      siteUrl: siteOrigin,
       // only once the domain is verified and SES is out of its sandbox (docs/deploy.md)
       sesEmail: config.emailViaSes ? { fromAddress: mail.fromAddress, domain: mail.domain } : undefined,
     });
@@ -90,6 +91,8 @@ export class FamilyHistoryStack extends Stack {
         EMAIL_CODES: config.emailViaSes ? '1' : '0',
         // how what members add about themselves is published (approve-first | publish-then-review)
         SELF_CONTRIBUTIONS: config.selfContributions,
+        // the security notices (password reset, second step, admin rights, account disabled …) come from here
+        EMAIL_FROM: mail.fromAddress,
       },
     });
     // the database: may connect, as the database role scripts/db-migrate.ts maps to this IAM role
@@ -124,6 +127,8 @@ export class FamilyHistoryStack extends Stack {
     // grantRead's s3:List*). These prefixes only: not exports/, and nothing else in either bucket.
     allow(['s3:DeleteObject', 's3:DeleteObjectVersion'], [dataObjects('uploads/*'), dataObjects('media/*'), archiveObjects('sources/*'), archiveObjects('cache/*')]);
     auth.grantApiAccess(apiFn);
+    // security notices: ses:SendEmail from the site's own address on its verified domain identity, nothing else
+    mail.grantSend(apiFn);
 
     // --- image Lambda: re-encodes every picture a member uploads, before it is ever served ----------
     // Invoked by the api function only (never by a browser). It has no database, no user pool and no

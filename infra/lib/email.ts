@@ -1,3 +1,4 @@
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as ses from 'aws-cdk-lib/aws-ses';
 import { Construct } from 'constructs';
@@ -48,6 +49,22 @@ export class Mail extends Construct {
         resourceRecords: [record.value],
         ttl: '1800',
       });
+    });
+  }
+
+  /**
+   * Lets `grantee` send email (SES v2 SendEmail, simple content) from this identity, and only from
+   * `fromAddress`: the API function's security notices. No SendRawEmail, no other identity. While
+   * the account is in the SES sandbox, SES also checks this permission against each recipient's
+   * verified identity, so addresses on the domain itself work and others are refused until
+   * production access is granted.
+   */
+  grantSend(grantee: iam.IGrantable): iam.Grant {
+    return iam.Grant.addToPrincipal({
+      grantee,
+      actions: ['ses:SendEmail'],
+      resourceArns: [this.identity.emailIdentityArn],
+      conditions: { StringEquals: { 'ses:FromAddress': this.fromAddress } },
     });
   }
 }
