@@ -15,8 +15,11 @@ import './ui.ts';
 import { st, u, v } from './core.ts';
 import { DRAFT_LIMITS, draftOf } from './stories-api.ts';
 import type { StoryBlock } from './stories-api.ts';
-import { ALT_FIELDS, MEANS_OPTIONS, NAME_KINDS, TOWN_ONLY, journeyRefusal } from './propose.ts';
-import { looksLikeStreetAddress } from './story-api.ts';
+import { ALT_FIELDS, MEANS_OPTIONS, NAME_KINDS, TOWN_ONLY, journeyRefusal, placeHintOf } from './propose.ts';
+import { dateControl, dateField, dateWire } from './datefield.ts';
+import type { DateControl } from './datefield.ts';
+import { placeField, placeWire } from './placefield.ts';
+import type { PlaceControl, PlaceValue } from './placefield.ts';
 import type { JourneyKind, JourneyMeans, JourneyRecord, JourneyRole } from './journeys-api.ts';
 import type { FactEdit, StoryEdit } from './admin-api.ts';
 import type { FormError, Picker, PickerOptions } from './ui.ts';
@@ -46,6 +49,9 @@ function strings(x: unknown): string[] { return Array.isArray(x) ? x.filter((y):
 function numbers(x: unknown): number[] { return Array.isArray(x) ? x.filter((y): y is number => typeof y === 'number' && Number.isInteger(y)) : []; }
 function withCurrent(options: Options, value: string): Options { return !value || options.some((o) => o[0] === value) ? options : options.concat([[value, value]]); }
 function tidy(s: string): string { return s.replace(/\r\n?/g, '\n').trim(); }
+/* what a date or a place was opened as, and what the control writes: the same text (apart from spacing) is the stored text itself */
+function sameText(a: string, b: string): boolean { return a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim(); }
+function samePlace(a: PlaceValue, b: PlaceValue): boolean { return sameText(a.text, b.text) && a.cc === b.cc && a.rg === b.rg; }
 function rowNumbers(box: ParentNode, selector: string): string[] { return Array.from(box.querySelectorAll<HTMLElement>(selector)).map((r) => r.dataset.i || ''); }
 
 /** Which of the three forms a suggestion can be edited with; null when it carries nothing of the kind. */
@@ -77,7 +83,12 @@ interface Traveller { id: string; role: JourneyRole; age: string; note: string }
 function journeyEditor(box: HTMLElement, s: Proposal, id: (k: string) => string, picker: PickerMaker): DraftEditor {
   const p = s.proposed || {}, j = isRecord(p.journey) ? p.journey : {}, hints = isRecord(p.places) ? p.places : {};
   const placeOf = (x: unknown): string => (isRecord(x) ? str(x.place) || str(x.name) : str(x));
-  const was = { from: placeOf(j.from), to: placeOf(j.to) };
+  /* the country and region the proposal kept for an end: on the end itself, else in `places` by its name */
+  const codesOf = (x: unknown, name: string): { cc: string; rg: string } => {
+    if (isRecord(x) && typeof x.cc === 'string' && x.cc) return { cc: x.cc, rg: str(x.rg) };
+    return placeHintOf(s, name) || { cc: '', rg: '' };
+  };
+  const was = { from: placeOf(j.from), to: placeOf(j.to), fromCodes: codesOf(j.from, placeOf(j.from)), toCodes: codesOf(j.to, placeOf(j.to)) };
   let people: Traveller[] = (Array.isArray(j.people) ? j.people : []).filter(isRecord).map((x) => ({ id: str(x.id), role: roleOf(str(x.role)), age: str(x.age), note: str(x.note) })).filter((x) => x.id);
   let n = 0;
   const name = (pid: string): string => { const q = st.P[pid]; return q ? q.name : pid; };
@@ -85,8 +96,9 @@ function journeyEditor(box: HTMLElement, s: Proposal, id: (k: string) => string,
     '<p class="hint">Change what should read differently; the rest is written as it was sent. Places are towns or cities, never street addresses.</p>' +
     field({ id: id('title'), label: 'Title', required: true, value: str(j.title), hint: 'What the journey is filed under: who went from where to where.', attrs: ' maxlength="200"' }) +
     '<div class="two">' + field({ id: id('kind'), label: 'Kind of journey', options: KINDS, value: kindOf(str(j.kind)) }) + field({ id: id('grade'), label: 'How sure the record is', options: withCurrent(GRADES, str(j.grade)), value: str(j.grade) || 'unknown' }) + '</div>' +
-    '<div class="two">' + field({ id: id('from'), label: 'From (town or city)', value: was.from, attrs: ' maxlength="240" autocomplete="off"' }) + field({ id: id('to'), label: 'To (town or city)', value: was.to, attrs: ' maxlength="240" autocomplete="off"' }) + '</div>' +
-    '<div class="two">' + field({ id: id('depart'), label: 'Left', optional: true, value: str(j.depart), hint: 'A date or a year, as the source gives it.', attrs: ' maxlength="160" autocomplete="off"' }) + field({ id: id('arrive'), label: 'Arrived', optional: true, value: str(j.arrive), attrs: ' maxlength="160" autocomplete="off"' }) + '</div>' +
+    placeField(id('from'), 'From', { value: was.from, cc: was.fromCodes.cc, rg: was.fromCodes.rg, hint: 'The town or city the journey started from. At least one of From and To is needed.' }) +
+    placeField(id('to'), 'To', { value: was.to, cc: was.toCodes.cc, rg: was.toCodes.rg, hint: 'The town or city it ended at.' }) +
+    dateField(id('depart'), 'Left', false, str(j.depart), { sure: true }) + dateField(id('arrive'), 'Arrived', false, str(j.arrive), { sure: true }) +
     '<div class="two">' + field({ id: id('means'), label: 'How they travelled', options: MEANS_OPTIONS, value: meansOf(str(j.means)) === 'unknown' ? '' : meansOf(str(j.means)) }) + field({ id: id('vessel'), label: 'Name of the ship or train', optional: true, value: str(j.vessel), attrs: ' maxlength="120" autocomplete="off"' }) + '</div>' +
     '<div class="de-rows"><p class="rowset-h" id="' + id('stops-h') + '">Stops on the way</p><div id="' + id('stops') + '" role="group" aria-labelledby="' + id('stops-h') + '"></div><p class="field-err" id="' + id('stops') + '-err" hidden></p><button type="button" class="btn quiet small" id="' + id('stop-add') + '">Add a stop</button></div>' +
     '<div class="de-rows"><p class="rowset-h" id="' + id('people-h') + '">Who travelled</p><ul class="de-people" id="' + id('people') + '" aria-labelledby="' + id('people-h') + '"></ul><div class="field" id="' + id('who') + '-box"></div></div>' +
@@ -94,16 +106,23 @@ function journeyEditor(box: HTMLElement, s: Proposal, id: (k: string) => string,
     field({ id: id('summary'), label: 'What happened, as the source tells it', optional: true, textarea: true, rows: 3, value: str(j.summary), attrs: ' maxlength="3000"' }) +
     field({ id: id('evidence'), label: 'Evidence', optional: true, textarea: true, rows: 2, value: str(j.evidence), hint: 'Why the record says this journey was made. Members see it with the journey.', attrs: ' maxlength="3000"' }) + '</fieldset>';
   const stopsBox = u.el(id('stops')), list = u.el(id('people'));
-  function stopRow(place: string, date: string, note: string): void {
+  const stopCtl: Record<string, { at: PlaceControl; on: DateControl; was: { place: string; date: string }; open: PlaceValue }> = {};
+  function stopRow(place: string, date: string, note: string, codes?: { cc: string; rg: string }): void {
     const i = String(++n), row = document.createElement('div');
     row.className = 'rowset de-stop'; row.dataset.i = i;
-    row.innerHTML = field({ id: id('sp' + i), label: 'Stop (town or city)', value: place, attrs: ' maxlength="240" autocomplete="off"' }) + field({ id: id('sd' + i), label: 'Date there', optional: true, value: date, attrs: ' maxlength="160" autocomplete="off"' }) +
+    row.innerHTML = placeField(id('sp' + i), 'Stop', { required: true, value: place, cc: codes && codes.cc, rg: codes && codes.rg, hint: 'The town or city. Please do not enter a street address.' }) + dateField(id('sd' + i), 'Date there', false, date, { sure: true }) +
       field({ id: id('sn' + i), label: 'Note', optional: true, value: note, attrs: ' maxlength="300" autocomplete="off"' }) + '<button type="button" class="btn quiet small rm">Remove this stop</button>';
-    row.querySelector('.rm')?.addEventListener('click', () => { row.remove(); u.el(id('stop-add')).focus(); });
+    row.querySelector('.rm')?.addEventListener('click', () => { delete stopCtl[i]; row.remove(); u.el(id('stop-add')).focus(); });
     stopsBox.appendChild(row);
+    dateWire(id('sd' + i));
+    const at = placeWire(id('sp' + i));
+    stopCtl[i] = { at, on: dateControl(id('sd' + i)), was: { place, date }, open: at.read() };
   }
-  (Array.isArray(j.stops) ? j.stops : []).filter(isRecord).forEach((x) => { stopRow(placeOf(x.place) || str(x.name), str(x.date), str(x.note)); });
+  (Array.isArray(j.stops) ? j.stops : []).filter(isRecord).forEach((x) => { const name = placeOf(x.place) || str(x.name); stopRow(name, str(x.date), str(x.note), codesOf(x.place, name)); });
   u.el(id('stop-add')).addEventListener('click', () => { stopRow('', '', ''); u.el(id('sp' + n)).focus(); });
+  /* the two ends and their dates */
+  dateWire(id('depart')); dateWire(id('arrive'));
+  const fromAt = placeWire(id('from')), toAt = placeWire(id('to')), departOn = dateControl(id('depart')), arriveOn = dateControl(id('arrive')), opened = { from: fromAt.read(), to: toAt.read() };
   /* the travellers as the rows hold them now (role, age and note are typed into the rows) */
   function keep(): void { people = people.map((t, i) => ({ id: t.id, role: roleOf(val(id('pr' + i))), age: val(id('pa' + i)), note: val(id('pn' + i)) })); }
   function drawPeople(): void {
@@ -124,9 +143,16 @@ function journeyEditor(box: HTMLElement, s: Proposal, id: (k: string) => string,
   list.addEventListener('click', (e) => { const b = u.hit(e, '[data-rm]'); if (!b) return; keep(); people.splice(Number(b.dataset.rm), 1); drawPeople(); who.input.focus(); });
   drawPeople();
 
-  /* a place the form did not change keeps what the proposal said of where it is (country, region, coordinates) */
-  function end(now: string, before: string): JourneyRecord['from'] {
-    const h = now && now === before ? hints[now] : undefined;
+  /* a place the form did not change keeps what the proposal said of where it is (country, region, coordinates); a place that
+     was changed carries the country and region the control gives it */
+  function end(ctl: PlaceControl, before: string, open: PlaceValue, errors: FormError[], what: string): JourneyRecord['from'] {
+    const v = ctl.check(errors, { what, maxLen: 240, original: before });
+    if (!v.text) return '';
+    if (!samePlace(v, open)) return v.cc ? (v.rg ? { place: v.text, cc: v.cc, rg: v.rg } : { place: v.text, cc: v.cc }) : v.text;
+    return kept(tidy(before));
+  }
+  function kept(now: string): JourneyRecord['from'] {
+    const h = now ? hints[now] : undefined;
     if (!isRecord(h)) return now;
     const out: { place: string; cc?: string; rg?: string; lat?: number; lon?: number } = { place: now };
     if (typeof h.cc === 'string') out.cc = h.cc;
@@ -140,24 +166,30 @@ function journeyEditor(box: HTMLElement, s: Proposal, id: (k: string) => string,
     else if (/[<>]/.test(x)) errors.push({ id: id(k), msg: what + ' must be plain text: leave out < and >.' });
     return x;
   }
-  function town(k: string, errors: FormError[]): string { const x = plain(k, 'The place', 240, errors); if (x && looksLikeStreetAddress(x)) errors.push({ id: id(k), msg: TOWN_ONLY }); return x; }
+  /* a date as the control writes it; one left alone is the stored text */
+  function dated(ctl: DateControl, stored: string, what: string, errors: FormError[]): string {
+    const t = ctl.check(errors, { what, maxLen: 160, original: stored });
+    return sameText(t, stored) ? tidy(stored) : t;
+  }
   return {
     kind: 'journey',
     read: () => {
       const errors: FormError[] = [];
       keep();
-      const title = plain('title', 'The title', 200, errors), from = town('from', errors), to = town('to', errors);
+      const title = plain('title', 'The title', 200, errors), from = end(fromAt, was.from, opened.from, errors, 'where the journey started'), to = end(toAt, was.to, opened.to, errors, 'where it ended');
       if (title.length < 3) errors.push({ id: id('title'), msg: 'Give the journey a title of at least three letters.' });
-      if (!from && !to) errors.push({ id: id('from'), msg: 'Say where the journey started or where it ended: the town or city.' });
-      const stops = rowNumbers(stopsBox, '.de-stop').map((i) => ({ place: val(id('sp' + i)), date: val(id('sd' + i)), note: val(id('sn' + i)), i })).filter((x) => x.place || x.date || x.note);
+      if (!from && !to && !errors.some((x) => x.id === id('from') || x.id === id('to'))) errors.push({ id: fromAt.focusId(), msg: 'Say where the journey started or where it ended: the town or city.' });
+      const stops = rowNumbers(stopsBox, '.de-stop').map((i) => {
+        const c = stopCtl[i], place = c.at.check(errors, { what: 'the stop', maxLen: 240, original: c.was.place });
+        return { place: samePlace(place, c.open) ? tidy(c.was.place) : place.text, date: dated(c.on, c.was.date, 'the date there', errors), note: val(id('sn' + i)), i, c };
+      }).filter((x) => x.place || x.date || x.note);
       stops.forEach((x) => {
-        if (!x.place) errors.push({ id: id('sp' + x.i), msg: 'Name the stop, or remove this row.' });
-        else if (/[<>]/.test(x.place + x.date + x.note)) errors.push({ id: id('sp' + x.i), msg: 'A stop must be plain text: leave out < and >.' });
-        else if (looksLikeStreetAddress(x.place)) errors.push({ id: id('sp' + x.i), msg: TOWN_ONLY });
+        if (!x.place) { if (!errors.some((e) => e.id === id('sp' + x.i) || e.id === x.c.at.focusId())) errors.push({ id: x.c.at.focusId(), msg: 'Name the stop, or remove this row.' }); }
+        else if (/[<>]/.test(x.note)) errors.push({ id: id('sn' + x.i), msg: 'A note must be plain text: leave out < and >.' });
       });
       if (!people.length) errors.push({ id: id('who'), msg: 'Say who travelled: at least one person in the family record.' });
       const journey: JourneyRecord = {
-        title, kind: kindOf(val(id('kind'))), from: end(from, was.from), to: end(to, was.to), depart: plain('depart', 'The date', 160, errors), arrive: plain('arrive', 'The date', 160, errors),
+        title, kind: kindOf(val(id('kind'))), from, to, depart: dated(departOn, str(j.depart), 'the date of leaving', errors), arrive: dated(arriveOn, str(j.arrive), 'the date of arriving', errors),
         means: meansOf(val(id('means'))), vessel: plain('vessel', 'The name', 120, errors), route: plain('route', 'The way taken', 600, errors), summary: plain('summary', 'What happened', 3000, errors),
         grade: val(id('grade')) || 'unknown', evidence: plain('evidence', 'The evidence', 3000, errors),
         stops: stops.map((x) => ({ place: x.place, date: x.date, note: x.note })), people: people.map((t) => ({ id: t.id, role: t.role, age: t.age, note: t.note })),
@@ -172,7 +204,7 @@ function journeyEditor(box: HTMLElement, s: Proposal, id: (k: string) => string,
       if (/^title\b/i.test(m)) return { id: id('title'), msg: m };
       if (/^route\b/i.test(m)) return { id: id('route'), msg: m };
       if (/^evidence\b/i.test(m)) return { id: id('evidence'), msg: m };
-      return journeyRefusal(e, { from: id('from'), to: id('to'), depart: id('depart'), arrive: id('arrive'), vessel: id('vessel'), stops: id('stops'), people: id('who'), says: id('summary') });
+      return journeyRefusal(e, { from: fromAt.focusId(), to: toAt.focusId(), depart: departOn.focusId(), arrive: arriveOn.focusId(), vessel: id('vessel'), stops: id('stops'), people: id('who'), says: id('summary') });
     },
   };
 }
@@ -195,6 +227,10 @@ const FACT_FIELDS: Record<string, readonly FactField[]> = {
   association: [{ f: 'other_name', label: 'The other person, as written', also: ['other_name_text'] }, { f: 'kind', label: 'Kind of tie', options: pick(['guardian', 'godparent', 'witness', 'bondsman', 'executor', 'administrator', 'apprentice', 'master', 'neighbour', 'comrade', 'other']) }, { f: 'date', label: 'When', hint: DATE_HINT }, { f: 'note', label: 'Note', long: true }],
 };
 /* what a record points at: shown, not edited here (who or what a fact is about is not a wording to correct) */
+/* `cc` and `rg` travel beside `place` (the country and region for the map): the place control reads and keeps them */
+const PLACE_CODES = ['cc', 'rg'];
+/* the fields that are a date (written by the date control) or a place (the place control) */
+const DATE_FIELDS = ['from', 'to', 'date', 'end'];
 const REFS = ['id', 'person', 'person_id', 'subject', 'subject_table', 'other', 'held_by', 'received_by', 'linked_person', 'service', 'battle', 'conflict', 'side', 'source'];
 const LONG = /note|text|summary|description|fate|ties|value|preferred/;
 const INTS = /(^|_)(year|sequence)$/;
@@ -207,30 +243,53 @@ function factEditor(box: HTMLElement, s: Proposal, id: (k: string) => string): D
   const fields: FactField[] = known.map((k) => { const used = [k.f].concat(k.also || []).find((x) => f[x] !== undefined && f[x] !== null && f[x] !== ''); return used && used !== k.f ? Object.assign({}, k, { f: used }) : k; });
   Object.keys(f).forEach((k) => {
     const x = f[k];
-    if (k === 'type' || REFS.indexOf(k) >= 0 || fields.some((y) => y.f === k) || (typeof x !== 'string' && typeof x !== 'number')) return;
+    if (k === 'type' || REFS.indexOf(k) >= 0 || PLACE_CODES.indexOf(k) >= 0 || fields.some((y) => y.f === k) || (typeof x !== 'string' && typeof x !== 'number')) return;
     fields.push({ f: k, label: k.charAt(0).toUpperCase() + k.slice(1).replace(/[_-]+/g, ' '), long: LONG.test(k), int: INTS.test(k) });
   });
   const about = str(f.person) || str(f.subject), who = about && st.P[about] ? st.P[about].name : about;
+  const isPlace = (k: FactField): boolean => k.f === 'place', isDate = (k: FactField): boolean => DATE_FIELDS.indexOf(k.f) >= 0 && !k.options && !k.int;
   const control = (k: FactField): string => {
     const value = str(f[k.f]);
+    if (isPlace(k)) return placeField(id(k.f), k.label.replace(/ \(town or city\)$/, ''), { value, cc: str(f.cc), rg: str(f.rg), hint: 'The town or city. Please do not enter a street address.' });
+    if (isDate(k)) return dateField(id(k.f), k.label, false, value, { sure: true });
     if (k.options) return field({ id: id(k.f), label: k.label, options: withCurrent(NOT_SAID.concat(k.options), value), value, hint: k.hint });
     return field({ id: id(k.f), label: k.label, optional: true, value, textarea: !!k.long, rows: 2, hint: k.hint, attrs: k.int ? ' inputmode="numeric" maxlength="4" autocomplete="off"' : ' autocomplete="off"' });
   };
   /* short fields side by side, long ones on their own */
   let html = '', pair: string[] = [];
   const flush = (): void => { if (pair.length) html += pair.length === 2 ? '<div class="two">' + pair.join('') + '</div>' : pair[0]; pair = []; };
-  fields.forEach((k) => { if (k.long) { flush(); html += control(k); } else { pair.push(control(k)); if (pair.length === 2) flush(); } });
+  fields.forEach((k) => { if (k.long || isPlace(k) || isDate(k)) { flush(); html += control(k); } else { pair.push(control(k)); if (pair.length === 2) flush(); } });
   flush();
   box.innerHTML = '<fieldset class="group de"><legend>' + esc(FACT_TITLE[type] || 'The record') + ', as it will be written</legend>' +
     (who ? '<p class="note">About <b>' + esc(who) + '</b>. Whom a record is about is not changed here: reject the suggestion if it names the wrong person.</p>' : '') +
     '<p class="hint">Change what should read differently; a field left empty is left out of the record.</p>' + html + '</fieldset>';
+  const dateOn: Record<string, DateControl> = {}, placeAt: Record<string, { c: PlaceControl; open: PlaceValue }> = {};
+  fields.forEach((k) => {
+    if (isPlace(k)) { const c = placeWire(id(k.f)); placeAt[k.f] = { c, open: c.read() }; }
+    else if (isDate(k)) { dateWire(id(k.f)); dateOn[k.f] = dateControl(id(k.f)); }
+  });
+  /* where the form's own control for a field takes the focus */
+  const focusOf = (k: FactField): string => (placeAt[k.f] ? placeAt[k.f].c.focusId() : dateOn[k.f] ? dateOn[k.f].focusId() : id(k.f));
   return {
     kind: 'fact',
     read: () => {
       const errors: FormError[] = [], fact: FactEdit = { type };
       /* what the form does not show travels as it was sent */
-      Object.keys(f).forEach((k) => { if (k !== 'type' && !fields.some((y) => y.f === k)) fact[k] = f[k]; });
+      Object.keys(f).forEach((k) => { if (k !== 'type' && !fields.some((y) => y.f === k) && !(placeAt.place && PLACE_CODES.indexOf(k) >= 0)) fact[k] = f[k]; });
       fields.forEach((k) => {
+        if (placeAt[k.f]) {
+          /* a place left alone goes back as it came, with the codes it came with; a changed one with the codes of the control */
+          const { c, open } = placeAt[k.f], v = c.check(errors, { what: 'the place', maxLen: 160, original: str(f[k.f]) });
+          if (!v.text) return;
+          if (samePlace(v, open)) { fact[k.f] = tidy(str(f[k.f])); if (str(f.cc)) fact.cc = str(f.cc); if (str(f.rg)) fact.rg = str(f.rg); }
+          else { fact[k.f] = v.text; if (v.cc) fact.cc = v.cc; if (v.rg) fact.rg = v.rg; }
+          return;
+        }
+        if (dateOn[k.f]) {
+          const stored = str(f[k.f]), t = dateOn[k.f].check(errors, { what: 'the date', maxLen: 160, original: stored });
+          if (t) fact[k.f] = sameText(t, stored) ? tidy(stored) : t;
+          return;
+        }
         const x = tidy(val(id(k.f)));
         if (!x) return;
         if (k.int && !/^\d{1,4}$/.test(x)) { errors.push({ id: id(k.f), msg: k.label + ': give a year in figures, like 1904, or leave it empty.' }); return; }
@@ -242,7 +301,7 @@ function factEditor(box: HTMLElement, s: Proposal, id: (k: string) => string): D
       /* "title is needed.", "place: give the town…": the API names the field first */
       const m = e.message || 'The record could not be written. Try again.', named = (/^([a-z_]+)\b/.exec(m) || ['', ''])[1];
       const hit = fields.find((k) => k.f === named || (known.find((y) => y.f === named)?.also || []).indexOf(k.f) >= 0);
-      return { id: hit ? id(hit.f) : '', msg: hit && /street address/i.test(m) ? TOWN_ONLY : m };
+      return { id: hit ? focusOf(hit) : '', msg: hit && /street address/i.test(m) ? TOWN_ONLY : m };
     },
   };
 }

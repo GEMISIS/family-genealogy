@@ -16,6 +16,10 @@ import { A, addRoute, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import type { FormError, Picker } from './ui.ts';
 import type { Media, Person, PersonLine, StoreError, Suggestion } from './types.ts';
+import { dateControl, dateField, dateWire } from './datefield.ts';
+import type { DateControl } from './datefield.ts';
+import { placeField, placeWire } from './placefield.ts';
+import type { PlaceControl } from './placefield.ts';
 import { LINK_GRADES, LINK_KINDS, recordApi } from './admin-record-api.ts';
 import type { AdminLink, AdminPartnership, AdminPersonRecord, AdminPicture, CitationTarget, HeldSource, HiddenMarks, LinkCitation, LinkGrade, LinkInput, LinkKind, MergePreview, ModeratedKind, NewPerson, PartnershipInput, PersonFields, PersonPatch, RemovedAnswer, SourceFile, SourceInput } from './admin-record-api.ts';
 
@@ -221,8 +225,8 @@ function adminPeople(seq: number): void {
     '<section class="panel" aria-labelledby="ac-h"><h2 id="ac-h" class="h3">Add a person</h2><p class="note">For someone the record does not have yet. Look for them above first: two rows for one person have to be merged afterwards. Parents, children and partners are added on the new person’s page.</p>' +
     '<form id="f-ac" class="form" novalidate>' + u.formTop() +
     '<div class="two">' + field({ id: 'ac-name', label: 'Name', required: true, hint: 'As it should read everywhere: given names, then surname.', attrs: ' maxlength="200"' }) + field({ id: 'ac-sex', label: 'Sex', options: SEX }) + '</div>' +
-    '<div class="two">' + field({ id: 'ac-born-d', label: 'Born', optional: true, hint: 'A date or a year, as the sources give it.', attrs: ' maxlength="120"' }) + field({ id: 'ac-born-p', label: 'Birthplace', optional: true, hint: 'Town, then county or state, then country.', attrs: ' maxlength="200"' }) + '</div>' +
-    '<div class="two">' + field({ id: 'ac-died-d', label: 'Died', optional: true, attrs: ' maxlength="120"' }) + field({ id: 'ac-died-p', label: 'Place of death', optional: true, attrs: ' maxlength="200"' }) + '</div>' +
+    dateField('ac-born-d', 'Born', false, '', { sure: true }) + placeField('ac-born-p', 'Birthplace') +
+    dateField('ac-died-d', 'Died', false, '', { sure: true }) + placeField('ac-died-p', 'Place of death') +
     check('ac-living', 'Living') +
     '<div class="three">' + field({ id: 'ac-side', label: 'Side of the family', options: SIDE }) + field({ id: 'ac-group', label: 'Family line', options: branches() }) + field({ id: 'ac-status', label: 'How sure the record is', options: STATUS, value: 'probable' }) + '</div>' +
     field({ id: 'ac-why', label: 'Reason', optional: true, hint: 'Kept in the change log: where this person comes from.', attrs: REASON_ATTRS }) +
@@ -253,15 +257,19 @@ function adminPeople(seq: number): void {
   }, () => { });
 
   const form = u.el('f-ac', HTMLFormElement);
+  dateWire('ac-born-d'); dateWire('ac-died-d');
+  const bornDate = dateControl('ac-born-d'), diedDate = dateControl('ac-died-d'), bornAt = placeWire('ac-born-p'), diedAt = placeWire('ac-died-p');
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    const name = val('ac-name');
-    if (u.showErrors(form, name ? [] : [{ id: 'ac-name', msg: 'Give the person a name.' }])) return;
+    const name = val('ac-name'), errs: FormError[] = name ? [] : [{ id: 'ac-name', msg: 'Give the person a name.' }];
+    const bd = bornDate.check(errs, { what: 'the date of birth', maxLen: 120 }), bp = bornAt.check(errs, { what: 'the birthplace', maxLen: 200 }).text;
+    const dd = diedDate.check(errs, { what: 'the date of death', maxLen: 120 }), dp = diedAt.check(errs, { what: 'the place of death', maxLen: 200 }).text;
+    if (u.showErrors(form, errs)) return;
     const person: NewPerson = { name }, sex = val('ac-sex'), side = val('ac-side');
     if (sex === 'M' || sex === 'F' || sex === 'U') person.sex = sex;
     if (side === 'p' || side === 'm' || side === 'r') person.side = side;
-    if (val('ac-born-d') || val('ac-born-p')) { person.born = {}; if (val('ac-born-d')) person.born.d = val('ac-born-d'); if (val('ac-born-p')) person.born.p = val('ac-born-p'); }
-    if (val('ac-died-d') || val('ac-died-p')) { person.died = {}; if (val('ac-died-d')) person.died.d = val('ac-died-d'); if (val('ac-died-p')) person.died.p = val('ac-died-p'); }
+    if (bd || bp) { person.born = {}; if (bd) person.born.d = bd; if (bp) person.born.p = bp; }
+    if (dd || dp) { person.died = {}; if (dd) person.died.d = dd; if (dp) person.died.p = dp; }
     if (u.el('ac-living', HTMLInputElement).checked) person.living = 1;
     if (val('ac-group')) person.group = val('ac-group');
     if (val('ac-status')) person.status = val('ac-status');
@@ -364,6 +372,14 @@ function valuesOf(rec: AdminPersonRecord): Values {
   };
 }
 function tidy(s: string): string { return s.replace(/\r\n?/g, '\n').trim(); }
+/* a date or a place the control writes the way it was stored, apart from spacing, is the stored text itself (byte for byte) */
+function sameText(a: string, b: string): boolean { return a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim(); }
+function asStored(now: string, stored: string): string { return sameText(now, stored) ? stored : now; }
+/* the problems of a source-number list, said at the first thing that is not a whole number */
+function sourceListProblem(text: string): string {
+  const bad = text.split(/[\s,]+/).filter(Boolean).find((x) => !/^\d{1,7}$/.test(x));
+  return bad === undefined ? '' : '“' + (bad.length > 12 ? bad.slice(0, 12) + '…' : bad) + '” is not a source number. Give whole numbers separated by commas, like 8, 9, 14.';
+}
 function editHtml(ctx: Ctx): string {
   const v0 = valuesOf(ctx.rec), s = (k: string): string => String(v0[k]), on = (k: string): boolean => v0[k] === true;
   const text = (id: string, label: string, hint?: string, max?: number): string => field({ id, label, value: s(id), hint, attrs: ' maxlength="' + (max || 200) + '"' });
@@ -373,9 +389,10 @@ function editHtml(ctx: Ctx): string {
     '<fieldset class="group"><legend>Names</legend>' + text('ed-name', 'Name as shown', 'The name on every page. It cannot be empty.') +
     '<div class="three">' + text('ed-given', 'Given names') + text('ed-surname', 'Surname') + text('ed-birthname', 'Birth surname', 'When it differs from the surname.') + '</div>' +
     area('ed-aka', 'Other names', 2, 'One on each line: a nickname, another spelling, a married name.') + '</fieldset>' +
-    '<fieldset class="group"><legend>Life</legend><div class="three">' + field({ id: 'ed-sex', label: 'Sex', options: SEX, value: s('ed-sex') }) + text('ed-born-d', 'Born', undefined, 120) + text('ed-born-p', 'Birthplace') + '</div>' +
-    '<div class="two">' + text('ed-died-d', 'Died', undefined, 120) + text('ed-died-p', 'Place of death') + '</div>' +
-    '<div class="two">' + text('ed-buried-p', 'Buried at') + field({ id: 'ed-buried-u', label: 'Link to the grave', type: 'url', value: s('ed-buried-u'), hint: 'A web address starting with https:// or http://.' }) + '</div>' +
+    '<fieldset class="group"><legend>Life</legend><div class="three">' + field({ id: 'ed-sex', label: 'Sex', options: SEX, value: s('ed-sex') }) + '</div>' +
+    dateField('ed-born-d', 'Born', false, s('ed-born-d'), { sure: true }) + placeField('ed-born-p', 'Birthplace', { value: s('ed-born-p') }) +
+    dateField('ed-died-d', 'Died', false, s('ed-died-d'), { sure: true }) + placeField('ed-died-p', 'Place of death', { value: s('ed-died-p') }) +
+    placeField('ed-buried-p', 'Buried at', { value: s('ed-buried-p') }) + '<div class="two">' + field({ id: 'ed-buried-u', label: 'Link to the grave', type: 'url', value: s('ed-buried-u'), hint: 'A web address starting with https:// or http://.' }) + '</div>' +
     text('ed-lived', 'Where they lived') +
     '<div class="ck-group">' + check('ed-living', 'Living', on('ed-living')) + check('ed-minor', 'A child (under 18)', on('ed-minor')) + '</div><p class="hint">Living and Child are labels only: they hide nothing. To keep something from members, use Hide below.</p></fieldset>' +
     '<fieldset class="group"><legend>Place in the family</legend><div class="three">' + field({ id: 'ed-side', label: 'Side of the family', options: withCurrent(SIDE, s('ed-side')), value: s('ed-side') }) + field({ id: 'ed-group', label: 'Family line', options: withCurrent(branches(), s('ed-group')), value: s('ed-group') }) + field({ id: 'ed-status', label: 'How sure the record is', options: withCurrent(STATUS, s('ed-status')), value: s('ed-status') }) + '</div>' +
@@ -384,9 +401,9 @@ function editHtml(ctx: Ctx): string {
     area('ed-evidence', 'Evidence note', 3, 'How the record knows who this person is.') + area('ed-wall', 'End-of-line note', 2, 'Shown where the trail stops, when this person’s parents are not known.') + area('ed-changes', 'Research notes', 3, 'What changed in the research, newest last.') + '</fieldset>' +
     '<details class="ar-more"><summary>Timeline and sources cited for the person</summary><div class="form">' +
     area('ed-timeline', 'Timeline', 6, 'One entry on each line: <code>date | what happened | source numbers</code>, for example <code>1946 | Married at Millbrook | 8, 9</code>. The source numbers may be left out.') +
-    text('ed-src', 'Sources cited for the person', 'Source numbers, separated by commas. Sources for a parent or a partner are cited on the link, further down.', 2000) + '</div></details>' +
-    '<details class="ar-more"><summary>Set by the record’s build (rarely changed by hand)</summary><div class="form"><div class="three">' + field({ id: 'ed-gen', label: 'Generations above the roots', value: s('ed-gen'), hint: '0 for a root; empty for someone who is not a direct ancestor.', attrs: ' inputmode="numeric" maxlength="2"' }) +
-    field({ id: 'ed-possible', label: 'Reached through a lead', value: s('ed-possible'), hint: 'A number when the person is only reached through a possible parent.', attrs: ' inputmode="numeric" maxlength="4"' }) + text('ed-relvia', 'Related through', 'The id of the person through whom the relation runs.') + '</div>' + check('ed-isnew', 'Marked as new in the record', on('ed-isnew')) + '</div></details>' +
+    text('ed-src', 'Sources cited for the person', 'Source numbers, separated by commas, like 8, 9, 14. Sources for a parent or a partner are cited on the link, further down.', 2000) + '</div></details>' +
+    '<details class="ar-more"><summary>Set by the record’s build (rarely changed by hand)</summary><div class="form"><div class="three">' + field({ id: 'ed-gen', label: 'Generations above the roots', type: 'number', value: s('ed-gen'), hint: '0 for a root; empty for someone who is not a direct ancestor.', attrs: ' inputmode="numeric" min="0" max="80" step="1"' }) +
+    field({ id: 'ed-possible', label: 'Reached through a lead', type: 'number', value: s('ed-possible'), hint: 'A number when the person is only reached through a possible parent.', attrs: ' inputmode="numeric" min="0" max="1000" step="1"' }) + '<div class="field" id="ed-relvia-box"></div></div>' + check('ed-isnew', 'Marked as new in the record', on('ed-isnew')) + '</div></details>' +
     field({ id: 'ed-why', label: 'Reason', optional: true, hint: 'Kept in the change log with what changed.', attrs: REASON_ATTRS }) +
     '<div class="actions"><button class="btn" type="submit" id="ed-go">Save the changes</button><button class="btn quiet" type="reset">Put the form back</button></div></form>');
 }
@@ -411,7 +428,7 @@ function patchOf(init: Values, cur: Values): { patch: PersonPatch; errors: FormE
     if (!ch(k)) return;
     if (!s(k)) f[key] = null;
     else if (/^\d+$/.test(s(k)) && +s(k) <= max) f[key] = +s(k);
-    else errors.push({ id: k, msg: 'This must be a whole number from 0 to ' + max + ', or empty.' });
+    else errors.push({ id: k, msg: 'Give a whole number from 0 to ' + max + ', or leave it empty.' });
   });
   /* born, died, buried: only the parts that changed; an emptied part goes as null */
   function parts<K extends string>(defs: readonly (readonly [string, K])[]): { [P in K]?: string | null } | undefined {
@@ -428,7 +445,7 @@ function patchOf(init: Values, cur: Values): { patch: PersonPatch; errors: FormE
   if (ch('ed-aka')) { const list = s('ed-aka').split('\n').map((x) => x.trim()).filter(Boolean); f.aka = list.length ? list : null; }
   if (ch('ed-bio')) { const paras = s('ed-bio').split(/\n\s*\n/).map((x) => x.replace(/\s*\n\s*/g, ' ').trim()).filter(Boolean); f.bio = paras.length ? paras : null; }
   const numbers = (text: string): number[] | null => { const list = text.split(/[\s,]+/).filter(Boolean); return list.every((x) => /^\d{1,7}$/.test(x)) ? list.map(Number) : null; };
-  if (ch('ed-src')) { const list = numbers(s('ed-src')); if (list) f.src = list; else errors.push({ id: 'ed-src', msg: 'Sources cited are source numbers, separated by commas.' }); }
+  if (ch('ed-src')) { const list = numbers(s('ed-src')); if (list) f.src = list; else errors.push({ id: 'ed-src', msg: sourceListProblem(s('ed-src')) || 'Sources cited are source numbers, separated by commas.' }); }
   if (ch('ed-timeline')) {
     const lines = s('ed-timeline').split('\n').map((x) => x.trim()).filter(Boolean), entries: { d: string; t: string; s: number[] }[] = [];
     lines.forEach((line, i) => {
@@ -447,15 +464,38 @@ function patchOf(init: Values, cur: Values): { patch: PersonPatch; errors: FormE
 function wireEdit(ctx: Ctx): void {
   const form = u.el('f-ed', HTMLFormElement), init = valuesOf(ctx.rec);
   Object.keys(init).forEach((k) => { const x = init[k]; if (typeof x === 'string') init[k] = tidy(x); });
-  function read(): Values {
+  /* dates and places: one control each; "Related through": the person picker */
+  const dates: Record<string, { c: DateControl; what: string; max: number }> = {}, places: Record<string, { c: PlaceControl; what: string }> = {};
+  ([['ed-born-d', 'the date of birth'], ['ed-died-d', 'the date of death']] as const).forEach(([k, what]) => { dateWire(k); dates[k] = { c: dateControl(k), what, max: 120 }; });
+  ([['ed-born-p', 'the birthplace'], ['ed-died-p', 'the place of death'], ['ed-buried-p', 'the burial place']] as const).forEach(([k, what]) => { places[k] = { c: placeWire(k), what }; });
+  const via = u.picker(u.el('ed-relvia-box'), { id: 'ed-relvia', label: 'Related through', optional: true, hint: 'The person through whom the relation runs. Choose someone else to change it.', value: init['ed-relvia'] ? lineOf(ctx, String(init['ed-relvia'])) : null });
+  function read(errs: FormError[]): Values {
     const out: Values = {};
-    Object.keys(init).forEach((k) => { const e = u.el(k); out[k] = e instanceof HTMLInputElement && e.type === 'checkbox' ? e.checked : tidy(u.val(k)); });
+    Object.keys(init).forEach((k) => {
+      if (dates[k]) { const t = dates[k].c.check(errs, { what: dates[k].what, maxLen: dates[k].max, original: String(init[k]) }); out[k] = asStored(t, String(init[k])); return; }
+      if (places[k]) { const t = places[k].c.check(errs, { what: places[k].what, maxLen: 200, original: String(init[k]) }).text; out[k] = asStored(t, String(init[k])); return; }
+      if (k === 'ed-relvia') {
+        const typed = via.input.value.trim();
+        if (typed) errs.push({ id: 'ed-relvia', msg: 'Choose the person from the list, or clear the box.' });
+        const c = via.get(); out[k] = c ? c.id : ''; return;
+      }
+      const e = u.el(k); out[k] = e instanceof HTMLInputElement && e.type === 'checkbox' ? e.checked : tidy(u.val(k));
+    });
     return out;
   }
-  form.addEventListener('reset', () => { u.clearErrors(form); });
+  /* "Put the form back": the controls go back to what the record has (after the browser has reset the plain fields) */
+  form.addEventListener('reset', () => {
+    u.clearErrors(form);
+    setTimeout(() => {
+      Object.keys(dates).forEach((k) => { dates[k].c.set(String(init[k])); });
+      Object.keys(places).forEach((k) => { places[k].c.set(String(init[k])); });
+      via.set(init['ed-relvia'] ? lineOf(ctx, String(init['ed-relvia'])) : null);
+    }, 0);
+  });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    const r = patchOf(init, read()), why = val('ed-why'), btn = u.el('ed-go');
+    const found: FormError[] = [], cur = read(found), r = patchOf(init, cur), why = val('ed-why'), btn = u.el('ed-go');
+    r.errors.push(...found);
     /* a problem in a closed part of the form is opened so its field can be reached */
     r.errors.forEach((x) => { const d = u.$(x.id)?.closest('details'); if (d) d.open = true; });
     if (u.showErrors(form, r.errors)) return;
@@ -540,16 +580,23 @@ function pairForm(ctx: Ctx, box: HTMLElement, opener: HTMLElement, t: Extract<Ta
   const old = t ? t.pair : null;
   const form = openSlot(box, opener, '<form class="form" novalidate>' + u.formTop() + (old ? '' : '<div class="field" id="pr-who-box"></div>') +
     '<div class="two">' + field({ id: 'pr-kind', label: 'Kind', options: withCurrent(PAIR_KINDS, old ? old.kind : ''), value: old ? old.kind : 'marriage' }) + field({ id: 'pr-grade', label: 'How sure the record is', options: GRADE_OPTIONS, value: old ? old.grade : 'probable', hint: GRADE_HINT }) + '</div>' +
-    '<div class="two">' + field({ id: 'pr-start', label: 'From', optional: true, value: old ? old.startDate : '', hint: 'The date of the marriage, or a year.', attrs: ' maxlength="120"' }) + field({ id: 'pr-place', label: 'Place', optional: true, value: old ? old.startPlace : '', attrs: ' maxlength="200"' }) + '</div>' +
-    '<div class="two">' + field({ id: 'pr-end', label: 'Ended', optional: true, value: old ? old.endDate : '', attrs: ' maxlength="120"' }) + field({ id: 'pr-reason', label: 'How it ended', optional: true, value: old ? old.endReason : '', hint: 'For example “death” or “divorce”.', attrs: ' maxlength="60"' }) + '</div>' +
+    dateField('pr-start', 'From', false, old ? old.startDate : '', { sure: true, hint: 'The date of the marriage. The year is enough.' }) + placeField('pr-place', 'Place', { value: old ? old.startPlace : '' }) +
+    dateField('pr-end', 'Ended', false, old ? old.endDate : '', { sure: true }) +
+    field({ id: 'pr-reason', label: 'How it ended', optional: true, value: old ? old.endReason : '', hint: 'For example “death” or “divorce”. Free text (up to 60 characters): the record keeps no fixed list.', attrs: ' maxlength="60"' }) +
     field({ id: 'pr-evidence', label: 'Evidence', optional: true, textarea: true, rows: 3, value: old ? old.evidence : '', hint: EVIDENCE_HINT, attrs: ' maxlength="4000"' }) +
     field({ id: 'pr-why', label: 'Reason', optional: true, hint: LOG_HINT, attrs: REASON_ATTRS }) + slotActions(old ? 'Save the partnership' : 'Add the partnership', 'pr-go') + '</form>');
   const who = old ? null : u.picker(u.el('pr-who-box'), { id: 'pr-who', label: 'The partner of ' + ctx.rec.person.name, hint: 'Find them in the record.' });
+  dateWire('pr-start'); dateWire('pr-end');
+  const startOn = dateControl('pr-start'), endOn = dateControl('pr-end'), startAt = placeWire('pr-place');
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    const grade = gradeOf(val('pr-grade')), why = val('pr-why'), body: PartnershipInput = {};
+    const grade = gradeOf(val('pr-grade')), why = val('pr-why'), body: PartnershipInput = {}, errs: FormError[] = [];
     if (!grade) return;
-    const now = { kind: val('pr-kind'), startDate: val('pr-start'), startPlace: val('pr-place'), endDate: val('pr-end'), endReason: val('pr-reason'), evidence: tidy(val('pr-evidence')) };
+    /* a stored date or place that is left alone is sent back as it was stored */
+    const startDate = startOn.check(errs, { what: 'the date of the marriage', maxLen: 120, original: old ? old.startDate : undefined }), endDate = endOn.check(errs, { what: 'the date it ended', maxLen: 120, original: old ? old.endDate : undefined });
+    const startPlace = startAt.check(errs, { what: 'the place', maxLen: 200, original: old ? old.startPlace : undefined }).text;
+    if (u.showErrors(form, errs)) return;
+    const now = { kind: val('pr-kind'), startDate: old ? asStored(startDate, old.startDate) : startDate, startPlace: old ? asStored(startPlace, old.startPlace) : startPlace, endDate: old ? asStored(endDate, old.endDate) : endDate, endReason: val('pr-reason'), evidence: tidy(val('pr-evidence')) };
     const was = old ? { kind: old.kind, startDate: old.startDate, startPlace: old.startPlace, endDate: old.endDate, endReason: old.endReason, evidence: tidy(old.evidence) } : null;
     if (was ? now.kind !== was.kind : true) body.kind = now.kind;
     if (was ? now.startDate !== was.startDate : now.startDate) body.startDate = now.startDate;
@@ -946,7 +993,7 @@ function drawSource(seq: number, s: HeldSource, files: SourceFile[], hidden: Hid
     (approved === null ? '<p class="field-err">The approved suggestions could not be read, so their files are not listed. An upload id can still be entered.</p>' : '') +
     '<form id="f-sa" class="form" novalidate>' + u.formTop() + field({ id: 'sa-pick', label: 'Approved file', options: none.concat(uploads.map((x): [string, string] => [x.id, x.label])), value: known && uploadId ? uploadId : '' }) +
     '<div class="two">' + field({ id: 'sa-id', label: 'Or the id of an upload', optional: true, value: uploadId && !known ? uploadId : '', hint: 'From the link on an approved suggestion.', attrs: ' spellcheck="false" maxlength="80"' }) +
-    field({ id: 'sa-page', label: 'Page', optional: true, hint: 'Empty puts it after the last scan' + (scans.length ? ' (page ' + (Math.max(...scans.map((f) => f.page)) + 1) + ')' : '') + '.', attrs: ' inputmode="numeric" maxlength="4"' }) + '</div>' +
+    field({ id: 'sa-page', label: 'Page', type: 'number', optional: true, hint: 'Empty puts it after the last scan' + (scans.length ? ' (page ' + (Math.max(...scans.map((f) => f.page)) + 1) + ')' : '') + '.', attrs: ' inputmode="numeric" min="1" max="9999" step="1"' }) + '</div>' +
     '<div class="actions"><button class="btn" type="submit" id="sa-go">Attach to source ' + n + '</button></div></form></section>';
 
   const edit = u.el('f-se', HTMLFormElement);
