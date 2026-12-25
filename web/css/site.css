@@ -2123,3 +2123,13 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
   .sw-line > .btn { justify-self: start; }
   .sw-part-acts .btn, .sw-add .btn { min-height: 40px; }
 }
+
+/* e2e fixes (second run) */
+/* a choice too long for its box ends in an ellipsis instead of being cut mid-letter */
+.field select { text-overflow: ellipsis; }
+/* at phone width, lines that are pressed get the height of a thumb: "Files" under a source or a fact, and
+   "Attach to a source" beside an approved file */
+@media (max-width: 700px) {
+  .src-files > summary { padding: 9px 0; }
+  .up-list.plain li a[href^="#admin-sources"] { display: inline-block; padding: 9px 0; }
+}
