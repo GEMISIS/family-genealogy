@@ -1076,6 +1076,50 @@ describe('connected apps', () => {
     expect(after.body as string).toContain('No apps are connected');
   });
 
+  it('serves the same list as JSON at /api/me/connections and disconnects one with DELETE, for that account only', async () => {
+    const f = await setup();
+    const connectedAt = new Date(f.t.now()).toISOString();
+    const a = await tokensFor(f);
+    const invite = (await f.user.post('/api/admin/invites', { personId: 'bea', expiresDays: 7 })).body.invite.code as string;
+    const other = await signUpRelative(f.t, invite, 'other@family.test', 'Olive', 'Other');
+    const theirs = await tokensFor({ ...f, user: other });
+
+    // a refresh later: the connection keeps the day it was made
+    f.t.advance(20 * 60_000);
+    const refreshed = await postForm(new Client(f.t.app), '/oauth/token', { grant_type: 'refresh_token', refresh_token: a.refresh_token, client_id: f.clientId });
+    expect(refreshed.status).toBe(200);
+    expect(await bearerWorks(f.t, refreshed.body.access_token)).toBe(true);
+
+    const listed = await f.user.get('/api/me/connections');
+    expect(listed.status).toBe(200);
+    expect(listed.body).toEqual([{ id: expect.any(String), name: 'Research Helper', host: null, connectedAt, lastUsedAt: expect.any(String) }]);
+    // nothing secret: no token, no client id or secret
+    const text = JSON.stringify(listed.body);
+    for (const secret of [a.access_token, a.refresh_token, refreshed.body.access_token, refreshed.body.refresh_token, f.clientId]) expect(text).not.toContain(secret);
+    // the page lists the very same connection
+    const page = (await f.user.get('/oauth/connections')).body as string;
+    expect([...page.matchAll(/name="grant" value="([^"]+)"/g)].map((m) => m[1])).toEqual([listed.body[0].id]);
+    const id = listed.body[0].id as string;
+    const mine = (await other.get('/api/me/connections')).body as { id: string }[];
+    expect(mine).toHaveLength(1);
+    expect(mine[0].id).not.toBe(id);
+
+    // someone else's id is 404 and changes nothing; a write from elsewhere is refused; signed out is 401
+    expect((await other.del(`/api/me/connections/${id}`)).status).toBe(404);
+    expect((await f.user.send('DELETE', `/api/me/connections/${id}`, undefined, { origin: 'https://evil.example' })).status).toBe(403);
+    expect((await f.user.send('DELETE', `/api/me/connections/${id}`, undefined, { csrf: false })).status).toBe(403);
+    expect((await new Client(f.t.app).get('/api/me/connections')).status).toBe(401);
+    expect((await f.user.del('/api/me/connections/nope')).status).toBe(404);
+    expect(await bearerWorks(f.t, refreshed.body.access_token)).toBe(true);
+
+    expect((await f.user.del(`/api/me/connections/${id}`)).body).toEqual({ ok: true });
+    expect(await bearerWorks(f.t, refreshed.body.access_token)).toBe(false);
+    invalidGrant(await postForm(new Client(f.t.app), '/oauth/token', { grant_type: 'refresh_token', refresh_token: refreshed.body.refresh_token, client_id: f.clientId }));
+    expect((await f.user.get('/api/me/connections')).body).toEqual([]);
+    expect((await f.user.del(`/api/me/connections/${id}`)).status).toBe(404);
+    expect(await bearerWorks(f.t, theirs.access_token)).toBe(true);
+  });
+
   it('asks a signed-out person to sign in and remembers to come back', async () => {
     const t = makeApp();
     const anon = new Client(t.app);

@@ -92,6 +92,8 @@ export interface JourneyContext {
 const KIND_WORDS: Record<string, JourneyKind> = { 'migration-within-a-country': 'migration', 'internal-migration': 'migration', 'military-movement': 'military', immigration: 'emigration', move: 'relocation' };
 const MEANS_WORDS: Record<string, JourneyMeans> = { train: 'rail', railway: 'rail', railroad: 'rail', car: 'road', coach: 'road', bus: 'road', boat: 'ship', steamship: 'ship', sea: 'ship', plane: 'air', walking: 'foot', riverboat: 'river', horse: 'road', horseback: 'road', stagecoach: 'road', canal: 'river', steamboat: 'river' };
 const ROLE_WORDS: Record<string, JourneyRole> = { 'head-of-party': 'head', passenger: 'traveller', traveler: 'traveller', born: 'born-on-the-way', died: 'died-on-the-way' };
+/** A text that says nothing is known ("unknown", "not known", "?"), with the remark in brackets it may carry. */
+export const UNKNOWN_TEXT = /^(?:unknown|not known|\?+)\s*(?:[(\[]\s*(.*?)\s*[)\]])?[\s.]*$/i;
 const word = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s_]+/g, '-') : '');
 
 /** True for text that reads like a street address rather than a town. */
@@ -129,17 +131,24 @@ export function validateJourney(input: unknown, ctx: JourneyContext, opts: { len
     return t === null ? bad(`${what} must be plain text of at most ${max} characters.`) : t;
   };
   // a place written "unknown" (with or without a remark in brackets) is no place: nothing is made
-  // for it, and a remark is kept with the evidence
+  // for it, and a remark is kept with the evidence. The vessel, the route and a traveller's age written
+  // so say nothing either: they are left empty, the remark of the first two kept with the evidence, a
+  // traveller's with that traveller's note.
   const remarks: string[] = [];
+  const unknownText = (text: string, what: string, into: string[] = remarks): boolean => {
+    const unknown = UNKNOWN_TEXT.exec(text);
+    if (unknown?.[1]) into.push(`${what[0].toUpperCase()}${what.slice(1)} unknown (${unknown[1]}).`);
+    return unknown !== null;
+  };
+  const free = (v: unknown, max: number, what: string, multiline = false): string => {
+    const text = plain(v, max, what, multiline);
+    return text && unknownText(text, what) ? '' : text;
+  };
   const place = (v: unknown, what: string): string => {
     const raw = isPlainObject(v) ? (v.place ?? v.name) : v;
     const text = plain(raw, 240, what);
     if (!text) return '';
-    const unknown = /^(?:unknown|not known|\?+)\s*(?:[(\[]\s*(.*?)\s*[)\]])?[\s.]*$/i.exec(text);
-    if (unknown) {
-      if (unknown[1]) remarks.push(`${what[0].toUpperCase()}${what.slice(1)} unknown (${unknown[1]}).`);
-      return '';
-    }
+    if (unknownText(text, what)) return '';
     if (streetAddress(text)) return bad(`${what}: give the town or village, not a street address. Street addresses are not kept.`);
     if (isPlainObject(v)) {
       const hint: PlaceHint = {};
@@ -194,8 +203,8 @@ export function validateJourney(input: unknown, ctx: JourneyContext, opts: { len
     depart: date(input.depart, 'depart'),
     arrive: date(input.arrive, 'arrive'),
     means,
-    vessel: plain(input.vessel, 120, 'vessel'),
-    route: plain(input.route, 600, 'route', true),
+    vessel: free(input.vessel, 120, 'vessel'),
+    route: free(input.route, 600, 'route', true),
     summary: plain(input.summary, 3000, 'summary', true),
     grade,
     evidence: plain(input.evidence, 3000, 'evidence', true),
@@ -237,7 +246,12 @@ export function validateJourney(input: unknown, ctx: JourneyContext, opts: { len
     const roleWord = word(r.role);
     const role = (JOURNEY_ROLES as readonly string[]).includes(roleWord) ? (roleWord as JourneyRole) : (ROLE_WORDS[roleWord] ?? (roleWord === '' || opts.lenient ? 'traveller' : bad(`role must be one of ${JOURNEY_ROLES.join(', ')}.`)));
     const personGrade = word(r.grade);
-    record.people.push({ id: pid, role, age: plain(r.age, 120, 'A traveller\'s age'), note: plain(r.note, 300, 'A traveller\'s note'), grade: (JOURNEY_GRADES as readonly string[]).includes(personGrade) ? personGrade : '' });
+    const ageRemark: string[] = [];
+    let age = plain(r.age, 120, 'A traveller\'s age');
+    if (age && unknownText(age, 'age', ageRemark)) age = '';
+    let note = plain(r.note, 300, 'A traveller\'s note');
+    for (const remark of ageRemark) if (!note.includes(remark)) note = `${note}${note ? ' ' : ''}${remark}`.slice(0, 300);
+    record.people.push({ id: pid, role, age, note, grade: (JOURNEY_GRADES as readonly string[]).includes(personGrade) ? personGrade : '' });
   }
   for (const n of list(input.src, 60, 'src')) {
     if (typeof n !== 'number' || !Number.isInteger(n)) return bad('src is a list of source numbers of the record.');

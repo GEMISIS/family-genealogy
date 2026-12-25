@@ -26,7 +26,7 @@ import type { StructuredReport } from './structured';
 import { planStructured } from './structured';
 import { BRANCH_SPEC, PLACE_SPEC, comparable, planPeople } from './people-writer';
 import type { MediaPersonRow, PlaceResolver, SourceFileRow } from './records';
-import { MEDIA_COLUMNS, MEDIA_PERSON_COLUMNS, SOURCE_COLUMNS, SOURCE_FILE_COLUMNS, STORY_COLUMNS, copyRows, hashOf, mediaRows, placeIdOf, sourceIdOf, sourceRow, storyRow } from './records';
+import { MEDIA_COLUMNS, MEDIA_PERSON_COLUMNS, SOURCE_COLUMNS, SOURCE_FILE_COLUMNS, STORY_COLUMNS, copyRows, hashOf, mediaRows, placeIdOf, sourceIdOf, sourceRow, storyRow, tidyPlaceName } from './records';
 import { STORY_PERSON_SPEC, STORY_PLACE_SPEC, STORY_SPEC, placeRowOf, storyLinkRows } from './story-writer';
 import type { Actor, ApplyResult, TableSpec } from './sync';
 import { Plan, selectIn } from './sync';
@@ -97,6 +97,10 @@ export interface ImportReport {
   documents: { created: number; updated: number; removed: number; total: number };
   /** Rows per table the import adds, changes and removes. */
   tables: Record<string, { insert: number; update: number; delete: number }>;
+  /** Picture records stored under `<id>--<n>` because the workspace lists their id more than once (the build should not). */
+  duplicateMedia: number;
+  /** Place rows the database held whose name was put right by the place-name rule (`tidyPlaceName`). */
+  placesTidied: number;
   /** People the database has and this workspace does not (left alone). */
   notInWorkspace: string[];
   /** References the workspace makes to things it does not have (left out). */
@@ -120,13 +124,16 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   const sources = (Array.isArray(ws.sources) ? ws.sources : []).filter((s) => s && typeof s.n === 'number' && Number.isInteger(s.n));
   // A picture id must be unique. When the workspace lists one twice, the later record is kept under
   // `<id>--2` (nothing is lost) and the research is told, so the build can be put right.
+  // A guard: the build makes picture ids unique (tools/photos.ts `uniqueMediaIds`), so this should not happen.
   const seenMedia = new Map<string, number>();
+  let duplicateMedia = 0;
   const media = (Array.isArray(ws.media) ? ws.media : [])
     .filter((m) => m && typeof m.id === 'string' && typeof m.file === 'string')
     .map((m) => {
       const n = (seenMedia.get(m.id) ?? 0) + 1;
       seenMedia.set(m.id, n);
       if (n === 1) return m;
+      duplicateMedia++;
       skipped.push(`picture ${m.id}: the workspace lists this id ${n} times; record ${n} is stored as ${m.id}--${n}`);
       return { ...m, id: `${m.id}--${n}` };
     });
@@ -142,6 +149,19 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   const haveBranches = await db.query<Row>('SELECT id, label, side, summary, open_questions, rejected_claims, position, listed FROM fh.branch');
   plan.diff(BRANCH_SPEC, haveBranches, branchRows, { noDelete: true });
   const branchIds = new Set([...haveBranches.map((b) => String(b.id)), ...branchRows.map((b) => b.id)]);
+
+  // --- the names of the places the database already holds ---------------------------------------------
+  // A name read before the place-name rule was tidied (a space left before a comma, the last full stop
+  // of initials lost) is put right, as the rule now reads it; the row's id (from the normalised name)
+  // does not change, and nothing else of it does.
+  let placesTidied = 0;
+  for (const row of await db.query<Row>(`SELECT ${PLACE_SPEC.columns.join(', ')} FROM fh.place`)) {
+    const name = typeof row.name === 'string' ? row.name : '';
+    const tidy = tidyPlaceName(name);
+    if (!name || tidy === name) continue;
+    plan.update(PLACE_SPEC, { ...row, name: tidy });
+    placesTidied++;
+  }
 
   // --- sources and their saved copies ----------------------------------------------------------------
   const sourceTally = tally(sources.length);
@@ -570,6 +590,8 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     structured,
     documents: docTally,
     tables: plan.summary(),
+    duplicateMedia,
+    placesTidied,
     notInWorkspace: [...havePeople.keys()].filter((id) => !personIds.has(id)).sort(),
     skipped,
     applied: null,

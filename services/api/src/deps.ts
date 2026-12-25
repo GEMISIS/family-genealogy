@@ -247,7 +247,9 @@ export function createDeps(base: BaseDeps): AppDeps {
 
   const tokens = createTokenService({ kv, now, loadUser });
   const uploads = createUploadService({ db, kv, blobs: base.blobs, images: base.images, now, log });
-  const suggestions = createSuggestionService({ db, tree, research, uploads, now, log });
+  // an approved record's scans are filed under its source exactly as an administrator files one by hand
+  // (`admin` is made below; this is only called once a decision is being made)
+  const suggestions = createSuggestionService({ db, tree, research, uploads, now, log, fileUnderSource: (user, n, uploadId) => admin.addSourceFile(user, n, { uploadId }) });
   const tags = createTagService({ db, tree, suggestions, now, log });
   const facts = createFactAdmin({ db, tree, now, log });
   const actions = createActionService({ kv, docs, tree, suggestions, now, log });

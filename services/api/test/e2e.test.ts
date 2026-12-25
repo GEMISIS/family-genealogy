@@ -734,9 +734,9 @@ describe('research consent gates suggestions', () => {
   });
 
   it('refuses a closed cousin branch with 403 branch_closed and the explanation', async () => {
-    const { other, t } = await family();
-    // having an account in a branch opens nothing: its member has to say so
-    for (const id of ['lee', 'hal', 'pip', 'fay', 'uma', 'bea', 'nil', 'kit']) {
+    const { other, cousin, t } = await family();
+    // having an account in a branch opens nothing: its member has to say so (bea is other's own entry: below)
+    for (const id of ['lee', 'hal', 'pip', 'fay', 'uma', 'nil', 'kit']) {
       const r = await other.post('/api/suggestions', suggestion(id));
       expect(r.status, id).toBe(403);
       expect(r.body).toEqual(closed);
@@ -746,6 +746,10 @@ describe('research consent gates suggestions', () => {
     );
     expect((await other.get('/api/suggestions?mine=1')).body.suggestions).toEqual([]);
     expect(await pending(t)).toEqual([]);
+    // what a member sends about their own entry needs nobody's consent: other's account is bea's
+    expect((await other.get('/api/me')).body.user.personId).toBe('bea');
+    expect((await other.post('/api/suggestions', suggestion('bea'))).status).toBe(200);
+    expect((await cousin.post('/api/suggestions', suggestion('bea'))).body).toEqual(closed);
   });
 
   it('is off until the member switches it on, and a member cannot choose who they are', async () => {
@@ -778,7 +782,7 @@ describe('research consent gates suggestions', () => {
     }
     expect(JSON.stringify((await other.get('/api/people/hal')).body.research)).not.toContain('@');
     // other branches stay closed
-    for (const id of ['bea', 'nil', 'kit']) expect((await other.post('/api/suggestions', suggestion(id))).body, id).toEqual(closed);
+    for (const id of ['nil', 'kit']) expect((await other.post('/api/suggestions', suggestion(id))).body, id).toEqual(closed);
 
     // switching it off closes the branch for the next submission at once; what is pending stays for the admin
     t.advance(1000);

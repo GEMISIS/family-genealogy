@@ -16,6 +16,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import type { OverlayOptions, Sharp } from 'sharp';
 import { readJson, writeJson } from './lib/json-out.ts';
+import { uniqueMediaIds } from './lib/media-ids.ts';
 import type { CropBox, ManifestEntry, PhotoEntry, PhotoOverride, RawPhoto } from './lib/photo-types.ts';
 import { resolve } from './lib/workspace.ts';
 
@@ -207,8 +208,13 @@ async function main(): Promise<void> {
   const manifest: ManifestEntry[] = [];
   const avatars: SheetItem[] = [];
   const usedAvatars = new Set<string>();
+  /* one id for each picture of the manifest: the research may list one file twice, or two files may make one slug
+     (tools/lib/media-ids.ts); the later gets `<id>--2`, and an override written for that id applies to it */
+  const unique = uniqueMediaIds();
+  let renamed = 0;
 
-  for (const e of entries) {
+  for (const listed of entries) {
+    let e = listed;
     if (given(e.skip)) continue;
     let im: Picture;
     try {
@@ -220,6 +226,11 @@ async function main(): Promise<void> {
     if (Math.min(im.width, im.height) < 90) {
       console.log('too small', e.src, `(${im.width}, ${im.height})`);
       continue;
+    }
+    const id = unique(e.id);
+    if (id !== e.id) {
+      renamed++;
+      e = { ...e, ...(over[id] ?? {}), id };
     }
     const doc = e.kind === 'document' || e.kind === 'newspaper';
     const full = doc ? await shrink(im, 1500, 1700, 'lanczos3') : await shrink(im, 1150, 1150, 'lanczos3');
@@ -265,6 +276,7 @@ async function main(): Promise<void> {
   for (let i = 0; i < avatars.length; i += 48) await sheet(avatars.slice(i, i + 48), at(`photos/_contact-avatars-${i / 48 + 1}.jpg`));
   const alls: SheetItem[] = manifest.map((m) => [m.id, thumbs.get(m.id)!, m.kind + ' ' + Array.from(m.people.join(',')).slice(0, 22).join('')]);
   for (let i = 0; i < alls.length; i += 40) await sheet(alls.slice(i, i + 40), at(`photos/_contact-all-${i / 40 + 1}.jpg`), 240, 8);
+  if (renamed) console.log(`${renamed} picture(s) share an id with an earlier one (one file listed twice, or two names that make one id): kept as <id>--<n>`);
   console.log(`media ${manifest.length} · avatars ${avatars.length} · portrait crops: ${avatars.filter(([, , how]) => how === 'auto').length} chosen automatically, ${avatars.filter(([, , how]) => how !== 'auto').length} set by hand`);
 }
 

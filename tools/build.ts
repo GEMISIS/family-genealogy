@@ -13,6 +13,7 @@ import * as AC from './actions.ts';
 import * as PL from './places.ts';
 import * as SV from './service.ts';
 import * as WL from './walls.ts';
+import { uniqueMediaIds } from './lib/media-ids.ts';
 import { resolve } from './lib/workspace.ts';
 import type { Side } from './lib/workspace.ts';
 import type { ActionsFile, ArchiveIndex, BasePerson, BaseSource, Findings, FindingsSource, HomeEntry, HomesData, JourneyPlace, LinkCheck, MediaItem, Meta, Overrides, PersonRecord,
@@ -477,6 +478,10 @@ for (const p of P.values()) {
 let media: MediaItem[] = [];
 if (exists('photos/manifest.json')) {
   media = (rd('photos/manifest.json') as MediaItem[]).filter(m => (m.people || []).every(id => P.has(canon(id)) || (log(`media ${m.id}: unknown person ${id}`), true)));
+  /* tools/photos.ts gives every picture its own id; a manifest made otherwise (or before that) may not: the later
+     of two gets `<id>--2` here, as the import would store it (tools/lib/media-ids.ts) */
+  const unique = uniqueMediaIds();
+  for (const m of media) { const id = unique(m.id); if (id !== m.id) { log(`media ${m.id}: listed more than once; this one is ${id}`); m.id = id; } }
   const byP: Record<string, string[]> = {};
   for (const m of media) { m.people = (m.people || []).map(canon).filter(id => P.has(id)); for (const id of m.people) (byP[id] = byP[id] || []).push(m.id); }
   for (const r of out) { if (byP[r.id]) r.media = byP[r.id]; const av = media.find(m => m.avatarFor === r.id); if (av) r.photo = av.avatar; }
@@ -683,8 +688,10 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
     const y = m ? Number(m[1]) : 0;
     return y >= 100 && y <= 2029 ? y : null;
   };
-  /* the place a text names, without bracketed notes and trailing remarks (db/records.ts `placeName`) */
-  const placeName = (text: unknown): string => (typeof text !== 'string' ? '' : text.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').split(/\s[—–]\s/)[0].replace(/\s+/g, ' ').replace(/^[\s,;.?]+|[\s,;.?]+$/g, '').trim());
+  /* the place a text names, without bracketed notes and trailing remarks (db/records.ts `placeName`), tidied: no
+     space left before a comma, and initials at the end with their full stop ("Washington, D.C.") (`tidyPlaceName`) */
+  const tidyPlaceName = (name: string): string => { const t = name.replace(/\s+([,;])/g, '$1'); return /(?:^|[\s,])(?:\p{L}\.)+\p{L}$/u.test(t) ? `${t}.` : t; };
+  const placeName = (text: unknown): string => (typeof text !== 'string' ? '' : tidyPlaceName(text.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').split(/\s[—–]\s/)[0].replace(/\s+/g, ' ').replace(/^[\s,;.?]+|[\s,;.?]+$/g, '').trim()));
   /* one spelling for each place: what the id of its row is made from (db/records.ts `normalisePlace`); '' is no place */
   const SPECIAL: Record<string, string> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', đ: 'd', ð: 'd', þ: 'th', ł: 'l', ı: 'i' };
   const placeKey = (name: string): string => name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[ßæœøđðþłı]/g, (c) => SPECIAL[c] ?? c).replace(/\s+/g, ' ').trim()
@@ -1020,7 +1027,8 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
     }
     byKey.set(key, n);
   }
-  /* a picture id the build lists twice is kept by the import as `<id>--2` */
+  /* a picture id listed twice would be kept by the import as `<id>--2`: the build has already made every id
+     unique (above), so this is the import's guard mirrored, and every id here is its own */
   const mediaKnown = new Set<string>(), mediaTimes = new Map<string, number>();
   for (const m of media) {
     if (typeof m.id !== 'string' || typeof m.file !== 'string') continue;
@@ -1053,14 +1061,19 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
       /* a place written "unknown" (with or without a remark in brackets) is no place: nothing is made for it,
          the end is null, a stop is left out, and a remark is kept at the end of the evidence */
       const remarks: string[] = [];
+      /* the vessel, the route and a traveller's age written "unknown" say nothing either: they are left empty,
+         the remark of the first two kept at the end of the evidence, a traveller's at the end of that traveller's
+         note (core/journeys.ts `validateJourney`) */
+      const unknownText = (text: string, what: string, into: string[] = remarks): boolean => {
+        const unknown = /^(?:unknown|not known|\?+)\s*(?:[(\[]\s*(.*?)\s*[)\]])?[\s.]*$/i.exec(text);
+        if (unknown?.[1]) into.push(`${what[0].toUpperCase()}${what.slice(1)} unknown (${unknown[1]}).`);
+        return unknown !== null;
+      };
+      const free = (v: unknown, max: number, what: string, multiline = false): string => { const text = plain(v, max, what, multiline); return text && unknownText(text, what) ? '' : text; };
       const place = (v: unknown, what: string): string => {
         const text = plain(isRow(v) ? v.place ?? v.name : v, 240, what);
         if (!text) return '';
-        const unknown = /^(?:unknown|not known|\?+)\s*(?:[(\[]\s*(.*?)\s*[)\]])?[\s.]*$/i.exec(text);
-        if (unknown) {
-          if (unknown[1]) remarks.push(`${what[0].toUpperCase()}${what.slice(1)} unknown (${unknown[1]}).`);
-          return '';
-        }
+        if (unknownText(text, what)) return '';
         if (street(text)) return bad(`${what}: a street address`);
         if (isRow(v)) {
           const hint: Hint = {};
@@ -1082,7 +1095,7 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
       };
       const from = place(entry.from, 'from'), to = place(entry.to, 'to');
       const depart = date(entry.depart, 'depart'), arrive = date(entry.arrive, 'arrive');
-      const vessel = plain(entry.vessel, 120, 'vessel'), route = plain(entry.route, 600, 'route', true), summary = plain(entry.summary, 3000, 'summary', true);
+      const vessel = free(entry.vessel, 120, 'vessel'), route = free(entry.route, 600, 'route', true), summary = plain(entry.summary, 3000, 'summary', true);
       let evidence = plain(entry.evidence, 3000, 'evidence', true);
       const dy = yearOf(entry.depart, depart), ay = yearOf(entry.arrive, arrive);
       let event = '';
@@ -1101,7 +1114,11 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
         if (people.some((p) => p.id === pid)) continue;
         if (!personKnown.has(pid)) { dropped++; continue; } /* the import takes the id as written: it does not follow merges */
         const r = isRow(raw) ? raw : {}, g = word(r.grade);
-        people.push({ id: pid, role: pick(r.role, J_ROLES, ROLE_WORDS, 'traveller'), age: plain(r.age, 120, 'a traveller\'s age'), note: plain(r.note, 300, 'a traveller\'s note'), grade: GRADES.includes(g) ? g : '' });
+        const ageRemark: string[] = [];
+        let age = plain(r.age, 120, 'a traveller\'s age'), note = plain(r.note, 300, 'a traveller\'s note');
+        if (age && unknownText(age, 'age', ageRemark)) age = '';
+        for (const remark of ageRemark) if (!note.includes(remark)) note = `${note}${note ? ' ' : ''}${remark}`.slice(0, 300);
+        people.push({ id: pid, role: pick(r.role, J_ROLES, ROLE_WORDS, 'traveller'), age, note, grade: GRADES.includes(g) ? g : '' });
       }
       if (cited.length > 60 || cited.some((n) => !Number.isInteger(n))) bad('src must be a list of at most 60 source numbers');
       const src: number[] = [];
@@ -1171,9 +1188,8 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
   }
 
   /* ---- the homes, as db/tree-store.ts reads them: by year, then by the import's position (a home's place in the
-     `lived` text, a census's in the milestones). A home and a census of one person in one year at one position
-     come out of the database in no set order (its query has nothing further to order them by): here the home
-     stands first ---- */
+     `lived` text, a census's in the milestones); a home and a census of one person in one year at one position:
+     the home first, as the database's query orders them (every home is listed here before every census) ---- */
   const homes: HomesData['homes'] = {};
   const inOrder = homeRows.map((h, i) => ({ h, i })).sort((a, b) => (a.h.person < b.h.person ? -1 : a.h.person > b.h.person ? 1 : 0) || a.h.year - b.h.year || a.h.position - b.h.position || a.i - b.i);
   for (const { h } of inOrder) {

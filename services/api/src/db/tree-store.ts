@@ -133,13 +133,16 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
     const visitPeople = await q.query<{ place_to_visit_id: string; person_id: string }>('SELECT place_to_visit_id, person_id FROM fh.place_to_visit_person ORDER BY place_to_visit_id, position');
     // Where each person was living, and when: the homes on record that carry a year, and the censuses
     // that counted them somewhere (a census return is a statement of where someone lived that year).
-    // A census graded as rejected says nothing.
+    // A census graded as rejected says nothing. Within a year, in the order the record writes them (the
+    // position: a home's place in the `lived` text, a census's in the milestones); a home and a census at
+    // one position, the home first; then by id, so that the answer never changes between two reads
+    // (tools/build.ts orders homes.json the same way).
     const homeRows = await q.query<{ person_id: string; year: number; end_year: number | null; place_text: string | null; name: string | null; country: string | null; region: string | null; latitude: number | null; longitude: number | null; origin: string | null }>(
       `SELECT e.person_id, e.year, e.end_year, e.place_text, p.name, p.country, p.region, p.latitude, p.longitude, e.origin
          FROM fh.event e LEFT JOIN fh.place p ON p.id = e.place_id
         WHERE e.year IS NOT NULL AND e.hidden_at IS NULL AND e.review = 'approved' AND (e.place_id IS NOT NULL OR e.place_text IS NOT NULL)
           AND ((e.kind = 'residence' AND e.origin <> 'milestone') OR (e.origin = 'milestone' AND e.kind = 'census' AND coalesce(e.grade, '') <> 'rejected'))
-        ORDER BY e.person_id, e.year, e.position`,
+        ORDER BY e.person_id, e.year, e.position, CASE WHEN e.origin = 'milestone' THEN 1 ELSE 0 END, e.id`,
     );
     const journeyRows = await q.query<Row>(
       `SELECT j.id, j.title, j.kind, j.from_text, j.to_text, j.depart_date_text, j.depart_year, j.arrive_date_text, j.arrive_year, j.means, j.vessel, j.route, j.summary, j.grade, j.evidence, j.historical_event_id, j.origin,

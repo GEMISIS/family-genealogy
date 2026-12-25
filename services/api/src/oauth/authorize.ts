@@ -413,22 +413,50 @@ export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRe
 // /oauth/connections: the apps a person has allowed, and removing one
 // ---------------------------------------------------------------------------------------------
 
-export async function connectionsGet(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
-  const session = await linkedSession(req, deps);
-  if (!session.ok) return (await toLogin(deps, CONNECTIONS_PATH)) ?? redirect(PATHS.login);
-  const grants = (await deps.tokens.listOAuthGrants(session.user.sub)).slice(0, MAX_CONNECTIONS_SHOWN);
-  const connections: ConnectionView[] = [];
+/**
+ * The apps an account has allowed, newest first: what Connected apps shows and `GET /api/me/connections`
+ * serves. `name` is what the app calls itself (unverified; null without one); `host` the site that
+ * identifies it (a metadata document's host), null for an app that registered itself. Never a token or
+ * a client secret.
+ */
+export interface Connection {
+  id: string;
+  name: string | null;
+  host: string | null;
+  connectedAt: string;
+  refreshedAt: string;
+  lastUsedAt: string | null;
+}
+
+export async function listConnections(deps: AppDeps, sub: string): Promise<Connection[]> {
+  const grants = (await deps.tokens.listOAuthGrants(sub)).slice(0, MAX_CONNECTIONS_SHOWN);
+  const out: Connection[] = [];
   for (const g of grants) {
     const found = await lookupClient(deps, g.clientId, { fetch: false });
     const client = found.status === 'ok' ? found.client : null;
-    connections.push({
-      id: g.id,
-      client: client?.name ?? 'An app without a name',
-      detail: client?.kind === 'metadata' && client.host ? `identified by ${client.host}` : 'registered itself with this site',
-      refreshed: g.refreshed,
-      lastUsed: g.lastUsed,
-    });
+    out.push({ id: g.id, name: client?.name || null, host: client?.kind === 'metadata' && client.host ? client.host : null, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed });
   }
+  return out;
+}
+
+/** Ends one of the account's own authorizations (its tokens go at once). False when the account has none of that id. */
+export async function removeConnection(deps: AppDeps, sub: string, grantId: string): Promise<boolean> {
+  // only ever the account's own authorizations: the grant is looked up under its account
+  const removed = await deps.tokens.revokeOAuthGrant(sub, grantId);
+  deps.log('oauth_connection_removed', { tokens: removed });
+  return removed > 0;
+}
+
+export async function connectionsGet(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
+  const session = await linkedSession(req, deps);
+  if (!session.ok) return (await toLogin(deps, CONNECTIONS_PATH)) ?? redirect(PATHS.login);
+  const connections: ConnectionView[] = (await listConnections(deps, session.user.sub)).map((c) => ({
+    id: c.id,
+    client: c.name ?? 'An app without a name',
+    detail: c.host ? `identified by ${c.host}` : 'registered itself with this site',
+    refreshed: c.refreshedAt,
+    lastUsed: c.lastUsedAt,
+  }));
   const csrf = await newFormToken(deps, session.user.sub, CONNECTIONS_BINDING);
   const res = connectionsPage({ userName: displayName(session.user), csrf, connections, removed: req.query.removed === '1' });
   res.cookies = [clearNextCookie(deps)];
@@ -451,8 +479,6 @@ export async function connectionsPost(req: HttpReq, deps: AppDeps): Promise<Http
   }
   const grant = form.get('grant');
   if (!isId(grant)) return errorPage(400, 'This request was not accepted', BAD_REQUEST);
-  // only ever the signed-in person's own authorizations: the grant is looked up under their account
-  const removed = await deps.tokens.revokeOAuthGrant(session.user.sub, grant);
-  deps.log('oauth_connection_removed', { tokens: removed });
+  await removeConnection(deps, session.user.sub, grant);
   return redirect(`${CONNECTIONS_PATH}?removed=1`, { status: 303 });
 }

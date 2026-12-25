@@ -35,6 +35,16 @@ const YEARS: [string, number | null][] = [
   ['162? (baptised 1624)', 1624], ['about 2031', null], ['12345', null],
 ];
 
+/* place texts as the research writes them, and the name of the place each makes: no space before a comma, the full
+   stop of initials at the end kept (services/api/test/db.test.ts reads the same kind of cases through the import) */
+const PLACE_NAMES: [string, string][] = [
+  ['Pellham Twp. (1900 census), Ostery Co., Pennsylvania', 'Pellham Twp., Ostery Co., Pennsylvania'],
+  ['Ward 3 (east side), Carrow, Ohio', 'Ward 3, Carrow, Ohio'],
+  ['Carrow , Ohio.', 'Carrow, Ohio'],
+  ['Washington, D.C. (assumed)', 'Washington, D.C.'],
+  ['Tarrow, Washington State, U.S.A', 'Tarrow, Washington State, U.S.A.'],
+];
+
 /* a battle site of the seed that has coordinates, and one that has none: places the database holds before any import */
 const battles = (JSON.parse(fs.readFileSync(path.join(REPO, 'db/seed/conflicts.json'), 'utf8')) as { conflicts: { battles?: Row[] }[] }).conflicts.flatMap((c) => c.battles ?? []);
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -97,6 +107,9 @@ test('homes, journeys and years, as the import reads them', async (t) => {
       { id: 'unknown-from', title: 'From a port nobody recorded', from: 'unknown (port not recorded)', to: { place: 'Castle Point, New York' }, evidence: 'Family letter.', depart: '1850' },
       { id: 'unknown-to', title: 'To nobody knows where', from: 'Bremerhaven, Germany', to: 'Unknown', stops: ['?', { place: 'not known [somewhere in the Channel]' }, { date: '1851' }, { place: 'Cherbourg, France', date: { date: 'June 1850', year: 1900 }, note: 'Coal.' }] },
       { id: 'unknown-both', title: 'Neither end is known', from: 'unknown', to: '??', depart: 'about 1860' },
+      { id: 'unknown-texts', title: 'Nobody wrote the ship down', from: 'Harwell, Ohio', means: 'unknown', vessel: 'Unknown (the list is torn)', route: 'not known', evidence: 'A letter.', people: [{ id: 'hugh-rowan', age: 'unknown', note: 'Aged about ten?' }, { id: 'mabel-sedge', age: '? [a baby]' }] },
+      { id: 'place-names', title: 'Places written every way', from: 'Harwell, Ohio', stops: PLACE_NAMES.map(([place]) => ({ place })) },
+      { id: 'known-texts', title: 'A route that says more', from: 'Harwell, Ohio', means: 'Steamship', vessel: 'SS Unknown Sailor', route: 'unknown; overland, the family says', people: [{ id: 'hugh-rowan', age: 'unknown, perhaps 12' }] },
       { id: 'dated-by-hand', title: 'Dates placed by hand', from: 'Harwell, Ohio', to: 'Millbrook, Ohio', depart: { date: 'spring', year: 1849 }, arrive: { date: '1850', year: null } },
       { id: 'dated-badly', title: 'Years that are not years', from: 'Harwell, Ohio', to: 'Millbrook, Ohio', depart: { date: '1849', year: 99 }, arrive: { date: '1850', year: '1851' } },
       { id: 'dated-without-text', title: 'A year and no date', from: 'Harwell, Ohio', depart: { year: 1845 }, arrive: { date: 'unknown', year: 1846 } },
@@ -161,6 +174,19 @@ test('homes, journeys and years, as the import reads them', async (t) => {
       assert.deepEqual([both.from, both.to, both.depart.year], [null, null, 1860], 'a journey with neither end is a journey all the same');
     });
 
+    await t.test('a vessel, a route and an age written "unknown" are empty, their remarks kept; "unknown" stays a word of the means', () => {
+      const none = journey('unknown-texts') as BuiltJourney & { means: string; vessel: string; route: string };
+      assert.deepEqual([none.means, none.vessel, none.route], ['unknown', '', '']);
+      assert.equal(none.evidence, 'A letter. Vessel unknown (the list is torn).');
+      assert.deepEqual(none.people.map((p) => [p.age, p.note]), [['', 'Aged about ten?'], ['', 'Age unknown (a baby).']]);
+      const some = journey('known-texts') as BuiltJourney & { means: string; vessel: string; route: string };
+      assert.deepEqual([some.means, some.vessel, some.route, some.people[0].age], ['ship', 'SS Unknown Sailor', 'unknown; overland, the family says', 'unknown, perhaps 12']);
+    });
+
+    await t.test('a place name has no space before a comma and keeps the full stop of initials at its end', () => {
+      assert.deepEqual(journey('place-names').stops.map((x) => x.place.name), PLACE_NAMES.map(([, name]) => name));
+    });
+
     await t.test('{date, year} is placed at the year given: null places nothing, and what is not a year is read from the text', () => {
       assert.deepEqual([journey('dated-by-hand').depart, journey('dated-by-hand').arrive], [{ date: 'spring', year: 1849 }, { date: '1850', year: null }]);
       assert.deepEqual([journey('dated-badly').depart, journey('dated-badly').arrive], [{ date: '1849', year: 1849 }, { date: '1850', year: 1850 }]);
@@ -182,5 +208,22 @@ test('homes, journeys and years, as the import reads them', async (t) => {
       assert.deepEqual(j.to, { name: 'Newplace, Ontario', cc: 'CA', rg: 'ON', lat: 43.1, lon: -80.2 });
       assert.deepEqual(j.stops.map((s) => s.place), [{ name: text(unplaced.place), cc: text(unplaced.country), rg: text(unplaced.region), lat: 42, lon: -71 }, { name: 'Newplace, Ontario', cc: 'CA', rg: 'ON', lat: 43.1, lon: -80.2 }]);
     });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a picture listed twice keeps its id the first time and is <id>--2 the second, as the import stores it; no other id moves', () => {
+  let ids: string[] = [];
+  const { dir } = build((ws) => {
+    const manifest = read<{ id: string; people: string[]; caption: string }[]>(ws, 'photos/manifest.json');
+    ids = manifest.map((m) => m.id);
+    /* the same file listed twice, with another caption and another person: two records of one picture */
+    manifest.push({ ...manifest[0], caption: 'The same picture, described again.' });
+    write(ws, 'photos/manifest.json', manifest);
+  });
+  try {
+    const media = read<{ id: string; caption: string }[]>(dir, 'site/data/media.json');
+    assert.deepEqual(media.map((m) => m.id), [...ids, `${ids[0]}--2`]);
+    assert.equal(new Set(media.map((m) => m.id)).size, media.length, 'every id once');
+    assert.equal(media[media.length - 1].caption, 'The same picture, described again.');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,5 +1,6 @@
 /**
- * /api/me: the signed-in person's own account, person link, research consent and personal tokens.
+ * /api/me: the signed-in person's own account, person link, research consent, personal tokens and
+ * connected assistants.
  *
  * Every account belongs to one person in the tree, chosen by the administrator who invited them;
  * a member cannot change that here. What a member does decide is research consent: switching it on
@@ -14,6 +15,7 @@ import { TokenLimitError } from '../core/tokens';
 import type { SessionUser } from '../core/types';
 import { asText, isId } from '../core/validate';
 import type { AppDeps } from '../deps';
+import { listConnections, removeConnection } from '../oauth/authorize';
 import type { HttpRes } from '../http';
 import { error, json, readJsonBody } from '../http';
 import type { Route } from './types';
@@ -192,5 +194,19 @@ export const meRoutes: Route[] = [
     if (!isId(params.id)) return error(404, 'not_found');
     const removed = await deps.tokens.revokeToken(user.sub, params.id);
     return removed ? json(200, { ok: true }) : error(404, 'not_found');
+  }),
+
+  // The assistants (OAuth apps) the account has connected: the same list as the Connected apps page
+  // (/oauth/connections), and the same removal. Never a token or a client secret.
+  signedIn('GET', '/api/me/connections', async ({ user, deps }) =>
+    json(
+      200,
+      (await listConnections(deps, user.sub)).map((c) => ({ id: c.id, name: c.name, host: c.host, connectedAt: c.connectedAt, lastUsedAt: c.lastUsedAt })),
+    ),
+  ),
+
+  signedIn('DELETE', '/api/me/connections/:id', async ({ params, user, deps }) => {
+    if (!isId(params.id)) return error(404, 'not_found');
+    return (await removeConnection(deps, user.sub, params.id)) ? json(200, { ok: true }) : error(404, 'not_found');
   }),
 ];

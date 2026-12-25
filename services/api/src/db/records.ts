@@ -133,15 +133,33 @@ export function splitName(name: string): { given: string | null; surname: string
 // places
 // ---------------------------------------------------------------------------------------------
 
-/** The place a text names, without bracketed notes and trailing remarks. '' when nothing is left. */
+/**
+ * The place a text names, without bracketed notes and trailing remarks, tidied (`tidyPlaceName`).
+ * '' when nothing is left. One rule, kept in two places that must agree: here and tools/build.ts `placeName`.
+ */
 export function placeName(textAsWritten: unknown): string {
   if (typeof textAsWritten !== 'string') return '';
-  return textAsWritten
-    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
-    .split(/\s[—–]\s/)[0]
-    .replace(/\s+/g, ' ')
-    .replace(/^[\s,;.?]+|[\s,;.?]+$/g, '')
-    .trim();
+  return tidyPlaceName(
+    textAsWritten
+      .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+      .split(/\s[—–]\s/)[0]
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s,;.?]+|[\s,;.?]+$/g, '')
+      .trim(),
+  );
+}
+
+/** Initials at the end of a name without their last full stop ("Washington, D.C"). */
+const INITIALS_AT_END = /(?:^|[\s,])(?:\p{L}\.)+\p{L}$/u;
+/**
+ * A place name as it is kept: no space before a comma (a note taken out of "Town (1900), State" leaves
+ * "Town , State") and initials at the end with their full stop ("Washington, D.C."), which the ends'
+ * stray punctuation took with it. Applied to what `placeName` reads, and by the import to the names of
+ * the rows a database already holds (`placeNameRepairs`), so that both read alike. Idempotent.
+ */
+export function tidyPlaceName(name: string): string {
+  const t = name.replace(/\s+([,;])/g, '$1');
+  return INITIALS_AT_END.test(t) ? `${t}.` : t;
 }
 
 /** One spelling per place: lower case, no accents, no punctuation. */

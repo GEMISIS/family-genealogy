@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { validateStoryDraft } from '../src/core/blocks';
-import { JOURNEY_SOURCE_BASE } from '../src/db/importer';
+import { JOURNEY_SOURCE_BASE, importWorkspace } from '../src/db/importer';
 import { parseDate, yearIn } from '../src/db/records';
 import { seedConflicts } from '../src/db/seed';
 import { FileArchiveStore, FileBlobStore } from '../src/memory/blobs';
@@ -20,8 +20,8 @@ const journeys = () => ({
   journeys: [
     { id: 'alder-crossing', title: 'The Alders cross to Philadelphia', kind: 'emigration', from: 'Liverpool, England', to: 'Philadelphia, Pennsylvania', depart: { date: '1 Mar 1885', year: 1885 }, arrive: { date: '20 Mar 1885', year: 1885 }, means: 'ship', grade: 'confirmed', people: [{ id: 'abe', role: 'head' }, { id: 'val' }], src: ['K1', 2] },
     // nobody could name where it began; the file does not place the date although its text has a year in it
-    { id: 'eve-north', title: 'Eve comes north', kind: 'migration', from: 'unknown (somewhere in the west country)', to: 'Leeds, England', depart: { date: 'some years before 1920', year: null }, arrive: { date: 'unknown', year: null }, stops: [{ place: 'unknown' }, { place: 'Derby, England' }], people: ['eve'] },
-    { id: 'ned-to-york', title: 'Ned moves to York', kind: 'relocation', from: 'Leeds, England', to: 'York, England', depart: { date: 'winter 1946/7', year: 1947 }, people: ['ned'], src: [2] },
+    { id: 'eve-north', title: 'Eve comes north', kind: 'migration', from: 'unknown (somewhere in the west country)', to: 'Leeds, England', depart: { date: 'some years before 1920', year: null }, arrive: { date: 'unknown', year: null }, stops: [{ place: 'unknown' }, { place: 'Derby, England' }], people: [{ id: 'eve', age: '?', note: 'With an aunt.' }], vessel: 'unknown', route: 'Not known (by land, probably)', means: 'unknown' },
+    { id: 'ned-to-york', title: 'Ned moves to York', kind: 'relocation', from: 'Leeds, England', to: 'York, England', depart: { date: 'winter 1946/7', year: 1947 }, people: [{ id: 'ned', age: 'unknown [about forty]' }], route: 'unknown; by the old road, the family says', src: [2] },
   ],
 });
 
@@ -94,6 +94,17 @@ describe('journeys from the research file', () => {
     expect(eve.from).toBeNull();
     expect(eve.to).toMatchObject({ name: 'Leeds, England' });
     expect(eve.evidence).toContain('From unknown (somewhere in the west country).');
+    // a vessel, a route and an age written "unknown" say nothing: they are empty, and a remark is kept (the route's with
+    // the evidence, an age's with its traveller's note); "unknown" is a word of the means, and stays one
+    expect([eve.vessel, eve.route, eve.means]).toEqual(['', '', 'unknown']);
+    expect(eve.evidence).toBe('From unknown (somewhere in the west country). Route unknown (by land, probably).');
+    expect(eve.people.map((p: { age: string; note: string }) => [p.age, p.note])).toEqual([['', 'With an aunt.']]);
+    const ned = (await lee.get('/api/journeys/ned-to-york')).body;
+    expect(ned.people.map((p: { age: string; note: string }) => [p.age, p.note])).toEqual([['', 'Age unknown (about forty).']]);
+    // a route that says more than "unknown" is kept as written
+    expect(ned.route).toBe('unknown; by the old road, the family says');
+    expect(await count(t, "journey WHERE lower(vessel) = 'unknown' OR lower(route) = 'unknown'")).toBe(0);
+    expect(await count(t, "journey_person WHERE lower(age_text) LIKE 'unknown%' OR age_text = '?'")).toBe(0);
     // the stop nobody could name is left out; the other stays
     expect(eve.stops.map((s: { place: { name: string } }) => s.place.name)).toEqual(['Derby, England']);
     // "some years before 1920" is not the year 1920: the file left it undated, and so it is
@@ -289,6 +300,37 @@ describe('suggestions', () => {
     const other = await fay.post('/api/suggestions', { kind: 'journey', summary: 'We moved', sources: goodSources, journey: { ...journey, title: 'Fay and Hal move', people: ['fay', 'hal'] } });
     expect([other.status, other.body.error]).toEqual([403, 'branch_closed']);
   });
+
+  it('lets a member whose branch is closed send anything about their own entry, and nothing about anyone else of it', async () => {
+    const { t, lee } = await world();
+    // fay is off the direct line, in a branch that is closed (nobody in it has switched research on)
+    const fay = await signUpRelative(t, await inviteFor(t, 'fay'), 'fay@family.test', 'Fay', 'Alder');
+    expect((await fay.get('/api/research/scope?personId=fay')).body.open).toBe(false);
+    const fact = { type: 'occupation', person: 'fay', title: 'Teacher', from: '1992' };
+    const own: Record<string, unknown>[] = [
+      { kind: 'fact', personId: 'fay', summary: 'I taught from 1992', sources: goodSources, fact },
+      { kind: 'fact', summary: 'I taught from 1992, without an anchor', sources: goodSources, fact },
+      { kind: 'addition', personId: 'fay', summary: 'My middle name', details: 'It is Joan.', sources: goodSources },
+      { kind: 'story', personId: 'fay', summary: 'A story of mine', details: 'About the move.', sources: goodSources },
+    ];
+    for (const body of own) {
+      const r = await fay.post('/api/suggestions', body);
+      expect(r.status, `${body.summary}: ${JSON.stringify(r.body)}`).toBe(200);
+    }
+    // the rule stands for everybody else of the branch, whoever sends it, and for a fact that also names someone else
+    const others: Record<string, unknown>[] = [
+      { kind: 'fact', personId: 'hal', summary: 'Hal taught', sources: goodSources, fact: { ...fact, person: 'hal' } },
+      { kind: 'addition', personId: 'hal', summary: 'Hal\'s middle name', details: 'x', sources: goodSources },
+      { kind: 'fact', personId: 'fay', summary: 'Hal witnessed for me', sources: goodSources, fact: { type: 'association', person: 'fay', other: 'hal', kind: 'witness' } },
+    ];
+    for (const body of others) {
+      const r = await fay.post('/api/suggestions', body);
+      expect([r.status, r.body.error], String(body.summary)).toEqual([403, 'branch_closed']);
+    }
+    // and another member may not send about fay: her own exception is hers alone
+    const r = await lee.post('/api/suggestions', own[2]);
+    expect([r.status, r.body.error]).toEqual([403, 'branch_closed']);
+  });
 });
 
 describe('reading the record', () => {
@@ -328,6 +370,37 @@ describe('reading the record', () => {
     await admin.post('/api/admin/facts/milestone', { fact: { person: 'ned', kind: 'office', title: 'Churchwarden', date: '1935', place: 'York, England', src: [2] } });
     expect((await lee.get('/api/places/homes')).body.homes.ned).toEqual([expect.objectContaining({ year: 1921, endYear: null, place: 'Leeds, England', basis: 'census' })]);
     expect((await lee.get('/api/times?year=1925')).body.people.find((p: { id: string }) => p.id === 'ned')).toMatchObject({ place: 'Leeds, England', basis: 'home', since: 1921 });
+  });
+
+  it('gives two homes of one year in the order the record writes them, a home before a census of its year, the same every time', async () => {
+    const { t, lee } = await world();
+    // more than ten parts, so that an order by id ("gus:r10" before "gus:r2") would show
+    const towns = ['Carrow', 'Abbey', 'Bale', 'Dunmore', 'Esk', 'Fallow', 'Garth', 'Hale', 'Ings', 'Jarrow', 'Kell', 'Lund'];
+    const base = fullRaw();
+    const raw = {
+      ...base,
+      people: base.people.map((p) => (p.id === 'gus' ? { ...p, lived: towns.map((n) => `${n}, England (1950)`).join('; ') } : p)),
+      structured: { ...structured(), milestones: [{ person_id: 'gus', kind: 'census', title: '1950 census', date: '1950', place: 'Abbey, England', grade: 'confirmed', src: [2] }] },
+    };
+    await reimport(t, raw);
+    const read = async () => ((await lee.get('/api/places/homes')).body.homes.gus as { place: string; basis: string }[]).map((h) => `${h.place}:${h.basis}`);
+    const first = await read();
+    expect(first).toEqual(towns.flatMap((n, i) => (i === 0 ? [`${n}, England:home`, 'Abbey, England:census'] : [`${n}, England:home`])));
+    t.app.deps.tree.invalidate();
+    expect(await read()).toEqual(first);
+  });
+
+  it('puts right the names of places a database held from before the place-name rule was tidied', async () => {
+    const { t, lee } = await world();
+    const leeds = (await t.db.query<{ id: string }>("SELECT id FROM fh.place WHERE name = 'Leeds, England'"))[0].id;
+    await t.db.execute("UPDATE fh.place SET name = 'Leeds , England' WHERE id = $1", [leeds]);
+    await t.db.execute("INSERT INTO fh.place (id, name, normalised_name) VALUES ('pl-test-dc', 'Washington, D.C', 'washington d c')");
+    await reimport(t, fullRaw());
+    expect((await t.db.query<{ id: string; name: string }>("SELECT id, name FROM fh.place WHERE id IN ($1, 'pl-test-dc') ORDER BY id", [leeds])).map((r) => r.name).sort()).toEqual(['Leeds, England', 'Washington, D.C.']);
+    expect((await lee.get('/api/journeys/alder-crossing')).status).toBe(200);
+    expect((await lee.get('/api/journeys/eve-north')).body.to).toMatchObject({ name: 'Leeds, England' });
+    // and a second import has nothing more to put right
+    expect((await importWorkspace(t.db, fullRaw(), { nowMs: t.now(), dryRun: true })).placesTidied).toBe(0);
   });
 
   it('fills in what the record keeps beside a rival value, orders battles by date, and finds the enslaved by anyone tied to the record', async () => {

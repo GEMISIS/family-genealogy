@@ -14,7 +14,7 @@ import { importWorkspace, readWorkspace } from '../src/db/importer';
 import { SCHEMA_DIR, forDialect, migrate, readMigrations, splitStatements } from '../src/db/migrate';
 import { planPeople } from '../src/db/people-writer';
 import { PgliteDb } from '../src/db/pglite';
-import { assemblePeople, hashOf, livedPlaces, partnershipRow, personRows, placeIdOf, placeName, splitName, yearIn } from '../src/db/records';
+import { assemblePeople, hashOf, livedPlaces, partnershipRow, personRows, placeIdOf, placeName, splitName, tidyPlaceName, yearIn } from '../src/db/records';
 import { Plan, PlanTooLargeError } from '../src/db/sync';
 import { loadPeopleFull, treeVersion } from '../src/db/tree-store';
 import { TX_ATTEMPTS, backoffMs, isRetryable, withRetry } from '../src/db/types';
@@ -190,6 +190,19 @@ describe('transactions', () => {
   });
 });
 
+/** Place texts as the research writes them, and the place each names (the same list is in tools/build.test.ts). */
+const PLACE_NAME_CASES: [string, string][] = [
+  ['Pellham Twp. (1900 census), Ostery Co., Pennsylvania', 'Pellham Twp., Ostery Co., Pennsylvania'],
+  ['Ward 3 (east side), Carrow, Ohio', 'Ward 3, Carrow, Ohio'],
+  ['Carrow , Ohio', 'Carrow, Ohio'],
+  ['Carrow, Ohio.', 'Carrow, Ohio'],
+  ['Washington, D.C.', 'Washington, D.C.'],
+  ['Washington, D.C. (assumed)', 'Washington, D.C.'],
+  ['Washington, D.C.?', 'Washington, D.C.'],
+  ['Washington, D.C', 'Washington, D.C.'],
+  ['Tarrow, Washington State, U.S.A.', 'Tarrow, Washington State, U.S.A.'],
+];
+
 describe('records and rows', () => {
   it('reads years, names and places without inventing anything', () => {
     expect([yearIn('c. 1435'), yearIn('3 May 1950'), yearIn('about 12 June'), yearIn('99'), yearIn(undefined)]).toEqual([1435, 1950, null, null, null]);
@@ -198,6 +211,13 @@ describe('records and rows', () => {
     expect(placeName('Mill Lane Burial Ground, Harwell (probable — service there)')).toBe('Mill Lane Burial Ground, Harwell');
     expect(placeIdOf(placeName('Saint-Étienne, France'))).toBe(placeIdOf('saint etienne  france'));
     expect(placeIdOf('')).toBeNull();
+    // a note taken out before a comma leaves no space before it; initials at the end keep their full stop
+    // (tools/build.test.ts reads the same cases through the build: the two must agree)
+    for (const [written, name] of PLACE_NAME_CASES) expect(placeName(written), written).toBe(name);
+    for (const [, name] of PLACE_NAME_CASES) expect(tidyPlaceName(name), name).toBe(name);
+    expect(tidyPlaceName('Pellham Twp. , Ostery Co., Pennsylvania')).toBe('Pellham Twp., Ostery Co., Pennsylvania');
+    // the id comes from the normalised name, so tidying a name never moves a place to another row
+    for (const [written, name] of PLACE_NAME_CASES) expect(placeIdOf(name), written).toBe(placeIdOf(written.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')));
     expect(livedPlaces('Millbrook, Ohio → Harwell, Ohio; Tarrow')).toEqual(['Millbrook, Ohio', 'Harwell, Ohio', 'Tarrow']);
     const parts = personRows({ id: 'x', name: 'X Y', parents: [], spouses: [], src: [], born: { d: '1900', p: 'Leeds, England', cc: 'GB', rg: 'ENG' }, died: { d: '1970', p: 'York' }, lived: 'Leeds → York' });
     expect([...parts.places]).toEqual([['Leeds, England', { country: 'GB', region: 'ENG' }], ['York', { country: null, region: null }], ['Leeds', { country: null, region: null }]]);

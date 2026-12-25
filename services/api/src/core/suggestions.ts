@@ -3,7 +3,8 @@
  *
  * Rules enforced here, for every caller and every route (HTTP and MCP use the same service):
  *  - at least one source with a title and a url or a citation;
- *  - the anchor person must exist and must be in research scope (no bypass for admins);
+ *  - the anchor person must exist and must be in research scope (no bypass for admins), unless the
+ *    anchor is the caller's own person: what a member sends about themselves needs nobody's consent;
  *  - no anchor only for kinds `story` and `other`, and then nothing may be proposed;
  *  - nothing reaches the record without an admin decision; a patch is validated before it is stored;
  *  - attachments are upload ids of the caller's own, checked by core/uploads.ts before anything is stored.
@@ -460,6 +461,12 @@ export interface SuggestionServiceDeps {
   uploads?: UploadService;
   now: () => number;
   log?: (event: string, fields?: Record<string, unknown>) => void;
+  /**
+   * Files an approved attachment under a source, as an administrator does by hand
+   * (core/admin.ts `addSourceFile`: the clean copy goes to the archive as the next page of scans).
+   * Without it, the scans of an approved record are left for an administrator to file.
+   */
+  fileUnderSource?: (admin: SessionUser, n: number, uploadId: string) => Promise<unknown>;
 }
 
 function newId(nowMs: number): string {
@@ -552,7 +559,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const i = snap.index.pos.get(input.personId);
         if (i === undefined) throw new SuggestionError(404, 'unknown_person', 'That person is not in the record.');
         personName = snap.index.people[i].name;
-        if (!opts?.tag) {
+        // What a member sends about their own entry needs nobody's consent (the branch rule is about other
+        // people researching them), as with the travellers of a journey and the people of a record below.
+        if (!opts?.tag && input.personId !== user.personId) {
           // The consent list is read fresh: a branch closes the moment its consent is switched off.
           const scope = await research.scope(input.personId, { fresh: true });
           if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', BRANCH_CLOSED_MESSAGE);
@@ -751,6 +760,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const status: SuggestionStatus = input.decision === 'approve' ? 'approved' : 'rejected';
       const patch = ops ? (ops.length === 1 ? ops[0] : ops) : undefined;
       const changes = ops;
+      // the source the scans of an approved record are filed under: the one source the proposal sent, as the
+      // record now cites it; with several the choice is the administrator's (they are left unfiled)
+      let scanSource: number | null = null;
       try {
         await db.tx(async (q) => {
           // One admin wins: only a suggestion that is still pending can be decided.
@@ -779,6 +791,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               }
               if (journey) for (const n of cited) if (!journey.record.src.includes(n)) journey.record.src.push(n);
               if (fact) attachSources(fact, cited);
+              const sent = (Array.isArray(item.sources) ? item.sources : []).filter((x) => x && x.title && (x.url || x.citation));
+              if (fact && sent.length === 1 && cited.length === 1) scanSource = cited[0];
             }
             if (fact) {
               const stored = await loadFact(q, fact.spec, fact.row);
@@ -822,7 +836,25 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (patch || draft || tag || journey || fact) tree.invalidate();
       const decided = await this.get(id);
       if (uploads && decided?.attachments?.length) await uploads.decided(decided.attachments, id, status);
-      deps.log?.('suggestion_decided', { id, status, patch: !!patch, story: !!draft, tag: !!tag, journey: !!journey });
+      // An approved record's scans become files of the source it cites. Not in the approval's transaction: the
+      // clean copy a file is made from exists only once the approval is through (uploads.decided, above), and a
+      // file that cannot be filed leaves the decision standing, for an administrator to file by hand.
+      let filed = 0;
+      if (fact && status === 'approved' && decided?.attachments?.length) {
+        if (scanSource === null || !deps.fileUnderSource) deps.log?.('suggestion_scans_left_for_admin', { id, attachments: decided.attachments.length, sources: Array.isArray(item.sources) ? item.sources.length : 0 });
+        else {
+          for (const a of decided.attachments) {
+            try {
+              await deps.fileUnderSource(admin, scanSource, a.id);
+              filed++;
+            } catch (e) {
+              deps.log?.('suggestion_scan_not_filed', { id, attachment: a.id, code: e instanceof Error && 'code' in e ? String((e as { code: unknown }).code) : 'error' });
+            }
+          }
+          if (filed) tree.invalidate();
+        }
+      }
+      deps.log?.('suggestion_decided', { id, status, patch: !!patch, story: !!draft, tag: !!tag, journey: !!journey, ...(filed ? { filed, source: scanSource } : {}) });
       return decided ?? toSuggestion({ ...item, status }, []);
     },
 

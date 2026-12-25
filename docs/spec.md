@@ -278,6 +278,16 @@ Auth
 - `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean}` → `{user}` (`researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
 - `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
 - `GET /api/me/tokens` → `[{id,label,created,lastUsed}]`; `POST /api/me/tokens` `{label}` → `{id,label,token}` (shown once); `DELETE /api/me/tokens/{id}`
+- `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt}]`: the assistants (OAuth apps) the
+  account has connected, newest first, exactly what the server-rendered Connected apps page
+  (`/oauth/connections`) lists. `id` is the authorization's id (not a secret); `name` what the app calls
+  itself (unverified; `null` without one); `host` the site that identifies it (an app known by a client
+  metadata document), `null` for one that registered itself; `connectedAt` when the account allowed it
+  (an authorization given before this was kept reads as the time of its oldest live token);
+  `lastUsedAt` the last use of one of its access tokens, `null` if none was recorded. Never a token, a
+  client id or a client secret. `DELETE /api/me/connections/{id}` → `{ok: true}` disconnects it as the
+  page's Remove does: every token of that authorization stops working at once. An id that is not one of
+  the caller's own authorizations is `404 not_found`. The usual CSRF rule of `/api` writes applies.
 
 Tree
 - `GET /api/meta` → meta
@@ -622,6 +632,13 @@ of the family has approved research yet. A relative in this branch can register,
 the tree and switch on research consent on their account page."}`; the MCP tool returns the same
 text as a tool error. A suggestion with no `personId` (general note, story idea) is allowed only
 for kinds `story` and `other` and may not propose people.
+
+**A member's own entry is always open to them.** The branch rule is about other people researching
+someone, so a suggestion whose anchor is the account's own person (`custom:person_id`), a journey's
+traveller who is that person, and a fact's person who is that person are accepted whatever the
+branch's switch says; everyone else the same suggestion names still has to be in scope. This holds for
+every kind that goes through the suggestion service (facts, journeys, stories, "Help wanted" reports
+and re-checks); picture tags are outside the scope rule altogether.
 
 Regardless of scope: nothing joins the record until an admin approves it, and sources are required.
 (Earlier limits on what may be recorded about living people and children were lifted on 24 Dec 2026:
@@ -1974,12 +1991,23 @@ administrator's create or edit, and the `before`/`after` of the change log.
   an object `{place, cc?, rg?, lat?, lon?}` giving the modern country and region and, when known,
   coordinates. At least one of `from` and `to` is needed. Places are shared `place` rows, found by
   normalised name; a new one takes its country and region from the object, else from the research's
-  place resolver; a place gets coordinates only when the input gives them and it has none.
+  place resolver; a place gets coordinates only when the input gives them and it has none. A place row's
+  name (here, in homes, everywhere a place is named) is the text without its notes in brackets and
+  trailing remarks, with no space left before a comma ("Town (1900), State" is "Town, State") and initials
+  at the end keeping their full stop ("Washington, D.C."); each import puts right a stored name read
+  before this rule (`db/records.ts` `placeName`, `tidyPlaceName`; the build's copy in tools/build.ts).
 - `depart`, `arrive`, `stops[].date`: the dates as written; the year is read from them. `""` when not known.
-- `means`: `ship`, `wagon`, `rail`, `road`, `air`, `foot`, `river`, `unknown`. `vessel`: the ship's or
-  train's name. `route`: the way taken, in words.
+- `means`: `ship`, `wagon`, `rail`, `road`, `air`, `foot`, `river`, `unknown` (`unknown` is a value of
+  this list, the one given when nothing else is said). `vessel`: the ship's or train's name. `route`: the
+  way taken, in words.
 - `people[].role`: `traveller`, `head` (head of the party), `born-on-the-way`, `died-on-the-way`, `crew`.
   `age` as the document gives it. `grade` only when it differs from the journey's.
+- "Nothing known" is no value. A `vessel`, `route` or traveller's `age` written `unknown`, `not known` or `?`
+  (any case, with or without a remark in brackets, the rule of a place written so) is stored and served as
+  `""`; a remark is kept: the vessel's and the route's at the end of the `evidence` ("Route unknown (by land,
+  probably)."), an age's at the end of that traveller's `note` ("Age unknown (about forty)."). A text that
+  says more ("unknown; overland, the family says") is kept as written. The static build (tools/build.ts)
+  reads the research's journeys file the same way.
 - `grade`: `confirmed`, `probable`, `lead`, `rejected`, `unknown`. `event`: the id of a shared-timeline
   event the journey was part of (a great migration), or `""`.
 - On input common wordings are understood ("head of party", "military movement", "train", "steamship").
@@ -2177,9 +2205,19 @@ longitude}` (coordinates null unless the place has them).
 - A proposal: `POST /api/suggestions` `{kind: "fact", summary, details?, sources, fact: {type, …}}`
   with `type` one of occupation, milestone, service, service-battle, name, enslaved, alternate,
   association. Sources are required; the record is checked (`400 invalid_fact`); everyone it names
-  must be in research scope (`403 branch_closed`). Approving writes it (the administrator's edited
+  must be in research scope (`403 branch_closed`), except the member's own person. Approving writes it (the administrator's edited
   `fact` when the decision carries one; with `fact.id` naming an existing record the proposal changes
   that record). MCP: `propose_fact`.
+- The scans of an approved record. When the proposal sent exactly **one** source, its attachments are
+  filed under that source (the source the record now cites: the one with the same link, else the one the
+  approval made) as `POST /api/admin/sources/{n}/files` files one: the clean copy (a picture without its
+  metadata), the next pages of scans in the order attached, one change-log entry each, `added_by` the
+  deciding administrator. This happens right after the approval, not in its transaction: the clean copy
+  exists only once the approval is through, and a file that cannot be filed (no archive, a copy that
+  failed) leaves the decision standing and the attachment for an administrator to file by hand (logged
+  `suggestion_scan_not_filed`). With several sources sent it is not guessed which one the scans belong
+  to: they are left for the administrator (logged `suggestion_scans_left_for_admin`). A rejection files
+  nothing. Journeys, chapters and other kinds are unchanged: their attachments are filed by hand.
 
 ## What the pages asked for (supersedes earlier wording anywhere in this spec)
 
@@ -2218,7 +2256,12 @@ earlier are written in where those routes are described; the rest is here.
   and `repository: {id, name, kind, url} | null`. `404 not_found`. Sources in every answer now carry `heldBy`
   and `reference` when an administrator has recorded them.
 - **Links.** `GET /api/people/{id}/links` partners have `written`: the marriage as the record words it (date and
-  place together); `startDate` and `startPlace` are filled only when an administrator has entered them.
+  place together). `startDate` is the date that wording begins with, when the part before its first comma,
+  bracket or semicolon holds a year ("13 May 1955, Some County" gives `"13 May 1955"`; the year is the
+  partnership's `startYear`), else `""`; once an administrator has entered a start date, start place, end
+  date or end reason, the import leaves all of them as entered and the wording no longer moves the date.
+  `startPlace` is filled only when an administrator has entered it (the import never splits the place out of
+  the wording). The page shows `written`, and the entered date and place in its stead once a place is entered.
 - **A life.** `GET /api/people/{id}/life`: the record's own birth or death and the research's line for the
   same event in the same year are **one** entry (`type: "fact"`, the record's date and place, the research's
   words and sources); nothing else is folded together. A journey entry has `companionIds` beside `companions`.
@@ -2238,7 +2281,10 @@ earlier are written in where those routes are described; the rest is here.
   lat, lon, basis}]}}`: every dated place of living of everyone in the record, at town level, in year order, so
   a page can move everyone through time without a request per year. `basis` is `home` (a home on record that
   carries a year: the research's, or the member's own once approved) or `census` (a census milestone that
-  counted them there; `endYear` is null, and a census graded `rejected` is left out). `/api/times` reads the
+  counted them there; `endYear` is null, and a census graded `rejected` is left out). Two of one person in one
+  year are in the order the record writes them (a home's place in the `lived` text, a census's in the
+  milestones), a home before a census at the same place in that order, and then by row id: the same answer
+  every time (site/data/homes.json of the static build is ordered alike). `/api/times` reads the
   same list (a census counts as a home there: `basis: "home"`, `since` its year).
 - **Journeys from the research file.** A `from`, `to` or stop written "unknown" (with or without a remark in
   brackets) is no place: nothing is made for it, the end is `null`, a stop is left out, and a remark is kept

@@ -200,6 +200,44 @@ describe('sources and their files', () => {
     // the saved copies of an imported source are files too
     expect((await member.get('/api/sources/1/files')).body.files.map((f: { role: string }) => f.role).sort()).toEqual(['archive-capture', 'page-text', 'printed-pdf', 'saved-page']);
   });
+
+  it('files the scans of an approved record under the one source the proposal sent, in the order they were attached', async () => {
+    const { t, admin, member } = await world();
+    const fact = { type: 'occupation', person: 'gus', title: 'Beekeeper', from: '1978' };
+    const sent = { title: 'Trade directory, 1979', url: 'https://example.org/directory-1979' };
+    const pages = [await uploadFile(t, member, { name: 'entry.jpg' }), await uploadFile(t, member, { name: 'title page.pdf', type: 'application/pdf', size: 9000 })];
+    const sid = (await member.post('/api/suggestions', { kind: 'fact', personId: 'gus', summary: 'Gus kept bees', sources: [sent], fact, attachments: pages })).body.suggestion.id;
+    expect((await admin.post(`/api/admin/suggestions/${sid}/decision`, { decision: 'approve' })).status).toBe(200);
+    const n = Number((await t.db.query<{ number: number }>('SELECT number FROM fh.source WHERE url = $1', [sent.url]))[0].number);
+    // the record cites it, and the scans are its files: the picture as its clean copy, the PDF as sent
+    expect((await member.get('/api/people/gus/life')).body.entries.find((e: { type: string }) => e.type === 'occupation')).toBeTruthy();
+    const files = (await member.get(`/api/sources/${n}/files`)).body.files as { page: number; name: string; role: string; type: string; bytes: number }[];
+    expect(files.map((f) => [f.page, f.name, f.role, f.type])).toEqual([[1, 'entry.jpg', 'scan', 'image/jpeg'], [2, 'title page.pdf', 'scan', 'application/pdf']]);
+    expect(files[0].bytes).toBe(t.blobs.files.get(`uploads/attached/${pages[0]}.jpg`)?.size);
+    expect(await count(t, "fh.change_log WHERE table_name = 'source_file' AND action = 'create'")).toBe(2);
+    expect(t.log.find((l) => l.event === 'suggestion_decided' && l.fields?.id === sid)?.fields).toMatchObject({ filed: 2, source: n });
+  });
+
+  it('leaves the scans of an approved record that sent several sources for an administrator to file, and files nothing of a rejected one', async () => {
+    const { t, admin, member } = await world();
+    const fact = { type: 'occupation', person: 'gus', title: 'Beekeeper', from: '1978' };
+    const two = [{ title: 'Trade directory, 1979', url: 'https://example.org/directory-1979' }, { title: 'A letter', citation: 'Family papers, box 2.' }];
+    const page = await uploadFile(t, member, { name: 'entry.jpg' });
+    const sid = (await member.post('/api/suggestions', { kind: 'fact', personId: 'gus', summary: 'Gus kept bees', sources: two, fact, attachments: [page] })).body.suggestion.id;
+    const files = async () => count(t, 'fh.source_file WHERE added_by IS DISTINCT FROM $1', ['import']);
+    const before = await files();
+    expect((await admin.post(`/api/admin/suggestions/${sid}/decision`, { decision: 'approve' })).status).toBe(200);
+    expect(await files()).toBe(before);
+    expect(t.log.some((l) => l.event === 'suggestion_scans_left_for_admin' && l.fields?.id === sid)).toBe(true);
+    // the administrator files it by hand, as before
+    const n = Number((await t.db.query<{ number: number }>('SELECT number FROM fh.source WHERE url = $1', [two[0].url]))[0].number);
+    expect((await admin.post(`/api/admin/sources/${n}/files`, { uploadId: page })).body.file).toMatchObject({ page: 1, role: 'scan' });
+    // rejected: nothing is filed
+    const other = await uploadFile(t, member, { name: 'other.jpg' });
+    const rid = (await member.post('/api/suggestions', { kind: 'fact', personId: 'gus', summary: 'Gus kept bees again', sources: [two[0]], fact, attachments: [other] })).body.suggestion.id;
+    expect((await admin.post(`/api/admin/suggestions/${rid}/decision`, { decision: 'reject' })).status).toBe(200);
+    expect(await files()).toBe(before + 1);
+  });
 });
 
 describe('hide (instant, reversible) and remove for good', () => {

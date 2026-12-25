@@ -37,6 +37,8 @@ interface TokenItem extends KVItem {
   scope?: string;
   /** Ties an access token to the refresh token of the same authorization. */
   grantId?: string;
+  /** When the authorization the token belongs to was first given (carried across refreshes; absent on tokens made before it was kept). */
+  grantCreated?: string;
   created: string;
   lastUsed?: string;
   /** Seconds since the epoch. */
@@ -57,6 +59,8 @@ export interface OAuthGrant {
   scope?: string;
   /** Reuse when rotating so the whole authorization can be revoked together. */
   grantId?: string;
+  /** When the authorization was first given: carried when rotating. */
+  grantCreated?: string;
 }
 
 /** The RFC 6749 token response. */
@@ -72,6 +76,8 @@ export interface OAuthTokenResponse {
 export interface OAuthGrantInfo {
   id: string;
   clientId: string;
+  /** ISO time the authorization was given (for one given before this was kept: its oldest live token). */
+  connected: string;
   /** ISO time of the newest token of the authorization (its last refresh). */
   refreshed: string;
   /** ISO time an access token of the authorization was last used, if recorded. */
@@ -164,7 +170,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
 
   async function store(
     token: string,
-    fields: { kind: TokenKind; sub: string; label?: string; clientId?: string; scope?: string; grantId?: string },
+    fields: { kind: TokenKind; sub: string; label?: string; clientId?: string; scope?: string; grantId?: string; grantCreated?: string },
     ttlSec: number,
   ): Promise<TokenItem> {
     const created = new Date(now()).toISOString();
@@ -209,7 +215,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
     const grantId = grant.grantId ?? randomBytes(12).toString('base64url');
     const access = newToken(ACCESS_TOKEN_PREFIX);
     const refresh = newToken(REFRESH_TOKEN_PREFIX);
-    const common = { sub: grant.sub, clientId: grant.clientId, scope: grant.scope, grantId };
+    const common = { sub: grant.sub, clientId: grant.clientId, scope: grant.scope, grantId, grantCreated: grant.grantCreated ?? new Date(now()).toISOString() };
     await store(access, { kind: 'access', ...common }, ACCESS_TOKEN_TTL);
     await store(refresh, { kind: 'refresh', ...common }, REFRESH_TOKEN_TTL);
     const out: OAuthTokenResponse = { access_token: access, token_type: 'Bearer', expires_in: ACCESS_TOKEN_TTL, refresh_token: refresh };
@@ -279,7 +285,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       const siblings = (await ofUser(item.sub)).filter((i) => i.grantId === item.grantId && i.kind === 'access');
       await Promise.all(siblings.map((i) => kv.delete(i.pk, i.sk)));
       if (!(await deps.loadUser(item.sub))) return null;
-      return issue({ sub: item.sub, clientId, scope: item.scope, grantId: item.grantId });
+      return issue({ sub: item.sub, clientId, scope: item.scope, grantId: item.grantId, grantCreated: item.grantCreated ?? item.created });
     },
 
     async revokeOAuthToken(token, clientId) {
@@ -301,8 +307,9 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       const grants = new Map<string, OAuthGrantInfo & { until: number }>();
       for (const i of await ofUser(sub)) {
         if (i.kind === 'pat' || !i.grantId || !i.clientId) continue;
-        const g = grants.get(i.grantId) ?? { id: i.grantId, clientId: i.clientId, refreshed: i.created, lastUsed: null, expires: iso(i.expiresAt), until: i.expiresAt };
+        const g = grants.get(i.grantId) ?? { id: i.grantId, clientId: i.clientId, connected: i.grantCreated ?? i.created, refreshed: i.created, lastUsed: null, expires: iso(i.expiresAt), until: i.expiresAt };
         if (i.created > g.refreshed) g.refreshed = i.created;
+        if ((i.grantCreated ?? i.created) < g.connected) g.connected = i.grantCreated ?? i.created;
         if (i.lastUsed && (g.lastUsed === null || i.lastUsed > g.lastUsed)) g.lastUsed = i.lastUsed;
         if (i.expiresAt > g.until) {
           g.until = i.expiresAt;
