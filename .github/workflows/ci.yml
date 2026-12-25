@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 15
     env:
       CI: "true" # also puts the CDK app in offline mode (no Route 53 lookup, no AWS credentials)
+      GIT_DEFAULT_HASH: sha256 # this repository uses SHA-256 object names; the checkout step runs a bare `git init`
     steps:
       - uses: actions/checkout@v5
 
