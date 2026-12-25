@@ -17,13 +17,16 @@
                    ({conflicts:[…]}, db/seed/conflicts.json as it is, battles included).
      battles(id)   the battles and sites of one war, with coordinates where the record has them:
                    api GET /api/conflicts/{id}; static: from the same file.
+     livedText(ids) the "where they lived" text of a few people (the living with no dated home: where they are
+                   now). static: from the full records the read-only build already holds in memory. api: {}: the
+                   people index carries no such text and the page will not ask for a profile per person.
 
    The page works a year out from these and the people index alone, so scrubbing never asks the server.
    (GET /api/times?year= is not used: it reads the same homes, the same timeline and the same service records.)
    A file the build did not write answers empty: the page then shows no events, and everyone where they were
    born. Nothing is asked for twice in a visit. */
 import { FH } from './core.ts';
-import { api, enc } from './store.ts';
+import { api, enc, store } from './store.ts';
 
 /** The kinds the API knows; the page words anything else as "other". */
 export type HistoryKind = 'war' | 'migration' | 'settlement' | 'epidemic' | 'law' | 'disaster' | 'other';
@@ -210,6 +213,12 @@ export const timesApi = {
     wars = p;
     p.catch(() => { wars = null; });
     return p;
+  },
+  /** The "where they lived" text by person id, for those of `ids` that have one; {} in api mode (see the head of this file). */
+  livedText(ids: string[]): Promise<Record<string, string>> {
+    if (!STATIC || !ids.length) return Promise.resolve({});
+    const out: Record<string, string> = {};
+    return Promise.all(ids.map((id) => store.person(id).then((d) => { const t = d.person.lived; if (typeof t === 'string' && t.trim()) out[id] = t; }, () => undefined))).then(() => out);
   },
   /** The battles and sites of one war, earliest first; [] when the record has none, or does not have that war (404). */
   battles(conflictId: string): Promise<Battle[]> {

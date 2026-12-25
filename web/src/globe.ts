@@ -1,8 +1,12 @@
 /* The Places globe: an orthographic globe on a 2D canvas (d3-geo + topojson-client, no WebGL).
    It knows nothing about the family record: places.ts hands it tints and markers and is told what
-   was picked. Drag turns it like a trackball (unit quaternions, so it behaves at the poles), the wheel
-   or a pinch zooms, arrow keys / + - / Home work from the keyboard. It only draws when something
-   changed, stops when it is off screen, and honours prefers-reduced-motion (no easing, no inertia).
+   was picked. North is always up: the view is the longitude and latitude of the middle of the disc
+   (globe-turn.ts, where the arithmetic is and why), a sideways drag turns the globe about its axis, a
+   drag up or down tilts it, never further than TILT_MAX towards either pole, and nothing can roll it. The
+   wheel (once the globe has been clicked into) or a pinch zooms; two fingers also turn and tilt; arrow keys /
+   + - / Home work from the keyboard. On a touch screen a swipe that starts up or down scrolls the page
+   (touch-action: pan-y, as the Home tree does). It only draws when something changed, stops when it is off
+   screen, and honours prefers-reduced-motion (no easing, no inertia, no drift: jumps).
 
    Two ways of moving the view from outside: lookAt/zoomTo for something the member asked for (a short
    glide, or a jump), and settle for following the family as the years go by (a slow, critically damped
@@ -14,6 +18,13 @@
    fades when it is taken out; thicker for a party of many), and sites (small square marks for places that are
    not a count of people: the battles of a war), which can be pointed at and picked like a marker.
 
+   And homes (setHomes): a backdrop of every place a family lived, in two kinds of mark that differ in shape,
+   not only in colour: a filled gold house where living relatives are now, a hollow green ring where the family
+   lived before (gently larger for more people); a mark that stands for a whole region (the record names only
+   the state or the country) has a dashed outline. It stays while the data of a year comes and goes, is drawn
+   over the year's markers (small enough that a year's disc reads as a ring around the places lived in then),
+   can be dimmed while the year moves and hidden altogether.
+
    This module is the only one that imports the map libraries, and places.ts loads it with import()
    when the view first needs the map: the bundler puts it, d3-geo (with d3-array) and topojson-client
    in a chunk of their own, out of the first load. */
@@ -22,6 +33,8 @@ import type { GeoPermissibleObjects } from 'd3-geo';
 import { feature, merge, mesh } from 'topojson-client';
 import type { Feature, Geometry } from 'geojson';
 import type { GeometryCollection, GeometryObject, MultiPolygon, Objects, Polygon, Topology } from 'topojson-specification';
+import { FIRST_VIEW, FLING_EASE, TILT_MAX, apartDeg, dampStep, dragTurn, flingOf, keyTurn, lookTarget, rotation, sameTurn, towards } from './globe-turn.ts';
+import type { Turn } from './globe-turn.ts';
 
 /* places.ts measures how far apart two markers are with the same function the globe uses */
 export { geoDistance };
@@ -30,9 +43,8 @@ export { geoDistance };
 export type LonLat = [number, number];
 type Pt = [number, number];
 type Vec3 = [number, number, number];
-/** rotation as [lambda, phi, gamma] in degrees, as d3's projection.rotate takes it */
+/** rotation as [lambda, phi, gamma] in degrees, as d3's projection.rotate takes it (gamma is always 0 here) */
 type Euler = [number, number, number];
-type Quat = [number, number, number, number];
 type Rgb = [number, number, number];
 type Bounds = [[number, number], [number, number]];
 /* a label's or a marker's box [x0, y0, x1, y1] and the index of the marker it belongs to (-1: a label) */
@@ -86,6 +98,18 @@ export interface GlobeSite {
   /** drawn pale: not of the year shown */
   dim?: boolean;
 }
+/** A place of the backdrop of homes: where living relatives are now (now > 0), or only where the family lived before. */
+export interface GlobeHome {
+  key: string;
+  at: LonLat;
+  name: string;
+  /** how many living relatives are here now */
+  now: number;
+  /** how many others lived here at some time */
+  past: number;
+  /** false: the record names only the region or the country, and the mark stands in its middle */
+  exact: boolean;
+}
 export interface GlobeData {
   /** by country code */
   fills?: Record<string, GlobeTint>;
@@ -107,6 +131,7 @@ export interface GlobeData {
 export type GlobeTarget =
   | { type: 'marker'; key: string; cc: string; rg: string; name: string }
   | { type: 'site'; key: string; name: string }
+  | { type: 'home'; key: string; name: string }
   | { type: 'state'; key: string; cc: 'US'; rg: string; name: string; ft: GlobeFeature }
   | { type: 'country'; key: string; cc: string; name: string; ft: GlobeFeature };
 
@@ -137,7 +162,11 @@ export interface GlobeOptions {
 export interface GlobeView {
   centre: LonLat;
   zoom: number;
+  /** as d3 takes it; the roll is always 0 */
   rotate: Euler;
+  /** the latitude of the middle of the disc: never beyond ±tiltMax */
+  tilt: number;
+  tiltMax: number;
   /** 0 to 1: how far the US states have come in */
   states: number;
   moving: boolean;
@@ -165,6 +194,16 @@ export interface Globe {
   project(ll: LonLat): Pt | null;
   /** the arcs on the globe now: how much of each is drawn (0 to 1) and how strongly (0 to 1, fading when it has been taken out) */
   arcs(): { key: string; drawn: number; alpha: number; n: number }[];
+  /** the backdrop of homes: replaced whole (it does not change with the year) */
+  setHomes(list: GlobeHome[]): void;
+  /** shown or not; dim: drawn pale (while the year is moving) */
+  homesShown(on: boolean, dim?: boolean): void;
+  /** where a home's mark is on the canvas now (for tests), and how strongly the backdrop is drawn */
+  homeSpot(key: string): { x: number; y: number; r: number; alpha: number } | null;
+  /** turn to a home and open its label, as a click on it would (from the list beside the globe) */
+  showHome(key: string): void;
+  /** the label that is open is written again (it may have changed: "show all") */
+  retip(): void;
   destroy(): void;
 }
 
@@ -218,22 +257,32 @@ interface Site {
   sx: number;
   sy: number;
 }
-/* what a turn starts from: the rotation then (as angles and as a quaternion) and the point of the sphere held */
-interface Grip {
-  r0: Euler;
-  q0: Quat;
-  v0: Vec3 | null;
+/* a home of the backdrop, and where it was last drawn */
+interface Home extends GlobeHome {
+  vis: boolean;
+  sx: number;
+  sy: number;
+  sr: number;
 }
-interface Drag extends Grip {
+/* one finger or the mouse turning the globe: where it went down, where it was at the last move, and the last few moves (for a fling) */
+interface Drag {
   id: number;
   p0: Pt;
+  last: Pt;
   moved: boolean;
+  /* a finger that set off up or down: the page is scrolling, and this touch does not turn the globe */
+  page: boolean;
   type: string;
   hist: Array<[number, number, number]>;
 }
-interface Spin extends Grip {
-  x: number;
-  y: number;
+/* two fingers: how far apart they started and the zoom then; the point between them at the last move */
+interface Pinch {
+  d0: number;
+  k0: number;
+  mid: Pt;
+}
+/* a fling carrying on after the hand let go: pixels a millisecond */
+interface Spin {
   vx: number;
   vy: number;
 }
@@ -260,6 +309,8 @@ interface Palette {
 const CALM = 1200, HAND = 2500, SWIFT = 12;
 /* an arc: how long it takes to grow from its origin and to fade once it is taken out (milliseconds), and the widest it is drawn */
 const ARC_GROW = 1000, ARC_FADE = 900, ARC_WIDEST = 5.2;
+/* a house of the backdrop stands on a pale badge this many times its half-width */
+const HALO = 1.45;
 /* when the arcs still fading would crowd those listed (more than two beyond them, or beyond six), the fading ones go four
    times as fast: the lines of one decade have all but gone before those of the next are drawn in */
 const ARC_ROOM = 2, ARC_FEW = 6;
@@ -267,37 +318,7 @@ const NAME_FONT = '500 11.5px ', THEN_FONT = 'italic 400 10.5px ';
 const PI = Math.PI, RAD = PI / 180, DEG = 180 / PI, sin = Math.sin, cos = Math.cos, sqrt = Math.sqrt, min = Math.min, max = Math.max, exp = Math.exp;
 function clamp(x: number, a: number, b: number): number { return x < a ? a : x > b ? b : x; }
 
-/* ---------- versors (after Mike Bostock's and Philippe Rivière's versor): rotations as unit quaternions ---------- */
 function cart(p: LonLat): Vec3 { const l = p[0] * RAD, f = p[1] * RAD, c = cos(f); return [c * cos(l), c * sin(l), sin(f)]; }
-function qFrom(e: Euler): Quat {
-  const l = e[0] / 2 * RAD, sl = sin(l), cl = cos(l), p = e[1] / 2 * RAD, sp = sin(p), cp = cos(p), g = (e[2] || 0) / 2 * RAD, sg = sin(g), cg = cos(g);
-  return [cl * cp * cg + sl * sp * sg, sl * cp * cg - cl * sp * sg, cl * sp * cg + sl * cp * sg, cl * cp * sg - sl * sp * cg];
-}
-function qAngles(q: Quat): Euler {
-  return [Math.atan2(2 * (q[0] * q[1] + q[2] * q[3]), 1 - 2 * (q[1] * q[1] + q[2] * q[2])) * DEG,
-    Math.asin(clamp(2 * (q[0] * q[2] - q[3] * q[1]), -1, 1)) * DEG,
-    Math.atan2(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] * q[2] + q[3] * q[3])) * DEG];
-}
-function qMul(a: Quat, b: Quat): Quat {
-  return [a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3], a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-    a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1], a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]];
-}
-function qNorm(q: Quat): Quat { const l = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]) || 1; return [q[0] / l, q[1] / l, q[2] / l, q[3] / l]; }
-/* the rotation that carries unit vector v0 onto v1 */
-function qDelta(v0: Vec3, v1: Vec3): Quat {
-  const w = [v0[1] * v1[2] - v0[2] * v1[1], v0[2] * v1[0] - v0[0] * v1[2], v0[0] * v1[1] - v0[1] * v1[0]], l = sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
-  if (!l) return [1, 0, 0, 0];
-  const t = Math.acos(clamp(v0[0] * v1[0] + v0[1] * v1[1] + v0[2] * v1[2], -1, 1)) / 2, s = sin(t) / l;
-  return [cos(t), w[2] * s, -w[1] * s, w[0] * s];
-}
-function qDot(a: Quat, b: Quat): number { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]; }
-function qSlerp(a: Quat, b: Quat, t: number): Quat {
-  let d = qDot(a, b), s = 1;
-  if (d < 0) { d = -d; s = -1; }
-  if (d > 0.9995) return qNorm([a[0] + t * (s * b[0] - a[0]), a[1] + t * (s * b[1] - a[1]), a[2] + t * (s * b[2] - a[2]), a[3] + t * (s * b[3] - a[3])]);
-  const th = Math.acos(d), k0 = sin((1 - t) * th) / sin(th), k1 = s * sin(t * th) / sin(th);
-  return [a[0] * k0 + b[0] * k1, a[1] * k0 + b[1] * k1, a[2] * k0 + b[2] * k1, a[3] * k0 + b[3] * k1];
-}
 
 /* ---------- colour: the site's tokens, mixed in JS because a canvas cannot read CSS variables ---------- */
 function hex(s: string): Rgb | null {
@@ -368,17 +389,20 @@ export function create(o: GlobeOptions): Globe {
 
   let W = 0, H = 0, dpr = 1, R0 = 100, k = 1, kT = 1;
   const K_MAX = 7;
-  let q = qFrom([40, -40, 0]), qT: Quat | null = null, tau = 400;
+  /* the view (the middle of the disc), the view a glide is heading for, and how gently */
+  let view: Turn = { ...FIRST_VIEW }, viewT: Turn | null = null, tau = 400;
   const proj = geoOrthographic().clipAngle(90).precision(0.35), path = geoPath<void, GeoPermissibleObjects>(proj, ctx);
   let C = palette(), scale = 1, scaleT = 1, selected: string | null = null, hover: GlobeTarget | null = null, pinned: GlobeTarget | null = null, lit: string | null = null, statesA = 0;
   const F = new Map<string, Fill>(), M = new Map<string, Mark>(), AR = new Map<string, Arc>();
   let SITES: Site[] = [];
   let line: GeoPermissibleObjects | null = null;
-  let raf = 0, last = 0, dirty = true, onScreen = true, dead = false, drag: Drag | null = null, pinch: { d0: number; k0: number } | null = null, spin: Spin | null = null, nPtr = 0, hoverRaf = 0, hoverAt: Pt | null = null;
+  let raf = 0, last = 0, dirty = true, onScreen = true, dead = false, drag: Drag | null = null, pinch: Pinch | null = null, spin: Spin | null = null, nPtr = 0, hoverRaf = 0, hoverAt: Pt | null = null;
+  /* the backdrop of homes: the list, whether it is shown and dimmed, and how strongly it is drawn now (eased towards homesT) */
+  let HOMES: Home[] = [], homesOn = true, homesDim = false, homesA = 1, homesT = 1;
   const ptrs = new Map<number, Pt>();
   /* settle: the rotation and the zoom it is heading for, how fast each is changing (per millisecond), and
      until when the hand has the globe */
-  let sT: Quat | null = null, sV: Quat = [0, 0, 0, 0], sK: number | null = null, sKv = 0, sTau = CALM, hand = 0, handTimer = 0;
+  let sT: Turn | null = null, sV = { lon: 0, lat: 0 }, sK: number | null = null, sKv = 0, sTau = CALM, hand = 0, handTimer = 0;
 
   /* ---------- where things are ---------- */
   const at = new Map<string, LonLat | null>();
@@ -394,7 +418,7 @@ export function create(o: GlobeOptions): Globe {
   }
   function unproject(p: Pt): LonLat | null { return proj.invert ? proj.invert(p) : null; }
   function centre(): LonLat { return unproject([W / 2, H / 2]) || [0, 0]; }
-  function setProj(): void { proj.scale(R0 * k).translate([W / 2, H / 2]).rotate(qAngles(q)); }
+  function setProj(): void { proj.scale(R0 * k).translate([W / 2, H / 2]).rotate(rotation(view)); }
 
   /* ---------- data ---------- */
   function setData(d: GlobeData): void {
@@ -468,36 +492,34 @@ export function create(o: GlobeOptions): Globe {
   function step(dt: number): boolean {
     let moving = false;
     if (spin) {
-      spin.x += spin.vx * dt; spin.y += spin.vy * dt;
-      const decay = exp(-dt / 320); spin.vx *= decay; spin.vy *= decay;
-      if (!turn(spin, [spin.x, spin.y]) || spin.vx * spin.vx + spin.vy * spin.vy < 0.0004) spin = null; else moving = true;
+      /* a fling: the view goes on as the pointer was going and eases out; at the tilt limit the tilt stops */
+      const next = dragTurn(view, spin.vx * dt, spin.vy * dt, R0 * k);
+      if (Math.abs(next.lat) >= TILT_MAX - 1e-9) spin.vy = 0;
+      view = next;
+      const decay = exp(-dt / FLING_EASE); spin.vx *= decay; spin.vy *= decay;
+      if (spin.vx * spin.vx + spin.vy * spin.vy < 0.0004) spin = null; else moving = true;
       dirty = true;
     }
-    if (qT) {
-      q = qSlerp(q, qT, ease(dt, tau));
-      if (Math.abs(qDot(q, qT)) > 0.9999995) { q = qT; qT = null; } else moving = true;
+    if (viewT) {
+      view = towards(view, viewT, ease(dt, tau));
+      if (sameTurn(view, viewT, 0.01)) { view = viewT; viewT = null; } else moving = true;
       dirty = true;
     }
     if (sT || sK != null) {
       const now = performance.now();
       if (handBusy(now)) {
         /* the hand has it: stand still, start again from rest, and look again when the hand may have let go */
-        sV = [0, 0, 0, 0]; sKv = 0;
+        sV = { lon: 0, lat: 0 }; sKv = 0;
         if (!handTimer) handTimer = window.setTimeout(() => { handTimer = 0; wake(); }, Math.max(120, hand - now + 20));
       } else {
-        /* critically damped, solved exactly for the frame: x(t) = (x0 + (v0 + w x0) t) e^(-w t), on each part of the rotation and on the zoom */
+        /* critically damped, solved exactly for the frame: x(t) = (x0 + (v0 + w x0) t) e^(-w t), on the longitude and the latitude (globe-turn.ts) and on the zoom */
         const w = 1 / sTau, e = exp(-w * dt);
         if (sT) {
-          const sg = qDot(q, sT) < 0 ? -1 : 1, nq: Quat = [0, 0, 0, 0];
-          let far = 0, fast = 0;
-          for (let i = 0; i < 4; i++) {
-            const t = sg * sT[i], x0 = q[i] - t, c = sV[i] + w * x0, x1 = (x0 + c * dt) * e;
-            sV[i] = (sV[i] - c * w * dt) * e; nq[i] = t + x1;
-            far = max(far, Math.abs(x1)); fast = max(fast, Math.abs(sV[i]));
-          }
+          const r = dampStep(view, sT, sV, sTau, dt);
+          sV = r.v;
           /* settled: less than a quarter of a pixel left to go and all but still. Stop exactly on the target. */
-          const px = 0.125 / max(60, R0 * k);
-          if (far < px && fast < px / 400) { q = sT; sT = null; sV = [0, 0, 0, 0]; } else { q = qNorm(nq); moving = true; }
+          const px = 0.125 / max(60, R0 * k) * DEG;
+          if (r.left < px && Math.abs(sV.lon) + Math.abs(sV.lat) < px / 400) { view = sT; sT = null; sV = { lon: 0, lat: 0 }; } else { view = r.turn; moving = true; }
           dirty = true;
         }
         if (sK != null) {
@@ -513,6 +535,7 @@ export function create(o: GlobeOptions): Globe {
       if (Math.abs(kT - k) < 0.003) k = kT; else moving = true;
       dirty = true;
     }
+    if (homesA !== homesT) { homesA += (homesT - homesA) * ease(dt, 220); if (Math.abs(homesT - homesA) < 0.01) homesA = homesT; else moving = true; dirty = true; }
     if (scale !== scaleT) { scale += (scaleT - scale) * ease(dt, 260); if (Math.abs(scaleT - scale) < 0.01 * scaleT) scale = scaleT; else moving = true; dirty = true; }
     const e = ease(dt, 190);
     let gone = false;
@@ -635,14 +658,32 @@ export function create(o: GlobeOptions): Globe {
       m.vis = true; list.push(m);
     }
     list.sort((x, y) => y.v - x.v);
+    /* with the backdrop of homes shown, a marker of the year is paler inside and gets a firm outline over the
+       backdrop, so a place lived in that year reads as ringed, and the mark of the place shows through */
+    const veil = HOMES.length ? homesA : 0;
     for (const m of list) {
       const sure = m.n ? 1 - m.guess / m.n : 1, on = lit === m.key || (hv && hv.type === 'marker' && hv.key === m.key);
       ctx.beginPath(); ctx.arc(m.sx, m.sy, m.sr, 0, 2 * PI);
-      ctx.fillStyle = rgba(C.mark, (sure >= 1 ? 0.82 : 0.22) * m.fade); ctx.fill();
+      ctx.fillStyle = rgba(C.mark, (sure >= 1 ? 0.82 - 0.42 * veil : 0.22) * m.fade); ctx.fill();
       if (sure < 1 && sure > 0) { ctx.beginPath(); ctx.arc(m.sx, m.sy, m.sr * sqrt(sure), 0, 2 * PI); ctx.fillStyle = rgba(C.mark, 0.82 * m.fade); ctx.fill(); ctx.strokeStyle = rgba(C.edge, 0.7 * m.fade); ctx.lineWidth = 0.8; ctx.stroke(); ctx.beginPath(); ctx.arc(m.sx, m.sy, m.sr, 0, 2 * PI); }
       ctx.strokeStyle = sure >= 1 ? rgba(C.edge, 0.9 * m.fade) : rgba(C.mark, 0.8 * m.fade); ctx.lineWidth = 1; ctx.stroke();
       if (on) { ctx.beginPath(); ctx.arc(m.sx, m.sy, m.sr + 3, 0, 2 * PI); ctx.strokeStyle = rgba(C.ink, 0.9); ctx.lineWidth = 1.5; ctx.stroke(); }
     }
+
+    /* the backdrop: its rings, then the year's outlines, then its houses (small, over everything but their own figures) */
+    placeHomes(c0, cx, cy, Rv);
+    drawHomes(hv, false);
+    if (veil > 0.01) for (const m of list) {
+      /* a marker of the year on the same point as a mark of the backdrop rings it, however few people it stands for */
+      let r = m.sr;
+      for (const h of HOMES) if (h.vis && Math.abs(h.sx - m.sx) < 1.5 && Math.abs(h.sy - m.sy) < 1.5) r = max(r, outerR(h) + 2);
+      ctx.beginPath(); ctx.arc(m.sx, m.sy, r, 0, 2 * PI);
+      ctx.strokeStyle = rgba(C.mark, 0.95 * veil * m.fade); ctx.lineWidth = 2.2; ctx.stroke();
+      ctx.beginPath(); ctx.arc(m.sx, m.sy, r + 1.6, 0, 2 * PI);
+      ctx.strokeStyle = rgba(C.land, 0.7 * veil * m.fade); ctx.lineWidth = 1; ctx.stroke();
+    }
+    drawHomes(hv, true);
+    drawCounts();
 
     /* sites: small squares stood on a corner, over the markers */
     for (const x of SITES) {
@@ -666,6 +707,89 @@ export function create(o: GlobeOptions): Globe {
     labels(list, Rv - 4);
     if (pinned && pinned.type === 'marker') { const pm = M.get(pinned.key); if (pm && pm.vis) placeTip(pm.sx, pm.sy - pm.sr); }
     if (pinned && pinned.type === 'site') { const key = pinned.key, ps = SITES.filter((x) => x.key === key)[0]; if (ps && ps.vis) placeTip(ps.sx, ps.sy - 7); }
+    if (pinned && pinned.type === 'home') { const ph = homeOf(pinned.key); if (ph && ph.vis) placeTip(ph.sx, ph.sy - ph.sr); }
+  }
+  /* ---------- the backdrop of homes ---------- */
+  function homeOf(key: string): Home | undefined { return HOMES.find((h) => h.key === key); }
+  /* a ring for where the family lived before: gently larger for more people (3 px for one, 5 for ten, 8 for three hundred) */
+  function pastR(n: number): number { return (2.4 + 0.7 * Math.log2(1 + min(n, 400))) * Math.pow(k, 0.22); }
+  /* a house for where living relatives are now: its half-width; HALO: the badge it stands on */
+  function nowR(n: number): number { return (4.9 + 0.6 * Math.log2(1 + min(n, 200))) * Math.pow(k, 0.2); }
+  function outerR(h: Home): number { return h.now ? h.sr * HALO : h.sr; }
+  function house(x: number, y: number, r: number): void {
+    /* a pentagon: a roof on a square, standing on the point */
+    const w = r * 0.86, top = y - r * 1.05, eave = y - r * 0.2, base = y + r * 0.78;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x + w * 1.12, eave); ctx.lineTo(x + w * 0.82, eave); ctx.lineTo(x + w * 0.82, base); ctx.lineTo(x - w * 0.82, base); ctx.lineTo(x - w * 0.82, eave); ctx.lineTo(x - w * 1.12, eave); ctx.closePath();
+  }
+  /* how many living relatives: a small figure to the upper right of each house (drawn last, over the year's outlines) */
+  function drawCounts(): void {
+    const a = homesA;
+    if (a < 0.01) return;
+    ctx.font = '700 9.5px ' + C.ui; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    /* the largest first; a figure that would sit on another, or on another house, waits for the globe to be zoomed in */
+    const taken: Array<[number, number, number, number]> = [];
+    for (const h of HOMES) if (h.vis && h.now) { const r = h.sr * 1.3; taken.push([h.sx - r, h.sy - r, h.sx + r, h.sy + r]); }
+    const list = HOMES.filter((h) => h.vis && h.now > 1).sort((x, y) => y.now - x.now);
+    for (const h of list) {
+      const halo = h.sr * HALO, t = String(h.now), fx = h.sx + halo * 0.8, fy = h.sy - halo * 0.74;
+      const tw = ctx.measureText(t).width, bw = max(12, tw + 6), box: [number, number, number, number] = [fx - bw / 2, fy - 6, fx + bw / 2, fy + 6];
+      const own = h.sr * 1.3;
+      if (taken.some((b) => !(b[0] === h.sx - own && b[1] === h.sy - own) && box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+      taken.push(box);
+      ctx.beginPath(); ctx.arc(fx - bw / 2 + 6, fy, 6, PI / 2, PI * 1.5); ctx.arc(fx + bw / 2 - 6, fy, 6, PI * 1.5, PI / 2); ctx.closePath();
+      ctx.fillStyle = rgba(C.dark ? C.land : C.ink, 0.92 * a); ctx.fill();
+      ctx.strokeStyle = rgba(C.dark ? C.ink : C.land, 0.8 * a); ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = rgba(C.dark ? C.ink : C.land, a); ctx.fillText(t, fx, fy + 0.5);
+    }
+    ctx.textAlign = 'start';
+  }
+  /* where each mark of the backdrop is on the canvas now, and which are in sight: the rings largest first, the houses fewest first */
+  let SEEN: Home[] = [];
+  function placeHomes(c0: LonLat, cx: number, cy: number, Rv: number): void {
+    for (const h of HOMES) h.vis = false;
+    SEEN = [];
+    if (homesA < 0.01 || !HOMES.length) return;
+    for (const h of HOMES) {
+      if (geoDistance(c0, h.at) > PI / 2 - 0.03) continue;
+      const p = proj(h.at); if (!p) continue;
+      h.sx = p[0]; h.sy = p[1]; h.sr = h.now ? nowR(h.now) : pastR(h.past);
+      if ((h.sx - cx) * (h.sx - cx) + (h.sy - cy) * (h.sy - cy) > Rv * Rv) continue;
+      h.vis = true; SEEN.push(h);
+    }
+    SEEN.sort((x, y) => (x.now ? 1 : 0) - (y.now ? 1 : 0) || (x.now ? x.now - y.now : y.past - x.past));
+  }
+  function drawHomes(hv: GlobeTarget | null, houses: boolean): void {
+    const a = homesA;
+    if (a < 0.01) return;
+    const lift = clamp(R0 / 160, 0.8, 1.2);
+    for (const h of SEEN) {
+      if (!!h.now !== houses) continue;
+      const on = hv && hv.type === 'home' && hv.key === h.key;
+      ctx.setLineDash(h.exact ? [] : [2.4 * lift, 2 * lift]);
+      if (!h.now) {
+        /* where the family lived before: a hollow ring, the land showing through it */
+        ctx.beginPath(); ctx.arc(h.sx, h.sy, h.sr, 0, 2 * PI);
+        ctx.fillStyle = rgba(C.land, 0.55 * a); ctx.fill();
+        ctx.strokeStyle = rgba(C.land, 0.9 * a); ctx.lineWidth = 3.6; ctx.setLineDash([]); ctx.stroke();
+        ctx.setLineDash(h.exact ? [] : [2.4 * lift, 2 * lift]);
+        ctx.strokeStyle = rgba(C.oak, 0.95 * a); ctx.lineWidth = 1.7; ctx.stroke();
+      } else {
+        /* where living relatives are now: a pale badge with a gold ring (dashed for a whole region), and on it a
+           filled gold house with a dark edge, so it reads over a year's marker, a tint or the sea */
+        const halo = h.sr * HALO;
+        ctx.save(); ctx.shadowColor = rgba(C.shade, C.dark ? 0.5 : 0.22); ctx.shadowBlur = 3; ctx.shadowOffsetY = 1;
+        ctx.beginPath(); ctx.arc(h.sx, h.sy, halo, 0, 2 * PI);
+        ctx.fillStyle = rgba(C.land, 0.96 * a); ctx.fill(); ctx.restore();
+        ctx.beginPath(); ctx.arc(h.sx, h.sy, halo, 0, 2 * PI);
+        ctx.strokeStyle = rgba(C.sel, a); ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.setLineDash([]);
+        house(h.sx, h.sy + h.sr * 0.08, h.sr);
+        ctx.fillStyle = rgba(C.sel, a); ctx.fill();
+        ctx.strokeStyle = rgba(C.dark ? C.land : C.ink, 0.85 * a); ctx.lineWidth = 1.1; ctx.lineJoin = 'round'; ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      if (on) { ctx.beginPath(); ctx.arc(h.sx, h.sy, (h.now ? h.sr * HALO : h.sr) + 3.5, 0, 2 * PI); ctx.strokeStyle = rgba(C.ink, 0.9); ctx.lineWidth = 1.5; ctx.stroke(); }
+    }
   }
   /* the point a distance (radians) along an arc's route */
   function along(a: Arc, d: number): LonLat {
@@ -725,6 +849,17 @@ export function create(o: GlobeOptions): Globe {
     let site: Site | null = null, sd = 13;
     for (const x of SITES) { if (!x.vis) continue; const d = Math.sqrt((px - x.sx) * (px - x.sx) + (py - x.sy) * (py - x.sy)); if (d < sd) { sd = d; site = x; } }
     if (site && (!best || sd <= bd)) return { type: 'site', key: site.key, name: site.name };
+    /* a home: within its mark and a little more (a finger's width on a touch screen); the smallest that holds the point.
+       At full strength it is over a year's marker and wins; dimmed (the year is moving) the year's marker wins */
+    if (homesA > 0.05) {
+      let home: Home | null = null, hd = Infinity;
+      for (const h of HOMES) {
+        if (!h.vis) continue;
+        const d = Math.sqrt((px - h.sx) * (px - h.sx) + (py - h.sy) * (py - h.sy)), reach = (h.now ? h.sr * HALO : h.sr) + (o.tapPicks ? 6 : 3);
+        if (d <= reach && d < hd) { hd = d; home = h; }
+      }
+      if (home && (!best || homesA > 0.6)) return { type: 'home', key: home.key, name: home.name };
+    }
     if (best) return { type: 'marker', key: best.key, cc: best.cc, rg: best.rg, name: best.name };
     const dx = x - W / 2, dy = y - H / 2;
     if (dx * dx + dy * dy > R0 * R0 * min(1, k * k)) return null;
@@ -750,36 +885,22 @@ export function create(o: GlobeOptions): Globe {
     if (!html) { tip.hidden = true; return; }
     tip.innerHTML = html; tip.hidden = false; tip.classList.toggle('pinned', !!pin);
     const m = t.type === 'marker' ? M.get(t.key) : undefined, sx = t.type === 'site' ? SITES.filter((q) => q.key === t.key)[0] : undefined;
-    if (m && m.vis) placeTip(m.sx, m.sy - m.sr); else if (sx && sx.vis) placeTip(sx.sx, sx.sy - 7); else placeTip(x, y);
+    const hm = t.type === 'home' ? homeOf(t.key) : undefined;
+    if (m && m.vis) placeTip(m.sx, m.sy - m.sr); else if (sx && sx.vis) placeTip(sx.sx, sx.sy - 7); else if (hm && hm.vis) placeTip(hm.sx, hm.sy - hm.sr); else placeTip(x, y);
   }
   function unpin(): void { if (pinned) { pinned = null; invalidate(); } tip.hidden = true; tip.classList.remove('pinned'); }
   function pin(t: GlobeTarget, x: number, y: number): void { pinned = t; hover = null; showTip(t, x, y, true); invalidate(); }
 
-  /* ---------- turning ---------- */
+  /* ---------- turning (the arithmetic is in globe-turn.ts) ---------- */
   function pos(e: PointerEvent): Pt { const b = canvas.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }
-  /* the point of the sphere under p for rotation r0; p is pulled inside the limb. null when it had to be pulled far */
-  function grab(r0: Euler, p: Pt): { v: Vec3; out: boolean } | null {
-    const cx = W / 2, cy = H / 2, d = sqrt((p[0] - cx) * (p[0] - cx) + (p[1] - cy) * (p[1] - cy)), lim = R0 * k * 0.97;
-    let dx = p[0] - cx, dy = p[1] - cy;
-    if (d > lim) { dx *= lim / d; dy *= lim / d; }
-    proj.scale(R0 * k).translate([cx, cy]).rotate(r0);
-    const ll = unproject([cx + dx, cy + dy]);
-    return ll && !isNaN(ll[0]) ? { v: cart(ll), out: d > lim * 1.6 } : null;
-  }
-  function anchor(s: Grip, p: Pt): void { s.r0 = qAngles(q); s.q0 = [q[0], q[1], q[2], q[3]]; const g = grab(s.r0, p); s.v0 = g ? g.v : null; }
-  function turn(s: Grip, p: Pt): boolean {
-    if (!s.v0) return false;
-    const g = grab(s.r0, p);
-    if (!g) return false;
-    q = qNorm(qMul(s.q0, qDelta(s.v0, g.v)));
-    return !g.out;
-  }
   /* the hand has the globe from now until a short time after it lets go; moved: it turned or zoomed it, so what settle was heading for no longer stands */
-  function touched(moved?: boolean): void { hand = performance.now() + HAND; sV = [0, 0, 0, 0]; sKv = 0; if (moved) { sT = null; sK = null; } }
+  function touched(moved?: boolean): void { hand = performance.now() + HAND; sV = { lon: 0, lat: 0 }; sKv = 0; if (moved) { sT = null; sK = null; } }
   function handBusy(now: number): boolean { return !!(drag || pinch || spin || nPtr) || now < hand; }
-  function userMoved(): void { qT = null; touched(true); if (o.onUserMove) o.onUserMove(); }
+  function userMoved(): void { viewT = null; touched(true); if (o.onUserMove) o.onUserMove(); }
   /* the two pointers of a pinch (the distance between them does not depend on their order) */
   function two(): [Pt, Pt] | null { const ps = Array.from(ptrs.values()); return ps.length < 2 ? null : [ps[0], ps[1]]; }
+  function apartPx(a: Pt, b: Pt): number { return Math.sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])); }
+  function midOf(a: Pt, b: Pt): Pt { return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; }
   function onDown(e: PointerEvent): void {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     try { canvas.setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
@@ -787,13 +908,11 @@ export function create(o: GlobeOptions): Globe {
     const p = pos(e);
     ptrs.set(e.pointerId, p);
     spin = null; touched();
-    /* r0, q0, v0 are set by anchor() when the drag starts to move */
-    if (nPtr === 1) drag = { id: e.pointerId, p0: p, moved: false, type: e.pointerType, hist: [], r0: [0, 0, 0], q0: [1, 0, 0, 0], v0: null };
+    if (nPtr === 1) drag = { id: e.pointerId, p0: p, last: p, moved: false, page: false, type: e.pointerType, hist: [] };
     else if (nPtr === 2) {
       const ab = two();
       if (!ab) return;
-      const a = ab[0], b = ab[1];
-      pinch = { d0: max(10, Math.sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]))), k0: k }; drag = null; unpin(); canvas.classList.remove('dragging'); touched(true);
+      pinch = { d0: max(10, apartPx(ab[0], ab[1])), k0: k, mid: midOf(ab[0], ab[1]) }; drag = null; unpin(); canvas.classList.remove('dragging'); userMoved();
     }
   }
   function onMove(e: PointerEvent): void {
@@ -801,18 +920,25 @@ export function create(o: GlobeOptions): Globe {
     if (!ptrs.has(e.pointerId)) { if (e.pointerType === 'mouse') { hoverAt = p; if (!hoverRaf) hoverRaf = requestAnimationFrame(doHover); } return; }
     ptrs.set(e.pointerId, p);
     if (pinch) {
+      /* two fingers: apart or together zooms, moving together turns and tilts */
       const ab = two(); if (!ab) return;
-      const a = ab[0], b = ab[1];
-      k = kT = clamp(pinch.k0 * Math.sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])) / pinch.d0, 1, K_MAX);
+      const mid = midOf(ab[0], ab[1]);
+      k = kT = clamp(pinch.k0 * apartPx(ab[0], ab[1]) / pinch.d0, 1, K_MAX);
+      view = dragTurn(view, mid[0] - pinch.mid[0], mid[1] - pinch.mid[1], R0 * k);
+      pinch.mid = mid;
       invalidate(); return;
     }
-    if (!drag || drag.id !== e.pointerId) return;
+    if (!drag || drag.id !== e.pointerId || drag.page) return;
     if (!drag.moved) {
       const dx = p[0] - drag.p0[0], dy = p[1] - drag.p0[1];
       if (dx * dx + dy * dy < (drag.type === 'mouse' ? 16 : 64)) return;
-      drag.moved = true; userMoved(); unpin(); hover = null; canvas.classList.add('dragging'); anchor(drag, p);
+      /* on a touch screen a swipe that sets off more up or down than sideways is the page's to scroll (as on the
+         Home tree): the globe leaves it alone; one that sets off sideways turns it, and then tilts it too */
+      if (drag.type !== 'mouse' && Math.abs(dy) > Math.abs(dx)) { drag.page = true; return; }
+      drag.moved = true; userMoved(); unpin(); hover = null; canvas.classList.add('dragging'); drag.last = drag.p0;
     }
-    turn(drag, p);
+    view = dragTurn(view, p[0] - drag.last[0], p[1] - drag.last[1], R0 * k);
+    drag.last = p;
     drag.hist.push([e.timeStamp, p[0], p[1]]); if (drag.hist.length > 8) drag.hist.shift();
     invalidate();
   }
@@ -820,22 +946,16 @@ export function create(o: GlobeOptions): Globe {
     if (!ptrs.has(e.pointerId)) return;
     ptrs.delete(e.pointerId); nPtr = max(0, nPtr - 1); touched();
     try { canvas.releasePointerCapture(e.pointerId); } catch { /* it was never captured */ }
-    if (pinch) { pinch = null; return; }
+    if (pinch) { if (nPtr < 2) pinch = null; return; }
     const d = drag; drag = null; canvas.classList.remove('dragging');
     if (!d || d.id !== e.pointerId) return;
+    if (d.page) return;
     if (!d.moved) { click(d.p0, e.pointerType); return; }
-    if (reduced() || d.hist.length < 2) return;
-    /* inertia: keep the pointer going at its last speed and let it die away */
-    const h1 = d.hist[d.hist.length - 1];
-    let h0 = d.hist[0];
-    for (let i = d.hist.length - 2; i >= 0; i--) { h0 = d.hist[i]; if (h1[0] - h0[0] > 60) break; }
-    const dt = h1[0] - h0[0];
-    if (dt < 8 || e.timeStamp - h1[0] > 90) return;
-    const vx = (h1[1] - h0[1]) / dt, vy = (h1[2] - h0[2]) / dt;
-    if (vx * vx + vy * vy < 0.02) return;
-    const s: Spin = { x: h1[1], y: h1[2], vx: clamp(vx, -3, 3), vy: clamp(vy, -3, 3), r0: [0, 0, 0], q0: [1, 0, 0, 0], v0: null };
-    anchor(s, [s.x, s.y]);
-    spin = s;
+    if (reduced()) return;
+    /* a fling: keep going at the pointer's last speed and let it die away */
+    const v = flingOf(d.hist, e.timeStamp);
+    if (!v) return;
+    spin = v;
     wake();
   }
   function onCancel(e: PointerEvent): void {
@@ -845,8 +965,8 @@ export function create(o: GlobeOptions): Globe {
   function click(p: Pt, type: string): void {
     const t = hit(p[0], p[1]);
     if (!t) { unpin(); if (o.onPick) o.onPick(null); return; }
-    /* a site: its label stays up (it may hold a link) until it is picked again or something else is */
-    if (t.type === 'site') { if (same(pinned, t)) unpin(); else pin(t, p[0], p[1]); if (o.onPick) o.onPick(t); return; }
+    /* a site or a home: its label stays up (it may hold links) until it is picked again or something else is */
+    if (t.type === 'site' || t.type === 'home') { if (same(pinned, t)) unpin(); else pin(t, p[0], p[1]); if (o.onPick) o.onPick(t); return; }
     /* on a touch screen there is no hover: the first tap shows the label (with its link), the second follows it */
     if (type !== 'mouse' && !same(pinned, t)) { pin(t, p[0], p[1]); if ((t.type === 'country' || (t.type === 'marker' && o.tapPicks)) && o.onPick) o.onPick(t); return; }
     if (type !== 'mouse' && t.type === 'country') return;
@@ -873,16 +993,16 @@ export function create(o: GlobeOptions): Globe {
   }
   function onKey(e: KeyboardEvent): void {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    const a = qAngles(qT || q), key = e.key;
-    if (key === 'ArrowLeft') a[0] += 12; else if (key === 'ArrowRight') a[0] -= 12;
-    else if (key === 'ArrowUp') a[1] = clamp(a[1] - 10, -90, 90); else if (key === 'ArrowDown') a[1] = clamp(a[1] + 10, -90, 90);
-    else if (key === '+' || key === '=') { zoomBy(1.35); e.preventDefault(); return; }
+    const key = e.key, next = keyTurn(viewT || view, key, kT);
+    if (next) {
+      e.preventDefault(); spin = null; userMoved(); unpin();
+      if (reduced()) { view = next; viewT = null; invalidate(); } else { viewT = next; tau = 140; wake(); }
+      return;
+    }
+    if (key === '+' || key === '=') { zoomBy(1.35); e.preventDefault(); return; }
     else if (key === '-' || key === '_') { zoomBy(1 / 1.35); e.preventDefault(); return; }
     else if (key === 'Home') { if (o.onHome) o.onHome(); e.preventDefault(); return; }
     else if (key === 'Escape' && (pinned || !tip.hidden)) { unpin(); return; }
-    else return;
-    e.preventDefault(); spin = null; userMoved(); unpin();
-    qT = qFrom(a); tau = 140; wake();
   }
   function onDbl(e: MouseEvent): void { e.preventDefault(); if (o.onHome) o.onHome(); }
 
@@ -913,31 +1033,55 @@ export function create(o: GlobeOptions): Globe {
   canvas.addEventListener('pointerleave', onLeave); canvas.addEventListener('dblclick', onDbl);
   canvas.addEventListener('wheel', onWheel, { passive: false });
   stage.addEventListener('keydown', onKey);
+  /* for tests, on every page that has a globe: asked with a `fh:turn` event, the stage writes how the globe is turned on itself (data-turn) */
+  function onTurnAsked(): void { stage.dataset.turn = JSON.stringify({ lon: view.lon, lat: view.lat, rotate: rotation(view), tiltMax: TILT_MAX, zoom: k, moving: !!(viewT || spin || k !== kT) }); }
+  stage.addEventListener('fh:turn', onTurnAsked);
   resize();
 
   /* seen whole, the globe leans towards the place rather than looking straight down on it, so north stays
-     comfortably up; zoomed in, the place sits in the middle */
-  function target(ll: LonLat): Quat { return qFrom([-ll[0], -clamp(ll[1] * (1 - 0.18 * clamp(2 - kT, 0, 1)), -75, 75), 0]); }
+     comfortably up; zoomed in, the place sits in the middle (globe-turn.ts lookTarget) */
+  function target(ll: LonLat): Turn { return lookTarget(ll, kT); }
   return {
     setData, locate, zoomBy, unpin,
     /* glide so that ll sits in the middle (ms = how gently); jump = no glide */
-    lookAt(ll, ms, jump) { if (!ll) return; spin = null; sT = null; sV = [0, 0, 0, 0]; if (jump || reduced()) { q = target(ll); qT = null; invalidate(); } else { qT = target(ll); tau = ms || 400; wake(); } },
+    lookAt(ll, ms, jump) { if (!ll) return; spin = null; sT = null; sV = { lon: 0, lat: 0 }; if (jump || reduced()) { view = target(ll); viewT = null; invalidate(); } else { viewT = target(ll); tau = ms || 400; wake(); } },
     zoomTo(z, jump) { sK = null; sKv = 0; kT = clamp(z, 1, K_MAX); if (jump || reduced()) k = kT; invalidate(); },
     settle(ll, zoomMax) {
       if (!ll || reduced()) return;
-      qT = null;
+      viewT = null;
       if (zoomMax != null && clamp(zoomMax, 1, K_MAX) < kT) { sK = clamp(zoomMax, 1, K_MAX); kT = k; }
       sT = target(ll);
       /* a long way to go takes longer, not faster: from rest the approach peaks at (angle / time constant / e), kept under SWIFT */
-      sTau = max(CALM, 2 * Math.acos(min(1, Math.abs(qDot(q, sT)))) * DEG / (SWIFT * Math.E) * 1000);
+      sTau = max(CALM, apartDeg(view, sT) / (SWIFT * Math.E) * 1000);
       wake();
     },
     highlight(key) { if (lit !== key) { lit = key || null; invalidate(); } },
-    view() { setProj(); return { centre: centre(), zoom: k, rotate: qAngles(q), states: statesA, moving: !!(qT || spin || k !== kT || ((sT || sK != null) && !handBusy(performance.now()))), held: handBusy(performance.now()) }; },
+    view() { setProj(); return { centre: centre(), zoom: k, rotate: rotation(view), tilt: view.lat, tiltMax: TILT_MAX, states: statesA, moving: !!(viewT || spin || k !== kT || ((sT || sK != null) && !handBusy(performance.now()))), held: handBusy(performance.now()) }; },
     /* where a marker is on the canvas right now (for tests and for placing things beside it) */
     spot(key) { const m = M.get(key); return m && m.vis ? { x: m.sx, y: m.sy, r: m.sr } : null; },
     project(ll) { setProj(); return geoDistance(centre(), ll) < PI / 2 ? proj(ll) : null; },
     arcs() { return Array.from(AR.values()).map((a) => ({ key: a.key, drawn: a.v, alpha: a.a, n: a.n })); },
+    setHomes(list) {
+      HOMES = list.map((h) => ({ ...h, vis: false, sx: 0, sy: 0, sr: 0 }));
+      if (pinned && pinned.type === 'home' && !homeOf(pinned.key)) unpin();
+      invalidate();
+    },
+    homesShown(on, dim) {
+      homesOn = on; homesDim = !!dim;
+      homesT = homesOn ? (homesDim ? 0.32 : 1) : 0;
+      if (!homesOn && pinned && pinned.type === 'home') unpin();
+      if (reduced()) homesA = homesT;
+      if (homesA !== homesT) wake(); else invalidate();
+    },
+    homeSpot(key) { const h = homeOf(key); return h && h.vis ? { x: h.sx, y: h.sy, r: h.sr, alpha: homesA } : null; },
+    showHome(key) {
+      const h = homeOf(key);
+      if (!h) return;
+      if (!homesOn) this.homesShown(true, homesDim);
+      this.lookAt(h.at, 450);
+      pin({ type: 'home', key: h.key, name: h.name }, W / 2, H / 2);
+    },
+    retip() { if (pinned) { const p = pinned; showTip(p, W / 2, H / 2, true); } },
     destroy() {
       dead = true; cancelAnimationFrame(raf); cancelAnimationFrame(hoverRaf); clearTimeout(handTimer);
       if (ro) ro.disconnect(); else window.removeEventListener('resize', resize);
@@ -947,7 +1091,7 @@ export function create(o: GlobeOptions): Globe {
       canvas.removeEventListener('pointerdown', onDown); canvas.removeEventListener('pointermove', onMove);
       canvas.removeEventListener('pointerup', onUp); canvas.removeEventListener('pointercancel', onCancel);
       canvas.removeEventListener('pointerleave', onLeave); canvas.removeEventListener('dblclick', onDbl);
-      canvas.removeEventListener('wheel', onWheel); stage.removeEventListener('keydown', onKey);
+      canvas.removeEventListener('wheel', onWheel); stage.removeEventListener('keydown', onKey); stage.removeEventListener('fh:turn', onTurnAsked);
     }
   };
 }

@@ -32,7 +32,12 @@
      family's people were on when the service records say.
    - Under the globe, the same thing as a list by era; the list is the whole page when the map geometry
      (web/geo/*.json) or the globe's code (a chunk of its own) is not there.
-   - How the globe follows the family is the rule written at the end of globe.ts (`follower`). */
+   - How the globe follows the family is the rule written at the end of globe.ts (`follower`).
+   - Behind the year, always (unless switched off): every place the family is known to have lived, at any time,
+     in two kinds of mark (places-lived.ts says what counts): a gold house where living relatives are now, a
+     hollow green ring where the family lived before; dashed when the record names only the state or the
+     country. A mark opens a small card with the names; the same places are listed under the globe. While the
+     year is being scrubbed or played the backdrop is dimmed, so the year's own markers stand out. */
 import './ui.ts';
 import './start.ts';
 import { A, FH, addRoute, st, u, v } from './core.ts';
@@ -40,12 +45,15 @@ import { store } from './store.ts';
 import { timesApi } from './times-api.ts';
 import { knownYears } from './year.ts';
 import type { Battle, Conflict, HistoricalEvent, Home, Residences } from './times-api.ts';
+import { buildLived, lastLivedPlace, latestHome } from './places-lived.ts';
+import type { LivedFact, LivedPlace } from './places-lived.ts';
+import { codesIn } from './place-text.ts';
 import { journeyHow, journeyRoute, journeyWhen, journeyWho, journeyYear, journeysApi, placeAt, startFamily } from './journey.ts';
 import type { JourneyArcs, JourneyBrief, JourneyPlace } from './journey.ts';
 import { ANCHOR, ccOf, countryName, geometry, globeModule, placeNames, regionName, stateOf, thenNames, townOf } from './places.ts';
 import type { PlaceNames, ThenNames } from './places.ts';
 import { bySide, isLead, keepLeads, serviceExtras, serviceRow, serviceYears, warYears, yearIn } from './service.ts';
-import type { Follower, FollowPlace, FollowView, Globe, GlobeArc, GlobeMarker, GlobeSite, GlobeTarget, GlobeTint, LonLat } from './globe.ts';
+import type { Follower, FollowPlace, FollowView, Globe, GlobeArc, GlobeHome, GlobeMarker, GlobeSite, GlobeTarget, GlobeTint, LonLat } from './globe.ts';
 import type { LightPerson, ServiceEntry, ServiceView, Source, War } from './types.ts';
 
 /** What the page is set to; kept between visits. */
@@ -56,6 +64,8 @@ export interface TimesState {
   place: string | null;
   /** the chosen war */
   war: string | null;
+  /** every place the family has lived, behind the year (on unless switched off) */
+  homes?: boolean;
 }
 
 declare module './core.ts' {
@@ -307,6 +317,13 @@ const ICON = {
   zout: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M1.5 6h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
   home: '<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="3.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 .6v2.2M6 9.2v2.2M.6 6h2.2M9.2 6h2.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
 };
+/* the marks of the legend, drawn as the globe draws them (globe.ts drawHomes, and the year's markers) */
+const LEGEND = {
+  now: '<circle cx="10" cy="10" r="8.6" fill="var(--surface)" stroke="var(--acorn)" stroke-width="1.6"/><path d="M10 4.6 15.4 9.4H13.6V14.8H6.4V9.4H4.6Z" fill="var(--acorn)" stroke="var(--ink)" stroke-width="1" stroke-linejoin="round"/>',
+  past: '<circle cx="10" cy="10" r="5.2" fill="var(--surface)" fill-opacity=".6" stroke="var(--oak)" stroke-width="1.8"/>',
+  vague: '<circle cx="10" cy="10" r="5.6" fill="var(--surface)" fill-opacity=".6" stroke="var(--oak)" stroke-width="1.8" stroke-dasharray="2.6 2.1"/>',
+  year: '<circle cx="10" cy="10" r="7" fill="var(--autumn)" fill-opacity=".45" stroke="var(--autumn)" stroke-width="2"/>',
+};
 const KIND: Record<string, string> = { war: 'War', migration: 'Migration', settlement: 'Settlement', epidemic: 'Epidemic', law: 'Law', disaster: 'Disaster', politics: 'Politics', economy: 'Economy', religion: 'Religion' };
 
 let leave: (() => void) | null = null; /* stops the timers, listeners and the globe of the visit before */
@@ -321,11 +338,18 @@ v.times = function (seq) {
   u.show('<div class="wrap tm"><div class="tm-top">' + A.startSwitcher() +
     '<div class="page-h"><h1>Places and times</h1><p>Where ' + esc(whose) + ' family was, year by year, and what was happening around them. Each person is shown where a dated home or a census return places them by that year; with neither, where they were born.</p></div></div>' +
     '<section class="tm-card' + (FH.geo ? '' : ' no-globe') + '" id="tm-card" aria-label="The family, year by year"' + (FH.geo ? '' : ' hidden') + '>' +
-    '<div class="globe-stage tm-stage" id="tm-stage" tabindex="0" role="group" aria-label="Globe" aria-describedby="tm-keys">' +
+    '<div class="tm-globe"><div class="globe-stage tm-stage" id="tm-stage" tabindex="0" role="group" aria-label="Globe" aria-describedby="tm-keys">' +
     '<canvas id="tm-canvas" role="img" aria-label="A globe showing where the family was, year by year. The same places are listed beside it."></canvas><div class="globe-tip" id="tm-tip" hidden></div><p class="globe-wait note" id="tm-wait">Drawing the globe…</p>' +
     '<div class="globe-tools"><button type="button" id="tm-zin" aria-label="Zoom in" title="Zoom in">' + ICON.zin + '</button><button type="button" id="tm-zout" aria-label="Zoom out" title="Zoom out">' + ICON.zout + '</button>' +
     '<button type="button" id="tm-home" aria-label="Centre the globe on the family" title="Centre on the family">' + ICON.home + '</button></div></div>' +
-    '<p class="sr" id="tm-keys">Arrow keys turn the globe, plus and minus zoom, Home centres it on the family. Everything the globe shows is also listed.</p>' +
+    '<div class="tm-legend" id="tm-legend" hidden><label class="ck tm-homes-ck" for="tm-homes"><input type="checkbox" id="tm-homes"' + (f.homes === false ? '' : ' checked') + '> Show every place the family has lived</label>' +
+    '<ul class="tm-keys" id="tm-keyl" aria-label="What the marks mean">' +
+    '<li><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' + LEGEND.now + '</svg><span class="tm-kl">Where living relatives are now</span><span class="tm-ks" aria-hidden="true">Living relatives now</span></li>' +
+    '<li><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' + LEGEND.past + '</svg><span class="tm-kl">Where the family lived before</span><span class="tm-ks" aria-hidden="true">Lived before</span></li>' +
+    '<li><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' + LEGEND.vague + '</svg><span class="tm-kl">Dashed: only the state or country is known</span><span class="tm-ks" aria-hidden="true">Dashed: state or country only</span></li>' +
+    '<li class="tm-key-year"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' + LEGEND.year + '</svg><span><span class="tm-kl">Who was where in </span><span class="tm-ks" aria-hidden="true">In </span><span id="tm-key-y">the year shown</span></span></li></ul>' +
+    '</div></div>' +
+    '<p class="sr" id="tm-keys">Arrow keys turn and tilt the globe, plus and minus zoom, Home centres it on the family. Everything the globe shows is also listed.</p>' +
     '<div class="tm-time" id="tm-time"><div class="tm-now">' +
     '<button type="button" class="tm-step" id="tm-prev" aria-label="One year earlier">' + ICON.prev + '</button><p class="tm-year" id="tm-year" aria-hidden="true">&nbsp;</p><button type="button" class="tm-step" id="tm-next" aria-label="One year later">' + ICON.next + '</button>' +
     '<button type="button" class="btn tm-play" id="tm-play">' + ICON.play + '<span>Play</span></button></div>' +
@@ -367,6 +391,11 @@ v.times = function (seq) {
   const arcCache = new Map<string, Drawn>(), NO_ARCS: Drawn = { arcs: [], more: 0, unplaced: 0, still: 0 };
   let famSet: Set<string> | null | undefined;
   function fam(): Set<string> | null { if (famSet === undefined) famSet = startFamily(); return famSet; }
+  /* every place the family has lived (places-lived.ts): the marks, by key; the "where they lived" text of the living
+     with no dated home (null until asked); how many living relatives there are and how many could be placed; the mark
+     whose card shows all its names; whether the year is being scrubbed (the backdrop is dimmed meanwhile) */
+  let lived: LivedPlace[] = [], livedBy = new Map<string, LivedPlace>(), livedText: Record<string, string> | null = null, livedAsked = false;
+  let livingAll = 0, livingPlaced = 0, livedUnplaced = 0, tipAll = '', scrubbing = false, scrubTimer = 0;
 
   function alive(): boolean { return !dead && A.current(seq) && !!$('tm-list'); }
   function phone(): boolean { return window.innerWidth <= PHONE; }
@@ -423,7 +452,7 @@ v.times = function (seq) {
 
   /* ---------- the year: set, step, play ---------- */
   function setYear(y: number, now?: boolean): void { f.year = clamp(Math.round(y), lo, hi); if (f.war && !inWar(f.war, f.year)) f.war = null; update(now); }
-  function setPlay(on: boolean): void { playing = on; const b = $('tm-play'); if (b) { b.innerHTML = (on ? ICON.pause : ICON.play) + '<span>' + (on ? 'Pause' : 'Play') + '</span>'; b.classList.toggle('on', on); } }
+  function setPlay(on: boolean): void { playing = on; homesShow(); const b = $('tm-play'); if (b) { b.innerHTML = (on ? ICON.pause : ICON.play) + '<span>' + (on ? 'Pause' : 'Play') + '</span>'; b.classList.toggle('on', on); } }
   /* a year takes about a seventh of a second: the whole span in 20 to 75 seconds */
   function pace(): number { return (hi - lo) / clamp((hi - lo) / 7, 20, 75); }
   function play(): void {
@@ -457,14 +486,14 @@ v.times = function (seq) {
   function onScroll(): void { if (!fitRaf) fitRaf = requestAnimationFrame(() => { fitRaf = 0; if (alive()) fitSheet(); }); }
   window.addEventListener('scroll', onScroll, { passive: true });
   leave = () => {
-    dead = true; stop(); clearTimeout(drawTimer); clearTimeout(sayTimer); clearTimeout(restTimer);
+    dead = true; stop(); clearTimeout(drawTimer); clearTimeout(sayTimer); clearTimeout(restTimer); clearTimeout(scrubTimer);
     document.removeEventListener('visibilitychange', onHidden); window.removeEventListener('hashchange', onHash);
     window.removeEventListener('resize', onSize); window.removeEventListener('scroll', onScroll); cancelAnimationFrame(fitRaf);
     if (G) { G.destroy(); G = null; A.globe = null; }
     leave = null;
   };
 
-  slider.addEventListener('input', () => { pause(); setYear(+slider.value, true); });
+  slider.addEventListener('input', () => { pause(); scrub(); setYear(+slider.value, true); });
   /* a year with the arrows (the slider's own doing), a decade with Page Up and Page Down, the ends with Home and End */
   slider.addEventListener('keydown', (e) => {
     const k = e.key, to = k === 'PageUp' ? year() + 10 : k === 'PageDown' ? year() - 10 : k === 'Home' ? lo : k === 'End' ? hi : null;
@@ -492,6 +521,9 @@ v.times = function (seq) {
   u.el('tm-zin').addEventListener('click', () => { if (G) G.zoomBy(1.5); });
   u.el('tm-zout').addEventListener('click', () => { if (G) G.zoomBy(1 / 1.5); });
   u.el('tm-home').addEventListener('click', () => { centre(true); });
+  u.el('tm-homes', HTMLInputElement).addEventListener('change', (e) => { const c = e.target; if (c instanceof HTMLInputElement) { f.homes = c.checked; homesShow(); } });
+  /* a card on the globe that lists only some of its names: all of them */
+  u.el('tm-tip').addEventListener('click', (e) => { const b = u.hit(e, '[data-allhere]'); if (b && G) { e.stopPropagation(); tipAll = b.dataset.allhere || ''; G.retip(); } });
 
   /* ---------- drawing a year ---------- */
   function update(now?: boolean): void {
@@ -515,6 +547,7 @@ v.times = function (seq) {
     syncView(y);
     const frac = (y - vlo) / Math.max(1, vhi - vlo);
     u.el('tm-year').textContent = String(y);
+    const ky = $('tm-key-y'); if (ky) ky.textContent = String(y);
     slider.value = String(y);
     slider.setAttribute('aria-valuetext', y + ': ' + summary(m));
     axis.style.setProperty('--p', frac.toFixed(4));
@@ -831,7 +864,7 @@ v.times = function (seq) {
     const t = cur.spots.slice(0, 4).map((s) => s.label + ' ' + s.n).join(', '), active = wars().filter((w) => isWar(w) && inWar(w.id, cur ? cur.year : 0)).map((w) => w.label);
     const line = cur.year + ': ' + summary(cur) + (t ? '. ' + t : '') + (active.length ? '. ' + active.join(', ') : '') + '.';
     u.el('tm-status').textContent = line;
-    const cv = $('tm-canvas'); if (cv) cv.setAttribute('aria-label', 'A globe showing where the family was: each person where a dated home or a census places them, else where they were born. ' + line + (drawn.arcs.length ? ' ' + plural(drawn.arcs.length, 'journey is', 'journeys are') + ' drawn as ' + (drawn.arcs.length === 1 ? 'a line' : 'lines') + '.' : '') + ' The same places and journeys are listed beside it.');
+    const cv = $('tm-canvas'); if (cv) cv.setAttribute('aria-label', 'A globe showing where the family was: each person where a dated home or a census places them, else where they were born. ' + line + (drawn.arcs.length ? ' ' + plural(drawn.arcs.length, 'journey is', 'journeys are') + ' drawn as ' + (drawn.arcs.length === 1 ? 'a line' : 'lines') + '.' : '') + (lived.length && f.homes !== false ? ' Behind the year, every place the family has lived: ' + plural(lived.length, 'place', 'places') + ', a house at ' + plural(lived.filter((x) => x.now.length).length, 'place', 'places') + ' where living relatives are now.' : '') + ' The same places and journeys are listed beside it and under it.');
   }
 
   /* ---------- picking a place ---------- */
@@ -843,6 +876,11 @@ v.times = function (seq) {
   /* a place is opened: its people are drawn then, and on the globe its marker is ringed */
   root.addEventListener('toggle', (e) => {
     const d = e.target;
+    if (d instanceof HTMLDetailsElement && d.dataset.lived) {
+      const box = d.querySelector<HTMLElement>('.tm-spot-b'), p = livedBy.get(d.dataset.lived);
+      if (d.open && box && !box.firstChild && p) box.innerHTML = livedPeople(p, false);
+      return;
+    }
     if (!(d instanceof HTMLDetailsElement) || !d.dataset.spot) return;
     const box = d.querySelector<HTMLElement>('.tm-spot-b'), where = d.dataset.in || 'now';
     if (d.open && box && !box.firstChild) { const s = spotOf(d.dataset.spot, where); if (s) box.innerHTML = people(s, where); }
@@ -854,6 +892,15 @@ v.times = function (seq) {
     const born = u.hit(e, '[data-born]');
     if (born) { st.pf = { country: born.dataset.cc, region: born.dataset.rg, placeLabel: born.dataset.label, a: false }; return; }
     if (u.hit(e, '[data-leads]')) { showLeads(true); return; }
+    const showHome = u.hit(e, '[data-showhome]');
+    if (showHome && G) {
+      if (f.homes === false) { f.homes = true; const ck = $('tm-homes', HTMLInputElement); if (ck) ck.checked = true; }
+      tipAll = ''; G.showHome(showHome.dataset.showhome || ''); homesShow();
+      card.scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' });
+      return;
+    }
+    const allHere = u.hit(e, '[data-livedall]');
+    if (allHere) { const p = livedBy.get(allHere.dataset.livedall || ''), box = allHere.closest('.tm-spot-b'); if (p && box) box.innerHTML = livedPeople(p, true); return; }
     if (u.hit(e, '[data-allspots]') && cur) { const ul = body.querySelector('.tm-spots'), max = cur.spots.reduce((a, s) => Math.max(a, s.n), 1), b = u.hit(e, '[data-allspots]'); if (ul) ul.innerHTML = cur.spots.map((s) => spotLine(s, max, 'now', s.key === f.place)).join(''); const p = b && b.parentElement; if (p) p.remove(); return; }
     const site = u.hit(e, '[data-site]'), fight = site ? fights.filter((b) => b.id === site.dataset.site)[0] : undefined;
     if (fight && fight.lat != null && fight.lon != null && G) {
@@ -875,6 +922,7 @@ v.times = function (seq) {
     const m = cur;
     if (!m) return '';
     const y = m.year;
+    if (t.type === 'home') return homeTip(t.key, pinned);
     if (t.type === 'marker') {
       const s = m.spots.find((x) => x.key === t.key); if (!s) return '';
       const born = s.n - s.home - s.census;
@@ -901,6 +949,135 @@ v.times = function (seq) {
     sheet(true);
     const d = body.querySelector<HTMLElement>('[data-spot="' + t.key + '"]');
     if (d && !phone()) d.scrollIntoView({ block: 'nearest' });
+  }
+
+  /* ---------- every place the family has lived: the backdrop of the globe, and its list under it ---------- */
+  /* living now, as the record has it: marked living (or a minor), proven, and no death on record */
+  function livingNowP(p: LightPerson): boolean { return !!(p.living || p.minor) && !unproven(p) && deathYear(p) == null; }
+  function factOf(p: LightPerson, h: Home): LivedFact { return { person: p.id, cc: h.cc, rg: h.rg, at: h.lat != null && h.lon != null ? [h.lon, h.lat] : null, place: h.place, year: h.year, kind: h.basis }; }
+  /* the facts of living somewhere (what counts is said at the head of places-lived.ts), and where each living relative is now */
+  function livedFacts(): { facts: LivedFact[]; now: Map<string, LivedFact>; living: string[] } {
+    const mine = fam(), facts: LivedFact[] = [], now = new Map<string, LivedFact>(), living: string[] = [];
+    const ours = (p: LightPerson | undefined): p is LightPerson => !!p && !(mine && !mine.has(p.id)) && !unproven(p);
+    st.index.forEach((p) => {
+      if (!ours(p)) return;
+      if (p.bc && p.bq !== 'guess') facts.push({ person: p.id, cc: p.bc, rg: p.br || '', at: null, place: p.bp || '', year: bornYear(p), kind: 'born' });
+      const hs = homes[p.id] || [];
+      hs.forEach((h) => { facts.push(factOf(p, h)); });
+      if (!livingNowP(p)) return;
+      living.push(p.id);
+      const h = latestHome(hs);
+      if (h) { now.set(p.id, factOf(p, h)); return; }
+      const said = livedText ? lastLivedPlace(livedText[p.id]) : '', c = said ? codesIn(said) : null;
+      if (said && c && c.cc) now.set(p.id, { person: p.id, cc: c.cc, rg: c.rg, at: null, place: said, year: null, kind: 'lived' });
+    });
+    /* a move from one home to another: its destination, and over land its origin (a ship's ends are ports) */
+    named.forEach((j) => {
+      if (j.grade === 'lead' || j.grade === 'rejected') return;
+      const settle = j.kind === 'migration' || j.kind === 'relocation', ship = j.means === 'ship';
+      if (!settle && !((j.kind === 'emigration' || j.kind === 'return') && !ship)) return;
+      const ends: Array<[JourneyPlace | null, number | null]> = [[j.to, j.arrive.year != null ? j.arrive.year : j.depart.year]];
+      if (settle && !ship) ends.push([j.from, j.depart.year != null ? j.depart.year : j.arrive.year]);
+      j.people.forEach((id) => {
+        const p = st.P[id];
+        if (!ours(p)) return;
+        ends.forEach(([pl, y]) => { if (pl && (pl.cc || typeof pl.lat === 'number')) facts.push({ person: id, cc: pl.cc, rg: pl.rg, at: typeof pl.lat === 'number' && typeof pl.lon === 'number' ? [pl.lon, pl.lat] : null, place: pl.name, year: y, kind: 'journey' }); });
+      });
+    });
+    return { facts, now, living };
+  }
+  /* built when the people and their homes are read, and again when the globe (which says which regions it can place),
+     the named journeys or the text of where the living live arrive */
+  function buildLivedLayer(): void {
+    if (!ready || !alive()) return;
+    const r0 = livedFacts();
+    if (!livedAsked) {
+      livedAsked = true;
+      const ask = r0.living.filter((id) => !r0.now.has(id));
+      if (ask.length) timesApi.livedText(ask).then((t) => { livedText = t; if (Object.keys(t).length) buildLivedLayer(); }, () => { livedText = {}; });
+    }
+    /* with no globe, any country is somewhere for the list's sake (nothing is drawn) */
+    const loc = G ? G.locate : null, r = buildLived(r0.facts, r0.now, loc ? (cc, rg) => loc(cc, rg) : () => [0, 0]);
+    lived = r.places; livedBy = new Map(lived.map((p) => [p.key, p]));
+    livingAll = r0.living.length; livingPlaced = r0.now.size; livedUnplaced = r.unplaced;
+    if (G) G.setHomes(lived.map((p): GlobeHome => ({ key: p.key, at: p.at, name: livedName(p), now: p.now.length, past: p.past.length, exact: p.exact })));
+    homesShow();
+    legend();
+    const box = $('tm-lived');
+    if (box) box.innerHTML = livedHtml();
+  }
+  function homesShow(): void { if (G) G.homesShown(f.homes !== false, playing || scrubbing); }
+  /* the year is being dragged: the backdrop is dimmed until it has rested for a moment */
+  function scrub(): void {
+    if (!scrubbing) { scrubbing = true; homesShow(); }
+    clearTimeout(scrubTimer);
+    scrubTimer = window.setTimeout(() => { scrubbing = false; if (alive()) homesShow(); }, 1100);
+  }
+  /* "Harwell, Ohio"; "Somewhere in Ohio", "Somewhere in Hesse, Germany", "Somewhere in Norway" (the state is never a bare "Washington") */
+  function livedWhere(p: LivedPlace): string { const country = countryName(p.cc, names), region = p.rg ? regionName(p.cc, p.rg, names) : ''; return region ? (p.cc === 'US' ? region : region + ', ' + country) : country; }
+  function livedName(p: LivedPlace): string {
+    if (!p.exact) return 'Somewhere in ' + livedWhere(p);
+    const town = p.place ? townOf(p.place, p.cc, p.rg) : '', where = p.cc ? livedWhere(p) : '';
+    return town && where && town !== where && where.indexOf(town) !== 0 ? town + ', ' + where : town || where || 'A place on record';
+  }
+  /* the years of those who lived here before: " from 1850 to 1990", " in 1850", '' */
+  function pastYears(p: LivedPlace): string {
+    let a: number | null = null, b: number | null = null;
+    p.past.forEach((x) => { if (x.from != null) a = a == null ? x.from : Math.min(a, x.from); if (x.to != null) b = b == null ? x.to : Math.max(b, x.to); });
+    return a == null || b == null ? '' : a === b ? ' in ' + a : ' from ' + a + ' to ' + b;
+  }
+  function livedWords(p: LivedPlace): string {
+    return [p.now.length ? plural(p.now.length, 'living relative', 'living relatives') + ' here now' : '', p.past.length ? plural(p.past.length, p.now.length ? 'other' : 'person', p.now.length ? 'others' : 'people') + ' lived here' + pastYears(p) : ''].filter(Boolean).join(' · ');
+  }
+  function nameLink(id: string): string { const q = st.P[id]; return q ? '<a href="#p-' + esc(id) + '">' + esc(q.name) + '</a>' : ''; }
+  /* the card of a mark on the globe: the counts while pointed at, the names (as links) once it is opened */
+  function homeTip(key: string, pinned: boolean): string {
+    const p = livedBy.get(key);
+    if (!p) return '';
+    const show = tipAll === key ? Infinity : 6;
+    const names = (ids: string[]): string => '<span class="tm-tipnames">' + ids.slice(0, show).map(nameLink).filter(Boolean).join(', ') + '</span>';
+    const more = p.now.length > show || p.past.length > show;
+    let h = '<b>' + esc(livedName(p)) + '</b>' + (p.exact ? '' : '<span>The record names no town here, so the mark stands in the middle of the ' + (p.rg ? (p.cc === 'US' ? 'state' : 'region') : 'country') + '</span>');
+    if (p.now.length) h += '<span class="tm-tiph now">' + plural(p.now.length, 'living relative', 'living relatives') + ' here now</span>' + (pinned ? names(p.now) : '');
+    if (p.past.length) h += '<span class="tm-tiph">' + plural(p.past.length, p.now.length ? 'other' : 'person', p.now.length ? 'others' : 'people') + ' lived here' + esc(pastYears(p)) + '</span>' + (pinned ? names(p.past.map((x) => x.id)) : '');
+    if (pinned && more) h += '<button type="button" class="tm-tipall" data-allhere="' + esc(key) + '">Show all ' + (p.now.length + p.past.length) + ' names</button>';
+    const sp = cur && !p.exact ? cur.spots.find((x) => 'r:' + x.key === key) : undefined;
+    if (sp && cur) h += '<span>In ' + cur.year + ', by a dated home, a census or the birthplace: ' + plural(sp.n, 'person', 'people') + ' here</span>';
+    if (!pinned) h += '<span class="hint">' + (phone() ? 'Tap' : 'Click') + ' for their names</span>';
+    return h;
+  }
+  /* the legend under the globe: shown once there is a backdrop to explain (how many living relatives could not be placed is said in the list) */
+  function legend(): void {
+    const box = $('tm-legend');
+    if (box) box.hidden = !G || !lived.length;
+  }
+  /* the same places as a list under the globe (and on their own when there is no globe) */
+  function livedLine(p: LivedPlace): string {
+    const n = p.now.length || p.past.length;
+    return '<li><details class="tm-spot tm-lived-spot" data-lived="' + esc(p.key) + '"><summary><i class="tm-lmark ' + (p.now.length ? 'now' : 'past') + (p.exact ? '' : ' vague') + '" aria-hidden="true"></i>' +
+      '<span class="tm-spot-n"><b>' + esc(livedName(p)) + '</b><small class="tm-basis">' + esc(livedWords(p)) + '</small></span><span class="tm-spot-c">' + n + '<span class="sr"> ' + (p.now.length ? (n === 1 ? 'living relative' : 'living relatives') : (n === 1 ? 'person' : 'people')) + '</span></span></summary><div class="tm-spot-b"></div></details></li>';
+  }
+  function livedPeople(p: LivedPlace, all: boolean): string {
+    const cap = all ? Infinity : 40, chip = (id: string, sub: string): string => { const q = st.P[id]; return q ? u.chip(q, [sub, rel(id)].filter(Boolean).join(' · ')) : ''; };
+    const yrs = (x: { from: number | null; to: number | null }): string => (x.from == null ? '' : x.to != null && x.to !== x.from ? x.from + '–' + x.to : String(x.from));
+    return (G ? '<p><button type="button" class="btn quiet small" data-showhome="' + esc(p.key) + '">Show on the globe</button></p>' : '') +
+      (p.now.length ? '<p class="tm-who">' + plural(p.now.length, 'living relative', 'living relatives') + ' here now</p><div class="tm-people">' + p.now.slice(0, cap).map((id) => chip(id, 'lives here now')).join('') + '</div>' : '') +
+      (p.past.length ? '<p class="tm-who">' + plural(p.past.length, p.now.length ? 'other' : 'person', p.now.length ? 'others' : 'people') + ' lived here' + esc(pastYears(p)) + '</p><div class="tm-people">' + p.past.slice(0, cap).map((x) => chip(x.id, yrs(x) ? 'on record here ' + yrs(x) : '')).join('') + '</div>' : '') +
+      (!all && (p.now.length > cap || p.past.length > cap) ? '<p><button type="button" class="linkish" data-livedall="' + esc(p.key) + '">Show all ' + (p.now.length + p.past.length) + '</button></p>' : '') +
+      (p.exact ? '' : '<p class="note">The record names no town here, only the ' + (p.rg ? (p.cc === 'US' ? 'state' : 'region') : 'country') + '.</p>');
+  }
+  function livedHtml(): string {
+    if (!lived.length) return '';
+    const byName = (a: LivedPlace, b: LivedPlace): number => (livedName(a) < livedName(b) ? -1 : 1);
+    const nowP = lived.filter((p) => p.now.length).sort((a, b) => b.now.length - a.now.length || byName(a, b)), pastP = lived.filter((p) => !p.now.length).sort((a, b) => b.past.length - a.past.length || byName(a, b));
+    const off = livingAll - livingPlaced;
+    return '<section class="tm-lived" aria-labelledby="tm-lived-h"><div class="section-h"><h2 id="tm-lived-h">Every place the family has lived</h2></div>' +
+      '<p class="note">From the dated homes and censuses, the birthplaces (not those the record only guesses), and moves from one home to another. Where the record names only a state or a country, the place is that state or country.' + (hasGlobe ? ' The same places are marked on the globe: a gold house where living relatives are now, a ring where the family lived before.' : '') + '</p>' +
+      '<h3 class="h3">Where living relatives are now <span class="tm-h3-n">' + plural(livingPlaced, 'person', 'people') + '</span></h3>' +
+      (nowP.length ? '<ul class="tm-spots">' + nowP.map(livedLine).join('') + '</ul>' : '<p class="note">No living relative has a home on record yet.</p>') +
+      (off ? '<p class="note">' + plural(off, 'living relative has', 'living relatives have') + ' no home on record and ' + (off === 1 ? 'is' : 'are') + ' not placed (a birthplace is not where somebody lives now).</p>' : '') +
+      (pastP.length ? '<details class="tm-more tm-lived-past"><summary>Where the family lived before: ' + plural(pastP.length, 'place', 'places') + '</summary><ul class="tm-spots">' + pastP.map(livedLine).join('') + '</ul></details>' : '') +
+      (livedUnplaced ? '<p class="note">' + plural(livedUnplaced, 'more record of a home names', 'more records of a home name') + ' no country, so ' + (livedUnplaced === 1 ? 'it is' : 'they are') + ' not on the map.</p>' : '') + '</section>';
   }
 
   /* ---------- the sheet (phones): the panel is a bar under the scrubber that is pulled up to fill the rest of
@@ -1071,7 +1248,7 @@ v.times = function (seq) {
     const none = !shownEras.length && !loose.length;
     let leads = 0;
     if (S) S.entries.forEach((e) => { if (isLead(e)) leads++; });
-    list.innerHTML = '<div class="section-h tm-list-h"><h2>' + (hasGlobe ? 'The same, era by era' : 'Era by era') + '</h2>' + (hasGlobe ? '' : '<span class="note">The globe is not available here, so this list is the whole page.</span>') + '</div>' +
+    list.innerHTML = '<div id="tm-lived">' + livedHtml() + '</div><div class="section-h tm-list-h"><h2>' + (hasGlobe ? 'The same, era by era' : 'Era by era') + '</h2>' + (hasGlobe ? '' : '<span class="note">The globe is not available here, so this list is the whole page.</span>') + '</div>' +
       (none ? '<p class="note">' + (lives.length ? 'Nothing to list yet.' : 'Nobody in this family’s record has a birth year yet, so there is nothing to put in time.') + '</p>' : '') +
       (!hasGlobe && ws.some(isWar) ? '<div class="tm-jump" role="group" aria-label="Go to a war">' + ws.filter(isWar).map((w) => '<button type="button" class="btn quiet small" data-war="' + esc(w.id) + '">' + esc(w.label) + ' <b>' + entriesOf(w).length + '</b></button>').join('') + '</div>' : '') +
       shownEras.map(({ e, i, g, mv }) => {
@@ -1155,6 +1332,7 @@ v.times = function (seq) {
     eras = cutEras(lo, hi, wars());
     ready = true;
     axisParts();
+    buildLivedLayer();
     eraList();
     update(true);
     arrive();
@@ -1163,7 +1341,7 @@ v.times = function (seq) {
   /* The journeys do not hold the page up. The nameless series by decade first (small: Play can start from it), then
      the named list, which takes over: it knows the stops, the years a journey lasted and who travelled, so it can be
      kept to the starting person's family, which the nameless series cannot. */
-  function redrawMoves(): void { arcCache.clear(); if (ready && cur) { globe(cur); words(cur); if (namedState === 'ok') eraList(); head(cur); } }
+  function redrawMoves(): void { arcCache.clear(); if (ready && cur) { if (namedState === 'ok') buildLivedLayer(); globe(cur); words(cur); if (namedState === 'ok') eraList(); head(cur); } }
   journeysApi.arcs().then((a) => { if (!alive() || namedState === 'ok') return; moves = movesOfRows(a); noDate = a.undated; redrawMoves(); }, () => { /* the named list may still come */ });
   journeysApi.list().then((all) => {
     if (!alive()) return;
@@ -1192,12 +1370,13 @@ v.times = function (seq) {
     u.el('tm-stage').addEventListener('fh:view', (e) => {
       const w = g.view(), t = e.currentTarget, spots: Record<string, { x: number; y: number; r: number } | null> = {};
       if (cur) cur.spots.forEach((s) => { spots[s.key] = g.spot(s.key); });
-      if (t instanceof HTMLElement) t.dataset.view = JSON.stringify({ year: cur ? cur.year : null, centre: w.centre, zoom: w.zoom, moving: w.moving, held: w.held, spots, arcs: g.arcs(), target: follow ? follow.target() : null, basis: cur ? { home: cur.home, census: cur.census, born: cur.alive - cur.unplaced - cur.home - cur.census } : null });
+      if (t instanceof HTMLElement) t.dataset.view = JSON.stringify({ year: cur ? cur.year : null, centre: w.centre, zoom: w.zoom, moving: w.moving, held: w.held, spots, arcs: g.arcs(), target: follow ? follow.target() : null, basis: cur ? { home: cur.home, census: cur.census, born: cur.alive - cur.unplaced - cur.home - cur.census } : null,
+        tilt: w.tilt, tiltMax: w.tiltMax, rotate: w.rotate, lived: { shown: f.homes !== false, places: lived.length, now: lived.filter((p) => p.now.length).length, livingAll, livingPlaced, spots: lived.map((p) => ({ key: p.key, now: p.now.length, past: p.past.length, exact: p.exact, spot: g.homeSpot(p.key) })) } });
     });
     u.el('tm-wait').hidden = true; card.classList.add('ready');
     /* which regions have a marker of their own is the globe's to say: count again */
     moments.clear(); arcCache.clear(); eraCache.clear(); sc = null;
-    if (ready) { bands(); eraList(); update(true); arrive(); }
+    if (ready) { bands(); buildLivedLayer(); eraList(); update(true); arrive(); }
   }, noGlobe);
   if (typeof ResizeObserver === 'function') { const ro = new ResizeObserver(() => { if (alive()) bands(); else ro.disconnect(); }); ro.observe(axis); }
   u.title('Places and times');
