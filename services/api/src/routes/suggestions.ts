@@ -3,6 +3,7 @@ import type { SuggestionStatus } from '../core/suggestions';
 import { SUGGESTION_STATUSES, SuggestionError } from '../core/suggestions';
 import type { HttpRes } from '../http';
 import { error, json, readJsonBody } from '../http';
+import { briefById } from '../core/snapshot';
 import type { Route } from './types';
 import { adminOnly, signedIn } from './types';
 
@@ -49,7 +50,10 @@ export const suggestionRoutes: Route[] = [
   adminOnly('POST', '/api/admin/suggestions/:id/decision', ({ req, params, user, deps }) =>
     answering(async () => {
       const suggestion = await deps.suggestions.decide(user, params.id, readJsonBody(req));
-      return json(200, { suggestion });
+      // a decision that made (or linked) a person for a picture tag names them, with a small record of them
+      const outcome = suggestion.proposed?.outcome;
+      const personId = outcome && typeof outcome === 'object' && typeof (outcome as { personId?: unknown }).personId === 'string' ? (outcome as { personId: string }).personId : null;
+      return json(200, { suggestion, ...(personId ? { personId, person: briefById(await deps.tree.get(), personId) } : {}) });
     }),
   ),
 ];

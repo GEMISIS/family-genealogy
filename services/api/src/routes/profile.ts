@@ -10,6 +10,7 @@ import { error, json, readJsonBody } from '../http';
 import type { Route } from './types';
 import { signedIn } from './types';
 
+
 async function profiling(run: () => Promise<HttpRes>): Promise<HttpRes> {
   try {
     return await run();
@@ -27,6 +28,10 @@ export const profileRoutes: Route[] = [
       return profile ? json(200, profile) : error(404, 'not_found', 'That person is not in the record.');
     }),
   ),
+
+  // The changes to the member's page (and their account-less children's) waiting for their answer.
+  signedIn('GET', '/api/me/approvals', ({ user, deps }) => profiling(async () => json(200, await deps.profileEdits.approvals(user)))),
+  signedIn('POST', '/api/me/approvals/:id', ({ req, params, user, deps }) => profiling(async () => json(200, { change: await deps.profileEdits.answer(user, params.id, readJsonBody(req)) }))),
 
   // 200 {applied: true, change, profile}: it shows already. 202 {applied: false, change}: it waits for an administrator.
   signedIn('POST', '/api/people/:id/profile/changes', ({ req, params, user, deps }) =>

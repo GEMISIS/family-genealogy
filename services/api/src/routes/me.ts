@@ -109,7 +109,8 @@ export async function saveAccount(
 }
 
 export const meRoutes: Route[] = [
-  signedIn('GET', '/api/me', async ({ user, deps }) => json(200, { user: userView(user, await deps.tree.get()) })),
+  // approvalsWaiting: changes to the member's page (or their account-less children's) waiting for their answer (the badge)
+  signedIn('GET', '/api/me', async ({ user, deps }) => json(200, { user: userView(user, await deps.tree.get()), approvalsWaiting: user.settled === false || !user.personId ? 0 : await deps.profileEdits.approvalsWaiting(user) })),
 
   signedIn('PATCH', '/api/me', async ({ req, user, deps }) => {
     const body = readJsonBody(req);

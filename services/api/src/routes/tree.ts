@@ -7,6 +7,7 @@ import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_KINDS, journeyArcs, journeyDetail, journeysIn, listJourneys } from '../core/journeys';
 import { lifeOf, linkEvidence } from '../core/life';
 import { relativeView } from '../core/relative';
+import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, briefById, searchSources, storyView } from '../core/snapshot';
 import { SuggestionError } from '../core/suggestions';
 import { TagError, validateReplaceBody, validateTagBody } from '../core/tags';
@@ -59,8 +60,10 @@ async function tagging(run: () => Promise<HttpRes>): Promise<HttpRes> {
   }
 }
 /** What a tag request answers: the picture as it is now, and whether the change shows already. */
-const tagAnswer = (out: { applied: boolean; suggestionId?: string; personId?: string; view: object }): HttpRes =>
-  json(out.applied ? 200 : 202, { applied: out.applied, ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...(out.personId ? { personId: out.personId } : {}), ...out.view });
+const tagAnswer = (out: { applied: boolean; suggestionId?: string; personId?: string; person?: PersonBrief | null; view: object }): HttpRes =>
+  json(out.applied ? 200 : 202, { applied: out.applied, ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...(out.personId ? { personId: out.personId, ...(out.person ? { person: out.person } : {}) } : {}), ...out.view });
+/** A tag answer, with the person it made (`person`: a small record of them) when it made one. */
+const withPerson = async (deps: { tree: { get(): Promise<Snapshot> } }, out: { applied: boolean; suggestionId?: string; personId?: string; view: object }) => ({ ...out, person: out.personId ? briefById(await deps.tree.get(), out.personId) : null });
 const noSuchPerson = (): HttpRes => error(404, 'not_found', 'That person is not in the record.');
 
 export const treeRoutes: Route[] = [
@@ -115,7 +118,24 @@ export const treeRoutes: Route[] = [
       const n = Number(c.source_id.slice(1));
       if (snap.sourceByN.has(n)) (fieldSources[c.field] ??= []).push(n);
     }
-    return json(200, { ...detail, media, stories, names, alternates, associations, about, fieldSources, research: research ?? { open: false, reason: 'closed' }, actions: brief, wall });
+    // the sources the field citations and the lines and names added on the site cite, beside those of the record (one fetch for the page)
+    const siteCited = await deps.db.query<{ source_id: string }>(
+      `SELECT c.source_id FROM fh.citation c WHERE (c.person_id = $1 AND c.field IS NOT NULL)
+          OR c.event_id IN (SELECT id FROM fh.event WHERE person_id = $1 AND hidden_at IS NULL AND (origin IN ('self', 'site') OR (origin = 'milestone' AND import_hash IS NULL)))
+          OR c.occupation_id IN (SELECT id FROM fh.occupation WHERE person_id = $1 AND hidden_at IS NULL AND origin = 'site')
+       UNION SELECT source_id FROM fh.person_name WHERE person_id = $1 AND origin <> 'record' AND source_id IS NOT NULL`,
+      [params.id],
+    );
+    const have = new Set(detail.sources.map((x) => x.n));
+    const sources = [...detail.sources];
+    for (const c of siteCited) {
+      const src = snap.sourceByN.get(Number(c.source_id.slice(1)));
+      if (src && !have.has(src.n)) {
+        have.add(src.n);
+        sources.push(src);
+      }
+    }
+    return json(200, { ...detail, sources, media, stories, names, alternates, associations, about, fieldSources, research: research ?? { open: false, reason: 'closed' }, actions: brief, wall });
   }),
 
   // A life over time: the dated facts, homes and pictures of one person in year order, each with its
@@ -365,7 +385,7 @@ export const treeRoutes: Route[] = [
     tagging(async () => {
       if (!isMediaId(params.id)) return noSuchPicture();
       const body = readJsonBody(req);
-      return tagAnswer(await deps.tags.change(user, validateTagBody('add', params.id, body.personId, body), { allowDuplicate: body.allowDuplicate === true }));
+      return tagAnswer(await withPerson(deps, await deps.tags.change(user, validateTagBody('add', params.id, body.personId, body), { allowDuplicate: body.allowDuplicate === true })));
     }),
   ),
 
@@ -374,7 +394,7 @@ export const treeRoutes: Route[] = [
     tagging(async () => {
       if (!isMediaId(params.id) || !isId(params.personId)) return noSuchPicture();
       const body = readJsonBody(req);
-      return tagAnswer(await deps.tags.change(user, validateReplaceBody(params.id, params.personId, body), { allowDuplicate: body.allowDuplicate === true }));
+      return tagAnswer(await withPerson(deps, await deps.tags.change(user, validateReplaceBody(params.id, params.personId, body), { allowDuplicate: body.allowDuplicate === true })));
     }),
   ),
 
@@ -382,7 +402,7 @@ export const treeRoutes: Route[] = [
   signedIn('PATCH', '/api/media/:id/tags/:personId', ({ req, params, user, deps }) =>
     tagging(async () => {
       if (!isMediaId(params.id)) return noSuchPicture();
-      return tagAnswer(await deps.tags.change(user, validateTagBody('move', params.id, params.personId, readJsonBody(req))));
+      return tagAnswer(await withPerson(deps, await deps.tags.change(user, validateTagBody('move', params.id, params.personId, readJsonBody(req)))));
     }),
   ),
 
@@ -391,7 +411,7 @@ export const treeRoutes: Route[] = [
     tagging(async () => {
       if (!isMediaId(params.id) || !isId(params.personId)) return noSuchPicture();
       const reason = typeof req.query.reason === 'string' ? req.query.reason.replace(/[<>]/g, '').trim().slice(0, 500) : '';
-      return tagAnswer(await deps.tags.change(user, { op: 'remove', mediaId: params.id, personId: params.personId, ...(reason ? { reason } : {}) }));
+      return tagAnswer(await withPerson(deps, await deps.tags.change(user, { op: 'remove', mediaId: params.id, personId: params.personId, ...(reason ? { reason } : {}) })));
     }),
   ),
 

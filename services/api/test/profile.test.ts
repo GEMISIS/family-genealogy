@@ -106,12 +106,12 @@ describe('edit my profile', () => {
     expect((await rows(t, "SELECT count(*)::int AS n FROM fh.change_log WHERE suggestion_id = $1 AND table_name = 'person'", [r.body.change.id]))[0].n).toBe(1);
   });
 
-  it("another person's page is refused to a member; an administrator's change applies at once, to anyone", async () => {
+  it("a member's change to another person's page waits (About is never theirs); an administrator's change applies at once, to anyone", async () => {
     const { t, admin, bea } = await world();
     const r = await change(bea, 'gus', { op: { op: 'fields', fields: { about: 'My father.' }, was: { about: null } } });
-    expect(r.status).toBe(403);
-    expect(r.body.error).toBe('not_own_page');
-    expect((await bea.get('/api/people/gus/profile')).body.can).toEqual({ edit: false, why: 'not_own_page', outcome: 'admin' });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('invalid_change');
+    expect((await bea.get('/api/people/gus/profile')).body.can).toEqual({ edit: true, outcome: 'admin', approval: { needs: 'admin', by: [] } });
     const done = await change(admin, 'gus', { op: { op: 'life-add', item: { type: 'home', place: 'Harwell', fromYear: 1960, toYear: 1970 } } });
     expect(done.status).toBe(200);
     expect(done.body.change.decidedRole).toBe('admin');

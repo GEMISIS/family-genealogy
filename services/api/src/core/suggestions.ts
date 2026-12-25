@@ -61,8 +61,8 @@ import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
 import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
-import type { ProfileChange } from './profile-changes';
-import { ProfileError, planProfileChange } from './profile-changes';
+import type { ProfileChange, ProfileChangeItem } from './profile-changes';
+import { ProfileError, describeProfileChanges, planProfileChange } from './profile-changes';
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
@@ -165,6 +165,8 @@ export interface Suggestion extends SuggestionInput {
   hidden?: true;
   /** Admins only, on a waiting picture tag that names someone not in the tree yet: entries it may be (namesakes first). */
   candidates?: LikelyPerson[];
+  /** Kind `profile`: the change as the people who decide it read it (summary, before and after, sources, who answers, who agreed). */
+  profile?: ProfileChangeItem;
 }
 
 /** A refusal with the HTTP status and error code the routes (and MCP tools) pass on. */
@@ -511,6 +513,8 @@ export interface SuggestionServiceDeps {
    * decision is stored; it must not throw (a failure is caught here as well) and the decision stands either way.
    */
   tagDeclined?: (authorId: string, what: { mediaId: string; reason: string }) => Promise<void>;
+  /** Tells the sender of a change to a page that an administrator approved it or turned it down (and why). Must not throw. */
+  profileDecided?: (authorId: string, what: { approved: boolean; line: string; reason?: string }) => Promise<void>;
 }
 
 /**
@@ -520,8 +524,12 @@ export interface SuggestionServiceDeps {
  */
 export interface ProfileStore {
   change: Record<string, unknown>;
-  decidedRole?: 'self' | 'admin';
+  decidedRole?: 'self' | 'admin' | 'parent' | 'subject';
   apply?: (q: Queryable, suggestionId: string) => Promise<Record<string, unknown>>;
+  /** Who besides an administrator may agree (`fh.suggestion.approvals`); some may have agreed already. */
+  approvals?: unknown[];
+  /** Kept beside the change in `proposed` (whether it is critical, whether it rests only on a family statement). */
+  meta?: Record<string, unknown>;
 }
 
 /** The person a waiting picture tag proposes to make, when it names someone not in the tree yet. */
@@ -608,6 +616,17 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       ),
     );
   }
+  /** Adds the readable form of each change to a page. */
+  async function withProfile(rows: SuggestionRow[], list: Suggestion[], viewer?: string): Promise<Suggestion[]> {
+    const profiles = rows.filter((r) => r.kind === 'profile');
+    if (!profiles.length) return list;
+    const items = new Map((await describeProfileChanges(db, await tree.get(), profiles, viewer)).map((x) => [x.id, x]));
+    for (const s of list) {
+      const item = items.get(s.id);
+      if (item) s.profile = item;
+    }
+    return list;
+  }
   const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
 
   return {
@@ -629,7 +648,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         }
       }
       if (opts?.tag) input.proposed = { tag: opts.tag };
-      if (opts?.profile) input.proposed = { change: opts.profile.change };
+      if (opts?.profile) input.proposed = { ...(opts.profile.meta ?? {}), change: opts.profile.change };
       const atOnce = opts?.profile?.apply !== undefined;
       // a chapter draft travels in `story`, checked block by block against the record as it is now
       if (isPlainObject(body) && body.story !== undefined && body.story !== null) {
@@ -712,9 +731,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       }
       await db.tx(async (q) => {
         await q.execute(
-          `INSERT INTO fh.suggestion (id, status, kind, person_id, person_name, summary, details, proposed, sources, via, author_id, author_name, author_email, action_id, wall_id, report, created_at, updated_at, decided_at, decided_by, decided_role)
-           VALUES ($1, $17, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $18, $19, $20)`,
-          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created, suggestion.status, atOnce ? created : null, atOnce ? user.sub : null, atOnce ? (opts?.profile?.decidedRole ?? 'self') : null],
+          `INSERT INTO fh.suggestion (id, status, kind, person_id, person_name, summary, details, proposed, sources, via, author_id, author_name, author_email, action_id, wall_id, report, created_at, updated_at, decided_at, decided_by, decided_role, approvals)
+           VALUES ($1, $17, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $18, $19, $20, $21)`,
+          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created, suggestion.status, atOnce ? created : null, atOnce ? user.sub : null, atOnce ? (opts?.profile?.decidedRole ?? 'self') : null, opts?.profile?.approvals?.length ? opts.profile.approvals : null],
         );
         if (attachments.length && uploads) await uploads.attach(q, user, attachments, suggestion.id);
         // a change applied at once: the record changes in this same transaction, and the suggestion keeps what it did
@@ -731,13 +750,13 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
     async listMine(user) {
       // a change someone applied to a page at once themselves is not something sent for a decision: it is not listed
       const rows = await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE author_id = $1 AND hidden_at IS NULL AND (kind <> 'profile' OR status <> 'approved' OR decided_by IS NULL OR decided_by <> author_id) ORDER BY created_at DESC, id DESC LIMIT 200", [user.sub]);
-      return (await withAttachments(rows)).map(ownerView);
+      return (await withProfile(rows, await withAttachments(rows), user.sub)).map(ownerView);
     },
 
     async listByStatus(status, opts) {
       const limit = Math.min(500, Math.max(1, opts?.limit ?? 200));
       const rows = await db.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE status = $1 ORDER BY created_at DESC, id DESC LIMIT $2', [status, limit]);
-      const list = await withAttachments(rows);
+      const list = await withProfile(rows, await withAttachments(rows));
       // a waiting picture tag that names someone new comes with the entries already in the record it may be
       const naming = status === 'pending' ? list.filter((x) => x.kind === 'tag' && newPersonOf(x.proposed?.tag)) : [];
       if (naming.length) {
@@ -792,7 +811,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
     async get(id) {
       if (!isId(id)) return null;
       const row = await one(db, id);
-      return row ? (await withAttachments([row]))[0] : null;
+      return row ? (await withProfile([row], await withAttachments([row])))[0] : null;
     },
 
     async decide(admin, id, body) {
@@ -851,6 +870,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (item.kind === 'tag' && input.decision === 'reject' && (!input.note || input.note.length < TAG_REASON_MIN || input.note.length > TAG_REASON_MAX)) {
         throw new SuggestionError(400, 'reason_required', `Say in a few words why it is turned down (${TAG_REASON_MIN} to ${TAG_REASON_MAX} characters, in note). The member is told.`);
       }
+      if (item.kind === 'profile' && input.decision === 'reject' && (!input.note || input.note.length < TAG_REASON_MIN || input.note.length > TAG_REASON_MAX)) {
+        throw new SuggestionError(400, 'reason_required', `Say in a few words why it is turned down (${TAG_REASON_MIN} to ${TAG_REASON_MAX} characters, in note). The sender is told.`);
+      }
       const naming = asked && !asked.personId ? (asked.newPerson ?? null) : null;
       if ((input.existingPersonId !== undefined || input.person !== undefined) && !(input.decision === 'approve' && naming)) {
         throw new SuggestionError(400, 'invalid_decision', 'Only a picture tag that names someone not in the tree yet can be approved with existingPersonId or person.');
@@ -904,6 +926,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               sourceOptional: false,
               acceptCurrent: input.acceptCurrent === true,
             });
+            plan.reasonForAll(`Proposed by account ${item.author_id}; approved by an administrator (account ${admin.sub}).`);
             await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
             await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), applied: { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop } }]);
           }
@@ -1005,6 +1028,14 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
             }
           }
           if (filed) tree.invalidate();
+        }
+      }
+      // the sender of a change to a page is told how it was decided (a change they applied themselves is not "decided")
+      if (item.kind === 'profile' && deps.profileDecided && item.author_id !== admin.sub) {
+        try {
+          await deps.profileDecided(item.author_id, { approved: status === 'approved', line: item.summary, ...(input.note ? { reason: input.note } : {}) });
+        } catch (e) {
+          deps.log?.('profile_decided_notice_failed', { id, reason: e instanceof Error ? e.name : 'unknown' });
         }
       }
       // the member is told, by email, that their picture tag was turned down and why (never for an approval)

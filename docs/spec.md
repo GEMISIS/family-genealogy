@@ -2483,7 +2483,7 @@ moves, scans and pictures as sources, connections, the inbox, emails, the MCP to
 |---|---|---|
 | Member, link confirmed by an administrator, on the site | their own | new information applies at once (`200`, `decided_role = 'self'`); a change to a critical piece waits for an administrator (`202`), see "New information and critical pieces" |
 | Member, link only self-confirmed | their own | waits for an administrator (`202`); the administrator approves it with `POST /api/admin/suggestions/{id}/decision` and it is applied then, through the same planner |
-| Member | anyone else | `403 not_own_page` (use Suggest a change) |
+| Member, link confirmed | anyone else | waits for that person, a parent, or an administrator: see "Changes to someone else's page" |
 | Administrator (cookie session) | anyone, closed branch included | applies at once, `decided_role = 'admin'` (own page: `self`) |
 
 ### New information and critical pieces (owner, 25 Dec 2026: "for new information yes, for editing existing requires admin on critical pieces")
@@ -2673,6 +2673,106 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
 (3 to 300 characters for `name-remove` and `life-remove`); `403 not_own_page`, `identity_required`;
 `404 unknown_person`, `not_found` (a line or name that is not the page's or cannot be changed here);
 `409 changed_since` (with `now`), `already_pending`; `429 too_many_changes`, `too_many_pending`.
+
+### Changes to someone else's page (phase 2, part A)
+
+Owner's rules (25 Dec 2026): a change about someone else needs "either their approval or an admin's
+approval"; a child's page: a parent may approve "if they don't have an account", otherwise "the account
+owner or admin must approve"; a closed branch "can still be allowed for approval"; rule 1 holds for the
+result. Server: `core/profile-approvals.ts` (`whoApproves`), `core/profile-changes.ts`. No migration
+(the columns of 008 carry it: `approvals`, `decided_role`).
+
+**Who may propose.** A member whose link an administrator confirmed (`403 link_unconfirmed` otherwise),
+to anyone's page, closed branch included (it is sent for approval, not refused; research and assistant
+tools stay refused in closed branches). The same ops as on one's own page, except: `fields.about`
+(`400 invalid_change`: About is only ever the person's own) and `portrait` (`400 invalid_change`: the
+person or an administrator). A source is required for everything but `name-remove` and `life-remove`
+(which need a reason) — `400 source_required`; "I know this myself" is accepted and the change is marked
+`unverified`. Limits: 20 changes a day to other people's pages (`429 too_many_changes`), 5 waiting from one
+member about one person (`429 too_many_pending`), the existing 50 waiting per member, and one waiting
+change per part of a page (`409 already_pending`).
+
+**Who agrees** (`whoApproves`, besides an administrator, who always can and whose decision settles it):
+
+| The person | Who agrees (`needs`) |
+|---|---|
+| has died | administrators only (`admin`) |
+| has an account that is active, linked by an administrator and settled | that person (`subject`) — a child with an account too |
+| has an account that is disabled, waiting or self-confirmed | administrators only |
+| is a child (`person.is_minor`, the mark that also keeps a child from holding an account) with no account | each recorded parent (birth or adoptive link, not rejected, not only possible) with such an account (`parent`); with none, administrators only |
+| anyone else without an account | administrators only |
+
+Nobody answers their own proposal, except a parent proposing for their own account-less child: that
+counts as the parent's agreement at once.
+
+**Rule 1 for the result.** A `fields` change is split by field as on one's own page; every other op is
+one piece. A piece that is new information applies on the agreement alone (`decided_role` `subject` or
+`parent`; a parent's own change to their account-less child's page applies at once, `200`). A piece that
+changes a critical fact that has a value (`critical`) is recorded as agreed (`approvals[].by/at`) and
+waits for an administrator as well (`needs: 'admin'`); both people see that.
+
+**Answers.** `POST /api/people/{id}/profile/changes` → `202 {applied: false, change, waiting?}` (a second
+piece in `waiting` when the change was split), or `200 {applied: true, change, profile, waiting?}` when a
+parent's piece applied at once. `GET /api/people/{id}/profile` for someone else's page: `can = {edit,
+outcome, approval: {needs, by: PersonBrief[]}}` (`outcome: 'at-once'` only for a parent of an account-less
+child), every `onChange` is `admin` (for such a parent: rule 1's flags), `about.editable` is false.
+`pending` lists the waiting changes to the page the caller may see: their own, and all of them for the
+person it is about, a parent who answers for them, and administrators.
+
+`ChangeView` gains `needs?: 'subject' | 'parent' | 'admin'` (while waiting) and `agreed?: true`;
+`waitingOn` lists the people who may still agree.
+
+**The inbox.**
+- `GET /api/me/approvals` → `{waiting: ProfileChangeItem[], agreed: ProfileChangeItem[], count}`: changes to
+  the member's page, or to their account-less children's, that wait for their answer (`waiting`), and those
+  they agreed to that now wait for an administrator (`agreed`). `count = waiting.length`.
+- `GET /api/me` gains `approvalsWaiting: number` (the navigation badge).
+- `POST /api/me/approvals/{id}` `{decision: 'approve' | 'reject', note?, acceptCurrent?}` → `{change:
+  ProfileChangeItem}`. A turn-down needs `note`, 3 to 300 characters (`400 reason_required`).
+  `404 not_found` for a change that is not waiting for the caller (their own proposals included),
+  `409 already_decided`, `409 changed_since` (with `now`; send `acceptCurrent: true` to apply it anyway).
+  The sender reads the outcome and the reason in My suggestions, and can withdraw while it waits.
+
+```ts
+interface ProfileChangeItem {
+  id: string; personId: string; person: PersonBrief | null;
+  summary: string;                 // "Born: 13 Mar 1975"
+  before: unknown; after: unknown; // the part of the page as it is now, and as the change would leave it (null: added / removed)
+  sources: SourceRef[]; sourceLines: { title: string; url?: string; citation?: string; quote?: string }[];
+  created: string; by: { name: string; person: PersonBrief | null; mine: boolean };
+  state: 'waiting' | 'applied' | 'declined' | 'withdrawn';
+  needs: 'subject' | 'parent' | 'admin'; expected: PersonBrief[];
+  agreed: { person: PersonBrief | null; role: 'subject' | 'parent'; at: string | null }[];
+  critical: boolean; unverified: boolean; note?: string; decidedRole?: string; decidedAt?: string;
+}
+```
+
+`before`/`after` per op: `fields` → `{<key>: value}` (born as `{d?, p?}` with the parts sent);
+`name-add` → `null` / `{kind, full, fromYear?}`; `name-remove` → `{kind, full, fromYear}` / `null`;
+`life-add` → `null` / the item; `life-edit` → the line as shown / the item; `life-remove` → the line /
+`null`; `portrait` → `{mediaId}` / `{mediaId}`.
+
+**Administrators.** Every suggestion of kind `profile` in `GET /api/admin/suggestions` (and in `GET
+/api/suggestions`, the sender's own) carries `profile: ProfileChangeItem`, the tidy form for the page.
+`POST /api/admin/suggestions/{id}/decision` settles it whoever else was asked; turning down a profile
+change now needs a `note` (3 to 300 characters, `400 reason_required`).
+
+**Applying.** Through `planProfileChange`, as on one's own page: the site-field marks and the import's
+protection apply, lines made are of origin `site` with the proposer as `contributed_by`, the change log's
+entries carry the approver's account and the reason "Proposed by account …; agreed by the person (account
+…)" / "…; approved by an administrator (account …)", and the `was` check runs at the time of the decision.
+
+**Emails** (core/notices.ts `profileMessage`; not security notices; never failing the request; nothing
+sent to an account that is not active, nor to anyone without an account): to each person who may agree,
+once per change, "A relative suggested a change to a page" with who and the one-line summary and a link to
+`/me/approvals`; to the sender when the person, a parent or an administrator decides: approved, or not
+accepted with the reason, with a link to `/suggestions`. No email when only administrators answer.
+
+**Contract fixes.** `GET /api/people/{id}`: `sources` also holds the sources that `fieldSources`, and the
+names and lines added on the site, cite. `header.pictures[].url` in `ProfileEdit`: an address the page
+can show (`/api/media/file/<name>`); `photo` stays. A tag answer that made a person carries `personId` and
+`person: PersonBrief`; `POST /api/admin/suggestions/{id}/decision` answers `{suggestion, personId?,
+person?}` when the approval made or linked a person.
 
 ### `GET /api/people/{id}` adds
 

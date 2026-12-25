@@ -236,6 +236,38 @@ export function renderTagDeclined(site: NoticeSite, what: { mediaId: string; rea
   return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, `Not accepted: ${oneLine(reason)}`.slice(0, 120), heading, inner), text };
 }
 
+/** What a message about a change to a page says: who and what in one line each, and nothing else of the record. */
+export type ProfileMessage =
+  | { kind: 'proposed'; who: string; line: string }
+  | { kind: 'approved'; line: string }
+  | { kind: 'declined'; line: string; reason: string };
+
+/**
+ * Not a security notice: a relative suggested a change to the reader's page (or to their child's), or the
+ * reader's own suggestion was approved or turned down. Pure. The link goes to the approvals page, or to
+ * My suggestions.
+ */
+export function renderProfileMessage(site: NoticeSite, m: ProfileMessage): { subject: string; html: string; text: string } {
+  const title = oneLine(site.siteTitle);
+  const line = oneLine(m.line).slice(0, 200);
+  const heading = m.kind === 'proposed' ? 'A relative suggested a change to a page' : m.kind === 'approved' ? 'Your suggested change was approved' : 'Your suggested change was not accepted';
+  const href = `${origin(site)}${m.kind === 'proposed' ? '/me/approvals' : '/suggestions'}`;
+  const lead =
+    m.kind === 'proposed'
+      ? `${oneLine(m.who).slice(0, 120)} suggested a change on ${title}. It shows once you agree to it (or an administrator does).`
+      : m.kind === 'approved'
+        ? `The change you suggested on ${title} was approved and shows on the page now.`
+        : `The change you suggested on ${title} was looked at and not accepted. The page is as it was.`;
+  const reason = m.kind === 'declined' ? m.reason.trim() : '';
+  const rows: [string, string][] = [['What', escapeHtml(line)]];
+  if (reason) rows.push(['Why', escapeHtml(reason).replace(/\n/g, '<br>')]);
+  const action = m.kind === 'proposed' ? 'Look at it' : 'Open My suggestions';
+  const foot = m.kind === 'proposed' ? 'This is an automatic message about a change suggested to a page you look after. Replies to it are not read.' : 'This is an automatic message about a change you suggested. Replies to it are not read.';
+  const inner = [p(escapeHtml(lead)), facts(rows), button(href, action), p(foot, `font-size:14px;color:${MUTED};margin:8px 0 0;`)].join('\n');
+  const text = [title, '', heading, '', lead, '', `What: ${line}`, ...(reason ? [`Why: ${reason}`] : []), '', `${action}: ${href}`, '', foot, '', `${title} · ${plainAddress(site)}`].join('\n');
+  return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, line.slice(0, 120), heading, inner), text };
+}
+
 /** The subject, HTML and plain text of one notice. Pure. */
 export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { subject: string; html: string; text: string } {
   const spec = specOf(notice);
@@ -321,6 +353,8 @@ export interface NoticeService {
   toAccount(sub: string, notice: Notice): Promise<void>;
   /** Not a security notice: tells a member their name for a photograph was turned down, and why. Never throws. */
   tagDeclined(sub: string, what: { mediaId: string; reason: string }): Promise<void>;
+  /** Not a security notice: a change to a page was suggested to the reader, or the reader's suggestion was decided. Never throws. */
+  profileMessage(sub: string, message: ProfileMessage): Promise<void>;
 }
 
 export interface NoticeDeps {
@@ -382,6 +416,9 @@ export function createNoticeService(deps: NoticeDeps): NoticeService {
     addressOf,
     async toAccount(sub, notice) {
       await send(await addressOf(sub), notice);
+    },
+    async profileMessage(sub, message) {
+      await deliver(await addressOf(sub), `profile-${message.kind}`, () => renderProfileMessage(deps.site, message));
     },
     async tagDeclined(sub, what) {
       await deliver(await addressOf(sub), 'tag-request-declined', () => renderTagDeclined(deps.site, what));
