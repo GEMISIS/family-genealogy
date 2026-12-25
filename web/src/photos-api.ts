@@ -15,6 +15,9 @@
      request waits as a suggestion of kind `tag` (`proposed.tag = {op, mediaId, personId, region?, label?, order?}`).
    - `DELETE /api/media/{id}/tags/pending/{suggestionId}` → `{ok: true}`: the member takes back a tag of their
      own that still waits.
+   - `GET /api/media/{id}` → `{media, tags, pending}`: one picture read again (after an administrator decided a tag on it).
+   - `POST /api/admin/suggestions/{id}/decision` `{decision: "approve" | "reject"}`: an administrator decides a tag
+     that waits without leaving the picture (the same review queue as the admin pages).
    - The tags that wait are read once for all pictures: a member's own from their suggestions
      (`GET /api/suggestions`), everyone's for an administrator from the review queue.
    - The static build has no routes: a picture's tags come with it in `data/media.json`
@@ -175,4 +178,10 @@ export const photosApi = {
   /** A member takes back a tag of their own that still waits (`404`: none of theirs waits under that id; `409 already_decided`). */
   withdraw: (mediaId: string, suggestionId: string): Promise<void> =>
     api<{ ok: boolean }>('DELETE', path(mediaId) + '/tags/pending/' + enc(suggestionId)).then(() => undefined),
+  /** → one picture's tags and the tags of it that wait (`GET /api/media/{id}`) */
+  view: (mediaId: string): Promise<PhotoView> => api<unknown>('GET', path(mediaId)).then(viewOf),
+  /** An administrator approves or turns down a tag that waits, through the ordinary review queue
+      (`POST /api/admin/suggestions/{id}/decision`; `409 conflict` when it can no longer be applied as asked). */
+  decide: (suggestionId: string, decision: 'approve' | 'reject'): Promise<void> =>
+    api<unknown>('POST', '/api/admin/suggestions/' + enc(suggestionId) + '/decision', { decision }).then(() => undefined),
 };

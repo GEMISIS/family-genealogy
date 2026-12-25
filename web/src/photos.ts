@@ -25,6 +25,8 @@ import { A, addRoute, st, u, v } from './core.ts';
 import { enc, store } from './store.ts';
 import { photosApi, tagsIn } from './photos-api.ts';
 import type { PendingTag, PhotoTag, PhotoView, Region, TagAnswer, TagBody } from './photos-api.ts';
+import { placeCard, placeTabs, readingRows, toPicture, toScreen, whereWords } from './photo-geometry.ts';
+import type { TabPlace } from './photo-geometry.ts';
 import type { Media, PersonLine, StoreError } from './types.ts';
 
 declare module './core.ts' {
@@ -153,21 +155,25 @@ const DLG = document.createElement('dialog');
 DLG.id = 'pv'; DLG.className = 'pv'; DLG.setAttribute('aria-label', 'Picture viewer');
 DLG.innerHTML = '<div class="pv-bar"><button type="button" class="pv-b pv-step" data-step="-1" aria-label="Previous picture">‹</button><span class="pv-count" id="pv-count"></span><button type="button" class="pv-b pv-step" data-step="1" aria-label="Next picture">›</button>' +
   '<span class="pv-zoom"><button type="button" class="pv-b" id="pv-zout" aria-label="Zoom out">−</button><button type="button" class="pv-b" id="pv-zin" aria-label="Zoom in">+</button></span>' +
+  '<button type="button" class="pv-b pv-names" id="pv-names" aria-pressed="false" hidden>Show names</button>' +
   '<button type="button" class="pv-b pv-x" id="pv-close">Close</button></div>' +
   '<div class="pv-stage" id="pv-stage"><div class="pv-canvas" id="pv-canvas"><img id="pv-img" alt="" draggable="false"><div class="pv-tags" id="pv-tags"></div></div>' +
+  '<div class="pv-card" id="pv-card" role="group" hidden></div>' +
   '<button type="button" class="pv-b pv-nav pv-prev" data-step="-1" aria-label="Previous picture">‹</button><button type="button" class="pv-b pv-nav pv-next" data-step="1" aria-label="Next picture">›</button></div>' +
   '<div class="pv-side" id="pv-side"><div class="pv-info" id="pv-info"></div><div class="pv-sheet" id="pv-sheet" hidden></div></div>' +
   '<p class="sr" id="pv-live" role="status"></p>';
 document.body.appendChild(DLG);
-const STAGE = u.el('pv-stage'), CANVAS = u.el('pv-canvas'), IMG = u.el('pv-img', HTMLImageElement), TAGS = u.el('pv-tags'), INFO = u.el('pv-info'), SHEET = u.el('pv-sheet');
+const STAGE = u.el('pv-stage'), CANVAS = u.el('pv-canvas'), IMG = u.el('pv-img', HTMLImageElement), TAGS = u.el('pv-tags'), INFO = u.el('pv-info'), SHEET = u.el('pv-sheet'), CARD = u.el('pv-card'), NAMES = u.el('pv-names', HTMLButtonElement);
 
 /** A tag being made or moved. */
 interface Draft {
   /** where the box is; null until the member has tapped or dragged */
   box: Region | null;
   person: PersonLine | null;
-  /** an administrator moving this person's tag: the person is fixed */
+  /** moving or resizing this person's box: the person is fixed */
   moving: string | null;
+  /** "This is someone else": the box of this person is said to be another person's */
+  replacing: string | null;
   /** what the box and the person were before each change, newest last */
   undo: { box: Region | null; person: PersonLine | null }[];
 }
@@ -188,8 +194,11 @@ const V: {
   /** the address of the page the viewer was opened over, while `pushed` (where the browser's Back returns to) */
   under: string;
   z: number; tx: number; ty: number; fw: number; fh: number; left: number; top: number;
-  /** "Show who is who" stays on from picture to picture */
-  show: boolean; hot: string | null;
+  /** "Show names" stays on from picture to picture */
+  show: boolean;
+  /** the box that is chosen (its card is open), and the box lit while the pointer or the focus is on it or on its
+      line in the list: a mark's key (`markKey`) */
+  hot: string | null; lit: string | null;
   /** the online site: the marks of every picture and the tags that wait, by picture (null until they are read) */
   marked: Record<string, PhotoTag[]> | null; waiting: Record<string, PendingTag[]> | null;
   /** the people of a picture as the answer to a change gave them */
@@ -197,7 +206,7 @@ const V: {
   /** goes up each time the viewer opens: what was asked for an earlier opening is dropped */
   read: number;
   draft: Draft | null; done: Done | null; msg: string; err: string;
-} = { list: [], i: 0, open: false, back: null, pushed: false, routed: false, under: '', z: 1, tx: 0, ty: 0, fw: 0, fh: 0, left: 0, top: 0, show: false, hot: null, marked: null, waiting: null, changed: new Map(), read: 0, draft: null, done: null, msg: '', err: '' };
+} = { list: [], i: 0, open: false, back: null, pushed: false, routed: false, under: '', z: 1, tx: 0, ty: 0, fw: 0, fh: 0, left: 0, top: 0, show: false, hot: null, lit: null, marked: null, waiting: null, changed: new Map(), read: 0, draft: null, done: null, msg: '', err: '' };
 try { V.show = localStorage.getItem('fh-who') === '1'; } catch (e) { }
 
 function cur(): Media { return V.list[V.i]; }
@@ -212,32 +221,40 @@ function tagsOf(m: Media): PhotoTag[] {
   return (own || tagsIn(st.M[m.id] || m, st.api && V.marked ? V.marked[m.id] || [] : undefined)).filter((t) => st.P[t.person]);
 }
 function pendingOf(m: Media): PendingTag[] { return (V.waiting && V.waiting[m.id]) || []; }
-/** The people marked on a picture in reading order, and those who are in it without a mark. */
-interface WhoIsWho {
-  /** faces: rows from the back (top) to the front, each left to right; names on a stone: one list from the top */
-  rows: PhotoTag[][];
-  rest: PhotoTag[];
+/** Someone marked or named on a picture: a person's tag, or a tag with a box that waits for an administrator. */
+interface Mark {
+  /** the person's id for a tag; "w:" and the request's id for a box that waits */
+  key: string;
+  person: string;
+  region: Region | null;
+  label: string | null;
+  order: number | null;
+  /** the request, for a box that waits */
+  wait: PendingTag | null;
+  /** a request that waits to take this tag off the picture */
+  off: PendingTag | null;
 }
-function whoIsWho(tags: PhotoTag[], paper: boolean): WhoIsWho {
-  const placed = tags.filter((t) => t.region), rest = tags.filter((t) => !t.region);
-  const cx = (t: PhotoTag): number => (t.region ? t.region.x + t.region.w / 2 : 0), cy = (t: PhotoTag): number => (t.region ? t.region.y + t.region.h / 2 : 0);
-  rest.sort((a, b) => (a.order == null ? 1e6 : a.order) - (b.order == null ? 1e6 : b.order));
-  if (!placed.length) return { rows: [], rest };
-  if (paper) return { rows: [placed.sort((a, b) => cy(a) - cy(b) || cx(a) - cx(b))], rest };
-  /* somebody has numbered every one of them from the left: that stands */
-  if (placed.every((t) => t.order != null)) return { rows: [placed.sort((a, b) => (a.order || 0) - (b.order || 0))], rest };
-  /* otherwise by where they are: a new row starts where the faces sit clearly lower than the row above */
-  const heights = placed.map((t) => (t.region ? t.region.h : 0)).sort((a, b) => a - b), step = heights[Math.floor(heights.length / 2)] * 0.9;
-  const byY = placed.slice().sort((a, b) => cy(a) - cy(b));
-  let rows: PhotoTag[][] = [];
-  byY.forEach((t) => {
-    const row = rows[rows.length - 1];
-    if (row && cy(t) - row.reduce((s, x) => s + cy(x), 0) / row.length <= step) row.push(t); else rows.push([t]);
-  });
-  /* one person standing apart is not a row */
-  if (rows.some((r) => r.length < 2)) rows = [placed];
-  rows.forEach((r) => { r.sort((a, b) => cx(a) - cx(b) || cy(a) - cy(b)); });
-  return { rows, rest };
+function marksOf(m: Media): Mark[] {
+  const waiting = pendingOf(m);
+  const out: Mark[] = tagsOf(m).map((t) => ({ key: t.person, person: t.person, region: t.region, label: t.label, order: t.order, wait: null, off: waiting.find((w) => w.op === 'remove' && w.person === t.person) || null }));
+  waiting.forEach((w) => { if (w.op !== 'remove' && w.region && w.person && st.P[w.person]) out.push({ key: 'w:' + w.id, person: w.person, region: w.region, label: w.label, order: w.order, wait: w, off: null }); });
+  return out;
+}
+/** The marks of a picture in reading order, with the words for where each one is, and the people named
+    without a box. */
+interface Layout {
+  rows: Mark[][];
+  rest: Mark[];
+  where: Map<string, string>;
+  all: Mark[];
+}
+function layout(m: Media): Layout {
+  const all = marksOf(m), paper = isPaper(m), rows = readingRows(all, paper), where = new Map<string, string>();
+  /* where each one is, when there is more than one to tell apart */
+  if (rows.reduce((n, r) => n + r.length, 0) > 1) rows.forEach((row, r) => { row.forEach((k, i) => { where.set(k.key, whereWords(i, r, rows.length, paper)); }); });
+  /* someone named without a box, unless a box for them already waits (it is in the list above, dashed) */
+  const rest = all.filter((k) => !k.region && !k.wait && !all.some((x) => x.wait && x.person === k.person)).sort((a, b) => (a.order == null ? 1e6 : a.order) - (b.order == null ? 1e6 : b.order));
+  return { rows, rest, where, all };
 }
 function rowName(i: number, n: number): string {
   if (n < 2) return 'Left to right';
@@ -245,75 +262,151 @@ function rowName(i: number, n: number): string {
   return which + ', left to right';
 }
 function rightsWords(r: string): string { return /^[a-z0-9]+(-[a-z0-9]+)+$/.test(r) ? r.charAt(0).toUpperCase() + r.slice(1).replace(/-/g, ' ') : r; }
-function link(p: PersonLine): string { return '<a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a>'; }
 function isAdmin(): boolean { return !!(st.api && st.user && st.user.isAdmin); }
+/* anyone signed in on the online site may add a name to a picture of the record, or ask for a box to be fixed */
+function canTag(m: Media): boolean { return !!(st.api && st.user && inRecord(m)); }
+/* a member has one request at a time per person and picture (the server says `already_pending` to a second) */
+function askedAbout(m: Media, personId: string): PendingTag | null { return isAdmin() ? null : pendingOf(m).find((w) => w.mine && w.person === personId) || null; }
+function markWords(k: Mark): string {
+  return k.wait ? (k.wait.op === 'move' ? 'New place for this box: waiting to be checked' : 'Waiting to be checked') : k.off ? 'Asked to be taken off: waiting to be checked' : '';
+}
 
 /* ---------- drawing ---------- */
 function drawInfo(): void {
-  const m = cur(), rec = inRecord(m), tags = tagsOf(m), paper = isPaper(m), who = whoIsWho(tags, paper), admin = isAdmin();
-  const people = tags.map((t) => st.P[t.person]).filter(known), place = (st.M[m.id] || m).place || '', page = u.safeUrl(m.page_url);
-  const waiting = pendingOf(m), mine = waiting.filter((w) => w.mine), others = waiting.filter((w) => !w.mine);
-  let n = 0;
-  const marked = who.rows.length ? '<section class="pv-who"><div class="pv-who-h"><h3>' + (paper ? 'The names on it' : 'Who is who') + '</h3>' +
-    '<button type="button" class="btn quiet pv-toggle" id="pv-show" aria-pressed="' + V.show + '">Show ' + (paper ? 'the names' : 'who is who') + '</button></div>' +
-    who.rows.map((row, i) => '<p class="pv-row-l">' + (paper ? 'From the top' : rowName(i, who.rows.length)) + '</p><ol class="pv-who-list" start="' + (n + 1) + '">' + row.map((t) => {
-      const p = st.P[t.person]; n++;
-      return '<li><button type="button" class="pv-name' + (V.hot === t.person ? ' hot' : '') + '" data-who="' + esc(t.person) + '" aria-pressed="' + (V.hot === t.person) + '"><span class="pv-num" aria-hidden="true">' + n + '</span><span class="pv-nm">' + esc(p.name) + (t.label ? '<small>Written there: ' + esc(t.label) + '</small>' : u.when(p) ? '<small>' + esc(u.when(p)) + '</small>' : '') + '</span></button>' +
-        (admin && rec ? '<span class="pv-adm"><button type="button" class="btn quiet small" data-move="' + esc(t.person) + '">Move</button><button type="button" class="btn quiet small" data-remove="' + esc(t.person) + '">Remove</button></span>' : '') + '</li>';
-    }).join('') + '</ol>').join('') +
-    (who.rest.length ? '<p class="pv-rest"><b>Also in this picture:</b> ' + who.rest.map((t) => link(st.P[t.person])).join(', ') + ' (not marked on it yet)</p>' : '') + '</section>' : '';
-  /* an administrator may take a name off the picture: those marked on it from their line of the list, the others from here */
-  const loose = admin && rec ? (who.rows.length ? who.rest : tags) : [];
-  const unmarked = loose.length ? '<details class="pv-fix"><summary>Take a name off this picture</summary><p class="pv-adm">' + loose.map((t) => '<button type="button" class="btn quiet small" data-remove="' + esc(t.person) + '">Remove ' + esc(st.P[t.person].name) + '</button>').join('') + '</p></details>' : '';
+  const m = cur(), rec = inRecord(m), paper = isPaper(m), L = layout(m), admin = isAdmin(), can = canTag(m);
+  const place = (st.M[m.id] || m).place || '', page = u.safeUrl(m.page_url);
+  const boxed = new Set(L.all.filter((k) => k.wait).map((k) => (k.wait ? k.wait.id : ''))), loose = pendingOf(m).filter((w) => !boxed.has(w.id));
+  const mine = loose.filter((w) => w.mine), others = loose.filter((w) => !w.mine);
+  const lit = (k: Mark): string => (V.hot === k.key ? ' hot' : '') + (V.lit === k.key ? ' lit' : '') + (k.wait ? ' waiting' : '');
+  /* a line of "who is who": the name opens the profile; hovering or focusing it lights the box; "Show" chooses the box */
+  const line = (k: Mark): string => {
+    const p = st.P[k.person], when = u.when(p), state = markWords(k), where = L.where.get(k.key) || '';
+    return '<li class="pv-wl' + lit(k) + '" data-who="' + esc(k.key) + '"><a class="pv-name" href="#p-' + esc(p.id) + '" data-who="' + esc(k.key) + '"><span class="pv-nm">' + esc(p.name) +
+      (k.label ? '<small>Written there: ' + esc(k.label) + '</small>' : when ? '<small>' + esc(when) + '</small>' : '') + (state ? '<small class="pv-state">' + esc(state) + '</small>' : '') + '</span>' +
+      (where ? '<span class="sr">, ' + esc(where) + '</span>' : '') + '</a>' +
+      '<button type="button" class="pv-find" data-find="' + esc(k.key) + '" aria-pressed="' + (V.hot === k.key) + '">Show<span class="sr"> ' + esc(p.name) + ' on the picture</span></button></li>';
+  };
+  const restLine = (k: Mark): string => {
+    const p = st.P[k.person], when = u.when(p), asked = askedAbout(m, k.person);
+    return '<li class="pv-rl"><span class="pv-nm"><a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a>' + (when ? '<small>' + esc(when) + '</small>' : '') + (asked ? '<small class="pv-state">' + (asked.op === 'remove' ? 'Asked to be taken off: waiting to be checked' : 'Waiting to be checked') + '</small>' : '') + '</span>' +
+      '<span class="pv-adm">' + (can && !asked ? '<button type="button" class="btn quiet small" data-point="' + esc(k.person) + '">Point them out<span class="sr">: ' + esc(p.name) + '</span></button>' : '') +
+      (admin && rec ? '<button type="button" class="btn quiet small" data-remove="' + esc(k.person) + '">Remove<span class="sr"> ' + esc(p.name) + ' from this picture</span></button>' : '') + '</span></li>';
+  };
+  const people = L.rows.length + L.rest.length;
+  const who = rec || people ? '<section class="pv-who" aria-labelledby="pv-who-h"><h3 id="pv-who-h">' + (paper ? 'The names on it' : 'Who is who') + '</h3>' +
+    (can ? '<button type="button" class="btn pv-add" id="pv-tag">' + (paper ? 'Mark a name on it' : 'Add a name to this picture') + '</button>' : '') +
+    L.rows.map((row, i) => '<p class="pv-row-l">' + (paper ? 'From the top' : rowName(i, L.rows.length)) + '</p><ol class="pv-who-list">' + row.map(line).join('') + '</ol>').join('') +
+    (L.rest.length ? '<p class="pv-row-l">' + (paper ? 'Named, not yet marked on it' : 'In this picture, not yet pointed out') + '</p><ul class="pv-who-list pv-rest">' + L.rest.map(restLine).join('') + '</ul>' : '') +
+    (!people ? '<p class="pv-nobody">Nobody is named in this picture yet.' + (can ? ' If you know who is in it, add them.' : '') + '</p>' : '') +
+    (can ? '<p class="hint">' + (paper ? 'Mark each name and say whose it is. ' : 'Draw a box round a face and say who it is. ') + 'Names are added by people in the family, never guessed by a computer.</p>' : '') + '</section>' : '';
   const pend = (list: PendingTag[], own: boolean): string => list.map((w) => {
     const p = w.person ? st.P[w.person] : undefined, name = p ? p.name : 'Someone';
-    const what = w.op === 'remove' ? 'Remove the tag of ' + name : w.op === 'move' ? 'Move the tag of ' + name : name;
-    return '<li><span>' + esc(what) + '<small>' + (own ? 'Waiting for an administrator' : 'A member’s tag, waiting for you') + '</small></span>' + (own ? '<button type="button" class="btn quiet small" data-withdraw="' + esc(w.id) + '">Withdraw<span class="sr"> your tag of ' + esc(name) + '</span></button>' : '') + '</li>';
+    const what = w.op === 'remove' ? 'Take ' + name + ' off this picture' : w.op === 'move' ? 'Move the box of ' + name : name + ' is in this picture';
+    return '<li><span>' + esc(what) + '<small>' + (own ? 'Waiting to be checked' : 'A member’s request, waiting for you') + '</small></span>' +
+      (own ? '<button type="button" class="btn quiet small" data-withdraw="' + esc(w.id) + '">Withdraw<span class="sr"> your request about ' + esc(name) + '</span></button>'
+        : '<span class="pv-adm"><button type="button" class="btn small" data-approve="' + esc(w.id) + '">Approve<span class="sr"> the request about ' + esc(name) + '</span></button><button type="button" class="btn quiet small" data-reject="' + esc(w.id) + '">Not right<span class="sr">: the request about ' + esc(name) + '</span></button></span>') + '</li>';
   }).join('');
   INFO.innerHTML =
     (V.msg ? '<p class="flash pv-flash" id="pv-flash">' + esc(V.msg) + (V.done ? ' <button type="button" class="btn quiet small" id="pv-undo">Undo</button>' : '') + '</p>' : '') +
     (V.err ? '<div class="form-err pv-err" role="alert"><p>' + esc(V.err) + '</p></div>' : '') +
     '<h2 class="pv-cap" id="pv-cap">' + esc(m.caption || 'A picture without a caption') + '</h2>' +
     (m.year || place ? '<p class="pv-meta">' + [m.year ? esc(m.year) : '', place ? '<span class="pv-place">Taken in ' + esc(place) + '</span>' : ''].filter(Boolean).join(' · ') + '</p>' : '') +
-    (people.length ? '<p class="pv-people"><b>In this picture:</b> ' + people.map(link).join(', ') + '</p>' : rec ? '<p class="pv-people pv-nobody">Nobody is named in this picture yet.</p>' : '') +
-    marked + unmarked +
-    (mine.length ? '<section class="pv-pending"><h3>Your tags</h3><ul>' + pend(mine, true) + '</ul></section>' : '') +
-    (others.length ? '<section class="pv-pending"><h3>Tags to check</h3><ul>' + pend(others, false) + '</ul><p><a class="btn quiet small" href="#admin">Open the admin pages to check them</a></p></section>' : '') +
-    (st.api && rec ? '<div class="pv-act"><button type="button" class="btn" id="pv-tag">Tag someone</button><p class="hint">' + (paper ? 'Mark each name on it and say whose it is. ' : 'Mark a face and say who it is. ') + 'Tags are added by people in the family, never guessed by a computer.</p></div>' : '') +
+    who +
+    (mine.length ? '<section class="pv-pending"><h3>Your requests</h3><ul>' + pend(mine, true) + '</ul></section>' : '') +
+    (others.length && admin ? '<section class="pv-pending"><h3>Tags to check</h3><ul>' + pend(others, false) + '</ul><p><a class="btn quiet small" href="#admin">Open the admin pages to check them</a></p></section>' : '') +
     '<dl class="pv-facts">' + (m.credit ? '<div><dt>Credit</dt><dd>' + esc(m.credit) + '</dd></div>' : '') + (m.rights ? '<div><dt>Rights</dt><dd>' + esc(rightsWords(m.rights)) + '</dd></div>' : '') + '</dl>' +
     '<p class="pv-links">' + (page ? '<a class="btn quiet" href="' + esc(page) + '" target="_blank" rel="noopener">See where it came from</a>' : '') +
     (rec ? '<button type="button" class="btn quiet" id="pv-link">Copy a link to this picture</button>' : '') + '</p>' +
     (rec ? '<p class="pv-addr" id="pv-addr" hidden><label for="pv-addr-in">The link to this picture</label><input id="pv-addr-in" type="text" readonly></p>' : '');
 }
-/* the outlines, in the same numbering as the list */
+/* the boxes, each a button named with where it is; its name tab hangs under it (or over it) */
+let tabSize = new Map<string, { w: number; h: number }>();
 function drawTags(): void {
-  const m = cur(), paper = isPaper(m), who = whoIsWho(tagsOf(m), paper), d = V.draft;
-  let n = 0, html = '';
-  who.rows.forEach((row) => {
-    /* neighbours that stand close have their names by turns under and over the outline, so the names do not collide */
-    let up = false, before = -1;
-    row.forEach((t) => {
-      const r = t.region, p = st.P[t.person]; n++;
-      if (!r || (d && d.moving === t.person)) return;
-      const mid = r.x + r.w / 2;
-      up = !paper && before >= 0 && mid - before < 0.3 ? !up : false;
-      before = mid;
-      html += '<button type="button" class="pv-tag' + (V.hot === t.person ? ' hot' : '') + (paper ? ' paper' : '') + (up || r.y + r.h > 0.86 ? ' up' : '') + (r.x + r.w / 2 < 0.2 ? ' l' : r.x + r.w / 2 > 0.8 ? ' r' : '') + '" data-tag="' + esc(t.person) + '" style="' + box(r) + '" aria-label="' + esc(p.name) + ', number ' + n + ' in the list" aria-pressed="' + (V.hot === t.person) + '"><span class="pv-tag-n" aria-hidden="true">' + n + '</span><span class="pv-tag-l">' + esc(p.name) + '</span></button>';
+  const m = cur(), L = layout(m), d = V.draft, paper = isPaper(m);
+  let html = '';
+  L.rows.forEach((row) => {
+    row.forEach((k) => {
+      const r = k.region, p = st.P[k.person];
+      if (!r || (d && (d.moving === k.key || d.replacing === k.key))) return;
+      const where = L.where.get(k.key) || '', state = markWords(k);
+      html += '<button type="button" class="pv-tag' + (paper ? ' paper' : '') + (k.wait ? ' waiting' : '') + (k.off ? ' off' : '') + (V.hot === k.key ? ' hot' : '') + (V.lit === k.key ? ' lit' : '') + '" data-tag="' + esc(k.key) + '" style="' + box(r) + '"' +
+        ' aria-label="' + esc(p.name + (where ? ', ' + where : '') + (state ? '. ' + state : '')) + '" aria-pressed="' + (V.hot === k.key) + '">' +
+        '<span class="pv-tag-l">' + esc(p.name) + (k.wait ? '<small>Waiting to be checked</small>' : '') + '</span></button>';
     });
-  });
-  /* a member's own tags that wait (and, for an administrator, everyone's): dashed */
-  pendingOf(m).forEach((w) => {
-    const p = w.person ? st.P[w.person] : undefined;
-    if (!w.region || !p || w.op === 'remove') return;
-    html += '<span class="pv-tag waiting" style="' + box(w.region) + '"><span class="pv-tag-l">' + esc(p.name) + ' (waiting)</span></span>';
   });
   if (d && d.box) html += '<div class="pv-box" id="pv-box" tabindex="0" role="group" aria-label="The box you are placing. Arrow keys move it; Shift and an arrow key make it bigger or smaller." style="' + box(d.box) + '"><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>';
   TAGS.innerHTML = html;
   DLG.classList.toggle('show', V.show);
   DLG.classList.toggle('tagging', !!d);
+  /* the tabs keep one size on the screen at any zoom: measured once here (after the classes above, which can hide
+     them), placed again at each zoom (paint) */
+  tabSize = new Map();
+  TAGS.querySelectorAll<HTMLElement>('[data-tag]').forEach((b) => { const l = b.querySelector<HTMLElement>('.pv-tag-l'); if (l && l.offsetWidth) tabSize.set(b.dataset.tag || '', { w: l.offsetWidth, h: l.offsetHeight }); });
+  lastTabs = '';
+  DLG.classList.toggle('lit-any', !!(V.lit || V.hot) && !d);
+  DLG.classList.toggle('has-hot', !!V.hot && !d);
+  /* names on a stone or a page are written there already: their tabs show one at a time, so there is nothing to switch */
+  NAMES.hidden = !L.rows.length || !!d || paper;
+  NAMES.setAttribute('aria-pressed', String(V.show));
+  layoutTabs();
+  drawCard();
 }
 function pct(x: number): string { return (x * 100).toFixed(3) + '%'; }
 function box(r: Region): string { return 'left:' + pct(r.x) + ';top:' + pct(r.y) + ';width:' + pct(r.w) + ';height:' + pct(r.h); }
+/* where the picture lies on the stage now */
+function view(): { fw: number; fh: number; left: number; top: number; z: number; tx: number; ty: number } { return { fw: V.fw, fh: V.fh, left: V.left, top: V.top, z: V.z, tx: V.tx, ty: V.ty }; }
+/* each tab under its box, or over it where there is no room or it would cover a neighbour's, kept on the picture */
+let lastTabs = '';
+function layoutTabs(): void {
+  if (!V.open || !V.fw) return;
+  const m = cur(), L = layout(m), order = L.rows.reduce<Mark[]>((a, r) => a.concat(r), []).filter((k) => k.region && tabSize.has(k.key));
+  const places: TabPlace[] = placeTabs(order.map((k) => { const s = tabSize.get(k.key) || { w: 0, h: 0 }, r = k.region as Region; return { x: r.x, y: r.y, w: r.w, h: r.h, lw: s.w, lh: s.h }; }), V.fw * V.z, V.fh * V.z);
+  const sig = places.map((p) => p.side + p.dx).join('|') + V.z.toFixed(3);
+  if (sig === lastTabs) return;
+  lastTabs = sig;
+  order.forEach((k, i) => {
+    const b = TAGS.querySelector<HTMLElement>('[data-tag="' + CSS.escape(k.key) + '"]');
+    if (!b) return;
+    b.dataset.side = places[i].side;
+    b.style.setProperty('--dx', String(places[i].dx));
+  });
+}
+
+/* ---------- the card of a chosen box ---------- */
+function markBy(key: string | null): Mark | null { return key ? layout(cur()).all.find((k) => k.key === key) || null : null; }
+function drawCard(): void {
+  const k = markBy(V.hot), m = cur();
+  if (!k || !k.region || V.draft || !V.open) { CARD.hidden = true; CARD.innerHTML = ''; return; }
+  const p = st.P[k.person], when = u.when(p), admin = isAdmin(), can = canTag(m), asked = askedAbout(m, k.person);
+  /* the request about this box, if one waits: the box itself, taking it off, a new place for it (dashed, elsewhere), or the member's own */
+  const moved = k.wait ? null : layout(m).all.find((x) => x.wait && x.person === k.person) || null;
+  const req = k.wait || k.off || (moved ? moved.wait : null) || asked;
+  const state = k.wait || k.off ? markWords(k) : moved ? 'A new place for this box (dashed) is waiting to be checked' : asked ? 'You asked for a change here: waiting to be checked' : '';
+  let acts = '<a class="btn small" href="#p-' + esc(p.id) + '">Open profile</a>';
+  if (req && admin && !req.mine) acts += '<button type="button" class="btn small" data-approve="' + esc(req.id) + '">Approve</button><button type="button" class="btn quiet small" data-reject="' + esc(req.id) + '">Not right</button>';
+  else if (req && req.mine) acts += '<button type="button" class="btn quiet small" data-withdraw="' + esc(req.id) + '">Withdraw<span class="sr"> your request</span></button>';
+  else if (!req && can) acts += '<button type="button" class="btn quiet small" data-else="' + esc(k.person) + '">This is someone else</button><button type="button" class="btn quiet small" data-move="' + esc(k.person) + '">Move or resize the box</button>' +
+    '<button type="button" class="btn quiet small" data-remove="' + esc(k.person) + '">' + (admin ? 'Not a person: remove' : 'Not a person: ask to remove') + '</button>';
+  CARD.setAttribute('aria-label', p.name);
+  CARD.innerHTML = '<button type="button" class="pv-card-x" data-card-x aria-label="Close this card">×</button>' +
+    '<p class="pv-card-n">' + esc(p.name) + (k.label ? '' : when ? ' <span class="pv-card-y">' + esc(when) + '</span>' : '') + '</p>' + (k.label ? '<p class="pv-card-y">Written there: ' + esc(k.label) + '</p>' : '') +
+    (state ? '<p class="pv-card-s">' + esc(state) + (req && req.mine && (k.wait || k.off || moved) ? ' (you asked for it)' : '') + '</p>' : '') +
+    '<div class="pv-card-a">' + acts + '</div>';
+  CARD.classList.toggle('waiting', !!req);
+  CARD.hidden = false;
+  placeCardNow();
+}
+function placeCardNow(): void {
+  if (CARD.hidden) return;
+  const k = markBy(V.hot);
+  if (!k || !k.region) return;
+  /* the box and its name tab together: the card covers neither */
+  const r = toScreen(k.region, view()), b = TAGS.querySelector<HTMLElement>('[data-tag="' + CSS.escape(k.key) + '"] .pv-tag-l'), sr = STAGE.getBoundingClientRect();
+  let x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
+  if (b) { const t = b.getBoundingClientRect(); x0 = Math.min(x0, t.left - sr.left); y0 = Math.min(y0, t.top - sr.top); x1 = Math.max(x1, t.right - sr.left); y1 = Math.max(y1, t.bottom - sr.top); }
+  const at = placeCard({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, CARD.offsetWidth, CARD.offsetHeight, STAGE.clientWidth, STAGE.clientHeight);
+  CARD.style.left = at.x + 'px'; CARD.style.top = at.y + 'px';
+}
 
 /* ---------- size, zoom and pan ---------- */
 const ZMAX = 6;
@@ -350,6 +443,8 @@ function paint(dx?: number): void {
   const zin = u.el('pv-zin', HTMLButtonElement), zout = u.el('pv-zout', HTMLButtonElement);
   zin.disabled = V.z >= ZMAX - 0.01; zout.disabled = V.z <= 1.01;
   STAGE.classList.toggle('zoomed', V.z > 1.01);
+  /* the boxes move with the picture by themselves; the tabs are placed again for the new size, and the card follows its box */
+  layoutTabs(); placeCardNow();
 }
 /* zoom to z, keeping the point (px, py) of the stage where it is */
 function zoomAt(px: number, py: number, z: number): void {
@@ -359,13 +454,13 @@ function zoomAt(px: number, py: number, z: number): void {
 }
 function zoomBy(f: number): void { zoomAt(STAGE.clientWidth / 2, STAGE.clientHeight / 2, V.z * f); }
 /* a point of the stage as fractions of the picture */
-function at(px: number, py: number): { x: number; y: number } { return { x: (px - V.left - V.tx) / (V.z * V.fw), y: (py - V.top - V.ty) / (V.z * V.fh) }; }
+function at(px: number, py: number): { x: number; y: number } { return toPicture(px, py, view()); }
 function stagePoint(e: { clientX: number; clientY: number }): { x: number; y: number } { const r = STAGE.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
 
 /* ---------- one picture ---------- */
 function draw(): void {
   const m = cur(), n = V.list.length;
-  V.z = 1; V.tx = V.ty = 0; V.hot = null;
+  V.z = 1; V.tx = V.ty = 0; V.hot = null; V.lit = null; zoomBack = null;
   IMG.alt = altOf(m);
   if (IMG.getAttribute('src') !== (u.full(m) || '')) { IMG.removeAttribute('src'); IMG.src = u.full(m) || ''; }
   u.el('pv-count').textContent = n > 1 ? (V.i + 1) + ' of ' + n : '';
@@ -419,6 +514,7 @@ function shut(): void {
   if (!V.open) return;
   V.open = false; V.draft = null; V.done = null; V.msg = ''; V.err = '';
   if (DLG.open) { if (typeof DLG.close === 'function') DLG.close(); else DLG.removeAttribute('open'); }
+  V.hot = V.lit = null; CARD.hidden = true; CARD.innerHTML = '';
   IMG.removeAttribute('src'); TAGS.innerHTML = ''; SHEET.innerHTML = ''; SHEET.hidden = true; INFO.hidden = false;
   DLG.style.height = DLG.style.top = '';
   const back = V.back; V.back = null;
@@ -467,34 +563,62 @@ if (window.visualViewport) { window.visualViewport.addEventListener('resize', vi
 window.addEventListener('resize', viewport);
 IMG.addEventListener('load', () => { if (V.open) fit(); });
 
-/* ---------- who is who: show, and point one out ---------- */
+/* ---------- who is who: the names on the picture, lighting a box, choosing one ---------- */
 function setShow(on: boolean): void {
-  V.show = on; if (!on) V.hot = null;
+  V.show = on;
   try { localStorage.setItem('fh-who', on ? '1' : '0'); } catch (e) { }
-  redraw();
+  DLG.classList.toggle('show', on);
+  NAMES.setAttribute('aria-pressed', String(on));
+  say(on ? 'Names are shown on the picture.' : 'Names are hidden; each box still shows its name when you point at it.');
 }
-/* marks one person's outline and their line in the list (again: unmarks) */
-function point(personId: string, from: 'list' | 'picture'): void {
-  V.hot = V.hot === personId ? null : personId;
-  redraw();
-  const p = st.P[personId];
-  if (V.hot && p) say(p.name + ' is marked on the picture.');
-  const sel = from === 'list' ? '[data-who="' : '[data-tag="';
-  const again = (from === 'list' ? INFO : TAGS).querySelector<HTMLElement>(sel + CSS.escape(personId) + '"]');
-  if (again) again.focus({ preventScroll: true });
-  if (from === 'picture' && V.hot) { const line = INFO.querySelector<HTMLElement>('[data-who="' + CSS.escape(personId) + '"]'); if (line) line.scrollIntoView({ block: 'nearest' }); }
+/* lights one box and its line in the list (the others dim) while the pointer or the focus is on either; nothing is redrawn */
+function light(key: string | null): void {
+  if (V.lit === key) return;
+  V.lit = key;
+  TAGS.querySelectorAll<HTMLElement>('[data-tag]').forEach((b) => { b.classList.toggle('lit', b.dataset.tag === key); });
+  INFO.querySelectorAll<HTMLElement>('.pv-wl').forEach((li) => { li.classList.toggle('lit', li.dataset.who === key); });
+  DLG.classList.toggle('lit-any', !!(key || V.hot) && !V.draft);
 }
-function tagAt(f: { x: number; y: number }): PhotoTag | null {
-  const hits = tagsOf(cur()).filter((t) => t.region && f.x >= t.region.x && f.x <= t.region.x + t.region.w && f.y >= t.region.y && f.y <= t.region.y + t.region.h);
-  /* the smallest box under the finger: a face inside a larger mark */
-  hits.sort((a, b) => (a.region ? a.region.w * a.region.h : 0) - (b.region ? b.region.w * b.region.h : 0));
+/* chooses a box: it is lit, its line in the list too, and its card opens beside it (null: none chosen) */
+function select(key: string | null, from: 'picture' | 'list' | 'keys'): void {
+  const k = markBy(key);
+  V.hot = k && k.region ? k.key : null;
+  TAGS.querySelectorAll<HTMLElement>('[data-tag]').forEach((b) => { const on = b.dataset.tag === V.hot; b.classList.toggle('hot', on); b.setAttribute('aria-pressed', String(on)); });
+  INFO.querySelectorAll<HTMLElement>('.pv-wl').forEach((li) => { li.classList.toggle('hot', li.dataset.who === V.hot); });
+  INFO.querySelectorAll<HTMLElement>('[data-find]').forEach((b) => { b.setAttribute('aria-pressed', String(b.dataset.find === V.hot)); });
+  DLG.classList.toggle('lit-any', !!(V.lit || V.hot) && !V.draft);
+  DLG.classList.toggle('has-hot', !!V.hot && !V.draft);
+  if (k && k.region && V.hot) { inView(k.region); }
+  drawCard();
+  if (!k || !V.hot) return;
+  const p = st.P[k.person], where = layout(cur()).where.get(k.key);
+  say(p.name + (where ? ', ' + where : '') + (k.wait ? ', waiting to be checked' : '') + '.');
+  if (from === 'picture') { const line = INFO.querySelector<HTMLElement>('.pv-wl[data-who="' + CSS.escape(k.key) + '"]'); if (line) line.scrollIntoView({ block: 'nearest' }); }
+  /* from the keyboard or the list, the focus goes to the card, where the choices are */
+  if (from !== 'picture') { const first = CARD.querySelector<HTMLElement>('a, button:not([data-card-x])'); if (first) first.focus({ preventScroll: true }); }
+}
+/* a chosen box that is off the screen (the picture is zoomed in) is brought into view */
+function inView(r: Region): void {
+  const s = toScreen(r, view()), sw = STAGE.clientWidth, sh = STAGE.clientHeight;
+  if (s.x >= 0 && s.y >= 0 && s.x + s.w <= sw && s.y + s.h <= sh) return;
+  V.tx += sw / 2 - (s.x + s.w / 2); V.ty += sh / 2 - (s.y + s.h / 2);
+  place();
+}
+/* the smallest box under the finger (a face inside a larger mark) */
+function markAt(f: { x: number; y: number }): Mark | null {
+  if (f.x < 0 || f.x > 1 || f.y < 0 || f.y > 1) return null;
+  const hits = layout(cur()).all.filter((k) => k.region && f.x >= k.region.x && f.x <= k.region.x + k.region.w && f.y >= k.region.y && f.y <= k.region.y + k.region.h);
+  /* a box that waits over one already there (the same box said to be someone else) is the one meant */
+  hits.sort((a, b) => (a.region ? a.region.w * a.region.h : 0) - (b.region ? b.region.w * b.region.h : 0) || Number(!!b.wait) - Number(!!a.wait));
   return hits[0] || null;
 }
+/* to a person's profile: the address changes, the viewer closes (popstate, above) and the router draws the profile */
+function toProfile(personId: string): void { location.hash = '#p-' + personId; }
 
 /* ---------- touch, mouse and pen on the picture ---------- */
 type Gesture =
   | { t: 'pan'; x: number; y: number; tx: number; ty: number; moved: boolean }
-  | { t: 'pinch'; d: number; z: number }
+  | { t: 'pinch'; d: number; z: number; x: number; y: number }
   | { t: 'draw'; fx: number; fy: number; moved: boolean }
   | { t: 'move'; fx: number; fy: number; from: Region }
   | { t: 'size'; h: string; from: Region };
@@ -505,11 +629,11 @@ function spread(): { d: number; x: number; y: number } {
   return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 }
 STAGE.addEventListener('pointerdown', (e) => {
-  if (u.hit(e, '.pv-nav') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (u.hit(e, '.pv-nav, .pv-card') || (e.pointerType === 'mouse' && e.button !== 0)) return;
   const p = stagePoint(e), d = V.draft;
   pts.set(e.pointerId, p);
   try { STAGE.setPointerCapture(e.pointerId); } catch (x) { }
-  if (pts.size === 2) { g = { t: 'pinch', d: spread().d, z: V.z }; return; }
+  if (pts.size === 2) { const s = spread(); g = { t: 'pinch', d: s.d, z: V.z, x: s.x, y: s.y }; return; }
   if (pts.size > 2) return;
   const f = at(p.x, p.y);
   if (d) {
@@ -527,7 +651,8 @@ STAGE.addEventListener('pointermove', (e) => {
   const p = stagePoint(e), d = V.draft;
   pts.set(e.pointerId, p);
   if (!g) return;
-  if (g.t === 'pinch') { if (pts.size === 2) { const s = spread(); zoomAt(s.x, s.y, g.z * s.d / g.d); } return; }
+  /* two fingers zoom about the point between them and, moving together, pan (while a box is drawn too) */
+  if (g.t === 'pinch') { if (pts.size === 2) { const s = spread(); V.tx += s.x - g.x; V.ty += s.y - g.y; g.x = s.x; g.y = s.y; zoomAt(s.x, s.y, g.z * s.d / g.d); } return; }
   const f = at(p.x, p.y);
   if (g.t === 'pan') {
     const dx = p.x - g.x, dy = p.y - g.y;
@@ -569,22 +694,36 @@ function release(e: PointerEvent): void {
 }
 STAGE.addEventListener('pointerup', release);
 STAGE.addEventListener('pointercancel', release);
-/* a tap on the picture: twice quickly zooms; once shows who is who, or points out the face under the finger */
+/* A tap or a click on the picture: twice quickly zooms. Once: on a box, chooses it (and opens its card); on the
+   name tab of the chosen box, opens that person's profile; elsewhere, closes the card, or shows or hides the names. */
 function tap(p: { x: number; y: number }): void {
   const now = Date.now();
   clearTimeout(tapTimer);
   if (now - lastTap < 300) { lastTap = 0; zoomAt(p.x, p.y, V.z > 1.01 ? 1 : 2.5); return; }
   lastTap = now;
+  const r = STAGE.getBoundingClientRect(), hit = document.elementFromPoint(r.left + p.x, r.top + p.y);
   tapTimer = setTimeout(() => {
     if (!V.open || V.draft) return;
-    const f = at(p.x, p.y), t = f.x >= 0 && f.x <= 1 && f.y >= 0 && f.y <= 1 ? tagAt(f) : null;
-    if (t) { if (!V.show) { V.show = true; V.hot = null; } point(t.person, 'picture'); }
-    else if (tagsOf(cur()).some((x) => x.region)) setShow(!V.show);
+    const tab = hit instanceof Element ? hit.closest<HTMLElement>('.pv-tag-l') : null, on = tab ? tab.closest<HTMLElement>('[data-tag]') : null;
+    if (on && on.dataset.tag && on.dataset.tag === V.hot) { const k = markBy(V.hot); if (k) toProfile(k.person); return; }
+    const k = on ? markBy(on.dataset.tag || '') : markAt(at(p.x, p.y));
+    if (k) select(k.key === V.hot ? null : k.key, 'picture');
+    else if (V.hot) select(null, 'picture');
+    else if (layout(cur()).rows.length) setShow(!V.show);
   }, 280);
 }
 STAGE.addEventListener('wheel', (e) => { e.preventDefault(); const p = stagePoint(e); zoomAt(p.x, p.y, V.z * Math.exp(-e.deltaY * 0.002)); }, { passive: false });
-/* an outline reached with the keyboard (a tap or a click is read from the picture, above) */
-TAGS.addEventListener('click', (e) => { const b = u.hit(e, '[data-tag]'); if (b && e.detail === 0) point(b.dataset.tag || '', 'picture'); });
+/* a box reached with the keyboard (a tap or a click is read from the picture, above) */
+TAGS.addEventListener('click', (e) => { const b = u.hit(e, '[data-tag]'); if (b && e.detail === 0) select(b.dataset.tag === V.hot ? null : b.dataset.tag || null, 'keys'); });
+/* a box and its line in the list light each other: the pointer on a box, the pointer or the focus on a line */
+TAGS.addEventListener('pointerover', (e) => { if (e.pointerType !== 'mouse' || V.draft) return; const b = u.hit(e, '[data-tag]'); light(b ? b.dataset.tag || null : null); });
+TAGS.addEventListener('pointerout', (e) => { if (e.pointerType !== 'mouse') return; const to = e.relatedTarget instanceof Element ? e.relatedTarget.closest<HTMLElement>('[data-tag]') : null; light(to ? to.dataset.tag || null : null); });
+TAGS.addEventListener('focusin', (e) => { const b = u.hit(e, '[data-tag]'); if (b) light(b.dataset.tag || null); });
+TAGS.addEventListener('focusout', () => { light(null); });
+INFO.addEventListener('pointerover', (e) => { if (e.pointerType !== 'mouse') return; const li = u.hit(e, '.pv-wl'); light(li ? li.dataset.who || null : null); });
+INFO.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') light(null); });
+INFO.addEventListener('focusin', (e) => { const li = u.hit(e, '.pv-wl'); light(li ? li.dataset.who || null : null); });
+INFO.addEventListener('focusout', (e) => { if (!(e.relatedTarget instanceof Element && e.relatedTarget.closest('.pv-wl'))) light(null); });
 
 /* ================= tagging ================= */
 const MIN = 0.02, NUDGE = 0.01;
@@ -594,10 +733,11 @@ function tidy(r: Region): Region {
   const round = (n: number): number => Math.round(n * 10000) / 10000;
   return { x: round(x), y: round(y), w: round(w), h: round(h) };
 }
-/* a face: a square of the picture's shorter side; a name on a stone: a wide strip. Centred where the finger was. */
+/* a face: a square of a fifth of the picture's shorter side; a name on a stone: a wide strip. Centred where the finger
+   was, and never smaller on the screen than a finger can move and resize (96 by 96 pixels; 56 high for a name). */
 function defaultBox(fx: number, fy: number): Region {
-  const m = cur(), r = V.fw / (V.fh || 1) || ratio(m);
-  const w = isPaper(m) ? 0.44 : 0.2 * Math.min(1, 1 / r), h = isPaper(m) ? 0.1 : 0.2 * Math.min(1, r);
+  const m = cur(), r = V.fw / (V.fh || 1) || ratio(m), sw = V.fw * V.z || 1, sh = V.fh * V.z || 1;
+  const w = Math.min(1, Math.max(isPaper(m) ? 0.44 : 0.2 * Math.min(1, 1 / r), 96 / sw)), h = Math.min(1, Math.max(isPaper(m) ? 0.1 : 0.2 * Math.min(1, r), (isPaper(m) ? 56 : 96) / sh));
   return tidy({ x: fx - w / 2, y: fy - h / 2, w, h });
 }
 function setBox(r: Region, live?: boolean): void {
@@ -620,56 +760,71 @@ function recent(): string[] { try { const j: unknown = JSON.parse(localStorage.g
 function addRecent(id: string): void { try { localStorage.setItem('fh-tag-recent', JSON.stringify([id].concat(recent().filter((x) => x !== id)).slice(0, 6))); } catch (e) { } }
 
 let picker: ReturnType<typeof u.picker> | null = null;
-function startTagging(moving?: PhotoTag): void {
-  const m = cur();
-  V.msg = ''; V.err = ''; V.done = null; V.hot = null;
-  V.draft = { box: moving ? moving.region : null, person: moving ? st.P[moving.person] || null : null, moving: moving ? moving.person : null, undo: [] };
+/* Starts drawing a box. `how.person`: "Point them out" (the person is chosen already, and can be changed);
+   `how.moving`: move or resize that person's box; `how.replacing`: that box is someone else's. */
+function startTagging(how: { person?: string; moving?: Mark; replacing?: Mark } = {}): void {
+  const m = cur(), fixed = how.moving || how.replacing || null, who = how.moving ? how.moving.person : how.person || null;
+  V.msg = ''; V.err = ''; V.done = null; V.hot = null; V.lit = null;
+  V.draft = { box: fixed ? fixed.region : null, person: who ? st.P[who] || null : null, moving: how.moving ? how.moving.person : null, replacing: how.replacing ? how.replacing.person : null, undo: [] };
   INFO.hidden = true; SHEET.hidden = false;
   drawTags(); drawSheet(); fit();
-  if (moving && moving.region) { const b = u.$('pv-box'); if (b) b.focus({ preventScroll: true }); }
+  /* a box too small on the screen to take hold of (a face in a group, on a phone) is zoomed in on first */
+  if (fixed && fixed.region) {
+    const sb = toScreen(fixed.region, view());
+    if (sb.w < 110 && V.z < ZMAX) { zoomBack = { z: V.z, tx: V.tx, ty: V.ty }; zoomAt(sb.x + sb.w / 2, sb.y + sb.h / 2, Math.min(ZMAX, V.z * 130 / Math.max(sb.w, 1))); inView(fixed.region); }
+  }
+  if (how.moving && how.moving.region) { const b = u.$('pv-box'); if (b) b.focus({ preventScroll: true }); }
+  else if (how.replacing) { const input = u.$('pv-who', HTMLInputElement); if (input) input.focus({ preventScroll: true }); }
   else { const h = u.$('pv-sheet-h'); if (h) h.focus({ preventScroll: true }); }
-  say(isPaper(m) ? 'Tap the name on the picture.' : 'Tap the face in the picture.');
+  say(how.moving ? 'Move the box with the arrow keys, or drag it and its corners.' : how.replacing ? 'Say who this is.' : isPaper(m) ? 'Tap the name on the picture, or drag a box round it.' : 'Tap the face in the picture, or drag a box round it.');
 }
+/* the zoom before a small box was zoomed in on to move it, put back when the drawing ends */
+let zoomBack: { z: number; tx: number; ty: number } | null = null;
 function stopTagging(): void {
   V.draft = null; picker = null; searching(false);
   SHEET.hidden = true; SHEET.innerHTML = ''; INFO.hidden = false;
+  if (zoomBack) { V.z = zoomBack.z; V.tx = zoomBack.tx; V.ty = zoomBack.ty; zoomBack = null; }
   redraw(); fit();
   const b = u.$('pv-tag'); if (b) b.focus({ preventScroll: true });
 }
 function drawSheet(): void {
   const d = V.draft; if (!d) return;
-  const m = cur(), paper = isPaper(m), admin = isAdmin();
+  const m = cur(), paper = isPaper(m), admin = isAdmin(), named = d.person && !d.moving && !d.replacing ? d.person.name : '';
   if (!d.box) {
     picker = null;
-    SHEET.innerHTML = '<h3 class="pv-sheet-h" id="pv-sheet-h" tabindex="-1">' + (paper ? 'Tap the name on the picture' : 'Tap the face in the picture') + '</h3>' +
-      '<p class="pv-say-step">' + (paper ? 'Tap one name on the stone or the page. You can also drag a box around it.' : 'Tap the middle of one person’s face. You can also drag a box around it.') + ' Next you say who it is.</p>' +
-      '<p class="hint">Tags are added by people in the family, never guessed by a computer.</p>' +
+    const what = named ? (paper ? 'Tap the name of ' + named : 'Tap ' + named + '’s face') : paper ? 'Tap the name on the picture' : 'Tap the face in the picture';
+    SHEET.innerHTML = '<h3 class="pv-sheet-h" id="pv-sheet-h" tabindex="-1">' + esc(what) + '</h3>' +
+      '<p class="pv-say-step">' + (paper ? 'Tap one name on the stone or the page, or drag a box round it.' : 'Tap the middle of one person’s face, or drag a box round them.') + ' You can then move the box and its corners' + (named ? '.' : ', and say who it is.') + ' For a small face, zoom in first' + (window.matchMedia('(pointer: coarse)').matches ? ' with two fingers' : '') + '.</p>' +
+      '<p class="hint">Names are added by people in the family, never guessed by a computer.</p>' +
       '<div class="actions pv-sheet-a"><button type="button" class="btn quiet" data-t="middle">Put a box in the middle</button><button type="button" class="btn quiet" data-t="cancel">Cancel</button></div>';
     return;
   }
   /* offered before any typing: the people already named on this picture but not marked, then recent picks */
-  const tags = tagsOf(m), marked = new Set(tags.filter((t) => t.region).map((t) => t.person));
-  const named = tags.filter((t) => !t.region).map((t) => t.person), quick = named.concat(recent().filter((id) => st.P[id] && named.indexOf(id) < 0 && !marked.has(id))).slice(0, 6);
-  SHEET.innerHTML = '<h3 class="pv-sheet-h" id="pv-sheet-h" tabindex="-1">' + (d.moving ? 'Move the box' : paper ? 'Whose name is this?' : 'Who is this?') + '</h3>' +
-    (d.moving ? '<p class="pv-say-step">Moving the tag of <b>' + esc(d.person ? d.person.name : '') + '</b>.</p>' : '<div class="field pv-pick" id="pv-pick"></div>' +
-      (quick.length ? '<div class="pv-quick" id="pv-quick"><span class="pv-quick-l">' + (named.length ? 'Named on this picture, and recent' : 'Recent') + '</span>' + quick.map((id) => '<button type="button" class="pv-q" data-q="' + esc(id) + '">' + esc(st.P[id].name) + (u.when(st.P[id]) ? '<small>' + esc(u.when(st.P[id])) + '</small>' : '') + '</button>').join('') + '</div>' : '')) +
+  const tags = tagsOf(m), marked = new Set(tags.filter((t) => t.region).map((t) => t.person)), not = d.replacing;
+  const unplaced = tags.filter((t) => !t.region && t.person !== not).map((t) => t.person), quick = unplaced.concat(recent().filter((id) => st.P[id] && id !== not && unplaced.indexOf(id) < 0 && !marked.has(id))).slice(0, 6);
+  const was = d.replacing ? st.P[d.replacing] : null;
+  SHEET.innerHTML = '<h3 class="pv-sheet-h" id="pv-sheet-h" tabindex="-1">' + (d.moving ? 'Move or resize the box' : d.replacing ? 'Who is this, then?' : paper ? 'Whose name is this?' : 'Who is this?') + '</h3>' +
+    (d.moving ? '<p class="pv-say-step">The box of <b>' + esc(d.person ? d.person.name : '') + '</b>. Drag it or its corners, or use the buttons below.</p>'
+      : (was ? '<p class="pv-say-step">This box says <b>' + esc(was.name) + '</b>. Choose who it really is.</p>' : '') + '<div class="field pv-pick" id="pv-pick"></div>' +
+      (quick.length ? '<div class="pv-quick" id="pv-quick"><span class="pv-quick-l">' + (unplaced.length ? 'Named on this picture, and recent' : 'Recent') + '</span>' + quick.map((id) => '<button type="button" class="pv-q" data-q="' + esc(id) + '">' + esc(st.P[id].name) + (u.when(st.P[id]) ? '<small>' + esc(u.when(st.P[id])) + '</small>' : '') + '</button>').join('') + '</div>' : '') +
+      '<p class="hint pv-only">Only people already in the family tree can be named here.</p>') +
     (paper ? '<div class="field pv-written"><label for="pv-label">What is written there <span class="opt">(optional)</span></label><input id="pv-label" type="text" maxlength="120" autocomplete="off"></div>' : '') +
     '<div class="pv-adjust" role="group" aria-label="Adjust the box"><button type="button" data-n="l" aria-label="Move the box left">←</button><button type="button" data-n="u" aria-label="Move the box up">↑</button><button type="button" data-n="d" aria-label="Move the box down">↓</button><button type="button" data-n="r" aria-label="Move the box right">→</button>' +
     '<button type="button" data-n="-">Smaller</button><button type="button" data-n="+">Bigger</button><button type="button" data-n="n">Narrower</button><button type="button" data-n="w">Wider</button></div>' +
-    '<p class="note pv-say">' + (admin ? 'Your tag shows to the family as soon as you save it.' : 'An administrator will check this before the family sees it.') + '</p>' +
+    '<p class="note pv-say">' + (admin ? 'The family sees it as soon as you save it.' : 'An administrator checks it before the family sees it.') + '</p>' +
     '<div class="form-err pv-sheet-err" id="pv-sheet-err" role="alert" tabindex="-1" hidden></div>' +
     '<div class="actions pv-sheet-a"><button type="button" class="btn" data-t="save" id="pv-save">Save</button><button type="button" class="btn quiet" data-t="undo" id="pv-undo-b">Undo</button><button type="button" class="btn quiet" data-t="cancel">Cancel</button></div>';
   const pick = u.$('pv-pick');
-  picker = pick ? u.picker(pick, { id: 'pv-who', label: 'Find the person', placeholder: 'Type a name', value: d.person, onChange: (p) => { remember(); d.person = p; sheetState(); if (p) { const save = u.$('pv-save'); if (save) save.focus({ preventScroll: true }); } } }) : null;
-  const label = u.$('pv-label', HTMLInputElement), had = d.moving ? tags.find((t) => t.person === d.moving) : undefined;
+  picker = pick ? u.picker(pick, { id: 'pv-who', label: 'Find the person', hint: 'Type part of a name; the years tell people of the same name apart.', placeholder: 'Type a name', value: d.person, onChange: (p) => { remember(); d.person = p; sheetState(); if (p) { const save = u.$('pv-save'); if (save) save.focus({ preventScroll: true }); } } }) : null;
+  const label = u.$('pv-label', HTMLInputElement), had = d.moving || d.replacing ? tags.find((t) => t.person === (d.moving || d.replacing)) : undefined;
   if (label && had && had.label) label.value = had.label;
   sheetState();
 }
 /* what the sheet's buttons may do now */
 function sheetState(): void {
   const d = V.draft; if (!d) return;
-  const save = u.$('pv-save', HTMLButtonElement), undo = u.$('pv-undo-b', HTMLButtonElement);
-  if (save) { save.disabled = !d.box || !d.person; save.textContent = d.person ? 'Save: this is ' + d.person.name : 'Save'; }
+  const save = u.$('pv-save', HTMLButtonElement), undo = u.$('pv-undo-b', HTMLButtonElement), same = !!(d.person && d.replacing && d.person.id === d.replacing);
+  if (save) { save.disabled = !d.box || !d.person || same; save.textContent = d.moving ? 'Save the new box' : same ? 'Choose someone else' : d.person ? 'Save: this is ' + d.person.name : 'Save'; }
   if (undo) undo.disabled = !d.undo.length;
   const quick = u.$('pv-quick'); if (quick) quick.hidden = !!d.person;
 }
@@ -714,19 +869,29 @@ function applied(m: Media, a: PhotoView): void {
 function save(): void {
   const d = V.draft, m = cur(), btn = u.$('pv-save');
   if (!d || !d.box || !d.person || !btn) return;
-  const person = d.person, before = tagsOf(m).find((t) => t.person === person.id) || null, label = u.$('pv-label', HTMLInputElement);
+  const person = d.person, replacing = d.replacing, before = tagsOf(m).find((t) => t.person === person.id) || null, label = u.$('pv-label', HTMLInputElement);
   const body: TagBody = { region: d.box };
-  if (label) { const text = label.value.trim(); if (text || (before && before.label)) body.label = text || null; }
+  if (label) { const text = label.value.trim(); if (text || (before && before.label) || replacing) body.label = text || null; }
   u.busy(btn, true, 'Saving…');
-  (d.moving ? photosApi.move(m.id, person.id, body) : photosApi.add(m.id, person.id, body)).then((a: TagAnswer) => {
+  let sent = false;
+  /* "This is someone else": the right person is named in this box, then the wrong name is taken off (for a member, two requests) */
+  const job: Promise<TagAnswer> = d.moving ? photosApi.move(m.id, person.id, body)
+    : replacing ? photosApi.add(m.id, person.id, body).then((a) => { applied(m, a); sent = true; return photosApi.remove(m.id, replacing); })
+      : photosApi.add(m.id, person.id, body);
+  job.then((a: TagAnswer) => {
     applied(m, a); addRecent(person.id);
-    V.done = { mediaId: m.id, personId: person.id, before, suggestionId: a.applied ? null : a.suggestionId || null, removed: false };
-    V.msg = a.applied ? (d.moving ? 'Moved. ' : 'Saved. ') + person.name + ' is marked on this picture.' : 'Thank you. An administrator will check this before the family sees it.';
-    if (a.applied) V.show = true;
+    V.done = replacing ? null : { mediaId: m.id, personId: person.id, before, suggestionId: a.applied ? null : a.suggestionId || null, removed: false };
+    V.msg = !a.applied ? 'Thank you. An administrator will check ' + (replacing ? 'the change' : 'it') + ', and then the family will see it.'
+      : d.moving ? 'Moved. The box of ' + person.name + ' is in its new place.' : replacing ? 'Saved. This box now names ' + person.name + '.' : 'Saved. Everyone in the family can now see that this is ' + person.name + '.';
     stopTagging();
     const flash = u.$('pv-flash'); if (flash) flash.scrollIntoView({ block: 'nearest' });
     say(V.msg);
   }, (e: StoreError) => {
+    if (sent) {
+      /* the right name went in; only taking the wrong one off failed */
+      V.done = null; V.msg = ''; V.err = person.name + ' was named in the box, but the old name could not be taken off: ' + e.message;
+      stopTagging(); say(V.err); return;
+    }
     u.busy(btn, false); sheetState();
     sheetError(e.message);
   });
@@ -758,19 +923,38 @@ function withdrawn(m: Media, suggestionId: string): Promise<void> {
   });
 }
 function removeTag(personId: string): void {
-  const m = cur(), p = st.P[personId], before = tagsOf(m).find((t) => t.person === personId) || null;
+  const m = cur(), p = st.P[personId], before = tagsOf(m).find((t) => t.person === personId) || null, admin = isAdmin();
   if (!p) return;
   /* an administrator's removal applies at once, and may say why (kept with the change); a member's is a request and takes no reason */
-  const why = isAdmin() ? '<div class="field"><label for="pv-reason">Why <span class="opt">(optional)</span></label><input id="pv-reason" type="text" maxlength="500" autocomplete="off"></div>' : '';
-  u.ask({ title: 'Remove this tag?', body: '<p><b>' + esc(p.name) + '</b> will no longer be named on this picture, and the picture leaves their profile. The picture itself stays. You can tag them again at any time.</p>' + why, ok: 'Remove the tag', danger: true }).then((yes) => {
+  const why = admin ? '<div class="field"><label for="pv-reason">Why <span class="opt">(optional)</span></label><input id="pv-reason" type="text" maxlength="500" autocomplete="off"></div>' : '';
+  u.ask(admin
+    ? { title: 'Remove this name?', body: '<p><b>' + esc(p.name) + '</b> will no longer be named on this picture, and the picture leaves their profile. The picture itself stays. You can name them again at any time.</p>' + why, ok: 'Remove the name', danger: true }
+    : { title: 'Ask to remove this name?', body: '<p>An administrator will be asked to take <b>' + esc(p.name) + '</b> off this picture. Until then nothing changes, and you can withdraw the request.</p>', ok: 'Ask to remove it' }).then((yes) => {
     if (!yes || !V.open || cur().id !== m.id) return;
     const input = u.$('pv-reason', HTMLInputElement), reason = input ? input.value.replace(/[<>]/g, '').trim() : '';
     photosApi.remove(m.id, personId, reason).then((a) => {
       applied(m, a);
+      V.hot = null;
       V.done = a.applied && before ? { mediaId: m.id, personId, before, suggestionId: null, removed: true } : null;
-      V.msg = 'Removed. ' + p.name + ' is no longer named on this picture.'; V.err = '';
+      V.msg = a.applied ? 'Removed. ' + p.name + ' is no longer named on this picture.' : 'Thank you. An administrator will check it before the name comes off.'; V.err = '';
       redraw(); say(V.msg);
     }, (e: StoreError) => { V.err = e.message; V.msg = ''; redraw(); });
+  });
+}
+/* an administrator decides a request that waits, here on the picture; the picture is then read again */
+function decide(suggestionId: string, decision: 'approve' | 'reject', btn: HTMLElement): void {
+  const m = cur();
+  u.busy(btn, true, decision === 'approve' ? 'Approving…' : 'Turning down…');
+  photosApi.decide(suggestionId, decision).then(() => photosApi.view(m.id)).then((a) => {
+    applied(m, a);
+    if (V.marked) V.marked[m.id] = a.tags.filter((t) => t.region || t.label || t.order != null);
+    V.hot = null;
+    V.msg = decision === 'approve' ? 'Approved. Everyone in the family can now see it.' : 'Turned down. Nothing on the picture changes.'; V.err = '';
+    redraw(); say(V.msg);
+    const flash = u.$('pv-flash'); if (flash) flash.scrollIntoView({ block: 'nearest' });
+  }, (e: StoreError) => {
+    if (e.code === 'already_decided' && V.waiting && V.waiting[m.id]) V.waiting[m.id] = V.waiting[m.id].filter((w) => w.id !== suggestionId);
+    V.err = e.message; V.msg = ''; redraw();
   });
 }
 
@@ -780,21 +964,38 @@ u.el('pv-close').addEventListener('click', closeViewer);
 DLG.addEventListener('click', (e) => { const b = u.hit(e, '[data-step]'); if (b) step(Number(b.dataset.step) || 1); });
 u.el('pv-zin').addEventListener('click', () => { zoomBy(1.5); });
 u.el('pv-zout').addEventListener('click', () => { zoomBy(1 / 1.5); });
-INFO.addEventListener('click', (e) => {
-  const who = u.hit(e, '[data-who]'), move = u.hit(e, '[data-move]'), remove = u.hit(e, '[data-remove]'), wd = u.hit(e, '[data-withdraw]');
-  if (who) { if (!V.show) { V.show = true; V.hot = null; try { localStorage.setItem('fh-who', '1'); } catch (x) { } } point(who.dataset.who || '', 'list'); }
-  else if (move) { const t = tagsOf(cur()).find((x) => x.person === move.dataset.move); if (t) startTagging(t); }
+NAMES.addEventListener('click', () => { setShow(!V.show); });
+/* what the list beside the picture and the card of a chosen box can do; true when the click was one of them */
+function act(e: Event): boolean {
+  const m = cur(), find = u.hit(e, '[data-find]'), point = u.hit(e, '[data-point]'), move = u.hit(e, '[data-move]'), other = u.hit(e, '[data-else]'), remove = u.hit(e, '[data-remove]'), wd = u.hit(e, '[data-withdraw]');
+  const yes = u.hit(e, '[data-approve]'), no = u.hit(e, '[data-reject]');
+  const mark = (id: string | undefined): Mark | undefined => layout(m).all.find((k) => !k.wait && k.person === id);
+  if (find) { const key = find.dataset.find || null; select(key === V.hot ? null : key, 'list'); }
+  else if (point) startTagging({ person: point.dataset.point });
+  else if (move) { const k = mark(move.dataset.move); if (k) startTagging({ moving: k }); }
+  else if (other) { const k = mark(other.dataset.else); if (k) startTagging({ replacing: k }); }
   else if (remove) removeTag(remove.dataset.remove || '');
+  else if (yes) decide(yes.dataset.approve || '', 'approve', yes);
+  else if (no) decide(no.dataset.reject || '', 'reject', no);
   else if (wd) {
-    const m = cur();
     u.busy(wd, true, 'Withdrawing…');
-    withdrawn(m, wd.dataset.withdraw || '').then(() => { V.msg = 'Withdrawn. The administrators will no longer be asked about that tag.'; V.err = ''; V.done = null; redraw(); const b = u.$('pv-tag'); if (b) b.focus({ preventScroll: true }); say(V.msg); }, (x: StoreError) => { V.err = x.message; V.msg = ''; V.done = null; redraw(); });
+    withdrawn(m, wd.dataset.withdraw || '').then(() => { V.hot = null; V.msg = 'Withdrawn. Nobody will be asked about it now.'; V.err = ''; V.done = null; redraw(); const b = u.$('pv-tag'); if (b) b.focus({ preventScroll: true }); say(V.msg); }, (x: StoreError) => { V.hot = null; V.err = x.message; V.msg = ''; V.done = null; redraw(); });
   }
-  else if (u.hit(e, '#pv-show')) { setShow(!V.show); const b = u.$('pv-show'); if (b) b.focus({ preventScroll: true }); }
-  else if (u.hit(e, '#pv-tag')) startTagging();
+  else return false;
+  return true;
+}
+INFO.addEventListener('click', (e) => {
+  if (act(e)) return;
+  if (u.hit(e, '#pv-tag')) startTagging();
   else if (u.hit(e, '#pv-undo')) undoDone();
   else if (u.hit(e, '#pv-link')) copyLink();
 });
+CARD.addEventListener('click', (e) => {
+  if (u.hit(e, '[data-card-x]')) { const key = V.hot; select(null, 'picture'); refocus(key); return; }
+  act(e);
+});
+/* back to the box whose card was closed */
+function refocus(key: string | null): void { const b = key ? TAGS.querySelector<HTMLElement>('[data-tag="' + CSS.escape(key) + '"]') : null; if (b) b.focus({ preventScroll: true }); }
 function copyLink(): void {
   const href = location.href.replace(/#.*$/, '') + '#photo-' + enc(cur().id), btn = u.el('pv-link'), row = u.el('pv-addr'), input = u.el('pv-addr-in', HTMLInputElement);
   input.value = href;
@@ -819,8 +1020,8 @@ SHEET.addEventListener('input', (e) => { if (e.target instanceof HTMLInputElemen
 
 /* ---------- keys ---------- */
 function typing(t: EventTarget | null): boolean { return t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement; }
-/* Escape: out of the tagging first, then out of the viewer */
-function escape(): void { if (V.draft) stopTagging(); else closeViewer(); }
+/* Escape: out of the tagging first, then the card of a chosen box, then out of the viewer */
+function escape(): void { if (V.draft) stopTagging(); else if (V.hot) { const key = V.hot; select(null, 'picture'); refocus(key); } else closeViewer(); }
 let escapedAt = 0;
 /* what Tab can reach in the viewer now, in order */
 function stops(): HTMLElement[] {
