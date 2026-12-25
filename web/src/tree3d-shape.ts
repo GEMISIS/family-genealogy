@@ -1,8 +1,10 @@
 /* The shape of the tree on Home (tree3d.ts draws it): pure, deterministic, no DOM, tested in tree3d.test.ts.
 
-   confirmedAncestors walks the confirmed line; chooseRoots picks the places the family comes from; buildTree
-   grows the limbs, leaves, people and root places of one person's tree; project, yawToFront, hitTest and
-   placeLabels are the camera and screen maths the drawing uses. See tree3d.ts for the layout and why. */
+   confirmedAncestors walks the confirmed line; buildTree grows the limbs, leaves and people of one person's tree,
+   with a short flare of roots and the grove of their descendants round it (tree3d-grove.ts); project, yawToFront,
+   hitTest and placeLabels are the camera and screen maths the drawing uses. See tree3d.ts for the layout and why. */
+import { planGrove } from './tree3d-grove.ts';
+import type { DescIn, Grove } from './tree3d-grove.ts';
 
 export type V3 = [number, number, number];
 export interface TreeAncestor {
@@ -14,37 +16,14 @@ export interface TreeAncestor {
   /** what they are to the starting person, in words */
   rel?: string;
 }
-/** A place the family comes from: one root. */
-export interface TreePlace {
-  /** "US/TN", "DE/NI", "GB/ENG", "IE" */
-  key: string;
-  /** as a relative would say it: "Tennessee", "Lower Saxony, Germany", "England" */
-  name: string;
-  /** confirmed ancestors born there */
-  count: number;
-  /** the earliest of their birth years (0: none on record) */
-  from: number;
-  /** the region's middle, [longitude, latitude], when known */
-  at?: [number, number];
-}
-/** A child (-1) or grandchild (-2): an acorn on the ground. */
-export interface TreeDescendant {
-  id: string;
-  name: string;
-  years: string;
-  gen: -1 | -2;
-  /** a grandchild: which child (of those given) is their parent */
-  via?: string;
-  rel?: string;
-}
 export interface TreeData {
   root: { id: string; name: string; years: string; rel?: string };
   /** every confirmed ancestor (those past maxGen are only counted, as "more") */
   ancestors: TreeAncestor[];
-  /** the roots: places the family comes from (none: plain roots) */
-  places: TreePlace[];
-  /** acorns on the ground: children, and grandchildren beside their parent's acorn */
-  descendants?: TreeDescendant[];
+  /** the home person's children (with their families, already chosen): the grove and the acorns round the tree */
+  family?: DescIn[];
+  /** a wide stage (more families and levels) or a phone's */
+  wide?: boolean;
   /** the most generations drawn above the trunk */
   maxGen: number;
   /** what the shape is seeded with (default: the root's id) */
@@ -55,20 +34,17 @@ export interface TreeNode {
   name: string;
   years: string;
   rel: string;
-  kind: 'self' | 'anc' | 'place' | 'acorn';
-  /** generations above the starting person (a root's place -1; an acorn -1 for a child, -2 for a grandchild) */
+  kind: 'self' | 'anc' | 'acorn' | 'grove' | 'more';
+  /** generations above the starting person (a descendant's tree or acorn: -1 a child, -2 a grandchild …) */
   gen: number;
   ahn: number;
   /** 0 the father's side, 1 the mother's, 2 the trunk and its roots */
   side: 0 | 1 | 2;
   /** ancestors beyond this tip that are not drawn */
   more: number;
-  /** a place: the confirmed ancestors born there, and the earliest year */
-  count?: number;
-  from?: number;
-  /** a grandchild's acorn: the child it lies beside */
-  via?: string;
-  /** a place in the tree's frame; an acorn's is in the view's own frame (it does not turn with the tree) */
+  /** a small tree: the partner of a descendant (not the descendant) */
+  partner?: boolean;
+  /** a place in the tree's frame; an acorn's, a small tree's and the marker's are in the view's own frame (they do not turn with the tree) */
   pos: V3;
 }
 export interface Limb {
@@ -85,8 +61,12 @@ export interface TreeModel {
   leaves: Leaf[];
   /** generations drawn above the trunk */
   gens: number;
-  /** of everything drawn: the widest reach from the trunk's axis, and the lowest and highest points */
+  /** of the main tree: the widest reach from the trunk's axis, and the lowest and highest points */
   bounds: { rxz: number; ymin: number; ymax: number };
+  /** the descendants' families round it (null: none of them has a family of their own, or there are none) */
+  grove: Grove | null;
+  /** how far the lawn reaches from the trunk: the main tree's crown, or the grove if that goes further */
+  lawn: number;
 }
 
 /* ---------- shape constants (world units: the trunk is 1 tall) ---------- */
@@ -252,79 +232,35 @@ export function buildTree(data: TreeData): TreeModel {
   nodes.push({ id: data.root.id, name: data.root.name, years: data.root.years || '', rel: data.root.rel || '', kind: 'self', gen: 0, ahn: 1, side: 2, more: 0, pos: [sway[0] * 0.3, H * 0.5, sway[2] * 0.3] });
   branch(1, fork, [0, 1, 0], { a0: rnd() * 0.4, a1: rnd() * 0.4 + TAU, c0: 1, c1: Math.cos(POLAR_MAX) }, TR);
 
-  /* roots: the places the family comes from, ordered round the trunk west to east; the older the origin, the
-     deeper its root, the more ancestors, the thicker. Then plain roots, so it always stands. */
+  /* roots: a short flare at the foot, so it stands planted in the lawn */
   const base0 = rnd() * TAU, root = (az: number, reach: number, depth: number, r0: number, r1: number): V3 => {
     const c = Math.cos(az), s = Math.sin(az), end: V3 = [c * reach, -depth, s * reach];
     addLimb([c * TR * 0.7, 0.05, s * TR * 0.7], [c * reach * 0.42, -0.02, s * reach * 0.42], [c * reach * 0.78, -depth * 0.45, s * reach * 0.78], end, r0, r1, 'root', 2);
     return end;
   };
-  const places = data.places.slice().sort((a, b) => (a.at ? a.at[0] : 999) - (b.at ? b.at[0] : 999) || (a.key < b.key ? -1 : 1));
-  const years = places.map((x) => x.from).filter((y) => y > 0), y0 = Math.min(...years), y1 = Math.max(...years), most = Math.max(1, ...places.map((x) => x.count));
-  places.forEach((pl, i) => {
-    /* depth by age, on a scale of at least two centuries, so a few decades between origins is not a chasm */
-    const old = pl.from > 0 ? (y1 - pl.from) / Math.max(200, y1 - y0) : 0, big = Math.sqrt(pl.count / most);
-    const az = base0 + (TAU * (i + 0.5)) / places.length + jit(0.12), reach = 0.95 + 0.4 * big + jit(0.05), depth = 0.3 + 0.5 * old + jit(0.03);
-    const end = root(az, reach, depth, TR * (0.32 + 0.4 * big), TR * 0.12);
-    /* a side rootlet halfway, so a root is not a bare line */
-    const mid: V3 = [Math.cos(az) * reach * 0.6, -depth * 0.42, Math.sin(az) * reach * 0.6], side = az + (rnd() < 0.5 ? -0.7 : 0.7);
-    grow(mid, add(mid, [Math.cos(side) * 0.2, -0.1, Math.sin(side) * 0.2]), norm(mid), TR * 0.12, TR * 0.02, 'root', 2, -0.4);
-    nodes.push({ id: 'place:' + pl.key, name: pl.name, years: '', rel: '', kind: 'place', gen: -1, ahn: 0, side: 2, more: 0, count: pl.count, from: pl.from, pos: end });
-  });
-  const plain = places.length ? 2 : 6;
-  for (let i = 0; i < plain; i++) {
-    const az = base0 + (TAU * (i + (places.length ? 0 : 0.25) + rnd() * 0.5)) / plain + (places.length ? Math.PI / places.length : 0), end = root(az, 0.42 + rnd() * 0.2, 0.16 + rnd() * 0.18, TR * (places.length ? 0.3 : 0.6), TR * 0.05);
-    if (rnd() < 0.7) grow(end, add(end, [Math.cos(az + 0.6) * 0.18, -0.12, Math.sin(az + 0.6) * 0.18]), norm(end), TR * 0.08, TR * 0.02, 'root', 2, -0.4);
+  for (let i = 0; i < 6; i++) {
+    const az = base0 + (TAU * (i + 0.25 + rnd() * 0.5)) / 6, end = root(az, 0.3 + rnd() * 0.16, 0.1 + rnd() * 0.12, TR * 0.55, TR * 0.06);
+    if (rnd() < 0.6) grow(end, add(end, [Math.cos(az + 0.6) * 0.1, -0.06, Math.sin(az + 0.6) * 0.1]), norm(end), TR * 0.07, TR * 0.02, 'root', 2, -0.4);
   }
-  for (let i = 0; i < 7; i++) { const az = rnd() * TAU; root(az, 0.22 + rnd() * 0.16, 0.06 + rnd() * 0.1, TR * 0.28, TR * 0.03); }
+  for (let i = 0; i < 6; i++) { const az = rnd() * TAU; root(az, 0.2 + rnd() * 0.12, 0.05 + rnd() * 0.06, TR * 0.26, TR * 0.03); }
 
   let rxz = 0, ymin = 0, ymax = H;
   const see = (x: number, y: number, z: number): void => { rxz = Math.max(rxz, Math.hypot(x, z)); ymin = Math.min(ymin, y); ymax = Math.max(ymax, y); };
   for (const l of limbs) for (let i = 0; i < l.pts.length; i += 4) see(l.pts[i], l.pts[i + 1], l.pts[i + 2]);
   for (const f of leaves) see(f.pos[0], f.pos[1] + 0.03, f.pos[2]);
-  /* acorns: children and grandchildren lying on the lawn in front of the tree. Their places are in the view's
-     own frame (see layAcorns), so the drawing projects them without the turn: they stay put while the tree turns. */
-  const kids = (data.descendants || []).filter((d) => d.gen === -1), kidIds = new Set(kids.map((k) => k.id));
-  const grand = (data.descendants || []).filter((d) => d.gen === -2 && !!d.via && kidIds.has(d.via));
-  const lawn = layAcorns(kids, grand as { id: string; via: string }[], true, acornSeed(data.root.id), lawnReach(rxz));
-  for (const d of kids.concat(grand)) nodes.push({ id: d.id, name: d.name, years: d.years || '', rel: d.rel || '', kind: 'acorn', gen: d.gen, ahn: 0, side: 2, more: 0, via: d.gen === -2 ? d.via : undefined, pos: lawn.get(d.id)! });
-  /* the lawn lies inside the reach already counted, so the bounds (and lawnReach(bounds.rxz) in the drawing) do not change */
+  /* the grove: the home person's descendants with families of their own as small trees, the rest as acorns, all in
+     the view's own frame (they stay put while the main tree turns) */
+  let grove: Grove | null = null;
+  if (data.family && data.family.length) {
+    grove = planGrove(data.family, { wide: data.wide !== false, seed: hashStr(data.root.id + ':grove'), crown: rxz });
+    for (const t of grove.trees) nodes.push({ id: t.id, name: t.name, years: t.years || '', rel: t.rel || '', kind: 'grove', gen: -t.level, ahn: 0, side: 2, more: 0, partner: t.partner, pos: t.pos });
+    for (const a of grove.acorns) nodes.push({ id: a.id, name: a.name, years: a.years || '', rel: a.rel || '', kind: 'acorn', gen: a.gen, ahn: 0, side: 2, more: 0, pos: a.pos });
+    if (grove.more) nodes.push({ id: '__more__', name: 'and ' + grove.more + (grove.more === 1 ? ' more family' : ' more families'), years: '', rel: '', kind: 'more', gen: -1, ahn: 0, side: 2, more: grove.more, pos: grove.moreAt });
+    if (!grove.trees.length && !grove.more) grove = grove.acorns.length ? grove : null;
+  }
+  const lawn = Math.max(rxz * 1.08, grove ? grove.reach + 0.35 : 0);
 
-  return { nodes, limbs, leaves, gens: G, bounds: { rxz, ymin, ymax } };
-}
-
-/* ---------- the acorns' lawn ---------- */
-/** Where the acorns lie, in the view's own frame (x to the right, z toward the back: the viewer is at -z), not the
-    tree's: an arc across the grass in front of the trunk and to both sides. Each child has a share of the arc
-    (more for one with more grandchildren), its grandchildren just beyond it, side by side. `wide`: a wide stage
-    spreads the arc further round; a narrow one keeps it to the front and, past four children, in two rows. `reach`:
-    how far the grass goes from the trunk (the lawn keeps inside it).
-    Deterministic for the seed. */
-/** how far from the trunk the acorns may lie, for a tree whose widest reach is rxz: inside the grass the drawing paints */
-export function lawnReach(rxz: number): number { return Math.max(1.15, Math.min(1.9, rxz * 0.9)); }
-/** what the acorns' lawn is seeded with, for a person */
-export function acornSeed(rootId: string): number { return hashStr(rootId + ':acorns'); }
-export function layAcorns(kids: { id: string }[], grand: { id: string; via: string }[], wide: boolean, seed: number, reach = 1.5): Map<string, V3> {
-  const rnd = rng(seed), out = new Map<string, V3>(), deg = Math.PI / 180;
-  const per = kids.map((k) => grand.filter((g) => g.via === k.id));
-  const weight = per.map((g) => 1 + 0.75 * Math.min(g.length, 4)), total = weight.reduce((a, b) => a + b, 0);
-  const span = (wide ? 170 : 120) * deg * Math.min(1, 0.6 + 0.2 * kids.length), rows = !wide && kids.length > 4, gap = Math.max(0.24, reach * 0.17);
-  let at = -span / 2;
-  /* one child alone sits off to the side, clear of the trunk's foot and its name */
-  if (kids.length === 1) at = -38 * deg - span / 2;
-  kids.forEach((k, i) => {
-    const share = (span * weight[i]) / total, th = at + share / 2 + (rnd() - 0.5) * share * 0.12;
-    at += share;
-    /* out toward the edge of the grass (`reach`), the grandchildren a step beyond */
-    const r = Math.max(0.9, (rows ? (i % 2 ? 0.8 : 0.56) : wide ? 0.8 : 0.72) * reach) + (rnd() - 0.5) * 0.05;
-    out.set(k.id, [Math.sin(th) * r, 0.015, -Math.cos(th) * r]);
-    const g = per[i], step = Math.min(16 * deg, (share * 0.9) / Math.max(1, g.length));
-    g.forEach((x, j) => {
-      const t2 = th + (j - (g.length - 1) / 2) * step, r2 = r + gap;
-      out.set(x.id, [Math.sin(t2) * r2, 0.012, -Math.cos(t2) * r2]);
-    });
-  });
-  return out;
+  return { nodes, limbs, leaves, gens: G, bounds: { rxz, ymin, ymax }, grove, lawn };
 }
 
 /* ---------- the confirmed line ---------- */
@@ -353,57 +289,6 @@ export function confirmedAncestors(start: string, get: (id: string) => LinePerso
   const out: { id: string; ahn: number }[] = [];
   ahn.forEach((n, id) => { if (id !== start) out.push({ id, ahn: n }); });
   return out.sort((a, b) => a.ahn - b.ahn);
-}
-
-/* ---------- where the family comes from ---------- */
-/* approximate middles, [longitude, latitude]: US states, then countries (geography only: places.ts ANCHOR
-   adds the regions the record uses outside the United States, and wins where both have one) */
-const MIDDLE: Record<string, [number, number]> = {
-  'US/AL': [-86.8, 32.8], 'US/AK': [-152, 64], 'US/AZ': [-111.7, 34.3], 'US/AR': [-92.4, 34.9], 'US/CA': [-119.5, 37.2], 'US/CO': [-105.5, 39], 'US/CT': [-72.7, 41.6],
-  'US/DE': [-75.5, 39], 'US/DC': [-77, 38.9], 'US/FL': [-81.7, 28.6], 'US/GA': [-83.4, 32.7], 'US/HI': [-157, 20.8], 'US/ID': [-114.6, 44.4], 'US/IL': [-89.2, 40],
-  'US/IN': [-86.3, 39.9], 'US/IA': [-93.5, 42.1], 'US/KS': [-98.4, 38.5], 'US/KY': [-85.3, 37.5], 'US/LA': [-92, 31], 'US/ME': [-69.2, 45.4], 'US/MD': [-76.8, 39],
-  'US/MA': [-71.8, 42.3], 'US/MI': [-84.7, 44.3], 'US/MN': [-94.3, 46.3], 'US/MS': [-89.7, 32.7], 'US/MO': [-92.5, 38.4], 'US/MT': [-109.6, 47], 'US/NE': [-99.8, 41.5],
-  'US/NV': [-116.9, 39.3], 'US/NH': [-71.6, 43.7], 'US/NJ': [-74.7, 40.1], 'US/NM': [-106.1, 34.4], 'US/NY': [-75.5, 42.9], 'US/NC': [-79.4, 35.5], 'US/ND': [-100.5, 47.4],
-  'US/OH': [-82.8, 40.3], 'US/OK': [-97.5, 35.6], 'US/OR': [-120.5, 44], 'US/PA': [-77.6, 40.9], 'US/RI': [-71.5, 41.7], 'US/SC': [-80.9, 33.9], 'US/SD': [-100.2, 44.4],
-  'US/TN': [-86.3, 35.8], 'US/TX': [-99.3, 31.5], 'US/UT': [-111.7, 39.3], 'US/VT': [-72.7, 44], 'US/VA': [-78.8, 37.5], 'US/WA': [-120.5, 47.4], 'US/WV': [-80.6, 38.6],
-  'US/WI': [-89.9, 44.6], 'US/WY': [-107.5, 43],
-  US: [-96.5, 38.5], CA: [-82, 49], MX: [-102, 23.6], GB: [-2, 54], IE: [-8, 53.2], FR: [2.5, 46.6], DE: [10.4, 51.1], NL: [5.3, 52.2], BE: [4.6, 50.6], LU: [6.1, 49.8],
-  CH: [8.2, 46.8], AT: [14.5, 47.6], IT: [12.5, 42.8], ES: [-3.7, 40.2], PT: [-8, 39.6], DK: [9.5, 56], NO: [9.5, 61], SE: [15, 62], FI: [26, 64], IS: [-18.6, 65],
-  PL: [19.4, 52], CZ: [15.4, 49.8], SK: [19.7, 48.7], HU: [19.4, 47.2], SI: [14.8, 46.1], HR: [16, 45.2], RS: [20.8, 44], RO: [25, 45.9], BG: [25.2, 42.7], GR: [22, 39.3],
-  UA: [31, 49], MD: [28.5, 47.2], BY: [28, 53.5], LT: [24, 55.3], LV: [24.9, 56.9], EE: [25.5, 58.7], RU: [38.5, 56], TR: [35, 39], IL: [35, 31.4], ZA: [25, -29],
-  IN: [79, 22], CN: [104, 35], JP: [138, 37], PH: [122, 12], AU: [134, -25], NZ: [172, -41], BR: [-52, -10], AR: [-64, -34], CL: [-71, -35], CU: [-79.5, 21.8],
-  JM: [-77.3, 18.1], BS: [-77.4, 24.5], BM: [-64.75, 32.3]
-};
-/** A region's middle by its key ("US/TN", "DE/NI", "IE"): the anchors given first, then this table, then the country's. */
-export function regionMiddle(key: string, anchors: Record<string, [number, number]> = {}): [number, number] | undefined {
-  return anchors[key] || MIDDLE[key] || anchors[key.split('/')[0]] || MIDDLE[key.split('/')[0]];
-}
-/** The angle between two places on the globe (radians; π is the far side). */
-export function arc(a: [number, number], b: [number, number]): number {
-  const r = Math.PI / 180, la1 = a[1] * r, la2 = b[1] * r, dl = (b[0] - a[0]) * r;
-  const h = Math.sin((la2 - la1) / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dl / 2) ** 2;
-  return 2 * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-/** The places that tell where a family is from, at most `max`: first the one with the most ancestors, then each
-    time the one that best mixes many ancestors with being far from those already chosen (half and half: the
-    share of the largest count, square-rooted, and the distance to the nearest chosen place, full at about 3,000 km).
-    A place without a known middle counts as far. Ties go to the earlier origin, then the key: deterministic. */
-export function chooseRoots(places: TreePlace[], max: number): TreePlace[] {
-  const left = places.filter((p) => p.count > 0).slice(), chosen: TreePlace[] = [];
-  if (!left.length || max < 1) return chosen;
-  const most = Math.max(...left.map((p) => p.count)), FAR = 0.47;
-  const tie = (a: TreePlace, b: TreePlace): number => (a.from || 9999) - (b.from || 9999) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-  while (left.length && chosen.length < max) {
-    let best = 0, bestScore = -1;
-    left.forEach((p, i) => {
-      let near = FAR;
-      if (p.at) for (const c of chosen) if (c.at) near = Math.min(near, arc(p.at, c.at));
-      const score = 0.5 * Math.sqrt(p.count / most) + (chosen.length ? 0.5 * (near / FAR) : 0);
-      if (score > bestScore + 1e-12 || (Math.abs(score - bestScore) <= 1e-12 && tie(p, left[best]) < 0)) { best = i; bestScore = score; }
-    });
-    chosen.push(left.splice(best, 1)[0]);
-  }
-  return chosen;
 }
 
 /* ---------- projection ---------- */

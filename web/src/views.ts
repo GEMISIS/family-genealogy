@@ -13,8 +13,6 @@ import { profileApi } from './profile-api.ts';
 import type { PersonOwn } from './profile-core.ts';
 import { yearIn } from './year.ts';
 import { leadsSaid } from './start.ts';
-import { ANCHOR, countryName, placeNames, regionName } from './places.ts';
-import type { PlaceNames } from './places.ts';
 import type { PersonExtras } from './life-api.ts';
 import type { ActionBrief, Branch, CopyKind, LightPerson, Media, Meta, Person, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
 
@@ -225,20 +223,8 @@ nav.onChange(() => { setTimeout(() => { if (homeTree && !document.contains(homeT
 /* how many generations the tree draws: five where the stage is phone-narrow, six where there is room for them */
 function homeGens(): number { return Math.min(document.documentElement.clientWidth, window.innerWidth || 9999) < 600 ? 5 : 6; }
 function genWord(g: number): string { return g === 1 ? 'Parents' : g === 2 ? 'Grandparents' : g === 3 ? 'Great-grandparents' : (g - 2) + (g - 2 === 2 ? 'nd' : g - 2 === 3 ? 'rd' : 'th') + ' great-grandparents'; }
-/* The region a relative would name for where someone was born, from the codes the build gave the birthplace: a US
-   state ("Tennessee", "Washington State"), an English or Scottish nation ("England"), elsewhere a region with its
-   country ("Lower Saxony, Germany") or the country alone. Null when the birthplace is unknown or only a guess. */
-function homeRegion(q: LightPerson, names: PlaceNames): { key: string; name: string } | null {
-  const cc = q.bc, rg = q.br || '';
-  if (!cc || q.bq === 'guess') return null;
-  if (cc === 'US') return rg && regionName('US', rg) !== rg ? { key: 'US/' + rg, name: regionName('US', rg) } : { key: 'US', name: 'United States' };
-  const r = rg ? regionName(cc, rg, cc === 'GB' ? undefined : names) : '';
-  if (cc === 'GB' && r && r !== rg) return { key: 'GB/' + rg, name: r };
-  const country = countryName(cc, names);
-  return r && r !== rg ? { key: cc + '/' + rg, name: r + ', ' + country } : { key: cc, name: country };
-}
 function homeTreeStage(p: LightPerson, own: boolean): string {
-  const first = A.firstName(p), kids = homeDescendants(p).length > 0;
+  const first = A.firstName(p);
   return '<section class="t3" aria-labelledby="t3-cap">' +
     '<div class="t3-stage" id="t3-stage"><canvas id="t3-canvas" aria-hidden="true"></canvas>' +
     '<div class="t3-cap" id="t3-cap"><span class="t3-eyebrow">' + (own ? 'Your family tree' : 'The family tree of') + '</span><b>' + esc(p.name) + '</b></div>' +
@@ -246,61 +232,65 @@ function homeTreeStage(p: LightPerson, own: boolean): string {
     '<nav class="t3-list" id="t3-list" aria-label="' + esc((own ? 'Your' : first + '’s') + ' family on the tree, generation by generation') + '"><p class="note">Growing the tree…</p></nav></div>' +
     '</section>';
 }
-/* the acorns: children and grandchildren by proven links (the index's own children lists), each graded confirmed,
-   the rule the ancestors follow; a grandchild under the child they descend through */
-function homeDescendants(p: LightPerson): { id: string; name: string; years: string; gen: -1 | -2; via?: string; rel: string }[] {
-  const kidsOf = (id: string): LightPerson[] => (st.KIDS[id] || []).map(P).filter(known).filter((q) => q.status === 'confirmed' && !q.possible).sort(byBirth);
-  const seen = new Set<string>([p.id]), out: { id: string; name: string; years: string; gen: -1 | -2; via?: string; rel: string }[] = [];
-  const add = (q: LightPerson, gen: -1 | -2, via?: string): void => { if (seen.has(q.id)) return; seen.add(q.id); out.push({ id: q.id, name: q.name, years: u.when(q), gen, via, rel: '' }); };
-  const kids = kidsOf(p.id).slice(0, 12);
-  kids.forEach((k) => { add(k, -1); });
-  kids.forEach((k) => { kidsOf(k.id).slice(0, 6).forEach((g) => { add(g, -2, k.id); }); });
-  return out;
+/* The grove: the home person's descendants by proven links (the index's own children lists), each graded confirmed
+   (the rule the ancestors follow), four generations down at most. A descendant's partner is the other parent of
+   their children, else a husband or wife on record, and is shown only when graded confirmed (a partner who is
+   not, or who is no more than a name, is left out: the descendant then stands alone). */
+type Tree3dDesc = import('./tree3d.ts').DescIn;
+type GroveFamily = import('./tree3d.ts').GroveFamily;
+function homeFamily(p: LightPerson, depth: number): Tree3dDesc[] {
+  const ok = (q: LightPerson | undefined): q is LightPerson => !!q && q.status === 'confirmed' && !q.possible;
+  const kidsOf = (id: string): LightPerson[] => (st.KIDS[id] || []).map(P).filter(ok).sort(byBirth);
+  const seen = new Set<string>([p.id]);
+  const one = (q: LightPerson, level: number): Tree3dDesc => {
+    seen.add(q.id);
+    const kids = level < depth ? kidsOf(q.id).filter((k) => !seen.has(k.id)) : [];
+    const co = new Map<string, number>();
+    kids.forEach((k) => { (k.parents || []).forEach((x) => { if (x !== q.id) co.set(x, (co.get(x) || 0) + 1); }); });
+    const byKids = [...co.entries()].sort((a, c) => c[1] - a[1]).map((e) => P(e[0])).find(ok);
+    const mate = byKids || (q.spouses || []).map((x) => P(x.id)).find(ok);
+    const partner = mate && !seen.has(mate.id) ? { id: mate.id, name: mate.name, years: u.when(mate), rel: homeRel(mate.id, p) } : undefined;
+    if (partner) seen.add(partner.id);
+    return { id: q.id, name: q.name, years: u.when(q), born: firstYear(q), rel: homeRel(q.id, p), partner, kids: kids.filter((k) => !seen.has(k.id)).map((k) => one(k, level + 1)) };
+  };
+  return kidsOf(p.id).slice(0, 16).map((k) => one(k, 1));
 }
 function mountHomeTree(p: LightPerson, own: boolean, seq: number): void {
   dropHomeTree();
   const stage = u.$('t3-stage');
   if (!stage) return;
-  /* the chunk and the place names arrive later: by then the reader may have gone (or come back to a new Home) */
-  const go = (lib: Tree3dModule, names: PlaceNames): void => {
+  /* the chunk arrives later: by then the reader may have gone (or come back to a new Home) */
+  const go = (lib: Tree3dModule): void => {
     if (!A.current(seq) || !document.contains(stage) || homeTree) return;
-    const maxGen = homeGens(), small = maxGen < 6;
+    const maxGen = homeGens(), wide = maxGen >= 6;
     /* the confirmed line only: proven links, to parents graded confirmed; it stops at the first who is not */
     const line = lib.confirmedAncestors(p.id, (id) => P(id));
     const ancestors = line.map((a) => { const q = P(a.id)!; return { id: a.id, name: q.name, years: u.when(q), ahn: a.ahn, rel: lib.genOf(a.ahn) <= maxGen ? homeRel(a.id, p) : '' }; });
-    const descendants = homeDescendants(p).map((d) => ({ ...d, rel: homeRel(d.id, p) }));
-    /* the roots: where those ancestors (all of them, not only the generations drawn) were born, by region */
-    const by = new Map<string, { key: string; name: string; count: number; from: number }>();
-    line.forEach((a) => {
-      const q = P(a.id)!, r = homeRegion(q, names);
-      if (!r) return;
-      const e = by.get(r.key) || { key: r.key, name: r.name, count: 0, from: 0 }, y = firstYear(q);
-      e.count++; if (y && (!e.from || y < e.from)) e.from = y;
-      by.set(r.key, e);
-    });
-    const places = lib.chooseRoots([...by.values()].map((x) => ({ ...x, at: lib.regionMiddle(x.key, ANCHOR) })), small ? 5 : 7);
-    const model = lib.buildTree({ root: { id: p.id, name: p.name, years: u.when(p), rel: own ? 'you' : '' }, ancestors, places, descendants, maxGen });
-    /* the text alternative, and what Tab walks through: the same people, generation by generation, each a link; then the places */
+    const family = homeFamily(p, 4);
+    const model = lib.buildTree({ root: { id: p.id, name: p.name, years: u.when(p), rel: own ? 'you' : '' }, ancestors, family, wide, maxGen });
+    /* the text alternative, and what Tab walks through: the same people, generation by generation, each a link; then the families */
     const byGen = new Map<number, typeof model.nodes>();
     model.nodes.forEach((x) => { if (x.kind !== 'anc') return; const l = byGen.get(x.gen) || []; l.push(x); byGen.set(x.gen, l); });
     const gens = [...byGen.keys()].sort((a, c) => a - c);
     const said = (x: (typeof model.nodes)[number]): string => [x.name, x.years, x.rel, x.more ? x.more.toLocaleString('en-US') + ' more confirmed ' + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond, on the full tree' : ''].filter(Boolean).join(', ');
-    const placeSaid = (x: (typeof model.nodes)[number]): string => x.name + ': ' + (x.count || 0).toLocaleString('en-US') + ' confirmed ' + (x.count === 1 ? 'ancestor' : 'ancestors') + ' born there' + (x.from ? ', the earliest in ' + x.from : '');
-    const roots = model.nodes.filter((x) => x.kind === 'place'), acorns = model.nodes.filter((x) => x.kind === 'acorn').sort((a, c) => c.gen - a.gen);
+    const named = new Map(model.nodes.map((x) => [x.id, x] as [string, (typeof model.nodes)[number]]));
+    const link = (id: string): string => { const x = named.get(id); return x ? '<a href="#p-' + esc(x.id) + '" data-t3="' + esc(x.id) + '">' + esc([x.name, x.years, x.rel].filter(Boolean).join(', ')) + '</a>' : ''; };
+    const g = model.grove, alone = g ? g.acorns.filter((a) => a.family < 0).map((a) => a.id) : [];
+    const famLine = (f: GroveFamily): string => link(f.person.id) + (f.partner ? ' and ' + link(f.partner.id) : '') + (f.families.length || f.acorns.length ? '; their children: ' + f.families.map((j) => g!.families[j].person.id).concat(f.acorns).map(link).join('; ') : '');
+    const families = g ? alone.map((id) => '<li>' + link(id) + '</li>').join('') + g.families.map((f) => '<li>' + famLine(f) + '</li>').join('') + (g.more ? '<li><a href="#tree">' + esc('and ' + g.more + (g.more === 1 ? ' more family' : ' more families') + ', on the full tree') + '</a></li>' : '') : '';
     const list = u.el('t3-list');
     list.innerHTML = '<ol><li><a href="#p-' + esc(p.id) + '" data-t3="' + esc(p.id) + '">' + esc([p.name, own ? 'you' : '', 'the trunk'].filter(Boolean).join(', ')) + '</a></li>' +
       gens.map((g) => '<li><span>' + genWord(g) + '</span><ul>' + byGen.get(g)!.map((x) => '<li><a href="#p-' + esc(x.id) + '" data-t3="' + esc(x.id) + '">' + esc(said(x)) + '</a></li>').join('') + '</ul></li>').join('') +
-      (acorns.length ? '<li><span>Children and grandchildren</span><ul>' + acorns.map((x) => '<li><a href="#p-' + esc(x.id) + '" data-t3="' + esc(x.id) + '">' + esc([x.name, x.years, x.rel].filter(Boolean).join(', ')) + '</a></li>').join('') + '</ul></li>' : '') +
-      (roots.length ? '<li><span>Where the family comes from</span><ul>' + roots.map((x) => '<li>' + esc(placeSaid(x)) + '</li>').join('') + '</ul></li>' : '') + '</ol>';
+      (families ? '<li><span>Children and their families</span><ul>' + families + '</ul></li>' : '') + '</ol>';
     const tip = u.el('t3-tip'), canvas = u.el('t3-canvas', HTMLCanvasElement);
     const place = (at: { x: number; y: number }): void => { tip.style.left = Math.round(Math.max(90, Math.min(stage.clientWidth - 90, at.x))) + 'px'; tip.style.top = Math.round(at.y) + 'px'; };
     const tree = lib.createTree3d({
       stage, canvas, model, reduced: u.reduced,
-      onPick: (id) => { nav.go('p-' + id); },
+      onPick: (id) => { nav.go(id === '__more__' ? 'tree' : 'p-' + id); },
       onHover: (x, at) => {
         if (!x || !at) { tip.hidden = true; return; }
-        tip.innerHTML = x.kind === 'place'
-          ? '<b>' + esc(x.name) + '</b><span>' + esc((x.count || 0).toLocaleString('en-US') + ' confirmed ' + (x.count === 1 ? 'ancestor' : 'ancestors') + ' born here') + '</span>' + (x.from ? '<span>The earliest in ' + x.from + '</span>' : '')
+        tip.innerHTML = x.kind === 'more'
+          ? '<b>' + esc(x.name.charAt(0).toUpperCase() + x.name.slice(1)) + '</b><span>On the full tree</span>'
           : '<b>' + esc(x.name) + '</b>' + (x.years ? '<span>' + esc(x.years) + '</span>' : '') + (x.rel ? '<span>' + esc(x.rel.charAt(0).toUpperCase() + x.rel.slice(1)) + '</span>' : '') +
             (x.more ? '<span class="t3-more">' + x.more.toLocaleString('en-US') + ' more confirmed ' + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond this twig</span>' : '');
         tip.hidden = false; place(at);
@@ -312,12 +302,10 @@ function mountHomeTree(p: LightPerson, own: boolean, seq: number): void {
     list.addEventListener('focusin', (e) => { const a = e.target instanceof HTMLElement ? e.target.closest<HTMLElement>('[data-t3]') : null; if (a) tree.focus(a.dataset.t3 || null); });
     list.addEventListener('focusout', (e) => { if (!(e.relatedTarget instanceof Node) || !list.contains(e.relatedTarget)) tree.focus(null); });
   };
-  /* the display names of places come with the births table: without them, the codes' own names stand */
-  const names = placeNames().then((x) => x, (): PlaceNames => ({}));
   /* the stage shows the loading indicator over its empty canvas until the tree is grown */
   const stop = u.wait(stage, 'Growing the tree…', { over: true });
-  if (tree3dLib) { const lib = tree3dLib; names.then((nm) => stop().then(() => { go(lib, nm); })); }
-  else Promise.all([import('./tree3d.ts'), names]).then(([m, nm]) => stop().then(() => { tree3dLib = m; go(m, nm); }), () => stop().then(() => { reloadIfUpdated(); const l = u.$('t3-list'); if (l) l.innerHTML = '<p class="note">The tree could not be drawn here. <a href="#tree">Open the full tree</a>.</p>'; }));
+  if (tree3dLib) { const lib = tree3dLib; stop().then(() => { go(lib); }); }
+  else import('./tree3d.ts').then((m) => stop().then(() => { tree3dLib = m; go(m); }), () => stop().then(() => { reloadIfUpdated(); const l = u.$('t3-list'); if (l) l.innerHTML = '<p class="note">The tree could not be drawn here. <a href="#tree">Open the full tree</a>.</p>'; }));
 }
 /* ---------- person (full record loaded on demand) ---------- */
 function facts(p: Person, fieldMark?: (field: string) => string): string {

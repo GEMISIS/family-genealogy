@@ -13,8 +13,8 @@
 
    A lost context is reported (tree3d.ts then draws in 2D) and, when the browser gives it back, everything is made
    again from the mesh it keeps. */
-import { INST_STRIDE, TUBE_STRIDE, acornMesh, cameraMatrix, groundMesh, leafMesh, sphereMesh } from './tree3d-mesh.ts';
-import type { TreeMesh } from './tree3d-mesh.ts';
+import { GROVE_GROW, GROVE_STRIDE, INST_STRIDE, TUBE_STRIDE, acornMesh, cameraMatrix, groundMesh, leafMesh, sphereMesh } from './tree3d-mesh.ts';
+import type { GroveMesh, TreeMesh } from './tree3d-mesh.ts';
 import type { Camera } from './tree3d-shape.ts';
 
 export interface GlColours {
@@ -37,6 +37,8 @@ export interface GlOptions {
   /** the overlay canvas (labels): the WebGL canvas goes under it */
   over: HTMLElement;
   mesh: TreeMesh;
+  /** the small trees of the grove (null: none) */
+  grove: GroveMesh | null;
   /** the lawn's radius, the scene's bounds (for the light's view) */
   lawn: number;
   bounds: { rxz: number; ymin: number; ymax: number };
@@ -196,6 +198,54 @@ void main() {
   gl_Position = uLS * vec4(uRot * p, 1.0);
 }`;
 const DEPTH_FS = HEAD + 'out vec4 o; void main() { o = vec4(1.0); }';
+/* the grove: instanced template trees, standing in the view's own frame; each grows in its own window of the time */
+const GROVE_HEAD = `
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec3 aCtr;
+layout(location=3) in float aGrow; layout(location=4) in float aU; layout(location=5) in float aV; layout(location=6) in float aMat;
+layout(location=7) in vec3 aGP; layout(location=8) in vec4 aGS; layout(location=9) in vec2 aGG;
+uniform float uGrowth; uniform float uDur;
+vec3 place(vec3 p) {
+  float c = cos(aGS.z), s = sin(aGS.z);
+  vec3 q = vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z);
+  return aGP + vec3(q.x * aGS.y, q.y, q.z * aGS.y) * aGS.x;
+}
+float grown() { float v = clamp((uGrowth - (aGG.x + aGrow * uDur)) / 0.03, 0.0, 1.0); return v * v * (3.0 - 2.0 * v); }`;
+const GROVE_VS = HEAD + GROVE_HEAD + `
+uniform mat4 uVP; uniform mat4 uLS; uniform float uHi;
+out vec3 vN; out vec3 vW; out vec2 vUV; out float vMat; out float vDepth; out vec4 vSh; out float vHue; out float vHi;
+void main() {
+  vec3 w = place(mix(aCtr, aPos, grown()));
+  float c = cos(aGS.z), s = sin(aGS.z);
+  vec3 n = vec3(c * aNrm.x + s * aNrm.z, aNrm.y, -s * aNrm.x + c * aNrm.z);
+  vN = normalize(vec3(n.x / aGS.y, n.y, n.z / aGS.y)); vW = w; vUV = vec2(aU, aV); vMat = aMat; vHue = aGS.w;
+  vHi = abs(aGG.y - uHi) < 0.5 ? 1.0 : 0.0;
+  gl_Position = uVP * vec4(w, 1.0); vDepth = gl_Position.w; vSh = uLS * vec4(w, 1.0);
+}`;
+const GROVE_FS = HEAD + LIGHT + `
+uniform vec3 uBark; uniform vec3 uBarkDark; uniform vec3 uSoil; uniform vec3 uLeaf[6]; uniform vec3 uGold;
+in vec3 vN; in vec3 vW; in vec2 vUV; in float vMat; in float vDepth; in vec4 vSh; in float vHue; in float vHi;
+out vec4 o;
+void main() {
+  vec3 n = normalize(vN); float sh = shadowAt(vSh); vec3 c;
+  if (vMat > 1.5) {
+    if (!gl_FrontFacing) n = -n;
+    int k = int(vMat - 2.0 + 0.5) % 3;
+    /* a partner's tree in a warmer hue than the descendant's beside it */
+    vec3 a = mix(uLeaf[k], uLeaf[k + 3], vHue * 0.55) * (1.0 - 0.18 * exp(-abs(vUV.y) * 14.0));
+    c = lit(a, n, sh, 0.55, vDepth);
+  } else {
+    float g = abs(fract(vUV.x + 0.12 * sin(vUV.y * 1.1 + vUV.x * 1.3)) - 0.5) * 2.0;
+    vec3 a = mix(uBarkDark, uBark, 0.4 + 0.6 * smoothstep(0.15, 0.75, g));
+    if (vMat > 0.5) a = mix(a, uSoil, 0.35);
+    c = lit(a, n, sh, 0.0, vDepth);
+    if (vW.y < 0.0) c = mix(c, uSoil, clamp(-vW.y * 1.3 + 0.25, 0.0, 0.7));
+  }
+  c = mix(c, c * 0.7 + uGold * 0.55, vHi * 0.7);
+  o = vec4(c, 1.0);
+}`;
+const DGROVE_VS = HEAD + GROVE_HEAD + `
+uniform mat4 uLS;
+void main() { gl_Position = uLS * vec4(place(mix(aCtr, aPos, grown())), 1.0); }`;
 
 /** Makes the renderer under the overlay canvas, or null where there is no WebGL2. */
 export function createTreeGl(o: GlOptions): TreeGl | null {
@@ -211,7 +261,7 @@ export function createTreeGl(o: GlOptions): TreeGl | null {
   const acornBuf = new Float32Array(64 * INST_STRIDE);
   type Prog = { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
   let R: {
-    tube: Prog; inst: Prog; ground: Prog; blade: Prog; dtube: Prog; dinst: Prog;
+    tube: Prog; inst: Prog; ground: Prog; blade: Prog; dtube: Prog; dinst: Prog; grove: Prog; dgrove: Prog; vGrove: (WebGLVertexArrayObject | null)[];
     vTube: WebGLVertexArrayObject; vLeaf: WebGLVertexArrayObject; vBud: WebGLVertexArrayObject; vAcorn: WebGLVertexArrayObject; vGround: WebGLVertexArrayObject; vBlade: WebGLVertexArrayObject;
     acornInst: WebGLBuffer; nLeafIdx: number; nBudIdx: number; nAcornIdx: number; nGroundIdx: number; nBlade: number;
     fb: WebGLFramebuffer; depth: WebGLTexture; bufs: WebGLBuffer[];
@@ -243,7 +293,24 @@ export function createTreeGl(o: GlOptions): TreeGl | null {
     const bufs: WebGLBuffer[] = [];
     const B = (t: number, d: ArrayBufferView, u?: number): WebGLBuffer => { const b = buffer(t, d, u); bufs.push(b); return b; };
     const tube = compile(TUBE_VS, TUBE_FS), inst = compile(INST_VS, INST_FS), ground = compile(GROUND_VS, GROUND_FS), blade = compile(BLADE_VS, BLADE_FS);
-    const dtube = compile(DTUBE_VS, DEPTH_FS), dinst = compile(DINST_VS, DEPTH_FS);
+    const dtube = compile(DTUBE_VS, DEPTH_FS), dinst = compile(DINST_VS, DEPTH_FS), grove = compile(GROVE_VS, GROVE_FS), dgrove = compile(DGROVE_VS, DEPTH_FS);
+    /* the grove: one vertex array per template, all on the same buffers, each starting at its template's instances */
+    const vGrove: (WebGLVertexArrayObject | null)[] = [];
+    if (o.grove) {
+      const gt = B(gl.ARRAY_BUFFER, o.grove.tube), gi = B(gl.ELEMENT_ARRAY_BUFFER, o.grove.tubeIndex), gs = B(gl.ARRAY_BUFFER, o.grove.inst);
+      o.grove.groups.forEach((grp) => {
+        if (!grp.count) { vGrove.push(null); return; }
+        const vao = gl.createVertexArray()!; gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gt);
+        attr(0, 3, TUBE_STRIDE, 0); attr(1, 3, TUBE_STRIDE, 3); attr(2, 3, TUBE_STRIDE, 6); attr(3, 1, TUBE_STRIDE, 9); attr(4, 1, TUBE_STRIDE, 10); attr(5, 1, TUBE_STRIDE, 11); attr(6, 1, TUBE_STRIDE, 12);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gi);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gs);
+        const off = grp.first * GROVE_STRIDE;
+        attr(7, 3, GROVE_STRIDE, off, 1); attr(8, 4, GROVE_STRIDE, off + 3, 1); attr(9, 2, GROVE_STRIDE, off + 7, 1);
+        vGrove.push(vao);
+      });
+      gl.bindVertexArray(null);
+    }
     /* tubes */
     const vTube = gl.createVertexArray()!; gl.bindVertexArray(vTube);
     B(gl.ARRAY_BUFFER, m.tube);
@@ -282,7 +349,7 @@ export function createTreeGl(o: GlOptions): TreeGl | null {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
     gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    R = { tube, inst, ground, blade, dtube, dinst, vTube, vLeaf: leaf.vao, vBud: bud.vao, vAcorn: acorn.vao, vGround, vBlade, acornInst: acorn.ib,
+    R = { tube, inst, ground, blade, dtube, dinst, grove, dgrove, vGrove, vTube, vLeaf: leaf.vao, vBud: bud.vao, vAcorn: acorn.vao, vGround, vBlade, acornInst: acorn.ib,
       nLeafIdx: leaf.n, nBudIdx: bud.n, nAcornIdx: acorn.n, nGroundIdx: g.i.length, nBlade: g.blades.length / 4, fb, depth, bufs };
     lightMatrix();
     uploadAcorns();
@@ -335,6 +402,10 @@ export function createTreeGl(o: GlOptions): TreeGl | null {
     gl.uniformMatrix3fv(R.dinst.u.uRot, false, ROT);
     gl.uniform1i(R.dinst.u.uKind, 0); gl.bindVertexArray(R.vLeaf); if (m.leafCount) gl.drawElementsInstanced(gl.TRIANGLES, R.nLeafIdx, gl.UNSIGNED_SHORT, 0, m.leafCount);
     gl.uniform1i(R.dinst.u.uKind, 2); gl.uniformMatrix3fv(R.dinst.u.uRot, false, ID); gl.bindVertexArray(R.vAcorn); if (nA) gl.drawElementsInstanced(gl.TRIANGLES, R.nAcornIdx, gl.UNSIGNED_SHORT, 0, nA);
+    if (o.grove) {
+      gl.useProgram(R.dgrove.p); gl.uniformMatrix4fv(R.dgrove.u.uLS, false, LS); gl.uniform1f(R.dgrove.u.uGrowth, f.grow); gl.uniform1f(R.dgrove.u.uDur, GROVE_GROW);
+      drawGrove();
+    }
     gl.disable(gl.POLYGON_OFFSET_FILL);
     /* 2. the scene */
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height);
@@ -358,6 +429,12 @@ export function createTreeGl(o: GlOptions): TreeGl | null {
     /* the acorns lie in the view's own frame: no turn */
     gl.uniformMatrix4fv(R.inst.u.uVP, false, VP0); gl.uniformMatrix3fv(R.inst.u.uRot, false, ID);
     gl.uniform1i(R.inst.u.uKind, 2); gl.bindVertexArray(R.vAcorn); if (nA) gl.drawElementsInstanced(gl.TRIANGLES, R.nAcornIdx, gl.UNSIGNED_SHORT, 0, nA);
+    if (o.grove) {
+      common(R.grove, VP0, ID);
+      gl.uniform3fv(R.grove.u.uBark, col.bark); gl.uniform3fv(R.grove.u.uBarkDark, col.barkDark); gl.uniform3fv(R.grove.u.uSoil, col.soil);
+      gl.uniform3fv(R.grove.u.uLeaf, col.leaf.flat()); gl.uniform3fv(R.grove.u.uGold, col.gold); gl.uniform1f(R.grove.u.uHi, f.highlight); gl.uniform1f(R.grove.u.uDur, GROVE_GROW);
+      drawGrove();
+    }
     common(R.blade, VP0, ID);
     gl.uniform3fv(R.blade.u.uGrass, col.grass); gl.uniform3fv(R.blade.u.uGrassDark, col.grassDark);
     gl.bindVertexArray(R.vBlade); gl.drawArrays(gl.TRIANGLES, 0, R.nBlade);
@@ -367,6 +444,11 @@ export function createTreeGl(o: GlOptions): TreeGl | null {
     gl.uniform3fv(R.ground.u.uGrass, col.grass); gl.uniform3fv(R.ground.u.uGrassDark, col.grassDark); gl.uniform3fv(R.ground.u.uSoil, col.soil); gl.uniform1f(R.ground.u.uR, o.lawn);
     gl.bindVertexArray(R.vGround); gl.drawElements(gl.TRIANGLES, R.nGroundIdx, gl.UNSIGNED_INT, 0);
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+  }
+  function drawGrove(): void {
+    if (!R || !o.grove) return;
+    const g = o.grove;
+    g.groups.forEach((grp, v) => { const vao = R!.vGrove[v]; if (!vao || !grp.count) return; gl.bindVertexArray(vao); gl.drawElementsInstanced(gl.TRIANGLES, g.parts[v].count, gl.UNSIGNED_INT, g.parts[v].first * 4, grp.count); });
   }
   const onLost = (e: Event): void => { e.preventDefault(); lost = true; R = null; o.onLost(); };
   const onRestored = (): void => { lost = false; try { init(); o.onRestored(); } catch (_) { /* stays in 2D */ } };

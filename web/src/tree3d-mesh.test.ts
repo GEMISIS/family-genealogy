@@ -3,7 +3,7 @@
    Every person here is invented. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { INST_STRIDE, TUBE_STRIDE, acornMesh, buildMesh, cameraMatrix, groundMesh, leafMesh, limbTimes, sidesFor, sphereMesh } from './tree3d-mesh.ts';
+import { GROVE_STRIDE, INST_STRIDE, TUBE_STRIDE, acornMesh, buildGrove, buildMesh, cameraMatrix, groundMesh, leafMesh, limbTimes, sidesFor, sphereMesh } from './tree3d-mesh.ts';
 import { buildTree, project } from './tree3d-shape.ts';
 import type { Camera, TreeAncestor, TreeData } from './tree3d-shape.ts';
 
@@ -13,8 +13,8 @@ function pedigree(gens: number): TreeAncestor[] {
   return out;
 }
 /* a tree that goes on past what is drawn, so its tips carry leaves */
-const data = (gens: number, maxGen = 5): TreeData => ({ root: { id: 'root-1', name: 'Ada Example', years: '' }, ancestors: pedigree(gens), places: [{ key: 'US/OH', name: 'Ohio', count: 3, from: 1850, at: [-82.8, 40.3] }], maxGen,
-  descendants: [{ id: 'k1', name: 'Kid One', years: '', gen: -1 }] });
+const data = (gens: number, maxGen = 5): TreeData => ({ root: { id: 'root-1', name: 'Ada Example', years: '' }, ancestors: pedigree(gens), maxGen,
+  family: [{ id: 'k1', name: 'Kid One', years: '', partner: { id: 'k1p', name: 'Kid Partner', years: '' }, kids: [{ id: 'g1', name: 'Grand One', years: '', kids: [] }] }] });
 
 test('tubes: a ring per sample, more sides on thick limbs, every index in range, normals of unit length', () => {
   const model = buildTree(data(7)), m = buildMesh(model);
@@ -41,8 +41,10 @@ test('growth: limbs grow outward from the trunk, a parent after the limb it spri
   const m = buildMesh(model), at = (ahn: number): number => m.nodeGrow[model.nodes.findIndex((n) => n.ahn === ahn && n.kind === 'anc')];
   assert.ok(at(2) < at(4) && at(4) < at(8) && at(8) < at(16), 'father, grandfather, great-grandfather in turn');
   assert.ok(at(3) < at(6) && at(6) < at(13));
-  const place = model.nodes.findIndex((n) => n.kind === 'place');
-  assert.ok(m.nodeGrow[place] > 0.1 && m.nodeGrow[place] < 0.7, 'a root reaches its place while the crown grows');
+  /* the grove after the main tree: the child's tree, then the grandchild's acorn */
+  const sq = buildMesh(model, { squeeze: 0.66 }), node = (id: string): number => sq.nodeGrow[model.nodes.findIndex((n) => n.id === id)];
+  assert.ok(node('k1') > 0.6 && node('g1') > node('k1'), 'the families grow after the main tree');
+  assert.ok(Math.max(...Array.from(sq.nodeGrow).filter((_, i) => model.nodes[i].kind === 'anc')) < 0.6, 'the main tree squeezed into the first part');
   /* along one limb, the growth time rises from foot to tip */
   const o = (v: number): number => m.tube[v * TUBE_STRIDE + 9];
   let rising = 0, falling = 0;
@@ -50,7 +52,7 @@ test('growth: limbs grow outward from the trunk, a parent after the limb it spri
   assert.ok(rising > falling * 3);
 });
 
-test('leaves: clusters on the tips that go on, capped, deterministic; buds at each ancestor and each root tip', () => {
+test('leaves: clusters on the tips that go on, capped, deterministic; buds at each ancestor', () => {
   const model = buildTree(data(7)), a = buildMesh(model, { leafCap: 500, leafDensity: 4 }), b = buildMesh(model, { leafCap: 500, leafDensity: 4 });
   assert.ok(a.leafCount > 0 && a.leafCount <= 500);
   assert.deepEqual(Array.from(a.leaves.subarray(0, 60)), Array.from(b.leaves.subarray(0, 60)), 'the same tree at every visit');
@@ -61,7 +63,7 @@ test('leaves: clusters on the tips that go on, capped, deterministic; buds at ea
     assert.ok(c >= 0 && c < 6 && Number.isInteger(c));
     assert.ok(Math.abs(Math.hypot(a.leaves[o + 9], a.leaves[o + 10], a.leaves[o + 11]) - 1) < 1e-3, 'unit leaf normal');
   }
-  assert.equal(a.budCount, model.nodes.filter((n) => n.kind === 'anc' || n.kind === 'place').length);
+  assert.equal(a.budCount, model.nodes.filter((n) => n.kind === 'anc').length);
   const bare = buildMesh(buildTree(data(3, 6)));
   assert.equal(bare.leafCount, 0, 'a record that stops inside the drawing has no leaves');
   assert.ok(a.ms >= 0);
@@ -94,3 +96,22 @@ test('small meshes: sphere, leaf, acorn and lawn are well formed', () => {
   assert.equal(g.blades.length % 12, 0);
   assert.deepEqual(Array.from(groundMesh(2, 7).blades.subarray(0, 24)), Array.from(g.blades.subarray(0, 24)), 'deterministic');
 });
+
+test('grove mesh: templates with leaves baked in, an instance per small tree grouped by template, all indexes in range', () => {
+  const model = buildTree(data(5)), g = buildGrove(model)!;
+  assert.ok(g, 'a child with a partner makes a grove');
+  assert.equal(g.inst.length, model.grove!.trees.length * GROVE_STRIDE);
+  assert.equal(g.groups.reduce((s, x) => s + x.count, 0), model.grove!.trees.length);
+  for (let i = 0; i < g.tubeIndex.length; i++) assert.ok(g.tubeIndex[i] < g.verts);
+  let leaves = 0;
+  for (let v = 0; v < g.verts; v++) if (g.tube[v * TUBE_STRIDE + 12] >= 2) leaves++;
+  assert.ok(leaves > 100, 'leaves baked into the templates');
+  for (let k = 0; k < model.grove!.trees.length; k++) {
+    const o = k * GROVE_STRIDE, node = model.nodes[g.inst[o + 8]];
+    assert.ok(node && node.kind === 'grove', 'each instance names its tree');
+    assert.ok(g.inst[o + 3] > 0 && g.inst[o + 3] < 0.4 && g.inst[o + 4] > 0.3 && g.inst[o + 4] < 1, 'small, and narrowed');
+  }
+  assert.equal(buildGrove(buildTree({ ...data(4), family: [] })), null);
+  assert.ok(g.ms >= 0);
+});
+
