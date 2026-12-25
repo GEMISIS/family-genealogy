@@ -83,12 +83,11 @@ A.drawHeader = () => {
   me.querySelectorAll<HTMLElement>('a[data-nav]:not([data-setup])').forEach((a) => {
     a.hidden = gate ? !('admin' in a.dataset && admin) : 'admin' in a.dataset ? !admin : false;
   });
-  u.el('foot-lede').textContent = st.loaded ? 'Every link in this record carries its evidence grade and its sources; where the paper runs out, the record says so.' : (st.api ? 'A private family record. Relatives join by invitation.' : '');
+  u.el('foot-lede').textContent = st.loaded ? '' : (st.api ? 'A private family record. Relatives join by invitation.' : '');
   u.el('foot-meta').textContent = (st.loaded && st.meta.credit) || '';
   /* the research pages are not in the navigation: the footer leads to them, with where the research stands */
-  const w = st.meta.walls;
   u.el('foot-res').hidden = !st.loaded || gate;
-  u.el('foot-res-note').textContent = st.loaded && w && w.total ? w.total + (w.total === 1 ? ' line ends' : ' lines end') + ' at someone whose parents are not yet known; ' + (w.open === w.total ? (w.total === 1 ? 'it is' : 'all are') : w.open + (w.open === 1 ? ' is' : ' are')) + ' still open.' : '';
+  u.el('foot-res-note').textContent = '';
 };
 
 /* ---------- router (plain #name hashes only) ---------- */

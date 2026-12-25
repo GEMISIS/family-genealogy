@@ -237,8 +237,7 @@ function homeTreeStage(p: LightPerson, own: boolean): string {
     '<div class="t3-cap" id="t3-cap"><span class="t3-eyebrow">' + (own ? 'Your family tree' : 'The family tree of') + '</span><b>' + esc(p.name) + '</b></div>' +
     '<div class="t3-tip" id="t3-tip" hidden aria-hidden="true"></div>' +
     '<nav class="t3-list" id="t3-list" aria-label="' + esc((own ? 'Your' : first + '’s') + ' family on the tree, generation by generation') + '"><p class="note">Growing the tree…</p></nav></div>' +
-    '<div class="t3-bar"><p class="hint t3-hint t3-short">Confirmed ancestors only. The roots are where the family comes from' + (kids ? ', the acorns ' + (own ? 'your' : esc(first) + '’s') + ' children and grandchildren' : '') + '. Swipe sideways to turn it; tap a name to open the profile.</p><p class="hint t3-hint t3-long">' + (own ? 'You are the trunk; ' : esc(first) + ' is the trunk; ') + 'each fork is a couple, each twig an ancestor, the roots are where the family comes from' + (kids ? ', and the acorns are ' + (own ? 'your' : esc(first) + '’s') + ' children and grandchildren' : '') + '. Only confirmed ancestors are shown; the full tree has the rest. ' +
-    '<span class="t3-mouse">Drag to turn it; choose a name to open the profile.</span><span class="t3-touch">Swipe sideways to turn it; tap a name to open the profile.</span></p>' +
+    '<div class="t3-bar">' +
     '<div class="t3-acts"><a class="btn" href="#tree">Open the full tree</a></div></div></section>';
 }
 /* the acorns: children and grandchildren by proven links (the index's own children lists), each graded confirmed,
