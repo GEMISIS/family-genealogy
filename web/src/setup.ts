@@ -57,6 +57,12 @@ function sentRows(d: SetupRequestDetails | undefined): [string, string][] {
 
 /* ---------- date of birth: a year, and a month and a day if the member likes (datefield.ts) ---------- */
 const dobField = dateField, dobRead = dateRead, dobText = dateText, dobWire = dateWire;
+/* a member's own year of birth: four digits, from a year someone alive could be born in to this year */
+const BORN_MIN = 1900, BORN_MAX = new Date().getFullYear();
+function bornProblem(y: string): string {
+  if (!/^\d{4}$/.test(y)) return y ? 'Give the year you were born with four digits (for example 1950).' : 'Enter the year you were born.';
+  return +y < BORN_MIN || +y > BORN_MAX ? 'The year you were born must be from ' + BORN_MIN + ' to ' + BORN_MAX + '.' : '';
+}
 
 /* ---------- the page around every step ---------- */
 function stepList(s: SetupStatus): string {
@@ -274,8 +280,8 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
     e.preventDefault();
     const f = keep(), errs: FormError[] = [];
     if (f.name.split(/\s+/).filter((w) => w.length > 1).length < 2) errs.push({ id: 'su-name', msg: f.name ? 'Give your full name: a first name and a surname.' : 'Enter your full name.' });
-    const y = val('su-born');
-    if (!/^\d{4}$/.test(y)) errs.push({ id: 'su-born', msg: y ? 'Give the year you were born with four digits (for example 1950).' : 'Enter the year you were born.' });
+    const y = val('su-born'), yp = bornProblem(y);
+    if (yp) errs.push({ id: 'su-born', msg: yp });
     if (u.showErrors(form, errs)) return;
     const body: SetupSearch = { name: f.name, born: f.born };
     if (f.birthSurname) body.birthSurname = f.birthSurname;
@@ -327,7 +333,7 @@ function requestStep(n: number, box: HTMLElement, last: SetupIdentityRequest | u
     else if (/[<>]/.test(body.name + val('su-r-birthname'))) errs.push({ id: 'su-r-name', msg: 'A name cannot contain < or >.' });
     if (body.relation.length < 3) errs.push({ id: 'su-r-relation', msg: 'Say how you are related to the family: whose child you are, or who you are married to.' });
     const dob = dobRead('su-r-born');
-    if ((dob.year || dob.month) && !/^\d{4}$/.test(dob.year)) errs.push({ id: 'su-r-born', msg: dob.year ? 'Give the year you were born with four digits (for example 1950).' : 'Add the year you were born, or leave the month empty.' });
+    if ((dob.year || dob.month) && bornProblem(dob.year)) errs.push({ id: 'su-r-born', msg: dob.year ? bornProblem(dob.year) : 'Add the year you were born, or leave the month empty.' });
     if (u.showErrors(form, errs)) return;
     const more: [keyof SetupPersonRequest, string][] = [['birthSurname', val('su-r-birthname')], ['born', dob.year ? dobText(dob) : ''], ['parents', val('su-r-parents')], ['spouse', val('su-r-spouse')]];
     more.forEach(([k, x]) => { if (x) body[k] = x; });

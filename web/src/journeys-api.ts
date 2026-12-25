@@ -165,7 +165,8 @@ export interface JourneyRecord {
   grade: JourneyGrade;
   evidence: string;
   event?: string;
-  stops: { place: string; date: string; note: string }[];
+  /** a stop may carry the modern country and region of its place for the map (the API keeps them beside the name) */
+  stops: { place: string; date: string; note: string; cc?: string; rg?: string }[];
   people: { id: string; role: JourneyRole; age: string; note: string; grade?: string }[];
   src: number[];
   media: string[];

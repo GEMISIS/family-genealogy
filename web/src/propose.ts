@@ -34,6 +34,8 @@ declare module './core.ts' {
 const esc = u.esc;
 function isRecord(x: unknown): x is Record<string, unknown> { return typeof x === 'object' && x !== null && !Array.isArray(x); }
 function str(x: unknown): string { return typeof x === 'string' ? x : typeof x === 'number' ? String(x) : ''; }
+/* a place of a proposal: the name, or {place, cc, rg} */
+function placeStr(x: unknown): string { return isRecord(x) ? str(x.place) : str(x); }
 
 /** Said at every place field, and when the API refuses a place as a street address. */
 export const TOWN_ONLY = 'Town or city only. Please do not enter street addresses.';
@@ -44,13 +46,16 @@ function isMeans(s: string): s is JourneyMeans { return s === 'ship' || s === 'w
 
 /* ---------- what is sent ---------- */
 
+/** A place as a journey takes it: the name, or `{place, cc, rg}` with the modern country and region for the map
+    (placefield.ts, `placeSend`). The API keeps the codes beside the proposal (`proposed.places`, by name). */
+export type JourneyPlaceInput = string | { place: string; cc?: string; rg?: string };
 /** What a form knows of a journey; `journeyRecord` makes the written form the API checks out of it. */
 export interface JourneyFields {
   title: string;
   /** relocation for a member's own move; other for a journey read out of a source (an administrator sets the kind) */
   kind: 'relocation' | 'other';
-  from: string;
-  to: string;
+  from: JourneyPlaceInput;
+  to: JourneyPlaceInput;
   depart: string;
   arrive: string;
   /** '' when not known */
@@ -58,7 +63,7 @@ export interface JourneyFields {
   vessel: string;
   /** what happened, as the source or the traveller tells it */
   summary: string;
-  stops: { place: string; date: string }[];
+  stops: { place: JourneyPlaceInput; date: string }[];
   /** the travellers, the first one first */
   people: string[];
 }
@@ -68,7 +73,8 @@ export function journeyRecord(f: JourneyFields): JourneyRecord {
   return {
     title: f.title, kind: f.kind, from: f.from, to: f.to, depart: f.depart, arrive: f.arrive,
     means: isMeans(f.means) ? f.means : 'unknown', vessel: f.vessel, route: '', summary: f.summary, grade: 'unknown', evidence: '',
-    stops: f.stops.map((s) => ({ place: s.place, date: s.date, note: '' })),
+    /* a stop carries its codes in itself: {place, cc, rg, date, note} */
+    stops: f.stops.map((s) => (typeof s.place === 'string' ? { place: s.place, date: s.date, note: '' } : { ...s.place, date: s.date, note: '' })),
     people: f.people.map((id) => ({ id, role, age: '', note: '' })),
     src: [], media: [], places_to_visit: [], stories: [],
   };
@@ -91,7 +97,7 @@ export interface ProposalBase {
 }
 /** `fact: {type, …}` of a proposal: the written form of one structured record (docs/spec.md, the table of types). */
 export type FactDraft =
-  | { type: 'occupation'; person: string; title: string; organization?: string; place?: string; from?: string; to?: string; note?: string }
+  | { type: 'occupation'; person: string; title: string; organization?: string; place?: string; cc?: string; rg?: string; from?: string; to?: string; note?: string }
   | { type: 'name'; person: string; kind: string; full: string; from_year?: number }
   | { type: 'alternate'; subject: string; field: string; value: string; note?: string };
 
@@ -107,6 +113,12 @@ export const proposeApi = {
   withdraw: (id: string): Promise<Suggestion> =>
     api<{ suggestion: Suggestion }>('POST', '/api/suggestions/' + enc(id) + '/withdraw').then((j) => j.suggestion),
 };
+/** The country and region the API kept beside a proposed journey for one of its places (`proposed.places`, by the
+    name as written); null when it kept none. */
+export function placeHintOf(s: { proposed?: Record<string, unknown> } | null | undefined, name: string): { cc: string; rg: string } | null {
+  const all = s && s.proposed ? s.proposed.places : null, h = isRecord(all) ? all[name] : null;
+  return isRecord(h) && typeof h.cc === 'string' ? { cc: h.cc, rg: typeof h.rg === 'string' ? h.rg : '' } : null;
+}
 /** The note the API closes a withdrawn suggestion with (services/api/src/core/suggestions.ts, WITHDRAWN_NOTE). */
 export const WITHDRAWN = 'Withdrawn by its sender.';
 /** A suggestion its sender took back: it is not listed among what they sent. */
@@ -240,7 +252,7 @@ export function factDraftHtml(s: { kind?: string; proposed?: Record<string, unkn
   if (type === 'occupation') {
     rows.push(['Work', esc(str(f.title))]);
     if (str(f.organization)) rows.push(['For', esc(str(f.organization))]);
-    if (str(f.place)) rows.push(['Where', esc(str(f.place))]);
+    if (placeStr(f.place)) rows.push(['Where', esc(placeStr(f.place))]);
     if (str(f.from) || str(f.to)) rows.push(['When', esc([str(f.from) ? 'from ' + str(f.from) : '', str(f.to) ? 'until ' + str(f.to) : ''].filter(Boolean).join(' '))]);
     if (str(f.note)) rows.push(['Note', esc(str(f.note))]);
   } else if (type === 'name') {

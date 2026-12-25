@@ -2147,3 +2147,25 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .photo-note p { margin: 0; }
 .photo-note b { color: var(--ink); }
 .photo-note .btn { margin-left: 6px; min-height: 40px; }
+
+/* the date control's "How sure" (datefield.ts): the list above the parts; "Between" adds the later date in a
+   fieldset of its own; "Written another way" swaps the parts for one box */
+.dq .dq-sure { max-width: 16em; }
+.dq .dq-parts { display: grid; gap: 10px; }
+.dq .dq-and { border: 0; border-left: 3px solid var(--rule); margin: 0; padding: 2px 0 2px 12px; min-width: 0; display: grid; gap: 8px; }
+.dq .dq-and > legend { font: 600 13.5px/1.3 var(--ui); padding: 0; margin-bottom: 4px; float: left; width: 100%; }
+.dq .dq-and > legend + * { clear: both; }
+
+/* the place control (placefield.ts): country and region on one row, the town (and county) under them, then the
+   older name; everything wraps cleanly at phone width */
+.pf .pf-row { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: start; }
+.pf .pf-row > .field { flex: 1 1 12em; min-width: 0; }
+.pf .pf-row > .pf-town { flex: 2 1 14em; }
+.pf .pf-old { margin: 0; display: flex; gap: 8px; align-items: center; font: 500 14.5px/1.4 var(--ui); }
+.pf .pf-old input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--oak); }
+.pf .pf-old label { cursor: pointer; padding: 6px 0; }
+.pf .pf-then { display: grid; gap: 8px; }
+.pf select, .dq select { max-width: 100%; }
+.rowset.stop, .rowset.prop { grid-template-columns: minmax(0, 1fr); align-items: start; }
+.rowset.stop .rm, .rowset.prop .rm { justify-self: start; }
+.sg-pv:empty { display: none; }

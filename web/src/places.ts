@@ -5,6 +5,7 @@
    (web/geo/*.json). */
 import './ui.ts';
 import { store } from './store.ts';
+import { usStateName } from './place-text.ts';
 import type { LightPerson } from './types.ts';
 import type { Globe, GlobeFeature, GlobeTopology, LonLat } from './globe.ts';
 import type { Topology } from 'topojson-specification';
@@ -29,7 +30,7 @@ const US: Array<[code: string, name: string]> = [['AK', 'Alaska'], ['ME', 'Maine
 /* a state by its outline's name in the geometry ("Washington"), and its name as the site writes it: the state is
    never a bare "Washington", which could be the city */
 const US_NAME: Record<string, string> = {}, US_CODE: Record<string, string> = {};
-US.forEach((s) => { US_NAME[s[0]] = s[0] === 'WA' ? 'Washington State' : s[0] === 'DC' ? 'Washington, D.C.' : s[1]; US_CODE[s[1]] = s[0]; });
+US.forEach((s) => { US_NAME[s[0]] = usStateName(s[0]) || s[1]; US_CODE[s[1]] = s[0]; });
 const REGION_NAME: Record<string, Record<string, string>> = { GB: { ENG: 'England', SCT: 'Scotland', WLS: 'Wales', NIR: 'Northern Ireland' } };
 /* ISO 3166 numeric → alpha-2 for the world-atlas geometry (ids are numeric there) */
 const NUM: Record<string, string> = { '840': 'US', '826': 'GB', '276': 'DE', '643': 'RU', '756': 'CH', '372': 'IE', '250': 'FR', '528': 'NL', '124': 'CA', '484': 'MX', '036': 'AU', '554': 'NZ', '380': 'IT', '724': 'ES', '620': 'PT', '056': 'BE', '040': 'AT', '616': 'PL', '203': 'CZ', '752': 'SE', '578': 'NO', '208': 'DK', '246': 'FI', '804': 'UA', '348': 'HU', '352': 'IS', '442': 'LU', '703': 'SK', '705': 'SI', '191': 'HR', '642': 'RO', '100': 'BG', '300': 'GR', '792': 'TR', '376': 'IL', '710': 'ZA', '356': 'IN', '156': 'CN', '392': 'JP', '076': 'BR', '032': 'AR', '152': 'CL', '192': 'CU', '388': 'JM', '044': 'BS', '608': 'PH', '112': 'BY', '440': 'LT', '428': 'LV', '233': 'EE', '498': 'MD', '688': 'RS' };

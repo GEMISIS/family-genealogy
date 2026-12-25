@@ -12,13 +12,15 @@ import { A, addRoute, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { setupApi } from './setup-api.ts';
 import { cropControl } from './crop.ts';
-import { dateField, dateParts, dateRead, dateSet, dateText, dateWire } from './datefield.ts';
+import { dateControl, dateField, dateSureLock, dateValueCheck, dateValueSet, dateValueText, dateWire } from './datefield.ts';
+import { placeField, placeSend, placeWire } from './placefield.ts';
 import { photoHints } from './photo-hints.ts';
-import { looksLikeStreetAddress, megabytes, PICTURE_ACCEPT, PICTURE_MAX_BYTES, PICTURE_REFUSAL, pictureProblem, pictureSrc, sendPicture, storyApi, yearIn } from './story-api.ts';
+import { megabytes, PICTURE_ACCEPT, PICTURE_MAX_BYTES, PICTURE_REFUSAL, pictureProblem, pictureSrc, sendPicture, storyApi, yearIn } from './story-api.ts';
 import type { CropControl } from './crop.ts';
 import type { SetupLaterStep, SetupStatus } from './setup-api.ts';
 import type { Story, StoryEvent, StoryEventInput, StoryEventKind, StoryPicture, StoryPicturePatch, StoryStatus } from './story-api.ts';
-import { MEANS_OPTIONS, endsOf, howOf, isWithdrawn, journeyDraftOf, journeyRecord, journeyRefusal, journeyTitle, peopleList, plainIn, proposeApi, townIn } from './propose.ts';
+import { MEANS_OPTIONS, endsOf, howOf, isWithdrawn, journeyDraftOf, journeyRecord, journeyRefusal, journeyTitle, peopleList, placeHintOf, plainIn, proposeApi } from './propose.ts';
+import type { PlaceControl } from './placefield.ts';
 import type { FormError } from './ui.ts';
 import type { PersonLine, StoreError, Suggestion } from './types.ts';
 
@@ -37,7 +39,9 @@ const esc = u.esc, field = u.field, val = u.val;
 const STREET = 'Town or city only. Please do not enter street addresses.';
 const THIS_YEAR = new Date().getFullYear();
 const FIRST_YEAR = 1850;
-const YEAR_ATTRS = ' inputmode="numeric" maxlength="4" autocomplete="off"';
+const YEAR_ATTRS = ' inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off"';
+/** The dates of a member's own life: from FIRST_YEAR to this year, at most 80 characters as the story routes keep them. */
+const LIFE_DATE = { min: FIRST_YEAR, maxLen: 80 };
 /* residence is not here: places lived in have their own section */
 const KINDS: readonly (readonly [StoryEventKind, string])[] = [['birth', 'Birth'], ['baptism', 'Baptism or christening'], ['work', 'Work'], ['military', 'Military service'], ['migration', 'A move to another country'], ['marriage', 'Marriage'], ['other', 'Something else']];
 const KIND_WORD: Record<string, string> = { residence: 'Lived here', birth: 'Birth', baptism: 'Baptism', work: 'Work', military: 'Military service', migration: 'Move', marriage: 'Marriage', other: 'Other' };
@@ -97,11 +101,6 @@ function plain(id: string, what: string, max: number, errs: FormError[]): string
   const s = val(id);
   if (s.length > max) errs.push({ id, msg: what + ' can be at most ' + max + ' characters (it has ' + s.length + ').' });
   else if (/[<>]/.test(s)) errs.push({ id, msg: what + ' must be plain text: leave out < and >.' });
-  return s;
-}
-function placeIn(id: string, errs: FormError[]): string {
-  const s = plain(id, 'The place', 120, errs);
-  if (s && looksLikeStreetAddress(s)) errs.push({ id, msg: STREET });
   return s;
 }
 /* a year field: null when empty, undefined (with a message) when it is not a year the API takes */
@@ -175,11 +174,11 @@ function homesBlock(box: HTMLElement, cx: Ctx): Block {
   let editing: string | null = null, again = false;
   box.innerHTML = heading('sh-h', 'Where you have lived') + '<div id="sh-list"></div>' +
     '<form class="form story-form" id="sh-form" novalidate><h3 class="story-form-h" id="sh-title">Add a place you have lived</h3>' + u.formTop() +
-    '<div class="story-row">' + field({ id: 'sh-place', label: 'Town or city', hint: STREET, attrs: ' maxlength="120" autocomplete="off"' }) +
-    field({ id: 'sh-from', label: 'From (year)', optional: true, attrs: YEAR_ATTRS }) + field({ id: 'sh-to', label: 'To (year)', optional: true, attrs: YEAR_ATTRS }) + '</div>' +
+    placeField('sh-place', 'Where it was', { required: true }) +
+    '<div class="story-row">' + field({ id: 'sh-from', label: 'From (year)', optional: true, attrs: YEAR_ATTRS }) + field({ id: 'sh-to', label: 'To (year)', optional: true, attrs: YEAR_ATTRS }) + '</div>' +
     '<p class="hint">Leave “To” empty for where you live now.</p>' +
     '<div class="actions"><button class="btn" type="submit" id="sh-go">Add this place</button><button class="btn quiet" type="button" id="sh-cancel" hidden>Cancel</button></div></form>';
-  const list = u.el('sh-list'), form = u.el('sh-form', HTMLFormElement), go = u.el('sh-go'), cancel = u.el('sh-cancel');
+  const list = u.el('sh-list'), form = u.el('sh-form', HTMLFormElement), go = u.el('sh-go'), cancel = u.el('sh-cancel'), where = placeWire('sh-place');
   const homes = (): StoryEvent[] => cx.story.events.filter((e) => e.kind === 'residence');
 
   function draw(): void {
@@ -193,7 +192,7 @@ function homesBlock(box: HTMLElement, cx: Ctx): Block {
   function mode(e: StoryEvent | null): void {
     editing = e ? e.id : null; again = !!e && e.status === 'declined';
     u.clearErrors(form);
-    set('sh-place', e ? e.place : ''); set('sh-from', e && e.year ? String(e.year) : ''); set('sh-to', e && e.endYear ? String(e.endYear) : '');
+    where.set(e ? e.place : ''); set('sh-from', e && e.year ? String(e.year) : ''); set('sh-to', e && e.endYear ? String(e.endYear) : '');
     u.el('sh-title').textContent = again ? 'Change this place and send it again' : e ? 'Change this place' : 'Add a place you have lived';
     go.textContent = again ? 'Save and send again' : e ? 'Save the change' : 'Add this place'; cancel.hidden = !e;
     draw();
@@ -202,7 +201,7 @@ function homesBlock(box: HTMLElement, cx: Ctx): Block {
     const ed = u.hit(ev, '[data-edit]'), del = u.hit(ev, '[data-del]');
     const e = homes().find((x) => x.id === ((ed && ed.dataset.edit) || (del && del.dataset.del)));
     if (!e) return;
-    if (ed) { mode(e); focusOn('sh-place'); return; }
+    if (ed) { mode(e); focusOn(where.focusId()); return; }
     u.ask({ title: 'Delete ' + e.place + ' from where you have lived?', body: '<p>The entry is deleted from your story. This cannot be undone, but you can add it again.</p>', ok: 'Delete the entry', cancel: 'Keep it', danger: true }).then((yes) => {
       if (!yes) return;
       storyApi.removeEvent(e.id).then(() => { if (editing === e.id) mode(null); changed(cx, () => { focusOn('sh-h'); }); }, (err: StoreError) => { failed(form, err, {}); });
@@ -211,8 +210,7 @@ function homesBlock(box: HTMLElement, cx: Ctx): Block {
   cancel.addEventListener('click', () => { mode(null); focusOn('sh-h'); });
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    const errs: FormError[] = [], place = placeIn('sh-place', errs), from = yearInField('sh-from', 'The first year', errs), to = yearInField('sh-to', 'The last year', errs);
-    if (!place) errs.unshift({ id: 'sh-place', msg: 'Say where: the town or city.' });
+    const errs: FormError[] = [], place = where.check(errs, { required: true, maxLen: 120 }).text, from = yearInField('sh-from', 'The first year', errs), to = yearInField('sh-to', 'The last year', errs);
     if (typeof from === 'number' && typeof to === 'number' && to < from) errs.push({ id: 'sh-to', msg: 'The last year cannot be before the first.' });
     if (u.showErrors(form, errs) || from === undefined || to === undefined) return;
     const was = editing, resent = again, body: StoryEventInput = was ? { kind: 'residence', place, fromYear: from, toYear: to } : { kind: 'residence', place };
@@ -221,11 +219,11 @@ function homesBlock(box: HTMLElement, cx: Ctx): Block {
     u.busy(go, true, 'Saving…');
     (was ? storyApi.updateEvent(was, body) : storyApi.addEvent(body)).then(() => {
       u.busy(go, false); mode(null);
-      changed(cx, () => { if (resent) sentAgain(form); else u.okMsg(form, was ? 'Changed.' : 'Added. Add another, or go on.'); focusOn('sh-place'); });
-    }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: 'sh-place' }); });
+      changed(cx, () => { if (resent) sentAgain(form); else u.okMsg(form, was ? 'Changed.' : 'Added. Add another, or go on.'); focusOn(where.focusId()); });
+    }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: where.focusId() }); });
   });
   cx.draws.push(draw); draw();
-  return { name: 'Where you have lived', dirty: () => !!(editing || val('sh-place') || val('sh-from') || val('sh-to')), focus: () => { focusOn('sh-place'); } };
+  return { name: 'Where you have lived', dirty: () => !!(editing || where.dirty() || val('sh-from') || val('sh-to')), focus: () => { focusOn(where.focusId()); } };
 }
 
 /* ---------- moves: from one town to another ----------
@@ -240,13 +238,19 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
   const name = me ? me.name : user ? (user.givenName + ' ' + user.familyName).trim() : 'A member of the family';
   box.innerHTML = heading('sm-h', 'Moves and journeys') + '<p class="note">When you moved from one town to another, or made a journey worth remembering. An administrator adds each one to the family’s journeys, where it shows on your page and on the map.</p><div id="sm-list"><p class="note" role="status">Looking for the moves you have sent…</p></div>' +
     '<form class="form story-form" id="sm-form" novalidate><h3 class="story-form-h" id="sm-title">I moved</h3>' + u.formTop() +
-    '<div class="story-row pair">' + field({ id: 'sm-from', label: 'From (town or city)', hint: STREET, attrs: ' maxlength="240" autocomplete="off"' }) + field({ id: 'sm-to', label: 'To (town or city)', hint: STREET, attrs: ' maxlength="240" autocomplete="off"' }) + '</div>' +
-    '<div class="story-row pair">' + field({ id: 'sm-when', label: 'Date or year', optional: true, hint: 'As exactly as you know it: “3 May 2001”, “about 1998”.', attrs: ' maxlength="160" autocomplete="off"' }) + field({ id: 'sm-how', label: 'How you travelled', optional: true, options: MEANS_OPTIONS, value: '' }) + '</div>' +
+    '<p class="hint">Give where you moved from, where you moved to, or both.</p>' +
+    placeField('sm-from', 'Where you moved from') + placeField('sm-to', 'Where you moved to') +
+    dateField('sm-when', 'When you moved', false, '', { sure: true }) +
+    field({ id: 'sm-how', label: 'How you travelled', optional: true, options: MEANS_OPTIONS, value: '' }) +
     field({ id: 'sm-ship', label: 'Name of the ship', optional: true, attrs: ' maxlength="120" autocomplete="off"', cls: 'sm-ship' }) +
     '<div class="field" id="sm-who"></div>' +
     '<p class="hint">Until an administrator has added a move to the family’s journeys, you can change it or delete it here.</p>' +
     '<div class="actions"><button class="btn" type="submit" id="sm-go">Send this move</button><button class="btn quiet" type="button" id="sm-cancel" hidden>Cancel</button></div></form>';
   const list = u.el('sm-list'), form = u.el('sm-form', HTMLFormElement), go = u.el('sm-go'), cancel = u.el('sm-cancel'), how = u.el('sm-how', HTMLSelectElement), ship = form.querySelector<HTMLElement>('.sm-ship');
+  const fromAt = placeWire('sm-from'), toAt = placeWire('sm-to'), when = dateControl('sm-when');
+  dateWire('sm-when');
+  /* the date the form opened with (a move being changed): sent back unchanged, it is not judged again */
+  let whenWas = '';
   const who = peopleList(u.el('sm-who'), { id: 'sm-person', label: 'Who moved with you', optional: true, hint: 'You are counted already. Find each other person by name; you can add several.', skip: cx.story.personId, onChange: () => { who.get().forEach((x) => { met[x.id] = x; }); } });
   let sent: Suggestion[] | null = null;
   /* the move being changed: one that still waits (it is withdrawn once the new version is sent), or one that was turned down */
@@ -292,7 +296,8 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
     editing = j ? sg : null;
     u.clearErrors(form);
     const means = j && MEANS_OPTIONS.some((m) => m[0] === j.means) ? j.means : '';
-    set('sm-from', j ? j.from : ''); set('sm-to', j ? j.to : ''); set('sm-when', j ? j.depart : ''); set('sm-ship', j ? j.vessel : ''); how.value = means; byShip();
+    fromAt.set(j ? j.from : '', j && sg ? placeHintOf(sg, j.from) : null); toAt.set(j ? j.to : '', j && sg ? placeHintOf(sg, j.to) : null);
+    whenWas = j ? j.depart : ''; when.set(whenWas); set('sm-ship', j ? j.vessel : ''); how.value = means; byShip();
     who.set(j ? j.people.filter((x) => x.id !== cx.story.personId).map((x) => personOf(x.id)) : []);
     const again = !!editing && editing.status !== 'pending';
     u.el('sm-title').textContent = again ? 'Change this move and send it again' : editing ? 'Change this move' : 'I moved';
@@ -303,7 +308,7 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
     const ed = u.hit(ev, '[data-edit]'), del = u.hit(ev, '[data-del]');
     const sg = (sent || []).find((x) => x.id === ((ed && ed.dataset.edit) || (del && del.dataset.del))), j = sg ? journeyDraftOf(sg) : null;
     if (!sg || !j) return;
-    if (ed) { mode(sg); focusOn('sm-from'); return; }
+    if (ed) { mode(sg); focusOn(fromAt.focusId()); return; }
     u.ask({ title: 'Delete this move?', body: '<p>“' + esc(endsOf(j)) + '” is withdrawn: the administrators will no longer be asked to add it to the family’s journeys. This cannot be undone, but you can send it again.</p>', ok: 'Delete the move', cancel: 'Keep it', danger: true }).then((yes) => {
       if (!yes) return;
       proposeApi.withdraw(sg.id).then(() => { if (editing && editing.id === sg.id) mode(null); read(() => { focusOn('sm-h'); }); }, (e: StoreError) => {
@@ -316,12 +321,13 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
   cancel.addEventListener('click', () => { mode(null); focusOn('sm-h'); });
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    const errs: FormError[] = [], from = townIn('sm-from', 'The place', errs), to = townIn('sm-to', 'The place', errs), when = plainIn('sm-when', 'The date', 160, errs);
+    const errs: FormError[] = [], fromV = fromAt.check(errs, { what: 'where you moved from', maxLen: 240 }), toV = toAt.check(errs, { what: 'where you moved to', maxLen: 240 });
+    const date = when.check(errs, { what: 'the date', min: FIRST_YEAR, maxLen: 160, original: whenWas }), from = fromV.text, to = toV.text;
     const vessel = how.value === 'ship' ? plainIn('sm-ship', 'The ship’s name', 120, errs) : '', mates = who.get();
-    if (!from && !to) errs.unshift({ id: 'sm-from', msg: 'Say where you moved from, or where you moved to: the town or city.' });
+    if (!from && !to) errs.unshift({ id: fromAt.focusId(), msg: 'Say where you moved from, or where you moved to: the town or city.' });
     if (u.showErrors(form, errs)) return;
-    const journey = journeyRecord({ title: journeyTitle([name].concat(mates.map((x) => x.name)), from, to, ['moves', 'move']), kind: 'relocation', from, to, depart: when, arrive: '', means: how.value, vessel, summary: '', stops: [], people: [cx.story.personId].concat(mates.map((x) => x.id)) });
-    const summary = ('I moved' + (from ? ' from ' + from : '') + (to ? ' to ' + to : '') + (when ? ', ' + when : '')).slice(0, 300);
+    const journey = journeyRecord({ title: journeyTitle([name].concat(mates.map((x) => x.name)), from, to, ['moves', 'move']), kind: 'relocation', from: placeSend(fromV), to: placeSend(toV), depart: date, arrive: '', means: how.value, vessel, summary: '', stops: [], people: [cx.story.personId].concat(mates.map((x) => x.id)) });
+    const summary = ('I moved' + (from ? ' from ' + from : '') + (to ? ' to ' + to : '') + (date ? ', ' + date : '')).slice(0, 300);
     const was = editing;
     u.busy(go, true, 'Sending…');
     /* a journey needs a source like every suggestion: here it is the traveller's own word, and says so */
@@ -331,17 +337,17 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
       const old: Promise<string> = was && was.status === 'pending' ? proposeApi.withdraw(was.id).then(() => '', (e: StoreError) => (e.code === 'already_decided' ? 'An administrator had already decided the earlier version, so it stands as it was; your change was sent as a new move.' : 'Your change was sent, but the earlier version could not be withdrawn (' + (e.message || 'try again') + '). Delete it from the list above.')) : Promise.resolve('');
       return old.then((left) => {
         u.busy(go, false); mode(null);
-        read(() => { if (left) u.showErrors(form, [{ id: '', msg: left }]); else u.okMsg(form, was ? (was.status === 'pending' ? 'Changed. An administrator will add it to the family’s journeys.' : 'Sent again. It is waiting for an administrator.') : 'Sent. An administrator will add it to the family’s journeys.'); focusOn('sm-from'); });
+        read(() => { if (left) u.showErrors(form, [{ id: '', msg: left }]); else u.okMsg(form, was ? (was.status === 'pending' ? 'Changed. An administrator will add it to the family’s journeys.' : 'Sent again. It is waiting for an administrator.') : 'Sent. An administrator will add it to the family’s journeys.'); focusOn(fromAt.focusId()); });
       });
     }, (e: StoreError) => {
       u.busy(go, false);
       if (toSetup(e)) return;
       /* a companion whose branch is not open for research is named at the people field; the member's own journey needs nobody's consent */
-      u.showErrors(form, [journeyRefusal(e, { from: 'sm-from', to: 'sm-to', depart: 'sm-when', vessel: 'sm-ship', people: 'sm-person' })]);
+      u.showErrors(form, [journeyRefusal(e, { from: fromAt.focusId(), to: toAt.focusId(), depart: when.focusId(), vessel: 'sm-ship', people: 'sm-person' })]);
     });
   });
   read();
-  return { name: 'Moves and journeys', dirty: () => !!(editing || val('sm-from') || val('sm-to') || val('sm-when') || val('sm-ship') || who.get().length), focus: () => { focusOn('sm-from'); } };
+  return { name: 'Moves and journeys', dirty: () => !!(editing || fromAt.dirty() || toAt.dirty() || when.text() || val('sm-ship') || who.get().length), focus: () => { focusOn(fromAt.focusId()); } };
 }
 
 /* ---------- life events: kind, when, where, a sentence ---------- */
@@ -351,15 +357,18 @@ function eventsBlock(box: HTMLElement, cx: Ctx): Block {
   box.innerHTML = heading('se-h', 'Life events') + '<div id="se-list"></div>' +
     '<form class="form story-form" id="se-form" novalidate><h3 class="story-form-h" id="se-title">Add an event of your life</h3>' + u.formTop() +
     field({ id: 'se-kind', label: 'What kind of event', options: KINDS, value: 'work' }) +
-    '<div class="story-row">' + field({ id: 'se-when', label: 'Date or year', optional: true, hint: 'As exactly as you know it: “3 May 2001”, “about 1998”.', attrs: ' maxlength="80" autocomplete="off"' }) +
-    field({ id: 'se-to', label: 'Until (year)', optional: true, attrs: YEAR_ATTRS, cls: 'se-to' }) + '</div>' +
-    field({ id: 'se-place', label: 'Town or city', optional: true, hint: STREET, attrs: ' maxlength="120" autocomplete="off"' }) +
+    dateField('se-when', 'When it happened', false, '', { sure: true }) +
+    '<div class="story-row">' + field({ id: 'se-to', label: 'Until (year)', optional: true, attrs: YEAR_ATTRS, cls: 'se-to' }) + '</div>' +
+    placeField('se-place', 'Where it happened') +
     field({ id: 'se-text', label: 'What happened, in a sentence', textarea: true, rows: 2, hint: 'A sentence or the place is needed; both are better.', attrs: ' maxlength="600"' }) +
     '<div class="actions"><button class="btn" type="submit" id="se-go">Add this event</button><button class="btn quiet" type="button" id="se-cancel" hidden>Cancel</button></div></form>';
   const list = u.el('se-list'), form = u.el('se-form', HTMLFormElement), go = u.el('se-go'), cancel = u.el('se-cancel'), kind = u.el('se-kind', HTMLSelectElement);
-  const until = form.querySelector<HTMLElement>('.se-to');
+  const until = form.querySelector<HTMLElement>('.se-to'), when = dateControl('se-when'), where = placeWire('se-place');
+  dateWire('se-when');
+  let whenWas = '';
   const events = (): StoryEvent[] => cx.story.events.filter((e) => e.kind !== 'residence');
-  function lasts(): void { if (until) until.hidden = !LASTS[kind.value]; }
+  /* a member's own birth is their birthday: exact, with no "How sure" */
+  function lasts(): void { if (until) until.hidden = !LASTS[kind.value]; dateSureLock('se-when', kind.value === 'birth'); }
 
   function draw(): void {
     if (!box.isConnected) return;
@@ -376,8 +385,8 @@ function eventsBlock(box: HTMLElement, cx: Ctx): Block {
     editing = e ? e.id : null; again = !!e && e.status === 'declined';
     u.clearErrors(form);
     if (e) kind.value = KINDS.some((k) => k[0] === e.kind) ? e.kind : 'other';
-    set('se-when', e ? e.date || (e.year ? String(e.year) : '') : ''); set('se-to', e && e.endYear ? String(e.endYear) : '');
-    set('se-place', e ? e.place : ''); set('se-text', e ? e.text : '');
+    whenWas = e ? e.date || (e.year ? String(e.year) : '') : ''; when.set(whenWas); set('se-to', e && e.endYear ? String(e.endYear) : '');
+    where.set(e ? e.place : ''); set('se-text', e ? e.text : '');
     u.el('se-title').textContent = again ? 'Change this event and send it again' : e ? 'Change this event' : 'Add an event of your life';
     go.textContent = again ? 'Save and send again' : e ? 'Save the change' : 'Add this event'; cancel.hidden = !e;
     lasts(); draw();
@@ -396,22 +405,22 @@ function eventsBlock(box: HTMLElement, cx: Ctx): Block {
   cancel.addEventListener('click', () => { mode(null); focusOn('se-h'); });
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    const errs: FormError[] = [], k = KINDS.find((x) => x[0] === kind.value), when = plain('se-when', 'The date', 80, errs), place = placeIn('se-place', errs), text = plain('se-text', 'The sentence', 600, errs);
-    const to = LASTS[kind.value] ? yearInField('se-to', 'The last year', errs) : null, first = yearIn(when);
+    const errs: FormError[] = [], k = KINDS.find((x) => x[0] === kind.value), date = when.check(errs, { ...LIFE_DATE, what: 'the date', original: whenWas }), place = where.check(errs, { maxLen: 120 }).text, text = plain('se-text', 'The sentence', 600, errs);
+    const to = LASTS[kind.value] ? yearInField('se-to', 'The last year', errs) : null, first = yearIn(date);
     if (!text && !place) errs.push({ id: 'se-text', msg: 'Say what happened in a sentence, or give the place.' });
     if (typeof to === 'number' && first !== null && to < first) errs.push({ id: 'se-to', msg: 'The last year cannot be before the first.' });
     if (u.showErrors(form, errs) || to === undefined || !k) return;
     /* a change says every field, so that one emptied here is emptied there; a new entry leaves out what is empty */
-    const was = editing, resent = again, body: StoryEventInput = was ? { kind: k[0], date: when || null, toYear: to, place: place || null, text: text || null } : { kind: k[0] };
-    if (!was) { if (when) body.date = when; if (to !== null) body.toYear = to; if (place) body.place = place; if (text) body.text = text; }
+    const was = editing, resent = again, body: StoryEventInput = was ? { kind: k[0], date: date || null, toYear: to, place: place || null, text: text || null } : { kind: k[0] };
+    if (!was) { if (date) body.date = date; if (to !== null) body.toYear = to; if (place) body.place = place; if (text) body.text = text; }
     u.busy(go, true, 'Saving…');
     (was ? storyApi.updateEvent(was, body) : storyApi.addEvent(body)).then(() => {
       u.busy(go, false); mode(null);
       changed(cx, () => { if (resent) sentAgain(form); else u.okMsg(form, was ? 'Changed.' : 'Added. Add another, or go on.'); kind.focus(); });
-    }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: 'se-place' }); });
+    }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: where.focusId() }); });
   });
   lasts(); cx.draws.push(draw); draw();
-  return { name: 'Life events', dirty: () => !!(editing || val('se-when') || val('se-to') || val('se-place') || val('se-text')), focus: () => { kind.focus(); } };
+  return { name: 'Life events', dirty: () => !!(editing || when.text() || val('se-to') || where.dirty() || val('se-text')), focus: () => { kind.focus(); } };
 }
 
 /* ---------- pictures: the fields beside the file (when, where, who, a caption) ---------- */
@@ -421,26 +430,17 @@ interface Meta {
   read(isNew: boolean): { body: StoryPicturePatch; errs: FormError[] };
   dirty(): boolean;
   reset(): void;
+  /** where it was taken: the control, for what the photo says (photo-hints.ts) and for the API's refusals */
+  place: PlaceControl;
 }
-/* The date a picture was taken, from its control: '' when empty. The year must hold a year from the first
-   photograph to now ("about 1998" is fine); a date kept from before the control existed is let through unchanged. */
-function whenIn(id: string, was: string, errs: FormError[]): string {
-  const d = dateRead(id), s = dateText(d).trim();
-  if (!s) return '';
-  if (s === was) return s;
-  const y = /(^|\D)(\d{4})(\D|$)/.exec(d.year), n = y ? Number(y[2]) : 0;
-  if (!d.year) errs.push({ id, msg: 'Add the year it was taken, or leave the month empty.' });
-  else if (s.length > 80) errs.push({ id, msg: 'The date can be at most 80 characters.' });
-  else if (/[<>]/.test(s)) errs.push({ id, msg: 'The date must be plain text: leave out < and >.' });
-  else if (!y || n < 1826 || n > THIS_YEAR) errs.push({ id, msg: 'Give the year it was taken with four digits, from 1826 to ' + THIS_YEAR + ' (“about 1998” is fine).' });
-  return s;
-}
+/* A picture's date: from the first photograph to now ("about 1998" is "About" and 1998). */
+const PICTURE_DATE = { what: 'the date it was taken', min: 1826, maxLen: 80 };
 /* `more`: who is in it and a caption as well (a profile picture has only when and where) */
 function metaHtml(p: string, pic: StoryPicture | null, more: boolean): string {
   /* the date as the setup's date of birth asks it (datefield.ts), with a year that may be a guess; under each, what the photo said (photo-hints.ts) */
-  return dateField(p + '-when', 'When it was taken', false, pic ? pic.takenDate : '', { loose: true, hint: 'The year is enough (“about 1998” is fine). Add the month and the day if you know them.' }) +
+  return dateField(p + '-when', 'When it was taken', false, pic ? pic.takenDate : '', { sure: true, hint: 'The year is enough; choose “About” if it is a guess. Add the month and the day if you know them.' }) +
     '<div class="photo-note" id="' + p + '-when-note" aria-live="polite"></div>' +
-    field({ id: p + '-place', label: 'Where it was taken', optional: true, hint: STREET, value: pic ? pic.place : '', attrs: ' maxlength="120" autocomplete="off"' }) +
+    placeField(p + '-place', 'Where it was taken', { value: pic ? pic.place : '' }) +
     '<div class="photo-note" id="' + p + '-place-note" aria-live="polite"></div>' +
     (more ? '<div class="field"><div id="' + p + '-who"></div><ul class="story-people" id="' + p + '-people" aria-label="The other people in this picture"></ul></div>' +
       field({ id: p + '-cap', label: 'Caption', optional: true, textarea: true, rows: 2, hint: 'What the picture shows, in a sentence or two.', value: pic ? pic.caption : '', attrs: ' maxlength="400"' }) : '');
@@ -448,7 +448,7 @@ function metaHtml(p: string, pic: StoryPicture | null, more: boolean): string {
 function metaWire(p: string, cx: Ctx, pic: StoryPicture | null, more: boolean): Meta {
   /* the member is always in their own picture: the API adds them, so they are not listed */
   let chosen: PersonLine[] = pic ? pic.people.filter((id) => id !== cx.story.personId).map(personOf) : [], touched = false;
-  const people = more ? u.el(p + '-people') : null, was = dateText(dateParts(pic ? pic.takenDate : ''));
+  const people = more ? u.el(p + '-people') : null, was = pic ? pic.takenDate : '', where = placeWire(p + '-place');
   dateWire(p + '-when');
   function drawPeople(): void {
     if (!people) return;
@@ -470,14 +470,15 @@ function metaWire(p: string, cx: Ctx, pic: StoryPicture | null, more: boolean): 
   }
   return {
     read: (isNew) => {
-      const errs: FormError[] = [], when = whenIn(p + '-when', was, errs), place = placeIn(p + '-place', errs), cap = more ? plain(p + '-cap', 'The caption', 400, errs) : '';
+      const errs: FormError[] = [], when = dateValueCheck(p + '-when', errs, { ...PICTURE_DATE, original: was }), place = where.check(errs, { maxLen: 120 }).text, cap = more ? plain(p + '-cap', 'The caption', 400, errs) : '';
       const body: StoryPicturePatch = {};
       if (isNew) { if (when) body.takenDate = when; if (place) body.place = place; if (cap) body.caption = cap; if (chosen.length) body.people = chosen.map((c) => c.id); }
       else { body.takenDate = when || null; body.place = place || null; if (more) { body.caption = cap || null; body.people = chosen.map((c) => c.id); } }
       return { body, errs };
     },
-    dirty: () => !!(touched || dateText(dateRead(p + '-when')) !== was || val(p + '-place') !== (pic ? pic.place : '') || (more && val(p + '-cap') !== (pic ? pic.caption : ''))),
-    reset: () => { dateSet(p + '-when', { year: '', month: 0, day: 0 }); set(p + '-place', ''); if (more) set(p + '-cap', ''); chosen = []; touched = false; drawPeople(); },
+    dirty: () => !!(touched || dateValueText(p + '-when') !== was || where.dirty() || (more && val(p + '-cap') !== (pic ? pic.caption : ''))),
+    reset: () => { dateValueSet(p + '-when', ''); where.set(''); if (more) set(p + '-cap', ''); chosen = []; touched = false; drawPeople(); },
+    place: where,
   };
 }
 
@@ -512,7 +513,7 @@ function pictureForm(box: HTMLElement, cx: Ctx, o: PictureFormOptions): Block {
     '<div class="actions"><button class="btn" type="submit" id="' + p + '-go">' + esc(o.submit) + '</button>' + (o.extra || '') + (o.cancel ? '<button class="btn quiet" type="button" id="' + p + '-cancel">Cancel</button>' : '') + '</div></form>';
   const form = u.el(p + '-form', HTMLFormElement), input = u.el(p + '-file', HTMLInputElement), view = u.el(p + '-view'), go = u.el(p + '-go');
   const prog = u.el(p + '-prog'), bar = u.el(p + '-bar', HTMLProgressElement), pct = u.el(p + '-pct');
-  const meta = metaWire(p, cx, null, !o.profile), hints = photoHints({ when: p + '-when', whenNote: p + '-when-note', place: p + '-place', placeNote: p + '-place-note' });
+  const meta = metaWire(p, cx, null, !o.profile), hints = photoHints({ when: p + '-when', whenNote: p + '-when-note', place: meta.place, placeBox: p + '-place-box', placeNote: p + '-place-note' });
   let file: File | null = null, url = '', crop: CropControl | null = null, sent: { file: File; id: string } | null = null, sending = false;
 
   function drop(): void {
@@ -570,7 +571,7 @@ function pictureForm(box: HTMLElement, cx: Ctx, o: PictureFormOptions): Block {
       sending = false; u.busy(go, false); prog.hidden = true;
       /* the API has deleted an upload it could not read: the file has to be chosen again */
       if (e.code === 'not_an_image' || e.code === 'invalid_upload' || e.code === 'too_large') { drop(); input.value = ''; }
-      failed(form, e, { place: p + '-place', file: p + '-file', people: p + '-person' });
+      failed(form, e, { place: meta.place.focusId(), file: p + '-file', people: p + '-person' });
     });
   });
   return { name: o.title || 'The picture', dirty: () => !!file || meta.dirty(), focus: () => { input.focus(); } };
@@ -610,9 +611,9 @@ function detailsEditor(box: HTMLElement, cx: Ctx, pic: StoryPicture, o: { p: str
     const m = meta.read(false);
     if (u.showErrors(form, m.errs)) return;
     u.busy(go, true, 'Saving…');
-    storyApi.updatePicture(pic.id, m.body).then(() => { changed(cx, o.done, true); }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: p + '-place', people: p + '-person' }); });
+    storyApi.updatePicture(pic.id, m.body).then(() => { changed(cx, o.done, true); }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: meta.place.focusId(), people: p + '-person' }); });
   });
-  focusOn(p + '-when');
+  focusOn(dateControl(p + '-when').focusId());
 }
 
 function takenLine(pic: StoryPicture): string {

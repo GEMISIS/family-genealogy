@@ -8,13 +8,14 @@
 import './ui.ts';
 import { u } from './core.ts';
 import { readPhotoFacts } from './exif.ts';
-import { dateRead, dateSet, dateText } from './datefield.ts';
+import { dateText, dateValueSet, dateValueText } from './datefield.ts';
 import { placeSaid } from './places.ts';
 import { looksLikeStreetAddress } from './story-api.ts';
 import { timesApi } from './times-api.ts';
 import { journeysApi } from './journeys-api.ts';
 import type { JourneyPlace } from './journeys-api.ts';
 import type { DateParts } from './datefield.ts';
+import type { PlaceControl } from './placefield.ts';
 
 const esc = u.esc;
 /** How far from a known place a picture may have been taken and still be offered that place. */
@@ -61,8 +62,9 @@ export function nearestPlace(lat: number, lon: number): Promise<string | null> {
   }, () => null);
 }
 
-/** The ids of a picture form's parts: the date control (its year input), the place input, and the two live notes. */
-export interface HintIds { when: string; whenNote: string; place: string; placeNote: string }
+/** A picture form's parts: the date control (the id of its year input), the place control (and the id of its
+    fieldset, `<id>-box`), and the ids of the two live notes. */
+export interface HintIds { when: string; whenNote: string; place: PlaceControl; placeBox: string; placeNote: string }
 export interface PhotoHints {
   /** A file was chosen: read it, and fill in or offer what it says. `still()` says whether it is still the one chosen. */
   chosen(file: File, still: () => boolean): void;
@@ -75,25 +77,29 @@ function whenNote(d: DateParts): string {
 }
 
 export function photoHints(ids: HintIds): PhotoHints {
-  const wNote = u.el(ids.whenNote), pNote = u.el(ids.placeNote), placeIn = u.el(ids.place, HTMLInputElement);
+  const wNote = u.el(ids.whenNote), pNote = u.el(ids.placeNote), place = ids.place, placeBox = u.el(ids.placeBox);
+  const typedPlace = (): string => place.read().text;
   /* what this module put in, so a later picture may replace it while the person has not changed it */
   let filledWhen = '', filledPlace = '';
   /* the notes are live regions that are always there (one that is hidden is not reliably announced): empty is silent */
   const say = (box: HTMLElement, html: string): void => { box.innerHTML = html; };
   /* once the person changes a value, the note about it is no longer true */
-  const whenEdited = (): void => { if (filledWhen && dateText(dateRead(ids.when)) !== filledWhen) { filledWhen = ''; say(wNote, ''); } };
-  [ids.when, ids.when + '-m', ids.when + '-d'].forEach((id) => { u.el(id).addEventListener('input', whenEdited); u.el(id).addEventListener('change', whenEdited); });
-  placeIn.addEventListener('input', () => {
-    if (filledPlace && placeIn.value.trim() !== filledPlace) { filledPlace = ''; say(pNote, ''); }
-    else if (!filledPlace && placeIn.value.trim()) say(pNote, '');
-  });
+  const whenEdited = (): void => { if (filledWhen && dateValueText(ids.when) !== filledWhen) { filledWhen = ''; say(wNote, ''); } };
+  const whenBox = u.$(ids.when + '-box') || u.el(ids.when);
+  whenBox.addEventListener('input', whenEdited); whenBox.addEventListener('change', whenEdited);
+  const placeEdited = (): void => {
+    const now = typedPlace();
+    if (filledPlace && now !== filledPlace) { filledPlace = ''; say(pNote, ''); }
+    else if (!filledPlace && now && pNote.querySelector('[data-use]')) say(pNote, '');
+  };
+  placeBox.addEventListener('input', placeEdited); placeBox.addEventListener('change', placeEdited);
   pNote.addEventListener('click', (ev) => {
     const b = u.hit(ev, '[data-use]');
     if (!b) return;
     const name = b.dataset.use || '';
-    placeIn.value = name; filledPlace = name;
+    place.set(name); filledPlace = place.read().text;
     say(pNote, '<p>' + esc(FILLED) + '</p>');
-    placeIn.focus();
+    u.el(place.focusId()).focus();
   });
 
   return {
@@ -102,17 +108,17 @@ export function photoHints(ids: HintIds): PhotoHints {
       if (pNote.querySelector('[data-use]')) say(pNote, '');
       readPhotoFacts(file).then((facts) => {
         if (!still()) return;
-        const t = facts.taken, now = dateText(dateRead(ids.when));
+        const t = facts.taken, now = dateValueText(ids.when);
         if (t && (!now || now === filledWhen)) {
           const d: DateParts = { year: String(t.year), month: t.month || 0, day: t.month && t.day ? t.day : 0 };
-          dateSet(ids.when, d); filledWhen = dateText(d);
+          dateValueSet(ids.when, dateText(d)); filledWhen = dateValueText(ids.when);
           say(wNote, whenNote(d));
         }
-        const at = facts.place, typed = placeIn.value.trim();
+        const at = facts.place, typed = typedPlace();
         if (!at || (typed && typed !== filledPlace)) return;
         nearestPlace(at.lat, at.lon).then((name) => {
           if (!still() || !name) return;
-          const typedNow = placeIn.value.trim();
+          const typedNow = typedPlace();
           if (typedNow && typedNow !== filledPlace) return;
           if (typedNow === name) return;
           say(pNote, '<p>Taken near <b>' + esc(name) + '</b>? <button type="button" class="btn quiet small" data-use="' + esc(name) + '">Use this<span class="sr">: ' + esc(name) + '</span></button></p>');

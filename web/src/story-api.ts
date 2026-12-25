@@ -151,10 +151,9 @@ export function pictureProblem(file: File): string {
   return '';
 }
 
-/** A place that reads like a street address (the test of services/api/src/core/story.ts, `looksLikeStreetAddress`). */
-export function looksLikeStreetAddress(place: string): boolean {
-  return /^\s*\d+[a-z]?[\s,]+\S/i.test(place) || /\b\d+\s+(\S+\s+){0,3}(street|st\.?|road|rd\.?|avenue|ave\.?|lane|ln\.?|drive|dr\.?|court|ct\.?|boulevard|blvd\.?|terrace|close|crescent|strasse|straße|rue|via)\b/i.test(place) || /\b(apt\.?|apartment|unit|flat|suite|p\.?\s?o\.?\s?box)\s*#?\s*\d+/i.test(place);
-}
+/* A place that reads like a street address (the test of services/api/src/core/story.ts, `looksLikeStreetAddress`):
+   kept with the other rules for places, in place-text.ts */
+export { looksLikeStreetAddress } from './place-text.ts';
 
 /* the year read out of a date as written (year.ts; the API's is services/api/src/db/records.ts, `yearIn`) */
 export { yearIn };
