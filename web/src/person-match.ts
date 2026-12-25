@@ -1,0 +1,113 @@
+/* Telling people apart by name, without the page: what the "who is it?" dialog (personfield.ts) shows while
+   a name is typed for someone who is not in the tree yet, and the words for someone proposed.
+
+   Nothing here decides who anybody is. It lists entries of the people index that have the same first name and
+   the same surname as the name typed (case, accents and spacing do not count), so the person typing can say
+   "that is them" themselves; and the server's namesake check (`409 namesake_exists`) compares whole names the
+   same way. No face, picture or likeness is ever compared. */
+
+/** The relations the API accepts for someone new (`newPerson.relative.relation`): what THEY are to the relative. */
+export type NewPersonRelation = 'parent' | 'child' | 'spouse' | 'sibling' | 'other';
+
+/** Someone not in the tree yet, as the API takes it (`newPerson` of a tag request, `person` of a decision). */
+export interface NewPersonProposal {
+  /** 2 to 120 characters of plain text */
+  name: string;
+  /** date text as the forms write it: "about 1920", "1924", "14 March 1924" */
+  born?: string;
+  died?: string;
+  sex?: 'M' | 'F' | 'U';
+  /** only when the person says they are alive (never with `died`) */
+  living?: true;
+  relative?: { relativeId: string; relation: NewPersonRelation };
+  /** how the person knows, at most 300 characters */
+  note?: string;
+}
+
+/** What they are to the relative, as the form's list and the review card say it ("<new> is … <relative>"). */
+export const RELATION_WORDS: readonly (readonly [NewPersonRelation, string])[] = [
+  ['parent', 'a parent of'],
+  ['child', 'a child of'],
+  ['spouse', 'the husband, wife or partner of'],
+  ['sibling', 'a brother or sister of'],
+  ['other', 'related in another way to'],
+];
+export function relationWords(r: NewPersonRelation): string { const hit = RELATION_WORDS.find((x) => x[0] === r); return hit ? hit[1] : 'related to'; }
+
+const SPECIAL: Record<string, string> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', đ: 'd', ð: 'd', þ: 'th', ł: 'l', ı: 'i' };
+/** Lower case, accents and special letters folded, a nickname in quotes or brackets dropped, one space between words. */
+export function foldName(s: string): string {
+  return String(s || '')
+    .replace(/[“"(][^”")]*[”")]/g, ' ')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[ßæœøđðþłı]/g, (c) => SPECIAL[c] || c)
+    .replace(/[^a-z0-9' -]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+/** The words of a name, folded (titles such as "Dr." and "Rev." left out). */
+export function nameWords(s: string): string[] {
+  return foldName(s).split(' ').filter((w) => w && !/^(dr|rev|capt|judge|gov|mr|mrs|miss|ms|sir|jr|sr)$/.test(w.replace(/\.$/, '')));
+}
+
+/** The least a person needs to be matched and shown. */
+export interface MatchPerson {
+  id: string;
+  name: string;
+  aka?: readonly string[];
+}
+export interface NameMatch<P extends MatchPerson> {
+  person: P;
+  /** the whole name is the same (what the server's namesake check counts) */
+  whole: boolean;
+}
+/**
+ * Entries whose first name and surname are those of `typed` (any of their names), whole names first, then in
+ * the index's order; at most `limit`. A name of one word matches nobody: a first name alone says too little.
+ */
+export function sameName<P extends MatchPerson>(typed: string, people: readonly P[], limit = 5): NameMatch<P>[] {
+  const t = nameWords(typed);
+  if (t.length < 2) return [];
+  const whole = t.join(' '), first = t[0], last = t[t.length - 1], out: NameMatch<P>[] = [];
+  for (const p of people) {
+    const names = [p.name].concat(p.aka ? p.aka.slice() : []).map(nameWords).filter((w) => w.length > 1);
+    if (!names.length) continue;
+    const isWhole = names.some((w) => w.join(' ') === whole);
+    if (isWhole || names.some((w) => w[0] === first && w[w.length - 1] === last)) out.push({ person: p, whole: isWhole });
+  }
+  return out.sort((a, b) => Number(b.whole) - Number(a.whole)).slice(0, limit);
+}
+
+/** "child of Abel Rowan and Ada Rowan", "child of Abel Rowan", '' with no parents on record. */
+export function childOf(parentNames: readonly string[]): string {
+  const n = parentNames.filter(Boolean);
+  return n.length ? 'child of ' + (n.length === 1 ? n[0] : n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1]) : '';
+}
+
+/** A year out of date text ("about 1920" → "1920"), '' when there is none. */
+function yearIn(s: string | undefined): string { const m = /\b(\d{3,4})\b/.exec(String(s || '')); return m ? m[1] : ''; }
+/** The lifespan of someone proposed, for a line under their name: "about 1920 – 1988", "born 1961, living", "1890 – ?". */
+export function proposedYears(p: Pick<NewPersonProposal, 'born' | 'died' | 'living'>): string {
+  const b = String(p.born || '').trim(), d = String(p.died || '').trim();
+  if (p.living) return b ? 'born ' + b + ', living' : 'living';
+  if (b && d) return b + ' – ' + d;
+  if (b) return 'born ' + b;
+  if (d) return 'died ' + d;
+  return '';
+}
+/** The year a proposal gives for a birth, '' when none: the namesake list says which entries share it. */
+export function proposedBirthYear(p: Pick<NewPersonProposal, 'born'>): string { return yearIn(p.born); }
+
+/** Why a proposal cannot be sent as it stands ('' when it can): the API's own bounds, said in plain words. */
+export function proposalProblem(p: NewPersonProposal): { field: 'name' | 'note' | 'died' | 'relative'; msg: string } | null {
+  const name = String(p.name || '').trim();
+  if (name.length < 2) return { field: 'name', msg: 'Write their name: at least two letters.' };
+  if (name.length > 120) return { field: 'name', msg: 'The name can be at most 120 characters.' };
+  if (/[<>]/.test(name)) return { field: 'name', msg: 'The name cannot contain < or >.' };
+  if (p.living && p.died) return { field: 'died', msg: 'Someone still living has no date of death.' };
+  if (p.note && p.note.length > 300) return { field: 'note', msg: 'Say how you know in at most 300 characters (it has ' + p.note.length + ').' };
+  if (p.note && /[<>]/.test(p.note)) return { field: 'note', msg: 'The note cannot contain < or >.' };
+  return null;
+}

@@ -1,0 +1,456 @@
+/* "Who is it?": one dialog for choosing a person, whether they are in the tree already or not yet.
+
+   Used by the photo viewer (naming a face, "This is someone else") and made to be used by the profile page's
+   "add a parent / partner / child": nothing in it is about pictures. The caller gives the title, the words of
+   the confirming button, an optional picture or sentence at the top (`lead`), and, for a relative being added,
+   who they are to whom (`relative`).
+
+   - Search: the people already in the tree, by name (`personPicker`, the app's picker with the parents' names
+     on each line, so two people of the same name can be told apart).
+   - "They are not in the tree yet" opens, in the same place, a short form and nothing else: their name
+     (required), sex (not recorded unless said), born and died with the shared date control and its "How sure"
+     (datefield.ts), "Still living" (which hides Died), and, optionally, how they are related to someone in the
+     tree and how the person knows. While the name is typed, entries of the people index with the same first
+     name and surname are offered ("Already in the tree? … Use this person"): choosing one is choosing them.
+   - It answers `{personId}` for someone in the tree, `{newPerson}` for someone new (with `allowDuplicate: true`
+     only after the person said, in the namesake step, that it is someone else of the same name), or null.
+   - With `send`, the dialog stays open while the caller sends the choice: an error is shown in the dialog,
+     and an answer of `{namesakes: [ids]}` (the API's `409 namesake_exists`) turns it to the namesake step:
+     each candidate with "Use this person", and "No, this is someone else of the same name".
+   - A real <dialog> opened with showModal: the focus goes in and comes back to the opener; Escape and the
+     phone's Back close it (opening adds a step to the history at the same address, closing takes it away);
+     the page under it does not scroll; on a phone it is a full-height sheet that follows the on-screen keyboard.
+
+   Names are only ever given by people: nothing here proposes or matches anyone from a picture. */
+import './ui.ts';
+import { st, u } from './core.ts';
+import { nav } from './nav.ts';
+import { store } from './store.ts';
+import { dateControl, dateField, dateWire } from './datefield.ts';
+import { RELATION_WORDS, childOf, proposalProblem, proposedYears, relationWords, sameName } from './person-match.ts';
+import type { NewPersonProposal, NewPersonRelation } from './person-match.ts';
+import type { FormError, Picker, PickerOptions } from './ui.ts';
+import type { LightPerson, PersonLine, StoreError } from './types.ts';
+
+export type { NewPersonProposal, NewPersonRelation };
+export { proposedYears, relationWords };
+
+/** What the dialog answers: someone in the tree, or someone new. */
+export type PersonChoice = { personId: string } | { newPerson: NewPersonProposal; allowDuplicate?: true };
+/** What a caller's `send` answers: done (the dialog closes), a problem to show, or the namesakes the API found. */
+export type SendResult = true | { error: string } | { namesakes: string[] };
+
+export interface PersonDialogOptions {
+  /** the dialog's heading ("Who is this?", "Add a parent") */
+  title: string;
+  /** the confirming button; a function gets the name chosen or typed ('' while there is none) */
+  confirm: string | ((name: string) => string);
+  /** the confirming button for someone new (default: `confirm`) */
+  confirmNew?: string | ((name: string) => string);
+  /** the button that leaves without choosing (default "Cancel") */
+  cancel?: string;
+  /** HTML at the top: a picture, a sentence of what is being done */
+  lead?: string;
+  /** offered before any typing (people named nearby, recent choices) */
+  quick?: { label: string; ids: string[] };
+  /** people who cannot be the answer (the person a box names now) */
+  exclude?: string[];
+  /** a relative being added: who they are to whom; `fixed` shows it as words instead of a choice */
+  relative?: { relativeId: string; relation: NewPersonRelation; fixed?: boolean };
+  /** what to open with (a request tried again): a person chosen, or the form filled in */
+  start?: PersonChoice | null;
+  /** open at the namesake step: the proposal, and the entries of the same name (ids) */
+  namesakes?: { proposal: NewPersonProposal; candidates: string[] };
+  /** HTML under the person (another field the caller reads in `send`, while the dialog is still open) */
+  extra?: string;
+  /** plain words above the buttons (what happens next) */
+  note?: string;
+  /** someone new may be named (default true) */
+  allowNew?: boolean;
+  /** sends the choice while the dialog stays open (see above) */
+  send?: (c: PersonChoice) => Promise<SendResult>;
+  /** where the focus goes back to (default: what had it) */
+  opener?: HTMLElement | null;
+}
+
+const esc = u.esc;
+const SEX: [string, string][] = [['', 'Not recorded'], ['F', 'Female'], ['M', 'Male']];
+
+/* ================= the picker with the parents' names ================= */
+/** The parents' names of someone in the index ("child of …"), '' when none is on record. */
+export function parentsLine(p: { parents?: string[] } | null | undefined): string {
+  const ids = p && Array.isArray(p.parents) ? p.parents : [];
+  return childOf(ids.map((id) => (st.P[id] ? st.P[id].name : '')).filter(Boolean));
+}
+function lineOf(p: PersonLine): string {
+  const full = st.P[p.id];
+  return [u.when(full || p) || '', u.relOf(p)].filter(Boolean).join(' · ');
+}
+function personRow(p: PersonLine): string {
+  const kin = parentsLine(st.P[p.id]), line = lineOf(p);
+  return u.avatar(st.P[p.id] || p) + '<span class="chip-t"><span class="chip-n">' + esc(p.name) + '</span>' + (line ? '<span class="chip-y">' + esc(line) + '</span>' : '') + (kin ? '<span class="chip-y pd-kin">' + esc(kin) + '</span>' : '') + '</span>';
+}
+export interface PersonPickerOptions extends PickerOptions {
+  /** people left out of the matches */
+  exclude?: string[];
+  /** with each search: the words typed and how many matched (the dialog offers "not in the tree yet" on none) */
+  onSearch?: (q: string, n: number) => void;
+  /** HTML put at the end of the "nobody by that name" line */
+  noneExtra?: string;
+}
+/**
+ * The person search of `u.picker` (same markup, keys and interface), each match with its years, what they are to
+ * the starting person and their parents' names. ui.ts is shared by every page, so this lives beside the dialog;
+ * `u.picker` can take the parents' line from here when its own callers want it.
+ */
+export function personPicker(box: HTMLElement, o: PersonPickerOptions): Picker {
+  const id = o.id, listId = id + '-list', skip = new Set(o.exclude || []);
+  let sel: PersonLine | null = o.value || null, hits: LightPerson[] = [], cur = -1, seq = 0;
+  box.innerHTML = '<label for="' + id + '">' + esc(o.label) + (o.optional ? ' <span class="opt">(optional)</span>' : '') + '</label>' + (o.hint ? '<p class="hint" id="' + id + '-hint">' + esc(o.hint) + '</p>' : '') +
+    '<div class="picker"><div class="picked" id="' + id + '-picked" hidden></div>' +
+    '<input id="' + id + '" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="' + listId + '" aria-describedby="' + (o.hint ? id + '-hint ' : '') + id + '-err" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="search" placeholder="' + esc(o.placeholder || 'Type a name') + '">' +
+    '<div class="find-results" id="' + listId + '" role="listbox" aria-label="Matching people" hidden></div></div><p class="field-err" id="' + id + '-err" hidden></p>';
+  const input = u.el(id, HTMLInputElement), list = u.el(listId), picked = u.el(id + '-picked');
+  function close(): void { list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); }
+  function drawPicked(): void {
+    if (sel) {
+      picked.innerHTML = '<span class="chip pd-chip ' + u.sideClass(sel) + '">' + personRow(sel) + '</span><button type="button" class="btn quiet small" id="' + id + '-clear">Choose someone else</button>';
+      picked.hidden = false; input.hidden = true;
+      u.el(id + '-clear').addEventListener('click', () => { set(null); input.focus(); });
+    } else { picked.hidden = true; picked.innerHTML = ''; input.hidden = false; }
+  }
+  function set(p: PersonLine | null, quiet?: boolean): void { sel = p; input.value = ''; close(); drawPicked(); if (!quiet && o.onChange) o.onChange(p); }
+  function mark(): void { list.querySelectorAll('[role=option]').forEach((n, i) => { n.classList.toggle('on', i === cur); n.setAttribute('aria-selected', String(i === cur)); }); if (cur >= 0) input.setAttribute('aria-activedescendant', listId + '-' + cur); }
+  const run = u.debounce(() => {
+    const q = input.value.trim(), n = ++seq;
+    if (!q) { close(); if (o.onSearch) o.onSearch('', 0); return; }
+    store.search({ q, limit: 10, order: 'gen' }).then((r) => {
+      if (n !== seq) return;
+      hits = r.people.filter((p) => !skip.has(p.id)).slice(0, 8); cur = hits.length ? 0 : -1;
+      list.innerHTML = hits.length ? hits.map((p, i) => '<div role="option" id="' + listId + '-' + i + '" class="opt-row pd-row ' + u.sideClass(p) + '" data-i="' + i + '">' + personRow(p) + '</div>').join('')
+        : '<div class="none">Nobody called “' + esc(q) + '” in the tree.' + (o.noneExtra || '') + '</div>';
+      list.hidden = false; input.setAttribute('aria-expanded', 'true'); mark();
+      if (o.onSearch) o.onSearch(q, hits.length);
+    }, (e: StoreError) => { if (n === seq) { list.innerHTML = '<div class="none">' + esc(e.message) + '</div>'; list.hidden = false; } });
+  }, 200);
+  input.addEventListener('input', run);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { if (!list.hidden) { e.preventDefault(); e.stopPropagation(); close(); } }
+    else if (e.key === 'Enter') { e.preventDefault(); if (!list.hidden && hits[cur]) set(hits[cur]); }
+    else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hits.length) { e.preventDefault(); cur = (cur + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length; mark(); }
+  });
+  input.addEventListener('blur', () => { setTimeout(() => { if (!list.contains(document.activeElement)) close(); }, 150); });
+  list.addEventListener('mousedown', (e) => { if (!u.hit(e, 'button')) e.preventDefault(); });
+  list.addEventListener('click', (e) => { const t = u.hit(e, '[data-i]'); if (t) set(hits[+(t.dataset.i || 0)]); });
+  drawPicked();
+  return { get: () => sel, set: (p) => { set(p, true); }, input };
+}
+
+/* ================= the dialog ================= */
+type Mode = 'find' | 'new' | 'same';
+interface Open {
+  o: PersonDialogOptions;
+  mode: Mode;
+  resolve: (c: PersonChoice | null) => void;
+  back: Element | null;
+  pushed: boolean;
+  /** the person chosen in the search */
+  who: PersonLine | null;
+  /** the namesake step: the proposal and the entries of that name */
+  same: { proposal: NewPersonProposal; ids: string[] } | null;
+  find: Picker | null;
+  rel: Picker | null;
+  busy: boolean;
+  /** what was typed in the search last (the form's name starts from it) */
+  typed: string;
+}
+let W: Open | null = null;
+let DLG: HTMLDialogElement | null = null;
+/** True while the dialog is open (the photo viewer leaves its keys alone then). */
+export function personDialogOpen(): boolean { return !!W; }
+
+function dlg(): HTMLDialogElement {
+  if (DLG) return DLG;
+  const d = document.createElement('dialog');
+  d.id = 'pd-dlg'; d.className = 'pd-dlg'; d.setAttribute('aria-labelledby', 'pd-h');
+  d.innerHTML = '<div class="pd-head"><h2 id="pd-h" tabindex="-1"></h2><button type="button" class="btn quiet small pd-x" data-pd="close">Close</button></div>' +
+    '<div class="pd-body" id="pd-body"></div>' +
+    '<div class="pd-foot" id="pd-foot"><button type="button" class="btn" id="pd-ok"></button><button type="button" class="btn quiet" data-pd="close" id="pd-no"></button></div>';
+  document.body.appendChild(d);
+  /* Escape: a list of matches closes first (the picker's own doing), then the dialog; the phone's Back gesture asks the same way */
+  d.addEventListener('cancel', (e) => { e.preventDefault(); finish(null); });
+  d.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); finish(null); return; }
+    /* Tab goes round inside the dialog (with two dialogs open, a browser may otherwise let it reach the page) */
+    if (e.key !== 'Tab') return;
+    const f = Array.from(d.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, summary, [tabindex="0"]')).filter((n) => !n.hasAttribute('disabled') && n.offsetParent !== null && n.tabIndex >= 0);
+    if (!f.length) return;
+    const i = f.indexOf(document.activeElement as HTMLElement);
+    if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+    else if (!e.shiftKey && (i < 0 || i === f.length - 1)) { e.preventDefault(); f[0].focus(); }
+  });
+  d.addEventListener('close', () => { if (W) finish(null); });
+  d.addEventListener('click', onClick);
+  d.addEventListener('input', onInput);
+  d.addEventListener('change', onInput);
+  /* a click on the backdrop leaves too (never a drag that started inside and ended outside) */
+  let downIn = false;
+  d.addEventListener('pointerdown', (e) => { downIn = e.target !== d; });
+  d.addEventListener('click', (e) => { if (e.target === d && !downIn && !inside(d, e)) finish(null); });
+  d.addEventListener('focusin', (e) => { if (e.target instanceof HTMLElement && keysOpen()) setTimeout(() => { if (e.target instanceof HTMLElement) e.target.scrollIntoView({ block: 'nearest' }); }, 60); });
+  DLG = d;
+  return d;
+}
+function inside(d: HTMLElement, e: MouseEvent): boolean { const r = d.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; }
+
+/* the phone's keyboard: the sheet is as tall as what can be seen above it */
+function keysOpen(): boolean { const vp = window.visualViewport; return !!vp && Math.abs(vp.scale - 1) < 0.01 && vp.height < window.innerHeight - 60; }
+function follow(): void {
+  if (!W || !DLG) return;
+  const vp = window.visualViewport, narrow = window.matchMedia('(max-width: 700px)').matches;
+  if (vp && narrow && keysOpen()) { DLG.style.height = vp.height + 'px'; DLG.style.maxHeight = vp.height + 'px'; DLG.style.top = vp.offsetTop + 'px'; }
+  else { DLG.style.height = DLG.style.maxHeight = DLG.style.top = ''; }
+}
+if (window.visualViewport) { window.visualViewport.addEventListener('resize', follow); window.visualViewport.addEventListener('scroll', follow); }
+window.addEventListener('resize', follow);
+
+/* Back while the dialog is open: the step it added is gone, so it closes */
+let backDone: (() => void) | null = null;
+window.addEventListener('popstate', () => {
+  if (backDone) { const f = backDone; backDone = null; f(); return; }
+  if (W && W.pushed) { W.pushed = false; finish(null); }
+});
+
+/**
+ * Asks who someone is. Resolves `{personId}`, `{newPerson, allowDuplicate?}` or null (closed without a choice),
+ * after the dialog has closed and the history step it added is gone. See the top of this file.
+ */
+export function personDialog(o: PersonDialogOptions): Promise<PersonChoice | null> {
+  if (W) finish(null);
+  const d = dlg();
+  return new Promise((resolve) => {
+    W = { o, mode: 'find', resolve, back: o.opener || document.activeElement, pushed: false, who: null, same: null, find: null, rel: null, busy: false, typed: '' };
+    u.el('pd-h').textContent = o.title;
+    u.el('pd-no').textContent = o.cancel || 'Cancel';
+    const s = o.start;
+    if (o.namesakes) { W.same = { proposal: o.namesakes.proposal, ids: o.namesakes.candidates }; W.mode = 'same'; }
+    else if (s && 'newPerson' in s && o.allowNew !== false) W.mode = 'new';
+    else if (s && 'personId' in s && st.P[s.personId]) W.who = st.P[s.personId];
+    draw();
+    if (W.mode === 'new' && s && 'newPerson' in s) fillForm(s.newPerson);
+    if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
+    document.documentElement.classList.add('pd-lock');
+    nav.set(nav.route(), { push: true, state: { fhWho: 1 } }); W.pushed = true;
+    follow();
+    focusFirst();
+  });
+}
+
+function label(f: string | ((n: string) => string) | undefined, name: string, fallback: string | ((n: string) => string)): string {
+  const g = f || fallback;
+  return typeof g === 'function' ? g(name) : g;
+}
+function okWords(): string {
+  if (!W) return '';
+  const o = W.o;
+  if (W.mode === 'new') return label(o.confirmNew, (u.$('pd-name', HTMLInputElement) || { value: '' }).value.trim(), o.confirm);
+  return label(o.confirm, W.who ? W.who.name : '', o.confirm);
+}
+function draw(): void {
+  if (!W) return;
+  const o = W.o, body = u.el('pd-body'), ok = u.el('pd-ok', HTMLButtonElement);
+  const top = (o.lead ? '<div class="pd-lead">' + o.lead + '</div>' : '') + '<div class="form-err" id="pd-err" role="alert" tabindex="-1" hidden></div>';
+  const tail = (o.extra ? '<div class="pd-extra">' + o.extra + '</div>' : '') + (o.note ? '<p class="note pd-note">' + esc(o.note) + '</p>' : '');
+  W.find = null; W.rel = null;
+  if (W.mode === 'same' && W.same) {
+    const p = W.same.proposal, ids = W.same.ids.filter((id) => st.P[id]);
+    body.innerHTML = top + '<div class="pd-same-step"><p class="pd-say">There is already ' + (ids.length === 1 ? 'someone' : 'more than one person') + ' called <b>' + esc(p.name) + '</b> in the tree. Is it ' + (ids.length === 1 ? 'them' : 'one of them') + '?</p>' +
+      (ids.length ? '<ul class="pd-cands">' + ids.map((id) => candidateRow(id, 'Use this person')).join('') + '</ul>' : '<p class="note">They may be in the tree under another of their names. Search for them, or add them as someone else of the same name.</p>') +
+      '<div class="pd-same-a"><button type="button" class="btn quiet" data-pd="dup">No, this is someone else of the same name</button><button type="button" class="linkish" data-pd="form">Back to the details</button></div></div>' + tail;
+    ok.hidden = true;
+    return;
+  }
+  ok.hidden = false;
+  if (W.mode === 'find') {
+    const quick = (o.quick ? o.quick.ids : []).filter((id) => st.P[id] && (o.exclude || []).indexOf(id) < 0).slice(0, 6);
+    body.innerHTML = top + '<div class="field pd-find" id="pd-find"></div>' +
+      (quick.length ? '<div class="pd-quick" id="pd-quick"><span class="pd-quick-l">' + esc(o.quick ? o.quick.label : '') + '</span>' + quick.map((id) => '<button type="button" class="pd-q" data-pd-pick="' + esc(id) + '">' + esc(st.P[id].name) + (u.when(st.P[id]) ? '<small>' + esc(u.when(st.P[id])) + '</small>' : '') + '</button>').join('') + '</div>' : '') +
+      (o.allowNew === false ? '' : '<div class="pd-or" aria-hidden="true"><span>or</span></div><button type="button" class="btn quiet pd-new-b" data-pd="new" aria-controls="pd-body">They are not in the tree yet</button>') + tail;
+    W.find = personPicker(u.el('pd-find'), {
+      id: 'pd-who', label: 'Find them in the tree', hint: 'Type part of a name. The years and the parents tell people of the same name apart.', placeholder: 'Type a name', value: W.who, exclude: o.exclude,
+      noneExtra: o.allowNew === false ? '' : ' <button type="button" class="linkish" data-pd="new">Add them as someone new</button>',
+      onChange: (p) => { if (W) { W.who = p; clearErr(); state(); if (p) ok.focus(); } },
+      onSearch: (q) => { if (W) W.typed = q; },
+    });
+    const quickBox = u.$('pd-quick'); if (quickBox) quickBox.hidden = !!W.who;
+  } else {
+    const r = o.relative, fixed = r && r.fixed && st.P[r.relativeId];
+    body.innerHTML = top + '<div class="pd-form" id="pd-form">' +
+      '<p class="pd-back"><button type="button" class="linkish" data-pd="find">‹ Search the tree instead</button></p>' +
+      u.field({ id: 'pd-name', label: 'Their name', required: true, hint: 'As the family knew them; a woman’s maiden name if you know it.', autocomplete: 'off', attrs: ' maxlength="120" autocapitalize="words" spellcheck="false"' }) +
+      '<div class="pd-same" id="pd-same" aria-live="polite"></div>' +
+      u.field({ id: 'pd-sex', label: 'Sex', options: SEX, value: '' }) +
+      dateField('pd-born', 'Born', false, '', { sure: true, hint: 'The year is enough; “About” is fine.' }) +
+      '<label class="pd-tick"><input type="checkbox" id="pd-living"> Still living</label>' +
+      '<div id="pd-died-box">' + dateField('pd-died', 'Died', false, '', { sure: true, hint: 'Leave it empty if you do not know.' }) + '</div>' +
+      (fixed && r ? '<p class="pd-rel-fixed">They are ' + esc(relationWords(r.relation)) + ' <b>' + esc(st.P[r.relativeId].name) + '</b>.</p>'
+        : '<fieldset class="group pd-rel" id="pd-rel-box"><legend>How are they related to someone in the tree? <span class="opt">(optional)</span></legend>' +
+          u.field({ id: 'pd-rel', label: 'They are', options: ([['', 'Choose how'] as const] as readonly (readonly [string, string])[]).concat(RELATION_WORDS), value: r ? r.relation : '' }) +
+          '<div class="field" id="pd-relp-box"></div></fieldset>') +
+      u.field({ id: 'pd-note', label: 'How do you know?', optional: true, textarea: true, rows: 2, hint: 'A few words for whoever checks it: “She was my grandmother’s sister”, “Her name is on the back of the photo”.', attrs: ' maxlength="300"' }) +
+      '</div>' + tail;
+    dateWire('pd-born'); dateWire('pd-died');
+    if (!fixed) {
+      W.rel = personPicker(u.el('pd-relp-box'), { id: 'pd-relp', label: 'Someone in the tree', placeholder: 'Type a name', value: r && st.P[r.relativeId] ? st.P[r.relativeId] : null, onChange: () => { clearErr(); } });
+    }
+    const name = u.el('pd-name', HTMLInputElement);
+    if (W.typed && !name.value) name.value = W.typed;
+    namesakes();
+  }
+  state();
+}
+/* someone in the index, as a line with the choice beside it */
+function candidateRow(id: string, words: string): string {
+  const p = st.P[id];
+  if (!p) return '';
+  return '<li class="pd-cand ' + u.sideClass(p) + '"><span class="pd-cand-p">' + personRow(p) + '</span><button type="button" class="btn small" data-pd-use="' + esc(id) + '">' + esc(words) + '<span class="sr">: ' + esc(p.name) + '</span></button></li>';
+}
+/* "Already in the tree?": the entries with the same first name and surname as the name being typed */
+function namesakes(): void {
+  const box = u.$('pd-same'), name = u.$('pd-name', HTMLInputElement);
+  if (!box || !name || !W) return;
+  const skip = new Set(W.o.exclude || []), hits = sameName(name.value, st.index.filter((p) => !skip.has(p.id)), 4);
+  box.innerHTML = hits.length ? '<p class="pd-same-h">Already in the tree?</p><ul class="pd-cands">' + hits.map((h) => candidateRow(h.person.id, 'Use this person')).join('') + '</ul>' : '';
+}
+const namesakesSoon = u.debounce(namesakes, 150);
+function fillForm(p: NewPersonProposal): void {
+  const set = (id: string, v: string): void => { const e = u.$(id); if (e && 'value' in e) (e as HTMLInputElement).value = v; };
+  set('pd-name', p.name || ''); set('pd-sex', p.sex && p.sex !== 'U' ? p.sex : ''); set('pd-note', p.note || '');
+  if (p.born) dateControl('pd-born').set(p.born);
+  if (p.died) dateControl('pd-died').set(p.died);
+  const living = u.$('pd-living', HTMLInputElement); if (living) living.checked = !!p.living;
+  if (p.relative && W) { set('pd-rel', p.relative.relation); if (W.rel && st.P[p.relative.relativeId]) W.rel.set(st.P[p.relative.relativeId]); }
+  namesakes(); state();
+}
+/* what the buttons and the parts shown say now */
+function state(): void {
+  if (!W) return;
+  const ok = u.el('pd-ok'), living = u.$('pd-living', HTMLInputElement), died = u.$('pd-died-box');
+  if (died && living) died.hidden = living.checked;
+  const quick = u.$('pd-quick'); if (quick) quick.hidden = !!W.who;
+  if (!W.busy) ok.textContent = okWords();
+}
+function clearErr(): void { const b = u.$('pd-body'); if (b) u.clearErrors(b); }
+function showErr(errs: FormError[]): void {
+  const b = u.$('pd-body'); if (!b) return;
+  u.showErrors(b, errs);
+  const box = u.$('pd-err'); if (box) box.scrollIntoView({ block: 'nearest' });
+}
+function focusFirst(): void {
+  if (!W) return;
+  const t = W.mode === 'new' ? u.$('pd-name') : W.mode === 'same' ? u.$('pd-body') && u.el('pd-body').querySelector<HTMLElement>('[data-pd-use], [data-pd="dup"]') : W.who ? u.$('pd-ok') : u.$('pd-who');
+  (t || u.el('pd-h')).focus({ preventScroll: true });
+}
+
+/* the proposal the form says, with what is wrong with it */
+function readForm(): { p: NewPersonProposal | null; errs: FormError[] } {
+  const errs: FormError[] = [], o = W ? W.o : null;
+  const name = u.val('pd-name').replace(/\s+/g, ' '), sex = u.val('pd-sex'), living = !!(u.$('pd-living', HTMLInputElement) || { checked: false }).checked, note = u.val('pd-note');
+  const born = dateControl('pd-born').check(errs, { what: 'the date of birth', maxLen: 120 });
+  const died = living ? '' : dateControl('pd-died').check(errs, { what: 'the date of death', maxLen: 120 });
+  const p: NewPersonProposal = { name };
+  if (sex === 'M' || sex === 'F') p.sex = sex;
+  if (born) p.born = born;
+  if (died) p.died = died;
+  if (living) p.living = true;
+  if (note) p.note = note;
+  const r = o && o.relative;
+  if (r && r.fixed && st.P[r.relativeId]) p.relative = { relativeId: r.relativeId, relation: r.relation };
+  else {
+    const rel = u.val('pd-rel'), who = W && W.rel ? W.rel.get() : null;
+    if (rel && who) p.relative = { relativeId: who.id, relation: rel as NewPersonRelation };
+    else if (rel && !who) errs.push({ id: 'pd-relp', msg: 'Choose the person in the tree they are ' + relationWords(rel as NewPersonRelation) + ', or leave “They are” empty.' });
+    else if (!rel && who) errs.push({ id: 'pd-rel', msg: 'Say how they are related to ' + who.name + '.' });
+  }
+  const bad = proposalProblem(p);
+  if (bad) errs.unshift({ id: bad.field === 'died' ? 'pd-died' : bad.field === 'relative' ? 'pd-rel' : 'pd-' + bad.field, msg: bad.msg });
+  return { p: errs.length ? null : p, errs };
+}
+
+function confirm(): void {
+  if (!W || W.busy) return;
+  if (W.mode === 'find') {
+    if (!W.who) { showErr([{ id: 'pd-who', msg: W.o.allowNew === false ? 'Choose someone from the tree.' : 'Choose someone from the tree, or say they are not in the tree yet.' }]); u.el('pd-who').focus(); return; }
+    submit({ personId: W.who.id });
+  } else if (W.mode === 'new') {
+    const f = readForm();
+    if (!f.p) { showErr(f.errs); return; }
+    submit({ newPerson: f.p });
+  }
+}
+/* sends the choice when the caller asked to, else answers with it */
+function submit(c: PersonChoice): void {
+  const w = W;
+  if (!w) return;
+  if (!w.o.send) { finish(c); return; }
+  const btn = w.mode === 'same' ? u.el('pd-body').querySelector<HTMLElement>('[data-pd="dup"]') : u.el('pd-ok');
+  w.busy = true; clearErr();
+  if (btn) u.busy(btn, true, 'Saving…');
+  const body = u.el('pd-body');
+  body.querySelectorAll<HTMLButtonElement>('button').forEach((b) => { b.disabled = true; });
+  const done = (r: SendResult): void => {
+    if (W !== w) return;
+    w.busy = false;
+    if (btn) u.busy(btn, false);
+    body.querySelectorAll<HTMLButtonElement>('button').forEach((b) => { b.disabled = false; });
+    if (r === true) { finish(c); return; }
+    if ('namesakes' in r && 'newPerson' in c) { w.same = { proposal: c.newPerson, ids: r.namesakes }; w.mode = 'same'; draw(); focusFirst(); return; }
+    state();
+    showErr([{ id: '', msg: 'error' in r ? r.error : 'That could not be saved.' }]);
+  };
+  w.o.send(c).then(done, (e: StoreError) => { done({ error: e && e.message ? e.message : 'That could not be saved. Try again.' }); });
+}
+
+function onClick(e: MouseEvent): void {
+  if (!W) return;
+  const t = u.hit(e, '[data-pd]'), use = u.hit(e, '[data-pd-use]'), pick = u.hit(e, '[data-pd-pick]');
+  if (u.hit(e, '#pd-ok')) { confirm(); return; }
+  if (use) { submit({ personId: use.dataset.pdUse || '' }); return; }
+  if (pick) { const p = st.P[pick.dataset.pdPick || '']; if (p && W.find) { W.who = p; W.find.set(p); clearErr(); state(); u.el('pd-ok').focus(); } return; }
+  if (!t) return;
+  const what = t.dataset.pd;
+  if (what === 'close') finish(null);
+  else if (what === 'new') { const typed = W.find ? W.find.input.value.trim() : ''; if (typed) W.typed = typed; W.mode = 'new'; draw(); focusFirst(); }
+  else if (what === 'find') { W.mode = 'find'; draw(); focusFirst(); }
+  else if (what === 'form' && W.same) { const p = W.same.proposal; W.mode = 'new'; draw(); fillForm(p); focusFirst(); }
+  else if (what === 'dup' && W.same) submit({ newPerson: W.same.proposal, allowDuplicate: true });
+}
+function onInput(e: Event): void {
+  if (!W) return;
+  const id = e.target instanceof HTMLElement ? e.target.id : '';
+  if (id === 'pd-name') { namesakesSoon(); state(); }
+  else if (id === 'pd-living') state();
+}
+
+/* closes, takes the history step away, gives the focus back, and only then answers */
+function finish(c: PersonChoice | null): void {
+  const w = W;
+  if (!w) return;
+  W = null;
+  const d = dlg();
+  if (d.open) { if (typeof d.close === 'function') d.close(); else d.removeAttribute('open'); }
+  document.documentElement.classList.remove('pd-lock');
+  d.style.height = d.style.maxHeight = d.style.top = '';
+  u.el('pd-body').innerHTML = '';
+  const back = w.back;
+  const answer = (): void => {
+    if (back instanceof HTMLElement && back.isConnected && back.offsetParent !== null) back.focus({ preventScroll: true });
+    w.resolve(c);
+  };
+  if (w.pushed) {
+    let called = false;
+    const once = (): void => { if (called) return; called = true; backDone = null; answer(); };
+    backDone = once; nav.skipNext(600); history.back();
+    setTimeout(once, 500);
+  } else answer();
+}

@@ -8,11 +8,18 @@
      dialog with the picture, what is known about it, the people in it as links, and "who is who" from the
      regions people have marked. Left and right move through the set it was opened with; pinch, double-tap,
      the wheel and two buttons zoom.
-   - Tagging (the online site only): a member taps a face or drags a box, says who it is and saves. An
+   - Tagging (the online site only): a member taps a face or drags a box, and "Who is this?" (personfield.ts)
+     asks who it is: someone in the tree, or someone not in the tree yet with a short profile. An
      administrator's tag shows at once; a member's waits for an administrator, and until then the member can
-     withdraw it. Nothing here, or anywhere else, detects or matches a face: a tag is always a person choosing
-     a person. A tag has no kind: on a headstone, a document, a newspaper page or an object (the picture's own
-     kind) the marks are names, on every other picture faces.
+     withdraw it. "This is someone else" is ONE request (the replace route). A member's requests that were
+     turned down are listed under "Your requests" with the administrator's reason and "Try again".
+     Nothing here, or anywhere else, detects or matches a face: a tag is always a person choosing a person.
+     A tag has no kind: on a headstone, a document, a newspaper page or an object (the picture's own kind) the
+     marks are names, on every other picture faces.
+   - An administrator decides on the picture (the box's card, and "Tags to check" beside it, in the same words):
+     Approve or "Not right" with a reason the member is told; for someone new, "Already in the tree? … tag this
+     person instead", "Add <name> to the tree and tag them" (the namesake check passed only by an explicit second
+     step), and "Edit before adding".
    - The marks of every picture (`GET /api/media/tags`) and the tags that wait are read once each time the
      viewer is opened, not picture by picture.
 
@@ -25,7 +32,10 @@ import { A, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { enc, store } from './store.ts';
 import { photosApi, tagsIn } from './photos-api.ts';
-import type { PendingTag, PhotoTag, PhotoView, Region, TagAnswer, TagBody } from './photos-api.ts';
+import type { Candidate, DeclinedTag, NewPersonProposal, PendingTag, PhotoTag, PhotoView, Region, TagAnswer, TagBody, TagDecision } from './photos-api.ts';
+import { parentsLine, personDialog, personDialogOpen, proposedYears, relationWords } from './personfield.ts';
+import type { PersonChoice, SendResult } from './personfield.ts';
+import { proposalProblem, sameName } from './person-match.ts';
 import { placeCard, placeTabs, readingRows, toPicture, toScreen, whereWords } from './photo-geometry.ts';
 import type { TabPlace } from './photo-geometry.ts';
 import type { Media, PersonLine, StoreError } from './types.ts';
@@ -173,8 +183,12 @@ interface Draft {
   person: PersonLine | null;
   /** moving or resizing this person's box: the person is fixed */
   moving: string | null;
-  /** "This is someone else": the box of this person is said to be another person's */
-  replacing: string | null;
+  /** "Who is this?" has been asked once for this box (it opens by itself only the first time) */
+  asked: boolean;
+  /** what the dialog opens with (a turned-down request tried again) */
+  choice: PersonChoice | null;
+  /** the turned-down request being tried again */
+  again: string | null;
   /** what the box and the person were before each change, newest last */
   undo: { box: Region | null; person: PersonLine | null }[];
 }
@@ -204,10 +218,18 @@ const V: {
   marked: Record<string, PhotoTag[]> | null; waiting: Record<string, PendingTag[]> | null;
   /** the people of a picture as the answer to a change gave them */
   changed: Map<string, PhotoTag[]>;
+  /** what waits on a picture as its own answer gave it (read each time a picture is shown; kept over the list for all pictures) */
+  fresh: Record<string, PendingTag[]>;
+  /** the caller's own turned-down requests, by picture */
+  declined: Record<string, DeclinedTag[]>;
+  /** an administrator's review: the request at the namesake step, and the reason box open (request id and 'c' card or 'l' list) */
+  dup: string | null; why: string | null; whyText: string;
+  /** a link beside the message (the profile of someone just added) */
+  link: { href: string; text: string } | null;
   /** goes up each time the viewer opens: what was asked for an earlier opening is dropped */
   read: number;
   draft: Draft | null; done: Done | null; msg: string; err: string;
-} = { list: [], i: 0, open: false, back: null, pushed: false, routed: false, under: '', z: 1, tx: 0, ty: 0, fw: 0, fh: 0, left: 0, top: 0, show: false, hot: null, lit: null, marked: null, waiting: null, changed: new Map(), read: 0, draft: null, done: null, msg: '', err: '' };
+} = { list: [], i: 0, open: false, back: null, pushed: false, routed: false, under: '', z: 1, tx: 0, ty: 0, fw: 0, fh: 0, left: 0, top: 0, show: false, hot: null, lit: null, marked: null, waiting: null, changed: new Map(), fresh: {}, declined: {}, dup: null, why: null, whyText: '', link: null, read: 0, draft: null, done: null, msg: '', err: '' };
 try { V.show = localStorage.getItem('fh-who') === '1'; } catch (e) { }
 
 function cur(): Media { return V.list[V.i]; }
@@ -226,7 +248,12 @@ function pendingOf(m: Media): PendingTag[] { return (V.waiting && V.waiting[m.id
 interface Mark {
   /** the person's id for a tag; "w:" and the request's id for a box that waits */
   key: string;
+  /** the person's id; '' for someone not in the tree yet */
   person: string;
+  /** their name (for someone new, as proposed) */
+  name: string;
+  /** someone not in the tree yet, as proposed */
+  newp: NewPersonProposal | null;
   region: Region | null;
   label: string | null;
   order: number | null;
@@ -234,11 +261,25 @@ interface Mark {
   wait: PendingTag | null;
   /** a request that waits to take this tag off the picture */
   off: PendingTag | null;
+  /** a request that waits to say this box is someone else ("This is someone else") */
+  swap: PendingTag | null;
 }
+/** the name of the person a request names (someone new: as proposed) */
+function whoOf(w: { person: string | null; personName: string; newPerson: NewPersonProposal | null }): string {
+  if (w.newPerson && !w.person) return w.newPerson.name;
+  return (w.person && st.P[w.person] ? st.P[w.person].name : w.personName) || 'someone';
+}
+function replacedOf(w: { replaces: string | null; replacesName: string }): string { return (w.replaces && st.P[w.replaces] ? st.P[w.replaces].name : w.replacesName) || 'someone'; }
 function marksOf(m: Media): Mark[] {
   const waiting = pendingOf(m);
-  const out: Mark[] = tagsOf(m).map((t) => ({ key: t.person, person: t.person, region: t.region, label: t.label, order: t.order, wait: null, off: waiting.find((w) => w.op === 'remove' && w.person === t.person) || null }));
-  waiting.forEach((w) => { if (w.op !== 'remove' && w.region && w.person && st.P[w.person]) out.push({ key: 'w:' + w.id, person: w.person, region: w.region, label: w.label, order: w.order, wait: w, off: null }); });
+  const out: Mark[] = tagsOf(m).map((t) => ({ key: t.person, person: t.person, name: st.P[t.person].name, newp: null, region: t.region, label: t.label, order: t.order, wait: null,
+    off: waiting.find((w) => w.op === 'remove' && w.person === t.person) || null, swap: waiting.find((w) => w.op === 'replace' && w.replaces === t.person) || null }));
+  waiting.forEach((w) => {
+    if (w.op === 'remove' || w.op === 'replace' || !w.region) return;
+    const known = !!(w.person && st.P[w.person]);
+    if (!known && !w.newPerson) return;
+    out.push({ key: 'w:' + w.id, person: known && w.person ? w.person : '', name: whoOf(w), newp: known ? null : w.newPerson, region: w.region, label: w.label, order: w.order, wait: w, off: null, swap: null });
+  });
   return out;
 }
 /** The marks of a picture in reading order, with the words for where each one is, and the people named
@@ -267,9 +308,20 @@ function isAdmin(): boolean { return !!(st.api && st.user && st.user.isAdmin); }
 /* anyone signed in on the online site may add a name to a picture of the record, or ask for a box to be fixed */
 function canTag(m: Media): boolean { return !!(st.api && st.user && inRecord(m)); }
 /* a member has one request at a time per person and picture (the server says `already_pending` to a second) */
-function askedAbout(m: Media, personId: string): PendingTag | null { return isAdmin() ? null : pendingOf(m).find((w) => w.mine && w.person === personId) || null; }
+function askedAbout(m: Media, personId: string): PendingTag | null { return isAdmin() ? null : pendingOf(m).find((w) => w.mine && (w.person === personId || w.replaces === personId)) || null; }
+/* "Suggested: Gideon Sedge instead of Walter Fenn" */
+function swapWords(w: PendingTag): string { return 'Suggested: ' + whoOf(w) + (w.newPerson && !w.person ? ' (not in the tree yet)' : '') + ' instead of ' + replacedOf(w); }
 function markWords(k: Mark): string {
-  return k.wait ? (k.wait.op === 'move' ? 'New place for this box: waiting to be checked' : 'Waiting to be checked') : k.off ? 'Asked to be taken off: waiting to be checked' : '';
+  if (k.wait) return k.wait.op === 'move' ? 'New place for this box: waiting to be checked' : k.newp ? 'Not in the tree yet: waiting to be checked' : 'Waiting to be checked';
+  return k.off ? 'Asked to be taken off: waiting to be checked' : k.swap ? swapWords(k.swap) : '';
+}
+/* what a request asks, in a line of a list */
+function requestWords(w: { op: PendingTag['op']; person: string | null; personName: string; replaces: string | null; replacesName: string; newPerson: NewPersonProposal | null }): string {
+  const name = whoOf(w) + (w.newPerson && !w.person ? ' (not in the tree yet)' : '');
+  if (w.op === 'remove') return 'Take ' + name + ' off this picture';
+  if (w.op === 'move') return 'Move the box of ' + name;
+  if (w.op === 'replace') return 'Suggested: ' + name + ' instead of ' + replacedOf(w);
+  return name + ' is in this picture';
 }
 
 /* ---------- drawing ---------- */
@@ -277,19 +329,21 @@ function drawInfo(): void {
   const m = cur(), rec = inRecord(m), paper = isPaper(m), L = layout(m), admin = isAdmin(), can = canTag(m);
   const place = (st.M[m.id] || m).place || '', page = u.safeUrl(m.page_url);
   const boxed = new Set(L.all.filter((k) => k.wait).map((k) => (k.wait ? k.wait.id : ''))), loose = pendingOf(m).filter((w) => !boxed.has(w.id));
-  const mine = loose.filter((w) => w.mine), others = loose.filter((w) => !w.mine);
-  const lit = (k: Mark): string => (V.hot === k.key ? ' hot' : '') + (V.lit === k.key ? ' lit' : '') + (k.wait ? ' waiting' : '');
-  /* a line of "who is who": the name opens the profile; hovering or focusing it lights the box; "Show" chooses the box */
+  const mine = loose.filter((w) => w.mine);
+  const lit = (k: Mark): string => (V.hot === k.key ? ' hot' : '') + (V.lit === k.key ? ' lit' : '') + (k.wait || k.swap ? ' waiting' : '');
+  /* a line of "who is who": the name opens the profile; hovering or focusing it lights the box; "Show" chooses the box.
+     Someone not in the tree yet has no profile: their proposed name, in italics. */
   const line = (k: Mark): string => {
-    const p = st.P[k.person], when = u.when(p), state = markWords(k), where = L.where.get(k.key) || '';
-    return '<li class="pv-wl' + lit(k) + '" data-who="' + esc(k.key) + '"><a class="pv-name" href="#p-' + esc(p.id) + '" data-who="' + esc(k.key) + '"><span class="pv-nm">' + esc(p.name) +
+    const p = k.person ? st.P[k.person] : null, when = p ? u.when(p) : k.newp ? proposedYears(k.newp) : '', state = markWords(k), where = L.where.get(k.key) || '';
+    const inner = '<span class="pv-nm">' + (k.newp ? '<i>' + esc(k.name) + '</i>' : esc(k.name)) +
       (k.label ? '<small>Written there: ' + esc(k.label) + '</small>' : when ? '<small>' + esc(when) + '</small>' : '') + (state ? '<small class="pv-state">' + esc(state) + '</small>' : '') + '</span>' +
-      (where ? '<span class="sr">, ' + esc(where) + '</span>' : '') + '</a>' +
-      '<button type="button" class="pv-find" data-find="' + esc(k.key) + '" aria-pressed="' + (V.hot === k.key) + '">Show<span class="sr"> ' + esc(p.name) + ' on the picture</span></button></li>';
+      (where ? '<span class="sr">, ' + esc(where) + '</span>' : '');
+    return '<li class="pv-wl' + lit(k) + '" data-who="' + esc(k.key) + '">' + (p ? '<a class="pv-name" href="#p-' + esc(p.id) + '" data-who="' + esc(k.key) + '">' + inner + '</a>' : '<span class="pv-name pv-new" data-who="' + esc(k.key) + '">' + inner + '</span>') +
+      '<button type="button" class="pv-find" data-find="' + esc(k.key) + '" aria-pressed="' + (V.hot === k.key) + '">Show<span class="sr"> ' + esc(k.name) + ' on the picture</span></button></li>';
   };
   const restLine = (k: Mark): string => {
     const p = st.P[k.person], when = u.when(p), asked = askedAbout(m, k.person);
-    return '<li class="pv-rl"><span class="pv-nm"><a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a>' + (when ? '<small>' + esc(when) + '</small>' : '') + (asked ? '<small class="pv-state">' + (asked.op === 'remove' ? 'Asked to be taken off: waiting to be checked' : 'Waiting to be checked') + '</small>' : '') + '</span>' +
+    return '<li class="pv-rl"><span class="pv-nm"><a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a>' + (when ? '<small>' + esc(when) + '</small>' : '') + (asked ? '<small class="pv-state">' + (asked.op === 'remove' ? 'Asked to be taken off: waiting to be checked' : asked.op === 'replace' ? esc(swapWords(asked)) : 'Waiting to be checked') + '</small>' : '') + '</span>' +
       '<span class="pv-adm">' + (can && !asked ? '<button type="button" class="btn quiet small" data-point="' + esc(k.person) + '">Point them out<span class="sr">: ' + esc(p.name) + '</span></button>' : '') +
       (admin && rec ? '<button type="button" class="btn quiet small" data-remove="' + esc(k.person) + '">Remove<span class="sr"> ' + esc(p.name) + ' from this picture</span></button>' : '') + '</span></li>';
   };
@@ -300,21 +354,29 @@ function drawInfo(): void {
     (L.rest.length ? '<p class="pv-row-l">' + (paper ? 'Named, not yet marked on it' : 'In this picture, not yet pointed out') + '</p><ul class="pv-who-list pv-rest">' + L.rest.map(restLine).join('') + '</ul>' : '') +
     (!people ? '<p class="pv-nobody">Nobody is named in this picture yet.' + (can ? ' If you know who is in it, add them.' : '') + '</p>' : '') +
     (can ? '<p class="hint">' + (paper ? 'Mark each name and say whose it is. ' : 'Draw a box round a face and say who it is. ') + 'Names are added by people in the family, never guessed by a computer.</p>' : '') + '</section>' : '';
-  const pend = (list: PendingTag[], own: boolean): string => list.map((w) => {
-    const p = w.person ? st.P[w.person] : undefined, name = p ? p.name : 'Someone';
-    const what = w.op === 'remove' ? 'Take ' + name + ' off this picture' : w.op === 'move' ? 'Move the box of ' + name : name + ' is in this picture';
-    return '<li><span>' + esc(what) + '<small>' + (own ? 'Waiting to be checked' : 'A member’s request, waiting for you') + '</small></span>' +
-      (own ? '<button type="button" class="btn quiet small" data-withdraw="' + esc(w.id) + '">Withdraw<span class="sr"> your request about ' + esc(name) + '</span></button>'
-        : '<span class="pv-adm"><button type="button" class="btn small" data-approve="' + esc(w.id) + '">Approve<span class="sr"> the request about ' + esc(name) + '</span></button><button type="button" class="btn quiet small" data-reject="' + esc(w.id) + '">Not right<span class="sr">: the request about ' + esc(name) + '</span></button></span>') + '</li>';
+  /* the member's own requests: what each asks, and Withdraw */
+  const pend = (list: PendingTag[]): string => list.map((w) => '<li><span>' + esc(requestWords(w)) + '<small>Waiting to be checked</small></span>' +
+    '<button type="button" class="btn quiet small" data-withdraw="' + esc(w.id) + '">Withdraw<span class="sr"> your request: ' + esc(requestWords(w)) + '</span></button></li>').join('');
+  /* the member's own requests that an administrator turned down: the reason in their words, and "Try again" */
+  const seen = declinedSeen(), declined = (V.declined[m.id] || []).filter((x) => !seen.has(x.id));
+  const turned = declined.map((x) => '<li class="pv-no"><span>' + esc(requestWords(x)) + '<small class="pv-no-s">Not accepted' + (x.decidedAt ? ' on ' + esc(u.date(x.decidedAt)) : '') + '. The administrator said:</small>' +
+    '<q class="pv-no-q">' + esc(x.note || 'No reason was given.') + '</q></span><span class="pv-adm">' + (can && rec ? '<button type="button" class="btn small" data-again="' + esc(x.id) + '">Try again<span class="sr">: ' + esc(requestWords(x)) + '</span></button>' : '') +
+    '<button type="button" class="btn quiet small" data-seen="' + esc(x.id) + '">Hide<span class="sr"> this answer</span></button></span></li>').join('');
+  /* an administrator: every request from someone else on this picture, with the same decisions as the box's card */
+  const check = (list: PendingTag[]): string => list.map((w) => {
+    const boxed = L.all.find((k) => k.wait === w || k.swap === w || k.off === w);
+    return '<li class="pv-chk" data-req="' + esc(w.id) + '"><div class="pv-chk-h"><span>' + esc(requestWords(w)) + '<small>A member’s request, waiting for you</small></span>' +
+      (boxed && boxed.region ? '<button type="button" class="pv-find" data-find="' + esc(boxed.key) + '" aria-pressed="' + (V.hot === boxed.key) + '">Show<span class="sr"> it on the picture</span></button>' : '') + '</div>' + reviewHtml(w, 'l') + '</li>';
   }).join('');
+  const theirs = pendingOf(m).filter((w) => !w.mine);
   INFO.innerHTML =
-    (V.msg ? '<p class="flash pv-flash" id="pv-flash">' + esc(V.msg) + (V.done ? ' <button type="button" class="btn quiet small" id="pv-undo">Undo</button>' : '') + '</p>' : '') +
+    (V.msg ? '<p class="flash pv-flash" id="pv-flash" tabindex="-1">' + esc(V.msg) + (V.link ? ' <a class="btn quiet small" href="' + esc(V.link.href) + '">' + esc(V.link.text) + '</a>' : '') + (V.done ? ' <button type="button" class="btn quiet small" id="pv-undo">Undo</button>' : '') + '</p>' : '') +
     (V.err ? '<div class="form-err pv-err" role="alert"><p>' + esc(V.err) + '</p></div>' : '') +
     '<h2 class="pv-cap" id="pv-cap">' + esc(m.caption || 'A picture without a caption') + '</h2>' +
     (m.year || place ? '<p class="pv-meta">' + [m.year ? esc(m.year) : '', place ? '<span class="pv-place">Taken in ' + esc(place) + '</span>' : ''].filter(Boolean).join(' · ') + '</p>' : '') +
     who +
-    (mine.length ? '<section class="pv-pending"><h3>Your requests</h3><ul>' + pend(mine, true) + '</ul></section>' : '') +
-    (others.length && admin ? '<section class="pv-pending"><h3>Tags to check</h3><ul>' + pend(others, false) + '</ul><p><a class="btn quiet small" href="#admin">Open the admin pages to check them</a></p></section>' : '') +
+    (mine.length || turned ? '<section class="pv-pending" aria-labelledby="pv-mine-h"><h3 id="pv-mine-h">Your requests</h3><ul>' + pend(mine) + turned + '</ul></section>' : '') +
+    (theirs.length && admin ? '<section class="pv-pending pv-check" aria-labelledby="pv-chk-h"><h3 id="pv-chk-h">Tags to check</h3><ul>' + check(theirs) + '</ul><p><a class="btn quiet small" href="#admin">Open the admin pages</a></p></section>' : '') +
     '<dl class="pv-facts">' + (m.credit ? '<div><dt>Credit</dt><dd>' + esc(m.credit) + '</dd></div>' : '') + (m.rights ? '<div><dt>Rights</dt><dd>' + esc(rightsWords(m.rights)) + '</dd></div>' : '') + '</dl>' +
     '<p class="pv-links">' + (page ? '<a class="btn quiet" href="' + esc(page) + '" target="_blank" rel="noopener">See where it came from</a>' : '') +
     (rec ? '<button type="button" class="btn quiet" id="pv-link">Copy a link to this picture</button>' : '') + '</p>' +
@@ -327,12 +389,13 @@ function drawTags(): void {
   let html = '';
   L.rows.forEach((row) => {
     row.forEach((k) => {
-      const r = k.region, p = st.P[k.person];
-      if (!r || (d && (d.moving === k.key || d.replacing === k.key))) return;
+      const r = k.region;
+      if (!r || (d && d.moving === k.key)) return;
       const where = L.where.get(k.key) || '', state = markWords(k);
-      html += '<button type="button" class="pv-tag' + (paper ? ' paper' : '') + (k.wait ? ' waiting' : '') + (k.off ? ' off' : '') + (V.hot === k.key ? ' hot' : '') + (V.lit === k.key ? ' lit' : '') + '" data-tag="' + esc(k.key) + '" style="' + box(r) + '"' +
-        ' aria-label="' + esc(p.name + (where ? ', ' + where : '') + (state ? '. ' + state : '')) + '" aria-pressed="' + (V.hot === k.key) + '">' +
-        '<span class="pv-tag-l">' + esc(p.name) + (k.wait ? '<small>Waiting to be checked</small>' : '') + '</span></button>';
+      const small = k.wait ? (k.newp ? 'Not in the tree yet: waiting to be checked' : 'Waiting to be checked') : k.swap ? 'Suggested: ' + whoOf(k.swap) : '';
+      html += '<button type="button" class="pv-tag' + (paper ? ' paper' : '') + (k.wait ? ' waiting' : '') + (k.newp ? ' new' : '') + (k.off ? ' off' : '') + (k.swap ? ' swap' : '') + (V.hot === k.key ? ' hot' : '') + (V.lit === k.key ? ' lit' : '') + '" data-tag="' + esc(k.key) + '" style="' + box(r) + '"' +
+        ' aria-label="' + esc(k.name + (k.newp ? ' (not in the tree yet)' : '') + (where ? ', ' + where : '') + (state ? '. ' + state : '')) + '" aria-pressed="' + (V.hot === k.key) + '">' +
+        '<span class="pv-tag-l">' + (k.newp ? '<i>' + esc(k.name) + '</i>' : esc(k.name)) + (small ? '<small>' + esc(small) + '</small>' : '') + '</span></button>';
     });
   });
   if (d && d.box) html += '<div class="pv-box" id="pv-box" tabindex="0" role="group" aria-label="The box you are placing. Arrow keys move it; Shift and an arrow key make it bigger or smaller." style="' + box(d.box) + '"><i data-h="nw"></i><i data-h="ne"></i><i data-h="sw"></i><i data-h="se"></i></div>';
@@ -378,22 +441,25 @@ function markBy(key: string | null): Mark | null { return key ? layout(cur()).al
 function drawCard(): void {
   const k = markBy(V.hot), m = cur();
   if (!k || !k.region || V.draft || !V.open) { CARD.hidden = true; CARD.innerHTML = ''; return; }
-  const p = st.P[k.person], when = u.when(p), admin = isAdmin(), can = canTag(m), asked = askedAbout(m, k.person);
-  /* the request about this box, if one waits: the box itself, taking it off, a new place for it (dashed, elsewhere), or the member's own */
-  const moved = k.wait ? null : layout(m).all.find((x) => x.wait && x.person === k.person) || null;
-  const req = k.wait || k.off || (moved ? moved.wait : null) || asked;
-  const state = k.wait || k.off ? markWords(k) : moved ? 'A new place for this box (dashed) is waiting to be checked' : asked ? 'You asked for a change here: waiting to be checked' : '';
-  let acts = '<a class="btn small" href="#p-' + esc(p.id) + '">Open profile</a>';
-  if (req && admin && !req.mine) acts += '<button type="button" class="btn small" data-approve="' + esc(req.id) + '">Approve</button><button type="button" class="btn quiet small" data-reject="' + esc(req.id) + '">Not right</button>';
+  const p = k.person ? st.P[k.person] : null, when = p ? u.when(p) : '', admin = isAdmin(), can = canTag(m), asked = k.person ? askedAbout(m, k.person) : null;
+  /* the request about this box, if one waits: the box itself, taking it off, someone else in it, a new place for it (dashed, elsewhere), or the member's own */
+  const moved = k.wait || !k.person ? null : layout(m).all.find((x) => x.wait && x.person === k.person) || null;
+  const req = k.wait || k.off || k.swap || (moved ? moved.wait : null) || asked;
+  const state = k.wait || k.off || k.swap ? markWords(k) : moved ? 'A new place for this box (dashed) is waiting to be checked' : asked ? (asked.op === 'replace' ? swapWords(asked) : 'You asked for a change here: waiting to be checked') : '';
+  let acts = p ? '<a class="btn small" href="#p-' + esc(p.id) + '">Open profile</a>' : '', review = '';
+  if (req && admin && !req.mine) review = reviewHtml(req, 'c');
   else if (req && req.mine) acts += '<button type="button" class="btn quiet small" data-withdraw="' + esc(req.id) + '">Withdraw<span class="sr"> your request</span></button>';
-  else if (!req && can) acts += '<button type="button" class="btn quiet small" data-else="' + esc(k.person) + '">This is someone else</button><button type="button" class="btn quiet small" data-move="' + esc(k.person) + '">Move or resize the box</button>' +
+  else if (!req && can && p) acts += '<button type="button" class="btn quiet small" data-else="' + esc(k.person) + '">This is someone else</button><button type="button" class="btn quiet small" data-move="' + esc(k.person) + '">Move or resize the box</button>' +
     '<button type="button" class="btn quiet small" data-remove="' + esc(k.person) + '">' + (admin ? 'Not a person: remove' : 'Not a person: ask to remove') + '</button>';
-  CARD.setAttribute('aria-label', p.name);
+  /* someone new, as proposed, for the member who asked (the administrator's review shows it in full) */
+  const said = k.newp && !review ? proposalHtml(k.newp) : '';
+  CARD.setAttribute('aria-label', k.name);
   CARD.innerHTML = '<button type="button" class="pv-card-x" data-card-x aria-label="Close this card">×</button>' +
-    '<p class="pv-card-n">' + esc(p.name) + (k.label ? '' : when ? ' <span class="pv-card-y">' + esc(when) + '</span>' : '') + '</p>' + (k.label ? '<p class="pv-card-y">Written there: ' + esc(k.label) + '</p>' : '') +
-    (state ? '<p class="pv-card-s">' + esc(state) + (req && req.mine && (k.wait || k.off || moved) ? ' (you asked for it)' : '') + '</p>' : '') +
-    '<div class="pv-card-a">' + acts + '</div>';
+    '<p class="pv-card-n">' + (k.newp ? '<i>' + esc(k.name) + '</i>' : esc(k.name)) + (k.label ? '' : when ? ' <span class="pv-card-y">' + esc(when) + '</span>' : '') + '</p>' + (k.label ? '<p class="pv-card-y">Written there: ' + esc(k.label) + '</p>' : '') +
+    (state ? '<p class="pv-card-s">' + esc(state) + (req && req.mine && (k.wait || k.off || k.swap || moved) ? ' (you asked for it)' : '') + '</p>' : '') + said +
+    (acts ? '<div class="pv-card-a">' + acts + '</div>' : '') + review;
   CARD.classList.toggle('waiting', !!req);
+  CARD.classList.toggle('review', !!review);
   CARD.hidden = false;
   placeCardNow();
 }
@@ -420,13 +486,6 @@ function fit(): void {
   let w = Math.min(aw, ah * r);
   if (natural) w = Math.min(w, natural * 3);
   V.fw = w; V.fh = w / r; V.left = (STAGE.clientWidth - V.fw) / 2; V.top = (STAGE.clientHeight - V.fh) / 2;
-  /* a phone, while the name is typed: the matches open over the lower part of the picture, so the picture is
-     moved up until the box that is being named shows above them */
-  const d = V.draft;
-  if (d && d.box && DLG.classList.contains('searching') && !window.matchMedia('(min-width: 1000px)').matches) {
-    const mid = V.top + V.ty + V.z * V.fh * (d.box.y + d.box.h / 2), want = STAGE.clientHeight * 0.3;
-    if (mid > want) V.top -= mid - want;
-  }
   place();
 }
 function place(): void {
@@ -468,6 +527,7 @@ function draw(): void {
   DLG.querySelectorAll<HTMLElement>('[data-step]').forEach((b) => { b.hidden = n < 2; });
   drawInfo(); drawTags(); fit();
   u.el('pv-side').scrollTop = 0;
+  readOne(m);
   say((n > 1 ? 'Picture ' + (V.i + 1) + ' of ' + n + '. ' : '') + altOf(m));
 }
 /* The online site: where the people of every picture are marked, and the tags that wait, asked once when the
@@ -476,14 +536,39 @@ function load(): void {
   const user = st.user;
   if (!st.api || !user) return;
   const n = ++V.read, fresh = (): void => { if (V.open && V.read === n && !V.draft) redraw(); };
-  V.changed.clear();
-  photosApi.tags().then((marked) => { if (V.read === n) { V.marked = marked; fresh(); } }, () => { /* the listing's people stand */ });
-  photosApi.waiting(user).then((waiting) => { if (V.read === n) { V.waiting = waiting; fresh(); } }, () => { /* nothing is shown as waiting */ });
+  V.changed.clear(); V.fresh = {}; V.declined = {};
+  photosApi.tags().then((marked) => { if (V.read === n) { V.marked = marked; Object.keys(V.fresh).forEach((id) => { const t = V.changed.get(id); if (t && V.marked) V.marked[id] = t.filter((x) => x.region || x.label || x.order != null); }); fresh(); } }, () => { /* the listing's people stand */ });
+  /* what a picture's own answer said is newer than the list for all pictures */
+  photosApi.waiting(user).then((waiting) => { if (V.read === n) { V.waiting = waiting; Object.keys(V.fresh).forEach((id) => { if (V.waiting) V.waiting[id] = V.fresh[id]; }); fresh(); } }, () => { /* nothing is shown as waiting */ });
 }
-function redraw(): void { drawInfo(); drawTags(); }
+/* One picture read again as it is shown (`GET /api/media/{id}`): what waits on it with the names and, for an
+   administrator, the entries someone new may be; and the caller's own requests on it that were turned down. */
+function readOne(m: Media): void {
+  if (!st.api || !st.user || !inRecord(m)) return;
+  const id = m.id, n = V.read;
+  photosApi.view(id).then((a) => {
+    if (V.read !== n || !V.open) return;
+    const before = JSON.stringify([V.waiting ? V.waiting[id] || [] : [], V.declined[id] || []]);
+    if (!V.waiting) V.waiting = {};
+    V.waiting[id] = a.pending; V.fresh[id] = a.pending; V.declined[id] = a.declined;
+    if (cur().id === id && !V.draft && !personDialogOpen() && JSON.stringify([a.pending, a.declined]) !== before) redraw();
+  }, () => { /* the list for all pictures stands */ });
+}
+/* draws the list and the boxes again; the focus stays on the same control when it was on one (a picture read again while it is used) */
+function redraw(): void {
+  const a = document.activeElement, key = a instanceof HTMLElement && DLG.contains(a) ? focusKey(a) : '';
+  drawInfo(); drawTags();
+  if (key && !(document.activeElement instanceof HTMLElement && DLG.contains(document.activeElement) && document.activeElement !== document.body)) { const b = DLG.querySelector<HTMLElement>(key); if (b) b.focus({ preventScroll: true }); }
+}
+const KEYS = ['data-tag', 'data-find', 'data-withdraw', 'data-point', 'data-remove', 'data-approve', 'data-reject', 'data-again', 'data-seen', 'data-else', 'data-move'];
+function focusKey(a: HTMLElement): string {
+  if (a.id) return '#' + CSS.escape(a.id);
+  const k = KEYS.find((x) => a.hasAttribute(x));
+  return k ? (a.closest('#pv-card') ? '#pv-card ' : a.closest('#pv-info') ? '#pv-info ' : '') + a.localName + '[' + k + '="' + CSS.escape(a.getAttribute(k) || '') + '"]' : '';
+}
 function step(d: number): void {
   if (V.list.length < 2 || V.draft) return;
-  V.i = (V.i + d + V.list.length) % V.list.length; V.msg = ''; V.err = ''; V.done = null;
+  V.i = (V.i + d + V.list.length) % V.list.length; V.msg = ''; V.err = ''; V.done = null; V.link = null; V.dup = null; V.why = null; V.whyText = '';
   address(); draw();
 }
 
@@ -501,12 +586,13 @@ function openViewer(list: Media[], i: number, routed?: boolean): void {
   if (!list.length || i < 0 || i >= list.length) return;
   const opening = !V.open;
   if (opening) { V.back = document.activeElement; V.pushed = false; V.routed = !!routed; }
-  V.list = list; V.i = i; V.draft = null; V.msg = ''; V.err = ''; V.done = null;
+  V.list = list; V.i = i; V.draft = null; V.msg = ''; V.err = ''; V.done = null; V.link = null; V.dup = null; V.why = null; V.whyText = '';
   SHEET.hidden = true; INFO.hidden = false;
   if (!DLG.open) { if (typeof DLG.showModal === 'function') DLG.showModal(); else DLG.setAttribute('open', ''); }
   V.open = true;
-  address(); viewport(); draw();
+  /* the marks of every picture are asked for first, so that the picture's own answer (asked as it is drawn) belongs to this opening */
   if (opening) load();
+  address(); viewport(); draw();
   u.el('pv-close').focus();
 }
 /* shuts the dialog; the address is the caller's business */
@@ -589,8 +675,8 @@ function select(key: string | null, from: 'picture' | 'list' | 'keys'): void {
   if (k && k.region && V.hot) { inView(k.region); }
   drawCard();
   if (!k || !V.hot) return;
-  const p = st.P[k.person], where = layout(cur()).where.get(k.key);
-  say(p.name + (where ? ', ' + where : '') + (k.wait ? ', waiting to be checked' : '') + '.');
+  const where = layout(cur()).where.get(k.key), state = markWords(k);
+  say(k.name + (where ? ', ' + where : '') + (state ? '. ' + state : '') + '.');
   if (from === 'picture') { const line = INFO.querySelector<HTMLElement>('.pv-wl[data-who="' + CSS.escape(k.key) + '"]'); if (line) line.scrollIntoView({ block: 'nearest' }); }
   /* from the keyboard or the list, the focus goes to the card, where the choices are */
   if (from !== 'picture') { const first = CARD.querySelector<HTMLElement>('a, button:not([data-card-x])'); if (first) first.focus({ preventScroll: true }); }
@@ -703,7 +789,7 @@ function tap(p: { x: number; y: number }): void {
   tapTimer = setTimeout(() => {
     if (!V.open || V.draft) return;
     const tab = hit instanceof Element ? hit.closest<HTMLElement>('.pv-tag-l') : null, on = tab ? tab.closest<HTMLElement>('[data-tag]') : null;
-    if (on && on.dataset.tag && on.dataset.tag === V.hot) { const k = markBy(V.hot); if (k) toProfile(k.person); return; }
+    if (on && on.dataset.tag && on.dataset.tag === V.hot) { const k = markBy(V.hot); if (k && k.person && !k.newp) toProfile(k.person); return; }
     const k = on ? markBy(on.dataset.tag || '') : markAt(at(p.x, p.y));
     if (k) select(k.key === V.hot ? null : k.key, 'picture');
     else if (V.hot) select(null, 'picture');
@@ -744,42 +830,45 @@ function setBox(r: Region, live?: boolean): void {
   const el = u.$('pv-box');
   if (el && live) el.setAttribute('style', box(d.box)); else drawTags();
 }
-/* the box is on the picture: ask who it is */
+/* the box is on the picture: the first time, ask who it is at once ("Who is this?"); a known person waits for Save */
 function placed(): void {
   const d = V.draft; if (!d || !d.box) return;
   drawTags();
   drawSheet();
-  const input = u.$('pv-who', HTMLInputElement);
-  /* straight into the search box, so the keyboard opens with the same tap */
-  if (input && !d.person && !input.hidden) input.focus({ preventScroll: true }); else sheetState();
+  if (!d.person && !d.moving && !d.asked) { d.asked = true; askWho(); return; }
+  sheetState();
+  const first = u.$(d.person || d.moving ? 'pv-save' : 'pv-who-b'); if (first) first.focus({ preventScroll: true });
 }
 /* recent picks, newest first */
 function recent(): string[] { try { const j: unknown = JSON.parse(localStorage.getItem('fh-tag-recent') || '[]'); return Array.isArray(j) ? j.filter((x): x is string => typeof x === 'string') : []; } catch (e) { return []; } }
 function addRecent(id: string): void { try { localStorage.setItem('fh-tag-recent', JSON.stringify([id].concat(recent().filter((x) => x !== id)).slice(0, 6))); } catch (e) { } }
+/* the turned-down requests the member has put away ("Hide"), so the list does not grow for ever */
+function declinedSeen(): Set<string> { try { const j: unknown = JSON.parse(localStorage.getItem('fh-tag-declined-seen') || '[]'); return new Set(Array.isArray(j) ? j.filter((x): x is string => typeof x === 'string') : []); } catch (e) { return new Set(); } }
+function seeDeclined(id: string): void { try { const all = Array.from(declinedSeen()); if (all.indexOf(id) < 0) all.push(id); localStorage.setItem('fh-tag-declined-seen', JSON.stringify(all.slice(-200))); } catch (e) { } }
 
-let picker: ReturnType<typeof u.picker> | null = null;
-/* Starts drawing a box. `how.person`: "Point them out" (the person is chosen already, and can be changed);
-   `how.moving`: move or resize that person's box; `how.replacing`: that box is someone else's. */
-function startTagging(how: { person?: string; moving?: Mark; replacing?: Mark } = {}): void {
-  const m = cur(), fixed = how.moving || how.replacing || null, who = how.moving ? how.moving.person : how.person || null;
-  V.msg = ''; V.err = ''; V.done = null; V.hot = null; V.lit = null;
-  V.draft = { box: fixed ? fixed.region : null, person: who ? st.P[who] || null : null, moving: how.moving ? how.moving.person : null, replacing: how.replacing ? how.replacing.person : null, undo: [] };
+/* Starts drawing a box. `how.person`: "Point them out" (the person is chosen already); `how.moving`: move or resize
+   that person's box; `how.box` and `how.choice`: a turned-down request tried again (`how.again`), as it was. */
+function startTagging(how: { person?: string; moving?: Mark; box?: Region | null; choice?: PersonChoice | null; again?: string } = {}): void {
+  const m = cur(), fixed = how.moving || null, who = how.moving ? how.moving.person : how.person || null;
+  V.msg = ''; V.err = ''; V.done = null; V.link = null; V.hot = null; V.lit = null;
+  V.draft = { box: how.box || (fixed ? fixed.region : null), person: who ? st.P[who] || null : null, moving: how.moving ? how.moving.person : null, asked: !!how.box, choice: how.choice || null, again: how.again || null, undo: [] };
   INFO.hidden = true; SHEET.hidden = false;
   drawTags(); drawSheet(); fit();
   /* a box too small on the screen to take hold of (a face in a group, on a phone) is zoomed in on first */
-  if (fixed && fixed.region) {
-    const sb = toScreen(fixed.region, view());
-    if (sb.w < 110 && V.z < ZMAX) { zoomBack = { z: V.z, tx: V.tx, ty: V.ty }; zoomAt(sb.x + sb.w / 2, sb.y + sb.h / 2, Math.min(ZMAX, V.z * 130 / Math.max(sb.w, 1))); inView(fixed.region); }
+  const r = V.draft.box;
+  if (r && (fixed || how.box)) {
+    const sb = toScreen(r, view());
+    if (sb.w < 110 && V.z < ZMAX) { zoomBack = { z: V.z, tx: V.tx, ty: V.ty }; zoomAt(sb.x + sb.w / 2, sb.y + sb.h / 2, Math.min(ZMAX, V.z * 130 / Math.max(sb.w, 1))); inView(r); }
   }
   if (how.moving && how.moving.region) { const b = u.$('pv-box'); if (b) b.focus({ preventScroll: true }); }
-  else if (how.replacing) { const input = u.$('pv-who', HTMLInputElement); if (input) input.focus({ preventScroll: true }); }
+  else if (how.box && !who) { askWho(); return; }
   else { const h = u.$('pv-sheet-h'); if (h) h.focus({ preventScroll: true }); }
-  say(how.moving ? 'Move the box with the arrow keys, or drag it and its corners.' : how.replacing ? 'Say who this is.' : isPaper(m) ? 'Tap the name on the picture, or drag a box round it.' : 'Tap the face in the picture, or drag a box round it.');
+  say(how.moving ? 'Move the box with the arrow keys, or drag it and its corners.' : isPaper(m) ? 'Tap the name on the picture, or drag a box round it.' : 'Tap the face in the picture, or drag a box round it.');
 }
 /* the zoom before a small box was zoomed in on to move it, put back when the drawing ends */
 let zoomBack: { z: number; tx: number; ty: number } | null = null;
 function stopTagging(): void {
-  V.draft = null; picker = null; searching(false);
+  V.draft = null;
   SHEET.hidden = true; SHEET.innerHTML = ''; INFO.hidden = false;
   if (zoomBack) { V.z = zoomBack.z; V.tx = zoomBack.tx; V.ty = zoomBack.ty; zoomBack = null; }
   redraw(); fit();
@@ -787,9 +876,8 @@ function stopTagging(): void {
 }
 function drawSheet(): void {
   const d = V.draft; if (!d) return;
-  const m = cur(), paper = isPaper(m), admin = isAdmin(), named = d.person && !d.moving && !d.replacing ? d.person.name : '';
+  const m = cur(), paper = isPaper(m), admin = isAdmin(), named = d.person && !d.moving ? d.person.name : '';
   if (!d.box) {
-    picker = null;
     const what = named ? (paper ? 'Tap the name of ' + named : 'Tap ' + named + '’s face') : paper ? 'Tap the name on the picture' : 'Tap the face in the picture';
     SHEET.innerHTML = '<h3 class="pv-sheet-h" id="pv-sheet-h" tabindex="-1">' + esc(what) + '</h3>' +
       '<p class="pv-say-step">' + (paper ? 'Tap one name on the stone or the page, or drag a box round it.' : 'Tap the middle of one person’s face, or drag a box round them.') + ' You can then move the box and its corners' + (named ? '.' : ', and say who it is.') + ' For a small face, zoom in first' + (window.matchMedia('(pointer: coarse)').matches ? ' with two fingers' : '') + '.</p>' +
@@ -797,34 +885,28 @@ function drawSheet(): void {
       '<div class="actions pv-sheet-a"><button type="button" class="btn quiet" data-t="middle">Put a box in the middle</button><button type="button" class="btn quiet" data-t="cancel">Cancel</button></div>';
     return;
   }
-  /* offered before any typing: the people already named on this picture but not marked, then recent picks */
-  const tags = tagsOf(m), marked = new Set(tags.filter((t) => t.region).map((t) => t.person)), not = d.replacing;
-  const unplaced = tags.filter((t) => !t.region && t.person !== not).map((t) => t.person), quick = unplaced.concat(recent().filter((id) => st.P[id] && id !== not && unplaced.indexOf(id) < 0 && !marked.has(id))).slice(0, 6);
-  const was = d.replacing ? st.P[d.replacing] : null;
-  SHEET.innerHTML = '<h3 class="pv-sheet-h" id="pv-sheet-h" tabindex="-1">' + (d.moving ? 'Move or resize the box' : d.replacing ? 'Who is this, then?' : paper ? 'Whose name is this?' : 'Who is this?') + '</h3>' +
+  const tags = tagsOf(m), had = d.moving ? tags.find((t) => t.person === d.moving) : undefined;
+  const head = d.moving ? 'Move or resize the box' : named ? (paper ? 'The name of ' + named : 'This is ' + named) : paper ? 'Whose name is this?' : 'Who is this?';
+  SHEET.innerHTML = '<h3 class="pv-sheet-h" id="pv-sheet-h" tabindex="-1">' + esc(head) + '</h3>' +
     (d.moving ? '<p class="pv-say-step">The box of <b>' + esc(d.person ? d.person.name : '') + '</b>. Drag it or its corners, or use the buttons below.</p>'
-      : (was ? '<p class="pv-say-step">This box says <b>' + esc(was.name) + '</b>. Choose who it really is.</p>' : '') + '<div class="field pv-pick" id="pv-pick"></div>' +
-      (quick.length ? '<div class="pv-quick" id="pv-quick"><span class="pv-quick-l">' + (unplaced.length ? 'Named on this picture, and recent' : 'Recent') + '</span>' + quick.map((id) => '<button type="button" class="pv-q" data-q="' + esc(id) + '">' + esc(st.P[id].name) + (u.when(st.P[id]) ? '<small>' + esc(u.when(st.P[id])) + '</small>' : '') + '</button>').join('') + '</div>' : '') +
-      '<p class="hint pv-only">Only people already in the family tree can be named here.</p>') +
-    (paper ? '<div class="field pv-written"><label for="pv-label">What is written there <span class="opt">(optional)</span></label><input id="pv-label" type="text" maxlength="120" autocomplete="off"></div>' : '') +
+      : named ? '<p class="pv-say-step">Put the box round ' + (paper ? 'their name' : 'their face') + ', then save. <button type="button" class="linkish" data-t="who">Not them? Say who it is</button></p>'
+        : '<p class="pv-say-step">Move the box or its corners if you need to, then say who it is.</p><div class="actions"><button type="button" class="btn pv-who-b" data-t="who" id="pv-who-b">' + (paper ? 'Say whose name it is' : 'Say who this is') + '</button></div>') +
+    (paper && (named || d.moving) ? '<div class="field pv-written"><label for="pv-label">What is written there <span class="opt">(optional)</span></label><input id="pv-label" type="text" maxlength="120" autocomplete="off"></div>' : '') +
     '<div class="pv-adjust" role="group" aria-label="Adjust the box"><button type="button" data-n="l" aria-label="Move the box left">←</button><button type="button" data-n="u" aria-label="Move the box up">↑</button><button type="button" data-n="d" aria-label="Move the box down">↓</button><button type="button" data-n="r" aria-label="Move the box right">→</button>' +
     '<button type="button" data-n="-">Smaller</button><button type="button" data-n="+">Bigger</button><button type="button" data-n="n">Narrower</button><button type="button" data-n="w">Wider</button></div>' +
-    '<p class="note pv-say">' + (admin ? 'The family sees it as soon as you save it.' : 'An administrator checks it before the family sees it.') + '</p>' +
+    (named || d.moving ? '<p class="note pv-say">' + (admin ? 'The family sees it as soon as you save it.' : 'An administrator checks it before the family sees it.') + '</p>' : '') +
     '<div class="form-err pv-sheet-err" id="pv-sheet-err" role="alert" tabindex="-1" hidden></div>' +
-    '<div class="actions pv-sheet-a"><button type="button" class="btn" data-t="save" id="pv-save">Save</button><button type="button" class="btn quiet" data-t="undo" id="pv-undo-b">Undo</button><button type="button" class="btn quiet" data-t="cancel">Cancel</button></div>';
-  const pick = u.$('pv-pick');
-  picker = pick ? u.picker(pick, { id: 'pv-who', label: 'Find the person', hint: 'Type part of a name; the years tell people of the same name apart.', placeholder: 'Type a name', value: d.person, onChange: (p) => { remember(); d.person = p; sheetState(); if (p) { const save = u.$('pv-save'); if (save) save.focus({ preventScroll: true }); } } }) : null;
-  const label = u.$('pv-label', HTMLInputElement), had = d.moving || d.replacing ? tags.find((t) => t.person === (d.moving || d.replacing)) : undefined;
+    '<div class="actions pv-sheet-a">' + (named || d.moving ? '<button type="button" class="btn" data-t="save" id="pv-save">Save</button>' : '') + '<button type="button" class="btn quiet" data-t="undo" id="pv-undo-b">Undo</button><button type="button" class="btn quiet" data-t="cancel">Cancel</button></div>';
+  const label = u.$('pv-label', HTMLInputElement);
   if (label && had && had.label) label.value = had.label;
   sheetState();
 }
 /* what the sheet's buttons may do now */
 function sheetState(): void {
   const d = V.draft; if (!d) return;
-  const save = u.$('pv-save', HTMLButtonElement), undo = u.$('pv-undo-b', HTMLButtonElement), same = !!(d.person && d.replacing && d.person.id === d.replacing);
-  if (save) { save.disabled = !d.box || !d.person || same; save.textContent = d.moving ? 'Save the new box' : same ? 'Choose someone else' : d.person ? 'Save: this is ' + d.person.name : 'Save'; }
+  const save = u.$('pv-save', HTMLButtonElement), undo = u.$('pv-undo-b', HTMLButtonElement);
+  if (save) { save.disabled = !d.box || !d.person; save.textContent = d.moving ? 'Save the new box' : d.person ? 'Save: this is ' + d.person.name : 'Save'; }
   if (undo) undo.disabled = !d.undo.length;
-  const quick = u.$('pv-quick'); if (quick) quick.hidden = !!d.person;
 }
 function nudge(how: string): void {
   const d = V.draft; if (!d || !d.box) return;
@@ -844,8 +926,8 @@ function undoDraft(): void {
   const d = V.draft; if (!d) return;
   const was = d.undo.pop(); if (!was) return;
   d.box = was.box;
-  if (was.person !== d.person) { d.person = was.person; if (picker) picker.set(was.person); }
-  if (!d.box) { drawTags(); drawSheet(); } else { drawTags(); sheetState(); }
+  if (was.person !== d.person) d.person = was.person;
+  drawTags(); drawSheet();
   say('Undone.');
 }
 function sheetError(text: string): void {
@@ -858,38 +940,137 @@ function applied(m: Media, a: PhotoView): void {
   const rec = st.M[m.id], was = rec ? (rec.people || []).join(' ') : '';
   V.changed.set(m.id, a.tags);
   if (!V.waiting) V.waiting = {};
-  V.waiting[m.id] = a.pending;
+  V.waiting[m.id] = a.pending; V.fresh[m.id] = a.pending;
+  V.declined[m.id] = a.declined;
+  if (V.marked) V.marked[m.id] = a.tags.filter((t) => t.region || t.label || t.order != null);
   if (!rec) return;
   rec.people = a.tags.map((t) => t.person);
   /* the record changed on the server: what is asked for next is read afresh */
   if (rec.people.join(' ') !== was) store.invalidate();
 }
+/* Someone was made on the server (an administrator's own tag, or an approval): the people index is read again, so
+   their name shows on the picture and their profile has its address; then the picture is drawn again. */
+function newPeople(): Promise<void> { store.invalidate(); return A.reloadIndex().then(() => { if (V.open && !V.draft) redraw(); }); }
+
+/* ---------- "Who is this?" (personfield.ts) ---------- */
+/* the part of the picture in the box, for the top of the dialog: the person sees whom they are naming */
+function crop(m: Media, r: Region): string {
+  const src = u.full(m) || u.img(m);
+  if (!src) return '';
+  const W = IMG.naturalWidth || m.w || 1, H = IMG.naturalHeight || m.h || 1, ar = Math.max(0.2, Math.min(5, (r.w * W) / Math.max(r.h * H, 1)));
+  let h = 104, w = h * ar;
+  if (w > 168) { w = 168; h = w / ar; } else if (w < 60) { w = 60; h = Math.min(150, w / ar); }
+  const bx = r.w >= 0.999 ? 0 : (r.x / (1 - r.w)) * 100, by = r.h >= 0.999 ? 0 : (r.y / (1 - r.h)) * 100;
+  return '<span class="pv-crop" role="img" aria-label="' + (isPaper(m) ? 'The name in the box' : 'The face in the box') + '" style="width:' + w.toFixed(0) + 'px;height:' + h.toFixed(0) + 'px;background-image:url(&quot;' + esc(src) + '&quot;);background-size:' + (100 / r.w).toFixed(3) + '% ' + (100 / r.h).toFixed(3) + '%;background-position:' + bx.toFixed(3) + '% ' + by.toFixed(3) + '%"></span>';
+}
+function leadHtml(m: Media, r: Region | null, words: string): string { return '<div class="pv-lead">' + (r ? crop(m, r) : '') + (words ? '<p>' + words + '</p>' : '') + '</div>'; }
+/* offered before any typing: the people named on this picture but not marked, then recent picks */
+function quickIds(m: Media, not: string | null): { label: string; ids: string[] } {
+  const tags = tagsOf(m), marked = new Set(tags.filter((t) => t.region).map((t) => t.person));
+  const unplaced = tags.filter((t) => !t.region && t.person !== not).map((t) => t.person);
+  return { label: unplaced.length ? 'Named on this picture, and recent' : 'Recent', ids: unplaced.concat(recent().filter((id) => st.P[id] && id !== not && unplaced.indexOf(id) < 0 && !marked.has(id))).slice(0, 6) };
+}
+/* the entries of the same name as someone proposed (the server's `namesake_exists` does not list them to the page) */
+function namesakeIds(name: string, not: string | null): string[] {
+  return sameName(name, st.index.filter((p) => p.id !== not), 8).filter((h, _i, all) => h.whole || !all.some((x) => x.whole)).map((h) => h.person.id);
+}
+/* Sends who the box is: an add for a box being drawn, or ONE replace for "This is someone else". The dialog stays
+   open until it is done; an administrator's namesake turns it to the dialog's namesake step. */
+function sendWho(m: Media, c: PersonChoice, how: { replacing?: string; region?: Region | null; again?: string | null }): Promise<SendResult> {
+  const label = u.$('pv-label', HTMLInputElement), text = label ? label.value.replace(/[<>]/g, '').trim() : '', body: TagBody = {};
+  if (how.region) body.region = how.region;
+  if (text) body.label = text;
+  const job = how.replacing ? photosApi.replace(m.id, how.replacing, c, body) : photosApi.tag(m.id, c, body);
+  const before = 'personId' in c ? tagsOf(m).find((t) => t.person === c.personId) || null : null;
+  return job.then((a): SendResult => {
+    const fresh = 'newPerson' in c, name = fresh ? c.newPerson.name : st.P[c.personId] ? st.P[c.personId].name : 'them';
+    applied(m, a);
+    if (!fresh) addRecent(c.personId);
+    if (how.again) seeDeclined(how.again);
+    V.err = ''; V.link = null; V.hot = null;
+    V.done = !a.applied && a.suggestionId ? { mediaId: m.id, personId: fresh ? '' : c.personId, before: null, suggestionId: a.suggestionId, removed: false }
+      : a.applied && !fresh && !how.replacing ? { mediaId: m.id, personId: c.personId, before, suggestionId: null, removed: false } : null;
+    if (!a.applied) V.msg = 'Thank you. An administrator will check it' + (fresh ? ', and whether ' + name + ' is already in the tree.' : '.');
+    else if (how.replacing) V.msg = 'Changed. This box now names ' + name + (fresh ? ', who is now in the tree' : '') + '.';
+    else V.msg = fresh ? 'Saved. ' + name + ' is now in the tree and named on this picture.' : 'Saved. Everyone in the family can now see that this is ' + name + '.';
+    if (a.applied && a.personId && fresh) { V.link = { href: '#p-' + a.personId, text: 'Open ' + name + '’s profile' }; newPeople(); }
+    return true;
+  }, (e: StoreError): SendResult => {
+    if (e.code === 'namesake_exists' && 'newPerson' in c) return { namesakes: namesakeIds(c.newPerson.name, how.replacing || null) };
+    return { error: e.message };
+  });
+}
+/* after the dialog: the message, in view and read out */
+function told(): void {
+  if (V.draft) stopTagging(); else redraw();
+  const flash = u.$('pv-flash'); if (flash) { flash.scrollIntoView({ block: 'nearest' }); flash.focus({ preventScroll: true }); }
+  say(V.msg);
+}
+/* "Who is this?" for the box being drawn */
+function askWho(): void {
+  const d = V.draft, m = cur();
+  if (!d || !d.box) return;
+  const paper = isPaper(m), admin = isAdmin(), box0 = d.box;
+  personDialog({
+    title: paper ? 'Whose name is this?' : 'Who is this?',
+    lead: leadHtml(m, box0, paper ? 'The name in the box you drew.' : 'The person in the box you drew.'),
+    confirm: (n) => (n ? 'Save: this is ' + n : 'Save'),
+    cancel: 'Back to the picture',
+    quick: quickIds(m, null),
+    start: d.choice,
+    extra: paper ? '<div class="field pv-written"><label for="pv-label">What is written there <span class="opt">(optional)</span></label><input id="pv-label" type="text" maxlength="120" autocomplete="off"></div>' : '',
+    note: admin ? 'The family sees it as soon as you save it.' : 'An administrator checks it before the family sees it.',
+    send: (c) => { const dd = V.draft; return sendWho(m, c, { region: dd && dd.box ? dd.box : box0, again: dd ? dd.again : null }); },
+    opener: u.$('pv-who-b'),
+  }).then((c) => {
+    if (c) { told(); return; }
+    /* back to the box, to move it or ask again */
+    if (V.draft) { sheetState(); const b = u.$('pv-who-b'); if (b) b.focus({ preventScroll: true }); }
+  });
+}
+/* "This is someone else": who the box really names, sent as ONE request */
+function askReplace(k: Mark, start?: PersonChoice | null, again?: string | null): void {
+  const m = cur(), paper = isPaper(m), admin = isAdmin();
+  V.msg = ''; V.err = ''; V.done = null; V.link = null;
+  personDialog({
+    title: paper ? 'Whose name is it, then?' : 'Who is this, then?',
+    lead: leadHtml(m, k.region, 'This box says <b>' + esc(k.name) + '</b>. Who is it really?'),
+    confirm: (n) => (n ? 'Save: this is ' + n : 'Save'),
+    exclude: [k.person],
+    quick: quickIds(m, k.person),
+    start: start || null,
+    note: admin ? 'The box will name them at once.' : 'An administrator checks it before the family sees it. Until then the box stays as it is.',
+    send: (c) => sendWho(m, c, { replacing: k.person, again: again || null }),
+    opener: CARD.querySelector<HTMLElement>('[data-else]'),
+  }).then((c) => { if (c) told(); else if (V.hot) { const b = CARD.querySelector<HTMLElement>('[data-else]'); if (b) b.focus({ preventScroll: true }); } });
+}
+/* a turned-down request, asked again as it was (the box, the person or the details of someone new) */
+function tryAgain(id: string): void {
+  const m = cur(), x = (V.declined[m.id] || []).find((y) => y.id === id);
+  if (!x) return;
+  const choice: PersonChoice | null = x.newPerson && !x.person ? { newPerson: x.newPerson } : x.person && st.P[x.person] ? { personId: x.person } : null;
+  const mark = (pid: string | null): Mark | undefined => layout(m).all.find((k) => !k.wait && !!pid && k.person === pid);
+  if (x.op === 'replace') { const k = mark(x.replaces); if (k) { askReplace(k, choice, id); return; } V.err = replacedOf(x) + ' is no longer named on this picture, so there is nothing to change.'; redraw(); return; }
+  if (x.op === 'remove') { if (x.person && mark(x.person)) removeTag(x.person); return; }
+  if (x.op === 'move') { const k = mark(x.person); if (k) { startTagging({ moving: k }); if (x.region) { remember(); setBox(x.region); sheetState(); } } return; }
+  startTagging({ box: x.region, choice, again: id, person: undefined });
+}
 function save(): void {
   const d = V.draft, m = cur(), btn = u.$('pv-save');
   if (!d || !d.box || !d.person || !btn) return;
-  const person = d.person, replacing = d.replacing, before = tagsOf(m).find((t) => t.person === person.id) || null, label = u.$('pv-label', HTMLInputElement);
+  const person = d.person, before = tagsOf(m).find((t) => t.person === person.id) || null, label = u.$('pv-label', HTMLInputElement);
   const body: TagBody = { region: d.box };
-  if (label) { const text = label.value.trim(); if (text || (before && before.label) || replacing) body.label = text || null; }
+  if (label) { const text = label.value.replace(/[<>]/g, '').trim(); if (text || (before && before.label)) body.label = text || null; }
   u.busy(btn, true, 'Saving…');
-  let sent = false;
-  /* "This is someone else": the right person is named in this box, then the wrong name is taken off (for a member, two requests) */
-  const job: Promise<TagAnswer> = d.moving ? photosApi.move(m.id, person.id, body)
-    : replacing ? photosApi.add(m.id, person.id, body).then((a) => { applied(m, a); sent = true; return photosApi.remove(m.id, replacing); })
-      : photosApi.add(m.id, person.id, body);
+  const job: Promise<TagAnswer> = d.moving ? photosApi.move(m.id, person.id, body) : photosApi.add(m.id, person.id, body);
   job.then((a: TagAnswer) => {
     applied(m, a); addRecent(person.id);
-    V.done = replacing ? null : { mediaId: m.id, personId: person.id, before, suggestionId: a.applied ? null : a.suggestionId || null, removed: false };
-    V.msg = !a.applied ? 'Thank you. An administrator will check ' + (replacing ? 'the change' : 'it') + ', and then the family will see it.'
-      : d.moving ? 'Moved. The box of ' + person.name + ' is in its new place.' : replacing ? 'Saved. This box now names ' + person.name + '.' : 'Saved. Everyone in the family can now see that this is ' + person.name + '.';
-    stopTagging();
-    const flash = u.$('pv-flash'); if (flash) flash.scrollIntoView({ block: 'nearest' });
-    say(V.msg);
+    if (d.again) seeDeclined(d.again);
+    V.done = { mediaId: m.id, personId: person.id, before, suggestionId: a.applied ? null : a.suggestionId || null, removed: false };
+    V.link = null;
+    V.msg = !a.applied ? 'Thank you. An administrator will check it.' : d.moving ? 'Moved. The box of ' + person.name + ' is in its new place.' : 'Saved. Everyone in the family can now see that this is ' + person.name + '.';
+    told();
   }, (e: StoreError) => {
-    if (sent) {
-      /* the right name went in; only taking the wrong one off failed */
-      V.done = null; V.msg = ''; V.err = person.name + ' was named in the box, but the old name could not be taken off: ' + e.message;
-      stopTagging(); say(V.err); return;
-    }
     u.busy(btn, false); sheetState();
     sheetError(e.message);
   });
@@ -939,42 +1120,144 @@ function removeTag(personId: string): void {
     }, (e: StoreError) => { V.err = e.message; V.msg = ''; redraw(); });
   });
 }
-/* an administrator decides a request that waits, here on the picture; the picture is then read again */
-/* Turning a request down needs a reason, which the person who sent it is told: the button opens a short box for it. */
-function askWhy(btn: HTMLElement): void {
-  const id = btn.dataset.reject || '';
-  if (!id) return;
-  const had = btn.parentElement ? btn.parentElement.querySelector<HTMLInputElement>('.pv-why input') : null;
-  if (had) { had.focus(); return; }
-  const box = document.createElement('span');
-  box.className = 'pv-why';
-  box.innerHTML = '<label for="pv-why-i">Why is it not right? <span class="note">They are told.</span></label><input id="pv-why-i" type="text" maxlength="300" autocomplete="off"><button type="button" class="btn small">Turn it down</button>';
-  btn.after(box);
-  const inp = box.querySelector('input') as HTMLInputElement, go = box.querySelector('button') as HTMLButtonElement;
-  const send = (): void => {
-    const why = inp.value.trim();
-    if (why.length < 3) { inp.setAttribute('aria-invalid', 'true'); inp.focus(); return; }
-    decide(id, 'reject', go, why);
-  };
-  go.addEventListener('click', (e) => { e.stopPropagation(); send(); });
-  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
-  inp.focus();
+/* ---------- an administrator's review, on the picture (the box's card) and beside it ("Tags to check") ----------
+   The same words in both places. Turning a request down needs a reason, which the member is told: "Not right" opens
+   a labelled box under the buttons (3 to 300 characters) with a few reasons to start from. */
+const REASONS = ['This is a different person', 'The box is in the wrong place', 'Already named in this picture', 'We need more to go on first'];
+/* someone new, as proposed: years, sex, the relation and the member's words */
+function proposalHtml(p: NewPersonProposal): string {
+  const yrs = proposedYears(p), rel = p.relative, relP = rel ? st.P[rel.relativeId] : null;
+  return '<div class="pv-prop">' + (yrs || p.sex ? '<p class="pv-prop-l">' + esc([yrs, p.sex === 'F' ? 'female' : p.sex === 'M' ? 'male' : ''].filter(Boolean).join(' · ')) + '</p>' : '') +
+    (rel ? '<p class="pv-prop-l">They are ' + esc(relationWords(rel.relation)) + ' ' + (relP ? '<a href="#p-' + esc(relP.id) + '">' + esc(relP.name) + '</a>' : 'someone no longer in the tree') + '.</p>' : '') +
+    (p.note ? '<p class="pv-prop-q"><span class="sr">In their words: </span><q>' + esc(p.note) + '</q></p>' : '') + '</div>';
 }
-function decide(suggestionId: string, decision: 'approve' | 'reject', btn: HTMLElement, note?: string): void {
-  const m = cur();
-  u.busy(btn, true, decision === 'approve' ? 'Approving…' : 'Turning down…');
-  photosApi.decide(suggestionId, decision, note).then(() => photosApi.view(m.id)).then((a) => {
-    applied(m, a);
-    if (V.marked) V.marked[m.id] = a.tags.filter((t) => t.region || t.label || t.order != null);
-    V.hot = null;
-    V.msg = decision === 'approve' ? 'Approved. Everyone in the family can now see it.' : 'Turned down. Nothing on the picture changes.'; V.err = '';
-    redraw(); say(V.msg);
-    const flash = u.$('pv-flash'); if (flash) flash.scrollIntoView({ block: 'nearest' });
-  }, (e: StoreError) => {
-    if (e.code === 'already_decided' && V.waiting && V.waiting[m.id]) V.waiting[m.id] = V.waiting[m.id].filter((w) => w.id !== suggestionId);
-    V.err = e.message; V.msg = ''; redraw();
+/* an entry already in the tree that someone new may be: name, years, parents */
+function candidateLine(c: Candidate): string {
+  const p = st.P[c.personId], yrs = p ? u.when(p) : [c.born, c.died].some((x) => x != null) ? (c.born != null ? c.born : '?') + ' – ' + (c.died != null ? c.died : '') : '';
+  const kin = p ? parentsLine(p) : c.parents.length ? 'child of ' + c.parents.join(' and ') : '';
+  return '<span class="pv-cand-t">' + (p ? '<a href="#p-' + esc(c.personId) + '">' + esc(p.name) + '</a>' : '<b>' + esc(c.name) + '</b>') + (yrs || kin ? '<small>' + esc([yrs, kin].filter(Boolean).join(' · ')) + '</small>' : '') + '</span>';
+}
+function reasonHtml(id: string, at: string): string {
+  const f = 'pv-why-' + at;
+  return '<div class="pv-reason" data-reason="' + esc(id) + '"><label for="' + f + '">Why is it not right?</label><p class="hint" id="' + f + '-hint">The member who asked is told, in these words. 3 to 300 characters.</p>' +
+    '<div class="pv-chips" role="group" aria-label="Reasons to start from">' + REASONS.map((r) => '<button type="button" class="pv-chip" data-chip="' + esc(r) + '">' + esc(r) + '</button>').join('') + '</div>' +
+    '<textarea id="' + f + '" rows="2" maxlength="300" required aria-required="true" aria-describedby="' + f + '-hint ' + f + '-err">' + esc(V.whyText) + '</textarea><p class="field-err" id="' + f + '-err" hidden></p>' +
+    '<div class="pv-dec"><button type="button" class="btn small" data-why-send="' + esc(id) + '">Turn it down</button><button type="button" class="btn quiet small" data-why-x>Cancel</button></div></div>';
+}
+function reviewHtml(w: PendingTag, at: 'c' | 'l'): string {
+  const id = esc(w.id), open = V.why === w.id + at;
+  const no = '<button type="button" class="btn quiet small" data-reject="' + id + '" aria-expanded="' + open + '">Not right</button>';
+  let h = '';
+  if (w.newPerson && !w.person) {
+    const p = w.newPerson, cands = w.candidates.filter((c) => c.personId !== w.replaces);
+    h += (at === 'l' || w.op === 'replace' ? '<p class="pv-prop-n"><i>' + esc(p.name) + '</i> <span>not in the tree yet</span></p>' : '') + proposalHtml(p);
+    if (V.dup === w.id) {
+      const same = cands.filter((c) => c.match === 'name');
+      h += '<div class="pv-dup" role="group" aria-label="Someone of that name is in the tree"><p class="pv-dup-say">There is already ' + (same.length > 1 ? 'more than one person' : 'someone') + ' called <b>' + esc(p.name) + '</b> in the tree. Is it ' + (same.length > 1 ? 'one of them' : 'them') + '?</p>' +
+        '<ul class="pv-cands">' + (same.length ? same : cands).slice(0, 5).map((c) => '<li>' + candidateLine(c) + '<button type="button" class="btn small" data-exist="' + id + '" data-person="' + esc(c.personId) + '">Tag this person instead<span class="sr">: ' + esc(c.name) + '</span></button></li>').join('') + '</ul>' +
+        '<div class="pv-dec"><button type="button" class="btn quiet small" data-addnew="' + id + '" data-dup="1">No, this is someone else of the same name: add them</button><button type="button" class="linkish" data-undup="' + id + '">Back</button></div></div>';
+    } else {
+      if (cands.length) h += '<div class="pv-cand-box"><p class="pv-cand-h">Already in the tree?</p><ul class="pv-cands">' + cands.slice(0, 3).map((c) => '<li>' + candidateLine(c) + '<button type="button" class="btn quiet small" data-exist="' + id + '" data-person="' + esc(c.personId) + '">Tag this person instead<span class="sr">: ' + esc(c.name) + '</span></button></li>').join('') + '</ul></div>';
+      h += '<div class="pv-dec"><button type="button" class="btn small" data-addnew="' + id + '">Add ' + esc(p.name) + ' to the tree and tag them</button>' + no + '</div>' +
+        '<details class="pv-edit"><summary>Edit before adding</summary><div class="pv-edit-f">' +
+        '<div class="field"><label for="pv-e-name-' + at + '">Their name</label><input id="pv-e-name-' + at + '" type="text" maxlength="120" autocomplete="off" value="' + esc(p.name) + '"></div>' +
+        '<div class="pv-edit-2"><div class="field"><label for="pv-e-born-' + at + '">Born</label><input id="pv-e-born-' + at + '" type="text" maxlength="120" autocomplete="off" placeholder="about 1920" value="' + esc(p.born || '') + '"></div>' +
+        '<div class="field"><label for="pv-e-died-' + at + '">Died</label><input id="pv-e-died-' + at + '" type="text" maxlength="120" autocomplete="off" value="' + esc(p.died || '') + '"' + (p.living ? ' disabled placeholder="living"' : '') + '></div></div>' +
+        '<p class="field-err" id="pv-e-err-' + at + '" hidden></p><div class="pv-dec"><button type="button" class="btn small" data-addedit="' + id + '">Add as corrected and tag them</button></div></div></details>';
+    }
+  } else h += '<div class="pv-dec"><button type="button" class="btn small" data-approve="' + id + '">Approve</button>' + no + '</div>';
+  if (open) h += reasonHtml(w.id, at);
+  return '<div class="pv-review">' + h + '</div>';
+}
+function requestById(id: string): PendingTag | undefined { return pendingOf(cur()).find((w) => w.id === id); }
+/* the corrected proposal of "Edit before adding" */
+function corrected(w: PendingTag, at: string): NewPersonProposal | string {
+  const p: NewPersonProposal = { ...(w.newPerson as NewPersonProposal) }, val = (s: string): string => { const e = u.$('pv-e-' + s + '-' + at, HTMLInputElement); return e ? e.value.replace(/\s+/g, ' ').trim() : ''; };
+  p.name = val('name');
+  const born = val('born'), died = p.living ? '' : val('died');
+  if (born) p.born = born; else delete p.born;
+  if (died) p.died = died; else delete p.died;
+  const bad = proposalProblem(p);
+  return bad ? bad.msg : p;
+}
+/* an administrator decides a request that waits, here on the picture; the picture is then read again */
+function decide(w: PendingTag, d: TagDecision, btn: HTMLElement): void {
+  const m = cur(), naming = !!(w.newPerson && !w.person) && d.decision === 'approve' && !('existingPersonId' in d && d.existingPersonId);
+  const name = d.decision === 'approve' && d.person ? d.person.name : w.newPerson ? w.newPerson.name : whoOf(w);
+  u.busy(btn, true, d.decision === 'approve' ? (naming ? 'Adding…' : 'Approving…') : 'Turning down…');
+  photosApi.decide(w.id, d).then((out) => {
+    const made = naming && out.personId ? out.personId : null;
+    return (made ? newPeople() : Promise.resolve()).then(() => photosApi.view(m.id)).then((a) => {
+      applied(m, a);
+      V.hot = null; V.dup = null; V.why = null; V.whyText = ''; V.err = ''; V.done = null;
+      V.link = made ? { href: '#p-' + made, text: 'Open ' + name + '’s profile' } : null;
+      const tagged = d.decision === 'approve' && 'existingPersonId' in d && d.existingPersonId && st.P[d.existingPersonId] ? st.P[d.existingPersonId].name : '';
+      V.msg = d.decision === 'reject' ? 'Turned down. The member who asked will be told why; nothing on the picture changes.'
+        : made ? 'Added ' + name + ' to the tree and tagged them. Everyone in the family can now see it.'
+          : tagged ? 'Tagged ' + tagged + ' instead. Nobody new was added to the tree.' : 'Approved. Everyone in the family can now see it.';
+      redraw(); say(V.msg);
+      const flash = u.$('pv-flash'); if (flash) { flash.scrollIntoView({ block: 'nearest' }); flash.focus({ preventScroll: true }); }
+    });
+  }).catch((e: StoreError) => {
+    if (e.code === 'namesake_exists') {
+      /* the explicit second step: tag someone of that name, or say it is someone else and add them anyway */
+      V.dup = w.id; V.err = ''; redraw();
+      const first = (CARD.hidden ? INFO : CARD).querySelector<HTMLElement>('.pv-dup [data-exist], .pv-dup [data-dup]'); if (first) first.focus({ preventScroll: true });
+      say('There is already someone of that name in the tree. Tag them instead, or say it is someone else of the same name.');
+      return;
+    }
+    if (e.code === 'reason_required') { u.busy(btn, false); whyError(e.message); return; }
+    if ((e.code === 'already_decided' || e.status === 404) && V.waiting && V.waiting[m.id]) V.waiting[m.id] = V.waiting[m.id].filter((x) => x.id !== w.id);
+    V.err = e.message; V.msg = ''; V.why = null; redraw();
   });
 }
+function whyBox(): HTMLTextAreaElement | null { return V.why ? u.$('pv-why-' + V.why.slice(-1), HTMLTextAreaElement) : null; }
+function whyError(msg: string): void {
+  const t = whyBox(); if (!t) return;
+  const err = u.$(t.id + '-err');
+  t.setAttribute('aria-invalid', 'true');
+  if (err) { err.textContent = msg; err.hidden = false; }
+  t.focus();
+}
+/* opens the reason box under the buttons of a request (on the card, 'c', or in the list, 'l') */
+function openWhy(id: string, at: 'c' | 'l'): void {
+  if (V.why === id + at) { const t = whyBox(); if (t) t.focus(); return; }
+  V.why = id + at; V.whyText = '';
+  if (at === 'c') drawCard(); else drawInfo();
+  const t = whyBox(); if (t) { t.focus({ preventScroll: true }); t.scrollIntoView({ block: 'nearest' }); }
+}
+/* the review's buttons; true when the click was one of them */
+function review(e: Event): boolean {
+  const at: 'c' | 'l' = u.hit(e, '#pv-card') ? 'c' : 'l';
+  const yes = u.hit(e, '[data-approve]'), no = u.hit(e, '[data-reject]'), exist = u.hit(e, '[data-exist]'), addnew = u.hit(e, '[data-addnew]'), edit = u.hit(e, '[data-addedit]'), undup = u.hit(e, '[data-undup]');
+  const chip = u.hit(e, '[data-chip]'), send = u.hit(e, '[data-why-send]'), whyX = u.hit(e, '[data-why-x]');
+  const w = (b: HTMLElement | null, key: string): PendingTag | undefined => (b ? requestById(b.dataset[key] || '') : undefined);
+  if (yes) { const r = w(yes, 'approve'); if (r) decide(r, { decision: 'approve' }, yes); }
+  else if (no) { const r = w(no, 'reject'); if (r) openWhy(r.id, at); }
+  else if (exist) { const r = w(exist, 'exist'); if (r) decide(r, { decision: 'approve', existingPersonId: exist.dataset.person || '' }, exist); }
+  else if (addnew) { const r = w(addnew, 'addnew'); if (r) decide(r, addnew.dataset.dup ? { decision: 'approve', allowDuplicate: true } : { decision: 'approve' }, addnew); }
+  else if (edit) {
+    const r = w(edit, 'addedit');
+    if (r) {
+      const p = corrected(r, at);
+      if (typeof p === 'string') { const err = u.$('pv-e-err-' + at); if (err) { err.textContent = p; err.hidden = false; } const n = u.$('pv-e-name-' + at); if (n) n.focus(); }
+      else decide(r, { decision: 'approve', person: p }, edit);
+    }
+  }
+  else if (undup) { V.dup = null; redraw(); }
+  else if (chip) { const t = whyBox(); if (t) { t.value = chip.dataset.chip || ''; V.whyText = t.value; t.removeAttribute('aria-invalid'); const err = u.$(t.id + '-err'); if (err) err.hidden = true; t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }
+  else if (send) {
+    const r = w(send, 'whySend'), t = whyBox(), why = t ? t.value.replace(/[<>]/g, '').trim() : '';
+    if (!r) return true;
+    if (why.length < 3) { whyError('Say in a few words why it is not right (at least 3 characters).'); return true; }
+    decide(r, { decision: 'reject', note: why.slice(0, 300) }, send);
+  }
+  else if (whyX) { const was = V.why; V.why = null; V.whyText = ''; if (was && was.slice(-1) === 'c') drawCard(); else drawInfo(); const b = (was && was.slice(-1) === 'c' ? CARD : INFO).querySelector<HTMLElement>('[data-reject="' + CSS.escape(was ? was.slice(0, -1) : '') + '"]'); if (b) b.focus(); }
+  else return false;
+  return true;
+}
+/* the words in the reason box last through a redraw (a picture read again while it is open) */
+DLG.addEventListener('input', (e) => { if (e.target instanceof HTMLTextAreaElement && /^pv-why-/.test(e.target.id)) { V.whyText = e.target.value; e.target.removeAttribute('aria-invalid'); } });
 
 /* ---------- the viewer's buttons ---------- */
 u.el('pv-close').addEventListener('click', closeViewer);
@@ -986,15 +1269,16 @@ NAMES.addEventListener('click', () => { setShow(!V.show); });
 /* what the list beside the picture and the card of a chosen box can do; true when the click was one of them */
 function act(e: Event): boolean {
   const m = cur(), find = u.hit(e, '[data-find]'), point = u.hit(e, '[data-point]'), move = u.hit(e, '[data-move]'), other = u.hit(e, '[data-else]'), remove = u.hit(e, '[data-remove]'), wd = u.hit(e, '[data-withdraw]');
-  const yes = u.hit(e, '[data-approve]'), no = u.hit(e, '[data-reject]');
+  const again = u.hit(e, '[data-again]'), seen = u.hit(e, '[data-seen]');
   const mark = (id: string | undefined): Mark | undefined => layout(m).all.find((k) => !k.wait && k.person === id);
+  if (review(e)) return true;
   if (find) { const key = find.dataset.find || null; select(key === V.hot ? null : key, 'list'); }
   else if (point) startTagging({ person: point.dataset.point });
   else if (move) { const k = mark(move.dataset.move); if (k) startTagging({ moving: k }); }
-  else if (other) { const k = mark(other.dataset.else); if (k) startTagging({ replacing: k }); }
+  else if (other) { const k = mark(other.dataset.else); if (k) askReplace(k); }
   else if (remove) removeTag(remove.dataset.remove || '');
-  else if (yes) decide(yes.dataset.approve || '', 'approve', yes);
-  else if (no) askWhy(no);
+  else if (again) tryAgain(again.dataset.again || '');
+  else if (seen) { seeDeclined(seen.dataset.seen || ''); redraw(); const b = u.$('pv-tag'); if (b) b.focus({ preventScroll: true }); }
   else if (wd) {
     u.busy(wd, true, 'Withdrawing…');
     withdrawn(m, wd.dataset.withdraw || '').then(() => { V.hot = null; V.msg = 'Withdrawn. Nobody will be asked about it now.'; V.err = ''; V.done = null; redraw(); const b = u.$('pv-tag'); if (b) b.focus({ preventScroll: true }); say(V.msg); }, (x: StoreError) => { V.hot = null; V.err = x.message; V.msg = ''; V.done = null; redraw(); });
@@ -1021,25 +1305,24 @@ function copyLink(): void {
   if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(href).then(() => { btn.textContent = 'Link copied'; say('Link copied.'); }, shown); else shown();
 }
 SHEET.addEventListener('click', (e) => {
-  const t = u.hit(e, '[data-t]'), n = u.hit(e, '[data-n]'), q = u.hit(e, '[data-q]'), d = V.draft;
+  const t = u.hit(e, '[data-t]'), n = u.hit(e, '[data-n]'), d = V.draft;
   if (!d) return;
   if (n) nudge(n.dataset.n || '');
-  else if (q) { const p = st.P[q.dataset.q || '']; if (p && picker) { remember(); d.person = p; picker.set(p); sheetState(); const s = u.$('pv-save'); if (s) s.focus({ preventScroll: true }); } }
+  else if (t && t.dataset.t === 'who') { if (d.person && !d.moving) { remember(); d.person = null; drawSheet(); } askWho(); }
   else if (t && t.dataset.t === 'cancel') stopTagging();
   else if (t && t.dataset.t === 'undo') undoDraft();
   else if (t && t.dataset.t === 'save') save();
   else if (t && t.dataset.t === 'middle') { remember(); setBox(defaultBox(0.5, 0.5)); drawSheet(); const b = u.$('pv-box'); if (b) b.focus({ preventScroll: true }); }
 });
-/* phones: while a name is being typed the sheet is only the search box, so the picture and the matches fit above the keys */
-function searching(on: boolean): void { if (SHEET.classList.contains('searching') === on) return; SHEET.classList.toggle('searching', on); DLG.classList.toggle('searching', on); fit(); }
-SHEET.addEventListener('focusin', (e) => { searching(e.target instanceof HTMLInputElement && e.target.id === 'pv-who'); });
-SHEET.addEventListener('focusout', () => { setTimeout(() => { if (!(document.activeElement instanceof HTMLInputElement && document.activeElement.id === 'pv-who')) searching(false); }, 0); });
-SHEET.addEventListener('input', (e) => { if (e.target instanceof HTMLInputElement && e.target.id === 'pv-who') SHEET.classList.toggle('typed', !!e.target.value.trim()); });
 
 /* ---------- keys ---------- */
 function typing(t: EventTarget | null): boolean { return t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement; }
 /* Escape: out of the tagging first, then the card of a chosen box, then out of the viewer */
-function escape(): void { if (V.draft) stopTagging(); else if (V.hot) { const key = V.hot; select(null, 'picture'); refocus(key); } else closeViewer(); }
+function escape(): void {
+  if (V.draft) stopTagging();
+  else if (V.why || V.dup) { const was = V.why; V.why = null; V.dup = null; V.whyText = ''; redraw(); const b = was ? (was.slice(-1) === 'c' ? CARD : INFO).querySelector<HTMLElement>('[data-reject="' + CSS.escape(was.slice(0, -1)) + '"]') : null; if (b) b.focus(); }
+  else if (V.hot) { const key = V.hot; select(null, 'picture'); refocus(key); } else closeViewer();
+}
 let escapedAt = 0;
 /* what Tab can reach in the viewer now, in order */
 function stops(): HTMLElement[] {
@@ -1048,7 +1331,7 @@ function stops(): HTMLElement[] {
 /* On the document, in the capture phase: the keys work wherever the focus has got to while the viewer is open
    (but not in a question asked on top of it), and the search box's list of matches is still open when Escape is read. */
 document.addEventListener('keydown', (e) => {
-  if (!V.open || (e.target instanceof Node && !DLG.contains(e.target) && e.target !== document.body)) return;
+  if (!V.open || personDialogOpen() || (e.target instanceof Node && !DLG.contains(e.target) && e.target !== document.body)) return;
   const d = V.draft, onBox = e.target instanceof HTMLElement && e.target.id === 'pv-box';
   /* Tab goes round inside the viewer */
   if (e.key === 'Tab') {
@@ -1080,7 +1363,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === '-') zoomBy(1 / 1.5);
 }, true);
 /* any other way a browser asks a dialog to close (a phone's Back gesture) */
-DLG.addEventListener('cancel', (e) => { e.preventDefault(); if (Date.now() - escapedAt > 200) escape(); });
+DLG.addEventListener('cancel', (e) => { e.preventDefault(); if (Date.now() - escapedAt > 200 && !personDialogOpen()) escape(); });
 new ResizeObserver(() => { if (V.open) fit(); }).observe(STAGE);
 
 /* ================= routes ================= */

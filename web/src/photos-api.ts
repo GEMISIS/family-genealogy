@@ -15,15 +15,26 @@
      request waits as a suggestion of kind `tag` (`proposed.tag = {op, mediaId, personId, region?, label?, order?}`).
    - `DELETE /api/media/{id}/tags/pending/{suggestionId}` → `{ok: true}`: the member takes back a tag of their
      own that still waits.
-   - `GET /api/media/{id}` → `{media, tags, pending}`: one picture read again (after an administrator decided a tag on it).
-   - `POST /api/admin/suggestions/{id}/decision` `{decision: "approve" | "reject"}`: an administrator decides a tag
-     that waits without leaving the picture (the same review queue as the admin pages).
+   - Someone not in the tree yet: `POST /api/media/{id}/tags` `{newPerson, region?, label?, order?}` (no `personId`).
+   - "This is someone else", ONE request: `POST /api/media/{id}/tags/{wrongPersonId}/replace` `{personId | newPerson,
+     region?, label?, order?}`. Both answer as above, with `personId` when an administrator's call made someone;
+     an administrator's call that names someone of a name already in the tree is refused `409 namesake_exists`
+     unless it carries `allowDuplicate: true` (a member's waits, and the administrator decides).
+   - `GET /api/media/{id}` → `{media, tags, pending, declined}`: one picture read again; `declined` is the caller's
+     own requests on it that an administrator turned down, each with the reason (`note`).
+   - `POST /api/admin/suggestions/{id}/decision`: an administrator decides a tag that waits without leaving the
+     picture (the same review queue as the admin pages): `{decision: "approve"}`, for someone new also
+     `{…, person}` (as corrected), `{…, existingPersonId}` (tag someone already in the tree, make nobody) and
+     `allowDuplicate: true`; or `{decision: "reject", note}`, the reason (3 to 300 characters) being required.
    - The tags that wait are read once for all pictures: a member's own from their suggestions
      (`GET /api/suggestions`), everyone's for an administrator from the review queue.
    - The static build has no routes: a picture's tags come with it in `data/media.json`
      (`tags: [{person: "<person id>", region: {x, y, w, h} | null, label?, order?}]`), read by `tagsIn`. */
 import { api, enc, qs, store } from './store.ts';
+import type { NewPersonProposal, NewPersonRelation } from './person-match.ts';
 import type { Media, Suggestion } from './types.ts';
+
+export type { NewPersonProposal };
 
 declare module './types.ts' {
   interface Media {
@@ -51,12 +62,34 @@ export interface PhotoTag {
   order: number | null;
 }
 
+/** An entry already in the record that someone proposed may be (the API's `LikelyPerson`; administrators only). */
+export interface Candidate {
+  personId: string;
+  name: string;
+  born: number | null;
+  died: number | null;
+  /** the parents' names */
+  parents: string[];
+  /** `name`: exactly that name; the others: the name fits, with the birth year the same or another */
+  match: string;
+}
+
 /** A tag that waits for an administrator. */
 export interface PendingTag {
   /** the suggestion that carries it */
   id: string;
-  op: 'add' | 'move' | 'remove';
+  op: 'add' | 'move' | 'remove' | 'replace';
+  /** the person to be tagged (for a replace, the right one); null for someone not in the tree yet */
   person: string | null;
+  /** the name of `person` as the answer gave it (they may not be in the index yet) */
+  personName: string;
+  /** for a replace: the person the box names now */
+  replaces: string | null;
+  replacesName: string;
+  /** someone not in the tree yet, as proposed */
+  newPerson: NewPersonProposal | null;
+  /** administrators only, with `newPerson`: entries already in the record it may be */
+  candidates: Candidate[];
   region: Region | null;
   label: string | null;
   order: number | null;
@@ -65,16 +98,45 @@ export interface PendingTag {
   created: string;
 }
 
+/** One of the caller's own requests on a picture that an administrator turned down. */
+export interface DeclinedTag {
+  id: string;
+  op: PendingTag['op'];
+  person: string | null;
+  personName: string;
+  replaces: string | null;
+  replacesName: string;
+  newPerson: NewPersonProposal | null;
+  region: Region | null;
+  label: string | null;
+  order: number | null;
+  decidedAt: string;
+  /** why, in the administrator's words */
+  note: string;
+}
+
 export interface PhotoView {
   tags: PhotoTag[];
   pending: PendingTag[];
+  /** the caller's own turned-down requests on the picture (only `GET /api/media/{id}` and the tag answers give them) */
+  declined: DeclinedTag[];
 }
 
 export interface TagAnswer extends PhotoView {
   /** true: it shows at once (an administrator's); false: it waits for an administrator */
   applied: boolean;
   suggestionId?: string;
+  /** the person an administrator's call made, when it named someone new */
+  personId?: string;
 }
+
+/** Who a box is: someone in the tree, or someone new. */
+export type TagWho = { personId: string } | { newPerson: NewPersonProposal; allowDuplicate?: true };
+
+/** An administrator's decision on a tag that waits. */
+export type TagDecision =
+  | { decision: 'approve'; person?: NewPersonProposal; existingPersonId?: string; allowDuplicate?: true }
+  | { decision: 'reject'; note: string };
 
 /** What a tag request carries. `undefined` leaves a part as it is; `null` clears it. */
 export interface TagBody {
@@ -104,6 +166,33 @@ function personOf(x: unknown): string | null {
   if (isRecord(x) && typeof x.id === 'string' && x.id) return x.id;
   return null;
 }
+function nameOf(x: unknown): string { return isRecord(x) && typeof x.name === 'string' ? x.name : ''; }
+function str(x: unknown): string | undefined { return typeof x === 'string' && x.trim() ? x : undefined; }
+const RELATIONS: readonly NewPersonRelation[] = ['parent', 'child', 'spouse', 'sibling', 'other'];
+/** someone new as the API gives the proposal back (unknown fields left out) */
+export function proposalOf(x: unknown): NewPersonProposal | null {
+  if (!isRecord(x) || typeof x.name !== 'string' || !x.name.trim()) return null;
+  const out: NewPersonProposal = { name: x.name };
+  const born = str(x.born), died = str(x.died), note = str(x.note);
+  if (born) out.born = born;
+  if (died) out.died = died;
+  if (note) out.note = note;
+  if (x.sex === 'M' || x.sex === 'F' || x.sex === 'U') out.sex = x.sex;
+  if (x.living === true) out.living = true;
+  const r = x.relative;
+  if (isRecord(r) && typeof r.relativeId === 'string' && RELATIONS.indexOf(r.relation as NewPersonRelation) >= 0) out.relative = { relativeId: r.relativeId, relation: r.relation as NewPersonRelation };
+  return out;
+}
+function candidatesOf(x: unknown): Candidate[] {
+  if (!Array.isArray(x)) return [];
+  const out: Candidate[] = [];
+  x.forEach((c) => {
+    if (!isRecord(c) || typeof c.personId !== 'string') return;
+    out.push({ personId: c.personId, name: typeof c.name === 'string' ? c.name : '', born: typeof c.born === 'number' ? c.born : null, died: typeof c.died === 'number' ? c.died : null, parents: Array.isArray(c.parents) ? c.parents.filter((n): n is string => typeof n === 'string') : [], match: typeof c.match === 'string' ? c.match : '' });
+  });
+  return out;
+}
+function opOf(x: unknown): PendingTag['op'] { return x === 'move' || x === 'remove' || x === 'replace' ? x : 'add'; }
 function tagOf(x: unknown): PhotoTag | null {
   if (!isRecord(x)) return null;
   const person = personOf(x.person) || personOf(x.personId);
@@ -117,18 +206,33 @@ function tagList(x: unknown): PhotoTag[] {
 }
 function pendingOf(x: unknown): PendingTag | null {
   if (!isRecord(x) || typeof x.id !== 'string') return null;
-  const op = x.op === 'move' || x.op === 'remove' ? x.op : 'add';
-  return { id: x.id, op, person: personOf(x.person), region: regionOf(x.region), label: typeof x.label === 'string' && x.label ? x.label : null, order: typeof x.order === 'number' ? x.order : null, mine: x.mine === true, created: typeof x.created === 'string' ? x.created : '' };
+  return {
+    id: x.id, op: opOf(x.op), person: personOf(x.person), personName: nameOf(x.person), replaces: personOf(x.replaces), replacesName: nameOf(x.replaces), newPerson: proposalOf(x.newPerson), candidates: candidatesOf(x.candidates),
+    region: regionOf(x.region), label: typeof x.label === 'string' && x.label ? x.label : null, order: typeof x.order === 'number' ? x.order : null, mine: x.mine === true, created: typeof x.created === 'string' ? x.created : '',
+  };
+}
+function declinedOf(x: unknown): DeclinedTag | null {
+  if (!isRecord(x) || typeof x.id !== 'string') return null;
+  return {
+    id: x.id, op: opOf(x.op), person: personOf(x.person), personName: nameOf(x.person), replaces: personOf(x.replaces), replacesName: nameOf(x.replaces), newPerson: proposalOf(x.newPerson),
+    region: regionOf(x.region), label: typeof x.label === 'string' && x.label ? x.label : null, order: typeof x.order === 'number' ? x.order : null, decidedAt: typeof x.decidedAt === 'string' ? x.decidedAt : '', note: typeof x.note === 'string' ? x.note : '',
+  };
 }
 function viewOf(j: unknown): PhotoView {
-  const r = isRecord(j) ? j : {}, pending: PendingTag[] = [];
+  const r = isRecord(j) ? j : {}, pending: PendingTag[] = [], declined: DeclinedTag[] = [];
   if (Array.isArray(r.pending)) r.pending.forEach((p) => { const t = pendingOf(p); if (t) pending.push(t); });
-  return { tags: tagList(r.tags), pending };
+  if (Array.isArray(r.declined)) r.declined.forEach((p) => { const t = declinedOf(p); if (t) declined.push(t); });
+  return { tags: tagList(r.tags), pending, declined };
 }
 function answerOf(j: unknown): TagAnswer {
   const r = isRecord(j) ? j : {}, out: TagAnswer = { ...viewOf(j), applied: r.applied === true };
   if (typeof r.suggestionId === 'string') out.suggestionId = r.suggestionId;
+  if (typeof r.personId === 'string') out.personId = r.personId;
   return out;
+}
+/* who, as a request's body takes it */
+function whoBody(who: TagWho): Record<string, unknown> {
+  return 'personId' in who ? { personId: who.personId } : { newPerson: who.newPerson, ...(who.allowDuplicate ? { allowDuplicate: true } : {}) };
 }
 
 /** The people of a picture: those with a mark (`marked`: the static build's own `tags`, or the API's tags
@@ -146,7 +250,9 @@ const path = (mediaId: string): string => '/api/media/' + enc(mediaId);
 function waitingOf(s: Suggestion, mine: boolean): { mediaId: string; tag: PendingTag } | null {
   const t = s.proposed ? s.proposed.tag : null;
   if (String(s.kind) !== 'tag' || s.status !== 'pending' || !isRecord(t) || typeof t.mediaId !== 'string') return null;
-  const tag = pendingOf({ id: s.id, op: t.op, person: t.personId, region: t.region, label: t.label, order: t.order, mine, created: s.created });
+  /* the review queue carries the entries a new person may be beside the suggestion (`candidates`), for administrators */
+  const extra: unknown = (s as unknown as Record<string, unknown>).candidates;
+  const tag = pendingOf({ id: s.id, op: t.op, person: t.personId, replaces: t.replacesId, newPerson: t.newPerson, candidates: extra, region: t.region, label: t.label, order: t.order, mine, created: s.created });
   return tag ? { mediaId: t.mediaId, tag } : null;
 }
 
@@ -169,6 +275,12 @@ export const photosApi = {
   /** tags a person (or, for someone already named on the picture, marks where they are) */
   add: (mediaId: string, personId: string, body: TagBody): Promise<TagAnswer> =>
     api<unknown>('POST', path(mediaId) + '/tags', { personId, ...body }).then(answerOf),
+  /** tags someone in the tree, or someone not in the tree yet (`409 namesake_exists` for an administrator's namesake) */
+  tag: (mediaId: string, who: TagWho, body: TagBody): Promise<TagAnswer> =>
+    api<unknown>('POST', path(mediaId) + '/tags', { ...whoBody(who), ...body }).then(answerOf),
+  /** "This is someone else": the box of `wrongId` names `who` instead, as one request */
+  replace: (mediaId: string, wrongId: string, who: TagWho, body: TagBody = {}): Promise<TagAnswer> =>
+    api<unknown>('POST', path(mediaId) + '/tags/' + enc(wrongId) + '/replace', { ...whoBody(who), ...body }).then(answerOf),
   /** another region, other words or another place in the row */
   move: (mediaId: string, personId: string, body: TagBody): Promise<TagAnswer> =>
     api<unknown>('PATCH', path(mediaId) + '/tags/' + enc(personId), body).then(answerOf),
@@ -181,8 +293,13 @@ export const photosApi = {
   /** → one picture's tags and the tags of it that wait (`GET /api/media/{id}`) */
   view: (mediaId: string): Promise<PhotoView> => api<unknown>('GET', path(mediaId)).then(viewOf),
   /** An administrator approves or turns down a tag that waits, through the ordinary review queue
-      (`POST /api/admin/suggestions/{id}/decision`; `409 conflict` when it can no longer be applied as asked). */
-  decide: (suggestionId: string, decision: 'approve' | 'reject', note?: string): Promise<void> =>
-    /* turning a request down takes the reason (`note`, 3 to 300 characters): the person who sent it is told */
-    api<unknown>('POST', '/api/admin/suggestions/' + enc(suggestionId) + '/decision', note ? { decision, note } : { decision }).then(() => undefined),
+      (`POST /api/admin/suggestions/{id}/decision`; `409 conflict` when it can no longer be applied as asked,
+      `409 namesake_exists` when someone new has a name already in the tree, `400 reason_required`). Turning a
+      request down takes the reason (`note`, 3 to 300 characters): the person who sent it is told. */
+  decide: (suggestionId: string, d: TagDecision): Promise<{ personId?: string; created?: boolean }> =>
+    api<unknown>('POST', '/api/admin/suggestions/' + enc(suggestionId) + '/decision', d).then((j) => {
+      /* who the tag is now for, when the request named someone new (`proposed.outcome`) */
+      const sg = isRecord(j) && isRecord(j.suggestion) ? j.suggestion : {}, pr = isRecord(sg.proposed) ? sg.proposed : {}, out = isRecord(pr.outcome) ? pr.outcome : {};
+      return { ...(typeof out.personId === 'string' ? { personId: out.personId } : {}), ...(typeof out.created === 'boolean' ? { created: out.created } : {}) };
+    }),
 };
