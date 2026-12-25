@@ -14,7 +14,17 @@
      unproven leads are shown, and is then marked.
    - Landmarks (the "major" rule, MAJOR): see `chooseMarks`. */
 import type { LightPerson, ServiceEntry, War } from './types.ts';
-import type { JourneyBrief } from './journeys-api.ts';
+/* the little of a journey the timeline reads (journeys-api.ts `JourneyBrief` has it all; it is not imported, so that
+   this file and its test stay free of the page's modules) */
+export interface JourneyLite {
+  id: string;
+  title: string;
+  to: { name: string; cc: string; rg: string } | null;
+  depart: { year: number | null };
+  arrive: { year: number | null };
+  grade: string;
+  people: string[];
+}
 import { yearIn } from './year.ts';
 
 /* ---------------------------------------------------------------- eras */
@@ -66,7 +76,7 @@ export interface TLStay {
 }
 /** One person placed in time by the page (its `Life`): born, the last year they count as alive, and their stays in year order. */
 export interface TLLife {
-  p: Pick<LightPerson, 'id' | 'name' | 'born' | 'died' | 'bp' | 'bc' | 'br' | 'spouses' | 'gen' | 'years'>;
+  p: Pick<LightPerson, 'id' | 'name' | 'spouses'> & Partial<Pick<LightPerson, 'born' | 'died' | 'bp' | 'bc' | 'br' | 'gen' | 'years'>>;
   born: number;
   until: number;
   stays: TLStay[];
@@ -167,7 +177,7 @@ function sameStay(a: TLStay, b: TLStay): boolean { return a.cc === b.cc && a.rg 
 export interface FamOptions {
   ok(id: string): boolean;
   direct(id: string): boolean;
-  journeys: readonly JourneyBrief[];
+  journeys: readonly JourneyLite[];
   leads: boolean;
   /** the place of a birth or a death as the page says it (no bare "Washington") */
   placeSaid?(name: string, cc?: string, rg?: string): string;
@@ -332,7 +342,7 @@ export function sidesOf(w: War, list: readonly ServiceEntry[]): [string, Service
 /* ---------------------------------------------------------------- journeys */
 
 /** The journeys that began or ended in [from, to]. */
-export function journeysIn(list: readonly JourneyBrief[], from: number, to: number, leads: boolean): JourneyBrief[] {
+export function journeysIn<J extends JourneyLite>(list: readonly J[], from: number, to: number, leads: boolean): J[] {
   return list.filter((j) => {
     if (j.grade === 'rejected' || (j.grade === 'lead' && !leads)) return false;
     const a = j.depart.year ?? j.arrive.year, b = j.arrive.year ?? a;

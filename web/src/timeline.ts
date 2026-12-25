@@ -221,12 +221,16 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
   function draw(d: TimelineData): void {
     D = d;
     family = startFamily();
-    eras = erasFor(d.lo, d.hi);
     events = familyEvents(d.lives, {
       ok, direct: (id) => { const p = st.P[id]; return !!p && p.gen != null && p.gen >= 0; }, journeys: d.journeys || [], leads: d.leads,
       placeSaid: (s, cc, rg) => placeSaid(s, cc, rg),
     });
     markCache.clear();
+    /* an era at the start with nobody alive, no event of the family and no war served in (the years before the first
+       birth, when a war of the service records reaches further back) is left out; the next one then starts the record */
+    eras = erasFor(d.lo, d.hi);
+    const wars = d.service ? d.service.wars.filter(isWarOf) : [];
+    while (eras.length > 1 && !aliveIn(allLives(), eras[0].from, eras[0].to) && !between(events, eras[0].from, eras[0].to).length && !wars.some((w) => w.from <= eras[0].to && (w.to ?? w.from) >= eras[0].from && entriesFor(d.service ? d.service.entries : [], w.id, d.leads).length)) eras.shift();
     const lives = allLives(), counts = eras.map((e) => aliveIn(lives, e.from, e.to)), max = Math.max(1, ...counts);
     bar.innerHTML = eras.map((e, i) => '<button type="button" role="tab" id="tl-t-' + e.id + '" aria-controls="tl-panel" aria-selected="false" tabindex="-1" data-era="' + i + '">' +
       '<span class="tl-tab-t">' + esc(e.title) + '</span><span class="tl-tab-y">' + esc(yearsSaid(e.from, e.to, d.now)) + '</span>' +
