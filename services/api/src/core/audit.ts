@@ -16,7 +16,7 @@ import { asText } from './validate';
 export const AUDIT_ACTIONS = [
   'suggestion-removed', 'attachment-removed', 'two-factor-reset', 'hidden', 'unhidden', 'removed',
   'account-removed', 'account-disabled', 'account-enabled', 'role-changed', 'invite-created', 'invite-revoked',
-  'identity-confirmed', 'identity-declined', 'identity-self-confirmed', 'identity-request-approved', 'link-confirmed', 'link-removed',
+  'identity-confirmed', 'identity-declined', 'identity-self-confirmed', 'identity-claimed', 'identity-request-approved', 'identity-request-declined', 'link-confirmed', 'link-removed',
   'contribution-approved', 'contribution-declined',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

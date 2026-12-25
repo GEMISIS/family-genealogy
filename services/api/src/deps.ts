@@ -55,6 +55,8 @@ export interface AppConfig {
   siteTitle: string;
   /** The short name for the page header, when the deployment gives one (else the built data's own, else none). */
   siteShortName?: string;
+  /** One line for the foot of the signed-in pages (the deployment's configuration). */
+  siteCredit?: string;
   /** False only for the local dev server on plain http. */
   secureCookies: boolean;
   /**

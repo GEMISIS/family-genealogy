@@ -304,7 +304,18 @@ active, disabled, unlinked), names, `research_consent`, `research_consent_at`, `
 
 **`invite`** — key `code_hash` (SHA-256 of the code; the code itself is never stored). `id`,
 `person_id` → person, `label`, `created_by`, `expires_at` (required), `used_at`, `used_by`,
-`revoked_at`, `revoked_by`.
+`revoked_at`, `revoked_by`. An invite for one named person, used once.
+
+**`group_invite`** (migration 007) — an invite for a group of relatives: key `code_hash` (the hash
+only, as for `invite`), `id`, `label` (required: "Alder cousins"), `max_uses` (1 to 50), `uses`
+(`CHECK uses <= max_uses`), `created_by`, `expires_at` (required, at most 30 days on), `revoked_at`,
+`revoked_by`. Its own table because `invite.person_id` is NOT NULL and dropping that rule is not an
+ALTER the earlier migrations use on DSQL; the registration route looks a code up in both tables.
+**`invite_use`** (007) — who joined with which group invite: key `account_id` (no foreign key, so
+the row outlives a removed account), `invite_id` → group_invite.id, `used_at`, `confirmed_at` (the
+emailed code was entered or the account has signed in; until then an abandoned registration gives
+its place back). An account made with a group invite is unlinked; when its member picks themselves,
+an `identity_request` with `person_id` set and `details.claim = true` waits for an administrator.
 
 **`suggestion`**, **`attachment`** — who, about which person, the proposed change, its sources,
 status, who decided and when, the patch that was applied; uploaded files by S3 key.
@@ -313,7 +324,9 @@ Two kinds carry something an approval publishes as it stands, in `proposed`: `ki
 (`{op, mediaId, personId, region?, label?, order?}`).
 
 **`identity_request`** — someone who signed in and is not in the tree: what they told us, for an
-administrator to decide. **`contribution`** — what a member added about themselves, as one item of
+administrator to decide. `person_id` is the person an approval linked; for a claim (`details.claim`,
+an account that joined with a group invite and picked itself) it is the person they chose, from the
+moment they chose it. **`contribution`** — what a member added about themselves, as one item of
 the administrators' queue.
 
 **`change_log`** — `id` (time-ordered), `at`, `account_id`, `actor` (account, import, script),
@@ -348,7 +361,11 @@ update and delete only what differs in `person`, `parent_link`, `partnership`, `
 
 **Registration**: `UPDATE fh.invite SET used_at … WHERE code_hash = $1 AND used_at IS NULL AND
 revoked_at IS NULL AND expires_at > now` and `INSERT INTO fh.account …` in one transaction; of two
-at once, one commits.
+at once, one commits. With a group invite: `UPDATE fh.group_invite SET uses = uses + 1 WHERE
+code_hash = $1 AND revoked_at IS NULL AND expires_at > now AND uses < max_uses RETURNING id`, then
+`INSERT INTO fh.invite_use …` and the (unlinked) account, in one transaction: of two racing for the
+last place one finds it full (on DSQL the second writer of the row fails at commit, is retried, and
+then finds it full).
 
 **Import** (`db/importer.ts`): the `import_hash` of every person, source, picture, chapter and
 notebook page; then only for those whose hash changed, the comparison above, in batches.

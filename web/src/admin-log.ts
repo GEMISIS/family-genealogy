@@ -113,7 +113,7 @@ const ACTION_WORD: Record<string, string> = {
   create: 'Added', update: 'Changed', delete: 'Deleted', import: 'Imported', merge: 'Merged', undo: 'Undo', hidden: 'Hidden', unhidden: 'Shown again', removed: 'Removed for good',
   'suggestion-removed': 'Removed for good', 'attachment-removed': 'Removed for good', 'two-factor-reset': 'Two-factor sign-in reset', 'account-removed': 'Removed for good', 'account-disabled': 'Disabled', 'account-enabled': 'Enabled',
   'role-changed': 'Role changed', 'invite-created': 'Created', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
-  'identity-request-approved': 'Request to be added approved', 'link-confirmed': 'Link confirmed', 'link-removed': 'Unlinked', 'contribution-approved': 'Approved', 'contribution-declined': 'Declined',
+  'identity-claimed': 'Picked themselves (joined with a group link; waits for approval)', 'identity-request-approved': 'Request approved', 'identity-request-declined': 'Request declined (or “not them”)', 'link-confirmed': 'Link confirmed', 'link-removed': 'Unlinked', 'contribution-approved': 'Approved', 'contribution-declined': 'Declined',
 };
 /* changes to the record keep the row before and after; every other action is an audit entry, which never has content */
 const WITH_CONTENT = new Set(['create', 'update', 'delete', 'import', 'merge', 'undo']);

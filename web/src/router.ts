@@ -84,7 +84,7 @@ A.drawHeader = () => {
     a.hidden = gate ? !('admin' in a.dataset && admin) : 'admin' in a.dataset ? !admin : false;
   });
   u.el('foot-lede').textContent = st.loaded ? 'Every link in this record carries its evidence grade and its sources; where the paper runs out, the record says so.' : (st.api ? 'A private family record. Relatives join by invitation.' : '');
-  u.el('foot-meta').textContent = st.loaded && st.meta.built ? 'Record last compiled ' + st.meta.built + ' · ' + st.meta.people + ' people · ' + st.meta.sources + ' sources.' : '';
+  u.el('foot-meta').textContent = (st.loaded && st.meta.credit) || '';
   /* the research pages are not in the navigation: the footer leads to them, with where the research stands */
   const w = st.meta.walls;
   u.el('foot-res').hidden = !st.loaded || gate;
@@ -103,12 +103,22 @@ function registered(hsh: string): { def: RouteDef; hit: RegExpExecArray | null }
   return null;
 }
 /* An invite link: #register-<code> opens the registration page with the code filled in (the code is in the
-   fragment, which browsers do not send to any server). True when the hash was one: the code is kept for the page. */
+   fragment, which browsers do not send to any server). True when the hash was one: the code is kept for the page.
+   The links administrators send now are /invite#<code>: an address of their own, so that messages show the
+   "You're invited" preview card (infra/lib/site.ts), with the code still in the fragment. They are read the same
+   way; a page name such as #register at that address is not a code. */
+function atInvitePath(): boolean { return /\/invite\/?$/.test(location.pathname); }
 function inviteLink(hsh: string): boolean {
-  const m = /^register-([A-Za-z0-9-]{8,60})$/.exec(hsh);
+  const m = /^register-([A-Za-z0-9-]{8,60})$/.exec(hsh) || (atInvitePath() && !/^[a-z][a-z-]*$/.test(hsh) ? /^([A-Za-z0-9-]{8,60})$/.exec(hsh) : null);
   if (!m) return false;
   try { sessionStorage.setItem('fh-invite', m[1]); } catch (e) { }
   return true;
+}
+/* On to the registration page, with the code taken out of the address (and of the history): from /invite#<code>
+   back to the site's own address, without loading the page again. */
+function toRegister(): void {
+  if (atInvitePath()) { history.replaceState(null, '', location.pathname.replace(/invite\/?$/, '') + '#register'); route(); return; }
+  location.replace('#register');
 }
 function route(): void {
   const hsh = (location.hash || '#home').slice(1), n = ++seq;
@@ -117,7 +127,7 @@ function route(): void {
   const dlg = u.$<HTMLDialogElement>('dlg'); if (dlg && dlg.open) dlg.close();
   /* the list under "Find a person" belongs to the page it was opened on */
   const found = u.$('q-results'); if (found && !found.hidden) { found.hidden = true; u.el('q').setAttribute('aria-expanded', 'false'); }
-  if (st.api && inviteLink(hsh)) { location.replace('#register'); return; }
+  if (st.api && inviteLink(hsh)) { toRegister(); return; }
   if (st.api && !st.user) {
     if (!isPublic(hsh)) { if (hsh && hsh !== 'home' && hsh !== 'login') remember(hsh); location.replace('#login'); return; }
     v[hsh](n); setNav(''); focusMain(); return;
@@ -259,7 +269,7 @@ store.onAuthRequired(() => {
   forget();
   if (was) st.flash = 'Your session ended. Sign in again to carry on where you were.';
   /* a person opening their invite link has no session yet: the link leads to the registration page, not to sign-in */
-  if (inviteLink(h)) { location.replace('#register'); return; }
+  if (inviteLink(h)) { toRegister(); return; }
   if (h && !isPublic(h) && h !== 'home') remember(h);
   if (location.hash === '#login') route(); else location.replace('#login');
 });

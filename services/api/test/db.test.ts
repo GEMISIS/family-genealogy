@@ -2,7 +2,8 @@
  * The database layer on PGlite: migrations, the retry and batching rules, the record ↔ rows
  * mapping, the import (on the invented family in sample/ and on the fixture family) and the export.
  */
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildSnapshot, createTreeService, personDetail } from '../src/core/snapshot';
@@ -10,7 +11,7 @@ import type { Person } from '../src/core/types';
 import { exportAll, EXPORT_TABLES } from '../src/db/export';
 import { convertLegacyBody } from '../src/core/blocks';
 import { importWorkspace, readWorkspace } from '../src/db/importer';
-import { forDialect, migrate, readMigrations, splitStatements } from '../src/db/migrate';
+import { SCHEMA_DIR, forDialect, migrate, readMigrations, splitStatements } from '../src/db/migrate';
 import { planPeople } from '../src/db/people-writer';
 import { PgliteDb } from '../src/db/pglite';
 import { assemblePeople, hashOf, livedPlaces, partnershipRow, personRows, placeIdOf, placeName, splitName, yearIn } from '../src/db/records';
@@ -73,6 +74,37 @@ describe('migrations', () => {
     expect(lines.join('\n')).toContain('has changed since it was applied');
     expect((await migrate(new PgliteDb(), { dryRun: true })).applied.length).toBe(first.applied.length);
     await db.close();
+  });
+
+  it('007 (group invites) applies on top of a database at 006 that holds invites and accounts, and leaves them as they were', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fh-mig-'));
+    try {
+      for (const f of readdirSync(SCHEMA_DIR)) if (/^00[1-6]_.*\.sql$/.test(f)) copyFileSync(join(SCHEMA_DIR, f), join(dir, f));
+      const db = new PgliteDb();
+      expect((await migrate(db, { dir })).applied.map((m) => m.slice(0, 3))).toEqual(['001', '002', '003', '004', '005', '006']);
+      await db.execute("INSERT INTO fh.person (id, display_name) VALUES ('bea', 'Bea Alder'), ('lee', 'Lee Alder')");
+      await db.execute("INSERT INTO fh.invite (code_hash, id, person_id, created_by, expires_at, used_at, used_by) VALUES ('h1', 'i1', 'bea', 'admin-1', now() + interval '7 days', now(), 'acct-1'), ('h2', 'i2', 'lee', 'admin-1', now() + interval '7 days', NULL, NULL)");
+      await db.execute("INSERT INTO fh.account (id, person_id, email, status) VALUES ('acct-1', 'bea', 'bea@family.test', 'active')");
+      const before = await db.query('SELECT * FROM fh.invite ORDER BY id');
+      const result = await migrate(db);
+      expect(result.applied.map((m) => m.slice(0, 3))).toEqual(['007']);
+      expect(await db.query('SELECT * FROM fh.invite ORDER BY id')).toEqual(before);
+      expect((await db.query('SELECT id, person_id, status FROM fh.account'))).toEqual([{ id: 'acct-1', person_id: 'bea', status: 'active' }]);
+      // the new tables, empty, with their rules: places 1 to 50, never more used than there are
+      expect(await db.query('SELECT 1 FROM fh.group_invite')).toEqual([]);
+      const g = (uses: number, max: number) => db.execute("INSERT INTO fh.group_invite (code_hash, id, label, max_uses, uses, created_by, expires_at) VALUES ($1, $1, 'Alder cousins', $2, $3, 'admin-1', now())", [`g${uses}-${max}`, max, uses]);
+      await expect(g(0, 0)).rejects.toThrow();
+      await expect(g(0, 51)).rejects.toThrow();
+      await expect(g(3, 2)).rejects.toThrow();
+      await g(2, 2);
+      await expect(db.execute("INSERT INTO fh.invite_use (account_id, invite_id, used_at) VALUES ('a', 'nope', now())")).rejects.toThrow();
+      // the API's role may write the new tables (grants run again after a migration)
+      expect((await db.query<{ ok: boolean }>("SELECT has_table_privilege('fh_api', 'fh.invite_use', 'INSERT') AS ok"))[0].ok).toBe(true);
+      expect((await migrate(db)).applied).toEqual([]);
+      await db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('enforce the rules of the design: an account needs a person and a person has one account; a citation is for exactly one thing', async () => {

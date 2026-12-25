@@ -87,6 +87,8 @@ export class FamilyHistoryStack extends Stack {
         SITE_ORIGIN: siteOrigin,
         SITE_TITLE: config.siteTitle,
         ...(config.siteShortName ? { SITE_SHORT_NAME: config.siteShortName } : {}),
+        // one line for the foot of the signed-in pages (the public sign-in page does not carry it)
+        ...(config.siteCredit ? { SITE_CREDIT: config.siteCredit } : {}),
         // '1': the pool can email sign-in codes, so the site offers them as a second factor
         EMAIL_CODES: config.emailViaSes ? '1' : '0',
         // how what members add about themselves is published (approve-first | publish-then-review)

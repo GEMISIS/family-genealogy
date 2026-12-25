@@ -52,6 +52,9 @@ export interface SetupIdentityRequest {
   /** What the member sent, as they typed it: shown back to them only, in any browser of theirs. Absent only for
       a request stored without one. */
   details?: SetupRequestDetails;
+  /** `claim`: the member picked themselves in the tree (an account that joined with a group link) and an
+      administrator has to confirm it. `request`: they asked to be found or added. */
+  kind?: 'claim' | 'request';
 }
 
 export type SetupIdentityMode = 'confirm' | 'find' | 'waiting' | 'settled';
@@ -66,6 +69,8 @@ export interface SetupIdentity {
   request?: SetupIdentityRequest;
   /** With `find`: the member's last request, already decided (declined, with its note). */
   lastRequest?: SetupIdentityRequest;
+  /** With `find`: picking yourself waits for an administrator to confirm it (the account joined with a group link). */
+  approvalFirst?: boolean;
 }
 
 /** The answer of `GET /api/setup` and of every `POST /api/setup/*` except the search. */

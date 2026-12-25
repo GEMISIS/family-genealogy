@@ -1146,14 +1146,34 @@ export interface CreatedToken extends PersonalToken {
   token: string;
 }
 
-export type InviteStatus = 'unused' | 'used' | 'expired' | 'revoked';
+/** person invites: unused, used, expired, revoked. group invites: open (places left), full, expired, revoked. */
+export type InviteStatus = 'unused' | 'used' | 'expired' | 'revoked' | 'open' | 'full';
 
-/** An invite as the admin pages see it. */
+/** Someone who registered with a group invite. */
+export interface InviteJoin {
+  accountId: string;
+  /** null once the account has been removed. */
+  email: string | null;
+  /** ISO time they registered. */
+  at: string;
+  /** They entered the emailed code (or have signed in since). */
+  confirmed: boolean;
+  /** The person the account is linked to, once settled. */
+  personId: string | null;
+  personName: string | null;
+  /** The person they said they are, while an administrator has still to approve it. */
+  claimPersonId: string | null;
+  claimPersonName: string | null;
+}
+
+/** An invite as the admin pages see it: for one named person, or for a group. */
 export interface Invite {
   id: string;
-  /** The person in the tree this invite is for. */
-  personId: string;
+  kind: 'person' | 'group';
+  /** The person in the tree a person invite is for; null for a group invite. */
+  personId: string | null;
   personName: string | null;
+  /** A person invite's note; a group invite's name. */
   label: string;
   status: InviteStatus;
   /** Seconds since the epoch. */
@@ -1161,19 +1181,21 @@ export interface Invite {
   /** ISO timestamp. */
   created: string;
   createdBy: string;
-  /** The email that registered with it, and when (ISO). */
+  /** Person invites: the email that registered with it, and when (ISO). */
   usedBy: string | null;
   usedAt: string | null;
   revokedAt: string | null;
+  /** Group invites: places, places taken, and who joined. */
+  maxUses?: number;
+  uses?: number;
+  joined?: InviteJoin[];
   /** Only in the answer that creates the invite: the code is shown once. */
   code?: string;
 }
 
-export interface InviteInput {
-  personId: string;
-  label?: string;
-  expiresDays?: number;
-}
+export type InviteInput =
+  | { kind?: 'person'; personId: string; label?: string; expiresDays?: number }
+  | { kind: 'group'; label: string; expiresDays: number; maxUses?: number };
 
 export interface OkAnswer {
   ok: true;

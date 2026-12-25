@@ -83,6 +83,8 @@ declare module './types.ts' {
   interface Meta {
     /** what the header calls the site: "Rowan", "The Rowans" */
     shortName?: string;
+    /** one line for the foot of the signed-in pages, from the deployment's configuration */
+    credit?: string;
   }
 }
 declare module './core.ts' {

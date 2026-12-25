@@ -220,6 +220,8 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
 /* ================= identity: links members made themselves, and requests to be added ================= */
 v.adminIdentity = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-identity') + '<div id="idn-flash"></div>' +
+    '<section class="panel idn-claims" aria-labelledby="idn-claim-h"><h2 class="h3" id="idn-claim-h">Joined with a group link: is this them?</h2>' +
+    '<p class="note">A group link can be passed on, so when someone who joined with one picks themselves in the tree, nothing opens for them until you say it is them. If you are not sure, ask them, or ask a relative.</p><div id="idn-claim"><p class="note" role="status">Loading…</p></div></section>' +
     '<section class="panel" aria-labelledby="idn-self-h"><h2 class="h3" id="idn-self-h">Links members made themselves</h2>' +
     '<p class="note">An account that arrived without a person asks its member who they are. When they find themselves in the tree the link counts for them at once, but it opens no branch for research until an administrator has confirmed it.</p><div id="idn-self"><p class="note" role="status">Loading…</p></div></section>' +
     '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. Their account sees no family data until you have decided and, when you link it to a person, until they have answered “Is this you?” about that person.</p><div id="idn-req"></div></div>');
@@ -249,10 +251,44 @@ function drawIdentity(seq: number, said?: string): void {
         });
       });
     });
-    reqBox.innerHTML = q.requests.length ? '' : '<p class="note">No requests are waiting.</p>';
-    q.requests.forEach((x) => { reqBox.appendChild(requestCard(x, accounts ? accounts.get(x.sub) : undefined, done)); });
+    const claims = q.requests.filter((x) => x.kind === 'claim' && x.claim), asks = q.requests.filter((x) => !(x.kind === 'claim' && x.claim));
+    drawClaims(u.el('idn-claim'), claims, accounts, done);
+    reqBox.innerHTML = asks.length ? '' : '<p class="note">No requests are waiting.</p>';
+    asks.forEach((x) => { reqBox.appendChild(requestCard(x, accounts ? accounts.get(x.sub) : undefined, done)); });
     if (said) flashAt('idn-flash', said);
   }, (e: StoreError) => { const box = u.$('idn-self'); if (A.current(seq) && box) box.innerHTML = '<p class="field-err">The identity questions could not be loaded: ' + esc(e.message) + '</p>'; });
+}
+
+/* One tap each: "<email> says they are <name>": approve, or not them. */
+function drawClaims(box: HTMLElement, claims: IdentityRequest[], accounts: Map<string, AdminAccount> | null, done: (said: string) => void): void {
+  box.innerHTML = claims.length ? '<ul class="idn-claim-list">' + claims.map((x, i) => {
+    const c = x.claim!, acct = accounts ? accounts.get(x.sub) : undefined, who = acct && acct.name ? acct.name + ' (' + x.email + ')' : x.email, pname = personName(c.personId, c.name);
+    const about = (c.birthYear ? 'born ' + c.birthYear : 'year of birth not on record') + (c.parents.length ? ' · parents ' + c.parents.join(' and ') : '');
+    return '<li><p><b>' + esc(who) + '</b> says they are <a href="#p-' + esc(c.personId) + '">' + esc(pname) + '</a> <span class="note">(' + esc(about) + ')' + (x.created ? ' · ' + esc(u.date(x.created)) : '') + '</span></p>' +
+      (c.hasAccount ? '<p class="note">' + esc(pname) + ' already has an account, so this cannot be approved. Say it is not them, or unlink the other account first.</p>' : '') +
+      '<span class="actions">' + (c.hasAccount ? '' : '<button type="button" class="btn small" data-claim="ok" data-i="' + i + '">Approve<span class="sr">: ' + esc(who) + ' is ' + esc(pname) + '</span></button>') +
+      '<button type="button" class="btn quiet small" data-claim="no" data-i="' + i + '">Not them<span class="sr">: ' + esc(who) + ' is not ' + esc(pname) + '</span></button></span>' +
+      '<p class="field-err" id="idn-claim-err-' + i + '" role="alert" hidden></p></li>';
+  }).join('') + '</ul>' : '<p class="note">Nobody is waiting.</p>';
+  buttons(box, '[data-claim]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const i = +(b.dataset.i || 0), x = claims[i], c = x && x.claim;
+      if (!x || !c) return;
+      const yes = b.dataset.claim === 'ok', pname = personName(c.personId, c.name);
+      const go = (): void => {
+        busy(b, true, 'Saving…');
+        adminApi.decideRequest(x.id, yes ? { decision: 'approve' } : { decision: 'decline' }).then(() => {
+          done(yes ? x.email + ' is now ' + pname + ' in the tree, and the family record is open to them.' : 'Noted: ' + x.email + ' is not ' + pname + '. Their account stays closed; they can look for themselves again or ask to be added.');
+        }, (e: StoreError) => {
+          busy(b, false);
+          if (e.code === 'already_decided' || e.code === 'not_found') { done(say(e, REQUEST_REFUSED)); return; }
+          const err = u.el('idn-claim-err-' + i); err.textContent = say(e, REQUEST_REFUSED); err.hidden = false;
+        });
+      };
+      if (yes) { go(); return; }
+      u.ask({ title: x.email + ' is not ' + pname + '?', body: '<p>Their account stays as it is: signed in, but with nothing of the family shown. They are told an administrator could not confirm it, and can look for themselves again or tell the administrators who they are.</p>', ok: 'Not them', cancel: 'Go back', danger: true }).then((sure) => { if (sure) go(); });
+    });
+  });
 }
 
 const SEX: readonly (readonly [string, string])[] = [['U', 'Not recorded'], ['F', 'Female'], ['M', 'Male']];

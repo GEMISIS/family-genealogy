@@ -14,6 +14,8 @@ export interface DeployConfig {
   siteTitle: string;
   /** A shorter name for the page header (optional; the title is used when it is empty). */
   siteShortName: string;
+  /** One line for the foot of the signed-in pages, such as who made the site (optional; nothing is shown when it is empty). */
+  siteCredit: string;
   /** The address the sign-in emails come from. Its domain is inside the hosted zone. Default `no-reply@<domainName>`. */
   emailFrom: string;
   /**
@@ -92,6 +94,8 @@ export function loadConfig(): DeployConfig {
   const siteTitle = typeof raw.siteTitle === 'string' && raw.siteTitle.trim() ? raw.siteTitle.trim() : 'Family history';
   const siteShortName = typeof raw.siteShortName === 'string' ? raw.siteShortName.trim() : '';
   if (siteShortName.length > 40 || /[<>]/.test(siteShortName)) throw new Error('infra/config.json: "siteShortName" is at most 40 characters of plain text');
+  const siteCredit = typeof raw.siteCredit === 'string' ? raw.siteCredit.trim() : '';
+  if (siteCredit.length > 80 || /[<>]/.test(siteCredit)) throw new Error('infra/config.json: "siteCredit" is at most 80 characters of plain text');
   const emailFrom = typeof raw.emailFrom === 'string' && raw.emailFrom.trim() ? raw.emailFrom.trim().toLowerCase() : `no-reply@${domainName}`;
   if (!/^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(emailFrom)) throw new Error(`infra/config.json: "emailFrom" (${emailFrom}) is not an email address`);
   const emailDomain = emailFrom.split('@')[1];
@@ -134,5 +138,5 @@ export function loadConfig(): DeployConfig {
   }
   const offline = raw.offline === true || process.env.CI === 'true';
 
-  return { awsProfile, account, region, domainName, hostedZoneName, siteTitle, siteShortName, emailFrom, emailViaSes, budgetUsd, alertEmail, dbRecoveryDays, selfContributions, offline };
+  return { awsProfile, account, region, domainName, hostedZoneName, siteTitle, siteShortName, siteCredit, emailFrom, emailViaSes, budgetUsd, alertEmail, dbRecoveryDays, selfContributions, offline };
 }

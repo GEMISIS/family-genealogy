@@ -248,8 +248,9 @@ Everything else requires a session. `(admin)` requires the admins group.
 
 Auth
 - `POST /api/auth/register` `{email,givenName,familyName,birthSurname?,inviteCode,password?}` → `{next:"confirm"}`: needs an
-  unused invite an administrator made; creates the user and the account of the invite's person (details and
-  errors under "Routes: registration and sign-in")
+  unused invite an administrator made (or a group invite with a place left); creates the user and the account of
+  the invite's person, or an unlinked account for a group invite (details and errors under "Routes: registration
+  and sign-in")
 - `POST /api/auth/confirm` `{email,code,password}` → `{ok:true}`: the emailed code proves the mailbox, `password` becomes the password
 - `POST /api/auth/resend` `{email}` → `{ok:true}`
 - `POST /api/auth/login` `{email,password}` → checks the password and answers with the next step; sets only
@@ -316,7 +317,7 @@ Suggestions
   — approve with a `patch` changes the rows of the record in the same transaction (and writes the change log);
   approve without one just records the decision. A chapter draft, a journey, a structured record or a picture
   tag is published by its approval as it stands (`story?`, `journey?`, `fact?` carry an edited version).
-- `(admin) GET /api/admin/invites` → `{invites:[{id, personId, personName, label, status:"unused"|"used"|"expired"|"revoked", expiresAt, created, createdBy, usedBy, usedAt, revokedAt}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `DELETE /api/admin/invites/{id}` revokes an unused invite (`409 invite_used`)
+- `(admin) GET /api/admin/invites` → `{invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
 - `(admin) GET /api/admin/users` → `[{sub,email,name,birthSurname,status,isAdmin,created,personId,linkStatus,researchConsent,researchConsentAt}]`; `POST /api/admin/users/{sub}/admin` `{isAdmin:boolean}`; `POST /api/admin/users/{sub}/disable` `{disabled:boolean}`; the list also carries `mfa` (`"totp"|"email"|"totp+email"|null`), `mfaSetAt`, `mfaResetAt`
 - `(admin) POST /api/admin/users/{sub}/mfa-reset` → `{ok:true}`: "Reset two-factor". Removes the account's second factors, signs it out everywhere and puts it back into enrolment at the next sign-in; logged as `mfa_reset {target, by}` and stamped on the profile (`mfaResetAt`, `mfaResetBy`). Not on one's own account (`400 cannot_change_self`).
 - `(admin) POST /api/admin/users/{sub}/link` `{set:"<personId>"}` → `{ok:true, personId, linkStatus:"confirmed"}`: says who the
@@ -546,8 +547,10 @@ of the database (`docs/database.md`), not items here. Stack outputs: `SiteUrl`, 
 
 An invite, as the database holds it (`fh.invite`): the code is never stored, only its SHA-256 (`code_hash`, the
 key); `id` is the first 16 hex digits of that hash, which is what the admin pages use, since the code is shown
-once. One invite is for one person (`person_id`, required) and admits one registration. Codes are normalized
-everywhere with `code.toUpperCase().replace(/[^A-Z0-9]/g,"")` (random: 12 from
+once. One invite is for one person (`person_id`, required) and admits one registration; a group invite
+(`fh.group_invite`, migration 007) has a label and `max_uses` instead, and `fh.invite_use` records who joined
+with it. Codes are normalized everywhere with `code.toUpperCase().replace(/[^A-Z0-9]/g,"")`, after taking the part
+after a `#` when a whole link was pasted (random: 12 from
 `ABCDEFGHJKMNPQRSTUVWXYZ23456789`). **The lifetime is required and is a whole number of days from 1 to 30.**
 Revoking marks the row (`revoked_at`, `revoked_by`); used, expired and revoked invites stay listed.
 
@@ -1370,9 +1373,38 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   unused invite. Tests: `test/e2e.test.ts` "only administrators invite", `test/invites.test.ts`.
 - **An invite is for one named person in the tree**, works once and expires: `expiresDays` is required, a whole
   number from 1 to 30. The admin picks the person (in the record, living, not a child, without an account); the
-  code and a link (`/#register-<code>`: the code is in the fragment, which is not sent to any server) are shown
-  once. The list shows, per invite: the person, and whether it is unused, used (by which email, when), expired
-  or revoked.
+  code and a link (`/invite#<code>`: the code is in the fragment, which is not sent to any server; links of the
+  older form `/#register-<code>` still work) are shown once. The list shows, per invite: the person, and whether
+  it is unused, used (by which email, when), expired or revoked.
+- **Or an invite is for a group** (`{kind:"group", label, expiresDays, maxUses?}`): a label ("Alder cousins"),
+  the same required expiry of 1 to 30 days, and a number of places, 1 to 50 (10 when left out). Each
+  registration takes a place (one conditional `UPDATE … SET uses = uses + 1 WHERE … AND uses < max_uses` in the
+  registration's transaction, so two racing for the last place cannot both have it) until the link expires, is
+  revoked or is full; an email that already has an account takes no place, and an abandoned registration (its
+  code never entered) gives its place back when the same address registers again. The list shows its label,
+  expiry, places used of the total and who joined (email, and the person once settled or claimed). Revoking it
+  stops the link; the accounts made with it stay. Every failure, unknown, full, expired or revoked, is the same
+  `400 invite_invalid` "That invite code is not valid or has expired."; nothing is looked up before registration
+  is submitted.
+- **A group link can be forwarded, so joining with one opens nothing by itself.** The account is made unlinked.
+  At first sign-in its member searches for themselves as any unlinked account does, but "Yes, this is me" links
+  nothing: it becomes a pending identity request naming that person (`fh.identity_request.person_id`,
+  `details.claim`), shown to administrators on the Identity page as "<email> says they are <name>: Approve / Not
+  them" (counted on the Identity tab, with a notice `identity-claim`; nothing is emailed). Until then the account
+  is limited to `/api/me`, `/api/auth/*` and `/api/setup*` like every unlinked account, and the member sees a
+  holding page ("an administrator will confirm it is you, usually within a day"). Approving
+  (`{decision:"approve"}`) links the account, confirmed by the administrator and settled (the member said it is
+  them); an administrator may instead link someone else (`existingPersonId`), who is then put to the member as
+  "Is this you?". "Not them" (`{decision:"decline"}`) leaves the account unlinked; the member may search again.
+  Accounts made for a named person (a person invite, or made by an administrator in the user pool, with or
+  without `custom:person_id`) keep the immediate self-claim described under "Accounts": an administrator made
+  each of them for one known address. Tests: `test/group-invites.test.ts`.
+- **The invite link has its own preview card.** `/invite` serves the app shell (`invite.html`, made at synth from
+  `web/index.html` by `infra/lib/site.ts` `renderInviteHtml`; the CloudFront viewer-request function maps
+  `/invite` to it and redirects `/invite/` to `/invite`) with the title "You're invited · <site title>", a
+  description naming the family from the deployment's configuration, and `dist/share-card-invite.png`
+  (`scripts/share-card.ts`). The page reads the fragment as the code, opens registration with it filled in,
+  and takes it out of the address and the history.
 - **Cognito cannot be used to walk around this.** Self sign-up is **off** on the pool
   (`AllowAdminCreateUserOnly`), so the public `SignUp` API is refused whoever calls it; there are no Lambda
   triggers. A user is created only by the api Lambda (`AdminCreateUser`, for a registration whose invite it
@@ -1554,7 +1586,9 @@ section is the detail. `docs/database.md` describes every table and query.
   group (`birthYear: null` shows as "year of birth not on record"). `name` needs a first name and a surname and
   `born` a year (`400 invalid_input`); 6 searches a day per account (`429 too_many_attempts`); each is logged
   as counts. `ref` is an opaque handle (15 minutes, this account, single use), never a person id.
-- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`.
+- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`. For an account that joined with a group invite: the status, not settled, `identity.mode: "waiting"` with
+  `request.kind: "claim"` (nothing is linked until an administrator approves; `409 already_requested` while one waits).
+  `GET /api/setup` says `identity.approvalFirst: true` for such an account while it is choosing.
   `400 invalid_choice` (unknown or used handle), `409 person_taken` ("That person is already linked to an
   account. Ask an administrator."), `409 already_linked`.
 - `POST /api/setup/identity/request` `{name, birthSurname?, born?, parents?, spouse?, relation}` (free text;

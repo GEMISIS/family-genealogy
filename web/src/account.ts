@@ -8,6 +8,7 @@ import { A, st, u, v } from './core.ts';
 import { draw as drawQr } from './qr.ts';
 import { api, store } from './store.ts';
 import { draftOf } from './stories-api.ts'; /* a story sent for review is drawn as a story (stories.ts), not as fields */
+import { connectHtml, wireConnect } from './account-connect.ts';
 import './setup-api.ts'; /* what `User` says about the first-sign-in setup (settled, setup, unlinked) */
 import { ALT_FIELDS, MEANS_OPTIONS, NAME_KINDS, TOWN_ONLY, endsOf, factDraftHtml, factDraftOf, isWithdrawn, journeyDraftHtml, journeyDraftOf, journeyRecord, journeyRefusal, journeyTitle, peopleList, placeHintOf, plainIn, proposeApi, whenOf } from './propose.ts';
 import type { FactDraft, ProposalBase } from './propose.ts';
@@ -338,15 +339,15 @@ const WEAK = 'That password is not strong enough. It needs at least 10 character
 /* The API refuses every unusable invite with the one answer `invite_invalid` (it does not say whether the code
    is unknown, expired, used or withdrawn), so the page names the possible reasons and what to do. A code that
    cannot be one at all (codes are 12 letters and digits, without 0, O, 1, I and L) gets its own wording. */
-const INVITE_REFUSED = 'That invite cannot be used. It may have expired, have been used already (an invite works once, for one person), have been withdrawn, or be mistyped. Check it against the message you were sent; if it still does not work, ask the person who invited you for a new one.';
+const INVITE_REFUSED = 'That invite cannot be used. It may have expired, have been used already, be full, have been withdrawn, or be mistyped. Check it against the message you were sent; if it still does not work, ask the person who invited you for a new one.';
 const INVITE_MALFORMED = 'That is not a complete invite code. A code has 12 letters and digits, and never 0, O, 1, I or L. Copy it again from the message you were sent, or open the link in that message; if it still does not work, ask the person who invited you for a new one.';
 /* what was typed or pasted: a bare code, or the whole invite link */
-function inviteCode(typed: string): string { const m = /#register-([A-Za-z0-9-]{8,60})/.exec(typed); return (m ? m[1] : typed).trim(); }
+function inviteCode(typed: string): string { const m = /(?:#register-|\/invite\/?#)([A-Za-z0-9-]{8,60})/.exec(typed); return (m ? m[1] : typed).trim(); }
 function inviteMalformed(code: string): boolean { return !/^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{12}$/.test(code.toUpperCase().replace(/[^A-Z0-9]/g, '')); }
 
 v.register = () => {
   const invited = recall('fh-invite');
-  authPage('Register', 'Relatives join by invitation. An administrator makes each invite for one named person; it works once, and it expires.' +
+  authPage('Register', 'Relatives join by invitation. An administrator makes each invite, for one person or for a group of relatives, and every invite expires.' +
     (invited ? ' The code from your invite link is filled in below.' : ' Open the link in your invitation, or paste the link or the code below.'),
     '<p class="eyebrow">Step 1 of 2 · your invite and your name</p>' +
     '<form id="f-reg" class="form" novalidate>' + u.formTop() +
@@ -466,26 +467,30 @@ v.reset = () => {
 
 /* ---------- account ---------- */
 v.account = () => {
-  const me: Partial<User> = st.user || {}, origin = location.origin, mcp = origin + '/mcp';
-  u.show('<div class="wrap narrow"><div class="page-h"><h1>Your account</h1><p>Signed in as <b>' + esc(me.email || '') + '</b>' + (me.isAdmin ? ' · administrator' : '') + '.</p></div>' +
-    '<section class="panel" aria-labelledby="ac-h1"><h2 id="ac-h1" class="h3">Your name</h2>' +
-    '<form id="f-me" class="form" novalidate>' + u.formTop() +
-    '<div class="two">' + field({ id: 'me-given', label: 'Given name', autocomplete: 'given-name', value: me.givenName, required: true, attrs: ' maxlength="80"' }) + field({ id: 'me-family', label: 'Family name', autocomplete: 'family-name', value: me.familyName, required: true, attrs: ' maxlength="80"' }) + '</div>' +
-    field({ id: 'me-birth', label: 'Birth surname, if different', optional: true, autocomplete: 'off', value: me.birthSurname, hint: 'The surname you were born with, if you use a different one now.', attrs: ' maxlength="80"' }) +
-    '<button class="btn" type="submit" id="me-go">Save my name</button></form></section>' +
-    '<section class="panel" aria-labelledby="ac-h2"><h2 id="ac-h2" class="h3">You in the tree</h2>' +
-    '<div id="me-person"></div></section>' +
-    '<section class="panel" aria-labelledby="ac-h5"><h2 id="ac-h5" class="h3">Research consent</h2><div id="me-consent-box"></div></section>' +
-    '<section class="panel" aria-labelledby="ac-h3"><h2 id="ac-h3" class="h3">Connect an AI assistant (MCP)</h2>' +
-    '<p>The family record has an MCP server, so an assistant such as Claude can search people, read profiles with their sources, work out relationships and send suggestions for you. Suggestions still wait for an administrator.</p>' +
-    '<div class="field"><label for="mcp-url">Server URL</label><div class="copyrow"><input id="mcp-url" type="text" readonly value="' + esc(mcp) + '"><button type="button" class="btn quiet" id="mcp-copy">Copy the server URL</button></div></div>' +
-    '<ol class="steps"><li>In Claude, open <b>Settings → Connectors</b> and choose <b>Add custom connector</b>.</li><li>Give it a name (for example “Family history”), paste the server URL, and add it.</li><li>Choose <b>Connect</b>. You will come back to this site to sign in and allow access; nothing else is shared.</li><li>For a client that cannot sign in this way, create a personal access token below and send it as the header <code>Authorization: Bearer &lt;token&gt;</code>.</li></ol>' +
-    '<p class="note">To see the apps you have allowed, or to remove one, open <a href="/oauth/connections">Connected apps</a>.</p>' +
-    '<h3 class="fam-label" id="ac-open-h">Where research is welcome</h3><p class="note">Suggestions, from you or your assistant, can be sent about the direct lines of the family and about branches a relative has opened. Everything else is closed until someone in that branch switches on research consent.</p><div id="open-branches" aria-labelledby="ac-open-h"><p class="note">Loading the open branches…</p></div></section>' +
-    '<section class="panel" aria-labelledby="ac-h4"><h2 id="ac-h4" class="h3">Personal access tokens</h2><p class="note">A token works like your password for the MCP server only. Give each one a label so you know where it is used, and revoke any you no longer need. A token stops working after a year; you can have up to ten.</p>' +
-    '<form id="f-tok" class="form inline" novalidate>' + u.formTop() + field({ id: 'tok-label', label: 'Label for the new token', hint: 'For example “Claude on my laptop”.', required: true, attrs: ' maxlength="60"' }) + '<button class="btn" type="submit" id="tok-go">Create token</button></form>' +
-    '<div id="tok-new" hidden></div><div id="tok-list"><p class="note">Loading your tokens…</p></div></section>' +
-    '<section class="panel"><h2 class="h3">Sign out</h2><p class="note">Signs you out on this browser and ends the session.</p><button type="button" class="btn quiet" id="ac-out">Sign out</button></section></div>');
+  const me: Partial<User> = st.user || {}, mcp = location.origin + '/mcp';
+  const card = (id: string, title: string, inner: string): string => '<section class="panel ac-card" aria-labelledby="' + id + '"><h2 id="' + id + '" class="ac-h">' + title + '</h2>' + inner + '</section>';
+  const more = (summary: string, inner: string, id = ''): string => '<details class="ac-more"' + (id ? ' id="' + id + '"' : '') + '><summary>' + summary + '</summary><div class="ac-more-body">' + inner + '</div></details>';
+  u.show('<div class="wrap narrow acct"><div class="page-h"><h1>Your account</h1>' + (me.isAdmin ? '<p>You are an administrator.</p>' : '') + '</div>' +
+    card('ac-you', 'You',
+      '<div id="me-person"></div>' +
+      '<form id="f-me" class="form" novalidate>' + u.formTop() +
+      '<h3 class="ac-sub">Your name on this site</h3>' +
+      '<div class="two">' + field({ id: 'me-given', label: 'Given name', autocomplete: 'given-name', value: me.givenName, required: true, attrs: ' maxlength="80"' }) + field({ id: 'me-family', label: 'Family name', autocomplete: 'family-name', value: me.familyName, required: true, attrs: ' maxlength="80"' }) + '</div>' +
+      field({ id: 'me-birth', label: 'Birth surname, if different', optional: true, autocomplete: 'off', value: me.birthSurname, hint: 'The surname you were born with, if you use a different one now.', attrs: ' maxlength="80"' }) +
+      '<div><button class="btn" type="submit" id="me-go">Save my name</button></div></form>') +
+    card('ac-sign', 'Signing in',
+      '<p>You sign in as <b>' + esc(me.email || '') + '</b>, with your password and then a code from your authenticator app or your email.</p>' +
+      '<div class="ac-actions"><a class="btn quiet" href="#forgot">Change my password</a><button type="button" class="btn quiet" id="ac-out">Sign out</button></div>' +
+      more('Lost your phone, or forgot your password?', '<p>To change a forgotten password, choose <b>Change my password</b>: we email you a code to set a new one.</p><p>' + esc(LOST) + '</p><p><b>Sign out</b> ends your session on this browser only.</p>')) +
+    card('ac-ai', 'Connect an AI assistant', connectHtml()) +
+    card('ac-res', 'What your assistant may research', '<div id="me-consent-box"></div>' +
+      more('More about this', '<p id="me-consent-more"></p><h3 class="ac-sub" id="ac-open-h">Where research is welcome now</h3><p>Suggestions, from you or an assistant, can be sent about these parts of the family. Everything else stays closed until someone in that branch switches this on.</p><div id="open-branches" aria-labelledby="ac-open-h"><p class="note">Loading the open branches…</p></div>')) +
+    card('ac-adv', 'Advanced',
+      '<p>For people who set up tools by hand. Most people never need this.</p>' +
+      more('Personal access tokens', '<p>A token is a key that lets one tool reach the family record as you, without the sign-in step. It works for that alone, stops working after a year, and you can have up to ten. Give each a label so you know where it is used, and revoke any you no longer need.</p>' +
+        '<form id="f-tok" class="form inline" novalidate>' + u.formTop() + field({ id: 'tok-label', label: 'Label for the new token', hint: 'For example “Claude on my laptop”.', required: true, attrs: ' maxlength="60"' }) + '<button class="btn" type="submit" id="tok-go">Create token</button></form>' +
+        '<div id="tok-new" hidden></div><div id="tok-list"><p class="note">Loading your tokens…</p></div>', 'ac-tokens')) +
+    '</div>');
   const form = u.el('f-me', HTMLFormElement); u.wireForm(form);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -498,7 +503,7 @@ v.account = () => {
   });
   drawConsent();
   drawOpen();
-  u.el('mcp-copy').addEventListener('click', () => { u.copy(u.el('mcp-url', HTMLInputElement), u.el('mcp-copy')); });
+  wireConnect(mcp, () => { const d = u.el('ac-tokens', HTMLDetailsElement); d.open = true; u.el('tok-label').focus(); });
   u.el('ac-out').addEventListener('click', () => { A.signOut(); });
   drawMe();
   drawTokens();
@@ -526,17 +531,20 @@ const CONSENT_TEXT = 'Open my branch of the family for research. Any signed-in r
 function drawConsent(): void {
   const box = u.$('me-consent-box'); if (!box) return;
   const me: Partial<User> = st.user || {}, linked = !!me.personId, pending = linked && me.linkStatus !== 'confirmed';
+  /* the switch's label is CONSENT_TEXT, word for word; the longer explanation is under "More about this" */
   box.innerHTML = '<form id="f-consent" class="form" novalidate>' + u.formTop() +
-    '<label class="switch" for="me-consent"><input type="checkbox" role="switch" id="me-consent" aria-describedby="me-consent-hint me-consent-state"' + (me.researchConsent ? ' checked' : '') + (linked ? '' : ' disabled') + '><span>' + esc(CONSENT_TEXT) + '</span></label>' +
-    '<p class="hint" id="me-consent-hint">' + (linked ? 'Off unless you switch it on. Without it, the record stops at second cousins of the parents at the root of the tree, and your branch stays closed to suggestions.' + (pending ? ' You can switch it on now: it takes effect once an administrator has confirmed that the link above is you.' : '') : 'Your account has to be linked to you in the tree first (an administrator does that): consent opens the branch around that person.') + '</p>' +
+    '<label class="switch" for="me-consent"><input type="checkbox" role="switch" id="me-consent" aria-describedby="me-consent-state' + (linked ? '' : ' me-consent-hint') + '"' + (me.researchConsent ? ' checked' : '') + (linked ? '' : ' disabled') + '><span>' + esc(CONSENT_TEXT) + '</span></label>' +
+    (linked ? '' : '<p class="hint" id="me-consent-hint">An administrator has to link your account to you in the tree before you can switch this on.</p>') +
     '<p class="note" id="me-consent-state">' + consentState(me) + '</p></form>';
+  const more = u.$('me-consent-more');
+  if (more) more.textContent = linked ? 'It is off unless you switch it on. While it is off, the record stops at second cousins of the parents at the root of the tree, and your branch stays closed to suggestions.' + (pending ? ' You can switch it on now: it takes effect once an administrator has confirmed that the person in the tree is you.' : '') : 'Consent opens the branch around the person your account is linked to, so an administrator has to make that link first.';
   const cf = u.el('f-consent', HTMLFormElement), cb = u.el('me-consent', HTMLInputElement);
   cb.addEventListener('change', () => {
     const on = cb.checked; cb.disabled = true; u.clearErrors(cf);
     store.updateMe({ researchConsent: on }).then((user) => {
       st.user = user || Object.assign({}, st.user, { researchConsent: on, researchConsentAt: new Date().toISOString() });
       drawConsent(); drawOpen();
-      u.okMsg(u.el('f-consent'), !st.user.researchConsent ? 'Your branch is closed to new research.' : st.user.linkStatus === 'confirmed' ? 'Your branch is now open for research.' : 'Saved. Your branch opens for research as soon as an admin confirms that the link above is you.');
+      u.okMsg(u.el('f-consent'), !st.user.researchConsent ? 'Your branch is closed to new research.' : st.user.linkStatus === 'confirmed' ? 'Your branch is now open for research.' : 'Saved. Your branch opens for research as soon as an admin confirms that the person in the tree is you.');
     }, (e: StoreError) => {
       cb.disabled = false; cb.checked = !on;
       u.showErrors(cf, [{ id: '', msg: e.code === 'link_required' ? 'Your account is not linked to anyone in the tree yet. Ask an administrator to link it, then switch this on.' : 'Your choice was not saved: ' + (e.message || 'try again.') }]);
@@ -568,15 +576,18 @@ function drawMe(): void {
   const box = u.$('me-person'); if (!box) return;
   const me: Partial<User> = st.user || {}, p = me.personId && st.P[me.personId];
   if (!p) {
-    box.innerHTML = '<p class="link-state pending" id="me-link-state" role="status"><b>Your account is not linked to anyone in the tree.</b> Ask an administrator to link it: they do that on their Users page. Until then the record cannot show how you are related, and research consent stays off.</p>';
+    box.innerHTML = '<h3 class="ac-sub">In the family tree</h3><p class="link-state pending" id="me-link-state" role="status"><b>Your account is not linked to anyone in the tree yet.</b> An administrator can link it for you. Until then, the site cannot show how you are related.</p>';
     return;
   }
   const confirmed = me.linkStatus === 'confirmed';
-  box.innerHTML = '<div class="me-linked"><p>Your account is linked to:</p><div class="me-row">' + u.chip(p) + '<span class="status ' + (confirmed ? 'approved' : 'pending') + '">' + (confirmed ? 'Confirmed' : 'Waiting for an administrator') + '</span></div>' +
-    '<p class="link-state ' + (confirmed ? 'confirmed' : 'pending') + '" id="me-link-state" role="status">' + (confirmed ? '<b>Confirmed by an administrator.</b> If this is not you, ask an administrator to put it right; it cannot be changed here.' :
-      '<b>Waiting for an administrator to confirm this is you.</b> You said this is you when you first signed in. You can use the whole site meanwhile; what waits is research consent, which only opens your branch once the link is confirmed. If this is not you, ask an administrator to put it right.') + '</p>' +
-    '<p class="me-story"><a class="btn quiet" href="#my-story">Your story and pictures</a> <span class="note">What you have added about your own life, and where to add more.</span></p>' +
-    '<div id="me-rel" class="me-rel" aria-live="polite"><p class="note">Working out how you are related…</p></div></div>';
+  box.innerHTML = '<div class="me-linked"><h3 class="ac-sub">In the family tree</h3><div class="me-row">' + u.chip(p) + '<span class="status ' + (confirmed ? 'approved' : 'pending') + '">' + (confirmed ? 'Confirmed' : 'Waiting for an administrator') + '</span></div>' +
+    (confirmed ? '' : '<p class="link-state pending" id="me-link-state" role="status">An administrator still has to confirm that this is you. You can use the whole site meanwhile.</p>') +
+    '<div id="me-rel" class="me-rel" aria-live="polite"><p class="note">Working out how you are related…</p></div>' +
+    '<div class="ac-actions"><a class="btn quiet" href="#p-' + esc(p.id) + '">Your profile</a><a class="btn quiet" href="#my-story">Your story and pictures</a></div>' +
+    '<details class="ac-more"><summary>' + (confirmed ? 'Not you?' : 'More about this') + '</summary><div class="ac-more-body">' +
+    (confirmed ? '<p' + ' id="me-link-state" role="status">An administrator confirmed that this is you. If it is not, ask an administrator to put it right; it cannot be changed here.</p>' :
+      '<p>You said this is you when you first signed in. Until an administrator confirms it, research consent (below) cannot open your branch. If this is not you, ask an administrator to put it right.</p>') +
+    '<p>“Your story and pictures” is what you have added about your own life, and where to add more.</p></div></details></div>';
   const roots = st.ROOTS.filter((r) => { return st.P[r]; });
   if (roots.indexOf(p.id) >= 0) { u.el('me-rel').innerHTML = '<p>You are at the centre of the tree.</p>'; return; }
   Promise.all(roots.map((r) => { return store.relationship(p.id, r).catch((): Relationship => { return { label: null, inverse: null, path: [] }; }); })).then((rs) => {

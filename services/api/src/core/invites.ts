@@ -1,52 +1,94 @@
 /**
  * Invites: the gate on registration. KEY RULE: only an administrator can invite.
  *
- * An invite is made by an admin for ONE named person in the tree, works once, and ALWAYS expires:
- * the admin says after how many days (1 to 30; there is no default that lasts for ever and no way
- * to make a permanent code). Whoever registers with it becomes the account of that person.
+ * Two kinds, and both ALWAYS expire: the admin says after how many days (1 to 30; there is no
+ * default that lasts for ever and no way to make a permanent code).
  *
- * Rows of `fh.invite`. Only the SHA-256 of the code is stored: the code itself leaves the server
- * once, in the answer that creates the invite. Spending an invite is one conditional UPDATE
- * (`used_at IS NULL AND revoked_at IS NULL AND expires_at > now`) inside the transaction that also
- * creates the account row (routes/auth.ts), so of two registrations racing for one code exactly
- * one gets it. Used, expired and revoked invites stay listed, so the admin's page can say what
- * became of each.
+ *  - A person invite (`fh.invite`) is made for ONE named person in the tree and works once. Whoever
+ *    registers with it becomes the account of that person.
+ *  - A group invite (`fh.group_invite`) is for nobody in particular: a label ("Alder cousins") and a
+ *    number of places (1 to 50, 10 unless the admin says otherwise). Each registration takes a place
+ *    until the link expires, is revoked or is full. The account it makes is tied to nobody; when its
+ *    member picks themselves in the tree, an administrator approves the link before anything of the
+ *    family opens (core/setup.ts, `claim`), because a group link can be forwarded to anyone. Who
+ *    joined with which group invite is kept in `fh.invite_use`.
+ *
+ * Only the SHA-256 of a code is stored: the code itself leaves the server once, in the answer that
+ * creates the invite. Spending an invite is one conditional UPDATE inside the transaction that also
+ * creates the account row (routes/auth.ts): for a person invite `used_at IS NULL AND revoked_at IS
+ * NULL AND expires_at > now`, for a group invite `uses < max_uses AND revoked_at IS NULL AND
+ * expires_at > now` with `uses = uses + 1`. So of two registrations racing for one code, or for the
+ * last place of a group, exactly one gets it. Used, full, expired and revoked invites stay listed, so
+ * the admin's page can say what became of each.
  */
 import { createHash, randomInt } from 'node:crypto';
 import type { Queryable, Row } from '../db/types';
-import { isDuplicate } from '../db/types';
+import { isDuplicate, sqlState } from '../db/types';
 import { iso } from './profile';
 import { asText, isId } from './validate';
 
-export type InviteStatus = 'unused' | 'used' | 'expired' | 'revoked';
+export type InviteKind = 'person' | 'group';
+/** person invites: unused, used, expired, revoked. group invites: open (places left), full, expired, revoked. */
+export type InviteStatus = 'unused' | 'used' | 'expired' | 'revoked' | 'open' | 'full';
+
+/** Someone who registered with a group invite, as the admin page shows them. */
+export interface InviteJoin {
+  accountId: string;
+  /** null once the account has been removed. */
+  email: string | null;
+  /** ISO time they registered. */
+  at: string;
+  /** They entered the emailed registration code (or have signed in since). */
+  confirmed: boolean;
+  /** The person the account is linked to, once an administrator has settled it. */
+  personId: string | null;
+  /** The person they said they are, while an administrator has still to approve it. */
+  claimPersonId: string | null;
+}
 
 export interface Invite {
   /** What the admin pages call it by: the first 16 hex digits of the code's hash. */
   id: string;
+  kind: InviteKind;
   /** Only present on the invite `createInvite` returns: the one time the code exists outside its hash. */
   code?: string;
-  /** The person in the tree this invite is for. */
-  personId: string;
+  /** The person in the tree a person invite is for; null for a group invite. */
+  personId: string | null;
+  /** A person invite's note for the admin; a group invite's name ("Alder cousins"). */
   label: string;
   /** Seconds since the epoch. */
   expiresAt: number;
   /** ISO timestamp. */
   created: string;
   createdBy: string;
-  /** The account that registered with it (its email, when the account still exists), and when (ISO). */
+  /** Person invites: the account that registered with it (its email, when the account still exists), and when (ISO). */
   usedBy: string | null;
   usedAt: string | null;
   revokedAt: string | null;
+  /** Group invites: how many may join, how many have, and who. */
+  maxUses?: number;
+  uses?: number;
+  joined?: InviteJoin[];
 }
 
 /** The longest an invite may last. There is no shorter-than-a-day and no permanent invite. */
 export const INVITE_MAX_DAYS = 30;
+/** Places on a group invite: the most an admin may give, and what it has unless they say otherwise. */
+export const GROUP_MAX_USES = 50;
+export const GROUP_DEFAULT_USES = 10;
 // no 0/O, 1/I/L: codes get read out over the phone
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-/** The one normal form of a code: upper case, letters and digits only. */
+/**
+ * The one normal form of a code: upper case, letters and digits only. A whole invite link pasted in
+ * place of the code (`…/invite#CODE`, or the older `…/#register-CODE`) is read as its code.
+ */
 export function normalizeInviteCode(code: unknown): string {
-  return typeof code === 'string' ? code.slice(0, 200).toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+  if (typeof code !== 'string') return '';
+  let c = code.slice(0, 300);
+  const hash = c.lastIndexOf('#');
+  if (hash >= 0) c = c.slice(hash + 1).replace(/^\s*register-/i, '');
+  return c.slice(0, 200).toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
 /** Twelve random characters (about 59 bits). */
@@ -84,12 +126,27 @@ interface InviteRow extends Row {
   used_email?: string | null;
 }
 
+interface GroupRow extends Row {
+  code_hash: string;
+  id: string;
+  label: string;
+  max_uses: number | string;
+  uses: number | string;
+  created_by: string;
+  expires_at: Date | string;
+  revoked_at: Date | string | null;
+  created_at: Date | string;
+}
+
+const epoch = (v: Date | string): number => Math.floor(new Date(v).getTime() / 1000);
+
 function toInvite(r: InviteRow): Invite {
   return {
     id: r.id,
+    kind: 'person',
     personId: r.person_id,
     label: r.label ?? '',
-    expiresAt: Math.floor(new Date(r.expires_at).getTime() / 1000),
+    expiresAt: epoch(r.expires_at),
     created: iso(r.created_at) ?? '',
     createdBy: r.created_by,
     usedBy: r.used_at !== null ? (r.used_email ?? r.used_by ?? '') : null,
@@ -98,8 +155,30 @@ function toInvite(r: InviteRow): Invite {
   };
 }
 
+function toGroup(r: GroupRow, joined: InviteJoin[]): Invite {
+  return {
+    id: r.id,
+    kind: 'group',
+    personId: null,
+    label: r.label,
+    expiresAt: epoch(r.expires_at),
+    created: iso(r.created_at) ?? '',
+    createdBy: r.created_by,
+    usedBy: null,
+    usedAt: null,
+    revokedAt: iso(r.revoked_at),
+    maxUses: Number(r.max_uses),
+    uses: Number(r.uses),
+    joined,
+  };
+}
+
 export function inviteStatus(invite: Invite, nowMs: number): InviteStatus {
   if (invite.revokedAt !== null) return 'revoked';
+  if (invite.kind === 'group') {
+    if (!(invite.expiresAt > Math.floor(nowMs / 1000))) return 'expired';
+    return (invite.uses ?? 0) >= (invite.maxUses ?? 0) ? 'full' : 'open';
+  }
   if (invite.usedAt !== null || invite.usedBy !== null) return 'used';
   return invite.expiresAt > Math.floor(nowMs / 1000) ? 'unused' : 'expired';
 }
@@ -112,89 +191,216 @@ export interface CreateInviteInput {
   expiresDays?: unknown;
 }
 
+export interface CreateGroupInviteInput {
+  /** Required: what the admin calls the group ("Alder cousins"). */
+  label?: unknown;
+  /** Required: a whole number of days from 1 to INVITE_MAX_DAYS. */
+  expiresDays?: unknown;
+  /** How many people may join with it: a whole number from 1 to GROUP_MAX_USES; GROUP_DEFAULT_USES when left out. */
+  maxUses?: unknown;
+}
+
+function expiryDays(days: unknown): number {
+  if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > INVITE_MAX_DAYS) {
+    throw new InviteError('invalid', `Say how many days the invite lasts: a whole number from 1 to ${INVITE_MAX_DAYS}. Every invite expires.`);
+  }
+  return days;
+}
+
+/** Inserts a new code into one of the two tables, trying again on the (very unlikely) clash of hashes. */
+async function insertCode(db: Queryable, insert: (hash: string) => Promise<unknown>): Promise<{ code: string; hash: string }> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const code = generateInviteCode();
+    const hash = inviteHash(code);
+    try {
+      // a code is looked up in both tables: never one whose hash the other kind holds
+      if ((await db.query('SELECT 1 FROM fh.invite WHERE code_hash = $1 OR id = $2 UNION ALL SELECT 1 FROM fh.group_invite WHERE code_hash = $1 OR id = $2', [hash, idOf(hash)])).length) continue;
+      await insert(hash);
+    } catch (e) {
+      if (isDuplicate(e)) continue;
+      throw e;
+    }
+    return { code, hash };
+  }
+  throw new InviteError('exists', 'Could not make a new code. Try again.');
+}
+
 /** Admin only: the caller is responsible for that check, and for checking the person against the record. */
 export async function createInvite(db: Queryable, input: CreateInviteInput, createdBy: string, nowMs: number): Promise<Invite & { code: string }> {
   if (!isId(input.personId)) throw new InviteError('invalid', 'Choose the person in the tree this invite is for.');
+  const personId = input.personId;
   let label = '';
   if (input.label !== undefined && input.label !== null && input.label !== '') {
     const l = asText(input.label, { max: 80, noAngles: true });
     if (l === null) throw new InviteError('invalid', 'The note must be plain text of at most 80 characters.');
     label = l;
   }
-  const days = input.expiresDays;
-  if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > INVITE_MAX_DAYS) {
-    throw new InviteError('invalid', `Say how many days the invite lasts: a whole number from 1 to ${INVITE_MAX_DAYS}. Every invite expires.`);
+  const days = expiryDays(input.expiresDays);
+  const created = new Date(nowMs).toISOString();
+  const expires = new Date(nowMs + days * 86400_000).toISOString();
+  const { code, hash } = await insertCode(db, (hash) =>
+    db.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)', [hash, idOf(hash), personId, label || null, createdBy, expires, created]),
+  );
+  return { id: idOf(hash), kind: 'person', code, personId, label, expiresAt: Math.floor(Date.parse(expires) / 1000), created, createdBy, usedBy: null, usedAt: null, revokedAt: null };
+}
+
+/** Admin only: the caller is responsible for that check. */
+export async function createGroupInvite(db: Queryable, input: CreateGroupInviteInput, createdBy: string, nowMs: number): Promise<Invite & { code: string }> {
+  const label = asText(input.label, { min: 1, max: 80, noAngles: true });
+  if (label === null) throw new InviteError('invalid', 'Give the group a name of at most 80 characters, for example “Alder cousins”.');
+  const days = expiryDays(input.expiresDays);
+  const maxUses = input.maxUses === undefined || input.maxUses === null ? GROUP_DEFAULT_USES : input.maxUses;
+  if (typeof maxUses !== 'number' || !Number.isInteger(maxUses) || maxUses < 1 || maxUses > GROUP_MAX_USES) {
+    throw new InviteError('invalid', `Say how many people may join with the link: a whole number from 1 to ${GROUP_MAX_USES}.`);
   }
   const created = new Date(nowMs).toISOString();
   const expires = new Date(nowMs + days * 86400_000).toISOString();
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const code = generateInviteCode();
-    const hash = inviteHash(code);
-    try {
-      await db.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)', [hash, idOf(hash), input.personId, label || null, createdBy, expires, created]);
-    } catch (e) {
-      if (isDuplicate(e)) continue;
-      throw e;
-    }
-    return { id: idOf(hash), code, personId: input.personId, label, expiresAt: Math.floor(Date.parse(expires) / 1000), created, createdBy, usedBy: null, usedAt: null, revokedAt: null };
-  }
-  throw new InviteError('exists', 'Could not make a new code. Try again.');
+  const { code, hash } = await insertCode(db, (hash) =>
+    db.execute('INSERT INTO fh.group_invite (code_hash, id, label, max_uses, uses, created_by, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $7)', [hash, idOf(hash), label, maxUses, createdBy, expires, created]),
+  );
+  return { id: idOf(hash), kind: 'group', code, personId: null, label, expiresAt: Math.floor(Date.parse(expires) / 1000), created, createdBy, usedBy: null, usedAt: null, revokedAt: null, maxUses, uses: 0, joined: [] };
 }
 
-/** Newest first. Admin only: the caller is responsible for that check. */
+/** Both kinds, newest first, group invites with who joined. Admin only: the caller is responsible for that check. */
 export async function listInvites(db: Queryable): Promise<Invite[]> {
   const rows = await db.query<InviteRow>(
     'SELECT i.code_hash, i.id, i.person_id, i.label, i.created_by, i.expires_at, i.used_at, i.used_by, i.revoked_at, i.created_at, a.email AS used_email FROM fh.invite i LEFT JOIN fh.account a ON a.id = i.used_by ORDER BY i.created_at DESC, i.id LIMIT 500',
   );
-  return rows.map(toInvite);
-}
-
-/** Revokes an unused invite by its id. Admin only. */
-export async function revokeInvite(db: Queryable, id: unknown, by: string, nowMs: number): Promise<void> {
-  const wanted = typeof id === 'string' ? id.toLowerCase() : '';
-  const rows = await db.query<InviteRow>('SELECT * FROM fh.invite WHERE id = $1', [wanted]);
-  if (!rows.length) throw new InviteError('not_found', 'There is no such invite.');
-  if (rows[0].used_at !== null) throw new InviteError('used', 'That invite has already been used. To stop the account, disable it on the Users page.');
-  const at = new Date(nowMs).toISOString();
-  // conditional, so a registration that spends the invite at the same moment is not undone
-  const done = await db.execute('UPDATE fh.invite SET revoked_at = $2, revoked_by = $3, updated_at = $2 WHERE id = $1 AND used_at IS NULL', [wanted, at, by]);
-  if (!done) throw new InviteError('used', 'That invite has already been used. To stop the account, disable it on the Users page.');
-}
-
-export interface UsableInvite {
-  codeHash: string;
-  id: string;
-  personId: string;
-  createdBy: string;
-  /** The account that has already registered with it (and may finish that registration), if any. */
-  usedBy: string | null;
+  const groups = await db.query<GroupRow>('SELECT code_hash, id, label, max_uses, uses, created_by, expires_at, revoked_at, created_at FROM fh.group_invite ORDER BY created_at DESC, id LIMIT 200');
+  const joined = new Map<string, InviteJoin[]>();
+  if (groups.length) {
+    const uses = await db.query<Row>(
+      `SELECT u.invite_id, u.account_id, u.used_at, u.confirmed_at, a.email, a.person_id, a.last_seen_at,
+              (SELECT r.person_id FROM fh.identity_request r WHERE r.account_id = u.account_id AND r.status = 'pending' AND r.person_id IS NOT NULL ORDER BY r.created_at DESC LIMIT 1) AS claim_person_id
+         FROM fh.invite_use u LEFT JOIN fh.account a ON a.id = u.account_id
+        WHERE u.invite_id IN (SELECT id FROM fh.group_invite ORDER BY created_at DESC, id LIMIT 200)
+        ORDER BY u.used_at, u.account_id`,
+    );
+    for (const u of uses) {
+      const list = joined.get(String(u.invite_id)) ?? [];
+      list.push({
+        accountId: String(u.account_id),
+        email: typeof u.email === 'string' ? u.email : null,
+        at: iso(u.used_at as Date) ?? '',
+        confirmed: u.confirmed_at !== null || u.last_seen_at !== null,
+        personId: typeof u.person_id === 'string' ? u.person_id : null,
+        claimPersonId: typeof u.claim_person_id === 'string' ? u.claim_person_id : null,
+      });
+      joined.set(String(u.invite_id), list);
+    }
+  }
+  const all = [...rows.map(toInvite), ...groups.map((g) => toGroup(g, joined.get(g.id) ?? []))];
+  return all.sort((a, b) => (a.created < b.created ? 1 : a.created > b.created ? -1 : a.id < b.id ? -1 : 1));
 }
 
 /**
- * The invite behind a code, if it could still admit someone: not revoked, not expired, and either
- * unused or spent on a registration that has not been confirmed yet (`usedBy` names that account).
- * Read-only.
+ * Revokes an invite by its id. Admin only. A person invite that has been used is refused (`used`);
+ * a group invite can be revoked at any time (the accounts already made with it stay), and revoking
+ * one twice changes nothing.
+ */
+export async function revokeInvite(db: Queryable, id: unknown, by: string, nowMs: number): Promise<InviteKind> {
+  const wanted = typeof id === 'string' ? id.toLowerCase() : '';
+  const at = new Date(nowMs).toISOString();
+  const rows = await db.query<InviteRow>('SELECT * FROM fh.invite WHERE id = $1', [wanted]);
+  if (!rows.length) {
+    if (!(await db.query('SELECT 1 FROM fh.group_invite WHERE id = $1', [wanted])).length) throw new InviteError('not_found', 'There is no such invite.');
+    await db.execute('UPDATE fh.group_invite SET revoked_at = $2, revoked_by = $3, updated_at = $2 WHERE id = $1 AND revoked_at IS NULL', [wanted, at, by]);
+    return 'group';
+  }
+  if (rows[0].used_at !== null) throw new InviteError('used', 'That invite has already been used. To stop the account, disable it on the Users page.');
+  // conditional, so a registration that spends the invite at the same moment is not undone
+  const done = await db.execute('UPDATE fh.invite SET revoked_at = $2, revoked_by = $3, updated_at = $2 WHERE id = $1 AND used_at IS NULL', [wanted, at, by]);
+  if (!done) throw new InviteError('used', 'That invite has already been used. To stop the account, disable it on the Users page.');
+  return 'person';
+}
+
+export interface UsableInvite {
+  kind: InviteKind;
+  codeHash: string;
+  id: string;
+  /** A person invite's person; null for a group invite. */
+  personId: string | null;
+  createdBy: string;
+  /** Person invites: the account that has already registered with it (and may finish that registration), if any. */
+  usedBy: string | null;
+  /** Group invites: every place is taken (only someone finishing their own registration may go on). */
+  full: boolean;
+}
+
+/**
+ * The invite behind a code, if it could still admit someone: not revoked and not expired. A person
+ * invite is either unused or spent on a registration that has not been confirmed yet (`usedBy` names
+ * that account); a group invite says whether it is `full`. Read-only.
  */
 export async function findInvite(db: Queryable, code: unknown, nowMs: number): Promise<UsableInvite | null> {
   const c = normalizeInviteCode(code);
   if (c.length < 8 || c.length > 40) return null;
-  const rows = await db.query<InviteRow>('SELECT code_hash, id, person_id, created_by, expires_at, used_at, used_by, revoked_at FROM fh.invite WHERE code_hash = $1', [inviteHash(c)]);
+  const hash = inviteHash(c);
+  const rows = await db.query<InviteRow>('SELECT code_hash, id, person_id, created_by, expires_at, used_at, used_by, revoked_at FROM fh.invite WHERE code_hash = $1', [hash]);
   const r = rows[0];
-  if (!r || r.revoked_at !== null || !(new Date(r.expires_at).getTime() > nowMs)) return null;
-  return { codeHash: r.code_hash, id: r.id, personId: r.person_id, createdBy: r.created_by, usedBy: r.used_at !== null ? (r.used_by ?? '') : null };
+  if (r) {
+    if (r.revoked_at !== null || !(new Date(r.expires_at).getTime() > nowMs)) return null;
+    return { kind: 'person', codeHash: r.code_hash, id: r.id, personId: r.person_id, createdBy: r.created_by, usedBy: r.used_at !== null ? (r.used_by ?? '') : null, full: false };
+  }
+  const g = (await db.query<GroupRow>('SELECT code_hash, id, label, max_uses, uses, created_by, expires_at, revoked_at, created_at FROM fh.group_invite WHERE code_hash = $1', [hash]))[0];
+  if (!g || g.revoked_at !== null || !(new Date(g.expires_at).getTime() > nowMs)) return null;
+  return { kind: 'group', codeHash: g.code_hash, id: g.id, personId: null, createdBy: g.created_by, usedBy: null, full: Number(g.uses) >= Number(g.max_uses) };
 }
 
 /** Read-only check: would this code admit a new registration right now? */
 export async function inviteUsable(db: Queryable, code: unknown, nowMs: number): Promise<boolean> {
   const invite = await findInvite(db, code, nowMs);
-  return invite !== null && invite.usedBy === null;
+  return invite !== null && invite.usedBy === null && !invite.full;
 }
 
 /**
- * Spends the invite for an account, inside the caller's transaction: one conditional UPDATE, so it
- * can be spent once. False when it was used, revoked or ran out in the meantime.
+ * Spends a person invite for an account, inside the caller's transaction: one conditional UPDATE, so
+ * it can be spent once. False when it was used, revoked or ran out in the meantime.
  */
 export async function spendInvite(q: Queryable, codeHash: string, accountId: string, nowMs: number): Promise<boolean> {
   const at = new Date(nowMs).toISOString();
   return (await q.execute('UPDATE fh.invite SET used_at = $2, used_by = $3, updated_at = $2 WHERE code_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2', [codeHash, at, accountId])) === 1;
+}
+
+/**
+ * Takes one place of a group invite for an account, inside the caller's transaction: one conditional
+ * UPDATE (`uses < max_uses`, not revoked, not expired), then the record of who joined. False when the
+ * link filled up, was revoked or ran out in the meantime. Of two registrations racing for the last
+ * place, one UPDATE finds `uses = max_uses` and moves nothing (on Aurora DSQL the second of two
+ * writers of one row fails at commit and is retried, and then finds it full).
+ */
+export async function spendGroupInvite(q: Queryable, codeHash: string, accountId: string, nowMs: number): Promise<boolean> {
+  const at = new Date(nowMs).toISOString();
+  const rows = await q.query<{ id: string }>('UPDATE fh.group_invite SET uses = uses + 1, updated_at = $2 WHERE code_hash = $1 AND revoked_at IS NULL AND expires_at > $2 AND uses < max_uses RETURNING id', [codeHash, at]);
+  if (rows.length !== 1) return false;
+  await q.execute('INSERT INTO fh.invite_use (account_id, invite_id, used_at, created_at, updated_at) VALUES ($1, $2, $3, $3, $3)', [accountId, rows[0].id, at]);
+  return true;
+}
+
+/**
+ * Gives back the place a registration took that was never finished (its account is being withdrawn),
+ * inside the caller's transaction. Nothing for an account that did not join with a group invite.
+ */
+export async function releaseGroupUse(q: Queryable, accountId: string, nowMs: number): Promise<void> {
+  const rows = await q.query<{ invite_id: string }>('DELETE FROM fh.invite_use WHERE account_id = $1 RETURNING invite_id', [accountId]);
+  for (const r of rows) await q.execute('UPDATE fh.group_invite SET uses = uses - 1, updated_at = $2 WHERE id = $1 AND uses > 0', [r.invite_id, new Date(nowMs).toISOString()]);
+}
+
+/** Whether an account joined through a group invite: picking itself in the tree then waits for an administrator. */
+export async function joinedByGroup(q: Queryable, accountId: string): Promise<boolean> {
+  try {
+    return (await q.query('SELECT 1 FROM fh.invite_use WHERE account_id = $1', [accountId])).length > 0;
+  } catch (e) {
+    // a database from before migration 007 has no group invites, so nobody joined with one
+    if (sqlState(e) === '42P01') return false;
+    throw e;
+  }
+}
+
+/** The emailed code of a group registration was entered (or the account signed in): it can no longer be withdrawn as abandoned. */
+export async function confirmGroupUse(q: Queryable, accountIds: string[], nowMs: number): Promise<number> {
+  let n = 0;
+  const at = new Date(nowMs).toISOString();
+  for (const id of accountIds) n += await q.execute('UPDATE fh.invite_use SET confirmed_at = $2, updated_at = $2 WHERE account_id = $1 AND confirmed_at IS NULL', [id, at]);
+  return n;
 }

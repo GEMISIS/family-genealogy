@@ -124,6 +124,10 @@ export interface IdentityRequest {
   created: string | null;
   /** Likely existing entries, closest first, at most ten. */
   candidates?: IdentityCandidate[];
+  /** `claim`: someone who joined with a group link picked themselves in the tree, and waits for you to approve it. */
+  kind?: 'claim' | 'request';
+  /** With `claim`: who they say they are. */
+  claim?: { personId: string; name: string | null; birthYear: number | null; parents: string[]; hasAccount: boolean };
 }
 
 export interface IdentityQueue {
@@ -142,6 +146,8 @@ export interface NewPersonInput {
 }
 
 export type IdentityDecision =
+  /* a claim (a group link's member picked themselves) is approved as it stands */
+  | { decision: 'approve' }
   | { decision: 'approve'; existingPersonId: string }
   | { decision: 'approve'; person: NewPersonInput; parents?: string[]; allowDuplicate?: true }
   | { decision: 'decline'; note?: string };
@@ -151,9 +157,11 @@ export interface IdentityDecided {
   status: 'approved' | 'declined';
   sub: string;
   personId?: string;
+  /** An approved claim: the member chose this person themselves, so they are not asked again. */
+  settled?: boolean;
 }
 
-export type NoticeType = 'identity-declined' | 'identity-self-confirmed' | 'identity-request' | 'contribution';
+export type NoticeType = 'identity-declined' | 'identity-self-confirmed' | 'identity-request' | 'identity-claim' | 'contribution';
 
 /** Something an administrator should look at. Nothing is emailed: the admin pages show these. */
 export interface AdminNotice {

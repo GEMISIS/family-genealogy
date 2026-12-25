@@ -13,7 +13,9 @@
  * the identity provider. `POST /api/auth/register` checks the invite, has the API create the user,
  * and in ONE transaction spends the invite and makes the account row tied to the invite's person:
  * of two registrations racing for one invite exactly one gets through, and the other's user is
- * withdrawn. The emailed registration code and a password of the person's choosing then go to
+ * withdrawn. A group invite works the same way, a place at a time (`uses < max_uses`), and the
+ * account it makes is tied to nobody: its member says who they are at first sign-in, and an
+ * administrator approves that before the family record opens (core/setup.ts). The emailed registration code and a password of the person's choosing then go to
  * `POST /api/auth/confirm`; only after that can the account sign in, and its first sign-in is
  * two-factor enrolment.
  *
@@ -25,7 +27,7 @@
  *    pre-register someone else's email and have the real owner confirm an account they control.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { findInvite, spendInvite } from '../core/invites';
+import { confirmGroupUse, findInvite, releaseGroupUse, spendGroupInvite, spendInvite } from '../core/invites';
 import { insertAccount } from '../core/profile';
 import { allowToday } from '../core/rate';
 import {
@@ -136,6 +138,9 @@ async function signedIn(deps: AppDeps, handle: string, tokens: AuthTokens, enrol
     if (tokens.refreshToken) await deps.auth.revoke(tokens.refreshToken);
     return error(401, 'invalid_credentials', 'Email or password is incorrect.', { cookies: [clearSignInCookie(deps.config.secureCookies)] });
   }
+  // a registration made with a group invite is finished once its account has signed in (also when the emailed code
+  // was used on the sign-in page instead of the registration page): its email is verified, like a person invite's
+  await groupJoinFinished(deps, session.user.sub);
   if (enrolled) await recordEnrolment(deps, session.user.sub, enrolled);
   // a factor that was set up outside the site (in the user pool) is put on record the first time it is used
   else if (used && !(await deps.profiles.get(session.user.sub, { fresh: true })).mfa) await deps.profiles.patch(session.user.sub, { mfa: used });
@@ -143,6 +148,15 @@ async function signedIn(deps: AppDeps, handle: string, tokens: AuthTokens, enrol
   const snap = await deps.tree.get();
   const secure = deps.config.secureCookies;
   return json(200, { user: userView(session.user, snap) }, { cookies: [...sessionCookies(tokens, secure), clearSignInCookie(secure)] });
+}
+
+/** Marks a group invite's registration finished. Never in the way of a sign-in: a failure here is logged and passed over. */
+async function groupJoinFinished(deps: AppDeps, sub: string): Promise<void> {
+  try {
+    if (await confirmGroupUse(deps.db, [sub], deps.now())) await deps.auth.markEmailVerified(sub);
+  } catch (e) {
+    deps.log('group_join_unrecorded', { sub, code: sqlState(e) || 'error' });
+  }
 }
 
 /** Every enrolment, the first one and each after an administrator's reset, ends here; the holder is told by email. */
@@ -226,11 +240,12 @@ export const authRoutes: Route[] = [
       return error(400, 'registration_failed', 'We could not complete the registration. Please try again later.');
     };
 
-    if (invite.usedBy !== null) {
-      // Spent already. The one case that may go on: the same person starting over before they have
-      // entered their code (a lost email, another browser). They get a fresh code; nothing else changes.
-      const account = await deps.profiles.get(invite.usedBy, { fresh: true });
-      if (account.exists !== true || account.status !== 'pending' || account.email !== email) return error(400, 'invite_invalid', BAD_INVITE);
+    // Spent already (a person invite), or a group link whose places are all taken. The one case that may
+    // go on: the same person starting over before they have entered their code (a lost email, another
+    // browser). They get a fresh code; nothing else changes.
+    const startingOver = async (sub: string | null): Promise<HttpRes> => {
+      const account = sub ? await deps.profiles.get(sub, { fresh: true }) : null;
+      if (!account || account.exists !== true || account.email !== email) return error(400, 'invite_invalid', BAD_INVITE);
       try {
         await deps.auth.resend(email);
       } catch (e) {
@@ -239,9 +254,18 @@ export const authRoutes: Route[] = [
         throw e;
       }
       return answer(true);
+    };
+    if (invite.kind === 'person' && invite.usedBy !== null) {
+      const account = await deps.profiles.get(invite.usedBy, { fresh: true });
+      return account.status === 'pending' ? startingOver(invite.usedBy) : error(400, 'invite_invalid', BAD_INVITE);
+    }
+    if (invite.kind === 'group' && invite.full) {
+      // only a registration of this very address with this link that has not been finished yet
+      const mine = await deps.db.query<{ account_id: string }>('SELECT u.account_id FROM fh.invite_use u JOIN fh.account a ON a.id = u.account_id WHERE u.invite_id = $1 AND u.confirmed_at IS NULL AND a.last_seen_at IS NULL AND a.email = $2 LIMIT 1', [invite.id, email]);
+      return startingOver(mine[0]?.account_id ?? null);
     }
     // one account per person: an invite for someone who already has one admits nobody
-    if ((await deps.db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [invite.personId])).length) return error(400, 'invite_invalid', BAD_INVITE);
+    if (invite.personId !== null && (await deps.db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [invite.personId])).length) return error(400, 'invite_invalid', BAD_INVITE);
 
     let created: CreateUserResult;
     try {
@@ -257,8 +281,16 @@ export const authRoutes: Route[] = [
       // withdrawn, its invite is free again for whoever holds it, and this one starts afresh.
       const stale = created.sub;
       await deps.db.tx(async (q) => {
-        const gone = await q.execute("DELETE FROM fh.account WHERE id = $1 AND status = 'pending'", [stale]);
-        if (gone) await q.execute('UPDATE fh.invite SET used_at = NULL, used_by = NULL, updated_at = $2 WHERE used_by = $1', [stale, new Date(nowMs).toISOString()]);
+        // a person invite's waiting account, or a group invite's that never got past its code (it is unlinked, as
+        // every account made with a group invite is, and has not signed in): either gives its invite or place back
+        const gone = await q.execute(
+          "DELETE FROM fh.account WHERE id = $1 AND (status = 'pending' OR (status = 'unlinked' AND last_seen_at IS NULL AND id IN (SELECT account_id FROM fh.invite_use WHERE account_id = $1 AND confirmed_at IS NULL)))",
+          [stale],
+        );
+        if (gone) {
+          await q.execute('UPDATE fh.invite SET used_at = NULL, used_by = NULL, updated_at = $2 WHERE used_by = $1', [stale, new Date(nowMs).toISOString()]);
+          await releaseGroupUse(q, stale, nowMs);
+        }
       });
       // an account that is past its code is never touched: then this is an existing account after all
       if ((await deps.profiles.get(stale, { fresh: true })).exists === true) return answer(false);
@@ -274,11 +306,13 @@ export const authRoutes: Route[] = [
     // An email that already has an account: left exactly as it was, and this invite is not spent.
     if (created.outcome !== 'created') return answer(false);
 
-    // The invite is spent and the account is made, tied to the invite's person, together or not at all.
+    // The invite is spent (a group invite: one of its places taken) and the account is made, tied to the
+    // invite's person or, for a group invite, to nobody yet, together or not at all.
     const sub = created.sub;
     try {
       await deps.db.tx(async (q) => {
-        if (!(await spendInvite(q, invite.codeHash, sub, nowMs))) throw new InviteLost();
+        const spent = invite.kind === 'group' ? await spendGroupInvite(q, invite.codeHash, sub, nowMs) : await spendInvite(q, invite.codeHash, sub, nowMs);
+        if (!spent) throw new InviteLost();
         await insertAccount(q, { id: sub, personId: invite.personId, email, givenName, familyName, birthSurname, invitedBy: invite.createdBy, status: 'pending' }, new Date(nowMs).toISOString());
       });
     } catch (e) {
@@ -288,7 +322,7 @@ export const authRoutes: Route[] = [
       if (e instanceof InviteLost || sqlState(e) === '23505' || sqlState(e) === '23503') return error(400, 'invite_invalid', BAD_INVITE);
       throw e;
     }
-    deps.log('registered', { sub, personId: invite.personId, invite: invite.id });
+    deps.log('registered', { sub, ...(invite.personId !== null ? { personId: invite.personId } : { group: true }), invite: invite.id });
     return answer(true);
   }),
 
@@ -317,6 +351,9 @@ export const authRoutes: Route[] = [
     }
     const activated = await deps.db.query<{ id: string }>("UPDATE fh.account SET status = 'active', updated_at = $2 WHERE email = $1 AND status = 'pending' RETURNING id", [email, new Date(deps.now()).toISOString()]);
     for (const a of activated) deps.forgetUser(a.id);
+    // a group invite's account is unlinked from the start: its registration is finished now
+    const joined = await deps.db.query<{ id: string }>("SELECT id FROM fh.account WHERE email = $1 AND status = 'unlinked'", [email]);
+    if (joined.length) await confirmGroupUse(deps.db, joined.map((a) => a.id), deps.now());
     await deps.kv.delete(pendingKey(email), 'META');
     return json(200, { ok: true }, { cookies: [clearRegistrationCookie(deps.config.secureCookies)] });
   }),

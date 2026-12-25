@@ -8,6 +8,8 @@
   "siteTitle": "Family history",
   "_siteShortName": "Optional. A shorter name for the page header (at most 40 characters), shown before and after sign-in. Empty: the title is used.",
   "siteShortName": "",
+  "_siteCredit": "Optional. One line shown at the foot of the pages once someone has signed in (at most 80 characters), such as who made the site. It is not on the public sign-in page. Empty: nothing is shown.",
+  "siteCredit": "",
   "_emailFrom": "Optional. The address registration-code, password-reset and sign-in code emails come from. Its domain must be inside the hosted zone; the stack verifies that domain with Amazon SES by adding three DKIM CNAME records (nothing else in the zone is touched). Empty means no-reply@<domainName>.",
   "emailFrom": "",
   "_emailViaSes": "Leave false for the first deploy: the SES identity is created and two-factor sign-in is required with an authenticator app. Set true and deploy again once SES shows the domain as verified AND production access has been granted (docs/deploy.md): the user pool then sends its email through SES and members may choose emailed sign-in codes.",

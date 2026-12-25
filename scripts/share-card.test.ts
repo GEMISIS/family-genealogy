@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import sharp from 'sharp';
-import { cardName, cardSvg, fitName, renderCard } from './share-card.ts';
+import { INVITE_HEADLINE, cardName, cardSvg, fitName, fitSubName, inviteCardSvg, renderCard } from './share-card.ts';
 
 test('a short name is one big line; a long one wraps and shrinks, always inside the margins', () => {
   const short = fitName('Alder');
@@ -31,5 +31,18 @@ test('flags beat the config; the short name beats the title', () => {
 
 test('renders a 1200x630 PNG', async () => {
   const meta = await sharp(await renderCard('Alder')).metadata();
+  assert.deepEqual([meta.format, meta.width, meta.height], ['png', 1200, 630]);
+});
+
+test('the invite card says you are invited, with the family name beneath, escaped and inside the margins', async () => {
+  const svg = inviteCardSvg('Rowan & <Linden>');
+  assert.ok(svg.includes('You\u2019re invited'));
+  assert.equal(INVITE_HEADLINE, 'You\u2019re invited');
+  assert.ok(svg.includes('Rowan &amp; &lt;Linden&gt;'));
+  assert.ok(INVITE_HEADLINE.length * 132 * 0.52 <= 1000);
+  const long = fitSubName('The Extraordinarily Long Surname-Hyphenated and Cousins of Everywhere');
+  assert.ok(long.lines.length <= 2);
+  for (const l of long.lines) assert.ok(l.length * long.size * 0.52 <= 1000);
+  const meta = await sharp(await renderCard('Rowan', { invite: true })).metadata();
   assert.deepEqual([meta.format, meta.width, meta.height], ['png', 1200, 630]);
 });

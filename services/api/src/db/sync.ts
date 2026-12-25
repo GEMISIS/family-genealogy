@@ -28,7 +28,7 @@ const ORDER = [
   'fh.enslaved_record', 'fh.alternate_fact', 'fh.association',
   'fh.citation', 'fh.hidden_field', 'fh.document', 'fh.service_record_source', 'fh.story_place',
   'fh.journey_person', 'fh.journey_stop', 'fh.media_journey', 'fh.journey_place_to_visit', 'fh.story_journey',
-  'fh.suggestion', 'fh.attachment', 'fh.account', 'fh.invite', 'fh.identity_request', 'fh.contribution',
+  'fh.suggestion', 'fh.attachment', 'fh.account', 'fh.invite', 'fh.group_invite', 'fh.invite_use', 'fh.identity_request', 'fh.contribution',
 ];
 
 export interface ChangeEntry {

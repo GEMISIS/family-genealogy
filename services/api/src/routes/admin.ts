@@ -6,7 +6,9 @@
  * KEY RULE: only an administrator can invite. Every invite route is declared `adminOnly`, nothing
  * else in the API (and no MCP tool) creates, lists, extends or revokes one, and the only way to
  * register is `POST /api/auth/register` with an unused, unexpired invite (routes/auth.ts). An invite
- * always expires: the admin says after how many days, at most 30.
+ * always expires: the admin says after how many days, at most 30. It is for one named person, or for
+ * a group (a label and at most 50 places; whoever joins with it is approved by an administrator when
+ * they say who they are).
  *
  * Every route here is `adminOnly`: a signed-in member gets 403, an MCP bearer token never reaches
  * `/api/*` at all, and bearer callers are never admins.
@@ -15,7 +17,7 @@ import { AdminError } from '../core/admin';
 import { FactAdminError, isFactType } from '../core/fact-admin';
 import { writeAudit } from '../core/audit';
 import type { Invite } from '../core/invites';
-import { INVITE_MAX_DAYS, InviteError, createInvite, inviteStatus, listInvites, revokeInvite } from '../core/invites';
+import { GROUP_MAX_USES, INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteStatus, listInvites, revokeInvite } from '../core/invites';
 import { AccountError, identitySettled, linkStatusOf } from '../core/profile';
 import type { Snapshot } from '../core/snapshot';
 import { search } from '../core/tree';
@@ -36,11 +38,31 @@ function accountPerson(snap: Snapshot, personId: unknown): { id: string; name: s
 
 /** An invite as the admin pages see it. The code is left out: it is shown once, in the answer that creates it. */
 function inviteView(invite: Invite, snap: Snapshot, nowMs: number): Record<string, unknown> {
-  const known = snap.index.pos.has(invite.personId);
+  const nameOf = (id: string | null): string | null => (id !== null && snap.index.pos.has(id) ? snap.index.people[snap.index.pos.get(id)!].name : null);
+  if (invite.kind === 'group') {
+    return {
+      id: invite.id,
+      kind: 'group',
+      personId: null,
+      personName: null,
+      label: invite.label,
+      status: inviteStatus(invite, nowMs),
+      expiresAt: invite.expiresAt,
+      created: invite.created,
+      createdBy: invite.createdBy,
+      usedBy: null,
+      usedAt: null,
+      revokedAt: invite.revokedAt,
+      maxUses: invite.maxUses,
+      uses: invite.uses,
+      joined: (invite.joined ?? []).map((j) => ({ ...j, personName: nameOf(j.personId), claimPersonName: nameOf(j.claimPersonId) })),
+    };
+  }
   return {
     id: invite.id,
+    kind: 'person',
     personId: invite.personId,
-    personName: known ? snap.index.people[snap.index.pos.get(invite.personId)!].name : null,
+    personName: nameOf(invite.personId),
     label: invite.label,
     status: inviteStatus(invite, nowMs),
     expiresAt: invite.expiresAt,
@@ -89,10 +111,27 @@ export const adminRoutes: Route[] = [
   }),
 
   // An invite is for one named person in the tree, works once, and expires: `expiresDays` is
-  // required (1 to 30). There is no permanent invite.
+  // required (1 to 30). There is no permanent invite. `{kind: "group", label, expiresDays, maxUses?}`
+  // makes a group invite instead: up to `maxUses` people (1 to 50, 10 when left out) may join with it.
   adminOnly('POST', '/api/admin/invites', async ({ req, user, deps }) => {
     const body = readJsonBody(req);
+    if (body.kind === 'group') {
+      for (const k of Object.keys(body)) {
+        if (!['kind', 'label', 'expiresDays', 'maxUses'].includes(k)) return error(400, 'invalid_input', 'A group invite takes a name, a number of days and a number of places.');
+      }
+      try {
+        const invite = await createGroupInvite(deps.db, { label: body.label, expiresDays: body.expiresDays, maxUses: body.maxUses }, user.sub, deps.now());
+        await writeAudit(deps.db, deps.now(), user, { action: 'invite-created', target: invite.id, reason: '', detail: { days: Number(body.expiresDays), group: true, places: invite.maxUses ?? 0 } });
+        deps.log('invite_created', { invite: invite.id, group: true, places: invite.maxUses, by: user.sub });
+        return json(200, { invite: { ...inviteView(invite, await deps.tree.get(), deps.now()), code: invite.code } });
+      } catch (e) {
+        if (e instanceof InviteError) return error(e.code === 'exists' ? 409 : 400, e.code === 'exists' ? 'invite_exists' : 'invalid_input', e.message);
+        throw e;
+      }
+    }
+    if (body.kind !== undefined && body.kind !== 'person') return error(400, 'invalid_input', `kind is "person" or "group" (at most ${GROUP_MAX_USES} places).`);
     for (const k of Object.keys(body)) {
+      if (k === 'kind') continue;
       if (!['personId', 'label', 'expiresDays'].includes(k)) return error(400, 'invalid_input', 'An invite takes a person, a note and a number of days. It works once.');
     }
     const snap = await deps.tree.get();

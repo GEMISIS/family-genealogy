@@ -21,6 +21,15 @@
  *      are told and can confirm or undo it, and the member's branch opens for others' research
  *      only once an administrator has confirmed the link. A person who already has an account
  *      cannot be claimed, and the answer does not say whose account it is.
+ *      EXCEPT an account that joined with a group invite (`fh.invite_use`): a group link can be
+ *      forwarded to anyone, so for such an account saying yes links nothing. It becomes a pending
+ *      identity request naming the person (`fh.identity_request.person_id`, `details.claim`), which an
+ *      administrator approves ("<email> says they are <name>": approve / not them) on the same page as
+ *      the requests of (c). Until then the account stays unlinked and gets no family data; approval
+ *      links it (confirmed by the administrator, settled, since the member has said it is them), "not
+ *      them" declines the request and the account stays unlinked. Accounts made for a named person (a
+ *      person invite, or made by an administrator in the user pool, with or without a person) claim
+ *      at once as described above.
  *  (c) Nobody matches: the member says who they are and how they are related, which becomes a
  *      request for the administrators. The administrators are shown the likely existing entries for
  *      it (`likelyPeople`) and approve by linking one of them, or by making a person row (refused as
@@ -32,6 +41,7 @@ import type { DocStore } from '../db/documents';
 import { yearIn } from '../db/records';
 import type { Db, Row } from '../db/types';
 import { isDuplicate } from '../db/types';
+import { joinedByGroup } from './invites';
 import type { KV } from '../ports';
 import type { AdminService } from './admin';
 import { writeAudit } from './audit';
@@ -95,6 +105,9 @@ export interface IdentityRequestView {
   decidedAt: string | null;
   /** What the member sent, as they typed it (shown back to them only). */
   details?: Record<string, unknown>;
+  /** `claim`: they picked themselves in the tree and an administrator has to approve it (an account that joined
+   *  with a group invite). `request`: they asked to be added or found. */
+  kind: 'claim' | 'request';
 }
 
 export interface SetupStatus {
@@ -107,7 +120,14 @@ export interface SetupStatus {
    * What the first step shows: `confirm` (is this person you?), `find` (tell us who you are),
    * `waiting` (a request is with the administrators), `settled`.
    */
-  identity: { mode: 'confirm' | 'find' | 'waiting' | 'settled'; person?: PersonCard; request?: IdentityRequestView; lastRequest?: IdentityRequestView };
+  identity: {
+    mode: 'confirm' | 'find' | 'waiting' | 'settled';
+    person?: PersonCard;
+    request?: IdentityRequestView;
+    lastRequest?: IdentityRequestView;
+    /** With `find`: picking yourself waits for an administrator (the account joined with a group invite). */
+    approvalFirst?: boolean;
+  };
   /** How a member's own entries are published: see `selfContributions` in the site's settings. */
   selfContributions: 'approve-first' | 'publish-then-review';
 }
@@ -115,7 +135,7 @@ export interface SetupStatus {
 export interface AdminNotice {
   id: string;
   at: string;
-  /** identity-declined | identity-self-confirmed | identity-request | contribution */
+  /** identity-declined | identity-self-confirmed | identity-request | identity-claim | contribution */
   type: string;
   accountId: string;
   /** A person id where one is involved; never anything the member typed. */
@@ -129,7 +149,8 @@ export interface SetupService {
   confirmIdentity(user: SessionUser, body: unknown): Promise<SetupStatus>;
   /** (b) Candidates for an unlinked account: at most three, name, birth year and parents' names only. */
   findMe(user: SessionUser, body: unknown): Promise<{ candidates: Candidate[]; attemptsLeft: number }>;
-  /** (b) "Yes, this is me": links the account as self-confirmed and settles identity. */
+  /** (b) "Yes, this is me": links the account as self-confirmed and settles identity; for an account that joined
+   *  with a group invite, a pending request for an administrator to approve instead. */
   claim(user: SessionUser, body: unknown): Promise<SetupStatus>;
   /** (c) Nobody matched: a request for the administrators. */
   requestPerson(user: SessionUser, body: unknown): Promise<SetupStatus>;
@@ -277,7 +298,8 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
 
   const linkedPeople = async (): Promise<Set<string>> => new Set((await db.query<Row>('SELECT person_id FROM fh.account WHERE person_id IS NOT NULL')).map((r) => String(r.person_id)));
 
-  const requestView = (r: Row): IdentityRequestView => ({ id: String(r.id), status: r.status as IdentityRequestView['status'], note: typeof r.note === 'string' ? r.note : '', created: iso(r.created_at as Date) ?? '', decidedAt: iso(r.decided_at as Date | null) });
+  const isClaim = (r: Row): boolean => isPlainObject(r.details) && r.details.claim === true;
+  const requestView = (r: Row): IdentityRequestView => ({ id: String(r.id), status: r.status as IdentityRequestView['status'], note: typeof r.note === 'string' ? r.note : '', created: iso(r.created_at as Date) ?? '', decidedAt: iso(r.decided_at as Date | null), kind: isClaim(r) ? 'claim' : 'request' });
 
   async function notify(notice: Omit<AdminNotice, 'id' | 'at'>): Promise<void> {
     const at = nowIso();
@@ -298,7 +320,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     const steps = SETUP_STATES.filter((s) => s !== 'done').map((id, i) => ({ id, status: skipped.has(id) ? ('skipped' as const) : i < at ? ('done' as const) : i === at ? ('current' as const) : ('todo' as const) }));
     const identity: SetupStatus['identity'] = { mode: 'settled' };
     if (!settled) {
-      const requests = await db.query<Row>('SELECT id, status, note, details, created_at, decided_at FROM fh.identity_request WHERE account_id = $1 ORDER BY created_at DESC LIMIT 1', [user.sub]);
+      const requests = await db.query<Row>("SELECT id, status, note, details, created_at, decided_at FROM fh.identity_request WHERE account_id = $1 ORDER BY (status = 'pending') DESC, created_at DESC, id DESC LIMIT 1", [user.sub]);
       // their own request comes back with what they sent, so that any browser of theirs can show it
       const last = requests[0] ? { ...requestView(requests[0]), ...(isPlainObject(requests[0].details) ? { details: requests[0].details } : {}) } : undefined;
       if (typeof profile.personId === 'string' && profile.personId) {
@@ -313,6 +335,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       } else {
         identity.mode = 'find';
         if (last) identity.lastRequest = last;
+        if (await joinedByGroup(db, user.sub)) identity.approvalFirst = true;
       }
     }
     return { state, steps, settled, identity, selfContributions: deps.mode };
@@ -322,6 +345,26 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     deps.forgetUser(user.sub);
     return status(user);
   };
+
+  /**
+   * "Yes, this is me" from an account that joined with a group invite: nothing is linked. The choice
+   * becomes a pending identity request naming the person, for an administrator to approve or decline.
+   * The account stays unlinked, and so limited to its own account and the setup, until then.
+   */
+  async function holdClaim(user: SessionUser, personId: string): Promise<SetupStatus> {
+    if ((await db.query("SELECT 1 FROM fh.identity_request WHERE account_id = $1 AND status = 'pending'", [user.sub])).length) return refuse(409, 'already_requested', 'Your request is with the administrators already.');
+    if ((await db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [personId])).length) return refuse(409, 'person_taken', 'That person is already linked to an account. Ask an administrator.');
+    const person = card(await tree.get(), personId);
+    if (!person) return refuse(400, 'invalid_choice', 'That choice has run out. Search again.');
+    const id = `${now().toString(36).padStart(9, '0')}${randomBytes(5).toString('hex')}`;
+    // what the member is shown back: the name and year they picked (never the person id, which stays in its column)
+    const details = { claim: true, name: person.name, born: person.birthYear === null ? '' : String(person.birthYear) };
+    await db.execute("INSERT INTO fh.identity_request (id, account_id, status, details, person_id, created_at, updated_at) VALUES ($1, $2, 'pending', $3, $4, $5, $5)", [id, user.sub, details, personId, nowIso()]);
+    await writeAudit(db, now(), user, { action: 'identity-claimed', kind: 'account', target: user.sub, reason: '', detail: { person: personId } });
+    await notify({ type: 'identity-claim', accountId: user.sub, personId, refId: id });
+    deps.log?.('identity_claim_held', { sub: user.sub, personId });
+    return done(user);
+  }
 
   return {
     status,
@@ -412,6 +455,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       const personId = found?.refs && Object.prototype.hasOwnProperty.call(found.refs, ref) ? found.refs[ref] : undefined;
       if (!personId) return refuse(400, 'invalid_choice', 'That choice has run out. Search again.');
       const at = nowIso();
+      if (await joinedByGroup(db, user.sub)) return holdClaim(user, personId);
       try {
         await db.tx(async (q) => {
           if ((await q.query('SELECT 1 FROM fh.account WHERE person_id = $1', [personId])).length) return refuse(409, 'person_taken', 'That person is already linked to an account. Ask an administrator.');
@@ -470,12 +514,26 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     async identityQueue() {
       const snap = await tree.get();
       const self = await db.query<Row>("SELECT id, email, given_name, family_name, person_id, identity_settled_at FROM fh.account WHERE link_state = 'self-confirmed' ORDER BY identity_settled_at DESC");
-      const requests = await db.query<Row>("SELECT r.id, r.account_id, r.details, r.created_at, a.email FROM fh.identity_request r JOIN fh.account a ON a.id = r.account_id WHERE r.status = 'pending' ORDER BY r.created_at");
+      const requests = await db.query<Row>("SELECT r.id, r.account_id, r.details, r.person_id, r.created_at, a.email FROM fh.identity_request r JOIN fh.account a ON a.id = r.account_id WHERE r.status = 'pending' ORDER BY r.created_at");
       const linked = requests.length ? await linkedPeople() : new Set<string>();
       return {
         selfConfirmed: self.map((a) => ({ sub: a.id, email: a.email, name: `${a.given_name ?? ''} ${a.family_name ?? ''}`.trim(), personId: a.person_id, personName: card(snap, String(a.person_id))?.name ?? null, since: iso(a.identity_settled_at as Date | null) })),
         // each with the entries already in the record it may be about, so that nobody is added twice
-        requests: requests.map((r) => ({ id: r.id, sub: r.account_id, email: r.email, details: r.details, created: iso(r.created_at as Date), candidates: likelyPeople(snap, typedIn(r.details), linked) })),
+        requests: requests.map((r) => {
+          // a member of a group link who picked themselves: who they say they are, for one tap
+          const claimed = isClaim(r) && typeof r.person_id === 'string' ? r.person_id : null;
+          const person = claimed ? card(snap, claimed) : null;
+          return {
+            id: r.id,
+            sub: r.account_id,
+            email: r.email,
+            details: r.details,
+            created: iso(r.created_at as Date),
+            kind: claimed ? 'claim' : 'request',
+            ...(claimed ? { claim: { personId: claimed, name: person?.name ?? null, birthYear: person?.birthYear ?? null, parents: person?.parents ?? [], hasAccount: linked.has(claimed) } } : {}),
+            candidates: likelyPeople(snap, typedIn(r.details), linked),
+          };
+        }),
       };
     },
 
@@ -490,13 +548,19 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       if (body.decision === 'decline') {
         const declined = await db.execute("UPDATE fh.identity_request SET status = 'declined', note = $2, decided_at = $3, decided_by = $4, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, note, at, admin.sub]);
         if (!declined) return refuse(409, 'already_decided', 'That request has already been decided.');
+        await writeAudit(db, now(), admin, { action: 'identity-request-declined', kind: 'account', target: sub, reason: '', detail: isClaim(request) ? { claim: true } : {} });
         deps.forgetUser(sub);
         await resolved(id);
         return { id, status: 'declined', sub };
       }
-      // approve: link to someone already in the record, or make the person (with the parent links the admin chose)
+      // approve: link to someone already in the record, or make the person (with the parent links the admin chose).
+      // A claim (a group link's member picked themselves) is approved as it stands with no more than {decision: "approve"}.
+      const claimed = isClaim(request) && typeof request.person_id === 'string' ? request.person_id : null;
       let personId: string;
-      if (body.existingPersonId !== undefined) {
+      if (claimed !== null && body.existingPersonId === undefined && body.person === undefined) {
+        if (!(await db.query('SELECT 1 FROM fh.person WHERE id = $1 AND hidden_at IS NULL', [claimed])).length) return refuse(400, 'invalid_person', 'The person they chose is no longer in the record. Link the account to someone else, or say “not them”.');
+        personId = claimed;
+      } else if (body.existingPersonId !== undefined) {
         // an account belongs to someone living who is not a child, as for an invite or a link
         if (!isId(body.existingPersonId) || !(await db.query('SELECT 1 FROM fh.person WHERE id = $1 AND hidden_at IS NULL AND is_living = true AND is_minor = false', [body.existingPersonId])).length) return refuse(400, 'invalid_person', 'Choose someone in the record who is living and not a child.');
         personId = body.existingPersonId;
@@ -530,9 +594,14 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
           if (!(await q.execute("UPDATE fh.identity_request SET status = 'approved', note = $2, person_id = $3, decided_at = $4, decided_by = $5, updated_at = $4 WHERE id = $1 AND status = 'pending'", [id, note, personId, at, admin.sub]))) return refuse(409, 'already_decided', 'That request has already been decided.');
           // An administrator linked the account (to a person they found, or one they made for it). Every
           // first link is confirmed by the member: they are asked "Is this you?" once, at their next request.
-          const linked = await q.execute("UPDATE fh.account SET person_id = $2, status = CASE WHEN status = 'unlinked' THEN 'active' ELSE status END, link_state = 'confirmed', link_decided_at = $3, link_decided_by = $4, identity_settled_at = NULL, setup_state = 'confirm-identity', updated_at = $3 WHERE id = $1", [sub, personId, at, admin.sub]);
+          // Except an approved claim: the member chose this very person and has said it is them already.
+          const settledNow = claimed !== null && personId === claimed;
+          const linked = await q.execute(
+            "UPDATE fh.account SET person_id = $2, status = CASE WHEN status = 'unlinked' THEN 'active' ELSE status END, link_state = 'confirmed', link_decided_at = $3, link_decided_by = $4, identity_settled_at = $5, setup_state = CASE WHEN $5::timestamptz IS NULL THEN 'confirm-identity' ELSE 'details' END, updated_at = $3 WHERE id = $1",
+            [sub, personId, at, admin.sub, settledNow ? at : null],
+          );
           if (!linked) return refuse(404, 'not_found', 'That account no longer exists.');
-          await writeAudit(q, now(), admin, { action: 'identity-request-approved', kind: 'account', target: sub, reason: '', detail: { person: personId } });
+          await writeAudit(q, now(), admin, { action: 'identity-request-approved', kind: 'account', target: sub, reason: '', detail: { person: personId, ...(claimed !== null ? { claim: true } : {}) } });
         });
       } catch (e) {
         if (isDuplicate(e)) return refuse(409, 'person_taken', 'That person already has an account. One account per person.');
@@ -540,7 +609,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       }
       deps.forgetUser(sub);
       await resolved(id);
-      return { id, status: 'approved', sub, personId };
+      return { id, status: 'approved', sub, personId, ...(claimed !== null ? { settled: claimed === personId } : {}) };
     },
 
     async notices() {

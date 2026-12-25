@@ -24,6 +24,23 @@ export const WEB_EXCLUDES = [
   'src', 'src/**', 'build.ts', 'tsconfig.json',
 ];
 
+/**
+ * The viewer-request function of the static behaviour. /invite is the invite links' page (its own preview card);
+ * /invite/ is sent to /invite, so that the page's relative addresses (css/site.css) resolve from the root (a
+ * redirect keeps the #fragment, where the code is). Every other extension-less path is the app shell.
+ */
+export const SPA_FALLBACK_CODE = [
+  'function handler(event) {',
+  '  var req = event.request;',
+  '  var uri = req.uri;',
+  "  if (uri === '/invite') { req.uri = '/invite.html'; return req; }",
+  "  if (uri === '/invite/') { return { statusCode: 301, statusDescription: 'Moved Permanently', headers: { location: { value: '/invite' } } }; }",
+  "  var last = uri.substring(uri.lastIndexOf('/') + 1);",
+  "  if (last === '' || last.indexOf('.') === -1) { req.uri = '/index.html'; }",
+  '  return req;',
+  '}',
+].join('\n');
+
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
@@ -31,6 +48,20 @@ const escapeHtml = (s: string): string =>
 export const SHARE_CARD_PATH = 'dist/share-card.png';
 export const SHARE_DESCRIPTION =
   'A private family record: the family tree, stories, photographs and the places they lived. Relatives join by invitation.';
+/** The invite links' own card (scripts/share-card.ts writes it beside the main one). */
+export const INVITE_CARD_PATH = 'dist/share-card-invite.png';
+/**
+ * Invite links are https://<site>/invite#<code>: the path gives them their own preview card (fetchers run no
+ * JavaScript and never see the fragment), and the code stays in the fragment, which no server is sent. The page
+ * is the same app shell, uploaded under this key; the CloudFront function serves it for /invite.
+ */
+export const INVITE_PAGE_KEY = 'invite.html';
+
+/** What an invite link's card says. The short name reads as "the Rowan family history"; a full title is used as it is. */
+export function inviteDescription(title: string, shortName?: string): string {
+  const what = shortName && shortName.trim() ? `the ${shortName.trim()} family history` : title;
+  return `You have been invited to ${what}: a private record of the family tree, stories and photographs. Open the link to join.`;
+}
 
 /**
  * The public sign-in page with its title and link-preview tags filled in. Preview bots do not run
@@ -38,25 +69,39 @@ export const SHARE_DESCRIPTION =
  * Without an image (CI has none) the card tags are left out.
  */
 export function renderIndexHtml(html: string, opts: { title: string; origin: string; withImage: boolean }): string {
-  const t = escapeHtml(opts.title);
-  const url = escapeHtml(opts.origin + '/');
-  const d = escapeHtml(SHARE_DESCRIPTION);
+  return renderShell(html, { pageTitle: opts.title, siteTitle: opts.title, description: SHARE_DESCRIPTION, url: opts.origin + '/', image: opts.withImage ? `${opts.origin}/${SHARE_CARD_PATH}` : null, imageAlt: opts.title });
+}
+
+/**
+ * The page served at /invite: the same shell, with "You're invited" in its title and card. Names come from the
+ * deployment's configuration only. Without its image (CI has none) the card tags are left out.
+ */
+export function renderInviteHtml(html: string, opts: { title: string; shortName?: string; origin: string; withImage: boolean }): string {
+  const pageTitle = `You\u2019re invited \u00b7 ${opts.title}`;
+  return renderShell(html, { pageTitle, siteTitle: opts.title, description: inviteDescription(opts.title, opts.shortName), url: opts.origin + '/invite', image: opts.withImage ? `${opts.origin}/${INVITE_CARD_PATH}` : null, imageAlt: pageTitle });
+}
+
+function renderShell(html: string, opts: { pageTitle: string; siteTitle: string; description: string; url: string; image: string | null; imageAlt: string }): string {
+  const t = escapeHtml(opts.pageTitle);
+  const site = escapeHtml(opts.siteTitle);
+  const url = escapeHtml(opts.url);
+  const d = escapeHtml(opts.description);
   const meta = (attr: string, k: string, v: string): string => `<meta ${attr}="${k}" content="${v}">`;
   const tags = [
     meta('name', 'description', d),
     meta('property', 'og:type', 'website'),
-    meta('property', 'og:site_name', t),
+    meta('property', 'og:site_name', site),
     meta('property', 'og:title', t),
     meta('property', 'og:description', d),
     meta('property', 'og:url', url),
   ];
-  if (opts.withImage) {
-    const img = escapeHtml(`${opts.origin}/${SHARE_CARD_PATH}`);
+  if (opts.image) {
+    const img = escapeHtml(opts.image);
     tags.push(
       meta('property', 'og:image', img),
       meta('property', 'og:image:width', '1200'),
       meta('property', 'og:image:height', '630'),
-      meta('property', 'og:image:alt', t),
+      meta('property', 'og:image:alt', escapeHtml(opts.imageAlt)),
       meta('name', 'twitter:card', 'summary_large_image'),
       meta('name', 'twitter:title', t),
       meta('name', 'twitter:description', d),
@@ -163,19 +208,9 @@ export class Site extends Construct {
     // Done with a viewer-request function on the static behaviour only. CloudFront custom error
     // responses are distribution-wide and would turn real API 403/404 JSON into index.html.
     const spaFallback = new cloudfront.Function(this, 'SpaFallback', {
-      comment: 'Serve /index.html for extension-less paths (client-side routes)',
+      comment: 'Serve /index.html for extension-less paths (client-side routes), /invite.html for /invite',
       runtime: cloudfront.FunctionRuntime.JS_2_0,
-      code: cloudfront.FunctionCode.fromInline(
-        [
-          'function handler(event) {',
-          '  var req = event.request;',
-          '  var uri = req.uri;',
-          "  var last = uri.substring(uri.lastIndexOf('/') + 1);",
-          "  if (last === '' || last.indexOf('.') === -1) { req.uri = '/index.html'; }",
-          '  return req;',
-          '}',
-        ].join('\n'),
-      ),
+      code: cloudfront.FunctionCode.fromInline(SPA_FALLBACK_CODE),
     });
 
     // --- distribution -----------------------------------------------------------------------
@@ -235,8 +270,9 @@ export class Site extends Construct {
     const indexPath = join(props.webDir, 'index.html');
     const hasIndex = hasWeb && existsSync(indexPath);
     const hasCard = hasWeb && existsSync(join(props.webDir, SHARE_CARD_PATH));
+    const hasInviteCard = hasWeb && existsSync(join(props.webDir, INVITE_CARD_PATH));
     const shell = hasWeb
-      ? s3deploy.Source.asset(props.webDir, { exclude: hasIndex ? [...WEB_EXCLUDES, 'index.html'] : WEB_EXCLUDES })
+      ? s3deploy.Source.asset(props.webDir, { exclude: hasIndex ? [...WEB_EXCLUDES, 'index.html', INVITE_PAGE_KEY] : WEB_EXCLUDES })
       : s3deploy.Source.data(
           'index.html',
           '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">' +
@@ -251,8 +287,13 @@ export class Site extends Construct {
 
     const sources = [shell, runtimeConfig];
     if (hasIndex) {
-      const html = renderIndexHtml(readFileSync(indexPath, 'utf8'), { title: props.siteTitle, origin: this.siteUrl, withImage: hasCard });
+      const template = readFileSync(indexPath, 'utf8');
+      const html = renderIndexHtml(template, { title: props.siteTitle, origin: this.siteUrl, withImage: hasCard });
       sources.push(s3deploy.Source.data('index.html', html));
+      // the invite links' page (/invite, by the function above): the same shell, its own title and card;
+      // uploaded as invite.html, so it is served as text/html with the same headers and cache rules
+      const invite = renderInviteHtml(template, { title: props.siteTitle, shortName: props.siteShortName, origin: this.siteUrl, withImage: hasInviteCard });
+      sources.push(s3deploy.Source.data(INVITE_PAGE_KEY, invite));
     }
 
     new s3deploy.BucketDeployment(this, 'DeployShell', {

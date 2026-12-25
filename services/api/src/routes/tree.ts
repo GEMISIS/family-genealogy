@@ -63,7 +63,8 @@ export const treeRoutes: Route[] = [
   // what the site is called and how big the record is; shortName is the data's own, else the deployment's
   signedIn('GET', '/api/meta', async ({ deps }) => {
     const { meta } = await deps.tree.get();
-    return json(200, meta.shortName || !deps.config.siteShortName ? meta : { ...meta, shortName: deps.config.siteShortName });
+    const named = meta.shortName || !deps.config.siteShortName ? meta : { ...meta, shortName: deps.config.siteShortName };
+    return json(200, deps.config.siteCredit ? { ...named, credit: deps.config.siteCredit } : named);
   }),
 
   signedIn('GET', '/api/index', async ({ req, deps }) => {

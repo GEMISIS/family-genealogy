@@ -45,6 +45,8 @@ function over(s: SetupStatus): boolean { return s.settled && (s.state === 'done'
 
 /* What was typed into "Who are you?", kept while the page is open: it fills in the note for the administrators. */
 let typed: SetupSearch | null = null;
+/* the account joined with a group link: picking yourself waits for an administrator to confirm it */
+let approvalFirst = false;
 /* a step of the setup was drawn in this visit: finishing it is then worth a word */
 let walked = false;
 
@@ -141,7 +143,7 @@ function draw(n: number, s: SetupStatus, moved: boolean): void {
   const box = shell(s), step = laterStep(s);
   if (s.settled && step) later(n, s, step, box);
   else if (s.identity.mode === 'confirm' && s.identity.person) confirmStep(n, box, s.identity.person);
-  else if (s.identity.mode === 'find') findStep(n, box, s.identity.lastRequest);
+  else if (s.identity.mode === 'find') { approvalFirst = s.identity.approvalFirst === true; findStep(n, box, s.identity.lastRequest); }
   else waitingStep(n, box, s.identity.request);
   focusHead(moved);
 }
@@ -226,7 +228,7 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
   const mine = typed || { name: me ? (me.givenName + ' ' + me.familyName).trim() : '', birthSurname: me ? me.birthSurname : '', born: '', parentName: '' };
   box.innerHTML = '<section class="panel" aria-labelledby="su-h"><h2 id="su-h" class="setup-q" tabindex="-1">Who are you?</h2>' +
     (flash ? '<p class="flash" role="status">' + esc(flash) + '</p>' : '') +
-    (last && last.status === 'declined' ? '<div class="admin-note setup-declined" role="status"><p><b>An administrator declined the request you sent on ' + esc(u.date(last.created)) + '.</b></p>' +
+    (last && last.status === 'declined' ? '<div class="admin-note setup-declined" role="status"><p><b>' + (last.kind === 'claim' ? 'An administrator could not confirm that you are ' + esc(last.details && last.details.name ? last.details.name : 'the person you chose') + ' (you chose them on ' + esc(u.date(last.created)) + ').' : 'An administrator declined the request you sent on ' + esc(u.date(last.created)) + '.') + '</b></p>' +
       (last.note ? '<p>Their note: ' + esc(last.note) + '</p>' : '<p>They left no note.</p>') +
       '<p>You can look for yourself again below, or <button type="button" class="linkish" id="su-again">send a new request</button>.</p></div>' : '') +
     '<p>Your account is not linked to anyone in the family tree yet. Give your name and when you were born, and we look for you in the record. You are shown at most three people, and only those who match both.</p>' +
@@ -265,7 +267,7 @@ function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | unde
     u.el('su-refused').focus();
   }
   function claim(c: SetupCandidate, btn: HTMLButtonElement): void {
-    u.ask({ title: 'Link your account to ' + c.name + '?', body: '<p>You are saying that you are <b>' + esc(c.name) + '</b>, ' + esc(born(c)) + '. The family record opens for you at once. An administrator is told, and confirms the link or undoes it if it is wrong.</p>', ok: 'Yes, this is me', cancel: 'Go back' }).then((sure) => {
+    u.ask({ title: 'Link your account to ' + c.name + '?', body: '<p>You are saying that you are <b>' + esc(c.name) + '</b>, ' + esc(born(c)) + (approvalFirst ? '. Because you joined with a shared link, an administrator checks that it is you before the family record opens, usually within a day.</p>' : '. The family record opens for you at once. An administrator is told, and confirms the link or undoes it if it is wrong.</p>'), ok: 'Yes, this is me', cancel: 'Go back' }).then((sure) => {
       if (!sure || !A.current(n)) return;
       u.busy(btn, true, 'Linking…');
       setupApi.claim(c.ref).then((s) => { if (A.current(n)) apply(n, s, true); }, (e: StoreError) => {
@@ -377,7 +379,12 @@ function holdStep(moved: boolean): void {
 /* ---------- identity: waiting for an administrator ---------- */
 function waitingStep(n: number, box: HTMLElement, request: SetupIdentityRequest | undefined): void {
   const sent = request ? sentRows(request.details) : [];
-  box.innerHTML = '<section class="panel" aria-labelledby="su-h">' + (request ?
+  box.innerHTML = '<section class="panel" aria-labelledby="su-h">' + (request && request.kind === 'claim' ?
+    /* a group link's member who picked themselves: the holding page, the same on every return until it is decided */
+    '<h2 id="su-h" class="setup-q" tabindex="-1">Thank you. An administrator will confirm it is you</h2>' +
+    '<p>You said you are <b>' + esc(request.details && request.details.name ? request.details.name : 'someone in the family tree') + '</b>' + (request.details && request.details.born ? ', born ' + esc(request.details.born) : '') + '. Because you joined with a link that can be shared, an administrator checks that it is you before the family record opens. That usually happens within a day.</p>' +
+    '<p>You can close this page now. Nothing is emailed: when you come back and sign in, the family record is open, or this page tells you where things stand.</p>' :
+    request ?
     '<h2 id="su-h" class="setup-q" tabindex="-1">Your request is with the administrators</h2>' +
     '<p>You told us who you are on <b>' + esc(u.date(request.created)) + '</b>. An administrator will look at it and link your account to your place in the family tree. You are then shown that person and asked “Is this you?”.</p>' +
     (sent.length ? '<details class="setup-sent"><summary>What you sent</summary><dl class="facts small answers">' + sent.map((x) => '<dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd>').join('') + '</dl></details>' : '') +

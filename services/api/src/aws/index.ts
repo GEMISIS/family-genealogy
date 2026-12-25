@@ -39,6 +39,7 @@ export function awsBaseDeps(env: NodeJS.ProcessEnv = process.env): BaseDeps {
       extraOrigins: [],
       siteTitle: env.SITE_TITLE || 'Family history',
       ...(env.SITE_SHORT_NAME ? { siteShortName: env.SITE_SHORT_NAME } : {}),
+      ...(env.SITE_CREDIT ? { siteCredit: env.SITE_CREDIT } : {}),
       secureCookies: true,
       selfContributions: env.SELF_CONTRIBUTIONS === 'publish-then-review' ? 'publish-then-review' : 'approve-first',
     },
