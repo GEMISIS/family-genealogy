@@ -80,11 +80,14 @@ function keep(id: string): void {
   k.id = id; k.recent = [id].concat(k.recent.filter((x) => x !== id)).slice(0, 6);
   try { sessionStorage.setItem(keptKey(), JSON.stringify(k)); } catch (e) { /* the address still says whose tree it is */ }
 }
-/* one tap to a tree: the member, their spouse, parents and children, and the tree looked at before this one (four besides the member at most) */
+/* one tap to a tree: the member, their spouse and parents, their children, and the tree looked at before this
+   one. One child is a chip like the others; two or more are one "Children" list holding every one of them, so
+   that none is left out for want of room. */
 interface Pick { id: string; label: string; word: string }
-function picks(shown: string): Pick[] {
+interface Picks { chips: Pick[]; kids: Pick[] }
+function picks(shown: string): Picks {
   const base = baseId();
-  if (!base) return [];
+  if (!base) return { chips: [], kids: [] };
   const b = st.P[base], own = base === mineId();
   const word = (q: LightPerson, m: string, f: string, o: string): string => (q.sex === 'M' ? m : q.sex === 'F' ? f : o);
   const fam: Pick[] = [], seen = new Set<string>([base]);
@@ -92,11 +95,15 @@ function picks(shown: string): Pick[] {
   const sp = (b.spouses || []).find((s) => s && st.P[s.id]);
   if (sp) { const q = st.P[sp.id]; add(q, word(q, 'husband', 'wife', 'spouse')); }
   u.par(b).forEach((id) => { const q = st.P[id]; if (q) add(q, word(q, 'father', 'mother', 'parent')); });
-  (st.KIDS[base] || []).filter((k) => st.P[k]).sort((x, y) => u.byBirth(st.P[x], st.P[y])).forEach((k) => { const q = st.P[k]; add(q, word(q, 'son', 'daughter', 'child')); });
-  const near = fam.slice(0, 3), before = kept().recent.find((id) => id !== shown && id !== base && !near.some((f) => f.id === id));
-  const others = before ? near.concat([fam.find((f) => f.id === before) || { id: before, label: A.firstName(st.P[before]), word: '' }]) : fam.slice(0, 4);
+  const kids: Pick[] = [];
+  (st.KIDS[base] || []).filter((k) => st.P[k] && !seen.has(k)).sort((x, y) => u.byBirth(st.P[x], st.P[y])).forEach((k) => { const q = st.P[k]; seen.add(k); kids.push({ id: q.id, label: A.firstName(q), word: word(q, 'son', 'daughter', 'child') }); });
+  /* an only child is a chip among the others */
+  const near = fam.slice(0, 3).concat(kids.length === 1 ? kids : []), listed = kids.length > 1 ? kids : [];
+  const before = kept().recent.find((id) => id !== shown && id !== base && !near.some((f) => f.id === id) && !listed.some((k) => k.id === id));
+  const others = before && st.P[before] ? near.concat([{ id: before, label: A.firstName(st.P[before]), word: '' }]) : near;
   /* without a person of the member's own (the read-only build) the words would be the root's: they are left out rather than say whose */
-  return [{ id: base, label: own ? 'You' : A.firstName(b), word: '' }].concat(others.map((x) => ({ id: x.id, label: x.label, word: own ? x.word : '' })));
+  const said = (x: Pick): Pick => ({ id: x.id, label: x.label, word: own ? x.word : '' });
+  return { chips: [{ id: base, label: own ? 'You' : A.firstName(b), word: '' }].concat(others.map(said)), kids: listed.map(said) };
 }
 function tabs(cur: TreeView): string {
   const p = A.start();
@@ -104,7 +111,13 @@ function tabs(cur: TreeView): string {
   const base = baseId(), mine = mineId();
   const tab = (id: TreeView, label: string): string => '<a href="#' + esc(treeHash(p.id, id)) + '"' + (cur === id ? ' aria-current="page"' : '') + '>' + label + '</a>';
   const back = base && base !== p.id ? '<a class="btn quiet small tree-back" href="#' + esc(treeHash(base, cur)) + '">' + (mine ? 'Back to your tree' : 'Back to ' + esc(A.firstName(st.P[base])) + '’s tree') + '</a>' : '';
-  const chips = picks(p.id).map((x) => '<button type="button" class="tree-chip" data-tree="' + esc(x.id) + '"' + (x.id === p.id ? ' aria-current="true"' : '') + '><b>' + esc(x.label) + '</b>' + (x.word ? '<span>' + esc(x.word) + '</span>' : '') + '</button>').join('');
+  const all = picks(p.id), onKid = all.kids.some((k) => k.id === p.id);
+  /* two or more children: one list with every child in it (a native list: it opens as the phone's own picker,
+     and is not cut off by the row, which scrolls sideways on a phone) */
+  const kidsList = all.kids.length ? '<label class="tree-chip tree-kids' + (onKid ? ' on' : '') + '"><span class="sr">The tree of one of the children</span><select id="tree-kids" aria-label="Children: show a child’s tree">' +
+    '<option value=""' + (onKid ? '' : ' selected') + '>Children (' + all.kids.length + ')</option>' +
+    all.kids.map((k) => '<option value="' + esc(k.id) + '"' + (k.id === p.id ? ' selected' : '') + '>' + esc(k.label + (k.word ? ' · ' + k.word : '')) + '</option>').join('') + '</select></label>' : '';
+  const chips = all.chips.map((x) => '<button type="button" class="tree-chip" data-tree="' + esc(x.id) + '"' + (x.id === p.id ? ' aria-current="true"' : '') + '><b>' + esc(x.label) + '</b>' + (x.word ? '<span>' + esc(x.word) + '</span>' : '') + '</button>').join('') + kidsList;
   return '<div class="tree-top"><div class="tree-who"><h1 id="tree-h" tabindex="-1">' + esc(A.startIsMe() ? 'Your tree' : p.name + '’s tree') + '</h1>' + back + '</div>' +
     '<nav class="seg tabs tree-tabs" aria-label="Two ways to see the tree">' + tab('canopy', 'Canopy') + tab('pedigree', 'Pedigree') + '</nav></div>' +
     '<div class="tree-pick"><div class="field tree-find" id="tree-find-box"></div>' +
@@ -117,6 +130,8 @@ function wireTop(cur: TreeView): void {
   const go = (id: string): void => { if (id !== p.id) location.hash = treeHash(id, cur); };
   const pk = u.picker(box, { id: 'tree-find', label: 'Show someone else’s tree', placeholder: 'Type a name', onChange: (q) => { if (!q) return; if (q.id === p.id) pk.set(null); else go(q.id); } });
   u.main.querySelectorAll<HTMLElement>('.tree-chip[data-tree]').forEach((b) => { b.addEventListener('click', () => { go(b.dataset.tree || ''); }); });
+  const kidsSel = u.$('tree-kids');
+  if (kidsSel instanceof HTMLSelectElement) kidsSel.addEventListener('change', () => { if (kidsSel.value) go(kidsSel.value); });
 }
 function leadsSwitch(): string { return '<label class="ck tree-leads" for="tree-leads"><input type="checkbox" id="tree-leads"' + (st.showLeads ? ' checked' : '') + '> Show unproven leads</label>'; }
 /* someone with no parents on record: a line that says so, and where to go from here */

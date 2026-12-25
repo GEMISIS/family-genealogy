@@ -2406,3 +2406,12 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
   .t3-acts { justify-content: flex-end; }
   .t3-acts .btn:last-child { flex: 0 1 auto; }
 }
+
+/* Tree page: the member's children as one list among the shortcut chips (tree.ts) */
+.tree-kids { padding: 0; position: relative; }
+.tree-kids select { appearance: none; -webkit-appearance: none; border: 0; background: transparent; color: inherit; font: 600 14.5px/1.2 var(--ui); min-height: 44px; padding: 0 34px 0 14px; border-radius: 999px; cursor: pointer; max-width: 15rem; }
+.tree-kids::after { content: ""; position: absolute; right: 14px; top: 50%; width: 7px; height: 7px; margin-top: -6px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); pointer-events: none; opacity: .7; }
+.tree-kids select:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
+.tree-kids.on { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.tree-kids select option { color: var(--ink); background: var(--surface); font-weight: 500; }
+@media (max-width: 720px) { .tree-kids select { font-size: 16px; } }
