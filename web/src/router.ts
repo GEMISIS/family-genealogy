@@ -150,7 +150,8 @@ function route(): void {
   if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password')) { location.replace('#home'); return; }
   if (own) {
     if (!own.def.open && !st.loaded) return;
-    if (!own.def.admin || isAdmin) { own.def.view(n, own.hit); setNav(own.def.nav || ''); focusMain(); return; }
+    /* a page in tabs (tabs.ts) answers true when it was showing already and only the tab changed: focus and scroll stay */
+    if (!own.def.admin || isAdmin) { const same: unknown = own.def.view(n, own.hit); setNav(own.def.nav || ''); if (same !== true) focusMain(); return; }
   }
   if (!st.loaded) return;
   if ((m = hsh.match(/^p-(.+)$/))) { v.person(m[1], n); nav = 'people'; }
@@ -168,8 +169,9 @@ function route(): void {
   else if (st.api && isPublic(hsh)) { v[hsh](n); nav = ''; }
   /* #account and its tabs (#account-signin …): a change of tab on the page already showing is not a new page */
   else if (st.api && (m = hsh.match(/^account(?:-([a-z]+))?$/))) { if (v.account(n, m[1] || '') === true) { setNav('account'); return; } nav = 'account'; }
-  else if (st.api && (m = hsh.match(/^suggest(?:-(.+))?$/))) { v.suggest(m[1] || null); nav = 'suggest'; }
-  else if (st.api && hsh === 'mine') { v.mine(n); nav = 'mine'; }
+  /* #suggest, #suggest-<kind of suggestion> (its tab) or #suggest-<person>; #mine and its tabs (#mine-approved …): the same */
+  else if (st.api && (m = hsh.match(/^suggest(?:-(.+))?$/))) { if (v.suggest(m[1] || null) === true) { setNav('suggest'); return; } nav = 'suggest'; }
+  else if (st.api && (m = hsh.match(/^mine(?:-([a-z]+))?$/))) { if (v.mine(n, m[1] || '') === true) { setNav('mine'); return; } nav = 'mine'; }
   else if (st.api && /^admin/.test(hsh) && !isAdmin) { u.problem('Admin', { message: 'The admin pages are only for administrators.' }); nav = ''; }
   else if (/^src-\d+$/.test(hsh)) { return; }
   else { v.home(n); nav = 'home'; }

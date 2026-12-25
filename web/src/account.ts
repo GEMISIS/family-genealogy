@@ -15,6 +15,8 @@ import type { FactDraft, ProposalBase } from './propose.ts';
 import { dateControl, dateField, dateWire } from './datefield.ts';
 import type { DateControl } from './datefield.ts';
 import { placeField, placeSend, placeWire } from './placefield.ts';
+import { panelAttrs, tabOf, tabsHtml, tabsLast, tabsLive, tabsWire } from './tabs.ts';
+import type { Tabs, TabsDef } from './tabs.ts';
 import type { PlaceControl, PlaceValue } from './placefield.ts';
 import type { FormError } from './ui.ts';
 import type { LightPerson, OkAnswer, PersonLine, Relationship, ReportView, SignInStep, StoreError, Suggestion, SuggestionInput, SuggestionKind, SuggestionSource, User } from './types.ts';
@@ -70,9 +72,11 @@ declare module './core.ts' {
     /** the account page at one of its tabs (`#account-<tab>`; none: the first, or the last one shown in this visit).
         True when the page was showing already and only the tab changed: the router then leaves focus and scroll alone. */
     account(n?: number, tab?: string): boolean | void;
-    /** the suggestion form, about that person when one is named */
-    suggest(personId?: string | null): void;
-    mine(seq: number): void;
+    /** the suggestion form at the tab of a kind of suggestion (`#suggest-<tab>`), or about that person
+        (`#suggest-<person>`); true when it was showing already and only the tab changed */
+    suggest(tabOrPerson?: string | null): boolean | void;
+    /** my suggestions at one of its tabs (`#mine-<tab>`); true when it was showing already and only the tab changed */
+    mine(seq: number, tab?: string): boolean | void;
   }
   interface App {
     /** [["born.d","1872"]] → {born:{d:"1872"}}; values that look like JSON arrays/objects are parsed */
@@ -474,25 +478,18 @@ v.reset = () => {
 type AcTab = 'you' | 'signin' | 'assistant' | 'research' | 'advanced';
 /* [tab, its label, the id of the panel's heading] */
 const AC_TABS: readonly (readonly [AcTab, string, string])[] = [['you', 'You', 'ac-you'], ['signin', 'Signing in', 'ac-sign'], ['assistant', 'AI assistant', 'ac-ai'], ['research', 'Research', 'ac-res'], ['advanced', 'Advanced', 'ac-adv']];
-function acTab(s: string | null | undefined): AcTab | null { const t = AC_TABS.find((x) => x[0] === s); return t ? t[0] : null; }
-function acHash(t: AcTab): string { return t === 'you' ? '#account' : '#account-' + t; }
-/* the tab last shown in this visit (a reload starts again at the first), for a plain #account from elsewhere */
-let acLast: AcTab | null = null;
-/* shows a tab of the page that is showing: `how` says what happens to the address (a click adds a step to the
-   history, the arrow keys replace it, the router has already moved it); `into` moves focus to the panel's heading */
-let acShow: ((t: AcTab, how: 'push' | 'replace' | 'none', into?: boolean) => void) | null = null;
+const AC: TabsDef = { key: 'ac', label: 'Parts of your account', tabs: AC_TABS.map(([id, label, h]) => ({ id, label, panel: 'ac-p-' + id, focus: h })), hash: (t) => (t === 'you' ? '#account' : '#account-' + t) };
 v.account = (n, tab) => {
-  const want = acTab(tab);
-  if (acShow && u.$('ac-tabs')) { acShow(want || 'you', 'none'); return true; }
+  const want = tabOf(AC, tab), showing = tabsLive(AC);
+  if (showing) { showing.show(want || 'you', 'none'); return true; }
   const me: Partial<User> = st.user || {}, mcp = location.origin + '/mcp';
   const card = (id: string, title: string, inner: string): string => {
     const t = AC_TABS.find((x) => x[2] === id) || AC_TABS[0];
-    return '<section class="panel ac-card" role="tabpanel" id="ac-p-' + t[0] + '" aria-labelledby="ac-t-' + t[0] + '" hidden><h2 id="' + id + '" class="ac-h" tabindex="-1">' + title + '</h2>' + inner + '</section>';
+    return '<section class="panel ac-card"' + panelAttrs(AC, 'ac-p-' + t[0]) + '><h2 id="' + id + '" class="ac-h" tabindex="-1">' + title + '</h2>' + inner + '</section>';
   };
   const more = (summary: string, inner: string, id = ''): string => '<details class="ac-more"' + (id ? ' id="' + id + '"' : '') + '><summary>' + summary + '</summary><div class="ac-more-body">' + inner + '</div></details>';
-  const tabs = '<div class="ac-tabs-box"><div class="ac-tabs" id="ac-tabs" role="tablist" aria-label="Parts of your account">' +
-    AC_TABS.map((t) => '<a href="' + acHash(t[0]) + '" role="tab" id="ac-t-' + t[0] + '" aria-controls="ac-p-' + t[0] + '" aria-selected="false" tabindex="-1" data-tab="' + t[0] + '">' + t[1] + '</a>').join('') + '</div></div>';
-  u.show('<div class="wrap narrow acct"><div class="page-h"><h1>Your account</h1>' + (me.isAdmin ? '<p>You are an administrator.</p>' : '') + '</div>' + tabs + '<div class="ac-panels">' +
+  const tabs = tabsHtml(AC);
+  u.show('<div class="wrap narrow acct pg-wide pg-tabbed"><div class="page-h"><h1>Your account</h1>' + (me.isAdmin ? '<p>You are an administrator.</p>' : '') + '</div>' + tabs + '<div class="ac-panels pg-panels">' +
     card('ac-you', 'You',
       '<div id="me-person"></div>' +
       '<form id="f-me" class="form" novalidate>' + u.formTop() +
@@ -514,7 +511,7 @@ v.account = (n, tab) => {
         '<form id="f-tok" class="form inline" novalidate>' + u.formTop() + field({ id: 'tok-label', label: 'Label for the new token', hint: 'For example “Claude on my laptop”.', required: true, attrs: ' maxlength="60"' }) + '<button class="btn" type="submit" id="tok-go">Create token</button></form>' +
         '<div id="tok-new" hidden></div><div id="tok-list"><p class="note">Loading your tokens…</p></div></div>') +
     '</div></div>');
-  wireTabs(want || acLast || 'you', !want);
+  const shown = tabsWire(AC, want || tabsLast(AC) || 'you', !want);
   const form = u.el('f-me', HTMLFormElement); u.wireForm(form);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -528,7 +525,7 @@ v.account = (n, tab) => {
   drawConsent();
   drawOpen();
   /* "Make a token" (an assistant that cannot do the sign-in step): over to Advanced, at the box for the label */
-  wireConnect(mcp, () => { if (acShow) acShow('advanced', 'push'); u.el('tok-label').focus(); });
+  wireConnect(mcp, () => { shown.show('advanced', 'push'); u.el('tok-label').focus(); });
   u.el('ac-out').addEventListener('click', () => { A.signOut(); });
   drawMe();
   drawTokens();
@@ -553,63 +550,6 @@ v.account = (n, tab) => {
   u.title('Your account');
   return false;
 };
-/* The tabs (the ARIA tabs pattern): only the chosen one is in the tab order; the arrow keys, Home and End move
-   along them and show each at once; Enter or Space on the chosen one goes into its panel. A click (and Back)
-   adds or follows a step in the history. On a phone the row scrolls sideways, the chosen tab kept in sight. */
-/* the row's soft edge on the side where there is more to scroll to */
-function acEdges(list: HTMLElement): void {
-  const more = list.scrollWidth > list.clientWidth + 1;
-  list.classList.toggle('fade-l', more && list.scrollLeft > 2);
-  list.classList.toggle('fade-r', more && list.scrollLeft + list.clientWidth < list.scrollWidth - 2);
-}
-window.addEventListener('resize', () => { const list = u.$('ac-tabs'); if (list) acEdges(list); });
-function wireTabs(first: AcTab, plain: boolean): void {
-  const list = u.el('ac-tabs'), tabs = Array.from(list.querySelectorAll<HTMLAnchorElement>('[role=tab]'));
-  const at = (t: AcTab): HTMLAnchorElement => tabs.find((a) => a.dataset.tab === t) || tabs[0];
-  const edges = (): void => { acEdges(list); };
-  /* the chosen tab in sight, with a little of its neighbour showing so that the row reads as one that goes on */
-  const inView = (a: HTMLElement): void => {
-    if (list.scrollWidth <= list.clientWidth + 1) return;
-    const l = a.offsetLeft, r = l + a.offsetWidth, pad = 36; /* the row is the tabs' offset parent (site.css) */
-    if (l - pad < list.scrollLeft) list.scrollLeft = Math.max(0, l - pad);
-    else if (r + pad > list.scrollLeft + list.clientWidth) list.scrollLeft = r + pad - list.clientWidth;
-  };
-  acShow = (t, how, into) => {
-    if (!list.isConnected) return;
-    tabs.forEach((a) => {
-      const on = a.dataset.tab === t;
-      a.setAttribute('aria-selected', on ? 'true' : 'false'); a.tabIndex = on ? 0 : -1;
-      const p = u.$('ac-p-' + (a.dataset.tab || '')); if (p) p.hidden = !on;
-    });
-    acLast = t;
-    if (how !== 'none' && location.hash !== acHash(t)) { if (how === 'push') history.pushState(null, '', acHash(t)); else history.replaceState(history.state, '', acHash(t)); }
-    inView(at(t)); edges();
-    if (into) { const h = u.$('ac-p-' + t)?.querySelector<HTMLElement>('.ac-h'); if (h) h.focus(); }
-  };
-  list.addEventListener('click', (e) => {
-    const a = u.hit(e, '[role=tab]');
-    if (!(a instanceof HTMLAnchorElement) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; /* a new window or tab: the link's own address */
-    e.preventDefault();
-    const t = acTab(a.dataset.tab); if (!t || !acShow) return;
-    acShow(t, 'push');
-  });
-  list.addEventListener('keydown', (e) => {
-    const i = tabs.findIndex((a) => a === document.activeElement); if (i < 0 || !acShow) return;
-    let j = -1;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') j = (i + 1) % tabs.length;
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') j = (i + tabs.length - 1) % tabs.length;
-    else if (e.key === 'Home') j = 0;
-    else if (e.key === 'End') j = tabs.length - 1;
-    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); const t = acTab(tabs[i].dataset.tab); if (t) acShow(t, 'none', true); return; }
-    if (j < 0) return;
-    e.preventDefault();
-    const t = acTab(tabs[j].dataset.tab); if (!t) return;
-    acShow(t, 'replace'); tabs[j].focus();
-  });
-  list.addEventListener('scroll', edges, { passive: true });
-  /* a plain #account from elsewhere in this visit reopens the tab last shown, and the address says which */
-  acShow(first, plain && first !== 'you' ? 'replace' : 'none');
-}
 const CONSENT_TEXT = 'Open my branch of the family for research. Any signed-in relative, and the research agents they connect, may then send in findings about me, my ancestors and my descendants. Everything still waits for an admin to approve it, and you can switch this off at any time.';
 function drawConsent(): void {
   const box = u.$('me-consent-box'); if (!box) return;
@@ -647,7 +587,7 @@ function drawOpen(): void {
   }, (e: StoreError) => { const box = u.$('open-branches'); if (box) box.innerHTML = '<p class="field-err">The open branches could not be loaded: ' + esc(e.message) + '</p>'; });
 }
 function consentState(me: Partial<User>): string {
-  if (!me.researchConsent) return 'Currently <b>off</b>' + (me.researchConsentAt ? ' (switched off ' + esc(u.date(me.researchConsentAt)) + ')' : '') + '.';
+  if (!me.researchConsent) return 'Currently <b>off</b>' + (me.researchConsentAt ? ' (since ' + esc(u.date(me.researchConsentAt)) + ')' : '') + '.';
   const since = me.researchConsentAt ? ' since ' + esc(u.date(me.researchConsentAt)) : '';
   if (me.linkStatus !== 'confirmed') return 'Currently <b>on</b>' + since + ', but <b>your branch is not open yet</b>: it opens once an administrator has confirmed that you are the person your account is linked to.';
   return 'Currently <b>on</b>' + since + '. Your branch is open for research.';
@@ -715,6 +655,30 @@ const PROP_FIELDS: readonly (readonly [key: string, label: string, type: PropTyp
 const RELATION_OPTIONS: readonly (readonly [string, string])[] = [['', 'Choose one'], ['parent', 'Parent (by birth)'], ['step-parent', 'Step-parent'], ['adoptive-parent', 'Adoptive parent']];
 const PARENT_KEYS = ['parent', 'parents', 'parentId'], RELATIONS = ['parent', 'step-parent', 'adoptive-parent'];
 const DRAFT = 'fh-suggest-draft';
+/* The kinds as tabs: one form, and a tab for each way a relative thinks of what they have (a mistake, something to
+   add, a photograph, a journey, a story). Choosing a tab chooses the kind; where a tab holds several kinds the
+   list under its heading chooses among them. The person it is about is chosen above the tabs, for all of them.
+   [tab, its label, the heading of the panel, the kinds under it] */
+type SgTab = 'correction' | 'addition' | 'photo' | 'journey' | 'story';
+const SG_TABS: readonly (readonly [SgTab, string, string, readonly FormKind[]])[] = [
+  ['correction', 'Correction', 'A correction to something in the record', ['correction']],
+  ['addition', 'Addition', 'Something to add', ['addition', 'fact', 'new-person']],
+  ['photo', 'Photo', 'A photograph or document', ['photo']],
+  ['journey', 'Journey', 'A journey someone made', ['journey']],
+  ['story', 'Story or other', 'A family story, or something else', ['story', 'other']],
+];
+/* the page's own part of a change of tab (the form that is showing) */
+let sgShown: (t: SgTab) => void = () => { };
+const SG: TabsDef = {
+  key: 'sg', label: 'Kinds of suggestion',
+  tabs: SG_TABS.map(([id, label]) => ({ id, label, panel: 'sg-p', focus: 'sg-kind-h' })),
+  hash: (t) => (t === 'correction' ? '#suggest' : '#suggest-' + t),
+  shown: (t) => { const g = SG_TABS.find((x) => x[0] === t); if (g) sgShown(g[0]); },
+};
+/** The tab a kind of suggestion is under. */
+function sgTabOf(kind: string | undefined): SgTab | null { const g = SG_TABS.find((x) => x[3].some((k) => k === kind)); return g ? g[0] : null; }
+/* the person the page showing was opened for (#suggest-<person>), and the tab it opened at */
+let sgFor: string | null = null, sgFirst: SgTab = 'correction';
 const BRANCH_CLOSED = 'No one in this branch of the family has approved research yet, so suggestions about it cannot be sent. A relative in this branch who has an account here can switch on research consent on their account page.';
 /** Dates of history: from the year 1000 to now, as a journey (160 characters) or a fact (80) keeps them. */
 const JOURNEY_DATE = { min: 1000, maxLen: 160 }, FACT_DATE = { min: 1000, maxLen: 80 };
@@ -762,7 +726,10 @@ function plainMulti(id: string, what: string, max: number, errs: FormError[]): s
   return s;
 }
 
-v.suggest = (personId) => {
+v.suggest = (arg) => {
+  /* #suggest-<tab> names a kind of suggestion; any other word is a person */
+  const want = tabOf(SG, arg) as SgTab | null, personId = want ? null : arg, showing = tabsLive(SG);
+  if (showing && (want || !personId || personId === sgFor)) { showing.show(want || (personId ? sgFirst : 'correction'), 'none'); return true; }
   let draft = readDraft();
   if (personId && draft.personId && draft.personId !== personId) draft = {};
   const who = (personId && st.P[personId]) || (draft.personId && st.P[draft.personId]) || null, t = draft.typed || {};
@@ -770,10 +737,11 @@ v.suggest = (personId) => {
   /* a place or a date of the draft, into its control */
   const placeAt = (id: string, legend: string, o: { required?: boolean } = {}): string => placeField(id, legend, { required: o.required, value: t[id] || '', cc: t[id + ':cc'], rg: t[id + ':rg'] });
   const dateAt = (id: string, legend: string): string => dateField(id, legend, false, t[id] || '', { sure: true });
-  u.show('<div class="wrap narrow"><div class="page-h"><h1>Suggest a change</h1><p>Spotted a mistake, or know something the record is missing? Send it with the source that shows it. An administrator checks every suggestion before it becomes part of the record.</p></div>' +
+  u.show('<div class="wrap narrow pg-wide sg-page"><div class="page-h"><h1>Suggest a change</h1><p>Spotted a mistake, or know something the record is missing? Send it with the source that shows it. An administrator checks every suggestion before it becomes part of the record.</p></div>' +
     (draft.again ? '<p class="flash" role="status">You withdrew “' + esc(draft.again) + '”. This is what you sent: change what you need to and send it again. Until you do, nothing of it is waiting with the administrators' + (draft.kind === 'photo' || draft.kind === 'journey' ? ', and any file you attached has to be added again' : '') + '.</p>' : '') +
-    '<form id="f-sg" class="form panel" novalidate>' + u.formTop() +
-    '<div class="field" id="sg-who"></div><div id="sg-scope" class="scope-msg" aria-live="polite"></div>' +
+    '<form id="f-sg" class="form sg-form pg-tabbed" novalidate><div class="panel sg-lead">' + u.formTop() +
+    '<div class="field" id="sg-who"></div><div id="sg-scope" class="scope-msg" aria-live="polite"></div></div>' + tabsHtml(SG) +
+    '<div class="panel sg-panel pg-panels"' + panelAttrs(SG, 'sg-p') + '><h2 class="h3 sg-kind-h" id="sg-kind-h" tabindex="-1"></h2>' +
     '<fieldset class="bare" id="sg-rest">' +
     field({ id: 'sg-kind', label: 'What kind of change', options: KINDS, value: draft.kind || (who ? 'correction' : 'story'), required: true }) +
     /* a journey: who, from where to where, when and how, in place of the free text */
@@ -803,7 +771,7 @@ v.suggest = (personId) => {
     '<fieldset class="group"><legend>Proposed values <span class="opt">(optional)</span></legend><p class="hint">If you know exactly what something in the record should say, add it here: choose what it is, then give the value. If you are adding a parent, also add “Which kind of parent”.</p><div id="sg-props"></div><button type="button" class="btn quiet small" id="sg-prop-add">Add a proposed value</button></fieldset></div>' +
     '<fieldset class="group"><legend>Sources <span class="req">(at least one)</span></legend><p class="hint">Each source needs a title and either a web address or a citation (for example “a census entry with year, district and page”).</p><div id="sg-srcs"></div><button type="button" class="btn quiet small" id="sg-src-add">Add another source</button></fieldset>' +
     '<p class="hint" id="sg-up-lead" hidden>If you have scans of the source (a passenger list, a letter), add them below in page order: page 1 first.</p><div id="sg-up"></div>' +
-    '<div class="actions"><button class="btn" type="submit" id="sg-go">Send the suggestion for review</button>' + '</div></fieldset>' + (who ? '<p><a class="btn quiet" href="#p-' + esc(who.id) + '">Back to ' + esc(who.name) + '</a></p>' : '') + '</form></div>');
+    '<div class="actions"><button class="btn" type="submit" id="sg-go">Send the suggestion for review</button>' + '</div></fieldset></div>' + (who ? '<p><a class="btn quiet" href="#p-' + esc(who.id) + '">Back to ' + esc(who.name) + '</a></p>' : '') + '</form></div>');
   const form = u.el('f-sg', HTMLFormElement), up = A.uploader ? A.uploader(u.el('sg-up'), { id: 'sg-files' }) : null;
   let n = 0;
   /* the places and dates of the journey and the fact */
@@ -812,17 +780,21 @@ v.suggest = (personId) => {
   TYPED_DATES.concat(['sg-f-vdate']).forEach((id) => { dateWire(id); dates[id] = dateControl(id); });
   const pk = u.picker(u.el('sg-who'), { id: 'sg-person', label: 'Who it is about', optional: true, hint: 'For a missing person, choose the relative they attach to. Leave empty only for a family story or a general note.', value: who, onChange: () => { scope(); save(); } });
   let scopeSeq = 0, closed = false;
-  /* family rule: suggestions about a person need that branch open; with no person only story/other */
-  /* with nobody chosen only a story or a note can be sent, so the list starts at "story": once a person is
-     chosen, a kind the member did not pick themselves becomes a correction, as when the form opens from a profile */
-  let kindChosen = !!draft.kind;
-  u.el('sg-kind').addEventListener('change', () => { kindChosen = true; });
-  function setKinds(person: PersonLine | null): void {
-    const sel = u.el('sg-kind', HTMLSelectElement), cur = person && !kindChosen ? 'correction' : sel.value, allowed = person ? KINDS : KINDS.filter((k) => NO_PERSON.indexOf(k[0]) >= 0);
-    sel.innerHTML = allowed.map((k) => { return '<option value="' + k[0] + '"' + (k[0] === cur ? ' selected' : '') + '>' + esc(k[1]) + '</option>'; }).join('');
-    if (!allowed.some((k) => { return k[0] === cur; })) sel.value = allowed[0][0];
+  /* family rule: suggestions about a person need that branch open; with nobody chosen only a story, a journey or a
+     note can be sent (the line under the person says so, and sending says it again at the person) */
+  /* the tab chooses the kind: the list under its heading holds that tab's kinds (and is not shown for one alone);
+     the kind last chosen under each tab comes back with it */
+  const picked: Partial<Record<SgTab, FormKind>> = {};
+  function setGroup(t: SgTab): void {
+    const g = SG_TABS.find((x) => x[0] === t) || SG_TABS[0], sel = u.el('sg-kind', HTMLSelectElement);
+    const cur = g[3].find((k) => k === sel.value) || picked[t] || g[3][0];
+    sel.innerHTML = g[3].map((k) => { const o = KINDS.find((x) => x[0] === k); return '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + esc(o ? o[1] : k) + '</option>'; }).join('');
+    sel.value = cur; picked[t] = cur;
+    const box = sel.closest<HTMLElement>('.field'); if (box) box.hidden = g[3].length < 2;
+    u.el('sg-kind-h').textContent = g[2];
     showKind();
   }
+  u.el('sg-kind').addEventListener('change', () => { const t = sgTabOf(u.el('sg-kind', HTMLSelectElement).value); if (t) picked[t] = u.el('sg-kind', HTMLSelectElement).value as FormKind; });
   /* ---- a journey and a fact: their own short forms, shown in place of the summary and the details ---- */
   const travellers = peopleList(u.el('sg-j-who'), { id: 'sg-j-person', label: 'Who travelled', hint: 'Find each traveller by name; you can add several. Everyone has to be in the family record.', value: (draft.travellers || []).map((id) => st.P[id]).filter((x): x is LightPerson => !!x), onChange: () => { save(); } });
   /* each stop: a place and a date, with its controls by the row's number */
@@ -859,7 +831,7 @@ v.suggest = (personId) => {
   u.el('sg-j-stop-add').addEventListener('click', () => { stopRow(); u.el('sg-jsp-' + n + '-cc').focus(); });
   function scope(): void {
     const person = pk.get(), box = u.el('sg-scope'), rest = u.el('sg-rest', HTMLFieldSetElement), n2 = ++scopeSeq;
-    setKinds(person); closed = false; rest.disabled = false;
+    showKind(); closed = false; rest.disabled = false;
     if (!person) { box.innerHTML = '<p class="note">With no person chosen you can send a family story, a journey or a general note. For a correction, an addition, a photograph, a fact or a missing person, choose the person it is about first.</p>'; return; }
     box.innerHTML = '<p class="note">Checking whether ' + esc(person.name) + '’s branch is open for research…</p>';
     store.researchScope(person.id).then((r) => {
@@ -1050,8 +1022,16 @@ v.suggest = (personId) => {
       u.showErrors(form, errorFor(e));
     });
   });
+  /* the tab: the one the address names, else the kind of the draft, else (a plain #suggest) the one last shown in
+     this visit, else the first; from a profile with nothing typed yet, a correction */
+  let wired = false;
+  sgShown = (t) => { if (!form.isConnected) return; setGroup(t); if (wired) save(); };
+  sgFor = personId || null;
+  sgFirst = want || sgTabOf(draft.kind) || (personId ? null : tabsLast(SG) as SgTab | null) || 'correction';
+  tabsWire(SG, sgFirst, !want && !personId); wired = true;
   scope();
   u.title('Suggest a change');
+  return false;
 };
 /* what the API refuses in a proposed fact ("title is needed.", "place: give the town…"), at the control it is about */
 function factRefusal(e: StoreError, type: string, at2: { place: string; from: string; to: string; value: string }): FormError {
@@ -1124,7 +1104,7 @@ function resendDraft(s: Suggestion): { draft: Draft } | { href: string } | { why
     const j = journeyDraftOf(s), raw = s.proposed ? s.proposed.journey : null;
     if (!j) return { why: 'This journey cannot be opened in the form: withdraw it and send it again.' };
     /* a move the member added to their own story is changed there */
-    if (isRecord(raw) && raw.kind === 'relocation' && j.people.length === 1 && !!st.user && j.people[0].id === st.user.personId) return { why: 'This is a move from your own story: change or delete it under <a href="#my-story">Your story and pictures</a>.' };
+    if (isRecord(raw) && raw.kind === 'relocation' && j.people.length === 1 && !!st.user && j.people[0].id === st.user.personId) return { why: 'This is a move from your own story: change or delete it under <a href="#my-story-moves">Your story and pictures</a>.' };
     base.typed = { 'sg-j-from': j.from, 'sg-j-to': j.to, 'sg-j-depart': j.depart, 'sg-j-arrive': j.arrive, 'sg-j-how': j.means === 'unknown' ? '' : j.means, 'sg-j-vessel': j.vessel, 'sg-j-says': j.summary };
     /* the country and region the API kept beside each place, for the map */
     ([['sg-j-from', j.from], ['sg-j-to', j.to]] as const).forEach(([id, name]) => { const h = placeHintOf(s, name); if (h && base.typed) { base.typed[id + ':cc'] = h.cc; base.typed[id + ':rg'] = h.rg; } });
@@ -1151,28 +1131,52 @@ function resendDraft(s: Suggestion): { draft: Draft } | { href: string } | { why
   base.proposed = A.flat(s.proposed);
   return { draft: base };
 }
-v.mine = (seq) => {
-  u.show('<div class="wrap narrow"><div class="page-h"><h1>My suggestions</h1><p>Everything you have sent, newest first, with what the administrator decided. One that is still waiting can be withdrawn, or changed and sent again.</p></div><p><a class="btn" href="#suggest">Suggest a change</a></p><div id="mine-flash"></div><div id="mine-list"><p class="loading" role="status">Loading your suggestions…</p></div></div>');
-  drawMine(seq);
+/* One tab for each thing that can become of a suggestion, each with how many there are, so that what is still
+   waiting is seen at a glance (#mine is the first; #mine-approved, -declined, -withdrawn the others). The list is
+   read once; a withdrawal reads it again and the counts follow. [tab, its label, the heading of its panel, what
+   the panel says when it is empty] */
+type MineTab = 'waiting' | 'approved' | 'declined' | 'withdrawn';
+const MINE_TABS: readonly (readonly [MineTab, string, string, string])[] = [
+  ['waiting', 'Waiting', 'Waiting for review', 'Nothing you have sent is waiting for review.'],
+  ['approved', 'Approved', 'Approved', 'None of your suggestions has been approved yet.'],
+  ['declined', 'Not accepted', 'Not accepted', 'None of your suggestions has been turned down.'],
+  ['withdrawn', 'Withdrawn', 'Withdrawn', 'You have not withdrawn any suggestions.'],
+];
+const MINE: TabsDef = { key: 'mine', label: 'Your suggestions, by what became of them', tabs: MINE_TABS.map(([id, label]) => ({ id, label, panel: 'mine-p-' + id, focus: 'mine-h-' + id })), hash: (t) => (t === 'waiting' ? '#mine' : '#mine-' + t) };
+function mineTabOf(s: Suggestion): MineTab { return isWithdrawn(s) ? 'withdrawn' : s.status === 'pending' ? 'waiting' : s.status === 'approved' ? 'approved' : 'declined'; }
+v.mine = (seq, tab) => {
+  const want = tabOf(MINE, tab), showing = tabsLive(MINE);
+  if (showing) { showing.show(want || 'waiting', 'none'); return true; }
+  u.show('<div class="wrap narrow mine-page pg-wide pg-tabbed"><div class="page-h"><h1>My suggestions</h1><p>Everything you have sent, newest first, with what the administrator decided. One that is still waiting can be withdrawn, or changed and sent again.</p></div><p><a class="btn" href="#suggest">Suggest a change</a></p><div id="mine-flash"></div>' + tabsHtml(MINE) +
+    '<div id="mine-list" class="pg-panels">' + MINE_TABS.map(([t, , h]) => '<section class="mine-panel"' + panelAttrs(MINE, 'mine-p-' + t) + '><h2 class="h3" id="mine-h-' + t + '" tabindex="-1">' + esc(h) + '</h2><div class="mine-cards" id="mine-c-' + t + '"><p class="loading" role="status">Loading your suggestions…</p></div></section>').join('') + '</div></div>');
+  const tabs = tabsWire(MINE, want || tabsLast(MINE) || 'waiting', !want);
+  drawMine(u.el('mine-list'), tabs);
   u.title('My suggestions');
+  return false;
 };
-/* reads the list (again) and draws it; `said` is what was just done */
-function drawMine(seq: number, said?: string): void {
+/* reads the list (again) and draws it into the page's panels (`root`, while it is on the screen); `said` is what was just done */
+function drawMine(root: HTMLElement, tabs: Tabs, said?: string): void {
+  const alive = (): boolean => root.isConnected;
   store.mySuggestions().then((list) => {
-    if (!A.current(seq)) return;
+    if (!alive()) return;
     list = list.slice().sort((a, b) => { return String(b.created || '').localeCompare(String(a.created || '')); });
-    const box = u.el('mine-list');
-    box.innerHTML = list.length ? list.map((s, i) => {
+    const box = root, cards: Record<MineTab, string[]> = { waiting: [], approved: [], declined: [], withdrawn: [] };
+    list.forEach((s, i) => {
       const gone = isWithdrawn(s), waits = s.status === 'pending', again = waits ? resendDraft(s) : null, files = (s.attachments || []).length;
-      return '<article class="card sg st-' + esc(s.status) + '"><header class="card-h"><span class="status ' + esc(s.status) + '">' + esc(gone ? 'Withdrawn' : A.statusWord(s.status)) + '</span><h2>' + esc(s.summary) + '</h2><p class="note">' + esc(kindWord(s.kind)) + ' · ' + A.personLink(s) + (s.created ? ' · sent ' + esc(u.date(s.created)) : '') + '</p></header>' +
+      cards[mineTabOf(s)].push('<article class="card sg st-' + esc(s.status) + '"><header class="card-h"><span class="status ' + esc(s.status) + '">' + esc(gone ? 'Withdrawn' : A.statusWord(s.status)) + '</span><h3>' + esc(s.summary) + '</h3><p class="note">' + esc(kindWord(s.kind)) + ' · ' + A.personLink(s) + (s.created ? ' · sent ' + esc(u.date(s.created)) : '') + '</p></header>' +
         (gone ? '<p class="note">You withdrew it' + (s.decidedAt ? ' on ' + esc(u.date(s.decidedAt)) : '') + ', so no administrator decided it and nothing of it joined the record.</p>' : s.note ? '<p class="admin-note"><b>Note from the administrator:</b> ' + esc(s.note) + '</p>' : '') +
         '<details><summary>What you sent</summary>' + A.suggestionBody(s) + '</details>' +
         (waits ? '<div class="actions">' + (again && 'draft' in again ? '<button type="button" class="btn quiet small" data-again="' + i + '">Change and send again<span class="sr">: ' + esc(s.summary) + '</span></button>' :
           again && 'href' in again ? '<a class="btn quiet small" href="' + esc(again.href) + '">Change and send again<span class="sr">: ' + esc(s.summary) + '</span></a>' : '') +
           '<button type="button" class="btn quiet small" data-withdraw="' + i + '">Withdraw<span class="sr">: ' + esc(s.summary) + '</span></button></div>' +
           (again && 'why' in again ? '<p class="hint">' + again.why + '</p>' : again && 'draft' in again && files ? '<p class="hint">“Change and send again” withdraws it and opens the form with what you sent. ' + (files === 1 ? 'The file you attached does' : 'The ' + files + ' files you attached do') + ' not come along: add ' + (files === 1 ? 'it' : 'them') + ' again in the form.</p>' : '') +
-          '<p class="field-err" role="alert" hidden></p>' : '') + '</article>';
-    }).join('') : '<p class="note">You have not sent any suggestions yet.</p>';
+          '<p class="field-err" role="alert" hidden></p>' : '') + '</article>');
+    });
+    MINE_TABS.forEach(([t, , , empty]) => {
+      const c = cards[t];
+      u.el('mine-c-' + t).innerHTML = c.length ? c.join('') : '<p class="note">' + esc(list.length || t !== 'waiting' ? empty : 'You have not sent any suggestions yet.') + '</p>';
+      tabs.count(t, c.length, c.length === 1 ? 'suggestion' : 'suggestions');
+    });
     if (typeof v.storyDrafts === 'function') v.storyDrafts(box, list);
     const fb = u.el('mine-flash');
     fb.innerHTML = said ? '<p class="flash" role="status" tabindex="-1">' + esc(said) + '</p>' : '';
@@ -1182,8 +1186,8 @@ function drawMine(seq: number, said?: string): void {
       const err = b.closest('article')?.querySelector<HTMLElement>('.field-err');
       u.busy(b, true, 'Withdrawing…');
       proposeApi.withdraw(s.id).then(then, (e: StoreError) => {
-        if (!A.current(seq)) return;
-        if (e.code === 'already_decided' || e.code === 'not_found') { drawMine(seq, e.code === 'already_decided' ? 'An administrator had already decided “' + s.summary + '”, so it could not be withdrawn. What they decided is shown below.' : '“' + s.summary + '” is no longer there to withdraw.'); return; }
+        if (!alive()) return;
+        if (e.code === 'already_decided' || e.code === 'not_found') { drawMine(root, tabs, e.code === 'already_decided' ? 'An administrator had already decided “' + s.summary + '”, so it could not be withdrawn. What they decided is shown below.' : '“' + s.summary + '” is no longer there to withdraw.'); return; }
         u.busy(b, false);
         if (err) { err.textContent = e.message || 'It could not be withdrawn. Try again.'; err.hidden = false; }
       });
@@ -1192,7 +1196,7 @@ function drawMine(seq: number, said?: string): void {
       b.addEventListener('click', () => {
         const s = list[Number(b.dataset.withdraw)];
         u.ask({ title: 'Withdraw this suggestion?', body: '<p>“' + esc(s.summary) + '” is taken back: no administrator will decide it and nothing of it joins the record. It stays in this list, marked as withdrawn.</p><p><b>This cannot be undone.</b> You can always send it again as a new suggestion.</p>', ok: 'Withdraw it', cancel: 'Keep it waiting', danger: true })
-          .then((yes) => { if (yes && A.current(seq)) withdraw(b, s, () => { if (A.current(seq)) drawMine(seq, 'Withdrawn: “' + s.summary + '”.'); }); });
+          .then((yes) => { if (yes && alive()) withdraw(b, s, () => { if (alive()) drawMine(root, tabs, 'Withdrawn: “' + s.summary + '”.'); }); });
       });
     });
     buttons(box, '[data-again]').forEach((b) => {
@@ -1200,10 +1204,10 @@ function drawMine(seq: number, said?: string): void {
         const s = list[Number(b.dataset.again)], r = resendDraft(s);
         if (!('draft' in r)) return;
         u.ask({ title: 'Change it and send it again?', body: '<p>“' + esc(s.summary) + '” is withdrawn now, and the form opens with what you sent, for you to change and send.</p><p><b>Until you send it again, nothing of it is waiting</b> with the administrators' + ((s.attachments || []).length ? ', and the files you attached have to be added again' : '') + '. The withdrawal itself cannot be undone.</p>', ok: 'Withdraw it and open the form', cancel: 'Leave it as it is', danger: true })
-          .then((yes) => { if (yes && A.current(seq)) withdraw(b, s, () => { remember(DRAFT, JSON.stringify(r.draft)); location.hash = 'suggest'; }); });
+          .then((yes) => { if (yes && alive()) withdraw(b, s, () => { remember(DRAFT, JSON.stringify(r.draft)); location.hash = SG.hash(sgTabOf(r.draft.kind) || 'correction'); }); });
       });
     });
-  }, (e: StoreError) => { if (A.current(seq)) u.el('mine-list').innerHTML = '<p class="field-err">Your suggestions could not be loaded: ' + esc(e.message) + '</p>'; });
+  }, (e: StoreError) => { if (alive()) MINE_TABS.forEach(([t]) => { u.el('mine-c-' + t).innerHTML = '<p class="field-err">Your suggestions could not be loaded: ' + esc(e.message) + '</p>'; }); });
 }
 const KIND_WORD: Record<FormKind, string> = { correction: 'Correction', addition: 'Addition', 'new-person': 'Missing person', photo: 'Photograph or document', journey: 'Journey', fact: 'Fact', story: 'Family story', other: 'Other' };
 function kindWord(k: string | null | undefined): string { const f = KINDS.find((x) => x[0] === k); return f ? KIND_WORD[f[0]] : (k || ''); }

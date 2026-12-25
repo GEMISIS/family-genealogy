@@ -14,6 +14,8 @@ import { setupApi } from './setup-api.ts';
 import { cropControl } from './crop.ts';
 import { dateControl, dateField, dateSureLock, dateValueCheck, dateValueSet, dateValueText, dateWire } from './datefield.ts';
 import { placeField, placeSend, placeWire } from './placefield.ts';
+import { panelAttrs, tabOf, tabsHtml, tabsLast, tabsLive, tabsWire } from './tabs.ts';
+import type { Tabs, TabsDef } from './tabs.ts';
 import { photoHints } from './photo-hints.ts';
 import { megabytes, PICTURE_ACCEPT, PICTURE_MAX_BYTES, PICTURE_REFUSAL, pictureProblem, pictureSrc, sendPicture, storyApi, yearIn } from './story-api.ts';
 import type { CropControl } from './crop.ts';
@@ -26,8 +28,10 @@ import type { PersonLine, StoreError, Suggestion } from './types.ts';
 
 declare module './core.ts' {
   interface Views {
-    /** `#my-story`: the member's own events, homes and pictures, each with its review state. */
-    myStory(n: number): void;
+    /** `#my-story`: the member's own homes, moves, events and pictures, each with its review state, one tab each
+        (`#my-story-<tab>`; none: the first, or the last one shown in this visit). True when the page was showing
+        already and only the tab changed: the router then leaves focus and scroll alone. */
+    myStory(n: number, tab?: string): boolean | void;
     /** The setup's steps after identity (details, picture, life), drawn inside the shell's `#setup-step`; `refresh` is called once a step is done or skipped. */
     setupSteps(n: number, status: SetupStatus, refresh: () => void): void;
   }
@@ -54,6 +58,8 @@ interface Ctx {
   /** Goes up when a portrait is cut again or a picture changes, so the addresses of the pictures change with it. */
   fresh: number;
   draws: (() => void)[];
+  /** How many moves the member has sent, once they are read (the page's tab says it). */
+  moves?: (n: number) => void;
 }
 /** One block of the page: a list and the form that adds to it. */
 interface Block {
@@ -263,6 +269,7 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
   }
   function draw(): void {
     if (!box.isConnected || !sent) return;
+    if (cx.moves) cx.moves(sent.length);
     list.innerHTML = !sent.length ? '<p class="note">No moves yet.</p>' :
       '<table class="tbl story-tbl"><caption class="sr">The moves and journeys you have sent</caption><thead><tr><th scope="col">Move</th><th scope="col">When</th><th scope="col">Review</th><th scope="col"><span class="sr">Change or delete</span></th></tr></thead><tbody>' +
       sent.map((sg) => {
@@ -722,18 +729,42 @@ function picturesBlock(box: HTMLElement, cx: Ctx): Block {
   return { name: 'More pictures', dirty: () => editing || form.dirty(), focus: () => { if (editing) edit.scrollIntoView({ block: 'nearest' }); else form.focus(); } };
 }
 
-/* ---------- #my-story ---------- */
+/* ---------- #my-story ----------
+   One tab per part, each with its own address (#my-story is the first; #my-story-moves, -events, -pictures the
+   others), as the account page (tabs.ts). Changing tab shows one panel and hides the others: nothing is drawn
+   again, so a place half typed under Homes is still there after a look at the pictures. What the family sees and
+   where the contribution stands is above the tabs, for all of them. */
+type StTab = 'homes' | 'moves' | 'events' | 'pictures';
+const ST: TabsDef = {
+  key: 'st', label: 'Parts of your story',
+  tabs: [{ id: 'homes', label: 'Homes', panel: 'st-p-homes', focus: 'sh-h' }, { id: 'moves', label: 'Moves', panel: 'st-p-moves', focus: 'sm-h' }, { id: 'events', label: 'Life events', panel: 'st-p-events', focus: 'se-h' }, { id: 'pictures', label: 'Pictures', panel: 'st-p-pictures', focus: 'sp-h' }],
+  hash: (t) => (t === 'homes' ? '#my-story' : '#my-story-' + t),
+};
+/* the tab the page opens at, until the story has been read */
+let stWant: StTab | null = null;
 
 function drawPage(story: Story): void {
   const cx: Ctx = { story, fresh: 0, draws: [] }, me = st.P[story.personId], flash = st.flash;
   st.flash = null;
-  u.show('<div class="wrap narrow story-page"><div class="page-h"><h1>My story</h1><p>Where you have lived, where you have moved, what has happened in your life, and your pictures, in your own words. All of it is about you' +
+  u.show('<div class="wrap narrow story-page pg-wide pg-tabbed"><div class="page-h"><h1>My story</h1><p>Where you have lived, where you have moved, what has happened in your life, and your pictures, in your own words. All of it is about you' +
     (me ? ' (<a href="#p-' + esc(me.id) + '">' + esc(me.name) + '</a> in the tree)' : '') + '; to add something about anyone else, <a href="#suggest">suggest a change</a>.</p></div>' +
     (flash ? '<p class="flash" role="status">' + esc(flash) + '</p>' : '') +
-    '<div id="st-top" class="story-top"></div><section class="panel" id="st-profile" aria-labelledby="sp-h"></section><section class="panel" id="st-homes" aria-labelledby="sh-h"></section>' +
-    '<section class="panel" id="st-moves" aria-labelledby="sm-h"></section>' +
-    '<section class="panel" id="st-events" aria-labelledby="se-h"></section><section class="panel" id="st-pics" aria-labelledby="sx-h"></section>' +
-    '<p class="note"><a href="#account">Back to your account</a></p></div>');
+    '<div id="st-top" class="story-top"></div>' + tabsHtml(ST) + '<div class="pg-panels">' +
+    '<div class="st-panel"' + panelAttrs(ST, 'st-p-homes') + '><section class="panel" id="st-homes" aria-labelledby="sh-h"></section></div>' +
+    '<div class="st-panel"' + panelAttrs(ST, 'st-p-moves') + '><section class="panel" id="st-moves" aria-labelledby="sm-h"></section></div>' +
+    '<div class="st-panel"' + panelAttrs(ST, 'st-p-events') + '><section class="panel" id="st-events" aria-labelledby="se-h"></section></div>' +
+    '<div class="st-panel"' + panelAttrs(ST, 'st-p-pictures') + '><section class="panel" id="st-profile" aria-labelledby="sp-h"></section><section class="panel" id="st-pics" aria-labelledby="sx-h"></section></div>' +
+    '</div><p class="note"><a href="#account">Back to your account</a></p></div>');
+  const tabs: Tabs = tabsWire(ST, stWant || tabsLast(ST) || 'homes', !stWant);
+  /* how many there are of each, beside the tab (none while there are none) */
+  const counts = (): void => {
+    const ev = cx.story.events, n = (x: number): number | null => (x ? x : null);
+    tabs.count('homes', n(ev.filter((e) => e.kind === 'residence').length), 'places');
+    tabs.count('events', n(ev.filter((e) => e.kind !== 'residence').length), 'events');
+    tabs.count('pictures', n(cx.story.pictures.length), 'pictures');
+  };
+  cx.moves = (k) => { tabs.count('moves', k ? k : null, 'moves'); };
+  cx.draws.push(counts); counts();
   topBlock(u.el('st-top'), cx);
   profileBlock(u.el('st-profile'), cx, null);
   homesBlock(u.el('st-homes'), cx);
@@ -742,13 +773,17 @@ function drawPage(story: Story): void {
   picturesBlock(u.el('st-pics'), cx);
 }
 
-v.myStory = (n) => {
+v.myStory = (n, tab) => {
+  const want = tabOf(ST, tab) as StTab | null, showing = tabsLive(ST);
+  if (showing) { showing.show(want || 'homes', 'none'); return true; }
+  stWant = want;
   u.title('My story');
   u.loading('Opening your story…');
   storyApi.get().then((story) => { if (A.current(n)) drawPage(story); }, (e: StoreError) => {
     if (!A.current(n) || toSetup(e)) return;
     u.problem('Your story could not be opened', e, () => { A.route(); });
   });
+  return false;
 };
 
 /* ---------- the later steps of the first-sign-in setup ---------- */
@@ -843,4 +878,5 @@ v.setupSteps = (n, status, refresh) => {
   open();
 };
 
-if (st.api) addRoute({ match: 'my-story', view: (n) => { v.myStory(n); }, nav: 'my-story' });
+/* #my-story and its tabs (#my-story-moves …): a change of tab on the page already showing is not a new page (the router reads the answer) */
+if (st.api) addRoute({ match: /^my-story(?:-([a-z]+))?$/, view: (n, m) => v.myStory(n, m ? m[1] || '' : ''), nav: 'my-story' });
