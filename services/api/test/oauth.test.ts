@@ -6,7 +6,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { FetchedDocument } from '../src/oauth/cimd';
-import { cacheSeconds, isPublicAddress, parseMetadataClientId, validateMetadataDocument } from '../src/oauth/cimd';
+import { cacheSeconds, checkMetadataDocument, isPublicAddress, parseMetadataClientId, validateMetadataDocument } from '../src/oauth/cimd';
 import { MAX_CLIENTS } from '../src/oauth/common';
 import { isValidRedirectUri, redirectUriMatches } from '../src/oauth/redirects';
 import type { Reply, TestApp } from './fixtures';
@@ -860,6 +860,28 @@ describe('client ID metadata documents', () => {
       expect(isPublicAddress(a), a).toBe(false);
     }
     expect(isPublicAddress('::ffff:8.8.8.8')).toBe(true);
+  });
+
+  it('accepts an app that prefers another sign-in method when it can also work as a public client', () => {
+    // ChatGPT's own document, as published at this address on 2026-12-25: it prefers private_key_jwt and lists
+    // none beside it, and uses whichever this server advertises (none). Rejecting it locked ChatGPT out.
+    const CHATGPT = 'https://chatgpt.com/oauth/client.json';
+    const published: FetchedDocument = {
+      status: 200,
+      contentType: 'application/json; charset=utf-8',
+      cacheControl: 'public, max-age=300',
+      body: '{"client_id":"https://chatgpt.com/oauth/client.json","client_uri":"https://chatgpt.com/","client_ip_ranges_uri":"https://openai.com/chatgpt-connectors-oauth.json","redirect_uris":["https://chatgpt.com/connector_platform_oauth_redirect"],"client_name":"ChatGPT","logo_uri":"https://persistent.oaistatic.com/sonic/misc/openai-logo.png","token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["none","private_key_jwt"],"grant_types":["authorization_code","refresh_token","urn:ietf:params:oauth:grant-type:jwt-bearer"],"response_types":["code"],"token_endpoint_auth_signing_alg":"RS256","jwks_uri":"https://chatgpt.com/oauth/jwks.json"}',
+    };
+    expect(checkMetadataDocument(CHATGPT, published)).toMatchObject({ clientId: CHATGPT, name: 'ChatGPT', host: 'chatgpt.com', redirectUris: ['https://chatgpt.com/connector_platform_oauth_redirect'] });
+    // the list decides when there is one: none must be in it
+    expect(checkMetadataDocument(CLIENT_URL, doc({ token_endpoint_auth_method: 'private_key_jwt', token_endpoint_auth_methods_supported: ['none', 'private_key_jwt'] }))).toMatchObject({ clientId: CLIENT_URL });
+    expect(checkMetadataDocument(CLIENT_URL, doc({ token_endpoint_auth_method: 'none', token_endpoint_auth_methods_supported: ['private_key_jwt'] }))).toBe('auth_method');
+    expect(checkMetadataDocument(CLIENT_URL, doc({ token_endpoint_auth_methods_supported: 'none' }))).toBe('auth_method');
+    // without a list, only a client that says none (or nothing) is public
+    expect(checkMetadataDocument(CLIENT_URL, doc({ token_endpoint_auth_method: 'private_key_jwt' }))).toBe('auth_method');
+    // and the rule that failed is named, for the log
+    expect(checkMetadataDocument(CLIENT_URL, doc({ redirect_uris: [] }))).toBe('redirect_uris');
+    expect(checkMetadataDocument(CLIENT_URL, { ...doc(), contentType: 'text/html' })).toBe('content_type');
   });
 
   it('validates documents and bounds their cache time', () => {

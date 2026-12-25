@@ -2254,6 +2254,12 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .home-compact .home-face .avatar { --sz: clamp(64px, 8vw, 96px); }
 .home-compact .home-name h1 { font-size: clamp(30px, 4.4vw, 52px); }
 .home-compact .hero-lede { max-width: 62ch; font-size: 17px; }
+@media (min-width: 900px) {
+  /* name on the left, the lede beside it: the summary takes two short rows and leaves the window to the tree */
+  .home-compact { grid-template-columns: auto minmax(0, 1fr); align-items: end; column-gap: clamp(24px, 4vw, 56px); }
+  .home-compact .eyebrow { grid-column: 1 / -1; }
+  .home-compact .hero-lede { justify-self: end; max-width: 52ch; font-size: 16px; }
+}
 .home-stats-after { margin-top: clamp(18px, 2.6vw, 28px); }
 .t3 { margin-top: clamp(16px, 2.4vw, 26px); }
 .t3-stage { position: relative; height: clamp(420px, 66vh, 780px); border-radius: 18px; overflow: hidden; background: #e3e9dc; border: 1px solid var(--rule); box-shadow: var(--shadow); isolation: isolate; }
@@ -2290,12 +2296,13 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 :root[data-theme="dark"] .t3-tip span { color: #9eab9f; }
 :root[data-theme="dark"] .t3-tip .t3-more { color: #d9b657; }
 @media (max-width: 720px) {
-  .t3-stage { height: auto; aspect-ratio: 1 / 1.12; max-height: 78vh; border-radius: 14px; margin: 0 -4px; }
+  .t3-stage { height: auto; aspect-ratio: 1 / 0.96; max-height: 78vh; border-radius: 14px; margin: 0 -4px; }
   .t3-cap { top: 10px; }
   .t3-acts { width: 100%; }
   .t3-acts .btn:last-child { flex: 1 1 auto; }
 }
-@media (hover: none) { .t3-how { display: none; } }
+.t3-touch { display: none; }
+@media (hover: none) { .t3-mouse { display: none; } .t3-touch { display: inline; } }
 
 /* ---- life.ts, third pass: a small picture for each kind of entry (life-icons.ts) in its own column beside the
    years, the births of the person's children, and the reader's own line marked on the child they descend through ---- */
@@ -2338,3 +2345,7 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 /* the stops of a proposed journey in the administrator's editor (admin-draft.ts): each holds a place control and a date control, so a stop is one column */
 .rowset.de-stop { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
 .rowset.de-stop .rm { justify-self: start; margin-top: 0; }
+
+/* account-connect.ts: a whole message to copy (an assistant that is set up by asking it in a chat) */
+.cx-msg { display: grid; gap: .5rem; justify-items: start; }
+.cx-msg textarea { width: 100%; min-height: 6.5rem; resize: vertical; font: inherit; line-height: 1.45; padding: .6rem .75rem; border: 1px solid var(--rule, currentColor); border-radius: .5rem; background: transparent; color: inherit; }

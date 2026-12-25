@@ -7,7 +7,7 @@ const esc = u.esc;
 
 /** One step of adding the site to an assistant. `html` is trusted, authored here; `paste` puts the copy box with
     the site's connector address right under that step. */
-interface Step { html: string; paste?: boolean }
+interface Step { html: string; paste?: boolean; /** a whole message to copy (the address goes where it says {url}), in place of the bare address */ message?: string }
 
 /** An assistant. `steps` empty means it cannot connect to a site like this one: `cannot` says so in one sentence. */
 interface Product {
@@ -69,14 +69,15 @@ export const PRODUCTS: readonly Product[] = [
      server URL, "Next", "Follow the on-screen instructions". This site supports automatic client registration, so
      the "Advanced features" credentials are not needed. */
   {
-    id: 'gemini', name: 'Gemini', who: 'Only for people 18 or over in the US, signed in with a personal Google account (not a work or school one), with Gemini history turned on. It is added on the website and then works in the phone app too.',
+    id: 'gemini', name: 'Gemini', who: 'Google is still bringing this to accounts, so yours may not have it yet. It is for people 18 or over in the US, signed in with a personal Google account (not a work or school one), with Gemini history turned on.',
     steps: [
       { html: 'On a computer, go to <a href="https://gemini.google.com" target="_blank" rel="noopener">gemini.google.com</a>.' },
-      { html: 'At the bottom, choose <b>Settings</b>, then <b>Connected Apps</b>. (If you don’t see it, choose <b>Personal Intelligence</b> first.)' },
-      { html: 'Under <b>Custom apps</b>, choose <b>Add a custom app</b> and paste this address:', paste: true },
+      { html: 'Open the list of connected apps: choose <b>Settings</b>, then <b>Connected Apps</b> (on some accounts it is <b>Customize</b>, then <b>Connectors</b>).' },
+      { html: 'Look on that list for a section called <b>Custom apps</b>, below Google’s own apps (it is not inside “Personal Intelligence suite”). Choose <b>Add a custom app</b> and paste this address:', paste: true },
       { html: 'Choose <b>Next</b>, then sign in to this site when it opens.' },
       { html: 'In a chat, type <b>@</b> and pick the family site to use it.' },
     ],
+    after: 'No <b>Custom apps</b> section on the list? Then Gemini cannot add a family site on your account yet. Claude can, on any plan.',
   },
   /* Muse (Meta's assistant: the only consumer assistant called Muse found). Meta's help page "How Muse works with
      Connectors", https://www.meta.com/help/superintelligence/1687253048996149/ (2026-12-25), would not load past its
@@ -85,8 +86,8 @@ export const PRODUCTS: readonly Product[] = [
   {
     id: 'muse', name: 'Muse', who: 'Meta’s assistant Muse has no settings screen for this: you ask for it in a chat.',
     steps: [
-      { html: 'Start a chat with Muse and ask: “Create a custom connector for the MCP server at” followed by this address:', paste: true },
-      { html: 'If Muse asks you to sign in, sign in to this site.' },
+      { html: 'Copy this message and send it to Muse in a new chat:', message: 'Please create a custom connector for my family’s private history site, so you can look things up in it for me. It is a remote MCP server at {url} and it uses OAuth sign-in. Connect to it and open its sign-in page for me.' },
+      { html: 'When Muse opens this site, sign in. That is how it gets your permission.' },
     ],
     after: 'We could not confirm these steps on Meta’s own help pages, so Muse may answer differently. If it cannot connect, try the steps under “Another assistant”.',
   },
@@ -105,11 +106,16 @@ function copyBox(url: string): string {
   return '<div class="cx-copy"><label class="sr" for="cx-url">The address to paste</label><div class="copyrow"><input id="cx-url" type="text" readonly value="' + esc(url) + '"><button type="button" class="btn" id="cx-copy">Copy</button></div></div>';
 }
 
+/* a whole message to copy, the address already in it */
+function messageBox(text: string): string {
+  return '<div class="cx-copy cx-msg"><label class="sr" for="cx-url">The message to copy</label><textarea id="cx-url" readonly rows="4">' + esc(text) + '</textarea><button type="button" class="btn" id="cx-copy">Copy the message</button></div>';
+}
+
 function stepsHtml(p: Product, url: string): string {
   const head = '<h3 class="cx-h" id="cx-steps-h" tabindex="-1">' + (p.id === 'other' ? 'Any other assistant' : 'Connect ' + esc(p.name)) + '</h3>' +
     (p.who ? '<p class="cx-who">' + esc(p.who) + '</p>' : '');
   if (!p.steps.length) return head + '<p>' + esc(p.cannot || '') + '</p>' + (p.after ? '<p class="note">' + p.after + '</p>' : '');
-  return head + '<ol class="cx-list">' + p.steps.map((s) => '<li><span>' + s.html + '</span>' + (s.paste ? copyBox(url) : '') + '</li>').join('') + '</ol>' +
+  return head + '<ol class="cx-list">' + p.steps.map((s) => '<li><span>' + s.html + '</span>' + (s.message ? messageBox(s.message.replace('{url}', url)) : s.paste ? copyBox(url) : '') + '</li>').join('') + '</ol>' +
     (p.after ? '<p class="note">' + p.after + '</p>' : '') +
     '<p class="cx-next"><b>What happens next:</b> your assistant opens this site and asks you to sign in. That is how it gets your permission. You can disconnect it at any time.</p>' +
     (p.id === 'other' ? '<details class="ac-more"><summary>My assistant cannot do the sign-in step</summary><div class="ac-more-body">' +
@@ -139,7 +145,7 @@ export function wireConnect(url: string, toTokens: () => void): void {
     opts.forEach((b) => { b.setAttribute('aria-pressed', b.dataset.cx === p.id ? 'true' : 'false'); });
     box.innerHTML = stepsHtml(p, url);
     const copy = u.$('cx-copy');
-    if (copy) copy.addEventListener('click', () => { u.copy(u.el('cx-url', HTMLInputElement), copy); });
+    if (copy) copy.addEventListener('click', () => { const from = u.$('cx-url'); if (from instanceof HTMLInputElement || from instanceof HTMLTextAreaElement) u.copy(from, copy); });
     const tok = u.$('cx-to-tokens');
     if (tok) tok.addEventListener('click', toTokens);
   };

@@ -97,37 +97,56 @@ function isJsonType(contentType: string): boolean {
 }
 
 /** Checks a fetched document against the rules. Returns the client, or null when it is not acceptable. */
-export function validateMetadataDocument(clientId: string, doc: FetchedDocument): MetadataClient | null {
+/**
+ * The client a metadata document describes, or (a string) the rule it breaks. The rule is logged, never shown:
+ * it is what tells a document this server should accept from one it should not.
+ */
+export function checkMetadataDocument(clientId: string, doc: FetchedDocument): MetadataClient | string {
   const url = parseMetadataClientId(clientId);
-  if (!url) return null;
-  if (doc.status !== 200 || !isJsonType(doc.contentType)) return null;
-  if (Buffer.byteLength(doc.body, 'utf8') > CIMD_MAX_BYTES) return null;
+  if (!url) return 'client_id';
+  if (doc.status !== 200) return 'status';
+  if (!isJsonType(doc.contentType)) return 'content_type';
+  if (Buffer.byteLength(doc.body, 'utf8') > CIMD_MAX_BYTES) return 'too_large';
   let parsed: unknown;
   try {
     parsed = JSON.parse(doc.body);
   } catch {
-    return null;
+    return 'not_json';
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return 'not_an_object';
   const d = parsed as Record<string, unknown>;
   // simple string comparison, as the draft requires
-  if (d.client_id !== clientId) return null;
+  if (d.client_id !== clientId) return 'client_id_mismatch';
   // no shared secrets are possible with a self-published document, and this server has public clients only
-  if (d.client_secret !== undefined || d.client_secret_expires_at !== undefined) return null;
-  if (d.token_endpoint_auth_method !== undefined && d.token_endpoint_auth_method !== 'none') return null;
-  if (d.grant_types !== undefined && !(Array.isArray(d.grant_types) && d.grant_types.includes('authorization_code'))) return null;
-  if (d.response_types !== undefined && !(Array.isArray(d.response_types) && d.response_types.includes('code'))) return null;
+  if (d.client_secret !== undefined || d.client_secret_expires_at !== undefined) return 'client_secret';
+  // This server has public clients only (no client authentication at the token endpoint: PKCE instead), so the
+  // client must be able to work that way. A document may name the method it prefers and list every method it
+  // can use (ChatGPT prefers private_key_jwt and lists none beside it; it then uses what this server
+  // advertises, which is none). With a list, none must be in it; without one, the single method must be none
+  // or absent. Whatever it prefers elsewhere, here it is a public client.
+  const able = d.token_endpoint_auth_methods_supported;
+  if (able !== undefined) {
+    if (!Array.isArray(able) || !able.includes('none')) return 'auth_method';
+  } else if (d.token_endpoint_auth_method !== undefined && d.token_endpoint_auth_method !== 'none') return 'auth_method';
+  if (d.grant_types !== undefined && !(Array.isArray(d.grant_types) && d.grant_types.includes('authorization_code'))) return 'grant_types';
+  if (d.response_types !== undefined && !(Array.isArray(d.response_types) && d.response_types.includes('code'))) return 'response_types';
   const name = asText(d.client_name, { min: 1, max: 100 });
-  if (name === null) return null;
-  if (!Array.isArray(d.redirect_uris) || d.redirect_uris.length < 1 || d.redirect_uris.length > CIMD_MAX_REDIRECT_URIS) return null;
+  if (name === null) return 'client_name';
+  if (!Array.isArray(d.redirect_uris) || d.redirect_uris.length < 1 || d.redirect_uris.length > CIMD_MAX_REDIRECT_URIS) return 'redirect_uris';
   const redirectUris: string[] = [];
   for (const r of d.redirect_uris) {
-    if (!isValidRedirectUri(r)) return null;
+    if (!isValidRedirectUri(r)) return 'redirect_uri';
     if (!redirectUris.includes(r)) redirectUris.push(r);
   }
   const out: MetadataClient = { clientId, name, redirectUris, host: url.host };
   if (typeof d.client_uri === 'string' && d.client_uri.length <= 300 && /^https:\/\/[^\s<>"]+$/.test(d.client_uri)) out.clientUri = d.client_uri;
   return out;
+}
+
+/** The client a metadata document describes; null when the document is not acceptable. */
+export function validateMetadataDocument(clientId: string, doc: FetchedDocument): MetadataClient | null {
+  const out = checkMetadataDocument(clientId, doc);
+  return typeof out === 'string' ? null : out;
 }
 
 /** Seconds a valid document may be cached, from its `Cache-Control` header, within our bounds. */
@@ -182,11 +201,14 @@ export async function resolveMetadataClient(deps: AppDeps, clientId: string): Pr
     deps.log('oauth_client_metadata', { ok: false, reason: e instanceof Error ? e.message.slice(0, 40) : 'error' });
     return null;
   }
-  const client = validateMetadataDocument(clientId, doc);
-  if (!client) {
-    deps.log('oauth_client_metadata', { ok: false, reason: 'invalid_document' });
+  const checked = checkMetadataDocument(clientId, doc);
+  if (typeof checked === 'string') {
+    // which rule the document broke (never its address: the log names no URL an outsider chose): enough to tell
+    // a real app this server should accept from a broken or hostile document
+    deps.log('oauth_client_metadata', { ok: false, reason: 'invalid_document', rule: checked });
     return null;
   }
+  const client = checked;
   const item: CachedItem = {
     pk: cacheKey(clientId),
     sk: 'META',
