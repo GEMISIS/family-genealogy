@@ -212,10 +212,40 @@ function displayName(user: SessionUser): string {
 // fh_next: where to go after signing in
 // ---------------------------------------------------------------------------------------------
 
-function nextCookie(deps: AppDeps, pathAndQuery: string): string | null {
-  const value = Buffer.from(pathAndQuery, 'utf8').toString('base64url');
-  if (value.length > MAX_NEXT_VALUE) return null;
+/** The longest request kept on this side while its person signs in (a cookie cannot hold it). */
+const MAX_KEPT_NEXT = 12000;
+const KEPT_RE = /^k[A-Za-z0-9_-]{20,80}$/;
+const AUTHORIZE_RE = /^\/oauth\/authorize\?[A-Za-z0-9\-._~%&=+*!'()]+$/;
+interface NextItem extends KVItem { next: string }
+
+/**
+ * The cookie that remembers where the person was headed. A request that fits is carried in the cookie
+ * itself; a longer one (an app with a long `state`) is kept here for ten minutes and the cookie carries
+ * only a random handle to it.
+ */
+async function nextCookie(deps: AppDeps, pathAndQuery: string): Promise<string | null> {
+  let value = Buffer.from(pathAndQuery, 'utf8').toString('base64url');
+  if (value.length > MAX_NEXT_VALUE) {
+    if (pathAndQuery.length > MAX_KEPT_NEXT || !AUTHORIZE_RE.test(pathAndQuery)) return null;
+    const handle = 'k' + randomSecret();
+    if (!KEPT_RE.test(handle)) return null;
+    const item: NextItem = { pk: `OAUTHNEXT#${sha256Hex(handle)}`, sk: 'META', type: 'oauth-next', next: pathAndQuery, ttl: nowSeconds(deps) + NEXT_TTL };
+    await deps.kv.put(item);
+    value = handle;
+  }
   return buildCookie(NEXT_COOKIE, value, { path: '/api/auth', maxAge: NEXT_TTL, sameSite: 'Strict', secure: deps.config.secureCookies });
+}
+
+/** A request kept on this side: read once, then forgotten. */
+async function keptNext(deps: AppDeps, value: string): Promise<string | null> {
+  if (!KEPT_RE.test(value)) return null;
+  const pk = `OAUTHNEXT#${sha256Hex(value)}`;
+  const item = await deps.kv.get<NextItem>(pk, 'META');
+  if (!item) return null;
+  await deps.kv.delete(pk, 'META');
+  const next = typeof item.next === 'string' ? item.next : '';
+  if (typeof item.ttl === 'number' && item.ttl < nowSeconds(deps)) return null;
+  return next.length <= MAX_KEPT_NEXT && AUTHORIZE_RE.test(next) ? next : null;
 }
 
 function clearNextCookie(deps: AppDeps): string {
@@ -241,12 +271,12 @@ export const oauthSiteRoutes: Route[] = [
   open('GET', '/api/auth/next', async ({ req, deps }) => {
     const raw = req.cookies[NEXT_COOKIE];
     if (raw === undefined) return json(200, { next: null });
-    return json(200, { next: decodeNext(raw) }, { cookies: [clearNextCookie(deps)] });
+    return json(200, { next: decodeNext(raw) ?? (await keptNext(deps, raw)) }, { cookies: [clearNextCookie(deps)] });
   }),
 ];
 
-function toLogin(deps: AppDeps, pathAndQuery: string): HttpRes | null {
-  const cookie = nextCookie(deps, pathAndQuery);
+async function toLogin(deps: AppDeps, pathAndQuery: string): Promise<HttpRes | null> {
+  const cookie = await nextCookie(deps, pathAndQuery);
   if (!cookie) return null;
   return redirect(PATHS.login, { cookies: [cookie] });
 }
@@ -292,14 +322,17 @@ export async function authorizeGet(req: HttpReq, deps: AppDeps): Promise<HttpRes
   const problem = requestProblem(deps, p);
   if (problem) {
     // an unverified redirect URI (client metadata not read yet) is never redirected to
+    // which rule the request broke (our own words, never the app's values): what makes a refusal diagnosable
+    deps.log('oauth_authorize_refused', { error: problem.error, why: problem.description });
     if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_REQUEST);
     return errorRedirect(deps, checked.redirectUri, problem.error, problem.description, p.state, false);
   }
 
   if (!session.ok) {
-    const res = toLogin(deps, `${PATHS.authorize}?${new URLSearchParams(fields(p)).toString()}`);
+    const res = await toLogin(deps, `${PATHS.authorize}?${new URLSearchParams(fields(p)).toString()}`);
     if (res) return res;
     if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_REQUEST);
+    deps.log('oauth_authorize_refused', { error: 'invalid_request', why: 'The request is too long.' });
     return errorRedirect(deps, checked.redirectUri, 'invalid_request', 'The request is too long.', p.state, false);
   }
   if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_METADATA); // not reachable: a signed-in lookup fetches
@@ -382,7 +415,7 @@ export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRe
 
 export async function connectionsGet(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
   const session = await linkedSession(req, deps);
-  if (!session.ok) return toLogin(deps, CONNECTIONS_PATH) ?? redirect(PATHS.login);
+  if (!session.ok) return (await toLogin(deps, CONNECTIONS_PATH)) ?? redirect(PATHS.login);
   const grants = (await deps.tokens.listOAuthGrants(session.user.sub)).slice(0, MAX_CONNECTIONS_SHOWN);
   const connections: ConnectionView[] = [];
   for (const g of grants) {

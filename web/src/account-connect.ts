@@ -66,18 +66,19 @@ export const PRODUCTS: readonly Product[] = [
      in the US", a personal Google Account (not work or school), Gemini Apps history on, English; "You can only
      connect custom apps in the Gemini web app" (it then works in the phone app too). Steps: gemini.google.com,
      "Settings", "Connected Apps" (or "Personal Intelligence" first), "Custom apps", "Add a custom app", the MCP
-     server URL, "Next", "Follow the on-screen instructions". This site supports automatic client registration, so
+     server URL, "Next", "Follow the on-screen instructions". The owner of this site found it, on 2026-12-25, under
+     Customize → Connectors → Custom on a Pro account, so the steps lead with that. This site supports automatic client registration, so
      the "Advanced features" credentials are not needed. */
   {
     id: 'gemini', name: 'Gemini', who: 'Google is still bringing this to accounts, so yours may not have it yet. It is for people 18 or over in the US, signed in with a personal Google account (not a work or school one), with Gemini history turned on.',
     steps: [
       { html: 'On a computer, go to <a href="https://gemini.google.com" target="_blank" rel="noopener">gemini.google.com</a>.' },
-      { html: 'Open the list of connected apps: choose <b>Settings</b>, then <b>Connected Apps</b> (on some accounts it is <b>Customize</b>, then <b>Connectors</b>).' },
-      { html: 'Look on that list for a section called <b>Custom apps</b>, below Google’s own apps (it is not inside “Personal Intelligence suite”). Choose <b>Add a custom app</b> and paste this address:', paste: true },
+      { html: 'In the menu on the left, choose <b>Customize</b>, then <b>Connectors</b>. (On some accounts it is <b>Settings</b>, then <b>Connected Apps</b>.)' },
+      { html: 'Choose <b>Custom</b>, add a new one, and paste this address:', paste: true },
       { html: 'Choose <b>Next</b>, then sign in to this site when it opens.' },
       { html: 'In a chat, type <b>@</b> and pick the family site to use it.' },
     ],
-    after: 'No <b>Custom apps</b> section on the list? Then Gemini cannot add a family site on your account yet. Claude can, on any plan.',
+    after: 'No <b>Custom</b> choice under Connectors? Then Gemini cannot add a family site on your account yet. Claude can, on any plan.',
   },
   /* Muse (Meta's assistant: the only consumer assistant called Muse found). Meta's help page "How Muse works with
      Connectors", https://www.meta.com/help/superintelligence/1687253048996149/ (2026-12-25), would not load past its

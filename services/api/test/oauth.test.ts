@@ -305,6 +305,35 @@ describe('redirect URI rules', () => {
 });
 
 describe('authorization code flow with PKCE', () => {
+  it('carries a long state through sign-in and returns it untouched (an app with a state of a few thousand characters)', async () => {
+    // Gemini's sign-in could not finish: its state was longer than the 1,024 characters this server allowed, so the
+    // refusal went back without it and Google said the "state" parameter was missing.
+    const { t, clientId, verifier } = await setup();
+    const browser = new Client(t.app);
+    const long = 'A1b2-C3d4_E5f6.'.repeat(260); // 3,900 characters
+    const r = await browser.get(authorizeUrl(clientId, s256(verifier), { state: long }));
+    expect(r.status).toBe(302);
+    expect(r.headers['location']).toBe('/#login'); // accepted: on to sign-in, not back to the app with an error
+    // too long for a cookie: the cookie carries a handle, and the request is kept here
+    expect(r.setCookies[0]).toMatch(/^fh_next=k[A-Za-z0-9_-]{20,80}; HttpOnly; Secure; SameSite=Strict; Path=\/api\/auth; Max-Age=600$/);
+    const next = await browser.get('/api/auth/next');
+    const remembered = next.body.next as string;
+    expect(new URLSearchParams(remembered.slice(remembered.indexOf('?') + 1)).get('state')).toBe(long);
+    // told once, then forgotten: neither the cookie nor a replayed handle gives it again
+    expect((await browser.get('/api/auth/next')).body).toEqual({ next: null });
+    const handle = /^fh_next=(k[A-Za-z0-9_-]+);/.exec(r.setCookies[0])![1];
+    browser.jar.set('fh_next', { value: handle, path: '/api/auth' });
+    expect((await browser.get('/api/auth/next')).body).toEqual({ next: null });
+    // a handle nobody was given finds nothing
+    browser.jar.set('fh_next', { value: 'k' + 'x'.repeat(43), path: '/api/auth' });
+    expect((await browser.get('/api/auth/next')).body).toEqual({ next: null });
+    // beyond the limit the request is still refused, and says why in the log
+    const tooLong = await browser.get(authorizeUrl(clientId, s256(verifier), { state: 'z'.repeat(4097) }));
+    expect(tooLong.status).toBe(302);
+    expect(tooLong.headers['location']).toContain('error=invalid_request');
+    expect(t.log.some((l) => l.event === 'oauth_authorize_refused')).toBe(true);
+  });
+
   it('without a session: remembers the validated request and sends the browser to the sign-in page', async () => {
     const { t, clientId, verifier } = await setup();
     const browser = new Client(t.app);
@@ -576,7 +605,7 @@ describe('the authorization endpoint validates before anything else', () => {
       }
     }
     // a state that is itself the problem is not echoed
-    const long = await user.get(authorizeUrl(clientId, challenge, { state: 'x'.repeat(1100) }));
+    const long = await user.get(authorizeUrl(clientId, challenge, { state: 'x'.repeat(4200) }));
     expect(location(long).searchParams.get('error')).toBe('invalid_request');
     expect(location(long).searchParams.has('state')).toBe(false);
   });

@@ -31,7 +31,9 @@ export const MAX_CLIENTS = 500;
 export const MAX_REDIRECT_URIS = 10;
 export const MAX_URI_CHARS = 400;
 export const MAX_CLIENT_ID_CHARS = 400;
-export const MAX_STATE_CHARS = 1024;
+/** The `state` an app sends is its own, returned untouched: some are long (signed blobs of a few thousand
+ *  characters), and an app whose state is refused cannot be told so, because the answer would lack it. */
+export const MAX_STATE_CHARS = 4096;
 export const MAX_SCOPE_CHARS = 200;
 /** Largest registration document and largest form body, in bytes. */
 export const MAX_REGISTRATION_BYTES = 8 * 1024;
