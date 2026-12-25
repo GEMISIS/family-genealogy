@@ -6,8 +6,8 @@ import { dirname, join } from 'node:path';
 import { COPY_PATH_RE } from '../core/copies';
 import type { BlobJson, BlobStore, PresignOptions, UploadOptions } from '../ports';
 
-/** An upload key as the local stores accept it: one file under the quarantine or the approved prefix. */
-export const UPLOAD_KEY_RE = /^uploads\/(?:quarantine|approved\/[A-Za-z0-9_-]{1,80})\/[A-Za-z0-9_-]{1,80}\.(?:jpg|png|pdf|tif)$/;
+/** An upload key as the local stores accept it: one file under the quarantine, attached or approved prefix. */
+export const UPLOAD_KEY_RE = /^uploads\/(?:quarantine|attached|approved\/[A-Za-z0-9_-]{1,80})\/[A-Za-z0-9_-]{1,80}\.(?:jpg|png|pdf|tif)$/;
 
 /** Objects held in memory. `presign` returns a recognisable fake URL that encodes its inputs. */
 export class MemoryBlobStore implements BlobStore {
@@ -87,6 +87,9 @@ export class MemoryBlobStore implements BlobStore {
     const f = this.files.get(from);
     if (!f) throw new Error('NoSuchKey');
     this.putObject(to, f.size, f.contentType);
+    const b = this.bytes.get(from);
+    if (b) this.bytes.set(to, b);
+    else this.bytes.delete(to);
   }
 
   async importFrom(source: BlobStore, fromKey: string, toKey: string): Promise<void> {

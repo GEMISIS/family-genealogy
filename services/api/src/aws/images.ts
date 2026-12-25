@@ -1,6 +1,6 @@
 /** The image function, invoked from the API function (`lambda:InvokeFunction` on that one function). */
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
-import type { ImageJob, ImageProcessor, ImageResult } from '../ports';
+import type { ImageJob, ImageProcessor, ImageResult, StripJob, StripResult } from '../ports';
 import { ImageError } from '../ports';
 
 export class LambdaImageProcessor implements ImageProcessor {
@@ -13,11 +13,19 @@ export class LambdaImageProcessor implements ImageProcessor {
     this.client = client ?? new LambdaClient({});
   }
 
-  async process(job: ImageJob): Promise<ImageResult> {
+  private async invoke<T>(job: ImageJob | StripJob): Promise<T> {
     const out = await this.client.send(new InvokeCommand({ FunctionName: this.functionName, InvocationType: 'RequestResponse', Payload: Buffer.from(JSON.stringify(job)) }));
     if (out.FunctionError || !out.Payload) throw new Error('ImageFunctionFailed');
-    const result = JSON.parse(Buffer.from(out.Payload).toString('utf8')) as ImageResult | { error?: string };
-    if ('error' in result && result.error) throw new ImageError(result.error === 'too_large' ? 'too_large' : 'not_an_image');
-    return result as ImageResult;
+    const result = JSON.parse(Buffer.from(out.Payload).toString('utf8')) as T | { error?: string };
+    if (result && typeof result === 'object' && 'error' in result && result.error) throw new ImageError(result.error === 'too_large' ? 'too_large' : 'not_an_image');
+    return result as T;
+  }
+
+  process(job: ImageJob): Promise<ImageResult> {
+    return this.invoke<ImageResult>(job);
+  }
+
+  strip(job: StripJob): Promise<StripResult> {
+    return this.invoke<StripResult>(job);
   }
 }

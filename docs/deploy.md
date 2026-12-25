@@ -244,9 +244,24 @@ yet synced answers with S3's "not found" page. The same script uploads the page 
 saved by hand (`research/<branch>/cache/*.txt`) to `cache/<branch>/`.
 
 Attachments (scans sent with a suggestion or a help-wanted report) are uploaded by the browser
-straight into `uploads/quarantine/` in the data bucket and expire there after 180 days; approved
-ones are copied to `uploads/approved/`, and an approved scan of a source is copied on into
-`sources/` in the archive bucket.
+straight into `uploads/quarantine/` in the data bucket, exactly as sent (a phone photograph carries
+the GPS position of where it was taken). When the suggestion is sent each file leaves quarantine
+for `uploads/attached/`: a JPEG, PNG or TIFF is rewritten there by the image function with no
+metadata (no EXIF, GPS, XMP, IPTC, colour profile or text; turned upright; same pixel dimensions and
+format) and the original is deleted in every version; a PDF is moved unchanged. Approved files are
+copied from there to `uploads/approved/`, and an approved scan of a source is copied on into
+`sources/` in the archive bucket. Lifecycle rules (`infra/lib/storage.ts`): what is still in
+`uploads/quarantine/` after **3 days** (unused uploads) expires, and its older versions a day later;
+`uploads/attached/` (files of suggestions never approved) expires after 180 days, older versions a
+day later; expired delete markers under `uploads/` are removed.
+
+Attachments stored before pictures were rewritten (none on a new deployment): run
+`npx tsx scripts/strip-attachment-metadata.ts --dry-run`, read the list, then run it without
+`--dry-run`. It rewrites the JPEG, PNG and TIFF files under `uploads/approved/`, `uploads/attached/`
+and `sources/scan-*` (archive bucket) that still carry metadata, deletes their older versions, and
+leaves clean ones alone, so running it again changes nothing. It also counts what is in
+`uploads/quarantine/`: a suggestion sent before this change and still undecided has its files
+there, and the 3-day rule takes them, so decide such suggestions before deploying this change.
 
 ## 7. Become the first admin
 

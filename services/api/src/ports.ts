@@ -368,7 +368,7 @@ export interface ImageResult {
   crop: Crop;
 }
 
-/** Thrown when what was uploaded cannot be decoded as a picture. The original has been deleted. */
+/** Thrown when what was uploaded cannot be decoded (or rewritten) as a picture. The original has been deleted. */
 export class ImageError extends Error {
   constructor(readonly code: 'not_an_image' | 'too_large') {
     super(code);
@@ -377,13 +377,39 @@ export class ImageError extends Error {
 }
 
 /**
+ * A picture attached to a suggestion or a report, rewritten without its metadata before it is kept
+ * (core/images.ts `stripMetadata`). Same pixels, same dimensions, same format.
+ */
+export interface StripJob {
+  kind: 'strip';
+  /** The uploaded original: `uploads/quarantine/<id>.<jpg|png|tif>`. Deleted (every version) afterwards. */
+  sourceKey: string;
+  /** Where the clean copy goes: `uploads/attached/<id>.<same ext>`. */
+  targetKey: string;
+  /** The type the upload was announced (and signed) with; the clean copy is written in exactly this format. */
+  contentType: string;
+}
+
+export interface StripResult {
+  width: number;
+  height: number;
+  /** Size of the clean copy. */
+  bytes: number;
+}
+
+/**
  * Re-encodes an uploaded picture before it is ever served: decoded, turned upright, every piece of
  * metadata dropped (camera, date, GPS position), made no larger than it needs to be, written as
  * JPEG with a square portrait crop beside it. The uploaded original is deleted afterwards, in every
  * stored version, and also when it could not be decoded.
+ *
+ * `strip` does the same for a picture attached to a suggestion, without resizing or converting:
+ * the original goes, a copy with no metadata takes its place under `uploads/attached/`. Throws
+ * ImageError when the file cannot be rewritten (the original is deleted then too).
  */
 export interface ImageProcessor {
   process(job: ImageJob): Promise<ImageResult>;
+  strip(job: StripJob): Promise<StripResult>;
 }
 
 // ---------------------------------------------------------------------------------------------

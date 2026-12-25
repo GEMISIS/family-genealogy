@@ -244,7 +244,7 @@ export function createDeps(base: BaseDeps): AppDeps {
   };
 
   const tokens = createTokenService({ kv, now, loadUser });
-  const uploads = createUploadService({ db, kv, blobs: base.blobs, now, log });
+  const uploads = createUploadService({ db, kv, blobs: base.blobs, images: base.images, now, log });
   const suggestions = createSuggestionService({ db, tree, research, uploads, now, log });
   const tags = createTagService({ db, tree, suggestions, now, log });
   const facts = createFactAdmin({ db, tree, now, log });

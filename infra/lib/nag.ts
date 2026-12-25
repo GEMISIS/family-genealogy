@@ -57,6 +57,7 @@ export function addNagSuppressions(stack: Stack, t: NagTargets): void {
   ack(roleOf(t.apiFn), `IAM5[Resource::${archiveArn}/sources/*]`, 'Saved copies of sources: presigned GetObject URLs, PutObject for an approved scan copied in from uploads/approved/, and DeleteObject/DeleteObjectVersion when an admin removes a source file for good. One prefix.');
   ack(roleOf(t.apiFn), `IAM5[Resource::${archiveArn}/cache/*]`, 'Page text of sources saved by hand: presigned GetObject URLs, and DeleteObject/DeleteObjectVersion when an admin removes a source file for good. One prefix.');
   ack(roleOf(t.imageFn), `IAM5[Resource::${dataArn}/uploads/quarantine/*]`, 'The image function reads one uploaded picture and deletes it (every version) once it is re-encoded: the object keys are upload ids, not known in advance. One prefix.');
+  ack(roleOf(t.imageFn), `IAM5[Resource::${dataArn}/uploads/attached/*]`, 'The image function writes the copy of an attached picture rewritten without its metadata (PutObject only) under uploads/attached/: the object keys are upload ids, not known in advance. One prefix.');
   ack(roleOf(t.imageFn), `IAM5[Resource::${dataArn}/media/*]`, 'The image function writes the re-encoded picture and its portrait crop under media/ (and reads a processed picture back to cut a new portrait). One prefix.');
   ack(roleOf(t.exportFn), `IAM5[Resource::${dataArn}/exports/*]`, 'The nightly export writes exports/<date>/<file> with PutObject and has no other S3 permission: the object keys are not known in advance. One prefix.');
 

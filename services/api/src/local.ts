@@ -207,6 +207,8 @@ async function serveUpload(req: IncomingMessage, res: ServerResponse, store: Fil
   const ext = extname(file).slice(1);
   const type = Object.keys(UPLOAD_TYPES).find((t) => UPLOAD_TYPES[t] === ext) ?? 'application/octet-stream';
   if (req.method === 'PUT') {
+    // the API presigns uploads into quarantine only; a clean copy (attached/) or an approved file is never sent by a browser
+    if (!key.startsWith('uploads/quarantine/')) return send(res, 403, 'text/plain; charset=utf-8', 'AccessDenied');
     const declared = Number(query.get('content-length'));
     if (query.get('content-type') !== type || (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() !== type) return send(res, 403, 'text/plain; charset=utf-8', 'SignatureDoesNotMatch: content type');
     if (!Number.isInteger(declared) || declared < 1 || declared > MAX_UPLOAD_BYTES || Number(req.headers['content-length']) !== declared) return send(res, 403, 'text/plain; charset=utf-8', 'SignatureDoesNotMatch: content length');

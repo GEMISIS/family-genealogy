@@ -29,7 +29,8 @@
     "vitest.config.ts",
     "build.ts",
     "../../scripts/db-*.ts",
-    "../../scripts/import-*.ts"
+    "../../scripts/import-*.ts",
+    "../../scripts/strip-attachment-metadata.ts"
   ],
   "exclude": [
     "node_modules",

@@ -9,6 +9,7 @@
  *   ana's parents: jan and mia.   val married abe after sam was born (a step-parent).
  *   rex was ivy's earlier husband.   nil is related to nobody.
  */
+import sharp from 'sharp';
 import { createInvite, findInvite } from '../src/core/invites';
 import { insertAccount } from '../src/core/profile';
 import { localImageProcessor } from '../src/core/images';
@@ -579,12 +580,56 @@ export async function claim(who: Client, personId: string): Promise<void> {
 
 export const goodSources = [{ title: 'Parish register', url: 'https://example.org/register/12' }];
 
-/** Asks for an upload and "sends" the file to the store, as a browser's PUT to the presigned URL would. Returns the upload id. */
-export async function uploadFile(t: TestApp, c: Client, file: { name?: string; type?: string; size?: number } = {}, opts: { send?: boolean; sentSize?: number } = {}): Promise<string> {
-  const body = { name: file.name ?? 'certificate.jpg', type: file.type ?? 'image/jpeg', size: file.size ?? 2048 };
+/** Where a test photograph says it was taken (a made-up spot): degrees, minutes, seconds as EXIF rationals. */
+export const TEST_GPS = { GPSLatitudeRef: 'N', GPSLatitude: '53/1 57/1 30/1', GPSLongitudeRef: 'W', GPSLongitude: '1/1 4/1 52/1' };
+
+/**
+ * A real picture as a phone would send it: `width`×`height` stored pixels, an EXIF block with camera,
+ * capture time and a GPS position, and (with `orientation`) the tag that says how to turn it.
+ * A JPEG, PNG or TIFF by `type`.
+ */
+export async function photo(opts: { type?: string; width?: number; height?: number; orientation?: number } = {}): Promise<Buffer> {
+  const { type = 'image/jpeg', width = 48, height = 32, orientation } = opts;
+  // the top-left quarter is black and the rest white, so a turn can be seen in the pixels
+  const pixels = Buffer.alloc(width * height * 3, 255);
+  for (let y = 0; y < height / 2; y++) for (let x = 0; x < width / 2; x++) pixels.fill(0, (y * width + x) * 3, (y * width + x) * 3 + 3);
+  let img = sharp(pixels, { raw: { width, height, channels: 3 } });
+  img = type === 'image/png' ? img.png() : type === 'image/tiff' ? img.tiff() : img.jpeg({ quality: 90 });
+  img = img.withExif({ IFD0: { Make: 'TestPhone', Model: 'Model 7', Software: 'Camera 1.0' }, IFD2: { DateTimeOriginal: '2026:05:01 10:20:30' }, IFD3: TEST_GPS });
+  if (orientation) img = img.withMetadata({ orientation });
+  return img.toBuffer();
+}
+
+/** The EXIF tag ids of IFD0 in an EXIF block (sharp's `metadata().exif`), and whether it points to a GPS IFD (tag 0x8825). */
+export function exifTags(exif: Buffer | undefined): { tags: number[]; gps: boolean } {
+  if (!exif) return { tags: [], gps: false };
+  const start = exif.indexOf('Exif\0\0') === 0 ? 6 : 0;
+  const tiff = exif.subarray(start);
+  const le = tiff.toString('latin1', 0, 2) === 'II';
+  const u16 = (o: number) => (le ? tiff.readUInt16LE(o) : tiff.readUInt16BE(o));
+  const u32 = (o: number) => (le ? tiff.readUInt32LE(o) : tiff.readUInt32BE(o));
+  const ifd = u32(4);
+  const tags: number[] = [];
+  for (let i = 0, n = u16(ifd); i < n; i++) tags.push(u16(ifd + 2 + i * 12));
+  return { tags, gps: tags.includes(0x8825) };
+}
+
+/**
+ * Asks for an upload and "sends" the file to the store, as a browser's PUT to the presigned URL would.
+ * A picture (JPEG, PNG, TIFF) is sent as real bytes (`bytes`, else a small photograph with a GPS
+ * position, see `photo`), announced at its real size; anything else only by its size. `sentSize`
+ * stores a file of that size that is not the announced one; `send: false` stores nothing.
+ * Returns the upload id.
+ */
+export async function uploadFile(t: TestApp, c: Client, file: { name?: string; type?: string; size?: number; bytes?: Uint8Array } = {}, opts: { send?: boolean; sentSize?: number } = {}): Promise<string> {
+  const type = file.type ?? 'image/jpeg';
+  const real = opts.send !== false && opts.sentSize === undefined && ['image/jpeg', 'image/png', 'image/tiff'].includes(type);
+  const bytes = real ? (file.bytes ?? (await photo({ type }))) : undefined;
+  const body = { name: file.name ?? 'certificate.jpg', type, size: bytes ? bytes.length : (file.size ?? 2048) };
   const r = await c.post('/api/uploads', body);
   if (r.status !== 200) throw new Error(`upload refused: ${r.status} ${JSON.stringify(r.body)}`);
   const key = new URL(r.body.upload.url).pathname.slice(1);
-  if (opts.send !== false) t.blobs.putObject(key, opts.sentSize ?? body.size, body.type);
+  if (bytes) await t.blobs.putBytes(key, bytes, type);
+  else if (opts.send !== false) t.blobs.putObject(key, opts.sentSize ?? body.size, body.type);
   return r.body.upload.id as string;
 }

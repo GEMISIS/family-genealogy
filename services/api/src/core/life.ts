@@ -241,10 +241,18 @@ export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: 
   };
 }
 
+/**
+ * Where a link's sources come from. `link`: cited against the link itself. `both`: none is, and these
+ * are the sources that both people's own entries cite (the record's research cites sources per person;
+ * the one that names two people together is cited by both). `child`: none is shared, and these are the
+ * sources of the child's entry, which is where the record argues who the parents were. `none`: no source.
+ */
+export type LinkBasis = 'link' | 'both' | 'child' | 'none';
+
 export interface LinkEvidence {
-  parents: { id: string; name: string; kind: string; grade: string; possible: boolean; evidence: string; sources: number[] }[];
-  children: { id: string; name: string; kind: string; grade: string; possible: boolean; evidence: string; sources: number[] }[];
-  partners: { id: string; name: string; partnershipId: string; kind: string; grade: string; startDate: string; startPlace: string; written: string; endDate: string; endReason: string; evidence: string; sources: number[] }[];
+  parents: { id: string; name: string; kind: string; grade: string; possible: boolean; evidence: string; sources: number[]; basis: LinkBasis }[];
+  children: { id: string; name: string; kind: string; grade: string; possible: boolean; evidence: string; sources: number[]; basis: LinkBasis }[];
+  partners: { id: string; name: string; partnershipId: string; kind: string; grade: string; startDate: string; startPlace: string; written: string; endDate: string; endReason: string; evidence: string; sources: number[]; basis: LinkBasis }[];
 }
 
 /** The parent links and partnerships of one person with the sources cited against each. */
@@ -260,6 +268,23 @@ export async function linkEvidence(q: Queryable, snap: Snapshot, id: string): Pr
     [id],
   );
   const n = (c: Row) => Number(String(c.source_id).slice(1));
+  /* a person's own sources, as the record shows them (a hidden source is not in the snapshot) */
+  const own = (pid: string): number[] => (known(pid) ? snap.index.people[snap.index.pos.get(pid) as number].src.filter((x) => snap.sourceByN.has(x)) : []);
+  const shared = (a: string, b: string): number[] => { const theirs = new Set(own(b)); return own(a).filter((x) => theirs.has(x)); };
+  const forLink = (l: Row): { sources: number[]; basis: LinkBasis } => {
+    const cited = cites.filter((c) => c.child_id === l.child_id && c.parent_id === l.parent_id).map(n);
+    if (cited.length) return { sources: cited, basis: 'link' };
+    const both = shared(String(l.child_id), String(l.parent_id));
+    if (both.length) return { sources: both, basis: 'both' };
+    const ofChild = own(String(l.child_id));
+    return ofChild.length ? { sources: ofChild, basis: 'child' } : { sources: [], basis: 'none' };
+  };
+  const forPartnership = (s: Row): { sources: number[]; basis: LinkBasis } => {
+    const cited = cites.filter((c) => c.partnership_id === s.id).map(n);
+    if (cited.length) return { sources: cited, basis: 'link' };
+    const both = shared(String(s.person_a_id), String(s.person_b_id));
+    return both.length ? { sources: both, basis: 'both' } : { sources: [], basis: 'none' };
+  };
   const link = (l: Row, other: string) => ({
     id: other,
     name: nameOf(other),
@@ -267,7 +292,7 @@ export async function linkEvidence(q: Queryable, snap: Snapshot, id: string): Pr
     grade: String(l.grade),
     possible: l.is_possible === true,
     evidence: typeof l.evidence === 'string' ? l.evidence : '',
-    sources: cites.filter((c) => c.child_id === l.child_id && c.parent_id === l.parent_id).map(n),
+    ...forLink(l),
   });
   return {
     parents: links.filter((l) => l.child_id === id && known(l.parent_id)).map((l) => link(l, String(l.parent_id))),
@@ -288,7 +313,7 @@ export async function linkEvidence(q: Queryable, snap: Snapshot, id: string): Pr
         endDate: typeof s.end_date === 'string' ? s.end_date : '',
         endReason: typeof s.end_reason === 'string' ? s.end_reason : '',
         evidence: typeof s.evidence === 'string' ? s.evidence : '',
-        sources: cites.filter((c) => c.partnership_id === s.id).map(n),
+        ...forPartnership(s),
       })),
   };
 }

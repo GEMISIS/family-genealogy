@@ -185,7 +185,7 @@ function evidenceHtml(l: FamilyLink | PartnerLink, side: Side, o: LinkOptions, s
   const ns = l.sources.filter((n, i) => l.sources.indexOf(n) === i);
   const cited = ns.map((n) => (o.sources[n] ? o.cites([n]) : '<button type="button" class="cite" data-files-open aria-label="Source ' + esc(n) + ': show its files">' + esc(n) + '</button>')).join('');
   return (words.length ? '<span class="fam-say">' + esc(words.join(' · ')) + '</span>' : '') + (when ? '<span class="fam-when">' + esc(when) + '</span>' : '') + (l.evidence ? '<span class="fam-why">' + esc(l.evidence) + '</span>' : '') +
-    (ns.length ? '<span class="fam-src"><span class="fam-src-l">' + (ns.length === 1 ? 'Source' : 'Sources') + '</span>' + cited + '</span>' + v.filesBox(ns, 'of the ' + plural(ns.length, 'source', 'sources') + ' for the link with ' + l.name, true)
+    (ns.length ? '<span class="fam-src"><span class="fam-src-l">' + (ns.length === 1 ? 'Source' : 'Sources') + (l.basis === 'child' ? (side === 'child' ? ' of ' + esc(l.name) + '’s entry' : ' of this entry') : '') + '</span>' + cited + '</span>' + v.filesBox(ns, 'of the ' + plural(ns.length, 'source', 'sources') + ' for the link with ' + l.name, true)
       : '<span class="fam-none">No source yet<span class="sr"> for the link with ' + esc(l.name) + '</span></span>');
 }
 function drawLinks(box: HTMLElement, o: LinkOptions, links: PersonLinks): void {

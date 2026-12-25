@@ -194,6 +194,8 @@ export interface FamilyLink {
   evidence: string;
   /** empty: no source yet */
   sources: number[];
+  /** where they come from: cited on the link itself, cited by both people's entries, or the child's own entry */
+  basis?: 'link' | 'both' | 'child' | 'none';
 }
 
 export interface PartnerLink {
@@ -213,6 +215,8 @@ export interface PartnerLink {
   evidence: string;
   /** empty: no source yet */
   sources: number[];
+  /** where they come from: cited on the partnership itself, or cited by both partners' entries */
+  basis?: 'link' | 'both' | 'child' | 'none';
 }
 
 export interface PersonLinks {

@@ -5,16 +5,30 @@
  * The browser never sends a file through the API. `create` hands back a presigned PUT into the
  * quarantine prefix of the private data bucket (`uploads/quarantine/<id>.<ext>`), with the content
  * type and the exact size signed into it; the file is then named by its upload id when the
- * suggestion is sent. Nothing uploaded is ever served from the site's origin: `fileUrl` answers with
- * a short-lived presigned link that forces a download. Until the suggestion is approved only the
- * uploader and admins may fetch a file; on approval it is copied to `uploads/approved/<suggestion>/`
- * (the quarantine prefix expires on its own) and any signed-in relative may fetch it.
+ * suggestion is sent.
  *
- * Rows of `fh.attachment`. An upload attached to nothing is forgotten after a week (`expires_at`).
+ * When the suggestion is sent (`claim`) every file leaves quarantine for `uploads/attached/<id>.<ext>`:
+ * a picture (JPEG, PNG, TIFF) is rewritten there by the image function without any of its metadata
+ * (camera, capture time, GPS position: core/images.ts `stripMetadata`; same pixels, same size, same
+ * format, turned upright), and the original is deleted in every stored version. A picture that
+ * cannot be rewritten is not attached at all: the suggestion is refused with a message that says so,
+ * and the original is deleted. Other files (PDF) are moved as they are. So the bytes a phone sent,
+ * with the position of the place it was taken, are kept nowhere once the suggestion exists; the
+ * quarantine prefix holds only uploads nobody has used yet, and expires them within days.
+ *
+ * Nothing uploaded is ever served from the site's origin: `fileUrl` answers with a short-lived
+ * presigned link that forces a download. Until the suggestion is approved only the uploader and
+ * admins may fetch a file; on approval it is copied to `uploads/approved/<suggestion>/` and any
+ * signed-in relative may fetch that copy, and only that copy. A picture is copied only once it has
+ * been rewritten: one still in quarantine (attached before this rewriting existed) is rewritten at
+ * approval, and if that fails it is not copied and stays visible to its uploader and admins only.
+ *
+ * Rows of `fh.attachment`. An upload attached to nothing is forgotten after two days (`expires_at`).
  */
 import { randomBytes } from 'node:crypto';
 import type { Db, Queryable, Row } from '../db/types';
-import type { BlobStore, KV } from '../ports';
+import type { BlobStore, ImageProcessor, KV } from '../ports';
+import { ImageError } from '../ports';
 import { allowToday } from './rate';
 import { SuggestionError } from './suggestions';
 import type { Attachment, SessionUser } from './types';
@@ -25,8 +39,14 @@ export const UPLOAD_TYPES: Readonly<Record<string, string>> = { 'image/jpeg': 'j
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const UPLOADS_PER_DAY = 30;
 export const MAX_ATTACHMENTS = 10;
+/** The attachment types that are pictures: rewritten without metadata before anyone else can fetch them. PDF is not. */
+export const ATTACHMENT_IMAGE_TYPES: ReadonlySet<string> = new Set(['image/jpeg', 'image/png', 'image/tiff']);
+export const QUARANTINE_PREFIX = 'uploads/quarantine/';
+/** Files of sent suggestions: clean copies of pictures, PDFs as they came. */
+export const ATTACHED_PREFIX = 'uploads/attached/';
 const UPLOAD_URL_SECONDS = 600;
-const UNATTACHED_DAYS = 7;
+/** Within the quarantine lifecycle rule (infra/lib/storage.ts, 3 days): a row never outlives its file. */
+const UNATTACHED_DAYS = 2;
 
 export interface UploadRecord {
   id: string;
@@ -110,14 +130,46 @@ export function safeFileName(name: unknown, ext: string): string {
   return `${base || 'scan'}.${ext}`;
 }
 
-export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): UploadService {
+export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; images?: ImageProcessor; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): UploadService {
   const { db, kv, blobs, now } = deps;
   const view = (u: UploadRow): Attachment => ({ id: u.id, name: u.name, type: u.content_type, size: Number(u.bytes) });
   const read = async (id: string): Promise<UploadRow | null> => {
     const row = (await db.query<UploadRow>('SELECT * FROM fh.attachment WHERE id = $1', [id]))[0];
-    // an upload that was never attached to anything is forgotten after a week
+    // an upload that was never attached to anything is forgotten after UNATTACHED_DAYS
     if (!row || (row.status === 'new' && row.expires_at !== null && new Date(row.expires_at).getTime() <= now())) return null;
     return row;
+  };
+
+  /**
+   * Moves one upload out of quarantine to `uploads/attached/<id>.<ext>`: a picture through the image
+   * function (rewritten without metadata, original deleted), anything else by copy and delete.
+   * Idempotent: a row already under attached/ is left alone, and a move whose row update was lost
+   * (the clean copy is there, the original is not) only finishes the update. Returns the row as it
+   * is now. Throws ImageError when the picture cannot be rewritten (its original is gone then too),
+   * anything else when the move could not be done (nothing changed that a retry cannot finish).
+   */
+  const prepare = async (item: UploadRow): Promise<UploadRow> => {
+    if (item.s3_key.startsWith(ATTACHED_PREFIX)) return item;
+    const ext = UPLOAD_TYPES[item.content_type];
+    if (!ext || !item.s3_key.startsWith(QUARANTINE_PREFIX)) throw new Error('UnexpectedUploadKey');
+    const target = `${ATTACHED_PREFIX}${item.id}.${ext}`;
+    const update = async (bytes: number) => {
+      await db.execute('UPDATE fh.attachment SET s3_key = $2, bytes = $3, updated_at = $4 WHERE id = $1 AND s3_key = $5', [item.id, target, bytes, new Date(now()).toISOString(), item.s3_key]);
+      return { ...item, s3_key: target, bytes };
+    };
+    const [source, done] = await Promise.all([blobs.head(item.s3_key), blobs.head(target)]);
+    if (!source && done) return update(done.size);
+    if (ATTACHMENT_IMAGE_TYPES.has(item.content_type)) {
+      if (!deps.images) throw new Error('NoImageProcessor');
+      const result = await deps.images.strip({ kind: 'strip', sourceKey: item.s3_key, targetKey: target, contentType: item.content_type });
+      deps.log?.('attachment_stripped', { type: item.content_type, width: result.width, height: result.height });
+      return update(result.bytes);
+    }
+    // not a picture (PDF): the bytes as they came, out of quarantine
+    await blobs.copy(item.s3_key, target);
+    const moved = await update(Number(item.bytes));
+    await blobs.remove(item.s3_key);
+    return moved;
   };
 
   return {
@@ -137,8 +189,18 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; no
       const key = `uploads/quarantine/${id}.${ext}`;
       const name = safeFileName(body.name, ext);
       const at = new Date(nowMs).toISOString();
-      // rows of uploads that were abandoned go as new ones arrive (their files expire with the quarantine prefix)
-      await db.execute("DELETE FROM fh.attachment WHERE uploaded_by = $1 AND status = 'new' AND expires_at < $2", [user.sub, at]);
+      // rows of uploads that were abandoned go as new ones arrive, and their files with them (the
+      // quarantine lifecycle rule would take those within days anyway; a clean copy left under
+      // attached/ by a suggestion that then failed is taken only here)
+      const abandoned = await db.query<UploadRow>("SELECT * FROM fh.attachment WHERE uploaded_by = $1 AND status = 'new' AND expires_at < $2", [user.sub, at]);
+      for (const old of abandoned) {
+        try {
+          await blobs.remove(old.s3_key);
+          await db.execute("DELETE FROM fh.attachment WHERE id = $1 AND status = 'new'", [old.id]);
+        } catch {
+          // the row stays and names the file: tried again with the next upload
+        }
+      }
       await db.execute("INSERT INTO fh.attachment (id, s3_key, name, content_type, bytes, uploaded_by, status, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, 'new', $7, $8, $8)", [id, key, name, type, size, user.sub, new Date(nowMs + UNATTACHED_DAYS * 86400_000).toISOString(), at]);
       const url = await blobs.presignUpload(key, { expiresIn: UPLOAD_URL_SECONDS, contentType: type, contentLength: size });
       deps.log?.('upload_created', { type, size });
@@ -152,7 +214,7 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; no
       if (ids === undefined || ids === null) return [];
       if (!Array.isArray(ids)) return refuse('attachments must be a list of upload ids.');
       if (ids.length > MAX_ATTACHMENTS) refuse(`At most ${MAX_ATTACHMENTS} files can be attached.`);
-      const out: Attachment[] = [];
+      const found: UploadRow[] = [];
       const seen = new Set<string>();
       for (const raw of ids) {
         // an id, or the object the upload route returned
@@ -167,9 +229,28 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; no
         const stored = await blobs.head(item.s3_key);
         if (!stored) return refuse(`“${item.name}” did not finish uploading. Attach it again.`);
         if (stored.size !== Number(item.bytes) || stored.size > MAX_UPLOAD_BYTES) return refuse(`“${item.name}” is not the file that was announced. Attach it again.`);
-        out.push(view(item));
+        found.push(item);
       }
-      return out;
+      // Every file leaves quarantine before the suggestion exists; pictures are rewritten without
+      // their metadata on the way. All at once (each picture is its own run of the image function).
+      const moved = await Promise.allSettled(found.map((item) => prepare(item)));
+      for (let i = 0; i < moved.length; i++) {
+        const r = moved[i];
+        if (r.status === 'fulfilled') continue;
+        const item = found[i];
+        if (r.reason instanceof ImageError) {
+          // the original is already deleted; the row goes too, so the file cannot be named again
+          await db.execute("DELETE FROM fh.attachment WHERE id = $1 AND status = 'new'", [item.id]);
+          deps.log?.('attachment_refused', { type: item.content_type, code: r.reason.code });
+          if (r.reason.code === 'too_large') refuse(`“${item.name}” is too large a picture to prepare (more than 80 million pixels), so nothing was sent. Attach a smaller copy of it.`);
+          refuse(
+            `“${item.name}” could not be read as a picture, so nothing was sent. Before a photograph can be shared, the site removes what the camera stored in it (such as where it was taken), and this file could not be prepared that way. Save it again as a JPEG, PNG or PDF file and attach it again.`,
+          );
+        }
+        deps.log?.('attachment_prepare_failed', { type: item.content_type, name: r.reason instanceof Error ? r.reason.name : 'unknown' });
+        throw new SuggestionError(503, 'attachment_unavailable', `“${item.name}” could not be prepared just now, so nothing was sent. Try again in a minute.`);
+      }
+      return moved.map((r) => view((r as PromiseFulfilledResult<UploadRow>).value));
     },
 
     async attach(q, user, list, suggestionId) {
@@ -190,14 +271,19 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; no
           if (status === 'approved') {
             const ext = UPLOAD_TYPES[item.content_type] ?? 'bin';
             const approvedKey = `uploads/approved/${suggestionId}/${item.id}.${ext}`;
-            await blobs.copy(item.s3_key, approvedKey);
+            // A picture becomes visible to relatives only as its clean copy. One still in quarantine
+            // (attached before pictures were rewritten) is rewritten now; if that fails the catch
+            // below leaves it attached and unapproved: its uploader and admins only.
+            const from = ATTACHMENT_IMAGE_TYPES.has(item.content_type) ? await prepare(item) : item;
+            if (ATTACHMENT_IMAGE_TYPES.has(item.content_type) && !from.s3_key.startsWith(ATTACHED_PREFIX)) throw new Error('NotStripped');
+            await blobs.copy(from.s3_key, approvedKey);
             await db.execute("UPDATE fh.attachment SET status = 'approved', approved_s3_key = $2, updated_at = $3 WHERE id = $1", [a.id, approvedKey, at]);
           } else {
             await db.execute("UPDATE fh.attachment SET status = 'rejected', updated_at = $2 WHERE id = $1", [a.id, at]);
           }
         } catch (e) {
-          // the decision stands; the file is still in quarantine and can be copied by hand
-          deps.log?.('attachment_copy_failed', { name: e instanceof Error ? e.name : 'unknown' });
+          // the decision stands; the file stays where it is, visible to its uploader and admins only
+          deps.log?.('attachment_copy_failed', { id: a.id, name: e instanceof Error ? e.name : 'unknown' });
         }
       }
     },
@@ -208,8 +294,11 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; no
       if (!item) return null;
       // hidden: for administrators only, whoever uploaded it
       if (item.hidden_at !== null && !user.isAdmin) return null;
-      if (item.uploaded_by !== user.sub && !user.isAdmin && item.status !== 'approved') return 'forbidden';
-      return blobs.presign(item.approved_s3_key ?? item.s3_key, {
+      // Anyone else: only the copy made at approval (for a picture, of its clean copy), never the
+      // stored upload itself
+      const own = item.uploaded_by === user.sub || user.isAdmin;
+      if (!own && (item.status !== 'approved' || !item.approved_s3_key)) return 'forbidden';
+      return blobs.presign(own ? (item.approved_s3_key ?? item.s3_key) : (item.approved_s3_key as string), {
         expiresIn: 300,
         signingDate: new Date(now()),
         // always a download, whatever the file is: nothing uploaded is shown as a page

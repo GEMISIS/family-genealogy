@@ -82,7 +82,8 @@ export async function renderCard(name: string): Promise<Buffer> {
   return sharp(readFileSync(PHOTO))
     .resize(CARD_WIDTH, CARD_HEIGHT, { fit: 'cover', position: 'centre' })
     .composite([{ input: Buffer.from(cardSvg(name)) }])
-    .png({ compressionLevel: 9 })
+    // a palette PNG: link-preview fetchers skip large images, and a photograph as a full-colour PNG is over a megabyte
+    .png({ compressionLevel: 9, palette: true, quality: 85, effort: 10 })
     .toBuffer();
 }
 

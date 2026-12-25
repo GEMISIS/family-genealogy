@@ -110,8 +110,10 @@ push (README, "Before you push").
   (attachments) and `exports/<date>/*.ndjson` (the nightly export of every table, kept 35 days). Never exposed
   through CloudFront; the Lambda hands out short-lived presigned URLs for images and attachments. Attachments
   arrive by presigned `PUT` from the site's own pages into `uploads/quarantine/` (a CORS rule allows `PUT` with a
-  `content-type` header from the site origin only; a lifecycle rule expires that prefix after 180 days);
-  an approved attachment is copied to `uploads/approved/<suggestion id>/`. No JSON of the record is kept here:
+  `content-type` header from the site origin only; a lifecycle rule expires that prefix after 3 days and its older
+  versions a day later); a sent suggestion's files are moved to `uploads/attached/` (pictures rewritten without
+  metadata; that prefix expires after 180 days, older versions a day later), and an approved attachment is copied
+  from there to `uploads/approved/<suggestion id>/`. Expired delete markers under `uploads/` are removed. No JSON of the record is kept here:
   `data/*.json` of earlier deploys is read by nothing (`scripts/publish-data.ts --prune-old-record` removes it).
 - **S3 archive bucket** (private, versioned): cached copies of sources (`<workspace>/archive`),
   synced by a script, and scans an administrator attached to a source. Never exposed through CloudFront: for a
@@ -123,7 +125,8 @@ push (README, "Before you push").
   itself**: a sign-in between the password and the second factor, a registration waiting for its code, rate
   counters, personal and OAuth tokens, OAuth clients and codes. Nothing of the record, no accounts, no invites.
 - **Three Lambda functions** (Node 26, arm64): `api` (the site API, MCP and OAuth; 1024 MB, 29 s; keeps the tree
-  in memory), `image` (re-encodes an uploaded picture with sharp, strips all metadata; 1536 MB, 60 s; invoked by
+  in memory), `image` (re-encodes an uploaded picture with sharp, strips all metadata, and rewrites an attached
+  picture without its metadata; 1536 MB, 60 s; invoked by
   `api` only) and `export` (the nightly export; 512 MB, 120 s; an EventBridge rule at 08:15 UTC).
 - **Cognito user pool**: email sign-in, **two-factor sign-in required** (MFA `ON`:
   authenticator app, and emailed codes once the pool sends through SES; see "Two-factor sign-in and
@@ -551,8 +554,8 @@ Revoking marks the row (`revoked_at`, `revoked_by`); used, expired and revoked i
 What infra grants (least privilege; ask before relying on anything else):
 - api: DynamoDB read/write on the table and its indexes; `dsql:DbConnect` on the cluster (as `fh_api`; never
   `DbConnectAdmin`); on the data bucket S3 `GetObject*`/`List*` limited to `media/*` and `uploads/*` (presigned
-  GETs, and the check that an upload arrived), `s3:PutObject` on `uploads/*` (the presigned upload and the copy on
-  approval); on the archive bucket `GetObject*`/`List*` limited to `sources/*` and `cache/*` (presigned GETs of
+  GETs, and the check that an upload arrived), `s3:PutObject` on `uploads/*` (the presigned upload, moving a PDF
+  to `uploads/attached/`, and the copy on approval); on the archive bucket `GetObject*`/`List*` limited to `sources/*` and `cache/*` (presigned GETs of
   saved copies) and `s3:PutObject` on `sources/*` (an approved scan becomes a source file);
   `s3:DeleteObject`/`DeleteObjectVersion` on `uploads/*`, `media/*`, `sources/*` and `cache/*` only (an
   administrator's removal for good; never `exports/`); `lambda:InvokeFunction` on the image function;
@@ -563,8 +566,9 @@ What infra grants (least privilege; ask before relying on anything else):
   (`ConfirmSignUp`, `ResendConfirmationCode`, `ForgotPassword`, `ConfirmForgotPassword`, `RevokeToken`, and
   `InitiateAuth` refresh are unauthenticated client APIs and need no IAM; the public `SignUp` is refused by the
   pool). 1024 MB, 29 s timeout.
-- image: `GetObject`, `DeleteObject`, `DeleteObjectVersion` on `uploads/quarantine/*` and `GetObject`, `PutObject`
-  on `media/*` in the data bucket. export: `dsql:DbConnect` (as `fh_export`, read only) and `s3:PutObject` on
+- image: `GetObject`, `DeleteObject`, `DeleteObjectVersion` on `uploads/quarantine/*` (and `ListBucketVersions`
+  on the bucket for that prefix), `GetObject`, `PutObject` on `media/*`, and `PutObject` only on
+  `uploads/attached/*` (the clean copy of an attached picture) in the data bucket. export: `dsql:DbConnect` (as `fh_export`, read only) and `s3:PutObject` on
   `exports/*`.
 - Bundling: CDK `NodejsFunction` from the entry files above: esbuild, ESM (`index.mjs`), target node26,
   minified, `@aws-sdk/*` external (provided by the runtime), with a `createRequire` banner so CommonJS
@@ -1085,7 +1089,9 @@ attachments. Members may also propose a new action; an admin approves it before 
 
 **Attachments**: scans and photographs (JPEG, PNG, TIFF, PDF; size-capped) uploaded by presigned request
 to a quarantine prefix of the private data bucket, never served back from the site's own origin as
-active content, visible only to the uploader and admins until approved.
+active content, visible only to the uploader and admins until approved. A picture is kept only as a copy
+with no metadata (no camera, capture time or GPS position), made when the suggestion is sent; a PDF is
+kept as it was sent.
 
 **MCP**: `list_actions`, `get_action`, `take_action`, `report_action` (sources required), so a
 relative's agent can pick up the steps an agent can do (`free-online-retry`, and
@@ -1115,7 +1121,7 @@ amount otherwise, a cost that states none last), then the order of the file.
 | `action-note` / `<id>#<iso>#<random>` | `{text, by:{sub,name}, created}` |
 | `action-proposal` / `<pid>` | a proposal `{id, status:"pending"|"approved"|"declined", action, why, by, created, decidedAt?, decidedBy?, note?}`; a decision updates it only while it is pending (one administrator wins) |
 | a report | a suggestion whose `action_id` is the action: no pointer is kept |
-| `fh.attachment` | `{id, s3_key, approved_s3_key?, name, content_type, bytes, uploaded_by, status:"new"|"attached"|"approved"|"rejected", suggestion_id?, expires_at?}`; one attached to nothing is forgotten after 7 days |
+| `fh.attachment` | `{id, s3_key, approved_s3_key?, name, content_type, bytes, uploaded_by, status:"new"|"attached"|"approved"|"rejected", suggestion_id?, expires_at?}`; one attached to nothing is forgotten after 2 days; `s3_key` is under `uploads/attached/` once a suggestion was sent with it |
 | DynamoDB `RATE#<sub>`/`<what>#<yyyy-mm-dd>` | `{n, max, expires}` (ttl a day later): a daily allowance moved by one conditional write |
 
 A few set-based queries give the whole list its state; it is cached for 10 s per Lambda instance and
@@ -1160,14 +1166,45 @@ when a member proposed it. **Names only: no email address or account id of anoth
 - A suggestion or a report names uploads under `attachments` (at most 10). Each must be the caller's own, attached
   to nothing else, and present in the bucket at the announced size (`HeadObject`); anything else is `400
   invalid_attachment`, with the same answer for someone else's upload as for one that does not exist.
+- **Metadata is removed from pictures before anyone else can fetch them.** Once the checks pass, and before the
+  suggestion is stored, every file leaves quarantine for `uploads/attached/<id>.<ext>`:
+  - **JPEG, PNG and TIFF** go through the image function (`StripJob`, `core/images.ts` `stripMetadata`, sharp
+    without `withMetadata`/`keep*`): decoded (failing on errors, at most 80 million pixels), turned upright by
+    its orientation tag (which then goes), and written again in **the format it was announced as**, at **the
+    same pixel dimensions**: JPEG at quality 95 without chroma subsampling (4:4:4), PNG and TIFF (LZW)
+    losslessly, a multi-page TIFF with every page. Removed: **all EXIF** (camera, capture time, **GPS
+    position**), XMP, IPTC, comments and PNG text, TIFF descriptive tags, and the colour profile (pixels are
+    converted to sRGB). The name, extension and content type stay those of the upload and describe the bytes
+    (a PNG sent as `.jpg` is written as JPEG). The original is then deleted in every stored version; the row's
+    key and size become the clean copy's. The function may write only under `uploads/attached/` for this.
+  - A picture that **cannot be rewritten** (corrupt, not the kind it claims, a multi-page TIFF with an
+    orientation tag, too many pixels) is **never attached**: the suggestion is refused (`400
+    invalid_attachment`, saying which file could not be read as a picture and why the site needs to), its
+    original and its row are deleted. If the image function cannot be reached the answer is `503
+    attachment_unavailable` and nothing is sent; the upload can be attached again.
+  - **PDF** (the only other accepted type) is moved **unchanged**; nothing is removed from it. A PDF can carry
+    metadata of its own (author, software, dates, XMP, and embedded photographs with their EXIF, GPS included);
+    the site does not process PDFs: an admin opens every file before approving.
+  - HEIC, WebP, GIF and AVIF are not accepted as attachments at all (`400 invalid_upload` at `POST /api/uploads`).
 - `GET /api/uploads/{id}/file` → `302` to a five-minute presigned `GET` with `Content-Disposition: attachment`
   and the declared type: **nothing uploaded is ever rendered in the site's origin** (it is served from the S3
-  origin, as a download). Allowed for the uploader and for admins; for every signed-in relative once the
-  suggestion is approved. On approval the file is copied to `uploads/approved/<suggestion id>/<id>.<ext>`
-  (the quarantine prefix expires by itself after 180 days); a rejected or abandoned upload stays private and expires.
+  origin, as a download). Allowed for the uploader and for admins (the file under `uploads/attached/`); for every
+  signed-in relative once the suggestion is approved, and then only the copy made at approval. On approval the
+  file is copied from `uploads/attached/` to `uploads/approved/<suggestion id>/<id>.<ext>`; a picture is copied
+  only from its clean copy. One still in quarantine (sent before pictures were rewritten) is rewritten at
+  approval; if that fails it is not copied (`attachment_copy_failed` in the log) and stays visible to its
+  uploader and admins only. A rejected or undecided file stays private and expires with `uploads/attached/`
+  after 180 days. An upload attached to nothing is forgotten after 2 days, and its file is deleted with the
+  member's next upload or by the 3-day quarantine rule, whichever comes first. A story picture whose adding
+  failed leaves its original in quarantine for those 3 days at most (a picture that could not be decoded is
+  deleted at once).
+- Attachments stored before this (none on the live site): `scripts/strip-attachment-metadata.ts` (`--dry-run`
+  first) rewrites the pictures under `uploads/approved/`, `uploads/attached/` and `sources/scan-*` that still
+  carry metadata in the same way, deletes their older versions, and leaves clean ones alone (see `docs/deploy.md`).
 - The stored file name is reduced to letters, digits, spaces and `_ ( ) -` with the extension its type implies.
 - **Removing for good (admin).** `POST /api/admin/uploads/{id}/remove {reason}` → `{removed:{id, suggestionId?, versions}}`
-  deletes one attached file: every stored version of the quarantine object and of its approved copy
+  deletes one attached file: every stored version of the stored object (attached or, for an unsent upload,
+  quarantine) and of its approved copy
   (`BlobStore.remove`: `ListObjectVersions` for exactly that key, then `DeleteObjects` by version id, delete markers
   included, because the bucket is versioned and a plain delete would keep the bytes), then its `fh.attachment` row, then takes
   it off its suggestion (`attachments` shrinks, `attachmentsRemoved` counts). `POST /api/admin/suggestions/{id}/remove
@@ -1182,7 +1219,8 @@ when a member proposed it. **Names only: no email address or account id of anoth
   name, a title or text. `GET /api/admin/audit?month=yyyy-mm` → `{entries}` (newest first, admin only). The API role
   gained `s3:DeleteObject` and `s3:DeleteObjectVersion` on `uploads/*` for this, and nothing wider. In the admin
   queue every suggestion card has a "Remove for good" disclosure (what to remove, a reason, a confirmation).
-- Not done: no virus scan and no check that the bytes are the declared type beyond S3's signed `Content-Type`;
+- Not done: no virus scan, and for a PDF no check that the bytes are the declared type beyond S3's signed
+  `Content-Type` (a picture is decoded and rewritten in its declared format, so it is what it claims);
   the mitigation is that files are only ever downloaded, never shown, and an admin opens them before approving.
 
 **Web.** *Help wanted* is a first-row nav item in both modes. The list leads with "What would settle the most"
@@ -1554,8 +1592,13 @@ section is the detail. `docs/database.md` describes every table and query.
   `{id, name, country, region, latitude, longitude}` (coordinates null unless recorded). `entries` are in
   year order; undated things are in `undated`, never at a guessed year.
 - `GET /api/people/{id}/links` → `{parents: [Link], children: [Link], partners: [Partner]}`. `Link`: `{id, name,
-  kind, grade, possible, evidence, sources: [n]}`; `Partner`: `{id, name, partnershipId, kind, grade, startDate,
-  startPlace, endDate, endReason, evidence, sources: [n]}`. An empty `sources` is "no source yet".
+  kind, grade, possible, evidence, sources: [n], basis}`; `Partner`: `{id, name, partnershipId, kind, grade, startDate,
+  startPlace, endDate, endReason, evidence, sources: [n], basis}`. `basis` says where the sources come from:
+  `link` (cited on the link itself), `both` (nothing is cited on the link: these are the sources both
+  people's own entries cite, which is how the research records a document naming two people), `child`
+  (a parent link with no shared source: the sources of the child's entry, where the record argues who
+  the parents were) or `none` (an empty `sources`: "no source yet"). The research cites sources per
+  person, so most links are `both`; `GET /api/admin/links/unsourced` still counts only `link`.
 - `GET /api/sources/{n}/files` → `{source, files: [{id, role, page, name, type, bytes}]}` in page order;
   `GET /api/sources/{n}/files/{fileId}` → `302` to a five-minute download (always an attachment).
 

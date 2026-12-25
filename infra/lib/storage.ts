@@ -11,6 +11,18 @@ export const EXPORT_PREFIX = 'exports/';
 export const EXPORT_RETENTION_DAYS = 35;
 
 /**
+ * Attachments in the data bucket. quarantine/ holds what a browser has just uploaded, exactly as it
+ * was sent (a phone photograph with the GPS position of where it was taken); nothing reads it but the
+ * API and the image function, and only until the upload is used: a suggestion moves its files to
+ * attached/ (pictures rewritten without metadata), a story picture is re-encoded into media/. An
+ * upload row nobody used is forgotten after 2 days (services/api/src/core/uploads.ts UNATTACHED_DAYS).
+ */
+export const UPLOAD_QUARANTINE_PREFIX = 'uploads/quarantine/';
+export const UPLOAD_QUARANTINE_DAYS = 3;
+export const UPLOAD_ATTACHED_PREFIX = 'uploads/attached/';
+export const UPLOAD_ATTACHED_DAYS = 180;
+
+/**
  * Stateful storage beside the database (infra/lib/database.ts holds the tree itself): the pictures,
  * uploads and database exports, the source archive, and the DynamoDB table for things that expire.
  * Everything here is RETAINed when the stack is deleted.
@@ -18,10 +30,11 @@ export const EXPORT_RETENTION_DAYS = 35;
 export class Storage extends Construct {
   /**
    * media/* images (the api Lambda hands out presigned URLs), uploads/* (attachments: quarantine/
-   * is written by presigned PUTs from the site and expires by itself; approved/ is copied there by
-   * the Lambda when an admin approves) and exports/<date>/ (the nightly export of the database,
-   * written by the export Lambda and by nothing else). The CORS rule and the quarantine lifecycle
-   * rule are added by the stack, which knows the site's origin.
+   * is written by presigned PUTs from the site and expires within days; attached/ holds the files
+   * of sent suggestions, pictures rewritten without metadata by the image Lambda; approved/ is
+   * copied there from attached/ by the api Lambda when an admin approves) and exports/<date>/ (the
+   * nightly export of the database, written by the export Lambda and by nothing else). The CORS
+   * rule is added by the stack, which knows the site's origin.
    */
   readonly dataBucket: s3.Bucket;
   /**
@@ -66,6 +79,28 @@ export class Storage extends Construct {
       expiration: Duration.days(EXPORT_RETENTION_DAYS),
       noncurrentVersionExpiration: Duration.days(1),
     });
+
+    // Uploads as they were sent (with any GPS position a phone wrote into them) do not stay: what is
+    // still in quarantine after 3 days was never used (an upload row lives 2), and the version a
+    // versioned bucket keeps under the delete marker goes a day later, not after the bucket-wide 90.
+    // The API and the image function delete a used upload themselves, every version, at once.
+    this.dataBucket.addLifecycleRule({
+      id: 'expire-upload-quarantine',
+      prefix: UPLOAD_QUARANTINE_PREFIX,
+      expiration: Duration.days(UPLOAD_QUARANTINE_DAYS),
+      noncurrentVersionExpiration: Duration.days(1),
+    });
+    // Files of suggestions that were never approved (rejected, withdrawn, or still undecided) leave
+    // after six months, as they always did; an approved file has its copy under approved/, which stays.
+    this.dataBucket.addLifecycleRule({
+      id: 'expire-upload-attached',
+      prefix: UPLOAD_ATTACHED_PREFIX,
+      expiration: Duration.days(UPLOAD_ATTACHED_DAYS),
+      noncurrentVersionExpiration: Duration.days(1),
+    });
+    // ...and the delete markers those expiries leave, once nothing is under them (S3 does not allow
+    // this in a rule that also has an expiration).
+    this.dataBucket.addLifecycleRule({ id: 'expire-upload-delete-markers', prefix: 'uploads/', expiredObjectDeleteMarker: true });
 
     this.table = new dynamodb.TableV2(this, 'Table', {
       partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },

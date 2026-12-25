@@ -107,14 +107,14 @@ export class FamilyHistoryStack extends Stack {
     storage.dataBucket.grantRead(apiFn, 'media/*');
     // Attachments (scans sent with a suggestion or a report). The browser PUTs each file straight to
     // uploads/quarantine/ with a URL this role presigns (content type and exact length are signed into it);
-    // the Lambda checks that the object arrived, hands out presigned download links, and copies an approved
-    // file to uploads/approved/. That prefix only; no ACLs.
+    // the Lambda checks that the object arrived, moves a PDF to uploads/attached/ when the suggestion is sent
+    // (pictures go there through the image function), hands out presigned download links, and copies an
+    // approved file to uploads/approved/. That prefix only; no ACLs.
     storage.dataBucket.grantRead(apiFn, 'uploads/*');
     allow(['s3:PutObject'], [dataObjects('uploads/*')]);
     // the upload is a cross-origin PUT from the site's own pages, and from nowhere else
     storage.dataBucket.addCorsRule({ allowedMethods: [s3.HttpMethods.PUT], allowedOrigins: [siteOrigin], allowedHeaders: ['content-type'], maxAge: 3000 });
-    // what is never approved does not stay: rejected, abandoned and undecided uploads leave after six months
-    storage.dataBucket.addLifecycleRule({ id: 'expire-upload-quarantine', prefix: 'uploads/quarantine/', expiration: Duration.days(180) });
+    // the lifecycle of uploads/ (quarantine: days; attached: six months) is in lib/storage.ts
     // Saved copies of sources: GET /api/sources/{n}/copy presigns one object under sources/ with this role;
     // cache/ is page text saved by hand (research/<branch>/cache).
     storage.archiveBucket.grantRead(apiFn, 'sources/*');
@@ -133,7 +133,8 @@ export class FamilyHistoryStack extends Stack {
     // --- image Lambda: re-encodes every picture a member uploads, before it is ever served ----------
     // Invoked by the api function only (never by a browser). It has no database, no user pool and no
     // other bucket: it reads one upload from quarantine, writes the re-encoded picture and its
-    // portrait crop under media/, and deletes the upload in every stored version.
+    // portrait crop under media/ (or, for a picture attached to a suggestion, the same picture
+    // without its metadata under uploads/attached/), and deletes the upload in every stored version.
     const imageFn = serviceFunction(this, 'ImageFn', {
       entry: 'services/api/src/imageHandler.ts',
       description: 'Family history: re-encodes uploaded pictures (strips metadata, resizes, cuts the portrait)',
@@ -144,6 +145,8 @@ export class FamilyHistoryStack extends Stack {
     });
     imageFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:GetObject', 's3:DeleteObject', 's3:DeleteObjectVersion'], resources: [dataObjects('uploads/quarantine/*')] }));
     imageFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:GetObject', 's3:PutObject'], resources: [dataObjects('media/*')] }));
+    // the clean copy of an attached picture: written, never read or deleted, by this function
+    imageFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:PutObject'], resources: [dataObjects('uploads/attached/*')] }));
     // deleting an upload for good means listing its versions first: that prefix only
     imageFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:ListBucketVersions'], resources: [storage.dataBucket.bucketArn], conditions: { StringLike: { 's3:prefix': ['uploads/quarantine/*'] } } }));
     // the api function may invoke exactly this function (its unqualified ARN: no versions, no aliases)

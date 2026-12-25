@@ -133,10 +133,19 @@ describe('parent links and partnerships', () => {
     expect(before.totals.unsourcedParentLinks).toBe(before.totals.parentLinks); // the import cites people, not links
     expect(before.parentLinks).toContainEqual({ childId: 'gus', childName: 'Gus Alder', parentId: 'ned', parentName: 'Ned Alder', kind: 'birth', grade: 'confirmed', possible: false });
     expect(before.partnerships.some((p: { id: string }) => p.id === 'gus~ivy')).toBe(true);
-    // members see, beside each link, the sources for it: none yet
+    // members see, beside each link, the sources for it. Nothing is cited on a link yet, so each shows the
+    // sources both people's entries cite, else (a parent link) those of the child's entry, and says which
+    const src = async (id: string): Promise<number[]> => ((await member.get(`/api/people/${id}`)).body.person?.src ?? []) as number[];
+    const fallback = async (child: string, other: string, partner = false) => {
+      const [a, b] = [await src(child), await src(other)];
+      const both = a.filter((x) => b.includes(x));
+      if (both.length) return { sources: both, basis: 'both' };
+      return !partner && a.length ? { sources: a, basis: 'child' } : { sources: [], basis: 'none' };
+    };
     const links = (await member.get('/api/people/gus/links')).body;
-    expect(links.parents).toEqual([expect.objectContaining({ id: 'ned', name: 'Ned Alder', kind: 'birth', grade: 'confirmed', sources: [] }), expect.objectContaining({ id: 'ada', sources: [] })]);
-    expect(links.partners).toEqual([expect.objectContaining({ id: 'ivy', partnershipId: 'gus~ivy', sources: [] })]);
+    expect(links.parents).toEqual([expect.objectContaining({ id: 'ned', name: 'Ned Alder', kind: 'birth', grade: 'confirmed', ...(await fallback('gus', 'ned')) }), expect.objectContaining({ id: 'ada', ...(await fallback('gus', 'ada')) })]);
+    expect(links.partners).toEqual([expect.objectContaining({ id: 'ivy', partnershipId: 'gus~ivy', ...(await fallback('gus', 'ivy', true)) })]);
+    expect((await src('gus')).length).toBeGreaterThan(0); // so the fallback above is not vacuous
     expect(links.children.map((c: { id: string }) => c.id).sort()).toEqual(['bea', 'tom']);
 
     const cited = (await admin.post('/api/admin/citations', { source: 1, childId: 'gus', parentId: 'ned', note: 'Named as his father' })).body.citation;
@@ -149,11 +158,12 @@ describe('parent links and partnerships', () => {
     expect(after.totals.unsourcedPartnerships).toBe(before.totals.unsourcedPartnerships - 1);
     expect(after.parentLinks.some((l: { childId: string; parentId: string }) => l.childId === 'gus' && l.parentId === 'ned')).toBe(false);
     const now = (await member.get('/api/people/gus/links')).body;
-    expect(now.parents[0].sources).toEqual([1]);
-    expect(now.partners[0].sources).toEqual([2]);
+    // a citation on the link itself takes the place of the fallback
+    expect(now.parents[0]).toMatchObject({ sources: [1], basis: 'link' });
+    expect(now.partners[0]).toMatchObject({ sources: [2], basis: 'link' });
     expect((await member.get('/api/people/ned/links')).body.children.find((c: { id: string }) => c.id === 'gus').sources).toEqual([1]);
     expect((await admin.del(`/api/admin/citations/${cited.id}`)).status).toBe(200);
-    expect((await member.get('/api/people/gus/links')).body.parents[0].sources).toEqual([]);
+    expect((await member.get('/api/people/gus/links')).body.parents[0]).toMatchObject(await fallback('gus', 'ned'));
   });
 });
 
@@ -171,7 +181,8 @@ describe('sources and their files', () => {
     await admin.post(`/api/admin/suggestions/${sid}/decision`, { decision: 'approve' });
     const second = (await admin.post(`/api/admin/sources/${src.n}/files`, { uploadId: pages[0] })).body.file;
     const first = (await admin.post(`/api/admin/sources/${src.n}/files`, { uploadId: pages[1], page: 1 })).body.file;
-    expect(second).toMatchObject({ role: 'scan', page: 1, name: 'page 2.jpg', type: 'image/jpeg', bytes: 4000 });
+    // the picture's clean copy (rewritten without its metadata when the suggestion was sent) is what becomes the scan
+    expect(second).toMatchObject({ role: 'scan', page: 1, name: 'page 2.jpg', type: 'image/jpeg', bytes: t.blobs.files.get(`uploads/attached/${pages[0]}.jpg`)?.size });
     await admin.patch(`/api/admin/source-files/${second.id}`, { page: 2 });
     expect((await admin.post('/api/admin/sources/999/files', { uploadId: pages[0] })).status).toBe(404);
     // in page order, for any signed-in member; the storage key never leaves
