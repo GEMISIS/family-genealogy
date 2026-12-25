@@ -1,0 +1,65 @@
+{
+ "branch": "linden-voss",
+ "summary": "Two German families who met in a Wisconsin dairy town. Karl Voss cannot yet be traced before his arrival.",
+ "open_questions": [
+  "Search the Lower Saxony emigration lists for Karl Voss, 1927–1929."
+ ],
+ "rejected": [],
+ "sources": [
+  {
+   "key": "L1",
+   "title": "Parish family book of a village in Hessen",
+   "url": "https://example.org/sample/family-book",
+   "kind": "church",
+   "says": "The Linden household: Tobias, Lotte and five children.",
+   "checked": "opened"
+  }
+ ],
+ "photos": [],
+ "people": [
+  {
+   "id": "tobias-linden",
+   "name": "Tobias Linden",
+   "sex": "M",
+   "status": "probable",
+   "src": [
+    "L1"
+   ]
+  },
+  {
+   "id": "wilma-linden",
+   "name": "Wilma Linden",
+   "sex": "F",
+   "birth": {
+    "date": "1910",
+    "place": "Hessen, Germany"
+   },
+   "death": {
+    "date": "1991",
+    "place": "Hessen, Germany"
+   },
+   "status": "probable",
+   "parents": [
+    "tobias-linden",
+    "lotte-weiss"
+   ],
+   "spouses": [],
+   "src": [
+    "L1"
+   ]
+  },
+  {
+   "id": "karl-voss",
+   "name": "Karl Voss",
+   "sex": "M",
+   "status": "confirmed",
+   "burial": {
+    "place": "Dunmere Lutheran Cemetery, Dunmere, Wisconsin",
+    "url": ""
+   },
+   "src": [
+    "old:6"
+   ]
+  }
+ ]
+}

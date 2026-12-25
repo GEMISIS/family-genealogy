@@ -1,0 +1,182 @@
+{
+ "v": 1,
+ "updated": "2026-01-15",
+ "resources": [
+  {
+   "id": "record-office",
+   "name": "County record office",
+   "kind": "archive",
+   "cost": "Free to visit; $10 a certified copy",
+   "cost_checked": "2026-01-15",
+   "url": "https://example.org/sample/record-office",
+   "what": "Birth, marriage and death registers for the mill town.",
+   "free_ways": [
+    "Read the registers in the search room without charge"
+   ],
+   "how_to_start": [
+    "Bring photo identification",
+    "Ask for the register by year"
+   ],
+   "notes": ""
+  },
+  {
+   "id": "church-archive",
+   "name": "Regional church archive",
+   "kind": "subscription",
+   "cost": "$20 a month",
+   "cost_checked": "2026-01-15",
+   "url": "https://example.org/sample/church-archive",
+   "what": "Scans of the parish registers for the Linden and Voss villages.",
+   "free_ways": [],
+   "how_to_start": [
+    "Create an account",
+    "Buy a one-month pass"
+   ],
+   "notes": ""
+  }
+ ],
+ "actions": [
+  {
+   "id": "act-abel-death-certificate",
+   "title": "Order the 1955 death certificate of Abel Rowan",
+   "kind": "order-by-post",
+   "question": "Does the certificate give his mother's maiden name?",
+   "settles": [
+    "abel-rowan",
+    "rosalind-hale"
+   ],
+   "branches": [
+    "rowan-thorne"
+   ],
+   "unlocks": "A maiden name for Rosalind would open her family.",
+   "value": "decisive",
+   "value_why": "No other record is likely to name her parents.",
+   "resource": "record-office",
+   "cost": "$10",
+   "time": "2–3 weeks",
+   "who": "anyone",
+   "steps": [
+    "Write to the county record office",
+    "Ask for the long-form certificate, 9 October 1955",
+    "Enclose a cheque for $10"
+   ],
+   "bring_back": [
+    "The mother's maiden name exactly as written",
+    "The informant's name",
+    "A scan of the certificate"
+   ],
+   "where": {
+    "institution": "County record office",
+    "url": "https://example.org/sample/record-office",
+    "address": "1 Court Street, Millbrook, Ohio",
+    "phone": ""
+   },
+   "checked": "2026-01-15",
+   "checked_note": "The fee was read on the office's page.",
+   "src": []
+  },
+  {
+   "id": "act-ask-june",
+   "title": "Ask June about the photograph albums",
+   "kind": "ask-family",
+   "question": "Who has the albums Edith kept, and are the pictures named?",
+   "settles": [
+    "edith-thorne"
+   ],
+   "branches": [
+    "rowan-thorne"
+   ],
+   "unlocks": "",
+   "value": "high",
+   "value_why": "There is no picture of Edith in the record.",
+   "resource": null,
+   "cost": "Free",
+   "time": "An afternoon",
+   "who": "a descendant or next of kin",
+   "steps": [
+    "Telephone June",
+    "Ask her to name the people in each picture"
+   ],
+   "bring_back": [
+    "Who holds the albums",
+    "A photograph of each named picture"
+   ],
+   "where": null,
+   "checked": "2026-01-15",
+   "checked_note": "",
+   "src": []
+  },
+  {
+   "id": "act-voss-parish-register",
+   "title": "Read the Voss baptisms in the church archive",
+   "kind": "sign-in-and-read",
+   "question": "Is there a baptism of a Karl Voss in 1910?",
+   "settles": [
+    "karl-voss"
+   ],
+   "branches": [
+    "linden-voss"
+   ],
+   "unlocks": "His parents and village.",
+   "value": "high",
+   "value_why": "",
+   "resource": "church-archive",
+   "cost": "$20",
+   "time": "1 hour",
+   "who": "account holder",
+   "steps": [
+    "Sign in to the church archive",
+    "Open the baptism register for 1908–1912"
+   ],
+   "bring_back": [
+    "The entry as written",
+    "The page number"
+   ],
+   "where": {
+    "institution": "Regional church archive",
+    "url": "https://example.org/sample/church-archive",
+    "address": "",
+    "phone": ""
+   },
+   "checked": "2026-01-15",
+   "checked_note": "",
+   "src": []
+  },
+  {
+   "id": "act-retry-census-index",
+   "title": "Try the 1880 census index again",
+   "kind": "free-online-retry",
+   "question": "Has an infant Jonas been indexed since the last look?",
+   "settles": [
+    "jonas-rowan"
+   ],
+   "branches": [
+    "rowan-thorne"
+   ],
+   "unlocks": "",
+   "value": "medium",
+   "value_why": "",
+   "resource": null,
+   "cost": "Free",
+   "time": "10 minutes",
+   "who": "anyone",
+   "steps": [
+    "Search the index for Rowan, born 1879–1881, Ohio"
+   ],
+   "bring_back": [
+    "Any household with a Jonas"
+   ],
+   "where": {
+    "institution": "A census index",
+    "url": "https://example.org/sample/census-index",
+    "address": "",
+    "phone": ""
+   },
+   "checked": "2026-01-15",
+   "checked_note": "",
+   "src": [
+    7
+   ]
+  }
+ ]
+}

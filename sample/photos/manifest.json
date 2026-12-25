@@ -1,0 +1,31 @@
+[
+ {
+  "id": "supplements--abel-rowan-headstone",
+  "file": "p/68f143f.jpg",
+  "w": 480,
+  "h": 360,
+  "people": [
+   "abel-rowan"
+  ],
+  "kind": "headstone",
+  "caption": "The headstone of Abel Rowan (a placeholder picture).",
+  "credit": "Sample image",
+  "rights": "public-domain"
+ },
+ {
+  "id": "rowan--jonas-rowan-portrait",
+  "file": "p/d44293f.jpg",
+  "w": 320,
+  "h": 320,
+  "people": [
+   "jonas-rowan"
+  ],
+  "kind": "portrait",
+  "caption": "Jonas Rowan, about 1910 (a placeholder picture).",
+  "year": "c. 1910",
+  "credit": "Sample image",
+  "rights": "public-domain",
+  "avatarFor": "jonas-rowan",
+  "avatar": "p/ace97b3c.jpg"
+ }
+]

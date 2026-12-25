@@ -1,0 +1,366 @@
+/**
+ * Writing rows: a plan of inserts, updates and deletes, worked out by comparing the rows that are
+ * there with the rows that should be, and carried out in transactions that respect Aurora DSQL's
+ * limits.
+ *
+ * Every plan is applied in one order that keeps the foreign keys satisfied at each step: new rows
+ * parent table first, then updates, then deletes child table first. A plan may therefore be cut
+ * into several transactions anywhere (the import does: a transaction changes at most `TX_MAX_ROWS`
+ * rows), while a change made through the site is always one transaction (`atomic`), with its
+ * change-log entries and the bump of `fh.tree_version` inside it.
+ */
+import { randomBytes } from 'node:crypto';
+import { canonical } from './records';
+import type { Db, Queryable, Row } from './types';
+import { INSERT_CHUNK, TX_MAX_ROWS, insertRows } from './types';
+
+export interface TableSpec {
+  table: string;
+  key: readonly string[];
+  /** The columns a plan compares and writes (the key columns included). */
+  columns: readonly string[];
+}
+
+/** Insert order (parents first). Deletes run through it backwards. */
+const ORDER = [
+  'fh.branch', 'fh.place', 'fh.person', 'fh.repository', 'fh.source', 'fh.media', 'fh.story', 'fh.historical_event', 'fh.organization', 'fh.conflict', 'fh.conflict_side', 'fh.battle', 'fh.place_to_visit', 'fh.journey',
+  'fh.parent_link', 'fh.partnership', 'fh.event', 'fh.source_file', 'fh.media_person', 'fh.story_person', 'fh.person_name', 'fh.occupation', 'fh.service_record', 'fh.service_battle', 'fh.place_to_visit_person',
+  'fh.enslaved_record', 'fh.alternate_fact', 'fh.association',
+  'fh.citation', 'fh.hidden_field', 'fh.document', 'fh.service_record_source', 'fh.story_place',
+  'fh.journey_person', 'fh.journey_stop', 'fh.media_journey', 'fh.journey_place_to_visit', 'fh.story_journey',
+  'fh.suggestion', 'fh.attachment', 'fh.account', 'fh.invite', 'fh.identity_request', 'fh.contribution',
+];
+
+export interface ChangeEntry {
+  table: string;
+  rowId: string;
+  /** create | update | delete | merge | hide | unhide | remove | import | undo | … */
+  action: string;
+  before?: unknown;
+  after?: unknown;
+  suggestionId?: string | null;
+  reason?: string | null;
+  detail?: Record<string, unknown> | null;
+  /** The change-log entry this one takes back. */
+  undoes?: string | null;
+}
+
+export interface Actor {
+  /** The account that made the change; null for an import or a script. */
+  accountId: string | null;
+  kind: 'account' | 'import' | 'script';
+  /** Written to each row's `updated_by`. */
+  label: string;
+}
+
+interface Step {
+  rows: number;
+  bytes: number;
+  run: (q: Queryable, nowIso: string, actor: Actor) => Promise<void>;
+}
+
+const keyOf = (spec: TableSpec, row: Row): string => spec.key.map((k) => String(row[k])).join('\u0001');
+const sizeOf = (v: unknown): number => (v === null || v === undefined ? 4 : typeof v === 'string' ? v.length : typeof v === 'object' ? JSON.stringify(v).length : 8);
+const rowSize = (row: Row): number => Object.values(row).reduce<number>((n, v) => n + sizeOf(v), 0);
+
+/**
+ * Time-ordered and unique: the millisecond the entry was made, then a counter (entries one process
+ * writes in the same millisecond keep their order), then random.
+ */
+let sequence = 0;
+export function changeId(nowMs: number): string {
+  sequence = (sequence + 1) % 1679616;
+  return `${nowMs.toString(36).padStart(9, '0')}${sequence.toString(36).padStart(4, '0')}${randomBytes(4).toString('hex')}`;
+}
+
+/** Tables that carry `updated_by`. */
+const STAMPED = new Set(['fh.branch', 'fh.place', 'fh.person', 'fh.parent_link', 'fh.partnership', 'fh.event', 'fh.source', 'fh.citation', 'fh.media', 'fh.story', 'fh.journey']);
+
+export class Plan {
+  private readonly inserts = new Map<string, { spec: TableSpec; rows: Row[]; extraColumns: string[] }>();
+  private readonly updates: { spec: TableSpec; row: Row; extra: Row }[] = [];
+  private readonly deletes = new Map<string, { spec: TableSpec; keys: Row[] }>();
+  private readonly entries: ChangeEntry[] = [];
+  /** Statements that are not row-for-row (e.g. "delete this person's citations"): run after the updates. */
+  private readonly statements: { sql: string; params: unknown[]; rows: number }[] = [];
+
+  /** `extra`: columns outside the spec to set on this row as well (import_hash, position). */
+  insert(spec: TableSpec, row: Row, extra: Row = {}): void {
+    const extraColumns = Object.keys(extra).sort();
+    // one slot for each set of columns: two writers may fill different columns of one table (citations)
+    const key = `${spec.table}|${spec.columns.join(',')}|${extraColumns.join(',')}`;
+    const slot = this.inserts.get(key);
+    if (slot) slot.rows.push({ ...row, ...extra });
+    else this.inserts.set(key, { spec, rows: [{ ...row, ...extra }], extraColumns });
+  }
+
+  /** Sets the plan's columns of an existing row (and any `extra` columns, e.g. import_hash). */
+  update(spec: TableSpec, row: Row, extra: Row = {}): void {
+    this.updates.push({ spec, row, extra });
+  }
+
+  delete(spec: TableSpec, key: Row): void {
+    const slot = this.deletes.get(spec.table);
+    if (slot) slot.keys.push(key);
+    else this.deletes.set(spec.table, { spec, keys: [key] });
+  }
+
+  statement(sql: string, params: unknown[], rows: number): void {
+    this.statements.push({ sql, params, rows });
+  }
+
+  log(entry: ChangeEntry): void {
+    this.entries.push(entry);
+  }
+
+  /** Gives every entry planned so far that has no reason of its own this one (why an administrator took a change back). */
+  reasonForAll(reason: string): void {
+    for (const e of this.entries) if (!e.reason) e.reason = reason;
+  }
+
+  /**
+   * Compares the rows that exist with the rows wanted, by primary key, and plans the difference.
+   * `keep(existing, wanted)` may adjust a row before it is compared (to leave an administrator's
+   * grade alone, say). `extra` columns are written on insert and whenever the row changes.
+   * Returns how many rows will change.
+   */
+  diff(spec: TableSpec, existing: readonly Row[], wanted: readonly Row[], opts: { keep?: (existing: Row, wanted: Row) => Row; extra?: Row; noDelete?: boolean } = {}): number {
+    const have = new Map(existing.map((r) => [keyOf(spec, r), r]));
+    let changed = 0;
+    const seen = new Set<string>();
+    for (const w of wanted) {
+      const k = keyOf(spec, w);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const old = have.get(k);
+      if (!old) {
+        this.insert(spec, w, opts.extra);
+        changed++;
+        continue;
+      }
+      const next = opts.keep ? opts.keep(old, w) : w;
+      if (spec.columns.some((c) => canonical(old[c] ?? null) !== canonical(next[c] ?? null))) {
+        this.update(spec, next, opts.extra);
+        changed++;
+      }
+    }
+    if (!opts.noDelete) {
+      for (const [k, old] of have) {
+        if (seen.has(k)) continue;
+        this.delete(spec, Object.fromEntries(spec.key.map((c) => [c, old[c]])));
+        changed++;
+      }
+    }
+    return changed;
+  }
+
+  get size(): number {
+    let n = this.updates.length + this.entries.length;
+    for (const s of this.inserts.values()) n += s.rows.length;
+    for (const s of this.deletes.values()) n += s.keys.length;
+    for (const s of this.statements) n += s.rows;
+    return n;
+  }
+
+  get isEmpty(): boolean {
+    return this.size === 0;
+  }
+
+  /** How many rows of each table the plan adds, changes and removes (for reports and dry runs). */
+  summary(): Record<string, { insert: number; update: number; delete: number }> {
+    const out: Record<string, { insert: number; update: number; delete: number }> = {};
+    const at = (table: string) => (out[table] ??= { insert: 0, update: 0, delete: 0 });
+    for (const s of this.inserts.values()) at(s.spec.table).insert += s.rows.length;
+    for (const u of this.updates) at(u.spec.table).update++;
+    for (const s of this.deletes.values()) at(s.spec.table).delete += s.keys.length;
+    return out;
+  }
+
+  private steps(nowMs: number): Step[] {
+    const steps: Step[] = [];
+    const rank = (table: string) => {
+      const i = ORDER.indexOf(table);
+      if (i < 0) throw new Error(`No write order for ${table}.`);
+      return i;
+    };
+
+    const inserts = [...this.inserts.values()].sort((a, b) => rank(a.spec.table) - rank(b.spec.table));
+    for (const { spec, rows, extraColumns } of inserts) {
+      for (let at = 0; at < rows.length; at += INSERT_CHUNK) {
+        const chunk = rows.slice(at, at + INSERT_CHUNK);
+        steps.push({
+          rows: chunk.length,
+          bytes: chunk.reduce((n, r) => n + rowSize(r), 0),
+          run: async (q, nowIso, actor) => {
+            const stamp: Row = { created_at: nowIso, updated_at: nowIso, ...(STAMPED.has(spec.table) ? { updated_by: actor.label } : {}) };
+            const columns = [...spec.columns, ...extraColumns, ...Object.keys(stamp)];
+            await insertRows(q, spec.table, columns, chunk.map((r) => ({ ...r, ...stamp })));
+          },
+        });
+      }
+    }
+
+    for (const { spec, row, extra } of this.updates) {
+      steps.push({
+        rows: 1,
+        bytes: rowSize(row),
+        run: async (q, nowIso, actor) => {
+          const values: Row = { updated_at: nowIso, ...(STAMPED.has(spec.table) ? { updated_by: actor.label } : {}), ...extra };
+          for (const c of spec.columns) if (!spec.key.includes(c)) values[c] = row[c] ?? null;
+          const params: unknown[] = spec.key.map((k) => row[k]);
+          const sets = Object.keys(values).map((c) => {
+            params.push(values[c]);
+            return `${c} = $${params.length}`;
+          });
+          await q.execute(`UPDATE ${spec.table} SET ${sets.join(', ')} WHERE ${spec.key.map((k, i) => `${k} = $${i + 1}`).join(' AND ')}`, params);
+        },
+      });
+    }
+
+    for (const s of this.statements) steps.push({ rows: s.rows, bytes: 0, run: async (q) => void (await q.execute(s.sql, s.params)) });
+
+    const deletes = [...this.deletes.values()].sort((a, b) => rank(b.spec.table) - rank(a.spec.table));
+    for (const { spec, keys } of deletes) {
+      const chunkSize = spec.key.length === 1 ? 200 : 60;
+      for (let at = 0; at < keys.length; at += chunkSize) {
+        const chunk = keys.slice(at, at + chunkSize);
+        steps.push({
+          rows: chunk.length,
+          bytes: 0,
+          run: async (q) => {
+            const params: unknown[] = [];
+            let where: string;
+            if (spec.key.length === 1) {
+              where = `${spec.key[0]} IN (${chunk.map((k) => (params.push(k[spec.key[0]]), `$${params.length}`)).join(', ')})`;
+            } else {
+              where = chunk.map((k) => `(${spec.key.map((c) => (params.push(k[c]), `${c} = $${params.length}`)).join(' AND ')})`).join(' OR ');
+            }
+            await q.execute(`DELETE FROM ${spec.table} WHERE ${where}`, params);
+          },
+        });
+      }
+    }
+
+    for (let at = 0; at < this.entries.length; at += 50) {
+      const chunk = this.entries.slice(at, at + 50);
+      const rows = chunk.map((e) => ({
+        id: changeId(nowMs),
+        table_name: e.table,
+        row_id: e.rowId,
+        action: e.action,
+        before: e.before === undefined ? null : e.before,
+        after: e.after === undefined ? null : e.after,
+        suggestion_id: e.suggestionId ?? null,
+        reason: e.reason ?? null,
+        detail: e.detail ?? null,
+        undoes: e.undoes ?? null,
+      }));
+      steps.push({
+        rows: rows.length,
+        bytes: rows.reduce((n, r) => n + rowSize(r), 0),
+        run: async (q, nowIso, actor) => {
+          await insertRows(
+            q,
+            'fh.change_log',
+            ['id', 'at', 'account_id', 'actor', 'table_name', 'row_id', 'action', 'before', 'after', 'suggestion_id', 'reason', 'detail', 'undoes', 'created_at', 'updated_at'],
+            rows.map((r) => ({ ...r, at: nowIso, account_id: actor.accountId, actor: actor.kind, created_at: nowIso, updated_at: nowIso })),
+          );
+        },
+      });
+    }
+    return steps;
+  }
+
+  /** The ids the plan's change-log entries will get are made at `apply`; this returns them in order. */
+  async apply(db: Db, opts: ApplyOptions): Promise<ApplyResult> {
+    const steps = this.steps(opts.nowMs);
+    const nowIso = new Date(opts.nowMs).toISOString();
+    const result: ApplyResult = { transactions: 0, rows: 0 };
+    if (!steps.length) return result;
+    const maxRows = opts.maxRows ?? TX_MAX_ROWS;
+    const maxBytes = opts.maxBytes ?? TX_MAX_BYTES;
+
+    const groups: Step[][] = [];
+    let current: Step[] = [];
+    let rows = 0;
+    let bytes = 0;
+    for (const s of steps) {
+      if (current.length && (rows + s.rows > maxRows || bytes + s.bytes > maxBytes)) {
+        groups.push(current);
+        current = [];
+        rows = 0;
+        bytes = 0;
+      }
+      current.push(s);
+      rows += s.rows;
+      bytes += s.bytes;
+    }
+    if (current.length) groups.push(current);
+    if (opts.atomic && groups.length > 1) throw new PlanTooLargeError(this.size);
+
+    for (const group of groups) {
+      await db.tx(async (q) => {
+        if (opts.before) await opts.before(q);
+        for (const s of group) await s.run(q, nowIso, opts.actor);
+        if (opts.bumpTree !== false) await bumpTreeVersion(q, nowIso);
+      });
+      result.transactions++;
+      result.rows += group.reduce((n, s) => n + s.rows, 0);
+    }
+    return result;
+  }
+
+  /** Carries the plan out inside a transaction the caller already holds (it must fit in one). */
+  async applyIn(q: Queryable, opts: Omit<ApplyOptions, 'atomic' | 'before'>): Promise<number> {
+    if (this.size > (opts.maxRows ?? TX_MAX_ROWS)) throw new PlanTooLargeError(this.size);
+    const nowIso = new Date(opts.nowMs).toISOString();
+    for (const s of this.steps(opts.nowMs)) await s.run(q, nowIso, opts.actor);
+    if (opts.bumpTree !== false && !this.isEmpty) await bumpTreeVersion(q, nowIso);
+    return this.size;
+  }
+}
+
+/** Bytes of row data one transaction carries here (DSQL allows 10 MiB). */
+export const TX_MAX_BYTES = 3 * 1024 * 1024;
+
+export interface ApplyOptions {
+  actor: Actor;
+  nowMs: number;
+  /** One transaction or none: for a change made through the site. Throws PlanTooLargeError otherwise. */
+  atomic?: boolean;
+  /** Runs first inside each transaction (a guard that must hold for the write to go ahead). */
+  before?: (q: Queryable) => Promise<void>;
+  /** false: the plan touches nothing the function keeps in memory. */
+  bumpTree?: boolean;
+  maxRows?: number;
+  maxBytes?: number;
+}
+
+export interface ApplyResult {
+  transactions: number;
+  rows: number;
+}
+
+export class PlanTooLargeError extends Error {
+  constructor(readonly rows: number) {
+    super(`This change touches ${rows} rows, more than one transaction may carry.`);
+    this.name = 'PlanTooLargeError';
+  }
+}
+
+/** Tells every running copy of the function that its in-memory tree is out of date. */
+export async function bumpTreeVersion(q: Queryable, nowIso: string): Promise<void> {
+  await q.execute('UPDATE fh.tree_version SET version = version + 1, updated_at = $1 WHERE id = 1', [nowIso]);
+}
+
+/** `SELECT … WHERE column IN (…)` for any number of values, in chunks. */
+export async function selectIn<T extends Row = Row>(q: Queryable, select: string, column: string, values: readonly unknown[], tail = ''): Promise<T[]> {
+  const out: T[] = [];
+  const unique = [...new Set(values)];
+  for (let at = 0; at < unique.length; at += 500) {
+    const chunk = unique.slice(at, at + 500);
+    const marks = chunk.map((_v, i) => `$${i + 1}`).join(', ');
+    out.push(...(await q.query<T>(`${select} WHERE ${column} IN (${marks}) ${tail}`, chunk)));
+  }
+  return out;
+}

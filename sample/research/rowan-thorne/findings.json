@@ -1,0 +1,251 @@
+{
+ "branch": "rowan-thorne",
+ "summary": "The Rowans were carpenters and shopkeepers in one Ohio mill town for four generations. The line stops at Jonas, born about 1880; one possible father has been found and is kept as a lead.",
+ "open_questions": [
+  "Find the 1880 census household that holds an infant Jonas.",
+  "Order the 1955 death certificate of Abel Rowan for his mother's maiden name."
+ ],
+ "rejected": [
+  {
+   "claim": "Jonas Rowan was the son of a Pennsylvania minister of the same name.",
+   "why": "That Jonas died as a child in 1886; the burial register names him."
+  }
+ ],
+ "sources": [
+  {
+   "key": "R1",
+   "title": "Marriage register, 1958: a widow and a railway clerk",
+   "url": "https://example.org/sample/marriage-1958",
+   "kind": "vital",
+   "says": "Edith Rowan, widow, married Walter Fenn at Millbrook on 14 June 1958.",
+   "quote": "Edith Rowan, widow, of this town",
+   "checked": "opened"
+  },
+  {
+   "key": "R2",
+   "title": "Headstone in the town cemetery, row 14",
+   "url": "https://example.org/sample/headstone-row-14",
+   "kind": "headstone",
+   "says": "Abel Rowan, 1915–1955, with a service emblem.",
+   "checked": "opened"
+  },
+  {
+   "key": "R3",
+   "title": "County history (1902), sketch of a carpenter",
+   "url": "https://example.org/sample/county-history",
+   "kind": "county-history",
+   "says": "Mentions an Elias Rowan, joiner, in the township in 1850.",
+   "checked": "snippet"
+  },
+  {
+   "key": "R4",
+   "title": "Shop ledger kept by the family",
+   "url": "",
+   "citation": "In the family's possession",
+   "kind": "other",
+   "says": "Accounts of the hardware shop, 1961–1999.",
+   "checked": "offline-citation"
+  }
+ ],
+ "photos": [],
+ "people": [
+  {
+   "id": "abel-rowan",
+   "name": "Abel Rowan",
+   "sex": "M",
+   "birth": {
+    "date": "12 Feb 1915",
+    "place": "Millbrook, Ohio"
+   },
+   "death": {
+    "date": "9 Oct 1955",
+    "place": "Millbrook, Ohio"
+   },
+   "burial": {
+    "place": "Millbrook Town Cemetery, Millbrook, Ohio",
+    "url": "https://example.org/sample/headstone-row-14"
+   },
+   "status": "confirmed",
+   "parents": [
+    "jonas-rowan",
+    "rosalind-hale"
+   ],
+   "spouses": [
+    {
+     "id": "edith-thorne",
+     "married": "1946, Millbrook, Ohio"
+    }
+   ],
+   "evidence": "Draft card, marriage record and headstone agree on his dates.",
+   "summary": "A mill hand who came home from the war and died young.",
+   "bio": "Abel Rowan worked at the flour mill from the age of sixteen. He served in the Pacific and came home in 1945.\n\nHe married Edith Thorne the next year and died in 1955, leaving two children under ten.",
+   "timeline": [
+    {
+     "date": "1915",
+     "text": "Born at Millbrook",
+     "src": [
+      "old:4"
+     ]
+    },
+    {
+     "date": "1942",
+     "text": "Enlisted",
+     "src": [
+      "old:4"
+     ]
+    },
+    {
+     "date": "1946",
+     "text": "Married Edith Thorne",
+     "src": [
+      "R1"
+     ]
+    },
+    {
+     "date": "1955",
+     "text": "Died; buried in the town cemetery",
+     "src": [
+      "R2"
+     ]
+    }
+   ],
+   "src": [
+    "R2",
+    "old:4",
+    "old:1"
+   ]
+  },
+  {
+   "id": "edith-thorne",
+   "name": "Edith Thorne",
+   "sex": "F",
+   "spouses": [
+    {
+     "id": "abel-rowan",
+     "married": "1946, Millbrook, Ohio"
+    },
+    {
+     "id": "walter-fenn",
+     "married": "14 Jun 1958, Millbrook, Ohio"
+    }
+   ],
+   "status": "confirmed",
+   "changes": "Second marriage added from the 1958 register.",
+   "src": [
+    "R1"
+   ],
+   "burial": {
+    "place": "Millbrook Town Cemetery, Millbrook, Ohio",
+    "url": ""
+   }
+  },
+  {
+   "id": "walter-fenn",
+   "name": "Walter Fenn",
+   "sex": "M",
+   "birth": {
+    "date": "1910",
+    "place": "Ohio"
+   },
+   "death": {
+    "date": "1980",
+    "place": "Millbrook, Ohio"
+   },
+   "status": "confirmed",
+   "parents": [],
+   "spouses": [
+    {
+     "id": "edith-thorne",
+     "married": "14 Jun 1958, Millbrook, Ohio"
+    }
+   ],
+   "summary": "A railway clerk; stepfather to Hugh and June.",
+   "src": [
+    "R1"
+   ]
+  },
+  {
+   "id": "jonas-rowan",
+   "name": "Jonas Rowan",
+   "sex": "M",
+   "status": "confirmed",
+   "parents": [
+    "elias-rowan"
+   ],
+   "burial": {
+    "place": "Millbrook Town Cemetery",
+    "url": ""
+   },
+   "timeline": [
+    {
+     "date": "1900",
+     "text": "A carpenter in Millbrook, with wife Rosalind",
+     "src": [
+      "old:7"
+     ]
+    }
+   ],
+   "src": [
+    "old:7",
+    "R3"
+   ]
+  },
+  {
+   "id": "elias-rowan",
+   "name": "Elias Rowan",
+   "sex": "M",
+   "birth": {
+    "date": "c. 1850",
+    "place": "Ohio"
+   },
+   "status": "lead",
+   "parents": [],
+   "spouses": [],
+   "evidence": "Same surname, same township, a generation older: nothing more.",
+   "summary": "A joiner named in a county history; a possible father for Jonas.",
+   "src": [
+    "R3"
+   ]
+  },
+  {
+   "id": "hugh-rowan",
+   "name": "Hugh Rowan",
+   "sex": "M",
+   "status": "confirmed",
+   "timeline": [
+    {
+     "date": "1961",
+     "text": "Took over the hardware shop",
+     "src": [
+      "R4"
+     ]
+    }
+   ],
+   "src": [
+    "R4"
+   ]
+  },
+  {
+   "id": "leo-castell",
+   "name": "Leo Castell",
+   "sex": "M",
+   "living": true,
+   "parents": [
+    "june-rowan"
+   ],
+   "spouses": [],
+   "src": []
+  },
+  {
+   "id": "ida-castell",
+   "name": "Ida Castell",
+   "sex": "F",
+   "living": true,
+   "parents": [
+    "june-rowan"
+   ],
+   "spouses": [],
+   "src": []
+  }
+ ]
+}

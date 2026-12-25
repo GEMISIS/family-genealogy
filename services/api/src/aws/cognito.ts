@@ -1,0 +1,636 @@
+/**
+ * Cognito implementation of AuthProvider and IdTokenVerifier.
+ *
+ * The browser never talks to Cognito. Sign-in and refresh use AdminInitiateAuth with IAM
+ * (ADMIN_USER_PASSWORD_AUTH / REFRESH_TOKEN_AUTH) on an app client without a secret; password reset
+ * and token revocation are Cognito's unauthenticated client APIs.
+ *
+ * Self sign-up is switched off in the pool (`AllowAdminCreateUserOnly`), so the public SignUp API
+ * answers NotAuthorizedException to everyone and the only way a user comes to exist is
+ * `createUser` below, which the API calls after it has checked an invite:
+ *   1. AdminCreateUser with a temporary password this code generates and DesiredDeliveryMediums
+ *      EMAIL: Cognito emails that temporary password with the pool's invitation message. It is the
+ *      "registration code". The user is FORCE_CHANGE_PASSWORD and cannot do anything yet.
+ *   2. `confirm(email, code, password)`: AdminInitiateAuth with the code as the password must
+ *      answer NEW_PASSWORD_REQUIRED, which only the holder of the mailbox can bring about. Then
+ *      AdminSetUserPassword(Permanent) makes the chosen password the real one (the user becomes
+ *      CONFIRMED) and AdminUpdateUserAttributes marks the email verified. No tokens are issued
+ *      and no session exists: the member signs in next, and the pool's required MFA answers with
+ *      the enrolment challenge.
+ * Cognito has no call that emails a verification code to an administrator-created user before
+ * they hold an access token (GetUserAttributeVerificationCode needs one; ConfirmSignUp and
+ * ResendConfirmationCode are for self sign-up), which is why the temporary password does that job.
+ *
+ * Two-factor sign-in is required by the pool (MFA ON), so a correct password is answered with a
+ * challenge, never with tokens: SOFTWARE_TOKEN_MFA, EMAIL_OTP, SELECT_MFA_TYPE or MFA_SETUP. They
+ * are mapped to the four steps of `PendingSignIn`; the Cognito `Session` string stays on the server.
+ * Enrolling an authenticator uses AssociateSoftwareToken / VerifySoftwareToken with that session.
+ *
+ * The pool signs users in by email, so `Username` may be the email or the `sub` in admin calls.
+ * Nothing here logs; errors are mapped to AuthError codes and their messages are dropped.
+ */
+import {
+  AdminAddUserToGroupCommand,
+  AdminCreateUserCommand,
+  AdminDeleteSoftwareTokenCommand,
+  AdminDeleteUserCommand,
+  AdminDisableUserCommand,
+  AdminEnableUserCommand,
+  AdminGetUserCommand,
+  AdminInitiateAuthCommand,
+  AdminListGroupsForUserCommand,
+  AdminRemoveUserFromGroupCommand,
+  AdminRespondToAuthChallengeCommand,
+  AdminSetUserMFAPreferenceCommand,
+  AdminSetUserPasswordCommand,
+  AdminUpdateUserAttributesCommand,
+  AdminUserGlobalSignOutCommand,
+  AssociateSoftwareTokenCommand,
+  CognitoIdentityProviderClient,
+  ConfirmForgotPasswordCommand,
+  ForgotPasswordCommand,
+  ListUsersCommand,
+  ListUsersInGroupCommand,
+  RevokeTokenCommand,
+  VerifySoftwareTokenCommand,
+} from '@aws-sdk/client-cognito-identity-provider';
+import type { AttributeType, AuthenticationResultType } from '@aws-sdk/client-cognito-identity-provider';
+import { CognitoJwtVerifier } from 'aws-jwt-verify';
+import { JwtExpiredError } from 'aws-jwt-verify/error';
+import { ADMINS_GROUP } from '../core/session';
+import { randomInt } from 'node:crypto';
+import type { AuthErrorCode, AuthProvider, AuthTokens, AuthUser, CreateUserResult, IdClaims, IdTokenVerifier, MfaFactor, NewUserInput, PendingSignIn } from '../ports';
+import { AuthError, TokenExpiredError, TokenInvalidError } from '../ports';
+
+function errorName(e: unknown): string {
+  return e !== null && typeof e === 'object' && 'name' in e && typeof (e as { name: unknown }).name === 'string' ? (e as { name: string }).name : '';
+}
+
+const CODES: Record<string, AuthErrorCode> = {
+  NotAuthorizedException: 'invalid',
+  UserNotFoundException: 'invalid',
+  PasswordResetRequiredException: 'invalid',
+  UserNotConfirmedException: 'not_confirmed',
+  CodeMismatchException: 'code',
+  ExpiredCodeException: 'code',
+  InvalidPasswordException: 'password',
+  PasswordHistoryPolicyViolationException: 'password',
+  UserLambdaValidationException: 'gate',
+  LimitExceededException: 'limit',
+  TooManyRequestsException: 'limit',
+  TooManyFailedAttemptsException: 'limit',
+  CodeDeliveryFailureException: 'unknown',
+};
+
+/**
+ * Turns an SDK error into an AuthError when it is one of Cognito's "the caller got it wrong"
+ * answers. Anything else (permissions, outages, bugs) is rethrown untouched so it surfaces as a
+ * 500 and is not mistaken for a wrong password.
+ */
+function fail(e: unknown, onInvalidParameter: AuthErrorCode = 'unknown'): never {
+  const name = errorName(e);
+  const code = CODES[name];
+  if (code) throw new AuthError(code);
+  if (name === 'InvalidParameterException') throw new AuthError(onInvalidParameter);
+  throw e;
+}
+
+function attr(attrs: AttributeType[] | undefined, name: string): string {
+  return attrs?.find((a) => a.Name === name)?.Value ?? '';
+}
+
+const TOTP = 'SOFTWARE_TOKEN_MFA';
+/** Cognito's names for the email factor: `EMAIL_OTP` today, `EMAIL_MFA` in parts of its API reference. */
+const isEmailName = (name: string) => name === 'EMAIL_OTP' || name === 'EMAIL_MFA';
+const factorOf = (name: string): MfaFactor | null => (name === TOTP ? 'totp' : isEmailName(name) ? 'email' : null);
+
+/** `["SOFTWARE_TOKEN_MFA","EMAIL_OTP"]` as Cognito sends it in challenge parameters. */
+function nameList(json: string | undefined): string[] {
+  try {
+    const v: unknown = JSON.parse(json ?? '[]');
+    return Array.isArray(v) ? v.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * While a sign-in is being continued, Cognito answers a wrong code with CodeMismatchException (the
+ * same session may try again) and everything else that is the caller's doing with
+ * NotAuthorizedException or a relative of it: the session is used up or too old. Start again.
+ */
+function failStep(e: unknown): never {
+  const name = errorName(e);
+  if (name === 'CodeMismatchException' || name === 'EnableSoftwareTokenMFAException') throw new AuthError('code');
+  // "Your software token has already been used once": a code works one time, wait for the next
+  if (name === 'ExpiredCodeException') throw new AuthError('code');
+  if (CODES[name] === 'limit') throw new AuthError('limit');
+  if (name === 'NotAuthorizedException' || name === 'InvalidParameterException' || name === 'UserNotFoundException' || name === 'SoftwareTokenMFANotFoundException' || name === 'ResourceNotFoundException') {
+    throw new AuthError('expired');
+  }
+  throw e;
+}
+
+/**
+ * A registration code: twelve letters and digits that are easy to tell apart, always with an upper
+ * case letter, a lower case letter and a digit, so it meets the pool's password policy (it travels
+ * as a temporary password). About 68 bits.
+ */
+export function registrationCode(): string {
+  const upper = 'ABCDEFGHJKMNPQRSTUVWXYZ';
+  const lower = 'abcdefghjkmnpqrstuvwxyz';
+  const digit = '23456789';
+  const all = upper + lower + digit;
+  for (;;) {
+    let out = '';
+    for (let i = 0; i < 12; i++) out += all[randomInt(all.length)];
+    if (/[A-Z]/.test(out) && /[a-z]/.test(out) && /[0-9]/.test(out)) return out;
+  }
+}
+
+export interface CognitoAuthOptions {
+  /** The pool can email sign-in codes (it sends through SES). Without it only the authenticator app is offered. */
+  emailCodes?: boolean;
+}
+
+export class CognitoAuthProvider implements AuthProvider {
+  private readonly client: CognitoIdentityProviderClient;
+
+  constructor(
+    private readonly userPoolId: string,
+    private readonly clientId: string,
+    client?: CognitoIdentityProviderClient,
+    private readonly options: CognitoAuthOptions = {},
+  ) {
+    this.client = client ?? new CognitoIdentityProviderClient({});
+  }
+
+  private tokensOf(r: AuthenticationResultType | undefined): AuthTokens | null {
+    if (!r?.IdToken || !r.RefreshToken) return null;
+    return { idToken: r.IdToken, refreshToken: r.RefreshToken, expiresIn: r.ExpiresIn ?? 3600 };
+  }
+
+  /** Maps a Cognito challenge to a sign-in step. Anything this site does not support is refused. */
+  private pendingOf(out: { ChallengeName?: string; Session?: string; ChallengeParameters?: Record<string, string> }, fallbackUsername: string): PendingSignIn {
+    const name = out.ChallengeName ?? '';
+    const params = out.ChallengeParameters ?? {};
+    const session = out.Session;
+    if (!session) throw new AuthError('invalid');
+    // the username Cognito wants back; an alias (the email) is accepted where it sends none
+    const username = params.USER_ID_FOR_SRP || fallbackUsername;
+    if (name === TOTP) return { step: 'totp', username, session, factors: ['totp'], raw: { challenge: name } };
+    if (isEmailName(name)) return { step: 'email', username, session, factors: ['email'], sentTo: params.CODE_DELIVERY_DESTINATION || undefined, raw: { challenge: name } };
+    if (name === 'SELECT_MFA_TYPE') {
+      const names = nameList(params.MFAS_CAN_SELECT ?? params.MFAS_CAN_CHOOSE);
+      const emailName = names.find(isEmailName);
+      const factors = names.map(factorOf).filter((f): f is MfaFactor => f !== null);
+      if (factors.length === 0) throw new AuthError('invalid');
+      // answered with exactly the name Cognito listed
+      return { step: 'choose', username, session, factors, raw: { challenge: name, ...(emailName ? { email: emailName } : {}) } };
+    }
+    if (name === 'MFA_SETUP') {
+      const offered = nameList(params.MFAS_CAN_SETUP).map(factorOf);
+      const factors: MfaFactor[] = ['totp'];
+      // Emailed codes are set up with AdminSetUserMFAPreference, so the pool's setting decides, not this list.
+      if (this.options.emailCodes) factors.push('email');
+      if (offered.length > 0 && !offered.includes('totp')) throw new AuthError('invalid');
+      return { step: 'setup', username, session, factors, via: 'session', raw: { challenge: name } };
+    }
+    // the password was a temporary one: the user was created by an administrator (console, CLI or
+    // the registration route) and has to choose their own before anything else
+    if (name === 'NEW_PASSWORD_REQUIRED') return { step: 'password', username, session, factors: [], raw: { challenge: name } };
+    // SMS, passkeys, custom challenges: not part of this site
+    throw new AuthError('invalid');
+  }
+
+  private toUser(u: { Username?: string; Attributes?: AttributeType[]; UserStatus?: string; Enabled?: boolean; UserCreateDate?: Date }, isAdmin: boolean): AuthUser {
+    return {
+      sub: attr(u.Attributes, 'sub') || (u.Username ?? ''),
+      email: attr(u.Attributes, 'email').toLowerCase(),
+      givenName: attr(u.Attributes, 'given_name'),
+      familyName: attr(u.Attributes, 'family_name'),
+      birthSurname: attr(u.Attributes, 'custom:birth_surname'),
+      status: u.UserStatus ?? 'UNKNOWN',
+      enabled: u.Enabled !== false,
+      isAdmin,
+      created: u.UserCreateDate ? u.UserCreateDate.toISOString() : '',
+      personId: attr(u.Attributes, 'custom:person_id') || undefined,
+    };
+  }
+
+  /** AdminGetUser by email or sub; null when there is no such user. */
+  private async find(username: string) {
+    try {
+      return await this.client.send(new AdminGetUserCommand({ UserPoolId: this.userPoolId, Username: username }));
+    } catch (e) {
+      if (errorName(e) === 'UserNotFoundException') return null;
+      throw e;
+    }
+  }
+
+  async createUser(input: NewUserInput): Promise<CreateUserResult> {
+    const existing = await this.find(input.email);
+    if (existing) {
+      if (existing.UserStatus !== 'FORCE_CHANGE_PASSWORD') return { outcome: 'exists' };
+      return { outcome: 'pending', sub: attr(existing.UserAttributes, 'sub') || (existing.Username ?? '') };
+    }
+    const attributes: AttributeType[] = [
+      { Name: 'email', Value: input.email },
+      { Name: 'given_name', Value: input.givenName },
+      { Name: 'family_name', Value: input.familyName },
+    ];
+    if (input.birthSurname) attributes.push({ Name: 'custom:birth_surname', Value: input.birthSurname });
+    try {
+      const out = await this.client.send(
+        new AdminCreateUserCommand({
+          UserPoolId: this.userPoolId,
+          Username: input.email,
+          UserAttributes: attributes,
+          // emailed by Cognito with the pool's invitation message: this is the registration code
+          TemporaryPassword: registrationCode(),
+          DesiredDeliveryMediums: ['EMAIL'],
+        }),
+      );
+      const sub = attr(out.User?.Attributes, 'sub') || (out.User?.Username ?? '');
+      if (!sub) throw new AuthError('unknown');
+      return { outcome: 'created', sub };
+    } catch (e) {
+      if (errorName(e) === 'UsernameExistsException') return { outcome: 'exists' };
+      fail(e);
+    }
+  }
+
+  async confirm(email: string, code: string, password: string): Promise<void> {
+    // 1. The code is the temporary password Cognito emailed. Only a user who is still waiting
+    //    answers it with NEW_PASSWORD_REQUIRED; anything else is not a registration to finish.
+    let out;
+    try {
+      out = await this.client.send(
+        new AdminInitiateAuthCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId, AuthFlow: 'ADMIN_USER_PASSWORD_AUTH', AuthParameters: { USERNAME: email, PASSWORD: code } }),
+      );
+    } catch (e) {
+      fail(e, 'code');
+    }
+    if (out.AuthenticationResult?.RefreshToken) await this.revoke(out.AuthenticationResult.RefreshToken);
+    if (out.ChallengeName !== 'NEW_PASSWORD_REQUIRED') throw new AuthError('code');
+    // 2. The password the person chose becomes the permanent one; the user becomes CONFIRMED.
+    //    The sign-in begun in step 1 is simply left to run out: it never yields tokens.
+    try {
+      await this.client.send(new AdminSetUserPasswordCommand({ UserPoolId: this.userPoolId, Username: email, Password: password, Permanent: true }));
+    } catch (e) {
+      fail(e, 'password');
+    }
+    // 3. Entering the emailed code proved the mailbox.
+    await this.client.send(new AdminUpdateUserAttributesCommand({ UserPoolId: this.userPoolId, Username: email, UserAttributes: [{ Name: 'email_verified', Value: 'true' }] }));
+  }
+
+  async resend(email: string): Promise<void> {
+    const existing = await this.find(email);
+    if (!existing || existing.UserStatus !== 'FORCE_CHANGE_PASSWORD') return;
+    try {
+      // RESEND sends the invitation again with a new temporary password and a new day to use it
+      await this.client.send(new AdminCreateUserCommand({ UserPoolId: this.userPoolId, Username: email, MessageAction: 'RESEND', TemporaryPassword: registrationCode(), DesiredDeliveryMediums: ['EMAIL'] }));
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  async deleteUser(sub: string): Promise<void> {
+    try {
+      await this.client.send(new AdminDeleteUserCommand({ UserPoolId: this.userPoolId, Username: sub }));
+    } catch (e) {
+      if (errorName(e) !== 'UserNotFoundException') throw e;
+    }
+  }
+
+  async login(email: string, password: string): Promise<PendingSignIn> {
+    let out;
+    try {
+      out = await this.client.send(
+        new AdminInitiateAuthCommand({
+          UserPoolId: this.userPoolId,
+          ClientId: this.clientId,
+          AuthFlow: 'ADMIN_USER_PASSWORD_AUTH',
+          AuthParameters: { USERNAME: email, PASSWORD: password },
+        }),
+      );
+    } catch (e) {
+      fail(e, 'invalid');
+    }
+    const r = out.AuthenticationResult;
+    if (!r) return this.pendingOf(out, email);
+
+    // Tokens straight after the password. A pool that requires MFA does this for one case only: a
+    // member with no second factor yet gets one-time tokens to enrol with. They are never a
+    // session here: the refresh token is revoked at once and the access token is kept (server
+    // side, for the few minutes enrolment takes) only to register the authenticator.
+    if (r.RefreshToken) await this.revoke(r.RefreshToken);
+    const user = await this.find(email);
+    if (!user || !r.AccessToken || (user.UserMFASettingList ?? []).length > 0) throw new AuthError('invalid');
+    const factors: MfaFactor[] = this.options.emailCodes ? ['totp', 'email'] : ['totp'];
+    return { step: 'setup', username: user.Username ?? email, session: r.AccessToken, factors, via: 'token' };
+  }
+
+  private async respond(pending: PendingSignIn, challenge: string, responses: Record<string, string>, session = pending.session): Promise<AuthTokens | PendingSignIn> {
+    let out;
+    try {
+      out = await this.client.send(
+        new AdminRespondToAuthChallengeCommand({
+          UserPoolId: this.userPoolId,
+          ClientId: this.clientId,
+          ChallengeName: challenge as never,
+          ChallengeResponses: { USERNAME: pending.username, ...responses },
+          Session: session,
+        }),
+      );
+    } catch (e) {
+      failStep(e);
+    }
+    return this.tokensOf(out.AuthenticationResult) ?? this.pendingOf(out, pending.username);
+  }
+
+  async newPassword(pending: PendingSignIn, password: string): Promise<PendingSignIn> {
+    if (pending.step !== 'password') throw new AuthError('expired');
+    let out;
+    try {
+      out = await this.client.send(
+        new AdminRespondToAuthChallengeCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId, ChallengeName: 'NEW_PASSWORD_REQUIRED', Session: pending.session, ChallengeResponses: { USERNAME: pending.username, NEW_PASSWORD: password } }),
+      );
+    } catch (e) {
+      const name = errorName(e);
+      // the same session can be answered again with a better password
+      if (name === 'InvalidPasswordException' || name === 'PasswordHistoryPolicyViolationException') throw new AuthError('password');
+      failStep(e);
+    }
+    const r = out.AuthenticationResult;
+    if (!r) return this.pendingOf(out, pending.username);
+    // Tokens here would mean the pool let someone in on a password alone. They are never a session:
+    // the refresh token is revoked and the access token only serves to enrol a second factor.
+    if (r.RefreshToken) await this.revoke(r.RefreshToken);
+    if (!r.AccessToken) throw new AuthError('expired');
+    const factors: MfaFactor[] = this.options.emailCodes ? ['totp', 'email'] : ['totp'];
+    return { step: 'setup', username: pending.username, session: r.AccessToken, factors, via: 'token' };
+  }
+
+  async markEmailVerified(sub: string): Promise<void> {
+    try {
+      await this.client.send(new AdminUpdateUserAttributesCommand({ UserPoolId: this.userPoolId, Username: sub, UserAttributes: [{ Name: 'email_verified', Value: 'true' }] }));
+    } catch (e) {
+      if (errorName(e) !== 'UserNotFoundException') throw e;
+    }
+  }
+
+  async answerCode(pending: PendingSignIn, code: string): Promise<AuthTokens | PendingSignIn> {
+    if (pending.step === 'totp') return this.respond(pending, TOTP, { SOFTWARE_TOKEN_MFA_CODE: code });
+    if (pending.step === 'email') {
+      const challenge = pending.raw?.challenge ?? 'EMAIL_OTP';
+      return this.respond(pending, challenge, { [`${challenge}_CODE`]: code });
+    }
+    throw new AuthError('expired');
+  }
+
+  async chooseFactor(pending: PendingSignIn, factor: MfaFactor): Promise<PendingSignIn> {
+    if (pending.step !== 'choose' || !pending.factors.includes(factor)) throw new AuthError('expired');
+    const next = await this.respond(pending, 'SELECT_MFA_TYPE', { ANSWER: factor === 'totp' ? TOTP : (pending.raw?.email ?? 'EMAIL_OTP') });
+    if ('idToken' in next) throw new AuthError('expired'); // tokens without a code: not a sign-in this site accepts
+    return next;
+  }
+
+  async beginTotp(pending: PendingSignIn): Promise<{ secret: string; pending: PendingSignIn }> {
+    if (pending.step !== 'setup') throw new AuthError('expired');
+    let out;
+    try {
+      out = await this.client.send(new AssociateSoftwareTokenCommand(pending.via === 'token' ? { AccessToken: pending.session } : { Session: pending.session }));
+    } catch (e) {
+      failStep(e);
+    }
+    if (!out.SecretCode) throw new AuthError('expired');
+    // with a session, every call hands back the session for the next one
+    return { secret: out.SecretCode, pending: pending.via === 'token' ? pending : { ...pending, session: out.Session ?? pending.session } };
+  }
+
+  /** Which factors a member has, and which one Cognito asks for. With two and none preferred it asks them to choose. */
+  private async setFactors(username: string, totp: boolean, email: boolean): Promise<void> {
+    const both = totp && email;
+    await this.client.send(
+      new AdminSetUserMFAPreferenceCommand({
+        UserPoolId: this.userPoolId,
+        Username: username,
+        SoftwareTokenMfaSettings: { Enabled: totp, PreferredMfa: totp && !both },
+        ...(this.options.emailCodes ? { EmailMfaSettings: { Enabled: email, PreferredMfa: email && !both } } : {}),
+      }),
+    );
+  }
+
+  async finishTotp(pending: PendingSignIn, code: string, opts: { emailBackup: boolean }): Promise<AuthTokens | PendingSignIn | 'again'> {
+    if (pending.step !== 'setup') throw new AuthError('expired');
+    const byToken = pending.via === 'token';
+    let verified;
+    try {
+      verified = await this.client.send(
+        new VerifySoftwareTokenCommand({ ...(byToken ? { AccessToken: pending.session } : { Session: pending.session }), UserCode: code, FriendlyDeviceName: 'Authenticator app' }),
+      );
+    } catch (e) {
+      failStep(e);
+    }
+    if (verified.Status !== 'SUCCESS') throw new AuthError('code');
+    const emailBackup = opts.emailBackup && this.options.emailCodes === true;
+    if (byToken) {
+      await this.setFactors(pending.username, true, emailBackup);
+      return 'again';
+    }
+    // the session VerifySoftwareToken returns is what satisfies the MFA_SETUP challenge
+    const next = await this.respond(pending, 'MFA_SETUP', {}, verified.Session ?? pending.session);
+    if (emailBackup) await this.setFactors(pending.username, true, true);
+    return next;
+  }
+
+  async setupEmail(pending: PendingSignIn): Promise<void> {
+    if (pending.step !== 'setup' || !this.options.emailCodes) throw new AuthError('expired');
+    // Cognito has no in-flow enrolment for email: the preference is set, and the sign-in is started
+    // again so that it sends the first code. The address was verified when the account was confirmed.
+    try {
+      await this.setFactors(pending.username, false, true);
+    } catch (e) {
+      failStep(e);
+    }
+  }
+
+  async factorsOf(sub: string): Promise<MfaFactor[]> {
+    const u = await this.find(sub);
+    const names = u?.UserMFASettingList ?? [];
+    return (['totp', 'email'] as MfaFactor[]).filter((f) => names.some((n) => factorOf(n) === f));
+  }
+
+  async resetMfa(sub: string): Promise<void> {
+    const input = { UserPoolId: this.userPoolId, Username: sub };
+    try {
+      await this.setFactors(sub, false, false);
+      try {
+        // forgets the authenticator key itself, so the old phone stops being a factor for good
+        await this.client.send(new AdminDeleteSoftwareTokenCommand(input));
+      } catch (e) {
+        // nothing registered is fine
+        if (!['SoftwareTokenMFANotFoundException', 'ResourceNotFoundException', 'InvalidParameterException'].includes(errorName(e))) throw e;
+      }
+      await this.client.send(new AdminUserGlobalSignOutCommand(input));
+    } catch (e) {
+      if (errorName(e) === 'UserNotFoundException') throw new AuthError('invalid');
+      throw e;
+    }
+  }
+
+  async refresh(refreshToken: string): Promise<AuthTokens> {
+    let out;
+    try {
+      out = await this.client.send(
+        new AdminInitiateAuthCommand({
+          UserPoolId: this.userPoolId,
+          ClientId: this.clientId,
+          AuthFlow: 'REFRESH_TOKEN_AUTH',
+          AuthParameters: { REFRESH_TOKEN: refreshToken },
+        }),
+      );
+    } catch (e) {
+      fail(e, 'invalid');
+    }
+    const r = out.AuthenticationResult;
+    if (!r?.IdToken) throw new AuthError('invalid');
+    const tokens: AuthTokens = { idToken: r.IdToken, expiresIn: r.ExpiresIn ?? 3600 };
+    if (r.RefreshToken) tokens.refreshToken = r.RefreshToken; // only when the pool rotates refresh tokens
+    return tokens;
+  }
+
+  async revoke(refreshToken: string): Promise<void> {
+    try {
+      await this.client.send(new RevokeTokenCommand({ ClientId: this.clientId, Token: refreshToken }));
+    } catch {
+      // an unknown or already revoked token is fine
+    }
+  }
+
+  async forgot(email: string): Promise<void> {
+    // Not for a member whose mailbox is also their second factor (Cognito refuses these too).
+    const user = await this.find(email);
+    if (!user || (user.UserMFASettingList ?? []).some(isEmailName)) return;
+    try {
+      await this.client.send(new ForgotPasswordCommand({ ClientId: this.clientId, Username: email }));
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  async reset(email: string, code: string, password: string): Promise<void> {
+    try {
+      await this.client.send(new ConfirmForgotPasswordCommand({ ClientId: this.clientId, Username: email, ConfirmationCode: code, Password: password }));
+    } catch (e) {
+      fail(e, 'code');
+    }
+  }
+
+  async getUser(sub: string): Promise<AuthUser | null> {
+    const u = await this.find(sub);
+    if (!u) return null;
+    const groups = await this.client.send(new AdminListGroupsForUserCommand({ UserPoolId: this.userPoolId, Username: sub, Limit: 60 }));
+    const isAdmin = (groups.Groups ?? []).some((g) => g.GroupName === ADMINS_GROUP);
+    return this.toUser({ Username: u.Username, Attributes: u.UserAttributes, UserStatus: u.UserStatus, Enabled: u.Enabled, UserCreateDate: u.UserCreateDate }, isAdmin);
+  }
+
+  async updateUser(sub: string, attrs: { givenName?: string; familyName?: string; birthSurname?: string }): Promise<void> {
+    const list: AttributeType[] = [];
+    if (attrs.givenName !== undefined) list.push({ Name: 'given_name', Value: attrs.givenName });
+    if (attrs.familyName !== undefined) list.push({ Name: 'family_name', Value: attrs.familyName });
+    if (attrs.birthSurname !== undefined) list.push({ Name: 'custom:birth_surname', Value: attrs.birthSurname });
+    if (!list.length) return;
+    try {
+      await this.client.send(new AdminUpdateUserAttributesCommand({ UserPoolId: this.userPoolId, Username: sub, UserAttributes: list }));
+    } catch (e) {
+      if (errorName(e) === 'UserNotFoundException') throw new AuthError('invalid');
+      throw e;
+    }
+  }
+
+  async listUsers(opts?: { limit?: number }): Promise<AuthUser[]> {
+    const limit = Math.min(2000, Math.max(1, opts?.limit ?? 500));
+    const admins = new Set<string>();
+    let next: string | undefined;
+    do {
+      const page = await this.client.send(new ListUsersInGroupCommand({ UserPoolId: this.userPoolId, GroupName: ADMINS_GROUP, Limit: 60, NextToken: next }));
+      for (const u of page.Users ?? []) admins.add(attr(u.Attributes, 'sub') || (u.Username ?? ''));
+      next = page.NextToken;
+    } while (next);
+
+    const out: AuthUser[] = [];
+    let token: string | undefined;
+    do {
+      const page = await this.client.send(new ListUsersCommand({ UserPoolId: this.userPoolId, Limit: 60, PaginationToken: token }));
+      for (const u of page.Users ?? []) {
+        const sub = attr(u.Attributes, 'sub') || (u.Username ?? '');
+        out.push(this.toUser(u, admins.has(sub)));
+        if (out.length >= limit) return out;
+      }
+      token = page.PaginationToken;
+    } while (token);
+    return out;
+  }
+
+  async setAdmin(sub: string, isAdmin: boolean): Promise<void> {
+    const input = { UserPoolId: this.userPoolId, Username: sub, GroupName: ADMINS_GROUP };
+    try {
+      await this.client.send(isAdmin ? new AdminAddUserToGroupCommand(input) : new AdminRemoveUserFromGroupCommand(input));
+    } catch (e) {
+      if (errorName(e) === 'UserNotFoundException') throw new AuthError('invalid');
+      throw e;
+    }
+  }
+
+  async setDisabled(sub: string, disabled: boolean): Promise<void> {
+    const input = { UserPoolId: this.userPoolId, Username: sub };
+    try {
+      if (disabled) {
+        await this.client.send(new AdminDisableUserCommand(input));
+        await this.client.send(new AdminUserGlobalSignOutCommand(input)); // refresh tokens stop working
+      } else {
+        await this.client.send(new AdminEnableUserCommand(input));
+      }
+    } catch (e) {
+      if (errorName(e) === 'UserNotFoundException') throw new AuthError('invalid');
+      throw e;
+    }
+  }
+}
+
+/**
+ * Verifies Cognito ID tokens with aws-jwt-verify: signature (pool JWKS, fetched once and cached),
+ * issuer, audience (the app client), `token_use=id` and expiry.
+ */
+export class CognitoIdTokenVerifier implements IdTokenVerifier {
+  private readonly verifier;
+
+  constructor(userPoolId: string, clientId: string) {
+    this.verifier = CognitoJwtVerifier.create({ userPoolId, tokenUse: 'id', clientId });
+  }
+
+  async verify(idToken: string): Promise<IdClaims> {
+    let p;
+    try {
+      p = await this.verifier.verify(idToken);
+    } catch (e) {
+      if (e instanceof JwtExpiredError) throw new TokenExpiredError();
+      throw new TokenInvalidError();
+    }
+    const text = (v: unknown) => (typeof v === 'string' ? v : '');
+    const groups = p['cognito:groups'];
+    if (typeof p.sub !== 'string' || typeof p.iat !== 'number' || typeof p.exp !== 'number') throw new TokenInvalidError();
+    return {
+      sub: p.sub,
+      email: text(p.email).toLowerCase(),
+      givenName: text(p.given_name),
+      familyName: text(p.family_name),
+      birthSurname: text(p['custom:birth_surname']),
+      groups: Array.isArray(groups) ? groups.map(String) : [],
+      iat: p.iat,
+      exp: p.exp,
+    };
+  }
+}

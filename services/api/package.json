@@ -1,0 +1,38 @@
+{
+  "name": "family-history-api",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Site API, auth, suggestions, admin, MCP and OAuth (one Lambda), the nightly export, and the database layer they share",
+  "scripts": {
+    "dev": "tsx src/local.ts",
+    "test": "vitest run --exclude test/tree-scale.test.ts && vitest run test/tree-scale.test.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsx build.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "^3.1197.0",
+    "@aws-sdk/client-dynamodb": "^3.1197.0",
+    "@aws-sdk/client-lambda": "^3.1197.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "@aws-sdk/dsql-signer": "^3.1197.0",
+    "@aws-sdk/lib-dynamodb": "^3.1197.0",
+    "@aws-sdk/s3-request-presigner": "^3.1197.0",
+    "aws-jwt-verify": "^5.2.1",
+    "pg": "^8.23.1",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=26"
+  }
+}

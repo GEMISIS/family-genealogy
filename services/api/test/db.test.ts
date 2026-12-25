@@ -1,0 +1,323 @@
+/**
+ * The database layer on PGlite: migrations, the retry and batching rules, the record ↔ rows
+ * mapping, the import (on the invented family in sample/ and on the fixture family) and the export.
+ */
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { buildSnapshot, createTreeService, personDetail } from '../src/core/snapshot';
+import type { Person } from '../src/core/types';
+import { exportAll, EXPORT_TABLES } from '../src/db/export';
+import { convertLegacyBody } from '../src/core/blocks';
+import { importWorkspace, readWorkspace } from '../src/db/importer';
+import { forDialect, migrate, readMigrations, splitStatements } from '../src/db/migrate';
+import { planPeople } from '../src/db/people-writer';
+import { PgliteDb } from '../src/db/pglite';
+import { assemblePeople, hashOf, livedPlaces, partnershipRow, personRows, placeIdOf, placeName, splitName, yearIn } from '../src/db/records';
+import { Plan, PlanTooLargeError } from '../src/db/sync';
+import { loadPeopleFull, treeVersion } from '../src/db/tree-store';
+import { TX_ATTEMPTS, backoffMs, isRetryable, withRetry } from '../src/db/types';
+import { fixtureActions, fixtureCopies, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, seededDatabase } from './fixtures';
+
+const ACTOR = { accountId: null, kind: 'script' as const, label: 'test' };
+const count = async (db: PgliteDb, table: string) => Number((await db.query<{ n: number }>(`SELECT count(*) AS n FROM fh.${table}`))[0].n);
+const full = () => ({ ...fixtureRaw(), service: fixtureService(), visit: fixtureVisit(), copies: fixtureCopies(), actions: fixtureActions(), walls: fixtureWalls() });
+
+describe('migrations', () => {
+  it('are plain SQL that both dialects take: ASYNC indexes for DSQL, the same statements without the word for PostgreSQL', () => {
+    const migrations = readMigrations();
+    expect(migrations.map((m) => m.version)).toEqual([...migrations.map((m) => m.version)].sort());
+    const all = migrations.flatMap((m) => m.statements);
+    // DSQL: every secondary index is built in the background, nothing it refuses is used
+    for (const s of all) {
+      if (/\bCREATE\s+(UNIQUE\s+)?INDEX\b/i.test(s)) expect(s, s).toMatch(/\bINDEX ASYNC IF NOT EXISTS\b/);
+      expect(s, s).not.toMatch(/\b(TRUNCATE|TEMP|TEMPORARY|SERIAL|CREATE EXTENSION|ON CONFLICT)\b/i);
+    }
+    expect(forDialect('CREATE INDEX ASYNC IF NOT EXISTS a ON fh.t (x)', 'postgres')).toBe('CREATE INDEX IF NOT EXISTS a ON fh.t (x)');
+    expect(forDialect('CREATE UNIQUE INDEX ASYNC IF NOT EXISTS a ON fh.t (x)', 'postgres')).toBe('CREATE UNIQUE INDEX IF NOT EXISTS a ON fh.t (x)');
+    expect(forDialect('CREATE INDEX ASYNC IF NOT EXISTS a ON fh.t (x)', 'dsql')).toContain('INDEX ASYNC');
+    // one statement per transaction on DSQL: the files split cleanly at each semicolon
+    expect(splitStatements('-- a comment\nCREATE TABLE a (\n  id text\n);\n\nCREATE TABLE b (id text);\n')).toEqual(['CREATE TABLE a (\n  id text\n)', 'CREATE TABLE b (id text)']);
+    expect(() => splitStatements('CREATE TABLE a (id text)')).toThrow();
+  });
+
+  it('every table has created_at and updated_at, and the tables of the approved design are all there', async () => {
+    const db = new PgliteDb();
+    await migrate(db);
+    const tables = (await db.query<{ table_name: string }>("SELECT table_name FROM information_schema.tables WHERE table_schema = 'fh' ORDER BY table_name")).map((r) => r.table_name);
+    for (const t of ['person', 'parent_link', 'partnership', 'event', 'place', 'source', 'source_file', 'citation', 'media', 'media_person', 'branch', 'story', 'story_person', 'account', 'invite', 'suggestion', 'attachment', 'change_log', 'document', 'schema_migration', 'tree_version']) expect(tables, t).toContain(t);
+    expect(tables.sort()).toEqual(EXPORT_TABLES.map((t) => t.table).sort());
+    for (const t of tables) {
+      const cols = (await db.query<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_schema = 'fh' AND table_name = $1", [t])).map((r) => r.column_name);
+      expect(cols, t).toContain('created_at');
+      expect(cols, t).toContain('updated_at');
+    }
+    // hiding is a mark beside the row wherever something can be hidden
+    for (const t of ['person', 'media', 'source_file', 'attachment', 'suggestion', 'event', 'source', 'story']) {
+      const cols = (await db.query<{ column_name: string }>("SELECT column_name FROM information_schema.columns WHERE table_schema = 'fh' AND table_name = $1", [t])).map((r) => r.column_name);
+      expect(cols, t).toEqual(expect.arrayContaining(['hidden_at', 'hidden_by']));
+    }
+    await db.close();
+  });
+
+  it('run once: a second run applies nothing, and a changed file is reported, not re-applied', async () => {
+    const db = new PgliteDb();
+    const first = await migrate(db);
+    expect(first.applied.length).toBe(readMigrations().length);
+    const second = await migrate(db);
+    expect(second.applied).toEqual([]);
+    expect(second.skipped.length).toBe(first.applied.length);
+    await db.execute("UPDATE fh.schema_migration SET checksum = 'changed' WHERE version = '001'");
+    const lines: string[] = [];
+    expect((await migrate(db, { log: (l) => lines.push(l) })).applied).toEqual([]);
+    expect(lines.join('\n')).toContain('has changed since it was applied');
+    expect((await migrate(new PgliteDb(), { dryRun: true })).applied.length).toBe(first.applied.length);
+    await db.close();
+  });
+
+  it('enforce the rules of the design: an account needs a person and a person has one account; a citation is for exactly one thing', async () => {
+    const db = seededDatabase(fixtureRaw());
+    const acct = (id: string, person: string | null) => db.execute("INSERT INTO fh.account (id, person_id, email) VALUES ($1, $2, 'a@family.test')", [id, person]);
+    await expect(acct('a1', null)).rejects.toThrow();
+    await expect(acct('a1', 'nobody')).rejects.toThrow();
+    await acct('a1', 'bea');
+    await expect(acct('a2', 'bea')).rejects.toThrow();
+    const cite = (cols: string, vals: string) => db.execute(`INSERT INTO fh.citation (id, source_id, ${cols}) VALUES ('c-test', 's1', ${vals})`);
+    await expect(db.execute("INSERT INTO fh.citation (id, source_id) VALUES ('c-test', 's1')")).rejects.toThrow();
+    await expect(cite('person_id, event_id', "'gus', 'gus:t0'")).rejects.toThrow();
+    await expect(cite('child_id', "'gus'")).rejects.toThrow();
+    await expect(cite('child_id, parent_id', "'gus', 'nil'")).rejects.toThrow(); // no such link
+    await cite('child_id, parent_id', "'gus', 'ned'");
+    // the API's own role exists, with no right to the migration record
+    expect((await db.query("SELECT 1 FROM pg_roles WHERE rolname IN ('fh_api', 'fh_export')")).length).toBe(2);
+    expect((await db.query<{ ok: boolean }>("SELECT has_table_privilege('fh_api', 'fh.person', 'INSERT') AS ok"))[0].ok).toBe(true);
+    expect((await db.query<{ ok: boolean }>("SELECT has_table_privilege('fh_api', 'fh.schema_migration', 'INSERT') AS ok"))[0].ok).toBe(false);
+    expect((await db.query<{ ok: boolean }>("SELECT has_table_privilege('fh_export', 'fh.person', 'INSERT') AS ok"))[0].ok).toBe(false);
+    expect((await db.query<{ ok: boolean }>("SELECT has_table_privilege('fh_export', 'fh.person', 'SELECT') AS ok"))[0].ok).toBe(true);
+  });
+});
+
+describe('transactions', () => {
+  it('are retried on a serialization failure (40001) with backoff, and give up after a few attempts', async () => {
+    const conflict = Object.assign(new Error('change conflicts with another transaction (OC000)'), { code: '40001' });
+    expect(isRetryable(conflict)).toBe(true);
+    expect(isRetryable(Object.assign(new Error('unique'), { code: '23505' }))).toBe(false);
+    let calls = 0;
+    const retried: number[] = [];
+    const out = await withRetry(async () => {
+      if (++calls < 3) throw conflict;
+      return 'done';
+    }, (n) => retried.push(n));
+    expect(out).toBe('done');
+    expect(retried).toEqual([1, 2]);
+    calls = 0;
+    await expect(withRetry(async () => { calls++; throw conflict; })).rejects.toBe(conflict);
+    expect(calls).toBe(TX_ATTEMPTS);
+    // anything else is not retried
+    calls = 0;
+    await expect(withRetry(async () => { calls++; throw new Error('boom'); })).rejects.toThrow('boom');
+    expect(calls).toBe(1);
+    for (let attempt = 0; attempt < 10; attempt++) expect(backoffMs(attempt, () => 0.999)).toBeLessThanOrEqual(1000);
+    expect(backoffMs(0, () => 0.5)).toBeLessThan(backoffMs(4, () => 0.5));
+  });
+
+  it('roll back as a whole, and a retried transaction leaves one result', async () => {
+    const db = seededDatabase(fixtureRaw());
+    const before = await count(db, 'person');
+    await expect(db.tx(async (q) => {
+      await q.execute("DELETE FROM fh.citation WHERE person_id = 'gus'");
+      throw new Error('stop');
+    })).rejects.toThrow('stop');
+    expect(await count(db, 'person')).toBe(before);
+    expect((await db.query("SELECT 1 FROM fh.citation WHERE person_id = 'gus'")).length).toBeGreaterThan(0);
+    let attempt = 0;
+    const v0 = await treeVersion(db);
+    await db.tx(async (q) => {
+      await q.execute('UPDATE fh.tree_version SET version = version + 1 WHERE id = 1');
+      if (++attempt === 1) throw Object.assign(new Error('conflict'), { code: '40001' });
+    });
+    expect(attempt).toBe(2);
+    expect(await treeVersion(db)).toBe(v0 + 1);
+  });
+
+  it('a plan is cut into transactions under the row limit, in an order that keeps the foreign keys whole; a site change must fit in one', async () => {
+    const db = new PgliteDb();
+    await migrate(db);
+    const plan = new Plan();
+    const spec = { table: 'fh.place', key: ['id'], columns: ['id', 'name', 'normalised_name', 'kind', 'country', 'region', 'latitude', 'longitude', 'names_then', 'parent_place_id'] };
+    for (let i = 0; i < 950; i++) plan.insert(spec, { id: `pl-${i}`, name: `Place ${i}`, normalised_name: `place ${i}`, kind: null, country: null, region: null, latitude: null, longitude: null, names_then: null, parent_place_id: null });
+    await expect(plan.apply(db, { actor: ACTOR, nowMs: Date.now(), atomic: true, maxRows: 300 })).rejects.toBeInstanceOf(PlanTooLargeError);
+    expect(await count(db, 'place')).toBe(0);
+    const v0 = await treeVersion(db);
+    const done = await plan.apply(db, { actor: ACTOR, nowMs: Date.now(), maxRows: 300 });
+    expect(done).toEqual({ transactions: 5, rows: 950 });
+    expect(await count(db, 'place')).toBe(950);
+    // each transaction moved the tree version with it
+    expect(await treeVersion(db)).toBe(v0 + 5);
+    await db.close();
+  });
+});
+
+describe('records and rows', () => {
+  it('reads years, names and places without inventing anything', () => {
+    expect([yearIn('c. 1435'), yearIn('3 May 1950'), yearIn('about 12 June'), yearIn('99'), yearIn(undefined)]).toEqual([1435, 1950, null, null, null]);
+    expect(splitName('Nora "Nell" (Quill) Sedge')).toEqual({ given: 'Nora', surname: 'Sedge' });
+    expect(splitName('Abel Rowan Jr.')).toEqual({ given: 'Abel Jr.', surname: 'Rowan' });
+    expect(placeName('Mill Lane Burial Ground, Harwell (probable — service there)')).toBe('Mill Lane Burial Ground, Harwell');
+    expect(placeIdOf(placeName('Saint-Étienne, France'))).toBe(placeIdOf('saint etienne  france'));
+    expect(placeIdOf('')).toBeNull();
+    expect(livedPlaces('Millbrook, Ohio → Harwell, Ohio; Tarrow')).toEqual(['Millbrook, Ohio', 'Harwell, Ohio', 'Tarrow']);
+    const parts = personRows({ id: 'x', name: 'X Y', parents: [], spouses: [], src: [], born: { d: '1900', p: 'Leeds, England', cc: 'GB', rg: 'ENG' }, died: { d: '1970', p: 'York' }, lived: 'Leeds → York' });
+    expect([...parts.places]).toEqual([['Leeds, England', { country: 'GB', region: 'ENG' }], ['York', { country: null, region: null }], ['Leeds', { country: null, region: null }]]);
+    expect(parts.events.map((e) => [e.kind, e.origin, e.place_text])).toEqual([['residence', 'lived', 'Leeds'], ['residence', 'lived', 'York']]);
+  });
+
+  it('a record taken apart and put back together is the same record, for every person of the fixture family', () => {
+    const people = fixtureRaw().people;
+    const parts = people.map((p) => personRows(p));
+    const sides = new Map(parts.flatMap((x) => x.spouses).map((s) => [`${s.personId}>${s.otherId}`, s]));
+    const partnerships = new Map<string, ReturnType<typeof partnershipRow>>();
+    for (const s of sides.values()) {
+      const row = partnershipRow(s, sides.get(`${s.otherId}>${s.personId}`));
+      partnerships.set(row.id, row);
+    }
+    const cites = parts.flatMap((x) => x.citations);
+    const back = assemblePeople(
+      {
+        people: parts.map((x) => x.person),
+        links: parts.flatMap((x) => x.links),
+        partnerships: [...partnerships.values()],
+        personCitations: cites.filter((c) => c.person_id).map((c) => ({ person_id: c.person_id as string, number: Number(c.source_id.slice(1)) })),
+        events: parts.flatMap((x) => x.events),
+        eventCitations: cites.filter((c) => c.event_id).map((c) => ({ event_id: c.event_id as string, number: Number(c.source_id.slice(1)) })),
+        names: parts.flatMap((x) => x.names),
+      },
+      { heavy: true },
+    );
+    const strip = ({ media: _m, photo: _p, ...rest }: Person) => rest;
+    for (let i = 0; i < people.length; i++) {
+      const want = strip(people[i]);
+      // a marriage is one row: someone married to a person who does not name them back is still their spouse
+      if (people[i].id === 'rex' || people[i].id === 'val' || people[i].id === 'abe') continue;
+      expect(strip(back[i]), people[i].id).toEqual({ ...want, gen: want.gen ?? null });
+    }
+  });
+});
+
+describe('import', () => {
+  it('the fixture family comes back out of SQL as it went in, profile by profile', async () => {
+    const raw = full();
+    const db = seededDatabase(raw);
+    const fromJson = buildSnapshot(raw, [], 'json');
+    const tree = createTreeService({ db, now: Date.now });
+    const fromSql = await tree.get();
+    for (const p of fromJson.index.people) {
+      // (see above: spouses are two-way in the database)
+      if (['rex', 'val', 'abe', 'ivy'].includes(p.id)) continue;
+      expect(await tree.person(p.id), p.id).toEqual(personDetail(fromJson, p.id));
+    }
+    expect(fromSql.sources).toEqual(fromJson.sources);
+    expect(fromSql.media).toEqual(fromJson.media);
+    expect(fromSql.service).toEqual(fromJson.service);
+    expect(fromSql.visit).toEqual(fromJson.visit);
+    expect(fromSql.actions).toEqual(fromJson.actions);
+    expect(fromSql.walls).toEqual(fromJson.walls);
+    expect([...fromSql.copies]).toEqual([...fromJson.copies]);
+    // chapters come back in the common format: the build's blocks converted, nothing else changed
+    for (const s of fromJson.stories) expect(await tree.story(s.slug)).toEqual({ ...s, body: convertLegacyBody(s.body) });
+    // places: one row per normalised name, a country only where the record gave one, never a coordinate
+    expect(Number((await db.query<{ n: number }>('SELECT count(*) AS n FROM fh.place WHERE latitude IS NOT NULL OR longitude IS NOT NULL'))[0].n)).toBe(0);
+    expect((await db.query<{ n: number }>('SELECT count(*) AS n FROM (SELECT normalised_name FROM fh.place GROUP BY normalised_name HAVING count(*) > 1) d'))[0].n).toBe(0);
+    expect((await db.query<{ country: string }>("SELECT country FROM fh.place WHERE name = 'Leeds, England'"))[0].country).toBe('GB');
+  });
+
+  it('is idempotent on the invented family in sample/: a second run changes nothing', async () => {
+    const dir = join(import.meta.dirname, '..', '..', '..', 'sample');
+    if (!existsSync(join(dir, 'site', 'data', 'people.json'))) return; // the sample is built by tools/build.ts (CI does it before the tests)
+    const ws = readWorkspace(dir);
+    const db = new PgliteDb();
+    await migrate(db);
+    const first = await importWorkspace(db, ws, { nowMs: Date.now() });
+    expect(first.people).toMatchObject({ created: ws.people.length, updated: 0, unchanged: 0 });
+    expect(first.sources.created).toBe(ws.sources.length);
+    expect(first.applied!.rows).toBeGreaterThan(ws.people.length);
+    const tables = ['person', 'parent_link', 'partnership', 'event', 'citation', 'place', 'source', 'source_file', 'media', 'media_person', 'story', 'story_person', 'branch', 'document', 'change_log'];
+    const before = Object.fromEntries(await Promise.all(tables.map(async (t) => [t, await count(db, t)])));
+    const version = await treeVersion(db);
+    const stamps = await db.query('SELECT id, updated_at FROM fh.person ORDER BY id');
+    expect(before.person).toBe(ws.people.length);
+    expect(before.change_log).toBeGreaterThanOrEqual(ws.people.length + ws.sources.length);
+
+    const second = await importWorkspace(db, ws, { nowMs: Date.now() + 60_000 });
+    expect(second.applied).toBeNull();
+    expect(second.tables).toEqual({});
+    expect(second.people).toMatchObject({ created: 0, updated: 0, unchanged: ws.people.length });
+    expect(Object.fromEntries(await Promise.all(tables.map(async (t) => [t, await count(db, t)])))).toEqual(before);
+    expect(await treeVersion(db)).toBe(version);
+    expect(await db.query('SELECT id, updated_at FROM fh.person ORDER BY id')).toEqual(stamps);
+    await db.close();
+  });
+
+  it('a changed record is updated in place and logged as an import; an unchanged one keeps what an admin did to it', async () => {
+    const raw = fixtureRaw();
+    const db = seededDatabase(raw);
+    const logBefore = await count(db, 'change_log');
+    // an administrator grades one link and gives a place its coordinates
+    await db.execute("UPDATE fh.parent_link SET grade = 'probable', evidence = 'Baptism register' WHERE child_id = 'gus' AND parent_id = 'ned'");
+    await db.execute("UPDATE fh.place SET latitude = 53.8, longitude = -1.55 WHERE name = 'Leeds, England'");
+    const changed = { ...raw, people: raw.people.map((p) => (p.id === 'nil' ? { ...p, name: 'Nil Stonewall', src: [1], timeline: [{ d: '1920', t: 'Apprenticed', s: [2] }] } : p)) };
+    const report = await importWorkspace(db, changed, { nowMs: Date.now() });
+    expect(report.people).toMatchObject({ created: 0, updated: 1 });
+    expect(report.tables['fh.person']).toEqual({ insert: 0, update: 1, delete: 0 });
+    const entries = await db.query<{ action: string; actor: string; before: Person; after: Person }>("SELECT action, actor, before, after FROM fh.change_log WHERE table_name = 'person' AND row_id = 'nil' ORDER BY id DESC");
+    expect(entries.length).toBe(2);
+    expect(entries[0]).toMatchObject({ action: 'import', actor: 'import' });
+    expect(entries[0].before.name).toBe('Nil Stone');
+    expect(entries[0].after.name).toBe('Nil Stonewall');
+    expect(await count(db, 'change_log')).toBe(logBefore + 1);
+    const { people } = await loadPeopleFull(db, ['nil', 'gus']);
+    expect(people.get('nil')).toMatchObject({ name: 'Nil Stonewall', src: [1], timeline: [{ d: '1920', t: 'Apprenticed', s: [2] }] });
+    // untouched by the import, the admin's work stands
+    expect((await db.query("SELECT grade, evidence FROM fh.parent_link WHERE child_id = 'gus' AND parent_id = 'ned'"))[0]).toEqual({ grade: 'probable', evidence: 'Baptism register' });
+    expect(Number((await db.query<{ latitude: number }>("SELECT latitude FROM fh.place WHERE name = 'Leeds, England'"))[0].latitude)).toBe(53.8);
+    // and going back to the first build is one more logged update
+    const back = await importWorkspace(db, raw, { nowMs: Date.now() });
+    expect(back.people.updated).toBe(1);
+    expect((await loadPeopleFull(db, ['nil'])).people.get('nil')!.timeline).toBeUndefined();
+    expect(await count(db, 'event')).toBe(await count(seededDatabase(raw), 'event'));
+  });
+
+  it('writing a record plans only what differs', async () => {
+    const db = seededDatabase(fixtureRaw());
+    const gus = (await loadPeopleFull(db, ['gus'])).people.get('gus') as Person;
+    const same = new Plan();
+    expect((await planPeople(db, same, [gus])).unchanged).toEqual(['gus']);
+    expect(same.isEmpty).toBe(true);
+    const plan = new Plan();
+    await planPeople(db, plan, [{ ...gus, spouses: [], src: [2] }]);
+    expect(plan.summary()).toEqual({ 'fh.person': { insert: 0, update: 1, delete: 0 }, 'fh.partnership': { insert: 0, update: 0, delete: 1 }, 'fh.citation': { insert: 0, update: 1, delete: 1 } });
+    expect(hashOf({ b: 1, a: [2, { d: 1, c: 2 }] })).toBe(hashOf({ a: [2, { c: 2, d: 1 }], b: 1 }));
+  });
+});
+
+describe('export', () => {
+  it('writes every table as newline-delimited JSON under exports/<date>/, with a manifest written last', async () => {
+    const db = seededDatabase(full());
+    const objects = new Map<string, { body: string; type: string }>();
+    const order: string[] = [];
+    const result = await exportAll(db, async (key, body, type) => {
+      objects.set(key, { body, type });
+      order.push(key);
+    }, { prefix: 'exports/', date: '2026-06-01', startedAt: '2026-06-01T08:15:00.000Z' });
+    expect(result.prefix).toBe('exports/2026-06-01/');
+    expect([...objects.keys()].sort()).toEqual([...EXPORT_TABLES.map((t) => `exports/2026-06-01/${t.table}.ndjson`), 'exports/2026-06-01/manifest.json'].sort());
+    expect(order[order.length - 1]).toBe('exports/2026-06-01/manifest.json');
+    const people = objects.get('exports/2026-06-01/person.ndjson')!.body.trimEnd().split('\n').map((l) => JSON.parse(l) as { id: string; display_name: string });
+    expect(people.length).toBe(fixtureRaw().people.length);
+    expect(people.find((p) => p.id === 'gus')!.display_name).toBe('Gus Alder');
+    const manifest = JSON.parse(objects.get('exports/2026-06-01/manifest.json')!.body) as { tables: Record<string, number> };
+    for (const t of EXPORT_TABLES) expect(manifest.tables[t.table], t.table).toBe(await count(db, t.table));
+    expect(manifest.tables.person).toBe(people.length);
+    await expect(exportAll(db, async () => undefined, { prefix: 'exports/', date: '../x', startedAt: '' })).rejects.toThrow();
+  });
+});

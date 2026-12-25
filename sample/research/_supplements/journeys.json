@@ -1,0 +1,95 @@
+{
+  "branch": "_supplements",
+  "summary": "Journeys of the sample family: an ocean crossing on a named ship, the onward journey inland, a move across the country, and an emigration nobody has dated yet.",
+  "sources": [
+    {
+      "key": "J1",
+      "title": "Passenger list of the SS Halden, April 1923",
+      "url": "https://example.org/sample/passenger-list-1923",
+      "kind": "immigration",
+      "says": "Tobias Linden, 38, joiner, with his wife Lotte and the children Wilma and Otto, bound for Dunmere, Wisconsin.",
+      "checked": "opened"
+    },
+    {
+      "key": "J2",
+      "title": "Letter of Edith Thorne to her sister, spring 1938",
+      "url": "https://example.org/sample/letter-1938",
+      "kind": "family papers",
+      "says": "She took the train north to Millbrook and found work at the mill office.",
+      "checked": "opened"
+    }
+  ],
+  "journeys": [
+    {
+      "id": "linden-crossing-1923",
+      "title": "The Linden family crosses the Atlantic",
+      "kind": "emigration",
+      "from": { "place": "Bremerhaven, Germany", "cc": "DE" },
+      "to": { "place": "Castle Point, New York", "cc": "US", "rg": "NY" },
+      "stops": [{ "place": "Cherbourg, France", "date": "14 Apr 1923", "note": "Took on passengers and mail." }],
+      "depart": "12 Apr 1923",
+      "arrive": "23 Apr 1923",
+      "means": "ship",
+      "vessel": "SS Halden",
+      "route": "From Bremerhaven down the Channel to Cherbourg, then eleven days across.",
+      "summary": "Tobias Linden took his wife and two children from Hessen to the port and sailed third class. The list gives his trade as joiner and their destination as Dunmere, Wisconsin.",
+      "grade": "confirmed",
+      "evidence": "All four names, ages and the village of origin on the passenger list agree with the parish family book.",
+      "people": [
+        { "id": "tobias-linden", "role": "head of party", "age": "38", "note": "Joiner." },
+        { "id": "lotte-weiss", "role": "traveller", "age": "35" },
+        { "id": "wilma-linden", "role": "traveller", "age": "13" },
+        { "id": "otto-linden", "role": "traveller", "age": "11" }
+      ],
+      "src": ["J1", 13],
+      "places_to_visit": ["v3"]
+    },
+    {
+      "id": "linden-to-dunmere-1923",
+      "title": "The Lindens go on to Wisconsin",
+      "kind": "migration",
+      "from": { "place": "Castle Point, New York", "cc": "US", "rg": "NY" },
+      "to": "Dunmere, Wisconsin",
+      "depart": "Apr 1923",
+      "arrive": "May 1923",
+      "means": "rail",
+      "summary": "From the landing station the family went west by train to relatives in Dunmere.",
+      "grade": "probable",
+      "evidence": "The passenger list names Dunmere as their destination; nothing records the journey itself.",
+      "people": [
+        { "id": "tobias-linden", "role": "head of party" },
+        { "id": "lotte-weiss" },
+        { "id": "wilma-linden" },
+        { "id": "otto-linden" }
+      ],
+      "src": ["J1"]
+    },
+    {
+      "id": "edith-thorne-to-millbrook",
+      "title": "Edith Thorne moves north to Millbrook",
+      "kind": "relocation",
+      "from": "Corbin, Kentucky",
+      "to": "Millbrook, Ohio",
+      "depart": "1938",
+      "means": "rail",
+      "summary": "At twenty she left Corbin for a job in the mill office, and stayed.",
+      "grade": "confirmed",
+      "evidence": "Her own letter, and her marriage in Millbrook the year after.",
+      "people": [{ "id": "edith-thorne", "age": "20" }],
+      "src": ["J2"],
+      "stories": ["the-mill-town"]
+    },
+    {
+      "id": "agnes-doyle-from-cork",
+      "title": "Agnes Doyle comes over from County Cork",
+      "kind": "emigration",
+      "from": "County Cork, Ireland",
+      "to": "Tarrow, Vermont",
+      "means": "unknown",
+      "summary": "Born in County Cork and married in Tarrow: when she crossed, and on what ship, is not known.",
+      "grade": "lead",
+      "evidence": "Only the two ends are on record. No passenger list has been found.",
+      "people": [{ "id": "agnes-doyle" }]
+    }
+  ]
+}

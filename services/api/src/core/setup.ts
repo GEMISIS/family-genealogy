@@ -1,0 +1,422 @@
+/**
+ * The first-sign-in setup, and "Is this you?".
+ *
+ * Every account goes through a short setup the first time it signs in: confirm-identity → details →
+ * picture → life → done (`fh.account.setup_state`; a skipped step is recorded as skipped, not done,
+ * and the setup can be left and picked up again). Until identity is settled the account gets no
+ * family data: the router lets it reach its own account and these routes, nothing else.
+ *
+ * Settling identity:
+ *  (a) An account that arrives tied to a person (an invite, `custom:person_id`, an admin's link) is
+ *      shown that person's name, birth year and parents' names, and asked. Yes settles it. No
+ *      removes the link and tells the administrators; the member goes on as unlinked.
+ *  (b) An unlinked account types its own name and birth date. The server looks for people whose
+ *      name is the same or close AND whose birth year is the same, and shows at most three, each
+ *      as name, birth year and parents' names only. It is never a list to browse: both a name and a
+ *      year are needed, attempts are limited per account per day, and each is logged. Saying yes
+ *      links the account as `self-confirmed`: the member can use the site at once, administrators
+ *      are told and can confirm or undo it, and the member's branch opens for others' research
+ *      only once an administrator has confirmed the link. A person who already has an account
+ *      cannot be claimed, and the answer does not say whose account it is.
+ *  (c) Nobody matches: the member says who they are and how they are related, which becomes a
+ *      request for the administrators (approve: a person row is made and linked; decline: with a
+ *      note). The member waits, still without family data.
+ */
+import { randomBytes } from 'node:crypto';
+import type { DocStore } from '../db/documents';
+import { yearIn } from '../db/records';
+import type { Db, Row } from '../db/types';
+import { isDuplicate } from '../db/types';
+import type { KV } from '../ports';
+import type { AdminService } from './admin';
+import { writeAudit } from './audit';
+import type { ProfileService, SetupState } from './profile';
+import { SETUP_STATES, identitySettled, iso } from './profile';
+import { allowToday } from './rate';
+import type { Snapshot, TreeService } from './snapshot';
+import { fold, squash } from './tree';
+import type { SessionUser } from './types';
+import { asText, isId, isPlainObject } from './validate';
+
+export class SetupError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SetupError';
+  }
+}
+
+const refuse = (status: number, code: string, message: string): never => {
+  throw new SetupError(status, code, message);
+};
+
+/** All that is shown of a person before identity is settled. */
+export interface PersonCard {
+  name: string;
+  birthYear: number | null;
+  parents: string[];
+}
+
+export interface Candidate extends PersonCard {
+  /** An opaque handle for `claim`, good for a quarter of an hour and for this account only. Never a person id. */
+  ref: string;
+}
+
+export interface IdentityRequestView {
+  id: string;
+  status: 'pending' | 'approved' | 'declined';
+  note: string;
+  created: string;
+  decidedAt: string | null;
+  /** What the member sent, as they typed it (shown back to them only). */
+  details?: Record<string, unknown>;
+}
+
+export interface SetupStatus {
+  state: SetupState;
+  /** Steps in order, each `todo`, `current`, `done` or `skipped`. */
+  steps: { id: SetupState; status: 'todo' | 'current' | 'done' | 'skipped' }[];
+  /** Whether the account may see the family record yet. */
+  settled: boolean;
+  /**
+   * What the first step shows: `confirm` (is this person you?), `find` (tell us who you are),
+   * `waiting` (a request is with the administrators), `settled`.
+   */
+  identity: { mode: 'confirm' | 'find' | 'waiting' | 'settled'; person?: PersonCard; request?: IdentityRequestView; lastRequest?: IdentityRequestView };
+  /** How a member's own entries are published: see `selfContributions` in the site's settings. */
+  selfContributions: 'approve-first' | 'publish-then-review';
+}
+
+export interface AdminNotice {
+  id: string;
+  at: string;
+  /** identity-declined | identity-self-confirmed | identity-request | contribution */
+  type: string;
+  accountId: string;
+  /** A person id where one is involved; never anything the member typed. */
+  personId?: string;
+  refId?: string;
+}
+
+export interface SetupService {
+  status(user: SessionUser): Promise<SetupStatus>;
+  /** (a) `yes`: identity is settled. `no`: the link is removed and administrators are told. */
+  confirmIdentity(user: SessionUser, body: unknown): Promise<SetupStatus>;
+  /** (b) Candidates for an unlinked account: at most three, name, birth year and parents' names only. */
+  findMe(user: SessionUser, body: unknown): Promise<{ candidates: Candidate[]; attemptsLeft: number }>;
+  /** (b) "Yes, this is me": links the account as self-confirmed and settles identity. */
+  claim(user: SessionUser, body: unknown): Promise<SetupStatus>;
+  /** (c) Nobody matched: a request for the administrators. */
+  requestPerson(user: SessionUser, body: unknown): Promise<SetupStatus>;
+  /** Moves past a step after identity: `{step, action: "done" | "skip"}`. */
+  step(user: SessionUser, body: unknown): Promise<SetupStatus>;
+  // administrators
+  identityQueue(): Promise<{ selfConfirmed: Record<string, unknown>[]; requests: Record<string, unknown>[] }>;
+  decideRequest(admin: SessionUser, id: string, body: unknown): Promise<Record<string, unknown>>;
+  notices(): Promise<AdminNotice[]>;
+  dismissNotice(id: string): Promise<void>;
+  /** Tells the administrators something happened (shown on their pages; nothing is emailed). */
+  notify(notice: Omit<AdminNotice, 'id' | 'at'>): Promise<void>;
+  /** Removes the notices about something that has been decided (by its request or contribution id). */
+  resolved(refId: string): Promise<void>;
+}
+
+export const FIND_ATTEMPTS_PER_DAY = 6;
+export const MAX_CANDIDATES = 3;
+const CANDIDATE_TTL_SECONDS = 900;
+
+/** Edit distance of at most one (a typo, a missing letter), for names of four letters or more. */
+function near(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 4 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  const rest = (x: string, y: string) => x.slice(i + 1) === y.slice(i + 1);
+  return a.length === b.length ? rest(a, b) : a.length > b.length ? a.slice(i + 1) === b.slice(i) : b.slice(i + 1) === a.slice(i);
+}
+
+const words = (s: string): string[] => squash(fold(s)).split(' ').filter((w) => w.length > 1);
+
+/** How well a typed name fits a person: 0 no match; higher is closer. The first name and a surname must both fit. */
+export function nameScore(typed: { name: string; birthSurname?: string }, person: { name: string; aka?: string[] }): number {
+  const given = words(typed.name);
+  if (given.length < 2) return 0;
+  const first = given[0];
+  const surnames = [given[given.length - 1], ...words(typed.birthSurname ?? '').slice(-1)];
+  const theirs = [person.name, ...(person.aka ?? [])].map(words).filter((w) => w.length > 0);
+  let best = 0;
+  for (const w of theirs) {
+    const firstFits = w.some((x) => x === first) ? 2 : w.some((x) => near(x, first) || (first.length >= 3 && (x.startsWith(first) || first.startsWith(x)) && x.length >= 3)) ? 1 : 0;
+    if (!firstFits) continue;
+    // the surname may be on another of the person's names (a married name here, a birth name there)
+    const all = theirs.flat();
+    const surnameFits = surnames.some((s) => all.includes(s)) ? 2 : surnames.some((s) => all.some((x) => near(x, s))) ? 1 : 0;
+    if (!surnameFits) continue;
+    best = Math.max(best, firstFits + surnameFits + (given.every((g) => w.includes(g)) ? 1 : 0));
+  }
+  return best;
+}
+
+export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree: TreeService; profiles: ProfileService; admin: AdminService; mode: 'approve-first' | 'publish-then-review'; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void; forgetUser(sub: string): void }): SetupService {
+  const { db, kv, docs, tree, profiles, now } = deps;
+  const nowIso = () => new Date(now()).toISOString();
+
+  function card(snap: Snapshot, personId: string): PersonCard | null {
+    const i = snap.index.pos.get(personId);
+    if (i === undefined) return null;
+    const p = snap.index.people[i];
+    return { name: p.name, birthYear: yearIn(p.born?.d) ?? null, parents: snap.index.parents[i].map((j) => snap.index.people[j].name) };
+  }
+
+  const requestView = (r: Row): IdentityRequestView => ({ id: String(r.id), status: r.status as IdentityRequestView['status'], note: typeof r.note === 'string' ? r.note : '', created: iso(r.created_at as Date) ?? '', decidedAt: iso(r.decided_at as Date | null) });
+
+  async function notify(notice: Omit<AdminNotice, 'id' | 'at'>): Promise<void> {
+    const at = nowIso();
+    const id = `${now().toString(36).padStart(9, '0')}${randomBytes(4).toString('hex')}`;
+    await docs.put('admin-notice', id, { ...notice, id, at });
+  }
+
+  async function resolved(refId: string): Promise<void> {
+    for (const d of await docs.list<AdminNotice>('admin-notice', { limit: 500 })) if (d.body.refId === refId) await docs.remove('admin-notice', d.body.id);
+  }
+
+  async function status(user: SessionUser): Promise<SetupStatus> {
+    const profile = await profiles.get(user.sub, { fresh: true });
+    const settled = identitySettled(profile);
+    const state: SetupState = settled ? (profile.setupState === 'confirm-identity' ? 'details' : (profile.setupState ?? 'details')) : 'confirm-identity';
+    const skipped = new Set(profile.setupSkipped ?? []);
+    const at = SETUP_STATES.indexOf(state);
+    const steps = SETUP_STATES.filter((s) => s !== 'done').map((id, i) => ({ id, status: skipped.has(id) ? ('skipped' as const) : i < at ? ('done' as const) : i === at ? ('current' as const) : ('todo' as const) }));
+    const identity: SetupStatus['identity'] = { mode: 'settled' };
+    if (!settled) {
+      const requests = await db.query<Row>('SELECT id, status, note, details, created_at, decided_at FROM fh.identity_request WHERE account_id = $1 ORDER BY created_at DESC LIMIT 1', [user.sub]);
+      // their own request comes back with what they sent, so that any browser of theirs can show it
+      const last = requests[0] ? { ...requestView(requests[0]), ...(isPlainObject(requests[0].details) ? { details: requests[0].details } : {}) } : undefined;
+      if (typeof profile.personId === 'string' && profile.personId) {
+        const person = card(await tree.get(), profile.personId);
+        identity.mode = 'confirm';
+        // a person the member cannot be shown (hidden since) is not put to them: an administrator sorts it out
+        if (person) identity.person = person;
+        else identity.mode = 'waiting';
+      } else if (last?.status === 'pending') {
+        identity.mode = 'waiting';
+        identity.request = last;
+      } else {
+        identity.mode = 'find';
+        if (last) identity.lastRequest = last;
+      }
+    }
+    return { state, steps, settled, identity, selfContributions: deps.mode };
+  }
+
+  const done = async (user: SessionUser): Promise<SetupStatus> => {
+    deps.forgetUser(user.sub);
+    return status(user);
+  };
+
+  return {
+    status,
+    notify,
+
+    async confirmIdentity(user, body) {
+      const answer = isPlainObject(body) ? body.confirm : undefined;
+      if (typeof answer !== 'boolean') return refuse(400, 'invalid_input', 'Answer with {confirm: true} or {confirm: false}.');
+      const profile = await profiles.get(user.sub, { fresh: true });
+      if (identitySettled(profile)) return status(user);
+      if (typeof profile.personId !== 'string' || !profile.personId) return refuse(409, 'no_link', 'Your account is not tied to anyone yet. Tell us who you are instead.');
+      const personId = profile.personId;
+      if (answer) {
+        await db.tx(async (q) => {
+          await q.execute("UPDATE fh.account SET identity_settled_at = $2, setup_state = 'details', updated_at = $2 WHERE id = $1 AND person_id = $3", [user.sub, nowIso(), personId]);
+          await writeAudit(q, now(), user, { action: 'identity-confirmed', kind: 'account', target: user.sub, reason: '', detail: { how: 'asked' } });
+        });
+        deps.log?.('identity_confirmed', { sub: user.sub });
+      } else {
+        // "No, that is not me": the link goes, and the administrators hear of it
+        await profiles.unlink(user.sub, user.sub);
+        await writeAudit(db, now(), user, { action: 'identity-declined', kind: 'account', target: user.sub, reason: '' });
+        await notify({ type: 'identity-declined', accountId: user.sub, personId });
+        deps.log?.('identity_declined', { sub: user.sub });
+      }
+      return done(user);
+    },
+
+    async findMe(user, body) {
+      const profile = await profiles.get(user.sub, { fresh: true });
+      if (typeof profile.personId === 'string' && profile.personId) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
+      if (!isPlainObject(body)) return refuse(400, 'invalid_input', 'Give your full name and your date (or year) of birth.');
+      const name = asText(body.name, { min: 3, max: 120, noAngles: true });
+      const birthSurname = body.birthSurname === undefined || body.birthSurname === null || body.birthSurname === '' ? '' : asText(body.birthSurname, { max: 80, noAngles: true });
+      const born = asText(body.born, { min: 4, max: 40 });
+      const parentName = body.parentName === undefined || body.parentName === null || body.parentName === '' ? '' : asText(body.parentName, { max: 120, noAngles: true });
+      const year = yearIn(born);
+      // both are needed, always: a name alone, or a year alone, is a way to browse the family
+      if (name === null || birthSurname === null || parentName === null || words(name).length < 2) return refuse(400, 'invalid_input', 'Give your full name: a first name and a surname.');
+      if (year === null) return refuse(400, 'invalid_input', 'Give your date of birth, or at least the year.');
+      if (!(await allowToday(kv, user.sub, 'find-me', FIND_ATTEMPTS_PER_DAY, now()))) return refuse(429, 'too_many_attempts', 'That is enough tries for today. Ask an administrator to link your account, or try again tomorrow.');
+
+      const snap = await tree.get();
+      const idx = snap.index;
+      const parentWords = words(parentName);
+      const scored: { i: number; score: number }[] = [];
+      for (let i = 0; i < idx.people.length; i++) {
+        const p = idx.people[i];
+        // someone who could hold an account, born in that very year, whose name fits
+        if (p.died || p.minor === 1 || yearIn(p.born?.d) !== year) continue;
+        const score = nameScore({ name, birthSurname }, p);
+        if (!score) continue;
+        const parentFits = parentWords.length > 0 && idx.parents[i].some((j) => parentWords.some((w) => words(idx.people[j].name).includes(w)));
+        scored.push({ i, score: score + (parentFits ? 2 : 0) });
+      }
+      scored.sort((a, b) => b.score - a.score || a.i - b.i);
+      const top = scored.slice(0, MAX_CANDIDATES);
+      const refs: Record<string, string> = {};
+      const candidates: Candidate[] = top.map(({ i }) => {
+        const ref = randomBytes(9).toString('base64url');
+        refs[ref] = idx.people[i].id;
+        return { ref, ...(card(snap, idx.people[i].id) as PersonCard) };
+      });
+      // the handles live a quarter of an hour, for this account, and replace any earlier ones
+      await kv.put({ pk: `IDFIND#${user.sub}`, sk: 'META', type: 'identity-candidates', refs, ttl: Math.floor(now() / 1000) + CANDIDATE_TTL_SECONDS });
+      // counts only: never the name or the date that was typed
+      deps.log?.('identity_search', { sub: user.sub, candidates: candidates.length, matched: scored.length });
+      const used = await kv.get<{ pk: string; sk: string; n?: number }>(`RATE#${user.sub}`, `find-me#${nowIso().slice(0, 10)}`);
+      return { candidates, attemptsLeft: Math.max(0, FIND_ATTEMPTS_PER_DAY - Number(used?.n ?? 0)) };
+    },
+
+    async claim(user, body) {
+      const ref = isPlainObject(body) && typeof body.ref === 'string' ? body.ref : '';
+      const profile = await profiles.get(user.sub, { fresh: true });
+      if (typeof profile.personId === 'string' && profile.personId) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
+      // single use: the handles are gone once one is presented, right or wrong
+      const found = await kv.take<{ pk: string; sk: string; refs?: Record<string, string> }>(`IDFIND#${user.sub}`, 'META');
+      const personId = found?.refs && Object.prototype.hasOwnProperty.call(found.refs, ref) ? found.refs[ref] : undefined;
+      if (!personId) return refuse(400, 'invalid_choice', 'That choice has run out. Search again.');
+      const at = nowIso();
+      try {
+        await db.tx(async (q) => {
+          if ((await q.query('SELECT 1 FROM fh.account WHERE person_id = $1', [personId])).length) return refuse(409, 'person_taken', 'That person is already linked to an account. Ask an administrator.');
+          if (!(await q.query('SELECT 1 FROM fh.person WHERE id = $1 AND hidden_at IS NULL', [personId])).length) return refuse(400, 'invalid_choice', 'That choice has run out. Search again.');
+          const linked = await q.execute(
+            "UPDATE fh.account SET person_id = $2, status = 'active', link_state = 'self-confirmed', link_decided_at = NULL, link_decided_by = NULL, identity_settled_at = $3, setup_state = 'details', updated_at = $3 WHERE id = $1 AND person_id IS NULL",
+            [user.sub, personId, at],
+          );
+          if (!linked) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
+          await writeAudit(q, now(), user, { action: 'identity-self-confirmed', kind: 'account', target: user.sub, reason: '', detail: { person: personId } });
+        });
+      } catch (e) {
+        // the same person claimed by two accounts at once: the unique rule lets one through
+        if (isDuplicate(e)) return refuse(409, 'person_taken', 'That person is already linked to an account. Ask an administrator.');
+        throw e;
+      }
+      await notify({ type: 'identity-self-confirmed', accountId: user.sub, personId });
+      deps.log?.('identity_self_confirmed', { sub: user.sub, personId });
+      return done(user);
+    },
+
+    async requestPerson(user, body) {
+      const profile = await profiles.get(user.sub, { fresh: true });
+      if (typeof profile.personId === 'string' && profile.personId) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
+      if (!isPlainObject(body)) return refuse(400, 'invalid_input', 'Tell us your name, when you were born and how you are related.');
+      const field = (v: unknown, max: number, min = 0): string | null => (v === undefined || v === null || v === '' ? (min ? null : '') : asText(v, { min, max, multiline: max > 200 }));
+      const details = { name: field(body.name, 120, 3), birthSurname: field(body.birthSurname, 80), born: field(body.born, 40), parents: field(body.parents, 300), spouse: field(body.spouse, 200), relation: field(body.relation, 1000, 3) };
+      if (Object.values(details).some((v) => v === null) || /[<>]/.test(`${details.name}${details.birthSurname}`)) {
+        return refuse(400, 'invalid_input', 'Give your full name and say how you are related to the family (your parents\' or your husband\'s or wife\'s names).');
+      }
+      if ((await db.query("SELECT 1 FROM fh.identity_request WHERE account_id = $1 AND status = 'pending'", [user.sub])).length) return refuse(409, 'already_requested', 'Your request is with the administrators already.');
+      const id = `${now().toString(36).padStart(9, '0')}${randomBytes(5).toString('hex')}`;
+      await db.execute("INSERT INTO fh.identity_request (id, account_id, status, details, created_at, updated_at) VALUES ($1, $2, 'pending', $3, $4, $4)", [id, user.sub, details, nowIso()]);
+      await notify({ type: 'identity-request', accountId: user.sub, refId: id });
+      deps.log?.('identity_requested', { sub: user.sub });
+      return done(user);
+    },
+
+    async step(user, body) {
+      const step = isPlainObject(body) ? body.step : undefined;
+      const action = isPlainObject(body) ? body.action : undefined;
+      if (step !== 'details' && step !== 'picture' && step !== 'life') return refuse(400, 'invalid_input', 'step must be details, picture or life.');
+      if (action !== 'done' && action !== 'skip') return refuse(400, 'invalid_input', 'action must be done or skip.');
+      const profile = await profiles.get(user.sub, { fresh: true });
+      if (!identitySettled(profile)) return refuse(409, 'identity_required', 'Settle who you are first.');
+      const skipped = new Set(profile.setupSkipped ?? []);
+      if (action === 'skip') skipped.add(step);
+      else skipped.delete(step);
+      // the setup only moves forward; going back to add something later is the account page's job
+      const current = SETUP_STATES.indexOf(profile.setupState === 'confirm-identity' ? 'details' : (profile.setupState ?? 'details'));
+      const next = SETUP_STATES[Math.max(current, SETUP_STATES.indexOf(step) + 1)];
+      await db.execute('UPDATE fh.account SET setup_state = $2, setup_skipped = $3, updated_at = $4 WHERE id = $1', [user.sub, next, [...skipped], nowIso()]);
+      return done(user);
+    },
+
+    async identityQueue() {
+      const snap = await tree.get();
+      const self = await db.query<Row>("SELECT id, email, given_name, family_name, person_id, identity_settled_at FROM fh.account WHERE link_state = 'self-confirmed' ORDER BY identity_settled_at DESC");
+      const requests = await db.query<Row>("SELECT r.id, r.account_id, r.details, r.created_at, a.email FROM fh.identity_request r JOIN fh.account a ON a.id = r.account_id WHERE r.status = 'pending' ORDER BY r.created_at");
+      return {
+        selfConfirmed: self.map((a) => ({ sub: a.id, email: a.email, name: `${a.given_name ?? ''} ${a.family_name ?? ''}`.trim(), personId: a.person_id, personName: card(snap, String(a.person_id))?.name ?? null, since: iso(a.identity_settled_at as Date | null) })),
+        requests: requests.map((r) => ({ id: r.id, sub: r.account_id, email: r.email, details: r.details, created: iso(r.created_at as Date) })),
+      };
+    },
+
+    async decideRequest(admin, id, body) {
+      if (!isPlainObject(body) || (body.decision !== 'approve' && body.decision !== 'decline')) return refuse(400, 'invalid_input', 'decision must be "approve" or "decline".');
+      const request = isId(id) ? (await db.query<Row>('SELECT * FROM fh.identity_request WHERE id = $1', [id]))[0] : undefined;
+      if (!request) return refuse(404, 'not_found', 'No such request.');
+      if (request.status !== 'pending') return refuse(409, 'already_decided', 'That request has already been decided.');
+      const sub = String(request.account_id);
+      const at = nowIso();
+      const note = body.note === undefined || body.note === null || body.note === '' ? null : asText(body.note, { max: 1000, multiline: true });
+      if (body.decision === 'decline') {
+        const declined = await db.execute("UPDATE fh.identity_request SET status = 'declined', note = $2, decided_at = $3, decided_by = $4, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, note, at, admin.sub]);
+        if (!declined) return refuse(409, 'already_decided', 'That request has already been decided.');
+        deps.forgetUser(sub);
+        await resolved(id);
+        return { id, status: 'declined', sub };
+      }
+      // approve: link to someone already in the record, or make the person (with the parent links the admin chose)
+      let personId: string;
+      if (body.existingPersonId !== undefined) {
+        // an account belongs to someone living who is not a child, as for an invite or a link
+        if (!isId(body.existingPersonId) || !(await db.query('SELECT 1 FROM fh.person WHERE id = $1 AND hidden_at IS NULL AND is_living = true AND is_minor = false', [body.existingPersonId])).length) return refuse(400, 'invalid_person', 'Choose someone in the record who is living and not a child.');
+        personId = body.existingPersonId;
+      } else {
+        if (!isPlainObject(body.person)) return refuse(400, 'invalid_input', 'Send the person to create as {person: {name, …}}, or {existingPersonId}.');
+        const parents = Array.isArray(body.parents) ? body.parents : [];
+        // the admin service validates every field like any other new person; a member is living
+        const person = await deps.admin.createPerson(admin, { person: { ...body.person, living: 1, parents }, reason: `Identity request ${id}` }).catch((e: unknown) => {
+          const err = e as { status?: number; code?: string; message?: string };
+          return typeof err.status === 'number' ? refuse(err.status, String(err.code), String(err.message)) : Promise.reject(e);
+        });
+        personId = person.id;
+      }
+      try {
+        await db.tx(async (q) => {
+          if (!(await q.execute("UPDATE fh.identity_request SET status = 'approved', note = $2, person_id = $3, decided_at = $4, decided_by = $5, updated_at = $4 WHERE id = $1 AND status = 'pending'", [id, note, personId, at, admin.sub]))) return refuse(409, 'already_decided', 'That request has already been decided.');
+          // An administrator linked the account (to a person they found, or one they made for it). Every
+          // first link is confirmed by the member: they are asked "Is this you?" once, at their next request.
+          const linked = await q.execute("UPDATE fh.account SET person_id = $2, status = CASE WHEN status = 'unlinked' THEN 'active' ELSE status END, link_state = 'confirmed', link_decided_at = $3, link_decided_by = $4, identity_settled_at = NULL, setup_state = 'confirm-identity', updated_at = $3 WHERE id = $1", [sub, personId, at, admin.sub]);
+          if (!linked) return refuse(404, 'not_found', 'That account no longer exists.');
+          await writeAudit(q, now(), admin, { action: 'identity-request-approved', kind: 'account', target: sub, reason: '', detail: { person: personId } });
+        });
+      } catch (e) {
+        if (isDuplicate(e)) return refuse(409, 'person_taken', 'That person already has an account. One account per person.');
+        throw e;
+      }
+      deps.forgetUser(sub);
+      await resolved(id);
+      return { id, status: 'approved', sub, personId };
+    },
+
+    async notices() {
+      return (await docs.list<AdminNotice>('admin-notice', { reverse: true, limit: 200 })).map((d) => d.body);
+    },
+
+    async dismissNotice(id) {
+      await docs.remove('admin-notice', id);
+    },
+    resolved,
+  };
+}

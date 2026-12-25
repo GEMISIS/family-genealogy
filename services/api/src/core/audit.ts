@@ -1,0 +1,76 @@
+/**
+ * The audit trail of what an administrator took away or put out of sight: who, when, what kind of
+ * thing and why, and never the content itself (that is the point of removing it).
+ *
+ * Entries are rows of `fh.change_log` with `before` and `after` left empty: `row_id` is an opaque id
+ * (a suggestion id, an upload id, a person id), `reason` what the admin wrote, `detail` only counts
+ * and flags. Changes to the tree that can be undone are in the same table with their content
+ * (db/sync.ts); `listAudit` shows the content-free kind.
+ */
+import { changeId } from '../db/sync';
+import type { Queryable, Row } from '../db/types';
+import { iso } from './profile';
+import type { SessionUser } from './types';
+import { asText } from './validate';
+
+export const AUDIT_ACTIONS = [
+  'suggestion-removed', 'attachment-removed', 'two-factor-reset', 'hidden', 'unhidden', 'removed',
+  'account-removed', 'account-disabled', 'account-enabled', 'role-changed', 'invite-created', 'invite-revoked',
+  'identity-confirmed', 'identity-declined', 'identity-self-confirmed', 'identity-request-approved', 'link-confirmed', 'link-removed',
+  'contribution-approved', 'contribution-declined',
+] as const;
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+export interface AuditEntry {
+  at: string;
+  /** The administrator's account id. */
+  by: string;
+  action: AuditAction;
+  /** What kind of thing: person, field, media, source_file, attachment, suggestion, account, invite. */
+  kind?: string;
+  target: string;
+  reason: string;
+  detail?: Record<string, number | boolean | string>;
+}
+
+export const REASON_MAX = 500;
+
+/** The reason an admin must give; undefined when it is missing or empty. */
+export function auditReason(body: unknown): string | undefined {
+  const raw = body && typeof body === 'object' ? (body as Record<string, unknown>).reason : undefined;
+  return asText(raw, { max: REASON_MAX }) || undefined;
+}
+
+/** Writes one entry. Pass the transaction when the act it records is in one, so both stand or fall together. */
+export async function writeAudit(q: Queryable, nowMs: number, admin: Pick<SessionUser, 'sub'>, entry: Omit<AuditEntry, 'at' | 'by'>): Promise<AuditEntry> {
+  const at = new Date(nowMs).toISOString();
+  await q.execute(
+    `INSERT INTO fh.change_log (id, at, account_id, actor, table_name, row_id, action, reason, detail, created_at, updated_at)
+     VALUES ($1, $2, $3, 'account', $4, $5, $6, $7, $8, $2, $2)`,
+    [changeId(nowMs), at, admin.sub, entry.kind ?? kindOf(entry.action), entry.target, entry.action, entry.reason, entry.detail ?? null],
+  );
+  return { at, by: admin.sub, ...entry };
+}
+
+function kindOf(action: AuditAction): string {
+  if (action === 'suggestion-removed') return 'suggestion';
+  if (action === 'attachment-removed') return 'attachment';
+  if (action.startsWith('invite')) return 'invite';
+  if (action.startsWith('contribution')) return 'contribution';
+  return action === 'hidden' || action === 'unhidden' || action === 'removed' ? 'record' : 'account';
+}
+
+/** Newest first, for one month (`yyyy-mm`; default: the current month). */
+export async function listAudit(q: Queryable, nowMs: number, month?: string): Promise<AuditEntry[]> {
+  const m = month && /^\d{4}-\d{2}$/.test(month) ? month : new Date(nowMs).toISOString().slice(0, 7);
+  const from = `${m}-01T00:00:00.000Z`;
+  const [y, mo] = m.split('-').map(Number);
+  const to = new Date(Date.UTC(mo === 12 ? y + 1 : y, mo === 12 ? 0 : mo, 1)).toISOString();
+  const marks = AUDIT_ACTIONS.map((_a, i) => `$${i + 3}`).join(', ');
+  const rows = await q.query<Row>(`SELECT at, account_id, table_name, row_id, action, reason, detail FROM fh.change_log WHERE at >= $1 AND at < $2 AND action IN (${marks}) ORDER BY at DESC, id DESC LIMIT 200`, [from, to, ...AUDIT_ACTIONS]);
+  return rows.map((r) => {
+    const entry: AuditEntry = { at: iso(r.at as Date) ?? '', by: String(r.account_id ?? ''), action: r.action as AuditAction, kind: String(r.table_name), target: String(r.row_id), reason: typeof r.reason === 'string' ? r.reason : '' };
+    if (r.detail && typeof r.detail === 'object') entry.detail = r.detail as AuditEntry['detail'];
+    return entry;
+  });
+}

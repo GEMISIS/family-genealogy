@@ -1,0 +1,41 @@
+{
+ "slug": "the-mill-town",
+ "order": 1,
+ "branch": "rowan-thorne",
+ "side": "p",
+ "kicker": "Rowan & Thorne",
+ "title": "The mill town",
+ "dek": "Four generations on one street.",
+ "hero": "supplements--abel-rowan-headstone",
+ "people": [
+  "jonas-rowan",
+  "abel-rowan",
+  "hugh-rowan"
+ ],
+ "body": [
+  {
+   "t": "p",
+   "html": "When [[jonas-rowan|Jonas Rowan]] hung his sign on Mill Street in 1900, the town had one mill and two churches."
+  },
+  {
+   "t": "h",
+   "text": "The war and after"
+  },
+  {
+   "t": "p",
+   "html": "His son [[abel-rowan|Abel]] came home in 1945 and married the next year."
+  },
+  {
+   "t": "fig",
+   "media": "supplements--abel-rowan-headstone",
+   "caption": "A placeholder picture stands in for the headstone."
+  },
+  {
+   "t": "people",
+   "ids": [
+    "hugh-rowan",
+    "june-rowan"
+   ]
+  }
+ ]
+}

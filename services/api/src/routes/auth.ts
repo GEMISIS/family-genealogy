@@ -1,0 +1,577 @@
+/**
+ * /api/auth/*: registration, confirmation, login and its second factor, refresh, logout, password reset.
+ *
+ * Signing in takes two steps for everyone. `POST /api/auth/login` checks the password and answers
+ * with what comes next (`{next:"code"}` or `{next:"setup"}`); it never sets a session cookie. The
+ * sign-in then waits in the table as `SIGNIN#<sha256(handle)>`/`META` for at most 15 minutes, with
+ * the identity provider's session string inside it, and the browser holds only the random handle
+ * in the HttpOnly `fh_mfa` cookie. The `/api/auth/mfa/*` routes continue it, and `fh_id`/`fh_rt`
+ * are set in exactly one place (`signedIn` below), which only ever receives tokens the provider
+ * issued in answer to a second factor.
+ *
+ * Registration (docs/spec.md, "Two-factor sign-in and invites"): nobody registers themselves with
+ * the identity provider. `POST /api/auth/register` checks the invite, has the API create the user,
+ * and in ONE transaction spends the invite and makes the account row tied to the invite's person:
+ * of two registrations racing for one invite exactly one gets through, and the other's user is
+ * withdrawn. The emailed registration code and a password of the person's choosing then go to
+ * `POST /api/auth/confirm`; only after that can the account sign in, and its first sign-in is
+ * two-factor enrolment.
+ *
+ * These are the only routes without a session, so they are written to give nothing away:
+ *  - login failures are one generic 401;
+ *  - registering an email that already has an account answers exactly like a new registration;
+ *  - forgot/resend always answer `{ok:true}`;
+ *  - a confirmation only counts in the browser that registered (the `fh_reg` cookie), so nobody can
+ *    pre-register someone else's email and have the real owner confirm an account they control.
+ */
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { findInvite, spendInvite } from '../core/invites';
+import { insertAccount } from '../core/profile';
+import { allowToday } from '../core/rate';
+import {
+  REFRESH_COOKIE,
+  REGISTRATION_COOKIE,
+  REGISTRATION_MAX_AGE,
+  SIGNIN_COOKIE,
+  SIGNIN_MAX_AGE,
+  clearRegistrationCookie,
+  clearSessionCookies,
+  clearSignInCookie,
+  registrationCookie,
+  sessionCookies,
+  signInCookie,
+} from '../core/session';
+import { asEmail, asText, passwordOk } from '../core/validate';
+import type { AppDeps } from '../deps';
+import type { HttpReq, HttpRes } from '../http';
+import { error, json, readJsonBody } from '../http';
+import { sqlState } from '../db/types';
+import type { AuthTokens, CreateUserResult, KVItem, PendingSignIn } from '../ports';
+import { AuthError } from '../ports';
+import type { Route } from './types';
+import { open } from './types';
+import { userView } from './me';
+
+const WEAK_PASSWORD = 'Use at least 10 characters with upper and lower case letters and a number.';
+const BAD_CODE = 'That code did not work. Enter the newest code in the browser you registered with, or register again.';
+const BAD_INVITE = 'That invite code is not valid or has expired.';
+
+/** The invite was spent, revoked or ran out between the check and the write. */
+class InviteLost extends Error {}
+const TOO_MANY = 'Too many attempts. Wait a few minutes and try again.';
+
+const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+const pendingKey = (email: string) => `PENDINGREG#${sha256(email)}`;
+
+function sameHash(a: string, b: string): boolean {
+  const x = Buffer.from(a, 'utf8');
+  const y = Buffer.from(b, 'utf8');
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+function tooMany(): HttpRes {
+  return error(429, 'too_many_attempts', TOO_MANY);
+}
+
+// ---------------------------------------------------------------------------------------------
+// a sign-in between the password and the second factor
+// ---------------------------------------------------------------------------------------------
+
+/** Wrong codes one sign-in may collect before it has to be started again (with the password). */
+const MAX_WRONG_CODES = 5;
+/** Codes one account may try in a day, right or wrong, however many sign-ins they are spread over. */
+const MAX_CODES_PER_DAY = 30;
+
+const BAD_TOTP = 'That code did not work. Codes change every 30 seconds and each one works once: wait for the next code and try again.';
+const BAD_EMAIL_CODE = 'That code did not work. Use the code from the newest email.';
+
+interface SignInItem extends KVItem {
+  email: string;
+  pending: PendingSignIn;
+  /** Wrong codes so far. */
+  wrong: number;
+  /** setup: the authenticator key being enrolled, so that reloading the page shows the same one. */
+  secret?: string;
+}
+
+const signInKey = (handle: string) => `SIGNIN#${sha256(handle)}`;
+
+async function loadSignIn(req: HttpReq, deps: AppDeps): Promise<{ handle: string; item: SignInItem } | null> {
+  const handle = req.cookies[SIGNIN_COOKIE];
+  if (!handle || handle.length > 200) return null;
+  const item = await deps.kv.get<SignInItem>(signInKey(handle), 'META');
+  return item && item.pending && typeof item.pending.session === 'string' ? { handle, item } : null;
+}
+
+async function saveSignIn(deps: AppDeps, handle: string, item: Omit<SignInItem, 'pk' | 'sk' | 'ttl'>): Promise<void> {
+  await deps.kv.put({ ...item, pk: signInKey(handle), sk: 'META', type: 'pending-signin', ttl: Math.floor(deps.now() / 1000) + SIGNIN_MAX_AGE });
+}
+
+/** What the page needs to know about the next step. Nothing of the provider's session leaves the server. */
+function stepView(p: PendingSignIn): Record<string, unknown> {
+  // the password was a temporary one (an administrator made the account): choose a new one first
+  if (p.step === 'password') return { next: 'password' };
+  if (p.step === 'setup') return { next: 'setup', factors: p.factors };
+  if (p.step === 'email') return { next: 'code', factor: 'email', sentTo: p.sentTo ?? null, canEmail: false };
+  // choose: ask for the authenticator code, with an emailed code one click away
+  return { next: 'code', factor: 'totp', canEmail: p.step === 'choose' && p.factors.includes('email') };
+}
+
+function startAgain(deps: AppDeps): HttpRes {
+  return error(401, 'signin_expired', 'That sign-in has run out. Please sign in again.', { cookies: [clearSignInCookie(deps.config.secureCookies)] });
+}
+
+async function dropSignIn(deps: AppDeps, handle: string): Promise<void> {
+  await deps.kv.delete(signInKey(handle), 'META');
+}
+
+/**
+ * The only place the session cookies are set after a sign-in. `tokens` came from the identity
+ * provider in answer to a second factor (a code, or the first code of a newly enrolled authenticator).
+ */
+async function signedIn(deps: AppDeps, handle: string, tokens: AuthTokens, enrolled?: 'totp' | 'totp+email', used?: 'totp' | 'email'): Promise<HttpRes> {
+  await dropSignIn(deps, handle);
+  const session = await deps.sessions.fromIdToken(tokens.idToken, { justIssued: true });
+  if (!session.ok) {
+    if (tokens.refreshToken) await deps.auth.revoke(tokens.refreshToken);
+    return error(401, 'invalid_credentials', 'Email or password is incorrect.', { cookies: [clearSignInCookie(deps.config.secureCookies)] });
+  }
+  if (enrolled) await recordEnrolment(deps, session.user.sub, enrolled);
+  // a factor that was set up outside the site (in the user pool) is put on record the first time it is used
+  else if (used && !(await deps.profiles.get(session.user.sub, { fresh: true })).mfa) await deps.profiles.patch(session.user.sub, { mfa: used });
+  await deps.profiles.seen(session.user.sub);
+  const snap = await deps.tree.get();
+  const secure = deps.config.secureCookies;
+  return json(200, { user: userView(session.user, snap) }, { cookies: [...sessionCookies(tokens, secure), clearSignInCookie(secure)] });
+}
+
+async function recordEnrolment(deps: AppDeps, sub: string, mfa: 'totp' | 'email' | 'totp+email'): Promise<void> {
+  await deps.profiles.patch(sub, { mfa, mfaSetAt: new Date(deps.now()).toISOString() });
+  deps.log('mfa_enrolled', { sub, mfa });
+}
+
+/** The sub behind a pending sign-in, for the enrolment record when no tokens were issued. */
+async function subOf(deps: AppDeps, p: PendingSignIn): Promise<string | null> {
+  return (await deps.auth.getUser(p.username))?.sub ?? null;
+}
+
+/** A wrong code: counted on the sign-in, which ends at the limit. */
+async function wrongCode(deps: AppDeps, handle: string, item: SignInItem, message: string): Promise<HttpRes> {
+  const wrong = (typeof item.wrong === 'number' ? item.wrong : 0) + 1;
+  if (wrong >= MAX_WRONG_CODES) {
+    await dropSignIn(deps, handle);
+    deps.log('signin_code_limit', { scope: 'signin' });
+    return error(429, 'too_many_attempts', 'Too many wrong codes. Please sign in again.', { cookies: [clearSignInCookie(deps.config.secureCookies)] });
+  }
+  await saveSignIn(deps, handle, { email: item.email, pending: item.pending, wrong, secret: item.secret });
+  return error(400, 'invalid_code', message);
+}
+
+/** The per-account allowance of code attempts; false when today's is spent. */
+async function mayTryCode(deps: AppDeps, email: string): Promise<boolean> {
+  const ok = await allowToday(deps.kv, `signin-${sha256(email).slice(0, 32)}`, 'code', MAX_CODES_PER_DAY, deps.now());
+  if (!ok) deps.log('signin_code_limit', { scope: 'day' });
+  return ok;
+}
+
+/** Maps what a provider step threw. `code` is handled by the caller. */
+function stepFailed(deps: AppDeps, e: unknown): HttpRes {
+  if (e instanceof AuthError) {
+    if (e.code === 'limit') return tooMany();
+    return startAgain(deps);
+  }
+  throw e;
+}
+
+const digits = (v: unknown, min: number, max: number): string | null => {
+  const code = typeof v === 'string' ? v.replace(/[\s-]/g, '') : '';
+  return new RegExp(`^[0-9]{${min},${max}}$`).test(code) ? code : null;
+};
+
+export const authRoutes: Route[] = [
+  open('POST', '/api/auth/register', async ({ req, deps }) => {
+    const body = readJsonBody(req);
+    const email = asEmail(body.email);
+    const givenName = asText(body.givenName, { min: 1, max: 80, noAngles: true });
+    const familyName = asText(body.familyName, { min: 1, max: 80, noAngles: true });
+    const birthSurname = body.birthSurname === undefined || body.birthSurname === null ? '' : asText(body.birthSurname, { max: 80, noAngles: true });
+    if (!email || givenName === null || familyName === null || birthSurname === null) {
+      return error(400, 'invalid_input', 'Check your email address and names and try again.');
+    }
+    // The password is chosen here or with the code; when it comes now it is only checked, never kept:
+    // it is sent again with the registration code (POST /api/auth/confirm), which is when it is set.
+    if (body.password !== undefined && body.password !== null && body.password !== '' && !passwordOk(body.password)) return error(400, 'weak_password', WEAK_PASSWORD);
+
+    // The invite comes first, before the identity provider is touched: without a valid one nothing
+    // can be learned about which emails have accounts, and nothing is created.
+    const nowMs = deps.now();
+    const invite = await findInvite(deps.db, typeof body.inviteCode === 'string' ? body.inviteCode : '', nowMs);
+    if (!invite) return error(400, 'invite_invalid', BAD_INVITE);
+    const answer = async (pending: boolean) => {
+      // Same answer either way. Only a registration that is really waiting gets a pending record
+      // that the confirmation step will accept.
+      const nonce = randomBytes(32).toString('base64url');
+      if (pending) {
+        const item: KVItem = { pk: pendingKey(email), sk: 'META', type: 'pending-registration', nonceHash: sha256(nonce), ttl: Math.floor(deps.now() / 1000) + REGISTRATION_MAX_AGE };
+        await deps.kv.put(item);
+      }
+      return json(200, { next: 'confirm' }, { cookies: [registrationCookie(nonce, deps.config.secureCookies)] });
+    };
+    const failed = (e: unknown): HttpRes | null => {
+      if (!(e instanceof AuthError)) return null;
+      if (e.code === 'limit') return tooMany();
+      deps.log('register_failed', { code: e.code });
+      return error(400, 'registration_failed', 'We could not complete the registration. Please try again later.');
+    };
+
+    if (invite.usedBy !== null) {
+      // Spent already. The one case that may go on: the same person starting over before they have
+      // entered their code (a lost email, another browser). They get a fresh code; nothing else changes.
+      const account = await deps.profiles.get(invite.usedBy, { fresh: true });
+      if (account.exists !== true || account.status !== 'pending' || account.email !== email) return error(400, 'invite_invalid', BAD_INVITE);
+      try {
+        await deps.auth.resend(email);
+      } catch (e) {
+        const res = failed(e);
+        if (res) return res;
+        throw e;
+      }
+      return answer(true);
+    }
+    // one account per person: an invite for someone who already has one admits nobody
+    if ((await deps.db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [invite.personId])).length) return error(400, 'invite_invalid', BAD_INVITE);
+
+    let created: CreateUserResult;
+    try {
+      created = await deps.auth.createUser({ email, givenName, familyName, birthSurname });
+    } catch (e) {
+      const res = failed(e);
+      if (res) return res;
+      throw e;
+    }
+    if (created.outcome === 'pending') {
+      // This email has a registration waiting under another invite (someone else typed the address,
+      // or an earlier attempt was abandoned). The newest registration wins: the older one is
+      // withdrawn, its invite is free again for whoever holds it, and this one starts afresh.
+      const stale = created.sub;
+      await deps.db.tx(async (q) => {
+        const gone = await q.execute("DELETE FROM fh.account WHERE id = $1 AND status = 'pending'", [stale]);
+        if (gone) await q.execute('UPDATE fh.invite SET used_at = NULL, used_by = NULL, updated_at = $2 WHERE used_by = $1', [stale, new Date(nowMs).toISOString()]);
+      });
+      // an account that is past its code is never touched: then this is an existing account after all
+      if ((await deps.profiles.get(stale, { fresh: true })).exists === true) return answer(false);
+      try {
+        await deps.auth.deleteUser(stale);
+        created = await deps.auth.createUser({ email, givenName, familyName, birthSurname });
+      } catch (e) {
+        const res = failed(e);
+        if (res) return res;
+        throw e;
+      }
+    }
+    // An email that already has an account: left exactly as it was, and this invite is not spent.
+    if (created.outcome !== 'created') return answer(false);
+
+    // The invite is spent and the account is made, tied to the invite's person, together or not at all.
+    const sub = created.sub;
+    try {
+      await deps.db.tx(async (q) => {
+        if (!(await spendInvite(q, invite.codeHash, sub, nowMs))) throw new InviteLost();
+        await insertAccount(q, { id: sub, personId: invite.personId, email, givenName, familyName, birthSurname, invitedBy: invite.createdBy, status: 'pending' }, new Date(nowMs).toISOString());
+      });
+    } catch (e) {
+      // this registration lost (another one took the invite, or the person has an account by now):
+      // the user that was just created is withdrawn again
+      await deps.auth.deleteUser(sub).catch(() => undefined);
+      if (e instanceof InviteLost || sqlState(e) === '23505' || sqlState(e) === '23503') return error(400, 'invite_invalid', BAD_INVITE);
+      throw e;
+    }
+    deps.log('registered', { sub, personId: invite.personId, invite: invite.id });
+    return answer(true);
+  }),
+
+  // The emailed registration code proves the mailbox; the password sent with it becomes the password.
+  open('POST', '/api/auth/confirm', async ({ req, deps }) => {
+    const body = readJsonBody(req);
+    const email = asEmail(body.email);
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    if (!email || !/^\S{4,99}$/.test(code)) return error(400, 'invalid_code', BAD_CODE);
+    if (!passwordOk(body.password)) return error(400, 'weak_password', WEAK_PASSWORD);
+
+    const pending = await deps.kv.get<KVItem & { nonceHash?: string }>(pendingKey(email), 'META');
+    const nonce = req.cookies[REGISTRATION_COOKIE];
+    if (!pending || typeof pending.nonceHash !== 'string' || !nonce || !sameHash(sha256(nonce), pending.nonceHash)) {
+      return error(400, 'invalid_code', BAD_CODE);
+    }
+    try {
+      await deps.auth.confirm(email, code, body.password);
+    } catch (e) {
+      if (e instanceof AuthError) {
+        if (e.code === 'limit') return tooMany();
+        if (e.code === 'password') return error(400, 'weak_password', WEAK_PASSWORD);
+        return error(400, 'invalid_code', BAD_CODE);
+      }
+      throw e;
+    }
+    const activated = await deps.db.query<{ id: string }>("UPDATE fh.account SET status = 'active', updated_at = $2 WHERE email = $1 AND status = 'pending' RETURNING id", [email, new Date(deps.now()).toISOString()]);
+    for (const a of activated) deps.forgetUser(a.id);
+    await deps.kv.delete(pendingKey(email), 'META');
+    return json(200, { ok: true }, { cookies: [clearRegistrationCookie(deps.config.secureCookies)] });
+  }),
+
+  open('POST', '/api/auth/resend', async ({ req, deps }) => {
+    const email = asEmail(readJsonBody(req).email);
+    if (email) {
+      try {
+        await deps.auth.resend(email);
+      } catch (e) {
+        if (!(e instanceof AuthError)) throw e;
+      }
+    }
+    return json(200, { ok: true });
+  }),
+
+  open('POST', '/api/auth/login', async ({ req, deps }) => {
+    const body = readJsonBody(req);
+    const email = asEmail(body.email);
+    const password = typeof body.password === 'string' && body.password.length >= 1 && body.password.length <= 256 ? body.password : null;
+    const refuse = () => error(401, 'invalid_credentials', 'Email or password is incorrect.');
+    if (!email || password === null) return refuse();
+    let pending: PendingSignIn;
+    try {
+      pending = await deps.auth.login(email, password);
+      // nothing to choose between: a member whose only other factor is email gets the email
+      if (pending.step === 'choose' && !pending.factors.includes('totp')) pending = await deps.auth.chooseFactor(pending, 'email');
+    } catch (e) {
+      if (e instanceof AuthError) {
+        if (e.code === 'limit') return tooMany();
+        return refuse();
+      }
+      throw e;
+    }
+    // The password was right. That is not a session: the sign-in waits here for its second factor.
+    const earlier = req.cookies[SIGNIN_COOKIE];
+    if (earlier && earlier.length <= 200) await dropSignIn(deps, earlier);
+    const handle = randomBytes(32).toString('base64url');
+    await saveSignIn(deps, handle, { email, pending, wrong: 0 });
+    return json(200, stepView(pending), { cookies: [signInCookie(handle, deps.config.secureCookies)] });
+  }),
+
+  // Where the sign-in of this browser stands (the page was reloaded, or the phone came back from
+  // the authenticator app). Tells nothing without the handle cookie.
+  open('GET', '/api/auth/mfa', async ({ req, deps }) => {
+    const found = await loadSignIn(req, deps);
+    if (!found) return error(404, 'no_signin', 'There is no sign-in in progress.');
+    return json(200, stepView(found.item.pending));
+  }),
+
+  // A sign-in with a temporary password (an account an administrator made directly in the user
+  // pool, or an invited person using their emailed code here): the person chooses their own
+  // password. That is still only the first factor: the answer is the two-factor step, and no
+  // session cookie is set here or anywhere before it.
+  open('POST', '/api/auth/new-password', async ({ req, deps }) => {
+    const found = await loadSignIn(req, deps);
+    if (!found) return startAgain(deps);
+    const { handle, item } = found;
+    if (item.pending.step !== 'password') return error(409, 'not_expected', 'This sign-in is not waiting for a new password.');
+    const password = readJsonBody(req).password;
+    if (!passwordOk(password)) return error(400, 'weak_password', WEAK_PASSWORD);
+    try {
+      let next = await deps.auth.newPassword(item.pending, password);
+      if (next.step === 'choose' && !next.factors.includes('totp')) next = await deps.auth.chooseFactor(next, 'email');
+      await saveSignIn(deps, handle, { email: item.email, pending: next, wrong: 0 });
+      return json(200, stepView(next));
+    } catch (e) {
+      if (e instanceof AuthError && e.code === 'password') return error(400, 'weak_password', WEAK_PASSWORD);
+      if (e instanceof AuthError && e.code !== 'limit') await dropSignIn(deps, handle);
+      return stepFailed(deps, e);
+    }
+  }),
+
+  // The second factor: the code from the authenticator app or from the email.
+  open('POST', '/api/auth/mfa/code', async ({ req, deps }) => {
+    const found = await loadSignIn(req, deps);
+    if (!found) return startAgain(deps);
+    const { handle } = found;
+    let { item } = found;
+    if (item.pending.step === 'password') return error(409, 'password_required', 'Choose a new password first.');
+    if (item.pending.step === 'setup') return error(409, 'setup_required', 'Set up two-factor sign-in first.');
+    const byEmail = item.pending.step === 'email';
+    const bad = byEmail ? BAD_EMAIL_CODE : BAD_TOTP;
+    const code = byEmail ? digits(readJsonBody(req).code, 4, 10) : digits(readJsonBody(req).code, 6, 6);
+    if (!(await mayTryCode(deps, item.email))) return tooMany();
+    if (code === null) return wrongCode(deps, handle, item, bad);
+    try {
+      if (item.pending.step === 'choose') {
+        // a code was typed, so the authenticator it is; the provider's session moves on, keep it
+        const pending = await deps.auth.chooseFactor(item.pending, 'totp');
+        item = { ...item, pending };
+        await saveSignIn(deps, handle, { email: item.email, pending, wrong: item.wrong });
+      }
+      const next = await deps.auth.answerCode(item.pending, code);
+      if ('idToken' in next) return await signedIn(deps, handle, next, undefined, byEmail ? 'email' : 'totp');
+      await saveSignIn(deps, handle, { email: item.email, pending: next, wrong: item.wrong });
+      return json(200, stepView(next));
+    } catch (e) {
+      if (e instanceof AuthError && e.code === 'code') return wrongCode(deps, handle, item, bad);
+      if (e instanceof AuthError && e.code !== 'limit') await dropSignIn(deps, handle);
+      return stepFailed(deps, e);
+    }
+  }),
+
+  // "Use an emailed code instead": only for a member who has both factors, and only before a code was tried.
+  open('POST', '/api/auth/mfa/email', async ({ req, deps }) => {
+    const found = await loadSignIn(req, deps);
+    if (!found) return startAgain(deps);
+    const { handle, item } = found;
+    if (item.pending.step === 'password') return error(409, 'password_required', 'Choose a new password first.');
+    if (item.pending.step !== 'choose' || !item.pending.factors.includes('email')) {
+      return error(409, 'email_code_unavailable', 'An emailed code is not available for this sign-in. Sign in again to choose it.');
+    }
+    if (!(await mayTryCode(deps, item.email))) return tooMany();
+    try {
+      const pending = await deps.auth.chooseFactor(item.pending, 'email');
+      await saveSignIn(deps, handle, { email: item.email, pending, wrong: item.wrong });
+      return json(200, stepView(pending));
+    } catch (e) {
+      if (e instanceof AuthError && e.code !== 'limit') await dropSignIn(deps, handle);
+      return stepFailed(deps, e);
+    }
+  }),
+
+  // Enrolment, authenticator app: hands out the secret key (once per sign-in; a reload gets the same one).
+  // The key goes to the page in this response body only: never into a URL, a cookie or a log line.
+  open('POST', '/api/auth/mfa/setup/totp', async ({ req, deps }) => {
+    const found = await loadSignIn(req, deps);
+    if (!found) return startAgain(deps);
+    const { handle, item } = found;
+    if (item.pending.step !== 'setup' || !item.pending.factors.includes('totp')) return error(409, 'not_in_setup', 'Two-factor sign-in is already set up.');
+    const answer = (secret: string) => json(200, { secret, account: item.email, issuer: deps.config.siteTitle });
+    if (typeof item.secret === 'string') return answer(item.secret);
+    try {
+      const { secret, pending } = await deps.auth.beginTotp(item.pending);
+      await saveSignIn(deps, handle, { email: item.email, pending, wrong: item.wrong, secret });
+      return answer(secret);
+    } catch (e) {
+      if (e instanceof AuthError && e.code !== 'limit') await dropSignIn(deps, handle);
+      return stepFailed(deps, e);
+    }
+  }),
+
+  // Enrolment, authenticator app: the first code proves the app has the key. This is a second factor
+  // succeeding, so when the provider answers with tokens the member is signed in.
+  open('POST', '/api/auth/mfa/setup/verify', async ({ req, deps }) => {
+    const found = await loadSignIn(req, deps);
+    if (!found) return startAgain(deps);
+    const { handle, item } = found;
+    if (item.pending.step !== 'setup' || typeof item.secret !== 'string') return error(409, 'not_in_setup', 'Start setting up the authenticator app first.');
+    const body = readJsonBody(req);
+    const code = digits(body.code, 6, 6);
+    const emailBackup = body.emailBackup === true && item.pending.factors.includes('email');
+    if (!(await mayTryCode(deps, item.email))) return tooMany();
+    if (code === null) return wrongCode(deps, handle, item, BAD_TOTP);
+    const enrolled = emailBackup ? 'totp+email' : 'totp';
+    try {
+      const next = await deps.auth.finishTotp(item.pending, code, { emailBackup });
+      if (next !== 'again' && 'idToken' in next) return await signedIn(deps, handle, next, enrolled);
+      // enrolled, but the provider wants the member to sign in (or answer one more step) with it
+      const sub = await subOf(deps, item.pending);
+      if (sub) await recordEnrolment(deps, sub, enrolled);
+      if (next === 'again') {
+        await dropSignIn(deps, handle);
+        return json(200, { next: 'signin' }, { cookies: [clearSignInCookie(deps.config.secureCookies)] });
+      }
+      await saveSignIn(deps, handle, { email: item.email, pending: next, wrong: 0 });
+      return json(200, stepView(next));
+    } catch (e) {
+      if (e instanceof AuthError && e.code === 'code') return wrongCode(deps, handle, item, BAD_TOTP);
+      if (e instanceof AuthError && e.code !== 'limit') await dropSignIn(deps, handle);
+      return stepFailed(deps, e);
+    }
+  }),
+
+  // Enrolment, emailed codes instead of an app. The address was verified at registration; the first
+  // code is sent by signing in again, and no session exists until that code has been entered.
+  open('POST', '/api/auth/mfa/setup/email', async ({ req, deps }) => {
+    const found = await loadSignIn(req, deps);
+    if (!found) return startAgain(deps);
+    const { handle, item } = found;
+    if (item.pending.step !== 'setup') return error(409, 'not_in_setup', 'Two-factor sign-in is already set up.');
+    if (!item.pending.factors.includes('email')) return error(409, 'email_code_unavailable', 'Emailed codes are not available on this site yet. Use an authenticator app.');
+    try {
+      await deps.auth.setupEmail(item.pending);
+    } catch (e) {
+      if (e instanceof AuthError && e.code !== 'limit') await dropSignIn(deps, handle);
+      return stepFailed(deps, e);
+    }
+    const sub = await subOf(deps, item.pending);
+    if (sub) await recordEnrolment(deps, sub, 'email');
+    await dropSignIn(deps, handle);
+    return json(200, { next: 'signin' }, { cookies: [clearSignInCookie(deps.config.secureCookies)] });
+  }),
+
+  open('POST', '/api/auth/refresh', async ({ req, deps }) => {
+    const secure = deps.config.secureCookies;
+    const refuse = () => error(401, 'unauthorized', 'Please sign in.', { cookies: clearSessionCookies(secure) });
+    const refreshToken = req.cookies[REFRESH_COOKIE];
+    if (!refreshToken || refreshToken.length > 8192) return refuse();
+    let tokens;
+    try {
+      tokens = await deps.auth.refresh(refreshToken);
+    } catch (e) {
+      if (e instanceof AuthError) return e.code === 'limit' ? tooMany() : refuse();
+      throw e;
+    }
+    const session = await deps.sessions.fromIdToken(tokens.idToken, { justIssued: true });
+    if (!session.ok) return refuse();
+    await deps.profiles.seen(session.user.sub);
+    const snap = await deps.tree.get();
+    return json(200, { user: userView(session.user, snap) }, { cookies: sessionCookies(tokens, secure) });
+  }),
+
+  // Deliberately callable without a valid session: it only ever ends the caller's own session,
+  // and it must work when the ID token has already expired.
+  open('POST', '/api/auth/logout', async ({ req, deps }) => {
+    const refreshToken = req.cookies[REFRESH_COOKIE];
+    if (refreshToken && refreshToken.length <= 8192) {
+      try {
+        await deps.auth.revoke(refreshToken);
+      } catch {
+        // the cookies are cleared regardless
+      }
+    }
+    return json(200, { ok: true }, { cookies: clearSessionCookies(deps.config.secureCookies) });
+  }),
+
+  open('POST', '/api/auth/forgot', async ({ req, deps }) => {
+    const email = asEmail(readJsonBody(req).email);
+    if (email) {
+      try {
+        await deps.auth.forgot(email);
+      } catch (e) {
+        if (!(e instanceof AuthError)) throw e;
+      }
+    }
+    return json(200, { ok: true });
+  }),
+
+  open('POST', '/api/auth/reset', async ({ req, deps }) => {
+    const body = readJsonBody(req);
+    const email = asEmail(body.email);
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    if (!passwordOk(body.password)) return error(400, 'weak_password', WEAK_PASSWORD);
+    const refuse = () => error(400, 'invalid_code', 'That code did not work. Ask for a new one and try again.');
+    if (!email || !/^[0-9A-Za-z]{4,12}$/.test(code)) return refuse();
+    try {
+      await deps.auth.reset(email, code, body.password);
+    } catch (e) {
+      if (e instanceof AuthError) {
+        if (e.code === 'limit') return tooMany();
+        if (e.code === 'password') return error(400, 'weak_password', WEAK_PASSWORD);
+        return refuse();
+      }
+      throw e;
+    }
+    return json(200, { ok: true });
+  }),
+];

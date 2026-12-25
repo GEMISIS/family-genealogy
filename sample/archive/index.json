@@ -1,0 +1,21 @@
+{
+ "https://example.org/sample/courier-obituary": {
+  "n": 1,
+  "fetched": "2026-01-15",
+  "status": 200,
+  "type": "text/html",
+  "file": "archive/sources/0001-courier-obituary.html",
+  "text": "archive/sources/0001-courier-obituary.txt",
+  "bytes": 300
+ },
+ "https://example.org/sample/census-1900": {
+  "n": 7,
+  "fetched": "2026-01-15",
+  "status": 200,
+  "type": "text/plain",
+  "file": "archive/sources/0007-census-1900.txt",
+  "text": "archive/sources/0007-census-1900.txt",
+  "bytes": 200,
+  "wayback": "https://web.archive.org/web/2026/https://example.org/sample/census-1900"
+ }
+}

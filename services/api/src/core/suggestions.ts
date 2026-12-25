@@ -1,0 +1,875 @@
+/**
+ * Suggestions: what signed-in relatives (and their MCP clients) send in, and what an admin decides.
+ *
+ * Rules enforced here, for every caller and every route (HTTP and MCP use the same service):
+ *  - at least one source with a title and a url or a citation;
+ *  - the anchor person must exist and must be in research scope (no bypass for admins);
+ *  - no anchor only for kinds `story` and `other`, and then nothing may be proposed;
+ *  - nothing reaches the record without an admin decision; a patch is validated before it is stored;
+ *  - attachments are upload ids of the caller's own, checked by core/uploads.ts before anything is stored.
+ *
+ * Two kinds carry something an approval publishes as it stands:
+ *  - a chapter draft (`kind: "story"` with `story`, core/blocks.ts): approving it publishes the
+ *    chapter, the administrator's edited version when the decision carries one;
+ *  - a journey (`kind: "journey"` with `journey`, core/journeys.ts): approving it writes the journey
+ *    with its travellers, stops and links. Every traveller must be in research scope when it is
+ *    sent, as an anchor would have to be;
+ *  - a structured record (`kind: "fact"` with `fact: {type, …}`, db/facts.ts): an occupation, a
+ *    milestone, a service record or a battle he was at, a name, a record of someone a family
+ *    enslaved, a rival value for a fact, or a tie to another person. Everyone it names must be in
+ *    research scope; approving it writes the record;
+ *  - a picture tag (`kind: "tag"`, made only by the tag routes, core/tags.ts): approving it makes,
+ *    moves or removes the tag. A tag needs no source (the picture is the evidence) and is not
+ *    research into a branch, so the scope rule does not apply to it; an administrator still decides.
+ *
+ * A report on a "Help wanted" action (core/actions.ts) is a suggestion like any other: it comes
+ * through `create` with `opts.action`, so every rule above applies to it unchanged.
+ *
+ * Rows of `fh.suggestion` (attachments in `fh.attachment`). An approval with a patch is ONE
+ * transaction: the suggestion is marked decided (only if it is still pending, so one admin wins),
+ * the patch becomes real row changes (db/people-writer.ts), each changed record gets a change-log
+ * entry linked to the suggestion, and the tree version moves. There is no read-time overlay any more.
+ */
+import { randomBytes } from 'node:crypto';
+import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_SPEC } from '../db/importer';
+import { planPeople } from '../db/people-writer';
+import { sourceIdOf, sourceRow } from '../db/records';
+import type { FactType, ReadFact } from '../db/facts';
+import { FACTS, FactError, PROPOSABLE_FACTS, attachSources, loadFact, newFactId, organizationIndex, planFact, readFact } from '../db/facts';
+import { planJourney } from '../db/journey-writer';
+import { planPublishStory } from '../db/story-writer';
+import type { TagChange } from '../db/tag-writer';
+import { TagError, planTag } from '../db/tag-writer';
+import { Plan, selectIn } from '../db/sync';
+import { loadPeopleFull } from '../db/tree-store';
+import type { Db, Queryable, Row } from '../db/types';
+import { sqlState } from '../db/types';
+import { auditReason, writeAudit } from './audit';
+import type { StoryContext, StoryDraft } from './blocks';
+import { StoryDraftError, slugOf, validateStoryDraft } from './blocks';
+import type { PlaceHint, ValidatedJourney } from './journeys';
+import { JourneyError, journeyContext, validateJourney } from './journeys';
+import type { PatchContext } from './overlays';
+import { validatePatch } from './overlays';
+import { PatchError, applyOps, peopleOfPatch } from './patch';
+import { iso } from './profile';
+import type { ResearchService } from './research';
+import { BRANCH_CLOSED_MESSAGE } from './research';
+import type { Snapshot, TreeService } from './snapshot';
+import type { Attachment, PatchOp, SessionUser, Source } from './types';
+import type { UploadService } from './uploads';
+import { asHttpUrl, asText, isId, isPlainObject } from './validate';
+
+export const SUGGESTION_KINDS = ['correction', 'addition', 'new-person', 'photo', 'story', 'journey', 'fact', 'other'] as const;
+/** `tag` is made by the picture tag routes only; it cannot be sent as a suggestion. */
+export type SuggestionKind = (typeof SUGGESTION_KINDS)[number] | 'tag';
+export const SUGGESTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
+export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
+/** Kinds that may be sent without an anchor person. */
+const UNANCHORED_KINDS: readonly SuggestionKind[] = ['story', 'journey', 'fact', 'other'];
+
+/** What `proposed.relation` may say when a suggestion adds a parent. */
+export const PARENT_RELATIONS = ['parent', 'step-parent', 'adoptive-parent'] as const;
+/** `proposed` keys that mean "this adds a parent" and therefore need `proposed.relation`. */
+const PARENT_KEYS = ['parent', 'parents', 'parentId'];
+
+export const MAX_SOURCES = 20;
+export const WITHDRAWN_NOTE = 'Withdrawn by its sender.';
+export const MAX_PENDING_PER_USER = 50;
+const MAX_PROPOSED_BYTES = 8 * 1024;
+const MAX_PROPOSED_DEPTH = 5;
+
+export interface SuggestionSource {
+  title: string;
+  url?: string;
+  citation?: string;
+  quote?: string;
+}
+
+export interface SuggestionInput {
+  personId: string | null;
+  kind: SuggestionKind;
+  summary: string;
+  details: string;
+  proposed?: Record<string, unknown>;
+  sources: SuggestionSource[];
+}
+
+/** What a report on a "Help wanted" action adds to its suggestion. */
+export interface ActionReport {
+  id: string;
+  title: string;
+  /** The action's `bring_back` items that were answered, with the answers. */
+  answers: { item: string; answer: string }[];
+  /** What the reporter wrote besides the answers. (`details` holds answers and notes together, as plain text.) */
+  notes?: string;
+}
+
+/** What a report of a re-check of a wall ("Where the trail stops") adds to its suggestion. */
+export interface WallRecheck {
+  /** The person whose line stops (the wall's id). */
+  id: string;
+  /** The re-check item that was run, when it was one from the wall's list. */
+  what?: string;
+  url?: string;
+  /** `nothing` is a result like any other: the check was made and the trail is still cold. */
+  outcome: string;
+  result: string;
+  /** What the reporter wrote besides the result. */
+  notes?: string;
+}
+
+export interface Suggestion extends SuggestionInput {
+  id: string;
+  /** Name of the anchor person when the suggestion was made. */
+  personName: string | null;
+  status: SuggestionStatus;
+  /** ISO timestamp. */
+  created: string;
+  via: 'web' | 'mcp';
+  by: { sub: string; name: string; email: string };
+  decidedAt?: string;
+  /** Admin's `sub`. Only shown to admins. */
+  decidedBy?: string;
+  /** The admin's note to the author. */
+  note?: string;
+  /** The overlay written on approval. Only shown to admins. */
+  patch?: PatchOp | PatchOp[];
+  /** Scans and photographs sent with it (fetched through `GET /api/uploads/{id}/file`). */
+  attachments?: Attachment[];
+  /** How many attached files an administrator has since removed for good. */
+  attachmentsRemoved?: number;
+  /** Set when this is a report on a "Help wanted" action. */
+  actionId?: string;
+  actionTitle?: string;
+  answers?: { item: string; answer: string }[];
+  reportNotes?: string;
+  /** Set when this is a report of a re-check of a wall. */
+  wallId?: string;
+  recheck?: { what?: string; url?: string; outcome: string; result: string };
+  /** Only ever shown to admins: an administrator has hidden this suggestion from everyone else. */
+  hidden?: true;
+}
+
+/** A refusal with the HTTP status and error code the routes (and MCP tools) pass on. */
+export class SuggestionError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SuggestionError';
+  }
+}
+
+const invalid = (message: string): never => {
+  throw new SuggestionError(400, 'invalid_suggestion', message);
+};
+
+// ---------------------------------------------------------------------------------------------
+// validation (pure)
+// ---------------------------------------------------------------------------------------------
+
+function cleanJson(v: unknown, depth: number): unknown {
+  if (v === null || typeof v === 'boolean') return v;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string') return asText(v, { max: 4000, multiline: true }) ?? invalid('A proposed value is too long.');
+  if (depth >= MAX_PROPOSED_DEPTH) return invalid('The proposed fields are nested too deeply.');
+  if (Array.isArray(v)) {
+    if (v.length > 100) invalid('A proposed list is too long.');
+    return v.map((x) => cleanJson(x, depth + 1));
+  }
+  if (isPlainObject(v)) {
+    const out: Record<string, unknown> = {};
+    const keys = Object.keys(v);
+    if (keys.length > 60) invalid('Too many proposed fields.');
+    for (const k of keys) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      const key = asText(k, { min: 1, max: 60 });
+      if (key === null) invalid('A proposed field name is not valid.');
+      out[key as string] = cleanJson(v[k], depth + 1);
+    }
+    return out;
+  }
+  return invalid('The proposed fields must be plain JSON.');
+}
+
+function cleanSources(v: unknown): SuggestionSource[] {
+  if (!Array.isArray(v)) return invalid('Add at least one source: a title with a link or a citation.');
+  if (v.length > MAX_SOURCES) invalid(`At most ${MAX_SOURCES} sources.`);
+  const out: SuggestionSource[] = [];
+  for (const raw of v) {
+    if (!isPlainObject(raw)) invalid('Each source must have a title and a link or citation.');
+    const s = raw as Record<string, unknown>;
+    const blank = (x: unknown) => x === undefined || x === null || (typeof x === 'string' && x.trim() === '');
+    if (blank(s.title) && blank(s.url) && blank(s.citation) && blank(s.quote)) continue; // an empty row of the form
+    const title = asText(s.title, { min: 1, max: 300 });
+    if (title === null) invalid('Each source needs a title (at most 300 characters).');
+    const source: SuggestionSource = { title: title as string };
+    if (!blank(s.url)) {
+      const url = asHttpUrl(s.url);
+      if (!url) invalid('Source links must be http(s) addresses.');
+      source.url = url as string;
+    }
+    if (!blank(s.citation)) {
+      const c = asText(s.citation, { min: 1, max: 2000, multiline: true });
+      if (c === null) invalid('A citation can be at most 2000 characters.');
+      source.citation = c as string;
+    }
+    if (!blank(s.quote)) {
+      const q = asText(s.quote, { min: 1, max: 3000, multiline: true });
+      if (q === null) invalid('A quote can be at most 3000 characters.');
+      source.quote = q as string;
+    }
+    out.push(source);
+  }
+  if (!out.some((s) => s.url || s.citation)) invalid('Add at least one source: a title with a link or a citation.');
+  return out;
+}
+
+/**
+ * Checks the shape of a suggestion. Throws SuggestionError(400). Whether the anchor exists and is
+ * in scope is checked by the service, which has the snapshot.
+ */
+export function validateSuggestionInput(body: unknown, opts: { tag?: boolean } = {}): SuggestionInput {
+  if (!isPlainObject(body)) return invalid('The suggestion must be a JSON object.');
+  const kind = opts.tag ? 'tag' : body.kind;
+  if (typeof kind !== 'string' || (!opts.tag && !(SUGGESTION_KINDS as readonly string[]).includes(kind))) {
+    return invalid(`kind must be one of ${SUGGESTION_KINDS.join(', ')}.`);
+  }
+  let personId: string | null = null;
+  if (body.personId !== undefined && body.personId !== null && body.personId !== '') {
+    if (!isId(body.personId)) return invalid('personId is not valid.');
+    personId = body.personId;
+  }
+  const summary = asText(body.summary, { min: 3, max: 300 });
+  if (summary === null) return invalid('Give a short summary (3 to 300 characters).');
+  const details = body.details === undefined || body.details === null ? '' : asText(body.details, { max: 10000, multiline: true });
+  if (details === null) return invalid('Details can be at most 10,000 characters.');
+
+  let proposed: Record<string, unknown> | undefined;
+  if (body.proposed !== undefined && body.proposed !== null) {
+    if (!isPlainObject(body.proposed)) return invalid('proposed must be an object.');
+    const cleaned = cleanJson(body.proposed, 0) as Record<string, unknown>;
+    if (Buffer.byteLength(JSON.stringify(cleaned), 'utf8') > MAX_PROPOSED_BYTES) return invalid('The proposed fields are too large.');
+    if (Object.keys(cleaned).length) proposed = cleaned;
+  }
+  // the picture is a tag's evidence
+  const sources = opts.tag ? [] : cleanSources(body.sources);
+
+  // Adding a parent must say what kind of parent: only a biological/legal parent becomes a parent
+  // link; step-parents are derived from marriages and adoptive parents are recorded separately.
+  if (proposed) {
+    const relation = proposed.relation;
+    if (relation !== undefined && !(PARENT_RELATIONS as readonly unknown[]).includes(relation)) {
+      return invalid(`proposed.relation must be one of ${PARENT_RELATIONS.join(', ')}.`);
+    }
+    if (relation === undefined && PARENT_KEYS.some((k) => Object.prototype.hasOwnProperty.call(proposed, k))) {
+      return invalid(`Say what kind of parent this is: proposed.relation must be one of ${PARENT_RELATIONS.join(', ')}.`);
+    }
+  }
+
+  if (personId === null) {
+    if (!UNANCHORED_KINDS.includes(kind as SuggestionKind)) {
+      throw new SuggestionError(400, 'anchor_required', 'Choose the person this is about (for a new person: the relative they attach to).');
+    }
+    if (proposed) {
+      throw new SuggestionError(400, 'anchor_required', 'A suggestion that is not about a person in the record cannot propose people or fields.');
+    }
+  }
+  const out: SuggestionInput = { personId, kind: kind as SuggestionKind, summary, details, sources };
+  if (proposed) out.proposed = proposed;
+  return out;
+}
+
+export interface DecisionInput {
+  decision: 'approve' | 'reject';
+  note?: string;
+  patch?: unknown;
+  /** For a chapter draft: the administrator's edited version, published instead of the draft. */
+  story?: unknown;
+  /** For a proposed journey: the administrator's edited version, written instead of the proposal. */
+  journey?: unknown;
+  /** For a proposed structured record: the administrator's edited version. */
+  fact?: unknown;
+}
+
+export function validateDecisionInput(body: unknown): DecisionInput {
+  if (!isPlainObject(body)) throw new SuggestionError(400, 'invalid_decision', 'The decision must be a JSON object.');
+  if (body.decision !== 'approve' && body.decision !== 'reject') {
+    throw new SuggestionError(400, 'invalid_decision', 'decision must be "approve" or "reject".');
+  }
+  const out: DecisionInput = { decision: body.decision };
+  if (body.note !== undefined && body.note !== null && body.note !== '') {
+    const note = asText(body.note, { max: 2000, multiline: true });
+    if (note === null) throw new SuggestionError(400, 'invalid_decision', 'The note can be at most 2000 characters.');
+    if (note) out.note = note;
+  }
+  if (body.patch !== undefined && body.patch !== null) {
+    if (body.decision !== 'approve') throw new SuggestionError(400, 'invalid_decision', 'Only an approval can carry a patch.');
+    out.patch = body.patch;
+  }
+  if (body.story !== undefined && body.story !== null) {
+    if (body.decision !== 'approve') throw new SuggestionError(400, 'invalid_decision', 'Only an approval can carry a chapter.');
+    out.story = body.story;
+  }
+  if (body.journey !== undefined && body.journey !== null) {
+    if (body.decision !== 'approve') throw new SuggestionError(400, 'invalid_decision', 'Only an approval can carry a journey.');
+    out.journey = body.journey;
+  }
+  if (body.fact !== undefined && body.fact !== null) {
+    if (body.decision !== 'approve') throw new SuggestionError(400, 'invalid_decision', 'Only an approval can carry a record.');
+    out.fact = body.fact;
+  }
+  return out;
+}
+
+/** What a chapter draft may point at, given the current snapshot. */
+export function storyContext(snap: Snapshot): StoryContext {
+  const branches = new Set((snap.meta.branches ?? []).map((b) => b.id));
+  return {
+    hasPerson: (id) => snap.index.pos.has(id),
+    hasMedia: (id) => snap.mediaById.has(id),
+    hasVisit: (id) => snap.visitById.has(id),
+    hasSource: (n) => snap.sourceByN.has(n),
+    hasBranch: (id) => branches.has(id),
+    hasJourney: (id) => snap.journeyById.has(id),
+  };
+}
+
+function checkedDraft(raw: unknown, snap: Snapshot): StoryDraft {
+  try {
+    return validateStoryDraft(raw, storyContext(snap));
+  } catch (e) {
+    if (e instanceof StoryDraftError) throw new SuggestionError(400, 'invalid_story', e.message);
+    throw e;
+  }
+}
+
+/** A proposed journey, checked against the record as it is now. Proposals carry at most 80 travellers. */
+function checkedJourney(raw: unknown, snap: Snapshot): ValidatedJourney {
+  try {
+    return validateJourney(raw, journeyContext(snap), { maxPeople: 80 });
+  } catch (e) {
+    if (e instanceof JourneyError) throw new SuggestionError(400, 'invalid_journey', e.message);
+    throw e;
+  }
+}
+
+/** A proposed structured record `{type, …}`, checked against the record as it is now. */
+function checkedFact(raw: unknown, snap: Snapshot, orgId: (name: string) => string | undefined, id?: string): ReadFact {
+  if (!isPlainObject(raw) || typeof raw.type !== 'string' || !(PROPOSABLE_FACTS as readonly string[]).includes(raw.type)) {
+    throw new SuggestionError(400, 'invalid_fact', `fact.type must be one of ${PROPOSABLE_FACTS.join(', ')}.`);
+  }
+  const { type, ...fields } = raw;
+  try {
+    return readFact(type as FactType, fields, { hasPerson: (p) => snap.index.pos.has(p), hasSource: (n) => snap.sourceByN.has(n), orgId }, id === undefined ? {} : { id });
+  } catch (e) {
+    if (e instanceof FactError) throw new SuggestionError(400, 'invalid_fact', e.message);
+    throw e;
+  }
+}
+
+/** What a patch may refer to, given the current snapshot. */
+export function patchContext(snap: Snapshot): PatchContext {
+  const idx = snap.index;
+  return {
+    hasPerson: (id) => idx.pos.has(id),
+    hasSource: (n) => snap.sourceByN.has(n),
+    isDescendant: (ancestorId, id) => {
+      const a = idx.pos.get(ancestorId);
+      const d = idx.pos.get(id);
+      if (a === undefined || d === undefined) return false;
+      const seen = new Set<number>([a]);
+      const queue = [a];
+      while (queue.length) {
+        for (const c of idx.children[queue.pop()!]) {
+          if (c === d) return true;
+          if (!seen.has(c)) {
+            seen.add(c);
+            queue.push(c);
+          }
+        }
+      }
+      return false;
+    },
+  };
+}
+
+/** What the author (not an admin) may see of a suggestion. */
+export function ownerView(s: Suggestion): Omit<Suggestion, 'patch' | 'decidedBy'> {
+  const { patch: _patch, decidedBy: _decidedBy, ...rest } = s;
+  return rest;
+}
+
+// ---------------------------------------------------------------------------------------------
+// service
+// ---------------------------------------------------------------------------------------------
+
+export interface SuggestionService {
+  /**
+   * Validates, checks research scope and stores a pending suggestion.
+   * Throws SuggestionError: 400 invalid_suggestion / anchor_required, 404 unknown_person,
+   * 403 branch_closed, 429 too_many_pending.
+   */
+  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagChange }): Promise<Suggestion>;
+  /**
+   * The sender takes back a suggestion that is still waiting: it is closed as `rejected` with the note
+   * "Withdrawn by its sender", and nothing of it joins the record. To revise one, withdraw it and send it again.
+   * Throws SuggestionError: 404 not_found (not theirs, or no such suggestion), 409 already_decided.
+   */
+  withdraw(user: SessionUser, id: string): Promise<Omit<Suggestion, 'patch' | 'decidedBy'>>;
+  /** Pending picture tags: the caller's own, or everyone's (for an administrator). */
+  pendingTags(mediaId: string, authorId: string | null): Promise<{ id: string; by: string; tag: TagChange; created: string }[]>;
+  /** The caller's own suggestions, newest first, without admin-only fields. */
+  listMine(user: SessionUser): Promise<Omit<Suggestion, 'patch' | 'decidedBy'>[]>;
+  /** Admin only (the caller checks): suggestions by status, newest first. */
+  listByStatus(status: SuggestionStatus, opts?: { limit?: number }): Promise<Suggestion[]>;
+  /** Reports on one "Help wanted" action, or re-checks of one wall, newest first (hidden ones left out). */
+  listFor(what: { actionId: string } | { wallId: string }, limit?: number): Promise<Suggestion[]>;
+  get(id: string): Promise<Suggestion | null>;
+  /**
+   * Admin only (the caller checks): records a decision; an approval with a patch changes the record,
+   * in the same transaction. Throws SuggestionError: 400 invalid_decision / invalid_patch,
+   * 404 not_found, 409 already_decided / conflict.
+   */
+  decide(admin: SessionUser, id: string, body: unknown): Promise<Suggestion>;
+  /**
+   * Admin only (the caller checks): removes a suggestion for good — its attached files (every stored
+   * version) and the suggestion itself — and writes an audit entry that keeps who, when and why but
+   * none of the content. A change to the tree that an approval already made is a separate record and
+   * stays. Body: `{ reason }` (required).
+   * Throws SuggestionError: 400 reason_required, 404 not_found.
+   */
+  remove(admin: SessionUser, id: string, body: unknown): Promise<{ id: string; attachments: number; versions: number; changeKept: boolean }>;
+  /**
+   * Admin only (the caller checks): removes one attached file for good and takes it off its suggestion.
+   * Body: `{ reason }` (required). Throws SuggestionError: 400 reason_required, 404 not_found.
+   */
+  removeAttachment(admin: SessionUser, uploadId: string, body: unknown): Promise<{ id: string; suggestionId?: string; versions: number }>;
+  /** Admin only: hides a suggestion (and its files) from everyone but admins, or shows it again. */
+  setHidden(admin: SessionUser, id: string, hidden: boolean, body: unknown): Promise<void>;
+}
+
+export interface SuggestionServiceDeps {
+  db: Db;
+  tree: TreeService;
+  research: ResearchService;
+  /** Attachments; without it a suggestion that names any is refused. */
+  uploads?: UploadService;
+  now: () => number;
+  log?: (event: string, fields?: Record<string, unknown>) => void;
+}
+
+function newId(nowMs: number): string {
+  // time-ordered, so ids sort by age
+  return `${nowMs.toString(36).padStart(9, '0')}${randomBytes(6).toString('hex')}`;
+}
+
+interface SuggestionRow extends Row {
+  id: string;
+  status: SuggestionStatus;
+  kind: SuggestionKind;
+  person_id: string | null;
+  person_name: string | null;
+  summary: string;
+  details: string;
+  proposed: Record<string, unknown> | null;
+  sources: SuggestionSource[];
+  via: 'web' | 'mcp';
+  author_id: string;
+  author_name: string;
+  author_email: string;
+  decided_at: Date | string | null;
+  decided_by: string | null;
+  note: string | null;
+  patch: PatchOp | PatchOp[] | null;
+  action_id: string | null;
+  wall_id: string | null;
+  report: { actionTitle?: string; answers?: { item: string; answer: string }[]; reportNotes?: string; recheck?: Suggestion['recheck'] } | null;
+  attachments_removed: number;
+  hidden_at: Date | string | null;
+  created_at: Date | string;
+}
+
+function toSuggestion(r: SuggestionRow, attachments: Attachment[]): Suggestion {
+  const s: Suggestion = {
+    personId: r.person_id,
+    kind: r.kind,
+    summary: r.summary,
+    details: r.details,
+    sources: Array.isArray(r.sources) ? r.sources : [],
+    id: r.id,
+    personName: r.person_name,
+    status: r.status,
+    created: iso(r.created_at) ?? '',
+    via: r.via === 'mcp' ? 'mcp' : 'web',
+    by: { sub: r.author_id, name: r.author_name, email: r.author_email },
+  };
+  if (r.proposed) s.proposed = r.proposed;
+  if (r.decided_at !== null) s.decidedAt = iso(r.decided_at) ?? undefined;
+  if (r.decided_by !== null) s.decidedBy = r.decided_by;
+  if (r.note !== null) s.note = r.note;
+  if (r.patch !== null) s.patch = r.patch;
+  if (attachments.length) s.attachments = attachments;
+  if (r.attachments_removed > 0) s.attachmentsRemoved = r.attachments_removed;
+  if (r.action_id !== null) {
+    s.actionId = r.action_id;
+    if (r.report?.actionTitle !== undefined) s.actionTitle = r.report.actionTitle;
+    if (r.report?.answers !== undefined) s.answers = r.report.answers;
+  }
+  if (r.wall_id !== null) {
+    s.wallId = r.wall_id;
+    if (r.report?.recheck !== undefined) s.recheck = r.report.recheck;
+  }
+  if (r.report?.reportNotes !== undefined) s.reportNotes = r.report.reportNotes;
+  if (r.hidden_at !== null) s.hidden = true;
+  return s;
+}
+
+export function createSuggestionService(deps: SuggestionServiceDeps): SuggestionService {
+  const { db, tree, research, uploads, now } = deps;
+
+  async function withAttachments(rows: SuggestionRow[]): Promise<Suggestion[]> {
+    if (!rows.length) return [];
+    const files = await selectIn<Row>(db, 'SELECT id, name, content_type, bytes, suggestion_id, position FROM fh.attachment', 'suggestion_id', rows.map((r) => r.id), 'AND hidden_at IS NULL ORDER BY position, id');
+    return rows.map((r) =>
+      toSuggestion(
+        r,
+        files.filter((f) => f.suggestion_id === r.id).map((f) => ({ id: String(f.id), name: String(f.name), type: String(f.content_type), size: Number(f.bytes) })),
+      ),
+    );
+  }
+  const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
+
+  return {
+    async create(user, body, opts) {
+      const input = validateSuggestionInput(body, { tag: opts?.tag !== undefined });
+      let personName: string | null = null;
+      if (input.personId !== null) {
+        const snap = await tree.get();
+        const i = snap.index.pos.get(input.personId);
+        if (i === undefined) throw new SuggestionError(404, 'unknown_person', 'That person is not in the record.');
+        personName = snap.index.people[i].name;
+        if (!opts?.tag) {
+          // The consent list is read fresh: a branch closes the moment its consent is switched off.
+          const scope = await research.scope(input.personId, { fresh: true });
+          if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', BRANCH_CLOSED_MESSAGE);
+        }
+      }
+      if (opts?.tag) input.proposed = { tag: opts.tag };
+      // a chapter draft travels in `story`, checked block by block against the record as it is now
+      if (isPlainObject(body) && body.story !== undefined && body.story !== null) {
+        if (input.kind !== 'story') throw new SuggestionError(400, 'invalid_suggestion', 'Only a suggestion of kind "story" can carry a chapter.');
+        input.proposed = { story: checkedDraft(body.story, await tree.get()) };
+      }
+      // a proposed journey travels in `journey`; everyone it names must be open for research
+      if (isPlainObject(body) && body.journey !== undefined && body.journey !== null) {
+        if (input.kind !== 'journey') throw new SuggestionError(400, 'invalid_suggestion', 'Only a suggestion of kind "journey" can carry a journey.');
+        const snap = await tree.get();
+        const { record, hints } = checkedJourney(body.journey, snap);
+        if (!record.people.length) throw new SuggestionError(400, 'invalid_journey', 'people: say who travelled (at least one person in the record).');
+        let fresh = true;
+        for (const p of record.people) {
+          // what a member says about themselves needs nobody's consent, as with their own story
+          if (p.id === user.personId) continue;
+          const scope = await research.scope(p.id, { fresh });
+          fresh = false;
+          if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', `${snap.index.people[snap.index.pos.get(p.id) as number].name}: ${BRANCH_CLOSED_MESSAGE}`);
+        }
+        input.proposed = { journey: record, places: Object.fromEntries(hints) };
+      }
+      // a proposed structured record travels in `fact`; everyone it names must be open for research
+      if (isPlainObject(body) && body.fact !== undefined && body.fact !== null) {
+        if (input.kind !== 'fact') throw new SuggestionError(400, 'invalid_suggestion', 'Only a suggestion of kind "fact" can carry a record.');
+        const snap = await tree.get();
+        const fact = checkedFact(body.fact, snap, await organizationIndex(db));
+        if (!fact.people.length && fact.spec.type !== 'service-battle') throw new SuggestionError(400, 'invalid_fact', 'The record must be about a person in the tree.');
+        let fresh = true;
+        for (const p of new Set(fact.people)) {
+          if (p === user.personId) continue;
+          const scope = await research.scope(p, { fresh });
+          fresh = false;
+          if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', `${snap.index.people[snap.index.pos.get(p) as number].name}: ${BRANCH_CLOSED_MESSAGE}`);
+        }
+        // kept as the writer sent it (it has passed the check): the approval reads it again against the record as it is then
+        input.proposed = { fact: cleanJson(body.fact, 0) as Record<string, unknown> };
+      }
+      const pending = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending'", [user.sub]))[0]?.n ?? 0);
+      if (pending >= MAX_PENDING_PER_USER) {
+        throw new SuggestionError(429, 'too_many_pending', 'You have many suggestions waiting for review. Please wait for some to be decided.');
+      }
+      // last, so a refusal above leaves the uploads free to be attached to a corrected suggestion
+      const raw = isPlainObject(body) ? body.attachments : undefined;
+      const wanted = Array.isArray(raw) ? raw.length : raw === undefined || raw === null ? 0 : 1;
+      if (wanted && !uploads) throw new SuggestionError(400, 'invalid_attachment', 'Files cannot be attached here.');
+      const attachments = wanted && uploads ? await uploads.claim(user, raw) : [];
+
+      const nowMs = now();
+      const created = new Date(nowMs).toISOString();
+      const suggestion: Suggestion = {
+        ...input,
+        id: newId(nowMs),
+        personName,
+        status: 'pending',
+        created,
+        via: opts?.via ?? 'web',
+        by: { sub: user.sub, name: `${user.givenName} ${user.familyName}`.trim(), email: user.email },
+      };
+      if (attachments.length) suggestion.attachments = attachments;
+      const report: NonNullable<SuggestionRow['report']> = {};
+      if (opts?.action) {
+        suggestion.actionId = opts.action.id;
+        suggestion.actionTitle = report.actionTitle = opts.action.title;
+        suggestion.answers = report.answers = opts.action.answers;
+        if (opts.action.notes) suggestion.reportNotes = report.reportNotes = opts.action.notes;
+      }
+      if (opts?.wall) {
+        suggestion.wallId = opts.wall.id;
+        suggestion.recheck = { outcome: opts.wall.outcome, result: opts.wall.result };
+        if (opts.wall.what) suggestion.recheck.what = opts.wall.what;
+        if (opts.wall.url) suggestion.recheck.url = opts.wall.url;
+        report.recheck = suggestion.recheck;
+        if (opts.wall.notes) suggestion.reportNotes = report.reportNotes = opts.wall.notes;
+      }
+      // the suggestion and its files in one transaction: a file is never attached to nothing
+      await db.tx(async (q) => {
+        await q.execute(
+          `INSERT INTO fh.suggestion (id, status, kind, person_id, person_name, summary, details, proposed, sources, via, author_id, author_name, author_email, action_id, wall_id, report, created_at, updated_at)
+           VALUES ($1, 'pending', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16)`,
+          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created],
+        );
+        if (attachments.length && uploads) await uploads.attach(q, user, attachments, suggestion.id);
+      });
+      deps.log?.('suggestion_created', { id: suggestion.id, kind: suggestion.kind, via: suggestion.via, attachments: attachments.length, action: !!opts?.action });
+      return suggestion;
+    },
+
+    async listMine(user) {
+      const rows = await db.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE author_id = $1 AND hidden_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 200', [user.sub]);
+      return (await withAttachments(rows)).map(ownerView);
+    },
+
+    async listByStatus(status, opts) {
+      const limit = Math.min(500, Math.max(1, opts?.limit ?? 200));
+      const rows = await db.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE status = $1 ORDER BY created_at DESC, id DESC LIMIT $2', [status, limit]);
+      return withAttachments(rows);
+    },
+
+    async withdraw(user, id) {
+      const item = isId(id) ? await one(db, id) : null;
+      if (!item || item.author_id !== user.sub || item.hidden_at !== null) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
+      const at = new Date(now()).toISOString();
+      const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, note = $4, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, WITHDRAWN_NOTE]);
+      if (!done) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
+      const withdrawn = (await this.get(id)) as Suggestion;
+      if (uploads && withdrawn.attachments?.length) await uploads.decided(withdrawn.attachments, id, 'rejected');
+      deps.log?.('suggestion_withdrawn', { id, kind: item.kind });
+      return ownerView(withdrawn);
+    },
+
+    async pendingTags(mediaId, authorId) {
+      const rows = authorId
+        ? await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'tag' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 ORDER BY created_at, id LIMIT 200", [authorId])
+        : await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'tag' AND status = 'pending' ORDER BY created_at, id LIMIT 500");
+      const out: { id: string; by: string; tag: TagChange; created: string }[] = [];
+      for (const r of rows) {
+        const tag = r.proposed?.tag as TagChange | undefined;
+        if (tag && tag.mediaId === mediaId) out.push({ id: r.id, by: r.author_id, tag, created: iso(r.created_at) ?? '' });
+      }
+      return out;
+    },
+
+    async listFor(what, limit = 50) {
+      const [column, value] = 'actionId' in what ? ['action_id', what.actionId] : ['wall_id', what.wallId];
+      const rows = await db.query<SuggestionRow>(`SELECT * FROM fh.suggestion WHERE ${column} = $1 AND hidden_at IS NULL ORDER BY created_at DESC, id DESC LIMIT $2`, [value, limit]);
+      return withAttachments(rows);
+    },
+
+    async get(id) {
+      if (!isId(id)) return null;
+      const row = await one(db, id);
+      return row ? (await withAttachments([row]))[0] : null;
+    },
+
+    async decide(admin, id, body) {
+      const input = validateDecisionInput(body);
+      if (!isId(id)) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
+      const item = await one(db, id);
+      if (!item) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
+      if (item.status !== 'pending') throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
+
+      let ops: PatchOp[] | null = null;
+      if (input.patch !== undefined) {
+        const check = validatePatch(input.patch, patchContext(await tree.get()));
+        if (!check.ok) throw new SuggestionError(400, 'invalid_patch', check.message);
+        ops = check.ops;
+        const relation = item.proposed?.relation;
+        if ((relation === 'step-parent' || relation === 'adoptive-parent') && ops.some((op) => op.op === 'set' && 'parents' in op.fields)) {
+          throw new SuggestionError(400, 'invalid_patch', 'A step-parent or adoptive parent is not recorded as a parent link. Use "adoptive" for adoptive parents; step-parents come from marriages.');
+        }
+      }
+
+      // what an approval publishes as it stands: a chapter draft, or a picture tag
+      let draft: StoryDraft | null = null;
+      let slug = '';
+      if (input.decision === 'approve' && item.kind === 'story' && (input.story !== undefined || item.proposed?.story !== undefined)) {
+        const snap = await tree.get();
+        draft = checkedDraft(input.story ?? item.proposed?.story, snap);
+        slug = draft.slug ?? slugOf(draft.title);
+        if (!slug) throw new SuggestionError(400, 'invalid_story', 'Give the chapter an address (slug): its title has no letters or digits to make one from.');
+        // a draft without an address is a new chapter: it never lands on one that is there
+        if (!draft.slug) for (let n = 2; snap.storyBySlug.has(slug); n++) slug = `${slugOf(draft.title).slice(0, 56)}-${n}`;
+      } else if (input.story !== undefined) throw new SuggestionError(400, 'invalid_decision', 'Only a chapter draft can be approved with a chapter.');
+      let journey: ValidatedJourney | null = null;
+      if (input.decision === 'approve' && item.kind === 'journey' && (input.journey !== undefined || item.proposed?.journey !== undefined)) {
+        const snap = await tree.get();
+        journey = checkedJourney(input.journey ?? item.proposed?.journey, snap);
+        if (input.journey === undefined && isPlainObject(item.proposed?.places)) for (const [k, v] of Object.entries(item.proposed.places)) if (!journey.hints.has(k)) journey.hints.set(k, v as PlaceHint);
+        if (!journey.record.id) {
+          // a proposal without an id is a new journey: it never lands on one that is there
+          const base = slugOf(journey.record.title).slice(0, 70) || 'journey';
+          const taken = new Set((await db.query<{ id: string }>('SELECT id FROM fh.journey WHERE id = $1 OR id LIKE $2', [base, `${base}-%`])).map((r) => r.id));
+          let slugId = base.length < 2 || base === 'arcs' ? `${base}-1` : base;
+          for (let n = 2; taken.has(slugId); n++) slugId = `${base}-${n}`;
+          journey.record.id = slugId;
+        }
+      } else if (input.journey !== undefined) throw new SuggestionError(400, 'invalid_decision', 'Only a proposed journey can be approved with a journey.');
+      let fact: ReadFact | null = null;
+      if (input.decision === 'approve' && item.kind === 'fact' && (input.fact !== undefined || item.proposed?.fact !== undefined)) {
+        const raw = input.fact ?? item.proposed?.fact;
+        // with an id the proposal changes that record; without, it is a new one
+        const given = isPlainObject(raw) && typeof raw.id === 'string' && raw.id ? raw.id : undefined;
+        const type = isPlainObject(raw) && typeof raw.type === 'string' ? raw.type : '';
+        fact = checkedFact(raw, await tree.get(), await organizationIndex(db), given ?? ((PROPOSABLE_FACTS as readonly string[]).includes(type) && FACTS[type as FactType].key.length === 1 ? newFactId(FACTS[type as FactType], now()) : undefined));
+      } else if (input.fact !== undefined) throw new SuggestionError(400, 'invalid_decision', 'Only a proposed record can be approved with a record.');
+      const tag = input.decision === 'approve' && item.kind === 'tag' ? ((item.proposed?.tag as TagChange | undefined) ?? null) : null;
+
+      const nowMs = now();
+      const decidedAt = new Date(nowMs).toISOString();
+      const status: SuggestionStatus = input.decision === 'approve' ? 'approved' : 'rejected';
+      const patch = ops ? (ops.length === 1 ? ops[0] : ops) : undefined;
+      const changes = ops;
+      try {
+        await db.tx(async (q) => {
+          // One admin wins: only a suggestion that is still pending can be decided.
+          const locked = await q.execute("UPDATE fh.suggestion SET status = $2, decided_at = $3, decided_by = $4, note = $5, patch = $6, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, status, decidedAt, admin.sub, input.note ?? null, patch ?? null]);
+          if (!locked) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
+          if (draft || tag || journey || fact) {
+            const plan = new Plan();
+            // The sources sent with a journey or a record become sources of the record and are cited by
+            // what the approval writes: the same link is the same source, anything else is added.
+            const cited: number[] = [];
+            if (journey || fact) {
+              let next = Math.max(SITE_SOURCE_BASE, Number((await q.query<{ n: number | string | null }>('SELECT max(number) AS n FROM fh.source'))[0]?.n ?? 0)) + 1;
+              for (const sent of Array.isArray(item.sources) ? item.sources : []) {
+                if (!sent || !sent.title || (!sent.url && !sent.citation)) continue;
+                const same = sent.url ? (await q.query<{ number: number }>('SELECT number FROM fh.source WHERE url = $1 AND hidden_at IS NULL ORDER BY number LIMIT 1', [sent.url]))[0] : undefined;
+                if (same) {
+                  if (!cited.includes(Number(same.number))) cited.push(Number(same.number));
+                  continue;
+                }
+                const source: Source = { n: next++, title: sent.title, url: sent.url ?? '', kind: 'other', checked: 'suggested', from: 'suggestion' };
+                if (sent.citation) source.says = sent.citation;
+                if (sent.quote) source.quote = sent.quote;
+                plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: source.n });
+                plan.log({ table: 'source', rowId: sourceIdOf(source.n), action: 'create', before: null, after: source, suggestionId: id });
+                cited.push(source.n);
+              }
+              if (journey) for (const n of cited) if (!journey.record.src.includes(n)) journey.record.src.push(n);
+              if (fact) attachSources(fact, cited);
+            }
+            if (fact) {
+              const stored = await loadFact(q, fact.spec, fact.row);
+              const out = await planFact(q, plan, fact, { origin: 'site', suggestionId: id, stored });
+              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), fact: { type: fact.spec.type, ...out.after } }]);
+            }
+            if (journey) {
+              await planJourney(q, plan, journey.record, { hints: journey.hints, origin: 'site', contributedBy: item.author_id, suggestionId: id });
+              // the suggestion keeps the journey as it was written, under the id it got
+              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), journey: journey.record }]);
+            }
+            if (draft) {
+              await planPublishStory(q, plan, draft, slug, { authorId: item.author_id, suggestionId: id });
+              // the suggestion keeps the chapter as it was published, under the address it got
+              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), story: { ...draft, slug } }]);
+            }
+            if (tag) await planTag(q, plan, tag, { accountId: item.author_id, suggestionId: id });
+            await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
+          }
+          if (!changes) return;
+          // the patch becomes row changes, here, in the same transaction
+          const { people } = await loadPeopleFull(q, peopleOfPatch(changes));
+          const next = Math.max(SITE_SOURCE_BASE, Number((await q.query<{ n: number | string | null }>('SELECT max(number) AS n FROM fh.source'))[0]?.n ?? 0)) + 1;
+          const result = applyOps(changes, people, next);
+          const plan = new Plan();
+          for (const s of result.sources) {
+            plan.insert(SOURCE_SPEC, sourceRow(s, () => false), { position: s.n });
+            plan.log({ table: 'source', rowId: sourceIdOf(s.n), action: 'create', before: null, after: s, suggestionId: id });
+          }
+          await planPeople(q, plan, result.people, { suggestionId: id });
+          await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
+        });
+      } catch (e) {
+        if (e instanceof PatchError) throw new SuggestionError(409, 'conflict', `${e.message} Reload and look at the suggestion again.`);
+        if (e instanceof TagError) throw new SuggestionError(409, 'conflict', `${e.message} The tag cannot be applied as it was asked for; reject it, or tag the picture yourself.`);
+        // a foreign key or unique violation: the record moved between the check and the write
+        if (sqlState(e) === '23514') throw new SuggestionError(409, 'conflict', 'A value of the record is not one the record takes. Edit it, or reject it.');
+        if (sqlState(e) === '23503' || sqlState(e) === '23505') throw new SuggestionError(409, 'conflict', 'The record changed while this was being approved. Reload and try again.');
+        throw e;
+      }
+      if (patch || draft || tag || journey || fact) tree.invalidate();
+      const decided = await this.get(id);
+      if (uploads && decided?.attachments?.length) await uploads.decided(decided.attachments, id, status);
+      deps.log?.('suggestion_decided', { id, status, patch: !!patch, story: !!draft, tag: !!tag, journey: !!journey });
+      return decided ?? toSuggestion({ ...item, status }, []);
+    },
+
+    async remove(admin, id, body) {
+      const reason = auditReason(body);
+      if (!reason) throw new SuggestionError(400, 'reason_required', 'Say why this is being removed. The reason is kept; the content is not.');
+      const item = isId(id) ? await one(db, id) : null;
+      if (!item) throw new SuggestionError(404, 'not_found', 'No such suggestion.');
+      // Files first, then the rows: a failure part-way leaves the suggestion in the queue, so the
+      // removal can simply be asked for again.
+      const attached = await db.query<{ id: string }>('SELECT id FROM fh.attachment WHERE suggestion_id = $1', [id]);
+      if (attached.length && !uploads) throw new SuggestionError(503, 'unavailable', 'Attachments cannot be removed right now.');
+      let versions = 0;
+      for (const a of attached) versions += (await uploads?.remove(a.id))?.versions ?? 0;
+      const changeKept = item.status === 'approved' && item.patch !== null;
+      await db.tx(async (q) => {
+        await q.execute('DELETE FROM fh.attachment WHERE suggestion_id = $1', [id]);
+        await q.execute('DELETE FROM fh.suggestion WHERE id = $1', [id]);
+        // what the change log kept of the approved change stays; its link to the suggestion's text is gone with the text
+        await writeAudit(q, now(), admin, { action: 'suggestion-removed', target: id, reason, detail: { status: item.status, attachments: attached.length, versions, changeKept } });
+      });
+      deps.log?.('suggestion_removed', { id, attachments: attached.length, versions });
+      return { id, attachments: attached.length, versions, changeKept };
+    },
+
+    async removeAttachment(admin, uploadId, body) {
+      const reason = auditReason(body);
+      if (!reason) throw new SuggestionError(400, 'reason_required', 'Say why this is being removed. The reason is kept; the content is not.');
+      const gone = uploads ? await uploads.remove(uploadId) : null;
+      if (!gone) throw new SuggestionError(404, 'not_found', 'No such file.');
+      await db.tx(async (q) => {
+        if (gone.suggestionId) await q.execute('UPDATE fh.suggestion SET attachments_removed = attachments_removed + 1, updated_at = $2 WHERE id = $1', [gone.suggestionId, new Date(now()).toISOString()]);
+        await writeAudit(q, now(), admin, { action: 'attachment-removed', target: uploadId, reason, detail: { versions: gone.versions, ...(gone.suggestionId ? { suggestion: gone.suggestionId } : {}) } });
+      });
+      return gone;
+    },
+
+    async setHidden(admin, id, hidden, body) {
+      const reason = auditReason(body);
+      if (hidden && !reason) throw new SuggestionError(400, 'reason_required', 'Say why this is being hidden.');
+      const at = new Date(now()).toISOString();
+      await db.tx(async (q) => {
+        const done = await q.execute('UPDATE fh.suggestion SET hidden_at = $2, hidden_by = $3, updated_at = $4 WHERE id = $1', [id, hidden ? at : null, hidden ? admin.sub : null, at]);
+        if (!done) throw new SuggestionError(404, 'not_found', 'No such suggestion.');
+        await q.execute('UPDATE fh.attachment SET hidden_at = $2, hidden_by = $3, updated_at = $4 WHERE suggestion_id = $1', [id, hidden ? at : null, hidden ? admin.sub : null, at]);
+        await writeAudit(q, now(), admin, { action: hidden ? 'hidden' : 'unhidden', kind: 'suggestion', target: id, reason: reason ?? '' });
+      });
+    },
+  };
+}

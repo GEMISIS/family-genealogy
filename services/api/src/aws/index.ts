@@ -1,0 +1,56 @@
+/** Wires the AWS implementations from the Lambda environment (see docs/spec.md, contract table). */
+import type { BaseDeps, Logger } from '../deps';
+import { CognitoAuthProvider, CognitoIdTokenVerifier } from './cognito';
+import { DsqlDb } from '../db/pg';
+import { requireEnv } from './env';
+import { LambdaImageProcessor } from './images';
+import { DynamoKV } from './dynamo';
+import { S3BlobStore } from './s3';
+
+export { requireEnv };
+
+/** One JSON object per line; CloudWatch Logs Insights can query the fields. */
+export const jsonLog: Logger = (event, fields) => {
+  console.log(JSON.stringify({ event, ...(fields ?? {}) }));
+};
+
+/**
+ * The Aurora DSQL cluster named by the environment: `DSQL_ENDPOINT` (the cluster's host name) and
+ * `DSQL_DB_ROLE` (the database role this function's IAM role is mapped to). Opening it makes no
+ * network call; the first query connects, and a warm function keeps the connection.
+ */
+export function dsqlFromEnv(env: NodeJS.ProcessEnv, defaultRole: string): DsqlDb {
+  const endpoint = requireEnv(env, 'DSQL_ENDPOINT');
+  if (!/^[a-z0-9]+\.dsql\.[a-z0-9-]+\.on\.aws$/.test(endpoint)) throw new Error('DSQL_ENDPOINT must be a cluster endpoint (<id>.dsql.<region>.on.aws)');
+  const role = env.DSQL_DB_ROLE || defaultRole;
+  if (role === 'admin') throw new Error('The service never signs in to the database as admin');
+  return new DsqlDb({ endpoint, region: endpoint.split('.')[2], user: role });
+}
+
+export function awsBaseDeps(env: NodeJS.ProcessEnv = process.env): BaseDeps {
+  const userPoolId = requireEnv(env, 'USER_POOL_ID');
+  const clientId = requireEnv(env, 'USER_POOL_CLIENT_ID');
+  const siteOrigin = requireEnv(env, 'SITE_ORIGIN').replace(/\/+$/, '');
+  if (!/^https:\/\/[^/\s]+$/.test(siteOrigin)) throw new Error('SITE_ORIGIN must be an https origin');
+  return {
+    config: {
+      siteOrigin,
+      extraOrigins: [],
+      siteTitle: env.SITE_TITLE || 'Family history',
+      ...(env.SITE_SHORT_NAME ? { siteShortName: env.SITE_SHORT_NAME } : {}),
+      secureCookies: true,
+      selfContributions: env.SELF_CONTRIBUTIONS === 'publish-then-review' ? 'publish-then-review' : 'approve-first',
+    },
+    // EMAIL_CODES=1: the pool sends through SES, so emailed sign-in codes can be offered
+    auth: new CognitoAuthProvider(userPoolId, clientId, undefined, { emailCodes: env.EMAIL_CODES === '1' }),
+    verifier: new CognitoIdTokenVerifier(userPoolId, clientId),
+    kv: new DynamoKV(requireEnv(env, 'TABLE_NAME')),
+    db: dsqlFromEnv(env, 'fh_api'),
+    // without it (a stack deployed before the image function existed) pictures cannot be added
+    images: env.IMAGE_FUNCTION ? new LambdaImageProcessor(env.IMAGE_FUNCTION) : undefined,
+    blobs: new S3BlobStore(requireEnv(env, 'DATA_BUCKET')),
+    // optional so a stack deployed before the archive grant existed keeps working (copies then answer 404)
+    archive: env.ARCHIVE_BUCKET ? new S3BlobStore(env.ARCHIVE_BUCKET) : undefined,
+    log: jsonLog,
+  };
+}

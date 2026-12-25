@@ -1,0 +1,98 @@
+/**
+ * The first-sign-in setup ("Is this you?", then the member's own details, picture and life), the
+ * member's own story afterwards, and the administrators' side of both.
+ *
+ * `/api/setup/*` are the only data routes open to an account whose identity is not settled, and
+ * they show nothing of the family beyond what "Is this you?" needs: a name, a birth year and the
+ * parents' names of at most three people who match what the member typed about themselves.
+ * `/api/me/story/*` need a settled identity like every other family-data route.
+ */
+import { SetupError } from '../core/setup';
+import { StoryError } from '../core/story';
+import { linkStatusOf } from '../core/profile';
+import { writeAudit } from '../core/audit';
+import { isId, isSub } from '../core/validate';
+import type { HttpRes } from '../http';
+import { error, json, readJsonBody } from '../http';
+import type { Route } from './types';
+import { adminOnly, signedIn } from './types';
+
+async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof SetupError || e instanceof StoryError) return error(e.status, e.code, e.message);
+    throw e;
+  }
+}
+const ok = { ok: true };
+
+export const setupRoutes: Route[] = [
+  // --- the setup ------------------------------------------------------------------------------------
+  signedIn('GET', '/api/setup', ({ user, deps }) => answering(async () => json(200, await deps.setup.status(user)))),
+  // (a) "Is this you?" about the person the account arrived tied to: {confirm: true | false}
+  signedIn('POST', '/api/setup/identity', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.confirmIdentity(user, readJsonBody(req))))),
+  // (b) an unlinked account says who it is: {name, birthSurname?, born, parentName?} → at most three candidates
+  signedIn('POST', '/api/setup/identity/search', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.findMe(user, readJsonBody(req))))),
+  // (b) "Yes, this is me": {ref}
+  signedIn('POST', '/api/setup/identity/claim', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.claim(user, readJsonBody(req))))),
+  // (c) nobody matched: {name, birthSurname?, born?, parents?, spouse?, relation}
+  signedIn('POST', '/api/setup/identity/request', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.requestPerson(user, readJsonBody(req))))),
+  // the steps after identity: {step: "details" | "picture" | "life", action: "done" | "skip"}
+  signedIn('POST', '/api/setup/step', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.step(user, readJsonBody(req))))),
+
+  // --- the member's own story (in the setup and later from the account page) ---------------------------
+  signedIn('GET', '/api/me/story', ({ user, deps }) => answering(async () => json(200, await deps.story.get(user)))),
+  signedIn('POST', '/api/me/story/events', ({ req, user, deps }) => answering(async () => json(200, { event: await deps.story.addEvent(user, readJsonBody(req)) }))),
+  signedIn('PATCH', '/api/me/story/events/:id', ({ req, params, user, deps }) => answering(async () => json(200, { event: await deps.story.updateEvent(user, params.id, readJsonBody(req)) }))),
+  signedIn('DELETE', '/api/me/story/events/:id', ({ params, user, deps }) =>
+    answering(async () => {
+      await deps.story.removeEvent(user, params.id);
+      return json(200, ok);
+    }),
+  ),
+  signedIn('POST', '/api/me/story/pictures', ({ req, user, deps }) => answering(async () => json(200, { picture: await deps.story.addPicture(user, readJsonBody(req)) }))),
+  signedIn('PATCH', '/api/me/story/pictures/:id', ({ req, params, user, deps }) => answering(async () => json(200, { picture: await deps.story.updatePicture(user, params.id, readJsonBody(req)) }))),
+  signedIn('DELETE', '/api/me/story/pictures/:id', ({ params, user, deps }) =>
+    answering(async () => {
+      await deps.story.removePicture(user, params.id);
+      return json(200, ok);
+    }),
+  ),
+  // a picture a member added: to its contributor and administrators always, to everyone once approved
+  signedIn('GET', '/api/story/pictures/:id/file', async ({ req, params, user, deps }) => {
+    const url = await deps.story.pictureUrl(user, params.id, req.query.avatar === '1');
+    if (url === null) return error(404, 'not_found');
+    if (url === 'forbidden') return error(403, 'forbidden');
+    return { status: 302, headers: { location: url, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } };
+  }),
+
+  // --- administrators ---------------------------------------------------------------------------------
+  // what happened that an administrator should look at (shown on the admin pages; nothing is emailed)
+  adminOnly('GET', '/api/admin/notices', async ({ deps }) => json(200, { notices: await deps.setup.notices() })),
+  adminOnly('POST', '/api/admin/notices/:id/dismiss', async ({ params, deps }) => {
+    if (!isId(params.id)) return error(404, 'not_found');
+    await deps.setup.dismissNotice(params.id);
+    return json(200, ok);
+  }),
+  // links members made themselves (to confirm or undo) and requests from people who are not in the tree
+  adminOnly('GET', '/api/admin/identity', async ({ deps }) => json(200, await deps.setup.identityQueue())),
+  // {decision: "approve", person: {name, …}, parents?: [ids]} | {decision: "approve", existingPersonId} | {decision: "decline", note?}
+  adminOnly('POST', '/api/admin/identity/requests/:id/decision', ({ req, params, user, deps }) => answering(async () => json(200, await deps.setup.decideRequest(user, params.id, readJsonBody(req))))),
+  // confirms a link a member made themselves: from then on their consent can open their branch
+  adminOnly('POST', '/api/admin/users/:sub/link/confirm', async ({ params, user, deps }) => {
+    if (!isSub(params.sub)) return error(404, 'not_found');
+    const at = new Date(deps.now()).toISOString();
+    const done = await deps.db.execute("UPDATE fh.account SET link_state = 'confirmed', link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1 AND person_id IS NOT NULL", [params.sub, at, user.sub]);
+    if (!done) return error(409, 'no_link', 'That account is not linked to anyone in the tree.');
+    await writeAudit(deps.db, deps.now(), user, { action: 'link-confirmed', kind: 'account', target: params.sub, reason: '' });
+    deps.research.invalidate();
+    deps.forgetUser(params.sub);
+    const saved = await deps.profiles.get(params.sub, { fresh: true });
+    return json(200, { ok: true, personId: saved.personId ?? null, linkStatus: linkStatusOf(saved) });
+  }),
+  // members' own entries and pictures waiting to be looked at: ?status=pending|approved|declined
+  adminOnly('GET', '/api/admin/contributions', async ({ req, deps }) => json(200, { contributions: await deps.story.queue(req.query.status ?? 'pending') })),
+  // {decision: "approve" | "decline", note?}: the whole contribution in one action
+  adminOnly('POST', '/api/admin/contributions/:id/decision', ({ req, params, user, deps }) => answering(async () => json(200, await deps.story.decide(user, params.id, readJsonBody(req))))),
+];

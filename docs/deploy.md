@@ -1,0 +1,558 @@
+# First deploy
+
+Everything runs from the repo root on your own machine with the AWS profile named in
+`infra/config.json` (normally `default`). Nothing deploys from CI. All scripts ignore ambient
+`AWS_ACCESS_KEY_ID`-style credentials and check that the profile's account is the one in
+`infra/config.json`.
+
+The order is: prerequisites → config → bootstrap CDK → deploy → migrate the database → import the
+family data → become the first admin → invite relatives. The site answers with errors until the
+migration (step 5) has run and shows an empty tree until the import (step 6) has.
+
+## 1. Prerequisites
+
+- Node.js 26 or newer, npm 10+, AWS CLI v2. No Docker (esbuild is a dev dependency). Deploying works
+  with any AWS CLI v2; the `aws dsql` commands under "Backups", "Rolling back" and "Tearing down"
+  need one recent enough to list `--recovery-period-in-days` in `aws dsql update-cluster help`.
+- The AWS profile is signed in to the account that owns the Route 53 public hosted zone
+  (`family.example.org`), with administrator rights: besides deploying, it connects to the database
+  as its `admin` role to run migrations.
+
+  ```sh
+  aws sts get-caller-identity --profile default
+  aws route53 list-hosted-zones-by-name --dns-name family.example.org --max-items 1 --profile default
+  ```
+
+- Dependencies installed and the service built:
+
+  ```sh
+  npm ci
+  npm run build --workspace services/api
+  npm test --workspace services/api
+  ```
+
+## 2. Fill in `infra/config.json`
+
+It is git-ignored. Start from the example if it does not exist yet:
+
+```sh
+cp infra/config.example.json infra/config.json
+```
+
+```json
+{
+  "awsProfile": "default",
+  "account": "<12-digit id from: aws sts get-caller-identity --profile default --query Account --output text>",
+  "region": "us-east-1",
+  "domainName": "family.example.org",
+  "hostedZoneName": "family.example.org",
+  "siteTitle": "Family history",
+  "siteShortName": "",
+  "emailFrom": "",
+  "emailViaSes": false,
+  "dbRecoveryDays": 7,
+  "budgetUsd": 10,
+  "alertEmail": "",
+  "offline": false
+}
+```
+
+`domainName` is the apex of the hosted zone (`family.example.org`), not a subdomain.
+
+`siteShortName` is optional: a shorter name for the page header (at most 40 characters), shown before
+and after sign-in. Empty means the title is used.
+
+`emailFrom` is the address the site's emails come from (registration codes, password reset, sign-in
+codes); empty means `no-reply@<domainName>`. Its domain must be inside the hosted zone. Leave
+`emailViaSes` at `false` for now: see "Email (SES) and two-factor sign-in" below for when to switch
+it on.
+
+The last three are optional; a config without them works and gets the values shown.
+
+- `dbRecoveryDays`: how many days back the database can be restored to any moment (point-in-time
+  recovery of the Aurora DSQL cluster), a whole number from 0 to 35. Its backup storage is billed and
+  is not part of the free tier; `0` switches it off. See "Backups".
+- `budgetUsd`: a monthly cost budget in US dollars. It covers the whole AWS account, not this site
+  alone, and it reports and warns: it does not stop anything.
+- `alertEmail`: one address that is told when spending passes the budget and when the site fails. See
+  "Alerts". Empty means the budget and the alarms exist and nobody is emailed.
+
+There is no `adminEmails` any more. A config that still has the key is accepted and the key is
+ignored: the first administrator is made in step 7. Keep personal email addresses out of git:
+`infra/config.json` is git-ignored, and `alertEmail` belongs only there.
+
+Check that it synthesizes (this does the read-only hosted-zone lookup and writes
+`infra/cdk.context.json`, which is git-ignored because it contains the account id):
+
+```sh
+cd infra && npx cdk synth --profile default --quiet && cd ..
+```
+
+Optional: `cd infra && npx cdk synth --profile default --quiet -c nag=true` runs the cdk-nag
+AwsSolutions checks (justified acknowledgements are in `infra/lib/nag.ts`).
+
+## 3. Bootstrap CDK (once per account and region)
+
+```sh
+cd infra
+npx cdk bootstrap "aws://$(aws sts get-caller-identity --profile default --query Account --output text)/us-east-1" --profile default
+cd ..
+```
+
+## 4. Deploy
+
+```sh
+npm run deploy
+```
+
+It refuses to start unless the AWS profile is named in `infra/config.json`, no AWS credentials or
+profile are set in the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+`AWS_PROFILE`, `AWS_DEFAULT_PROFILE`: unset them), and the account that profile signs in to is the
+`account` in the config (it asks STS). Then it prints the account alias and the last four digits of
+the account id, the region and the domain, builds `services/api` and the browser app
+(`web/src` → `web/dist`), shows `cdk diff`, and deploys only after you type `deploy`. CDK then asks once more before adding IAM
+permissions (`--require-approval broadening`). The first deploy takes 10-20 minutes, mostly the
+CloudFront distribution and the DNS-validated certificate. Outputs are saved to
+`infra/cdk-outputs.json` (git-ignored); the scripts read the live stack outputs themselves.
+
+What the stack creates for the data: an Aurora DSQL cluster for the tree, accounts, invites and
+suggestions (empty after the deploy); a DynamoDB table for things that expire (tokens, OAuth codes,
+rate counters, sign-ins waiting for their second factor); a data bucket (pictures, uploads, database
+exports) and an archive bucket (saved copies of sources).
+
+**The stack in numbers.** One stack, `FamilyHistoryStack`: **54 resources** and 17 outputs in the
+template of an offline synth (25 December 2026, `alertEmail` empty). By kind: 1 Aurora DSQL
+cluster, 1 DynamoDB table, 3 S3 buckets (site, data, archive) with their 3 bucket policies, 1
+Cognito user pool with 1 app client and 1 group, 1 SES email identity, 1 CloudFront distribution
+with 1 function, 1 origin access control and 1 response-headers policy, 1 ACM certificate, 5
+Route 53 record sets, 1 HTTP API (API, integration, route, stage), 5 Lambda functions (the api,
+image and export functions, and two helpers CDK uses to upload the site and to empty the site
+bucket on deletion) with 5 IAM roles, 4 IAM policies, 5 log groups and 2 Lambda permissions, 1
+EventBridge rule (the nightly export), 2 CloudWatch alarms, 1 budget, 2 custom resources and the
+CDK metadata resource. A deployment with an `alertEmail` adds the alert topic, its policy and its
+email subscription. To count again after a change:
+
+```sh
+cd infra && CI=true npx cdk synth --quiet -c nag=true
+node -e 'const t=require("./cdk.out/FamilyHistoryStack.template.json");console.log(Object.keys(t.Resources).length)'
+```
+
+**Deploying over a site that is already in use.** Self sign-up is switched off in the user pool and
+its two Lambda triggers are removed; nobody's account or password is touched, and people who are
+signed in stay signed in until their session runs out (at most 30 days). The database is new and
+empty, so do steps 5 and 6 straight after this deploy: until then the site cannot show the tree.
+
+Later deploys are the same command. Run step 5 again after any deploy that adds a migration. The
+site shell (`web/`) is uploaded by the stack and the CloudFront cache is invalidated on every deploy;
+`web/data/`, `web/p/` and `web/js/config.js` are never uploaded (`js/config.js` is generated as
+`window.FH = {"mode":"api", ...}`).
+
+## 5. Migrate the database
+
+```sh
+npx tsx scripts/db-migrate.ts
+```
+
+It connects to the cluster as the database's `admin` role, with a short-lived token signed by your
+AWS profile (no password exists), and applies the files in `db/schema/` that have not been applied
+yet: the schema `fh`, its tables, and the two database roles the Lambdas connect as. It then maps
+each role to one Lambda's IAM role, taken from the stack outputs:
+
+| Database role | May | Mapped to (stack output) |
+|---|---|---|
+| `fh_api` | read and write rows, not change the schema | `ApiRoleArn` |
+| `fh_export` | read only | `ExportRoleArn` |
+
+The stack lets those two IAM roles connect (`dsql:DbConnect`) and nothing more; it is this mapping
+that says which database role each one becomes. Nothing but this script connects as `admin`.
+
+The script is idempotent: run it as often as you like. Run it again after every deploy that adds a
+migration, and after any deploy whose diff replaces `ApiFnRole` or `ExportFnRole` (the mapping is to
+the role's ARN).
+
+After the migrations the same command loads the two generic seed files (general history, nothing
+about the family): the shared timeline from `db/seed/historical-events.json` into
+`fh.historical_event`, and wars with their sides and principal battles from
+`db/seed/conflicts.json` into `fh.conflict`, `fh.conflict_side` and `fh.battle`. Seed before the
+first import: the import ties the family's service records to the seed's wars, sides and battles. It is idempotent: an unchanged entry is not touched, a changed one updates its
+row, a seeded row the file no longer has is removed, and without the file nothing happens. To load it
+on its own, or to see what it would do: `npx tsx scripts/db-seed.ts [--dry-run]`.
+
+## 6. Import the family data
+
+The tree goes into the database; pictures and saved sources go to S3.
+
+```sh
+npx tsx scripts/import-workspace.ts --dry-run      # what would change
+npx tsx scripts/import-workspace.ts                # write it
+```
+
+The data comes from your workspace: `FH_WORKSPACE` if set, else `./family-history`. The import reads
+the built files `<workspace>/site/data/*.json` and `<workspace>/api-data/copies.json`, and two
+research files when they are there, `research/_supplements/journeys.json` (journeys) and
+`research/_supplements/structured.json` (work, milestones, service detail, names, the people a family
+enslaved, other ties, conflicting evidence, organisations), and writes them to the database in
+batches. It is idempotent: a second run with nothing changed changes
+nothing, and a run that was interrupted can simply be started again. The JSON files themselves are
+no longer uploaded anywhere: the `data/` prefix of the data bucket is not used any more.
+
+Then the files:
+
+```sh
+npx tsx scripts/publish-data.ts --dry-run     # pictures: <workspace>/site/p/* -> s3://<DataBucketName>/media/
+npx tsx scripts/publish-data.ts
+npx tsx scripts/sync-archive.ts --dry-run     # saved copies: <workspace>/archive -> s3://<ArchiveBucketName>/
+npx tsx scripts/sync-archive.ts
+```
+
+Both upload only what changed and list it. `--delete` also removes objects that no longer exist
+locally (both buckets are versioned, so a removed object can be restored for a while).
+
+`publish-data` publishes the pictures and nothing else, whatever its name says: it builds nothing,
+uploads no JSON, and ends by naming the import above as the next step. Its `--delete` removes only
+pictures that an earlier build put under `media/` and this build no longer has; run the import
+first, so that the database no longer points at them. Pictures that members added on the site are
+in the same prefix and are never touched. The invented family in `./sample` is published only when
+it is named (`--workspace sample` or `FH_WORKSPACE=sample`).
+
+A site that was deployed before the database existed still has the old JSON record in the data
+bucket, as `data/*.json`. Nothing reads those files any more, and nothing deletes them unless you
+ask:
+
+```sh
+npx tsx scripts/publish-data.ts --prune-old-record --dry-run   # lists data/<name>.json, deletes nothing
+npx tsx scripts/publish-data.ts --prune-old-record             # deletes them
+```
+
+A deleted file can be restored for 90 days (the data bucket keeps old versions that long); after
+that it is gone.
+
+The archive holds the saved copy of every cited source. Signed-in relatives open a copy from the
+"Saved copy" marks beside each source: the API answers with a five-minute link to one object under
+`sources/` in the archive bucket. Which copies exist comes from `copies.json`, which the import
+loaded, so run the import and the archive sync together after a data build: a copy listed but not
+yet synced answers with S3's "not found" page. The same script uploads the page text researchers
+saved by hand (`research/<branch>/cache/*.txt`) to `cache/<branch>/`.
+
+Attachments (scans sent with a suggestion or a help-wanted report) are uploaded by the browser
+straight into `uploads/quarantine/` in the data bucket and expire there after 180 days; approved
+ones are copied to `uploads/approved/`, and an approved scan of a source is copied on into
+`sources/` in the archive bucket.
+
+## 7. Become the first admin
+
+Self sign-up is off, nobody can register without an invite, and only an administrator can make an
+invite on the site. So the first account is made from outside the site, by you, with your AWS
+access. There are two supported ways. Neither puts an email address into the stack, its
+configuration or the repository.
+
+### Way A: in the user pool (the Cognito console, or one script)
+
+In the Cognito console: **User pools → the family pool → Users → Create user**. Enter your email
+address, mark it verified, let Cognito send the invitation with a temporary password. Then open
+the user, **Add user to group → admins**. Optionally add the attribute `custom:person_id` with the
+`id` of your own entry in the tree, which links the account to you at once.
+
+The same from your machine:
+
+```sh
+npx tsx scripts/create-account.ts you@example.com --admin [--person <person id>] [--given <name>] [--family <name>]
+```
+
+Then on the site:
+
+1. Sign in with your email address and the temporary password from the email (it works for one
+   day). The site asks you to choose your own password.
+2. Set up two-factor sign-in: scan the QR code with an authenticator app (or type the key in) and
+   enter the six-digit code it shows. There is no session before this step has succeeded.
+3. If you gave a person id, the site asks "Is this you?" and shows that person's name, birth year
+   and parents. Say yes and the site is open. If you gave none, your account is **unlinked**: as an
+   administrator you have the admin pages and nothing else, and **Admin → Users** asks you to link
+   yourself (and any other unlinked account) to a person. Members without a link are instead asked
+   who they are at their first sign-in.
+
+Admin rights are membership of the pool's `admins` group and nothing else: adding someone to the
+group in the console, or removing them, takes effect when their session next renews (at most an
+hour). The site's own **make admin / remove admin** buttons change the same group.
+
+### Way B: an invite made from your machine
+
+```sh
+npx tsx scripts/db-bootstrap-admin.ts --find "<your name>"           # look your person id up
+npx tsx scripts/db-bootstrap-admin.ts --person <person id> [--expires-days N]
+```
+
+`<person id>` is you in the tree (on the site it is the end of a person's page address,
+`#p-<id>`). The script writes one single-use invite for that person into the database (3 days
+unless you say otherwise, never more than 30) and prints the registration link. It refuses once
+the database has an administrator.
+
+1. Open the link. The registration page opens with the invite filled in: enter your email address,
+   a password and your names.
+2. The site emails you a registration code (sent by Cognito's default sender, about 50 emails a
+   day; check spam). Enter the code together with your password on the page where you registered.
+   The code works for one day; if it does not arrive or has run out, ask the page to send it again,
+   which issues a new one.
+3. Sign in and set up two-factor sign-in as above, and answer "Is this you?".
+4. Make that account an administrator:
+
+   ```sh
+   npx tsx scripts/make-admin.ts you@example.com
+   ```
+
+   The script adds the account to the pool's `admins` group and changes nothing else. Sign out and
+   in again (an open session would pick the group up by itself when it next renews, within an
+   hour): the admin pages (review queue, invites, users) are now in the menu.
+
+Everyone, you included, goes through a short setup at the first sign-in: "Is this you?", then
+optional steps for your own details, a profile picture and where you have lived. Each of those can
+be skipped and finished later from the account page.
+
+Further admins are made (and unmade) on the site under **Admin → Users**, which takes effect at
+once, or from the command line with the same script (`--remove` takes the role away), which takes
+effect when the account's session next renews (at most an hour). The script changes the `admins`
+group and nothing else. To be made an admin the account must exist and have completed its
+registration, and the script refuses to remove the last administrator.
+
+If you are the only admin and lose the phone with your authenticator app, nobody on the site can
+reset your two-factor sign-in. Do it with the AWS CLI (the pool id is the `UserPoolId` stack output),
+then sign in with your password and set it up again:
+
+```sh
+aws cognito-idp admin-set-user-mfa-preference --profile default --user-pool-id <UserPoolId> --username you@example.com \
+  --software-token-mfa-settings Enabled=false,PreferredMfa=false
+aws cognito-idp admin-delete-software-token --profile default --user-pool-id <UserPoolId> --username you@example.com
+```
+
+(Once emailed codes are on, add `--email-mfa-settings Enabled=false,PreferredMfa=false` to the first command.)
+A second admin makes this unnecessary.
+
+## 8. Invite relatives
+
+**Only administrators can invite**, and each invite is for one named person in the tree:
+**Admin → Invites → Invite a relative**, find the person, choose how many days the invite lasts
+(an expiry is required, 30 days at most), **Create the invite**. The code and a link that opens the
+registration page with the code filled in are shown once: send one of them to that person and to
+nobody else. An invite works for one registration and then stops; the list underneath shows each
+invite as not used yet, used (by which email address, and when), expired or revoked. An unused
+invite can be revoked.
+
+What the person you invited does: open the link, enter an email address, a password and their
+names; enter the registration code the site emails them, together with the password (the code works
+for one day, and the page can send a new one); sign in and set up two-factor sign-in.
+
+Whoever registers with an invite becomes that person's account. At their first sign-in the site
+shows them that person's name, birth year and parents and asks "Is this you?": yes opens the site;
+no removes the link and tells the administrators (a notice on the admin pages), and they are asked
+who they are instead. Members cannot change a link afterwards; **Admin → Users** has **Change**,
+**Remove link** and, for a link a member found themselves, **Confirm**.
+
+The other way to give someone an account is to create it in the user pool yourself (step 7, way A:
+the console or `scripts/create-account.ts`, with or without a person id). There is no way in that
+does not start with an administrator: the user pool does not accept sign-ups, and the API creates
+an account only after it has checked an invite.
+
+**Someone who signs in without being linked** (an account you made in the pool without a person
+id, or someone who answered "no") types their full name and date of birth. If that matches someone
+in the tree (the same or a close name and the same birth year; at most three people are shown, each
+with name, birth year and parents only) they confirm, and can use the site at once; you get a
+notice and confirm or undo the link under **Admin → Users**, and until you confirm it their branch
+does not open for other people's research. If nobody matches they tell you who they are, and you
+approve the request (which creates their entry in the tree, with the parents you choose) or decline
+it with a note.
+
+**What members add about themselves** (where they have lived, events of their life, pictures) is
+shown to them and to you at once and to the rest of the family once you approve it: everything one
+member adds arrives as one item under **Admin → Contributions**, approved in one action. To show it
+to everyone at once and look at it afterwards, set `"selfContributions": "publish-then-review"` in
+`infra/config.json` and deploy. Every picture is re-encoded by a small function before anyone sees
+it (metadata such as the GPS position is dropped and the upload is deleted); photos saved as HEIC
+cannot be read and the site asks for JPEG or PNG.
+
+Each new member sets up two-factor sign-in at their first sign-in. When someone loses their phone,
+or signs in with emailed codes and has forgotten their password: **Admin → Users → Reset
+two-factor**. Speak to them first: until they have set it up again, their password alone is enough
+to do so. The reset is recorded with your account and the time.
+
+## 9. Bring approved suggestions back to the research
+
+An approved suggestion is already part of the record: its patch became rows in the database when
+you approved it, and the import leaves such a record alone until the research itself changes it.
+Nothing has to be folded in for the site. To give the research workspace the same facts (a
+correction to carry into a findings file, a re-check to log, a scan to keep with the sources),
+export the tables to a private folder and read them there:
+
+```sh
+npx tsx scripts/db-export.ts --to <a private folder outside the repository>
+```
+
+It writes `<folder>/<date>/<table>.ndjson` for every table: `suggestion` (what was sent, its
+sources, the decision, a report's answers), `attachment` (the files sent with it and where each
+approved one is kept) and `change_log` (the record before and after each change) are the ones the
+research reads. The approved files themselves are in the data bucket under
+`uploads/approved/<suggestion id>/`. After changing the workspace, rebuild it and run the import
+of step 6 again.
+
+## Email (SES) and two-factor sign-in
+
+Two-factor sign-in is required from the first deploy, with an authenticator app. A second kind of
+second factor, a code sent by email, needs the user pool to send its email through Amazon SES instead
+of Cognito's built-in sender, and that takes two things that cannot be done in one deploy:
+
+1. **The domain must be verified.** The stack creates the SES identity for the domain of `emailFrom`
+   and writes its three DKIM records (`<token>._domainkey.<domain>` CNAMEs) into the hosted zone.
+   Existing MX and SPF records are not touched and none are added: mail leaves with Amazon's return
+   path and passes DMARC on its DKIM signature. Verification usually takes a few minutes. Check it:
+
+   ```sh
+   aws sesv2 get-email-identity --profile default --region us-east-1 --email-identity <EmailIdentity output> \
+     --query '[VerifiedForSendingStatus, DkimAttributes.Status]'
+   ```
+
+2. **SES production access must be requested: the one step a person has to do.** A new SES account
+   is in the sandbox. In the sandbox SES delivers only to addresses you have verified one by one, so
+   if the pool were switched to SES now, registration-code and password-reset emails to your
+   relatives would silently not arrive. Request production access in the SES console (**Account
+   dashboard → Request production access**; mail type *Transactional*, the site's address, a sentence
+   saying the mail is sign-in and registration codes for an invite-only family site with a few dozen
+   members) or with `aws sesv2 put-account-details`. AWS usually answers within a day.
+
+When both are done, set `"emailViaSes": true` in `infra/config.json` and run `npm run deploy`
+again. From then on the pool's emails come from `emailFrom` through SES, and people setting up
+two-factor sign-in may choose emailed codes, either instead of an authenticator app or as a backup
+to it. (Do not switch it on earlier: the deploy fails if the identity is not verified, and in the
+sandbox the site could not email your relatives.) The first such deploy lets Cognito create its
+service-linked role for SES, which needs `iam:CreateServiceLinkedRole`; the CDK deploy role has it.
+
+What members should know about emailed codes: Cognito never sends a password-reset code to a mailbox
+that is also the second factor, so someone who signs in with emailed codes (alone or as a backup)
+cannot use "Forgot your password?" on their own. An admin resets their two-factor sign-in first;
+they then reset the password and set two-factor up again. With an authenticator app only, password
+reset by email works as before.
+
+## Alerts
+
+The stack always creates three things, and emails about them only if `alertEmail` is set:
+
+- **A monthly cost budget** of `budgetUsd` US dollars (AWS Budgets), for the whole account. Emails
+  when the month's spending passes 80 % and 100 % of it, and when the month is forecast to end above
+  it. AWS works the figures out a few times a day, so this is a warning and not a cap.
+- **An alarm on the api function**: 5 or more failed invocations in 5 minutes (it threw or timed
+  out; an error page the API answered on purpose does not count).
+- **An alarm on the nightly database export**: any failed run.
+
+The alarm emails go through an Amazon SNS topic. After the first deploy with an `alertEmail`, that
+address gets one message from AWS Notifications asking to confirm the subscription: follow its link,
+or no alarm email is ever delivered. Budget emails need no confirmation. Changing or removing
+`alertEmail` is a redeploy (the budget is replaced by a new one, and a new address is asked to
+confirm). Without an `alertEmail` the same budget and alarms can be read in the Billing and
+CloudWatch consoles.
+
+## Backups
+
+- **The database, to any moment**: point-in-time recovery of the DSQL cluster, `dbRecoveryDays` days
+  back (default 7). The window starts when it is switched on and grows to the full period; making
+  the period shorter throws the older part away at once. Billed by the backup storage it uses. See
+  what can be restored:
+
+  ```sh
+  aws dsql get-cluster --identifier <DbClusterId> --query recoveryDetails --profile default --region us-east-1
+  ```
+
+- **The database, every night**: at 08:15 UTC a Lambda (`ExportFunctionName`) writes an export to
+  `s3://<DataBucketName>/exports/<date>/`. Each night's export is kept 35 days and then removed by a
+  lifecycle rule. It does not depend on point-in-time recovery, and it is the copy you can read and
+  keep elsewhere. Make one by hand at any time, for example before a risky import:
+
+  ```sh
+  npx tsx scripts/db-export.ts
+  ```
+
+- **Pictures, uploads and saved sources**: both buckets are versioned. An overwritten or deleted
+  object can be brought back for 90 days in the data bucket and 365 days in the archive bucket.
+  Removing something for good on the admin pages deletes every version; that is its purpose.
+- **The DynamoDB table** holds only things that expire by themselves (tokens, OAuth codes, rate
+  counters, sign-ins in progress). Point-in-time recovery is on (35 days), and it is rarely worth
+  restoring: at worst people sign in again.
+- **Accounts** are in the Cognito user pool, which has no backup of its own. It has deletion
+  protection and is kept when the stack is deleted.
+
+What is entered on the site (accounts, invites, suggestions, approvals) exists only in the database.
+The tree itself can also be imported again from your workspace.
+
+## Rolling back
+
+- **A failed deploy** rolls itself back (CloudFormation). Nothing to do.
+- **Bad code or infrastructure change**: check out the last good commit and deploy it again:
+  `git checkout <good-commit> && npm run deploy`, then return to your branch. A migration that has
+  already run is not undone by this: older code has to work with the newer schema, or the database
+  goes back as well (below).
+- **Bad import**: correct the workspace, rebuild, and run the import again.
+- **Bad picture or archive sync**: run the script again from a good workspace, or restore previous
+  object versions in the bucket.
+- **The database, to a moment before the damage.** A restore never changes the cluster in use: it
+  makes a new cluster with the data as it was at that moment.
+
+  ```sh
+  aws dsql create-cluster --profile default --region us-east-1 --source '{
+    "pointInTime": {
+      "sourceClusterIdentifier": "<DbClusterId>",
+      "target": { "timestamp": "2026-11-05T10:30:00.000Z" }
+    }
+  }'
+  aws dsql wait cluster-active --identifier <new cluster id> --profile default --region us-east-1
+  ```
+
+  The new cluster has its own id and endpoint (`<new cluster id>.dsql.us-east-1.on.aws`). Look at it
+  as `admin`:
+
+  ```sh
+  export PGPASSWORD="$(aws dsql generate-db-connect-admin-auth-token --hostname <new endpoint> --profile default --region us-east-1)"
+  psql "host=<new endpoint> port=5432 dbname=postgres user=admin sslmode=require"
+  ```
+
+  and copy back into the cluster in use what was lost. The site keeps using the stack's own cluster:
+  there is no switch yet that points it at a restored one, and loading a whole restored cluster or a
+  nightly export back is not scripted. The restored cluster takes over the original's deletion
+  protection, recovery period and tags and is billed like any cluster, so delete it when you are
+  done (see "Tearing down" for the two commands).
+- **DynamoDB**: restore to a new table with
+  `aws dynamodb restore-table-to-point-in-time --source-table-name <TableName> --target-table-name <new> --restore-date-time <ISO time> --profile default --region us-east-1`
+  and copy back what you need.
+
+## Tearing down
+
+The stack has termination protection, and the database cluster, the data bucket, the archive bucket,
+the table and the user pool are kept (`RETAIN`, plus deletion protection on the cluster, the table
+and the pool) so a teardown never loses family data or accounts. Note the `DbClusterId` output
+first: the outputs go with the stack.
+
+```sh
+aws cloudformation update-termination-protection --no-enable-termination-protection \
+  --stack-name FamilyHistoryStack --profile default --region us-east-1
+cd infra && npx cdk destroy FamilyHistoryStack --profile default
+```
+
+This removes CloudFront, the DNS records, the certificate, the API, the Lambdas, the export
+schedule, the alarms, the budget and the site bucket. Deploying the stack again afterwards creates
+new, empty resources: it does not pick the kept ones up.
+
+To delete the kept resources too (irreversible), remove them by hand afterwards:
+
+- **The database cluster.** Deletion protection has to come off first. A cluster deleted while its
+  recovery period is above 0 is not gone: it stays, in status `DELETED`, restorable and billed for
+  its backup storage, until that many days have passed. Setting the period to 0 first deletes it
+  for good at once.
+
+  ```sh
+  aws dsql update-cluster --identifier <DbClusterId> --recovery-period-in-days 0 --no-deletion-protection-enabled \
+    --profile default --region us-east-1
+  aws dsql delete-cluster --identifier <DbClusterId> --profile default --region us-east-1
+  ```
+
+  `aws dsql list-clusters --include-deleted --profile default --region us-east-1` shows what is left.
+- **The data and archive buckets**: empty them (all versions and delete markers) and delete them.
+- **The table**: turn off deletion protection and delete it.
+- **The user pool**: turn off deletion protection and delete it.
+
+The CDK bootstrap stack (`CDKToolkit`) can stay; it costs next to nothing.

@@ -1,0 +1,231 @@
+import { join } from 'node:path';
+import { Annotations, CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
+import * as events from 'aws-cdk-lib/aws-events';
+import * as targets from 'aws-cdk-lib/aws-events-targets';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import type * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as route53 from 'aws-cdk-lib/aws-route53';
+import * as s3 from 'aws-cdk-lib/aws-s3';
+import { Construct } from 'constructs';
+import { Api } from './api';
+import { Auth } from './auth';
+import { type DeployConfig, REPO_ROOT } from './config';
+import { Database } from './database';
+import { Mail } from './email';
+import { Monitoring } from './monitoring';
+import { addNagSuppressions } from './nag';
+import { serviceFunction } from './service-function';
+import { Site } from './site';
+import { EXPORT_PREFIX, Storage } from './storage';
+
+export interface FamilyHistoryStackProps extends StackProps {
+  config: DeployConfig;
+  /** Override web/ (tests only). */
+  webDir?: string;
+}
+
+/** Database roles the Lambdas connect as. Created and mapped to their IAM roles by scripts/db-migrate.ts. */
+export const API_DB_ROLE = 'fh_api';
+export const EXPORT_DB_ROLE = 'fh_export';
+
+function roleArn(fn: lambda.IFunction): string {
+  if (!fn.role) throw new Error(`${fn.node.path} has no execution role`);
+  return fn.role.roleArn;
+}
+
+export class FamilyHistoryStack extends Stack {
+  constructor(scope: Construct, id: string, props: FamilyHistoryStackProps) {
+    super(scope, id, props);
+    const { config } = props;
+    const siteOrigin = `https://${config.domainName}`;
+
+    // --- DNS zone -------------------------------------------------------------------------------
+    // Offline (CI / no credentials): placeholder zone so synth needs no AWS calls. Never deploy that.
+    const hostedZone = config.offline
+      ? route53.HostedZone.fromHostedZoneAttributes(this, 'Zone', {
+          hostedZoneId: 'Z00000000OFFLINE00000',
+          zoneName: config.hostedZoneName,
+        })
+      : route53.HostedZone.fromLookup(this, 'Zone', { domainName: config.hostedZoneName });
+    if (config.offline) {
+      Annotations.of(this).addWarningV2('fh:offline', 'Offline synth: placeholder hosted zone. Do not deploy this template.');
+    }
+
+    // --- storage (RETAIN): buckets and the table for things that expire --------------------------
+    const storage = new Storage(this, 'Storage');
+
+    // --- database (RETAIN): the tree, in Aurora DSQL -----------------------------------------------
+    const database = new Database(this, 'Database', { recoveryDays: config.dbRecoveryDays });
+
+    // --- email: an SES domain identity, verified by three DKIM CNAME records in the zone ---------
+    const mail = new Mail(this, 'Mail', { hostedZone, fromAddress: config.emailFrom });
+
+    // --- auth: user pool (no self sign-up), client, admins group ---------------------------------
+    const auth = new Auth(this, 'Auth', {
+      siteTitle: config.siteTitle,
+      // only once the domain is verified and SES is out of its sandbox (docs/deploy.md)
+      sesEmail: config.emailViaSes ? { fromAddress: mail.fromAddress, domain: mail.domain } : undefined,
+    });
+    if (config.emailViaSes) auth.userPool.node.addDependency(mail.identity);
+
+    // --- api Lambda -------------------------------------------------------------------------------
+    const apiFn = serviceFunction(this, 'ApiFn', {
+      entry: 'services/api/src/handler.ts',
+      description: 'Family history API, MCP server and OAuth server',
+      memorySize: 1024, // keeps the tree in memory between requests
+      // a cold start loads the tree from the database; API Gateway gives up at 30 s
+      timeout: Duration.seconds(29),
+      environment: {
+        TABLE_NAME: storage.table.tableName,
+        DATA_BUCKET: storage.dataBucket.bucketName,
+        ARCHIVE_BUCKET: storage.archiveBucket.bucketName,
+        DSQL_ENDPOINT: database.endpoint,
+        DSQL_DB_ROLE: API_DB_ROLE,
+        USER_POOL_ID: auth.userPool.userPoolId,
+        USER_POOL_CLIENT_ID: auth.client.userPoolClientId,
+        SITE_ORIGIN: siteOrigin,
+        SITE_TITLE: config.siteTitle,
+        ...(config.siteShortName ? { SITE_SHORT_NAME: config.siteShortName } : {}),
+        // '1': the pool can email sign-in codes, so the site offers them as a second factor
+        EMAIL_CODES: config.emailViaSes ? '1' : '0',
+        // how what members add about themselves is published (approve-first | publish-then-review)
+        SELF_CONTRIBUTIONS: config.selfContributions,
+      },
+    });
+    // the database: may connect, as the database role scripts/db-migrate.ts maps to this IAM role
+    database.grantConnect(apiFn);
+    // things that expire (tokens, OAuth codes, rate counters, sign-ins waiting for a second factor)
+    storage.table.grantReadWriteData(apiFn);
+
+    const dataObjects = (prefix: string) => storage.dataBucket.arnForObjects(prefix);
+    const archiveObjects = (prefix: string) => storage.archiveBucket.arnForObjects(prefix);
+    const allow = (actions: string[], resources: string[]) => apiFn.addToRolePolicy(new iam.PolicyStatement({ actions, resources }));
+    // Pictures: presigned image URLs are signed with this role.
+    storage.dataBucket.grantRead(apiFn, 'media/*');
+    // Attachments (scans sent with a suggestion or a report). The browser PUTs each file straight to
+    // uploads/quarantine/ with a URL this role presigns (content type and exact length are signed into it);
+    // the Lambda checks that the object arrived, hands out presigned download links, and copies an approved
+    // file to uploads/approved/. That prefix only; no ACLs.
+    storage.dataBucket.grantRead(apiFn, 'uploads/*');
+    allow(['s3:PutObject'], [dataObjects('uploads/*')]);
+    // the upload is a cross-origin PUT from the site's own pages, and from nowhere else
+    storage.dataBucket.addCorsRule({ allowedMethods: [s3.HttpMethods.PUT], allowedOrigins: [siteOrigin], allowedHeaders: ['content-type'], maxAge: 3000 });
+    // what is never approved does not stay: rejected, abandoned and undecided uploads leave after six months
+    storage.dataBucket.addLifecycleRule({ id: 'expire-upload-quarantine', prefix: 'uploads/quarantine/', expiration: Duration.days(180) });
+    // Saved copies of sources: GET /api/sources/{n}/copy presigns one object under sources/ with this role;
+    // cache/ is page text saved by hand (research/<branch>/cache).
+    storage.archiveBucket.grantRead(apiFn, 'sources/*');
+    storage.archiveBucket.grantRead(apiFn, 'cache/*');
+    // An approved scan becomes a source file: a copy from uploads/approved/ in the data bucket (readable
+    // above) to sources/ in the archive bucket.
+    allow(['s3:PutObject'], [archiveObjects('sources/*')]);
+    // An admin's "remove" deletes an upload, a picture or a source file for good, which in a versioned
+    // bucket means deleting each version and delete marker by id (listing the versions is part of
+    // grantRead's s3:List*). These prefixes only: not exports/, and nothing else in either bucket.
+    allow(['s3:DeleteObject', 's3:DeleteObjectVersion'], [dataObjects('uploads/*'), dataObjects('media/*'), archiveObjects('sources/*'), archiveObjects('cache/*')]);
+    auth.grantApiAccess(apiFn);
+
+    // --- image Lambda: re-encodes every picture a member uploads, before it is ever served ----------
+    // Invoked by the api function only (never by a browser). It has no database, no user pool and no
+    // other bucket: it reads one upload from quarantine, writes the re-encoded picture and its
+    // portrait crop under media/, and deletes the upload in every stored version.
+    const imageFn = serviceFunction(this, 'ImageFn', {
+      entry: 'services/api/src/imageHandler.ts',
+      description: 'Family history: re-encodes uploaded pictures (strips metadata, resizes, cuts the portrait)',
+      memorySize: 1536, // decoding a large photograph takes memory; sharp is fast with it
+      timeout: Duration.seconds(60),
+      environment: { DATA_BUCKET: storage.dataBucket.bucketName },
+      sharp: true,
+    });
+    imageFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:GetObject', 's3:DeleteObject', 's3:DeleteObjectVersion'], resources: [dataObjects('uploads/quarantine/*')] }));
+    imageFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:GetObject', 's3:PutObject'], resources: [dataObjects('media/*')] }));
+    // deleting an upload for good means listing its versions first: that prefix only
+    imageFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:ListBucketVersions'], resources: [storage.dataBucket.bucketArn], conditions: { StringLike: { 's3:prefix': ['uploads/quarantine/*'] } } }));
+    // the api function may invoke exactly this function (its unqualified ARN: no versions, no aliases)
+    apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['lambda:InvokeFunction'], resources: [imageFn.functionArn] }));
+    apiFn.addEnvironment('IMAGE_FUNCTION', imageFn.functionName);
+
+    // --- export Lambda: a nightly copy of the database in the data bucket -------------------------
+    const exportFn = serviceFunction(this, 'ExportFn', {
+      entry: 'services/api/src/exportHandler.ts',
+      description: 'Family history: nightly export of the database to S3',
+      memorySize: 512,
+      timeout: Duration.seconds(120),
+      environment: {
+        DSQL_ENDPOINT: database.endpoint,
+        DSQL_DB_ROLE: EXPORT_DB_ROLE,
+        EXPORT_BUCKET: storage.dataBucket.bucketName,
+        EXPORT_PREFIX,
+      },
+    });
+    database.grantConnect(exportFn);
+    // writes exports/<date>/... and can read, list or delete nothing in the bucket
+    exportFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:PutObject'], resources: [dataObjects(`${EXPORT_PREFIX}*`)] }));
+    new events.Rule(this, 'ExportSchedule', {
+      description: 'Family history: export the database to S3 every night',
+      schedule: events.Schedule.cron({ minute: '15', hour: '8' }), // 08:15 UTC, the small hours in the Americas
+      // if the function cannot be invoked, try for an hour and leave it: tomorrow's run is a full export
+      targets: [new targets.LambdaFunction(exportFn, { retryAttempts: 2, maxEventAge: Duration.hours(1) })],
+    });
+
+    // --- budget and error alarms ---------------------------------------------------------------------
+    new Monitoring(this, 'Monitoring', {
+      budgetUsd: config.budgetUsd,
+      alertEmail: config.alertEmail,
+      apiFn,
+      exportFn,
+    });
+    if (!config.alertEmail) {
+      Annotations.of(this).addInfo('infra/config.json has no alertEmail: the cost budget and the error alarms are created, and nobody is emailed by them.');
+    }
+
+    const api = new Api(this, 'Api', { handler: apiFn });
+
+    // --- site: bucket, certificate, CloudFront, DNS, app shell deployment ------------------------
+    const site = new Site(this, 'Site', {
+      domainName: config.domainName,
+      hostedZone,
+      siteTitle: config.siteTitle,
+      siteShortName: config.siteShortName,
+      webDir: props.webDir ?? join(REPO_ROOT, 'web'),
+      apiOriginDomain: api.originDomain,
+      dataBucket: storage.dataBucket,
+    });
+
+    // --- outputs (read by scripts/) -----------------------------------------------------------------
+    const out = (id: string, value: string) => new CfnOutput(this, id, { value });
+    out('SiteUrl', site.siteUrl);
+    out('DistributionId', site.distribution.distributionId);
+    out('SiteBucketName', site.bucket.bucketName);
+    out('DataBucketName', storage.dataBucket.bucketName);
+    out('ArchiveBucketName', storage.archiveBucket.bucketName);
+    out('TableName', storage.table.tableName);
+    out('UserPoolId', auth.userPool.userPoolId);
+    out('UserPoolClientId', auth.client.userPoolClientId);
+    out('EmailIdentity', mail.identity.emailIdentityName);
+    out('EmailFrom', mail.fromAddress);
+    // scripts/db-migrate.ts connects to the cluster and maps the database roles fh_api and fh_export
+    // to the two Lambda roles (AWS IAM GRANT), so it needs all of these
+    out('DbEndpoint', database.endpoint);
+    out('DbClusterId', database.identifier);
+    out('DbClusterArn', database.clusterArn);
+    out('ApiRoleArn', roleArn(apiFn));
+    out('ExportRoleArn', roleArn(exportFn));
+    out('ExportFunctionName', exportFn.functionName);
+
+    out('ImageFunctionName', imageFn.functionName);
+
+    addNagSuppressions(this, {
+      imageFn,
+      dataBucket: storage.dataBucket,
+      table: storage.table,
+      archiveBucket: storage.archiveBucket,
+      siteBucket: site.bucket,
+      distribution: site.distribution,
+      httpApi: api.httpApi,
+      userPool: auth.userPool,
+      apiFn,
+      exportFn,
+    });
+  }
+}

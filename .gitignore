@@ -1,0 +1,32 @@
+node_modules/
+cdk.out/
+# build output: the Lambda bundles (services/api/dist) and the browser app (web/dist, from web/src by `npm run build:web`)
+dist/
+# generated when the site is served, deployed or assembled; never written by hand
+/web/js/
+*.tsbuildinfo
+.DS_Store
+.env*
+
+# ---- private: never in the repository ---------------------------------------------------------------
+# the family's own data workspace (research, stories, photographs, the archive of saved sources, built output)
+/family-history/
+# the family config (title, the people at the root, branches, who is living); family.config.example.json is the template
+/family.config.json
+# a tree exported from elsewhere as one HTML page, kept beside the repo for importing
+/*.html
+# the owner's private overview of their own deployment
+/docs/architecture.html
+# deployment settings (account id, domain, admin emails) and what a deployment writes back
+infra/config.json
+infra/cdk-outputs.json
+cdk.context.json
+
+# ---- built output of the sample workspace (tools/build.js --workspace sample) ---------------------------
+/sample/site/
+/sample/api-data/
+/sample/research/_merge-report.txt
+/sample/research/_places-report.txt
+/sample/research/_raw-photos.json
+/sample/research/*/lead-targets.json
+/sample/stories/_media-*.list

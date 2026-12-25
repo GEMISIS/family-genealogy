@@ -1,0 +1,387 @@
+/**
+ * The three things the service needs from the outside world. `aws/` implements them with Cognito,
+ * DynamoDB and S3; `memory/` implements them in-process for tests and the local dev server.
+ */
+
+// ---------------------------------------------------------------------------------------------
+// identity
+// ---------------------------------------------------------------------------------------------
+
+export interface AuthUser {
+  sub: string;
+  email: string;
+  givenName: string;
+  familyName: string;
+  birthSurname: string;
+  /** Cognito user status, e.g. `CONFIRMED`, `UNCONFIRMED`. */
+  status: string;
+  enabled: boolean;
+  isAdmin: boolean;
+  /** ISO timestamp. */
+  created: string;
+  /**
+   * `custom:person_id`: who an administrator said this user is, when the user was made directly in
+   * the pool. Only administrators can set it (the app client can neither read nor write it).
+   */
+  personId?: string;
+}
+
+export interface AuthTokens {
+  idToken: string;
+  /** Present after login; present after refresh only when the provider rotated it. */
+  refreshToken?: string;
+  /** Seconds until the ID token expires. */
+  expiresIn: number;
+}
+
+/** A second factor: a code from an authenticator app, or a code sent by email. */
+export type MfaFactor = 'totp' | 'email';
+
+/**
+ * A sign-in that has passed the password and is waiting for its second factor. It is kept on the
+ * server between requests (routes/auth.ts) and never sent to the browser: `session` is the
+ * provider's own handle for the next step.
+ *
+ *   password  the password given was a temporary one (the user was made by an administrator in
+ *             the pool): a new password must be chosen before anything else
+ *   totp    a code from the authenticator app is expected
+ *   email   a code was emailed (to `sentTo`, masked) and is expected
+ *   choose  the member has both factors and nothing has been sent yet
+ *   setup   no second factor is enrolled yet; `factors` lists what may be set up
+ */
+export interface PendingSignIn {
+  step: 'password' | 'totp' | 'email' | 'choose' | 'setup';
+  /** The name the provider wants back in the next call. */
+  username: string;
+  session: string;
+  /** setup: what can be enrolled. choose: what the member has. Otherwise the factor being asked for. */
+  factors: MfaFactor[];
+  /** email: where the code went, masked by the provider. */
+  sentTo?: string;
+  /**
+   * setup only. `session`: the provider asked for enrolment as part of the sign-in, which completes
+   * when the authenticator is verified. `token`: the provider only handed out a one-time token to
+   * enrol with, so the member signs in again afterwards.
+   */
+  via?: 'session' | 'token';
+  /** Provider-private details (the exact challenge names it used). */
+  raw?: Record<string, string>;
+}
+
+export type AuthErrorCode =
+  /** wrong email/password, unknown user, disabled user, bad refresh token */
+  | 'invalid'
+  /** the sign-in being continued is no longer valid (too slow, already used): start again */
+  | 'expired'
+  /** correct password but the email is not confirmed yet */
+  | 'not_confirmed'
+  /** wrong or expired confirmation / reset code */
+  | 'code'
+  /** the password does not meet the policy */
+  | 'password'
+  /** the sign-up gate (invite) refused */
+  | 'gate'
+  /** too many attempts */
+  | 'limit'
+  | 'unknown';
+
+/** The only error an AuthProvider throws on purpose. Its message is never shown to people. */
+export class AuthError extends Error {
+  constructor(
+    readonly code: AuthErrorCode,
+    message?: string,
+  ) {
+    super(message ?? code);
+    this.name = 'AuthError';
+  }
+}
+
+/** What the site knows of someone who is registering. The password is not part of it: see `confirm`. */
+export interface NewUserInput {
+  email: string;
+  givenName: string;
+  familyName: string;
+  birthSurname?: string;
+}
+
+/**
+ * `created`: a user now exists in waiting and a registration code was emailed to them.
+ * `pending`: this email already has a registration in waiting (no new code was sent).
+ * `exists`: a confirmed user already has this email; nothing was changed.
+ */
+export type CreateUserResult = { outcome: 'created' | 'pending'; sub: string } | { outcome: 'exists' };
+
+export interface AuthProvider {
+  /**
+   * Creates a user for someone the site has decided to admit (there is no self sign-up: the pool
+   * accepts users only from here). The user cannot sign in yet: a registration code is emailed,
+   * and `confirm` turns it and a password of their choosing into a working account.
+   * Throws AuthError (`limit`, `unknown`).
+   */
+  createUser(input: NewUserInput): Promise<CreateUserResult>;
+  /**
+   * Finishes a registration: the emailed code proves the mailbox, `password` becomes the password,
+   * and the email is marked verified. Throws AuthError: `code` (wrong or expired code, or nothing
+   * waiting), `password` (does not meet the policy), `limit`.
+   */
+  confirm(email: string, code: string, password: string): Promise<void>;
+  /** Emails a fresh registration code to a user still in waiting. Does nothing for anyone else. */
+  resend(email: string): Promise<void>;
+  /** Deletes a user (a registration that lost its invite, or an account an admin removes for good). Unknown users are fine. */
+  deleteUser(sub: string): Promise<void>;
+  /**
+   * Checks the password. Never returns tokens: two-factor sign-in is required for everyone, so the
+   * answer is always what the second step is. Throws AuthError (`invalid`, `not_confirmed`, `limit`).
+   */
+  login(email: string, password: string): Promise<PendingSignIn>;
+  /**
+   * Answers a `password` step: the temporary password is replaced by one of the person's choosing.
+   * The answer is the next step (two-factor enrolment or a code); never tokens that could be a
+   * session. Throws AuthError: `password` (does not meet the policy, the step can be tried again),
+   * `expired`, `limit`.
+   */
+  newPassword(pending: PendingSignIn, password: string): Promise<PendingSignIn>;
+  /** Marks the user's email as verified (they have shown that they receive mail there). */
+  markEmailVerified(sub: string): Promise<void>;
+  /**
+   * Answers a `totp` or `email` step with the code. Tokens mean the sign-in is complete; a further
+   * PendingSignIn means the provider wants another step. Throws AuthError: `code` (wrong code, the
+   * same step can be tried again), `expired` (start again), `limit`.
+   */
+  answerCode(pending: PendingSignIn, code: string): Promise<AuthTokens | PendingSignIn>;
+  /** Turns a `choose` step into a `totp` or `email` step; for email this is what sends the code. */
+  chooseFactor(pending: PendingSignIn, factor: MfaFactor): Promise<PendingSignIn>;
+  /**
+   * Starts enrolling an authenticator app in a `setup` step: a new secret key (base32) and the
+   * step to verify it against. The key is shown to the member once and stored nowhere but with
+   * the provider.
+   */
+  beginTotp(pending: PendingSignIn): Promise<{ secret: string; pending: PendingSignIn }>;
+  /**
+   * Verifies the first code from the newly added authenticator. `emailBackup` also turns emailed
+   * codes on for this member (only where the provider offers them). Tokens: enrolled and signed in.
+   * A PendingSignIn: enrolled, one more step. `again`: enrolled, sign in again. Throws AuthError
+   * (`code`, `expired`, `limit`).
+   */
+  finishTotp(pending: PendingSignIn, code: string, opts: { emailBackup: boolean }): Promise<AuthTokens | PendingSignIn | 'again'>;
+  /**
+   * Makes emailed codes the member's second factor, from a `setup` step. The first code is sent
+   * when they sign in again.
+   */
+  setupEmail(pending: PendingSignIn): Promise<void>;
+  /** The second factors a user has enrolled (empty before enrolment and after a reset). */
+  factorsOf(sub: string): Promise<MfaFactor[]>;
+  /**
+   * Removes every second factor of a user and signs them out everywhere, so the next sign-in
+   * starts enrolment again. Throws AuthError(`invalid`) for an unknown user.
+   */
+  resetMfa(sub: string): Promise<void>;
+  refresh(refreshToken: string): Promise<AuthTokens>;
+  /** Revokes a refresh token. Never throws for an unknown token. */
+  revoke(refreshToken: string): Promise<void>;
+  /**
+   * Sends a reset code if the user exists. Resolves either way. A member who can sign in with
+   * emailed codes gets none: the mailbox must not be both the way to a new password and the second
+   * factor, so they ask an admin to reset their two-factor sign-in first.
+   */
+  forgot(email: string): Promise<void>;
+  reset(email: string, code: string, password: string): Promise<void>;
+  getUser(sub: string): Promise<AuthUser | null>;
+  updateUser(sub: string, attrs: { givenName?: string; familyName?: string; birthSurname?: string }): Promise<void>;
+  listUsers(opts?: { limit?: number }): Promise<AuthUser[]>;
+  setAdmin(sub: string, isAdmin: boolean): Promise<void>;
+  /** Disabling also signs the user out everywhere (refresh tokens stop working). */
+  setDisabled(sub: string, disabled: boolean): Promise<void>;
+}
+
+/** Claims of a verified ID token. */
+export interface IdClaims {
+  sub: string;
+  email: string;
+  givenName: string;
+  familyName: string;
+  birthSurname: string;
+  groups: string[];
+  /** Seconds since the epoch. */
+  iat: number;
+  exp: number;
+}
+
+export class TokenExpiredError extends Error {
+  constructor() {
+    super('token expired');
+    this.name = 'TokenExpiredError';
+  }
+}
+
+export class TokenInvalidError extends Error {
+  constructor() {
+    super('token invalid');
+    this.name = 'TokenInvalidError';
+  }
+}
+
+/**
+ * Verifies an ID token: signature, issuer, audience, `token_use=id`, expiry.
+ * Throws TokenExpiredError for a well-formed, correctly signed but expired token and
+ * TokenInvalidError for everything else.
+ */
+export interface IdTokenVerifier {
+  verify(idToken: string): Promise<IdClaims>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// key-value store (one DynamoDB table: pk/sk, ttl, one index gsi1pk/gsi1sk)
+// ---------------------------------------------------------------------------------------------
+
+export interface KVItem {
+  pk: string;
+  sk: string;
+  /** Expiry, seconds since the epoch. Expired items are never returned. */
+  ttl?: number;
+  gsi1pk?: string;
+  gsi1sk?: string;
+  [attr: string]: unknown;
+}
+
+export interface KVQueryOptions {
+  /** Only items whose sort key starts with this. */
+  prefix?: string;
+  /** Largest number of items to return (default 200, hard cap 1000). */
+  limit?: number;
+  /** Newest/highest sort key first. */
+  reverse?: boolean;
+}
+
+export interface KVConsumeOptions {
+  /** Numeric attribute to add 1 to. */
+  counter: string;
+  /** Numeric attribute holding the largest value `counter` may reach. */
+  max: string;
+  /** Numeric attribute (seconds since the epoch) that must be in the future. */
+  expires: string;
+  /** Current time, seconds since the epoch. */
+  now: number;
+  /** Attribute that must not be present (e.g. `revoked`). */
+  absent?: string;
+}
+
+export interface KV {
+  get<T extends KVItem = KVItem>(pk: string, sk: string): Promise<T | null>;
+  /** Writes the item. With `ifNotExists`, returns false (and writes nothing) if the key exists. */
+  put(item: KVItem, opts?: { ifNotExists?: boolean }): Promise<boolean>;
+  /** Sets attributes on an existing item. Returns false (and creates nothing) if it is missing. */
+  update(pk: string, sk: string, attrs: Record<string, unknown>): Promise<boolean>;
+  delete(pk: string, sk: string): Promise<void>;
+  /** Items of one partition, ordered by sort key. */
+  query<T extends KVItem = KVItem>(pk: string, opts?: KVQueryOptions): Promise<T[]>;
+  /** Items by index partition (`gsi1pk`), ordered by `gsi1sk`; `prefix` applies to `gsi1sk`. */
+  queryIndex<T extends KVItem = KVItem>(gsi1pk: string, opts?: KVQueryOptions): Promise<T[]>;
+  /**
+   * Atomically counts one use: adds 1 to `counter` only if the item exists, `counter < max`,
+   * `expires > now` and `absent` is not set. Returns the updated item, or null if the condition
+   * failed. One conditional write.
+   */
+  consume<T extends KVItem = KVItem>(pk: string, sk: string, opts: KVConsumeOptions): Promise<T | null>;
+  /** Atomically deletes the item and returns what it was (null if missing or expired). For one-time codes. */
+  take<T extends KVItem = KVItem>(pk: string, sk: string): Promise<T | null>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// blobs (the data bucket, and the archive bucket of saved source copies)
+// ---------------------------------------------------------------------------------------------
+
+export type BlobJson<T> = { notModified: false; etag: string; data: T } | { notModified: true; etag: string };
+
+export interface PresignOptions {
+  /** How long the URL works, in seconds, counted from `signingDate`. */
+  expiresIn: number;
+  /** The instant the signature is dated. Passing a rounded-down time makes the URL repeatable. */
+  signingDate: Date;
+  /** `Content-Type` the object is served with, whatever its stored metadata says. Default `image/jpeg` (media). */
+  contentType?: string;
+  /** `Content-Disposition` the object is served with (saved source copies: `attachment` for HTML). */
+  contentDisposition?: string;
+  /** `Cache-Control` the object is served with. Default: privately cacheable for a day (media). */
+  cacheControl?: string;
+}
+
+export interface UploadOptions {
+  /** How long the URL works, in seconds. */
+  expiresIn: number;
+  /** Both are signed into the URL: the upload must carry exactly this `Content-Type` and this many bytes. */
+  contentType: string;
+  contentLength: number;
+}
+
+export interface BlobStore {
+  /** Reads and parses a JSON object. With `ifNoneMatch` equal to the current etag, skips the body. Throws if missing. */
+  getJson<T>(key: string, ifNoneMatch?: string): Promise<BlobJson<T>>;
+  /** A time-limited GET URL for one object. */
+  presign(key: string, opts: PresignOptions): Promise<string>;
+  /** A time-limited PUT URL for one new object (attachments: the browser uploads straight to the store). */
+  presignUpload(key: string, opts: UploadOptions): Promise<string>;
+  /** Size of an object, or null when it does not exist. */
+  head(key: string): Promise<{ size: number } | null>;
+  /** Copies an object within the store (an approved attachment leaves the quarantine prefix). */
+  copy(from: string, to: string): Promise<void>;
+  /**
+   * Deletes an object for good: every stored version and delete marker of exactly this key, so a
+   * signed link to it stops working at once. Returns how many versions went (0: there was nothing).
+   */
+  remove(key: string): Promise<number>;
+  /** Copies an object from another store into this one (an approved scan becomes a file of its source). */
+  importFrom(source: BlobStore, fromKey: string, toKey: string): Promise<void>;
+  /** The bytes of one object (the image function reads an uploaded picture). Throws when it is missing. */
+  getBytes(key: string): Promise<Uint8Array>;
+  /** Stores one object (the image function writes the re-encoded picture). */
+  putBytes(key: string, bytes: Uint8Array, contentType: string): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// pictures members upload of themselves
+// ---------------------------------------------------------------------------------------------
+
+/** A square inside a picture, in the picture's own pixels. */
+export interface Crop {
+  x: number;
+  y: number;
+  size: number;
+}
+
+export interface ImageJob {
+  /** The uploaded original in quarantine (`uploads/quarantine/<id>.<ext>`), or, to cut a new portrait, the processed picture itself. */
+  sourceKey: string;
+  /** Where the re-encoded picture and its square portrait crop go (`media/<name>.jpg`). */
+  imageKey: string;
+  avatarKey: string;
+  /** The portrait square the member chose; default: the middle of the picture. */
+  crop?: Crop;
+  /** true: only the portrait is cut again, from the processed picture; nothing is deleted. */
+  recrop?: boolean;
+}
+
+export interface ImageResult {
+  width: number;
+  height: number;
+  bytes: number;
+  crop: Crop;
+}
+
+/** Thrown when what was uploaded cannot be decoded as a picture. The original has been deleted. */
+export class ImageError extends Error {
+  constructor(readonly code: 'not_an_image' | 'too_large') {
+    super(code);
+    this.name = 'ImageError';
+  }
+}
+
+/**
+ * Re-encodes an uploaded picture before it is ever served: decoded, turned upright, every piece of
+ * metadata dropped (camera, date, GPS position), made no larger than it needs to be, written as
+ * JPEG with a square portrait crop beside it. The uploaded original is deleted afterwards, in every
+ * stored version, and also when it could not be decoded.
+ */
+export interface ImageProcessor {
+  process(job: ImageJob): Promise<ImageResult>;
+}

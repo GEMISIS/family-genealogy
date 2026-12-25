@@ -1,0 +1,2142 @@
+# Family history on AWS: build spec
+
+A private, login-gated family-history site at **family.example.org** (configurable), deployed with
+AWS CDK from a private GitHub repo. Everything about the family (names, dates, photos, stories)
+sits behind a login with a second factor. A relative joins with an invite an administrator made for
+them (one person, one use, at most 30 days), or with an account an administrator made in the user
+pool. Signed-in people can browse, search sub-trees, add to their own story, suggest additions with
+sources, and connect an MCP client. An admin approves suggestions before they become part of the
+record. The record itself lives in a SQL database (Aurora DSQL); nothing about the family is in git.
+
+This file is the contract between the parts. If you are building one part, build to this; if the
+contract is wrong or missing something, fix the spec in the same change and say so in your report.
+
+## Repo layout (repo root = this folder's parent)
+
+```
+tools/              the data build (TypeScript, run with tsx; generic, no family in it): build.ts merges a workspace's
+                    research into the built data, photos.ts makes the pictures, assemble-site.ts makes the static site,
+                    rebuild.ts runs the whole chain; tests beside them.
+                    Every tool takes the workspace from --workspace, FH_WORKSPACE, ./family-history when it exists,
+                    else ./sample, and the family config from --config, FH_CONFIG, <workspace>/family.config.json,
+                    else ./family.config.json (tools/lib/workspace.ts)
+sample/             an invented family in the workspace shape (31 people, five generations, a step-relation, a lead,
+                    living people, two placeholder pictures, sources, actions, walls, four journeys): what the tests,
+                    the local dev server and the screenshots use. Committed; its built output is git-ignored
+family.config.example.json   the family config, as the sample's (committed). family.config.json is the real one: git-ignored
+family-history/     the PRIVATE workspace: research, stories, photographs, archive, built output. Git-ignored entirely;
+                    nothing in the repository depends on it being there. A workspace has this shape:
+  research/         _baseline/{people,sources}.json (the first tree), <branch>/findings*.json, _supplements/ (hand-checked
+                    additions; and journeys.json and structured.json, which the database import reads), _walls/, _actions.json
+  stories/          one JSON per chapter
+  photos/           originals, and p/*.jpg + manifest.json once tools/photos.ts has run
+  site/data/*.json  built data (people, sources, media, stories, meta, places, service, visit, actions, walls) — rebuilt;
+                    the static site reads it, and it is what the database import loads
+  site/p/*.jpg      built images — rebuilt
+  api-data/*.json   built data for the API only (copies.json: which saved copy of each source exists);
+                    outside site/ on purpose, so the static artifact never carries it — rebuilt
+  archive/          the saved copies of every cited source (synced to the archive bucket)
+web/                the browser app: HTML, CSS and TypeScript (web/src), bundled by esbuild (web/build.ts,
+                    `npm run build:web`) into ES modules in web/dist (git-ignored). ONE codebase, two modes:
+                    static (data files beside the page; used for the Claude artifact) and
+                    api (everything through /api with a login; used on AWS)
+services/api/       the Lambdas (TypeScript): the site API (auth, tree, suggestions, admin, MCP server, OAuth), the
+                    image function (re-encodes uploaded pictures) and the nightly export
+db/                 schema/NNN_name.sql (the database migrations) and seed/*.json (generic history and wars; no family)
+infra/              AWS CDK app (TypeScript)
+scripts/            deploy, db-migrate, db-seed, import-workspace, db-verify-import, db-export, db-bootstrap-admin,
+                    create-account, make-admin, publish-data (pictures), sync-archive, check-public
+docs/               this spec, database.md, deploy.md, mcp.md
+.github/workflows/  ci.yml (check-public, typecheck, tests, web build, offline cdk synth with cdk-nag; no deploy)
+```
+
+The repository is TypeScript only: no `.js`, `.mjs`, `.py` or `.sh` files are committed (SQL migrations and JSON
+seed and sample data aside).
+
+Node 26 runtime for Lambda (`nodejs26.x`; the same major version is used for development, tests and CI), TypeScript strict, npm workspaces at the repo root
+(`infra`, `services/api`). No secrets, account ids or personal email addresses in git:
+deployment settings live in `infra/config.json` (git-ignored; `infra/config.example.json` is committed).
+
+**Nothing about one family is in git either.** Who the family is (title, the people at the root, branches, who
+is living, home states, their own villages for the gazetteer, the photographs of the first tree) is
+`family.config.json`; the record itself is the workspace. Code, tests, docs and screenshots use the invented
+family in `sample/`. `npx tsx scripts/check-public.ts` enforces it: it reads the private record when it is present
+and fails if any file git would commit holds a person's name, a surname, a person or branch id, a town, county or
+burial ground from it, the deployment's domain, an AWS account id, an email address outside the documentation
+domains, or a path under an ignored data path. States, countries and historical jurisdictions are geography and
+are not checked; an ordinary word that is also a family surname or town is allowed by listing it under
+`publicCheck.allow` in the private config (so the allow-list cannot leak what it allows). Run it before every
+push (README, "Before you push").
+
+## AWS architecture (single region: us-east-1)
+
+- **CloudFront** distribution on the custom domain (ACM cert, Route 53 alias A/AAAA in the
+  existing `family.example.org` hosted zone, looked up by name).
+  - default behaviour → **S3 site bucket** (private, OAC): the app shell only (`web/index.html`, `css/`, `img/`,
+    `geo/` and the built bundle `dist/`; not `src/`, `build.ts` or `tsconfig.json`), which
+    contains **no family data and no family names**. SPA fallback: a CloudFront Function on this
+    behaviour only rewrites extension-less paths to `/index.html` (not distribution-wide 403/404
+    error pages, which would also replace the API's own 403/404 JSON with `index.html`). A missing
+    file with an extension (e.g. `/dist/nope.js`) returns S3's 403.
+    The deployment never uploads `web/data/**`, `web/p/**` or `web/js/config.js`; it writes
+    `js/config.js` as `window.FH = {"mode":"api","title":<siteTitle>,"shortName":<siteShortName, when set>,"geo":<boolean>}` (`geo` = the map
+    geometry files `web/geo/*.json` are in the shell; the app never asks for them otherwise).
+  - `/api/*`, `/mcp`, `/oauth/*`, `/.well-known/*` → **API Gateway HTTP API** → one Lambda
+    (`services/api`), caching disabled, all cookies/query strings/headers except Host forwarded.
+  - security headers policy (applied to every response, API included, overriding the origin's):
+    HSTS, nosniff, `X-Frame-Options: DENY`, referrer-policy same-origin,
+    `Permissions-Policy` (camera/mic/geolocation/payment off), `X-Robots-Tag: noindex, nofollow`, and
+    CSP: `default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com;
+    style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:
+    https://<data bucket>.s3.us-east-1.amazonaws.com https://<data bucket>.s3.amazonaws.com;
+    connect-src 'self' https://<data bucket>.s3.us-east-1.amazonaws.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; upgrade-insecure-requests`.
+    The one host in `connect-src` is there for one request: the presigned `PUT` that sends an attachment
+    straight to the upload quarantine (see "Help wanted"). `form-action` is still unset, as explained below.
+    **No third-party script source**: `script-src` is `'self'` alone. The map libraries the Places globe uses
+    (d3-array, d3-geo, topojson-client) are npm dependencies bundled into the app's own chunks, loaded only when
+    the map geometry files exist. The globe is our own code on a 2D canvas: no WebGL, no map tiles, no remote
+    images. The only other hosts in the policy are Google Fonts (stylesheet and font files) and the data bucket
+    (images and the one upload). The local dev server sends the same policy (minus HSTS,
+    `upgrade-insecure-requests` and the bucket hosts) so violations show up locally.
+    Consequences for code: no inline `<script>` or `<style>` elements and no `on*=` handlers anywhere
+    (including HTML the Lambda serves, e.g. the OAuth consent page — use `style="…"` attributes or
+    `/css/*.css`); `form-action` is deliberately not set because `POST /oauth/authorize` redirects to
+    MCP clients' (often `http://localhost`) callbacks.
+- **Aurora DSQL** cluster (single Region, serverless, no VPC, deletion protection, point-in-time recovery for
+  `dbRecoveryDays`): **the record**. People, links, sources, pictures' rows, chapters, journeys, the structured
+  records, accounts, invites, suggestions and the change log (`docs/database.md`). The functions sign in with IAM
+  (`dsql:DbConnect`) as the database roles `fh_api` (rows, never the schema) and `fh_export` (read only).
+- **S3 data bucket** (private, versioned, block public access, SSE): `media/*` images, `uploads/*`
+  (attachments) and `exports/<date>/*.ndjson` (the nightly export of every table, kept 35 days). Never exposed
+  through CloudFront; the Lambda hands out short-lived presigned URLs for images and attachments. Attachments
+  arrive by presigned `PUT` from the site's own pages into `uploads/quarantine/` (a CORS rule allows `PUT` with a
+  `content-type` header from the site origin only; a lifecycle rule expires that prefix after 180 days);
+  an approved attachment is copied to `uploads/approved/<suggestion id>/`. No JSON of the record is kept here:
+  `data/*.json` of earlier deploys is read by nothing (`scripts/publish-data.ts --prune-old-record` removes it).
+- **S3 archive bucket** (private, versioned): cached copies of sources (`<workspace>/archive`),
+  synced by a script, and scans an administrator attached to a source. Never exposed through CloudFront: for a
+  signed-in person the Lambda hands out a five-minute presigned link to one object under `sources/`
+  (`GET /api/sources/{n}/copy`, `GET /api/sources/{n}/files/{fileId}`). The Lambda writes there only to copy an
+  approved scan into `sources/`, and deletes there only when an administrator removes a file for good.
+- **DynamoDB** table (on-demand, PITR on, deletion protection, `pk`/`sk` strings, TTL attribute `ttl`
+  (epoch seconds), one GSI named **`gsi1`** with keys `gsi1pk`/`gsi1sk`, projection ALL): **only what expires by
+  itself**: a sign-in between the password and the second factor, a registration waiting for its code, rate
+  counters, personal and OAuth tokens, OAuth clients and codes. Nothing of the record, no accounts, no invites.
+- **Three Lambda functions** (Node 26, arm64): `api` (the site API, MCP and OAuth; 1024 MB, 29 s; keeps the tree
+  in memory), `image` (re-encodes an uploaded picture with sharp, strips all metadata; 1536 MB, 60 s; invoked by
+  `api` only) and `export` (the nightly export; 512 MB, 120 s; an EventBridge rule at 08:15 UTC).
+- **Cognito user pool**: email sign-in, **two-factor sign-in required** (MFA `ON`:
+  authenticator app, and emailed codes once the pool sends through SES; see "Two-factor sign-in and
+  invites"). **Self sign-up is off** (`AllowAdminCreateUserOnly`) and there are **no Lambda triggers**: a user
+  comes to exist only when the api Lambda creates one for a registration that carries an administrator's invite,
+  or when an administrator creates one in the pool directly (the console, or `scripts/create-account.ts`).
+  **The `admins` group is the source of truth for admin rights**: the API reads it from the verified ID token on
+  every request; putting a user in the group (console, `scripts/make-admin.ts`, or the Users page) makes them an
+  administrator, and nothing in the stack's configuration or environment names anyone. Custom attributes
+  `custom:birth_surname` and `custom:person_id` (who the account is in the tree, when an administrator sets it
+  at creation; the app client's tokens can neither read nor write it). One app client, **no secret**, with only
+  `ALLOW_ADMIN_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH` (so the browser never talks to Cognito; the
+  Lambda does, with IAM).
+  Token revocation on; ID token 1 h; refresh token 30 days; a sign-in may wait 15 minutes between the
+  password and the second factor (`AuthSessionValidity`). Password: min 10, mixed case + digit. Account
+  recovery: email first, phone second (never "email only", which Cognito does not combine with emailed
+  sign-in codes).
+  Deletion protection on; `RETAIN` on stack delete.
+- Stateful things (the database cluster, buckets with data, table, user pool) use `RemovalPolicy.RETAIN`.
+- **Cost and failure watch** (`infra/lib/monitoring.ts`): a monthly AWS Budgets budget (`budgetUsd`) and alarms on
+  the API's errors and the nightly export, emailed to `alertEmail` when one is set.
+- `infra/config.json`: `{ "awsProfile": "default", "account": "…", "region": "us-east-1",
+  "domainName": "family.example.org", "hostedZoneName": "family.example.org",
+  "siteTitle": "Family history", "siteShortName": "", "emailFrom": "", "emailViaSes": false, "dbRecoveryDays": 7, "budgetUsd": 10,
+  "alertEmail": "", "selfContributions": "approve-first", "offline": false }`.
+  `emailFrom` (default `no-reply@<domainName>`; its domain must be inside the hosted zone) is the sender of the
+  pool's emails; `emailViaSes` switches the pool from Cognito's built-in sender to SES and turns emailed
+  sign-in codes on (leave it `false` until SES has verified the domain and granted production access). The site is served at the apex of
+  the hosted zone. `selfContributions` says whether what a member adds about themselves is shown to the family
+  at once (`publish-then-review`) or after an administrator's approval (`approve-first`). **There is no
+  `adminEmails` and no email address of a person anywhere in the configuration**: the first administrator is made
+  in the user pool (docs/deploy.md, "Become the first admin"). `offline: true` (or env
+  `CI=true`) skips the Route 53 lookup so CI can synthesize without AWS credentials; such a template
+  is never deployed. The deploy script checks that the profile's account is the one in the config,
+  prints the account and asks before deploying.
+- **SES** (`infra/lib/email.ts`): one domain identity for the domain of `emailFrom`, with Easy DKIM, verified by
+  three CNAME records under `_domainkey` that the stack adds to the hosted zone. No MX record, no SPF/TXT record
+  and no custom MAIL FROM domain are created or changed. With `emailViaSes: false` the pool keeps sending with
+  the default Cognito sender (about 50 emails/day, which cannot carry sign-in codes); with `true` the pool's
+  `EmailConfiguration` points at the identity (`From: "<siteTitle>" <emailFrom>`) and `EMAIL_OTP` joins
+  `SOFTWARE_TOKEN_MFA` in `EnabledMfas`. Stack outputs `EmailIdentity`, `EmailFrom`.
+
+## Sessions and security model
+
+- Browser auth is cookie-based (BFF). Signing in is two steps for everyone: the password, then a second
+  factor (a code from an authenticator app or an emailed code). **The session cookies are set only when the
+  second factor has succeeded.** Between the two steps the browser holds one cookie, `fh_mfa` (a random handle;
+  `HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=900`), and the sign-in itself (with Cognito's
+  session string) waits in the table as `SIGNIN#<sha256(handle)>`/`META`; page script can read neither. After
+  the second factor the Lambda sets:
+  - `fh_id` = Cognito ID token; `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600`
+  - `fh_rt` = Cognito refresh token; `HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=2592000`
+- Every request to a protected route verifies `fh_id` (signature, issuer, audience, `token_use=id`,
+  expiry) with `aws-jwt-verify`. Expired → 401 `{error:"expired"}`; the app calls
+  `POST /api/auth/refresh` and retries once.
+- CSRF: all non-GET `/api/*` requests must carry header `X-FH: 1` and, when an `Origin` header
+  is present, it must equal the site origin. (`/oauth/token`, `/oauth/register`, `/mcp` are exempt:
+  they are not cookie-authenticated.)
+- MCP and API-by-token auth: `Authorization: Bearer <token>` where the token is an opaque random
+  string issued by our OAuth server or created as a personal access token. Only a SHA-256 hash is
+  stored. Bearer tokens are accepted only on `/mcp`.
+- Admin = member of Cognito group `admins` (claim `cognito:groups`).
+- Rate limits: API Gateway throttling (burst 50, rate 20/s); login/registration errors are generic; a sign-in
+  ends after 5 wrong second-factor codes and an account may try 30 codes a day (`429 too_many_attempts`), on
+  top of Cognito's own lockout.
+- Living people and children: shown in full like everyone else (family decisions, 24 Dec 2026; see the
+  final section), within the research bounds. The data marks them `living: 1` / `minor: 1` only so the app
+  can say "Living"; neither the API nor the app holds anything back because of those flags.
+
+## Built data (what the data build writes; the input of the database import)
+
+Produced by `tools/build.ts` in `<workspace>/site/data/` (and `api-data/`). The static site reads these files
+as they are. On AWS nothing reads them at run time: `scripts/import-workspace.ts` loads them into the database
+(`docs/database.md`), and the API serves the same shapes out of SQL. Below, `data/<name>.json` is the file
+`site/data/<name>.json`:
+
+- `data/meta.json` — `{title, rootNames:[..], built, people, ancestors, generations, sources, media, branches:[{id,label,side,summary,open:[..],rejected:[{claim,why}],count}] }`
+- `data/people.json` — array of full person records (see below)
+- `data/sources.json` — `[{n,title,says,quote?,url,kind,checked,from,dead?,kept?,wb?}]`
+  (`kept: 1` = a copy of the page is kept; `wb` = the address of the Internet Archive's capture)
+- `data/service.json`, `data/visit.json` — military service by war, and places to see in person
+  (optional: the API and the app work without them; shapes under "Service, places to see and saved copies")
+- `data/actions.json` — the help-wanted list (optional; "Help wanted")
+- `data/walls.json` — a file for every end of line (optional; "Where the trail stops"); `meta.walls` = `{total, open}`
+- `api-data/copies.json` — **API only** (never part of the static site; the import stores it as rows of `fh.source_file`):
+  `{ "<source n>": {file?, text?, pdf?, wayback?} }`, each an object key in the archive bucket:
+  `sources/<file>`, or `cache/<branch>/<file>.txt` for page text a researcher saved by hand
+- `data/media.json` — `[{id,file:"p/abc.jpg",w,h,people:[ids],kind,caption,year?,credit?,page_url?,rights?,hidden?,avatarFor?,avatar?}]`
+- `data/stories.json` — `[{slug,order,branch,side,kicker,title,dek,hero,people:[ids],body:[blocks]}]` (the build's
+  blocks are `{t:"h"|"p"|"fig"|"q"|"people"}`; the import converts them and the API serves typed blocks: "Chapters as typed blocks")
+- `media/<name>.jpg` in the data bucket — the files named by `media[].file` / `avatar` (key = `media/` + basename),
+  uploaded by `scripts/publish-data.ts`
+
+Person record (all optional except id/name/parents/spouses/src):
+`{id,name,sex:"M"|"F"|"U",side:"p"|"m"|"r",group,status:"confirmed"|"probable"|"lead"|"rejected"|"unknown",
+years,rel,gen:number|null,parents:[ids],leadParents?:[ids],possible?:number,spouses:[{id,m?}],
+src:[n],aka?:[..],prefix?,suffix?,living?:1,minor?:1,isNew?:1,born?:{d,p},died?:{d,p},buried?:{p,u,plot?},lived?,evidence?,
+summary?,bio?:[html paragraphs using only <b>/<i>/<em>],timeline?:[{d,t,s:[n]}],wall?,changes?,
+relVia?,media?:[mediaIds],photo?:"p/a….jpg"}`
+
+**Light index** (what lists, search, fan chart and pedigree use): the same record without
+`bio,timeline,src,evidence,summary,wall,changes,media,buried,lived,aka` but with
+`aka` kept as a single lowercase search string `q` (name + aka + birth/death places) and
+`bp` (birth place) and `nsrc` (source count). Children are derived from `parents`.
+
+**Approved changes**: an approved suggestion may carry a `patch`: `{op:"set", personId, fields:{…}}`,
+`{op:"addPerson", person:{…}}`, `{op:"addSource", source:{…}, personIds:[..]}` or `{op:"note", personId, text}`.
+On approval the patch becomes real row changes in the database, in the same transaction as the decision, with
+a change-log entry for each record (before and after) that an administrator can take back. There is no
+read-time overlay. Every person or source an approved suggestion changed or created carries `overlay: true`,
+and a note's text is appended to `changes`. A later import leaves such a record alone until the research itself
+changes it. To bring what was approved back to the research, export the tables
+(`npx tsx scripts/db-export.ts --to <private dir>`: `suggestion`, `attachment` and `change_log` among them).
+
+## HTTP API (JSON; errors are `{error:"code", message:"…"}`)
+
+Public (no session): everything under `/api/auth/*` except logout, and `GET /api/health`.
+Everything else requires a session. `(admin)` requires the admins group.
+
+Auth
+- `POST /api/auth/register` `{email,givenName,familyName,birthSurname?,inviteCode,password?}` → `{next:"confirm"}`: needs an
+  unused invite an administrator made; creates the user and the account of the invite's person (details and
+  errors under "Routes: registration and sign-in")
+- `POST /api/auth/confirm` `{email,code,password}` → `{ok:true}`: the emailed code proves the mailbox, `password` becomes the password
+- `POST /api/auth/resend` `{email}` → `{ok:true}`
+- `POST /api/auth/login` `{email,password}` → checks the password and answers with the next step; sets only
+  `fh_mfa`, never a session: `{next:"password"}` (the password was a temporary one from the user pool: choose a new
+  one with `POST /api/auth/new-password` `{password}`), `{next:"code", factor:"totp"|"email", sentTo?, canEmail}` or
+  `{next:"setup", factors:["totp","email"?]}`
+- `GET /api/auth/mfa` → the same answer again for the sign-in this browser has waiting (`404 no_signin`)
+- `POST /api/auth/mfa/code` `{code}` → `{user}` and the session cookies; `400 invalid_code`
+- `POST /api/auth/mfa/email` → "use an emailed code instead" (only when `canEmail`): sends it, `{next:"code", factor:"email", sentTo}`
+- `POST /api/auth/mfa/setup/totp` → `{secret, account, issuer}`: the authenticator key (base32), in this response body only
+- `POST /api/auth/mfa/setup/verify` `{code, emailBackup?}` → `{user}` and the session cookies (or `{next:"signin"}` / a further step)
+- `POST /api/auth/mfa/setup/email` → emailed codes become the second factor; `{next:"signin"}` (the first code is sent at the next sign-in)
+- `POST /api/auth/refresh` → resets `fh_id`, `{user}` (401 if no/invalid refresh cookie)
+- `POST /api/auth/logout` → clears cookies, revokes refresh token. Needs `X-FH` but no valid session: it must
+  work when `fh_id` has already expired (otherwise the 30-day refresh cookie would survive a logout).
+- `POST /api/auth/forgot` `{email}` → `{ok:true}` always; `POST /api/auth/reset` `{email,code,password}`
+- `GET /api/auth/next` → `{next: "/oauth/authorize?…" | "/oauth/connections" | null}`: where the person was headed
+  before they had to sign in (the `fh_next` cookie, read once and cleared). The app calls it after a
+  successful sign-in (and when it lands on `#login` with a session that is still good) and navigates there
+  only if it is a same-origin path that is exactly `/oauth/authorize` (plus query) or `/oauth/connections`.
+- `GET /api/me` → `{user:{sub,email,givenName,familyName,birthSurname,personId,linkStatus,settled,setup,unlinked?,isAdmin,researchConsent,researchConsentAt}}`
+  (`linkStatus`: `"none"` for an account no administrator has linked to a person, `"pending"` when the member
+  found themselves and no administrator has confirmed it, `"confirmed"` otherwise; `settled`: the member has
+  answered "Is this you?" with yes, and until then only `GET /api/me` and `/api/setup/*` answer)
+- `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean}` → `{user}` (`researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
+- `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
+- `GET /api/me/tokens` → `[{id,label,created,lastUsed}]`; `POST /api/me/tokens` `{label}` → `{id,label,token}` (shown once); `DELETE /api/me/tokens/{id}`
+
+Tree
+- `GET /api/meta` → meta
+- `GET /api/index` → `{etag, people:[light…]}` (send `ETag`; honour `If-None-Match` → 304)
+- `GET /api/people/{id}` → `{person, sources:[…sources cited by the person and their timeline], media:[…media records with url],
+  service:[…service entries shown on this profile], visit:[…places to see that relate to this person],
+  actions:[{id,title,kind,value,question,cost,time,who,status}…open help-wanted actions that would settle this person]}`
+- `GET /api/search?q=&within=<personId>&relation=ancestors|descendants|both&group=&status=&side=&photo=1&ancestorsOnly=1&order=gen|name|born&limit=&offset=`
+  → `{total, people:[light…]}`. `q` matches every word against name, also-known-as names
+  (birth and married surnames) and places, accent-insensitive. `within`+`relation` restricts to a sub-tree.
+- `GET /api/tree?root=<id>&up=<n≤12>&down=<n≤6>` → `{root, people:[light… each with depth], truncated}`: `up` generations of ancestors and `down` of descendants; `depth` is signed generations from the root (ancestors positive, descendants negative). Lead-only parents are included when `leads=1`.
+- `GET /api/relationship?a=<id>&b=<id>` → `{label, inverse, path:[ids]}` (what a is to b, and b to a) or `{label:null}`
+- `GET /api/sources?q=&kind=&opened=1&limit=&offset=` → `{total, sources:[… each with citedBy:[{id,name}] (max 8) and citedCount], saved, linkOnly}`
+  (`saved` / `linkOnly` count the whole record, not the search: sources with a copy kept, and sources with a link but no copy).
+  Wherever the API returns a source it carries `copy: ["text","file","pdf","wayback"]` (the kinds that can be opened; absent when none).
+- `GET /api/sources/{n}/copy?kind=file|text|pdf|wayback` → `302` to a five-minute presigned link into the archive bucket
+  (`404 not_found` unknown source, `404 no_copy` no copy of that kind, `400 bad_request` any other kind)
+- `GET /api/service` → service by war; `GET /api/visit` → places to see (both `404 not_found` while the published data predates them)
+- `GET /api/media` → `[media with url]`; `GET /api/media/file/{name}` → 302 to a presigned URL
+  (`Cache-Control: private, max-age=3000`; sign with a time bucket so the URL is stable for ~1 h).
+  In JSON responses every media record carries `url` = `/api/media/file/<basename>` and people
+  carry `photo` rewritten the same way. `GET /api/media/{id}` and the tag routes are under
+  "Picture tags by selection" in "The member pages".
+- `GET /api/stories` → list without `body`; `GET /api/stories/{slug}` → full story
+  (the body is a list of typed blocks with `format: 2` and `refs`; see "Chapters as typed blocks" under "The member pages")
+- `GET /api/places?scope=direct|all&from=&to=` → birthplace counts; `GET /api/places/births` → every birth as a
+  nameless event, for the Places globe (both under "Birthplaces and the map")
+
+Suggestions
+- `POST /api/suggestions` `{personId?, kind:"correction"|"addition"|"new-person"|"photo"|"story"|"journey"|"fact"|"other", summary, details, proposed?:{…free-form fields}, sources:[{title, url?, citation?, quote?}]}`
+  (`story`, `journey` and `fact` may carry a draft: `story`, `journey`, `fact`; see their sections)
+  — at least one source with a title and either a url or a citation is **required** (400 otherwise).
+  → `{suggestion}` with `status:"pending"`.
+- `GET /api/suggestions?mine=1` → the caller's suggestions with status and admin note
+- `(admin) GET /api/admin/suggestions?status=pending|approved|rejected`
+- `(admin) POST /api/admin/suggestions/{id}/decision` `{decision:"approve"|"reject", note?, patch?}`
+  — approve with a `patch` changes the rows of the record in the same transaction (and writes the change log);
+  approve without one just records the decision. A chapter draft, a journey, a structured record or a picture
+  tag is published by its approval as it stands (`story?`, `journey?`, `fact?` carry an edited version).
+- `(admin) GET /api/admin/invites` → `{invites:[{id, personId, personName, label, status:"unused"|"used"|"expired"|"revoked", expiresAt, created, createdBy, usedBy, usedAt, revokedAt}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `DELETE /api/admin/invites/{id}` revokes an unused invite (`409 invite_used`)
+- `(admin) GET /api/admin/users` → `[{sub,email,name,birthSurname,status,isAdmin,created,personId,linkStatus,researchConsent,researchConsentAt}]`; `POST /api/admin/users/{sub}/admin` `{isAdmin:boolean}`; `POST /api/admin/users/{sub}/disable` `{disabled:boolean}`; the list also carries `mfa` (`"totp"|"email"|"totp+email"|null`), `mfaSetAt`, `mfaResetAt`
+- `(admin) POST /api/admin/users/{sub}/mfa-reset` → `{ok:true}`: "Reset two-factor". Removes the account's second factors, signs it out everywhere and puts it back into enrolment at the next sign-in; logged as `mfa_reset {target, by}` and stamped on the profile (`mfaResetAt`, `mfaResetBy`). Not on one's own account (`400 cannot_change_self`).
+- `(admin) POST /api/admin/users/{sub}/link` `{set:"<personId>"}` → `{ok:true, personId, linkStatus:"confirmed"}`: says who the
+  account is in the tree (any account, the admin's own included; `400 invalid_person` unless living and not a child,
+  `409 person_taken` when that person has another account). `{unlink:true}` removes the link (the account becomes
+  unlinked and its research consent is switched off); `{confirm:true}` confirms a link the member found for
+  themselves. `409 no_link` when there is nothing to decide. `POST /api/admin/users/{sub}/admin` `{isAdmin}` changes
+  the user pool's `admins` group (`409 last_admin` for the last one). The full list of administrators' routes is
+  under "Routes: administrators".
+
+Help wanted and attachments (details under "Help wanted")
+- `GET /api/actions` → `{updated, resources, actions:[… each with state]}`; `GET /api/actions/{id}` → `{action, resource, notes, reports}`
+- `POST /api/actions/{id}/take`, `/release` → `{action}`; `POST /api/actions/{id}/notes` `{text}` → `{note}`;
+  `POST /api/actions/{id}/report` `{answers:[…], details?, personId?, sources:[…], attachments?:[upload ids]}` → `{suggestion, action}`
+- `POST /api/actions` (propose) → `{proposal}`; `GET /api/actions/proposals` → the caller's own proposals
+- `(admin) GET /api/admin/actions/proposals?status=pending|approved|declined`; `POST /api/admin/actions/proposals/{id}/decision`
+  `{decision:"approve"|"decline", note?, action?:{…wording fields}}`; `POST /api/admin/actions/{id}/status` `{status:"done"|"set aside"|"open", note?}`;
+  `PATCH /api/admin/actions/{id}` `{fields:{…}|null}`
+- `POST /api/uploads` `{name, type, size}` → `{upload:{id, url, method:"PUT", headers, name, type, size, expiresIn}}`;
+  `GET /api/uploads/{id}/file` → `302` to a five-minute presigned download
+- `POST /api/suggestions` also takes `attachments:[upload ids]`; suggestions carry `attachments:[{id,name,type,size}]` and,
+  for a report, `actionId`, `actionTitle`, `answers:[{item,answer}]`, `reportNotes`
+
+Where the trail stops (details under that heading)
+- `GET /api/walls?verdict=&branch=&open=1&stale=1&q=&limit=&offset=` → `{built, counts, total, walls:[brief…]}`;
+  `GET /api/walls/{personId}` → `{wall, reports, actions}`; `POST /api/walls/{personId}/recheck`
+  `{item?, outcome?, result, details?, sources:[…], attachments?}` → `{suggestion}`
+- `GET /api/people/{id}` also carries `wall` (brief, or null); `GET /api/actions/{id}` also carries `walls:[{id,name,verdict}]`
+
+MCP and OAuth (same Lambda, same domain; details under "API implementation notes → MCP and OAuth", user guide in `docs/mcp.md`)
+- `POST /mcp` — MCP Streamable HTTP, stateless, JSON responses (never SSE), one JSON-RPC message per request
+  (no batches). MCP revision `2026-07-28` (per-request `_meta`, `server/discover`) and, for clients that open
+  with `initialize`, `2025-11-25`, `2025-06-18`, `2025-03-26`. `GET`/`DELETE /mcp` → 405 with `Allow: POST`.
+  Authentication is `Authorization: Bearer` only (a personal token or an OAuth access token; the session
+  cookie is never read). Without a valid token → `401` with
+  `WWW-Authenticate: Bearer resource_metadata="https://<domain>/.well-known/oauth-protected-resource/mcp", scope="mcp"`
+  (plus `error="invalid_token"` when a token was sent). An `Origin` header other than the site's → 403.
+- `GET /.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` (RFC 9728; the
+  same document, `resource` = `https://<domain>/mcp`), `GET /.well-known/oauth-authorization-server` (RFC 8414)
+- `POST /oauth/register` (RFC 7591 dynamic client registration; public clients only, no secret is ever issued).
+  A client may instead use an https **Client ID Metadata Document** URL as its `client_id` (what the current
+  MCP authorization spec prefers; advertised as `client_id_metadata_document_supported`).
+- `GET /oauth/authorize` — needs a site session; without one, redirect to `/#login` with the validated request
+  remembered (`fh_next` cookie, read through `GET /api/auth/next`); with one, show a small consent page ("Allow
+  <client> to read the family record and send suggestions as <name>?") served by the Lambda;
+  `POST /oauth/authorize` (the consent form) redirects to the client with `code` (Allow) or `error=access_denied` (Deny).
+  PKCE with `S256` is mandatory. The browser is only ever redirected to a registered redirect URI or to `/#login`.
+- `POST /oauth/token` (authorization_code + PKCE S256, refresh_token; form-encoded), `POST /oauth/revoke` (RFC 7009)
+- `GET /oauth/connections` — a Lambda-served page listing the apps the signed-in person has allowed, each
+  with a "Remove access" button (`POST /oauth/connections`). The account page should link to it.
+- Authorization codes 60 s and single use; access tokens 1 h; refresh tokens 60 days (rotating, reuse revokes
+  the authorization); all stored as SHA-256 hashes with TTL. One scope: `mcp`.
+
+MCP tools (results are compact JSON in a text block, repeated as `structuredContent` from 2025-06-18 on; every
+person carries the profile URL `<siteOrigin>/#p-<id>`; every list is capped and says `truncated: true` when cut)
+- `search_people {query?, within?, relation?, limit?, offset?}` (20 by default, 50 at most; `query` or `within` required)
+- `get_person {id}` — full profile as the snapshot holds it, with family (names and URLs), cited sources and research scope
+- `get_ancestors {id, generations?}` (default 4, max 12; ancestors reached only through a lead carry
+  `possibleLine: true`) / `get_descendants {id, generations?}` (default 3, max 6); 200 people at most
+- `find_relationship {a, b}`
+- `list_branches {branch?}` (summaries shortened in the overview) / `get_story {slug?}` (no slug: the list) /
+  `search_sources {query, kind?, limit?, offset?}`
+- `list_open_questions {branch?}` — brick walls and next records to pull (overview, or one branch in full)
+- `birthplaces {scope?, from?, to?}` — the counts of `GET /api/places`
+- `list_service {war?, person?, grade?, limit?, offset?}` / `list_places_to_see {region?, kind?, relevance?, nearHome?, person?, limit?, offset?}`
+  — the In uniform and Places to see pages (grades and relevance marks included; `region` adds that region's graves)
+- `list_actions {kind?, value?, status?, branch?, person?, assistantCanDoIt?, limit?, offset?}` / `get_action {id}` /
+  `take_action {id, release?}` / `report_action {id, personId?, answers?, details?, sources, attachments?}` — see "Help wanted"
+- `list_walls {verdict?, branch?, openOnly?, stale?, query?, limit?, offset?}` / `get_wall {id}` /
+  `report_recheck {id, item?, outcome?, result, details?, sources}` — see "Where the trail stops"
+- `get_research_scope {personId}` / `list_open_branches {}` — see "Research scope and consent"
+- `suggest_change {personId?, kind, summary, details, proposed?, sources:[…]}` — `deps.suggestions.create(user, body,
+  {via:"mcp"})`, so the same validation and research-scope rule as the HTTP route; sources required; returns the
+  pending suggestion id and says an admin must approve it. A refusal is a tool result with `isError: true`
+  carrying the service's code and message (`branch_closed` with the full explanation).
+- `propose_story {title, body, summary, sources, …}`, `list_journeys {…}` / `get_journey {id}` / `propose_journey {journey, summary,
+  sources}`, `propose_fact {fact, summary, sources}` — chapters as typed blocks, journeys and the structured records;
+  each proposal is a suggestion an administrator decides
+- `list_my_suggestions {}`
+  Server `instructions` tell the client: this is a private family record; cite source numbers; never
+  present leads as proven; suggestions need sources and are reviewed by an admin; check research scope first;
+  for living people and children use published obituaries, public records and what the family supplies, and
+  never submit street addresses, phone numbers or material from people-search or social-media sites.
+
+## Module boundaries inside `services/api/src`
+
+- `http.ts` — `HttpReq {method, path, query, headers (lower-case keys), cookies, body}` /
+  `HttpRes {status, headers?, cookies?: string[], body?}`; adapters for API Gateway v2 events and
+  for a local Node server.
+- `core/copies.ts` — saved copies of sources: which archive paths are acceptable (`sources/<one file>`), and
+  how each is delivered (type and `Content-Disposition` from the stored file's extension). No AWS imports.
+- `ports.ts` — interfaces: `AuthProvider` (createUser, confirm, resend, deleteUser, login, newPassword, the
+  second-factor steps, refresh, revoke, forgot, reset, getUser, updateUser, listUsers, setAdmin, setDisabled),
+  `KV` (get, put with optional ttl and `ifNotExists`, delete, query by partition/prefix, queryIndex, atomic
+  `consume`: for what expires by itself only), `BlobStore`
+  (presign; `presign` takes the response `contentType`, `contentDisposition` and
+  `cacheControl` to sign into the link, defaulting to those of an image; `presignUpload` gives a `PUT`
+  link with the content type and exact length signed in; `head`; `copy`; removal of every version),
+  `ImageProcessor`. Two blob stores reach the routes:
+  `deps.blobs` (the data bucket) and `deps.archive` (the archive bucket; optional).
+  Implementations: `aws/` (Cognito, DynamoDB, S3, Lambda) and `memory/` (in-process; used by tests and the local dev server).
+- `db/` — the database of record: `pg.ts` (Aurora DSQL through `pg`, an IAM token per connection) and `pglite.ts`
+  (PostgreSQL in process, for tests and the local dev server) behind one `Db` interface; `migrate.ts` (the
+  migration runner); `sync.ts` (a plan of row changes, cut into transactions under DSQL's limits, with the
+  change log); `records.ts`, `people-writer.ts`, `tree-store.ts` (a person record ↔ rows; loading the record);
+  `importer.ts`, `structured.ts`, `seed.ts` (the import of a workspace and the generic seeds); `journey-writer.ts`,
+  `story-writer.ts`, `tag-writer.ts`, `facts.ts` (journeys, chapters, picture tags, the structured records);
+  `export.ts` (the nightly export).
+- `core/tree.ts` — pure functions over the record in memory: build index, search, ancestors, descendants,
+  subtree, relationship, everyone relative to one person. No AWS imports. Must stay fast at 50,000 people
+  (precomputed child map and search strings; no per-request full scans beyond a linear filter).
+- `core/snapshot.ts` — the record as the API serves it, loaded from SQL and kept in memory until the one-row
+  tree version changes. `core/suggestions.ts`, `core/invites.ts`, `core/profile.ts` (accounts),
+  `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?"),
+  `core/story.ts` and `core/images.ts` (a member's own story and pictures), `core/admin.ts` and
+  `core/fact-admin.ts` (what an administrator does directly), `core/life.ts`, `core/times.ts`,
+  `core/journeys.ts`, `core/facts.ts`, `core/blocks.ts`, `core/tags.ts`, `core/relative.ts` (the member pages).
+- `core/actions.ts` (the help-wanted list's live state, notes, reports through `suggestions.create`, proposals,
+  the admin's controls), `core/walls.ts` (the list of ends of line, one wall with its re-check reports, filing a
+  re-check through `suggestions.create`), `core/uploads.ts` (attachments), `core/rate.ts` (per-person daily allowances).
+- `routes/*.ts` — the HTTP routes above. `mcp/` — MCP JSON-RPC + tools. `oauth/` — OAuth server + token service.
+- `handler.ts` — the api Lambda's entry (routes by path); `imageHandler.ts` — the image function;
+  `exportHandler.ts` — the nightly export. There are no Cognito triggers.
+- `local.ts` — `npm run dev`: a Node HTTP server on :8787 that serves `web/` in api mode and the API
+  with the memory implementations and a PGlite database, migrated, seeded from `db/seed/` and filled by the real
+  import from `<workspace>/site/data` (plus `<workspace>/api-data/copies.json` and the research's journeys and
+  structured files); images from `<workspace>/site/p` and saved source copies from
+  `<workspace>/archive/sources` (the copy redirect points at `/local-archive/sources/<file>`, served with
+  the same type and disposition as in production plus `Content-Security-Policy: sandbox`), with a seeded
+  admin account and an invite (each for one person of the record) printed at start; sign-in codes are printed too. This is how the whole thing is tested without AWS.
+
+## Browser app (`web/`)
+
+Strict TypeScript in `web/src`, bundled by esbuild (`web/build.ts`, `npm run build:web`) into ES modules:
+`web/dist/main.js` and chunks loaded on demand. `web/index.html` loads `dist/main.js`; nothing is loaded from
+another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo?}`
+(written by whoever serves the app: the CDK deployment, the local dev server, or `tools/assemble-site.ts`).
+- `src/store.ts` — data access with one async interface for both modes:
+  `meta()`, `index()`, `person(id)` (→ `{person, sources, media, service, visit}`), `search(params)`, `tree(root,up,down)`,
+  `stories()`, `story(slug)`, `sources(params)` (→ `{total, sources, saved, linkOnly}`), `media()`, `places(params)`, `births()` (the birth
+  events for the Places globe, fetched once), `geo(name)` (a bundled geometry file, or null), `service()` and `visit()`
+  (null when the data predates them), `actions()` and `action(id)` (the help-wanted list; in static mode every action is open),
+  `copyHref(n, kind)` (where a saved copy opens; `''` in static mode), plus in api mode `takeAction`, `releaseAction`, `noteAction`,
+  `reportAction`, `proposeAction`, `myProposals`, `upload(file)` (asks for an upload, then PUTs the file to storage: the only request
+  the app makes to another host), `uploadHref(id)`, `me()`, auth calls,
+  `suggest()`, `mySuggestions()`, admin calls, tokens. Static mode reads `data/*.json` once and
+  answers from memory; api mode calls the routes above (with `X-FH: 1`, refresh-and-retry on 401).
+- Views: overview with fan chart, pedigree, people, person, places, in uniform (`#service`), places to see
+  (`#visit`), help wanted (`#help`, `#help-<action id>`, and in api mode `#help-new`), stories, gallery, sources,
+  open questions, where the trail stops (`#walls`, `#wall-<person id>`) (`src/views.ts`, `src/places.ts`, `src/service.ts`,
+  `src/actions.ts`, `src/walls.ts`, and the newer member pages beside them).
+- Header: the browsing pages (Overview, Pedigree, People, Places, In uniform, Places to see, Help wanted, Stories, Gallery)
+  are a row that scrolls sideways when it must (a fade marks the cut edge; the current page is scrolled into
+  view); everything else (Sources, Open questions, Where the trail stops and, in api mode, Suggest a change, My
+  suggestions, Admin, Account) is under a **More** menu button that never scrolls away (`aria-expanded`, arrow keys, Escape; marked
+  when one of its pages is open). All routes are unchanged plain `#name` hashes. From 1260 px up the name,
+  the row and the search box share one line; below that the row has a line of its own.
+- In api mode also: sign in with a second factor, register (with an administrator's invite; the password is
+  chosen when the emailed code is entered, in the same browser that registered), "choose a new password" for an
+  account made in the user pool, the first-sign-in setup ("Is this you?", details, picture, life),
+  forgot/reset password, account (names, birth surname, the person the account belongs to as an administrator
+  linked it, research consent, MCP connection instructions and personal tokens), "Suggest a change" on every
+  profile (sources required), "My suggestions", and admin pages (review queue with approve/reject and an optional
+  patch editor, invites (one person each, an expiry of at most 30 days, shown once), users with who each account
+  is in the tree, their second factor and "Reset two-factor", and the record, change-log and moderation pages).
+- The shell must not contain family names. Title and root names come from `meta` after login.
+  The static build (for the artifact) may inject the title into `<title>`.
+- Must stay usable with 20,000+ people: list views render in pages or windows (never 20,000 DOM
+  rows), search is debounced and in api mode can go to `/api/search`; the fan chart and pedigree
+  walk only the ancestors of the chosen root.
+- People search matches birth and married surnames; a "within the tree of …" control restricts to
+  the ancestors, descendants or both of a chosen person.
+
+## Scripts
+
+- `scripts/deploy.ts` — builds the API bundles and the browser app, shows `cdk diff`, deploys after the word
+  `deploy` is typed. Nothing in the configuration names an administrator: the first one is made afterwards.
+- `scripts/db-migrate.ts` — applies `db/schema/*.sql` (once each), maps the database roles `fh_api` and
+  `fh_export` to the two Lambda roles, then loads the generic seeds. `scripts/db-seed.ts` — the seeds alone
+  (`db/seed/historical-events.json`, `db/seed/conflicts.json`).
+- `scripts/import-workspace.ts` — loads a built workspace into the database (`<workspace>/site/data/*.json`,
+  `api-data/copies.json`, and the research's `journeys.json` and `structured.json`): idempotent, `--dry-run`
+  first. `scripts/db-verify-import.ts` — imports into a throw-away in-process database and checks that what
+  comes back out of SQL is what went in.
+- `scripts/publish-data.ts` — uploads the pictures `<workspace>/site/p/*` → `s3://<data bucket>/media/`; prints
+  what changed. It publishes pictures only: the record goes into the database with the import.
+- `scripts/sync-archive.ts` — `aws s3 sync <workspace>/archive s3://<archive bucket>/` (so the object key of
+  a saved copy is its path inside `archive/`: `sources/<file>`), then each `<workspace>/research/<branch>/cache/*.txt`
+  → `cache/<branch>/` (page text saved by hand; the first sync leaves `cache/` alone, also with `--delete`). Run it
+  after a data build: the import records which copies exist, the archive bucket holds them.
+- `scripts/create-account.ts` — the operator's way to create an account in the user pool (optionally for a
+  person, optionally an administrator): what the Cognito console does, with the deployment's guards.
+  `scripts/db-bootstrap-admin.ts` — links the first administrator's account to their person in the database.
+- `scripts/make-admin.ts <email> [--remove]` — adds the account with that email to the Cognito `admins`
+  group (or removes it), and nothing else: the group is the source of truth, and the API reads it from the
+  token. Refuses an account that does not exist or is not `CONFIRMED`, and refuses to remove the last admin.
+- `scripts/db-export.ts` — runs the export by hand: invokes the export function, or with `--to <dir>` writes
+  every table as NDJSON to a private folder (how approved suggestions and the change log come back to the research).
+- Invites are made on the admin page only (`POST /api/admin/invites`); there is no invite script.
+  All read `infra/config.json` and the stack outputs, use the configured profile, and check that its account is the configured one.
+
+## Lambda environment and entry points (infra ↔ services contract)
+
+| Function | Entry file (export `handler`) | Environment |
+|---|---|---|
+| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `SELF_CONTRIBUTIONS` (`approve-first` or `publish-then-review`) |
+| image | `services/api/src/imageHandler.ts` | `DATA_BUCKET` |
+| export | `services/api/src/exportHandler.ts` | `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_export`), `EXPORT_BUCKET`, `EXPORT_PREFIX` |
+
+No environment variable holds an email address or names an administrator, and there are no Cognito triggers:
+the api Lambda creates the user itself at registration, in the same request that spends the invite in one
+database transaction (`UPDATE … WHERE used_at IS NULL AND revoked_at IS NULL AND expires_at > now`).
+
+DynamoDB keys (only what expires by itself): `SIGNIN#<sha256(handle)>`/`META` (ttl 15 min: a sign-in between the
+password and the second factor: `{email, pending:{step, username, session, factors, sentTo?, via?}, wrong, secret?}`);
+`PENDINGREG#…` (a registration waiting for its emailed code); `IDFIND#…` (attempts at "find me in the tree");
+`RATE#signin-<sha256(email)…>`/`code#<yyyy-mm-dd>` (the daily allowance of code attempts, and the other daily
+allowances); `TOKEN#<sha256>`/`META` (ttl; `gsi1pk=USERTOK#<sub>`); `OAUTHCLIENT#<id>`/`META`
+(ttl; `gsi1pk=OAUTHCLIENT`, `gsi1sk=<created>#<id>`); `OAUTHCODE#<sha256>`/`META` (ttl 60 s);
+`OAUTHCODEUSED#<sha256>`/`META` (ttl 10 min; replay detection); `OAUTHCSRF#<sha256>`/`META` (ttl 10 min; one-time
+form tokens of the consent and connected-apps pages); `OAUTHCIMD#<sha256(client_id URL)>`/`META` (ttl; cached
+client metadata documents). Accounts, invites, suggestions, uploads, task state and the audit trail are rows
+of the database (`docs/database.md`), not items here. Stack outputs: `SiteUrl`, `DistributionId`,
+`SiteBucketName`, `DataBucketName`, `ArchiveBucketName`, `TableName`, `UserPoolId`, `UserPoolClientId`,
+`EmailIdentity`, `EmailFrom`, `DbEndpoint`, `DbClusterId`, `DbClusterArn`, `ApiRoleArn`, `ExportRoleArn`,
+`ExportFunctionName`, `ImageFunctionName`.
+
+An invite, as the database holds it (`fh.invite`): the code is never stored, only its SHA-256 (`code_hash`, the
+key); `id` is the first 16 hex digits of that hash, which is what the admin pages use, since the code is shown
+once. One invite is for one person (`person_id`, required) and admits one registration. Codes are normalized
+everywhere with `code.toUpperCase().replace(/[^A-Z0-9]/g,"")` (random: 12 from
+`ABCDEFGHJKMNPQRSTUVWXYZ23456789`). **The lifetime is required and is a whole number of days from 1 to 30.**
+Revoking marks the row (`revoked_at`, `revoked_by`); used, expired and revoked invites stay listed.
+
+What infra grants (least privilege; ask before relying on anything else):
+- api: DynamoDB read/write on the table and its indexes; `dsql:DbConnect` on the cluster (as `fh_api`; never
+  `DbConnectAdmin`); on the data bucket S3 `GetObject*`/`List*` limited to `media/*` and `uploads/*` (presigned
+  GETs, and the check that an upload arrived), `s3:PutObject` on `uploads/*` (the presigned upload and the copy on
+  approval); on the archive bucket `GetObject*`/`List*` limited to `sources/*` and `cache/*` (presigned GETs of
+  saved copies) and `s3:PutObject` on `sources/*` (an approved scan becomes a source file);
+  `s3:DeleteObject`/`DeleteObjectVersion` on `uploads/*`, `media/*`, `sources/*` and `cache/*` only (an
+  administrator's removal for good; never `exports/`); `lambda:InvokeFunction` on the image function;
+  Cognito `AdminCreateUser`, `AdminSetUserPassword`, `AdminInitiateAuth`, `AdminRespondToAuthChallenge`,
+  `AdminSetUserMFAPreference`, `AdminDeleteSoftwareToken`, `AdminGetUser`, `AdminUpdateUserAttributes`,
+  `AdminListGroupsForUser`, `AdminAddUserToGroup`, `AdminRemoveUserFromGroup`, `AdminDisableUser`,
+  `AdminEnableUser`, `AdminUserGlobalSignOut` and the others `infra/lib/auth.ts` lists, on this pool
+  (`ConfirmSignUp`, `ResendConfirmationCode`, `ForgotPassword`, `ConfirmForgotPassword`, `RevokeToken`, and
+  `InitiateAuth` refresh are unauthenticated client APIs and need no IAM; the public `SignUp` is refused by the
+  pool). 1024 MB, 29 s timeout.
+- image: `GetObject`, `DeleteObject`, `DeleteObjectVersion` on `uploads/quarantine/*` and `GetObject`, `PutObject`
+  on `media/*` in the data bucket. export: `dsql:DbConnect` (as `fh_export`, read only) and `s3:PutObject` on
+  `exports/*`.
+- Bundling: CDK `NodejsFunction` from the entry files above: esbuild, ESM (`index.mjs`), target node26,
+  minified, `@aws-sdk/*` external (provided by the runtime), with a `createRequire` banner so CommonJS
+  dependencies work — the same settings as `services/api/build.ts`; the image function carries the linux-arm64
+  build of sharp. Node 26, arm64, logs kept 1 month.
+  If an entry file is missing, synth stops with a message; `-c allowMissingApi=true` synthesizes
+  503/reject stubs for review only.
+
+## Research scope and consent (family rule; enforced by the API and the MCP server)
+
+The point of the MCP server is to let relatives bring their own agents and tokens to research the
+family. Where that research may go is controlled by consent, not by who holds the token.
+
+**The record itself** is researched without limit back along the direct lines, and sideways only as
+far as first and second cousins of the two parents at the root (each cousin recorded as
+themselves plus one generation around; no in-law ancestry).
+
+**A branch is open for submissions when someone in it has approved research.** Every suggestion
+(HTTP `POST /api/suggestions` and MCP `suggest_change`) names an anchor person: `personId` — the
+person it is about, or for `kind:"new-person"` the existing person the new one attaches to. The
+suggestion is accepted for review only if the anchor is **in scope**:
+
+1. **Direct lines (always open).** The anchor is a direct ancestor of the root children (any
+   depth, including people reached only through a lead), the spouse of one, or a **deceased**
+   child of one (an ancestor's brother or sister).
+2. **A consented branch.** Some registered user with `researchConsent: true` has linked themselves
+   to person L ("This is me"), **an admin has confirmed that link**, and the anchor is L, an ancestor
+   of L, a descendant of L, or the spouse of any of those. Consent given by one member opens that branch to **every** signed-in
+   relative and their agents; switching it off closes it again for new submissions (pending ones
+   stay in the queue for the admin to decide).
+**A link counts only once an admin has confirmed it.** "This is me" is self-declared: any registered
+user can pick any living adult from the tree. So the link is *pending* until an admin, who knows who
+the account belongs to, confirms it on the Users page (`linkStatus: "none" | "pending" | "confirmed"`
+on the profile). The person may switch research consent on while the link is pending, but **only a
+confirmed link opens a branch**: the branch is open exactly while consent is on *and* the link is
+confirmed, and closes for new submissions the moment either stops being true (consent switched off,
+the link re-pointed to someone else, which makes it pending again, the link cleared, or an admin
+rejecting or removing it; rejecting clears the link and switches consent off). An admin's own link is
+confirmed at once, since no second admin would know better; it still opens only the admin's own branch.
+
+There is **no admin bypass**. The two roles are separate: a family member's consent decides whether
+submissions about their branch are possible at all; an admin decides, after submission, whether
+each one joins the record. An admin who wants to submit about a closed branch needs that branch
+opened by one of its members like anyone else (an admin's own consent opens only the admin's own branch).
+
+Otherwise the request is refused: HTTP `403 {error:"branch_closed", message:"No one in this branch
+of the family has approved research yet. A relative in this branch can register, link themselves in
+the tree and switch on research consent on their account page."}`; the MCP tool returns the same
+text as a tool error. A suggestion with no `personId` (general note, story idea) is allowed only
+for kinds `story` and `other` and may not propose people.
+
+Regardless of scope: nothing joins the record until an admin approves it, and sources are required.
+(Earlier limits on what may be recorded about living people and children were lifted on 24 Dec 2026:
+see "Living people and children" at the end.)
+
+API surface for scope:
+- `GET /api/people/{id}` adds `research: {open: boolean, reason: "direct-line"|"consented"|"closed", via?: {personId, name}}`
+  (`via` = the linked person whose consent opened it; never the account's email).
+- `GET /api/research/scope?personId=` → the same object; `GET /api/research/open` →
+  `{directLine: true, branches:[{personId, name, since}]}` (the linked people whose branches are open).
+- MCP tools `get_research_scope {personId}` and `list_open_branches {}`; the `suggest_change`
+  description states the rule so agents check scope before doing the research.
+- `PATCH /api/me {researchConsent}` requires `personId` to be linked first (400 `link_required` otherwise);
+  the link may still be pending. `PATCH /api/me {personId}` sets `linkStatus` to `pending` (`confirmed`
+  for an admin's own link; unchanged when the same person is sent again); `(admin) POST
+  /api/admin/users/{sub}/link {confirm}` confirms or rejects. `GET /api/me` and the admin users list carry `linkStatus`.
+- Storage: `CONSENT`/`<personId>#<sub>` items (one query lists all open branches). The item is
+  written **only when consent is on and the link is confirmed**, and removed as soon as either stops
+  being true; both writers (the profile update and the admin's link decision) go through the one rule
+  (`openBranchOf` in `core/profile.ts`), removing before they write the profile and adding after.
+  `since` is the time the branch opened. Scope is computed in `core/tree.ts` (pure function of the
+  snapshot and the consent list) and cached with the snapshot.
+
+Account page wording: "Open my branch of the family for research. Any signed-in relative, and
+the research agents they connect, may then send in findings about me, my ancestors and my
+descendants. Everything still waits for an admin to approve it, and you can switch this off at any
+time." Off by default. While the link is pending the Account page says "Waiting for an admin to
+confirm this is you" and explains that the branch opens once the link is confirmed (and consent is
+on). The admin Users page shows who has consent on, since when, the linked person and whether the
+link is confirmed, with **Confirm** and **Reject** beside a pending link and **Remove link** beside a
+confirmed one.
+Profiles show "Open for research" or "Closed: no one in this branch has approved research yet",
+and the Suggest form is disabled with that explanation when closed (for admins too).
+
+## Birthplaces and the map (Places view)
+
+Every person's birthplace is normalised at build time by `tools/places.ts`
+(called from `tools/build.ts`), using the place **and the date**, because borders moved:
+
+- `born.cc` — the modern country, ISO 3166-1 alpha-2 (`US`, `GB`, `DE`, `RU`, `CH`, `IE`, `FR`, `NL`, …)
+- `born.rg` — the modern first-level region: US state postal code (`TN`, `PA`); for the UK the nation
+  (`ENG`, `SCT`, `WLS`, `NIR`); for Germany the state (`NI`, `HE`, `RP`, `BW`, `BY`, …); for Russia
+  the oblast (`SAR`); for Switzerland the canton (`VD`); empty when unknown
+- `born.then` — what that place was called politically **when the person was born**, e.g.
+  "Plymouth Colony", "Province of Pennsylvania", "Southwest Territory", "Kingdom of England",
+  "Kingdom of Great Britain", "Electorate of Hanover", "Kingdom of Hanover", "German Empire",
+  "Russian Empire (Volga German colony)", "Old Swiss Confederacy"
+- `born.q` — `"exact"` when the place names a town/county, `"region"` when only a state or
+  country is known, `"guess"` when the text hedges ("probably", "perhaps", "assumed") — guesses
+  are counted separately and drawn lighter
+The light index carries them as `bc`, `br`, `bt`, `bq`. Unknown or unparseable places get none;
+the build writes `research/_places-report.txt` listing every place string it could not resolve.
+
+`data/places.json` (static mode) / `GET /api/places?scope=direct|all&from=&to=` (api mode) →
+`{total, unknown, countries:[{cc,name,count,guess, regions:[{code,name,count,guess}],
+ then:[{name,count,from,to}]}]}` (`total` = people placed, the sum of the counts; `unknown` = people in
+the same scope and years with no resolved birthplace; the app shows "total of total+unknown") where `scope=direct` counts only direct ancestors (default) and
+`from`/`to` limit by birth year. `GET /api/search` accepts `country=` and `region=`.
+
+**Birth events** (what the globe and its time slider run on, so scrubbing and playing never ask the server):
+`births` inside `data/places.json` (static mode, written by `tools/build.ts` from `births()` in
+`tools/places.ts`) / `GET /api/places/births` (api mode, `birthEvents()` in `core/tree.ts`; signed-in like
+every other read, computed from the same index as `/api/places`, so approved changes are in it) →
+`{v:1, then:[name…], rows:[[year, cc, rg, then, flags, n]…], names:{"CC": country, "CC/RG": region}}`.
+One row per distinct kind of birth, with **no names and no ids**: `year` is the four-digit year in `born.d`
+(0 when there is none: such people count only under "all years"); `cc`/`rg` the modern country and region
+(`""` when unknown; an empty `cc` is an unresolved birthplace, which is what `unknown` counts); `then` an
+index into the `then` list (-1 for none); `flags` 1 = the place is a guess, 2 = a direct ancestor (`gen > 0`);
+`n` how many people share the row. Rows are in year order and add up to everyone in the record, the living
+and children included, exactly as `/api/places` counts them. The browser gets it through `store.births()`
+(null when a data build or API predates it; the view then falls back to asking `store.places` per change,
+without Play).
+
+Places view (`#places`, `web/src/places.ts` + `web/src/globe.ts`):
+
+- **The globe** is the centrepiece: an orthographic globe (`d3.geoOrthographic`) drawn on a 2D `<canvas>` at
+  the device's pixel ratio, with the sea, a graticule, land, country borders and, once the view is over North
+  America, US state borders. Countries with births are tinted on the count scale (the United States gives
+  way to its states when they show), guesses lighter. On top, one **marker per place**: each US state (at
+  its outline's centroid), each other region that has coordinates in the small `ANCHOR` table in
+  `places.js` (England, Lower Saxony, Vaud, Saratov…: add a line there when the record gains a new region
+  code; a region without one is counted in its country's marker) and the rest of each country in one more.
+  Area is proportional to the count; a partly guessed place shows its certain share solid inside a paler
+  disc. The largest markers carry their name; hovering (or, on a touch screen, tapping) any marker,
+  country or state shows a small label: the name now, the name then, and the count.
+- **Turning it**: drag (trackball rotation with quaternions, with a little inertia), pinch, or click the
+  globe and scroll to zoom (an unfocused globe lets the page scroll; `touch-action: pan-y`, so a vertical
+  swipe on a phone scrolls the page and a sideways one turns the globe), double-click or the reset button to
+  return. Keyboard: the globe is focusable; arrow keys turn it, `+`/`-` zoom, `Home` resets. Zoomed in, the
+  globe stays round, like a lens.
+- **Picking**: clicking a country chooses it (the globe goes there, the legend and the detail panel list its
+  states or regions); clicking a marker, or a state once the United States is chosen, opens the People list
+  filtered to that place. On a touch screen the first tap shows the label, which carries the link.
+- **The time slider**: one year scrubber (`<input type="range">`, earliest birth year to now, with births per
+  decade drawn behind it), Play/Pause (about 27 seconds end to end) and "All years". Two readings of a year:
+  "Everyone born up to this year" (cumulative) and "The generation alive then" (births in the 40 years up to
+  it). As the year moves, the markers and tints grow and fade, a large year readout and a caption name what
+  the birthplaces of those 40 years were called ("Plymouth Colony · Kingdom of England"), every list
+  underneath is recounted, and, with **Follow the family** on, the globe glides to the count-weighted
+  centre of the births in view, so the family is seen crossing the Atlantic and moving west. Dragging or
+  choosing a country switches following off; the switch turns it back on. "Direct ancestors / Everyone"
+  chooses who is counted. People with no birth year are counted under "All years" only.
+- **Underneath** (and all there is when the geometry or the libraries are missing): the ranked bars by modern
+  country, "Borders then and now" (the historical names with counts and years: "Russian Empire (Volga German
+  colony): 4, 1830–1862", so nobody reads modern borders back into the past), and the detail of the chosen
+  country: a tile-grid of US states, or a region list. Every count links to the People list filtered to that
+  place (the link is by place, not by year).
+- **Accessibility and motion**: the canvas is `role="img"` with a text alternative summarising the current
+  counts, and a polite status line says the same after the year settles (never while playing); everything on
+  the globe is also in the lists. With `prefers-reduced-motion` nothing glides or eases: following starts
+  off, moves snap, and Play steps a decade at a time. Play pauses when the tab is hidden; the globe redraws
+  only when something changed, not at all while off screen, and the view removes its listeners, timers and
+  the globe when the route changes. Light and dark themes both come from the site's colour tokens.
+
+The map geometry is two bundled files, `web/geo/countries-110m.json` (world-atlas 2.0.2: Natural Earth)
+and `web/geo/states-10m.json` (us-atlas 3.0.1: US Census Bureau), both TopoJSON and public domain. They
+ship with the app shell (the static build copies `web/geo`, the CDK deployment uploads it, the local
+server serves it) and each of those writes `geo: true` into `js/config.js` when
+`web/geo/countries-110m.json` is there. Nothing else about the map comes from the network.
+
+## Service, places to see and saved copies
+
+All three are built by `tools/build.ts` with `tools/service.ts` (pure functions, tested in
+`tools/service.test.ts`). Service and places to see come from the hand-checked supplement that carries them
+(`research/_supplements/military-and-museums.json`: `service`, `places_to_see`, `likeness_leads`,
+`service_checks`, `open_questions`).
+
+**`data/service.json`** / `GET /api/service` →
+`{wars:[{id,label,from,to,count,span?,sides?:[{id,label,count}]}], entries:[…], likeness:[{id,name,years,rel,description,why,url?}],
+ people, checked, open:[text…]}` (the API adds `sources:[…the source records the entries cite]`; the static store joins the same).
+- **Wars** are a fixed chronological list with stable ids (`WARS` in `tools/service.ts`): `pequot-war`,
+  `colonial-militia`, `king-philips-war`, `french-and-indian-war`, `american-revolution`, `state-militia`,
+  `war-of-1812`, `civil-war`, `world-war-1`, `world-war-2`, `korean-war`, `vietnam-war`, `cold-war`,
+  `unidentified`. `from`/`to` are years (`to: null` = to the present; both null for `unidentified`); `span: 1`
+  marks a long stretch of militia or peacetime service rather than one conflict. Only wars with entries are
+  listed. `sides` is present only where the family stood on more than one side (`union`, `confederate`,
+  `both` = served on both in turn).
+- **An entry** is `{id, war, label, also?:[war ids], detail?, side?, sg?, person, name, years, rel, gen?, unproven?, via?, viaName?,
+  branch, unit, rank, from, to, engagements:[…], fate, files:[…], grade, ties, src:[n]}`. `war` is a war id (`label` its
+  name; `also` further wars the same service covered; `detail` the supplement's own wording when it says more).
+  `person` is a person id with `name`, `years`, `rel` joined from the record (`gen` when a direct ancestor;
+  `unproven: 1` when that person is only a lead to the family), or `null` for a relative who has no profile of
+  his own: then `name`/`years`/`rel` come from the supplement and `via`/`viaName` name the profile the entry is
+  shown on. `grade` is the identification (`confirmed`, `probable`, `lead`); `files` are the record files still
+  unread; `src` are built source numbers, translated from the supplement's own source keys by the mapper
+  `applySupplement` uses for people. **The build also adds those numbers to the `src` of the profile the entry
+  is shown on**, so they are listed, counted and cited-by like every other source. An entry whose person has
+  left the record is dropped with a line in `research/_merge-report.txt`.
+- `people` = people with at least one entry; `checked` = men of military age who were looked for and not found
+  in any service record; `open` = the records still to pull; `likeness` = possible likenesses not yet proved
+  (shown as text and links with the reason each is unproved, never as that person's portrait).
+
+**`data/visit.json`** / `GET /api/visit` →
+`{regions:[{id,label,country,places,graves,near?}], entries:[…], graves:[{place,rg,near_home?,people:[{id,name,years,rel}]}], unplaced}`.
+- **An entry** is `{id,title,institution,town,region,country,rg,kind,relevance,people:[{id,name,years,rel}],what,catalogue,url,visit_note,media?,near_home?}`:
+  `kind` is one of `museum object | manuscript | monument | flag | battlefield | cemetery | building | marker`;
+  `relevance` is `names` (names this ancestor), `unit` (their unit or community) or `context`; `rg` is the
+  region group (`US-PA` for a US state, a country code such as `BM`, or a slug of the country); `media` is a
+  built media id when a supplement's photo list names the entry's `image` and the built media has it (the id
+  rule of `tools/photos.ts`); `near_home: 1` for the US states the family config lists as near home
+  (`home.states`). Entries are ordered by region, then relevance.
+- **Regions** run near home first (the config's `home.states`, in that order), then the United States by state, then
+  other countries. "Washington" is never shown bare: the labels are "Washington State" and "Washington, D.C.".
+- **Graves** are the burial places already on people (`buried.p`), one line per burial ground, for everyone a
+  `cemetery` entry that names them does not already cover. A burial place is sorted into a region by what its
+  wording allows: the text names a state or country (`tools/places.ts`, tried with and without bracketed notes and
+  lot numbers); or the same ground is named in full on someone else; or the town in the text is the town of that
+  person's own death, home or birth place, which names the state. The rest are in the region `elsewhere`
+  ("Elsewhere", listed last); `unplaced` counts them.
+
+**Saved copies.** The family requires that every cited source is kept as a downloaded copy, not only as a
+link. `<workspace>/archive/index.json` maps each source URL to its saved files; the build turns that into
+`api-data/copies.json` (which the import stores as rows of `fh.source_file`): per source number, `file` (as served, or as rendered in a browser
+when the download was refused), `text` (readable text), `pdf` (a browser's PDF) and `wayback` (the Internet
+Archive's capture, downloaded), each an object key in the archive bucket: `sources/<file>` for a file in
+`archive/sources`, and `cache/<branch>/<file>.txt` for page text a researcher saved by hand under
+`research/<branch>/cache/` (it becomes the `text` copy when the archive has none; `sync-archive` uploads it), so
+that "Copy kept" always has something to open. A blocked download is not a copy. **The static site must never
+refer to archive paths** (the archive is
+not published with it): `site/data/sources.json` carries only `kept` and `wb`, and static mode shows "Copy
+kept" and the Internet Archive link.
+- The API reads the saved copies with the record (rows of `fh.source_file`), keeps the paths server-side
+  (`snapshot.copies`) and gives every source it returns `copy: [kinds]`.
+- `GET /api/sources/{n}/copy?kind=` takes a source number and a kind and **never a path**: the object key
+  comes from the snapshot and must match `sources/<one file name>` or `cache/<branch>/<one file name>.txt`
+  (`core/copies.ts`; anything else in the snapshot is ignored). The answer is a `302` to a presigned GET on the archive bucket, valid five minutes,
+  `Cache-Control: private, no-store`. The signed link fixes the response type and `Content-Disposition` from
+  the file's extension: `.txt`/`.json` → `text/plain`, inline; `.pdf` and images → their own type, inline;
+  **everything else, HTML above all → `application/octet-stream`, `attachment`**. Stored third-party HTML is
+  therefore never rendered, on the S3 origin or anywhere else, and never in the site's origin.
+- The app (api mode) shows, beside each source's outbound link, "Saved copy" with **Text**, **As saved**,
+  **PDF** and **Archived capture** for the kinds that exist, the Internet Archive link when there is one,
+  and "Link only" when there is a link and no copy.
+  The Sources view says how many sources have a saved copy and how many are link only. Copy links are plain
+  links (`target="_blank" rel="noopener"`); when the API has not answered for 45 minutes the app renews the
+  session before opening one.
+
+**In the app.** *In uniform* (`#service`): a scale from the first war to the present, a button per war, then
+the wars in order, each with the people who served (grouped by side where `sides` is present): name linked to
+the profile, relationship, rank, unit, dates, the grade as a pill, and a disclosure with engagements, fate,
+what ties the man to the record, the record files still unread and the sources. "Direct ancestors only"
+filters on `gen`; entries graded `lead` (or whose person is `unproven`) are marked and are hidden unless
+"Show unproven leads" (the same stored preference as the fan chart and pedigree) is on. It closes with
+"Possible likenesses, not yet proved". *Places to see* (`#visit`): "Within a day's drive of home" first (the
+`near_home` entries, what names an ancestor first), then "Further afield" by region; filters for kind, region
+and the three relevances ("Names an ancestor" and "Their unit or community" on to begin with, "Context only"
+off; context-only entries come last and are drawn quieter); each region ends with its family graves. A profile shows a **Service** block for its entries and a **See it in
+person** block for the places that relate to the person. MCP: `list_service` and `list_places_to_see` read the
+same two files.
+
+## Blood, half and step relations
+
+`parents` holds **biological** (or legally recorded) parents only, and the fan chart, pedigree,
+ancestor counts and relationship labels follow those. Step relations are derived, never stored as
+parent links:
+
+- The build adds `steps: [{id, via, kind}]` to a person for each husband or wife of one of their
+  parents who is not their own parent. `kind` is `"step"` (married the parent after the person was
+  born: a step-parent), `"earlier"` (an earlier marriage of the parent) or `"other"` (order unknown).
+- Someone who married a direct ancestor without being one gets the relationship label
+  "Step-great-grandmother" and `stepGen`, or "Earlier wife of …" when the marriage came first.
+- The profile's Family panel shows, as separate groups: Parents; Possible parents (leads);
+  Step-parents and a parent's other marriages; Spouse(s); Children; Stepchildren; Brothers and
+  sisters (same two parents); Half-brothers and half-sisters (one parent in common);
+  Step-brothers and step-sisters (a step-parent's children).
+- A suggestion that adds a parent must say which kind it is (`proposed.relation`:
+  `"parent"`, `"step-parent"`, `"adoptive-parent"`); only `"parent"` becomes a `parents` link.
+  Adoptive parents are recorded as `adoptive: [ids]` on the child (shown as "Adoptive parents",
+  not drawn in the pedigree unless the family asks for that line to be followed).
+
+## API implementation notes (services/api; these are part of the contract)
+
+Things the first build of `services/api` settled that the sections above left open. The code is the
+reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth modules receive),
+`src/ports.ts`, `src/routes/*.ts`.
+
+**Registration and sessions**
+- Registration checks the invite before it touches Cognito, so without a valid invite nothing can be
+  learned about which emails have accounts. Registering an email that already has a confirmed account
+  answers exactly like a new registration (`{next:"confirm"}`) and changes nothing. A registration that
+  was never confirmed is replaced by the next one for the same email (the newest password wins).
+- **A confirmation only counts in the browser that registered.** `register` sets
+  `fh_reg` (`HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=86400`) and stores its hash in
+  `PENDINGREG#<sha256(email)>`/`META` (ttl 24 h); `confirm` needs both to match, else `400 invalid_code`.
+  This stops someone pre-registering a relative's (or an admin-list) email with a password they know and
+  having the real owner confirm it. The app tells people to enter the code in the same browser, or to register again.
+- Error codes: login `401 invalid_credentials` (one answer for wrong password / unknown email / disabled),
+  `403 not_confirmed` (only with the right password); second factor `400 invalid_code`, `401 signin_expired`
+  (no sign-in waiting, or it ran out: start again), `409 setup_required | not_in_setup | email_code_unavailable`,
+  `429 too_many_attempts`; `PATCH /api/me` with `personId` `410 link_by_admin`; register `400 invite_invalid | weak_password |
+  invalid_input | registration_failed`; confirm/reset `400 invalid_code`; `429 too_many_attempts`;
+  everywhere `401 unauthorized | expired`, `403 forbidden` (also the CSRF refusal), `404 not_found`,
+  `405 method_not_allowed`, `413 too_large` (bodies over 64 kB), `500 internal`. Unknown `/api` paths
+  answer 401 to anonymous callers.
+- CSRF additionally refuses a request the browser marks `Sec-Fetch-Site: cross-site`.
+- The account row (`fh.account`) also carries two session controls set by admin actions: `status = 'disabled'`
+  (every session of the account is refused at once) and `valid_after` (epoch seconds; ID tokens issued
+  earlier answer `401 expired`, so a changed admin flag reaches a signed-in user at their next refresh,
+  within about 30 s). Disabling also signs the user out of Cognito and deletes all their bearer tokens.
+  Admins cannot change their own admin flag or disable themselves (`400 cannot_change_self`).
+- Bearer tokens never carry admin rights (`isAdmin` is false for a bearer caller, whoever owns the token),
+  and the account behind a token is re-read on use. Personal tokens: `fhp_…`, at most 10 per user, expire
+  after one year; `GET /api/me/tokens` also returns `expires`. OAuth: `fha_…` (1 h) / `fhr_…` (60 d,
+  rotating; replaying a used refresh token revokes the whole authorization; marker `TOKENUSED#<sha256>`/`META`).
+- `PATCH /api/me`: `personId` must be a person in the record who has no death recorded and is not a
+  minor (`400 invalid_person`: an account holder is an adult); `null` clears it, which also switches
+  research consent off. `linkStatus` cannot be set here (`400 invalid_input`): only an admin confirms a link.
+- `POST /api/admin/users/{sub}/link`: `404` for an unknown account, `400 invalid_input` unless `confirm`
+  is a boolean, `409 no_link` when the account has no link (or, for a confirmation, the linked person
+  has left the record), `409 link_changed` when `personId` is sent and is no longer the link.
+  A profile that has a `personId` but no `linkStatus` reads as `pending`.
+
+**Reading**
+- Lists that are not bare arrays in the route table: `GET /api/suggestions` → `{suggestions:[…]}`,
+  `GET /api/admin/suggestions` → `{suggestions:[…]}`, `GET /api/admin/invites` → `{invites:[…]}`.
+- Limits: `/api/search` `limit` default 50, max 500; `/api/sources` default 50, max 200; `q` at most 200
+  characters and 8 words; `/api/tree` returns at most 5,000 people and says `truncated: true` when cut;
+  people reached only through a possible parent carry `lead: true`. Defaults: `up` 4, `down` 0.
+- Search is accent-, case- and punctuation-insensitive (`o'dell` = `odell`, `saint etienne` = `Saint-Étienne`);
+  the light record's `q` is lower-case and accent-free with punctuation kept, and also covers `lived`.
+- `GET /api/relationship` → `{label, inverse, path}`: `label` is what **a is to b**, `inverse` what b is to a.
+  Blood relations follow `parents` only. Relations by marriage: "husband"/"wife", "father-in-law",
+  "son-in-law", "brother-in-law", "wife of uncle"; a marriage to an ancestor reads "stepmother" /
+  "step-great-grandmother" only where the child's `steps` entry says `kind:"step"`, "earlier wife of …"
+  for `"earlier"`, and plain "wife of …" otherwise.
+- `GET /api/index` sends `ETag: "<etag>"`; `If-None-Match` may be the header value or the bare `etag` from the body.
+  Large JSON responses are gzipped when the client accepts it.
+- `GET /api/places`: `count` includes guesses and `guess` says how many of them are guesses; `total` is
+  the sum of the counts; `unknown` counts people in the same scope and years with no resolved birthplace
+  (living people count like everyone else, placed or not); with `from`/`to`, people without a birth year are left out.
+  Region names are built in for US states, UK nations, German states and the handful of other regions the
+  record uses (Saratov, Vaud, South Holland, Sardinia…); any other region shows its code.
+- `GET /api/places/births`: no parameters; the rows add up to `total + unknown` of `GET /api/places?scope=all`,
+  and the rows with flag 2 to those of `scope=direct`; the year is the one `from`/`to` filter by.
+- Media: only file names the snapshot refers to are served; anything else is 404. The presigned URL is
+  dated at the start of the hour and valid for two hours from then.
+
+**Suggestions and patches**
+- A suggestion with no `personId` (kinds `story`/`other` only) must not carry `proposed` at all
+  (`400 anchor_required`). An unknown `personId` is `404 unknown_person`. `proposed` containing
+  `parent`, `parents` or `parentId` needs `proposed.relation`; a `proposed.relation` of `step-parent` or
+  `adoptive-parent` cannot be approved with a patch that sets `parents`. At most 50 pending
+  suggestions per person (`429 too_many_pending`). Each listed source needs a title; links must be http(s).
+- Decisions: `409 already_decided`, `400 invalid_patch` (with a message saying what is wrong).
+  `patch` may be one op or a list of up to 20 applied in order (later ops may use a person an earlier
+  `addPerson` creates). The stored patch keeps one op as an object and several as an array; it is applied as row
+  changes in the transaction of the decision.
+- What a patch may do: `set` fields `name, sex, side, group, status, years, rel, gen, possible, living,
+  minor, isNew, born{d,p}, died{d,p}, buried{p,u}, lived, relVia, aka, parents (≤2), leadParents,
+  adoptive, spouses[{id,m}], src, evidence, summary, wall, changes, bio, timeline[{d,t,s}]`; `null`
+  removes a field. Not `id`, `photo`, `media`, `steps`. Ids and source numbers must exist; a descendant
+  cannot become a parent; all text loses markup (`bio` keeps only `<b>`, `<i>`, `<em>`); links must be
+  http(s). `addPerson` needs a new id (`[a-z0-9-]`, ≤ 64) and a name.
+  A `set` of `born`, `died` or `buried` changes those fields part by part (`{born:{d}}` keeps the place);
+  when `born.p` changes, the build's `born.cc/rg/then/q` are dropped until the next data build places it again.
+  `addSource` takes `{title, url?, citation?, says?, quote?, kind?}` (url or citation required), gets the
+  next free number and `checked:"suggested"`, `from:"suggestion"`. Spouse links are made two-way.
+- **Living people and children:** no restriction (see the final section). `living` and `minor` are
+  ordinary flags a patch may set or clear; a patch may record the same fields for a living adult or
+  a child as for anyone, `addPerson` accepts them, notes are attached to them, and setting a flag
+  removes nothing. The safeguards are the ones that apply to everybody: research scope when a
+  suggestion is sent, and an admin's decision before anything joins the record.
+- A patch that no longer fits the record when it is approved (its person is gone, say) is refused with
+  `409 conflict`, and nothing is written.
+
+**Research scope**
+- "Ancestor" means the same in both rules: proven parents and possible parents (leads). The root
+  children are the people with `gen === 0`; they themselves are never opened by rule 1.
+- The check on `POST /api/suggestions` reads the consent list fresh, so switching consent off closes the
+  branch for new submissions immediately; what profiles display may lag by up to 30 s.
+- An account is linked to its person by an administrator (the invite, the user pool, the Users page). A link a
+  member found for themselves at first sign-in is pending until an admin confirms it, and only a confirmed
+  link lets consent open a branch (see "Research scope and consent").
+- Rule 1's "deceased child of an ancestor" is unchanged by the decisions on living people: it is about
+  whose consent a branch needs, not about what may be recorded. A living brother or sister of an
+  ancestor (and their line) is opened by rule 2.
+
+**MCP and OAuth** (`src/mcp/`, `src/oauth/`; built to the MCP specification revision 2026-07-28, read in December 2026)
+- *Protocol versions.* The server is "dual-era". A request whose `MCP-Protocol-Version` header is `2026-07-28` is
+  served statelessly as that revision defines: `params._meta` must carry `io.modelcontextprotocol/protocolVersion`
+  (equal to the header) and `io.modelcontextprotocol/clientCapabilities`; the `Mcp-Method` header must equal the
+  method and, for `tools/call`, `Mcp-Name` must equal `params.name` (base64 sentinel form accepted). Disagreement
+  → `400` with JSON-RPC `-32020`; missing `_meta` → `400` `-32602`; an unknown version → `400` `-32022` listing the
+  supported versions; an unknown method → `404` `-32601`. Methods: `server/discover`, `tools/list`, `tools/call`
+  (results carry `resultType: "complete"` and the server info in `_meta`; `tools/list` and `server/discover` carry
+  `ttlMs: 3600000`, `cacheScope: "private"`). `ping`, `initialize` and `subscriptions/listen` do not exist there.
+  A request with a `2025-…` header, or with no header and no modern `_meta`, gets the earlier behaviour:
+  `initialize` (answers the requested version if it is `2025-11-25`, `2025-06-18` or `2025-03-26`, otherwise
+  `2025-11-25`), `ping`, `tools/list`, `tools/call`, notifications → `202`. Nothing is remembered between
+  requests in either era: no `Mcp-Session-Id` is issued and `initialize` is not required before other calls.
+  Capabilities: `tools` only. JSON-RPC batches are refused (`400`, `-32600`); MCP removed them in 2025-06-18.
+- *Browsers.* `/mcp` accepts an `Origin` header only when it is the site's own origin (the transport spec's
+  DNS-rebinding rule) and sends no CORS headers, so browser-based MCP clients on other origins cannot use it.
+- *Tokens are for this server only.* Opaque tokens issued by this authorization server, accepted nowhere but
+  `/mcp`. `resource` (RFC 8707), when a client sends it to `/oauth/authorize` or `/oauth/token`, must be
+  `<siteOrigin>/mcp` (scheme and host case-insensitive; `invalid_target` otherwise). Any `scope` is accepted and
+  `mcp` is what is granted.
+- *Clients.* Public only: `token_endpoint_auth_method` is always `none`, a registration asking for anything
+  else is registered as `none`, and a token request carrying a client secret or an `Authorization` header is
+  `401 invalid_client`. Registered client ids are `mcp_…`; at most 500 exist; a registration nobody has approved
+  on the consent page expires after 24 h, an approved one 90 days after its last use; when full, the oldest
+  never-approved registrations make room, and if there are none `429`. Registration documents over 8 kB are
+  refused. A `client_id` that is an `https://` URL is a Client ID Metadata Document: the Lambda fetches it
+  **only on behalf of a signed-in person** (never from the token or registration endpoints), over https port
+  443, to public addresses only, without following redirects, at most 10 kB in 4 s, and caches a valid one for
+  5 min–24 h. The Lambda therefore needs outbound internet access (it has it unless it is placed in a VPC
+  without NAT; without it only registered clients work).
+- *Redirect URIs.* `https://…`, or `http://` on `localhost`, `127.0.0.1`, `[::1]`; no fragments, credentials or
+  wildcards; at most 10 per registration, 400 characters each. Custom schemes (`myapp://`) are refused.
+  Matching is exact string comparison, except that the port of an `http` loopback redirect may differ (OAuth 2.1
+  section 4.1.1 requires this for native apps). `redirect_uri` is optional at the token endpoint (OAuth 2.1
+  clients omit it) and must match when sent.
+- *Authorization responses* carry `iss` (RFC 9207) as well as `code`/`error` and `state`. Problems with the
+  client or the redirect URI end on an error page (400), never in a redirect. After the consent form the
+  answer is a `303` for an `https` redirect URI, but for an `http` loopback redirect URI it is a `200` page
+  that moves on by itself (`<meta http-equiv="refresh">` plus a "Continue to the app" link): the site CSP's
+  `upgrade-insecure-requests` makes browsers rewrite a form submission's redirects to `https`, which a native
+  app listening on `http://127.0.0.1:<port>` would never receive.
+- *The consent form* is protected by a one-time token (`OAUTHCSRF#…`, 10 min) bound to the signed-in person and
+  to the exact request shown, by an `Origin`/`Sec-Fetch-Site` check, and by `SameSite=Lax` on `fh_id`. The
+  consent and connected-apps pages contain no script, no `<style>` and no `style=""`; they link `/css/site.css`
+  and use its `wrap`, `auth`, `auth-card`, `btn`, `btn quiet`, `btn small`, `actions`, `form`, `note`, `flash`
+  and `h3` classes. They are sent with `Referrer-Policy: same-origin` (with `no-referrer` browsers post
+  `Origin: null`, which is refused).
+- *`fh_next`*: `HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=600`, value = base64url of the
+  validated path and query. `GET /api/auth/next` returns it only if it is `/oauth/authorize?…` or
+  `/oauth/connections`, and clears it.
+- *Codes.* A code is consumed the moment it is presented, before the verifier, client and redirect URI are
+  checked, so one wrong attempt spends it. Presenting a used code again revokes the tokens it produced.
+- *Token service additions* (`core/tokens.ts`): `revokeOAuthGrant(sub, grantId)` and `listOAuthGrants(sub)`.
+  `deps.fetchClientMetadata` (optional) replaces the metadata-document fetch in tests.
+- *Logging.* `oauth_register`, `oauth_consent`, `oauth_token`, `oauth_code_replay`, `oauth_revoke`,
+  `oauth_client_metadata`, `oauth_connection_removed`, `mcp`, `mcp_tool`, `mcp_error`: outcomes and tool names
+  only; never tokens, codes, verifiers, form tokens, state, client names or URLs, tool arguments or results.
+
+**KV port** (`src/ports.ts`): besides `get/put/delete/query/queryIndex` there is `update(pk, sk, attrs)`
+(only if the item exists; `null` removes an attribute), `consume(pk, sk, {counter, max, expires, now, absent})`
+(the invite counter: one conditional update) and `take(pk, sk)` (atomic get-and-delete, for one-time
+codes such as OAuth authorization codes). Reads never return an item whose `ttl` has passed.
+
+
+## Living people and children (supersedes earlier wording anywhere in this spec)
+
+Family decisions, 24 Dec 2026: living relatives, **including children under 18**, are recorded and
+shown in as much detail as the sources give, the same as the dead, provided they fall inside the
+research bounds (direct lines without limit; first and second cousins of the two parents at the
+root; further branches only when a member opens them). The API, the MCP tools and patches apply
+**no** special restriction by age or by being alive: a person inside scope may be added, described
+and pictured like anyone else, and every submission still waits for an admin.
+
+The data keeps the flags `living: 1` and `minor: 1` only so the app can label people ("Living").
+Where earlier sections say living people or minors appear "by name and place in the family only",
+or that no one under 18 may be added, that no longer applies.
+
+Two working limits remain, as practice rather than as code: research agents do not go looking on
+the web for information about children (their details come from published obituaries that name them
+and from what family members submit), and nobody's street address, phone number, or material from
+people-search or social-media sites is stored.
+
+
+## Unproven people, the map and the headline figures
+
+People graded `lead` or `rejected`, and anyone reached only through a lead (`possible`), are left
+out of the Places counts and the birth-events table (static build and API alike), and out of
+`meta.earliestYear` and the generation count. `meta.earliestLeadYear` records how far the unproven
+tier reaches, for the one sentence on the overview that says so. Year parsing accepts years from
+100 to 2029, so medieval dates display; the birth-events table still treats a year before 1000 as
+"no year".
+
+
+## Help wanted: recommended next steps that need a person
+
+Research keeps reaching points only a person can get past: a record behind a sign-in, a certificate
+that must be ordered by post, a membership, a DNA test, an old album in a relative's attic, a
+cemetery office to telephone. These are gathered into one ranked list that the site shows, that
+members can take on and report back on, and that agents can read.
+
+**Source file** `<workspace>/research/_actions.json` (written by research, read by the build):
+
+```
+{ "v": 1, "updated": "YYYY-MM-DD",
+  "resources": [ { "id": "familysearch", "name": "FamilySearch", "kind": "free account|subscription|membership|archive|library|dna|government office",
+      "cost": "Free" | "$… per month" (as stated on the provider's own page), "cost_checked": "YYYY-MM-DD", "url": "…",
+      "what": "one or two sentences on what it holds for this family", "free_ways": ["public-library access …"],
+      "how_to_start": ["step", "step"], "notes": "…" } ],
+  "actions": [ { "id": "act-<short-slug>", "title": "Read Barzillai King's 1817 estate file",
+      "kind": "sign-in-and-read|order-by-post|order-online|subscription|membership|dna|ask-family|visit-in-person|phone-or-email|free-online-retry",
+      "question": "what this would settle, in one sentence",
+      "settles": ["person ids"], "branches": ["branch"], "unlocks": "what follows if it comes back as hoped",
+      "value": "decisive|high|medium|low", "value_why": "…",
+      "resource": "resource id or null", "cost": "Free" | "$…", "time": "10 minutes" | "4–8 weeks by post",
+      "who": "anyone|account holder|a descendant or next of kin|someone near <place>|a male-line Rowan",
+      "steps": ["exact step-by-step instructions, with the collection name, film or certificate number, address"],
+      "bring_back": ["what to record or scan, e.g. 'the names of the heirs exactly as written'"],
+      "where": { "institution": "…", "url": "…", "address": "…", "phone": "…" },
+      "checked": "YYYY-MM-DD", "checked_note": "what was confirmed on the provider's site and what was not",
+      "src": [] } ] }
+```
+
+**Build** → `site/data/actions.json`: the same, with `settles` joined to names and relationship
+labels, ids that no longer exist dropped (logged), and actions ordered by value then cost.
+
+**State** (api mode, in the database): per action a status `open | taken | reported | done | set aside`,
+who took it and when, and a thread of notes. A **report** on an action is an ordinary suggestion
+(same validation, same research-scope consent gate, same admin approval before anything joins the
+record) carrying `actionId`, the answers to the action's `bring_back` items, sources, and optional
+attachments. Members may also propose a new action; an admin approves it before it is listed.
+
+**Attachments**: scans and photographs (JPEG, PNG, TIFF, PDF; size-capped) uploaded by presigned request
+to a quarantine prefix of the private data bucket, never served back from the site's own origin as
+active content, visible only to the uploader and admins until approved.
+
+**MCP**: `list_actions`, `get_action`, `take_action`, `report_action` (sources required), so a
+relative's agent can pick up the steps an agent can do (`free-online-retry`, and
+`sign-in-and-read` when its person is signed in) and report back for approval.
+
+### Help wanted: what was built (the contract in detail)
+
+**Build.** `tools/actions.ts` (`buildActions`, tested in `tools/actions.test.ts`), called from `tools/build.ts`.
+`research/_actions.json` may be absent: the list is then empty and the file is still written. `FH_ACTIONS=<file>`
+makes the build read another file instead (for example the sample family's: `sample/research/_actions.json`). In
+`site/data/actions.json`: `settles` is `[{id,name,years,rel}]` (unknown ids dropped and logged in
+`research/_merge-report.txt`, merged ids followed); unknown `branches`, `resource` ids and `src` entries are
+dropped and logged (`src` holds built source numbers; `old:N` is accepted; cited numbers are kept in
+`sources.json`); an unknown `kind` becomes `phone-or-email` and an unknown `value` `medium` (logged); an action
+needs an id matching `act-[a-z0-9-]+` and a title; `where` is `null` when empty; links must be http(s). Order: by
+`value` (decisive, high, medium, low), then by cost as far as it can be read (`Free` first, the first money
+amount otherwise, a cost that states none last), then the order of the file.
+
+**State and items** (`core/actions.ts`). The live state of the list is rows of `fh.document` (`kind`, `id`,
+`body`); uploads are rows of `fh.attachment`; only the daily allowances expire by themselves and are in DynamoDB:
+
+| Row | What |
+|---|---|
+| `action-state` / `<id>` | `{status:"open"|"reported"|"done"|"set aside", notes, reports, statusNote?, updated}` |
+| `action-taken` / `<id>` | `{sub, name, at}`, created only if absent (one holder) |
+| `action-edit` / `<id>` | `{fields:{…wording}, editedAt, editedBy}` |
+| `action-note` / `<id>#<iso>#<random>` | `{text, by:{sub,name}, created}` |
+| `action-proposal` / `<pid>` | a proposal `{id, status:"pending"|"approved"|"declined", action, why, by, created, decidedAt?, decidedBy?, note?}`; a decision updates it only while it is pending (one administrator wins) |
+| a report | a suggestion whose `action_id` is the action: no pointer is kept |
+| `fh.attachment` | `{id, s3_key, approved_s3_key?, name, content_type, bytes, uploaded_by, status:"new"|"attached"|"approved"|"rejected", suggestion_id?, expires_at?}`; one attached to nothing is forgotten after 7 days |
+| DynamoDB `RATE#<sub>`/`<what>#<yyyy-mm-dd>` | `{n, max, expires}` (ttl a day later): a daily allowance moved by one conditional write |
+
+A few set-based queries give the whole list its state; it is cached for 10 s per Lambda instance and
+re-read before every write. The **status** shown is `taken` when the stored status is `open` and someone holds
+it, otherwise the stored one. In API responses an action carries `state: {status, takenBy?:{name, mine}, takenAt?,
+notes, reports, statusNote?, updated?}`, `edited: true` when an admin has reworded it, and `proposedBy: <name>`
+when a member proposed it. **Names only: no email address or account id of another person is ever returned.**
+
+**Rules.**
+- *Take*: allowed unless the action is done or set aside; one holder at a time (`409 already_taken` names the
+  holder; taking what you hold is a no-op); 40 a day. *Release*: the holder or an admin (`403` otherwise).
+- *Notes*: 1–2,000 characters, 60 a day per person; everyone signed in reads them; they are not part of the record.
+- *Report*: `answers` is a list in the order of the action's `bring_back` (strings; an empty one skips the item),
+  `details` anything else; at least one of the two. `personId`, when sent, must be one of the action's `settles`
+  (default the first; an action about nobody is reported as kind `other` with no anchor). The service then calls
+  `deps.suggestions.create` with kind `addition`, summary `Report: <title>`, the answers and details as text, the
+  sources and the attachments: **the suggestion service's own rules decide** (sources required → `400
+  invalid_suggestion`; research scope → `403 branch_closed`, for admins too; 50 pending per person; an admin
+  approves before anything joins the record). On success the action's stored status becomes `reported` and the
+  suggestion carries `actionId`, `actionTitle`, `answers:[{item,answer}]`, `reportNotes`. `409 action_closed` once
+  the action is done or set aside. Approving a report does not close the action: an admin marks it done
+  (`POST /api/admin/actions/{id}/status`; the review queue offers to do both at once). Reports are shown on the
+  action to their author, to admins, and to everyone once approved.
+- *Propose*: `{title (5–200), kind, question (5–600), settles?:[≤12 person ids], steps?, bring_back? (lists, or text
+  with one per line; ≤20 × 600), cost?, time?, who?, unlocks?, where?:{institution,url,address,phone}, why?}`; at most
+  10 pending per person. Approved, it joins the list as `act-m-<pid>` with the value the admin gives it (default
+  `medium`), placed by that value after the built actions of the same value.
+- *Admin*: status `done` / `set aside` (releases whoever held it) / `open` (reopen: back to `reported` when it has
+  reports); the wording edit may change `title, kind, question, unlocks, value, value_why, cost, time, who,
+  checked_note, steps, bring_back, where` and nothing else (`fields: null` returns to the built text).
+- Error codes: `invalid_action`, `invalid_report`, `invalid_status`, `invalid_decision`, `invalid_upload`,
+  `invalid_attachment` (400); `not_found`, `unknown_person` (404); `already_taken`, `action_closed`,
+  `already_decided` (409); `too_large` (413); `too_many`, `too_many_pending`, `too_many_uploads` (429).
+
+**Attachments** (`core/uploads.ts`).
+- `POST /api/uploads {name, type, size}`: `type` is `image/jpeg`, `image/png`, `image/tiff` or `application/pdf`; `size` a whole
+  number of bytes up to 15 MB (15 × 1024²); 30 uploads a day per person. The answer is a presigned `PUT` for
+  `uploads/quarantine/<id>.<ext>` (the key never contains the file's name), valid 10 minutes, with **`Content-Type`
+  and `Content-Length` among the signed headers**: S3 refuses a body of another type or another length, so the
+  type list and the size cap hold without the file passing through the Lambda. The browser sends the file with
+  `fetch` (no cookies), which is why the bucket has the CORS rule and `connect-src` names the bucket.
+- A suggestion or a report names uploads under `attachments` (at most 10). Each must be the caller's own, attached
+  to nothing else, and present in the bucket at the announced size (`HeadObject`); anything else is `400
+  invalid_attachment`, with the same answer for someone else's upload as for one that does not exist.
+- `GET /api/uploads/{id}/file` → `302` to a five-minute presigned `GET` with `Content-Disposition: attachment`
+  and the declared type: **nothing uploaded is ever rendered in the site's origin** (it is served from the S3
+  origin, as a download). Allowed for the uploader and for admins; for every signed-in relative once the
+  suggestion is approved. On approval the file is copied to `uploads/approved/<suggestion id>/<id>.<ext>`
+  (the quarantine prefix expires by itself after 180 days); a rejected or abandoned upload stays private and expires.
+- The stored file name is reduced to letters, digits, spaces and `_ ( ) -` with the extension its type implies.
+- **Removing for good (admin).** `POST /api/admin/uploads/{id}/remove {reason}` → `{removed:{id, suggestionId?, versions}}`
+  deletes one attached file: every stored version of the quarantine object and of its approved copy
+  (`BlobStore.remove`: `ListObjectVersions` for exactly that key, then `DeleteObjects` by version id, delete markers
+  included, because the bucket is versioned and a plain delete would keep the bytes), then its `fh.attachment` row, then takes
+  it off its suggestion (`attachments` shrinks, `attachmentsRemoved` counts). `POST /api/admin/suggestions/{id}/remove
+  {reason}` → `{removed:{id, attachments, versions, changeKept}}` does that for every attachment and then deletes the
+  attachment rows and the suggestion (reports on an action or a wall are found through the suggestion, so they go
+  with it). Files go first, so a failure part-way leaves the suggestion in the queue and the removal can be asked
+  for again. A change an approval already made to the tree is a change-log entry of its own and stays (`changeKept:true`).
+  `reason` is required (`400 reason_required`, ≤ 500 characters); `404 not_found`; `403` for anyone but an admin.
+  A link signed earlier stops working at once, since there is no object left behind it (links last five minutes anyway).
+  Each removal writes an audit entry (a row of `fh.change_log` without content) `{at, by, action:"suggestion-removed"|"attachment-removed"|"two-factor-reset" (written by the admin reset of a member's second factor, with an empty reason),
+  target, reason, detail}`: who, when, what kind of thing and why; `detail` holds only counts and the status, never a
+  name, a title or text. `GET /api/admin/audit?month=yyyy-mm` → `{entries}` (newest first, admin only). The API role
+  gained `s3:DeleteObject` and `s3:DeleteObjectVersion` on `uploads/*` for this, and nothing wider. In the admin
+  queue every suggestion card has a "Remove for good" disclosure (what to remove, a reason, a confirmation).
+- Not done: no virus scan and no check that the bytes are the declared type beyond S3's signed `Content-Type`;
+  the mitigation is that files are only ever downloaded, never shown, and an admin opens them before approving.
+
+**Web.** *Help wanted* is a first-row nav item in both modes. The list leads with "What would settle the most"
+(decisive and high), then "Also worth doing"; filters: kind, branch, who can do it (grouped: anyone, someone with
+an account, a descendant or next of kin, someone nearby, a particular line, someone in particular) and, in api
+mode, status (default "Still to do"). A card shows the kind and value, the question, who it concerns (linked),
+cost, time, who can do it, and a disclosure with the numbered steps, what to bring back and where; in api mode
+"I'll take this". The action's own page (`#help-<id>`) has everything open, the resource it uses, and in api mode
+the state line, notes, "Report what you found" (one field per `bring_back` item, sources, attachments, the
+research-scope check, and the sentence "An administrator reviews every report before anything joins the family
+record"), the reports so far, and for admins the status buttons and the wording editor. `#help-new` is "Suggest
+something we should do". "Resources" explains each subscription, archive and test: what it holds for this family,
+its cost "as checked on" the stated date, the free ways in and how to start. A profile shows "What would help"
+(the open actions that settle that person); the overview shows the top three. The admin review queue lists
+proposed actions above the suggestions, and shows a report's answers and attachments. The ordinary Suggest form
+takes attachments too. Static mode: the same list, pages and resources, read-only, with a line saying reports are
+made on the family site. Dates written as `YYYY-MM-DD` are shown as written, not shifted by the reader's time zone.
+
+**MCP.** `list_actions`, `get_action` (with `scope`: whether each person it concerns is open for research),
+`take_action` (`release: true` hands it back), `report_action` (`deps.actions.report(..., {via:"mcp"})`: the same
+service, so sources are required and the scope rule holds; `attachments` are upload ids the family member made on
+the site, whose report form shows each file's reference). The descriptions and the server instructions say which
+kinds an assistant can do itself (`free-online-retry`; `sign-in-and-read` when its person is signed in), that
+every other kind needs the person, that nothing may be reported that was not done, and that every report waits
+for an administrator. An assistant cannot upload files, approve, set a status or edit an action.
+
+
+
+## Where the trail stops: a file for every end of line
+
+Every person at the top of a line (no known parents) has a file recording what is known, where and
+when they lived, which records exist for that place and time, exactly what has been searched and
+with what result (including "nothing found"), what has not been searched yet, a verdict, and a short
+re-check list, so that when new material comes online a check takes minutes and can lead straight
+into deeper work. The shape is defined in `<workspace>/research/_walls-brief.md`.
+
+**Source files** `<workspace>/research/_walls/<list>.json` (eight lists, ~366 people; written by
+research; `targets-*.json` in the same folder are work lists, not data).
+
+**Build** → `site/data/walls.json`: one entry per person (joined to name, years, relationship,
+grade, branch and the children through whom the family descends; unknown ids dropped and logged;
+if two lists name the same person the later `last_checked` wins), verdict normalised to
+`open-good | open-offline | cold-silent | cold-lost | unplaced`, counts by verdict and by branch,
+and `stale` when `last_checked` is more than 180 days before the build date.
+
+**Site**: a "Where the trail stops" view listing walls by branch and place with verdict filters and
+a "not checked for six months" filter; each opens to the full file. On a profile whose person is a
+wall, a block "The trail stops here" with the verdict, the searches made and what would help, linked
+to matching Help-wanted actions (same person in `settles`). On the overview, one line: how many
+lines end, and how many are still open.
+
+**Re-checks**: `tools/recheck.ts` prints the re-check queue (every `recheck` item, oldest
+`last_checked` first, optionally filtered by list, verdict or age) as JSON for an agent to run, and
+`--mark <person_id> --result "..."` appends a dated entry to that person's `searched` list and bumps
+`last_checked`. In api mode a member or their agent can report the result of a re-check as an
+ordinary suggestion carrying `wallId`; MCP tools `list_walls`, `get_wall`, `report_recheck`.
+
+### Where the trail stops: what was built (the contract in detail)
+
+**Build.** `tools/walls.ts` (`readLists`, `buildWalls`; tested in `tools/walls.test.ts`), called from
+`tools/build.ts`. Every `research/_walls/*.json` except `targets-*.json` is read; a file that is absent, empty,
+half-written (not yet complete JSON) or without a `walls` list is skipped with a line in
+`research/_merge-report.txt` and picked up by the next build. `FH_WALLS=<folder>` reads another folder instead
+(for example `sample/research/_walls/`). `site/data/walls.json` is
+`{v, built, lists:[{list, updated, walls}], counts:{total, open, stale, verdict:{…five ids}, branch:{id:n}}, walls:[…]}`;
+`meta.json` carries `walls: {total, open}` for the overview line. One wall:
+
+`{id (the person's id), list, name, years, rel, status, group, gen?, possible?, via:[{id,name}], known,
+where:{place, from, to, then, now, placed}, area, records:[{record, covers, held_by, access, url, note}],
+searched:[{date, where, how, url, result, found, by}], not_yet:[{record, why, access, where}],
+candidates:[{name, why, grade:"lead"}], verdict, verdict_why, recheck:[{what, url, news_would_be}], added:[…],
+last_checked, stale?:1}`
+
+- `name`, `years`, `rel`, `status` (the grade) and `group` (the branch) come from the record; `via` is the
+  children through whom the family descends (the person's children who are themselves on a direct or possible
+  line; all recorded children when none is). An unknown `person_id` is dropped and logged; merged ids are followed.
+- When two lists name the same person, the entry with the later `last_checked` is kept (logged).
+- `verdict` is one of `open-good | open-offline | cold-silent | cold-lost | unplaced`, read from the brief's
+  wording; a missing or unrecognised verdict is logged and shown as `unplaced` when `placed` is false and
+  `open-offline` otherwise. `counts.open` counts the two `open-…` verdicts.
+- `access` is `free online | sign-in | subscription | film or archive only | lost | unknown`; a search's `result`
+  is `found | nothing | partial | blocked | sign-in | not online`. **`nothing` is a result**: it is shown as
+  "Nothing found", in the log, with its date. `searched` is in date order. Links must be http(s).
+- **A candidate's grade is always `lead`**, whatever the file says: nobody in `candidates` is a proven parent.
+- `area` is the modern region of `where.now` (else `where.place`) from `tools/places.ts` ("Pennsylvania", "Lower
+  Saxony, Germany"), "Not placed" when the person cannot be placed, "Elsewhere" when the text names no region.
+- `last_checked` falls back to the latest search date; `stale: 1` when it is more than 180 days before the
+  build date, or missing. Walls are ordered by branch, then area, then place, then generation.
+
+**`tools/recheck.ts`.** `npx tsx tools/recheck.ts [--list L] [--verdict V] [--older-than DAYS] [--person ID] [--limit N]`
+prints the queue as JSON, the wall checked longest ago first: `[{person_id, name, list, verdict, last_checked,
+days_since, item, what, url, news_would_be}]`. `--mark <person_id> --result "…" [--outcome …] [--item N] [--where]
+[--how] [--url] [--date]` appends `{date, where, how, url, result, found, by:"re-check"}` to that person's
+`searched` and moves `last_checked` forward (never back). Without `--outcome` the entry is `nothing` when the
+text begins "nothing", "still nothing" or "no ", else `found`; `--item` takes the place and link from that
+re-check item. When a person is in two lists the one last checked is written. **It is the only tool that writes
+research files, and only inside the walls folder** (`research/_walls`, or `FH_WALLS`): one list file at a time,
+through a temporary file renamed into place, keeping the file's indentation, and never a file that is not
+complete JSON (it refuses and says so). Tested in `tools/walls.test.ts`, on temporary folders.
+
+**API** (`core/walls.ts`). The list is brief: `{id, name, years, rel, status, group, gen?, possible?, area, place,
+verdict, last_checked, stale?, searched, nothing, recheck}` (the last three are counts), in the built order;
+`counts` describe every wall whatever the filter; `limit` default 500, max 1,000. The snapshot keeps only walls
+whose person is still in the record, names them as the record does now and recounts. One wall is the whole file
+plus `actions` (the open help-wanted actions with that person in `settles`) and `reports`.
+**A re-check report is an ordinary suggestion**: `POST /api/walls/{personId}/recheck` takes `item` (the number of
+one of the wall's re-check items, optional), `outcome` (a search result, default `nothing`), `result` (3–3,000
+characters, required), `details`, `sources` and `attachments`, and calls `deps.suggestions.create` anchored on
+that person (kind `addition` for `found`/`partial`, else `other`; summary "Re-check of <name>: still nothing"), so
+sources are required (`400 invalid_suggestion`), the research-scope gate applies with no bypass (`403
+branch_closed`), and an admin approves it. The suggestion carries `wallId`, `recheck: {what?, url?, outcome, result}`
+and `reportNotes`; its `wall_id` lists it on the wall (to its author, to
+admins, and to everyone once approved). Other refusals: `404 not_found` (no wall), `400 invalid_recheck`.
+Approval does not change the built file: approved re-checks come down with the export of the `suggestion` table
+(`npx tsx scripts/db-export.ts --to <private dir>`), and research logs each with `tools/recheck.ts --mark`.
+
+**Web.** "Where the trail stops" is in the **More** menu beside Open questions, and the two pages share one tab
+strip ("Open questions, branch by branch" | "Where the trail stops"), so they read as one section. The list
+groups walls by branch, then by area; verdict chips with counts filter by verdict; further filters: branch,
+"Open only", "Not checked for six months"; a row shows name, years and relationship, place, verdict, how many
+searches are logged and how many found nothing, and when it was last checked. A wall's page (`#wall-<person id>`)
+shows the verdict and why, what is known, where and when (or that the person cannot be placed), the children the
+family descends through, the records that exist with how each can be reached, the search log as a dated table
+(newest first, "Nothing found" shown as plainly as a find), what has not been searched, the candidates (each
+marked "Lead only"), the re-check list, and the help-wanted actions for the same person; an action's page links
+back to the wall. In api mode each re-check item has "I have checked this again", which opens the report form
+with that item chosen and the page searched filled in as the source; the form says an administrator reviews it.
+A profile whose person is a wall shows "The trail stops here" (verdict, searches made, what would help: the
+matching help-wanted actions and the first records not yet searched) in place of the plain "What would help"
+block. The overview says how many lines end and how many are still open. Static mode: all of it, read-only.
+
+**MCP.** `list_walls`, `get_wall` (the file, with `scope`, the matching actions and the re-check reports) and
+`report_recheck` (`deps.walls.report(..., {via:"mcp"})`). The descriptions and the server instructions say that
+re-running a wall's re-check items and reporting "still nothing" is useful and expected, that a search logged as
+"nothing" was made and must not be treated as untried, that candidates are leads and never parents, and that a
+login, payment or human-verification page is reported as `sign-in` or `blocked`, not worked around.
+
+
+
+## Two-factor sign-in and invites (supersedes earlier wording anywhere in this spec)
+
+### Only administrators invite
+
+- **The rule.** Nobody joins without an invite, and only an administrator can make one. The three invite routes
+  are `adminOnly` (`403` for a signed-in member, `401` signed out), no other route and no MCP tool creates, lists,
+  extends or revokes an invite, and the only registration route is `POST /api/auth/register`, which needs an
+  unused invite. Tests: `test/e2e.test.ts` "only administrators invite", `test/invites.test.ts`.
+- **An invite is for one named person in the tree**, works once and expires: `expiresDays` is required, a whole
+  number from 1 to 30. The admin picks the person (in the record, living, not a child, without an account); the
+  code and a link (`/#register-<code>`: the code is in the fragment, which is not sent to any server) are shown
+  once. The list shows, per invite: the person, and whether it is unused, used (by which email, when), expired
+  or revoked.
+- **Cognito cannot be used to walk around this.** Self sign-up is **off** on the pool
+  (`AllowAdminCreateUserOnly`), so the public `SignUp` API is refused whoever calls it; there are no Lambda
+  triggers. A user is created only by the api Lambda (`AdminCreateUser`, for a registration whose invite it
+  spends in the same request, in one database transaction) or by an administrator in the pool itself. The app
+  client allows no browser-side sign-in flow (only `ALLOW_ADMIN_USER_PASSWORD_AUTH` and refresh), so every
+  account, however it was made, signs in only through the site, with its second factor.
+- **Registration makes the account of that person.** Spending the invite and creating the account row for the
+  invite's person (`link_state` confirmed, `invited_by` the admin) are one transaction; the registration's
+  emailed code then proves the mailbox, and the password is chosen when the code is entered.
+- **Accounts can also be made, and made administrators, directly in Cognito.** An administrator may create a
+  user in the pool (the console, or `scripts/create-account.ts`); Cognito emails a temporary password, and the
+  first sign-in is "choose a new password", then two-factor enrolment. The account row is made at that first
+  sign-in: linked to `custom:person_id` when the administrator set it, otherwise **unlinked** (no family data
+  until an administrator links it or the member finds themselves and it is confirmed; "Accounts" below).
+  **The pool's `admins` group is the source of truth for admin rights**: adding a user to it in the console, with
+  `scripts/make-admin.ts` or on the Users page makes them an administrator; the last one cannot be unmade from
+  the app (`409 last_admin`). Nothing here lets a non-admin create an account.
+- **Members do not choose who they are.** The account page shows the linked person and says to ask an
+  administrator if it is wrong; `PATCH /api/me` with `personId` answers `410 link_by_admin`. An administrator
+  changes a link on the Users page (`{set}`), including their own. At first sign-in every member is asked "Is
+  this you?" once ("Routes: first-sign-in setup").
+- **The first administrator** is made in the user pool, not in any configuration: docs/deploy.md, "Become the
+  first admin" (`scripts/create-account.ts`, or the console, then `scripts/db-bootstrap-admin.ts`). There is no
+  `adminEmails` and no `ADMIN_EMAILS`.
+
+### Two-factor sign-in
+
+- **Required for everyone** (`MfaConfiguration: ON`). Factors: an authenticator app (TOTP), and, when the pool
+  sends through SES (`emailViaSes`), a code sent by email. A member has one of: authenticator only; emailed codes
+  only; authenticator with emailed codes as a backup (their choice, a checkbox at enrolment).
+- **The flow** (BFF; the browser never talks to Cognito). `AdminInitiateAuth` answers a correct password with a
+  challenge, which `aws/cognito.ts` maps to a step: `SOFTWARE_TOKEN_MFA` → enter the authenticator code;
+  `EMAIL_OTP` → enter the emailed code; `SELECT_MFA_TYPE` (both factors, none preferred) → the authenticator code
+  is asked for and "Use an emailed code instead" answers the challenge with the email factor, which sends the
+  code; `MFA_SETUP` → enrolment. If Cognito ever answers the password with tokens (it may hand a member without
+  a factor one-time tokens), they are not a session: the refresh token is revoked at once and the access token is
+  used only to enrol, after which the member signs in again.
+- **Enrolment.** Authenticator: `AssociateSoftwareToken` (with the sign-in session) returns the key; the page
+  draws it as a QR code itself (`web/src/qr.ts`, written for this: no library, nothing fetched, the key in no URL
+  and no log) and shows it as text; the first code goes to `VerifySoftwareToken`, and answering `MFA_SETUP` with
+  the session it returns completes the sign-in. The key is kept in the pending sign-in item (15 minutes) so a
+  reloaded page shows the same one. Emailed codes instead: `AdminSetUserMFAPreference` makes email the member's
+  factor and the member signs in again, which sends the first code (Cognito has no in-flow enrolment for email).
+- **Lost phone, and forgotten passwords.** An admin's "Reset two-factor" (Users page) removes the member's
+  factors (`AdminSetUserMFAPreference`, `AdminDeleteSoftwareToken`), signs them out everywhere and is recorded
+  with who and when; the next sign-in is enrolment again. Cognito never sends a password-reset code to a mailbox
+  that is also the member's second factor, and the API refuses the same itself (`forgot` sends nothing to an
+  account with the email factor): such a member asks an admin to reset their two-factor sign-in, then uses
+  "Forgot your password?". Members with the authenticator only reset their password by email as before.
+- **Limits.** 5 wrong codes end a sign-in; 30 code attempts per account per day; an authenticator code works once.
+- **MCP and OAuth** inherit all of it: `/oauth/authorize` rides the site session, which does not exist before the
+  second factor (test: `test/oauth.test.ts` "inherits two-factor sign-in"). Bearer tokens are unaffected.
+- **Locally and in tests** the in-memory provider (`memory/auth.ts`) asks for the same steps and checks real TOTP
+  codes (`core/totp.ts`). The dev server prints emailed codes (`[local] sign-in code for …`); its seeded admin
+  uses emailed codes, or starts without a factor with `FH_DEV_MFA=setup`. `FH_DEV_INVITE_FOR=<person id>` chooses
+  who the seeded invite is for.
+- **CDK.** Everything is the L2 construct (`mfa`, `mfaSecondFactor {otp, email}`, `UserPoolEmail.withSES`,
+  `accountRecovery`, `authSessionValidity`, `ses.EmailIdentity`); CloudFormation applies `EnabledMfas` with
+  `SetUserPoolMfaConfig` semantics, so there is no custom resource. One L1 property is set directly: the wording of
+  the sign-in code email (`EmailAuthenticationSubject`/`Message`). cdk-nag's MFA finding (COG2) passes unsuppressed.
+- **Passkeys** are not built. They can coexist with required MFA: a passkey with user verification satisfies it
+  as the first factor when the pool's `WebAuthnConfiguration.FactorConfiguration` is
+  `MULTI_FACTOR_WITH_USER_VERIFICATION` (a passkey is never a second factor after a password).
+
+## The database of record, accounts and first sign-in (supersedes earlier wording anywhere in this spec)
+
+Built in December 2026, replacing the JSON snapshot in S3 with read-time overlays, the DynamoDB items for
+invites, profiles, consent, suggestions, uploads, task state and the audit trail, the Cognito sign-up
+triggers and `adminEmails`. The earlier sections of this spec have been brought in line with it; this
+section is the detail. `docs/database.md` describes every table and query.
+
+### What is where
+
+- **Aurora DSQL** (schema `fh`) is the record: people, parent links, partnerships, events, places,
+  sources and their files, citations, pictures, chapters, the notebooks (as documents), accounts,
+  invites, suggestions, attachments, identity requests, contributions and the change log.
+- **S3**: pictures (`media/*`), uploads (`uploads/*`) and the nightly export (`exports/<date>/*.ndjson`,
+  35 days) in the data bucket; saved copies and scans of sources (`sources/*`, `cache/*`) in the archive
+  bucket. `data/*.json` is no longer read by anything.
+- **DynamoDB**: only what expires by itself (`TOKEN#`, `OAUTH…#`, `SIGNIN#`, `PENDINGREG#`, `IDFIND#`, `RATE#`).
+- **Reading**: the api function loads the tree into memory on cold start and keeps it until the one-row
+  `fh.tree_version` moves (checked at most every 10 s; every write to the tree bumps it in its own
+  transaction). The long texts and timeline of one profile are read on demand. An approved suggestion is
+  real row changes in one transaction with change-log entries; there are no overlays (people and sources
+  an approved suggestion changed still carry `overlay: true`).
+- **Functions**: `api` (`src/handler.ts`; env `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET`, `DSQL_ENDPOINT`,
+  `DSQL_DB_ROLE=fh_api`, `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN`, `SITE_TITLE`, `SITE_SHORT_NAME` (only when the configuration gives one), `EMAIL_CODES`,
+  `SELF_CONTRIBUTIONS`, `IMAGE_FUNCTION`), `export` (`src/exportHandler.ts`; `DSQL_ENDPOINT`,
+  `DSQL_DB_ROLE=fh_export`, `EXPORT_BUCKET`, `EXPORT_PREFIX`; nightly by EventBridge), `image`
+  (`src/imageHandler.ts`; `DATA_BUCKET`; invoked by `api` only). IAM: `dsql:DbConnect` on the cluster for
+  `api` and `export` (never `DbConnectAdmin`); the S3 prefixes each needs; `lambda:InvokeFunction` on the
+  image function for `api`. Stack outputs add `DbEndpoint`, `DbClusterId`, `DbClusterArn`, `ApiRoleArn`,
+  `ExportRoleArn`, `ExportFunctionName`, `ImageFunctionName`.
+- **Scripts**: `scripts/db-migrate.ts` (schema, database roles, IAM mapping, then the shared-timeline seed),
+  `scripts/db-seed.ts` (the seed alone), `scripts/import-workspace.ts`,
+  `scripts/db-export.ts`, `scripts/db-bootstrap-admin.ts`, `scripts/create-account.ts`,
+  `scripts/db-verify-import.ts` (imports a workspace into a throw-away database and compares every profile
+  with the JSON). `--local <dir>` runs the first four against a PGlite database on disk.
+
+### Accounts
+
+- **Self sign-up is off** (`AllowAdminCreateUserOnly`). An account comes to exist in one of two ways, both
+  starting with an administrator: an **invite** (made by an admin for one named person, single use,
+  `expiresDays` required, 1 to 30), or **a user created directly in the user pool** (the Cognito console,
+  or `scripts/create-account.ts`), optionally with `custom:person_id` (an attribute the app client can
+  neither read nor write).
+- **Admin rights are the pool's `admins` group**, read from the verified ID token on every request.
+  `account.role` is a copy for display. Changing the group in the console takes effect at the account's
+  next token refresh (at most an hour); `POST /api/admin/users/{sub}/admin` changes the group itself and
+  stamps `valid_after` so it takes effect at once. The last admin cannot be unmade (`409 last_admin`).
+- **An account belongs to one person** (`account.person_id`, unique). It may be empty only while the
+  account is `unlinked`. `linkStatus` in API answers: `confirmed` (an administrator's link: invite,
+  `custom:person_id`, the Users page), `pending` (the member found themselves: `self-confirmed`, not yet
+  confirmed by an admin; it opens no branch for research), `none` (unlinked).
+- **No family data before identity is settled.** `user.settled` is true once the account has a person and
+  its member has answered "Is this you?" with yes. Until then every route except `GET /api/me` and
+  `/api/setup/*` answers `403 identity_required` (or `403 unlinked` when there is no person), bearer tokens
+  are not accepted, and the OAuth pages treat the account as signed out. An admin in that state also has
+  `/api/admin/*`.
+
+### Routes: registration and sign-in (all public, `X-FH: 1` on writes)
+
+- `POST /api/auth/register` `{email, givenName, familyName, birthSurname?, inviteCode, password?}` →
+  `{next: "confirm"}` and the `fh_reg` cookie. The API creates the user (Cognito emails a registration
+  code), and in one transaction spends the invite and creates the account for the invite's person.
+  `password`, when sent, is only checked against the policy (`400 weak_password`); it is not kept.
+  `400 invite_invalid` for a missing, wrong, expired, revoked or used invite, and for a person who already
+  has an account. The same email may register again with the same invite until its code is entered (a
+  new code is sent); a newer registration of the same email under another valid invite replaces the older
+  one.
+- `POST /api/auth/confirm` `{email, code, password}` → `{ok: true}`. **`password` is required here**: the
+  emailed code proves the mailbox and the password becomes the account's password. Only in the browser
+  that registered (`fh_reg`). `400 invalid_code`, `400 weak_password`.
+- `POST /api/auth/resend` `{email}` → `{ok: true}` always; sends a new code to a registration in waiting.
+- `POST /api/auth/login` `{email, password}` → the next step, never a session:
+  `{next: "password"}` (**new**: the password was a temporary one; choose a new one),
+  `{next: "setup", factors}` or `{next: "code", factor, sentTo?, canEmail}`. An unconfirmed registration
+  answers `401 invalid_credentials` like any wrong password (`403 not_confirmed` no longer occurs).
+- `POST /api/auth/new-password` `{password}` (**new**) → the next step (`setup` or `code`), no session.
+  `400 weak_password` (may be tried again), `409 not_expected`, `401 signin_expired`. While a sign-in is at
+  the `password` step the `/api/auth/mfa/*` routes answer `409 password_required`.
+- Unchanged: `GET /api/auth/mfa`, `POST /api/auth/mfa/code`, `/mfa/email`, `/mfa/setup/totp`,
+  `/mfa/setup/verify`, `/mfa/setup/email`, `/refresh`, `/logout`, `/forgot`, `/reset`, `GET /api/auth/next`.
+- `GET /api/me` → `{user}` with, besides the earlier fields, `settled: boolean`, `setup:
+  "confirm-identity"|"details"|"picture"|"life"|"done"` and, only for an unlinked account, `unlinked: true`.
+  `PATCH /api/me` takes `givenName`, `familyName`, `birthSurname`, `researchConsent` (`personId` → `410 link_by_admin`).
+
+### Routes: first-sign-in setup (signed in; the only data routes open before identity is settled)
+
+- `GET /api/setup` → `{state, steps: [{id, status: "todo"|"current"|"done"|"skipped"}], settled, identity,
+  selfContributions}`. `identity` is one of `{mode: "confirm", person: {name, birthYear, parents: [names]}}`
+  (the account is tied to a person: ask), `{mode: "find", lastRequest?}` (unlinked: ask who they are),
+  `{mode: "waiting", request: {id, status, note, created, decidedAt, details}}` (a request is with the admins;
+  `details` is what the member sent, as they typed it, so any browser of theirs can show it), `{mode: "settled"}`.
+- `POST /api/setup/identity` `{confirm: true|false}` → the status. Yes settles identity (`state: "details"`).
+  No removes the link (the account is unlinked) and leaves an admin notice.
+- `POST /api/setup/identity/search` `{name, birthSurname?, born, parentName?}` →
+  `{candidates: [{ref, name, birthYear, parents: [names]}], attemptsLeft}`: at most 3, only living adults whose
+  name is the same or close **and** whose birth year is the same. `name` needs a first name and a surname and
+  `born` a year (`400 invalid_input`); 6 searches a day per account (`429 too_many_attempts`); each is logged
+  as counts. `ref` is an opaque handle (15 minutes, this account, single use), never a person id.
+- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`.
+  `400 invalid_choice` (unknown or used handle), `409 person_taken` ("That person is already linked to an
+  account. Ask an administrator."), `409 already_linked`.
+- `POST /api/setup/identity/request` `{name, birthSurname?, born?, parents?, spouse?, relation}` (free text;
+  `name` and `relation` required) → the status with `identity.mode: "waiting"`. `409 already_requested`.
+- `POST /api/setup/step` `{step: "details"|"picture"|"life", action: "done"|"skip"}` → the status. Needs a
+  settled identity (`409 identity_required`).
+
+### Routes: a member's own story (signed in, identity settled; always about the member's own person)
+
+- `GET /api/me/story` → `{personId, events: [StoryEvent], pictures: [StoryPicture], contribution: {id, status,
+  note}|null, mode}`. `StoryEvent`: `{id, kind, date, year, endYear, place, text, review: "pending"|"approved"}`.
+  `StoryPicture`: `{id, url, avatarUrl, width, height, caption, takenDate, takenYear, place, people: [ids],
+  profile, crop: {x, y, size}|null, review}`.
+- `POST /api/me/story/events` `{kind, date?, fromYear?, toYear?, place?, text?}` → `{event}`. `kind`: residence,
+  birth, baptism, work, military, migration, marriage, other. A residence needs `place`; anything else a
+  sentence or a place. `place` is a town: `400 street_address` for anything that reads like a street address.
+  `PATCH /api/me/story/events/{id}` (the same fields) → `{event}`; `DELETE …/{id}` → `{ok: true}`.
+- `POST /api/me/story/pictures` `{uploadId, takenDate?, place?, caption?, people?: [person ids], profile?,
+  crop?: {x, y, size}}` → `{picture}`. `uploadId` comes from `POST /api/uploads` (JPEG or PNG). The image
+  function re-encodes it first (upright, all metadata dropped, at most 2400 px a side, JPEG, plus a 400 px
+  square portrait) and deletes the upload. `400 not_an_image` (it did not decode; HEIC is not readable:
+  "choose JPEG or PNG"), `400 invalid_upload`, `413 too_large`, `400 invalid_person`.
+  `PATCH /api/me/story/pictures/{id}` `{caption?, takenDate?, place?, people?, profile?, crop?}` → `{picture}`
+  (a new `crop` cuts the portrait again); `DELETE …/{id}` → `{ok: true}` (files deleted for good).
+- `GET /api/story/pictures/{id}/file[?avatar=1]` → `302` to a five-minute link: for the contributor and
+  admins always, for everyone once approved (`403` otherwise). Approved pictures are also ordinary media
+  (`/api/media`, `person.media`, `person.photo`).
+- Visibility: with `selfContributions: "approve-first"` (default) a new entry is `review: "pending"`, seen by
+  its author and admins only until an admin approves the contribution; with `"publish-then-review"` it is
+  `approved` at once and the queue item is for review afterwards.
+- `GET /api/people/{id}/life` → `{person: {id, name, years}, entries: [LifeEntry], undated: [LifeEntry],
+  places: [LifePlace]}`. `LifeEntry`: `{kind, year, endYear?, date, text, placeText, place: LifePlace|null,
+  sources: [n], media?, origin: "record"|"research"|"self", pending?: true}` (`kind` is an event kind or
+  `picture`; `pending` only on the viewer's own or, for admins, anyone's unapproved entries). `LifePlace`:
+  `{id, name, country, region, latitude, longitude}` (coordinates null unless recorded). `entries` are in
+  year order; undated things are in `undated`, never at a guessed year.
+- `GET /api/people/{id}/links` → `{parents: [Link], children: [Link], partners: [Partner]}`. `Link`: `{id, name,
+  kind, grade, possible, evidence, sources: [n]}`; `Partner`: `{id, name, partnershipId, kind, grade, startDate,
+  startPlace, endDate, endReason, evidence, sources: [n]}`. An empty `sources` is "no source yet".
+- `GET /api/sources/{n}/files` → `{source, files: [{id, role, page, name, type, bytes}]}` in page order;
+  `GET /api/sources/{n}/files/{fileId}` → `302` to a five-minute download (always an attachment).
+
+### Routes: administrators (all `adminOnly`)
+
+- Invites: `GET /api/admin/invites`; `POST /api/admin/invites` `{personId, label?, expiresDays}` (**required**,
+  1–30; `400 invalid_input`, `400 invalid_person`, `409 has_account`); `DELETE /api/admin/invites/{id}`.
+- Accounts: `GET /api/admin/users` → one row per account: the earlier fields plus `personName`, `unlinked`,
+  `lastSeenAt`, `invitedBy`, `settled` (the member has answered "Is this you?" with yes), `setup` (the step
+  their first sign-in is at), `mfa` (`totp`, `email`, `totp+email` or null: as recorded when it was set up
+  through the site or, for a factor set up in the user pool, the first time it was used), `mfaSetAt`,
+  `mfaResetAt`, and `status` now also `PENDING` or `UNLINKED`. `GET /api/admin/users/unlinked` →
+  `[{sub, email, name, isAdmin, created, lastSeenAt, suggestedPersonId}]`.
+  `POST /api/admin/users/{sub}/link` `{set: personId}` (link or re-link; `409 person_taken`, `400 invalid_person`;
+  the member is asked "Is this you?" again and their consent is switched off) | `{unlink: true}` (or
+  `{confirm: false}`; `409 no_link`) | `{confirm: true}` (confirms a self-confirmed link). →
+  `{ok, personId, linkStatus}`. `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
+  `POST …/admin` `{isAdmin}` (`409 last_admin`), `…/disable` `{disabled}`, `…/mfa-reset`, `…/remove` `{reason}`.
+- Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since}],
+  requests: [{id, sub, email, details, created}]}`. `POST /api/admin/identity/requests/{id}/decision`
+  `{decision: "approve", person: {name, …fields a patch may set}, parents?: [ids]}` | `{decision: "approve",
+  existingPersonId}` | `{decision: "decline", note?}` → `{id, status, sub, personId?}`. `existingPersonId` must be
+  someone living who is not a child (`400 invalid_person`), as for an invite. Approving links the account and
+  does **not** settle it: every first link is confirmed by the member, so at their next request `GET /api/setup`
+  is `{state: "confirm-identity", settled: false, identity: {mode: "confirm", person}}` and they answer
+  "Is this you?" once, also when the administrator made that person for them. (No: the link goes and the
+  administrators get an `identity-declined` notice; the person row stays for them to deal with.)
+  A notice goes when the request or contribution it announced has been decided.
+  `GET /api/admin/notices` → `{notices: [{id, at, type, accountId, personId?, refId?}]}` (`type`:
+  identity-declined, identity-self-confirmed, identity-request, contribution);
+  `POST /api/admin/notices/{id}/dismiss`. Notices are shown on the admin pages; nothing is emailed.
+- Contributions: `GET /api/admin/contributions?status=pending|approved|declined` → `{contributions: [{id, status,
+  note, created, decidedAt, by: {sub, name, email}, personId, personName, events, pictures}]}`;
+  `POST /api/admin/contributions/{id}/decision` `{decision: "approve"|"decline", note?, events?: [ids],
+  pictures?: [ids]}` → `{id, status, events, pictures, remaining, decided}`. Without `events` and `pictures` the
+  whole contribution is decided in one action. With them, only the entries named are (`400 invalid_input` when
+  one is not part of it, or none is named): they move to a contribution of their own that carries the decision
+  (`decided` is its id), and `remaining` entries go on waiting under `id`; when none remain, `id` itself is
+  decided. In the queue an entry an administrator has hidden has `hidden: true`.
+- People: `GET /api/admin/people?q=&limit=` → `{total, people: [{id, name, years, rel, living, minor, died}]}`;
+  `GET /api/admin/people/{id}` → `{person, names: {given, surname, birthSurname}, hidden, hiddenFields,
+  parentLinks, childLinks, partnerships, linkCitations, account}`; `POST /api/admin/people` `{person: {name, …},
+  reason?}` → `{person}`; `PATCH /api/admin/people/{id}` `{fields?: {…}, names?: {given?, surname?,
+  birthSurname?}, reason?}` → `{person, names}`; a part of `born`, `died` or `buried` sent as `null` (or `""`)
+  is cleared and the rest of the field kept (`{fields: {born: {p: null}}}` keeps the date; the field goes when
+  its last part does). `GET /api/admin/people/{id}` also has `media: [{id, caption, kind, origin, hidden}]`, the
+  pictures the person is in. `POST /api/admin/people/{id}/merge` `{into, reason}` → `{merged: {into, removed,
+  moved}}`; `{into, dryRun: true}` (no reason needed) → `{merged: {into, removed, moved, dryRun: true, person}}`:
+  the merge is carried out in a transaction that is then undone, so the counts and the person it would leave
+  are exact and nothing changes.
+- Links: `POST /api/admin/links` `{childId, parentId, kind?, grade?, possible?, evidence?}`; `PATCH`/`DELETE
+  /api/admin/links/{child}/{parent}` (a `DELETE` of a link, a partnership or a citation takes an optional reason,
+  as `?reason=` or a JSON body `{reason}`; the citations that go with a link or a partnership are kept with the
+  entry and come back when the removal is undone, where their sources are still in the record); `POST /api/admin/partnerships` `{a, b, kind?, startDate?, startPlace?,
+  endDate?, endReason?, grade?, evidence?}`; `PATCH`/`DELETE /api/admin/partnerships/{id}`;
+  `GET /api/admin/links/unsourced` → `{parentLinks, partnerships, totals}`.
+- Sources: `POST /api/admin/sources` `{title, url?, kind?, says?, quote?, checked?, heldBy?, reference?}`;
+  `PATCH /api/admin/sources/{n}`; `POST /api/admin/sources/{n}/files` `{uploadId, page?}` (an **approved** upload
+  becomes a scan of the source; `409 not_approved`); `PATCH /api/admin/source-files/{id}` `{page}`;
+  `PATCH /api/admin/sources/{n}/files` `{order: [fileId, …]}` → `{ok, moved}` (the files named become pages
+  1, 2, 3… in one request; `400 invalid_input` for a file of another source or one named twice);
+  `POST /api/admin/citations` `{source, personId | eventId | partnershipId | childId + parentId, note?}`;
+  `DELETE /api/admin/citations/{id}`.
+- Hide and remove: `POST /api/admin/hide` / `unhide` `{kind, id, field?, reason}` (`reason` required to hide),
+  `kind`: person, field, media, event, source-file, upload, suggestion, account (an account is disabled) →
+  `{kind, id, hidden}`. `POST /api/admin/remove` `{kind, id, field?, reason}` for person, field, media, event,
+  source-file, account → `{removed: {kind, id, versions, detail}}`: the rows go, every stored version of the
+  files goes, earlier change-log entries lose the content, and the audit entry keeps who, when and why.
+  (`/api/admin/uploads/{id}/remove` and `/api/admin/suggestions/{id}/remove` as before.) `GET /api/admin/hidden`
+  → `{people, fields, media, events, sourceFiles, uploads, suggestions, journeys}`, each entry with `hiddenAt`,
+  `hiddenBy` and `reason` (the reason given when it was hidden); `media` entries have `people: [{id, name}]`,
+  `events` are `{id, personId, name, kind, date, place, text, origin}`.
+  A hidden person, field, picture, event or source file is in no answer to a member (HTTP or MCP).
+- Change log: `GET /api/admin/changes?table=&row=&before=&limit=` → `{changes: [{id, at, by, actor, table, rowId,
+  action, before, after, suggestionId, reason, undoneAt, undoes, canUndo}]}`; `POST /api/admin/changes/{id}/undo`
+  `{force?, reason?}` → `{undone, table, rowId}` (`409 already_undone | not_undoable | changed_since`); the
+  reason is kept on the undo's own entry. What the import wrote is `canUndo: false` and answers
+  `409 not_undoable`: it is changed in the research files, or hidden.
+  `GET /api/admin/audit?month=` as before, now from the same table.
+
+### What the browser app must change
+
+`POST /api/auth/confirm` needs `password`; `login` may answer `{next: "password"}` → a "choose a new
+password" step posting to `/api/auth/new-password`; `403 not_confirmed` is gone. After sign-in read
+`user.settled`/`user.setup` and run the setup (`/api/setup*`) before any data call; an unlinked admin gets
+the admin pages. Invites must send `expiresDays` (1–30). The Users page: `unlinked`, `status`
+`PENDING`/`UNLINKED`, `lastSeenAt`, link / re-link / unlink / confirm, `409 last_admin`. New admin pages:
+contributions, identity (self-confirmed links and requests), notices, people and links editing, unsourced
+links, source files, hide/remove, the change log with undo. New member pages: the setup, "my story"
+(events, pictures with crop), the life view, link evidence and source files on a profile.
+`GET /api/me` no longer reports a pending self-chosen link except for `self-confirmed`.
+
+## The member pages: any starting person, the family in time, chapters as blocks, picture tags
+
+Everything here is for a signed-in member whose identity is settled (the same gate as every data
+route). Errors are `{error, message}`. Ids are the record's person, picture and chapter ids.
+`PersonBrief` is `{id, name, years, sex?, living?: true, photo?}`: `years` as described under
+"Lifespans", `living` present (true) for the living, children included, `photo` a
+`/api/media/file/<name>` path.
+
+### Lifespans of the living
+
+Wherever a person is returned (`/api/index`, `/api/people/{id}`, `/api/search`, `/api/tree`, every
+`PersonBrief`, the service and places-to-visit lists, the MCP tools), a living person whose birth year
+is on record has `years` of the form `"1961 – now"` (a space, an en dash, a space). The living flag is
+unchanged: `living: 1` (and `minor: 1`) on person records, `living: true` in a `PersonBrief`. Without a
+birth year `years` stays as the record has it (usually `""`): nothing is made up. Someone expected and
+not yet born keeps the text the record gives ("expected Jan 2027"). The stored column is untouched;
+the administrators' edit form (`GET /api/admin/people/{id}`) shows what is stored.
+
+### Start from any person
+
+- `GET /api/tree/relative?from={personId}` → `{etag, from: PersonBrief, count, people: {"<person id>":
+  {gen, label, side, proven}}}`. `from` defaults to the caller's own person (`400 from_required` when the
+  account has none); `404 not_found` for an id that is not in the record. One entry for every person
+  **connected** to the starting person, the starting person included: a blood relative, the husband or
+  wife of a blood relative, or a blood relative of the starting person's own husband or wife. Anyone
+  further off (an in-law's own family, someone with no link on record) is not in `people`.
+  - `gen`: generations above the starting person. Parents 1, grandparents 2, children −1,
+    grandchildren −2; brothers, sisters, cousins and spouses 0; a first cousin once removed is 1 or −1.
+    A person married in has the generation of the relative they married.
+  - `label`: what the person is to the starting person, first letter capital, in the words of
+    `GET /api/relationship`: "Great-grandmother", "2nd cousin once removed", "Wife of great-uncle",
+    "Earlier husband of grandmother", "Step-3rd great-grandmother", "Half-brother". The starting person
+    is "Starting person" (show "You" when `from` is the member).
+  - `side`: `"p"` the father's side, `"m"` the mother's side, `"b"` both (full brothers and sisters and
+    their families), `"r"` the starting person and their descendants, `"s"` the family of the starting
+    person's husband or wife, `null` when the starting person's parents do not say. A person married in
+    takes the side of the relative they married.
+  - `proven`: `false` when the link holds only if a possible, unproven parent is the parent; the label
+    then begins "Possible …". Proven links are looked for first.
+  The answer is worked out in the in-memory index once for each starting person and kept until the
+  record changes (the 60 most recently used starting persons per record). It carries an `ETag`
+  (`"<record etag>-rel-<person id>"`); send `If-None-Match` and expect `304`. About 150 kB for the
+  whole tree from a root child, a few milliseconds to work out (one pass over the tree, not a walk per person).
+  The stored root-relative values (`gen`, `rel`, `side` on each person) are unchanged and are what the
+  static build uses. For the configured root this route gives the same generation numbers; the words
+  can differ where the stored text names a spouse ("Wife of <name>").
+- `GET /api/me/start` → `{start: PersonBrief|null, chosen: boolean, own: PersonBrief|null, recent:
+  [PersonBrief]}`. `start` is the person the member chose, else their own person (`chosen` says
+  which); `recent` their earlier choices, newest first, at most 8, their own person never among them.
+- `PUT /api/me/start` `{personId}` → the same shape. `personId: null` (or the member's own id) goes
+  back to their own person and leaves `recent` as it is; any other id becomes the start and moves to
+  the front of `recent`. `404 not_found` for an id that is not in the record. `PUT` needs the `X-FH: 1`
+  header like every write.
+- `GET /api/me/family` → `{person: PersonBrief|null, children: [PersonBrief & {children:
+  [PersonBrief]}]}`: the member's own children and, inside each, that child's children, eldest first
+  (unknown birth years last). For the switcher.
+
+### The family in time
+
+- `GET /api/times?year=YYYY` (1000 to the current year, else `400 bad_request`) →
+  `{year, people: [TimesPerson], events: [TimesEvent], service: [TimesService]}`.
+  - `TimesPerson`: `{id, place, cc, rg, lat?, lon?, basis: "home"|"birthplace", since?, guess?: true,
+    assumed?: true}`. Everyone alive that year: born in or before it and not dead by it. Where no death
+    year is on record, someone marked living counts up to the present (at most 110 years) and anyone else
+    for 80 years from birth, marked `assumed`. People without a birth year, and people who are only leads
+    (`possible`, or status `lead` or `rejected`), are not listed. `basis: "home"`: the latest dated home at
+    or before that year (a residence with a year and a place), with `since` its year; otherwise
+    `"birthplace"`. `place` is the place as written (town level), `cc`/`rg` the modern country and region
+    (`""` when not known), `lat`/`lon` only when the place has coordinates, `guess` when the birthplace is
+    the build's guess. Names are not repeated here: join to `/api/index` by `id`.
+    A home the research lists without a year is not used (nothing is placed at a guessed year); a year
+    written beside a home in the research ("Millbrook (1900 census)") dates it.
+  - `TimesEvent`: `{id, title, kind, from, to, country, region, summary, url, importance, scope:
+    "world"|"country"|"region", people}`: the shared-timeline events in force that year (`from ≤ year ≤
+    to`) that are world-wide or lie where at least one listed person was; `people` is how many of the
+    listed people were inside its area. Most important first.
+  - `TimesService`: `{id, person, via?, name, war, label, side, branch, unit, rank, from, to, grade}`:
+    service records whose years cover that year (`from`/`to` are years; `person` is null for a relative
+    without a profile, then `via` is the profile it is shown on).
+- `GET /api/times/eras` → `{eras: [Era]}`, earliest first. `Era`: `{id, kind, title, from, to, source:
+  "service"|"history"|"both", history?, people, records?, span?: 1, country, region, summary, url,
+  importance}`. `source: "service"` is a war or era of the family's service records (`people`: how many
+  people served; `records`: how many records; `span` for a long stretch of militia or peacetime service;
+  `to` may be null). `"history"` is an event of the shared timeline (`people`: family members alive at
+  some point while it lasted who were born or had a dated home inside its area; world-wide events count
+  everyone alive then). `"both"` is a war that is in each list, shown as one band with the family's
+  years and count and the timeline's description; `history` is then the timeline event's id (the id
+  `GET /api/times` lists it under). A war of the service records nobody is recorded under is not listed.
+- `GET /api/places/alive` → `{v: 1, step: 10, from, to, rows: [[decade, cc, rg, flags, n]]}`: everyone
+  alive, by decade and place, as nameless counts, so Play needs no request per frame. Each decade is
+  sampled at its first year (1850 for the 1850s) with the same rules as `/api/times`. `flags`: 1 the
+  place is a guess, 2 a direct ancestor, 4 a dated home rather than the birthplace, 8 the lifespan was
+  assumed. An empty `cc` is someone alive whose whereabouts are not known. `GET /api/places/births` is
+  unchanged.
+
+`kind` of a shared-timeline event is one of `war`, `migration`, `settlement`, `epidemic`, `law`,
+`disaster`, `politics`, `religion`, `economy`, `other` (the last three before `other` came with the
+seed file). The events are general history, seeded from `db/seed/historical-events.json`; nothing in
+that table is about the family. `GET /api/service` and `GET /api/visit` are unchanged in shape; their
+entries now come from tables (docs/database.md).
+
+### Chapters as typed blocks
+
+`GET /api/stories` lists the chapters without `body`, each with `minutes` (to read it, at about 220 words a
+minute, at least 1) and `places` (the names on its maps, at most 12). `GET /api/stories/{slug}` → the chapter
+with `format: 2`, `minutes`, and
+
+```
+{ slug, order, branch?, side?, kicker?, title, dek?, hero?, people: [ids],
+  format: 2, body: [Block], mentioned: [ids],
+  refs: { people: {"<id>": PersonBrief}, media: {"<id>": Media}, visits: {"<id>": VisitEntry},
+          journeys: {"<id>": JourneyBrief}, sources: {"<n>": Source} },
+  minutes }
+```
+
+`people` is the chapter's own list; `mentioned` are people a card or a link in the text names who are
+not in that list. `refs` holds everything the blocks point at that is in the record (a block whose
+target has gone is still in `body`: skip it). **This replaces the old blocks** (`{t: "h"|"p"|"fig"|"q"|
+"people"}`): every chapter is converted on import.
+
+| Block | Fields | From the old format |
+|---|---|---|
+| `heading` | `text` (plain) | `h` |
+| `text` | `text` (one paragraph, inline markup), `src?: [source numbers]` | `p` (`html`) |
+| `quote` | `text` (plain), `source` (who said or wrote it, and where), `n?` (a source number) | `q` (`cite` → `source`) |
+| `figure` | `media` (picture id), `caption?` (inline markup) | `fig` |
+| `person` | `id`, `note?` | one for each id of a `people` block |
+| `place` | `visit` (place-to-visit id), `note?` | new |
+| `journey` | `id` (a journey of the record), `note?` | new |
+| `timeline` | `title?`, `items: [{date, text, src?, people?: [ids]}]` (1 to 12) | new |
+| `map` | `title?`, `places: [{name, cc?, rg?, year?, note?}]` (1 to 12; town level) | new |
+
+Inline markup, in a text block's `text`, a figure's `caption` and a timeline line's `text` only: `<b>`,
+`<i>`, `<em>` without attributes, and `[[person-id|the words shown]]` for a link to a person. Escape
+everything else when rendering. Consecutive `person` blocks are meant to be shown as one row of cards.
+
+A draft is a suggestion: `POST /api/suggestions` `{kind: "story", summary, details?, sources, story}`
+where `story` is `{title, body: [Block], slug?, kicker?, dek?, branch?, side?: "p"|"m", hero?, people?:
+[ids]}`. `sources` is required as for every suggestion (at least one with a title and a link or a
+citation); no `personId` is needed. The draft is checked block by block: every person, picture, place
+to visit, branch and source number must be in the record, a quote must have its `source`, at least one
+`text` block, at most 200 blocks; `400 invalid_story` with a message that names the block. The stored
+draft is `suggestion.proposed.story`. With `slug` naming an existing chapter the draft proposes new
+text for it; without, it is a new chapter.
+`POST /api/admin/suggestions/{id}/decision` `{decision: "approve", note?, story?}` publishes it: the
+administrator's edited `story` when given, else the draft. A new chapter gets the slug made from its
+title (`-2`, `-3` … when taken) and goes after the others; a draft for an existing chapter replaces
+its blocks and keeps its place, and whatever the draft leaves unsaid (kicker, dek, branch, side, hero,
+the list of people). `suggestion.proposed.story.slug` is then the published address. `story_person`
+and `story_place` are rewritten from the blocks in the same transaction. Rejecting publishes nothing.
+
+`GET /api/people/{id}` gains `stories: [{slug, title, kicker}]`: the chapters the person is listed in,
+shown on a card in, or named in the text of.
+
+### Picture tags by selection
+
+A tag says a person is in a picture, optionally where. There is no automatic matching of faces
+anywhere: a tag exists only because somebody chose a person.
+
+- `GET /api/media/{id}` → `{media: Media, tags: [Tag], pending: [PendingTag]}`; `404 not_found`.
+  `Tag`: `{person: PersonBrief, region: {x, y, w, h}|null, label: string|null, order: number|null}`.
+  `region` is in fractions of the picture's width and height from its top left corner (0 to 1);
+  `label` is what is written there (a name on a headstone); `order` is the place in the row from left
+  to right, 1 first. Tags are listed in `order` where it is set, then in the order the people were
+  listed. `media.people` stays in listed order. `PendingTag`: `{id (the suggestion), op: "add"|"move"|
+  "remove", person: PersonBrief|null, region, label, order, mine, created}`: the caller's own tags
+  waiting for an administrator; an administrator sees everyone's (`mine` false for other people's).
+- `POST /api/media/{id}/tags` `{personId, region?: {x, y, w, h}|null, label?: string|null, order?:
+  1..200|null}` adds a tag (for someone already tagged: sets what is given).
+  `PATCH /api/media/{id}/tags/{personId}` `{region?, label?, order?}` moves it (at least one field;
+  `null` clears). `DELETE /api/media/{id}/tags/{personId}` removes it.
+  An administrator's request applies at once: `200 {applied: true, media, tags, pending}`. A member's
+  becomes a suggestion of kind `tag`: `202 {applied: false, suggestionId, media, tags, pending}`, the
+  tag unchanged and the request in `pending`. Errors: `400 invalid_tag` (a region not inside the
+  picture or narrower than 0.5 %, a label with markup, a bad order, nothing to change), `404 not_found`
+  (picture, person, or no such tag to move or remove), `409 nothing_to_change`, `409 already_pending`
+  (the member already has a request for that person in that picture), `429 too_many_pending`.
+  A tag request needs no source and is not subject to the research-scope rule; an administrator decides
+  each one through the ordinary queue (`GET /api/admin/suggestions` shows `kind: "tag"` with
+  `proposed.tag = {op, mediaId, personId, region?, label?, order?}`; approve or reject with
+  `POST /api/admin/suggestions/{id}/decision`; `409 conflict` when the tag can no longer be applied as
+  asked). `POST /api/suggestions` does not accept `kind: "tag"`.
+- Removing the tag of the person whose portrait is cut from the picture takes them off the picture's
+  list of people and keeps the portrait.
+- `GET /api/people/{id}`: `media` (the person's pictures, as before) now carries `tag: {region, label}`
+  on a picture where that person has a region or a label.
+- An import never moves or removes a tag made on the site.
+
+## Journeys: travelling from one place to another
+
+A journey is a record of its own: who went from where to where, when, how, by which stops, and what
+documents, pictures, places to visit and chapters go with it. One journey can carry a whole family
+or a ship's company; a person can have many. A journey without dates is a journey all the same: it
+is listed, it is on the person's page among the undated things, and it is left out of everything
+that is drawn against time. Places are towns at most, never street addresses.
+
+### The written form (`JourneyRecord`)
+
+The one form a journey is written in: an entry of the research's journeys file, a proposal, an
+administrator's create or edit, and the `before`/`after` of the change log.
+
+```
+{ id, title, kind, from, to, depart, arrive, means, vessel, route, summary, grade, evidence, event,
+  stops: [{place, date, note}], people: [{id, role, age, note, grade}],
+  src: [source numbers], media: [picture ids], places_to_visit: [ids], stories: [slugs] }
+```
+
+- `kind`: `emigration` (to another country), `migration` (within a country, to settle), `relocation`
+  (a move of home), `voyage` (a sea passage), `military` (a movement under orders), `return`, `other`.
+- `from`, `to`, `stops[].place`: the place as written ("Bremerhaven, Germany"). On input either may be
+  an object `{place, cc?, rg?, lat?, lon?}` giving the modern country and region and, when known,
+  coordinates. At least one of `from` and `to` is needed. Places are shared `place` rows, found by
+  normalised name; a new one takes its country and region from the object, else from the research's
+  place resolver; a place gets coordinates only when the input gives them and it has none.
+- `depart`, `arrive`, `stops[].date`: the dates as written; the year is read from them. `""` when not known.
+- `means`: `ship`, `wagon`, `rail`, `road`, `air`, `foot`, `river`, `unknown`. `vessel`: the ship's or
+  train's name. `route`: the way taken, in words.
+- `people[].role`: `traveller`, `head` (head of the party), `born-on-the-way`, `died-on-the-way`, `crew`.
+  `age` as the document gives it. `grade` only when it differs from the journey's.
+- `grade`: `confirmed`, `probable`, `lead`, `rejected`, `unknown`. `event`: the id of a shared-timeline
+  event the journey was part of (a great migration), or `""`.
+- On input common wordings are understood ("head of party", "military movement", "train", "steamship").
+
+### The research's journeys file
+
+`research/_supplements/journeys.json` (else `research/_journeys.json`), optional:
+`{journeys: [JourneyRecord with an id], sources: [{key, title, url?, says?, quote?, kind?, checked?}]}`.
+`src` may hold built source numbers, `"old:<number>"`, or keys of the file's own `sources`. A keyed
+source is the built source with the same link (without a link: the same title) when there is one;
+otherwise it is added to the record, numbered from 100,001 up, so that no later build can be given
+its number. (Every source made outside the build is numbered in that block: one an approved
+suggestion adds and one an administrator adds as well. Numbers below it belong to the build.) People, pictures, places to visit and chapters the workspace does not have are left out
+and counted in the import's notes. The import is idempotent (a hash for each journey); a changed
+entry updates its journey in place; a journey the file no longer lists, and a journey made on the
+site under an id the file uses, are left alone.
+
+### Routes (signed in, identity settled)
+
+`JourneyPlace` is `{name, cc, rg, lat?, lon?}` (`cc`/`rg` `""` when not known; coordinates only when
+the place has them). `JourneyBrief` is `{id, title, kind, from: JourneyPlace|null, to:
+JourneyPlace|null, via: [JourneyPlace], depart: {date, year}, arrive: {date, year}, means, vessel,
+grade, people: [person ids], event}`.
+
+- `GET /api/journeys?person=&kind=&yearFrom=&yearTo=&fromCountry=&fromRegion=&toCountry=&toRegion=` →
+  `{total, journeys: [JourneyBrief]}`, dated ones in order of time (a journey is placed at the year it
+  left, else the year it arrived), then the undated. A range of years takes every journey under way in
+  it and none without a year. `400 bad_request` for a bad filter, `404 not_found` for an unknown person.
+- `GET /api/journeys/{id}` → the journey in full: `{id, title, kind, from, to, depart, arrive, means,
+  vessel, route, summary, grade, evidence, origin: "import"|"site", stops: [{place: JourneyPlace, date,
+  year, note}], people: [{person: PersonBrief, role, age, note, grade}], event: HistoricalEvent|null,
+  sources: [Source & {files: [{id, role, page, name, type, bytes}]}], pictures: [Media], visits:
+  [VisitEntry], chapters: [{slug, title, kicker}], src, media, places_to_visit, stories}`. A file is
+  fetched through `GET /api/sources/{n}/files/{fileId}`. `404 not_found`.
+- `GET /api/journeys/arcs` → `{v: 1, step: 10, from, to, rows, undated, unplaced}`: every dated journey
+  as a nameless arc by decade. A row is `[decade, fromCc, fromRg, fromLat, fromLon, toCc, toRg, toLat,
+  toLon, journeys, people]`: coordinates are null unless the place has them (draw from the region's or
+  the country's centre), `journeys` how many share the row, `people` how many travellers they carried.
+  `undated` and `unplaced` count the journeys left out.
+- `GET /api/times?year=` gains `journeys: [JourneyBrief & {state: "under-way"|"completed"}]`: the
+  journeys under way that year (`completed` in the year one ends).
+- `GET /api/people/{id}/life`: a journey is **one** entry of kind `journey` (not a departure and an
+  arrival): `year`/`date` when it left (when it arrived, if only that is known), `endYear` when it
+  arrived in a later year, `text` its title, `placeText` "from → to", `sources` its source numbers, and
+  `journey: {id, title, kind, means, vessel, from, to, via, arrive, role, age, companions, grade}`
+  (the person's own role and age; `companions` how many others travelled). Undated journeys are in
+  `undated`.
+
+### Administrators (`adminOnly`), all through the change log
+
+- `GET /api/admin/journeys` → `{journeys: [JourneyRecord & {hidden, origin}]}` (hidden ones included);
+  `GET /api/admin/journeys/{id}` → `{journey}`.
+- `POST /api/admin/journeys` `{journey: JourneyRecord (id optional: made from the title), reason?}` →
+  `{journey}`; `400 invalid_journey` (the message says what), `409 conflict` (the id is taken).
+- `PATCH /api/admin/journeys/{id}` `{journey: {…only the fields that change; a list replaces the whole
+  list}, reason?}` → `{journey}`.
+- `POST /api/admin/journeys/{id}/merge` `{into, reason?}` → `{merged: {into, removed}}`: the kept
+  journey takes what it lacked, travellers, sources, pictures, places to visit and chapters are joined,
+  its own stops stay (the other's when it has none), then `{id}` goes.
+- Hide, unhide and remove for good with the common routes: `POST /api/admin/hide|unhide|remove`
+  `{kind: "journey", id, reason}`. Hidden: gone at once from every route above for members;
+  `GET /api/admin/hidden` lists it under `journeys`. Removed: the journey and its links go (the people,
+  sources, pictures and chapters stay); the change log keeps who, when and why, not the content.
+- `GET /api/admin/changes?table=journey&row={id}` and `POST /api/admin/changes/{id}/undo` work for
+  journeys (create, edit and import; not a merge).
+
+### Proposals
+
+`POST /api/suggestions` `{kind: "journey", summary, details?, sources, journey: JourneyRecord}`.
+Sources are required as for every suggestion. The journey is checked against the record (`400
+invalid_journey`): at least one traveller, at most 80, every person, picture, place to visit, chapter
+and source number in the record, no street addresses. **Every traveller must be in research scope**
+(`403 branch_closed`, naming the person). With `journey.id` naming an existing journey the proposal
+changes it; without, it is a new journey. Approving (`POST /api/admin/suggestions/{id}/decision`
+`{decision: "approve", journey?}`: the administrator's edited version when given) writes it;
+`suggestion.proposed.journey.id` is then its id. MCP: `list_journeys`, `get_journey`,
+`propose_journey`.
+
+## Work, wars and battles, milestones, names and the other structured records
+
+Beside a person's own record the database holds structured records of thirteen kinds (tables in
+docs/database.md). Each kind has one **written form**: the form the research's structured file
+gives, an administrator sends, a member or an agent proposes, and the change log keeps. Common
+field names: `person` (a person id), `place` (a town as written, or `{place, cc?, rg?, lat?, lon?}`),
+`from`, `to`, `date` (dates as written; the year, qualifier and second year are read from them),
+`source` (a source number), `src` (source numbers), `organization` (the id or the name of one; a
+name that is not on record makes an organisation), `grade` (confirmed, probable, lead, rejected,
+unknown).
+
+| `type` | Fields of the written form |
+|---|---|
+| `occupation` | `person`*, `title`*, `sector`, `organization`, `place`, `from`, `to`, `note`, `grade`, `src` |
+| `milestone` | `person`*, `kind` (education, election, office, religious, legal, property, honour, census, membership, work, military, migration, residence, other), `title`*, `date`, `end`, `place`, `text`, `organization`, `outcome`, `detail` (an object; for an election `{office, party, opponent, votes}`; a sentence is kept as `{text}`), `grade`, `src` |
+| `organization` | `name`*, `kind` (military-unit, employer, church, school, government, society, ship, other), `place`, `from_year`, `to_year`, `parent`, `note` |
+| `repository` | `name`*, `kind` (archive, courthouse, library, website, society, private), `place`, `url` |
+| `conflict` | `name`*, `kind` (war, campaign, rebellion, peacetime-service, unknown), `from_year`, `to_year`, `summary`, `source_url`, `event` |
+| `side` | `conflict`*, `name`* |
+| `battle` | `conflict`*, `name`*, `kind` (battle, siege, raid, march, prison, garrison, campaign, surrender, other), `place`, `date`, `to`, `summary`, `source_url`, `verified` |
+| `service` | `person`*, `conflict`*, `side`, `organization` (the unit), `unit`, `rank`, `from`, `to`, `ended_as` (mustered-out, discharged, deserted, captured, died, changed-sides, unknown), `ended` (the record's words), `sequence`, `fate`, `ties`, `grade` |
+| `service-battle` | `service`*, `battle`*, `presence` (present, probably-present, absent, unknown), `outcome` (unharmed, wounded, captured, killed, missing, died-of-disease, none-recorded), `note`, `grade` |
+| `name` | `person`*, `kind` (birth, married, alias, spelling, nickname, title), `given`, `surname`, `full`*, `from_year`, `source` or `src` |
+| `enslaved` | `name` and/or `description` (one is needed), `sex`, `age`, `est_birth_year`, `held_by`, `source` or `src`, `record` (which document), `date`, `place`, `valuation`, `disposition` (allotted, sold, bequeathed, given, hired-out, freed, listed, other), `disposition_text` (the record's own words), `received_by` or `received_by_name`, `note`, `linked_person` |
+| `alternate` | `subject_table` (person by default), `subject`*, `field`*, `value`* (the rival value), `preferred`, `source` or `src`, `note`, `grade` |
+| `association` | `person`*, `other` or `other_name` (one is needed), `kind` (guardian, godparent, witness, bondsman, executor, administrator, apprentice, master, neighbour, comrade, other: what the other was to the person), `date`, `source` or `src`, `note` |
+
+\* required. A written form coming back out also carries `id` and, for each date field `x`,
+`x_year`, `x_qualifier` and (for a range or a double date) `x_year_to`. **A man who changed sides is
+two `service` records in order (`sequence` 1, 2), each with its own `side`.**
+
+### Dates
+
+Wherever a date is written, the text is kept and three things are read from it: the year (the first
+in the text), a qualifier, and a second year. `"c. 1435"` → about; `"bef. 1790"`, `"by 1850"` → before;
+`"aft. 1812"` → after; `"bp. 14 Feb 1699"` → baptism-for-birth; `"calc. 1823"` → calculated;
+`"1849–50"`, `"bet. 1849 and 1855"` → between, with the second year; `"14 Feb 1736/7"` (a double date)
+→ exact, year 1736, second year 1737. Life entries carry them as `qualifier` and `yearTo`.
+
+### The research's files
+
+- `db/seed/conflicts.json` (generic, in the repository): `{conflicts: [{id, name, kind, from_year,
+  to_year, summary, source_url, event_id, sides: [{id, name}], battles: [{id, name, kind, place,
+  country, region, latitude, longitude, from_date, to_date, from_year, to_year, summary, source_url,
+  checked}]}]}`. Loaded by `scripts/db-seed.ts` (and by the migration script), before the import.
+- `research/_supplements/structured.json` (the workspace; optional, every section optional):
+  `organizations`, `occupations`, `milestones`, `service`, `enslaved`, `associations`,
+  `alternate_facts`, `names`: lists of written forms (the file's own key names are understood:
+  `person_id`, `other_person_id`, `held_by_person_id`, `to_person_id`, `name_as_written`, `alternate`,
+  `record_date`, a `date` object `{date, year}`). `service` entries are keyed by `service_id`, the id
+  of the entry in the research's list of service: they add the conflict, side, unit, how the service
+  ended, its `order` and its `battles` to that record; a second entry under the same id is a second
+  record (`<id>~2`). `conflict`, `side` and a battle are seed ids where they match and names where
+  they do not: a name the seed does not have makes a conflict, side or battle of the family's own.
+  Entries without a person in the tree are kept where the kind allows (`service` with `person_name`
+  and `via_person_id`); what cannot be read is left out and counted in the import's notes. The import
+  is idempotent, updates a changed entry in place, and removes an entry the file no longer has
+  (records made on the site are never touched).
+
+### Routes (signed in, identity settled)
+
+`DateOut` is `{text, year, qualifier, yearTo?}`. `PlaceOut` is `{id, name, country, region, latitude,
+longitude}` (coordinates null unless the place has them).
+
+- `GET /api/people/{id}/life` → as before, every entry now with `type`: `fact` (the person's own
+  birth, death, burial), `event` (a line of the research's timeline), `home`, `self`, `picture`,
+  `journey`, `occupation`, `service`, `milestone`; and `qualifier`, `yearTo` where the date has them.
+  One list in date order (`entries`), the undated apart (`undated`).
+  - `occupation`: `kind: "occupation"`, `year`/`endYear` from its first and last year, `text` the title,
+    `occupation: {id, title, sector, organization: {id, name, kind}|null, place: PlaceOut|null,
+    placeText, from: DateOut, to: DateOut, note, grade, sources}`.
+  - `service`: `kind: "service"`, `year`/`endYear` from its dates (else the conflict's), `text`
+    "conflict, side", `service: {id, conflict: {id, name, kind, from, to}|null, side: {id, name}|null,
+    organization, unit, rank, from: DateOut, to: DateOut, endedAs, ended, sequence, fate, grade,
+    sources, battles: [{id, name, kind, date: DateOut, place: PlaceOut|null, placeText, verified,
+    presence, outcome, note, grade}]}`. A man's records come in their `sequence`.
+  - `milestone`: `kind` the milestone's kind (`election`, `office`, …), `text` its title,
+    `milestone: {id, title, outcome, detail, organization, end: DateOut, grade, text?}`.
+- `GET /api/people/{id}` gains `names` (as the next route), `alternates: [{id, field, value,
+  preferred, note, grade, src}]` (the rival values on record for the person's facts; the preferred
+  value is the one in `person`) and `associations: [{id, kind, direction: "of"|"to", other:
+  PersonBrief|null, otherName, date: DateOut, note, src}]` (`of`: the other was this person's
+  guardian, witness…; `to`: this person was the other's). `person` may carry `prefix`, `suffix` and
+  `buried.plot`.
+- `GET /api/people/{id}/names` → `{person: {id, name, prefix, suffix}, names: [{id, kind, given,
+  surname, full, fromYear, src, origin}]}`: birth names first, then the record's own "also known as",
+  then those recorded beside it. All but titles are searched by `GET /api/search` and are in the
+  index's search text (`q`); `person.aka` stays the record's own list.
+- `GET /api/conflicts` → `{conflicts: [{id, name, kind, from, to, summary, url, event, origin, sides:
+  [{id, name, served}], people, records, battles}]}`, earliest first. `origin`: `seed` (generic),
+  `import` or `site` (the family's own). `people`/`served` count family members with a service record.
+- `GET /api/conflicts/{id}` → the same with `battles: [{id, name, kind, date: DateOut, to: DateOut,
+  place: PlaceOut|null, placeText, summary, url, verified, origin, family}]` (`family`: how many of
+  the family were, or may have been, there) and `served: [service as in the life view, with person:
+  PersonBrief|null, via: PersonBrief|null, name]`. `404 not_found`.
+- `GET /api/battles/{id}` → `{id, name, kind, date, to, place, placeText, summary, url, verified,
+  origin, conflict, people: [{person, via, name, service, side, unit, rank, presence, outcome, note,
+  grade}]}`. Ids of the family's own conflicts, sides and battles contain a colon: URL-encode them.
+- `GET /api/enslaved?q=&place=&holder=&limit=&offset=` → `{total, records: [EnslavedRecord]}`, by the
+  year of the record. `q`: every word must be in the name as written or the description (case and
+  accents ignored); `place`: words of the place; `holder`: a person id. `EnslavedRecord`: `{id, name,
+  description, sex, age, estBirthYear, heldBy: PersonBrief|null, record, date: DateOut, place,
+  placeText, valuation, disposition, dispositionText, receivedBy: PersonBrief|null, receivedByName,
+  note, linkedPerson: PersonBrief|null, src}`. `GET /api/enslaved/{id}` → one, with `alsoIn`: other
+  records that write the same name. A holder an administrator has hidden is not named; the record stays.
+
+### Administrators and proposals
+
+- `GET /api/admin/facts/{type}?person=&limit=&offset=` → `{total, facts: [written form]}`;
+  `GET /api/admin/facts/{type}/{id}` → `{fact}`; `POST /api/admin/facts/{type}` `{fact, reason?}` →
+  `{fact}`; `PATCH /api/admin/facts/{type}/{id}` `{fact: {…the fields that change; "" clears one},
+  reason?}` → `{fact}`; `POST /api/admin/facts/{type}/{id}/delete` `{reason?}` → `{deleted}`. The id
+  of a `service-battle` is `<service id>~<battle id>`. `400 invalid_fact` (the message says what),
+  `404 not_found`, `409 conflict` (it points at something that is not there, or the id is taken).
+  Every write is one change-log entry (`table` the record's table, `before`/`after` the written form)
+  and can be taken back with `POST /api/admin/changes/{id}/undo`, a deletion included.
+- A proposal: `POST /api/suggestions` `{kind: "fact", summary, details?, sources, fact: {type, …}}`
+  with `type` one of occupation, milestone, service, service-battle, name, enslaved, alternate,
+  association. Sources are required; the record is checked (`400 invalid_fact`); everyone it names
+  must be in research scope (`403 branch_closed`). Approving writes it (the administrator's edited
+  `fact` when the decision carries one; with `fact.id` naming an existing record the proposal changes
+  that record). MCP: `propose_fact`.
+
+## What the pages asked for (supersedes earlier wording anywhere in this spec)
+
+Found while the member and admin pages were built against the routes. The changes to routes described
+earlier are written in where those routes are described; the rest is here.
+
+- **Registration** answers one `400 invite_invalid`, with one message, for an invite that is wrong, expired,
+  used or revoked, and for a person who has an account by now: nothing tells a caller whether a code exists.
+- **The short name of the site.** `GET /api/meta` has `shortName` when the built data gives one, else the
+  deployment's (`siteShortName` in `infra/config.json`, optional, at most 40 characters; the API reads it as
+  `SITE_SHORT_NAME`). The generated `js/config.js` is `window.FH = {mode, title, shortName?, geo}`, so the
+  header reads the same before and after sign-in. The local server takes both from the workspace's `meta.json`.
+- **An unlinked administrator** may `GET /api/story/pictures/{id}/file` (to review what members sent); every
+  other family route still answers `403 unlinked` until they are linked.
+- **A member's own story.** `StoryEvent` and `StoryPicture` have `status`: `pending`, `approved` or `declined`,
+  what became of the contribution the entry was sent with (`review` is unchanged: who can see it). Changing an
+  entry that was declined (`PATCH /api/me/story/events/{id}` or `…/pictures/{id}`) sends it again: it joins the
+  contribution that is waiting (a new one, with a new notice, when none is) and reads `pending`.
+- **Suggestions.** `POST /api/suggestions/{id}/withdraw` (the sender only, while it is pending) → `{suggestion}`,
+  closed as `rejected` with the note "Withdrawn by its sender."; `404 not_found` for anyone else's,
+  `409 already_decided`. `DELETE /api/media/{id}/tags/pending/{suggestionId}` → `{ok: true}` does the same for a
+  picture tag that is waiting. To revise something sent: withdraw it and send it again. A journey or a record
+  a member proposes about **themselves** needs nobody's consent (their own person is not checked against the
+  open branches; anyone else named still is: `403 branch_closed`).
+- **Sources on approval.** Approving a suggestion of kind `journey` or `fact` writes its `sources` into the
+  record and cites them: a source whose link is already a source of the record is that source; any other
+  becomes a new one (numbered from 100,001, `from: "suggestion"`, `checked: "suggested"`, its `citation` as
+  `says`), in the same change as the journey or record. A journey and the kinds that cite through citations
+  (work, milestones, service) get them as citations after the numbers the proposal named in `src`; the kinds
+  with one source and a list of further ones (names, rival values, ties, records of the enslaved) get the first
+  as their source when they have none, the rest as further sources.
+- **One source.** `GET /api/sources/{n}` → `{source, citedBy: [{id, name}], citedCount, files: [{id, role, page,
+  name, type, bytes}], links: [{childId, parentId}], partnerships: [{id, a, b}], journeys: [ids], occupations:
+  [{id, personId, title}], service: [{id, personId}], names, alternates, associations, enslaved}` (the last four
+  are counts). `source` is the source as in the list plus `heldBy`, `reference`, `access`, `readAs`, `readOn`
+  and `repository: {id, name, kind, url} | null`. `404 not_found`. Sources in every answer now carry `heldBy`
+  and `reference` when an administrator has recorded them.
+- **Links.** `GET /api/people/{id}/links` partners have `written`: the marriage as the record words it (date and
+  place together); `startDate` and `startPlace` are filled only when an administrator has entered them.
+- **A life.** `GET /api/people/{id}/life`: the record's own birth or death and the research's line for the
+  same event in the same year are **one** entry (`type: "fact"`, the record's date and place, the research's
+  words and sources); nothing else is folded together. A journey entry has `companionIds` beside `companions`.
+  The answer has `sources: {"<n>": {n, title, url?, kind?}}` for every source its entries cite (journeys, work,
+  service and milestones included).
+- **Rival values.** In `alternates` of `GET /api/people/{id}`, an empty `preferred` is filled from the record
+  for the fields the record has (`birth_date`, `birth_place`, `death_date`, `death_place`, `burial_place`,
+  `name`). The record keeps no source per field, so the kept value comes without one.
+- **Battles** are in date order (year, then the day and month of the date as written), the undated last, in a
+  service record and in `GET /api/conflicts/{id}`.
+- **`GET /api/enslaved?person=<id>`** finds the records tied to that person in any way: who held, who received,
+  or the individual themselves (`404` for someone not in the record). `q`, `place` and `holder` as before.
+- **Pictures.** `Media` has `place` (a town) when somebody has said where it was taken.
+  `GET /api/media/tags` → `{tags: {"<mediaId>": [{personId, region, label, order}]}}`: every tag that says more
+  than "is in it", at once. `DELETE /api/media/{id}/tags/{personId}?reason=` keeps the reason with the change.
+- **Where people were living.** `GET /api/places/homes` → `{homes: {"<personId>": [{year, endYear, place, cc, rg,
+  lat, lon, basis}]}}`: every dated place of living of everyone in the record, at town level, in year order, so
+  a page can move everyone through time without a request per year. `basis` is `home` (a home on record that
+  carries a year: the research's, or the member's own once approved) or `census` (a census milestone that
+  counted them there; `endYear` is null, and a census graded `rejected` is left out). `/api/times` reads the
+  same list (a census counts as a home there: `basis: "home"`, `since` its year).
+- **Journeys from the research file.** A `from`, `to` or stop written "unknown" (with or without a remark in
+  brackets) is no place: nothing is made for it, the end is `null`, a stop is left out, and a remark is kept
+  at the end of `evidence` ("From unknown (…)."). `depart` and `arrive` given as `{date, year}` are placed at
+  that `year` (`null`: not placed, whatever the text says); given as text, the year is read from it. The same
+  holds for what an administrator or a member sends. The local server resolves places as the import script does.
+- **Years.** A year whose last digit is unknown ("162?") is not read as the year 162: it gives no year, and the
+  next year written in the same date is read instead ("162? (baptised 1624)" is 1624).
+- **Scans on the local server.** `POST /api/admin/sources/{n}/files` works there: the scan is copied into a
+  folder of the server's own (beside its uploads), never into the workspace's archive.
+
+Not done, and why: repeated facts (five census lines for one household) are not marked as the same fact,
+because which lines are one fact is a judgement of the research, not something to infer from their wording;
+a picture tag has no `kind`, because nothing in the record says what the kinds would be (its `label` holds the
+words); a member deleting their own entry gives no reason (an administrator's removal does, through
+`POST /api/admin/remove`).
+
+## Still planned
+
+- Notifications to administrators by email (today they are notices on the admin pages).
+- Purging the nightly exports as part of a removal for good (today they age out after 35 days).
+- Larger scans (the upload cap is 15 MB), and a derived JPEG for viewing a TIFF or PDF page.
+- Coordinates for places beyond those the battles seed and a journeys file give, and editing places.
+- Serving a picture's `transcription` (the column is ready; no route returns it yet). What the import
+  records about each source (`access`, `readAs`, `repository`) is in `GET /api/sources/{n}`; nothing in
+  the workspace names repositories yet, so `repository` is null.
+- Enforcing `visibility` (the mark and the one function that reads it are there; it lets everything
+  through).
+- MCP read tools for conflicts, battles and the enslaved records (the routes exist; `propose_fact`
+  is the only new tool for them).
+- Dates for the homes the research lists without one (until then `/api/times` falls back to the birthplace).
+- Editing or hiding a chapter, a service record, a place to visit or a shared-timeline event from the
+  admin pages; undo for chapter and tag changes (they are in the change log, not yet in "undo").
+- Passkeys.

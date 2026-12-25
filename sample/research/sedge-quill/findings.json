@@ -1,0 +1,65 @@
+{
+ "branch": "sedge-quill",
+ "summary": "A Vermont hill-farm family; Agnes Doyle came from Ireland as a girl.",
+ "open_questions": [
+  "Find the ship Agnes Doyle arrived on."
+ ],
+ "rejected": [],
+ "sources": [
+  {
+   "key": "M1",
+   "title": "Naturalisation index card",
+   "url": "https://example.org/sample/naturalisation",
+   "kind": "immigration",
+   "says": "Agnes Doyle, born County Cork, arrived 1905.",
+   "checked": "opened"
+  }
+ ],
+ "photos": [],
+ "people": [
+  {
+   "id": "agnes-doyle",
+   "name": "Agnes Doyle",
+   "sex": "F",
+   "status": "confirmed",
+   "birth": {
+    "date": "1893",
+    "place": "County Cork, Ireland"
+   },
+   "src": [
+    "M1"
+   ],
+   "timeline": [
+    {
+     "date": "1905",
+     "text": "Arrived in the United States",
+     "src": [
+      "M1"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "cora-sedge",
+   "name": "Cora Sedge",
+   "sex": "F",
+   "birth": {
+    "date": "1922",
+    "place": "Tarrow, Vermont"
+   },
+   "death": {
+    "date": "1924",
+    "place": "Tarrow, Vermont"
+   },
+   "status": "confirmed",
+   "parents": [
+    "gideon-sedge",
+    "agnes-doyle"
+   ],
+   "spouses": [],
+   "src": [
+    "old:5"
+   ]
+  }
+ ]
+}

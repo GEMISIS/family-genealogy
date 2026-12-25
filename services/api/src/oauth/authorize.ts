@@ -1,0 +1,425 @@
+/**
+ * The authorization endpoint: `GET /oauth/authorize` (validate, then sign-in or consent) and
+ * `POST /oauth/authorize` (the consent form). Also the two small things that hang off it: the
+ * `fh_next` cookie with `GET /api/auth/next`, and the "Connected apps" page.
+ *
+ * Rules this file keeps:
+ *  - The browser is only ever sent to (a) a redirect URI that matched the client's registration,
+ *    or (b) this site's own `/#login`. Anything wrong with the client or the redirect URI ends on
+ *    an error page, never in a redirect.
+ *  - PKCE with S256 is mandatory; there is no way to get a code without a challenge.
+ *  - This is the only cookie-authenticated part of the OAuth server. The consent form is protected
+ *    by a one-time token bound to the signed-in person and to the exact request shown, by the
+ *    `Origin` check, and by the session cookie being `SameSite=Lax` (never sent on a cross-site post).
+ *  - A client metadata document is fetched only for a signed-in person.
+ *  - Codes are 32 random bytes, stored as a SHA-256 hash for 60 seconds, and bound to the client,
+ *    the redirect URI, the PKCE challenge, the resource and the person.
+ */
+import { buildCookie } from '../core/session';
+import type { SessionResult } from '../core/session';
+import type { SessionUser } from '../core/types';
+import { isId } from '../core/validate';
+import type { AppDeps } from '../deps';
+import type { HttpReq, HttpRes } from '../http';
+import { json, redirect } from '../http';
+import type { KVItem } from '../ports';
+import type { Route } from '../routes/types';
+import { open } from '../routes/types';
+import type { OAuthClient } from './clients';
+import { lookupClient, touchClient } from './clients';
+import {
+  CODE_PREFIX,
+  CODE_TTL,
+  CONSENT_TTL,
+  MAX_SCOPE_CHARS,
+  MAX_STATE_CHARS,
+  NEXT_COOKIE,
+  NEXT_TTL,
+  OAuthError,
+  PATHS,
+  SCOPE,
+  blank,
+  issuer,
+  mcpResource,
+  nowSeconds,
+  randomSecret,
+  readForm,
+  safeEqual,
+  sha256Hex,
+} from './common';
+import type { ConnectionView } from './pages';
+import { connectionsPage, consentPage, continuePage, errorPage } from './pages';
+import { isValidRedirectUri, redirectTarget, redirectUriMatches, withParams } from './redirects';
+
+const CONNECTIONS_PATH = '/oauth/connections';
+const CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
+const CSRF_RE = /^[A-Za-z0-9_-]{43}$/;
+const STATE_RE = /^[\x20-\x7e]*$/;
+const SCOPE_RE = /^[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+)*$/;
+/** The cookie value is base64url of the path and query; keep the whole cookie well under 4096 bytes. */
+const MAX_NEXT_VALUE = 3800;
+const MAX_CONNECTIONS_SHOWN = 50;
+
+/** The stored authorization code (`OAUTHCODE#<sha256>`/`META`). */
+export interface CodeItem extends KVItem {
+  clientId: string;
+  redirectUri: string;
+  challenge: string;
+  resource: string;
+  scope: string;
+  sub: string;
+  expiresAt: number;
+}
+
+interface ConsentItem extends KVItem {
+  sub: string;
+  binding: string;
+}
+
+interface RawParams {
+  responseType?: string;
+  clientId?: string;
+  redirectUri?: string;
+  codeChallenge?: string;
+  codeChallengeMethod?: string;
+  state?: string;
+  scope?: string;
+  resource?: string;
+}
+
+
+/**
+ * The site session behind a request, for accounts that may connect an app: an account whose
+ * identity is not settled has no access to family data, so it cannot hand any to an app either.
+ */
+async function linkedSession(req: HttpReq, deps: AppDeps): Promise<SessionResult> {
+  const session = await deps.sessions.fromRequest(req);
+  return session.ok && session.user.settled === false ? { ok: false, reason: 'invalid' } : session;
+}
+
+function readParams(get: (name: string) => string | undefined): RawParams {
+  return {
+    responseType: get('response_type'),
+    clientId: get('client_id'),
+    redirectUri: get('redirect_uri'),
+    codeChallenge: get('code_challenge'),
+    codeChallengeMethod: get('code_challenge_method'),
+    state: get('state'),
+    scope: get('scope'),
+    resource: get('resource'),
+  };
+}
+
+/** The fields of a request in a fixed order: the hidden form fields and the remembered URL. */
+function fields(p: RawParams): [string, string][] {
+  const out: [string, string][] = [];
+  const add = (k: string, v: string | undefined) => {
+    if (!blank(v)) out.push([k, v]);
+  };
+  add('response_type', p.responseType);
+  add('client_id', p.clientId);
+  add('redirect_uri', p.redirectUri);
+  add('code_challenge', p.codeChallenge);
+  add('code_challenge_method', p.codeChallengeMethod);
+  add('state', p.state);
+  add('scope', p.scope);
+  add('resource', p.resource);
+  return out;
+}
+
+/** What a consent token is bound to: exactly the request the person was shown. */
+function binding(p: RawParams): string {
+  return sha256Hex(JSON.stringify(['authorize', p.clientId ?? '', p.redirectUri ?? '', p.codeChallenge ?? '', p.state ?? '', p.scope ?? '', p.resource ?? '']));
+}
+
+const CONNECTIONS_BINDING = sha256Hex(JSON.stringify(['connections']));
+
+/** RFC 8707: the `resource` a client names must be this MCP server. Scheme and host compare case-insensitively. */
+export function isOurResource(deps: AppDeps, resource: string): boolean {
+  if (resource.length > 300 || resource.includes('#')) return false;
+  let got: URL;
+  try {
+    got = new URL(resource);
+  } catch {
+    return false;
+  }
+  const want = new URL(mcpResource(deps));
+  return got.protocol === want.protocol && got.host === want.host && got.pathname === want.pathname && got.search === '' && got.username === '' && got.password === '';
+}
+
+/** Checks everything except the client and the redirect URI. Null when the request is fine. */
+function requestProblem(deps: AppDeps, p: RawParams): { error: string; description: string } | null {
+  if (blank(p.responseType)) return { error: 'invalid_request', description: 'response_type is required.' };
+  if (p.responseType !== 'code') return { error: 'unsupported_response_type', description: 'Only response_type=code is supported.' };
+  if (blank(p.codeChallenge)) return { error: 'invalid_request', description: 'PKCE is required: send code_challenge with code_challenge_method=S256.' };
+  if (p.codeChallengeMethod !== 'S256') return { error: 'invalid_request', description: 'code_challenge_method must be S256.' };
+  if (!CHALLENGE_RE.test(p.codeChallenge)) return { error: 'invalid_request', description: 'code_challenge is not a valid S256 challenge.' };
+  if (!stateOk(p.state)) return { error: 'invalid_request', description: 'state is too long or not printable ASCII.' };
+  if (!blank(p.scope) && (p.scope.length > MAX_SCOPE_CHARS || !SCOPE_RE.test(p.scope))) return { error: 'invalid_scope', description: 'scope is not valid.' };
+  if (!blank(p.resource) && !isOurResource(deps, p.resource)) return { error: 'invalid_target', description: 'resource must be the address of this MCP server.' };
+  return null;
+}
+
+function stateOk(state: string | undefined): boolean {
+  return blank(state) || (state.length <= MAX_STATE_CHARS && STATE_RE.test(state));
+}
+
+const BAD_CLIENT = 'The app that sent you here is not known to this site, or its registration has expired.';
+const BAD_METADATA = 'This site could not read the description the app publishes about itself, so it cannot be connected right now.';
+const BAD_REDIRECT = 'The app asked to be sent to an address that does not match its registration.';
+const BAD_REQUEST = 'The app sent a request this site does not accept.';
+
+type ClientCheck =
+  | { ok: true; client: OAuthClient | null; redirectUri: string }
+  /** Nothing may be redirected anywhere: show this page. */
+  | { ok: false; page: HttpRes };
+
+/**
+ * Validates the client and the redirect URI. With `fetch` false (no signed-in person) a client
+ * metadata URL that is not cached passes as `client: null`: it is checked in full after sign-in,
+ * and until then nothing is redirected to its redirect URI.
+ */
+async function checkClient(deps: AppDeps, p: RawParams, fetch: boolean): Promise<ClientCheck> {
+  const found = await lookupClient(deps, p.clientId, { fetch });
+  if (found.status === 'unknown') return { ok: false, page: errorPage(400, 'This app cannot be connected', BAD_CLIENT) };
+  if (found.status === 'unavailable') return { ok: false, page: errorPage(400, 'This app cannot be connected', BAD_METADATA) };
+  if (blank(p.redirectUri) || !isValidRedirectUri(p.redirectUri)) return { ok: false, page: errorPage(400, 'This app cannot be connected', BAD_REDIRECT) };
+  if (found.status === 'deferred') return { ok: true, client: null, redirectUri: p.redirectUri };
+  if (!redirectUriMatches(found.client.redirectUris, p.redirectUri)) return { ok: false, page: errorPage(400, 'This app cannot be connected', BAD_REDIRECT) };
+  return { ok: true, client: found.client, redirectUri: p.redirectUri };
+}
+
+/**
+ * Sends the browser back to the client: only ever to a redirect URI that matched a registration.
+ * After the consent form (`afterForm`) an `http` loopback target is reached through a page instead
+ * of a redirect (see `continuePage`); everything else is a plain redirect.
+ */
+function sendBack(url: string, afterForm: boolean): HttpRes {
+  if (afterForm && url.startsWith('http:')) return continuePage(url);
+  return redirect(url, { status: afterForm ? 303 : 302, headers: { 'referrer-policy': 'no-referrer' } });
+}
+
+/** Reports an OAuth error to the client. */
+function errorRedirect(deps: AppDeps, redirectUri: string, error: string, description: string, state: string | undefined, afterForm: boolean): HttpRes {
+  return sendBack(withParams(redirectUri, { error, error_description: description, state: stateOk(state) && !blank(state) ? state : undefined, iss: issuer(deps) }), afterForm);
+}
+
+function displayName(user: SessionUser): string {
+  return `${user.givenName} ${user.familyName}`.trim() || user.email;
+}
+
+// ---------------------------------------------------------------------------------------------
+// fh_next: where to go after signing in
+// ---------------------------------------------------------------------------------------------
+
+function nextCookie(deps: AppDeps, pathAndQuery: string): string | null {
+  const value = Buffer.from(pathAndQuery, 'utf8').toString('base64url');
+  if (value.length > MAX_NEXT_VALUE) return null;
+  return buildCookie(NEXT_COOKIE, value, { path: '/api/auth', maxAge: NEXT_TTL, sameSite: 'Strict', secure: deps.config.secureCookies });
+}
+
+function clearNextCookie(deps: AppDeps): string {
+  return buildCookie(NEXT_COOKIE, '', { path: '/api/auth', maxAge: 0, sameSite: 'Strict', secure: deps.config.secureCookies });
+}
+
+/** The remembered place, if the cookie holds one of the only two this site ever stores. */
+export function decodeNext(value: string | undefined): string | null {
+  if (!value || value.length > MAX_NEXT_VALUE || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  const next = Buffer.from(value, 'base64url').toString('utf8');
+  if (next === CONNECTIONS_PATH) return next;
+  // a same-site path and query, nothing that could be read as another origin
+  if (/^\/oauth\/authorize\?[A-Za-z0-9\-._~%&=+*!'()]{1,3000}$/.test(next)) return next;
+  return null;
+}
+
+/**
+ * `GET /api/auth/next`: the web app calls this once a person is signed in. It returns where the
+ * person was headed before they had to sign in (`{next: "/oauth/authorize?…"}` or `{next: null}`)
+ * and forgets it. The cookie is HttpOnly, so this is the only way the app can read it.
+ */
+export const oauthSiteRoutes: Route[] = [
+  open('GET', '/api/auth/next', async ({ req, deps }) => {
+    const raw = req.cookies[NEXT_COOKIE];
+    if (raw === undefined) return json(200, { next: null });
+    return json(200, { next: decodeNext(raw) }, { cookies: [clearNextCookie(deps)] });
+  }),
+];
+
+function toLogin(deps: AppDeps, pathAndQuery: string): HttpRes | null {
+  const cookie = nextCookie(deps, pathAndQuery);
+  if (!cookie) return null;
+  return redirect(PATHS.login, { cookies: [cookie] });
+}
+
+// ---------------------------------------------------------------------------------------------
+// the consent form's own CSRF protection
+// ---------------------------------------------------------------------------------------------
+
+/** A browser form post must come from this site. A missing `Origin` is left to the one-time token. */
+function postFromThisSite(req: HttpReq, deps: AppDeps): boolean {
+  const origin = req.headers['origin'];
+  if (origin !== undefined && origin !== deps.config.siteOrigin && !deps.config.extraOrigins.includes(origin)) return false;
+  const site = req.headers['sec-fetch-site'];
+  if (site !== undefined && site !== 'same-origin') return false;
+  return true;
+}
+
+async function newFormToken(deps: AppDeps, sub: string, bound: string): Promise<string> {
+  const token = randomSecret();
+  const item: ConsentItem = { pk: `OAUTHCSRF#${sha256Hex(token)}`, sk: 'META', type: 'oauth-form', sub, binding: bound, ttl: nowSeconds(deps) + CONSENT_TTL };
+  await deps.kv.put(item);
+  return token;
+}
+
+/** Consumes a form token. True only if it exists, has not been used, and belongs to this person and this request. */
+async function takeFormToken(deps: AppDeps, token: string | undefined, sub: string, bound: string): Promise<boolean> {
+  if (blank(token) || !CSRF_RE.test(token)) return false;
+  const item = await deps.kv.take<ConsentItem>(`OAUTHCSRF#${sha256Hex(token)}`, 'META');
+  if (!item || typeof item.sub !== 'string' || typeof item.binding !== 'string') return false;
+  return safeEqual(item.sub, sub) && safeEqual(item.binding, bound);
+}
+
+// ---------------------------------------------------------------------------------------------
+// GET /oauth/authorize
+// ---------------------------------------------------------------------------------------------
+
+export async function authorizeGet(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
+  const p = readParams((name) => req.query[name]);
+  const session = await linkedSession(req, deps);
+
+  const checked = await checkClient(deps, p, session.ok);
+  if (!checked.ok) return checked.page;
+  const problem = requestProblem(deps, p);
+  if (problem) {
+    // an unverified redirect URI (client metadata not read yet) is never redirected to
+    if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_REQUEST);
+    return errorRedirect(deps, checked.redirectUri, problem.error, problem.description, p.state, false);
+  }
+
+  if (!session.ok) {
+    const res = toLogin(deps, `${PATHS.authorize}?${new URLSearchParams(fields(p)).toString()}`);
+    if (res) return res;
+    if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_REQUEST);
+    return errorRedirect(deps, checked.redirectUri, 'invalid_request', 'The request is too long.', p.state, false);
+  }
+  if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_METADATA); // not reachable: a signed-in lookup fetches
+
+  const token = await newFormToken(deps, session.user.sub, binding(p));
+  const target = redirectTarget(checked.redirectUri);
+  const res = consentPage({
+    clientName: checked.client.name,
+    clientHost: checked.client.kind === 'metadata' ? checked.client.host : undefined,
+    redirectHost: target.host,
+    redirectIsLoopback: target.loopback,
+    userName: displayName(session.user),
+    fields: [...fields(p), ['csrf', token]],
+    formAction: PATHS.authorize,
+  });
+  // the remembered place has served its purpose
+  res.cookies = [clearNextCookie(deps)];
+  return res;
+}
+
+// ---------------------------------------------------------------------------------------------
+// POST /oauth/authorize
+// ---------------------------------------------------------------------------------------------
+
+export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
+  if (!postFromThisSite(req, deps)) return errorPage(403, 'This request was not accepted', 'It did not come from this site.');
+  let form: Map<string, string>;
+  try {
+    form = readForm(req);
+  } catch (e) {
+    if (e instanceof OAuthError) return errorPage(400, 'This request was not accepted', BAD_REQUEST);
+    throw e;
+  }
+  const session = await linkedSession(req, deps);
+  if (!session.ok) return errorPage(401, 'You are no longer signed in', 'Sign in on the family history site, then go back to the app and connect again.');
+
+  const p = readParams((name) => form.get(name));
+  const checked = await checkClient(deps, p, true);
+  if (!checked.ok) return checked.page;
+  if (!checked.client || requestProblem(deps, p)) return errorPage(400, 'This request was not accepted', BAD_REQUEST);
+
+  // One use, this person, this exact request. Checked before the decision is read, so neither
+  // "allow" nor "deny" can be submitted on someone's behalf.
+  if (!(await takeFormToken(deps, form.get('csrf'), session.user.sub, binding(p)))) {
+    return errorPage(403, 'This page has expired', 'Go back to the app and connect again. Each consent page works once and for ten minutes.');
+  }
+
+  const decision = form.get('decision');
+  const kind = checked.client.kind;
+  if (decision === 'deny') {
+    deps.log('oauth_consent', { decision: 'deny', client: kind });
+    return errorRedirect(deps, checked.redirectUri, 'access_denied', 'The request was denied.', p.state, true);
+  }
+  if (decision !== 'allow') return errorPage(400, 'This request was not accepted', BAD_REQUEST);
+
+  const code = randomSecret(CODE_PREFIX);
+  const now = nowSeconds(deps);
+  const item: CodeItem = {
+    pk: `OAUTHCODE#${sha256Hex(code)}`,
+    sk: 'META',
+    type: 'oauth-code',
+    clientId: checked.client.clientId,
+    redirectUri: checked.redirectUri,
+    challenge: p.codeChallenge as string,
+    resource: mcpResource(deps),
+    scope: SCOPE,
+    sub: session.user.sub,
+    expiresAt: now + CODE_TTL,
+    ttl: now + CODE_TTL,
+  };
+  await deps.kv.put(item);
+  await touchClient(deps, checked.client.clientId);
+  deps.log('oauth_consent', { decision: 'allow', client: kind });
+  return sendBack(withParams(checked.redirectUri, { code, state: blank(p.state) ? undefined : p.state, iss: issuer(deps) }), true);
+}
+
+// ---------------------------------------------------------------------------------------------
+// /oauth/connections: the apps a person has allowed, and removing one
+// ---------------------------------------------------------------------------------------------
+
+export async function connectionsGet(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
+  const session = await linkedSession(req, deps);
+  if (!session.ok) return toLogin(deps, CONNECTIONS_PATH) ?? redirect(PATHS.login);
+  const grants = (await deps.tokens.listOAuthGrants(session.user.sub)).slice(0, MAX_CONNECTIONS_SHOWN);
+  const connections: ConnectionView[] = [];
+  for (const g of grants) {
+    const found = await lookupClient(deps, g.clientId, { fetch: false });
+    const client = found.status === 'ok' ? found.client : null;
+    connections.push({
+      id: g.id,
+      client: client?.name ?? 'An app without a name',
+      detail: client?.kind === 'metadata' && client.host ? `identified by ${client.host}` : 'registered itself with this site',
+      refreshed: g.refreshed,
+      lastUsed: g.lastUsed,
+    });
+  }
+  const csrf = await newFormToken(deps, session.user.sub, CONNECTIONS_BINDING);
+  const res = connectionsPage({ userName: displayName(session.user), csrf, connections, removed: req.query.removed === '1' });
+  res.cookies = [clearNextCookie(deps)];
+  return res;
+}
+
+export async function connectionsPost(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
+  if (!postFromThisSite(req, deps)) return errorPage(403, 'This request was not accepted', 'It did not come from this site.');
+  let form: Map<string, string>;
+  try {
+    form = readForm(req);
+  } catch (e) {
+    if (e instanceof OAuthError) return errorPage(400, 'This request was not accepted', BAD_REQUEST);
+    throw e;
+  }
+  const session = await linkedSession(req, deps);
+  if (!session.ok) return errorPage(401, 'You are no longer signed in', 'Sign in on the family history site and open Connected apps again.');
+  if (!(await takeFormToken(deps, form.get('csrf'), session.user.sub, CONNECTIONS_BINDING))) {
+    return errorPage(403, 'This page has expired', 'Open Connected apps again and repeat the step.');
+  }
+  const grant = form.get('grant');
+  if (!isId(grant)) return errorPage(400, 'This request was not accepted', BAD_REQUEST);
+  // only ever the signed-in person's own authorizations: the grant is looked up under their account
+  const removed = await deps.tokens.revokeOAuthGrant(session.user.sub, grant);
+  deps.log('oauth_connection_removed', { tokens: removed });
+  return redirect(`${CONNECTIONS_PATH}?removed=1`, { status: 303 });
+}

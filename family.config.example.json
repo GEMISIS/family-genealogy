@@ -1,0 +1,120 @@
+{
+ "_": "Copy to family.config.json (git-ignored) and describe your own family. Every field is explained in README.md, 'Import your own tree'. This example is the invented family in sample/.",
+ "title": "Rowan and Linden family history",
+ "shortName": "Rowan",
+ "rootIds": [
+  "tess-rowan",
+  "finn-rowan"
+ ],
+ "rootNames": [
+  "Tess",
+  "Finn"
+ ],
+ "rootParents": {
+  "father": "owen-rowan",
+  "mother": "clara-linden"
+ },
+ "minors": [
+  "tess-rowan",
+  "finn-rowan"
+ ],
+ "living": [
+  "tess-rowan",
+  "finn-rowan",
+  "owen-rowan",
+  "clara-linden",
+  "mabel-sedge",
+  "greta-voss",
+  "miles-rowan",
+  "june-rowan",
+  "leo-castell",
+  "ida-castell",
+  "petra-linden"
+ ],
+ "branches": [
+  {
+   "id": "rowan-thorne",
+   "label": "Rowan & Thorne",
+   "side": "p"
+  },
+  {
+   "id": "sedge-quill",
+   "label": "Sedge & Quill",
+   "side": "p"
+  },
+  {
+   "id": "linden-voss",
+   "label": "Linden & Voss",
+   "side": "m"
+  }
+ ],
+ "defaultBranch": "rowan-thorne",
+ "branchOf": {
+  "owen-rowan": "rowan-thorne",
+  "clara-linden": "linden-voss"
+ },
+ "owner": {},
+ "firstTree": {
+  "side": {
+   "rowan": "p",
+   "sedge": "p",
+   "linden": "m",
+   "children": "r"
+  },
+  "branch": {
+   "rowan": "rowan-thorne",
+   "sedge": "sedge-quill",
+   "linden": "linden-voss"
+  }
+ },
+ "names": {
+  "male": [
+   "owen",
+   "hugh",
+   "abel",
+   "silas",
+   "emil",
+   "otto",
+   "karl",
+   "jonas",
+   "elias",
+   "miles",
+   "leo",
+   "walter",
+   "finn",
+   "gideon",
+   "tobias"
+  ],
+  "female": [
+   "tess",
+   "clara",
+   "mabel",
+   "greta",
+   "edith",
+   "nora",
+   "hilde",
+   "rosalind",
+   "june",
+   "ida",
+   "petra",
+   "wilma",
+   "lotte",
+   "agnes",
+   "cora"
+  ]
+ },
+ "home": {
+  "states": [
+   "OH"
+  ]
+ },
+ "places": {
+  "bareTowns": {},
+  "specialTowns": {}
+ },
+ "basePhotos": [],
+ "packets": {},
+ "publicCheck": {
+  "allow": []
+ }
+}

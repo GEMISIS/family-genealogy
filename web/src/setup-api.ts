@@ -1,0 +1,142 @@
+/* The first-sign-in setup: the shapes the API answers with and the typed calls (api mode only).
+
+   The shapes are those of services/api/src/core/setup.ts (`SetupStatus`, `PersonCard`, `Candidate`,
+   `IdentityRequestView`) and the routes are those of services/api/src/routes/setup.ts. Nothing here
+   touches the family record: `/api/setup*` are the only data routes open before identity is settled. */
+import { api } from './store.ts';
+
+/** Where the setup stands. `confirm-identity` until the account's person is settled. */
+export type SetupState = 'confirm-identity' | 'details' | 'picture' | 'life' | 'done';
+/** The steps a member walks through (every state but `done`). */
+export type SetupStepId = Exclude<SetupState, 'done'>;
+/** The steps after identity: the ones `POST /api/setup/step` moves past. */
+export type SetupLaterStep = 'details' | 'picture' | 'life';
+export type SetupStepStatus = 'todo' | 'current' | 'done' | 'skipped';
+
+export interface SetupStep {
+  id: SetupStepId;
+  status: SetupStepStatus;
+}
+
+/** All that is shown of a person before identity is settled. */
+export interface SetupPersonCard {
+  name: string;
+  birthYear: number | null;
+  parents: string[];
+}
+
+/** One answer to "who are you": `ref` is an opaque handle for `claim` (15 minutes, this account, single use), never a person id. */
+export interface SetupCandidate extends SetupPersonCard {
+  ref: string;
+}
+
+/** What the member wrote in a request, as the API keeps it: every part is there, '' when it was left empty. */
+export interface SetupRequestDetails {
+  name: string;
+  birthSurname: string;
+  born: string;
+  parents: string;
+  spouse: string;
+  relation: string;
+}
+
+/** A request to the administrators from someone the record does not have yet. */
+export interface SetupIdentityRequest {
+  id: string;
+  status: 'pending' | 'approved' | 'declined';
+  /** The administrator's note (with a declined request); empty when there is none. */
+  note: string;
+  /** ISO time the request was sent. */
+  created: string;
+  decidedAt: string | null;
+  /** What the member sent, as they typed it: shown back to them only, in any browser of theirs. Absent only for
+      a request stored without one. */
+  details?: SetupRequestDetails;
+}
+
+export type SetupIdentityMode = 'confirm' | 'find' | 'waiting' | 'settled';
+
+export interface SetupIdentity {
+  /** `confirm`: is this person you? `find`: tell us who you are. `waiting`: with the administrators. `settled`. */
+  mode: SetupIdentityMode;
+  /** With `confirm`: the person the account is tied to (by an invite, or by an administrator: also the person an
+      administrator found or made in answer to a request). The member answers once; nothing is settled before. */
+  person?: SetupPersonCard;
+  /** With `waiting`, when a request is pending (absent when the linked person cannot be shown: an administrator sorts it out). */
+  request?: SetupIdentityRequest;
+  /** With `find`: the member's last request, already decided (declined, with its note). */
+  lastRequest?: SetupIdentityRequest;
+}
+
+/** The answer of `GET /api/setup` and of every `POST /api/setup/*` except the search. */
+export interface SetupStatus {
+  state: SetupState;
+  /** The steps in order. */
+  steps: SetupStep[];
+  /** Whether the account may see the family record yet. */
+  settled: boolean;
+  identity: SetupIdentity;
+  /** How a member's own entries are published. */
+  selfContributions: 'approve-first' | 'publish-then-review';
+}
+
+/** `POST /api/setup/identity/search`: `name` needs a first name and a surname, `born` a year. */
+export interface SetupSearch {
+  name: string;
+  birthSurname?: string;
+  born: string;
+  parentName?: string;
+}
+
+export interface SetupSearchResult {
+  /** At most three. */
+  candidates: SetupCandidate[];
+  /** Searches left today for this account. */
+  attemptsLeft: number;
+}
+
+/** `POST /api/setup/identity/request`: free text; `name` and `relation` are required. */
+export interface SetupPersonRequest {
+  name: string;
+  birthSurname?: string;
+  born?: string;
+  parents?: string;
+  spouse?: string;
+  relation: string;
+}
+
+/* What `GET /api/me` (and every answer that carries the user) says about the setup, added to the app's `User`:
+   the router reads these before anything else, and shows nothing of the record until `settled` is true. */
+declare module './types.ts' {
+  interface User {
+    /** "Is this you?" has been answered with yes. `false`: only the setup (and, for an administrator, the admin pages) is open. */
+    settled?: boolean;
+    /** The step the first-sign-in setup is at. */
+    setup?: SetupState;
+    /** Present (true) only for an account that is tied to nobody in the tree yet. */
+    unlinked?: true;
+  }
+}
+
+/** The id of the element in the setup page that the later steps are drawn into (see `SetupStepsView`). */
+export const SETUP_STEP_BOX = 'setup-step';
+
+/**
+ * `v.setupSteps`, provided by story.ts: draws the step `status.state` (details, picture or life) into the element
+ * with the id `SETUP_STEP_BOX`, which the setup page (setup.ts) has put on the page under its title, its list of
+ * steps and its note on who sees what. It calls `refresh()` after each `POST /api/setup/step`: the shell then reads
+ * `GET /api/setup` again and draws the next step, or opens the record when the setup is done. `n` is the page's
+ * sequence number, for `A.current(n)`.
+ */
+export type SetupStepsView = (n: number, status: SetupStatus, refresh: () => void) => void;
+
+export const setupApi = {
+  status: (): Promise<SetupStatus> => api<SetupStatus>('GET', '/api/setup'),
+  /** "Is this you?": yes settles identity; no removes the link and tells the administrators. */
+  confirm: (confirm: boolean): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/identity', { confirm }),
+  search: (body: SetupSearch): Promise<SetupSearchResult> => api<SetupSearchResult>('POST', '/api/setup/identity/search', body),
+  claim: (ref: string): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/identity/claim', { ref }),
+  request: (body: SetupPersonRequest): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/identity/request', body),
+  /** Moves past one of the later steps. */
+  step: (step: SetupLaterStep, action: 'done' | 'skip'): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/step', { step, action }),
+};

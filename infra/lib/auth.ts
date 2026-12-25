@@ -1,0 +1,175 @@
+import { Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import * as cognito from 'aws-cdk-lib/aws-cognito';
+import type * as iam from 'aws-cdk-lib/aws-iam';
+import { Construct } from 'constructs';
+
+export const ADMINS_GROUP = 'admins';
+
+export interface AuthProps {
+  siteTitle: string;
+  /**
+   * Send the pool's email through this verified SES domain and offer emailed sign-in codes as a
+   * second factor. Without it the pool uses Cognito's built-in sender, which cannot carry sign-in
+   * codes, and the authenticator app is the only second factor.
+   */
+  sesEmail?: { fromAddress: string; domain: string };
+}
+
+/**
+ * Cognito user pool with self sign-up switched off and required two-factor sign-in.
+ *
+ * Nobody can create an account by calling Cognito: only the api Lambda can (AdminCreateUser, with
+ * IAM), and it does so after it has checked an invite that an administrator made for one person in
+ * the tree. There are no Lambda triggers: the invite is checked by the api, in the database, before
+ * the user exists. Cognito then emails the new member its invitation message, whose temporary
+ * password is the registration code they type to prove the mailbox is theirs; it works for one day.
+ *
+ * The browser never talks to Cognito: the api Lambda calls it with IAM (AdminInitiateAuth), so the
+ * single app client has no secret and only ADMIN_USER_PASSWORD_AUTH + REFRESH_TOKEN_AUTH.
+ *
+ * MFA is ON (required) with the authenticator-app factor and, once the pool sends through SES, the
+ * email-code factor. Everything here is the L2 construct: CloudFormation applies `EnabledMfas`
+ * with SetUserPoolMfaConfig after the pool exists, so no custom resource is needed. The one L1
+ * override is the wording of the sign-in code email, which the L2 construct has no property for.
+ */
+export class Auth extends Construct {
+  readonly userPool: cognito.UserPool;
+  readonly client: cognito.UserPoolClient;
+
+  constructor(scope: Construct, id: string, props: AuthProps) {
+    super(scope, id);
+    const stack = Stack.of(this);
+
+    // --- user pool ----------------------------------------------------------------------------
+    this.userPool = new cognito.UserPool(this, 'UserPool', {
+      signInAliases: { email: true },
+      signInCaseSensitive: false,
+      selfSignUpEnabled: false, // AllowAdminCreateUserOnly: accounts are created by the api Lambda alone
+      autoVerify: { email: true },
+      keepOriginal: { email: true },
+      standardAttributes: {
+        email: { required: true, mutable: true },
+        givenName: { required: false, mutable: true },
+        familyName: { required: false, mutable: true },
+      },
+      customAttributes: {
+        birth_surname: new cognito.StringAttribute({ minLen: 0, maxLen: 100, mutable: true }),
+        // Who the user is in the tree, when an administrator creates the user directly in the pool
+        // (the console, or scripts/create-account.ts) and says so: the id of a person. The site's
+        // app client can neither read nor write it (see the client below), so only someone with
+        // administrative access to the pool sets it; the api reads it with AdminGetUser.
+        person_id: new cognito.StringAttribute({ minLen: 0, maxLen: 80, mutable: true }),
+      },
+      passwordPolicy: {
+        minLength: 10,
+        requireLowercase: true,
+        requireUppercase: true,
+        requireDigits: true,
+        requireSymbols: false,
+        // how long the registration code (the temporary password of AdminCreateUser) works
+        tempPasswordValidity: Duration.days(1),
+      },
+      // Email first, phone second. "Email only" cannot be combined with emailed sign-in codes:
+      // Cognito never sends the password-reset code and the sign-in code to the same mailbox, so a
+      // member who signs in with emailed codes has no self-service password reset (nobody has a
+      // phone number here) and asks an admin to reset their two-factor sign-in instead.
+      accountRecovery: cognito.AccountRecovery.EMAIL_AND_PHONE_WITHOUT_MFA,
+      // The email a new member gets when the api registers them. Cognito requires both
+      // placeholders in the body: {username} is their email address, {####} the temporary password.
+      // It is sent both when someone registers with an invite (the code is typed on the page where
+      // they registered) and when an administrator creates a user directly in the pool (the code is
+      // the temporary password of the first sign-in).
+      userInvitation: {
+        emailSubject: `Your code for ${props.siteTitle}`.slice(0, 140),
+        emailBody: 'Your code for {username} is {####}. If you have just registered, enter it on the page where you registered. If an administrator made the account for you, sign in with it as your password and choose your own. It works for one day.',
+      },
+      // The code template: password reset and the verification of a changed email address.
+      userVerification: {
+        emailSubject: 'Confirm your email',
+        emailBody: 'Your confirmation code is {####}',
+        emailStyle: cognito.VerificationEmailStyle.CODE,
+      },
+      mfa: cognito.Mfa.REQUIRED,
+      mfaSecondFactor: { sms: false, otp: true, email: props.sesEmail !== undefined },
+      email: props.sesEmail
+        ? cognito.UserPoolEmail.withSES({
+            fromEmail: props.sesEmail.fromAddress,
+            fromName: props.siteTitle,
+            sesVerifiedDomain: props.sesEmail.domain,
+            sesRegion: stack.region,
+          })
+        : undefined,
+      // emailed sign-in codes need Essentials (or Plus)
+      featurePlan: cognito.FeaturePlan.ESSENTIALS,
+      deletionProtection: true,
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
+
+    if (props.sesEmail) {
+      // The sign-in code email. Only valid while email is an MFA factor, hence only with SES.
+      const cfnPool = this.userPool.node.defaultChild as cognito.CfnUserPool;
+      cfnPool.emailAuthenticationSubject = `Your sign-in code for ${props.siteTitle}`.slice(0, 140);
+      cfnPool.emailAuthenticationMessage = 'Your sign-in code is {####}. It works once and only for a few minutes. If you did not just sign in, change your password.';
+    }
+
+    new cognito.UserPoolGroup(this, 'AdminsGroup', {
+      userPool: this.userPool,
+      groupName: ADMINS_GROUP,
+      description: 'Site administrators: review suggestions, manage invites and users',
+    });
+
+    this.client = this.userPool.addClient('WebClient', {
+      generateSecret: false,
+      // CDK adds ALLOW_REFRESH_TOKEN_AUTH whenever any flow is enabled; nothing else is allowed.
+      authFlows: { adminUserPassword: true, userPassword: false, userSrp: false, custom: false, user: false },
+      disableOAuth: true,
+      supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
+      enableTokenRevocation: true,
+      preventUserExistenceErrors: true,
+      idTokenValidity: Duration.hours(1),
+      accessTokenValidity: Duration.hours(1),
+      refreshTokenValidity: Duration.days(30),
+      // how long a sign-in may sit between the password and the second factor (the most Cognito
+      // allows): setting up an authenticator app for the first time takes a few minutes
+      authSessionValidity: Duration.minutes(15),
+      // What the client's own tokens may read and change: the names. Not `custom:person_id`: who an
+      // account is in the tree is never the account's to say (and it stays out of the ID token).
+      readAttributes: new cognito.ClientAttributes().withStandardAttributes({ email: true, emailVerified: true, givenName: true, familyName: true }).withCustomAttributes('birth_surname'),
+      writeAttributes: new cognito.ClientAttributes().withStandardAttributes({ email: true, givenName: true, familyName: true }).withCustomAttributes('birth_surname'),
+    });
+  }
+
+  /**
+   * What the api Lambda does to Cognito with IAM, on this pool only. (Password reset, token refresh
+   * and token revocation are unauthenticated client APIs and need no IAM.)
+   */
+  grantApiAccess(fn: iam.IGrantable): void {
+    this.userPool.grant(
+      fn,
+      // registration: create the account for an invited person (Cognito emails the registration
+      // code), then replace the temporary password with the one they chose
+      'cognito-idp:AdminCreateUser',
+      'cognito-idp:AdminSetUserPassword',
+      'cognito-idp:AdminInitiateAuth',
+      // two-factor sign-in: answer the challenge, record a member's choice of factor, and the
+      // admin's "Reset two-factor" (AssociateSoftwareToken and VerifySoftwareToken take the
+      // sign-in session, not IAM)
+      'cognito-idp:AdminRespondToAuthChallenge',
+      'cognito-idp:AdminSetUserMFAPreference',
+      'cognito-idp:AdminDeleteSoftwareToken',
+      'cognito-idp:AdminGetUser',
+      'cognito-idp:AdminUpdateUserAttributes',
+      'cognito-idp:AdminListGroupsForUser',
+      'cognito-idp:AdminAddUserToGroup',
+      'cognito-idp:AdminRemoveUserFromGroup',
+      'cognito-idp:AdminDisableUser',
+      'cognito-idp:AdminEnableUser',
+      'cognito-idp:AdminUserGlobalSignOut',
+      // withdraws a registration that lost the race for an invite, and is how an administrator
+      // removes an account for good
+      'cognito-idp:AdminDeleteUser',
+      'cognito-idp:ListUsers',
+      'cognito-idp:ListUsersInGroup',
+    );
+  }
+}

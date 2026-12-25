@@ -1,0 +1,333 @@
+/* Router, header and start-up. Static mode: load the data files and route. Api mode: check the
+   session, show the sign-in page if there is none, otherwise load the light index and route.
+
+   The gate (api mode): `GET /api/me` says whether the account's identity is settled (`user.settled`: it is
+   tied to a person and its member has answered "Is this you?" with yes). Until it is, the app asks the API
+   for nothing but `/api/auth/*`, `/api/me` and `/api/setup*`, shows nothing but the first-sign-in setup
+   (setup.ts, the one route registered `open`), and every other hash goes to `#setup`: the record is not
+   loaded, the header has no navigation and no "find a person" box. An administrator in that state also gets
+   the admin pages (`/api/admin/*` is open to them), still without the record. */
+import './ui.ts';
+import { A, FH, st, u, v, routes } from './core.ts';
+import type { RouteDef } from './core.ts';
+import { store } from './store.ts';
+import './setup-api.ts'; /* what `User` says about the setup (settled, setup, unlinked) */
+import type { StoreError, Story, User } from './types.ts';
+
+declare module './core.ts' {
+  interface State {
+    /** the record (meta, index, chapters, media) is in memory */
+    loaded?: boolean;
+  }
+
+  interface App {
+    /** true while n is still the page being shown: a view that waited for data checks it before drawing */
+    current(n: number): boolean;
+    drawHeader(): void;
+    route(): void;
+    /** fetches the record again (after it changed on the server) */
+    reloadIndex(): Promise<void>;
+    /** A session exists (the API said so, with the user): open the setup or the record. `fresh`: straight
+        from the sign-in pages, rather than a page load that found a session. */
+    signedIn(user: User, fresh?: boolean): void;
+    /** true while identity is not settled: nothing of the record may be asked for or shown */
+    gated(): boolean;
+    /** Reads the account again (`GET /api/me`) after the setup changed it, and applies the answer: the record
+        is loaded once identity is settled (without replacing the page), and dropped if it no longer is. */
+    settle(): Promise<void>;
+    /** resolves true when the page is leaving for an OAuth request that was waiting for this sign-in */
+    resumeOAuth(): Promise<boolean>;
+    signOut(): void;
+  }
+}
+
+/* The pages a signed-out person may open. signin-password, signin-code and signin-setup are the later steps of signing in (account.ts) */
+const PUBLIC = ['login', 'register', 'confirm', 'forgot', 'reset', 'signin-code', 'signin-setup', 'signin-password'] as const;
+type PublicPage = (typeof PUBLIC)[number];
+function isPublic(h: string): h is PublicPage { return PUBLIC.some((p) => p === h); }
+let seq = 0;
+A.current = (n) => n === seq;
+/* The gate. The API refuses an unsettled account everything but its own setup (403 identity_required or
+   unlinked); the app does not ask in the first place. */
+function gated(): boolean { return st.api && !!st.user && st.user.settled === false; }
+A.gated = gated;
+/* the first-sign-in setup has steps left (identity, or the later ones a member may skip) */
+function setupPending(): boolean { return st.api && !!st.user && (st.user.settled === false || (!!st.user.setup && st.user.setup !== 'done')); }
+
+/* ---------- header ---------- */
+A.drawHeader = () => {
+  /* the wordmark: the site's short name, whatever its shape (one name, two, a long title: the style sheet lets it wrap) */
+  const mark = u.el('mark'), name = u.shortName();
+  mark.innerHTML = '<span class="mark-t">' + u.esc(name) + '</span>';
+  if (name !== u.siteTitle()) mark.setAttribute('aria-label', u.siteTitle() + ', home'); else mark.removeAttribute('aria-label');
+  const signed = !st.api || !!st.user, gate = gated(), admin = !!(st.api && st.user && st.user.isAdmin);
+  document.body.classList.toggle('signed-out', !signed);
+  /* before identity is settled: no way into the record from the header (no sections, no search). An
+     administrator keeps their own menu, with the admin pages and the way back to the setup in it. */
+  document.body.classList.toggle('gated', gate);
+  document.body.classList.toggle('gated-admin', gate && admin);
+  /* the bar of sections is on the page (a bottom tab bar on a phone): the style sheet pads the page for it */
+  document.body.classList.toggle('has-nav', signed && !gate);
+  /* the member's own menu: api mode only, and for an unsettled account only an administrator's */
+  const me = u.el('me'), meBtn = u.el('me-btn');
+  me.hidden = !(st.api && st.user) || (gate && !admin);
+  if (st.user) {
+    const first = (st.user.givenName || '').trim();
+    meBtn.textContent = first || 'You';
+    meBtn.dataset.name = first || 'You';
+    meBtn.setAttribute('aria-label', first ? 'Your menu (' + first + ')' : 'Your menu');
+  }
+  u.el('nav-setup').hidden = !setupPending() || (gate && !admin);
+  me.querySelectorAll<HTMLElement>('a[data-nav]:not([data-setup])').forEach((a) => {
+    a.hidden = gate ? !('admin' in a.dataset && admin) : 'admin' in a.dataset ? !admin : false;
+  });
+  u.el('foot-lede').textContent = st.loaded ? 'Compiled for ' + u.rootsAnd() + '. Every link in this record carries its evidence grade and its sources; where the paper runs out, the record says so.' : (st.api ? 'A private family record. Relatives join by invitation.' : '');
+  u.el('foot-meta').textContent = st.loaded && st.meta.built ? 'Record last compiled ' + st.meta.built + ' · ' + st.meta.people + ' people · ' + st.meta.sources + ' sources.' : '';
+  /* the research pages are not in the navigation: the footer leads to them, with where the research stands */
+  const w = st.meta.walls;
+  u.el('foot-res').hidden = !st.loaded || gate;
+  u.el('foot-res-note').textContent = st.loaded && w && w.total ? w.total + (w.total === 1 ? ' line ends' : ' lines end') + ' at someone whose parents are not yet known; ' + (w.open === w.total ? (w.total === 1 ? 'it is' : 'all are') : w.open + (w.open === 1 ? ' is' : ' are')) + ' still open.' : '';
+};
+
+/* ---------- router (plain #name hashes only) ---------- */
+/* the page a module registered for this hash (core.ts addRoute), if any */
+function registered(hsh: string): { def: RouteDef; hit: RegExpExecArray | null } | null {
+  for (const def of routes) {
+    if (!st.api && !def.static) continue; /* the read-only build shows only the pages that say they are part of it */
+    if (typeof def.match === 'string') { if (def.match === hsh) return { def, hit: null }; continue; }
+    const hit = def.match.exec(hsh);
+    if (hit) return { def, hit };
+  }
+  return null;
+}
+/* An invite link: #register-<code> opens the registration page with the code filled in (the code is in the
+   fragment, which browsers do not send to any server). True when the hash was one: the code is kept for the page. */
+function inviteLink(hsh: string): boolean {
+  const m = /^register-([A-Za-z0-9-]{8,60})$/.exec(hsh);
+  if (!m) return false;
+  try { sessionStorage.setItem('fh-invite', m[1]); } catch (e) { }
+  return true;
+}
+function route(): void {
+  const hsh = (location.hash || '#home').slice(1), n = ++seq;
+  let nav = 'home', m: RegExpMatchArray | null;
+  v.closeLightbox();
+  const dlg = u.$<HTMLDialogElement>('dlg'); if (dlg && dlg.open) dlg.close();
+  /* the list under "Find a person" belongs to the page it was opened on */
+  const found = u.$('q-results'); if (found && !found.hidden) { found.hidden = true; u.el('q').setAttribute('aria-expanded', 'false'); }
+  if (st.api && inviteLink(hsh)) { location.replace('#register'); return; }
+  if (st.api && !st.user) {
+    if (!isPublic(hsh)) { if (hsh && hsh !== 'home' && hsh !== 'login') remember(hsh); location.replace('#login'); return; }
+    v[hsh](n); setNav(''); focusMain(); return;
+  }
+  /* pages a module registered for itself (core.ts addRoute): the api-only screens */
+  const own = registered(hsh), isAdmin = !!(st.user && st.user.isAdmin);
+  /* The gate: identity is not settled. Only the setup (the page registered `open`) and, for an administrator,
+     the admin pages (registered `admin`); every other hash goes to the setup. No view of the record runs, so
+     none of its data is asked for. An admin page is never shown to anyone else, whatever else it says. */
+  if (gated()) {
+    if (own && (own.def.admin ? isAdmin : !!own.def.open)) { own.def.view(n, own.hit); setNav(own.def.nav || ''); focusMain(); return; }
+    if (hsh !== 'setup') location.replace('#setup');
+    return;
+  }
+  if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password')) { location.replace('#home'); return; }
+  if (own) {
+    if (!own.def.open && !st.loaded) return;
+    if (!own.def.admin || isAdmin) { own.def.view(n, own.hit); setNav(own.def.nav || ''); focusMain(); return; }
+  }
+  if (!st.loaded) return;
+  if ((m = hsh.match(/^p-(.+)$/))) { v.person(m[1], n); nav = 'people'; }
+  /* Tree, Places and times, Stories and Photos are pages their own modules register (above), with the old
+     addresses (#places, #service, #visit, #gallery) as redirects */
+  else if (hsh === 'people') { v.people(); nav = 'people'; }
+  else if (hsh === 'help') { v.help(n); nav = 'help'; }
+  else if (hsh === 'help-new') { if (st.api) v.helpNew(n); else v.help(n); nav = 'help'; }
+  else if ((m = hsh.match(/^help-(.+)$/))) { v.helpAction(m[1], n); nav = 'help'; }
+  else if (hsh === 'sources') { v.sources(); nav = 'sources'; }
+  else if (hsh === 'research') { v.research(); nav = 'research'; }
+  else if (hsh === 'walls') { v.walls(n); nav = 'walls'; }
+  else if ((m = hsh.match(/^wall-(.+)$/))) { v.wall(m[1], n); nav = 'walls'; }
+  else if (st.api && isPublic(hsh)) { v[hsh](n); nav = ''; }
+  else if (st.api && hsh === 'account') { v.account(n); nav = 'account'; }
+  else if (st.api && (m = hsh.match(/^suggest(?:-(.+))?$/))) { v.suggest(m[1] || null); nav = 'suggest'; }
+  else if (st.api && hsh === 'mine') { v.mine(n); nav = 'mine'; }
+  else if (st.api && /^admin/.test(hsh) && !isAdmin) { u.problem('Admin', { message: 'The admin pages are only for administrators.' }); nav = ''; }
+  else if (/^src-\d+$/.test(hsh)) { return; }
+  else { v.home(n); nav = 'home'; }
+  setNav(nav);
+  focusMain();
+}
+A.route = route;
+/* Marks the current page where it is listed: the bar of sections, the member's menu, the footer's research
+   links. A page of the member's menu that names another entry as its own (`nav`) is marked by its address. */
+function setNav(nav: string): void {
+  const here = location.hash;
+  const all = Array.from(document.querySelectorAll<HTMLElement>('[data-nav]'));
+  all.forEach((a) => { a.removeAttribute('aria-current'); });
+  /* an entry that is not offered (the member's menu in the read-only build, the admin pages for a member) is never the current one; the menu being closed does not count */
+  const shown = (a: HTMLElement): boolean => !a.hidden && !(a.closest('#me') && u.el('me').hidden) && !(a.closest('#foot-res') && u.el('foot-res').hidden);
+  const on = all.find((a) => a.getAttribute('href') === here && !!a.closest('#me-list') && shown(a)) || all.find((a) => a.dataset.nav === nav && shown(a)) || null;
+  if (on) on.setAttribute('aria-current', 'page');
+  /* the member's button is marked while one of its pages is open */
+  const btn = u.el('me-btn'), mine = !!(on && on.closest('#me-list'));
+  btn.classList.toggle('on', mine);
+  if (mine && on) btn.setAttribute('aria-label', 'Your menu (now showing ' + (on.textContent || '') + ')');
+  else btn.setAttribute('aria-label', btn.dataset.name && btn.dataset.name !== 'You' ? 'Your menu (' + btn.dataset.name + ')' : 'Your menu');
+  closeMenu();
+}
+/* ---------- the member's own menu ---------- */
+function closeMenu(): void { const b = u.el('me-btn'), m = u.el('me-list'); if (m.hidden) return; m.hidden = true; b.setAttribute('aria-expanded', 'false'); }
+function navMenu(): void {
+  const b = u.el('me-btn'), m = u.el('me-list');
+  function items(): HTMLElement[] { return Array.from(m.querySelectorAll<HTMLElement>('a, button')).filter((a) => !a.hidden); }
+  function open(last?: boolean): void { m.hidden = false; b.setAttribute('aria-expanded', 'true'); const it = items(); if (it.length) it[last ? it.length - 1 : 0].focus(); }
+  b.addEventListener('click', () => { if (m.hidden) open(); else closeMenu(); });
+  b.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); open(e.key === 'ArrowUp'); } });
+  m.addEventListener('keydown', (e) => {
+    const it = items(), i = it.findIndex((a) => a === document.activeElement);
+    if (e.key === 'Escape') { closeMenu(); b.focus(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); it[(i + (e.key === 'ArrowDown' ? 1 : it.length - 1)) % it.length].focus(); }
+    else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); it[e.key === 'Home' ? 0 : it.length - 1].focus(); }
+  });
+  m.addEventListener('click', (e) => {
+    const a = u.hit(e, 'a, button');
+    if (!a) return;
+    closeMenu();
+    /* the entry of the page that is open already (after "Thank you" on the suggestion page, say) opens it afresh:
+       the address does not change, so nothing else would happen */
+    if (a instanceof HTMLAnchorElement && a.getAttribute('href') === location.hash) route();
+  });
+  u.el('me-out').addEventListener('click', () => { A.signOut(); });
+  /* beside the site's name on a phone the search box is narrow: its hint is one short word there, so none of it is cut off */
+  const q = u.el('q', HTMLInputElement), narrow = window.matchMedia('(max-width: 720px)');
+  const hint = (): void => { q.placeholder = narrow.matches ? 'Search' : 'Find a person'; };
+  narrow.addEventListener('change', hint); hint();
+  document.addEventListener('click', (e) => { if (!u.hit(e, '.me-menu')) closeMenu(); });
+  document.addEventListener('focusin', (e) => { if (!u.hit(e, '.me-menu')) closeMenu(); });
+}
+let first = true;
+function focusMain(): void { window.scrollTo(0, 0); if (first) { first = false; return; } u.main.focus({ preventScroll: true }); }
+function remember(h: string): void { try { sessionStorage.setItem('fh-next', h); } catch (e) { } }
+function takeNext(): string { let h = ''; try { h = sessionStorage.getItem('fh-next') || ''; sessionStorage.removeItem('fh-next'); } catch (e) { } return h; }
+
+/* ---------- loading the record ---------- */
+function byOrder(a: Story, b: Story): number { return (a.order || 0) - (b.order || 0); }
+/* never while the gate is closed: these are the first family-data requests the app makes */
+function fetchRecord(): Promise<void> {
+  if (gated()) return Promise.reject(Object.assign(new Error('Confirm who you are in the family tree first.'), { status: 403, code: 'identity_required' }));
+  return Promise.all([store.meta(), store.index(), store.stories(), store.media()]).then((r) => {
+    v.metaLoaded(r[0]); v.indexLoaded(r[1]); st.stories = (r[2] || []).slice().sort(byOrder); v.mediaLoaded(r[3] || []);
+    st.loaded = true; A.drawHeader();
+  });
+}
+function loadRecord(): Promise<void> {
+  u.loading();
+  return fetchRecord();
+}
+A.reloadIndex = () =>
+  gated() ? Promise.resolve() : Promise.all([store.meta(), store.index(), store.stories(), store.media()]).then((r) => {
+    v.metaLoaded(r[0]); v.indexLoaded(r[1]); st.stories = (r[2] || []).slice().sort(byOrder); v.mediaLoaded(r[3] || []); A.drawHeader();
+  }, () => { });
+/* An image the API no longer serves means the record was republished while this page was open (file
+   names change with their content). Fetch the record again, at most once a minute; views drawn after
+   that use the new addresses. */
+let lastRefetch = 0;
+document.addEventListener('error', (e) => {
+  const t = e.target;
+  if (!st.api || !st.loaded || !(t instanceof HTMLImageElement) || (t.getAttribute('src') || '').indexOf('/api/media/file/') !== 0) return;
+  if (Date.now() - lastRefetch < 60000) return;
+  lastRefetch = Date.now();
+  store.invalidate(); A.reloadIndex();
+}, true);
+function failLoad(e: StoreError | null | undefined): void {
+  if (e && e.code === 'signin') return;
+  u.problem('The family record could not be loaded', e, () => { start(); });
+}
+
+/* ---------- session (api mode) ---------- */
+function dropRecord(): void {
+  st.loaded = false; st.P = {}; st.KIDS = {}; st.index = []; st.meta = {}; st.stories = []; st.media = []; st.M = {}; st.pf = null; st.ROOTS = [];
+}
+function forget(): void {
+  st.user = null; dropRecord();
+  u.title('Sign in'); A.drawHeader();
+}
+store.onAuthRequired(() => {
+  const was = !!st.user, h = (location.hash || '').slice(1);
+  forget();
+  if (was) st.flash = 'Your session ended. Sign in again to carry on where you were.';
+  /* a person opening their invite link has no session yet: the link leads to the registration page, not to sign-in */
+  if (inviteLink(h)) { location.replace('#register'); return; }
+  if (h && !isPublic(h) && h !== 'home') remember(h);
+  if (location.hash === '#login') route(); else location.replace('#login');
+});
+function toSetup(): void { if (location.hash === '#setup') route(); else location.replace('#setup'); }
+A.signedIn = (user, fresh) => {
+  st.user = user;
+  /* identity not settled: the setup and nothing else. The record is not asked for. */
+  if (gated()) {
+    dropRecord(); takeNext(); A.drawHeader();
+    /* an administrator who is not settled still has the admin pages: a page load that asked for one stays there */
+    const asked = registered((location.hash || '').slice(1));
+    if (user.isAdmin && asked && asked.def.admin) route(); else toSetup();
+    return;
+  }
+  A.drawHeader();
+  loadRecord().then(() => {
+    const h = (location.hash || '').slice(1);
+    /* the later steps of the setup (details, picture, life) wait: straight after signing in they come first;
+       a page load goes to them unless it asked for a page of its own (the setup can be left and picked up again) */
+    if (setupPending() && (fresh || !h || h === 'home' || h === 'setup' || isPublic(h))) { takeNext(); toSetup(); return; }
+    const next = takeNext();
+    if (next && !isPublic(next) && location.hash !== '#' + next) location.replace('#' + next);
+    else if (isPublic(h) || !location.hash) location.replace('#home');
+    else route();
+  }, failLoad);
+};
+A.settle = () =>
+  store.me().then((user) => {
+    st.user = user;
+    if (gated()) { dropRecord(); A.drawHeader(); return; }
+    A.drawHeader();
+    if (st.loaded) return;
+    return fetchRecord();
+  });
+/* An MCP client's OAuth request may be waiting for this sign-in: GET /oauth/authorize sends a browser
+   without a session to /#login and remembers where to return. Resolves true when the page is leaving
+   for it. Tried at most once every 15 s, so the two pages can never bounce off each other. */
+A.resumeOAuth = () => {
+  let last = 0; try { last = +(sessionStorage.getItem('fh-oauth-at') || 0) || 0; } catch (e) { }
+  if (Date.now() - last < 15000) return Promise.resolve(false);
+  return store.authNext().then((next) => {
+    if (!next) return false;
+    try { sessionStorage.setItem('fh-oauth-at', String(Date.now())); } catch (e) { }
+    u.loading('Signed in. Returning to the connection request…');
+    location.assign(next);
+    return true;
+  });
+};
+A.signOut = () => {
+  store.logout().then(null, () => { }).then(() => { forget(); st.flash = 'You are signed out.'; if (location.hash === '#login') route(); else location.replace('#login'); });
+};
+
+function start(): void {
+  if (!st.api) { loadRecord().then(route, failLoad); return; }
+  u.loading('Checking your session…');
+  store.me().then((user) => {
+    /* sent to #login but the session was still good (or was refreshed): no form to fill in, so resume here */
+    /* (not before identity is settled: the OAuth pages treat such an account as signed out) */
+    if (location.hash === '#login' && user.settled !== false) return A.resumeOAuth().then((leaving) => { if (!leaving) A.signedIn(user); });
+    A.signedIn(user);
+  }, (e: StoreError | null | undefined) => {
+    if (e && e.code === 'signin') return; /* the auth handler has shown the sign-in page */
+    u.problem('The site could not be reached', e, () => { start(); });
+  });
+}
+
+/* ---------- go ---------- */
+document.title = FH.title || document.title;
+A.drawHeader();
+navMenu();
+v.findBox();
+window.addEventListener('hashchange', route);
+start();

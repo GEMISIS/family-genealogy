@@ -1,0 +1,140 @@
+/**
+ * The one entry point for every request, whatever the transport: `createApp(base).handle(req)`.
+ *
+ * Order of checks for `/api/*`:
+ *   1. CSRF rule for anything that is not a GET/HEAD (403);
+ *   2. the route must be declared; unknown paths answer 401 to anonymous callers and 404 to
+ *      signed-in ones, so the route list cannot be probed from outside;
+ *   3. unless the route is declared `public`: a valid session (401 `unauthorized` / `expired`);
+ *   4. `admin` routes: membership of the admins group (403);
+ *   5. an account whose identity is not settled (not linked to a person, or "Is this you?" not yet
+ *      answered): nothing but `GET /api/me` and `/api/setup/*` (403 `unlinked` /
+ *      `identity_required`), and for an admin the admin routes.
+ * `/mcp`, `/oauth/*` and `/.well-known/*` go to their own modules, which do their own
+ * authentication (bearer tokens, PKCE); the cookie CSRF rule does not apply to them.
+ */
+import { csrfOk } from './core/session';
+import type { AppDeps, BaseDeps } from './deps';
+import { createDeps } from './deps';
+import type { HttpReq, HttpRes } from './http';
+import { HttpError, error, json } from './http';
+import { handleMcp } from './mcp/index';
+import { handleOAuth, oauthSiteRoutes } from './oauth/index';
+import { actionRoutes } from './routes/actions';
+import { adminRoutes } from './routes/admin';
+import { authRoutes } from './routes/auth';
+import { meRoutes } from './routes/me';
+import { setupRoutes } from './routes/setup';
+import { suggestionRoutes } from './routes/suggestions';
+import { treeRoutes } from './routes/tree';
+import type { Route } from './routes/types';
+import { open } from './routes/types';
+
+const healthRoutes: Route[] = [open('GET', '/api/health', async () => json(200, { ok: true }))];
+
+// `oauthSiteRoutes`: GET /api/auth/next (where to go after signing in; set by /oauth/authorize)
+export const routes: readonly Route[] = [...healthRoutes, ...authRoutes, ...oauthSiteRoutes, ...meRoutes, ...setupRoutes, ...treeRoutes, ...suggestionRoutes, ...actionRoutes, ...adminRoutes];
+
+interface Compiled {
+  route: Route;
+  segments: string[];
+}
+
+const compiled: Compiled[] = routes.map((route) => ({ route, segments: route.path.split('/').filter(Boolean) }));
+
+/** Matches a path against the table. `params` are percent-decoded; a bad encoding matches nothing. */
+function match(method: string, path: string): { route: Route; params: Record<string, string> } | 'wrong-method' | null {
+  const parts = path.split('/').filter(Boolean);
+  let pathKnown = false;
+  for (const c of compiled) {
+    if (c.segments.length !== parts.length) continue;
+    const params: Record<string, string> = {};
+    let ok = true;
+    for (let i = 0; i < parts.length; i++) {
+      const seg = c.segments[i];
+      if (seg.startsWith(':')) {
+        try {
+          params[seg.slice(1)] = decodeURIComponent(parts[i]);
+        } catch {
+          ok = false;
+        }
+      } else if (seg !== parts[i]) ok = false;
+      if (!ok) break;
+    }
+    if (!ok) continue;
+    if (c.route.method === method) return { route: c.route, params };
+    pathKnown = true;
+  }
+  return pathKnown ? 'wrong-method' : null;
+}
+
+export interface App {
+  deps: AppDeps;
+  handle(req: HttpReq): Promise<HttpRes>;
+}
+
+export function createApp(base: BaseDeps): App {
+  const deps = createDeps(base);
+  const origins = [deps.config.siteOrigin, ...deps.config.extraOrigins];
+
+  async function api(req: HttpReq): Promise<{ res: HttpRes; route: string }> {
+    if (!csrfOk(req, origins)) return { res: error(403, 'forbidden', 'This request did not come from the site.'), route: 'csrf' };
+
+    const found = match(req.method, req.path);
+    if (found === null || found === 'wrong-method') {
+      const session = await deps.sessions.fromRequest(req);
+      if (!session.ok) return { res: error(401, session.reason === 'expired' ? 'expired' : 'unauthorized'), route: 'unknown' };
+      return { res: found === null ? error(404, 'not_found') : error(405, 'method_not_allowed'), route: 'unknown' };
+    }
+    const { route, params } = found;
+    if (route.access === 'public') return { res: await route.handler({ req, deps, params }), route: route.path };
+
+    const session = await deps.sessions.fromRequest(req);
+    if (!session.ok) return { res: error(401, session.reason === 'expired' ? 'expired' : 'unauthorized'), route: route.path };
+    if (route.access === 'admin' && !session.user.isAdmin) return { res: error(403, 'forbidden'), route: route.path };
+    // Until "Is this you?" is settled (the account has a person and its member has said yes) an
+    // account gets no family data at all: its own account and the setup routes, nothing else. An
+    // admin in that state also has the admin area (to link themselves or anyone else).
+    // An administrator who is not linked yet reviews what members sent from the admin pages, and
+    // so may open a member's picture (the route itself shows a waiting picture to its author and to administrators only).
+    const adminReview = session.user.isAdmin && route.method === 'GET' && route.path === '/api/story/pictures/:id/file';
+    if (session.user.settled === false && route.access !== 'admin' && !adminReview && !(route.path === '/api/me' && route.method === 'GET') && !route.path.startsWith('/api/setup')) {
+      const res = session.user.unlinked
+        ? error(403, 'unlinked', 'Your account is not linked to anyone in the family tree yet. Finish the first step of the setup, or ask an administrator to link it.')
+        : error(403, 'identity_required', 'Confirm who you are in the family tree first: finish the first step of the setup.');
+      return { res, route: route.path };
+    }
+    return { res: await route.handler({ req, deps, params, user: session.user }), route: route.path };
+  }
+
+  async function dispatch(req: HttpReq): Promise<{ res: HttpRes; route: string }> {
+    const p = req.path;
+    if (p === '/mcp') return { res: await handleMcp(req, deps), route: '/mcp' };
+    if (p.startsWith('/oauth/') || p.startsWith('/.well-known/')) return { res: await handleOAuth(req, deps), route: 'oauth' };
+    if (p.startsWith('/api/')) return api(req);
+    return { res: error(404, 'not_found'), route: 'unknown' };
+  }
+
+  return {
+    deps,
+    async handle(req) {
+      const started = deps.now();
+      let res: HttpRes;
+      let route = 'unknown';
+      try {
+        ({ res, route } = await dispatch(req));
+      } catch (e) {
+        if (e instanceof HttpError) {
+          res = error(e.status, e.code, e.message);
+        } else {
+          // Name only: messages from SDKs can carry identifiers.
+          deps.log('error', { method: req.method, name: e instanceof Error ? e.name : 'unknown' });
+          res = error(500, 'internal', 'Something went wrong. Please try again.');
+        }
+      }
+      // The path pattern, never the query string, body, cookies or headers.
+      deps.log('request', { method: req.method, route, status: res.status, ms: deps.now() - started });
+      return res;
+    },
+  };
+}

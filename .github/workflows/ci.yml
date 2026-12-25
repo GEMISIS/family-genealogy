@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: "true" # also puts the CDK app in offline mode (no Route 53 lookup, no AWS credentials)
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install (root tools + npm workspaces infra, services/api)
+        run: npm ci
+
+      - name: nothing private, no secrets, TypeScript only (what git would commit)
+        run: npx tsx scripts/check-public.ts
+
+      - name: typecheck (tools, scripts, web)
+        run: |
+          npx tsc --noEmit -p tsconfig.node.json
+          npx tsc --noEmit -p web
+
+      - name: tool and script tests, and a build of the sample family
+        run: |
+          npx tsx --test tools/*.test.ts scripts/*.test.ts scripts/lib/*.test.ts
+          npx tsx tools/build.ts --workspace sample
+
+      - name: web build (esbuild, web/src -> web/dist)
+        run: npx tsx web/build.ts
+
+      - name: services/api typecheck
+        run: npx tsc --noEmit -p services/api
+
+      - name: services/api tests
+        run: npm test --workspace services/api
+
+      - name: infra typecheck
+        run: npx tsc --noEmit -p infra
+
+      - name: cdk synth (offline, dummy config)
+        working-directory: infra
+        run: |
+          cp config.example.json config.json
+          npx cdk synth --no-notices --quiet
+
+      - name: cdk-nag (AwsSolutions)
+        working-directory: infra
+        run: npx cdk synth --no-notices --quiet -c nag=true

@@ -1,0 +1,450 @@
+/* The record views: Home, People, a person's page, Sources and Open questions. Every piece of data comes
+   through the store; relationships, generations and "the tree" count from the starting person (start.ts).
+   The Tree, Places and times, Stories and Photos are modules of their own (tree.ts, times.ts, stories.ts,
+   photos.ts). */
+import './ui.ts';
+import { A, st, u, v } from './core.ts';
+import { store } from './store.ts';
+import { extrasOf } from './life-api.ts';
+import { yearIn } from './year.ts';
+import { leadsSaid } from './start.ts';
+import type { PersonExtras } from './life-api.ts';
+import type { ActionBrief, Branch, CopyKind, LightPerson, Media, Meta, Person, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
+
+/** The filters of the People page, kept while the record is open so the list comes back as it was left. */
+export interface PeopleFilter {
+  q: string;
+  group: string;
+  status: string;
+  side: string;
+  order: SearchOrder;
+  /** direct ancestors only */
+  a: boolean;
+  /** with a photograph */
+  ph: boolean;
+  /** which part of the starting person's tree: '' for everyone in the record */
+  scope: '' | Relation;
+  /** born in this country (and region); placeLabel is how the Places page named it */
+  country: string;
+  region: string;
+  placeLabel: string;
+  page: number;
+}
+
+/** What the "open for research" line needs of a scope: `{ open: false }` alone says a branch is closed. */
+export type ScopeLine = Pick<ResearchScope, 'open'> & Partial<ResearchScope>;
+
+declare module './core.ts' {
+  interface State {
+    /** the People filters; another page may set some of them before sending the reader there */
+    pf?: Partial<PeopleFilter> | null;
+  }
+  interface Views {
+    /** index: everyone by id, their children, and the people at the centre of the record */
+    indexLoaded(people: LightPerson[]): void;
+    mediaLoaded(media: Media[]): void;
+    metaLoaded(meta: Meta | null | undefined): void;
+    /** wires the header search box (once) */
+    findBox(): void;
+    home(seq: number): void;
+    /** one source as a list item; withPeople is HTML added after it; noId: not a link target; rests (api mode): its
+        files box also says which family links, journeys and other records are cited to it */
+    srcItem(s: Source, withPeople?: string, noId?: boolean, rests?: boolean): string;
+    person(id: string, seq: number): void;
+    /** api mode: is this person's branch open for suggestions? (direct line, or a relative consented) */
+    researchLine(r: ScopeLine | null | undefined): string;
+    people(): void;
+    /** kinds of source, by id */
+    KIND_LABEL: Record<string, string>;
+    sources(): void;
+    research(): void;
+  }
+}
+
+const esc = u.esc, show = u.show, avatar = u.avatar, chip = u.chip, pill = u.pill, sideClass = u.sideClass, byBirth = u.byBirth;
+function P(id: string): LightPerson | undefined { return st.P[id]; }
+function known<T>(x: T | null | undefined): x is T { return x != null; }
+
+/* ---------- index: everyone by id, their children, and the roots (start.ts works out lines and Ahnentafel numbers) ---------- */
+v.indexLoaded = (people) => {
+  const Pm: Record<string, LightPerson> = {}, KIDS: Record<string, string[]> = {};
+  st.index = people;
+  people.forEach((p) => { Pm[p.id] = p; KIDS[p.id] = []; if (!p.parents) p.parents = []; if (!p.spouses) p.spouses = []; });
+  people.forEach((p) => { p.parents.forEach((id) => { if (KIDS[id]) KIDS[id].push(p.id); }); });
+  let roots = people.filter((p) => p.gen === 0).map((p) => p.id);
+  if (!roots.length) roots = people.filter((p) => p.side === 'r').map((p) => p.id);
+  st.P = Pm; st.KIDS = KIDS; st.ROOTS = roots;
+};
+v.mediaLoaded = (media) => { st.media = media; st.M = {}; media.forEach((m) => { st.M[m.id] = m; }); };
+v.metaLoaded = (meta) => { st.meta = meta || {}; st.GROUP = {}; (st.meta.branches || []).forEach((b) => { st.GROUP[b.id] = b; }); };
+/* the branch a person is filed under, when the record names one */
+function groupOf(p: { group?: string }): Branch | undefined { return p.group ? st.GROUP[p.group] : undefined; }
+
+/* ---------- header search box ---------- */
+v.findBox = () => {
+  const q = u.el('q', HTMLInputElement), box = u.el('q-results');
+  let cur = 0, hits: LightPerson[] = [], seq = 0;
+  function draw(): void {
+    const val = q.value.trim(), n = ++seq; if (!val) { box.hidden = true; q.setAttribute('aria-expanded', 'false'); return; }
+    store.search({ q: val, limit: 9, order: 'gen' }).then((r) => {
+      if (n !== seq) return;
+      hits = r.people; cur = 0;
+      box.innerHTML = hits.length ? hits.map((p, i) => '<a href="#p-' + esc(p.id) + '" class="' + sideClass(p) + (i === 0 ? ' on' : '') + '">' + avatar(p) + '<span class="chip-t"><span class="chip-n">' + esc(p.name) + '</span><span class="chip-y">' + esc([u.when(p), u.relOf(p)].filter(Boolean).join(' · ')) + '</span></span></a>').join('') + (r.total > hits.length ? '<a href="#people" class="more-link" data-more="1">See all ' + r.total + ' matches in People</a>' : '') : '<div class="none">No one by that name in the record.</div>';
+      box.hidden = false; q.setAttribute('aria-expanded', 'true');
+    }, () => { });
+  }
+  const later = u.debounce(draw, 180);
+  q.addEventListener('input', later); q.addEventListener('focus', draw);
+  q.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { box.hidden = true; q.blur(); }
+    if (e.key === 'Enter' && hits[cur]) { location.hash = 'p-' + hits[cur].id; box.hidden = true; q.value = ''; q.blur(); }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hits.length) { e.preventDefault(); cur = (cur + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length; box.querySelectorAll('a').forEach((a, i) => { a.classList.toggle('on', i === cur); }); }
+  });
+  box.addEventListener('click', (e) => { const a = e.target instanceof Element ? e.target.closest('a') : null; if (a && a.dataset.more) st.pf = Object.assign(st.pf || {}, { q: q.value.trim(), page: 0 }); box.hidden = true; q.value = ''; });
+  document.addEventListener('click', (e) => { if (!(e.target instanceof Element) || !e.target.closest('.find')) box.hidden = true; });
+};
+
+/* ---------- overview ---------- */
+/* the first year in a date or a lifespan ("c. 1850 – 1900", "d. 912"): medieval years count */
+function firstYear(p: { born?: { d?: string }; years?: string }): number { return yearIn(p.born && p.born.d) ?? yearIn(p.years) ?? 0; }
+/** The numbers on Home, counted from the starting person. */
+interface HomeNumbers {
+  /* the headline, as Tree gives it (A.ancestry): proven ancestors and their generations; leads never add to it */
+  ancestors: number;
+  generations: number;
+  /* how many more are unproven leads: said apart, and smaller */
+  leads: number;
+  /* the earliest birth year among the proven ancestors */
+  earliest: number;
+  living: number;
+  pictures: number;
+}
+function homeNumbers(startId: string): HomeNumbers {
+  const anc = A.ancestry();
+  let earliest = 0;
+  anc.proven.forEach((a) => { const q = P(a.id), y = q ? firstYear(q) : 0; if (y && (!earliest || y < earliest)) earliest = y; });
+  /* a relative: anyone the record ties to the starting person, by blood or by marriage */
+  const kin: Record<string, 1> = {};
+  let living = 0;
+  kin[startId] = 1;
+  st.index.forEach((q) => { if (q.id === startId || !A.rel(q.id)) return; kin[q.id] = 1; if (q.living) living++; });
+  const pictures = st.media.filter((m) => !m.hidden && (m.people || []).some((id) => kin[id])).length;
+  return { ancestors: anc.ancestors, generations: anc.generations, leads: anc.leads, earliest, living, pictures };
+}
+v.home = () => {
+  const p = A.start();
+  if (!p) { show('<div class="wrap"><div class="page-h"><h1>' + esc(u.shortName()) + '</h1><p>No one is at the centre of the record yet.</p></div></div>'); u.title(''); return; }
+  const own = A.startIsMe(), n = homeNumbers(p.id), first = A.firstName(p), num = (x: number): string => x.toLocaleString('en-US');
+  const whose = own ? 'your' : first + '’s';
+  const stats: [string, string][] = [];
+  if (n.ancestors) stats.push([num(n.ancestors), n.ancestors === 1 ? 'ancestor found' : 'ancestors found'], [num(n.generations), n.generations === 1 ? 'generation' : 'generations']);
+  if (n.earliest) stats.push([String(n.earliest), 'earliest ancestor, about']);
+  if (n.living) stats.push([num(n.living), n.living === 1 ? 'living relative' : 'living relatives']);
+  /* the pictures that name the starting person or a relative: fewer than Photos, which shows every picture of the record */
+  if (n.pictures) stats.push([num(n.pictures), (n.pictures === 1 ? 'picture of ' : 'pictures of ') + esc(whose) + ' family']);
+  const lede = n.ancestors
+    ? (own ? 'Everyone you come from' : 'Everyone ' + esc(first) + ' comes from') + ', as far back as the records go: ' + num(n.ancestors) + ' ' + (n.ancestors === 1 ? 'ancestor' : 'ancestors') + ' across ' + num(n.generations) + ' ' + (n.generations === 1 ? 'generation' : 'generations') +
+      ' on the evidence' + (n.earliest ? ', back to about ' + n.earliest : '') + '.'
+    : 'No ancestors are on record for ' + (own ? 'you' : esc(first)) + ' yet. Choose someone else to start from, or look through the whole family.';
+  const cards: [string, string, string][] = [
+    ['#tree', 'See the tree', (own ? 'Your' : esc(first) + '’s') + ' parents, grandparents and everyone before them.'],
+    ['#people', 'Find a person', 'Search ' + (st.meta.people ? num(Number(st.meta.people)) + ' people' : 'everyone') + ' by name or by place.'],
+    ['#times', 'Places and times', 'Where the family lived, and when.'],
+    ['#stories', 'Stories', st.stories.length ? 'The family history, told in ' + (st.stories.length === 1 ? 'one chapter' : st.stories.length + ' chapters') + '.' : 'The family history, told branch by branch.'],
+    ['#photos', 'Photos', 'Portraits, places and papers.'],
+  ];
+  show('<div class="wrap home">' + A.startSwitcher() +
+    '<section class="home-hero ' + sideClass(p) + '"><p class="eyebrow">' + esc(u.shortName()) + '</p>' +
+    '<div class="home-who"><a class="home-face" href="#p-' + esc(p.id) + '" aria-label="Open the profile of ' + esc(p.name) + '">' + avatar(p) + '</a>' +
+    '<div class="home-name"><h1>' + esc(p.name) + '</h1><p class="home-years">' + esc([u.when(p), own ? 'This is you' : ''].filter(Boolean).join(' · ')) + '</p></div></div>' +
+    '<p class="hero-lede">' + lede + (n.leads ? '<span class="home-leads">' + leadsSaid(n.leads) + ': the tree can show ' + (n.leads === 1 ? 'it' : 'them') + ', dashed.</span>' : '') + '</p>' +
+    (stats.length ? '<dl class="home-stats" aria-label="In numbers, for ' + esc(whose) + ' family">' + stats.map((x) => '<div><dt>' + x[1] + '</dt><dd>' + esc(x[0]) + '</dd></div>').join('') + '</dl>' : '') + '</section>' +
+    '<nav class="home-cards" aria-label="Where to go">' + cards.map((c) => '<a class="home-card" href="' + c[0] + '"><b>' + c[1] + '</b><span>' + c[2] + '</span></a>').join('') + '</nav></div>');
+  A.bindStartSwitcher(main());
+  u.title('');
+};
+function main(): HTMLElement { return u.main; }
+/* ---------- person (full record loaded on demand) ---------- */
+function facts(p: Person): string {
+  /* label, value, and 1 when the value is already HTML */
+  const rows: [string, string | undefined, 1?][] = [];
+  if (p.born) rows.push(['Born', [p.born.d, p.born.p].filter(Boolean).join(', ')]);
+  if (p.died) rows.push(['Died', [p.died.d, p.died.p].filter(Boolean).join(', ')]);
+  if (p.buried && (p.buried.p || p.buried.u)) rows.push(['Buried', u.safeUrl(p.buried.u) ? '<a href="' + esc(p.buried.u) + '" target="_blank" rel="noopener">' + esc(p.buried.p || 'Burial record') + '</a>' : esc(p.buried.p), 1]);
+  if (p.lived) rows.push(['Lived', p.lived]);
+  (p.spouses || []).forEach((s) => { const q = P(s.id); if (s.m && q) rows.push(['Married', '<a href="#p-' + esc(s.id) + '">' + esc(q.name) + '</a>, ' + esc(s.m), 1]); });
+  if (p.evidence) rows.push(['Evidence', p.evidence]);
+  return rows.length ? '<dl class="facts">' + rows.map((r) => '<dt>' + r[0] + '</dt><dd>' + (r[2] ? r[1] : esc(r[1])) + '</dd>').join('') + '</dl>' : '';
+}
+/* The saved copy of a source. Online, each kind that exists opens through the API ("Text", "As saved", "PDF",
+   the downloaded Internet Archive capture); a source with a link and no copy says "Link only" so the gaps show.
+   The static site is published without the archive, so it only says that a copy is kept. */
+const COPY_LABEL: Record<CopyKind, [string, string]> = { text: ['Text', 'the readable text'], file: ['As saved', 'the page as it was saved'], pdf: ['PDF', 'a PDF of the page'], wayback: ['Archived capture', 'the Internet Archive’s capture, as saved'] };
+/* the order the marks are shown in */
+const COPY_KINDS: CopyKind[] = ['text', 'file', 'pdf', 'wayback'];
+function copyBits(s: Source): string {
+  const copy = st.api && Array.isArray(s.copy) ? s.copy : [], kinds = COPY_KINDS.filter((k) => copy.indexOf(k) >= 0);
+  let out = '';
+  if (kinds.length) out = '<span class="copies"><span class="copies-l">Saved copy</span>' + kinds.map((k) => '<a class="badge copy" href="' + esc(store.copyHref(s.n, k)) + '" target="_blank" rel="noopener" data-copy aria-label="Saved copy of source ' + esc(s.n) + ': ' + esc(COPY_LABEL[k][1]) + '">' + COPY_LABEL[k][0] + '</a>').join('') + '</span>';
+  else if (s.kept) out = '<span class="badge kept">Copy kept</span>';
+  else if (st.api && u.safeUrl(s.url)) out = '<span class="badge gap">Link only</span>';
+  return out + (u.safeUrl(s.wb) ? ' <a class="badge" href="' + esc(s.wb) + '" target="_blank" rel="noopener">Internet Archive copy</a>' : '');
+}
+/* how far the check of a source went: [class, words] */
+const CHECKED: Record<string, [string, string]> = { opened: ['opened', 'Read in full'], snippet: ['', 'Search excerpt'], unreachable: ['', 'Link not reachable'], 'offline-citation': ['', 'Print citation'], earlier: ['', 'From the first tree'] };
+/* noId: the same source may be listed several times on one page (service entries): only a profile's own list is a link target */
+function srcItem(s: Source, withPeople?: string, noId?: boolean, rests?: boolean): string {
+  const badge: [string, string | undefined] = (s.checked && CHECKED[s.checked]) || ['', s.checked];
+  const url = u.safeUrl(s.url);
+  return '<li' + (noId ? '' : ' id="src-' + esc(s.n) + '"') + '><span class="n">' + esc(s.n) + '</span><div><span class="t">' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(s.title) + '</a>' : esc(s.title)) + '</span>' + (badge[1] ? '<span class="badge ' + badge[0] + '">' + esc(badge[1]) + '</span>' : '') + (s.dead ? '<span class="badge">Link has since gone</span>' : '') + copyBits(s) +
+    (s.quote ? '<q>' + esc(s.quote) + '</q>' : '') + (s.says ? '<span class="s">' + esc(s.says) + '</span>' : '') + (withPeople || '') + (!noId && filesOn() ? v.filesBox([s.n], 'of source ' + s.n, false, rests) : '') + '</div></li>';
+}
+v.srcItem = srcItem;
+/* api mode, with life.ts loaded: a profile's life over time and the sources of its family links, and the files
+   of a source under it (asked for when they are opened). The static site has none of the three. */
+function lifeOn(): boolean { return st.api && typeof v.life === 'function' && typeof v.linkEvidence === 'function'; }
+function filesOn(): boolean { return st.api && typeof v.filesBox === 'function'; }
+/* a source number on a profile goes to that source in the profile's own list (the life view's and the family
+   links' numbers arrive after the page is drawn, so the list is not wired link by link) */
+u.main.addEventListener('click', (e) => {
+  const a = e.target instanceof Element ? e.target.closest('a.cite[data-src]') : null;
+  if (!(a instanceof HTMLAnchorElement)) return;
+  e.preventDefault();
+  const t = u.$('src-' + a.dataset.src);
+  if (t) { t.scrollIntoView({ block: 'center', behavior: u.reduced() ? 'auto' : 'smooth' }); t.style.background = 'var(--acorn-wash)'; setTimeout(() => { t.style.background = ''; }, 1600); }
+});
+/* A saved copy opens as a plain link in a new tab, which only works while the hour-long session cookie is
+   good. After a long read, renew the session first and then open the copy in the tab the click opened. */
+u.main.addEventListener('click', (e) => {
+  const a = e.target instanceof Element ? e.target.closest('a[data-copy]') : null;
+  if (!(a instanceof HTMLAnchorElement) || !st.api || store.idle() < 45 * 60 * 1000) return;
+  e.preventDefault();
+  const w = window.open('', '_blank');
+  if (w) w.opener = null;
+  store.me().then(() => { if (w) w.location.replace(a.href); else location.assign(a.href); }, () => { if (w) w.close(); });
+});
+/* an older answer carried the scope on the person itself */
+function isScope(x: unknown): x is ResearchScope { return typeof x === 'object' && x !== null && 'open' in x && typeof x.open === 'boolean'; }
+v.person = (id, seq) => {
+  const lp = P(id);
+  u.loading(lp ? 'Opening the record for ' + lp.name + '…' : 'Opening the record…');
+  /* the names, rival values and other ties come with the answer in api mode (records.ts shows them) */
+  store.person(id).then((r) => { if (A.current(seq)) renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null); },
+    (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'Not in the record' : 'This profile could not be opened', e, e.status === 404 ? null : () => { A.route(); }); });
+};
+/* api mode: is this person's branch open for suggestions? (direct line, or a relative consented) */
+v.researchLine = (r) => {
+  if (!r) return '';
+  if (r.open) return '<p class="research open"><b>Open for research</b>' + (r.reason === 'consented' && r.via ? ' — opened by <a href="#p-' + esc(r.via.personId) + '">' + esc(r.via.name || r.via.personId) + '</a>' : r.reason === 'direct-line' ? ' — a direct line of the family' : '') + '</p>';
+  return '<p class="research closed"><b>Closed:</b> no one in this branch has approved research yet. A relative in this branch who has an account (an administrator invites them) can switch on research consent on their account page.</p>';
+};
+/* a step-parent, or a parent's other husband or wife, as the profile lists them */
+interface StepLine {
+  q: LightPerson;
+  kind: string | undefined;
+  sub: string;
+}
+function renderPerson(p: Person, srcs: Source[], media: Media[], research: ResearchScope | null, service: ServiceEntry[], visit: VisitEntry[], actions: ActionBrief[], wall: PersonWall | null, shown: number, extras: PersonExtras | null): void {
+  const S: Record<number, Source> = {}; srcs.forEach((s) => { S[s.n] = s; });
+  function cites(arr?: number[]): string { return (arr || []).filter((n) => S[n]).map((n) => '<a class="cite" href="#src-' + esc(n) + '" data-src="' + esc(n) + '" aria-label="Source ' + esc(n) + '">' + esc(n) + '</a>').join(''); }
+  const parents = (p.parents || []).map(P).filter(known), kids = (st.KIDS[p.id] || []).map(P).filter(known).sort(byBirth);
+  /* brothers and sisters split three ways: same two parents, one parent in common (half), or a step-parent's child (step) */
+  const sibSeen: Record<string, 1> = {}, sibs: LightPerson[] = [], halfSibs: LightPerson[] = [], stepSibs: LightPerson[] = [], mine = p.parents || [];
+  mine.forEach((pid) => { (st.KIDS[pid] || []).forEach((k) => {
+    if (k === p.id || sibSeen[k]) return; sibSeen[k] = 1; const q = P(k); if (!q) return;
+    const theirs = q.parents || [], shared = mine.filter((x) => theirs.indexOf(x) >= 0).length;
+    (shared < Math.max(mine.length, theirs.length) && mine.length === 2 && theirs.length === 2 ? halfSibs : sibs).push(q);
+  }); });
+  const stepParents: StepLine[] = [];
+  (p.steps || []).forEach((x) => { const q = P(x.id), via = x.via ? P(x.via) : undefined; if (!q || !via) return;
+    const whose = via.sex === 'F' ? 'mother' : via.sex === 'M' ? 'father' : 'parent', spouseWord = q.sex === 'F' ? 'wife' : q.sex === 'M' ? 'husband' : 'spouse';
+    stepParents.push({ q, kind: x.kind, sub: x.kind === 'step' ? (q.sex === 'F' ? 'Stepmother' : q.sex === 'M' ? 'Stepfather' : 'Step-parent') + ' · married ' + via.name.split(' ')[0] : (whose.charAt(0).toUpperCase() + whose.slice(1)) + '’s ' + (x.kind === 'earlier' ? 'earlier ' : 'other ') + spouseWord }); });
+  stepParents.forEach((sp) => { if (sp.kind === 'earlier') return; (st.KIDS[sp.q.id] || []).forEach((k) => { const q = P(k); if (!q || k === p.id || sibSeen[k]) return; sibSeen[k] = 1; stepSibs.push(q); }); });
+  const stepKids: LightPerson[] = [], kidSeen: Record<string, 1> = {}; (st.KIDS[p.id] || []).forEach((k) => { kidSeen[k] = 1; });
+  (p.spouses || []).forEach((sx) => { (st.KIDS[sx.id] || []).forEach((k) => { const q = P(k); if (!q || kidSeen[k]) return; kidSeen[k] = 1; const mark = (q.steps || []).filter((y) => y.id === p.id)[0]; if (!mark || mark.kind !== 'earlier') stepKids.push(q); }); });
+  [sibs, halfSibs, stepSibs, stepKids].forEach((a) => { a.sort(byBirth); });
+  /* from this ancestor down to the starting person */
+  const line = A.lineTo(p.id).map(P).filter(known);
+  const startP = A.start(), isStart = !!startP && startP.id === p.id;
+  /* what this person is to the starting person: "Your great-grandfather", "Tess’s great-aunt" */
+  const relWords = A.rel(p.id), relLine = isStart ? (A.startIsMe() ? 'This is you' : 'The tree starts here') : relWords ? relWords.charAt(0).toUpperCase() + relWords.slice(1) : '';
+  const ahn = (A.ancestors().find((a) => a.id === p.id) || { ahn: 0 }).ahn;
+  const portrait = media.find((m) => m.avatarFor === p.id);
+  /* "Born 1961, Millbrook" / "Born … · Died …": the same line for everyone. "Living" alone only when nothing is known of the birth. */
+  const bornText = p.born ? [p.born.d, p.born.p].filter(Boolean).join(', ') : '', diedText = p.died ? [p.died.d, p.died.p].filter(Boolean).join(', ') : '';
+  const expected = /^expected\b/i.test(bornText || p.years || '');
+  const lifeWords = u.whenWords(p);
+  const dates = [bornText ? (expected ? bornText : 'Born ' + bornText) : (p.living ? lifeWords.charAt(0).toUpperCase() + lifeWords.slice(1) : ''), p.died && diedText ? 'Died ' + diedText : ''].filter(Boolean).join(' · ') || p.years;
+  const cited = (p.src || []).map((n) => S[n]).filter(known);
+  srcs.forEach((s) => { if (cited.indexOf(s) < 0) cited.push(s); });
+  /* link: the list is one side of a family link (life.ts writes the sources cited for each link under its chip) */
+  const withLinks = lifeOn();
+  const fam = (label: string, list: PersonLine[], ghost?: string, link?: 'parent' | 'child' | 'partner'): string => (list.length || ghost ? '<p class="fam-label">' + label + '</p>' + list.map((q) => (link && withLinks ? '<div class="fam-link" data-link="' + link + '" data-id="' + esc(q.id) + '">' + chip(q) + '<div class="fam-ev"></div></div>' : chip(q))).join('') + (ghost || '') : '');
+  const more = (which: 'parents' | 'children'): string => (withLinks ? '<div class="fam-more" data-more="' + which + '" hidden></div>' : '');
+  /* the record's own timeline: all there is on the static site, and what stands when the life cannot be read */
+  const timeline = p.timeline ? '<h2 class="h3">Timeline</h2><ol class="timeline">' + p.timeline.map((t) => '<li><span class="when">' + esc(t.d) + '</span><span class="what">' + esc(t.t) + cites(t.s) + '</span></li>').join('') + '</ol>' : '';
+  /* the person's journeys as a short list (journey.ts, both modes). Online the life over time lists each journey
+     itself, so the short list stands only on the static site, and online in place of a life that cannot be read:
+     never both. */
+  const journeys = typeof v.journeysOf === 'function' ? v.journeysOf(p.id) : '';
+  const records = st.api && !!extras && typeof v.personRecords === 'function';
+  const ghostPar = parents.length < 2 && p.status !== 'rejected' ? '<span class="chip ghost">' + (parents.length ? (parents[0].sex === 'F' ? 'Father' : 'Mother') + ' not yet found' : 'Parents not yet found') + '</span>' : '';
+  const leads = (p.leadParents || []).map(P).filter(known);
+  const listed = P(p.id), photo = p.photo || (listed ? listed.photo : undefined);
+  const who = Object.assign({}, p, { photo });
+  const group = groupOf(p);
+  /* provided by the photos module, by augmentation, when it is part of the bundle */
+  const drawPictures: unknown = Reflect.get(v, 'personPictures'), pictures = typeof drawPictures === 'function';
+  show('<div class="wrap"><article class="person ' + sideClass(p) + '">' +
+    '<header class="p-head">' + (portrait ? '<button type="button" class="avatar-btn" aria-label="Enlarge the portrait of ' + esc(p.name) + '">' + avatar(who, 'zoom') + '</button>' : avatar(who)) + '<div class="p-meta"><div class="p-tags">' + (relLine ? '<span class="rel">' + esc(relLine) + '</span>' : '') + '</div>' +
+    '<h1>' + esc(p.name) + '</h1><p class="p-dates">' + esc(dates) + '</p>' + (p.aka && p.aka.length ? '<p class="p-aka">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
+    '<div class="p-tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (group ? '<span class="ahn">' + esc(group.label) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated from a suggestion</span>' : '') +
+    '</div>' + (ahn > 1 ? '<p class="note ahn-note" id="p-ahn-note" hidden>An Ahnentafel number says where an ancestor stands, counted from ' + (A.startIsMe() ? 'you' : esc(startP ? A.firstName(startP) : 'the starting person')) + ' as № 1: a person’s father has twice their number, and their mother twice their number plus one.</p>' : '') + '<div class="p-acts">' + (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '<button type="button" class="btn" id="p-start">Start the tree from here</button>') +
+    (st.api && (!research || research.open) ? '<a class="btn quiet" href="#suggest-' + esc(p.id) + '">Suggest a change</a>' : '') + '</div>' +
+    (st.api ? v.researchLine(research) : '') + '</div></header>' +
+    '<div class="p-main">' + (p.summary ? '<p class="p-summary">' + esc(p.summary) + '</p>' : '') +
+    (p.bio ? '<div class="prose">' + p.bio.map((x) => '<p>' + x + '</p>').join('') + '</div>' : '<p class="note">No narrative has been written for this person yet.</p>') +
+    /* the stories this person is in (stories.ts), right under their own: both modes */
+    (typeof v.storiesOf === 'function' ? v.storiesOf(p.id) : '') +
+    (facts(p) ? '<section><h2 class="h3">The record</h2>' + facts(p) + '</section>' : '') +
+    (p.wall ? '<div class="wallbox"><b>Where the paper runs out</b><span>' + p.wall + '</span></div>' : '') +
+    (wall && v.wallBlock ? v.wallBlock(wall, actions) : actions.length && v.actionsBlock ? v.actionsBlock(actions) : '') +
+    (service.length && v.serviceBlock ? v.serviceBlock(service, cites) : '') +
+    (withLinks ? '<section class="life" id="p-life"><h2 class="h3">A life over time</h2><p class="note" role="status">Reading the years…</p></section>' : (timeline ? '<section>' + timeline + '</section>' : '') + journeys) +
+    /* other names, records that disagree, ties to other people, the people a household enslaved (records.ts) */
+    (records ? '<div class="p-records" id="p-records"></div>' : '') +
+    /* the person's pictures: drawn by the photos module (`v.personPictures`) */
+    (pictures ? '<div id="person-pictures"></div>' : '') +
+    (visit.length && v.visitBlock ? v.visitBlock(visit) : '') +
+    (cited.length ? '<section><h2 class="h3">Sources (' + cited.length + ')</h2><ol class="srclist">' + cited.map((s) => srcItem(s)).join('') + '</ol></section>' : '') +
+    (p.changes ? '<p class="changes"><b>Research note.</b> ' + esc(p.changes) + '</p>' : '') + '</div>' +
+    '<aside class="p-rail"><section class="fam"' + (withLinks ? ' id="p-fam"' : '') + '><h2 class="h3">Family</h2>' + fam('Parents', parents, ghostPar, 'parent') + fam('Possible parents, not proven', leads, undefined, 'parent') + more('parents') + (stepParents.length ? '<p class="fam-label">Step-parents and a parent’s other marriages</p>' + stepParents.map((sp) => chip(sp.q, sp.sub)).join('') : '') + fam((p.spouses || []).length > 1 ? 'Spouses' : 'Spouse', (p.spouses || []).map((s) => P(s.id)).filter(known), undefined, 'partner') + fam('Children', kids, undefined, 'child') + more('children') + fam('Stepchildren', stepKids) + fam('Brothers and sisters', sibs) + fam('Half-brothers and half-sisters', halfSibs) + fam('Step-brothers and step-sisters', stepSibs) + '</section>' +
+    (line.length > 2 ? '<section><h2 class="h3">Line of descent</h2><div class="lineage">' + line.map((q, i) => '<a href="#p-' + esc(q.id) + '" class="' + sideClass(q) + (i === 0 ? ' me' : '') + '"><span>' + esc(q.name) + '<small>' + esc(u.when(q) || u.relOf(q)) + '</small></span></a>').join('') + '</div></section>' : '') +
+    '</aside></article></div>');
+  const av = main().querySelector('.avatar-btn'); if (av && portrait) av.addEventListener('click', () => { v.lightbox(media, media.indexOf(portrait)); });
+  /* what the number means: said on a tap, not only under a mouse */
+  const ahnBtn = u.$('p-ahn'), ahnNote = u.$('p-ahn-note');
+  if (ahnBtn && ahnNote) ahnBtn.addEventListener('click', () => { ahnNote.hidden = !ahnNote.hidden; ahnBtn.setAttribute('aria-expanded', String(!ahnNote.hidden)); });
+  const from = u.$('p-start'); if (from) from.addEventListener('click', () => { A.setStart(p.id); location.hash = 'tree'; });
+  const picBox = u.$('person-pictures'); if (picBox && typeof drawPictures === 'function') drawPictures.call(v, p.id, picBox);
+  if (withLinks) {
+    v.life(u.el('p-life'), { person: p, cites, seq: shown, fallback: timeline + journeys });
+    v.linkEvidence(u.el('p-fam'), { person: p, sources: S, cites, seq: shown });
+  }
+  if (records && extras) v.personRecords(u.el('p-records'), { person: p, extras, sources: S, cites, seq: shown });
+  u.title(p.name);
+}
+
+/* ---------- people index: 100 rows a page, debounced search, server paging in api mode ---------- */
+const PAGE = 100;
+function isOrder(s: string): s is SearchOrder { return s === 'gen' || s === 'name' || s === 'born'; }
+function isRelation(s: string): s is Relation { return s === 'both' || s === 'ancestors' || s === 'descendants'; }
+v.people = () => {
+  const blank: PeopleFilter = { q: '', group: '', status: '', side: '', order: 'gen', a: false, ph: false, scope: '', country: '', region: '', placeLabel: '', page: 0 };
+  const f: PeopleFilter = st.pf = Object.assign(blank, st.pf || {});
+  const from = A.start(), own = A.startIsMe(), whose = from ? (own ? 'Your' : A.firstName(from) + '’s') : '';
+  const evidence: [string, string][] = [['confirmed', 'Confirmed'], ['probable', 'Probable'], ['lead', 'Lead only'], ['rejected', 'Rejected']], orders: [string, string][] = [['gen', 'Nearest generation first'], ['name', 'By name'], ['born', 'Oldest first']];
+  const scopes: [string, string][] = [['', 'Everyone in the record']];
+  if (from) scopes.push(['ancestors', whose + ' ancestors'], ['descendants', whose + ' descendants'], ['both', whose + ' ancestors and descendants']);
+  const narrowed = !!(f.group || f.side || f.status || f.ph || f.order !== 'gen');
+  show('<div class="wrap people"><div class="page-h"><h1>People</h1><p>Everyone in the record. Search by any name a person was known by — birth and married surnames included — or by place.</p></div>' +
+    A.startSwitcher() +
+    '<div class="pf"><div class="pf-main"><div class="pf-f pf-q"><label for="pf-q">Search</label><input id="pf-q" type="search" placeholder="A name or a place" value="' + esc(f.q) + '"></div>' +
+    '<div class="pf-f"><label for="pf-scope">Show</label><select id="pf-scope">' + scopes.map((x) => '<option value="' + x[0] + '"' + (f.scope === x[0] ? ' selected' : '') + '>' + esc(x[1]) + '</option>').join('') + '</select></div></div>' +
+    '<details class="pf-more"' + (narrowed ? ' open' : '') + '><summary>More ways to narrow the list</summary><div class="pf-grid">' +
+    '<div class="pf-f"><label for="pf-g">Family line</label><select id="pf-g"><option value="">All family lines</option>' + (st.meta.branches || []).map((b) => '<option value="' + esc(b.id) + '"' + (b.id === f.group ? ' selected' : '') + '>' + esc(b.label) + (b.count != null ? ' (' + b.count + ')' : '') + '</option>').join('') + '</select></div>' +
+    '<div class="pf-f"><label for="pf-side">Side of the family</label><select id="pf-side"><option value="">Both sides</option><option value="p"' + (f.side === 'p' ? ' selected' : '') + '>Father’s side</option><option value="m"' + (f.side === 'm' ? ' selected' : '') + '>Mother’s side</option></select></div>' +
+    '<div class="pf-f"><label for="pf-s">How sure the record is</label><select id="pf-s"><option value="">Any</option>' + evidence.map((x) => '<option value="' + x[0] + '"' + (f.status === x[0] ? ' selected' : '') + '>' + x[1] + '</option>').join('') + '</select></div>' +
+    '<div class="pf-f"><label for="pf-o">Order</label><select id="pf-o">' + orders.map((x) => '<option value="' + x[0] + '"' + (f.order === x[0] ? ' selected' : '') + '>' + x[1] + '</option>').join('') + '</select></div>' +
+    '<label class="ck" for="pf-p"><input type="checkbox" id="pf-p"' + (f.ph ? ' checked' : '') + '> Only people with a picture</label></div></details></div>' +
+    '<p class="place-filter" id="pf-place"' + (f.country || f.a ? '' : ' hidden') + '>' + (f.country ? 'Born in <b id="pf-place-l">' + esc(f.placeLabel || [f.region, f.country].filter(Boolean).join(', ')) + '</b>' + (f.a ? ', direct ancestors only' : '') : 'Direct ancestors only') + ' <button type="button" class="btn quiet small" id="pf-place-x">' + (f.country ? 'Show people born anywhere' : 'Show everyone') + '</button></p>' +
+    '<div class="pager" id="pf-pager-top"></div><div class="pcards" id="pf-rows" aria-live="polite" aria-busy="true"></div><div class="pager" id="pf-pager"></div></div>');
+  A.bindStartSwitcher(main());
+  const $ = u.el, search = $('pf-q', HTMLInputElement);
+  let seq = 0;
+  function pager(total: number): void {
+    const first = total ? f.page * PAGE + 1 : 0, to = Math.min(total, (f.page + 1) * PAGE), last = Math.max(0, Math.ceil(total / PAGE) - 1);
+    const txt = '<p class="note">' + (total ? 'Showing ' + first + '–' + to + ' of ' + total.toLocaleString('en-US') : 'No one matches') + (st.meta.people && total !== Number(st.meta.people) ? ' · ' + Number(st.meta.people).toLocaleString('en-US') + ' people in the record' : '') + '</p>';
+    const btns = total > PAGE ? '<span class="pager-btns"><button type="button" class="btn quiet" data-page="-1"' + (f.page <= 0 ? ' disabled' : '') + '>Previous ' + PAGE + '</button><button type="button" class="btn quiet" data-page="1"' + (f.page >= last ? ' disabled' : '') + '>Next ' + PAGE + '</button></span>' : '';
+    ['pf-pager-top', 'pf-pager'].forEach((id, i) => { $(id).innerHTML = (i === 0 ? txt : '') + btns; });
+    main().querySelectorAll<HTMLElement>('[data-page]').forEach((b) => { b.addEventListener('click', () => { f.page = Math.max(0, Math.min(last, f.page + Number(b.dataset.page))); draw(); $('pf-rows').scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' }); }); });
+  }
+  /* one person: a card on a phone, a row on a wide screen. The relationship is to the starting person. */
+  function card(p: LightPerson): string {
+    const place = p.bp || (p.died && p.died.p) || '';
+    return '<a class="pcard ' + sideClass(p) + '" href="#p-' + esc(p.id) + '">' + avatar(p) + '<span class="pcard-n"><b>' + esc(p.name) + '</b><span>' + esc(u.when(p)) + '</span></span>' +
+      '<span class="pcard-r">' + esc(u.relOf(p)) + '</span><span class="pcard-p">' + esc(place) + '</span><span class="pcard-s">' + pill(p) + '</span></a>';
+  }
+  function draw(): void {
+    const n = ++seq; $('pf-rows').setAttribute('aria-busy', 'true');
+    store.search({ q: f.q, group: f.group, status: f.status, side: f.side, order: f.order, ancestorsOnly: f.a, photo: f.ph, within: f.scope && from ? from.id : null, relation: f.scope || 'both', country: f.country, region: f.region, limit: PAGE, offset: f.page * PAGE }).then((r) => {
+      const rows = u.$('pf-rows');
+      if (n !== seq || !rows) return;
+      if (!r.people.length && r.total && f.page > 0) { f.page = 0; draw(); return; }
+      pager(r.total);
+      rows.innerHTML = r.people.map(card).join('');
+      rows.setAttribute('aria-busy', 'false');
+    }, (e: StoreError) => { const rows = u.$('pf-rows'); if (n === seq && rows) { rows.innerHTML = '<p class="note">' + esc(e.message) + '</p>'; rows.setAttribute('aria-busy', 'false'); } });
+  }
+  const typed = u.debounce(() => { f.q = search.value.trim(); f.page = 0; draw(); }, 250);
+  search.addEventListener('input', typed);
+  const again = (): void => { f.page = 0; draw(); };
+  const group = $('pf-g', HTMLSelectElement), side = $('pf-side', HTMLSelectElement), status = $('pf-s', HTMLSelectElement), order = $('pf-o', HTMLSelectElement), scope = $('pf-scope', HTMLSelectElement);
+  group.addEventListener('change', () => { f.group = group.value; again(); });
+  side.addEventListener('change', () => { f.side = side.value; again(); });
+  status.addEventListener('change', () => { f.status = status.value; again(); });
+  order.addEventListener('change', () => { if (isOrder(order.value)) f.order = order.value; again(); });
+  scope.addEventListener('change', () => { f.scope = isRelation(scope.value) ? scope.value : ''; again(); });
+  $('pf-place-x').addEventListener('click', () => { f.country = f.region = f.placeLabel = ''; f.a = false; $('pf-place').hidden = true; f.page = 0; draw(); search.focus(); });
+  const withPhoto = $('pf-p', HTMLInputElement);
+  withPhoto.addEventListener('change', () => { f.ph = withPhoto.checked; f.page = 0; draw(); });
+  draw(); u.title('People');
+};
+
+/* ---------- sources (100 at a time) ---------- */
+const KIND_LABEL: Record<string, string> = { vital: 'Birth, marriage and death records', census: 'Census', probate: 'Wills and estates', land: 'Land', court: 'Court', church: 'Church registers', military: 'Military', immigration: 'Immigration', obituary: 'Obituaries', newspaper: 'Newspapers', headstone: 'Graves', book: 'Books and journals', 'county-history': 'Local histories', 'compiled-tree': 'Compiled trees', 'archive-index': 'Archive indexes', museum: 'Museums', yearbook: 'Yearbooks', other: 'Other' };
+v.KIND_LABEL = KIND_LABEL;
+v.sources = () => {
+  show('<div class="wrap"><div class="page-h"><h1>Sources</h1><p>' + esc(st.meta.sources || '') + ' sources stand behind this record. “Read in full” means the page was opened and the claim checked against it; other marks say how far the check went.</p></div>' +
+    '<div class="filters"><label class="sr" for="sf-q">Search sources</label><input id="sf-q" type="search" placeholder="Search titles and notes"><label class="sr" for="sf-k">Kind</label><select id="sf-k"><option value="">All kinds</option>' + Object.keys(KIND_LABEL).map((k) => '<option value="' + k + '">' + esc(KIND_LABEL[k]) + '</option>').join('') + '</select><label class="ck" for="sf-o"><input type="checkbox" id="sf-o"> Read in full only</label></div><p class="note copy-sum" id="sf-copies" hidden></p><p class="note" id="sf-n" aria-live="polite"></p><ol class="srclist" id="sf-list" style="margin-top:14px;max-width:860px"></ol><p id="sf-more"></p></div>');
+  const $ = u.el, search = $('sf-q', HTMLInputElement), kind = $('sf-k', HTMLSelectElement), opened = $('sf-o', HTMLInputElement);
+  let seq = 0, offset = 0;
+  function draw(more?: boolean): void {
+    const n = ++seq; if (!more) offset = 0;
+    store.sources({ q: search.value.trim(), kind: kind.value, opened: opened.checked, limit: PAGE, offset }).then((r) => {
+      const list = u.$('sf-list');
+      if (n !== seq || !list) return;
+      /* the list names the people who cite a source; the family links, journeys and other records cited to it come
+         with the source itself (`GET /api/sources/{n}`), read when its box is opened */
+      const html = r.sources.map((s) => { const ppl = s.citedBy || []; return srcItem(s, ppl.length ? '<span class="s">Cited for ' + ppl.map((p) => '<a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a>').join(', ') + ((s.citedCount || 0) > ppl.length ? ' and ' + (s.citedCount - ppl.length) + ' others' : '') + '</span>' : '', false, true); }).join('');
+      if (more) list.insertAdjacentHTML('beforeend', html); else list.innerHTML = html;
+      offset += r.sources.length;
+      if (r.saved != null && r.linkOnly != null) {
+        /* the whole record, whatever is being searched: every cited source should have a copy kept */
+        $('sf-copies').innerHTML = '<b>' + Number(r.saved).toLocaleString('en-US') + '</b> ' + (r.saved === 1 ? 'source has' : 'sources have') + ' a saved copy · <b>' + Number(r.linkOnly).toLocaleString('en-US') + '</b> ' + (r.linkOnly === 1 ? 'is' : 'are') + ' link only' + (st.api ? '. A saved copy opens from the marks beside each source; web pages come as a download or as plain text.' : '. The saved copies are kept in the family archive and open from the online version of this record.');
+        $('sf-copies').hidden = false;
+      }
+      $('sf-n').textContent = r.total + ' source' + (r.total === 1 ? '' : 's') + (r.total > offset ? ' · showing ' + offset : '');
+      $('sf-more').innerHTML = r.total > offset ? '<button type="button" class="btn quiet" id="sf-more-btn">Show the next ' + Math.min(PAGE, r.total - offset) + '</button>' : '';
+      if (r.total > offset) $('sf-more-btn').addEventListener('click', () => { draw(true); });
+    }, (e: StoreError) => { const note = u.$('sf-n'); if (n === seq && note) note.textContent = e.message; });
+  }
+  search.addEventListener('input', u.debounce(() => { draw(); }, 250));
+  kind.addEventListener('change', () => { draw(); });
+  opened.addEventListener('change', () => { draw(); });
+  draw(); u.title('Sources');
+};
+
+/* ---------- open questions ---------- */
+v.research = () => {
+  const walls = st.index.filter((p) => (p.gen || 0) > 0 && !(p.parents || []).length).sort((a, b) => (a.gen || 0) - (b.gen || 0));
+  show('<div class="wrap"><div class="page-h"><h1>Open questions</h1><p>Where each line stops, what was tested and thrown out, and which records would move things forward. ' + walls.length + ' direct ancestors have no parents on record yet.</p></div>' + (v.unknownTabs ? v.unknownTabs('research') : '') +
+    (st.meta.branches || []).map((b) => {
+      const w = walls.filter((p) => p.group === b.id);
+      return '<section class="branch side-' + esc(b.side) + '"><h2>' + esc(b.label) + '</h2>' + (b.summary ? '<p>' + esc(b.summary) + '</p>' : '') +
+        (b.open && b.open.length ? '<h3>Next records to pull</h3><ul>' + b.open.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '') +
+        (b.rejected && b.rejected.length ? '<h3>Tested and set aside</h3><ul>' + b.rejected.map((x) => '<li><b>' + esc(x.claim) + '</b> ' + esc(x.why) + '</li>').join('') + '</ul>' : '') +
+        (w.length ? '<h3>Ends of the line (' + w.length + ')</h3><div class="cast">' + w.slice(0, 60).map((p) => chip(p, [u.when(p), u.relOf(p)].filter(Boolean).join(' · '))).join('') + '</div>' : '') + '</section>';
+    }).join('') + '</div>');
+  u.title('Open questions');
+};

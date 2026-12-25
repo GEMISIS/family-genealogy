@@ -1,0 +1,162 @@
+{
+ "list": "sample",
+ "updated": "2026-01-15",
+ "walls": [
+  {
+   "person_id": "jonas-rowan",
+   "name": "Jonas Rowan",
+   "known": "A carpenter at Millbrook from 1900 until his death in 1950. Nothing found so far names his parents; a county history mentions an older Elias of the same surname.",
+   "where_when": {
+    "place": "Millbrook, Ohio",
+    "from": "1880",
+    "to": "1950",
+    "then": "Ohio, United States",
+    "now": "Millbrook, Ohio, USA",
+    "placed": true
+   },
+   "records": [
+    {
+     "record": "Federal census",
+     "covers": "1880, 1900–1950",
+     "held_by": "National archives",
+     "access": "free online",
+     "url": "https://example.org/sample/census-index",
+     "note": ""
+    },
+    {
+     "record": "County birth register",
+     "covers": "from 1867",
+     "held_by": "County record office",
+     "access": "film or archive only",
+     "url": "",
+     "note": "Not indexed before 1890."
+    }
+   ],
+   "searched": [
+    {
+     "date": "2026-01-10",
+     "where": "Census index, 1880",
+     "how": "Rowan, born 1879–1881, Ohio",
+     "url": "https://example.org/sample/census-index",
+     "result": "nothing",
+     "found": "",
+     "by": "this pass"
+    },
+    {
+     "date": "2026-01-12",
+     "where": "County history (1902)",
+     "how": "Read the township chapter",
+     "url": "https://example.org/sample/county-history",
+     "result": "found",
+     "found": "An Elias Rowan, joiner, 1850.",
+     "by": "this pass"
+    }
+   ],
+   "not_yet_searched": [
+    {
+     "record": "County birth register, 1879–1881",
+     "why": "Would name both parents.",
+     "access": "film or archive only",
+     "where": "County record office"
+    }
+   ],
+   "candidates": [
+    {
+     "name": "Elias Rowan, joiner (county history, 1850)",
+     "why": "Same surname, same township, a generation older.",
+     "grade": "lead"
+    }
+   ],
+   "verdict": "open: good prospects",
+   "verdict_why": "The birth register is unread and can be reached.",
+   "recheck": [
+    {
+     "what": "Census index: Rowan, born 1879–1881, Ohio",
+     "url": "https://example.org/sample/census-index",
+     "news_would_be": "A household with an infant Jonas."
+    }
+   ],
+   "added_this_pass": [],
+   "last_checked": "2026-01-12"
+  },
+  {
+   "person_id": "karl-voss",
+   "name": "Karl Voss",
+   "known": "Arrived in 1929 aged 17 and farmed at Dunmere. The passenger list gives only a region as his last residence.",
+   "where_when": {
+    "place": "Lower Saxony, Germany",
+    "from": "1910",
+    "to": "1929",
+    "then": "Province of Hanover, Prussia",
+    "now": "Lower Saxony, Germany",
+    "placed": true
+   },
+   "records": [
+    {
+     "record": "Emigration lists",
+     "covers": "1920–1934",
+     "held_by": "State archive",
+     "access": "subscription",
+     "url": "https://example.org/sample/church-archive",
+     "note": ""
+    }
+   ],
+   "searched": [
+    {
+     "date": "2025-03-02",
+     "where": "Passenger list, 1929",
+     "how": "Read the manifest page",
+     "url": "https://example.org/sample/passenger-list",
+     "result": "partial",
+     "found": "Last residence \"Hanover\"; no village.",
+     "by": "earlier round"
+    }
+   ],
+   "not_yet_searched": [],
+   "candidates": [],
+   "verdict": "open: needs a record that is not online",
+   "verdict_why": "The emigration lists are behind a subscription.",
+   "recheck": [
+    {
+     "what": "Emigration index: Voss, born 1910",
+     "url": "https://example.org/sample/church-archive",
+     "news_would_be": "A village of origin."
+    }
+   ],
+   "added_this_pass": [],
+   "last_checked": "2025-03-02"
+  },
+  {
+   "person_id": "nora-quill",
+   "name": "Nora Quill",
+   "known": "Known only from her obituary, which calls her a native of Vermont.",
+   "where_when": {
+    "place": "",
+    "from": "",
+    "to": "",
+    "then": "",
+    "now": "",
+    "placed": false
+   },
+   "records": [],
+   "searched": [
+    {
+     "date": "2026-01-11",
+     "where": "Town report, 1985",
+     "how": "Read the list of deaths",
+     "url": "",
+     "result": "nothing",
+     "found": "",
+     "by": "this pass"
+    }
+   ],
+   "not_yet_searched": [],
+   "candidates": [],
+   "verdict": "cannot be placed",
+   "verdict_why": "No record says where she was born.",
+   "recheck": [],
+   "added_this_pass": [],
+   "last_checked": "2026-01-11"
+  }
+ ]
+}

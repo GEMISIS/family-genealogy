@@ -1,0 +1,473 @@
+[
+ {
+  "id": "tess-rowan",
+  "name": "Tess Rowan",
+  "years": "b. 2014",
+  "rel": "",
+  "branch": "children",
+  "conf": "confirmed",
+  "parents": [
+   "owen-rowan",
+   "clara-linden"
+  ],
+  "loc": [
+   "2014, Harwell, Ohio",
+   "Harwell, Ohio",
+   ""
+  ],
+  "src": []
+ },
+ {
+  "id": "finn-rowan",
+  "name": "Finn Rowan",
+  "years": "b. 2017",
+  "rel": "",
+  "branch": "children",
+  "conf": "confirmed",
+  "parents": [
+   "owen-rowan",
+   "clara-linden"
+  ],
+  "loc": [
+   "2017, Harwell, Ohio",
+   "Harwell, Ohio",
+   ""
+  ],
+  "src": []
+ },
+ {
+  "id": "owen-rowan",
+  "name": "Owen Rowan",
+  "years": "b. 1982",
+  "rel": "Father",
+  "branch": "rowan",
+  "conf": "confirmed",
+  "parents": [
+   "hugh-rowan",
+   "mabel-sedge"
+  ],
+  "spouse": "clara-linden",
+  "loc": [
+   "1982, Millbrook, Ohio",
+   "Harwell, Ohio",
+   ""
+  ],
+  "src": []
+ },
+ {
+  "id": "clara-linden",
+  "name": "Clara Linden",
+  "years": "b. 1984",
+  "rel": "Mother",
+  "branch": "linden",
+  "conf": "confirmed",
+  "parents": [
+   "emil-linden",
+   "greta-voss"
+  ],
+  "spouse": "owen-rowan",
+  "loc": [
+   "1984, Dunmere, Wisconsin",
+   "Harwell, Ohio",
+   ""
+  ],
+  "src": []
+ },
+ {
+  "id": "hugh-rowan",
+  "name": "Hugh Rowan",
+  "years": "1948 – 2019",
+  "rel": "Grandfather",
+  "branch": "rowan",
+  "conf": "confirmed",
+  "parents": [
+   "abel-rowan",
+   "edith-thorne"
+  ],
+  "spouse": "mabel-sedge",
+  "loc": [
+   "3 May 1948, Millbrook, Ohio",
+   "Millbrook, Ohio",
+   "2019, Millbrook, Ohio"
+  ],
+  "src": [
+   1,
+   2
+  ],
+  "ev": "Birth certificate and obituary agree.",
+  "story": "Hugh kept the hardware shop on <b>Mill Street</b> for forty years."
+ },
+ {
+  "id": "mabel-sedge",
+  "name": "Mabel Sedge",
+  "years": "b. 1950",
+  "rel": "Grandmother",
+  "branch": "sedge",
+  "conf": "confirmed",
+  "parents": [
+   "silas-sedge",
+   "nora-quill"
+  ],
+  "spouse": "hugh-rowan",
+  "loc": [
+   "1950, Tarrow, Vermont",
+   "Millbrook, Ohio",
+   ""
+  ],
+  "src": [],
+  "aka": [
+   "Mabel Rowan"
+  ]
+ },
+ {
+  "id": "emil-linden",
+  "name": "Emil Linden",
+  "years": "1945 – 2010",
+  "rel": "Grandfather",
+  "branch": "linden",
+  "conf": "confirmed",
+  "parents": [
+   "otto-linden",
+   "hilde-brandt"
+  ],
+  "spouse": "greta-voss",
+  "loc": [
+   "1945, Dunmere, Wisconsin",
+   "Dunmere, Wisconsin",
+   "2010, Dunmere, Wisconsin"
+  ],
+  "src": [
+   3
+  ]
+ },
+ {
+  "id": "greta-voss",
+  "name": "Greta Voss",
+  "years": "b. 1947",
+  "rel": "Grandmother",
+  "branch": "linden",
+  "conf": "confirmed",
+  "parents": [
+   "karl-voss",
+   "anna-reuter"
+  ],
+  "spouse": "emil-linden",
+  "loc": [
+   "1947, Dunmere, Wisconsin",
+   "Dunmere, Wisconsin",
+   ""
+  ],
+  "src": [],
+  "aka": [
+   "Greta Linden"
+  ]
+ },
+ {
+  "id": "abel-rowan",
+  "name": "Abel Rowan",
+  "years": "1915 – 1955",
+  "rel": "Great-grandfather",
+  "branch": "rowan",
+  "conf": "confirmed",
+  "parents": [
+   "jonas-rowan",
+   "rosalind-hale"
+  ],
+  "spouse": "edith-thorne",
+  "loc": [
+   "12 Feb 1915, Millbrook, Ohio",
+   "Millbrook, Ohio",
+   "9 Oct 1955, Millbrook, Ohio"
+  ],
+  "src": [
+   1,
+   4
+  ],
+  "ev": "Draft card, marriage record and headstone."
+ },
+ {
+  "id": "edith-thorne",
+  "name": "Edith Thorne",
+  "years": "1918 – 2001",
+  "rel": "Great-grandmother",
+  "branch": "rowan",
+  "conf": "confirmed",
+  "parents": [],
+  "spouse": "abel-rowan",
+  "loc": [
+   "1918, Corbin, Kentucky",
+   "Millbrook, Ohio",
+   "2001, Millbrook, Ohio"
+  ],
+  "src": [],
+  "aka": [
+   "Edith Rowan",
+   "Edith Fenn"
+  ],
+  "wall": "Her parents are not named in any record found so far."
+ },
+ {
+  "id": "silas-sedge",
+  "name": "Silas Sedge",
+  "years": "1920 – 1985",
+  "rel": "Great-grandfather",
+  "branch": "sedge",
+  "conf": "confirmed",
+  "parents": [
+   "gideon-sedge",
+   "agnes-doyle"
+  ],
+  "spouse": "nora-quill",
+  "loc": [
+   "1920, Tarrow, Vermont",
+   "Tarrow, Vermont",
+   "1985, Tarrow, Vermont"
+  ],
+  "src": [
+   5
+  ]
+ },
+ {
+  "id": "nora-quill",
+  "name": "Nora Quill",
+  "years": "1924 – 2012",
+  "rel": "Great-grandmother",
+  "branch": "sedge",
+  "conf": "probable",
+  "parents": [],
+  "spouse": "silas-sedge",
+  "loc": [
+   "1924, Vermont",
+   "Tarrow, Vermont",
+   "2012, Tarrow, Vermont"
+  ],
+  "src": [],
+  "ev": "Named only in her obituary."
+ },
+ {
+  "id": "otto-linden",
+  "name": "Otto Linden",
+  "years": "1912 – 1979",
+  "rel": "Great-grandfather",
+  "branch": "linden",
+  "conf": "confirmed",
+  "parents": [
+   "tobias-linden",
+   "lotte-weiss"
+  ],
+  "spouse": "hilde-brandt",
+  "loc": [
+   "1912, Hessen, Germany",
+   "Dunmere, Wisconsin",
+   "1979, Dunmere, Wisconsin"
+  ],
+  "src": [
+   3,
+   6
+  ]
+ },
+ {
+  "id": "hilde-brandt",
+  "name": "Hilde Brandt",
+  "years": "1916 – 1998",
+  "rel": "Great-grandmother",
+  "branch": "linden",
+  "conf": "confirmed",
+  "parents": [],
+  "spouse": "otto-linden",
+  "loc": [
+   "1916, Hessen, Germany",
+   "Dunmere, Wisconsin",
+   "1998, Dunmere, Wisconsin"
+  ],
+  "src": []
+ },
+ {
+  "id": "karl-voss",
+  "name": "Karl Voss",
+  "years": "1910 – 1968",
+  "rel": "Great-grandfather",
+  "branch": "linden",
+  "conf": "confirmed",
+  "parents": [],
+  "spouse": "anna-reuter",
+  "loc": [
+   "1910, Lower Saxony, Germany",
+   "Dunmere, Wisconsin",
+   "1968, Dunmere, Wisconsin"
+  ],
+  "src": [],
+  "wall": "The passenger list gives only \"Hanover\" as his last residence."
+ },
+ {
+  "id": "anna-reuter",
+  "name": "Anna Reuter",
+  "years": "1914 – 1999",
+  "rel": "Great-grandmother",
+  "branch": "linden",
+  "conf": "probable",
+  "parents": [],
+  "spouse": "karl-voss",
+  "loc": [
+   "1914, Wisconsin",
+   "Dunmere, Wisconsin",
+   "1999, Dunmere, Wisconsin"
+  ],
+  "src": []
+ },
+ {
+  "id": "jonas-rowan",
+  "name": "Jonas Rowan",
+  "years": "1880 – 1950",
+  "rel": "2nd great-grandfather",
+  "branch": "rowan",
+  "conf": "confirmed",
+  "parents": [],
+  "spouse": "rosalind-hale",
+  "loc": [
+   "1880, Ohio",
+   "Millbrook, Ohio",
+   "1950, Millbrook, Ohio"
+  ],
+  "src": [
+   7
+  ]
+ },
+ {
+  "id": "rosalind-hale",
+  "name": "Rosalind Hale",
+  "years": "1884 – 1960",
+  "rel": "2nd great-grandmother",
+  "branch": "rowan",
+  "conf": "probable",
+  "parents": [],
+  "spouse": "jonas-rowan",
+  "loc": [
+   "1884, Ohio",
+   "Millbrook, Ohio",
+   "1960, Millbrook, Ohio"
+  ],
+  "src": []
+ },
+ {
+  "id": "gideon-sedge",
+  "name": "Gideon Sedge",
+  "years": "1890 – 1961",
+  "rel": "2nd great-grandfather",
+  "branch": "sedge",
+  "conf": "confirmed",
+  "parents": [],
+  "spouse": "agnes-doyle",
+  "loc": [
+   "1890, Tarrow, Vermont",
+   "Tarrow, Vermont",
+   "1961, Tarrow, Vermont"
+  ],
+  "src": []
+ },
+ {
+  "id": "agnes-doyle",
+  "name": "Agnes Doyle",
+  "years": "1893 – 1970",
+  "rel": "2nd great-grandmother",
+  "branch": "sedge",
+  "conf": "confirmed",
+  "parents": [],
+  "spouse": "gideon-sedge",
+  "loc": [
+   "1893, County Cork, Ireland",
+   "Tarrow, Vermont",
+   "1970, Tarrow, Vermont"
+  ],
+  "src": []
+ },
+ {
+  "id": "tobias-linden",
+  "name": "Tobias Linden",
+  "years": "1885 – 1940",
+  "rel": "2nd great-grandfather",
+  "branch": "linden",
+  "conf": "probable",
+  "parents": [],
+  "spouse": "lotte-weiss",
+  "loc": [
+   "1885, Hessen, Germany",
+   "",
+   "1940, Hessen, Germany"
+  ],
+  "src": []
+ },
+ {
+  "id": "lotte-weiss",
+  "name": "Lotte Weiss",
+  "years": "1888 – 1952",
+  "rel": "2nd great-grandmother",
+  "branch": "linden",
+  "conf": "probable",
+  "parents": [],
+  "spouse": "tobias-linden",
+  "loc": [
+   "1888, Hessen, Germany",
+   "",
+   "1952, Hessen, Germany"
+  ],
+  "src": []
+ },
+ {
+  "id": "miles-rowan",
+  "name": "Miles Rowan",
+  "years": "b. 1979",
+  "rel": "Uncle",
+  "branch": "rowan",
+  "conf": "confirmed",
+  "parents": [
+   "hugh-rowan",
+   "mabel-sedge"
+  ],
+  "loc": [
+   "1979, Millbrook, Ohio",
+   "",
+   ""
+  ],
+  "src": []
+ },
+ {
+  "id": "june-rowan",
+  "name": "June Rowan",
+  "years": "b. 1952",
+  "rel": "Great-aunt",
+  "branch": "rowan",
+  "conf": "confirmed",
+  "parents": [
+   "abel-rowan",
+   "edith-thorne"
+  ],
+  "loc": [
+   "1952, Millbrook, Ohio",
+   "Harwell, Ohio",
+   ""
+  ],
+  "src": [],
+  "aka": [
+   "June Castell"
+  ]
+ },
+ {
+  "id": "petra-linden",
+  "name": "Petra Linden",
+  "years": "b. 1949",
+  "rel": "Great-aunt",
+  "branch": "linden",
+  "conf": "confirmed",
+  "parents": [
+   "otto-linden",
+   "hilde-brandt"
+  ],
+  "loc": [
+   "1949, Dunmere, Wisconsin",
+   "",
+   ""
+  ],
+  "src": []
+ }
+]

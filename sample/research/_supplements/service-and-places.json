@@ -1,0 +1,175 @@
+{
+ "branch": "_supplements",
+ "summary": "Military service and places to see for the sample family.",
+ "sources": [
+  {
+   "key": "V1",
+   "title": "Enlistment record, 1942",
+   "url": "https://example.org/sample/enlistment-1942",
+   "kind": "military",
+   "says": "Abel Rowan, private, enlisted at the county seat.",
+   "checked": "opened"
+  },
+  {
+   "key": "V2",
+   "title": "Roster of a volunteer infantry company, 1862",
+   "url": "https://example.org/sample/roster-1862",
+   "kind": "military",
+   "says": "An Elias Rowan, private, mustered in August 1862.",
+   "checked": "snippet"
+  }
+ ],
+ "people": [],
+ "photos": [
+  {
+   "file": "photos/abel-rowan__headstone.jpg",
+   "people": [
+    "abel-rowan"
+   ],
+   "kind": "headstone",
+   "caption": "The headstone of Abel Rowan (a placeholder picture).",
+   "credit": "Sample image",
+   "rights": "public-domain",
+   "identity_confidence": "high"
+  }
+ ],
+ "service": [
+  {
+   "person_id": "abel-rowan",
+   "war": "World War II",
+   "side": "United States",
+   "branch_of_service": "U.S. Army",
+   "unit": "A quartermaster truck company",
+   "rank": "Private first class",
+   "from": "4 Mar 1942",
+   "to": "2 Nov 1945",
+   "engagements": [
+    "New Guinea, 1943–44",
+    "Luzon, 1945"
+   ],
+   "fate": "Came home in 1945.",
+   "files": [
+    "Official personnel file (unread)"
+   ],
+   "identification": "confirmed",
+   "ties": "The enlistment record gives his birth year, county and employer.",
+   "src": [
+    "V1",
+    "old:4"
+   ]
+  },
+  {
+   "person_id": "jonas-rowan",
+   "war": "World War I",
+   "side": "United States",
+   "branch_of_service": "not stated",
+   "unit": "",
+   "rank": "",
+   "from": "1918",
+   "to": "",
+   "engagements": [],
+   "fate": "",
+   "files": [
+    "Draft registration card, 1918 (unread)"
+   ],
+   "identification": "probable",
+   "ties": "A man of his name and age registered in the county; no service record seen.",
+   "src": [
+    "old:7"
+   ]
+  },
+  {
+   "person_id": "elias-rowan",
+   "war": "Civil War",
+   "side": "Union",
+   "branch_of_service": "U.S. Volunteers (infantry)",
+   "unit": "A company of Ohio infantry",
+   "rank": "Private",
+   "from": "Aug 1862",
+   "to": "1865",
+   "engagements": [],
+   "fate": "",
+   "files": [
+    "Compiled service record (unread)"
+   ],
+   "identification": "lead",
+   "ties": "Only the name matches.",
+   "src": [
+    "V2"
+   ]
+  }
+ ],
+ "service_checks": [
+  {
+   "person_id": "silas-sedge",
+   "war": "World War II",
+   "result": "No service found: farm deferment."
+  }
+ ],
+ "likeness_leads": [
+  {
+   "person_id": "jonas-rowan",
+   "description": "A group photograph of carpenters outside a workshop, about 1910, in the county historical society.",
+   "url": "https://example.org/sample/carpenters-1910",
+   "why_uncertain": "Nobody in the picture is named."
+  }
+ ],
+ "open_questions": [
+  "Order the personnel file of Abel Rowan."
+ ],
+ "places_to_see": [
+  {
+   "title": "Grave of Abel Rowan",
+   "institution": "Millbrook Town Cemetery",
+   "town": "Millbrook",
+   "region": "Ohio",
+   "country": "United States",
+   "kind": "cemetery",
+   "relates_to": [
+    "abel-rowan",
+    "edith-thorne"
+   ],
+   "relevance": "names this ancestor",
+   "what": "A flat granite marker with a service emblem, row 14.",
+   "catalogue": "Row 14, lot 3",
+   "url": "https://example.org/sample/headstone-row-14",
+   "visit_note": "Open from dawn to dusk.",
+   "image": "photos/abel-rowan__headstone.jpg"
+  },
+  {
+   "title": "The flour mill",
+   "institution": "Millbrook Historical Society",
+   "town": "Millbrook",
+   "region": "Ohio",
+   "country": "United States",
+   "kind": "building",
+   "relates_to": [
+    "abel-rowan",
+    "jonas-rowan"
+   ],
+   "relevance": "his unit / his community",
+   "what": "The mill where three generations of the family worked, now a museum.",
+   "catalogue": "",
+   "url": "https://example.org/sample/mill",
+   "visit_note": "Weekends, May to October.",
+   "image": ""
+  },
+  {
+   "title": "Emigration museum",
+   "institution": "A port museum",
+   "town": "Bremerhaven",
+   "region": "Bremen",
+   "country": "Germany",
+   "kind": "museum object",
+   "relates_to": [
+    "karl-voss"
+   ],
+   "relevance": "context only",
+   "what": "Tells the story of the emigrants of the 1920s; nothing names the family.",
+   "catalogue": "",
+   "url": "https://example.org/sample/museum",
+   "visit_note": "",
+   "image": ""
+  }
+ ]
+}

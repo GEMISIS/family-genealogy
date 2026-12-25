@@ -1,0 +1,351 @@
+/* Api mode only: the first-sign-in setup (#setup).
+
+   Driven by `GET /api/setup`, so a reload lands on the step the account is at. The first step settles who the
+   account is in the family tree, and until it is settled this is the only page there is (router.ts, "the gate"):
+   it calls nothing but `/api/setup*` and, when the answer changes the account, `GET /api/me`.
+
+     confirm   the account is tied to a person (by its invite, or by an administrator: also when one found or
+               made the person in answer to a request): "Is this you?" Yes / No, asked once; nothing is settled before
+     find      it is tied to nobody: name and birth year → at most three candidates → "This is me",
+               or "None of these" → a note for the administrators
+     waiting   that note is with the administrators (the API gives back what was sent, in any browser)
+     settled   the later steps (details, picture, life), drawn by story.ts through `v.setupSteps`
+               into the element `SETUP_STEP_BOX`; this module draws the page around them
+
+   When the last step is done or skipped the record is opened at the member's own profile. */
+import './ui.ts';
+import { A, addRoute, st, u, v } from './core.ts';
+import { SETUP_STEP_BOX, setupApi } from './setup-api.ts';
+import type { SetupCandidate, SetupIdentityRequest, SetupLaterStep, SetupPersonCard, SetupPersonRequest, SetupRequestDetails, SetupSearch, SetupStatus, SetupStepId, SetupStepStatus, SetupStepsView } from './setup-api.ts';
+import type { FormError } from './ui.ts';
+import type { StoreError } from './types.ts';
+
+declare module './core.ts' {
+  interface Views {
+    /** the first-sign-in setup */
+    setup(n: number): void;
+  }
+}
+
+const esc = u.esc, field = u.field, val = u.val;
+
+const STEP_LABEL: Record<SetupStepId, string> = { 'confirm-identity': 'Who you are', details: 'Your details', picture: 'Your picture', life: 'Your life' };
+const STATUS_WORD: Record<SetupStepStatus, string> = { done: 'Done', current: 'Now', skipped: 'Skipped', todo: 'To do' };
+const TITLE = 'Set up your account';
+
+/* story.ts provides the later steps; until it is loaded (or if it is left out of a build) the page says so */
+function isStepsView(f: unknown): f is SetupStepsView { return typeof f === 'function'; }
+function stepsView(): SetupStepsView | null { const f: unknown = Reflect.get(v, 'setupSteps'); return isStepsView(f) ? f : null; }
+function laterStep(s: SetupStatus): SetupLaterStep | null { return s.state === 'details' || s.state === 'picture' || s.state === 'life' ? s.state : null; }
+/* nothing left to do: the last step was passed, or every step is done or skipped */
+function over(s: SetupStatus): boolean { return s.settled && (s.state === 'done' || s.steps.every((x) => x.status === 'done' || x.status === 'skipped')); }
+
+/* What was typed into "Who are you?", kept while the page is open: it fills in the note for the administrators. */
+let typed: SetupSearch | null = null;
+/* a step of the setup was drawn in this visit: finishing it is then worth a word */
+let walked = false;
+
+/* what a member wrote to the administrators, as the API gives it back: the parts that were filled in */
+function sentRows(d: SetupRequestDetails | undefined): [string, string][] {
+  if (!d) return [];
+  const rows: [string, string][] = [['Your name', d.name], ['Birth surname', d.birthSurname], ['Born', d.born], ['How you are related', d.relation], ['Your parents', d.parents], ['Husband, wife or partner', d.spouse]];
+  return rows.filter((x) => !!x[1]);
+}
+
+/* ---------- the page around every step ---------- */
+function stepList(s: SetupStatus): string {
+  return '<ol class="setup-steps" aria-label="The steps of setting up">' + s.steps.map((x, i) => {
+    return '<li class="' + esc(x.status) + '"' + (x.status === 'current' ? ' aria-current="step"' : '') + '><span class="setup-n" aria-hidden="true">' + (x.status === 'done' ? '✓' : i + 1) + '</span><span class="setup-l">' + esc(STEP_LABEL[x.id] || x.id) + '</span><span class="setup-s">' + esc(STATUS_WORD[x.status] || x.status) + '</span></li>';
+  }).join('') + '</ol>';
+}
+/* who sees what a member adds, and when */
+function visibility(s: SetupStatus): string {
+  return s.selfContributions === 'publish-then-review' ? 'What you add is visible to the family at once; an administrator reviews it afterwards.' :
+    'What you add is visible to you and the administrators at once, and to the rest of the family after an administrator approves it.';
+}
+function shell(s: SetupStatus): HTMLElement {
+  const me = st.user, gate = A.gated();
+  u.show('<div class="wrap narrow setup"><div class="page-h"><h1>' + (s.settled ? 'Tell the family about yourself' : 'Welcome') + '</h1><p>' +
+    (s.settled ? 'A few short steps about you. Each one can be skipped, and you can come back to any of them later from your account page.' :
+      'Before the family record opens, one thing has to be settled: who you are in the family tree. It takes a minute.') + '</p></div>' +
+    stepList(s) +
+    (s.settled ? '<p class="setup-vis" id="setup-vis">' + esc(visibility(s)) + '</p>' : '') +
+    '<div id="setup-body"></div>' +
+    (gate ? '<div class="setup-foot">' + (me && me.isAdmin ? '<p class="note">You are an administrator: <a href="#admin">the admin pages</a> are open to you already, for example to link your own account on the Users page.</p>' : '') +
+      '<p class="note">Signed in as <b>' + esc(me ? me.email : '') + '</b>. Until this step is settled, nothing of the family record is shown.</p><button type="button" class="btn quiet small" id="setup-out">Sign out</button></div>' :
+      '<p class="note setup-later"><a href="#home">Leave the rest for later</a> and open the family record. You can pick this up again from your own menu (under your name, at the top right): “Finish setting up”.</p>') +
+    '</div>');
+  const out = u.$('setup-out'); if (out) out.addEventListener('click', () => { A.signOut(); });
+  return u.el('setup-body');
+}
+/* after an action the new step's heading takes the focus; on arrival the router has focused the page */
+function focusHead(moved: boolean): void { const h = u.main.querySelector<HTMLElement>('.setup-q'); if (moved && h) h.focus(); }
+/* `at`: the page the words are about; they go when another page is opened, or after a few seconds */
+function toast(text: string, at: string): void {
+  const old = u.$('setup-toast'); if (old) old.remove();
+  const t = document.createElement('p');
+  t.id = 'setup-toast'; t.className = 'flash setup-toast'; t.setAttribute('role', 'status'); t.textContent = text;
+  document.body.appendChild(t);
+  const gone = (): void => { t.remove(); window.removeEventListener('hashchange', left); };
+  function left(): void { if (location.hash !== at) gone(); }
+  window.addEventListener('hashchange', left);
+  setTimeout(gone, 9000);
+}
+
+/* ---------- reading the status and acting on it ---------- */
+v.setup = (n) => {
+  u.loading('One moment…');
+  u.title(TITLE);
+  read(n, false);
+};
+function read(n: number, moved: boolean): void {
+  setupApi.status().then((s) => { if (A.current(n)) apply(n, s, moved); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem(TITLE, e, () => { v.setup(n); }); });
+}
+/* `s` is the newest answer of the API. When it disagrees with what the app knows of the account (identity was
+   settled just now, or by an administrator meanwhile, or is no longer), the account is read again first: that
+   opens the record, or closes it. */
+function apply(n: number, s: SetupStatus, moved: boolean): void {
+  const me = st.user;
+  if (!me) return;
+  /* an administrator linked the account (in answer to a request, or on their Accounts page) or took the link
+     away while this page was open: what the app holds of the account is stale too */
+  const linkMoved = !s.settled && (s.identity.mode === 'confirm' ? me.unlinked === true : s.identity.mode === 'find' && me.unlinked !== true);
+  if (s.settled !== (me.settled !== false) || (s.settled && !st.loaded) || linkMoved) {
+    A.settle().then(() => { if (A.current(n)) draw(n, s, moved); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem(TITLE, e, () => { v.setup(n); }); });
+    return;
+  }
+  draw(n, s, moved);
+}
+function draw(n: number, s: SetupStatus, moved: boolean): void {
+  if (st.user && st.user.setup !== s.state) { st.user = Object.assign({}, st.user, { setup: s.state }); A.drawHeader(); }
+  if (over(s)) { finish(); return; }
+  walked = true;
+  const box = shell(s), step = laterStep(s);
+  if (s.settled && step) later(n, s, step, box);
+  else if (s.identity.mode === 'confirm' && s.identity.person) confirmStep(n, box, s.identity.person);
+  else if (s.identity.mode === 'find') findStep(n, box, s.identity.lastRequest);
+  else waitingStep(n, box, s.identity.request);
+  focusHead(moved);
+}
+/* the setup is over: the record, at the member's own page */
+function finish(): void {
+  const told = walked; walked = false; typed = null;
+  const open = (): void => {
+    const id = st.user && st.user.personId;
+    const to = id && st.P[id] ? '#p-' + id : '#home';
+    if (told) toast(to === '#home' ? 'You are all set up.' : 'You are all set up. This is your own page in the family record.', to);
+    location.replace(to);
+  };
+  /* an MCP client's connection request may have been waiting for this account to be allowed in */
+  if (told) A.resumeOAuth().then((leaving) => { if (!leaving) open(); }, open); else open();
+}
+/* an answer to an action in place: the session ending is the router's to show */
+function failed(form: ParentNode, e: StoreError, where?: string): void {
+  if (e.code === 'signin') return;
+  u.showErrors(form, [{ id: where || '', msg: e.message || 'Something went wrong. Try again.' }]);
+}
+
+/* ---------- the later steps: details, picture, life (story.ts) ---------- */
+function later(n: number, s: SetupStatus, step: SetupLaterStep, box: HTMLElement): void {
+  const view = stepsView();
+  box.innerHTML = '<div id="' + SETUP_STEP_BOX + '" aria-describedby="setup-vis"></div>';
+  if (view) { view(n, s, () => { if (A.current(n)) read(n, true); }); return; }
+  /* the module that draws these steps is not part of this build: the step can still be passed */
+  u.el(SETUP_STEP_BOX).innerHTML = '<section class="panel"><h2 class="setup-q" tabindex="-1">' + esc(STEP_LABEL[step]) + '</h2><div id="su-form">' + u.formTop() + '</div>' +
+    '<p>This step cannot be shown here at the moment. You can skip it now and add to it later from your account page.</p>' +
+    '<div class="actions"><button type="button" class="btn" id="su-skip">Skip this step</button></div></section>';
+  const btn = u.el('su-skip');
+  btn.addEventListener('click', () => {
+    u.busy(btn, true, 'One moment…');
+    setupApi.step(step, 'skip').then((next) => { if (A.current(n)) apply(n, next, true); }, (e: StoreError) => { u.busy(btn, false); failed(u.el('su-form'), e); });
+  });
+}
+
+/* ---------- identity: "Is this you?" ---------- */
+function born(c: SetupPersonCard): string { return c.birthYear ? 'born ' + c.birthYear : 'year of birth not on record'; }
+function andList(names: string[]): string { return names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]; }
+/* all that is shown of a person before identity is settled: the name, the year of birth, the parents' names */
+function personCard(c: SetupPersonCard, action?: string): string {
+  return '<div class="setup-person"><p class="setup-name">' + esc(c.name) + '</p><dl class="facts small"><dt>Born</dt><dd>' + (c.birthYear ? esc(c.birthYear) : '<span class="note">Year not on record</span>') + '</dd><dt>Parents</dt><dd>' +
+    (c.parents.length ? esc(andList(c.parents)) : '<span class="note">None on record</span>') + '</dd></dl>' + (action || '') + '</div>';
+}
+function confirmStep(n: number, box: HTMLElement, person: SetupPersonCard): void {
+  box.innerHTML = '<section class="panel" aria-labelledby="su-h"><h2 id="su-h" class="setup-q" tabindex="-1">Is this you?</h2>' +
+    '<p>An administrator has tied your account to this person in the family tree. Check that it is you: the family record opens once you have answered.</p>' +
+    '<div id="su-form">' + u.formTop() + '</div>' + personCard(person) +
+    '<div class="actions"><button type="button" class="btn" id="su-yes">Yes, this is me</button><button type="button" class="btn quiet" id="su-no">No, this is not me</button></div>' +
+    '<p class="hint" id="su-no-hint">If you answer No, the link between your account and this person is removed and an administrator is told. You are then asked who you are.</p></section>';
+  const form = u.el('su-form'), yes = u.el('su-yes'), no = u.el('su-no');
+  no.setAttribute('aria-describedby', 'su-no-hint');
+  function answer(btn: HTMLElement, confirm: boolean): void {
+    u.busy(btn, true, 'One moment…');
+    setupApi.confirm(confirm).then((s) => {
+      if (!A.current(n)) return;
+      if (confirm) { apply(n, s, true); return; }
+      /* the account is tied to nobody now: read it again before going on */
+      st.flash = 'The link has been removed and an administrator has been told.';
+      A.settle().then(() => { if (A.current(n)) apply(n, s, true); }, () => { if (A.current(n)) apply(n, s, true); });
+    }, (e: StoreError) => {
+      u.busy(btn, false);
+      /* the link is gone already (an administrator removed it meanwhile): show where the account stands now */
+      if (e.code === 'no_link') { read(n, true); return; }
+      failed(form, e);
+    });
+  }
+  yes.addEventListener('click', () => { answer(yes, true); });
+  no.addEventListener('click', () => {
+    u.ask({ title: 'This is not you?', body: '<p>The link between your account and <b>' + esc(person.name) + '</b> is removed, and an administrator is told. You cannot put it back yourself: only an administrator can link your account to this person again.</p><p>Next you are asked who you are.</p>', ok: 'No, this is not me', cancel: 'Go back', danger: true })
+      .then((sure) => { if (sure && A.current(n)) answer(no, false); });
+  });
+}
+
+/* ---------- identity: "Who are you?" ---------- */
+function attemptsLine(left: number): string {
+  return left > 0 ? 'You can search ' + (left === 1 ? 'once more' : left + ' more times') + ' today.' : 'That was the last search for today. If none of these is you, tell the administrators who you are, or try again tomorrow.';
+}
+function findStep(n: number, box: HTMLElement, last: SetupIdentityRequest | undefined): void {
+  const me = st.user, flash = st.flash; st.flash = null;
+  const mine = typed || { name: me ? (me.givenName + ' ' + me.familyName).trim() : '', birthSurname: me ? me.birthSurname : '', born: '', parentName: '' };
+  box.innerHTML = '<section class="panel" aria-labelledby="su-h"><h2 id="su-h" class="setup-q" tabindex="-1">Who are you?</h2>' +
+    (flash ? '<p class="flash" role="status">' + esc(flash) + '</p>' : '') +
+    (last && last.status === 'declined' ? '<div class="admin-note setup-declined" role="status"><p><b>An administrator declined the request you sent on ' + esc(u.date(last.created)) + '.</b></p>' +
+      (last.note ? '<p>Their note: ' + esc(last.note) + '</p>' : '<p>They left no note.</p>') +
+      '<p>You can look for yourself again below, or <button type="button" class="linkish" id="su-again">send a new request</button>.</p></div>' : '') +
+    '<p>Your account is not linked to anyone in the family tree yet. Give your name and when you were born, and we look for you in the record. You are shown at most three people, and only those who match both.</p>' +
+    '<form id="f-find" class="form" novalidate>' + u.formTop() +
+    field({ id: 'su-name', label: 'Your full name', required: true, autocomplete: 'name', value: mine.name, hint: 'A first name and a surname, as the family knows you.', attrs: ' maxlength="120"' }) +
+    '<div class="two">' + field({ id: 'su-birthname', label: 'Birth surname, if different', optional: true, autocomplete: 'off', value: mine.birthSurname, hint: 'The surname you were born with.', attrs: ' maxlength="80"' }) +
+    field({ id: 'su-born', label: 'Date of birth, or just the year', required: true, autocomplete: 'off', value: mine.born, hint: 'For example 14 March 1950, or 1950.', attrs: ' maxlength="40"' }) + '</div>' +
+    field({ id: 'su-parent', label: 'The name of one of your parents', optional: true, autocomplete: 'off', value: mine.parentName, hint: 'It helps when two people share a name.', attrs: ' maxlength="120"' }) +
+    '<div class="actions"><button class="btn" type="submit" id="su-find">Look for me</button></div></form>' +
+    '<div id="su-results" class="setup-results" aria-live="polite"></div></section>';
+  const form = u.el('f-find', HTMLFormElement), results = u.el('su-results'), go = u.el('su-find', HTMLButtonElement);
+  const again = u.$('su-again'); if (again) again.addEventListener('click', () => { keep(); requestStep(n, box, last); focusHead(true); });
+  function keep(): SetupSearch { typed = { name: val('su-name'), birthSurname: val('su-birthname'), born: val('su-born'), parentName: val('su-parent') }; return typed; }
+  /* the way on when nobody matches: a note for the administrators */
+  function noneButton(label: string): string { return '<button type="button" class="btn quiet" id="su-none">' + esc(label) + '</button>'; }
+  function wireNone(): void { const b = u.$('su-none'); if (b) b.addEventListener('click', () => { keep(); requestStep(n, box, last); focusHead(true); }); }
+  function show(list: SetupCandidate[], left: number): void {
+    results.innerHTML = (list.length ?
+      '<h3 class="h3" id="su-res-h" tabindex="-1">Is one of these you?</h3><ul class="setup-cands">' + list.map((c, i) => '<li>' + personCard(c, '<button type="button" class="btn" data-claim="' + i + '" aria-label="This is me: ' + esc(c.name) + ', ' + esc(born(c)) + '">This is me</button>') + '</li>').join('') + '</ul>' +
+      '<div class="actions">' + noneButton('None of these is me') + '</div>' :
+      '<h3 class="h3" id="su-res-h" tabindex="-1">Nobody matches</h3><p>Nobody in the record has that name and that year of birth. Check the spelling and the year, try the surname you were born with, or tell the administrators who you are: they can add you.</p>' +
+      '<div class="actions">' + noneButton('Tell the administrators who I am') + '</div>') +
+      '<p class="note" id="su-left">' + esc(attemptsLine(left)) + '</p>';
+    if (left <= 0) go.disabled = true;
+    wireNone();
+    results.querySelectorAll<HTMLButtonElement>('[data-claim]').forEach((b) => {
+      b.addEventListener('click', () => { const c = list[Number(b.dataset.claim)]; if (c) claim(c, b); });
+    });
+    u.el('su-res-h').focus();
+  }
+  /* the candidates' handles work once, right or wrong: after a refusal a new search is needed */
+  function refused(msg: string): void {
+    results.innerHTML = '<div class="form-err" role="alert" tabindex="-1" id="su-refused"><p><b>' + esc(msg) + '</b></p></div><div class="actions">' + noneButton('Tell the administrators who I am') + '</div>';
+    wireNone();
+    u.el('su-refused').focus();
+  }
+  function claim(c: SetupCandidate, btn: HTMLButtonElement): void {
+    u.ask({ title: 'Link your account to ' + c.name + '?', body: '<p>You are saying that you are <b>' + esc(c.name) + '</b>, ' + esc(born(c)) + '. The family record opens for you at once. An administrator is told, and confirms the link or undoes it if it is wrong.</p>', ok: 'Yes, this is me', cancel: 'Go back' }).then((sure) => {
+      if (!sure || !A.current(n)) return;
+      u.busy(btn, true, 'Linking…');
+      setupApi.claim(c.ref).then((s) => { if (A.current(n)) apply(n, s, true); }, (e: StoreError) => {
+        if (e.code === 'signin' || !A.current(n)) return;
+        if (e.code === 'already_linked') { read(n, true); return; }
+        refused(e.code === 'person_taken' ? 'That person is already linked to an account. If it is you, ask an administrator to put it right; if it is not, search again or tell the administrators who you are.' :
+          e.code === 'invalid_choice' ? 'That choice has run out: the people a search shows can be chosen for 15 minutes, and once. Search again.' : (e.message || 'That did not work. Search again.'));
+      });
+    });
+  }
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = keep(), errs: FormError[] = [];
+    if (f.name.split(/\s+/).filter((w) => w.length > 1).length < 2) errs.push({ id: 'su-name', msg: f.name ? 'Give your full name: a first name and a surname.' : 'Enter your full name.' });
+    if (!/\b\d{4}\b/.test(f.born)) errs.push({ id: 'su-born', msg: f.born ? 'Include the year you were born, with four digits (for example 1950).' : 'Enter your date of birth, or at least the year.' });
+    if (u.showErrors(form, errs)) return;
+    const body: SetupSearch = { name: f.name, born: f.born };
+    if (f.birthSurname) body.birthSurname = f.birthSurname;
+    if (f.parentName) body.parentName = f.parentName;
+    u.busy(go, true, 'Looking…'); results.innerHTML = '';
+    setupApi.search(body).then((r) => {
+      if (!A.current(n)) return;
+      u.busy(go, false);
+      show(r.candidates || [], Number(r.attemptsLeft) || 0);
+    }, (err: StoreError) => {
+      if (err.code === 'signin' || !A.current(n)) return;
+      u.busy(go, false);
+      if (err.code === 'already_linked') { read(n, true); return; }
+      if (err.code === 'too_many_attempts') {
+        go.disabled = true;
+        u.showErrors(form, [{ id: '', msg: 'That is enough searches for today. Tell the administrators who you are (below) and they will link your account, or try again tomorrow.' }]);
+        results.innerHTML = '<div class="actions">' + noneButton('Tell the administrators who I am') + '</div>';
+        wireNone();
+        return;
+      }
+      if (err.code === 'invalid_input') { u.showErrors(form, [{ id: /birth|year/i.test(err.message) ? 'su-born' : 'su-name', msg: err.message || 'Give your full name and the year you were born.' }]); return; }
+      failed(form, err);
+    });
+  });
+}
+
+/* ---------- identity: nobody matched, a note for the administrators ---------- */
+function requestStep(n: number, box: HTMLElement, last: SetupIdentityRequest | undefined): void {
+  const t = typed || { name: '', birthSurname: '', born: '', parentName: '' };
+  box.innerHTML = '<section class="panel" aria-labelledby="su-h"><h2 id="su-h" class="setup-q" tabindex="-1">Tell the administrators who you are</h2>' +
+    '<p>An administrator reads this and links your account to your place in the family tree, adding you to it if you are not there yet. Say enough for them to place you. Only the administrators see it.</p>' +
+    '<form id="f-req" class="form" novalidate>' + u.formTop() +
+    field({ id: 'su-r-name', label: 'Your full name', required: true, autocomplete: 'name', value: t.name, attrs: ' maxlength="120"' }) +
+    field({ id: 'su-r-relation', label: 'How you are related to the family', required: true, textarea: true, rows: 3, hint: 'For example whose child or grandchild you are, or who you are married to.', attrs: ' maxlength="1000"' }) +
+    '<div class="two">' + field({ id: 'su-r-birthname', label: 'Birth surname, if different', optional: true, autocomplete: 'off', value: t.birthSurname, attrs: ' maxlength="80"' }) +
+    field({ id: 'su-r-born', label: 'Date or year of birth', optional: true, autocomplete: 'off', value: t.born, attrs: ' maxlength="40"' }) + '</div>' +
+    field({ id: 'su-r-parents', label: 'Your parents’ names', optional: true, autocomplete: 'off', value: t.parentName, attrs: ' maxlength="300"' }) +
+    field({ id: 'su-r-spouse', label: 'Your husband’s, wife’s or partner’s name', optional: true, autocomplete: 'off', attrs: ' maxlength="200"' }) +
+    '<div class="actions"><button class="btn" type="submit" id="su-send">Send to the administrators</button><button class="btn quiet" type="button" id="su-back">Back to the search</button></div></form></section>';
+  const form = u.el('f-req', HTMLFormElement);
+  u.el('su-back').addEventListener('click', () => { findStep(n, box, last); focusHead(true); });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const body: SetupPersonRequest = { name: val('su-r-name'), relation: val('su-r-relation') }, errs: FormError[] = [];
+    if (body.name.length < 3) errs.push({ id: 'su-r-name', msg: 'Enter your full name.' });
+    else if (/[<>]/.test(body.name + val('su-r-birthname'))) errs.push({ id: 'su-r-name', msg: 'A name cannot contain < or >.' });
+    if (body.relation.length < 3) errs.push({ id: 'su-r-relation', msg: 'Say how you are related to the family: whose child you are, or who you are married to.' });
+    if (u.showErrors(form, errs)) return;
+    const more: [keyof SetupPersonRequest, string][] = [['birthSurname', val('su-r-birthname')], ['born', val('su-r-born')], ['parents', val('su-r-parents')], ['spouse', val('su-r-spouse')]];
+    more.forEach(([k, x]) => { if (x) body[k] = x; });
+    const btn = u.el('su-send'); u.busy(btn, true, 'Sending…');
+    setupApi.request(body).then((s) => {
+      if (A.current(n)) apply(n, s, true);
+    }, (err: StoreError) => {
+      if (err.code === 'signin' || !A.current(n)) return;
+      u.busy(btn, false);
+      /* a request is waiting already, or the account was linked meanwhile: show where it stands */
+      if (err.code === 'already_requested' || err.code === 'already_linked') { read(n, true); return; }
+      failed(form, err);
+    });
+  });
+}
+
+/* ---------- identity: waiting for an administrator ---------- */
+function waitingStep(n: number, box: HTMLElement, request: SetupIdentityRequest | undefined): void {
+  const sent = request ? sentRows(request.details) : [];
+  box.innerHTML = '<section class="panel" aria-labelledby="su-h">' + (request ?
+    '<h2 id="su-h" class="setup-q" tabindex="-1">Your request is with the administrators</h2>' +
+    '<p>You told us who you are on <b>' + esc(u.date(request.created)) + '</b>. An administrator will look at it and link your account to your place in the family tree. You are then shown that person and asked “Is this you?”.</p>' +
+    (sent.length ? '<details class="setup-sent"><summary>What you sent</summary><dl class="facts small answers">' + sent.map((x) => '<dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd>').join('') + '</dl></details>' : '') +
+    '<p class="note">There is nothing more to do for now, and nothing is emailed: come back and sign in again later, and this page shows the answer. Until then the family record stays closed to this account.</p>' :
+    '<h2 id="su-h" class="setup-q" tabindex="-1">An administrator needs to finish this</h2>' +
+    '<p>The link between your account and the family tree has to be put right by an administrator. Ask the person who invited you. There is nothing more you can do here for now.</p>') +
+    '<div id="su-form">' + u.formTop() + '</div>' +
+    '<div class="actions"><button type="button" class="btn quiet" id="su-check">Check again</button></div></section>';
+  const btn = u.el('su-check');
+  btn.addEventListener('click', () => {
+    u.busy(btn, true, 'Checking…');
+    setupApi.status().then((s) => {
+      if (!A.current(n)) return;
+      if (!s.settled && s.identity.mode === 'waiting') { u.busy(btn, false); u.okMsg(u.el('su-form'), 'No answer yet. An administrator still has to look at it.'); return; }
+      apply(n, s, true);
+    }, (e: StoreError) => { u.busy(btn, false); failed(u.el('su-form'), e); });
+  });
+}
+
+if (st.api) addRoute({ match: 'setup', view: v.setup, nav: 'setup', open: true });

@@ -1,0 +1,96 @@
+/**
+ * MCP protocol constants and JSON-RPC shapes.
+ *
+ * The server is "dual-era" in the words of the MCP specification (Versioning and Compatibility):
+ *  - modern: revision 2026-07-28. Stateless; every request carries its protocol version and the
+ *    client's capabilities in `params._meta`, mirrored in the `MCP-Protocol-Version`, `Mcp-Method`
+ *    and `Mcp-Name` headers; `server/discover` replaces the handshake; results carry `resultType`.
+ *  - legacy: 2025-11-25, 2025-06-18 and 2025-03-26. An `initialize` handshake, `ping`, and the
+ *    `MCP-Protocol-Version` header on later requests. Served without sessions: nothing is
+ *    remembered between requests in either era.
+ */
+
+export const MODERN_VERSIONS: readonly string[] = ['2026-07-28'];
+export const LEGACY_VERSIONS: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26'];
+export const SUPPORTED_VERSIONS: readonly string[] = [...MODERN_VERSIONS, ...LEGACY_VERSIONS];
+/** What an `initialize` asking for a version we do not have is answered with. */
+export const LATEST_LEGACY_VERSION = '2025-11-25';
+/** What a request without an `MCP-Protocol-Version` header (and without modern `_meta`) is taken to be. */
+export const ASSUMED_LEGACY_VERSION = '2025-03-26';
+/** `structuredContent` exists from this revision on. */
+const STRUCTURED_FROM = '2025-06-18';
+
+export const META_PROTOCOL_VERSION = 'io.modelcontextprotocol/protocolVersion';
+export const META_CLIENT_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities';
+export const META_SERVER_INFO = 'io.modelcontextprotocol/serverInfo';
+
+export const PARSE_ERROR = -32700;
+export const INVALID_REQUEST = -32600;
+export const METHOD_NOT_FOUND = -32601;
+export const INVALID_PARAMS = -32602;
+export const INTERNAL_ERROR = -32603;
+export const HEADER_MISMATCH = -32020;
+export const UNSUPPORTED_PROTOCOL_VERSION = -32022;
+
+/** Generic on purpose: the site title may be a family name, and this is self-reported display text. */
+export const SERVER_INFO = { name: 'family-history', title: 'Family history', version: '1.0.0' } as const;
+
+/** How long clients may reuse `tools/list` and `server/discover` answers. They only change with a deployment. */
+export const LIST_TTL_MS = 3_600_000;
+
+export type Era = 'modern' | 'legacy';
+
+export interface Negotiated {
+  era: Era;
+  version: string;
+}
+
+export function supportsStructuredContent(v: Negotiated): boolean {
+  return v.era === 'modern' || v.version >= STRUCTURED_FROM;
+}
+
+export type RequestId = string | number;
+
+export interface RpcError {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
+export function rpcResult(id: RequestId, result: Record<string, unknown>): Record<string, unknown> {
+  return { jsonrpc: '2.0', id, result };
+}
+
+/** An error response. `id` is left out when the request's id could not be read. */
+export function rpcError(id: RequestId | null, error: RpcError): Record<string, unknown> {
+  return id === null ? { jsonrpc: '2.0', error } : { jsonrpc: '2.0', id, error };
+}
+
+export const INSTRUCTIONS = [
+  'This server is a private family-history record: people, how they are related, the stories written about each branch, and the sources behind every statement. It belongs to one family and is shown to you because a signed-in family member connected you. Use it to answer their questions and to help them research; do not publish it or carry it into other conversations.',
+  '',
+  'Reading the record',
+  '- Every person has an `id` and a `url` (their profile on the family site). Give the url when you talk about someone so the family member can open the profile.',
+  '- Start with `search_people` (it matches birth and married surnames and places), then `get_person` for the full profile. `list_branches` gives an overview; `get_story` returns the written chapters.',
+  '- Sources are numbered. When you state a fact from the record, cite the source numbers that support it (`src` on a person, `s` on a timeline entry, `n` on a source), for example "born 1850 [12]".',
+  '- `status` says how firm a person or link is: `confirmed`, `probable`, `lead`, `unknown` or `rejected`. Never present a lead or a probable link as proven. Ancestors reached only through a possible parent are marked `possibleLine: true`; say so when you mention them.',
+  '- `parents` are biological (or legally recorded) parents only. Step-parents (`steps`) and adoptive parents (`adoptive`) are listed separately and are not ancestors.',
+  '- `rel` is the person\'s relationship to the children at the root of the tree (for example "2nd great-grandmother"); `gen` is the generation counted up from them.',
+  '- List tools return a limited number of items and say `truncated: true` when there is more.',
+  '',
+  'Suggesting changes',
+  '- You cannot change the record. `suggest_change` puts a suggestion, in the family member\'s name, in a queue; nothing is added until an administrator of the site approves it. Say that plainly when you submit one.',
+  '- Every suggestion needs at least one source: a title with a link or a full citation. Details must come with sources. Do not submit guesses, and do not present another online tree as proof.',
+  '- Research is only welcome where the family has allowed it: on the direct ancestral lines, and in branches a family member has opened. Call `get_research_scope` for the person before you start researching them, and `list_open_branches` to see what is open. If a branch is closed, stop and tell the family member; someone in that branch has to open it.',
+  '- For living people and children, use published obituaries, public records and what the family supplies. Never submit street addresses, phone numbers, or material from people-search or social-media sites.',
+  '',
+  'Help wanted',
+  '- `list_actions` is the family\'s list of next steps that research could not take on its own: a record behind a sign-in, a certificate to order, a relative to ask, a cemetery office to telephone. `get_action` gives the exact steps and what to bring back.',
+  '- You can carry out the kinds `free-online-retry` yourself, and `sign-in-and-read` when the family member is signed in to that site with you or gives you what the page says. Every other kind needs the person: explain the steps, draft the letter or the questions, and help write up the result afterwards. Never report something as done that was not done.',
+  '- `take_action` marks an action as taken in the family member\'s name; `report_action` sends what was found. A report is a suggestion like any other: sources are required, the research-scope rule applies, and it waits for an administrator before anything joins the record.',
+  '',
+  'Where the trail stops',
+  '- `list_walls` lists every person at the top of a line (no known parents); `get_wall` is the file kept for each: what is known, which records exist, exactly what has been searched and with what result, what has not been searched, a verdict and a re-check list. Read it before researching that person: a search logged there as "nothing" was made and found nothing.',
+  '- Re-running a wall\'s re-check items when new material may have gone online, and sending each result with `report_recheck`, is useful and expected, and "still nothing" is a good answer. Do not try to pass a login, payment or human-verification page: report it as "sign-in" or "blocked". Candidates in a wall\'s file are leads, never parents.',
+  '- `list_service` (who served in which war) and `list_places_to_see` (graves, monuments and museums to visit) read two more pages of the site. Their grades and relevance marks matter: a "lead" is not a proven soldier, and "context" is not a place that names an ancestor.',
+].join('\n');

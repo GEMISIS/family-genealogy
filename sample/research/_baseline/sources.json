@@ -1,0 +1,38 @@
+[
+ null,
+ [
+  "Millbrook Courier, obituary of a hardware merchant",
+  "Names his parents, his wife and two sons.",
+  "https://example.org/sample/courier-obituary"
+ ],
+ [
+  "County birth register, volume 12",
+  "Birth of a son to a mill hand and his wife, 3 May 1948.",
+  "https://example.org/sample/birth-register-12"
+ ],
+ [
+  "Dunmere Lutheran church book",
+  "Baptisms and burials of the Linden household.",
+  "https://example.org/sample/church-book"
+ ],
+ [
+  "Selective service registration card, 1940",
+  "Height, eye colour, employer and next of kin.",
+  "https://example.org/sample/draft-card"
+ ],
+ [
+  "Tarrow town report, 1985",
+  "Deaths in the town during the year.",
+  ""
+ ],
+ [
+  "Passenger list, 1929",
+  "A farm labourer aged 17, bound for Wisconsin.",
+  "https://example.org/sample/passenger-list"
+ ],
+ [
+  "Federal census, 1900",
+  "Household of a carpenter in Millbrook.",
+  "https://example.org/sample/census-1900"
+ ]
+]

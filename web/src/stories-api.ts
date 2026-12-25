@@ -1,0 +1,452 @@
+/* The data side of the Stories section (stories.ts): the one format every chapter is drawn from, the
+   reading of whatever a chapter arrives as, which places to visit belong to which story, and the few
+   calls the section makes. Both modes: everything here comes through `store`, which answers from
+   `data/*.json` in the read-only build.
+
+   The format is the API's (services/api/src/core/blocks.ts): a chapter's body is a list of typed blocks.
+   `GET /api/stories/{slug}` answers in it, with the minutes it takes to read and the source records it cites
+   (`refs.sources`); `GET /api/stories` lists the chapters with `minutes` and `places` (the names on their
+   maps). The read-only build's `data/stories.json` still carries the research build's older blocks
+   (`t: "h" | "p" | "q" | "fig" | "people"`), and `toBlocks` turns those into the same typed blocks the way
+   the importer does (`convertLegacyBody`), so one renderer draws both. */
+import { st } from './core.ts';
+import { api, store } from './store.ts';
+import { lifeApi } from './life-api.ts';
+import type { Source, Story, Suggestion, VisitData, VisitEntry } from './types.ts';
+
+declare module './types.ts' {
+  /** What `GET /api/stories` adds to each chapter of the list (the read-only build has neither). */
+  interface Story {
+    /** minutes to read it, at about 220 words a minute (at least 1) */
+    minutes?: number;
+    /** the names on its maps (at most 12) */
+    places?: string[];
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// the blocks
+// ---------------------------------------------------------------------------------------------
+
+/** One dated line of a small timeline. `text` may carry the inline markup; `src` are source numbers; `people`
+    are the people the line is about (they count among the people of the story). */
+export interface StoryTimelineItem {
+  date: string;
+  text: string;
+  src?: number[];
+  people?: string[];
+}
+
+/** One place of a small map: the name as written, and the modern country and region codes that place it. */
+export interface StoryMapPlace {
+  name: string;
+  /** ISO alpha-2 */
+  cc?: string;
+  /** the region code Places uses (a US state's postal code, "ENG", "HE") */
+  rg?: string;
+  year?: number;
+  note?: string;
+}
+
+/** The common format. Inline markup (`<b>`, `<i>`, `<em>`, `[[person-id|words]]`) is allowed in the text
+    of a `text` block, a figure's caption and a timeline line; everything else is plain text.
+
+    These are the API's nine blocks, and a draft may carry every one of them. A pair of figures needs no block
+    of its own: two `figure` blocks in a row are drawn side by side. */
+export type StoryBlock =
+  | { type: 'heading'; text: string }
+  | { type: 'text'; text: string; src?: number[] }
+  /** `source` says who said or wrote it and where; `n` is the record's source number when it has one */
+  | { type: 'quote'; text: string; source: string; n?: number }
+  | { type: 'figure'; media: string; caption?: string }
+  | { type: 'person'; id: string; note?: string }
+  /** `visit` is the id of a place to visit; `note` says why it matters to this story */
+  | { type: 'place'; visit: string; note?: string }
+  /** 1 to 12 dated lines */
+  | { type: 'timeline'; title?: string; items: StoryTimelineItem[] }
+  /** 1 to 12 places, town level at most */
+  | { type: 'map'; title?: string; places: StoryMapPlace[] }
+  /** one journey of the record, by its id: a small map of its route and who travelled, linking to its page;
+      `note` says what it is to this story. A journey that is not in the record is left out. */
+  | { type: 'journey'; id: string; note?: string };
+
+/** The research build's blocks, as `data/stories.json` has them. `t` absent means a paragraph. */
+export type LegacyStoryBlock =
+  | { t: 'h'; text?: string }
+  | { t?: 'p'; html?: string }
+  | { t: 'q'; text?: string; cite?: string }
+  | { t: 'fig'; media?: string; caption?: string }
+  | { t: 'people'; ids?: string[] };
+
+/** Every block a chapter can arrive with today: the API's typed blocks or the static build's older ones. */
+export type AnyStoryBlock = StoryBlock | LegacyStoryBlock;
+
+export const BLOCK_TYPES = ['heading', 'text', 'quote', 'figure', 'person', 'place', 'journey', 'timeline', 'map'] as const;
+
+/** A chapter ready to draw: the heading fields, and its body in the common format. */
+export interface StoryDoc {
+  slug: string;
+  title: string;
+  order?: number;
+  branch?: string;
+  side?: string;
+  kicker?: string;
+  dek?: string;
+  /** a media id */
+  hero?: string;
+  /** the chapter's own list of people, in order */
+  people: string[];
+  body: StoryBlock[];
+  /** the API's own count of the minutes it takes to read (a draft and the read-only build have none: readMinutes) */
+  minutes?: number;
+  /** the source records the body cites, by number, when the chapter came with them (`refs.sources` of the API) */
+  sources?: Record<number, Source>;
+}
+
+/** A chapter as a member or an agent drafts it (the API's `StoryDraft`, core/blocks.ts): the API takes
+    typed blocks only. With `slug` it proposes new text for that chapter; without, a new chapter. */
+export interface StoryDraft {
+  slug?: string;
+  title: string;
+  kicker?: string;
+  dek?: string;
+  branch?: string;
+  side?: string;
+  hero?: string;
+  people?: string[];
+  body: StoryBlock[];
+}
+
+/** What goes with a draft: where the story comes from (the API asks every suggestion for a source). */
+export interface StoryDraftSource {
+  title: string;
+  url?: string;
+  citation?: string;
+}
+
+/** The limits the API checks a draft against (core/blocks.ts), for saying so before it is sent. */
+export const DRAFT_LIMITS = { titleMin: 3, title: 160, dek: 300, heading: 200, text: 6000, blocks: 200, quote: 3000, quoteSourceMin: 3, quoteSource: 500, caption: 600, note: 300, listTitle: 120, list: 12, lineDate: 40, lineText: 400, placeMin: 2, place: 160 } as const;
+
+// ---------------------------------------------------------------------------------------------
+// reading whatever arrives (never throws; what cannot be read is left out)
+// ---------------------------------------------------------------------------------------------
+
+function isRecord(x: unknown): x is Record<string, unknown> { return typeof x === 'object' && x !== null && !Array.isArray(x); }
+function str(x: unknown): string { return typeof x === 'string' ? x : ''; }
+function opt(x: unknown): string | undefined { return typeof x === 'string' && x.trim() ? x : undefined; }
+function ids(x: unknown): string[] { return Array.isArray(x) ? x.filter((y): y is string => typeof y === 'string' && y !== '') : []; }
+function isSource(x: unknown): x is Source { return isRecord(x) && typeof x.n === 'number' && typeof x.title === 'string'; }
+function numbers(x: unknown): number[] | undefined {
+  if (!Array.isArray(x)) return undefined;
+  const out = x.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0);
+  return out.length ? out : undefined;
+}
+
+function typed(raw: Record<string, unknown>): StoryBlock | null {
+  switch (raw.type) {
+    case 'heading': { const text = str(raw.text).trim(); return text ? { type: 'heading', text } : null; }
+    case 'text': {
+      const text = str(raw.text); if (!text.trim()) return null;
+      const b: StoryBlock = { type: 'text', text }, src = numbers(raw.src);
+      if (src) b.src = src;
+      return b;
+    }
+    case 'quote': {
+      const text = str(raw.text); if (!text.trim()) return null;
+      const b: StoryBlock = { type: 'quote', text, source: str(raw.source) };
+      if (typeof raw.n === 'number' && Number.isInteger(raw.n) && raw.n > 0) b.n = raw.n;
+      return b;
+    }
+    case 'figure': {
+      const media = str(raw.media); if (!media) return null;
+      const b: StoryBlock = { type: 'figure', media }, caption = opt(raw.caption);
+      if (caption) b.caption = caption;
+      return b;
+    }
+    case 'person': {
+      const id = str(raw.id); if (!id) return null;
+      const b: StoryBlock = { type: 'person', id }, note = opt(raw.note);
+      if (note) b.note = note;
+      return b;
+    }
+    case 'place': {
+      const visit = str(raw.visit); if (!visit) return null;
+      const b: StoryBlock = { type: 'place', visit }, note = opt(raw.note);
+      if (note) b.note = note;
+      return b;
+    }
+    case 'timeline': {
+      const items: StoryTimelineItem[] = [];
+      (Array.isArray(raw.items) ? raw.items : []).forEach((it: unknown) => {
+        if (!isRecord(it)) return;
+        const date = typeof it.date === 'number' ? String(it.date) : str(it.date).trim(), text = str(it.text);
+        if (!date && !text.trim()) return;
+        const line: StoryTimelineItem = { date, text }, src = numbers(it.src), people = ids(it.people);
+        if (src) line.src = src;
+        if (people.length) line.people = people;
+        items.push(line);
+      });
+      if (!items.length) return null;
+      const b: StoryBlock = { type: 'timeline', items }, title = opt(raw.title);
+      if (title) b.title = title;
+      return b;
+    }
+    case 'map': {
+      const places: StoryMapPlace[] = [];
+      (Array.isArray(raw.places) ? raw.places : []).forEach((p: unknown) => {
+        if (!isRecord(p)) return;
+        const name = str(p.name).trim(); if (!name) return;
+        const place: StoryMapPlace = { name }, cc = str(p.cc).toUpperCase(), rg = str(p.rg), note = opt(p.note);
+        if (/^[A-Z]{2}$/.test(cc)) place.cc = cc;
+        if (place.cc && /^[A-Za-z0-9-]{1,12}$/.test(rg)) place.rg = rg;
+        if (typeof p.year === 'number' && Number.isInteger(p.year)) place.year = p.year;
+        if (note) place.note = note;
+        places.push(place);
+      });
+      if (!places.length) return null;
+      const b: StoryBlock = { type: 'map', places }, title = opt(raw.title);
+      if (title) b.title = title;
+      return b;
+    }
+    case 'journey': {
+      const id = str(raw.id); if (!id) return null;
+      const b: StoryBlock = { type: 'journey', id }, note = opt(raw.note);
+      if (note) b.note = note;
+      return b;
+    }
+    default:
+      return null; /* a block type this version does not know: left out, quietly */
+  }
+}
+
+/** The older blocks as typed ones, as the API's importer converts them: a `people` block becomes one
+    person card for each id, and a block of an unknown kind is kept as a paragraph of the text it carries. */
+function legacy(raw: Record<string, unknown>, out: StoryBlock[]): void {
+  switch (raw.t) {
+    case 'h': { const text = str(raw.text).trim(); if (text) out.push({ type: 'heading', text }); break; }
+    case 'q': if (str(raw.text).trim()) out.push({ type: 'quote', text: str(raw.text), source: str(raw.cite) }); break;
+    case 'fig': {
+      const media = str(raw.media); if (!media) break;
+      const b: StoryBlock = { type: 'figure', media }, caption = opt(raw.caption);
+      if (caption) b.caption = caption;
+      out.push(b);
+      break;
+    }
+    case 'people': ids(raw.ids).forEach((id) => { out.push({ type: 'person', id }); }); break;
+    default: { const text = str(raw.html) || str(raw.text); if (text.trim()) out.push({ type: 'text', text }); }
+  }
+}
+
+/** A body, however it arrived, in the common format. */
+export function toBlocks(body: unknown): StoryBlock[] {
+  const out: StoryBlock[] = [];
+  if (!Array.isArray(body)) return out;
+  body.forEach((raw: unknown) => {
+    if (!isRecord(raw)) return;
+    if (typeof raw.type === 'string') { const b = typed(raw); if (b) out.push(b); }
+    else legacy(raw, out);
+  });
+  return out;
+}
+
+/** A chapter, or a draft of one, as something to draw. `x` may be a whole chapter or only its blocks. */
+export function toDoc(x: unknown): StoryDoc {
+  if (Array.isArray(x)) return { slug: '', title: '', people: [], body: toBlocks(x) };
+  const s = isRecord(x) ? x : {};
+  const doc: StoryDoc = { slug: str(s.slug), title: str(s.title), people: ids(s.people), body: toBlocks(s.body) };
+  if (typeof s.order === 'number') doc.order = s.order;
+  if (typeof s.minutes === 'number' && s.minutes >= 1) doc.minutes = s.minutes;
+  /* what the API sends with a chapter: the source records its blocks cite, by number */
+  const refs = isRecord(s.refs) ? s.refs.sources : undefined;
+  if (isRecord(refs)) {
+    const found: Record<number, Source> = {};
+    Object.keys(refs).forEach((k) => { const x = refs[k]; if (isSource(x)) found[x.n] = x; });
+    doc.sources = found;
+  }
+  (['branch', 'side', 'kicker', 'dek', 'hero'] as const).forEach((k) => { const val = opt(s[k]); if (val) doc[k] = val; });
+  return doc;
+}
+
+// ---------------------------------------------------------------------------------------------
+// what a body refers to, and how long it takes to read
+// ---------------------------------------------------------------------------------------------
+
+const LINK = /\[\[([A-Za-z0-9_-]+)\|([^\]]*)\]\]/g;
+
+export interface StoryRefs {
+  /** people on cards and in `[[id|…]]` links, each once, in order of first appearance */
+  people: string[];
+  /** pictures of the figures */
+  media: string[];
+  /** ids of the places to visit on `place` cards */
+  visits: string[];
+  /** source numbers cited by paragraphs, quotations and timeline lines, in order */
+  sources: number[];
+  /** ids of the journeys on `journey` cards */
+  journeys: string[];
+}
+
+export function storyRefs(body: readonly StoryBlock[]): StoryRefs {
+  const people: string[] = [], media: string[] = [], visits: string[] = [], sources: number[] = [], journeys: string[] = [];
+  const add = <T>(list: T[], x: T): void => { if (list.indexOf(x) < 0) list.push(x); };
+  const scan = (text: string | undefined): void => { if (text) for (const m of text.matchAll(LINK)) add(people, m[1]); };
+  const cite = (list: number[] | undefined): void => { (list || []).forEach((n) => { add(sources, n); }); };
+  body.forEach((b) => {
+    switch (b.type) {
+      case 'text': scan(b.text); cite(b.src); break;
+      case 'quote': if (b.n) add(sources, b.n); break;
+      case 'figure': add(media, b.media); scan(b.caption); break;
+      case 'person': add(people, b.id); break;
+      case 'place': add(visits, b.visit); break;
+      case 'timeline': b.items.forEach((it) => { scan(it.text); cite(it.src); (it.people || []).forEach((id) => { add(people, id); }); }); break;
+      case 'journey': add(journeys, b.id); break;
+      default: break;
+    }
+  });
+  return { people, media, visits, sources, journeys };
+}
+
+/** Everyone a chapter is about: its own list first, then whoever its cards and links name. */
+export function storyPeople(doc: Pick<StoryDoc, 'people' | 'body'>): string[] {
+  const out = doc.people.slice();
+  storyRefs(doc.body).people.forEach((id) => { if (out.indexOf(id) < 0) out.push(id); });
+  return out;
+}
+
+/** Minutes to read a body at about 220 words a minute, as the API counts them (at least one): for a draft and
+    for the read-only build, which come without the API's own count. */
+export function readMinutes(body: readonly StoryBlock[]): number {
+  let words = 0;
+  const count = (t: string | undefined): void => { if (t) words += t.replace(LINK, '$2').replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length; };
+  body.forEach((b) => {
+    if (b.type === 'text' || b.type === 'heading' || b.type === 'quote') count(b.text);
+    else if (b.type === 'figure') count(b.caption);
+    else if (b.type === 'timeline') b.items.forEach((it) => { count(it.text); });
+  });
+  return Math.max(1, Math.round(words / 220));
+}
+
+// ---------------------------------------------------------------------------------------------
+// which places to visit belong to which story
+// ---------------------------------------------------------------------------------------------
+
+/** A place to visit attached to a story, and why. */
+export interface StoryPlace {
+  entry: VisitEntry;
+  /** the note of the story's own `place` block ("why it matters to this story"), when it has one */
+  note?: string;
+  /** how many of the story's people the place concerns (0 for a place the story names itself) */
+  overlap: number;
+}
+
+export const PLACES_PER_STORY = 6;
+const REL_ORDER: Record<string, number> = { names: 0, unit: 1, context: 2 };
+
+/* THE RULE. A place to visit belongs to a story when
+     1. the story has a `place` block that names it (all of them, in the order of the blocks); or,
+     2. for a story that carries no `place` block at all (every chapter written before the blocks existed),
+        when at least one of the place's people is one of the story's people (its own list, its person
+        cards and the people its text links to). Those are ranked by how many people they share, then by
+        how closely the place touches the family (names an ancestor, their community, context), then
+        near home first, and the first six are kept.
+   Rule 2 stops applying to a story the day it gets its first `place` block: its writer then decides. */
+export function placesOfStory(doc: Pick<StoryDoc, 'people' | 'body'>, visit: VisitData | null): StoryPlace[] {
+  if (!visit) return [];
+  const byId = new Map<string, VisitEntry>();
+  visit.entries.forEach((e) => { byId.set(e.id, e); });
+  const named: StoryPlace[] = [];
+  let hasBlock = false;
+  doc.body.forEach((b) => {
+    if (b.type !== 'place') return;
+    hasBlock = true;
+    const entry = byId.get(b.visit);
+    if (!entry || named.some((x) => x.entry === entry)) return;
+    const sp: StoryPlace = { entry, overlap: 0 };
+    if (b.note) sp.note = b.note;
+    named.push(sp);
+  });
+  if (hasBlock) return named;
+  const mine = new Set(storyPeople(doc));
+  return visit.entries
+    .map((entry, i) => ({ entry, i, overlap: (entry.people || []).filter((q) => mine.has(q.id)).length }))
+    .filter((x) => x.overlap > 0)
+    .sort((a, b) => b.overlap - a.overlap || (REL_ORDER[a.entry.relevance] ?? 3) - (REL_ORDER[b.entry.relevance] ?? 3) || (b.entry.near_home || 0) - (a.entry.near_home || 0) || a.i - b.i)
+    .slice(0, PLACES_PER_STORY)
+    .map((x) => ({ entry: x.entry, overlap: x.overlap }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// the calls
+// ---------------------------------------------------------------------------------------------
+
+/* Chapters with their text, kept while the list of chapters in memory is the same one (the router
+   replaces `st.stories` whenever the record is read again). */
+let kept: { of: Story[]; docs: Map<string, Promise<StoryDoc>>; all: Promise<StoryDoc[]> | null } | null = null;
+function cache(): NonNullable<typeof kept> {
+  if (!kept || kept.of !== st.stories) kept = { of: st.stories, docs: new Map(), all: null };
+  return kept;
+}
+
+/** One chapter in the common format. Rejects as `store.story` does (404: not in the record). */
+function story(slug: string): Promise<StoryDoc> {
+  const c = cache(), had = c.docs.get(slug);
+  if (had) return had;
+  const p = store.story(slug).then((s) => toDoc(s));
+  c.docs.set(slug, p);
+  p.catch(() => { if (c.docs.get(slug) === p) c.docs.delete(slug); });
+  return p;
+}
+
+/* More chapters than this and the list is not read text by text (api mode asks once per chapter). */
+const ALL_MAX = 60;
+/** Every chapter with its text, in the order of the list; a chapter that cannot be read is left out. Which
+    places to visit belong to which story is worked out from each chapter's blocks and people (placesOfStory),
+    which the list of chapters does not carry: the Places tab asks for this, and the read-only build (which has
+    every chapter in memory) for its reading times. */
+function all(): Promise<StoryDoc[]> {
+  const c = cache();
+  if (c.all) return c.all;
+  const list = st.stories.slice(0, ALL_MAX);
+  const p = Promise.all(list.map((s) => story(s.slug).then((d) => d, () => null))).then((r) => r.filter((d): d is StoryDoc => d !== null));
+  c.all = p;
+  return p;
+}
+
+/** The places to visit; null when this copy of the record has none, or they could not be read. */
+function visit(): Promise<VisitData | null> {
+  return store.visit().then((d) => d, () => null);
+}
+
+/** The source records behind some numbers: one request for each (`GET /api/sources/{n}`); the read-only build
+    has every source in memory. A number the record does not have is left out. A published chapter needs
+    none of this (it arrives with its sources); a draft, a journey and the change log do. */
+function sources(wanted: readonly number[]): Promise<Record<number, Source>> {
+  const out: Record<number, Source> = {}, need = wanted.filter((n, i) => wanted.indexOf(n) === i);
+  if (!need.length) return Promise.resolve(out);
+  if (st.api) return Promise.all(need.map((n) => lifeApi.source(n).then((d) => { if (d) out[n] = d.source; }, () => { /* left out */ }))).then(() => out);
+  const left = new Set(need);
+  const step = (offset: number): Promise<Record<number, Source>> =>
+    store.sources({ limit: 500, offset }).then((r) => {
+      r.sources.forEach((x) => { if (left.has(x.n)) { out[x.n] = x; left.delete(x.n); } });
+      const next = offset + r.sources.length;
+      return left.size && r.sources.length && next < r.total ? step(next) : out;
+    }, () => out);
+  return step(0);
+}
+
+/** Sends a draft for review (api mode only): `POST /api/suggestions` with `kind: "story"` and the chapter in
+    `story`. Nothing is published until an administrator approves it. Rejects with the API's message
+    (`400 invalid_story` names the block that is wrong). To change a draft that was sent, the new version is sent
+    and the old one withdrawn (`POST /api/suggestions/{id}/withdraw`, proposeApi.withdraw). */
+function sendDraft(draft: StoryDraft, source: StoryDraftSource, note?: string): Promise<Suggestion> {
+  const body = { kind: 'story', summary: ('A story: ' + draft.title).slice(0, 300), details: note || '', sources: [source], story: draft };
+  return api<Suggestion & { suggestion?: Suggestion }>('POST', '/api/suggestions', body).then((j) => j.suggestion || j);
+}
+
+/** The chapter a suggestion carries as a draft (`suggestion.proposed.story`), or null when it carries none. */
+export function draftOf(s: { kind?: string; proposed?: Record<string, unknown> } | null | undefined): unknown | null {
+  const story = s && s.proposed ? s.proposed.story : undefined;
+  return isRecord(story) && Array.isArray(story.body) ? story : null;
+}
+
+export const storiesApi = { story, all, visit, sources, sendDraft };

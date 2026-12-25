@@ -1,0 +1,500 @@
+/** The read side: meta, index, people, search, tree, relationship, sources and their saved copies, media, stories, places, service, places to see, research scope. */
+import { copyDelivery, copyPath, isCopyKind } from '../core/copies';
+import { wallBrief } from '../core/walls';
+import { fileDelivery } from '../core/admin';
+import { alternatesOf, associationsOf, battleDetail, conflictDetail, conflictList, enslavedDetail, enslavedSearch, namesOf } from '../core/facts';
+import type { JourneyFilter } from '../core/journeys';
+import { JOURNEY_KINDS, journeyArcs, journeyDetail, journeysIn, listJourneys } from '../core/journeys';
+import { lifeOf, linkEvidence } from '../core/life';
+import { relativeView } from '../core/relative';
+import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, searchSources, storyView } from '../core/snapshot';
+import { SuggestionError } from '../core/suggestions';
+import { TagError, validateTagBody } from '../core/tags';
+import { aliveByDecade, eras, timesAt } from '../core/times';
+import type { Relation, SearchParams } from '../core/tree';
+import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, TREE_MAX_DOWN, TREE_MAX_UP, birthEvents, birthplaces, relationship, search, subtree } from '../core/tree';
+import { intParam, isId } from '../core/validate';
+import type { HttpReq, HttpRes } from '../http';
+import { error, json, readJsonBody } from '../http';
+import type { Route } from './types';
+import { signedIn } from './types';
+
+const TOKEN_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const MAX_QUERY_CHARS = 200;
+
+/** A short identifier-like filter value, or undefined when absent. Null when present but malformed. */
+function filter(v: string | undefined): string | undefined | null {
+  if (v === undefined || v === '') return undefined;
+  return TOKEN_RE.test(v) ? v : null;
+}
+
+function flag(v: string | undefined): boolean {
+  return v === '1' || v === 'true';
+}
+
+function etagMatches(req: HttpReq, etag: string): boolean {
+  const header = req.headers['if-none-match'];
+  if (!header) return false;
+  return header
+    .split(',')
+    .map((t) => t.trim().replace(/^W\//, '').replace(/^"|"$/g, ''))
+    .some((t) => t === etag || t === '*');
+}
+
+const badRequest = (message: string): HttpRes => error(400, 'bad_request', message);
+const noSuchPicture = (): HttpRes => error(404, 'not_found', 'That picture is not in the record.');
+/** Picture ids are made from file names and can be longer than other ids. */
+const isMediaId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,200}$/.test(v);
+/** Ids of conflicts, sides, battles and records: letters, digits, hyphens, and colons or tildes in those the family's own research adds. */
+const isRecordId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_:~.-]{1,200}$/.test(v);
+
+/** Runs a tag request, turning its refusals into the API's error shape. */
+async function tagging(run: () => Promise<HttpRes>): Promise<HttpRes> {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof TagError || e instanceof SuggestionError) return error(e.status, e.code, e.message);
+    throw e;
+  }
+}
+const noSuchPerson = (): HttpRes => error(404, 'not_found', 'That person is not in the record.');
+
+export const treeRoutes: Route[] = [
+  // what the site is called and how big the record is; shortName is the data's own, else the deployment's
+  signedIn('GET', '/api/meta', async ({ deps }) => {
+    const { meta } = await deps.tree.get();
+    return json(200, meta.shortName || !deps.config.siteShortName ? meta : { ...meta, shortName: deps.config.siteShortName });
+  }),
+
+  signedIn('GET', '/api/index', async ({ req, deps }) => {
+    const snap = await deps.tree.get();
+    const headers = { etag: `"${snap.etag}"`, 'cache-control': 'private, no-cache' };
+    if (etagMatches(req, snap.etag)) return { status: 304, headers };
+    return {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff', ...headers },
+      body: snap.indexBody(),
+    };
+  }),
+
+  signedIn('GET', '/api/people/:id', async ({ params, user, deps }) => {
+    if (!isId(params.id)) return noSuchPerson();
+    const snap = await deps.tree.get();
+    // the light record is in memory; the long texts and the timeline are read for this one person
+    const detail = await deps.tree.person(params.id);
+    if (!detail) return noSuchPerson();
+    const [research, actions] = await Promise.all([deps.research.scope(params.id), deps.actions.forPerson(user, params.id)]);
+    // actions: the open "Help wanted" steps that would settle something about this person (brief; the full step is at /api/actions/{id})
+    const brief = actions.map((a) => ({ id: a.id, title: a.title, kind: a.kind, value: a.value, question: a.question ?? '', cost: a.cost ?? '', time: a.time ?? '', who: a.who ?? '', status: a.state.status }));
+    // wall: when this person is an end of line, the short form of their file (the whole of it is at /api/walls/{id})
+    const w = snap.wallById.get(params.id);
+    const wall = w ? { ...wallBrief(w), verdict_why: w.verdict_why ?? '', not_yet: (w.not_yet ?? []).slice(0, 5) } : null;
+    // each picture with where this person is in it, when somebody has marked that; and the chapters they appear in
+    const media = detail.media.map((m) => {
+      const tag = snap.tags.get(m.id)?.find((t) => t.personId === params.id);
+      return tag && (tag.region || tag.label) ? { ...m, tag: { region: tag.region, label: tag.label } } : m;
+    });
+    // the names the person goes by, the rival values on record for their facts, and other ties to people
+    const [names, rivals, associations] = await Promise.all([namesOf(deps.db, snap, params.id), alternatesOf(deps.db, 'person', params.id), associationsOf(deps.db, snap, params.id)]);
+    // the value the record keeps, where the rival was recorded without it and the field is one the record has
+    const kept: Record<string, string | undefined> = { birth_date: detail.person.born?.d, birth_place: detail.person.born?.p, death_date: detail.person.died?.d, death_place: detail.person.died?.p, burial_place: detail.person.buried?.p, name: detail.person.name };
+    const alternates = rivals.map((a) => (a.preferred === '' && kept[a.field] ? { ...a, preferred: kept[a.field] as string } : a));
+    const stories = (snap.storiesOf.get(params.id) ?? []).map((slug) => snap.storyBySlug.get(slug)).filter((s) => s !== undefined).map((s) => ({ slug: s.slug, title: s.title, kicker: s.kicker ?? '' }));
+    return json(200, { ...detail, media, stories, names, alternates, associations, research: research ?? { open: false, reason: 'closed' }, actions: brief, wall });
+  }),
+
+  // A life over time: the dated facts, homes and pictures of one person in year order, each with its
+  // place (and coordinates where the place has them). Undated things are listed apart, never at a guessed year.
+  signedIn('GET', '/api/people/:id/life', async ({ params, user, deps }) => {
+    if (!isId(params.id)) return noSuchPerson();
+    const snap = await deps.tree.get();
+    if (!snap.index.pos.has(params.id)) return noSuchPerson();
+    const life = await lifeOf(deps.db, snap, params.id, { sub: user.sub, isAdmin: user.isAdmin });
+    return life ? json(200, life) : noSuchPerson();
+  }),
+
+  // Every name a person goes by: birth and married names, spellings in records, nicknames, titles.
+  signedIn('GET', '/api/people/:id/names', async ({ params, deps }) => {
+    const snap = await deps.tree.get();
+    if (!isId(params.id) || !snap.index.pos.has(params.id)) return noSuchPerson();
+    const l = snap.index.light[snap.index.pos.get(params.id) as number];
+    return json(200, { person: { id: l.id, name: l.name, prefix: l.prefix ?? '', suffix: l.suffix ?? '' }, names: await namesOf(deps.db, snap, params.id) });
+  }),
+
+  // Wars, their sides and battles, and who of the family served on which side.
+  signedIn('GET', '/api/conflicts', async ({ deps }) => json(200, { conflicts: await conflictList(deps.db, await deps.tree.get()) })),
+  signedIn('GET', '/api/conflicts/:id', async ({ params, deps }) => {
+    const found = isRecordId(params.id) ? await conflictDetail(deps.db, await deps.tree.get(), params.id) : null;
+    return found ? json(200, found) : error(404, 'not_found', 'That conflict is not in the record.');
+  }),
+  signedIn('GET', '/api/battles/:id', async ({ params, deps }) => {
+    const found = isRecordId(params.id) ? await battleDetail(deps.db, await deps.tree.get(), params.id) : null;
+    return found ? json(200, found) : error(404, 'not_found', 'That battle is not in the record.');
+  }),
+
+  // The people a family enslaved, as the records name or describe them: search by name, place and holder.
+  signedIn('GET', '/api/enslaved', async ({ req, deps }) => {
+    const q = req.query;
+    if ((q.q ?? '').length > MAX_QUERY_CHARS || (q.place ?? '').length > MAX_QUERY_CHARS) return badRequest('The search text is too long.');
+    const snap = await deps.tree.get();
+    if (q.holder !== undefined && q.holder !== '' && (!isId(q.holder) || !snap.index.pos.has(q.holder))) return noSuchPerson();
+    if (q.person !== undefined && q.person !== '' && (!isId(q.person) || !snap.index.pos.has(q.person))) return noSuchPerson();
+    return json(200, await enslavedSearch(deps.db, snap, { q: q.q, place: q.place, holder: q.holder || undefined, person: q.person || undefined, limit: intParam(q.limit, 50, 1, 200), offset: intParam(q.offset, 0, 0, 10_000_000) }));
+  }),
+  signedIn('GET', '/api/enslaved/:id', async ({ params, deps }) => {
+    const found = isRecordId(params.id) ? await enslavedDetail(deps.db, await deps.tree.get(), params.id) : null;
+    return found ? json(200, found) : error(404, 'not_found', 'That record is not here.');
+  }),
+
+  // The evidence for each family link of one person: the sources cited directly against the parent
+  // link or the partnership (an empty list is "no source yet").
+  signedIn('GET', '/api/people/:id/links', async ({ params, deps }) => {
+    if (!isId(params.id)) return noSuchPerson();
+    const snap = await deps.tree.get();
+    if (!snap.index.pos.has(params.id)) return noSuchPerson();
+    return json(200, await linkEvidence(deps.db, snap, params.id));
+  }),
+
+  signedIn('GET', '/api/search', async ({ req, deps }) => {
+    const q = req.query;
+    if ((q.q ?? '').length > MAX_QUERY_CHARS) return badRequest('The search text is too long.');
+    const group = filter(q.group);
+    const status = filter(q.status);
+    const side = filter(q.side);
+    const country = filter(q.country);
+    const region = filter(q.region);
+    if (group === null || status === null || side === null || country === null || region === null) return badRequest('A filter value is not valid.');
+    if (q.relation !== undefined && q.relation !== '' && !['ancestors', 'descendants', 'both'].includes(q.relation)) {
+      return badRequest('relation must be ancestors, descendants or both.');
+    }
+    if (q.order !== undefined && q.order !== '' && !['gen', 'name', 'born'].includes(q.order)) {
+      return badRequest('order must be gen, name or born.');
+    }
+    const snap = await deps.tree.get();
+    const params: SearchParams = {
+      q: q.q,
+      group,
+      status,
+      side,
+      country,
+      region,
+      photo: flag(q.photo),
+      ancestorsOnly: flag(q.ancestorsOnly),
+      order: (q.order || 'gen') as SearchParams['order'],
+      limit: intParam(q.limit, SEARCH_DEFAULT_LIMIT, 1, SEARCH_MAX_LIMIT),
+      offset: intParam(q.offset, 0, 0, 10_000_000),
+    };
+    if (q.within !== undefined && q.within !== '') {
+      if (!isId(q.within) || !snap.index.pos.has(q.within)) return noSuchPerson();
+      params.within = q.within;
+      params.relation = (q.relation || 'both') as Relation;
+    }
+    return json(200, search(snap.index, params));
+  }),
+
+  signedIn('GET', '/api/tree', async ({ req, deps }) => {
+    const q = req.query;
+    const snap = await deps.tree.get();
+    if (!isId(q.root) || !snap.index.pos.has(q.root)) return noSuchPerson();
+    const result = subtree(snap.index, q.root, intParam(q.up, 4, 0, TREE_MAX_UP), intParam(q.down, 0, 0, TREE_MAX_DOWN), { leads: flag(q.leads) });
+    return result ? json(200, result) : noSuchPerson();
+  }),
+
+  // Everyone as seen from one starting person: generation, relationship words, side, and whether the
+  // link is proven. `from` defaults to the caller's own person. Worked out once per starting person
+  // and kept until the record changes; the ETag lets the browser keep its copy.
+  signedIn('GET', '/api/tree/relative', async ({ req, user, deps }) => {
+    const snap = await deps.tree.get();
+    const from = req.query.from === undefined || req.query.from === '' ? user.personId : req.query.from;
+    if (from === null) return error(400, 'from_required', 'Say whose family to show: your account is not linked to a person.');
+    if (!isId(from)) return noSuchPerson();
+    const view = relativeView(snap, from);
+    if (!view) return noSuchPerson();
+    const headers = { etag: `"${view.etag}"`, 'cache-control': 'private, no-cache' };
+    if (etagMatches(req, view.etag)) return { status: 304, headers };
+    return { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff', ...headers }, body: view.body };
+  }),
+
+  signedIn('GET', '/api/relationship', async ({ req, deps }) => {
+    const { a, b } = req.query;
+    const snap = await deps.tree.get();
+    if (!isId(a) || !isId(b) || !snap.index.pos.has(a) || !snap.index.pos.has(b)) return noSuchPerson();
+    return json(200, relationship(snap.index, a, b));
+  }),
+
+  signedIn('GET', '/api/sources', async ({ req, deps }) => {
+    const q = req.query;
+    if ((q.q ?? '').length > MAX_QUERY_CHARS) return badRequest('The search text is too long.');
+    const kind = filter(q.kind);
+    if (kind === null) return badRequest('A filter value is not valid.');
+    const snap = await deps.tree.get();
+    return json(
+      200,
+      searchSources(snap, {
+        q: q.q,
+        kind,
+        opened: flag(q.opened),
+        limit: intParam(q.limit, SOURCES_DEFAULT_LIMIT, 1, SOURCES_MAX_LIMIT),
+        offset: intParam(q.offset, 0, 0, 10_000_000),
+      }),
+    );
+  }),
+
+  // One source by its number: the source, who cites it, its files, and everything else that rests on
+  // it (family links, journeys, work, service, names, rival values, ties, records of the enslaved).
+  signedIn('GET', '/api/sources/:n', async ({ params, deps }) => {
+    if (!/^\d{1,7}$/.test(params.n ?? '')) return error(404, 'not_found', 'That source is not in the record.');
+    const snap = await deps.tree.get();
+    const n = Number(params.n);
+    const source = snap.sourceByN.get(n);
+    if (!source) return error(404, 'not_found', 'That source is not in the record.');
+    const id = `s${n}`;
+    const known = (pid: unknown): pid is string => typeof pid === 'string' && snap.index.pos.has(pid);
+    const row = (await deps.db.query<Record<string, unknown>>('SELECT held_by, reference, access, read_as, read_on, repository_id FROM fh.source WHERE id = $1', [id]))[0] ?? {};
+    const repository = typeof row.repository_id === 'string' ? ((await deps.db.query<Record<string, unknown>>('SELECT id, name, kind, url FROM fh.repository WHERE id = $1', [row.repository_id]))[0] ?? null) : null;
+    const cites = await deps.db.query<Record<string, unknown>>('SELECT person_id, event_id, partnership_id, child_id, parent_id, journey_id, occupation_id FROM fh.citation WHERE source_id = $1 ORDER BY position', [id]);
+    const partnerships = cites.some((c) => c.partnership_id !== null) ? await deps.db.query<Record<string, unknown>>('SELECT id, person_a_id, person_b_id FROM fh.partnership WHERE id IN (SELECT partnership_id FROM fh.citation WHERE source_id = $1)', [id]) : [];
+    const occupations = cites.some((c) => c.occupation_id !== null) ? await deps.db.query<Record<string, unknown>>('SELECT id, person_id, title FROM fh.occupation WHERE hidden_at IS NULL AND id IN (SELECT occupation_id FROM fh.citation WHERE source_id = $1)', [id]) : [];
+    const service = await deps.db.query<Record<string, unknown>>('SELECT r.id, r.person_id FROM fh.service_record_source x JOIN fh.service_record r ON r.id = x.service_record_id WHERE x.source_id = $1 AND r.hidden_at IS NULL', [id]);
+    const count = async (table: string): Promise<number> => Number((await deps.db.query<{ n: number }>(`SELECT count(*) AS n FROM fh.${table} WHERE source_id = $1`, [id]))[0].n);
+    const cited = snap.citedBy.get(n) ?? [];
+    return json(200, {
+      source: { ...source, heldBy: row.held_by ?? null, reference: row.reference ?? null, access: row.access ?? null, readAs: row.read_as ?? null, readOn: row.read_on ?? null, repository },
+      citedBy: cited.map((p) => ({ id: snap.index.people[p].id, name: snap.index.people[p].name })),
+      citedCount: cited.length,
+      files: (snap.files.get(n) ?? []).map((f) => ({ id: f.id, role: f.role, page: f.page, name: f.name ?? '', type: f.contentType ?? '', bytes: f.bytes })),
+      // what else rests on it: only what is in the record for the reader
+      links: cites.filter((c) => known(c.child_id) && known(c.parent_id)).map((c) => ({ childId: c.child_id, parentId: c.parent_id })),
+      partnerships: partnerships.filter((p) => known(p.person_a_id) && known(p.person_b_id)).map((p) => ({ id: p.id, a: p.person_a_id, b: p.person_b_id })),
+      journeys: cites.map((c) => c.journey_id).filter((j): j is string => typeof j === 'string' && snap.journeyById.has(j)),
+      occupations: occupations.filter((o) => known(o.person_id)).map((o) => ({ id: o.id, personId: o.person_id, title: o.title })),
+      service: service.filter((r) => r.person_id === null || known(r.person_id)).map((r) => ({ id: r.id, personId: r.person_id })),
+      names: await count('person_name'),
+      alternates: await count('alternate_fact'),
+      associations: await count('association'),
+      enslaved: await count('enslaved_record'),
+    });
+  }),
+
+  // A saved copy of one source: the client names the source and the kind, nothing else. The object key
+  // comes from the snapshot, the answer is a five-minute presigned link into the archive bucket, and the
+  // link fixes the type and disposition so a stored web page downloads instead of rendering.
+  signedIn('GET', '/api/sources/:n/copy', async ({ params, req, deps }) => {
+    if (!/^\d{1,7}$/.test(params.n ?? '')) return error(404, 'not_found', 'That source is not in the record.');
+    const kind = req.query.kind;
+    if (!isCopyKind(kind)) return badRequest('kind must be file, text, pdf or wayback.');
+    const snap = await deps.tree.get();
+    const n = Number(params.n);
+    if (!snap.sourceByN.has(n)) return error(404, 'not_found', 'That source is not in the record.');
+    const key = copyPath(snap.copies.get(n)?.[kind]);
+    if (!key || !deps.archive) return error(404, 'no_copy', 'No saved copy of that kind is kept for this source.');
+    const { contentType, disposition } = copyDelivery(key);
+    const url = await deps.archive.presign(key, {
+      expiresIn: 300,
+      signingDate: new Date(deps.now()),
+      contentType,
+      contentDisposition: disposition,
+      cacheControl: 'private, no-store',
+    });
+    return { status: 302, headers: { location: url, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } };
+  }),
+
+  // The files of one source, in page order: scans an admin attached and the saved copies. Names and
+  // sizes only; a file is fetched through the route below, never by its storage key.
+  signedIn('GET', '/api/sources/:n/files', async ({ params, deps }) => {
+    if (!/^\d{1,7}$/.test(params.n ?? '')) return error(404, 'not_found', 'That source is not in the record.');
+    const snap = await deps.tree.get();
+    const n = Number(params.n);
+    if (!snap.sourceByN.has(n)) return error(404, 'not_found', 'That source is not in the record.');
+    const files = (snap.files.get(n) ?? []).map((f) => ({ id: f.id, role: f.role, page: f.page, name: f.name ?? '', type: f.contentType ?? '', bytes: f.bytes }));
+    return json(200, { source: n, files });
+  }),
+
+  // One file of a source, for any signed-in member: a five-minute link that always downloads.
+  signedIn('GET', '/api/sources/:n/files/:fileId', async ({ params, deps }) => {
+    if (!/^\d{1,7}$/.test(params.n ?? '')) return error(404, 'not_found');
+    const snap = await deps.tree.get();
+    const file = (snap.files.get(Number(params.n)) ?? []).find((f) => f.id === params.fileId);
+    const store = file?.bucket === 'data' ? deps.blobs : deps.archive;
+    if (!file || !store) return error(404, 'not_found', 'That file is not kept for this source.');
+    const { contentType, disposition } = fileDelivery(file.key, file.name);
+    const url = await store.presign(file.key, { expiresIn: 300, signingDate: new Date(deps.now()), contentType, contentDisposition: disposition, cacheControl: 'private, no-store' });
+    return { status: 302, headers: { location: url, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } };
+  }),
+
+  signedIn('GET', '/api/media', async ({ deps }) => json(200, (await deps.tree.get()).media)),
+
+  // every tag of every picture that says more than "is in it" (a region, the words written there, an order), at once
+  signedIn('GET', '/api/media/tags', async ({ deps }) => {
+    const snap = await deps.tree.get();
+    const tags: Record<string, unknown[]> = {};
+    for (const [id, list] of snap.tags) {
+      const marked = list.filter((t) => t.listed && (t.region || t.label || t.order !== null)).map((t) => ({ personId: t.personId, region: t.region, label: t.label, order: t.order }));
+      if (marked.length) tags[id] = marked;
+    }
+    return json(200, { tags });
+  }),
+
+  // One picture with the people tagged in it (names, years, the region somebody marked) and the
+  // tags still waiting for an administrator.
+  signedIn('GET', '/api/media/:id', async ({ params, user, deps }) => {
+    if (!isMediaId(params.id)) return noSuchPicture();
+    const view = await deps.tags.view(user, params.id);
+    return view ? json(200, view) : noSuchPicture();
+  }),
+
+  // Tag a person in a picture, by selection. An administrator's tag applies at once (200,
+  // applied: true); a member's waits for one (202, applied: false, with the suggestion's id).
+  signedIn('POST', '/api/media/:id/tags', ({ req, params, user, deps }) =>
+    tagging(async () => {
+      if (!isMediaId(params.id)) return noSuchPicture();
+      const body = readJsonBody(req);
+      const out = await deps.tags.change(user, validateTagBody('add', params.id, body.personId, body));
+      return json(out.applied ? 200 : 202, { applied: out.applied, ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...out.view });
+    }),
+  ),
+
+  // Move a tag: another region, other words, another place in the row.
+  signedIn('PATCH', '/api/media/:id/tags/:personId', ({ req, params, user, deps }) =>
+    tagging(async () => {
+      if (!isMediaId(params.id)) return noSuchPicture();
+      const out = await deps.tags.change(user, validateTagBody('move', params.id, params.personId, readJsonBody(req)));
+      return json(out.applied ? 200 : 202, { applied: out.applied, ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...out.view });
+    }),
+  ),
+
+  // Remove a tag; `?reason=` (plain text, at most 500 characters) is kept with the change.
+  signedIn('DELETE', '/api/media/:id/tags/:personId', ({ req, params, user, deps }) =>
+    tagging(async () => {
+      if (!isMediaId(params.id) || !isId(params.personId)) return noSuchPicture();
+      const reason = typeof req.query.reason === 'string' ? req.query.reason.replace(/[<>]/g, '').trim().slice(0, 500) : '';
+      const out = await deps.tags.change(user, { op: 'remove', mediaId: params.id, personId: params.personId, ...(reason ? { reason } : {}) });
+      return json(out.applied ? 200 : 202, { applied: out.applied, ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...out.view });
+    }),
+  ),
+
+  signedIn('GET', '/api/media/file/:name', async ({ params, deps }) => {
+    const name = params.name;
+    // Strictly a bare file name, and only one the snapshot actually refers to.
+    if (typeof name !== 'string' || !MEDIA_NAME_RE.test(name)) return error(404, 'not_found');
+    const snap = await deps.tree.get();
+    if (!snap.mediaFiles.has(name)) return error(404, 'not_found');
+    // Dating the signature at the start of the hour makes the URL identical for everyone asking
+    // within that hour, so browsers can cache the image. It stays valid for two hours from then,
+    // which covers a redirect cached for 50 minutes at the very end of the hour.
+    const hour = 3600_000;
+    const signingDate = new Date(Math.floor(deps.now() / hour) * hour);
+    const url = await deps.blobs.presign(`media/${name}`, { expiresIn: 7200, signingDate });
+    return { status: 302, headers: { location: url, 'cache-control': 'private, max-age=3000', 'x-content-type-options': 'nosniff' } };
+  }),
+
+  signedIn('GET', '/api/stories', async ({ deps }) => json(200, (await deps.tree.get()).storyList)),
+
+  signedIn('GET', '/api/stories/:slug', async ({ params, deps }) => {
+    if (!isId(params.slug)) return error(404, 'not_found');
+    const story = await deps.tree.story(params.slug);
+    return story ? json(200, storyView(await deps.tree.get(), story)) : error(404, 'not_found');
+  }),
+
+  signedIn('GET', '/api/places', async ({ req, deps }) => {
+    const q = req.query;
+    if (q.scope !== undefined && q.scope !== '' && q.scope !== 'direct' && q.scope !== 'all') return badRequest('scope must be direct or all.');
+    const year = (v: string | undefined): number | undefined | null => {
+      if (v === undefined || v === '') return undefined;
+      return /^\d{1,4}$/.test(v) ? Number(v) : null;
+    };
+    const from = year(q.from);
+    const to = year(q.to);
+    if (from === null || to === null) return badRequest('from and to must be years.');
+    const snap = await deps.tree.get();
+    return json(200, birthplaces(snap.index, { scope: q.scope === 'all' ? 'all' : 'direct', from, to }));
+  }),
+
+  // every birth as a nameless event (year, place, guess, direct line), for the Places globe's time slider
+  signedIn('GET', '/api/places/births', async ({ deps }) => json(200, birthEvents((await deps.tree.get()).index))),
+
+  // every dated home of everyone, at once: where people were living (not only born), for scrubbing through time
+  signedIn('GET', '/api/places/homes', async ({ deps }) => {
+    const snap = await deps.tree.get();
+    const homes: Record<string, unknown[]> = {};
+    for (const [id, list] of snap.homes) homes[id] = list.map((h) => ({ year: h.year, endYear: h.endYear, place: h.place, cc: h.cc ?? '', rg: h.cc ? (h.rg ?? '') : '', lat: h.lat, lon: h.lon, basis: h.basis }));
+    return json(200, { homes });
+  }),
+
+  // everyone alive, decade by decade, as nameless counts by place: what the globe plays through
+  signedIn('GET', '/api/places/alive', async ({ deps }) => json(200, aliveByDecade(await deps.tree.get(), new Date(deps.now()).getUTCFullYear()))),
+
+  // One year: who was alive and where, what was going on there, who was in uniform.
+  signedIn('GET', '/api/times', async ({ req, deps }) => {
+    const nowYear = new Date(deps.now()).getUTCFullYear();
+    if (!/^\d{3,4}$/.test(req.query.year ?? '')) return badRequest('year must be a year, for example 1850.');
+    const year = Number(req.query.year);
+    if (year < 1000 || year > nowYear) return badRequest(`year must be between 1000 and ${nowYear}.`);
+    const snap = await deps.tree.get();
+    // journeys: those under way or completed that year, with their ends and stops, to draw as arcs
+    return json(200, { ...timesAt(snap, year, nowYear), journeys: journeysIn(snap, year) });
+  }),
+
+  // Journeys: travelling from one place to another, with who travelled. Filters: person, kind,
+  // yearFrom/yearTo, fromCountry/fromRegion, toCountry/toRegion.
+  signedIn('GET', '/api/journeys', async ({ req, deps }) => {
+    const q = req.query;
+    const f: JourneyFilter = {};
+    const year = (v: string | undefined): number | undefined | null => (v === undefined || v === '' ? undefined : /^\d{3,4}$/.test(v) ? Number(v) : null);
+    const yearFrom = year(q.yearFrom);
+    const yearTo = year(q.yearTo);
+    if (yearFrom === null || yearTo === null) return badRequest('yearFrom and yearTo must be years.');
+    if (yearFrom !== undefined) f.yearFrom = yearFrom;
+    if (yearTo !== undefined) f.yearTo = yearTo;
+    for (const k of ['fromCountry', 'fromRegion', 'toCountry', 'toRegion'] as const) {
+      const v = filter(q[k]);
+      if (v === null) return badRequest('A filter value is not valid.');
+      if (v !== undefined) f[k] = v;
+    }
+    if (q.kind !== undefined && q.kind !== '') {
+      if (!(JOURNEY_KINDS as readonly string[]).includes(q.kind)) return badRequest(`kind must be one of ${JOURNEY_KINDS.join(', ')}.`);
+      f.kind = q.kind;
+    }
+    const snap = await deps.tree.get();
+    if (q.person !== undefined && q.person !== '') {
+      if (!isId(q.person) || !snap.index.pos.has(q.person)) return noSuchPerson();
+      f.person = q.person;
+    }
+    const journeys = listJourneys(snap, f);
+    return json(200, { total: journeys.length, journeys });
+  }),
+
+  // every dated journey as a nameless arc by decade, for playing through without a request per frame
+  signedIn('GET', '/api/journeys/arcs', async ({ deps }) => json(200, journeyArcs(await deps.tree.get()))),
+
+  // One journey: the travellers with names and years, the stops in order, the documents with
+  // their files, pictures, places to visit and chapters.
+  signedIn('GET', '/api/journeys/:id', async ({ params, deps }) => {
+    const detail = isId(params.id) ? journeyDetail(await deps.tree.get(), params.id) : null;
+    return detail ? json(200, detail) : error(404, 'not_found', 'That journey is not in the record.');
+  }),
+
+  // The wars and the events of the shared timeline as bands for a time axis.
+  signedIn('GET', '/api/times/eras', async ({ deps }) => json(200, { eras: eras(await deps.tree.get(), new Date(deps.now()).getUTCFullYear()) })),
+
+  // military service by war, and places to see in person: served as the data build wrote them, joined to
+  // the current people (data/service.json, data/visit.json); 404 while a data build predates them
+  signedIn('GET', '/api/service', async ({ deps }) => {
+    const service = (await deps.tree.get()).service;
+    return service ? json(200, service) : error(404, 'not_found', 'The service record has not been published yet.');
+  }),
+
+  signedIn('GET', '/api/visit', async ({ deps }) => {
+    const visit = (await deps.tree.get()).visit;
+    return visit ? json(200, visit) : error(404, 'not_found', 'The places to see have not been published yet.');
+  }),
+
+  signedIn('GET', '/api/research/scope', async ({ req, deps }) => {
+    const id = req.query.personId;
+    if (!isId(id)) return noSuchPerson();
+    const scope = await deps.research.scope(id);
+    return scope ? json(200, scope) : noSuchPerson();
+  }),
+
+  signedIn('GET', '/api/research/open', async ({ deps }) => json(200, await deps.research.open())),
+];

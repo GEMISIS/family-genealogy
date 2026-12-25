@@ -1,0 +1,54 @@
+/** Suggestions from signed-in relatives, and the admin review queue. */
+import type { SuggestionStatus } from '../core/suggestions';
+import { SUGGESTION_STATUSES, SuggestionError } from '../core/suggestions';
+import type { HttpRes } from '../http';
+import { error, json, readJsonBody } from '../http';
+import type { Route } from './types';
+import { adminOnly, signedIn } from './types';
+
+/** Runs a service call, turning its refusals into the API's error shape. */
+export async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof SuggestionError) return error(e.status, e.code, e.message);
+    throw e;
+  }
+}
+
+export const suggestionRoutes: Route[] = [
+  signedIn('POST', '/api/suggestions', ({ req, user, deps }) =>
+    answering(async () => {
+      const suggestion = await deps.suggestions.create(user, readJsonBody(req), { via: 'web' });
+      return json(200, { suggestion });
+    }),
+  ),
+
+  // The sender takes back one of their own that is still waiting (to revise it: withdraw, then send again).
+  signedIn('POST', '/api/suggestions/:id/withdraw', ({ params, user, deps }) => answering(async () => json(200, { suggestion: await deps.suggestions.withdraw(user, params.id) }))),
+  // the same for a picture tag that is waiting, addressed from the picture
+  signedIn('DELETE', '/api/media/:id/tags/pending/:suggestionId', ({ params, user, deps }) =>
+    answering(async () => {
+      const waiting = await deps.suggestions.pendingTags(params.id, user.sub);
+      if (!waiting.some((w) => w.id === params.suggestionId)) return error(404, 'not_found', 'No tag of yours is waiting under that id.');
+      await deps.suggestions.withdraw(user, params.suggestionId);
+      return json(200, { ok: true });
+    }),
+  ),
+
+  // Always the caller's own; there is no way to list anyone else's from here.
+  signedIn('GET', '/api/suggestions', async ({ user, deps }) => json(200, { suggestions: await deps.suggestions.listMine(user) })),
+
+  adminOnly('GET', '/api/admin/suggestions', async ({ req, deps }) => {
+    const status = req.query.status || 'pending';
+    if (!(SUGGESTION_STATUSES as readonly string[]).includes(status)) return error(400, 'bad_request', 'status must be pending, approved or rejected.');
+    return json(200, { suggestions: await deps.suggestions.listByStatus(status as SuggestionStatus) });
+  }),
+
+  adminOnly('POST', '/api/admin/suggestions/:id/decision', ({ req, params, user, deps }) =>
+    answering(async () => {
+      const suggestion = await deps.suggestions.decide(user, params.id, readJsonBody(req));
+      return json(200, { suggestion });
+    }),
+  ),
+];

@@ -1,0 +1,842 @@
+/* Api mode, admins only: the tab strip every admin page carries (A.adminTabs) with its "waiting" counts, the
+   notices, the review queue (suggestions with an optional patch editor, and for a proposed journey, fact or
+   chapter the form that changes it before it is approved: admin-draft.ts; help-wanted proposals), members' own
+   contributions (decided whole, or entry by entry), and invites. Accounts and identity are in admin-accounts.ts, hidden things and the change log
+   in admin-log.ts, the shapes and typed calls in admin-api.ts.
+
+   Every page here is redrawn from the API after a write: the lists are read again and a line at the top says
+   what was done. None of them needs the family record in memory (an administrator whose own account is not
+   linked yet gets the admin pages), so names come from the API's answers and `st.P` is only a bonus. */
+import './ui.ts';
+import { A, addRoute, st, u, v } from './core.ts';
+import { store } from './store.ts';
+import { adminApi } from './admin-api.ts';
+import type { AdminAccount, AdminNotice, Contribution, ContributionChoice, ContributionEvent, ContributionPicture, ContributionStatus, EditedDecision, ModerationTarget } from './admin-api.ts';
+import { draftEditor, editKindOf } from './admin-draft.ts';
+import type { DraftEditor } from './admin-draft.ts';
+import type { AskOptions, ElementKind, FormError, Picker, PickerOptions } from './ui.ts';
+import type { ActionBase, Author, DecisionInput, InviteInput, PatchOp, PersonLine, Proposal, ProposalDecisionInput, ProposalStatus, StoreError, Suggestion, SuggestionSource, SuggestionStatus } from './types.ts';
+
+declare module './core.ts' {
+  interface State {
+    /** which suggestions the review queue lists: kept while the admin moves between pages */
+    adminStatus?: SuggestionStatus;
+    /** which contributions the contributions page lists */
+    adminContrib?: ContributionStatus;
+  }
+  interface Views {
+    /** the review queue, with the notices */
+    admin(seq: number): void;
+    /** members' own entries and pictures, one contribution per member */
+    adminContributions(seq: number): void;
+    adminInvites(seq: number): void;
+  }
+  interface App {
+    /** The heading and the tab strip of an admin page; `current` is the page's hash without "#" (`admin-people`).
+        Put it first inside the page's `.wrap`: the counts of what is waiting fill in by themselves. */
+    adminTabs(current: string): string;
+  }
+}
+
+const esc = u.esc, field = u.field, val = u.val;
+
+/* ================= what the admin pages share ================= */
+
+/* The element under `root` that the markup just written there must have. (A card is filled in before it is on
+   the page, so its parts cannot be found by id yet.) */
+export function part<T extends HTMLElement>(root: ParentNode, selector: string, kind: ElementKind<T>): T {
+  const e = root.querySelector(selector);
+  if (!(e instanceof kind)) throw new TypeError('The markup has no ' + kind.name + ' ' + selector);
+  return e;
+}
+/* the buttons under `root` that match the selector */
+export function buttons(root: ParentNode, selector: string): HTMLButtonElement[] {
+  return Array.from(root.querySelectorAll(selector)).filter((b): b is HTMLButtonElement => b instanceof HTMLButtonElement);
+}
+/* an id from the API as part of an element id */
+export function safeId(s: unknown): string { return String(s).replace(/[^A-Za-z0-9_-]/g, ''); }
+/* What to say for a refusal: plain words for the codes a page expects, the API's own sentence otherwise. */
+export function say(e: StoreError, words?: Record<string, string>): string { return (words && words[e.code]) || e.message || 'Something went wrong. Try again.'; }
+/* a day with the time of day: the change log and the notices have several things on one day */
+export function stamp(s: string | null | undefined): string {
+  if (!s) return '';
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? u.date(s) : u.date(s) + ', ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+}
+/* Says what was just done, above a list that has been read again, and moves the focus there (the button that
+   was pressed is usually gone). */
+export function flashAt(id: string, text: string): void {
+  const box = u.$(id);
+  if (!box) return;
+  box.innerHTML = text ? '<p class="flash" role="status" tabindex="-1">' + esc(text) + '</p>' : '';
+  const p = box.firstElementChild;
+  if (p instanceof HTMLElement) { p.focus({ preventScroll: true }); p.scrollIntoView({ block: 'nearest' }); }
+}
+/* u.busy keeps a button's label as text; the buttons here carry a hidden phrase for screen readers ("Revoke the
+   invite for …"), so the markup is kept and put back. */
+const labels = new WeakMap<HTMLElement, string>();
+export function busy(btn: HTMLElement, on: boolean, label?: string): void {
+  if (on) labels.set(btn, btn.innerHTML);
+  u.busy(btn, on, label);
+  const html = labels.get(btn);
+  if (!on && html !== undefined) { btn.innerHTML = html; labels.delete(btn); }
+}
+export function plural(n: number, one: string, many?: string): string { return n + ' ' + (n === 1 ? one : many || one + 's'); }
+
+/* The accounts by id, for showing who did something: the change log, the notices and the hidden list carry
+   account ids. Kept for a minute; the Accounts page reads them fresh. */
+let accountsP: Promise<Map<string, AdminAccount>> | null = null, accountsAt = 0;
+export function accountsBySub(fresh?: boolean): Promise<Map<string, AdminAccount>> {
+  if (accountsP && !fresh && Date.now() - accountsAt < 60000) return accountsP;
+  const p = adminApi.accounts().then((list) => new Map(list.map((a): [string, AdminAccount] => [a.sub, a])));
+  accountsP = p; accountsAt = Date.now();
+  p.catch(() => { if (accountsP === p) accountsP = null; });
+  return p;
+}
+/* the name of an account, as text: "you", a name, an email, or what is left of an id */
+export function whoIs(map: Map<string, AdminAccount> | null | undefined, sub: string | null | undefined): string {
+  if (!sub) return '';
+  if (st.user && sub === st.user.sub) return 'you';
+  const a = map ? map.get(sub) : undefined;
+  if (a) return a.name || a.email;
+  return /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(sub) ? 'an account that has since been removed' : sub;
+}
+/* the name of a person: from the record in memory, else what the caller knows, else the id */
+export function personName(id: string, known?: string | null): string { const p = st.P[id]; return (p && p.name) || known || id; }
+
+/* Find a person: the ordinary picker over the family record, or, for an administrator whose own account is not
+   linked yet (the record is closed to them, and not in memory), the same control over the administrators' own
+   search. */
+export function personPicker(box: HTMLElement, o: PickerOptions): Picker {
+  if (st.loaded) return u.picker(box, o);
+  const id = o.id, listId = id + '-list';
+  let sel: PersonLine | null = o.value || null, hits: PersonLine[] = [], cur = -1, seq = 0;
+  box.innerHTML = '<label for="' + id + '">' + esc(o.label) + (o.optional ? ' <span class="opt">(optional)</span>' : '') + '</label>' + (o.hint ? '<p class="hint" id="' + id + '-hint">' + esc(o.hint) + '</p>' : '') +
+    '<div class="picker"><div class="picked" id="' + id + '-picked" hidden></div>' +
+    '<input id="' + id + '" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="' + listId + '" aria-describedby="' + (o.hint ? id + '-hint ' : '') + id + '-err" autocomplete="off" spellcheck="false" placeholder="' + esc(o.placeholder || 'Type a name') + '">' +
+    '<div class="find-results" id="' + listId + '" role="listbox" aria-label="Matching people" hidden></div></div><p class="field-err" id="' + id + '-err" hidden></p>';
+  const input = u.el(id, HTMLInputElement), list = u.el(listId), picked = u.el(id + '-picked');
+  const line = (p: PersonLine): string => u.avatar(p) + '<span class="chip-t"><span class="chip-n">' + esc(p.name) + '</span><span class="chip-y">' + esc([u.when(p), p.rel].filter(Boolean).join(' · ')) + '</span></span>';
+  function close(): void { list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); }
+  function set(p: PersonLine | null, quiet?: boolean): void {
+    sel = p; input.value = ''; close();
+    picked.hidden = !p; input.hidden = !!p;
+    picked.innerHTML = p ? '<span class="chip ' + u.sideClass(p) + '">' + line(p) + '</span><button type="button" class="btn quiet small" id="' + id + '-clear">Choose someone else</button>' : '';
+    if (p) u.el(id + '-clear').addEventListener('click', () => { set(null); input.focus(); });
+    if (!quiet && o.onChange) o.onChange(p);
+  }
+  function mark(): void { list.querySelectorAll('[role=option]').forEach((n, i) => { n.classList.toggle('on', i === cur); n.setAttribute('aria-selected', String(i === cur)); }); if (cur >= 0) input.setAttribute('aria-activedescendant', listId + '-' + cur); }
+  const run = u.debounce(() => {
+    const q = input.value.trim(), n = ++seq;
+    if (!q) { close(); return; }
+    adminApi.people(q).then((r) => {
+      if (n !== seq) return;
+      hits = r.map((p): PersonLine => ({ id: p.id, name: p.name, years: p.years, rel: p.rel, living: p.living }));
+      cur = hits.length ? 0 : -1;
+      list.innerHTML = hits.length ? hits.map((p, i) => '<div role="option" id="' + listId + '-' + i + '" class="opt-row ' + u.sideClass(p) + '" data-i="' + i + '">' + line(p) + '</div>').join('') : '<div class="none">No one by that name in the record.</div>';
+      list.hidden = false; input.setAttribute('aria-expanded', 'true'); mark();
+    }, (e: StoreError) => { if (n === seq) { list.innerHTML = '<div class="none">' + esc(e.message) + '</div>'; list.hidden = false; } });
+  }, 200);
+  input.addEventListener('input', run);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'Enter') { if (!list.hidden && hits[cur]) { e.preventDefault(); set(hits[cur]); } }
+    else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hits.length) { e.preventDefault(); cur = (cur + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length; mark(); }
+  });
+  input.addEventListener('blur', () => { setTimeout(close, 150); });
+  list.addEventListener('mousedown', (e) => { e.preventDefault(); });
+  list.addEventListener('click', (e) => { const t = u.hit(e, '[data-i]'); if (t) set(hits[+(t.dataset.i || 0)]); });
+  set(sel, true);
+  return { get: () => sel, set: (p) => { set(p, true); }, input };
+}
+
+/* A small form that asks why, for an act that takes a reason: hiding, disabling, removing for good. The reason
+   is required; a destructive act is then asked about once more, saying what cannot be undone. */
+export interface ReasonFormOptions {
+  /** the prefix of the ids in the form: unique on the page */
+  id: string;
+  legend: string;
+  /** HTML: what happens, and what cannot be undone */
+  intro: string;
+  submit: string;
+  danger?: boolean;
+  /** the last question before a destructive act (left out for something that can be put back) */
+  confirm?: AskOptions;
+  run(reason: string): Promise<unknown>;
+  done(): void;
+  /** plain words for the refusals this act can meet */
+  words?: Record<string, string>;
+  /** gets the focus back when the form is cancelled */
+  opener?: HTMLElement | null;
+}
+export function reasonForm(box: HTMLElement, o: ReasonFormOptions): void {
+  const why = o.id + '-why';
+  box.hidden = false;
+  box.innerHTML = '<form class="form adm-reason" novalidate><fieldset class="group"><legend>' + esc(o.legend) + '</legend>' + u.formTop() + '<p class="hint">' + o.intro + '</p>' +
+    field({ id: why, label: 'Reason', required: true, hint: 'Kept in the change log with your name and the time. Do not repeat what is being taken away.', attrs: ' maxlength="500"' }) +
+    '<div class="actions"><button type="submit" class="btn' + (o.danger ? ' danger' : '') + '">' + esc(o.submit) + '</button><button type="button" class="btn quiet" data-cancel>Cancel</button></div></fieldset></form>';
+  const form = part(box, 'form', HTMLFormElement), go = part(form, 'button[type=submit]', HTMLButtonElement);
+  part(form, '[data-cancel]', HTMLButtonElement).addEventListener('click', () => { box.innerHTML = ''; box.hidden = true; if (o.opener && o.opener.isConnected) o.opener.focus(); });
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const reason = val(why);
+    if (u.showErrors(form, reason ? [] : [{ id: why, msg: 'Give a reason. It is kept with your name.' }])) return;
+    const sure: Promise<boolean> = o.confirm ? u.ask({ cancel: 'Go back', danger: o.danger, ...o.confirm }) : Promise.resolve(true);
+    sure.then((yes) => {
+      if (!yes) return;
+      busy(go, true);
+      o.run(reason).then(o.done, (e: StoreError) => { busy(go, false); u.showErrors(form, [{ id: '', msg: say(e, o.words) }]); });
+    });
+  });
+  form.scrollIntoView({ block: 'nearest' });
+  u.el(why).focus();
+}
+
+/* ================= the tab strip ================= */
+const TABS: readonly (readonly [string, string])[] = [
+  ['admin', 'Review queue'], ['admin-contributions', 'Contributions'], ['admin-identity', 'Identity'], ['admin-invites', 'Invites'], ['admin-users', 'Accounts'],
+  ['admin-people', 'People'], ['admin-sources', 'Sources'], ['admin-unsourced', 'Unsourced links'], ['admin-hidden', 'Hidden'], ['admin-changes', 'Change log'],
+];
+/* how many things wait on a page, by its hash: suggestions and proposals, contributions, identity questions */
+type Waiting = Record<string, number>;
+let waitingP: Promise<Waiting> | null = null, waitingAt = 0;
+function waiting(): Promise<Waiting> {
+  if (waitingP && Date.now() - waitingAt < 20000) return waitingP;
+  const count = (p: Promise<unknown[]>): Promise<number> => p.then((l) => l.length, () => 0);
+  waitingAt = Date.now();
+  waitingP = Promise.all([count(store.admin.suggestions('pending')), count(store.admin.proposals('pending')), count(adminApi.contributions('pending')), adminApi.identity().then((q) => q.selfConfirmed.length + q.requests.length, () => 0)])
+    .then((r): Waiting => ({ admin: r[0] + r[1], 'admin-contributions': r[2], 'admin-identity': r[3] }));
+  return waitingP;
+}
+/* a fade on the right edge says there are more tabs to scroll to, until the end is reached (as in the header) */
+function tabEdges(nav: HTMLElement): void { nav.classList.toggle('scrolls', nav.scrollWidth > nav.clientWidth + 1); nav.classList.toggle('at-end', nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 2); }
+/* brings the current tab into view, unless the admin has scrolled the strip since it was last placed */
+function tabIntoView(nav: HTMLElement): void {
+  const cur = nav.querySelector<HTMLElement>('[aria-current="page"]');
+  if (!cur || nav.scrollWidth <= nav.clientWidth || (nav.dataset.at !== undefined && Math.abs(nav.scrollLeft - +nav.dataset.at) > 2)) return;
+  nav.scrollLeft = Math.max(0, cur.offsetLeft - nav.offsetLeft - (nav.clientWidth - cur.offsetWidth) / 2);
+  nav.dataset.at = String(nav.scrollLeft);
+}
+function fillTabs(): void {
+  const nav = u.$('adm-tabs');
+  if (!nav) return;
+  if (!nav.dataset.wired) {
+    nav.dataset.wired = '1';
+    nav.addEventListener('scroll', () => { tabEdges(nav); }, { passive: true });
+  }
+  tabIntoView(nav); tabEdges(nav);
+  waiting().then((w) => {
+    if (!nav.isConnected) return;
+    nav.querySelectorAll<HTMLElement>('[data-n]').forEach((s) => { const n = w[s.dataset.n || ''] || 0; s.hidden = !n; s.innerHTML = n ? n + '<span class="sr"> waiting</span>' : ''; });
+    /* the counts make the strip wider */
+    tabIntoView(nav); tabEdges(nav);
+  });
+}
+window.addEventListener('resize', () => { const nav = u.$('adm-tabs'); if (nav) tabEdges(nav); });
+/* after a write that may change what is waiting: the counts on the strip are read again */
+export function refreshTabs(): void { waitingP = null; fillTabs(); }
+A.adminTabs = (cur) => {
+  /* the caller puts the markup on the page in the same turn; the strip is wired and counted right after */
+  setTimeout(fillTabs, 0);
+  return '<div class="page-h"><h1>Admin</h1></div><nav class="adm-tabs" id="adm-tabs" aria-label="Admin sections">' +
+    TABS.map((t) => '<a href="#' + t[0] + '"' + (t[0] === cur ? ' aria-current="page"' : '') + '>' + t[1] + '<span class="adm-n" data-n="' + t[0] + '" hidden></span></a>').join('') + '</nav>';
+};
+
+function who(s: { by?: Author }): string {
+  const by: Partial<Author> = s.by || {}, name = by.name || '', email = by.email || '';
+  return esc(name || email || 'Unknown sender') + (name && email ? ' <span class="note">(' + esc(email) + ')</span>' : '');
+}
+
+/* ================= notices: what happened that an administrator should look at (nothing is emailed) ================= */
+const NOTICE_PAGE: Record<string, readonly [string, string]> = {
+  'identity-declined': ['admin-users', 'Accounts'], 'identity-self-confirmed': ['admin-identity', 'Identity'], 'identity-request': ['admin-identity', 'Identity'], contribution: ['admin-contributions', 'Contributions'],
+};
+function noticeText(n: AdminNotice, accounts: Map<string, AdminAccount> | null): string {
+  const a = accounts ? accounts.get(n.accountId) : undefined, name = '<b>' + esc(a ? a.name || a.email : 'An account that has since been removed') + '</b>';
+  const person = n.personId ? '<a href="#p-' + esc(n.personId) + '">' + esc(personName(n.personId, a && a.personId === n.personId ? a.personName : null)) + '</a>' : '';
+  if (n.type === 'identity-declined') return name + ' answered “No, that is not me” when asked whether they are ' + (person || 'the person their account was made for') + '. The account was unlinked: it sees no family data until you link it to the right person.';
+  if (n.type === 'identity-self-confirmed') return name + ' found themselves in the tree' + (person ? ' as ' + person : '') + '. Check the link and confirm it, or remove it.';
+  if (n.type === 'identity-request') return name + ' could not find themselves in the tree and asked to be added.';
+  if (n.type === 'contribution') return name + ' added to their own story' + (person ? ' (' + person + ')' : '') + '. It is in the contributions for you to look at.';
+  return 'Something needs a look on the account of ' + name + ' (' + esc(n.type) + ').';
+}
+function drawNotices(seq: number, said?: string): void {
+  Promise.all([adminApi.notices(), accountsBySub().then((m) => m, () => null)]).then((r) => {
+    const box = u.$('adm-notices');
+    if (!A.current(seq) || !box) return;
+    const list = r[0], accounts = r[1];
+    box.innerHTML = (said ? '<p class="flash" role="status" tabindex="-1">' + esc(said) + '</p>' : '') + (list.length ? '<section class="panel adm-notices" aria-labelledby="adm-notices-h"><h2 class="h3" id="adm-notices-h">Notices (' + list.length + ')</h2>' +
+      '<p class="note">Nothing is emailed: this is where you hear of what members did. A notice about a request or a contribution goes by itself once that has been decided; any other stays until you dismiss it. Dismissing a notice changes nothing else.</p><ul>' +
+      list.map((n) => {
+        const page = NOTICE_PAGE[n.type];
+        return '<li><p>' + noticeText(n, accounts) + ' <span class="note">' + esc(stamp(n.at)) + '</span></p><span class="actions">' + (page ? '<a class="btn quiet small" href="#' + page[0] + '">Open ' + page[1] + '</a>' : '') +
+          '<button type="button" class="btn quiet small" data-dismiss="' + esc(n.id) + '">Dismiss<span class="sr"> the notice of ' + esc(stamp(n.at)) + '</span></button></span></li>';
+      }).join('') + '</ul></section>' : '');
+    const flash = box.querySelector('.flash');
+    if (flash instanceof HTMLElement) flash.focus({ preventScroll: true });
+    buttons(box, '[data-dismiss]').forEach((b) => {
+      b.addEventListener('click', () => {
+        busy(b, true, 'Dismissing…');
+        adminApi.dismissNotice(b.dataset.dismiss || '').then(() => { drawNotices(seq, 'The notice was dismissed.'); }, (e: StoreError) => { busy(b, false); b.insertAdjacentHTML('afterend', '<p class="field-err">' + esc(say(e)) + '</p>'); });
+      });
+    });
+  }, (e: StoreError) => { const box = u.$('adm-notices'); if (A.current(seq) && box) box.innerHTML = '<p class="field-err">The notices could not be loaded: ' + esc(e.message) + '</p>'; });
+}
+
+/* ================= review queue ================= */
+const QUEUES: readonly (readonly [SuggestionStatus, string])[] = [['pending', 'Waiting'], ['approved', 'Approved'], ['rejected', 'Rejected']];
+v.admin = (seq) => {
+  const status = st.adminStatus || 'pending';
+  u.show('<div class="wrap">' + A.adminTabs('admin') + '<div id="adm-notices"></div><div class="filters"><div class="seg" role="group" aria-label="Which suggestions">' + QUEUES.map((s) => { return '<button type="button" data-st="' + s[0] + '" aria-pressed="' + (s[0] === status) + '">' + s[1] + '</button>'; }).join('') + '</div></div><div id="q-flash"></div><div id="q-props"></div><div id="q-list"><p class="loading" role="status">Loading suggestions…</p></div></div>');
+  buttons(u.main, '[data-st]').forEach((b) => { b.addEventListener('click', () => { const q = QUEUES.find((x) => x[0] === b.dataset.st); if (q) st.adminStatus = q[0]; v.admin(seq); }); });
+  drawNotices(seq);
+  drawQueue(seq);
+  u.title('Admin · review queue');
+};
+/* reads the queue (again) and draws it; `said` is what was just done */
+function drawQueue(seq: number, said?: string): void {
+  const status = st.adminStatus || 'pending';
+  /* proposed help-wanted actions wait in the same queue, above the suggestions ("rejected" there is "declined") */
+  const pstatus: ProposalStatus = status === 'rejected' ? 'declined' : status;
+  store.admin.proposals(pstatus).then((list) => {
+    const box = u.$('q-props');
+    if (!A.current(seq) || !box) return;
+    box.innerHTML = list.length ? '<h2 class="h3">Proposed help-wanted actions (' + list.length + ')</h2>' : '';
+    list.forEach((p) => { box.appendChild(proposalCard(p, pstatus, seq)); });
+  }, () => { });
+  store.admin.suggestions(status).then((list) => {
+    if (!A.current(seq)) return;
+    list = list.slice().sort((a, b) => { return String(status === 'pending' ? a.created || '' : b.decidedAt || b.created || '').localeCompare(String(status === 'pending' ? b.created || '' : a.decidedAt || a.created || '')); });
+    const box = u.el('q-list');
+    if (!list.length) box.innerHTML = '<p class="note">' + (status === 'pending' ? 'Nothing is waiting for review.' : 'No ' + status + ' suggestions.') + '</p>';
+    else {
+      box.innerHTML = '<p class="note">' + list.length + ' suggestion' + (list.length === 1 ? '' : 's') + (status === 'pending' ? ', oldest first.' : ', newest first.') + '</p>';
+      list.forEach((s) => { box.appendChild(card(s, status, seq)); });
+      if (typeof v.storyDrafts === 'function') v.storyDrafts(box, list);
+    }
+    if (said) flashAt('q-flash', said);
+  }, (e: StoreError) => { if (A.current(seq)) u.el('q-list').innerHTML = '<p class="field-err">Suggestions could not be loaded: ' + esc(e.message) + '</p>'; });
+}
+/* an approved file can become a scan of a source: that is done on the Sources page, which takes the upload's id */
+function attachLinks(s: Suggestion): string {
+  const files = s.attachments || [];
+  if (s.status !== 'approved' || !files.length) return '';
+  return '<p class="fam-label">Approved files</p><ul class="up-list plain">' + files.map((f) => '<li><span>' + esc(f.name) + '</span><a href="#admin-sources?upload=' + esc(encodeURIComponent(f.id)) + '">Attach to a source<span class="sr">: ' + esc(f.name) + '</span></a></li>').join('') + '</ul>';
+}
+const EDIT_WORD: Record<'story' | 'journey' | 'fact', string> = { story: 'the story', journey: 'the journey', fact: 'the record' };
+function card(s: Suggestion, status: SuggestionStatus, seq: number): HTMLElement {
+  const el = document.createElement('article'), sid = safeId(s.id);
+  el.className = 'card sg st-' + (s.status || status);
+  const head = '<header class="card-h"><span class="status ' + esc(s.status || status) + '">' + esc(A.statusWord(s.status || status)) + '</span><h2>' + esc(s.summary) + '</h2>' +
+    '<p class="note">' + esc(A.kindWord(s.kind)) + ' · ' + (s.personId ? 'about ' : '') + A.personLink(s) + ' · from ' + who(s) + (s.created ? ' · sent ' + esc(u.date(s.created)) : '') + (s.via === 'mcp' ? ' · through an assistant (MCP)' : '') + '</p></header>';
+  const body = A.suggestionBody(s), editable = editKindOf(s);
+  if (status !== 'pending') {
+    el.innerHTML = head + body + attachLinks(s) + (s.note ? '<p class="admin-note"><b>Decision note:</b> ' + esc(s.note) + '</p>' : '') +
+      (s.decidedAt ? '<p class="note">Decided ' + esc(u.date(s.decidedAt)) + (s.decidedBy && st.user && s.decidedBy === st.user.sub ? ' by you' : '') + '</p>' : '') +
+      (s.patch ? '<details><summary>Change applied to the record</summary><pre class="json">' + esc(JSON.stringify(s.patch, null, 2)) + '</pre></details>' : '');
+    removeBox(el, s, sid, seq);
+    return el;
+  }
+  el.innerHTML = head + body + '<form class="form decide" id="dc-' + sid + '" novalidate>' + u.formTop() +
+    field({ id: 'dc-note-' + sid, label: 'Note to the sender', optional: true, textarea: true, rows: 2, hint: 'They see this on their suggestions page.' }) +
+    (editable ? '<label class="ck" for="dc-edit-' + sid + '"><input type="checkbox" id="dc-edit-' + sid + '" aria-controls="de-' + sid + '"> Edit ' + EDIT_WORD[editable] + ' before approving</label><div class="patch" id="de-' + sid + '" hidden></div>' : '') +
+    '<label class="ck" for="dc-patch-' + sid + '"><input type="checkbox" id="dc-patch-' + sid + '"> Also change the record (attach a patch)</label>' +
+    (s.actionId ? '<label class="ck" for="dc-done-' + sid + '"><input type="checkbox" id="dc-done-' + sid + '"> If approved, mark the help-wanted action as done</label>' : '') +
+    '<div class="patch" id="pe-' + sid + '" hidden></div>' +
+    '<div class="actions"><button type="submit" class="btn" id="dc-ok-' + sid + '" data-d="approve">Approve</button><button type="button" class="btn quiet" id="dc-no-' + sid + '">Reject</button></div></form>';
+  const form = part(el, 'form', HTMLFormElement);
+  let editor: PatchEditor | null = null;
+  const cbx = part(el, '#dc-patch-' + sid, HTMLInputElement), okBtn = part(el, '#dc-ok-' + sid, HTMLButtonElement), noBtn = part(el, '#dc-no-' + sid, HTMLButtonElement);
+  /* a proposed journey, fact or chapter can be changed before it is approved: the form is drawn when asked for */
+  const editBox = el.querySelector('#dc-edit-' + sid);
+  let draft: DraftEditor | null = null;
+  const label = (): void => { okBtn.textContent = editBox instanceof HTMLInputElement && editBox.checked ? 'Approve this version' + (cbx.checked ? ' and change the record' : '') : cbx.checked ? 'Approve and change the record' : 'Approve'; };
+  if (editBox instanceof HTMLInputElement) editBox.addEventListener('change', () => {
+    const box = part(el, '#de-' + sid, HTMLElement); box.hidden = !editBox.checked;
+    if (editBox.checked && !draft) draft = draftEditor(box, s, sid, personPicker);
+    label();
+    if (editBox.checked) box.querySelector<HTMLElement>('input, textarea, select')?.focus();
+  });
+  cbx.addEventListener('change', () => {
+    const box = part(el, '#pe-' + sid, HTMLElement); box.hidden = !cbx.checked;
+    if (cbx.checked && !editor) editor = patchEditor(box, s, sid);
+    label();
+  });
+  function decide(decision: 'approve' | 'reject', btn: HTMLElement): void {
+    const body: DecisionInput = { decision: decision }, note = val('dc-note-' + sid);
+    if (note) body.note = note;
+    if (decision === 'approve' && cbx.checked) {
+      if (!editor) return; /* the box is ticked only through the change above, which makes the editor */
+      const r = editor.build(), patch = finished(r.patch);
+      if (r.errors.length || !patch) { u.showErrors(form, r.errors); return; }
+      body.patch = patch;
+    }
+    /* the administrator's version of what was proposed, when the form for it is open */
+    const mine = decision === 'approve' && draft && editBox instanceof HTMLInputElement && editBox.checked ? draft : null;
+    let edited: EditedDecision | null = null;
+    if (mine) {
+      const r = mine.read();
+      if (u.showErrors(form, r.errors)) return;
+      edited = { ...body, decision: 'approve', ...r.edit };
+    }
+    u.clearErrors(form);
+    busy(btn, true, decision === 'approve' ? 'Approving…' : 'Rejecting…');
+    const actionId = s.actionId, doneBox = el.querySelector('#dc-done-' + sid);
+    const done = decision === 'approve' && doneBox instanceof HTMLInputElement && doneBox.checked;
+    /* an approved journey, fact or chapter is written to the record as it stands, with or without a patch */
+    const written = decision === 'approve' && (!!body.patch || !!editable);
+    (edited ? adminApi.decideEdited(s.id, edited) : store.admin.decide(s.id, body)).then(() => {
+      if (done && actionId) store.admin.actionStatus(actionId, { status: 'done', note: 'Reported by ' + (s.by?.name || 'a family member') + '.' }).then(null, () => { });
+      if (written) { store.invalidate(); A.reloadIndex(); }
+      refreshTabs();
+      drawQueue(seq, (decision === 'approve' ? 'Approved “' + s.summary + '”' + (edited ? ' in your version' + (body.patch ? ', and the record was changed.' : ': ' + EDIT_WORD[mine ? mine.kind : 'fact'] + ' is in the record as you wrote it.') : body.patch ? ', and the record was changed.' : '.') : 'Rejected “' + s.summary + '”.') + (note ? ' Your note was sent.' : ''));
+    }, (e: StoreError) => {
+      busy(btn, false);
+      /* what the API refuses in the edited version is said at the field it names */
+      const own = mine && (e.code === 'invalid_story' || e.code === 'invalid_journey' || e.code === 'invalid_fact' || e.code === 'branch_closed');
+      u.showErrors(form, [own && mine ? mine.refusal(e) : { id: '', msg: e.message }]);
+    });
+  }
+  form.addEventListener('submit', (e) => { e.preventDefault(); decide('approve', okBtn); });
+  noBtn.addEventListener('click', () => {
+    u.ask({ title: 'Reject this suggestion?', body: '<p>“' + esc(s.summary) + '” will be marked as not accepted' + (val('dc-note-' + sid) ? ', with your note' : '; you can add a note first so the sender knows why') + '.</p>', ok: 'Reject the suggestion', cancel: 'Go back', danger: true }).then((yes) => { if (yes) decide('reject', noBtn); });
+  });
+  removeBox(el, s, sid, seq);
+  return el;
+}
+
+/* Remove for good: the whole suggestion with its files, or one attached file. The stored file goes in every
+   version; what stays is an audit entry with who, when and the reason given here, and none of the content. */
+function removeBox(el: HTMLElement, s: Suggestion, sid: string, seq: number): void {
+  const files = s.attachments || [], box = document.createElement('details'); box.className = 'rm-box';
+  box.innerHTML = '<summary>Remove for good</summary><form class="form" id="rm-' + sid + '" novalidate>' + u.formTop() +
+    '<p class="hint">For something that should never have been sent: it is deleted, not hidden, and cannot be brought back. A record is kept of who removed it, when and why, and nothing of what it said.' +
+    (s.status === 'approved' && s.patch ? ' The change this suggestion made to the record stays; undo that separately, in the change log, if it should go too.' : '') + '</p>' +
+    (files.length ? '<div class="field"><label for="rm-what-' + sid + '">What to remove</label><select id="rm-what-' + sid + '"><option value="">The whole suggestion' + (files.length ? ' and its ' + (files.length === 1 ? 'file' : files.length + ' files') : '') + '</option>' +
+      files.map((f) => { return '<option value="' + esc(f.id) + '">Only the file “' + esc(f.name) + '”</option>'; }).join('') + '</select></div>' : '') +
+    field({ id: 'rm-why-' + sid, label: 'Reason', required: true, hint: 'Kept in the audit record. Do not repeat what is being removed.', attrs: ' maxlength="500"' }) +
+    '<div class="actions"><button type="submit" class="btn danger">Remove for good</button></div></form>';
+  el.appendChild(box);
+  const form = part(box, 'form', HTMLFormElement);
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const why = val('rm-why-' + sid), sel = u.$('rm-what-' + sid, HTMLSelectElement), fileId = sel ? sel.value : '', btn = part(form, 'button[type=submit]', HTMLButtonElement);
+    if (!why) { u.showErrors(form, [{ id: 'rm-why-' + sid, msg: 'Say why this is being removed.' }]); return; }
+    u.clearErrors(form);
+    const file = files.find((f) => f.id === fileId);
+    u.ask({ title: file ? 'Remove this file for good?' : 'Remove this suggestion for good?', body: '<p>' + (file ? 'The file “' + esc(file.name) + '”' : '“' + esc(s.summary) + '”' + (files.length ? ' and what is attached to it' : '')) +
+      ' will be deleted. This cannot be undone.</p>', ok: 'Remove for good', cancel: 'Go back', danger: true }).then((yes) => {
+      if (!yes) return;
+      busy(btn, true);
+      const removing: Promise<unknown> = file ? store.admin.removeUpload(file.id, why) : store.admin.removeSuggestion(s.id, why);
+      removing.then(() => {
+        refreshTabs();
+        drawQueue(seq, file ? 'The file “' + file.name + '” was removed for good.' : 'The suggestion was removed for good. The audit record keeps your reason.');
+      }, (e: StoreError) => { busy(btn, false); u.showErrors(form, [{ id: '', msg: e.message }]); });
+    });
+  });
+}
+
+/* a member's proposal for the help-wanted list: approve (optionally setting its value) or decline */
+function proposalCard(p: Proposal, status: ProposalStatus, seq: number): HTMLElement {
+  const el = document.createElement('article'), pid = safeId(p.id), a: ActionBase = p.action;
+  const cls: Record<ProposalStatus, string> = { pending: 'pending', approved: 'approved', declined: 'rejected' }, word: Record<ProposalStatus, string> = { pending: 'Waiting for review', approved: 'On the list', declined: 'Declined' };
+  el.className = 'card sg st-' + cls[status];
+  const head = '<header class="card-h"><span class="status ' + cls[status] + '">' + word[status] + '</span><h2>' + (status === 'approved' ? '<a href="#help-' + esc(a.id) + '">' + esc(a.title) + '</a>' : esc(a.title)) + '</h2><p class="note">' + esc(A.actionKind(a.kind)) + ((a.settles || []).length ? ' · about ' + a.settles.map((q) => { return '<a href="#p-' + esc(q.id) + '">' + esc(q.name) + '</a>'; }).join(', ') : '') + ' · from ' + who(p) + (p.created ? ' · sent ' + esc(u.date(p.created)) : '') + '</p></header>';
+  const body = (a.question ? '<p class="sg-details">' + esc(a.question) + '</p>' : '') + A.actionMeta(a) + A.actionHow(a) + (p.why ? '<p class="admin-note"><b>How they know:</b> ' + esc(p.why) + '</p>' : '');
+  if (status !== 'pending') { el.innerHTML = head + body + (p.note ? '<p class="admin-note"><b>Decision note:</b> ' + esc(p.note) + '</p>' : '') + (p.decidedAt ? '<p class="note">Decided ' + esc(u.date(p.decidedAt)) + '</p>' : ''); return el; }
+  el.innerHTML = head + body + '<form class="form decide" id="pp-' + pid + '" novalidate>' + u.formTop() +
+    '<div class="two">' + field({ id: 'pp-value-' + pid, label: 'How much it would settle', options: Object.keys(A.actionValue).map((k): [string, string] => { return [k, A.actionValue[k]]; }), value: a.value || 'medium', hint: 'Decides where it sits on the list.' }) + field({ id: 'pp-note-' + pid, label: 'Note to the sender', optional: true, hint: 'They see this where they proposed it.' }) + '</div>' +
+    '<div class="actions"><button type="submit" class="btn">Approve and list it</button><button type="button" class="btn quiet" id="pp-no-' + pid + '">Decline</button></div></form>';
+  const form = part(el, 'form', HTMLFormElement), noBtn = part(el, '#pp-no-' + pid, HTMLButtonElement);
+  function decide(decision: 'approve' | 'decline', btn: HTMLElement): void {
+    const b: ProposalDecisionInput = { decision: decision }, note = val('pp-note-' + pid);
+    if (note) b.note = note;
+    if (decision === 'approve') b.action = { value: u.el('pp-value-' + pid, HTMLSelectElement).value };
+    u.clearErrors(form); busy(btn, true, decision === 'approve' ? 'Approving…' : 'Declining…');
+    store.admin.decideProposal(p.id, b).then(() => {
+      refreshTabs();
+      drawQueue(seq, (decision === 'approve' ? 'Approved: “' + a.title + '” is on the help-wanted list.' : 'Declined “' + a.title + '”.') + (note ? ' Your note was sent.' : ''));
+    }, (e: StoreError) => { busy(btn, false); u.showErrors(form, [{ id: '', msg: e.message }]); });
+  }
+  form.addEventListener('submit', (e) => { e.preventDefault(); decide('approve', part(form, 'button[type=submit]', HTMLButtonElement)); });
+  noBtn.addEventListener('click', () => { decide('decline', noBtn); });
+  return el;
+}
+
+/* ---------- patch editor: set / addPerson / addSource / note, prefilled from the suggestion ---------- */
+type Options = readonly (readonly [string, string])[];
+type PatchKind = PatchOp['op'];
+const OPS: readonly (readonly [PatchKind, string])[] = [['set', 'Set fields on a person'], ['addPerson', 'Add a new person'], ['addSource', 'Add a source and cite it'], ['note', 'Add a research note to a person']];
+const SEX: Options = [['U', 'Unknown'], ['M', 'Male'], ['F', 'Female']], SIDE: Options = [['p', 'Father’s side'], ['m', 'Mother’s side'], ['r', 'Root']];
+const STATUS: Options = [['confirmed', 'Confirmed'], ['probable', 'Probable'], ['lead', 'Lead only'], ['unknown', 'Name not yet found'], ['rejected', 'Rejected']];
+function slug(s: unknown): string { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[“"(][^”")]*[”")]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48); }
+
+/* a source as an "add a source" change carries it */
+type PatchSource = { title: string; kind: string; says?: string; citation?: string; url?: string; quote?: string };
+/** A change to the record while its form is being filled in: what the preview shows. A form without errors
+    gives one that has everything its kind of change needs (see finished). */
+interface PatchDraft {
+  op: PatchKind;
+  personId?: string;
+  fields?: Record<string, unknown>;
+  text?: string;
+  source?: PatchSource;
+  personIds?: string[];
+  person?: Record<string, unknown>;
+}
+interface PatchEditor { build(): { patch: PatchDraft; errors: FormError[] } }
+/* a field row of the editor: name, value and the number its ids carry */
+type KvRow = [key: string, value: string, i: string];
+interface KvRows { read(): KvRow[] }
+/* the draft as the change the API takes, or null while something it needs is missing */
+function finished(d: PatchDraft): PatchOp | null {
+  if (d.op === 'set') return d.personId !== undefined && d.fields ? { op: 'set', personId: d.personId, fields: d.fields } : null;
+  if (d.op === 'note') return d.personId !== undefined && d.text !== undefined ? { op: 'note', personId: d.personId, text: d.text } : null;
+  if (d.op === 'addSource') return d.source && d.personIds ? { op: 'addSource', source: d.source, personIds: d.personIds } : null;
+  const person = d.person;
+  if (!person) return null;
+  const pid = person.id, name = person.name;
+  return typeof pid === 'string' && typeof name === 'string' ? { op: 'addPerson', person: { ...person, id: pid, name: name } } : null;
+}
+/* the numbers (data-i) of the rows under `box` */
+function rowNumbers(box: ParentNode, selector: string): string[] {
+  return Array.from(box.querySelectorAll(selector)).map((r) => (r instanceof HTMLElement ? r.dataset.i : undefined) || '');
+}
+function patchEditor(box: HTMLElement, s: Suggestion, sid: string): PatchEditor {
+  const p = s.personId && st.P[s.personId], prop: Record<string, unknown> = Object.assign({}, s.proposed || {});
+  const src0: Partial<SuggestionSource> = (s.sources || [])[0] || {};
+  let n = 0;
+  /* proposed.relation says what kind of parent is meant; it is not a field of the record */
+  const relation = prop.relation; delete prop.relation;
+  let op: PatchKind = s.kind === 'new-person' ? 'addPerson' : (Object.keys(prop).length && s.personId) ? 'set' : s.personId ? 'note' : 'addSource';
+  const id = (k: string): string => { return 'pe-' + sid + '-' + k; };
+  box.innerHTML = '<fieldset class="group"><legend>Change to the record</legend>' +
+    field({ id: id('op'), label: 'Kind of change', value: op, options: OPS }) +
+    '<div id="' + id('body') + '"></div><details><summary>Preview the patch</summary><pre class="json" id="' + id('json') + '"></pre></details></fieldset>';
+  let pick: Picker | null = null, rows: KvRows | null = null;
+  function kvRows(container: HTMLElement, pairs: readonly (readonly [string, string])[]): KvRows {
+    container.innerHTML = '<div class="kv"></div><button type="button" class="btn quiet small">Add a field</button>';
+    const list = part(container, '.kv', HTMLElement);
+    function add(k?: string, vv?: string): void {
+      const i = ++n, r = document.createElement('div'); r.className = 'rowset prop'; r.dataset.i = String(i);
+      r.innerHTML = '<div class="field"><label for="' + id('k' + i) + '">Field</label><input id="' + id('k' + i) + '" type="text" value="' + esc(k || '') + '" spellcheck="false" aria-describedby="' + id('k' + i) + '-err"><p class="field-err" id="' + id('k' + i) + '-err" hidden></p></div>' +
+        '<div class="field"><label for="' + id('v' + i) + '">Value</label><input id="' + id('v' + i) + '" type="text" value="' + esc(vv || '') + '" aria-describedby="' + id('v' + i) + '-err"><p class="field-err" id="' + id('v' + i) + '-err" hidden></p></div><button type="button" class="btn quiet small rm">Remove this field</button>';
+      r.querySelector('.rm')?.addEventListener('click', () => { r.remove(); preview(); });
+      list.appendChild(r);
+    }
+    part(container, 'button.small:not(.rm)', HTMLButtonElement).addEventListener('click', () => { add(); list.lastElementChild?.querySelector('input')?.focus(); });
+    pairs.forEach((x) => { add(x[0], x[1]); });
+    return {
+      read: () => rowNumbers(list, '.prop').map((i): KvRow => [val(id('k' + i)), u.el(id('v' + i), HTMLInputElement).value.trim(), i]),
+    };
+  }
+  function draw(): void {
+    const kind = OPS.find((x) => x[0] === u.el(id('op'), HTMLSelectElement).value);
+    if (kind) op = kind[0];
+    const b = u.el(id('body'));
+    let h = '', more: [string, string][] = [];
+    if (op === 'set') h = '<div class="field" id="' + id('who') + '"></div><p class="fam-label">Fields to set</p><p class="hint">Fields the record has: <code>name</code>, <code>years</code>, <code>born.d</code>, <code>born.p</code>, <code>died.d</code>, <code>died.p</code>, <code>buried.p</code>, <code>lived</code>, <code>summary</code>, <code>aka</code>, <code>parents</code>, <code>spouses</code> and so on. Dotted names set one part of a field (<code>born.d</code> keeps the birthplace). A value that starts with [ or { is read as JSON, for example <code>["an-id","another-id"]</code> for <code>parents</code>; the word <code>null</code> removes a field.</p>' +
+      (relation ? '<p class="note">The sender says this is a <b>' + esc(relation) + '</b>. Only a parent by birth goes in <code>parents</code>; an adoptive parent goes in <code>adoptive</code>; a step-parent is recorded as a marriage (<code>spouses</code>) on the parent.</p>' : '') + '<div id="' + id('kv') + '"></div>';
+    else if (op === 'note') h = '<div class="field" id="' + id('who') + '"></div>' + field({ id: id('text'), label: 'Note text', textarea: true, rows: 3, value: s.summary + (s.details ? ' — ' + s.details : ''), hint: 'Appended to the person’s research note.' });
+    else if (op === 'addSource') h = field({ id: id('title'), label: 'Source title', value: src0.title }) + field({ id: id('url'), label: 'Web address', type: 'url', value: src0.url, hint: 'A web address or a citation is needed.' }) +
+      field({ id: id('cite'), label: 'Citation', textarea: true, rows: 2, value: src0.citation, hint: 'Where to find it when there is no web address: archive, volume, page.' }) +
+      field({ id: id('says'), label: 'What it says', optional: true, textarea: true, rows: 2, value: s.summary }) + field({ id: id('quote'), label: 'Quote', optional: true, textarea: true, rows: 2, value: src0.quote }) +
+      field({ id: id('kind'), label: 'Kind of source', value: 'other', options: Object.keys(v.KIND_LABEL).map((k): [string, string] => { return [k, v.KIND_LABEL[k]]; }) }) +
+      field({ id: id('pids'), label: 'Cite it for these people', value: s.personId || '', hint: 'Person ids, separated by commas.' });
+    else {
+      const name = prop.name ? String(prop.name) : '', rest = A.flat(prop).filter((x) => { return x[0] !== 'name'; });
+      h = '<div class="two">' + field({ id: id('name'), label: 'Name', value: name }) + field({ id: id('pid'), label: 'Id', value: slug(name), hint: 'Lower case letters, digits and dashes; must be new.' }) + '</div>' +
+        '<div class="three">' + field({ id: id('sex'), label: 'Sex', options: SEX, value: 'U' }) + field({ id: id('side'), label: 'Side', options: SIDE, value: (p && p.side) || 'p' }) + field({ id: id('status'), label: 'Evidence', options: STATUS, value: 'probable' }) + '</div>' +
+        '<div class="two">' + field({ id: id('group'), label: 'Family line', options: (st.meta.branches || []).map((x): [string, string] => { return [x.id, x.label]; }), value: (p && p.group) || '' }) + field({ id: id('years'), label: 'Years', optional: true, value: prop.years ? String(prop.years) : '' }) + '</div>' +
+        field({ id: id('parents'), label: 'Parents', optional: true, value: '', hint: 'Person ids, separated by commas.' }) +
+        '<p class="fam-label">More fields</p><div id="' + id('kv') + '"></div>';
+      more = rest;
+    }
+    b.innerHTML = h;
+    pick = null;
+    if (op === 'set' || op === 'note') pick = personPicker(u.el(id('who')), { id: id('person'), label: 'Person', value: p || null, onChange: preview });
+    if (op === 'set') rows = kvRows(u.el(id('kv')), A.flat(prop));
+    else if (op === 'addPerson') rows = kvRows(u.el(id('kv')), more);
+    else rows = null;
+    preview();
+  }
+  function ids(s2: unknown): string[] { return String(s2 || '').split(/[\s,]+/).filter(Boolean); }
+  /* the record keeps a few fields as numbers or flags; the form only has text. "null" removes a field. */
+  function typed(o: Record<string, unknown>): Record<string, unknown> {
+    Object.keys(o).forEach((k) => {
+      const x = o[k];
+      if (x === 'null') o[k] = null;
+      else if ((k === 'gen' || k === 'possible' || k === 'living' || k === 'minor' || k === 'isNew') && typeof x === 'string' && /^\d+$/.test(x)) o[k] = +x;
+      else if (k === 'aka' && typeof x === 'string') o[k] = x.split(/\s*;\s*/).filter(Boolean);
+    });
+    return o;
+  }
+  function build(): { patch: PatchDraft; errors: FormError[] } {
+    const errors: FormError[] = [], patch: PatchDraft = { op: op };
+    const chosen = (k: string): string => u.el(id(k), HTMLSelectElement).value;
+    if (op === 'set' || op === 'note') {
+      const who = pick && pick.get();
+      if (!who) errors.push({ id: id('person'), msg: 'Choose the person this change applies to.' }); else patch.personId = who.id;
+    }
+    if (op === 'set') {
+      const pairs = (rows ? rows.read() : []).filter((x) => { return x[0] || x[1]; });
+      pairs.forEach((x) => { if (!x[0]) errors.push({ id: id('k' + x[2]), msg: 'Name the field for the value “' + x[1] + '”.' }); });
+      if (!pairs.length) errors.push({ id: '', msg: 'Add at least one field to set.' });
+      patch.fields = typed(A.nest(pairs.filter((x) => { return x[0]; })));
+    } else if (op === 'note') {
+      patch.text = val(id('text'));
+      if (!patch.text) errors.push({ id: id('text'), msg: 'Write the note text.' });
+    } else if (op === 'addSource') {
+      const src: PatchSource = { title: val(id('title')), kind: chosen('kind') };
+      if (val(id('says'))) src.says = val(id('says'));
+      if (val(id('cite'))) src.citation = val(id('cite'));
+      if (val(id('url'))) src.url = val(id('url'));
+      if (!src.url && !src.citation) errors.push({ id: id('url'), msg: 'Give the source a web address or a citation.' });
+      if (val(id('quote'))) src.quote = val(id('quote'));
+      if (!src.title) errors.push({ id: id('title'), msg: 'Give the source a title.' });
+      if (src.url && !u.safeUrl(src.url)) errors.push({ id: id('url'), msg: 'The web address should start with https:// or http://.' });
+      const personIds = ids(val(id('pids')));
+      patch.source = src; patch.personIds = personIds;
+      personIds.forEach((x) => { if (!st.P[x]) errors.push({ id: id('pids'), msg: 'No one in the record has the id “' + x + '”.' }); });
+    } else {
+      const person: Record<string, unknown> = { id: val(id('pid')), name: val(id('name')), sex: chosen('sex'), side: chosen('side'), status: chosen('status'), parents: ids(val(id('parents'))), spouses: [], src: [] };
+      if (chosen('group')) person.group = chosen('group');
+      if (val(id('years'))) person.years = val(id('years'));
+      const extra = (rows ? rows.read() : []).filter((x) => { return x[0] && x[1]; });
+      Object.assign(person, typed(A.nest(extra)));
+      /* "More fields" may have replaced any of these, so they are read back as whatever they are now */
+      const pid = person.id, parents = person.parents;
+      if (typeof person.name !== 'string' || !person.name) errors.push({ id: id('name'), msg: 'Give the new person a name.' });
+      if (typeof pid !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(pid)) errors.push({ id: id('pid'), msg: 'The id must be lower case letters, digits and dashes.' });
+      else if (st.P[pid]) errors.push({ id: id('pid'), msg: 'Someone in the record already has the id “' + pid + '”.' });
+      if (Array.isArray(parents)) parents.forEach((x: unknown) => { if (!st.P[String(x)]) errors.push({ id: id('parents'), msg: 'No one in the record has the id “' + String(x) + '”.' }); });
+      patch.person = person;
+    }
+    return { patch: patch, errors: errors };
+  }
+  function preview(): void { const el = u.$(id('json')); if (el) el.textContent = JSON.stringify(build().patch, null, 2); }
+  u.el(id('op')).addEventListener('change', draw);
+  box.addEventListener('input', u.debounce(preview, 200));
+  draw();
+  return { build: build };
+}
+
+/* ================= members' own contributions: decided whole or entry by entry; an entry can also be hidden or removed ================= */
+const CONTRIBS: readonly (readonly [ContributionStatus, string])[] = [['pending', 'Waiting'], ['approved', 'Approved'], ['declined', 'Declined']];
+const CONTRIB_WORD: Record<ContributionStatus, string> = { pending: 'Waiting for review', approved: 'Approved', declined: 'Declined' };
+const CONTRIB_CLS: Record<ContributionStatus, string> = { pending: 'pending', approved: 'approved', declined: 'rejected' };
+const EVENT_WORD: Record<string, string> = { residence: 'Home', birth: 'Birth', baptism: 'Baptism', work: 'Work', military: 'Military service', migration: 'Move', marriage: 'Marriage', other: 'Event' };
+const CONTRIB_REFUSED: Record<string, string> = {
+  already_decided: 'Another administrator has decided this contribution already. Open the page again to see it.',
+  invalid_input: 'That entry is no longer part of this contribution: its member may have changed or deleted it. Open the page again to see what is waiting.',
+  not_found: 'That contribution is no longer there.',
+};
+v.adminContributions = (seq) => {
+  const status = st.adminContrib || 'pending';
+  u.show('<div class="wrap">' + A.adminTabs('admin-contributions') +
+    '<p class="note adm-lede">What members add about themselves (where they have lived, events of their own life, their pictures) arrives here as one contribution for each member. Decide <b>everything in it at once</b>, or approve or decline <b>one entry or picture at a time</b>: what you have not decided goes on waiting. Apart from that, any entry can be hidden from members (and shown again) or removed for good, before or after it is decided.</p>' +
+    '<div class="filters"><div class="seg" role="group" aria-label="Which contributions">' + CONTRIBS.map((s) => '<button type="button" data-ct="' + s[0] + '" aria-pressed="' + (s[0] === status) + '">' + s[1] + '</button>').join('') + '</div></div>' +
+    '<div id="ct-flash"></div><div id="ct-list"><p class="loading" role="status">Loading contributions…</p></div></div>');
+  buttons(u.main, '[data-ct]').forEach((b) => { b.addEventListener('click', () => { const q = CONTRIBS.find((x) => x[0] === b.dataset.ct); if (q) st.adminContrib = q[0]; v.adminContributions(seq); }); });
+  drawContributions(seq);
+  u.title('Admin · contributions');
+};
+function drawContributions(seq: number, said?: string): void {
+  const status = st.adminContrib || 'pending';
+  adminApi.contributions(status).then((r) => {
+    if (!A.current(seq)) return;
+    const box = u.el('ct-list'), list = r.slice();
+    /* waiting: oldest first, as the API lists them; decided: the latest decision first */
+    if (status !== 'pending') list.sort((a, b) => String(b.decidedAt || b.created || '').localeCompare(String(a.decidedAt || a.created || '')));
+    if (!list.length) box.innerHTML = '<p class="note">' + (status === 'pending' ? 'No contributions are waiting.' : 'No ' + status + ' contributions.') + '</p>';
+    else {
+      box.innerHTML = '<p class="note">' + plural(list.length, 'contribution') + (status === 'pending' ? ', oldest first.' : ', latest decision first.') + '</p>';
+      list.forEach((c) => { box.appendChild(contribCard(c, seq)); });
+    }
+    if (said) flashAt('ct-flash', said);
+  }, (e: StoreError) => { if (A.current(seq)) u.el('ct-list').innerHTML = '<p class="field-err">Contributions could not be loaded: ' + esc(e.message) + '</p>'; });
+}
+function eventWhen(e: ContributionEvent): string {
+  const from = e.date || (e.year ? String(e.year) : '');
+  return e.endYear && e.endYear !== e.year ? (from ? from + ' – ' : 'until ') + e.endYear : from;
+}
+function contribCard(c: Contribution, seq: number): HTMLElement {
+  const el = document.createElement('article'), cid = safeId(c.id), name = c.by.name || c.by.email || 'A member', waiting = c.status === 'pending';
+  el.className = 'card sg st-' + CONTRIB_CLS[c.status];
+  /* one entry or picture, with what can be done to it alone: decided on its own while the contribution waits;
+     hidden, shown again or removed at any time */
+  const item = (kind: 'event' | 'media', id: string, off: boolean, what: string, label: string): string => {
+    const data = ' data-kind="' + kind + '" data-id="' + esc(id) + '" data-label="' + esc(label) + '"', tail = '<span class="sr">: ' + esc(label) + '</span>';
+    return '<li class="ct-item' + (kind === 'media' ? ' pic' : '') + '">' + what + '<div class="ct-acts">' + (off ? '<span class="status rejected">Hidden</span>' : '') +
+      (waiting ? '<button type="button" class="btn small" data-act="approve"' + data + '>Approve' + tail + '</button><button type="button" class="btn quiet small" data-act="decline"' + data + '>Decline' + tail + '</button>' : '') +
+      '<button type="button" class="btn quiet small" data-act="' + (off ? 'unhide' : 'hide') + '"' + data + '>' + (off ? 'Unhide' : 'Hide') + tail + '</button>' +
+      '<button type="button" class="btn quiet small" data-act="remove"' + data + '>Remove for good' + tail + '</button></div><div class="ct-form" id="ct-f-' + safeId(id) + '" hidden></div></li>';
+  };
+  const events = c.events.map((e: ContributionEvent) => {
+    const word = EVENT_WORD[e.kind] || e.kind, bits = [eventWhen(e), e.place].filter(Boolean);
+    return item('event', e.id, e.hidden === true, '<div class="ct-what"><p><b>' + esc(word) + '</b>' + (bits.length ? ' · ' + esc(bits.join(' · ')) : '') + '</p>' + (e.text ? '<p class="sg-details">' + esc(e.text) + '</p>' : '') + '</div>', [word].concat(bits).join(', '));
+  }).join('');
+  const pictures = c.pictures.map((p: ContributionPicture) => {
+    const bits = [p.takenDate || (p.takenYear ? String(p.takenYear) : ''), p.place].filter(Boolean), shown = p.people.map((id) => personName(id, id === c.personId ? c.personName : null));
+    const label = p.caption || ['Picture'].concat(bits).join(', ');
+    return item('media', p.id, p.hidden === true, '<a class="ct-pic" href="' + esc(p.url) + '" target="_blank" rel="noopener"><img src="' + esc(p.url) + '" alt="' + esc(p.caption || 'Picture sent by ' + name) + '" loading="lazy"><span class="sr"> (opens the picture in a new tab)</span></a>' +
+      '<div class="ct-what"><p>' + (p.caption ? esc(p.caption) : '<span class="note">No caption</span>') + '</p><p class="note">' + esc(bits.concat(shown.length ? ['Shows ' + shown.join(', ')] : [], p.profile ? ['Chosen as their profile picture'] : []).join(' · ')) + '</p></div>', label);
+  }).join('');
+  const total = c.events.length + c.pictures.length, counts = plural(c.events.length, 'entry', 'entries') + ', ' + plural(c.pictures.length, 'picture');
+  const head = '<header class="card-h"><span class="status ' + CONTRIB_CLS[c.status] + '">' + CONTRIB_WORD[c.status] + '</span><h2>' + esc(name) + ': their own story</h2>' +
+    '<p class="note">About <a href="#p-' + esc(c.personId) + '">' + esc(personName(c.personId, c.personName)) + '</a> · from ' + who(c) + (c.created ? ' · sent ' + esc(u.date(c.created)) : '') + ' · ' + counts + '</p></header>';
+  const body = (events ? '<h3 class="fam-label">Life entries</h3><ul class="ct-items">' + events + '</ul>' : '') + (pictures ? '<h3 class="fam-label">Pictures</h3><ul class="ct-items">' + pictures + '</ul>' : '') +
+    (!events && !pictures ? '<p class="note">Nothing is left in this contribution: its entries were taken back or removed.</p>' : '');
+  /* approved: part of the record, for everyone. declined: back with its author and the administrators only. */
+  const decided = (decision: 'approve' | 'decline', r: { events: number; pictures: number; remaining: number }, what: string, note: string): string => {
+    const n = plural(r.events, 'entry', 'entries') + ' and ' + plural(r.pictures, 'picture');
+    return (decision === 'approve' ? 'Approved: ' + (what || n + ' from ' + name) + (r.events + r.pictures === 1 ? ' is' : ' are') + ' now part of the record.' : 'Declined: ' + (what || 'the contribution from ' + name) + '. Only ' + name + ' and administrators see ' + (r.events + r.pictures === 1 ? 'it' : 'them') + '.') +
+      (r.remaining ? ' ' + plural(r.remaining, 'entry', 'entries') + ' of this contribution ' + (r.remaining === 1 ? 'is' : 'are') + ' still waiting.' : '') + (note ? ' Your note was kept with the decision.' : '');
+  };
+  /* everything (no `choice`), or the one entry or picture named */
+  const decide = (decision: 'approve' | 'decline', btn: HTMLElement, errAt: (msg: string) => void, one?: { kind: 'event' | 'media'; id: string; label: string }): void => {
+    const note = waiting ? val('ct-note-' + cid) : '', choice: ContributionChoice = {};
+    if (note) choice.note = note;
+    if (one && one.kind === 'event') choice.events = [one.id];
+    if (one && one.kind === 'media') choice.pictures = [one.id];
+    busy(btn, true, decision === 'approve' ? 'Approving…' : 'Declining…');
+    adminApi.decideContribution(c.id, decision, choice).then((r) => {
+      store.invalidate(); A.reloadIndex(); refreshTabs();
+      drawContributions(seq, decided(decision, r, one ? '“' + one.label + '”' : '', note));
+    }, (e: StoreError) => { busy(btn, false); errAt(say(e, CONTRIB_REFUSED)); });
+  };
+  if (!waiting) {
+    el.innerHTML = head + body + (c.note ? '<p class="admin-note"><b>Decision note:</b> ' + esc(c.note) + '</p>' : '') + (c.decidedAt ? '<p class="note">Decided ' + esc(u.date(c.decidedAt)) + '</p>' : '');
+  } else {
+    el.innerHTML = head + body + '<form class="form decide" id="ct-d-' + cid + '" novalidate>' + u.formTop() +
+      field({ id: 'ct-note-' + cid, label: 'Note to ' + name, optional: true, textarea: true, rows: 2, hint: 'They see it with their own story. It goes with the next decision you make here, on everything or on one entry.', attrs: ' maxlength="1000"' }) +
+      '<p class="hint">Approving makes an entry or a picture part of the record, for everyone who is signed in. Declining leaves it visible to ' + esc(name) + ' and to administrators only, and ' + esc(name) + ' can change it and send it again; nothing is deleted.</p>' +
+      '<div class="actions"><button type="submit" class="btn">' + (total === 1 ? 'Approve it' : 'Approve everything (' + total + ')') + '</button><button type="button" class="btn quiet" id="ct-no-' + cid + '">' + (total === 1 ? 'Decline it' : 'Decline everything') + '</button></div></form>';
+    const form = part(el, 'form.decide', HTMLFormElement), noBtn = part(el, '#ct-no-' + cid, HTMLButtonElement);
+    const atForm = (msg: string): void => { u.showErrors(form, [{ id: '', msg }]); };
+    form.addEventListener('submit', (e) => { e.preventDefault(); u.clearErrors(form); decide('approve', part(form, 'button[type=submit]', HTMLButtonElement), atForm); });
+    noBtn.addEventListener('click', () => {
+      u.ask({ title: 'Decline this contribution?', body: '<p>The ' + esc(counts) + ' from ' + esc(name) + ' stay out of the record: only ' + esc(name) + ' and administrators see them. Nothing is deleted' + (val('ct-note-' + cid) ? ', and your note goes with the decision' : '; you can add a note first so they know why') + '.</p>', ok: 'Decline the contribution', cancel: 'Go back', danger: true })
+        .then((yes) => { if (yes) { u.clearErrors(form); decide('decline', noBtn, atForm); } });
+    });
+  }
+  buttons(el, '[data-act]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const d = b.dataset, id = d.id || '', label = d.label || '', target: ModerationTarget = { kind: d.kind === 'media' ? 'media' : 'event', id: id }, thing = target.kind === 'media' ? 'picture' : 'entry';
+      /* an entry that was part of the record changes what everyone sees: the record in memory is read again */
+      const done = (said: string) => (): void => { store.invalidate(); A.reloadIndex(); drawContributions(seq, said); };
+      const formBox = part(el, '#ct-f-' + safeId(id), HTMLElement);
+      const refused = (msg: string): void => { formBox.hidden = false; formBox.innerHTML = '<p class="field-err" role="alert">' + esc(msg) + '</p>'; };
+      const oneKind: 'event' | 'media' = d.kind === 'media' ? 'media' : 'event', one = { kind: oneKind, id, label };
+      if (d.act === 'approve') decide('approve', b, refused, one);
+      else if (d.act === 'decline') {
+        u.ask({ title: 'Decline this ' + thing + '?', body: '<p>“' + esc(label) + '” stays out of the record: only ' + esc(name) + ' and administrators see it, and ' + esc(name) + ' can change it and send it again. The rest of the contribution goes on waiting' + (val('ct-note-' + cid) ? ', and your note goes with this decision' : '') + '.</p>', ok: 'Decline the ' + thing, cancel: 'Go back', danger: true })
+          .then((yes) => { if (yes) decide('decline', b, refused, one); });
+      } else if (d.act === 'unhide') {
+        u.ask({ title: 'Show this ' + thing + ' again?', body: '<p>“' + esc(label) + '” goes back to being seen by everyone who could see it before it was hidden.</p>', ok: 'Unhide the ' + thing }).then((yes) => {
+          if (!yes) return;
+          busy(b, true, 'Unhiding…');
+          adminApi.unhide(target).then(done('Shown again: “' + label + '”.'), (e: StoreError) => { busy(b, false); refused(say(e)); });
+        });
+      } else if (d.act === 'hide') {
+        reasonForm(formBox, {
+          id: 'ct-h-' + safeId(id), legend: 'Hide this ' + thing, submit: 'Hide the ' + thing, opener: b,
+          intro: 'Hidden at once from every member, ' + esc(name) + ' included; administrators still see it here. Nothing is deleted: “Unhide” shows it again.',
+          run: (reason) => adminApi.hide(target, reason), done: done('Hidden: “' + label + '”.'),
+        });
+      } else {
+        reasonForm(formBox, {
+          id: 'ct-r-' + safeId(id), legend: 'Remove this ' + thing + ' for good', submit: 'Remove for good', danger: true, opener: b,
+          intro: 'For something that should never have been added: it is deleted, not hidden' + (target.kind === 'media' ? ', with every stored copy of the picture' : '') + '. <b>It cannot be brought back.</b> The change log keeps who removed it, when and why, and nothing of what it said.',
+          confirm: { title: 'Remove this ' + thing + ' for good?', body: '<p>“' + esc(label) + '” will be deleted. This cannot be undone.</p>', ok: 'Remove for good' },
+          run: (reason) => adminApi.remove(target, reason), done: done('The ' + thing + ' was removed for good. The change log keeps your reason, and nothing of what it said.'),
+        });
+      }
+    });
+  });
+  return el;
+}
+
+/* ================= invites: made by an admin, for one named person, used once, and only for a while ================= */
+/* every invite expires: after a week unless the admin chooses otherwise, and never later than 30 days */
+const INVITE_DAYS = 7, INVITE_MAX_DAYS = 30;
+const INVITE_WORD: Record<string, string> = { unused: 'Not used yet', used: 'Used', expired: 'Expired', revoked: 'Revoked' };
+const INVITE_REFUSED: Record<string, string> = {
+  has_account: 'That person already has an account. Each person has one account, so there is nothing to invite them to; if they cannot sign in, look at their account on the Accounts page.',
+  invalid_person: 'Choose the person this invite is for: someone living, who is not a child.',
+  invite_used: 'That invite has been used already, so there is nothing left to revoke.',
+  not_found: 'That invite is no longer there.',
+};
+function inviteDate(v: number | string | null | undefined): string { return u.date(typeof v === 'number' && v < 1e12 ? new Date(v * 1000).toISOString() : v) || '—'; }
+v.adminInvites = (seq) => {
+  u.show('<div class="wrap">' + A.adminTabs('admin-invites') +
+    '<section class="panel" aria-labelledby="inv-h"><h2 id="inv-h" class="h3">Invite a relative</h2>' +
+    '<p class="note">Only administrators can invite. Each invite is for <b>one person in the tree</b>, works <b>once</b>, and <b>expires</b> after the number of days you choose. Whoever registers with it becomes that person’s account, so send it only to them.</p>' +
+    '<form id="f-inv" class="form" novalidate>' + u.formTop() + '<div class="field" id="inv-who-box"></div>' +
+    '<div class="two">' + field({ id: 'inv-days', label: 'Expires after (days)', type: 'number', value: String(INVITE_DAYS), required: true, hint: 'The invite stops working after this many days: a whole number from 1 to ' + INVITE_MAX_DAYS + '.', attrs: ' min="1" max="' + INVITE_MAX_DAYS + '" step="1" inputmode="numeric"' }) +
+    field({ id: 'inv-label', label: 'Note for yourself', optional: true, hint: 'For example how you sent it.', attrs: ' maxlength="80"' }) + '</div>' +
+    '<button class="btn" type="submit" id="inv-go">Create the invite</button></form><div id="inv-new"></div></section>' +
+    '<section class="panel"><h2 class="h3">Invites</h2><div id="inv-flash"></div><div id="inv-list"><p class="note" role="status">Loading…</p></div></section></div>');
+  const form = u.el('f-inv', HTMLFormElement);
+  const who2 = personPicker(u.el('inv-who-box'), { id: 'inv-who', label: 'Who is the invite for?', hint: 'Find the relative in the tree: someone living, who is not a child.' });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    /* an expiry is required: whole days, nothing else ("7.5" and "" are refused, not rounded or defaulted) */
+    const typedDays = val('inv-days'), days = /^[0-9]+$/.test(typedDays) ? parseInt(typedDays, 10) : NaN;
+    const person = who2.get(), errs: FormError[] = [];
+    if (!person) errs.push({ id: 'inv-who', msg: 'Search for the relative and choose them from the list.' });
+    if (!(days >= 1 && days <= INVITE_MAX_DAYS)) errs.push({ id: 'inv-days', msg: 'Choose how many days the invite works for, from 1 to ' + INVITE_MAX_DAYS + '.' });
+    if (u.showErrors(form, errs) || !person) return;
+    const body: InviteInput = { personId: person.id, expiresDays: days }; if (val('inv-label')) body.label = val('inv-label');
+    const btn = u.el('inv-go'); busy(btn, true, 'Creating…');
+    store.admin.createInvite(body).then((inv) => {
+      busy(btn, false); u.el('inv-label', HTMLInputElement).value = ''; who2.set(null);
+      const name = inv.personName || person.name, link = location.origin + '/#register-' + inv.code;
+      u.el('inv-new').innerHTML = '<div class="tokbox" role="status" tabindex="-1" id="inv-new-box"><p><b>Invite for ' + esc(name) + '.</b> This is the only time the code is shown: send it to ' + esc(name) + ' now, and to nobody else. It works once and expires on ' + esc(inviteDate(inv.expiresAt)) + '.</p>' +
+        '<div class="copyrow"><label for="inv-new-link">Link</label><input id="inv-new-link" type="text" readonly value="' + esc(link) + '"><button type="button" class="btn" id="inv-new-copy-link">Copy the link</button></div>' +
+        '<div class="copyrow"><label for="inv-new-code">Code</label><input id="inv-new-code" type="text" readonly value="' + esc(inv.code) + '"><button type="button" class="btn quiet" id="inv-new-copy">Copy the code</button></div>' +
+        '<p class="note">The link opens the registration page with the code filled in. The code alone is for typing in there.</p></div>';
+      u.el('inv-new-copy').addEventListener('click', () => { u.copy(u.el('inv-new-code', HTMLInputElement), u.el('inv-new-copy')); });
+      u.el('inv-new-copy-link').addEventListener('click', () => { u.copy(u.el('inv-new-link', HTMLInputElement), u.el('inv-new-copy-link')); });
+      u.el('inv-new-box').focus({ preventScroll: true });
+      drawInvites(seq);
+    }, (e: StoreError) => { busy(btn, false); u.showErrors(form, [{ id: e.code === 'invalid_person' || e.code === 'has_account' ? 'inv-who' : '', msg: say(e, INVITE_REFUSED) }]); });
+  });
+  drawInvites(seq);
+  u.title('Admin · invites');
+};
+function drawInvites(seq: number, said?: string): void {
+  Promise.all([store.admin.invites(), accountsBySub().then((m) => m, () => null)]).then((r) => {
+    if (!A.current(seq)) return;
+    const box = u.el('inv-list'), list = r[0], accounts = r[1];
+    /* for each invite: whether it has been used (by whom, when), and the day it stops or stopped working */
+    box.innerHTML = list.length ? '<table class="tbl"><caption class="sr">Invites</caption><thead><tr><th scope="col">For</th><th scope="col">Status</th><th scope="col">Expires</th><th scope="col">Created</th><th scope="col">Note</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' +
+      list.map((i) => {
+        const name = i.personName || i.personId, state = INVITE_WORD[i.status] || i.status, by = whoIs(accounts, i.createdBy);
+        const detail = i.status === 'used' ? 'by ' + esc(i.usedBy || 'someone') + (i.usedAt ? ' on ' + esc(u.date(i.usedAt)) : '') : i.status === 'revoked' && i.revokedAt ? 'on ' + esc(u.date(i.revokedAt)) : '';
+        return '<tr><td data-th="For"><div>' + (i.personName ? '<a href="#p-' + esc(i.personId) + '">' + esc(name) + '</a>' : esc(name) + ' <span class="note">(no longer in the record)</span>') + '</div></td>' +
+          '<td data-th="Status"><div><span class="status ' + (i.status === 'used' ? 'approved' : i.status === 'unused' ? 'pending' : 'rejected') + '">' + esc(state) + '</span>' + (detail ? '<br><span class="note">' + detail + '</span>' : '') + '</div></td>' +
+          '<td data-th="Expires">' + esc(inviteDate(i.expiresAt)) + '</td><td data-th="Created"><div>' + esc(u.date(i.created) || '—') + (by ? '<br><span class="note">by ' + esc(by) + '</span>' : '') + '</div></td><td data-th="Note">' + esc(i.label || '—') + '</td>' +
+          '<td class="acts">' + (i.status === 'unused' ? '<button type="button" class="btn quiet small" data-revoke="' + esc(i.id) + '" data-name="' + esc(name) + '">Revoke<span class="sr"> the invite for ' + esc(name) + '</span></button>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table>' : '<p class="note">No invites yet.</p>';
+    if (said) flashAt('inv-flash', said);
+    buttons(box, '[data-revoke]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const name = b.dataset.name || '';
+        u.ask({ title: 'Revoke the invite for ' + name + '?', body: '<p>The code and the link you sent stop working, and the invite cannot be switched on again. If ' + esc(name) + ' still needs to join, create a new invite.</p>', ok: 'Revoke the invite', cancel: 'Keep it', danger: true }).then((yes) => {
+          if (!yes) return; busy(b, true, 'Revoking…');
+          store.admin.revokeInvite(b.dataset.revoke || '').then(() => { u.el('inv-new').innerHTML = ''; drawInvites(seq, 'The invite for ' + name + ' was revoked.'); }, (e: StoreError) => { drawInvites(seq, say(e, INVITE_REFUSED)); });
+        });
+      });
+    });
+  }, (e: StoreError) => { const box = u.$('inv-list'); if (A.current(seq) && box) box.innerHTML = '<p class="field-err">Invites could not be loaded: ' + esc(e.message) + '</p>'; });
+}
+
+/* ================= the pages of this module ================= */
+/* `open`: an administrator has the admin pages before their own identity is settled (the API says the same). */
+if (st.api) {
+  addRoute({ match: 'admin', view: (n) => { v.admin(n); }, nav: 'admin', admin: true, open: true });
+  addRoute({ match: 'admin-contributions', view: (n) => { v.adminContributions(n); }, nav: 'admin', admin: true, open: true });
+  addRoute({ match: 'admin-invites', view: (n) => { v.adminInvites(n); }, nav: 'admin', admin: true, open: true });
+}

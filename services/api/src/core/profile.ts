@@ -1,0 +1,328 @@
+/**
+ * Accounts: what the site knows about a signed-in relative beyond their Cognito attributes. One
+ * row of `fh.account` per account, keyed by the Cognito user id, tied to one person in the tree
+ * (one account per person). The row is made at registration from the invite, never by the member.
+ *
+ * The exception is an account an administrator made directly in the user pool (the console, or
+ * scripts/create-account.ts): its row is made at its first sign-in. If the administrator said who
+ * it is (`custom:person_id`, valid and free), it is linked at once; otherwise it is `unlinked`,
+ * with no person, and an unlinked account sees no family data until an administrator links it.
+ *
+ * The row also carries the two session controls an admin action sets (`status: disabled`,
+ * `valid_after`), so it is read on every authenticated request and cached for a short time per
+ * Lambda instance.
+ *
+ * A branch is open for research exactly while its member's account is active and has research
+ * consent switched on (docs/spec.md, "Research scope and consent"); one query lists them.
+ */
+import type { Db, Queryable, Row } from '../db/types';
+import { updateRow } from '../db/types';
+import type { ConsentLink } from './tree';
+import type { LinkStatus } from './types';
+
+export const SETUP_STATES = ['confirm-identity', 'details', 'picture', 'life', 'done'] as const;
+export type SetupState = (typeof SETUP_STATES)[number];
+
+/** An account as the routes read it. `exists: false` is an identity with no account row: it has no access. */
+export interface Profile {
+  exists?: boolean;
+  email?: string;
+  role?: 'member' | 'admin';
+  /** pending: registered, the emailed code not yet entered. unlinked: no person yet (and so no family data). */
+  status?: 'pending' | 'active' | 'disabled' | 'unlinked';
+  givenName?: string;
+  familyName?: string;
+  birthSurname?: string;
+  personId?: string | null;
+  /**
+   * "confirmed": an administrator made or confirmed the link (an invite, the user pool, the Users
+   * page). "pending": the member found themselves at first sign-in and no administrator has
+   * confirmed it yet; it lets them use the site and opens no branch for research.
+   */
+  linkStatus?: 'pending' | 'confirmed' | null;
+  /** ISO time the member answered "Is this you?" with yes. Without it the account gets no family data. */
+  identitySettledAt?: string | null;
+  /** Where the first-sign-in setup stands, and the steps the member skipped. */
+  setupState?: SetupState;
+  setupSkipped?: string[];
+  /** ISO time and admin id of the link (the invite, or a later change by an admin). */
+  linkDecidedAt?: string | null;
+  linkDecidedBy?: string | null;
+  researchConsent?: boolean;
+  /** ISO time the consent switch last changed. */
+  researchConsentAt?: string | null;
+  /** The admin whose invite this account registered with. */
+  invitedBy?: string | null;
+  /** Second factor the member set up, as the site recorded it at enrolment: authenticator app, emailed codes or both. */
+  mfa?: 'totp' | 'email' | 'totp+email' | null;
+  mfaSetAt?: string | null;
+  /** ISO time and admin id of the last "Reset two-factor". */
+  mfaResetAt?: string | null;
+  mfaResetBy?: string | null;
+  /** Set by an admin: every session of this account is refused. */
+  disabled?: boolean;
+  /** Seconds since the epoch: ID tokens issued before this must be refreshed (role changes). */
+  validAfter?: number;
+  /** ISO time the account last signed in or refreshed its session. */
+  lastSeenAt?: string | null;
+  created?: string;
+  updated?: string;
+}
+
+export interface AccountRow extends Row {
+  id: string;
+  person_id: string | null;
+  email: string;
+  role: string;
+  status: string;
+  given_name: string | null;
+  family_name: string | null;
+  birth_surname: string | null;
+  research_consent: boolean;
+  research_consent_at: Date | string | null;
+  invited_by: string | null;
+  link_state: string | null;
+  identity_settled_at: Date | string | null;
+  setup_state: string;
+  setup_skipped: unknown;
+  link_decided_at: Date | string | null;
+  link_decided_by: string | null;
+  valid_after: number | string | null;
+  mfa: string | null;
+  mfa_set_at: Date | string | null;
+  mfa_reset_at: Date | string | null;
+  mfa_reset_by: string | null;
+  last_seen_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export const iso = (v: Date | string | null | undefined): string | null => (v === null || v === undefined ? null : v instanceof Date ? v.toISOString() : new Date(v).toISOString());
+
+export function profileOf(r: AccountRow): Profile {
+  const p: Profile = {
+    exists: true,
+    email: r.email,
+    role: r.role === 'admin' ? 'admin' : 'member',
+    status: r.status === 'disabled' ? 'disabled' : r.status === 'pending' ? 'pending' : r.status === 'unlinked' || r.person_id === null ? 'unlinked' : 'active',
+    personId: r.person_id,
+    linkStatus: r.person_id === null ? null : r.link_state === 'self-confirmed' ? 'pending' : 'confirmed',
+    identitySettledAt: iso(r.identity_settled_at),
+    setupState: (SETUP_STATES as readonly string[]).includes(r.setup_state) ? (r.setup_state as SetupState) : 'confirm-identity',
+    setupSkipped: Array.isArray(r.setup_skipped) ? (r.setup_skipped as string[]) : [],
+    linkDecidedAt: iso(r.link_decided_at),
+    linkDecidedBy: r.link_decided_by,
+    researchConsent: r.research_consent === true,
+    researchConsentAt: iso(r.research_consent_at),
+    invitedBy: r.invited_by,
+    mfa: r.mfa === 'totp' || r.mfa === 'email' || r.mfa === 'totp+email' ? r.mfa : null,
+    mfaSetAt: iso(r.mfa_set_at),
+    mfaResetAt: iso(r.mfa_reset_at),
+    mfaResetBy: r.mfa_reset_by,
+    disabled: r.status === 'disabled',
+    lastSeenAt: iso(r.last_seen_at),
+    created: iso(r.created_at) ?? undefined,
+    updated: iso(r.updated_at) ?? undefined,
+  };
+  if (r.given_name !== null) p.givenName = r.given_name;
+  if (r.family_name !== null) p.familyName = r.family_name;
+  if (r.birth_surname !== null) p.birthSurname = r.birth_surname;
+  if (r.valid_after !== null) p.validAfter = Number(r.valid_after);
+  return p;
+}
+
+/** The link state of a profile: an account that exists is linked, and the link is an administrator's. */
+export function linkStatusOf(profile: Profile): LinkStatus {
+  if (typeof profile.personId !== 'string' || !profile.personId) return 'none';
+  return profile.linkStatus === 'pending' ? 'pending' : 'confirmed';
+}
+
+/** Whether the account may see the family record: it has a person, and its member has said "yes, this is me". */
+export function identitySettled(profile: Profile): boolean {
+  return typeof profile.personId === 'string' && profile.personId !== '' && typeof profile.identitySettledAt === 'string';
+}
+
+/** The person whose branch this account opens for research, or null: an active account, its link an administrator's, with consent switched on. */
+export function openBranchOf(profile: Profile): string | null {
+  return profile.exists !== false && profile.researchConsent === true && profile.status === 'active' && linkStatusOf(profile) === 'confirmed' ? (profile.personId as string) : null;
+}
+
+const CACHE_MS = 30_000;
+const CACHE_MAX = 5000;
+/** A session's activity is written down at most this often per account. */
+const SEEN_EVERY_MS = 15 * 60_000;
+
+/** What `patch` may set. A link is changed with `relink`, never here. */
+export type ProfilePatch = Partial<Pick<Profile, 'givenName' | 'familyName' | 'birthSurname' | 'researchConsent' | 'researchConsentAt' | 'mfa' | 'mfaSetAt' | 'mfaResetAt' | 'mfaResetBy' | 'disabled' | 'validAfter' | 'role' | 'status' | 'linkDecidedAt' | 'linkDecidedBy'>>;
+
+const COLUMN: Record<keyof ProfilePatch, string> = {
+  givenName: 'given_name',
+  familyName: 'family_name',
+  birthSurname: 'birth_surname',
+  researchConsent: 'research_consent',
+  researchConsentAt: 'research_consent_at',
+  mfa: 'mfa',
+  mfaSetAt: 'mfa_set_at',
+  mfaResetAt: 'mfa_reset_at',
+  mfaResetBy: 'mfa_reset_by',
+  disabled: 'status',
+  validAfter: 'valid_after',
+  role: 'role',
+  status: 'status',
+  linkDecidedAt: 'link_decided_at',
+  linkDecidedBy: 'link_decided_by',
+};
+
+export class AccountError extends Error {
+  constructor(
+    readonly code: 'person_taken' | 'not_found',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AccountError';
+  }
+}
+
+export interface NewAccount {
+  id: string;
+  /** null: an unlinked account (made in the user pool without saying who it is). */
+  personId: string | null;
+  email: string;
+  givenName?: string;
+  familyName?: string;
+  birthSurname?: string;
+  role?: 'member' | 'admin';
+  /** Ignored for an unlinked account, whose status is `unlinked`. */
+  status?: 'pending' | 'active';
+  invitedBy?: string | null;
+  /**
+   * true: the account starts past "Is this you?" and the rest of the setup (accounts made by
+   * scripts and tests). Default: it starts at the first step, without access to the record.
+   */
+  settled?: boolean;
+}
+
+/** Inserts an account row inside a transaction the caller holds (registration does it with the invite). */
+export async function insertAccount(q: Queryable, a: NewAccount, nowIso: string): Promise<void> {
+  await q.execute(
+    `INSERT INTO fh.account (id, person_id, email, role, status, given_name, family_name, birth_surname, invited_by, link_decided_at, link_decided_by, created_at, updated_at, link_state, identity_settled_at, setup_state)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15)`,
+    [a.id, a.personId, a.email, a.role ?? 'member', a.personId === null ? 'unlinked' : (a.status ?? 'pending'), a.givenName || null, a.familyName || null, a.birthSurname || null, a.invitedBy ?? null, a.personId === null ? null : nowIso, a.personId === null ? null : (a.invitedBy ?? null), nowIso, a.personId === null ? null : 'confirmed', a.settled && a.personId !== null ? nowIso : null, a.settled && a.personId !== null ? 'done' : 'confirm-identity'],
+  );
+}
+
+export interface ProfileService {
+  /** The account (`{exists: false}` when there is none). Cached ~30 s unless `fresh`. */
+  get(sub: string, opts?: { fresh?: boolean }): Promise<Profile>;
+  /** Sets the given attributes (null removes a value). Does nothing for an account that does not exist. */
+  patch(sub: string, attrs: ProfilePatch): Promise<Profile>;
+  /** Points the account at a person (an admin's decision); an unlinked account becomes active. Throws AccountError `person_taken` / `not_found`. */
+  relink(sub: string, personId: string, by: string): Promise<Profile>;
+  /** Takes the account's person away: it is unlinked, its research consent off, and it sees no family data. */
+  unlink(sub: string, by: string): Promise<Profile>;
+  /** Every account, newest first (admin pages). */
+  list(): Promise<(Profile & { sub: string })[]>;
+  /** Every open branch, read fresh: the people whose accounts have consent on. */
+  consents(): Promise<ConsentLink[]>;
+  /** Notes that the account is in use (at most once in a quarter of an hour per account). */
+  seen(sub: string): Promise<void>;
+  /** Drops the cached row (after a write somewhere else in this process). */
+  forget(sub: string): void;
+  /** Kept for callers of the earlier interface: consent now lives on the account row itself. */
+  setConsentLink(sub: string, before: string | null, after: { personId: string; since: string } | null): Promise<void>;
+}
+
+export function createProfileService(deps: { db: Db; now: () => number }): ProfileService {
+  const { db, now } = deps;
+  const cache = new Map<string, { at: number; profile: Profile }>();
+  const seenAt = new Map<string, number>();
+
+  const remember = (sub: string, profile: Profile) => {
+    if (cache.size >= CACHE_MAX) cache.clear();
+    cache.set(sub, { at: now(), profile });
+  };
+  const read = async (sub: string): Promise<Profile> => {
+    const rows = await db.query<AccountRow>('SELECT * FROM fh.account WHERE id = $1', [sub]);
+    const profile = rows.length ? profileOf(rows[0]) : { exists: false };
+    remember(sub, profile);
+    return profile;
+  };
+
+  return {
+    async get(sub, opts) {
+      const hit = cache.get(sub);
+      if (hit && !opts?.fresh && now() - hit.at < CACHE_MS) return hit.profile;
+      return read(sub);
+    },
+
+    async patch(sub, attrs) {
+      const values: Row = { updated_at: new Date(now()).toISOString() };
+      for (const [k, v] of Object.entries(attrs) as [keyof ProfilePatch, unknown][]) {
+        if (v === undefined) continue;
+        if (k === 'disabled') continue; // handled below: it depends on whether the account has a person
+        else values[COLUMN[k]] = v;
+      }
+      await updateRow(db, 'fh.account', 'id', sub, values);
+      // an unlinked account has no other status to take (the identity provider holds its disabling)
+      if (attrs.disabled === true) await db.execute("UPDATE fh.account SET status = 'disabled' WHERE id = $1 AND person_id IS NOT NULL", [sub]);
+      if (attrs.disabled === false) await db.execute("UPDATE fh.account SET status = 'active' WHERE id = $1 AND status = 'disabled'", [sub]);
+      cache.delete(sub);
+      return read(sub);
+    },
+
+    async relink(sub, personId, by) {
+      const at = new Date(now()).toISOString();
+      try {
+        const done = await db.tx(async (q) => {
+          const taken = await q.query('SELECT 1 FROM fh.account WHERE person_id = $1 AND id <> $2', [personId, sub]);
+          if (taken.length) throw new AccountError('person_taken', 'That person already has an account.');
+          // an unlinked account becomes an ordinary one; a disabled or pending one stays as it is
+          // The member is asked "Is this you?" about the new person at their next visit, and consent to
+          // research (which was about the branch of the person they were) starts switched off again.
+          return q.execute("UPDATE fh.account SET person_id = $2, status = CASE WHEN status = 'unlinked' THEN 'active' ELSE status END, link_state = 'confirmed', identity_settled_at = NULL, setup_state = 'confirm-identity', research_consent = false, research_consent_at = CASE WHEN research_consent THEN $3::timestamptz ELSE research_consent_at END, link_decided_at = $3, link_decided_by = $4, updated_at = $3 WHERE id = $1", [sub, personId, at, by]);
+        });
+        if (!done) throw new AccountError('not_found', 'No such account.');
+      } finally {
+        cache.delete(sub);
+      }
+      return read(sub);
+    },
+
+    async unlink(sub, by) {
+      const at = new Date(now()).toISOString();
+      const done = await db.execute("UPDATE fh.account SET person_id = NULL, status = 'unlinked', link_state = NULL, identity_settled_at = NULL, setup_state = 'confirm-identity', research_consent = false, research_consent_at = CASE WHEN research_consent THEN $2::timestamptz ELSE research_consent_at END, link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, at, by]);
+      cache.delete(sub);
+      if (!done) throw new AccountError('not_found', 'No such account.');
+      return read(sub);
+    },
+
+    async list() {
+      const rows = await db.query<AccountRow>('SELECT * FROM fh.account ORDER BY created_at DESC, id');
+      return rows.map((r) => ({ sub: r.id, ...profileOf(r) }));
+    },
+
+    async consents() {
+      const rows = await db.query<{ person_id: string | null; research_consent_at: Date | string | null; created_at: Date | string }>(
+        "SELECT person_id, research_consent_at, created_at FROM fh.account WHERE research_consent = true AND status = 'active' AND link_state = 'confirmed' AND person_id IS NOT NULL",
+      );
+      return rows.map((r) => ({ personId: r.person_id as string, since: iso(r.research_consent_at) ?? iso(r.created_at) ?? '' }));
+    },
+
+    async seen(sub) {
+      const t = now();
+      const last = seenAt.get(sub);
+      if (last !== undefined && t - last < SEEN_EVERY_MS) return;
+      if (seenAt.size >= CACHE_MAX) seenAt.clear();
+      seenAt.set(sub, t);
+      await db.execute('UPDATE fh.account SET last_seen_at = $2 WHERE id = $1', [sub, new Date(t).toISOString()]);
+    },
+
+    forget(sub) {
+      cache.delete(sub);
+    },
+
+    async setConsentLink() {
+      // nothing to move: `consents()` reads the account rows
+    },
+  };
+}

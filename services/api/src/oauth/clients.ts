@@ -1,0 +1,223 @@
+/**
+ * OAuth clients. Two kinds, both public (no secret exists anywhere, so nothing secret is stored):
+ *
+ *  - registered: made by `POST /oauth/register` (RFC 7591 dynamic client registration; deprecated
+ *    by the current MCP spec but still what many clients use). `OAUTHCLIENT#<id>`/`META`, listed
+ *    under `gsi1pk = OAUTHCLIENT`. A registration nobody has approved on the consent page lasts a
+ *    day; once a family member has allowed it, it lasts 90 days from its last use.
+ *  - metadata: the client_id is an https URL of a Client ID Metadata Document (oauth/cimd.ts).
+ *
+ * Registration is open to the internet by design (that is what dynamic registration is), so it is
+ * bounded: small documents only, at most MAX_CLIENTS records, and when the table is full the
+ * oldest registrations that were never approved make room. A client record grants nothing by
+ * itself: tokens only ever come out of a signed-in family member pressing Allow.
+ */
+import { randomBytes } from 'node:crypto';
+import { asText } from '../core/validate';
+import type { AppDeps } from '../deps';
+import type { HttpReq, HttpRes } from '../http';
+import type { KVItem } from '../ports';
+import { cachedMetadataClient, isMetadataClientId, parseMetadataClientId, resolveMetadataClient } from './cimd';
+import {
+  CLIENT_TTL_UNUSED,
+  CLIENT_TTL_USED,
+  MAX_CLIENTS,
+  MAX_CLIENT_ID_CHARS,
+  MAX_REDIRECT_URIS,
+  MAX_REGISTRATION_BYTES,
+  OAuthError,
+  SCOPE,
+  contentType,
+  noStoreJson,
+  nowSeconds,
+} from './common';
+import { isValidRedirectUri } from './redirects';
+
+export const CLIENT_INDEX = 'OAUTHCLIENT';
+export const REGISTERED_ID_RE = /^mcp_[A-Za-z0-9_-]{22}$/;
+/** Refresh a used client's expiry at most this often (seconds), to keep writes rare. */
+const TOUCH_EVERY = 24 * 3600;
+
+export interface OAuthClient {
+  clientId: string;
+  kind: 'registered' | 'metadata';
+  /** What the client calls itself. Unverified; always escaped before it is shown. */
+  name: string | null;
+  redirectUris: string[];
+  clientUri?: string;
+  /** For a metadata client: the host its document was fetched from. */
+  host?: string;
+}
+
+interface ClientItem extends KVItem {
+  clientId: string;
+  name?: string;
+  redirectUris: string[];
+  clientUri?: string;
+  applicationType?: string;
+  created: string;
+  /** ISO time a family member last allowed this client, or it last exchanged a token. */
+  usedAt?: string;
+}
+
+const clientKey = (id: string) => `OAUTHCLIENT#${id}`;
+
+const invalidMetadata = (description: string): never => {
+  throw new OAuthError(400, 'invalid_client_metadata', description);
+};
+
+/** Makes room when the table of registered clients is full. False when it could not. */
+async function makeRoom(deps: AppDeps): Promise<boolean> {
+  const all = await deps.kv.queryIndex<ClientItem>(CLIENT_INDEX, { limit: 1000 });
+  if (all.length < MAX_CLIENTS) return true;
+  // oldest first (the index is ordered by creation time); only ones no family member ever approved
+  const unused = all.filter((c) => !c.usedAt);
+  const excess = all.length - MAX_CLIENTS + 1;
+  if (unused.length < excess) return false;
+  await Promise.all(unused.slice(0, excess).map((c) => deps.kv.delete(c.pk, c.sk)));
+  return true;
+}
+
+/** `POST /oauth/register` (RFC 7591). Public clients only. */
+export async function registerClient(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
+  if (contentType(req) !== 'application/json') invalidMetadata('The registration must be a JSON document.');
+  const text = req.body ?? '';
+  if (Buffer.byteLength(text, 'utf8') > MAX_REGISTRATION_BYTES) throw new OAuthError(413, 'invalid_client_metadata', 'The registration document is too large.');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) invalidMetadata('The registration must be a JSON object.');
+  const body = parsed as Record<string, unknown>;
+
+  const uris = body.redirect_uris;
+  if (!Array.isArray(uris) || uris.length < 1) {
+    throw new OAuthError(400, 'invalid_redirect_uri', 'redirect_uris must list at least one redirect URI.');
+  }
+  if (uris.length > MAX_REDIRECT_URIS) throw new OAuthError(400, 'invalid_redirect_uri', `At most ${MAX_REDIRECT_URIS} redirect URIs.`);
+  const redirectUris: string[] = [];
+  for (const u of uris) {
+    if (!isValidRedirectUri(u)) {
+      throw new OAuthError(
+        400,
+        'invalid_redirect_uri',
+        'Each redirect URI must be an https URL, or an http URL on localhost, 127.0.0.1 or [::1], without a fragment, credentials or wildcard.',
+      );
+    }
+    if (!redirectUris.includes(u)) redirectUris.push(u);
+  }
+
+  // Only the authorization code flow with PKCE exists here. A client that asks for something this
+  // server cannot do is told so; a client that merely asks for less (or another auth method) is
+  // registered as what it will actually be: a public client.
+  if (body.grant_types !== undefined && !(Array.isArray(body.grant_types) && body.grant_types.includes('authorization_code'))) {
+    invalidMetadata('grant_types must include authorization_code.');
+  }
+  if (body.response_types !== undefined && !(Array.isArray(body.response_types) && body.response_types.includes('code'))) {
+    invalidMetadata('response_types must include code.');
+  }
+
+  let name: string | undefined;
+  if (body.client_name !== undefined && body.client_name !== null) {
+    const n = asText(body.client_name, { min: 1, max: 100 });
+    if (n === null) invalidMetadata('client_name must be 1 to 100 characters.');
+    name = n as string;
+  }
+  let clientUri: string | undefined;
+  if (typeof body.client_uri === 'string' && body.client_uri.length <= 300 && /^https:\/\/[^\s<>"]+$/.test(body.client_uri)) clientUri = body.client_uri;
+  const applicationType = body.application_type === 'native' || body.application_type === 'web' ? body.application_type : undefined;
+
+  if (!(await makeRoom(deps))) {
+    deps.log('oauth_register', { ok: false, reason: 'full' });
+    throw new OAuthError(429, 'temporarily_unavailable', 'Too many clients are registered. Try again later.', { 'retry-after': '3600' });
+  }
+
+  const clientId = 'mcp_' + randomBytes(16).toString('base64url');
+  const issuedAt = nowSeconds(deps);
+  const created = new Date(deps.now()).toISOString();
+  const item: ClientItem = {
+    pk: clientKey(clientId),
+    sk: 'META',
+    type: 'oauth-client',
+    clientId,
+    redirectUris,
+    created,
+    ttl: issuedAt + CLIENT_TTL_UNUSED,
+    gsi1pk: CLIENT_INDEX,
+    gsi1sk: `${created}#${clientId}`,
+  };
+  if (name) item.name = name;
+  if (clientUri) item.clientUri = clientUri;
+  if (applicationType) item.applicationType = applicationType;
+  await deps.kv.put(item);
+  deps.log('oauth_register', { ok: true });
+
+  const out: Record<string, unknown> = {
+    client_id: clientId,
+    client_id_issued_at: issuedAt,
+    redirect_uris: redirectUris,
+    token_endpoint_auth_method: 'none',
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    scope: SCOPE,
+  };
+  if (name) out.client_name = name;
+  if (clientUri) out.client_uri = clientUri;
+  if (applicationType) out.application_type = applicationType;
+  return noStoreJson(201, out);
+}
+
+export type ClientLookup =
+  | { status: 'ok'; client: OAuthClient }
+  /** No such client (or not a well-formed client id). */
+  | { status: 'unknown' }
+  /** A well-formed client metadata URL that is not cached and was not fetched (no signed-in user yet). */
+  | { status: 'deferred' }
+  /** A client metadata URL whose document could not be fetched or is not valid. */
+  | { status: 'unavailable' };
+
+/**
+ * Finds a client by id. A client metadata document is fetched only when `fetch` is set, which
+ * callers do only for a signed-in user.
+ */
+export async function lookupClient(deps: AppDeps, clientId: unknown, opts: { fetch: boolean }): Promise<ClientLookup> {
+  if (typeof clientId !== 'string' || clientId.length === 0 || clientId.length > MAX_CLIENT_ID_CHARS) return { status: 'unknown' };
+  if (isMetadataClientId(clientId)) {
+    if (!parseMetadataClientId(clientId)) return { status: 'unknown' };
+    const found = opts.fetch ? await resolveMetadataClient(deps, clientId) : await cachedMetadataClient(deps, clientId);
+    if (!found) return opts.fetch ? { status: 'unavailable' } : { status: 'deferred' };
+    const client: OAuthClient = { clientId, kind: 'metadata', name: found.name, redirectUris: found.redirectUris, host: found.host };
+    if (found.clientUri) client.clientUri = found.clientUri;
+    return { status: 'ok', client };
+  }
+  if (!REGISTERED_ID_RE.test(clientId)) return { status: 'unknown' };
+  const item = await deps.kv.get<ClientItem>(clientKey(clientId), 'META');
+  if (!item || item.clientId !== clientId || !Array.isArray(item.redirectUris)) return { status: 'unknown' };
+  const client: OAuthClient = { clientId, kind: 'registered', name: item.name ?? null, redirectUris: item.redirectUris };
+  if (item.clientUri) client.clientUri = item.clientUri;
+  return { status: 'ok', client };
+}
+
+/**
+ * Whether a client id may use the token endpoint: a registered client must still exist; a
+ * metadata client is identified by its URL alone (the code or refresh token is bound to it, and
+ * nothing is fetched from the unauthenticated token endpoint).
+ */
+export async function clientKnownForToken(deps: AppDeps, clientId: string): Promise<boolean> {
+  if (isMetadataClientId(clientId)) return parseMetadataClientId(clientId) !== null;
+  if (!REGISTERED_ID_RE.test(clientId)) return false;
+  return (await deps.kv.get(clientKey(clientId), 'META')) !== null;
+}
+
+/** Records that a registered client is in use, which keeps it for another 90 days. */
+export async function touchClient(deps: AppDeps, clientId: string): Promise<void> {
+  if (!REGISTERED_ID_RE.test(clientId)) return;
+  const item = await deps.kv.get<ClientItem>(clientKey(clientId), 'META');
+  if (!item) return;
+  const now = nowSeconds(deps);
+  const last = item.usedAt ? Math.floor(Date.parse(item.usedAt) / 1000) : 0;
+  if (now - last < TOUCH_EVERY) return;
+  await deps.kv.update(item.pk, item.sk, { usedAt: new Date(deps.now()).toISOString(), ttl: now + CLIENT_TTL_USED });
+}

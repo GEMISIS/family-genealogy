@@ -1,0 +1,66 @@
+/**
+ * Loads a built research workspace into the database: `<workspace>/site/data/*.json` and
+ * `<workspace>/api-data/copies.json`. Idempotent: a record the workspace has not changed is not
+ * touched (so running it twice changes nothing, and what was edited on the site stays), a changed
+ * one is updated in place and logged as an import. Rows go in in batches well under Aurora DSQL's
+ * limit of 3,000 rows a transaction. The workspace is only read.
+ *
+ *   npx tsx scripts/import-workspace.ts [--workspace <dir>] [--dry-run] [--checksums]
+ *   npx tsx scripts/import-workspace.ts --local <dir>     into a local PGlite database (no AWS)
+ *
+ * The workspace is --workspace, else FH_WORKSPACE, else ./family-history. (The invented family in
+ * ./sample is imported only when named: `--workspace sample`.) --checksums also records the size
+ * and SHA-256 of each saved source copy found in <workspace>/archive. Pictures and saved copies
+ * themselves are files in S3: publish-data and sync-archive upload them.
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { importWorkspace, readWorkspace } from '../services/api/src/db/importer';
+import { REPO_ROOT, connect, loadPlaceResolver, parseFlags, run } from './db-lib';
+
+run(async () => {
+  const { flags } = parseFlags(process.argv.slice(2));
+  const named = typeof flags.workspace === 'string' ? flags.workspace : process.env.FH_WORKSPACE;
+  const workspace = resolve(named ?? join(REPO_ROOT, 'family-history'));
+  if (!existsSync(join(workspace, 'site', 'data', 'people.json'))) {
+    console.error(`error: no built data in ${workspace}. Build it first (npx tsx tools/build.ts --workspace ${workspace}), or name another with --workspace.`);
+    return 1;
+  }
+  const ws = readWorkspace(workspace);
+  const { db, where } = connect(flags);
+  console.log(`importing ${workspace}\n     into ${where}${flags['dry-run'] ? ' (dry run: nothing is written)' : ''}`);
+  const archive = join(workspace, 'archive');
+  const fileFacts =
+    flags.checksums === true
+      ? (key: string) => {
+          const file = join(archive, key);
+          if (key.includes('..') || !existsSync(file)) return null;
+          return { bytes: statSync(file).size, sha256: createHash('sha256').update(readFileSync(file)).digest('hex') };
+        }
+      : undefined;
+  try {
+    const started = Date.now();
+    const report = await importWorkspace(db, ws, { nowMs: Date.now(), dryRun: flags['dry-run'] === true, resolve: await loadPlaceResolver(), fileFacts });
+    const line = (what: string, t: { created: number; updated: number; unchanged?: number; removed?: number; total: number }) =>
+      console.log(`  ${what.padEnd(10)} ${String(t.total).padStart(6)}   new ${t.created}, changed ${t.updated}${t.unchanged !== undefined ? `, unchanged ${t.unchanged}` : ''}${t.removed ? `, removed ${t.removed}` : ''}`);
+    line('people', report.people);
+    line('sources', report.sources);
+    line('pictures', report.media);
+    line('chapters', report.stories);
+    line('service', report.service);
+    line('to visit', report.visit);
+    line('journeys', report.journeys);
+    for (const [name, t] of Object.entries(report.structured.sections)) line(name.slice(0, 10), t);
+    if (report.structured.battles.links) console.log(`  battles    ${String(report.structured.battles.links).padStart(6)}   links; the family's own: ${report.structured.battles.ownBattles} battle(s), ${report.structured.battles.ownConflicts} conflict(s), ${report.structured.battles.ownSides} side(s)`);
+    line('notebooks', report.documents);
+    for (const [table, n] of Object.entries(report.tables)) console.log(`    ${table.padEnd(18)} +${n.insert} ~${n.update} -${n.delete}`);
+    // counts only: what the workspace says about people is not printed
+    if (report.skipped.length) console.log(`  ${report.skipped.length} reference(s) to things the workspace does not have were left out`);
+    if (report.notInWorkspace.length) console.log(`  ${report.notInWorkspace.length} people are in the database and not in this workspace (left alone)`);
+    console.log(report.applied ? `done: ${report.applied.rows} rows in ${report.applied.transactions} transactions, ${((Date.now() - started) / 1000).toFixed(1)} s` : flags['dry-run'] ? 'dry run: nothing written' : 'nothing to do: the database already has this workspace');
+    return 0;
+  } finally {
+    await db.close();
+  }
+});

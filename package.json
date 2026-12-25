@@ -1,0 +1,41 @@
+{
+  "name": "family-history",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Private, login-gated family-history site and the tools that build it (see README.md, docs/spec.md)",
+  "workspaces": [
+    "infra",
+    "services/api"
+  ],
+  "scripts": {
+    "dev": "npm run build:web && npm run dev --workspace services/api",
+    "build": "npm run build:web && npm run build --workspace services/api",
+    "build:web": "tsx web/build.ts",
+    "rebuild": "tsx tools/rebuild.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p web && npm run typecheck --workspaces --if-present",
+    "test": "npm run test:tools && npm run test --workspaces --if-present",
+    "test:tools": "tsx --test tools/*.test.ts scripts/*.test.ts scripts/lib/*.test.ts",
+    "check-public": "tsx scripts/check-public.ts",
+    "deploy": "tsx scripts/deploy.ts"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "devDependencies": {
+    "@types/d3-array": "^3.2.2",
+    "@types/d3-geo": "^3.1.1",
+    "@types/geojson": "^7946.0.16",
+    "@types/node": "^26.6.12",
+    "@types/topojson-client": "^3.1.5",
+    "@types/topojson-specification": "^1.0.5",
+    "d3-array": "^3.2.5",
+    "d3-geo": "^3.1.2",
+    "esbuild": "^0.28.2",
+    "sharp": "^0.35.6",
+    "topojson-client": "^3.1.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}
