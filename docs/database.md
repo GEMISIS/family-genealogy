@@ -54,6 +54,13 @@ Also `side`, `years_text`, `relation_label`, `relation_via_id`, `generation`, `p
 stored because the build derives them with rules and hand-written fallbacks the API does not have,
 and the profiles must come back as they went in. Labels between any two people are still computed in
 memory.) Indexes: `surname`, `birth_year`, `branch_id`.
+Migration 008 adds three columns the import never writes: `about` and `about_by` ("About" on the page,
+in the person's or the family's own words, at most 1,200 characters of plain text, and the account that
+wrote it) and `site_fields` (`jsonb`): the fields of the person's record changed on the site, each with
+when, by whom and what the record held before (`{"born.d": {"at", "by", "was"}, "name": {…}}`;
+born, died and buried count part by part). The import keeps the site's value of every marked field
+(docs/spec.md, "The import and what was changed on the site"); a change that puts the earlier value back
+removes the mark.
 
 **`hidden_field`** — one field of one person that an administrator has hidden. Key (`person_id`, `field`).
 
@@ -63,17 +70,23 @@ unknown), `evidence`, `is_possible` (kept beside the child as a possible parent,
 ancestor), `step_position`/`step_timing`/`via_parent_id` (set when the pair is, or is also, a step
 relation: which marriage, and whether it came after the child's birth), `position`. Index on
 `parent_id`. A link graded `rejected` stays as a recorded claim and is left out of the tree.
+`origin` (008): `site` when the link was made or last changed on the site (an administrator's editor,
+an approved change, a tag request's new person); null: the research's. The import leaves `site` rows
+alone, and no writer rewrites or deletes from a person record a `foster` link or one graded `rejected`
+(the record has no way to say either).
 
 **`partnership`** — a marriage or partnership. Key `id` (`<a>~<b>`), `person_a_id` < `person_b_id`,
 unique together. `kind`, `start_date`, `start_year`, `start_place`, `end_date`, `end_reason`, `grade`,
 `evidence`, `text_a`/`text_b` (the marriage as each person's own record words it; the two differ in
-places), `position_a`/`position_b`.
+places), `position_a`/`position_b`. `origin` (008): as for `parent_link`. A partnership graded
+`rejected` is not a spouse in the record, and no writer rewrites or deletes it from a person record.
 
 **`event`** — everything dated in a life. Key `id`. `person_id` → person, `kind` (birth, baptism,
 residence, work, military, migration, marriage, death, burial, other), `date_text`, `year`,
 `end_year`, `place_id` → place, `place_text`, `text`, `origin` (`timeline`: a line of the research's
 timeline; `lived`: a home read from the "lived" summary; `self`: added by the person from their
-account), `position`, `contributed_by`, `contribution_id`, `review` (pending, approved),
+account; `site`: added on the site about someone else, by an administrator; `milestone`: a structured
+record, db/facts.ts), `position`, `contributed_by`, `contribution_id`, `review` (pending, approved),
 `hidden_at`/`hidden_by`. Index (`person_id`, `year`).
 
 **`place`** — each town, parish or burial ground once. Key `id` (from the normalised name),
@@ -82,7 +95,12 @@ account), `position`, `contributed_by`, `contribution_id`, `review` (pending, ap
 
 **`source`** — key `id` (`s<number>`), `number` unique (what the site cites it by). `title`, `kind`,
 `url`, `says`, `quote`, `checked`, `held_by`, `reference`, `branch_id`, `origin`, `dead_link`,
-`wayback_url`, `copy_kept`, `position`, `hidden_at`/`hidden_by`, `import_hash`.
+`wayback_url`, `copy_kept`, `position`, `hidden_at`/`hidden_by`, `import_hash` (null for a source
+made on the site: the import never deletes a citation of one), `media_id` (008: a picture of the record
+used as the source; not a foreign key; unused until phase 2 of "Edit profile").
+A family statement ("I know this myself") is a source of `kind = 'family-statement'`,
+`checked = 'statement'`, `access = 'private'`, `origin = 'statement:<author person id>:<YYYY-MM-DD>'`:
+one per author per day.
 
 **`source_file`** — the scans and saved copies of a source, in page order. Key `id`. `source_id` →
 source, `bucket` (archive, data), `s3_key`, `role` (scan, saved-page, page-text, printed-pdf,
@@ -95,7 +113,10 @@ build can never be given its number.
 
 **`citation`** — what a source proves. Key `id`. `source_id` → source and **exactly one** of
 `person_id`, `event_id`, `partnership_id`, or the pair `child_id` + `parent_id` (→ parent_link); a
-check constraint enforces it. `note`, `position`. Indexed on each target.
+check constraint enforces it. `note`, `position`. Indexed on each target. `field` (008): on a person
+citation, the one fact of the person it is for (`born`, `died`, `buried`, `name`, `sex`); null: the
+person as a whole. A field's citations are not part of the record's `src` and no writer of the record
+removes them.
 
 **`media`**, **`media_person`** — a picture (file in the data bucket) and who is in it.
 media: `id`, `s3_key`, `avatar_s3_key`, `kind`, `caption`, `year` (as written), `taken_date`,
@@ -329,6 +350,13 @@ attached?}` records who the tag went to. A tag request has `person_id` null when
 is attached to nobody. A turned-down tag request keeps the administrator's reason in `note` (required for
 this kind), and its audit entry (`change_log.action = 'tag-request-declined'`, `table_name = 'suggestion'`)
 keeps who, when and the reason. All of this lives in the existing columns: no migration was needed.
+`kind = 'profile'` (a change to a person's page, docs/spec.md "Edit profile") keeps the change in
+`proposed.change` and, once applied, what it did in `proposed.applied` (`{fields, sources, made, noop}`).
+Migration 008 adds `other_person_id` (the second person of a change that joins two; phase 3),
+`approvals` (`jsonb` `[{personId, by?, at?}]`: who besides an administrator must agree; null or empty:
+an administrator only), `decided_role` (`self`: the person's own change, applied at once; `admin`;
+`subject` and `sender` from phase 2), and indexes (`person_id`, `status`) and (`other_person_id`, `status`).
+A change applied at once is stored already `approved`, in the transaction that applies it.
 
 **`identity_request`** — someone who signed in and is not in the tree: what they told us, for an
 administrator to decide. `person_id` is the person an approval linked; for a claim (`details.claim`,

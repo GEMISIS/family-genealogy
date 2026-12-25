@@ -357,6 +357,8 @@ Where the trail stops (details under that heading)
 - `GET /api/walls?verdict=&branch=&open=1&stale=1&q=&limit=&offset=` → `{built, counts, total, walls:[brief…]}`;
   `GET /api/walls/{personId}` → `{wall, reports, actions}`; `POST /api/walls/{personId}/recheck`
   `{item?, outcome?, result, details?, sources:[…], attachments?}` → `{suggestion}`
+- `GET /api/people/{id}/profile` and `POST /api/people/{id}/profile/changes`: a page as its editor reads it, and a change
+  to it ("Edit profile", below). `GET /api/people/{id}` also carries `about` and `fieldSources` (same section).
 - `GET /api/people/{id}` also carries `wall` (brief, or null); `GET /api/actions/{id}` also carries `walls:[{id,name,verdict}]`
 
 MCP and OAuth (same Lambda, same domain; details under "API implementation notes → MCP and OAuth", user guide in `docs/mcp.md`)
@@ -2467,6 +2469,200 @@ a picture tag has no `kind`, because nothing in the record says what the kinds w
 words); a member deleting their own entry gives no reason (an administrator's removal does, through
 `POST /api/admin/remove`).
 
+## Edit profile: changing a page from the page (phase 1: your own page)
+
+A member changes the fields of their own page from the page itself; an administrator changes anyone's.
+Server: `core/profile-changes.ts` (shapes, checks, `planProfileChange`, `planSources`, the service),
+`routes/profile.ts`, `db/life-writer.ts`, `db/site-fields.ts`. Migration `008_profile_edits.sql`
+(docs/database.md). Later phases (other people's pages with the subject's approval, died and buried,
+moves, scans and pictures as sources, connections, the inbox, emails, the MCP tool) keep these shapes.
+
+### Who may change what (phase 1)
+
+| Caller | Page | What happens |
+|---|---|---|
+| Member, link confirmed by an administrator, on the site | their own | applies at once (`200`), `decided_role = 'self'` |
+| Member, link only self-confirmed | their own | waits for an administrator (`202`); the administrator approves it with `POST /api/admin/suggestions/{id}/decision` and it is applied then, through the same planner |
+| Member | anyone else | `403 not_own_page` (use Suggest a change) |
+| Administrator (cookie session) | anyone, closed branch included | applies at once, `decided_role = 'admin'` (own page: `self`) |
+
+The owner's decisions: facts and text about yourself apply at once whatever `selfContributions` says
+(that switch governs only newly uploaded pictures); nothing sent through an assistant applies at once
+(there is no MCP tool in this phase). A change about yourself needs no research consent; an
+administrator is not held to consent.
+
+### `GET /api/people/{id}/profile` → `ProfileEdit`
+
+`404 not_found` for a person not in the record (or hidden). Any signed-in, settled caller may read it;
+`can.edit` says whether they may change it.
+
+```ts
+interface ProfileEdit {
+  person: PersonBrief;                 // {id, name, years, sex?, living?, photo?}
+  mine: boolean;                       // the caller's own page
+  can: { edit: boolean; why?: 'not_own_page' | 'link_unconfirmed'; outcome: 'at-once' | 'admin' };
+  header: {
+    name: Field<string>; birthSurname: Field<string | null>; sex: Field<'M' | 'F' | 'U'>;
+    names: { id: string; kind: string; full: string; fromYear: number | null; sources: number[]; origin: string; editable: boolean }[];
+    portrait: string | null;           // as Person.photo ("p/<file>.jpg")
+    pictures: { mediaId: string; caption: string; photo: string | null; chosen: boolean; canBePortrait: boolean }[];
+  };
+  about: Field<string | null> & { by: PersonBrief | null; own: boolean };   // own: written by the person themselves
+  born: Field<{ d?: string; p?: string; cc?: string; rg?: string }>;
+  died: Field<{ d?: string; p?: string }>;   // editable: false in phase 1
+  buried: Field<{ p?: string; u?: string }>; // editable: false in phase 1
+  life: LifeItem[];
+  sources: Record<string, { n: number; title: string; kind?: string; url?: string; checked?: string }>; // every number cited above
+  pending: ChangeView[];               // waiting changes to this page: the caller's own (an administrator: all)
+}
+interface Field<T> { value: T; sources: number[]; hidden?: true; setOnSite?: string; editable: boolean }
+interface LifeItem {
+  id: string; type: 'home' | 'event' | 'work'; kind: string; title: string;
+  date: string; end: string; fromYear: number | null; toYear: number | null;
+  place: string; text: string; organization: string; sources: number[];
+  origin: 'research' | 'self' | 'site'; editable: boolean; pending?: true;
+}
+```
+
+- `Field.sources`: citations of that field (`citation.field`); `setOnSite`: when it was last changed on
+  the site (the import keeps it); `hidden`: an administrator hid it (`value` null, not editable).
+- `names`: rows of `fh.person_name`; only those added on the site (`origin` other than `record`) are
+  editable. `title` names are an administrator's.
+- `life`: homes (`type: 'home'`: the research's `lived` homes, and rows of origin `self`/`site`), life
+  events (`event`: the research's timeline lines and milestones, legacy "My story" lines, and milestones
+  made on the site) and work (`work`: occupations). Only lines made on the site are `editable`; the page
+  greys the rest and offers "Tell us this is wrong" (Suggest a change). `pending`: a "My story" line still
+  waiting, shown to its author and administrators.
+- Lines the administrator hid of the research (`lived`, `timeline`) are left out.
+
+### `POST /api/people/{id}/profile/changes` with a `ProfileChange`
+
+```ts
+interface ProfileChange { op: ProfileOp; sources?: SourceRef[]; note?: string /* ≤ 600 */ }
+type SourceRef =
+  | { kind: 'link'; url: string; title: string; quote?: string }
+  | { kind: 'citation'; title: string; citation: string; quote?: string; sourceKind?: string }
+  | { kind: 'existing'; n: number; note?: string }
+  | { kind: 'self'; note?: string };                // "I know this myself"; note: how you know (≤ 600)
+type ProfileOp =
+  | { op: 'fields'; fields: { name?: string; sex?: 'M' | 'F' | 'U'; birthSurname?: string | null; about?: string | null;
+        born?: { d?: string | null; p?: string | null; cc?: string; rg?: string } };
+      was: Record<string, unknown> }                // for each key of fields: the value the page showed
+  | { op: 'name-add'; name: { kind: 'birth' | 'married' | 'alias' | 'spelling' | 'nickname'; full: string; fromYear?: number } }
+  | { op: 'name-remove'; id: string; reason: string }
+  | { op: 'life-add'; item: LifeItemIn }
+  | { op: 'life-edit'; id: string; item: LifeItemIn; was?: Partial<LifeItem> }
+  | { op: 'life-remove'; id: string; reason: string }
+  | { op: 'portrait'; mediaId: string };
+interface LifeItemIn {
+  type: 'home' | 'event' | 'work';
+  kind?: string;            // event: education, election, office, religious, legal, property, honour, membership, work, military, migration, other
+  title?: string;           // event, work: required (≤ 200)
+  date?: string; end?: string;                 // as written (≤ 80); work: from and to
+  fromYear?: number; toYear?: number;          // home: the stay (1000 to this year; toYear ≥ fromYear)
+  place?: string | { name: string; cc?: string; rg?: string };  // a town (≤ 160); home: required
+  text?: string;            // ≤ 600
+  organization?: string;    // event, work (≤ 200): an organisation by name, made when new
+}
+```
+
+Answers: `200 {applied: true, change: ChangeView, profile: ProfileEdit}` (it shows already; `profile` is
+the page as it is now) or `202 {applied: false, change: ChangeView}` (it waits for an administrator).
+
+```ts
+interface ChangeView {
+  id: string; summary: string; op: ProfileOp; sources: SourceRef[]; created: string;
+  by: { name: string; mine: boolean };
+  state: 'waiting' | 'applied' | 'declined' | 'withdrawn';
+  waitingOn: PersonBrief[];          // always [] in phase 1
+  note?: string; decidedRole?: string; decidedAt?: string; canWithdraw: boolean;
+}
+```
+
+A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/withdraw`.
+
+**Rules.**
+- One change is one section saved. Text is plain (no `<` `>`). About: at most 1,200 characters, may be
+  emptied (`null`). `died`, `buried` and `living` are refused in phase 1 (`400 invalid_change`).
+- **`was`.** `fields` must carry, for each key it changes, the value the page showed (`born` compared on
+  `d` and `p`). Where the page now holds something else: `409 changed_since` with `now: {<key>: <value>}`;
+  the editor shows the section again with the current value. A key the page already holds as asked is
+  skipped; if nothing is left the change is stored as applied and changes nothing. `life-edit` may carry
+  `was` (the line as shown: `type, kind, title, date, end, fromYear, toYear, place, text, organization`);
+  any key that differs gives `409 changed_since` with `now` (the line now).
+- **Sources.** Required (`400 source_required`) for: a change of date or place of birth; a birth surname
+  set; a name of kind birth, married or alias; a home; a life event or work with a date. Invited for the
+  display name, sex, a nickname or spelling, the portrait; none for About. "I know this myself" counts.
+  An administrator may apply without one. `upload` and `picture` kinds: `400 invalid_source` (phase 2).
+- **What a source becomes.** A link: the source with that URL if there is one, else a new source. A
+  written citation: a new source (`says` = the citation, `kind` = `sourceKind` or `other`). An existing
+  source: cited by number. "I know this myself": the author's family statement of the day — kind
+  `family-statement`, `checked: 'statement'`, `access: 'private'`, titled "Family statement by Bea Alder,
+  1 June 2026", made once per author per day; the citation's `note` holds what was stated and the "how
+  you know" words. New sources are numbered above 100,000.
+- **Where sources are cited.** On `born`, `name` (also for the birth surname) and `sex` as field citations
+  (`citation.field`; a field's earlier citations are replaced); on a home as event citations; on a name,
+  milestone or work as that record's sources.
+- **Grade.** Everything a page writes is graded `probable` at most (a family statement never makes
+  anything `confirmed`); an administrator confirms in their editors. The person's own `grade` is never
+  changed by a profile edit.
+- **A value replaced on the person's word alone** (only family statements as sources) on name, date or
+  place of birth: the earlier value is kept as a rival (`alternate_fact`, origin `site`, note "The record
+  said this until … changed it on …"), served in `alternates` of `GET /api/people/{id}`.
+- **Places** go through `looksLikeStreetAddress`: `400 street_address`. A birthplace may carry `cc`/`rg`
+  from the place control (`validatePatch` takes them on `born`); they are stored as the birth country and
+  region, and a new place row gets them.
+- **Rate limits.** 100 changes a day to one's own page (`429 too_many_changes`); the existing 50 waiting
+  suggestions per member (`429 too_many_pending`); one waiting change per sender and part of the page
+  (`409 already_pending`).
+- **Storage and the change log.** Each change is a suggestion of kind `profile`. One that applies at once
+  is stored `approved` in the same transaction that applies it; every change-log entry it writes carries
+  its id. The person record goes through `planPeople` (marks in `site_fields`), About and the birth
+  surname as one entry of table `person-profile` (undoable from the change log), names, milestones and
+  work through `planFact`, homes through `planLifeEvent` (table `event`), the portrait as table
+  `media_person` action `portrait`. My suggestions (`GET /api/suggestions`) leaves out changes their
+  sender applied at once.
+- **Administrators** hear of members' own changes on their notices page: one `admin-notice` of type
+  `profile-applied` (`{accountId, personId}`) per member per day. Nothing is emailed.
+
+**Errors.** `400 invalid_change`, `source_required`, `invalid_source`, `street_address`, `reason_required`
+(3 to 300 characters for `name-remove` and `life-remove`); `403 not_own_page`, `identity_required`;
+`404 unknown_person`, `not_found` (a line or name that is not the page's or cannot be changed here);
+`409 changed_since` (with `now`), `already_pending`; `429 too_many_changes`, `too_many_pending`.
+
+### `GET /api/people/{id}` adds
+
+`about: {text, by: PersonBrief | null, own: boolean} | null` (null when empty or hidden: About can be
+hidden as the field `about`) and `fieldSources: {born?: number[], name?: number[], sex?: number[], …}`.
+A field's citations are not in `person.src`.
+
+### "My story"
+
+Its routes keep their shapes. Its homes and events are now written through `planLifeEvent`, so each
+add, change and removal is a change-log entry (table `event`, `detail.type = 'life'`). A home added on
+the profile is the same kind of row (origin `self`, `review: 'approved'`), so My story lists it too.
+
+### The import and what was changed on the site
+
+The import (`db/importer.ts`, `db/people-writer.ts`) no longer undoes work done on the site when the
+research changes a person:
+
+- **Fields.** Every writer but the import marks the fields it changes in `person.site_fields`, with the
+  value before (the administrator's editors, approved suggestions, undo, tag requests and profile changes
+  alike). The import takes each marked field from the database and the rest from the workspace; it still
+  stores the workspace's hash. Where the research now says something different both from the value the
+  site replaced and from the site's value, it records the research's value as a rival
+  (`alternate_fact`, origin `import-kept`, id `alt-import-<person>-<field>`), so both show.
+  A change that puts the earlier value back (an undo) removes the mark.
+- **Links and partnerships** made or changed on the site carry `origin = 'site'`; the import leaves them
+  alone. No writer rewrites or deletes from a person record a row the record cannot express: a `foster`
+  link, a link or partnership graded `rejected`. A rejected partnership is no longer a spouse.
+- **Citations** of sources the site made (no import hash) are never deleted by the import; citations of
+  a field (`citation.field`) by no writer of the record. A person's citation keeps its row (and note) while
+  it cites the same source.
+- **Report.** `ImportReport.siteKept = {people, fields, links, partnerships, citations, alternates}`,
+  printed by `scripts/import-workspace.ts`, and an `admin-notice` of type `import-kept` with the counts.
+
 ## Still planned
 
 - Notifications to administrators by email (today they are notices on the admin pages).
@@ -2484,3 +2680,6 @@ words); a member deleting their own entry gives no reason (an administrator's re
 - Editing or hiding a chapter, a service record, a place to visit or a shared-timeline event from the
   admin pages; undo for chapter and tag changes (they are in the change log, not yet in "undo").
 - Passkeys.
+- Edit profile, phases 2 to 4: other people's pages with the subject's or an administrator's approval,
+  died and buried, moves, scans and pictures as sources, family connections, the subject's inbox and
+  emails, `propose_profile_change` for assistants, and folding My story and Suggest a change into it.

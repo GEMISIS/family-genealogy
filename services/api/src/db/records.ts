@@ -273,6 +273,8 @@ export interface LinkRow extends Row {
   via_parent_id: string | null;
   position: number;
   step_position: number | null;
+  /** 'site': made or changed on the site (the import leaves it alone); null: the research's. Read where a write compares. */
+  origin?: string | null;
 }
 
 export const LINK_COLUMNS = ['child_id', 'parent_id', 'kind', 'grade', 'evidence', 'is_possible', 'step_timing', 'via_parent_id', 'position', 'step_position'] as const;
@@ -293,6 +295,8 @@ export interface PartnershipRow extends Row {
   text_b: string | null;
   position_a: number;
   position_b: number;
+  /** 'site': made or changed on the site (the import leaves it alone); null: the research's. */
+  origin?: string | null;
 }
 
 export const PARTNERSHIP_COLUMNS = ['id', 'person_a_id', 'person_b_id', 'kind', 'start_date', 'start_year', 'start_place', 'end_date', 'end_reason', 'grade', 'evidence', 'text_a', 'text_b', 'position_a', 'position_b', 'start_qualifier', 'start_year_to', 'end_year', 'end_qualifier'] as const;
@@ -610,7 +614,8 @@ export function assemblePeople(rows: PeopleRows, opts: { heavy: boolean; known?:
   const known = opts.known ?? ((id: string) => here.has(id));
   const linksOf = group(rows.links, (l) => l.child_id);
   const partnersOf = new Map<string, { other: string; text: string | null; position: number }[]>();
-  for (const s of rows.partnerships) {
+  // a partnership graded 'rejected' is a claim that was looked at and turned down: not a spouse
+  for (const s of rows.partnerships.filter((x) => x.grade !== 'rejected')) {
     const add = (id: string, other: string, t: string | null, position: number) => {
       const list = partnersOf.get(id);
       const entry = { other, text: t, position };

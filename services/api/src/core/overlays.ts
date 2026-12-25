@@ -111,11 +111,21 @@ function flag(v: unknown, what: string): 1 {
  * `clears`: a part sent as null or '' is kept as null, which removes that part of what is on record
  * (`{born: {p: null}}` takes the place away and keeps the date). For a new person it is simply left out.
  */
-function event(v: unknown, what: string, clears = false): { d?: string | null; p?: string | null } {
+function event(v: unknown, what: string, clears = false, placed = false): { d?: string | null; p?: string | null; cc?: string; rg?: string } {
   if (!isPlainObject(v)) bad(`${what} must be an object with d (date) and/or p (place).`);
   const o = v as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (k !== 'd' && k !== 'p') bad(`${what} has an unknown field.`);
-  const out: { d?: string | null; p?: string | null } = {};
+  // the birthplace may come with the modern country and region the place control found for it
+  for (const k of Object.keys(o)) if (k !== 'd' && k !== 'p' && !(placed && (k === 'cc' || k === 'rg'))) bad(`${what} has an unknown field.`);
+  const out: { d?: string | null; p?: string | null; cc?: string; rg?: string } = {};
+  if (placed && o.cc != null && o.cc !== '') {
+    if (typeof o.cc !== 'string' || !/^[A-Z]{2}$/.test(o.cc)) bad(`${what} cc must be a two-letter country code.`);
+    if (o.p == null || o.p === '') bad(`${what} cc goes with a place (p).`);
+    out.cc = o.cc as string;
+    if (o.rg != null && o.rg !== '') {
+      if (typeof o.rg !== 'string' || !/^[A-Za-z0-9-]{1,12}$/.test(o.rg)) bad(`${what} rg must be a region code.`);
+      out.rg = o.rg as string;
+    }
+  } else if (placed && o.rg != null && o.rg !== '') bad(`${what} rg goes with cc.`);
   if (o.d != null && o.d !== '') out.d = plain(o.d, 120, `${what} date`);
   else if (clears && 'd' in o) out.d = null;
   if (o.p != null && o.p !== '') out.p = plain(o.p, 200, `${what} place`);
@@ -166,6 +176,7 @@ function cleanField(key: string, v: unknown, self: string | null, ctx: PatchCont
     case 'isNew':
       return flag(v, key);
     case 'born':
+      return event(v, key, self !== null, true);
     case 'died':
       return event(v, key, self !== null);
     case 'buried': {
@@ -498,7 +509,7 @@ export function applyOverlays(base: { people: Person[]; sources: Source[] }, ove
             const next = mergedPart(before, v);
             // The build's normalised birthplace describes the old place text; a new place is
             // unplaced until the next data build works it out again.
-            if (next && k === 'born' && 'p' in v && v.p !== before.p) for (const x of BIRTHPLACE_DERIVED) delete next[x];
+            if (next && k === 'born' && 'p' in v && v.p !== before.p) for (const x of BIRTHPLACE_DERIVED) if (!(x in v)) delete next[x];
             if (next && Object.keys(next).length) p[k] = next;
             else delete p[k];
           } else p[k] = v;

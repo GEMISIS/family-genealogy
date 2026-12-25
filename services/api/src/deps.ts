@@ -12,6 +12,8 @@ import { createNoticeService } from './core/notices';
 import { createAdminService } from './core/admin';
 import type { ActionService } from './core/actions';
 import { createActionService } from './core/actions';
+import type { ProfileEditService } from './core/profile-changes';
+import { createProfileEditService } from './core/profile-changes';
 import type { ProfileService } from './core/profile';
 import { createProfileService, identitySettled, insertAccount, linkStatusOf } from './core/profile';
 import type { ResearchService } from './core/research';
@@ -137,6 +139,8 @@ export interface AppDeps {
   notices: NoticeService;
   /** A member's own story: their homes, events and pictures. */
   story: StoryService;
+  /** "Edit profile": a person's page and the changes to it (core/profile-changes.ts). */
+  profileEdits: ProfileEditService;
   /** Picture tags by selection: an administrator's applies at once, a member's waits as a suggestion. */
   tags: TagService;
   /** The structured records beside a person's own (work, milestones, service, names, …): an administrator's list, create, edit and delete. */
@@ -273,6 +277,7 @@ export function createDeps(base: BaseDeps): AppDeps {
 
   const mode = base.config.selfContributions ?? 'approve-first';
   const setup = createSetupService({ db, kv, docs, tree, profiles, admin, mode, now, log, forgetUser });
+  const profileEdits = createProfileEditService({ db, tree, suggestions, docs, kv, now, log });
   const story = createStoryService({ db, tree, blobs: base.blobs, images: base.images, mode, notify: (n) => setup.notify(n), resolved: (refId) => setup.resolved(refId), now, log });
 
   return {
@@ -298,6 +303,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     setup,
     notices,
     story,
+    profileEdits,
     tags,
     facts,
     research,

@@ -61,6 +61,8 @@ import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
 import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
+import type { ProfileChange } from './profile-changes';
+import { ProfileError, planProfileChange } from './profile-changes';
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
@@ -70,8 +72,8 @@ import { asHttpUrl, asText, isId, isPlainObject } from './validate';
 export { patchContext };
 
 export const SUGGESTION_KINDS = ['correction', 'addition', 'new-person', 'photo', 'story', 'journey', 'fact', 'other'] as const;
-/** `tag` is made by the picture tag routes only; it cannot be sent as a suggestion. */
-export type SuggestionKind = (typeof SUGGESTION_KINDS)[number] | 'tag';
+/** `tag` is made by the picture tag routes only, `profile` by the profile routes only; neither can be sent as a suggestion. */
+export type SuggestionKind = (typeof SUGGESTION_KINDS)[number] | 'tag' | 'profile';
 export const SUGGESTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
 export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
 /** Kinds that may be sent without an anchor person. */
@@ -244,14 +246,32 @@ function cleanSources(v: unknown): SuggestionSource[] {
   return out;
 }
 
+function profileSources(v: unknown): SuggestionSource[] {
+  const out: SuggestionSource[] = [];
+  for (const s of Array.isArray(v) ? v.slice(0, MAX_SOURCES) : []) {
+    if (!isPlainObject(s)) continue;
+    const title = asText(s.title, { min: 1, max: 300 });
+    if (title === null) continue;
+    const source: SuggestionSource = { title };
+    const url = typeof s.url === 'string' ? asHttpUrl(s.url) : null;
+    if (url) source.url = url;
+    const citation = typeof s.citation === 'string' ? asText(s.citation, { min: 1, max: 2000, multiline: true }) : null;
+    if (citation) source.citation = citation;
+    const quote = typeof s.quote === 'string' ? asText(s.quote, { min: 1, max: 3000, multiline: true }) : null;
+    if (quote) source.quote = quote;
+    out.push(source);
+  }
+  return out;
+}
+
 /**
  * Checks the shape of a suggestion. Throws SuggestionError(400). Whether the anchor exists and is
  * in scope is checked by the service, which has the snapshot.
  */
-export function validateSuggestionInput(body: unknown, opts: { tag?: boolean } = {}): SuggestionInput {
+export function validateSuggestionInput(body: unknown, opts: { tag?: boolean; profile?: boolean } = {}): SuggestionInput {
   if (!isPlainObject(body)) return invalid('The suggestion must be a JSON object.');
-  const kind = opts.tag ? 'tag' : body.kind;
-  if (typeof kind !== 'string' || (!opts.tag && !(SUGGESTION_KINDS as readonly string[]).includes(kind))) {
+  const kind = opts.tag ? 'tag' : opts.profile ? 'profile' : body.kind;
+  if (typeof kind !== 'string' || (!opts.tag && !opts.profile && !(SUGGESTION_KINDS as readonly string[]).includes(kind))) {
     return invalid(`kind must be one of ${SUGGESTION_KINDS.join(', ')}.`);
   }
   let personId: string | null = null;
@@ -271,8 +291,9 @@ export function validateSuggestionInput(body: unknown, opts: { tag?: boolean } =
     if (Buffer.byteLength(JSON.stringify(cleaned), 'utf8') > MAX_PROPOSED_BYTES) return invalid('The proposed fields are too large.');
     if (Object.keys(cleaned).length) proposed = cleaned;
   }
-  // the picture is a tag's evidence
-  const sources = opts.tag ? [] : cleanSources(body.sources);
+  // the picture is a tag's evidence; a profile change's sources were read by core/profile-changes.ts
+  // (a family statement has no link or citation), and only their plain projection is kept here
+  const sources = opts.tag ? [] : opts.profile ? profileSources(body.sources) : cleanSources(body.sources);
 
   // Adding a parent must say what kind of parent: only a biological/legal parent becomes a parent
   // link; step-parents are derived from marriages and adoptive parents are recorded separately.
@@ -316,6 +337,8 @@ export interface DecisionInput {
   person?: NewPersonProposal;
   /** Make the new person even though someone of the same name is in the record. */
   allowDuplicate?: true;
+  /** For a profile change: apply it although the page has changed since it was sent (the administrator has looked). */
+  acceptCurrent?: true;
 }
 
 export function validateDecisionInput(body: unknown): DecisionInput {
@@ -361,6 +384,7 @@ export function validateDecisionInput(body: unknown): DecisionInput {
     }
   }
   if (body.allowDuplicate === true) out.allowDuplicate = true;
+  if (body.acceptCurrent === true) out.acceptCurrent = true;
   return out;
 }
 
@@ -426,7 +450,7 @@ export interface SuggestionService {
    * Throws SuggestionError: 400 invalid_suggestion / anchor_required, 404 unknown_person,
    * 403 branch_closed, 429 too_many_pending.
    */
-  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest }): Promise<Suggestion>;
+  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore }): Promise<Suggestion>;
   /**
    * The sender takes back a suggestion that is still waiting: it is closed as `rejected` with the note
    * "Withdrawn by its sender", and nothing of it joins the record. To revise one, withdraw it and send it again.
@@ -487,6 +511,17 @@ export interface SuggestionServiceDeps {
    * decision is stored; it must not throw (a failure is caught here as well) and the decision stands either way.
    */
   tagDeclined?: (authorId: string, what: { mediaId: string; reason: string }) => Promise<void>;
+}
+
+/**
+ * A change to a person's page (core/profile-changes.ts), stored as a suggestion of kind `profile`.
+ * With `apply` it is applied at once: the row is stored already approved (`decided_role` as given) and
+ * `apply` runs in the same transaction, so the change and its record go together or not at all.
+ */
+export interface ProfileStore {
+  change: Record<string, unknown>;
+  decidedRole?: 'self' | 'admin';
+  apply?: (q: Queryable, suggestionId: string) => Promise<Record<string, unknown>>;
 }
 
 /** The person a waiting picture tag proposes to make, when it names someone not in the tree yet. */
@@ -577,7 +612,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
 
   return {
     async create(user, body, opts) {
-      const input = validateSuggestionInput(body, { tag: opts?.tag !== undefined });
+      const input = validateSuggestionInput(body, { tag: opts?.tag !== undefined, profile: opts?.profile !== undefined });
       let personName: string | null = null;
       if (input.personId !== null) {
         const snap = await tree.get();
@@ -586,13 +621,16 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         personName = snap.index.people[i].name;
         // What a member sends about their own entry needs nobody's consent (the branch rule is about other
         // people researching them), as with the travellers of a journey and the people of a record below.
-        if (!opts?.tag && input.personId !== user.personId) {
+        // (a profile change is checked by core/profile-changes.ts, which knows who may change which page)
+        if (!opts?.tag && !opts?.profile && input.personId !== user.personId) {
           // The consent list is read fresh: a branch closes the moment its consent is switched off.
           const scope = await research.scope(input.personId, { fresh: true });
           if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', BRANCH_CLOSED_MESSAGE);
         }
       }
       if (opts?.tag) input.proposed = { tag: opts.tag };
+      if (opts?.profile) input.proposed = { change: opts.profile.change };
+      const atOnce = opts?.profile?.apply !== undefined;
       // a chapter draft travels in `story`, checked block by block against the record as it is now
       if (isPlainObject(body) && body.story !== undefined && body.story !== null) {
         if (input.kind !== 'story') throw new SuggestionError(400, 'invalid_suggestion', 'Only a suggestion of kind "story" can carry a chapter.');
@@ -631,7 +669,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         input.proposed = { fact: cleanJson(body.fact, 0) as Record<string, unknown> };
       }
       const pending = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending'", [user.sub]))[0]?.n ?? 0);
-      if (pending >= MAX_PENDING_PER_USER) {
+      if (pending >= MAX_PENDING_PER_USER && !atOnce) {
         throw new SuggestionError(429, 'too_many_pending', 'You have many suggestions waiting for review. Please wait for some to be decided.');
       }
       // last, so a refusal above leaves the uploads free to be attached to a corrected suggestion
@@ -646,7 +684,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         ...input,
         id: newId(nowMs),
         personName,
-        status: 'pending',
+        status: atOnce ? 'approved' : 'pending',
         created,
         via: opts?.via ?? 'web',
         by: { sub: user.sub, name: `${user.givenName} ${user.familyName}`.trim(), email: user.email },
@@ -668,20 +706,31 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         if (opts.wall.notes) suggestion.reportNotes = report.reportNotes = opts.wall.notes;
       }
       // the suggestion and its files in one transaction: a file is never attached to nothing
+      if (atOnce) {
+        suggestion.decidedAt = created;
+        suggestion.decidedBy = user.sub;
+      }
       await db.tx(async (q) => {
         await q.execute(
-          `INSERT INTO fh.suggestion (id, status, kind, person_id, person_name, summary, details, proposed, sources, via, author_id, author_name, author_email, action_id, wall_id, report, created_at, updated_at)
-           VALUES ($1, 'pending', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16)`,
-          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created],
+          `INSERT INTO fh.suggestion (id, status, kind, person_id, person_name, summary, details, proposed, sources, via, author_id, author_name, author_email, action_id, wall_id, report, created_at, updated_at, decided_at, decided_by, decided_role)
+           VALUES ($1, $17, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $18, $19, $20)`,
+          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created, suggestion.status, atOnce ? created : null, atOnce ? user.sub : null, atOnce ? (opts?.profile?.decidedRole ?? 'self') : null],
         );
         if (attachments.length && uploads) await uploads.attach(q, user, attachments, suggestion.id);
+        // a change applied at once: the record changes in this same transaction, and the suggestion keeps what it did
+        if (atOnce && opts?.profile?.apply) {
+          const applied = await opts.profile.apply(q, suggestion.id);
+          suggestion.proposed = { ...(suggestion.proposed ?? {}), applied };
+          await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [suggestion.id, suggestion.proposed]);
+        }
       });
       deps.log?.('suggestion_created', { id: suggestion.id, kind: suggestion.kind, via: suggestion.via, attachments: attachments.length, action: !!opts?.action });
       return suggestion;
     },
 
     async listMine(user) {
-      const rows = await db.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE author_id = $1 AND hidden_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 200', [user.sub]);
+      // a change someone applied to a page at once themselves is not something sent for a decision: it is not listed
+      const rows = await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE author_id = $1 AND hidden_at IS NULL AND (kind <> 'profile' OR status <> 'approved' OR decided_by IS NULL OR decided_by <> author_id) ORDER BY created_at DESC, id DESC LIMIT 200", [user.sub]);
       return (await withAttachments(rows)).map(ownerView);
     },
 
@@ -807,6 +856,11 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         throw new SuggestionError(400, 'invalid_decision', 'Only a picture tag that names someone not in the tree yet can be approved with existingPersonId or person.');
       }
       const tag = input.decision === 'approve' && asked ? asked : null;
+      // a change to a page that waited (a member whose link is self-confirmed): applied as it would have been, checked against the page now
+      const profileChange = item.kind === 'profile' && input.decision === 'approve' && isPlainObject(item.proposed?.change) ? (item.proposed.change as unknown as ProfileChange) : null;
+      if (input.acceptCurrent && item.kind !== 'profile') throw new SuggestionError(400, 'invalid_decision', 'Only a change to a page can be approved with acceptCurrent.');
+      const profileSnap = profileChange ? await tree.get() : null;
+      const profileAuthor = profileChange ? ((await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [item.author_id]))[0]?.person_id ?? null) : null;
       let tagSnap: Snapshot | null = null;
       if (tag) {
         tagSnap = await tree.get();
@@ -836,6 +890,23 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           // One admin wins: only a suggestion that is still pending can be decided.
           const locked = await q.execute("UPDATE fh.suggestion SET status = $2, decided_at = $3, decided_by = $4, note = $5, patch = $6, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, status, decidedAt, admin.sub, input.note ?? null, patch ?? null]);
           if (!locked) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
+          if (item.kind === 'profile') await q.execute("UPDATE fh.suggestion SET decided_role = 'admin' WHERE id = $1", [id]);
+          if (profileChange && profileSnap && item.person_id) {
+            const plan = new Plan();
+            const applied = await planProfileChange(q, plan, profileSnap, profileChange, {
+              personId: item.person_id,
+              role: profileAuthor === item.person_id ? 'self' : 'admin',
+              authorPersonId: profileAuthor,
+              accountId: item.author_id,
+              authorName: item.author_name,
+              at: decidedAt,
+              suggestionId: id,
+              sourceOptional: false,
+              acceptCurrent: input.acceptCurrent === true,
+            });
+            await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
+            await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), applied: { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop } }]);
+          }
           // a turned-down picture tag: who, when and why go to the audit trail (the change log), with the decision
           if (asked && status === 'rejected') await writeAudit(q, nowMs, admin, { action: 'tag-request-declined', kind: 'suggestion', target: id, reason: input.note ?? '', detail: { op: asked.op, newPerson: !!naming } });
           if (draft || tag || journey || fact) {
@@ -903,10 +974,11 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
             plan.insert(SOURCE_SPEC, sourceRow(s, () => false), { position: s.n });
             plan.log({ table: 'source', rowId: sourceIdOf(s.n), action: 'create', before: null, after: s, suggestionId: id });
           }
-          await planPeople(q, plan, result.people, { suggestionId: id });
+          await planPeople(q, plan, result.people, { suggestionId: id, siteEdit: { by: admin.sub, at: decidedAt } });
           await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
         });
       } catch (e) {
+        if (e instanceof ProfileError) throw new SuggestionError(e.status, e.code, e.message, e.extra);
         if (e instanceof PatchError) throw new SuggestionError(409, 'conflict', `${e.message} Reload and look at the suggestion again.`);
         if (e instanceof TagError) throw new SuggestionError(409, 'conflict', `${e.message} The tag cannot be applied as it was asked for; turn it down, or tag the picture yourself.`);
         // a foreign key or unique violation: the record moved between the check and the write
@@ -914,7 +986,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         if (sqlState(e) === '23503' || sqlState(e) === '23505') throw new SuggestionError(409, 'conflict', 'The record changed while this was being approved. Reload and try again.');
         throw e;
       }
-      if (patch || draft || tag || journey || fact) tree.invalidate();
+      if (patch || draft || tag || journey || fact || profileChange) tree.invalidate();
       const decided = await this.get(id);
       if (uploads && decided?.attachments?.length) await uploads.decided(decided.attachments, id, status);
       // An approved record's scans become files of the source it cites. Not in the approval's transaction: the

@@ -21,7 +21,9 @@
  */
 import { randomBytes } from 'node:crypto';
 import { normalisePlace, placeIdOf, placeName, yearIn } from '../db/records';
-import { bumpTreeVersion } from '../db/sync';
+import { planLifeEvent } from '../db/life-writer';
+import type { Actor } from '../db/sync';
+import { Plan, bumpTreeVersion } from '../db/sync';
 import type { Db, Queryable, Row } from '../db/types';
 import type { BlobStore, Crop, ImageProcessor } from '../ports';
 import { ImageError } from '../ports';
@@ -129,6 +131,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
   const nowIso = () => new Date(now()).toISOString();
   const review = mode === 'approve-first' ? 'pending' : 'approved';
 
+  const actorOf = (user: SessionUser): Actor => ({ accountId: user.sub, kind: 'account', label: user.sub });
   const me = (user: SessionUser): string => (user.personId && user.settled !== false ? user.personId : refuse(403, 'identity_required', 'Settle who you are in the tree first.'));
 
   function placeOf(v: unknown): { text: string | null; id: string | null; name: string } {
@@ -270,13 +273,10 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       await db.tx(async (q) => {
         if (Number((await q.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.event WHERE contributed_by = $1 AND origin = 'self'", [user.sub]))[0].n) >= MAX_STORY_EVENTS) return refuse(429, 'too_many', 'That is a great many entries. Remove some first.');
         made = await contributionFor(q, user, personId);
-        await ensurePlace(q, place);
-        await q.execute(
-          `INSERT INTO fh.event (id, person_id, kind, date_text, year, end_year, place_id, place_text, text, origin, position, contributed_by, contribution_id, review, created_at, updated_at, updated_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'self', $10, $11, $12, $13, $14, $14, $11)`,
-          [id, personId, fields.kind, fields.date_text ?? null, fields.year ?? null, fields.end_year ?? null, place.id, place.text, fields.text ?? null, 5000 + (now() % 100000), user.sub, made.id, review, nowIso()],
-        );
-        await publicNow(q, { review });
+        // the row and its change-log entry, through the one writer of life lines (db/life-writer.ts)
+        const plan = new Plan();
+        await planLifeEvent(q, plan, { op: 'insert', place, row: { id, person_id: personId, kind: fields.kind, date_text: fields.date_text ?? null, year: fields.year ?? null, end_year: fields.end_year ?? null, place_id: place.id, place_text: place.text, text: fields.text ?? null, origin: 'self', position: 5000 + (now() % 100000), contributed_by: user.sub, contribution_id: made.id, review } });
+        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: review !== 'pending' });
       });
       if (made) await told(user, personId, made);
       if (review === 'approved') tree.invalidate();
@@ -293,7 +293,6 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       await db.tx(async (q) => {
         const old = await ownEvent(q, user, id);
         if (place) {
-          await ensurePlace(q, place);
           fields.place_id = place.id;
           fields.place_text = place.text;
         }
@@ -303,9 +302,10 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
           fields.contribution_id = again.id;
           fields.review = review;
         }
-        const cols = Object.keys(fields);
-        if (cols.length) await q.execute(`UPDATE fh.event SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, updated_at = $${cols.length + 2} WHERE id = $1`, [id, ...cols.map((c) => fields[c]), nowIso()]);
-        await publicNow(q, old);
+        if (!Object.keys(fields).length) return;
+        const plan = new Plan();
+        await planLifeEvent(q, plan, { op: 'update', id, fields, place: place ?? null });
+        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: old.review !== 'pending' });
       });
       if (again) await told(user, personId, again);
       tree.invalidate();
@@ -316,9 +316,9 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       me(user);
       await db.tx(async (q) => {
         const old = await ownEvent(q, user, id);
-        await q.execute('DELETE FROM fh.citation WHERE event_id = $1', [id]);
-        await q.execute('DELETE FROM fh.event WHERE id = $1', [id]);
-        await publicNow(q, old);
+        const plan = new Plan();
+        await planLifeEvent(q, plan, { op: 'delete', id });
+        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: old.review !== 'pending' });
       });
       tree.invalidate();
     },

@@ -113,9 +113,9 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
     const hiddenFields = await q.query<{ person_id: string; field: string }>('SELECT person_id, field FROM fh.hidden_field');
     const names = await q.query<PersonNameRow>(`SELECT ${PERSON_NAME_COLUMNS.join(', ')} FROM fh.person_name`);
     const links = await q.query<LinkRow>('SELECT child_id, parent_id, kind, grade, is_possible, step_timing, via_parent_id, position, step_position FROM fh.parent_link');
-    const partnerships = await q.query<PartnershipRow>('SELECT id, person_a_id, person_b_id, text_a, text_b, position_a, position_b FROM fh.partnership');
+    const partnerships = await q.query<PartnershipRow>('SELECT id, person_a_id, person_b_id, text_a, text_b, position_a, position_b, grade FROM fh.partnership');
     const sourceRows = await q.query<SourceRow>('SELECT id, number, title, kind, url, says, quote, checked, origin, dead_link, wayback_url, copy_kept, held_by, reference FROM fh.source WHERE hidden_at IS NULL ORDER BY position, number');
-    const personCites = await q.query<{ person_id: string; source_id: string }>('SELECT person_id, source_id FROM fh.citation WHERE person_id IS NOT NULL ORDER BY person_id, position');
+    const personCites = await q.query<{ person_id: string; source_id: string }>('SELECT person_id, source_id FROM fh.citation WHERE person_id IS NOT NULL AND field IS NULL ORDER BY person_id, position');
     const eventCites = await q.query<{ person_id: string; source_id: string }>(
       "SELECT e.person_id, c.source_id FROM fh.citation c JOIN fh.event e ON e.id = c.event_id WHERE e.hidden_at IS NULL AND e.review = 'approved' AND e.origin = 'timeline'",
     );
@@ -462,7 +462,7 @@ export async function loadPersonHeavy(q: Queryable, id: string): Promise<Pick<Pe
 export interface FullRows extends PeopleRows {
   events: EventRow[];
   allCitations: Row[];
-  personRows: (PersonRow & { hidden_at: unknown; import_hash: string | null; position: number })[];
+  personRows: (PersonRow & { hidden_at: unknown; import_hash: string | null; position: number; site_fields: unknown })[];
 }
 
 /**
@@ -470,13 +470,15 @@ export interface FullRows extends PeopleRows {
  * Links and partnerships are those in which one of the people is the child or either partner.
  */
 export async function loadFullRows(q: Queryable, ids: readonly string[]): Promise<FullRows> {
-  const personRows = await selectIn<FullRows['personRows'][number]>(q, `SELECT ${PERSON_COLUMNS.join(', ')}, hidden_at, import_hash, position FROM fh.person`, 'id', ids);
-  const links = await selectIn<LinkRow>(q, 'SELECT child_id, parent_id, kind, grade, evidence, is_possible, step_timing, via_parent_id, position, step_position FROM fh.parent_link', 'child_id', ids);
+  const personRows = await selectIn<FullRows['personRows'][number]>(q, `SELECT ${PERSON_COLUMNS.join(', ')}, hidden_at, import_hash, position, site_fields FROM fh.person`, 'id', ids);
+  const links = await selectIn<LinkRow>(q, 'SELECT child_id, parent_id, kind, grade, evidence, is_possible, step_timing, via_parent_id, position, step_position, origin FROM fh.parent_link', 'child_id', ids);
   const asA = await selectIn<PartnershipRow>(q, 'SELECT * FROM fh.partnership', 'person_a_id', ids);
   const asB = await selectIn<PartnershipRow>(q, 'SELECT * FROM fh.partnership', 'person_b_id', ids);
   const partnerships = [...new Map([...asA, ...asB].map((s) => [s.id, s])).values()];
   const events = await selectIn<EventRow>(q, 'SELECT * FROM fh.event', 'person_id', ids);
   const personCites = await selectIn<Row>(q, 'SELECT * FROM fh.citation', 'person_id', ids);
+  // a citation of one field of the person (citation.field) is not part of the record's `src`
+  const recordCites = personCites.filter((c) => c.field === null || c.field === undefined);
   const eventCites = await selectIn<Row>(q, 'SELECT * FROM fh.citation', 'event_id', events.map((e) => e.id));
   const byPosition = (a: Row, b: Row) => Number(a.position) - Number(b.position);
   const names = await selectIn<PersonNameRow>(q, `SELECT ${PERSON_NAME_COLUMNS.join(', ')} FROM fh.person_name`, 'person_id', ids);
@@ -488,7 +490,7 @@ export async function loadFullRows(q: Queryable, ids: readonly string[]): Promis
     partnerships,
     events,
     allCitations: [...personCites, ...eventCites],
-    personCitations: personCites.sort((a, b) => (String(a.person_id) < String(b.person_id) ? -1 : String(a.person_id) > String(b.person_id) ? 1 : byPosition(a, b))).map((c) => ({ person_id: String(c.person_id), number: numberOfSource(String(c.source_id)) })),
+    personCitations: recordCites.sort((a, b) => (String(a.person_id) < String(b.person_id) ? -1 : String(a.person_id) > String(b.person_id) ? 1 : byPosition(a, b))).map((c) => ({ person_id: String(c.person_id), number: numberOfSource(String(c.source_id)) })),
     eventCitations: eventCites.sort((a, b) => (String(a.event_id) < String(b.event_id) ? -1 : String(a.event_id) > String(b.event_id) ? 1 : byPosition(a, b))).map((c) => ({ event_id: String(c.event_id), number: numberOfSource(String(c.source_id)) })),
   };
 }

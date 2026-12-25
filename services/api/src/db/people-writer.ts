@@ -13,6 +13,7 @@ import type { CitationRow, EventRow, LinkRow, PartnershipRow, PersonNameRow, Pla
 import { CITATION_COLUMNS, EVENT_COLUMNS, LINK_COLUMNS, PARTNERSHIP_COLUMNS, PERSON_COLUMNS, PERSON_NAME_COLUMNS, canonical, linkGradeOf, normalisePlace, partnershipIdOf, partnershipRow, personRows, placeIdOf } from './records';
 import type { Plan, TableSpec } from './sync';
 import { selectIn } from './sync';
+import { marksOf, nextMarks } from './site-fields';
 import { loadPeopleFull } from './tree-store';
 import type { Queryable, Row } from './types';
 
@@ -46,6 +47,12 @@ export interface PlanPeopleOptions {
   log?: boolean;
   /** Branch ids the same plan already inserts. */
   plannedBranches?: ReadonlySet<string>;
+  /**
+   * Who changes the record on the site, and when: every writer but the import marks the fields it
+   * changes (`fh.person.site_fields`, db/site-fields.ts) with this. `keepValues: false` marks without
+   * keeping the earlier value (a value removed for good). Without it the marks carry no name or time.
+   */
+  siteEdit?: { by: string | null; at: string | null; keepValues?: boolean };
 }
 
 export interface PlanPeopleResult {
@@ -56,15 +63,36 @@ export interface PlanPeopleResult {
   before: Map<string, Person | null>;
   /** Ids of the place rows this plan inserts. */
   plannedPlaces: string[];
+  /**
+   * Rows of the people written that the record does not list (or lists otherwise) and that were
+   * left as they are: links and partnerships made on the site (by the import), those the record
+   * cannot express (a foster link, a rejected link or partnership; by every writer), citations of
+   * sources made on the site (by the import) and citations of one field of a person (by every writer).
+   */
+  kept: { links: number; partnerships: number; citations: number };
 }
+
+/** A link the person record has no way to say: it is never rewritten from a record. */
+export const inexpressibleLink = (l: { kind: string; grade: string }): boolean => l.kind === 'foster' || l.grade === 'rejected';
+/** A partnership the person record has no way to say (a rejected one is left out of the record). */
+export const inexpressiblePartnership = (s: { grade: string }): boolean => s.grade === 'rejected';
 
 /**
  * Plans writing `people`. Everyone a record refers to (parents, spouses) must exist already or be
  * in the same call. Sources cited must exist or be inserted by the same plan.
+ *
+ * What the site made stays (docs/spec.md, "The import and what was changed on the site"):
+ *  - every writer but the import marks the fields it changes (`siteEdit`) and gives the links and
+ *    partnerships it makes or changes `origin = 'site'`;
+ *  - the import leaves alone links and partnerships of origin 'site' and citations of sources the
+ *    site made (`fh.source.import_hash` null);
+ *  - no writer deletes or rewrites a row the record cannot express (a foster link, anything graded
+ *    rejected) or a citation of one field (`citation.field`).
  */
 export async function planPeople(q: Queryable, plan: Plan, people: readonly Person[], opts: PlanPeopleOptions = {}): Promise<PlanPeopleResult> {
-  const result: PlanPeopleResult = { created: [], updated: [], unchanged: [], before: new Map(), plannedPlaces: [] };
+  const result: PlanPeopleResult = { created: [], updated: [], unchanged: [], before: new Map(), plannedPlaces: [], kept: { links: 0, partnerships: 0, citations: 0 } };
   if (!people.length) return result;
+  const isImport = opts.action === 'import';
   const ids = people.map((p) => p.id);
   const { people: before, rows } = await loadPeopleFull(q, ids);
   const existingRow = new Map(rows.personRows.map((r) => [r.id, r]));
@@ -108,6 +136,12 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
     }
     const extra: Row = hash !== undefined ? { import_hash: hash } : {};
     if (row) {
+      // the fields changed on the site are marked, so that the import keeps them (db/site-fields.ts)
+      if (!isImport && was) {
+        const stored = marksOf(row.site_fields);
+        const marks = nextMarks(stored, comparable(was), comparable(p), { at: opts.siteEdit?.at ?? null, by: opts.siteEdit?.by ?? null, keepValues: opts.siteEdit?.keepValues });
+        if (canonical(marks) !== canonical(stored)) extra.site_fields = Object.keys(marks).length ? marks : null;
+      }
       // a birth surname an administrator recorded is not part of the record and stays
       plan.update(PERSON_SPEC, { ...parts.person, birth_surname: row.birth_surname ?? null }, extra);
       result.updated.push(p.id);
@@ -134,6 +168,8 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
     }
   }
   if (!changed.size) return result;
+  // what a writer on the site makes or changes is the site's: the import leaves it alone from then on
+  const siteOrigin: Row | undefined = isImport ? undefined : { origin: 'site' };
 
   // --- places: only ever added (an administrator may have given an existing one its coordinates) ---
   if (places.size) {
@@ -149,14 +185,21 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
   plan.diff(PERSON_NAME_SPEC, (rows.names ?? []).filter((n) => changed.has(n.person_id) && n.origin === 'record'), wantedNames);
 
   // --- parent links ------------------------------------------------------------------------------
+  const linkKey = (l: { child_id: string; parent_id: string }) => `${l.child_id}\u0001${l.parent_id}`;
   const statusBefore = (childId: string) => linkGradeOf(before.get(childId)?.status);
-  const oldLinks = rows.links.filter((l) => changed.has(l.child_id));
+  const leaveLink = (l: LinkRow) => inexpressibleLink(l) || (isImport && l.origin === 'site');
+  const allOldLinks = rows.links.filter((l) => changed.has(l.child_id));
+  const keptLinks = allOldLinks.filter(leaveLink);
+  const keptLinkKeys = new Set(keptLinks.map(linkKey));
+  const wantedLinkKeys = new Set(wantedLinks.map(linkKey));
+  result.kept.links = keptLinks.filter((l) => l.origin === 'site' || !wantedLinkKeys.has(linkKey(l))).length;
+  const oldLinks = allOldLinks.filter((l) => !leaveLink(l));
   for (const l of oldLinks) {
-    if (!wantedLinks.some((w) => w.child_id === l.child_id && w.parent_id === l.parent_id)) {
+    if (!wantedLinkKeys.has(linkKey(l))) {
       plan.statement('DELETE FROM fh.citation WHERE child_id = $1 AND parent_id = $2', [l.child_id, l.parent_id], 2);
     }
   }
-  plan.diff(LINK_SPEC, oldLinks, wantedLinks, {
+  plan.diff(LINK_SPEC, oldLinks, wantedLinks.filter((w) => !keptLinkKeys.has(linkKey(w))), {
     keep: (old, w) => {
       const o = old as LinkRow;
       const derived = o.is_possible ? 'lead' : o.kind === 'step' ? 'confirmed' : statusBefore(o.child_id);
@@ -164,11 +207,15 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
       const sameKind = o.kind === w.kind && o.is_possible === w.is_possible;
       return { ...w, grade: sameKind && o.grade !== derived ? o.grade : w.grade, evidence: o.evidence ?? null };
     },
+    extra: siteOrigin,
   });
 
   // --- partnerships ------------------------------------------------------------------------------
-  const oldPartnerships = rows.partnerships.filter((s) => changed.has(s.person_a_id) || changed.has(s.person_b_id));
-  const oldById = new Map(oldPartnerships.map((s) => [s.id, s]));
+  const leavePartnership = (s: PartnershipRow) => inexpressiblePartnership(s) || (isImport && s.origin === 'site');
+  const allOldPartnerships = rows.partnerships.filter((s) => changed.has(s.person_a_id) || changed.has(s.person_b_id));
+  const keptPartnerships = new Set(allOldPartnerships.filter(leavePartnership).map((s) => s.id));
+  const oldPartnerships = allOldPartnerships.filter((s) => !keptPartnerships.has(s.id));
+  const oldById = new Map(allOldPartnerships.map((s) => [s.id, s]));
   const wanted = new Map<string, PartnershipRow>();
   const sideOf = (personId: string, otherId: string): SpouseSide | undefined => {
     const mine = sides.get(personId)?.find((s) => s.otherId === otherId);
@@ -187,6 +234,8 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
       wanted.set(id, partnershipRow(s, other));
     }
   }
+  result.kept.partnerships = [...keptPartnerships].filter((id) => oldById.get(id)?.origin === 'site' || !wanted.has(id)).length;
+  for (const id of keptPartnerships) wanted.delete(id);
   for (const old of oldPartnerships) {
     if (!wanted.has(old.id)) plan.statement('DELETE FROM fh.citation WHERE partnership_id = $1', [old.id], 2);
   }
@@ -211,6 +260,7 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
         end_reason: o.end_reason,
       };
     },
+    extra: siteOrigin,
   });
 
   // --- events and citations (of the person and of the person's events) -----------------------------
@@ -219,9 +269,48 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
   const oldEvents = rows.events.filter((e) => changed.has(e.person_id) && (e.origin === 'timeline' || e.origin === 'lived'));
   plan.diff(EVENT_SPEC, oldEvents, wantedEvents, { keep: (old, w) => ({ ...w, end_year: (old as EventRow).end_year ?? w.end_year, year: w.year ?? (old as EventRow).year }) });
   const oldEventIds = new Set(oldEvents.map((e) => e.id));
-  const oldCitations = rows.allCitations.filter((c) => (c.person_id !== null && changed.has(String(c.person_id))) || (c.event_id !== null && oldEventIds.has(String(c.event_id))));
-  plan.diff(CITATION_SPEC, oldCitations, wantedCitations, { keep: (old, w) => ({ ...w, note: (old as CitationRow).note ?? null }) });
+  const allOldCitations = rows.allCitations.filter((c) => (c.person_id !== null && changed.has(String(c.person_id))) || (c.event_id !== null && oldEventIds.has(String(c.event_id))));
+  // the sources the site made (the import did not bring them): their citations are not the import's to remove
+  const siteSources = isImport ? await siteMadeSources(q, allOldCitations.map((c) => String(c.source_id))) : new Set<string>();
+  const leaveCitation = (c: Row) => (c.field !== null && c.field !== undefined) || (isImport && c.person_id !== null && siteSources.has(String(c.source_id)));
+  const keptCitations = allOldCitations.filter(leaveCitation);
+  const oldCitations = allOldCitations.filter((c) => !leaveCitation(c));
+  result.kept.citations = keptCitations.filter((c) => c.field === null || c.field === undefined).length;
+  // A person's citation keeps its row (and its note) while it cites the same source; one that is new
+  // gets an id no other row of the person has.
+  const kept = new Set(keptCitations.filter((c) => c.field === null || c.field === undefined).map((c) => `${String(c.person_id)}\u0001${String(c.source_id)}`));
+  const keptIds = new Set(keptCitations.map((c) => String(c.id)));
+  const reusable = new Map<string, string>();
+  for (const c of oldCitations) if (c.person_id !== null) reusable.set(`${String(c.person_id)}\u0001${String(c.source_id)}`, String(c.id));
+  const usedIds = new Set<string>();
+  const citationIds: (string | null)[] = wantedCitations.map((w) => {
+    if (w.person_id === null) return w.id;
+    const pair = `${w.person_id}\u0001${w.source_id}`;
+    if (kept.has(pair)) return null;
+    const id = reusable.get(pair);
+    if (id === undefined || usedIds.has(id)) return '';
+    usedIds.add(id);
+    return id;
+  });
+  const finalCitations: CitationRow[] = [];
+  wantedCitations.forEach((w, i) => {
+    let id = citationIds[i];
+    if (id === null) return;
+    if (id === '') {
+      id = w.id;
+      for (let n = 1; keptIds.has(id) || usedIds.has(id); n++) id = `${w.id}~${n}`;
+      usedIds.add(id);
+    }
+    finalCitations.push({ ...w, id });
+  });
+  plan.diff(CITATION_SPEC, oldCitations, finalCitations, { keep: (old, w) => ({ ...w, note: (old as CitationRow).note ?? null }) });
   return result;
+}
+
+/** Which of these sources the site made (the import never wrote them: no import hash). */
+async function siteMadeSources(q: Queryable, ids: readonly string[]): Promise<Set<string>> {
+  if (!ids.length) return new Set();
+  return new Set((await selectIn<{ id: string }>(q, 'SELECT id FROM fh.source', 'id', ids, 'AND import_hash IS NULL')).map((r) => r.id));
 }
 
 /** Where a newly named spouse goes in the other partner's own list: after the ones they have. */

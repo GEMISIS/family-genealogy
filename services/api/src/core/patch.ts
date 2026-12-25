@@ -6,7 +6,8 @@
  * The rules are those the read-time overlay had:
  *  - `set` replaces a field, `null` removes it; `born`, `died` and `buried` change part by part
  *    (`{born: {d}}` keeps the place); when the birth place changes, the build's reading of the old
- *    place (country, region, name then, quality) is dropped until research places it again;
+ *    place (country, region, name then, quality) is dropped until research places it again, unless
+ *    the change itself gives the country and region (`{born: {p, cc, rg}}`, from the place control);
  *  - `addPerson` creates a record; `addSource` creates a source with the next free number and
  *    cites it on the people named; `note` appends to the person's change notes.
  */
@@ -63,7 +64,8 @@ export function applyOps(ops: readonly PatchOp[], people: ReadonlyMap<string, Pe
           // part by part; a part set to null goes (`{born: {p: null}}` keeps the date)
           const before = (isPlainObject(p[k]) ? p[k] : {}) as Record<string, unknown>;
           const next = mergedPart(before, v);
-          if (next && k === 'born' && 'p' in v && v.p !== before.p) for (const x of BIRTHPLACE_DERIVED) delete next[x];
+          // (a country and region sent with the new place, from the place control, are kept)
+          if (next && k === 'born' && 'p' in v && v.p !== before.p) for (const x of BIRTHPLACE_DERIVED) if (!(x in v)) delete next[x];
           if (next && Object.keys(next).length) p[k] = next;
           else delete p[k];
         } else p[k] = v;

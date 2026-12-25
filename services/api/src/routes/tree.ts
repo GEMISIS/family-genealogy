@@ -7,7 +7,7 @@ import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_KINDS, journeyArcs, journeyDetail, journeysIn, listJourneys } from '../core/journeys';
 import { lifeOf, linkEvidence } from '../core/life';
 import { relativeView } from '../core/relative';
-import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, searchSources, storyView } from '../core/snapshot';
+import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, briefById, searchSources, storyView } from '../core/snapshot';
 import { SuggestionError } from '../core/suggestions';
 import { TagError, validateReplaceBody, validateTagBody } from '../core/tags';
 import { aliveByDecade, eras, timesAt } from '../core/times';
@@ -105,7 +105,17 @@ export const treeRoutes: Route[] = [
     const kept: Record<string, string | undefined> = { birth_date: detail.person.born?.d, birth_place: detail.person.born?.p, death_date: detail.person.died?.d, death_place: detail.person.died?.p, burial_place: detail.person.buried?.p, name: detail.person.name };
     const alternates = rivals.map((a) => (a.preferred === '' && kept[a.field] ? { ...a, preferred: kept[a.field] as string } : a));
     const stories = (snap.storiesOf.get(params.id) ?? []).map((slug) => snap.storyBySlug.get(slug)).filter((s) => s !== undefined).map((s) => ({ slug: s.slug, title: s.title, kicker: s.kicker ?? '' }));
-    return json(200, { ...detail, media, stories, names, alternates, associations, research: research ?? { open: false, reason: 'closed' }, actions: brief, wall });
+    // About, in the person's or the family's own words (who wrote it), and the sources cited for one field (born, name…)
+    const own = (await deps.db.query<{ about: string | null; about_by: string | null }>('SELECT about, about_by FROM fh.person WHERE id = $1', [params.id]))[0];
+    const hiddenAbout = (await deps.db.query("SELECT 1 FROM fh.hidden_field WHERE person_id = $1 AND field = 'about'", [params.id])).length > 0;
+    const writer = own?.about && own.about_by ? ((await deps.db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [own.about_by]))[0]?.person_id ?? null) : null;
+    const about = own?.about && !hiddenAbout ? { text: own.about, by: writer ? briefById(snap, writer) : null, own: writer === params.id } : null;
+    const fieldSources: Record<string, number[]> = {};
+    for (const c of await deps.db.query<{ field: string; source_id: string }>('SELECT c.field, c.source_id FROM fh.citation c JOIN fh.source s ON s.id = c.source_id WHERE c.person_id = $1 AND c.field IS NOT NULL AND s.hidden_at IS NULL ORDER BY c.position', [params.id])) {
+      const n = Number(c.source_id.slice(1));
+      if (snap.sourceByN.has(n)) (fieldSources[c.field] ??= []).push(n);
+    }
+    return json(200, { ...detail, media, stories, names, alternates, associations, about, fieldSources, research: research ?? { open: false, reason: 'closed' }, actions: brief, wall });
   }),
 
   // A life over time: the dated facts, homes and pictures of one person in year order, each with its

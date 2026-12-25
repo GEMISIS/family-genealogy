@@ -641,6 +641,8 @@ export interface PlanFactOptions {
   log?: boolean;
   /** The row as stored, when the caller knows (null: there is none): saves the look-up for each record of a large import. */
   stored?: { row: Row; src: number[] } | null;
+  /** The account that adds a milestone on the site (written to a new event row's `contributed_by`). */
+  contributedBy?: string;
   /** Every place id (with whether it has coordinates) and organisation id there is, when the caller has read them once. */
   knownPlaces?: Map<string, boolean>;
   knownOrgs?: Set<string>;
@@ -699,6 +701,7 @@ export async function planFact(q: Queryable, plan: Plan, fact: ReadFact, opts: P
   if (stored) plan.update(table, row, opts.importHash !== undefined && extra.import_hash !== undefined ? { import_hash: extra.import_hash } : {});
   else {
     if (spec.table !== 'event') extra.origin = opts.origin ?? 'site';
+    else if (opts.contributedBy) extra.contributed_by = opts.contributedBy;
     if (opts.position !== undefined && spec.table !== 'repository' && spec.table !== 'organization') extra.position = opts.position;
     plan.insert(table, row, extra);
   }

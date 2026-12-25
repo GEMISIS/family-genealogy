@@ -14,6 +14,7 @@
  * Rows go in under Aurora DSQL's limits: db/sync.ts cuts the plan into transactions of at most
  * `TX_MAX_ROWS` rows. Places are de-duplicated by normalised name and get no coordinates here.
  */
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { convertLegacyBody } from '../core/blocks';
@@ -25,6 +26,10 @@ import { PLACE_TO_VISIT_COLUMNS, PLACE_TO_VISIT_PERSON_SPEC, PLACE_TO_VISIT_SPEC
 import type { StructuredReport } from './structured';
 import { planStructured } from './structured';
 import { BRANCH_SPEC, PLACE_SPEC, comparable, planPeople } from './people-writer';
+import { planFact, readFact } from './facts';
+import type { SiteMarks } from './site-fields';
+import { ALTERNATE_FIELD, fieldValue, marksOf, sameValue, setFieldValue } from './site-fields';
+import { loadPeopleFull } from './tree-store';
 import type { MediaPersonRow, PlaceResolver, SourceFileRow } from './records';
 import { MEDIA_COLUMNS, MEDIA_PERSON_COLUMNS, SOURCE_COLUMNS, SOURCE_FILE_COLUMNS, STORY_COLUMNS, copyRows, hashOf, mediaRows, placeIdOf, sourceIdOf, sourceRow, storyRow, tidyPlaceName } from './records';
 import { STORY_PERSON_SPEC, STORY_PLACE_SPEC, STORY_SPEC, placeRowOf, storyLinkRows } from './story-writer';
@@ -105,6 +110,12 @@ export interface ImportReport {
   notInWorkspace: string[];
   /** References the workspace makes to things it does not have (left out). */
   skipped: string[];
+  /**
+   * What was changed on the site and stayed, though the workspace has changed these people: people and
+   * fields kept as the site has them, links, partnerships and citations made on the site (or that the
+   * record cannot express) left alone, and rival values recorded where the research now says something else.
+   */
+  siteKept: { people: number; fields: number; links: number; partnerships: number; citations: number; alternates: number };
   applied: ApplyResult | null;
 }
 
@@ -220,11 +231,58 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   };
   const personHash = (p: Person) => hashOf(comparable(p));
   const position = new Map(people.map((p, i) => [p.id, i]));
-  const candidates = people.map(clean).filter((p) => havePeople.get(p.id) !== personHash(p));
-  const written = await planPeople(db, plan, candidates, { action: 'import', importHash: personHash, position: (p) => position.get(p.id) ?? 0, resolve: opts.resolve, plannedBranches: branchIds });
+  // the hash is of the record as the workspace has it, whatever the site keeps of the database's
+  const hashes = new Map<string, string>();
+  const changedPeople = people.map(clean).filter((p) => {
+    const hash = personHash(p);
+    hashes.set(p.id, hash);
+    return havePeople.get(p.id) !== hash;
+  });
+  // What was changed on the site stays: each field marked on the row is taken from the database.
+  // Where the research now says something else again, that is kept beside it as a rival value.
+  const siteKept = { people: 0, fields: 0, links: 0, partnerships: 0, citations: 0, alternates: 0 };
+  const marked = changedPeople.length ? await selectIn<{ id: string; site_fields: unknown }>(db, 'SELECT id, site_fields FROM fh.person', 'id', changedPeople.map((p) => p.id), 'AND site_fields IS NOT NULL') : [];
+  const marksById = new Map(marked.map((r) => [r.id, marksOf(r.site_fields)]).filter(([, m]) => Object.keys(m as SiteMarks).length) as [string, SiteMarks][]);
+  const stored = marksById.size ? (await loadPeopleFull(db, [...marksById.keys()])).people : new Map<string, Person>();
+  const alternates: { personId: string; key: string; research: unknown; site: unknown }[] = [];
+  const candidates = changedPeople.map((p) => {
+    const marks = marksById.get(p.id);
+    const current = stored.get(p.id);
+    if (!marks || !current) return p;
+    const merged = structuredClone(p);
+    let kept = 0;
+    for (const [key, mark] of Object.entries(marks)) {
+      const research = fieldValue(p, key);
+      const site = fieldValue(current, key);
+      if (!sameValue(research, site)) kept++;
+      setFieldValue(merged, key, site);
+      // the research has moved on from what the site replaced, and differs from the site's value
+      if ('was' in mark && research !== undefined && !sameValue(research, mark.was) && !sameValue(research, site)) alternates.push({ personId: p.id, key, research, site });
+    }
+    if (kept) {
+      siteKept.people++;
+      siteKept.fields += kept;
+    }
+    return merged;
+  });
+  const written = await planPeople(db, plan, candidates, { action: 'import', importHash: (p) => hashes.get(p.id) ?? personHash(p), position: (p) => position.get(p.id) ?? 0, resolve: opts.resolve, plannedBranches: branchIds });
   peopleTally.created = written.created.length;
   peopleTally.updated = written.updated.length;
   peopleTally.unchanged = people.length - written.created.length - written.updated.length;
+  siteKept.links = written.kept.links;
+  siteKept.partnerships = written.kept.partnerships;
+  siteKept.citations = written.kept.citations;
+  for (const a of alternates) {
+    // one rival value per person and field from the import, under a fixed id: a later import replaces it
+    const value = typeof a.research === 'string' || typeof a.research === 'number' ? String(a.research) : null;
+    if (value === null || !value.trim() || value.length > 1000) continue;
+    const site = typeof a.site === 'string' || typeof a.site === 'number' ? String(a.site).slice(0, 1000) : null;
+    const id = `alt-import-${a.personId}-${a.key.replace(/[^A-Za-z0-9]+/g, '-')}`.slice(0, 120);
+    const fact = readFact('alternate', { subject_table: 'person', subject: a.personId, field: ALTERNATE_FIELD[a.key] ?? a.key, value, ...(site ? { preferred: site } : {}), note: 'What the family research says. The page shows the value set on the site.', grade: 'unknown' }, { hasPerson: (id) => id === a.personId, hasSource: () => false }, { id, lenient: true });
+    // its own origin: the structured file's rival values (origin 'import') are those the structured import replaces
+    await planFact(db, plan, fact, { action: 'import', origin: 'import-kept', importHash: hashOf(a.research) });
+    siteKept.alternates++;
+  }
 
   // --- pictures ------------------------------------------------------------------------------------------
   const mediaTally = tally(media.length);
@@ -579,6 +637,12 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     docTally.removed++;
   }
 
+  // the administrators hear of what the import kept as the site has it (counts only, nothing of the record)
+  if (siteKept.fields + siteKept.links + siteKept.partnerships + siteKept.citations + siteKept.alternates > 0) {
+    const at = new Date(opts.nowMs).toISOString();
+    const id = `${opts.nowMs.toString(36).padStart(9, '0')}${randomBytes(4).toString('hex')}`;
+    plan.insert(DOCUMENT_SPEC, { kind: 'admin-notice', id, body: { id, at, type: 'import-kept', accountId: '', counts: siteKept } });
+  }
   const report: ImportReport = {
     people: peopleTally,
     sources: sourceTally,
@@ -594,6 +658,7 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     placesTidied,
     notInWorkspace: [...havePeople.keys()].filter((id) => !personIds.has(id)).sort(),
     skipped,
+    siteKept,
     applied: null,
   };
   if (!opts.dryRun && !plan.isEmpty) report.applied = await plan.apply(db, { actor: opts.actor ?? IMPORT_ACTOR, nowMs: opts.nowMs });

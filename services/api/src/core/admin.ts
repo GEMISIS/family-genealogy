@@ -65,7 +65,7 @@ export const MODERATED = ['person', 'field', 'media', 'event', 'source-file', 'u
 export type Moderated = (typeof MODERATED)[number];
 
 /** Person fields that can be hidden or removed one at a time (API names). */
-export const PERSON_FIELDS = ['born', 'died', 'buried', 'lived', 'aka', 'evidence', 'summary', 'bio', 'timeline', 'wall', 'changes', 'src', 'media', 'photo', 'spouses', 'parents', 'leadParents', 'adoptive', 'steps', 'years', 'rel', 'side', 'group'] as const;
+export const PERSON_FIELDS = ['about', 'born', 'died', 'buried', 'lived', 'aka', 'evidence', 'summary', 'bio', 'timeline', 'wall', 'changes', 'src', 'media', 'photo', 'spouses', 'parents', 'leadParents', 'adoptive', 'steps', 'years', 'rel', 'side', 'group'] as const;
 
 export interface ChangeView {
   id: string;
@@ -141,7 +141,7 @@ export interface AdminDeps {
   notices?: NoticeService;
 }
 
-const UNDOABLE = new Set(['person', 'source', 'parent_link', 'partnership', 'journey']);
+const UNDOABLE = new Set(['person', 'source', 'parent_link', 'partnership', 'journey', 'person-profile']);
 const CITATION_ROW_SPEC: TableSpec = { table: 'fh.citation', key: ['id'], columns: ['id', 'source_id', 'person_id', 'event_id', 'partnership_id', 'child_id', 'parent_id', 'note', 'position'] };
 
 function slug(name: string): string {
@@ -195,7 +195,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
           plan.insert(SOURCE_SPEC, sourceRow(s, () => false), { position: s.n });
           plan.log({ table: 'source', rowId: sourceIdOf(s.n), action: 'create', before: null, after: s, reason });
         }
-        await planPeople(q, plan, result.people, { reason });
+        await planPeople(q, plan, result.people, { reason, siteEdit: { by: admin.sub, at: new Date(nowMs).toISOString() } });
         await plan.applyIn(q, { actor: actorOf(admin), nowMs });
         return result.people;
       }),
@@ -427,7 +427,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
           const run = async (name: string, sql: string, params: unknown[] = [fromId, into]) => {
             n[name] = (n[name] ?? 0) + (await q.execute(sql, params));
           };
-          const linkCols = 'kind, grade, evidence, is_possible, step_timing, via_parent_id, position, step_position';
+          const linkCols = 'kind, grade, evidence, is_possible, step_timing, via_parent_id, position, step_position, origin';
           // --- parent links: as a child, then as a parent. New rows first, citations follow, old rows last.
           await run('parentLinks', `INSERT INTO fh.parent_link (child_id, parent_id, ${linkCols}, created_at, updated_at, updated_by)
              SELECT $2, l.parent_id, ${linkCols.split(', ').map((c) => `l.${c}`).join(', ')}, $3, $3, $4 FROM fh.parent_link l
@@ -450,8 +450,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
               const intoIsA = into < other;
               const [textMine, textOther, posMine, posOther] = mineIsA ? [s.text_a, s.text_b, s.position_a, s.position_b] : [s.text_b, s.text_a, s.position_b, s.position_a];
               await q.execute(
-                `INSERT INTO fh.partnership (id, person_a_id, person_b_id, kind, start_date, start_year, start_place, end_date, end_reason, grade, evidence, text_a, text_b, position_a, position_b, created_at, updated_at, updated_by)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17)`,
+                `INSERT INTO fh.partnership (id, person_a_id, person_b_id, kind, start_date, start_year, start_place, end_date, end_reason, grade, evidence, text_a, text_b, position_a, position_b, created_at, updated_at, updated_by, origin)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17, 'site')`,
                 [newId, intoIsA ? into : other, intoIsA ? other : into, s.kind, s.start_date, s.start_year, s.start_place, s.end_date, s.end_reason, s.grade, s.evidence, intoIsA ? textMine : textOther, intoIsA ? textOther : textMine, intoIsA ? posMine + 100 : posOther, intoIsA ? posOther : posMine + 100, at, admin.sub],
               );
               n.partnerships = (n.partnerships ?? 0) + 1;
@@ -558,8 +558,9 @@ export function createAdminService(deps: AdminDeps): AdminService {
           }
           const plan = new Plan();
           const spec = { table: 'fh.parent_link', key: ['child_id', 'parent_id'], columns: LINK_COLUMNS };
-          if (old) plan.update(spec, next);
-          else plan.insert(spec, next);
+          // made or changed on the site: the import leaves it alone from now on
+          if (old) plan.update(spec, next, { origin: 'site' });
+          else plan.insert(spec, next, { origin: 'site' });
           plan.log({ table: 'parent_link', rowId: `${childId}|${parentId}`, action: old ? 'update' : 'create', before: old ?? null, after: next, reason: auditReason(body) ?? null });
           await plan.applyIn(q, { actor: actorOf(admin), nowMs });
           return linkView(next);
@@ -622,8 +623,9 @@ export function createAdminService(deps: AdminDeps): AdminService {
         if (b.evidence !== undefined) next.evidence = text(b.evidence, 4000, 'The evidence', true);
         const plan = new Plan();
         const spec = { table: 'fh.partnership', key: ['id'], columns: PARTNERSHIP_COLUMNS };
-        if (old) plan.update(spec, next);
-        else plan.insert(spec, next);
+        // made or changed on the site: the import leaves it alone from now on
+        if (old) plan.update(spec, next, { origin: 'site' });
+        else plan.insert(spec, next, { origin: 'site' });
         plan.log({ table: 'partnership', rowId: next.id, action: old ? 'update' : 'create', before: old ?? null, after: next, reason: auditReason(body) ?? null });
         await plan.applyIn(q, { actor: actorOf(admin), nowMs });
         return partnershipView(next);
@@ -985,7 +987,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
             if (field === 'parents' || field === 'spouses' || field === 'src') next[field] = [];
             else delete next[field];
             const plan = new Plan();
-            await planPeople(q, plan, [next as unknown as Person], { log: false });
+            await planPeople(q, plan, [next as unknown as Person], { log: false, siteEdit: { by: admin.sub, at, keepValues: false } });
             await plan.applyIn(q, { actor: actorOf(admin), nowMs });
             await q.execute('DELETE FROM fh.hidden_field WHERE person_id = $1 AND field = $2', [id, field]);
             // earlier entries for this person lose the field too
@@ -1110,8 +1112,16 @@ export function createAdminService(deps: AdminDeps): AdminService {
               await planDeletePerson(q, plan, rowId);
               plan.log({ table, rowId, action: 'undo', before: current ? comparable(current) : null, after: null, undoes: changeId });
             } else {
-              await planPeople(q, plan, [entry.before as Person], { action: 'undo', undoes: changeId });
+              await planPeople(q, plan, [entry.before as Person], { action: 'undo', undoes: changeId, siteEdit: { by: admin.sub, at } });
             }
+          } else if (table === 'person-profile') {
+            // About and the birth surname as they were (the person's own row, beside the record)
+            const was = isPlainObject(entry.before) ? entry.before : {};
+            const current = (await q.query<Row>('SELECT about, about_by, birth_surname FROM fh.person WHERE id = $1', [rowId]))[0];
+            if (!current) return stale();
+            const cols = ['about', 'about_by', 'birth_surname'].filter((c) => c in was);
+            if (cols.length) plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [rowId, ...cols.map((c) => was[c] ?? null)], 1);
+            plan.log({ table, rowId, action: 'undo', before: current, after: was, undoes: changeId });
           } else if (table === 'journey') {
             const current = (await loadJourneyRecords(q, [rowId])).get(rowId) ?? null;
             if (entry.before === null) {
@@ -1145,9 +1155,9 @@ export function createAdminService(deps: AdminDeps): AdminService {
               if (!current) return stale();
               plan.statement(table === 'parent_link' ? 'DELETE FROM fh.citation WHERE child_id = $1 AND parent_id = $2' : 'DELETE FROM fh.citation WHERE partnership_id = $1', params, 2);
               plan.statement(`DELETE FROM ${spec.table} WHERE ${where}`, params, 1);
-            } else if (current) plan.update(spec, entry.before as Row);
+            } else if (current) plan.update(spec, entry.before as Row, { origin: 'site' });
             else {
-              plan.insert(spec, entry.before as Row);
+              plan.insert(spec, entry.before as Row, { origin: 'site' });
               // the citations that went with it come back, where their sources are still in the record
               const kept = isPlainObject(entry.detail) && Array.isArray(entry.detail.citations) ? (entry.detail.citations as Row[]).filter((c) => isPlainObject(c) && typeof c.id === 'string' && typeof c.source_id === 'string') : [];
               if (kept.length) {

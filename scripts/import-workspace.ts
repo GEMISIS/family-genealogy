@@ -59,6 +59,11 @@ run(async () => {
     if (report.skipped.length) console.log(`  ${report.skipped.length} reference(s) to things the workspace does not have were left out`);
     if (report.duplicateMedia) console.log(`  warning: ${report.duplicateMedia} picture record(s) share an id with another and were stored as <id>--<n>; the build should make picture ids unique (tools/photos.ts)`);
     if (report.placesTidied) console.log(`  ${report.placesTidied} place name(s) put right (no space before a comma, initials with their full stop)`);
+    const kept = report.siteKept;
+    if (kept.fields || kept.links || kept.partnerships || kept.citations || kept.alternates) {
+      console.log(`  kept as changed on the site: ${kept.fields} field(s) of ${kept.people} person(s), ${kept.links} parent link(s), ${kept.partnerships} partnership(s), ${kept.citations} citation(s)`);
+      if (kept.alternates) console.log(`  ${kept.alternates} rival value(s) recorded where the research now says something else than the site`);
+    }
     if (report.notInWorkspace.length) console.log(`  ${report.notInWorkspace.length} people are in the database and not in this workspace (left alone)`);
     console.log(report.applied ? `done: ${report.applied.rows} rows in ${report.applied.transactions} transactions, ${((Date.now() - started) / 1000).toFixed(1)} s` : flags['dry-run'] ? 'dry run: nothing written' : 'nothing to do: the database already has this workspace');
     return 0;

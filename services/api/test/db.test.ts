@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildSnapshot, createTreeService, personDetail } from '../src/core/snapshot';
-import type { Person } from '../src/core/types';
+import type { Person, RawData, SessionUser } from '../src/core/types';
+import type { Row } from '../src/db/types';
 import { exportAll, EXPORT_TABLES } from '../src/db/export';
 import { convertLegacyBody } from '../src/core/blocks';
 import { importWorkspace, readWorkspace } from '../src/db/importer';
@@ -18,7 +19,8 @@ import { assemblePeople, hashOf, livedPlaces, partnershipRow, personRows, placeI
 import { Plan, PlanTooLargeError } from '../src/db/sync';
 import { loadPeopleFull, treeVersion } from '../src/db/tree-store';
 import { TX_ATTEMPTS, backoffMs, isRetryable, withRetry } from '../src/db/types';
-import { fixtureActions, fixtureCopies, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, seededDatabase } from './fixtures';
+import type { TestApp } from './fixtures';
+import { fixtureActions, fixtureCopies, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, makeApp, seededDatabase } from './fixtures';
 
 const ACTOR = { accountId: null, kind: 'script' as const, label: 'test' };
 const count = async (db: PgliteDb, table: string) => Number((await db.query<{ n: number }>(`SELECT count(*) AS n FROM fh.${table}`))[0].n);
@@ -87,7 +89,8 @@ describe('migrations', () => {
       await db.execute("INSERT INTO fh.account (id, person_id, email, status) VALUES ('acct-1', 'bea', 'bea@family.test', 'active')");
       const before = await db.query('SELECT * FROM fh.invite ORDER BY id');
       const result = await migrate(db);
-      expect(result.applied.map((m) => m.slice(0, 3))).toEqual(['007']);
+      // 007 first (later migrations follow it)
+      expect(result.applied.map((m) => m.slice(0, 3))[0]).toBe('007');
       expect(await db.query('SELECT * FROM fh.invite ORDER BY id')).toEqual(before);
       expect((await db.query('SELECT id, person_id, status FROM fh.account'))).toEqual([{ id: 'acct-1', person_id: 'bea', status: 'active' }]);
       // the new tables, empty, with their rules: places 1 to 50, never more used than there are
@@ -100,6 +103,38 @@ describe('migrations', () => {
       await expect(db.execute("INSERT INTO fh.invite_use (account_id, invite_id, used_at) VALUES ('a', 'nope', now())")).rejects.toThrow();
       // the API's role may write the new tables (grants run again after a migration)
       expect((await db.query<{ ok: boolean }>("SELECT has_table_privilege('fh_api', 'fh.invite_use', 'INSERT') AS ok"))[0].ok).toBe(true);
+      expect((await migrate(db)).applied).toEqual([]);
+      await db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('008 (profile edits) applies on top of a database at 007 that holds people, links, partnerships, suggestions and citations, and leaves every row as it was', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fh-mig-'));
+    try {
+      for (const f of readdirSync(SCHEMA_DIR)) if (/^00[1-7]_.*\.sql$/.test(f)) copyFileSync(join(SCHEMA_DIR, f), join(dir, f));
+      const db = new PgliteDb();
+      expect((await migrate(db, { dir })).applied.map((m) => m.slice(0, 3))).toEqual(['001', '002', '003', '004', '005', '006', '007']);
+      await db.execute("INSERT INTO fh.person (id, display_name) VALUES ('bea', 'Bea Alder'), ('gus', 'Gus Alder'), ('ivy', 'Ivy Alder')");
+      await db.execute("INSERT INTO fh.parent_link (child_id, parent_id, kind, grade) VALUES ('bea', 'gus', 'birth', 'confirmed'), ('bea', 'ivy', 'foster', 'rejected')");
+      await db.execute("INSERT INTO fh.partnership (id, person_a_id, person_b_id) VALUES ('gus~ivy', 'gus', 'ivy')");
+      await db.execute("INSERT INTO fh.source (id, number, title) VALUES ('s1', 1, 'Parish register')");
+      await db.execute("INSERT INTO fh.citation (id, source_id, person_id) VALUES ('c1', 's1', 'bea')");
+      await db.execute("INSERT INTO fh.citation (id, source_id, child_id, parent_id) VALUES ('c3', 's1', 'bea', 'gus')");
+      await db.execute("INSERT INTO fh.suggestion (id, kind, person_id, summary, sources, author_id) VALUES ('sg1', 'correction', 'bea', 'A date', '[]', 'acct-1')");
+      const tables = ['person', 'parent_link', 'partnership', 'source', 'citation', 'suggestion'];
+      const before = Object.fromEntries(await Promise.all(tables.map(async (t) => [t, await db.query(`SELECT * FROM fh.${t} ORDER BY 1, 2`)])));
+      expect((await migrate(db)).applied.map((m) => m.slice(0, 3))).toEqual(['008']);
+      // every row is as it was, with the new columns empty
+      const added: Record<string, string[]> = { person: ['about', 'about_by', 'site_fields'], parent_link: ['origin'], partnership: ['origin'], source: ['media_id'], citation: ['field'], suggestion: ['other_person_id', 'approvals', 'decided_role'] };
+      for (const t of tables) {
+        const after = await db.query<Row>(`SELECT * FROM fh.${t} ORDER BY 1, 2`);
+        expect(after.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !added[t].includes(k)))), t).toEqual(before[t]);
+        for (const r of after) for (const c of added[t]) expect(r[c], `${t}.${c}`).toBeNull();
+      }
+      const indexes = (await db.query<{ indexname: string }>("SELECT indexname FROM pg_indexes WHERE schemaname = 'fh' AND tablename = 'suggestion'")).map((r) => r.indexname);
+      expect(indexes).toEqual(expect.arrayContaining(['suggestion_person_idx', 'suggestion_other_person_idx']));
       expect((await migrate(db)).applied).toEqual([]);
       await db.close();
     } finally {
@@ -349,6 +384,81 @@ describe('import', () => {
     await planPeople(db, plan, [{ ...gus, spouses: [], src: [2] }]);
     expect(plan.summary()).toEqual({ 'fh.person': { insert: 0, update: 1, delete: 0 }, 'fh.partnership': { insert: 0, update: 0, delete: 1 }, 'fh.citation': { insert: 0, update: 1, delete: 1 } });
     expect(hashOf({ b: 1, a: [2, { d: 1, c: 2 }] })).toBe(hashOf({ a: [2, { c: 2, d: 1 }], b: 1 }));
+  });
+});
+
+describe('import and what was changed on the site', () => {
+  const ADMIN = { sub: 'admin-1', isAdmin: true } as unknown as SessionUser;
+  /** The fixture family as a new build of the research would have it: `id`'s record changed by `change`. */
+  const rebuilt = (raw: RawData, id: string, change: Partial<Person>): RawData => ({ ...raw, people: raw.people.map((p) => (p.id === id ? { ...p, ...change } : p)) });
+  const linkRow = async (t: TestApp, child: string, parent: string) => (await t.db.query<Row>('SELECT kind, grade, origin FROM fh.parent_link WHERE child_id = $1 AND parent_id = $2', [child, parent]))[0];
+
+  it('a field changed on the site stays when the research changes the person; the research\'s new value is kept beside it; an undo takes the mark away', async () => {
+    const t = makeApp();
+    const raw = fixtureRaw();
+    await t.app.deps.admin.editPerson(ADMIN, 'gus', { fields: { born: { d: '4 May 1950' } } });
+    const marks = (await t.db.query<{ site_fields: Record<string, { was: unknown; by: string }> }>("SELECT site_fields FROM fh.person WHERE id = 'gus'"))[0].site_fields;
+    expect(marks['born.d']).toMatchObject({ was: '3 May 1950', by: 'admin-1' });
+    // the administrator takes the edit back: the record's value returns and the mark goes with it
+    const edit = (await t.app.deps.admin.changes({ table: 'person', rowId: 'gus' })).find((c) => c.actor === 'account');
+    await t.app.deps.admin.undo(ADMIN, edit!.id, {});
+    expect((await t.db.query<{ site_fields: unknown }>("SELECT site_fields FROM fh.person WHERE id = 'gus'"))[0].site_fields).toBeNull();
+    expect(((await loadPeopleFull(t.db, ['gus'])).people.get('gus') as Person).born?.d).toBe('3 May 1950');
+    await t.app.deps.admin.editPerson(ADMIN, 'gus', { fields: { born: { d: '4 May 1950' } } });
+    // the research changes something else about him: his summary comes in, his date of birth stays the site's
+    const report = await importWorkspace(t.db, rebuilt(raw, 'gus', { summary: 'A beekeeper and a carpenter.' }), { nowMs: t.now() });
+    expect(report.people.updated).toBe(1);
+    expect(report.siteKept).toMatchObject({ people: 1, fields: 1, alternates: 0 });
+    let gus = (await loadPeopleFull(t.db, ['gus'])).people.get('gus') as Person;
+    expect(gus).toMatchObject({ summary: 'A beekeeper and a carpenter.', born: { d: '4 May 1950', p: 'Leeds, England' } });
+    // the research now says a third thing: the page keeps the site's value, and the research's is a rival value
+    const again = await importWorkspace(t.db, rebuilt(raw, 'gus', { summary: 'A beekeeper and a carpenter.', born: { ...raw.people.find((p) => p.id === 'gus')!.born, d: '5 May 1950' } }), { nowMs: t.now() });
+    expect(again.siteKept).toMatchObject({ fields: 1, alternates: 1 });
+    // and the same build once more changes nothing
+    const same = await importWorkspace(t.db, rebuilt(raw, 'gus', { summary: 'A beekeeper and a carpenter.', born: { ...raw.people.find((p) => p.id === 'gus')!.born, d: '5 May 1950' } }), { nowMs: t.now() });
+    expect(same.applied).toBeNull();
+    gus = (await loadPeopleFull(t.db, ['gus'])).people.get('gus') as Person;
+    expect(gus.born?.d).toBe('4 May 1950');
+    expect(await t.db.query("SELECT field, value_text, preferred_text, origin FROM fh.alternate_fact WHERE subject_id = 'gus'")).toEqual([{ field: 'birth_date', value_text: '5 May 1950', preferred_text: '4 May 1950', origin: 'import-kept' }]);
+  });
+
+  it('a parent link, a partnership and a citation of a source made on the site stay when the research changes the person', async () => {
+    const t = makeApp();
+    const raw = fixtureRaw();
+    await t.app.deps.admin.putLink(ADMIN, { childId: 'nil', parentId: 'hal', kind: 'birth', grade: 'probable' });
+    await t.app.deps.admin.putPartnership(ADMIN, { a: 'nil', b: 'zed', startDate: '1925' });
+    const source = await t.app.deps.admin.putSource(ADMIN, { title: 'A letter in the family papers', url: 'https://example.org/letter' });
+    await t.app.deps.admin.addCitation(ADMIN, { source: source.n, personId: 'nil', note: 'Names his father' });
+    expect(await linkRow(t, 'nil', 'hal')).toMatchObject({ origin: 'site' });
+    const report = await importWorkspace(t.db, rebuilt(raw, 'nil', { name: 'Nil Stonewall' }), { nowMs: t.now() });
+    expect(report.people.updated).toBe(1);
+    expect(report.siteKept).toMatchObject({ links: 1, partnerships: 1, citations: 1 });
+    expect(await linkRow(t, 'nil', 'hal')).toEqual({ kind: 'birth', grade: 'probable', origin: 'site' });
+    expect((await t.db.query("SELECT start_date, origin FROM fh.partnership WHERE id = 'nil~zed'"))).toEqual([{ start_date: '1925', origin: 'site' }]);
+    expect(await t.db.query("SELECT source_id, note FROM fh.citation WHERE person_id = 'nil'")).toEqual([{ source_id: `s${source.n}`, note: 'Names his father' }]);
+    const nil = (await loadPeopleFull(t.db, ['nil'])).people.get('nil') as Person;
+    expect(nil).toMatchObject({ name: 'Nil Stonewall', parents: ['hal'], spouses: [{ id: 'zed' }], src: [source.n] });
+  });
+
+  it('no writer deletes or revives what the record cannot express: a rejected or foster link, a rejected partnership (no longer a spouse)', async () => {
+    const t = makeApp();
+    const raw = fixtureRaw();
+    await t.app.deps.admin.putLink(ADMIN, { grade: 'rejected' }, { childId: 'gus', parentId: 'ned' });
+    await t.app.deps.admin.putLink(ADMIN, { childId: 'nil', parentId: 'abe', kind: 'foster' });
+    await t.app.deps.admin.putPartnership(ADMIN, { grade: 'rejected' }, 'ada~ned');
+    expect(((await t.app.deps.tree.person('ned'))!.person.spouses)).toEqual([]);
+    // an administrator rewrites each record through the editor
+    await t.app.deps.admin.editPerson(ADMIN, 'gus', { fields: { summary: 'A beekeeper, son of Ada.' } });
+    await t.app.deps.admin.editPerson(ADMIN, 'nil', { fields: { summary: 'Fostered.' } });
+    await t.app.deps.admin.editPerson(ADMIN, 'ned', { fields: { summary: 'Married once.' } });
+    expect(await linkRow(t, 'gus', 'ned')).toMatchObject({ kind: 'birth', grade: 'rejected' });
+    expect(await linkRow(t, 'nil', 'abe')).toMatchObject({ kind: 'foster' });
+    expect((await t.db.query("SELECT grade FROM fh.partnership WHERE id = 'ada~ned'"))).toEqual([{ grade: 'rejected' }]);
+    // and the research, which still names ned as gus's father and ada as ned's wife, does not bring either back
+    await importWorkspace(t.db, rebuilt(rebuilt(raw, 'gus', { summary: 'Research says more.' }), 'ned', { summary: 'Research says more.' }), { nowMs: t.now() });
+    expect(await linkRow(t, 'gus', 'ned')).toMatchObject({ grade: 'rejected' });
+    expect(((await loadPeopleFull(t.db, ['gus'])).people.get('gus') as Person).parents).toEqual(['ada']);
+    expect((await t.db.query("SELECT grade FROM fh.partnership WHERE id = 'ada~ned'"))).toEqual([{ grade: 'rejected' }]);
   });
 });
 
