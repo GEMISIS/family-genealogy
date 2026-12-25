@@ -393,8 +393,8 @@ function pedigree(id: string | null): void {
   }
   const tree = branch(focus, 0, 'side-r', '', false), fm0 = couple(focus);
   u.show('<div class="wrap tree-pg">' + tabs('pedigree') +
-    '<div class="pg-head"><p class="note">' + (G === 3 ? 'Three' : G === 4 ? 'Four' : 'Five') + ' generations at a time, ' + (G === 3 ? 'each person’s father and mother under them' : 'parents to the right of their child') +
-    '. “Go up from here” moves the chart up to that person' + (moved ? '; the trail leads back down.' : '.') + '</p>' + (someLeads ? leadsSwitch() : '') + '</div>' + trail +
+    /* no sentence of instructions here: the chart explains itself; only the leads switch, when there are leads */
+    (someLeads ? '<div class="pg-head" style="justify-content:flex-end">' + leadsSwitch() + '</div>' : '') + trail +
     /* moved up: the trail leads back down; this makes it that ancestor's own tree (the relationships then count from them) */
     (moved ? '<p class="actions pg-acts"><a class="btn" href="#' + esc(treeHash(focus.id, 'pedigree')) + '">See ' + esc(A.firstName(focus)) + '’s tree</a></p>' : '') +
     (!fm0[0] && !fm0[1] ? noParents(focus) : '') +
