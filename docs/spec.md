@@ -2481,10 +2481,41 @@ moves, scans and pictures as sources, connections, the inbox, emails, the MCP to
 
 | Caller | Page | What happens |
 |---|---|---|
-| Member, link confirmed by an administrator, on the site | their own | applies at once (`200`), `decided_role = 'self'` |
+| Member, link confirmed by an administrator, on the site | their own | new information applies at once (`200`, `decided_role = 'self'`); a change to a critical piece waits for an administrator (`202`), see "New information and critical pieces" |
 | Member, link only self-confirmed | their own | waits for an administrator (`202`); the administrator approves it with `POST /api/admin/suggestions/{id}/decision` and it is applied then, through the same planner |
 | Member | anyone else | `403 not_own_page` (use Suggest a change) |
 | Administrator (cookie session) | anyone, closed branch included | applies at once, `decided_role = 'admin'` (own page: `self`) |
+
+### New information and critical pieces (owner, 25 Dec 2026: "for new information yes, for editing existing requires admin on critical pieces")
+
+On a member's own page (one function: `changeNeedsAdmin` in `core/profile-changes.ts`):
+- **Critical fields:** display name, birth surname, sex, born (the date and the place each on its own),
+  died, buried, living. Setting one that is empty (sex `U` counts as empty) is new information and applies
+  at once; changing or emptying one that has a value waits for an administrator.
+- **Critical lines:** a name, home, life event or work that the research wrote, or that rests on a
+  document (any cited source that is not a family statement): changing or removing it waits. The research's
+  timeline lines are still not editable.
+- **Not critical** (apply at once even when changed or removed): About, the choice of portrait, and names,
+  homes, events and work the member added on the site on their own word. Adding anything new applies at once.
+- An administrator's own change applies at once; a member whose link is only self-confirmed waits for
+  everything. A waiting change is a pending `profile` suggestion in the administrators' queue
+  (`GET /api/admin/suggestions`); `POST /api/admin/suggestions/{id}/decision` with `approve` applies it
+  through the same planner (send `acceptCurrent: true` to apply it although the page has changed since: the
+  `was` check otherwise answers `409 changed_since` with `now`), with `reject` and a `note` turns it down
+  (the member reads the note in My suggestions). The sender takes it back with `POST /api/suggestions/{id}/withdraw`.
+- **Applying an approved change to what the research wrote:** a research home (one of `lived`) leaves the
+  record's `lived` (marked, so the import keeps it out) and, for an edit, the edited home is added as the
+  member's own line; a research milestone or work is changed in place and becomes the site's
+  (`import_hash` cleared, so the structured import leaves it alone), or for a removal is hidden (that import
+  would bring a deleted one back); a record name ("also known as") leaves the record's `aka` (marked).
+  A name from the research's structured files (`origin = 'import'`) is not offered for removal.
+
+Other owner's decisions recorded for later phases (they do not change phase 1): uploaded images and
+scans always wait for an administrator before the family can open them, on any page (phase 2, with scans
+as sources); the site saves a copy of a cited web link where it can, safely, after the change is applied
+(a later phase; until then a link source is "Link only"); in a closed branch, changes from others are
+allowed for the subject's (or an administrator's) approval rather than refused, and a recorded parent with a
+confirmed account may approve changes to their child's page when the child has no account (both phase 2).
 
 The owner's decisions: facts and text about yourself apply at once whatever `selfContributions` says
 (that switch governs only newly uploaded pictures); nothing sent through an assistant applies at once
@@ -2503,7 +2534,7 @@ interface ProfileEdit {
   can: { edit: boolean; why?: 'not_own_page' | 'link_unconfirmed'; outcome: 'at-once' | 'admin' };
   header: {
     name: Field<string>; birthSurname: Field<string | null>; sex: Field<'M' | 'F' | 'U'>;
-    names: { id: string; kind: string; full: string; fromYear: number | null; sources: number[]; origin: string; editable: boolean }[];
+    names: { id: string; kind: string; full: string; fromYear: number | null; sources: number[]; origin: string; editable: boolean; onChange: 'at-once' | 'admin' }[];
     portrait: string | null;           // as Person.photo ("p/<file>.jpg")
     pictures: { mediaId: string; caption: string; photo: string | null; chosen: boolean; canBePortrait: boolean }[];
   };
@@ -2515,23 +2546,31 @@ interface ProfileEdit {
   sources: Record<string, { n: number; title: string; kind?: string; url?: string; checked?: string }>; // every number cited above
   pending: ChangeView[];               // waiting changes to this page: the caller's own (an administrator: all)
 }
-interface Field<T> { value: T; sources: number[]; hidden?: true; setOnSite?: string; editable: boolean }
+interface Field<T> { value: T; sources: number[]; hidden?: true; setOnSite?: string; editable: boolean;
+  onChange: 'at-once' | 'admin';                    // what saving a change to (or emptying) this field will do, for this caller
+  parts?: { d: 'at-once' | 'admin'; p: 'at-once' | 'admin' } }   // born only: the date and the place on their own
 interface LifeItem {
   id: string; type: 'home' | 'event' | 'work'; kind: string; title: string;
   date: string; end: string; fromYear: number | null; toYear: number | null;
   place: string; text: string; organization: string; sources: number[];
   origin: 'research' | 'self' | 'site'; editable: boolean; pending?: true;
+  onChange?: 'at-once' | 'admin';    // what saving a change to (or removing) this line will do, for this caller
 }
 ```
 
 - `Field.sources`: citations of that field (`citation.field`); `setOnSite`: when it was last changed on
   the site (the import keeps it); `hidden`: an administrator hid it (`value` null, not editable).
-- `names`: rows of `fh.person_name`; only those added on the site (`origin` other than `record`) are
-  editable. `title` names are an administrator's.
+- `onChange` (on every field, name and line; `parts` on born): `admin` when the caller's change would wait
+  for an administrator ("An administrator checks changes to this"), `at-once` otherwise. Setting an empty
+  field is always at once for a confirmed member (born: see `parts`). `can.outcome` stays the page-level
+  summary (`admin` only for a self-confirmed member or a page the caller cannot change).
+- `names`: rows of `fh.person_name`; editable are those added on the site and the record's own (`origin`
+  `record`, removed after an administrator's check). Titles and names from the structured files are not.
 - `life`: homes (`type: 'home'`: the research's `lived` homes, and rows of origin `self`/`site`), life
   events (`event`: the research's timeline lines and milestones, legacy "My story" lines, and milestones
-  made on the site) and work (`work`: occupations). Only lines made on the site are `editable`; the page
-  greys the rest and offers "Tell us this is wrong" (Suggest a change). `pending`: a "My story" line still
+  made on the site) and work (`work`: occupations). Everything but the research's timeline lines is
+  `editable` (with `onChange` saying whether it waits); timeline lines are greyed with "Tell us this is
+  wrong" (Suggest a change). `pending`: a "My story" line still
   waiting, shown to its author and administrators.
 - Lines the administrator hid of the research (`lived`, `timeline`) are left out.
 
@@ -2566,8 +2605,13 @@ interface LifeItemIn {
 }
 ```
 
-Answers: `200 {applied: true, change: ChangeView, profile: ProfileEdit}` (it shows already; `profile` is
-the page as it is now) or `202 {applied: false, change: ChangeView}` (it waits for an administrator).
+Answers: `200 {applied: true, change: ChangeView, profile: ProfileEdit, waiting?: ChangeView[]}` (it shows
+already; `profile` is the page as it is now) or `202 {applied: false, change: ChangeView}` (all of it waits
+for an administrator). **A `fields` save that holds both new information and a critical change is split
+by the server**, field by field (the date and the place of birth apart): the new part applies and is
+`change`; the critical part is stored as a second, waiting change, returned in `waiting` (one entry) and
+listed in `profile.pending`. Each part keeps the change's sources, note and `was`. Every other op is wholly
+at once or wholly waiting.
 
 ```ts
 interface ChangeView {
@@ -2612,7 +2656,7 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
 - **Places** go through `looksLikeStreetAddress`: `400 street_address`. A birthplace may carry `cc`/`rg`
   from the place control (`validatePatch` takes them on `born`); they are stored as the birth country and
   region, and a new place row gets them.
-- **Rate limits.** 100 changes a day to one's own page (`429 too_many_changes`); the existing 50 waiting
+- **Rate limits.** 100 at-once changes a day to one's own page (`429 too_many_changes`); the existing 50 waiting
   suggestions per member (`429 too_many_pending`); one waiting change per sender and part of the page
   (`409 already_pending`).
 - **Storage and the change log.** Each change is a suggestion of kind `profile`. One that applies at once

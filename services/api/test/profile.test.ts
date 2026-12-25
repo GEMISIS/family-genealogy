@@ -22,14 +22,18 @@ async function world() {
 const change = (c: Client, personId: string, body: unknown) => c.post(`/api/people/${personId}/profile/changes`, body);
 const born = (c: Client, d: string, sources: unknown = self, was: unknown = bornWas) => change(c, 'bea', { op: { op: 'fields', fields: { born: { d } }, was: { born: was } }, sources });
 const rows = (t: TestApp, sql: string, params: unknown[] = []) => t.db.query<Row>(sql, params);
+/** An administrator empties bea's date and place of birth: setting them again is new information. */
+const emptyBorn = (admin: Client) => admin.patch('/api/admin/people/bea', { fields: { born: { d: null, p: null } } });
+const nothing = { d: null, p: null };
 
 describe('edit my profile', () => {
   it('an own edit applies at once, is logged with the record before and after under its change, and is marked for the import', async () => {
     const { t, admin, bea } = await world();
-    const r = await born(bea, '13 Mar 1975');
+    await emptyBorn(admin);
+    const r = await born(bea, '13 Mar 1975', self, nothing);
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ applied: true, change: { state: 'applied', by: { mine: true }, decidedRole: 'self' } });
-    expect(r.body.profile.born).toMatchObject({ value: { d: '13 Mar 1975', p: 'Leeds, England' }, editable: true });
+    expect(r.body.profile.born).toMatchObject({ value: { d: '13 Mar 1975' }, editable: true, onChange: 'admin', parts: { d: 'admin', p: 'at-once' } });
     const n = r.body.profile.born.sources[0] as number;
     expect(r.body.profile.sources[String(n)]).toMatchObject({ kind: 'family-statement', checked: 'statement' });
     // the page everyone reads has it, with the source beside the field
@@ -37,13 +41,14 @@ describe('edit my profile', () => {
     expect(page.person.born.d).toBe('13 Mar 1975');
     expect(page.fieldSources).toEqual({ born: [n] });
     // one change-log entry for the record, carrying the change's id, with before and after
-    const log = await rows(t, "SELECT before, after, suggestion_id, account_id FROM fh.change_log WHERE table_name = 'person' AND row_id = 'bea' AND actor = 'account'");
+    const log = await rows(t, 'SELECT before, after, suggestion_id, account_id FROM fh.change_log WHERE table_name = $1 AND row_id = $2 AND suggestion_id = $3', ['person', 'bea', r.body.change.id]);
     expect(log).toHaveLength(1);
-    expect(log[0]).toMatchObject({ suggestion_id: r.body.change.id, before: { born: { d: '12 Mar 1975' } }, after: { born: { d: '13 Mar 1975' } } });
-    expect((await rows(t, "SELECT site_fields FROM fh.person WHERE id = 'bea'"))[0].site_fields).toMatchObject({ 'born.d': { was: '12 Mar 1975' } });
+    expect((log[0].before as { born?: { d?: string } }).born?.d).toBeUndefined();
+    expect(log[0].after).toMatchObject({ born: { d: '13 Mar 1975' } });
+    expect((await rows(t, "SELECT site_fields FROM fh.person WHERE id = 'bea'"))[0].site_fields).toMatchObject({ 'born.d': { by: (await bea.get('/api/me')).body.user.sub } });
     // it is not something sent for a decision: My suggestions does not list it; the administrators hear of it once a day
     expect((await bea.get('/api/suggestions')).body.suggestions).toEqual([]);
-    await born(bea, '14 Mar 1975', self, { d: '13 Mar 1975', p: 'Leeds, England' });
+    await change(bea, 'bea', { op: { op: 'fields', fields: { about: 'Papers.' }, was: { about: null } } });
     const notices = (await admin.get('/api/admin/notices')).body.notices.filter((x: { type: string }) => x.type === 'profile-applied');
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatchObject({ personId: 'bea' });
@@ -51,17 +56,18 @@ describe('edit my profile', () => {
     const raw = fixtureRaw();
     await importWorkspace(t.db, { ...raw, people: raw.people.map((p) => (p.id === 'bea' ? { ...p, summary: 'Keeps the family papers, and the bees.' } : p)) }, { nowMs: t.now() });
     t.app.deps.tree.invalidate();
-    expect((await admin.get('/api/people/bea')).body.person).toMatchObject({ born: { d: '14 Mar 1975' }, summary: 'Keeps the family papers, and the bees.' });
+    expect((await admin.get('/api/people/bea')).body.person).toMatchObject({ born: { d: '13 Mar 1975' }, summary: 'Keeps the family papers, and the bees.' });
   });
 
   it('a date of birth needs a source; "I know this myself" is one family statement per author per day', async () => {
-    const { t, bea } = await world();
-    expect((await born(bea, '13 Mar 1975', [])).body.error).toBe('source_required');
-    // the name's spelling and About need none
+    const { t, admin, bea } = await world();
+    await emptyBorn(admin);
+    expect((await born(bea, '13 Mar 1975', [], nothing)).body.error).toBe('source_required');
+    // About needs none
     expect((await change(bea, 'bea', { op: { op: 'fields', fields: { about: 'I keep the papers.' }, was: { about: null } } })).status).toBe(200);
-    const first = (await born(bea, '13 Mar 1975')).body.profile.born.sources[0];
-    const second = (await born(bea, '14 Mar 1975', [{ kind: 'self', note: 'My birth certificate is in a drawer.' }], { d: '13 Mar 1975', p: 'Leeds, England' })).body.profile.born.sources[0];
-    expect(second).toBe(first);
+    const first = (await born(bea, '13 Mar 1975', self, nothing)).body.profile.born.sources[0];
+    const placed = await change(bea, 'bea', { op: { op: 'fields', fields: { born: { p: 'Leeds, England' } }, was: { born: nothing } }, sources: [{ kind: 'self', note: 'My birth certificate is in a drawer.' }] });
+    expect(placed.body.profile.born.sources).toEqual([first]);
     expect(first).toBeGreaterThan(100_000);
     const source = (await rows(t, 'SELECT title, kind, checked, access, origin FROM fh.source WHERE number = $1', [first]))[0];
     expect(source).toMatchObject({ kind: 'family-statement', checked: 'statement', access: 'private', origin: `statement:bea:${new Date(t.now()).toISOString().slice(0, 10)}` });
@@ -69,12 +75,13 @@ describe('edit my profile', () => {
     expect((await rows(t, "SELECT note FROM fh.citation WHERE person_id = 'bea' AND field = 'born'"))[0].note).toMatch(/How they know: My birth certificate/);
     t.advance(86400_000);
     await bea.post('/api/auth/refresh');
-    const third = (await born(bea, '15 Mar 1975', self, { d: '14 Mar 1975', p: 'Leeds, England' })).body.profile.born.sources[0];
+    const named = await change(bea, 'bea', { op: { op: 'name-add', name: { kind: 'married', full: 'Bea Rowan' } }, sources: self });
+    const third = named.body.profile.header.names.find((n: { full: string }) => n.full === 'Bea Rowan').sources[0];
     expect(third).not.toBe(first);
-    // a link is a source of its own, found again by its address; a written citation is a new source
-    const linked = await born(bea, '16 Mar 1975', [{ kind: 'link', url: 'https://example.org/register', title: 'Register' }], { d: '15 Mar 1975', p: 'Leeds, England' });
-    expect(linked.body.profile.born.sources).toEqual([1]);
-    expect((await born(bea, '17 Mar 1975', [{ kind: 'upload', uploadId: 'x' }], { d: '16 Mar 1975', p: 'Leeds, England' })).body.error).toBe('invalid_source');
+    // a link is a source of its own, found again by its address
+    const linked = await change(bea, 'bea', { op: { op: 'name-add', name: { kind: 'birth', full: 'Beatrice Alder' } }, sources: [{ kind: 'link', url: 'https://example.org/register', title: 'Register' }] });
+    expect(linked.body.profile.header.names.find((n: { full: string }) => n.full === 'Beatrice Alder').sources).toEqual([1]);
+    expect((await born(bea, '17 Mar 1975', [{ kind: 'upload', uploadId: 'x' }])).body.error).toBe('invalid_source');
   });
 
   it('a member whose link is only self-confirmed waits for an administrator, who applies it through the same path', async () => {
@@ -131,20 +138,25 @@ describe('edit my profile', () => {
     expect((await rows(t, "SELECT count(*)::int AS n FROM fh.change_log WHERE row_id = 'bea'"))[0].n).toBe(logged);
   });
 
-  it('a value the person defines for themselves, replacing a different one, keeps the earlier value as a rival', async () => {
-    const { t, bea } = await world();
-    await born(bea, '13 Mar 1975');
+  it('a value the person defines for themselves, replacing a different one, keeps the earlier value as a rival (once an administrator has applied it)', async () => {
+    const { t, admin, bea } = await world();
+    const waiting = await born(bea, '13 Mar 1975');
+    expect(waiting.status).toBe(202);
+    await admin.post(`/api/admin/suggestions/${waiting.body.change.id}/decision`, { decision: 'approve' });
     expect(await rows(t, "SELECT field, value_text, preferred_text, origin FROM fh.alternate_fact WHERE subject_id = 'bea'")).toEqual([{ field: 'birth_date', value_text: '12 Mar 1975', preferred_text: '13 Mar 1975', origin: 'site' }]);
     // with a document as its source, it simply replaces it
-    await born(bea, '14 Mar 1975', [{ kind: 'citation', title: 'Birth certificate', citation: 'General Register Office, 1975' }], { d: '13 Mar 1975', p: 'Leeds, England' });
+    const doc = await born(bea, '14 Mar 1975', [{ kind: 'citation', title: 'Birth certificate', citation: 'General Register Office, 1975' }], { d: '13 Mar 1975', p: 'Leeds, England' });
+    await admin.post(`/api/admin/suggestions/${doc.body.change.id}/decision`, { decision: 'approve' });
     expect((await rows(t, "SELECT count(*)::int AS n FROM fh.alternate_fact WHERE subject_id = 'bea'"))[0].n).toBe(1);
     const page = (await bea.get('/api/people/bea')).body;
+    expect(page.person.born.d).toBe('14 Mar 1975');
     expect(page.alternates.map((a: { value: string }) => a.value)).toEqual(['12 Mar 1975']);
   });
 
   it('the birthplace takes the country and region the place control found', async () => {
-    const { t, bea } = await world();
-    const r = await change(bea, 'bea', { op: { op: 'fields', fields: { born: { p: 'Harwell, Ohio', cc: 'US', rg: 'OH' } }, was: { born: bornWas } }, sources: self });
+    const { t, admin, bea } = await world();
+    await emptyBorn(admin);
+    const r = await change(bea, 'bea', { op: { op: 'fields', fields: { born: { p: 'Harwell, Ohio', cc: 'US', rg: 'OH' } }, was: { born: nothing } }, sources: self });
     expect(r.status).toBe(200);
     expect((await rows(t, "SELECT birth_place, birth_country, birth_region FROM fh.person WHERE id = 'bea'"))[0]).toEqual({ birth_place: 'Harwell, Ohio', birth_country: 'US', birth_region: 'OH' });
   });
@@ -195,5 +207,114 @@ describe('edit my profile', () => {
     const r = await change(admin, 'gus', { op: { op: 'portrait', mediaId: 'm-gus' } });
     expect(r.status).toBe(200);
     expect(r.body.profile.header.pictures).toEqual([expect.objectContaining({ mediaId: 'm-gus', chosen: true, canBePortrait: true })]);
+  });
+
+  describe("rule 1: new information at once, a change to a critical piece after an administrator's check", () => {
+    it('changing a date of birth on record waits in the administrators\' queue; approved, it applies with its mark; turned down, the reason is kept', async () => {
+      const { t, admin, bea } = await world();
+      const r = await born(bea, '13 Mar 1975');
+      expect(r.status).toBe(202);
+      expect(r.body).toMatchObject({ applied: false, change: { state: 'waiting', canWithdraw: true, summary: 'Born: 13 Mar 1975' } });
+      expect((await admin.get('/api/people/bea')).body.person.born.d).toBe('12 Mar 1975');
+      expect((await bea.get('/api/people/bea/profile')).body.pending.map((c: { id: string }) => c.id)).toEqual([r.body.change.id]);
+      const queue = (await admin.get('/api/admin/suggestions?status=pending')).body.suggestions;
+      expect(queue.find((x: { id: string }) => x.id === r.body.change.id)).toMatchObject({ kind: 'profile', personId: 'bea', status: 'pending' });
+      expect((await admin.post(`/api/admin/suggestions/${r.body.change.id}/decision`, { decision: 'approve' })).status).toBe(200);
+      expect((await admin.get('/api/people/bea')).body.person.born.d).toBe('13 Mar 1975');
+      expect((await rows(t, "SELECT site_fields FROM fh.person WHERE id = 'bea'"))[0].site_fields).toMatchObject({ 'born.d': { was: '12 Mar 1975' } });
+      // a second one, turned down with a reason: nothing changes and the member reads why
+      const again = await born(bea, '14 Mar 1975', self, { d: '13 Mar 1975', p: 'Leeds, England' });
+      expect(again.status).toBe(202);
+      await admin.post(`/api/admin/suggestions/${again.body.change.id}/decision`, { decision: 'reject', note: 'The certificate says the 13th.' });
+      expect((await admin.get('/api/people/bea')).body.person.born.d).toBe('13 Mar 1975');
+      expect((await bea.get('/api/suggestions')).body.suggestions.find((x: { id: string }) => x.id === again.body.change.id)).toMatchObject({ status: 'rejected', note: 'The certificate says the 13th.' });
+      // a waiting change can be taken back
+      const third = await born(bea, '15 Mar 1975', self, { d: '13 Mar 1975', p: 'Leeds, England' });
+      expect((await bea.post(`/api/suggestions/${third.body.change.id}/withdraw`)).status).toBe(200);
+      expect((await bea.get('/api/people/bea/profile')).body.pending).toEqual([]);
+    });
+
+    it('About and the portrait apply at once even when changed', async () => {
+      const { t, bea } = await world();
+      await change(bea, 'bea', { op: { op: 'fields', fields: { about: 'First words.' }, was: { about: null } } });
+      const changed = await change(bea, 'bea', { op: { op: 'fields', fields: { about: 'Other words.' }, was: { about: 'First words.' } } });
+      expect(changed.status).toBe(200);
+      expect(changed.body.profile.about).toMatchObject({ value: 'Other words.', onChange: 'at-once' });
+      await t.db.execute("INSERT INTO fh.media_person (media_id, person_id, is_profile_picture, position, person_position, created_at, updated_at) VALUES ('m-gus', 'bea', false, 1, 1, now(), now())");
+      const portrait = await change(bea, 'bea', { op: { op: 'portrait', mediaId: 'm-gus' } });
+      expect(portrait.status).toBe(200);
+      expect(portrait.body.profile.header.pictures).toEqual([expect.objectContaining({ mediaId: 'm-gus', chosen: true })]);
+    });
+
+    it('a home the member added on their word edits at once; one the research wrote, or one resting on a document, waits', async () => {
+      const { t, admin, bea } = await world();
+      const life = async () => (await bea.get('/api/people/bea/profile')).body.life as { id: string; type: string; place: string; origin: string; onChange: string; fromYear: number | null }[];
+      const own = (await change(bea, 'bea', { op: { op: 'life-add', item: { type: 'home', place: 'Harwell', fromYear: 1996 } }, sources: self })).body.profile.life.find((l: { place: string }) => l.place === 'Harwell');
+      expect(own.onChange).toBe('at-once');
+      expect((await change(bea, 'bea', { op: { op: 'life-edit', id: own.id, item: { type: 'home', place: 'Harwell', fromYear: 1997 } }, sources: self })).status).toBe(200);
+      const documented = (await change(bea, 'bea', { op: { op: 'life-add', item: { type: 'home', place: 'Tarrow', fromYear: 2005 } }, sources: [{ kind: 'citation', title: 'Electoral register', citation: 'Tarrow, 2005' }] })).body.profile.life.find((l: { place: string }) => l.place === 'Tarrow');
+      expect(documented.onChange).toBe('admin');
+      expect((await change(bea, 'bea', { op: { op: 'life-remove', id: documented.id, reason: 'Wrong town.' } })).status).toBe(202);
+      // the research's home (her `lived`): the edit waits, and once approved the record loses it and the site has the edited one
+      const research = (await life()).find((l) => l.origin === 'research' && l.type === 'home')!;
+      expect(research).toMatchObject({ place: 'Leeds', onChange: 'admin' });
+      const waiting = await change(bea, 'bea', { op: { op: 'life-edit', id: research.id, item: { type: 'home', place: 'Leeds, England', fromYear: 1975, toYear: 1996 } }, sources: self });
+      expect(waiting.status).toBe(202);
+      expect((await admin.post(`/api/admin/suggestions/${waiting.body.change.id}/decision`, { decision: 'approve' })).status).toBe(200);
+      const after = await life();
+      expect(after.some((l) => l.origin === 'research' && l.type === 'home')).toBe(false);
+      expect(after.find((l) => l.place === 'Leeds, England')).toMatchObject({ origin: 'self', fromYear: 1975 });
+      expect((await rows(t, "SELECT lived, site_fields FROM fh.person WHERE id = 'bea'"))[0]).toMatchObject({ lived: null, site_fields: { lived: { was: 'Leeds' } } });
+    });
+
+    it('a name the member added is removed at once; one of the record waits, and once approved leaves the record for good', async () => {
+      const { t, admin, bea } = await world();
+      await admin.patch('/api/admin/people/bea', { fields: { aka: ['Bea Fenwick'] } });
+      const own = (await change(bea, 'bea', { op: { op: 'name-add', name: { kind: 'nickname', full: 'Bee' } } })).body.profile.header.names;
+      const nick = own.find((n: { full: string }) => n.full === 'Bee');
+      const record = own.find((n: { full: string }) => n.full === 'Bea Fenwick');
+      expect([nick.onChange, record.onChange, record.editable]).toEqual(['at-once', 'admin', true]);
+      expect((await change(bea, 'bea', { op: { op: 'name-remove', id: nick.id, reason: 'Nobody calls me that.' } })).status).toBe(200);
+      const waits = await change(bea, 'bea', { op: { op: 'name-remove', id: record.id, reason: 'That was a cousin.' } });
+      expect(waits.status).toBe(202);
+      await admin.post(`/api/admin/suggestions/${waits.body.change.id}/decision`, { decision: 'approve' });
+      expect((await admin.get('/api/people/bea')).body.person.aka).toBeUndefined();
+      expect(await rows(t, "SELECT 1 FROM fh.person_name WHERE person_id = 'bea' AND full_text = 'Bea Fenwick'")).toEqual([]);
+    });
+
+    it('the page says beforehand what saving each field will do', async () => {
+      const { t, admin, bea } = await world();
+      const p = (await bea.get('/api/people/bea/profile')).body;
+      expect(p.can).toEqual({ edit: true, outcome: 'at-once' });
+      expect([p.header.name.onChange, p.header.birthSurname.onChange, p.header.sex.onChange, p.about.onChange, p.born.onChange, p.born.parts]).toEqual(['admin', 'at-once', 'admin', 'at-once', 'admin', { d: 'admin', p: 'admin' }]);
+      // an administrator's own changes apply at once; a self-confirmed member's always wait
+      const a = (await admin.get('/api/people/bea/profile')).body;
+      expect([a.header.name.onChange, a.born.parts]).toEqual(['at-once', { d: 'at-once', p: 'at-once' }]);
+      const sub = (await bea.get('/api/me')).body.user.sub as string;
+      await t.db.execute("UPDATE fh.account SET link_state = 'self-confirmed' WHERE id = $1", [sub]);
+      t.app.deps.forgetUser(sub);
+      await bea.post('/api/auth/refresh');
+      const s = (await bea.get('/api/people/bea/profile')).body;
+      expect([s.about.onChange, s.header.birthSurname.onChange]).toEqual(['admin', 'admin']);
+    });
+
+    it('one save that holds new information and a critical change is split: the new part applies, the rest waits', async () => {
+      const { t, admin, bea } = await world();
+      const r = await change(bea, 'bea', { op: { op: 'fields', fields: { birthSurname: 'Alder', name: 'Beatrice Alder' }, was: { birthSurname: null, name: 'Bea Alder' } }, sources: self });
+      expect(r.status).toBe(200);
+      expect(r.body).toMatchObject({ applied: true, change: { state: 'applied', op: { fields: { birthSurname: 'Alder' } } } });
+      expect(r.body.waiting).toHaveLength(1);
+      expect(r.body.waiting[0]).toMatchObject({ state: 'waiting', op: { fields: { name: 'Beatrice Alder' } } });
+      expect(r.body.profile.header).toMatchObject({ birthSurname: { value: 'Alder' }, name: { value: 'Bea Alder' } });
+      expect(r.body.profile.pending.map((c: { id: string }) => c.id)).toEqual([r.body.waiting[0].id]);
+      await admin.post(`/api/admin/suggestions/${r.body.waiting[0].id}/decision`, { decision: 'approve' });
+      expect((await rows(t, "SELECT display_name, birth_surname FROM fh.person WHERE id = 'bea'"))[0]).toEqual({ display_name: 'Beatrice Alder', birth_surname: 'Alder' });
+      // the date and the place of birth are split the same way
+      await admin.patch('/api/admin/people/bea', { fields: { born: { p: null } } });
+      const born2 = await change(bea, 'bea', { op: { op: 'fields', fields: { born: { d: '13 Mar 1975', p: 'Leeds, England' } }, was: { born: { d: '12 Mar 1975', p: null } } }, sources: self });
+      expect(born2.status).toBe(200);
+      expect(born2.body.profile.born.value).toMatchObject({ d: '12 Mar 1975', p: 'Leeds, England' });
+      expect(born2.body.waiting[0].op.fields).toEqual({ born: { d: '13 Mar 1975' } });
+    });
   });
 });

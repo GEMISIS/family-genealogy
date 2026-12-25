@@ -23,7 +23,7 @@ import { FACTS, FactError, MILESTONE_KINDS, attachSources, factOut, loadFact, ne
 import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_SPEC } from '../db/importer';
 import { planLifeEvent } from '../db/life-writer';
 import { planPeople } from '../db/people-writer';
-import { canonical, mediaFileOf, placeIdOf, placeName, sourceIdOf, sourceRow, yearIn } from '../db/records';
+import { canonical, livedPlaces, mediaFileOf, placeIdOf, placeName, sourceIdOf, sourceRow, yearIn } from '../db/records';
 import { Plan } from '../db/sync';
 import type { Actor, TableSpec } from '../db/sync';
 import { loadPeopleFull } from '../db/tree-store';
@@ -112,7 +112,13 @@ export interface Field<T> {
   /** When the field was last changed on the site (it is then kept by the import). */
   setOnSite?: string;
   editable: boolean;
+  /** What happens when the caller changes or empties this field: it shows at once, or an administrator checks it first. Setting an empty field is always new information. */
+  onChange: Outcome;
+  /** born only: the same for the date (d) and the place (p) on their own. */
+  parts?: { d: Outcome; p: Outcome };
 }
+
+export type Outcome = 'at-once' | 'admin';
 
 export interface LifeItem {
   id: string;
@@ -130,6 +136,8 @@ export interface LifeItem {
   /** research: written by the family research (not changed here: "Tell us this is wrong"). self: added by the person. site: added on the site by someone else. */
   origin: 'research' | 'self' | 'site';
   editable: boolean;
+  /** What happens when the caller changes or removes this line. */
+  onChange?: Outcome;
   /** Added from "My story" and waiting for an administrator (shown to its author and administrators). */
   pending?: true;
 }
@@ -159,7 +167,7 @@ export interface ProfileEdit {
     name: Field<string>;
     birthSurname: Field<string | null>;
     sex: Field<'M' | 'F' | 'U'>;
-    names: { id: string; kind: string; full: string; fromYear: number | null; sources: number[]; origin: string; editable: boolean }[];
+    names: { id: string; kind: string; full: string; fromYear: number | null; sources: number[]; origin: string; editable: boolean; onChange: Outcome }[];
     portrait: string | null;
     pictures: { mediaId: string; caption: string; photo: string | null; chosen: boolean; canBePortrait: boolean }[];
   };
@@ -567,19 +575,19 @@ export async function lifeRows(q: Queryable, personId: string, viewer: { sub: st
     const base = { id: String(e.id), date: str(e.date_text), place: str(e.place_text), text: str(e.text), sources, fromYear: null as number | null, toYear: null as number | null, end: '', organization: '', title: '' };
     if (origin === 'lived' || ((origin === 'self' || origin === 'site') && e.kind === 'residence')) {
       const mine = origin !== 'lived';
-      out.push({ store: 'life', item: { ...base, type: 'home', kind: 'residence', fromYear: num(e.year), toYear: num(e.end_year), origin: mine ? (origin as 'self' | 'site') : 'research', editable: mine, ...(e.review === 'pending' ? { pending: true as const } : {}) } });
+      out.push({ store: 'life', item: { ...base, type: 'home', kind: 'residence', fromYear: num(e.year), toYear: num(e.end_year), origin: mine ? (origin as 'self' | 'site') : 'research', editable: true, ...(e.review === 'pending' ? { pending: true as const } : {}) } });
     } else if (origin === 'self' || origin === 'site') {
       out.push({ store: 'life', item: { ...base, type: 'event', kind: String(e.kind), title: str(e.text), fromYear: num(e.year), origin: origin as 'self' | 'site', editable: true, ...(e.review === 'pending' ? { pending: true as const } : {}) } });
     } else if (origin === 'milestone') {
       const site = e.import_hash === null;
-      out.push({ store: 'milestone', item: { ...base, type: 'event', kind: String(e.kind), title: str(e.title), end: str(e.end_date_text), fromYear: num(e.year), toYear: num(e.end_year), organization: str(orgs.get(String(e.organization_id))?.name), origin: site ? 'site' : 'research', editable: site } });
+      out.push({ store: 'milestone', item: { ...base, type: 'event', kind: String(e.kind), title: str(e.title), end: str(e.end_date_text), fromYear: num(e.year), toYear: num(e.end_year), organization: str(orgs.get(String(e.organization_id))?.name), origin: site ? 'site' : 'research', editable: true } });
     } else if (origin === 'timeline') {
       out.push({ store: 'life', item: { ...base, type: 'event', kind: String(e.kind), title: str(e.text), fromYear: num(e.year), origin: 'research', editable: false } });
     }
   }
   for (const o of occupations) {
     const site = o.origin === 'site';
-    out.push({ store: 'occupation', item: { id: String(o.id), type: 'work', kind: 'work', title: str(o.title), date: str(o.from_text), end: str(o.to_text), fromYear: num(o.from_year), toYear: num(o.to_year), place: str(o.place_text), text: str(o.note), organization: str(orgs.get(String(o.organization_id))?.name), sources: sourcesOf((c) => c.occupation_id === o.id), origin: site ? 'site' : 'research', editable: site } });
+    out.push({ store: 'occupation', item: { id: String(o.id), type: 'work', kind: 'work', title: str(o.title), date: str(o.from_text), end: str(o.to_text), fromYear: num(o.from_year), toYear: num(o.to_year), place: str(o.place_text), text: str(o.note), organization: str(orgs.get(String(o.organization_id))?.name), sources: sourcesOf((c) => c.occupation_id === o.id), origin: site ? 'site' : 'research', editable: true } });
   }
   return out;
 }
@@ -713,10 +721,13 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     // the page as it was shown, against the page as it is
     const keys = Object.keys(op.fields) as (keyof typeof op.fields)[];
     for (const k of keys) if (k === 'about' ? hidden.has('about') : k === 'born' ? hidden.has('born') : false) refuse(400, 'invalid_change', `"${k}" is not offered for editing on this page.`);
-    const proposed = (k: string): unknown => (k === 'born' ? { ...{ d: current.born.d ?? null, p: current.born.p ?? null }, ...Object.fromEntries(Object.entries(op.fields.born ?? {}).filter(([x]) => x === 'd' || x === 'p')) } : (op.fields as Record<string, unknown>)[k]);
+    // born is compared on the parts the change sends (d, p): a change of the date alone does not depend on the place
+    const bornParts = (['d', 'p'] as const).filter((x) => op.fields.born && x in op.fields.born);
+    const pick = (v: unknown, k: string): unknown => (k === 'born' && isPlainObject(v) ? Object.fromEntries(bornParts.map((x) => [x, v[x] ?? null])) : v);
+    const proposed = (k: string): unknown => (k === 'born' ? Object.fromEntries(bornParts.map((x) => [x, op.fields.born?.[x] ?? null])) : (op.fields as Record<string, unknown>)[k]);
     const moved: Record<string, unknown> = {};
-    const todo = keys.filter((k) => !same(fieldNow(current, k), proposed(k)));
-    for (const k of todo) if (!ctx.acceptCurrent && !same(fieldNow(current, k), wasOf(k, op.was[k]))) moved[k] = fieldNow(current, k);
+    const todo = keys.filter((k) => !same(pick(fieldNow(current, k), k), proposed(k)));
+    for (const k of todo) if (!ctx.acceptCurrent && !same(pick(fieldNow(current, k), k), pick(wasOf(k, op.was[k]), k))) moved[k] = fieldNow(current, k);
     if (Object.keys(moved).length) refuse(409, 'changed_since', 'This part of the page has changed since you opened it. Look at it again.', { now: moved });
     if (!todo.length) return { ...result, noop: true };
     result.fields = todo;
@@ -798,8 +809,21 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   }
 
   if (op.op === 'name-remove') {
+    const row = (await q.query<Row>('SELECT id, person_id, full_text, origin, kind FROM fh.person_name WHERE id = $1', [op.id]))[0];
+    if (!row || row.person_id !== id || row.kind === 'title') return refuse(404, 'not_found', 'No such name on this page.');
+    if (row.origin === 'record') {
+      // one of the record's own "also known as": the record loses it (marked, so the import keeps it out)
+      const { people } = await loadPeopleFull(q, [id]);
+      const person = structuredClone(people.get(id) as Person);
+      const aka = (person.aka ?? []).filter((a) => a !== row.full_text);
+      if (aka.length) person.aka = aka;
+      else delete person.aka;
+      await planPeople(q, plan, [person], { suggestionId: ctx.suggestionId, reason: op.reason, siteEdit: { by: ctx.accountId, at: ctx.at } });
+      return { ...result, fields: ['names'] };
+    }
+    if (row.origin === 'import') return refuse(400, 'invalid_change', 'This name comes from the research\'s own files and cannot be removed here. Tell an administrator through Suggest a change.');
     const stored = await loadFact(q, FACTS.name, { id: op.id });
-    if (!stored || stored.row.person_id !== id) return refuse(404, 'not_found', 'No such name on this page (the names the research wrote are changed by telling an administrator).');
+    if (!stored) return refuse(404, 'not_found', 'No such name on this page.');
     planDeleteFact(plan, FACTS.name, { id: op.id });
     plan.log({ table: FACTS.name.table, rowId: op.id, action: 'delete', before: factOut(FACTS.name, stored.row, stored.src), after: null, reason: op.reason, suggestionId: ctx.suggestionId, detail: { type: 'name' } });
     return { ...result, fields: ['names'] };
@@ -811,7 +835,9 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   if ((op.op === 'life-edit' || op.op === 'life-remove') && (!line || !line.item.editable)) return refuse(404, 'not_found', 'No such line of this life that can be changed here (what the research wrote is changed by telling an administrator).');
   if (op.op === 'life-remove') {
     const l = line as LifeRow;
-    if (l.store === 'life') await planLifeEvent(q, plan, { op: 'delete', id: op.id }, { suggestionId: ctx.suggestionId, reason: op.reason });
+    if (l.store === 'life' && l.item.origin === 'research') await planLivedWithout(q, plan, id, l.item.id, ctx, op.reason);
+    else if (l.item.origin === 'research') planHideResearchLine(plan, l, ctx, op.reason);
+    else if (l.store === 'life') await planLifeEvent(q, plan, { op: 'delete', id: op.id }, { suggestionId: ctx.suggestionId, reason: op.reason });
     else {
       const spec = l.store === 'milestone' ? FACTS.milestone : FACTS.occupation;
       const stored = await loadFact(q, spec, { id: op.id });
@@ -834,7 +860,12 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   const place = item.place === undefined ? null : typeof item.place === 'string' ? { name: placeName(item.place), text: item.place } : { name: placeName(item.place.name), text: item.place.name, cc: item.place.cc, rg: item.place.rg };
   const placeRef = place ? { id: placeIdOf(place.name), name: place.name, cc: place.cc ?? null, rg: place.rg ?? null } : null;
 
-  const existing = op.op === 'life-edit' ? (line as LifeRow) : null;
+  let existing = op.op === 'life-edit' ? (line as LifeRow) : null;
+  // a home the research wrote: it leaves the record's homes (marked) and the edited one is a home of the site's
+  if (existing && existing.store === 'life' && existing.item.origin === 'research') {
+    await planLivedWithout(q, plan, id, existing.item.id, ctx, null);
+    existing = null;
+  }
   if (item.type === 'home' || existing?.store === 'life') {
     // homes, and the lines added from "My story", are life lines of their own (db/life-writer.ts)
     const fields: Row = {
@@ -871,8 +902,76 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   const stored = existing ? await loadFact(q, FACTS[type], { id: factId }) : null;
   attachSources(fact, [...(stored?.src ?? []), ...src.numbers]);
   await planFact(q, plan, fact, { origin: 'site', suggestionId: ctx.suggestionId, stored, contributedBy: ctx.accountId });
+  // a line of the research's structured files, once changed here, is the site's: that import leaves it alone from now on
+  if (existing && existing.item.origin === 'research') plan.statement(type === 'milestone' ? 'UPDATE fh.event SET import_hash = NULL WHERE id = $1' : "UPDATE fh.occupation SET import_hash = NULL, origin = 'site' WHERE id = $1", [factId], 1);
   if (!existing) result.made.push(factId);
   return { ...result, fields: ['life'], sources: src.numbers };
+}
+
+// ---------------------------------------------------------------------------------------------
+// the owner's rule 1 (25 Dec 2026): "for new information yes, for editing existing requires admin on critical pieces"
+// ---------------------------------------------------------------------------------------------
+
+/** Fields of a page whose existing value an administrator checks before a member's change to it shows. */
+export const CRITICAL_FIELDS: ReadonlySet<string> = new Set(['name', 'birthSurname', 'sex', 'born.d', 'born.p', 'died', 'buried', 'living']);
+
+/**
+ * Whether a member's change to a piece of their own page waits for an administrator. A field: when it
+ * is critical and has a value on record (setting an empty one is new information). A line of the life
+ * or a name: when the research wrote it, or it rests on a document (any cited source that is not a
+ * family statement). Everything else — About, the portrait, what the member added on their own word —
+ * applies at once. (An administrator's own change, and a self-confirmed member's, are decided before this.)
+ */
+export function changeNeedsAdmin(piece: { field: string; hasValue: boolean } | { research: boolean; documented: boolean }): boolean {
+  if ('field' in piece) return CRITICAL_FIELDS.has(piece.field) && piece.hasValue;
+  return piece.research || piece.documented;
+}
+
+/** Whether any of these sources is a document (not a family statement). */
+const documented = (sources: readonly number[], kindOf: (n: number) => string | undefined): boolean => sources.some((n) => kindOf(n) !== FAMILY_STATEMENT_KIND);
+
+/** Whether a field of the page has a value on record (sex U is "not recorded"). */
+function hasValue(current: CurrentFields, field: string): boolean {
+  switch (field) {
+    case 'name':
+      return !!current.name;
+    case 'birthSurname':
+      return !!current.birthSurname;
+    case 'sex':
+      return current.sex !== 'U';
+    case 'born.d':
+      return !!current.born.d;
+    case 'born.p':
+      return !!current.born.p;
+    case 'about':
+      return !!current.about;
+    case 'died':
+      return !!(current.died.d || current.died.p);
+    case 'buried':
+      return !!(current.buried.p || current.buried.u);
+    default:
+      return false;
+  }
+}
+
+/** Takes one of the research's homes out of the person's `lived` (the field is marked, so the import keeps it out). */
+async function planLivedWithout(q: Queryable, plan: Plan, personId: string, eventId: string, ctx: ApplyContext, why: string | null): Promise<void> {
+  const at = /:r(\d+)$/.exec(eventId);
+  const { people } = await loadPeopleFull(q, [personId]);
+  const person = structuredClone(people.get(personId) as Person);
+  const homes = livedPlaces(person.lived);
+  if (!at || Number(at[1]) >= homes.length) refuse(409, 'changed_since', 'The homes on record have changed since. Look at the page again.');
+  const rest = homes.filter((_h, i) => i !== Number((at as RegExpExecArray)[1]));
+  if (rest.length) person.lived = rest.join(' → ');
+  else delete person.lived;
+  await planPeople(q, plan, [person], { suggestionId: ctx.suggestionId, reason: why, siteEdit: { by: ctx.accountId, at: ctx.at } });
+}
+
+/** A milestone or work of the research's structured files is hidden, not deleted (that import would bring it back). */
+function planHideResearchLine(plan: Plan, l: LifeRow, ctx: ApplyContext, why: string): void {
+  const table = l.store === 'milestone' ? 'event' : 'occupation';
+  plan.statement(`UPDATE fh.${table} SET hidden_at = $2, hidden_by = $3 WHERE id = $1`, [l.item.id, ctx.at, ctx.accountId], 1);
+  plan.log({ table, rowId: l.item.id, action: 'hidden', before: lineValue(l.item), after: null, reason: why, suggestionId: ctx.suggestionId, detail: { type: l.store } });
 }
 
 function factOrRefuse(type: FactType, written: Record<string, unknown>, snap: Snapshot, personId: string, id: string, orgId?: (name: string) => string | undefined): ReadFact {
@@ -913,7 +1012,7 @@ export interface ProfileEditService {
    * is now) or stored to wait for an administrator. Throws ProfileError (and SuggestionError from
    * the store: 429 too_many_pending).
    */
-  submit(user: SessionUser, personId: string, body: unknown, opts?: { via?: 'web' | 'mcp' }): Promise<{ applied: boolean; change: ChangeView; profile?: ProfileEdit }>;
+  submit(user: SessionUser, personId: string, body: unknown, opts?: { via?: 'web' | 'mcp' }): Promise<{ applied: boolean; change: ChangeView; profile?: ProfileEdit; waiting?: ChangeView[] }>;
 }
 
 export interface ProfileEditDeps {
@@ -974,9 +1073,14 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       const at = keys.map((k) => current.marks[k]?.at).filter((x): x is string => typeof x === 'string').sort();
       return at.length ? { setOnSite: at[at.length - 1] } : {};
     };
-    const field = <T>(value: T, sources: number[], hiddenAs: string | null, marks: string[]): Field<T> => {
-      if (hiddenAs && hidden.has(hiddenAs)) return { value: null as T, sources: [], hidden: true, editable: false };
-      return { value, sources, ...marked(...marks), editable };
+    // what saving would do: an administrator always applies at once; a self-confirmed member always waits; else rule 1
+    const fixed: Outcome | null = !can.edit || can.outcome === 'admin' ? 'admin' : user.isAdmin ? 'at-once' : null;
+    const kindOf = (n: number) => snap.sourceByN.get(n)?.kind;
+    const fieldOutcome = (key: string): Outcome => fixed ?? (changeNeedsAdmin({ field: key, hasValue: hasValue(current, key) }) ? 'admin' : 'at-once');
+    const lineOutcome = (research: boolean, sources: number[]): Outcome => fixed ?? (changeNeedsAdmin({ research, documented: documented(sources, kindOf) }) ? 'admin' : 'at-once');
+    const field = <T>(value: T, sources: number[], hiddenAs: string | null, marks: string[], key: string): Field<T> => {
+      if (hiddenAs && hidden.has(hiddenAs)) return { value: null as T, sources: [], hidden: true, editable: false, onChange: 'admin' };
+      return { value, sources, ...marked(...marks), editable, onChange: fieldOutcome(key) };
     };
     const names = hidden.has('aka') ? [] : (await db.query<Row>('SELECT id, kind, full_text, from_year, source_id, other_source_ids, origin FROM fh.person_name WHERE person_id = $1 ORDER BY position, id', [personId])).map((n) => ({
       id: String(n.id),
@@ -985,8 +1089,9 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       fromYear: n.from_year === null ? null : Number(n.from_year),
       sources: [n.source_id, ...(Array.isArray(n.other_source_ids) ? n.other_source_ids : [])].filter((x): x is string => typeof x === 'string').map((x) => Number(x.slice(1))),
       origin: String(n.origin),
-      editable: editable && n.origin !== 'record' && n.kind !== 'title',
-    }));
+      // the record's own names are removed with an administrator's check; those of the research's structured files and titles are not offered
+      editable: editable && n.origin !== 'import' && n.kind !== 'title',
+    })).map((n) => ({ ...n, onChange: lineOutcome(n.origin === 'record' || n.origin === 'import', n.sources) }));
     const pictures = hidden.has('media')
       ? []
       : (await db.query<Row>("SELECT m.id, m.caption, m.avatar_s3_key, mp.is_profile_picture FROM fh.media_person mp JOIN fh.media m ON m.id = mp.media_id WHERE mp.person_id = $1 AND m.hidden_at IS NULL AND m.review = 'approved' ORDER BY mp.person_position, m.id", [personId])).map((m) => ({
@@ -999,7 +1104,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const light = snap.index.light[snap.index.pos.get(personId) as number];
     // what an administrator hid of the research's own lines stays hidden: its homes (lived) and its timeline
     const lifeHidden = (l: LifeRow) => l.store === 'life' && l.item.origin === 'research' && hidden.has(l.item.type === 'home' ? 'lived' : 'timeline');
-    const shownLife = (await lifeRows(db, personId, { sub: user.sub, isAdmin: user.isAdmin })).filter((l) => !lifeHidden(l)).map((l) => ({ ...l.item, editable: l.item.editable && editable }));
+    const shownLife = (await lifeRows(db, personId, { sub: user.sub, isAdmin: user.isAdmin })).filter((l) => !lifeHidden(l)).map((l) => ({ ...l.item, editable: l.item.editable && editable, onChange: lineOutcome(l.item.origin === 'research', l.item.sources) }));
     const numbers = new Set<number>([...fieldCites.map((c) => Number(c.source_id.slice(1))), ...names.flatMap((n) => n.sources), ...shownLife.flatMap((i) => i.sources)]);
     const sources: ProfileEdit['sources'] = {};
     for (const n of numbers) {
@@ -1012,21 +1117,72 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       mine: user.personId === personId,
       can: { edit: can.edit, ...(can.why ? { why: can.why } : {}), outcome: can.outcome },
       header: {
-        name: field(current.name, citesOf('name'), null, ['name']),
-        birthSurname: field(current.birthSurname, citesOf('name'), null, []),
-        sex: field(current.sex, citesOf('sex'), null, ['sex']),
+        name: field(current.name, citesOf('name'), null, ['name'], 'name'),
+        birthSurname: field(current.birthSurname, citesOf('name'), null, [], 'birthSurname'),
+        sex: field(current.sex, citesOf('sex'), null, ['sex'], 'sex'),
         names,
         portrait: hidden.has('photo') ? null : (light.photo ?? null),
         pictures,
       },
-      about: { ...field(current.about, [], 'about', []), by: aboutBy ? briefById(snap, aboutBy) : null, own: aboutBy !== null && aboutBy === personId },
-      born: field(current.born, citesOf('born'), 'born', ['born.d', 'born.p']),
-      died: { ...field(current.died, citesOf('died'), 'died', ['died.d', 'died.p']), editable: false },
-      buried: { ...field(current.buried, citesOf('buried'), 'buried', ['buried.p', 'buried.u']), editable: false },
+      about: { ...field(current.about, [], 'about', [], 'about'), by: aboutBy ? briefById(snap, aboutBy) : null, own: aboutBy !== null && aboutBy === personId },
+      born: { ...field(current.born, citesOf('born'), 'born', ['born.d', 'born.p'], 'born.d'), ...(hidden.has('born') ? {} : { onChange: fieldOutcome('born.d') === 'admin' || fieldOutcome('born.p') === 'admin' ? ('admin' as const) : ('at-once' as const), parts: { d: fieldOutcome('born.d'), p: fieldOutcome('born.p') } }) },
+      died: { ...field(current.died, citesOf('died'), 'died', ['died.d', 'died.p'], 'died'), editable: false },
+      buried: { ...field(current.buried, citesOf('buried'), 'buried', ['buried.p', 'buried.u'], 'buried'), editable: false },
       life: shownLife,
       sources,
       pending: await changeViews(user, personId),
     };
+  }
+
+  /**
+   * Rule 1 on a member's own page: what of a change applies at once and what waits for an administrator.
+   * A `fields` change that holds both is split in two, by field (the date and the place of birth apart).
+   */
+  async function splitByRule(personId: string, change: ProfileChange, snap: Snapshot): Promise<{ now: ProfileChange | null; later: ProfileChange | null }> {
+    const kindOf = (n: number) => snap.sourceByN.get(n)?.kind;
+    const whole = (admin: boolean) => (admin ? { now: null, later: change } : { now: change, later: null });
+    const { op } = change;
+    if (op.op === 'fields') {
+      const current = await currentFields(db, personId);
+      if (!current) return whole(false);
+      const now: Record<string, unknown> = {};
+      const later: Record<string, unknown> = {};
+      const put = (target: Record<string, unknown>, key: string, value: unknown) => {
+        if (key === 'born') target.born = { ...((target.born as object) ?? {}), ...(value as object) };
+        else target[key] = value;
+      };
+      for (const [key, value] of Object.entries(op.fields)) {
+        if (key !== 'born') {
+          const waits = !same(fieldNow(current, key), value) && changeNeedsAdmin({ field: key, hasValue: hasValue(current, key) });
+          put(waits ? later : now, key, value);
+          continue;
+        }
+        const born = value as DatePlace;
+        for (const part of ['d', 'p'] as const) {
+          if (!(part in born)) continue;
+          const sent: DatePlace = part === 'd' ? { d: born.d } : { p: born.p, ...(born.cc ? { cc: born.cc, ...(born.rg ? { rg: born.rg } : {}) } : {}) };
+          const waits = !same(current.born[part], born[part]) && changeNeedsAdmin({ field: `born.${part}`, hasValue: hasValue(current, `born.${part}`) });
+          put(waits ? later : now, 'born', sent);
+        }
+      }
+      if (!Object.keys(later).length) return whole(false);
+      if (!Object.keys(now).length) return whole(true);
+      const half = (fields: Record<string, unknown>): ProfileChange => ({ ...change, op: { op: 'fields', fields: fields as Extract<ProfileOp, { op: 'fields' }>['fields'], was: op.was } });
+      return { now: half(now), later: half(later) };
+    }
+    if (op.op === 'name-remove') {
+      const row = (await db.query<Row>('SELECT origin, source_id, other_source_ids FROM fh.person_name WHERE id = $1 AND person_id = $2', [op.id, personId]))[0];
+      if (!row) return whole(false);
+      const sources = [row.source_id, ...(Array.isArray(row.other_source_ids) ? row.other_source_ids : [])].filter((x): x is string => typeof x === 'string').map((x) => Number(x.slice(1)));
+      return whole(changeNeedsAdmin({ research: row.origin === 'record' || row.origin === 'import', documented: documented(sources, kindOf) }));
+    }
+    if (op.op === 'life-edit' || op.op === 'life-remove') {
+      const line = (await lifeRows(db, personId, { sub: '', isAdmin: true })).find((l) => l.item.id === op.id);
+      if (!line) return whole(false);
+      return whole(changeNeedsAdmin({ research: line.item.origin === 'research', documented: documented(line.item.sources, kindOf) }));
+    }
+    // new information (a name, a line, a field that was empty), About and the portrait
+    return whole(false);
   }
 
   /** "Kit changed their own page": one notice a day per member, for the administrators (nothing is emailed). */
@@ -1053,55 +1209,61 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       const can = authority(user, personId);
       if (!can.edit || !can.role) return refuse(403, 'not_own_page', 'For now a page can be changed by the person themselves and by administrators. To correct someone else\'s page, use "Suggest a change".');
       // nothing sent through an assistant applies at once (no assistant can send one in this phase)
-      const atOnce = can.outcome === 'at-once' && (opts?.via ?? 'web') === 'web';
-      if (atOnce && can.role === 'self' && !user.isAdmin && !(await allowToday(deps.kv, user.sub, 'profile-own', OWN_CHANGES_PER_DAY, nowMs))) {
+      const mayApply = can.outcome === 'at-once' && (opts?.via ?? 'web') === 'web';
+      // a member's own page: new information applies at once, a change to a critical piece waits (rule 1)
+      const parts = mayApply && !user.isAdmin ? await splitByRule(personId, change, snap) : mayApply ? { now: change, later: null } : { now: null, later: change };
+      if (parts.now && can.role === 'self' && !user.isAdmin && !(await allowToday(deps.kv, user.sub, 'profile-own', OWN_CHANGES_PER_DAY, nowMs))) {
         return refuse(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
       }
       const authorName = `${user.givenName} ${user.familyName}`.trim() || (briefById(snap, user.personId)?.name ?? '');
       const at = new Date(nowMs).toISOString();
       const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: can.role as 'self' | 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: user.isAdmin });
-      if (!atOnce) {
-        // it waits: checked now against the page as it is (it is checked again when it is decided)
+      const later = parts.later;
+      if (later) {
+        // what waits is checked now against the page as it is (it is checked again when it is decided)
         await db.tx(async (q) => {
           const dry = new Plan();
-          await planProfileChange(q, dry, snap, change, ctxFor('check'));
+          await planProfileChange(q, dry, snap, later, ctxFor('check'));
           const mine = await q.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2", [user.sub, personId]);
-          const wanted = new Set(targetsOf(change.op));
+          const wanted = new Set(targetsOf(later.op));
           for (const r of mine) {
             const other = isPlainObject(r.proposed) && isPlainObject(r.proposed.change) ? (r.proposed.change as unknown as ProfileChange) : null;
             if (other && targetsOf(other.op).some((t) => wanted.has(t))) refuse(409, 'already_pending', 'A change of yours to this part of the page is waiting already. Withdraw it first to send another.');
           }
         });
       }
-      const stored = await deps.suggestions.create(
-        user,
-        { personId, kind: 'profile', summary: summaryOf(change.op), details: change.note ?? '', sources: sourceProjection(change.sources, authorName) },
-        {
-          via: opts?.via ?? 'web',
-          profile: {
-            change: change as unknown as Record<string, unknown>,
-            ...(atOnce
-              ? {
-                  decidedRole: can.role,
-                  apply: async (q, suggestionId) => {
-                    const plan = new Plan();
-                    const applied = await planProfileChange(q, plan, snap, change, ctxFor(suggestionId));
-                    const actor: Actor = { accountId: user.sub, kind: 'account', label: user.sub };
-                    await plan.applyIn(q, { actor, nowMs });
-                    return { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop };
-                  },
-                }
-              : {}),
+      const store = async (c: ProfileChange, apply: boolean): Promise<ChangeView> => {
+        const stored = await deps.suggestions.create(
+          user,
+          { personId, kind: 'profile', summary: summaryOf(c.op), details: c.note ?? '', sources: sourceProjection(c.sources, authorName) },
+          {
+            via: opts?.via ?? 'web',
+            profile: {
+              change: c as unknown as Record<string, unknown>,
+              ...(apply
+                ? {
+                    decidedRole: can.role,
+                    apply: async (q, suggestionId) => {
+                      const plan = new Plan();
+                      const applied = await planProfileChange(q, plan, snap, c, ctxFor(suggestionId));
+                      const actor: Actor = { accountId: user.sub, kind: 'account', label: user.sub };
+                      await plan.applyIn(q, { actor, nowMs });
+                      return { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop };
+                    },
+                  }
+                : {}),
+            },
           },
-        },
-      );
+        );
+        return viewOf((await db.query<Row>('SELECT * FROM fh.suggestion WHERE id = $1', [stored.id]))[0], user);
+      };
+      const applied = parts.now ? await store(parts.now, true) : null;
+      const waiting = later ? await store(later, false) : null;
       tree.invalidate();
-      if (atOnce && can.role === 'self' && !user.isAdmin) await noticeApplied(user, personId);
-      deps.log?.('profile_change', { op: change.op.op, applied: atOnce, role: can.role, sources: change.sources.length });
-      const row = (await db.query<Row>('SELECT * FROM fh.suggestion WHERE id = $1', [stored.id]))[0];
-      const view = viewOf(row, user);
-      if (!atOnce) return { applied: false, change: view };
-      return { applied: true, change: view, profile: (await get(user, personId)) ?? undefined };
+      if (applied && can.role === 'self' && !user.isAdmin) await noticeApplied(user, personId);
+      deps.log?.('profile_change', { op: change.op.op, applied: !!applied, waits: !!waiting, role: can.role, sources: change.sources.length });
+      if (!applied) return { applied: false, change: waiting as ChangeView };
+      return { applied: true, change: applied, profile: (await get(user, personId)) ?? undefined, ...(waiting ? { waiting: [waiting] } : {}) };
     },
   };
 }
