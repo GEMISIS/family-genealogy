@@ -1,7 +1,7 @@
 /* The timeline under the globe of "Places and times" (times.ts mounts it in place of the long list by era it had).
 
-   - Two parts as tabs: the Timeline, and Every place the family has lived (the list that used to stand above the
-     eras; times.ts fills its box, #tm-lived, as before, and handles its disclosures).
+   - The Timeline only. (The list "Every place the family has lived" was a second tab here; it was taken off the
+     page. The globe still marks those places, and a mark's card says who lived there.)
    - The Timeline: a bar of eras (timeline-data.ts ERAS) as a tab list. Only the chosen era is drawn. The era
      follows the globe's year (`year`, called by times.ts whenever the year changes: it never moves the focus,
      and says the new era once, politely, when the year comes to rest in it) and drives it (choosing an era moves
@@ -116,17 +116,15 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
   interface LandEvent extends MarkEvent { summary: string; url: string; synthetic?: boolean }
 
   box.innerHTML = '<section class="tl" id="tl" aria-label="Under the globe">' +
-    '<div class="tl-views" role="tablist" aria-label="What to show under the globe">' +
-    '<button type="button" role="tab" id="tl-v-time" aria-controls="tl-p-time" data-view="time">Timeline</button>' +
-    '<button type="button" role="tab" id="tl-v-places" aria-controls="tl-p-places" data-view="places">Every place the family has lived</button></div>' +
-    '<div class="tl-p" id="tl-p-time" role="tabpanel" aria-labelledby="tl-v-time">' +
+    /* the timeline alone: the list of every place the family has lived is no longer shown under the globe (the
+       globe still marks those places, and each mark's card says who lived there) */
+    '<div class="tl-p" id="tl-p-time">' +
     '<div class="tl-bar" id="tl-bar"><div class="tl-eras" id="tl-eras" role="tablist" aria-label="Eras"></div></div>' +
     '<div class="tl-tools"><div class="tl-steps"><button type="button" class="btn quiet small" id="tl-prev">' + ICON.prev + '<span>Earlier era</span></button><button type="button" class="btn quiet small" id="tl-next"><span>Later era</span>' + ICON.next + '</button></div>' +
     '<form class="tl-go" id="tl-go" novalidate><label for="tl-go-y">Go to year</label><input id="tl-go-y" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="1850"><button type="submit" class="btn quiet small">Go</button><span class="tl-go-err" id="tl-go-err" role="alert"></span></form>' +
     '<div class="tl-filters" role="group" aria-label="Show on the timeline">' + FILTERS.map((f) => '<button type="button" class="tl-chip k-' + f[0] + '" data-filter="' + f[0] + '" aria-pressed="true"><i aria-hidden="true"></i>' + f[1] + '</button>').join('') + '</div></div>' +
     '<div class="tl-era" id="tl-panel" role="tabpanel" tabindex="-1"></div>' +
     '<div class="tl-foot" id="tl-foot"></div></div>' +
-    '<div class="tl-p" id="tl-p-places" role="tabpanel" aria-labelledby="tl-v-places" hidden><div id="tm-lived"></div></div>' +
     '<p class="sr" role="status" id="tl-status"></p>' +
     '<button type="button" class="tl-back" id="tl-back" hidden>' + ICON.up + '<span>Back to the globe</span></button></section>';
   const el = (id: string): HTMLElement => u.el(id);
@@ -147,14 +145,7 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
     });
     list.addEventListener('click', (e) => { const t = u.hit(e, '[role=tab]'); if (t) choose(t); });
   }
-  function view(v: 'time' | 'places'): void {
-    K.view = v; keep();
-    box.querySelectorAll<HTMLElement>('.tl-views [role=tab]').forEach((t) => { const on = t.dataset.view === v; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; });
-    el('tl-p-time').hidden = v !== 'time'; el('tl-p-places').hidden = v !== 'places';
-  }
-  tabKeys(box.querySelector<HTMLElement>('.tl-views') as HTMLElement, (t) => { view(t.dataset.view === 'places' ? 'places' : 'time'); });
   tabKeys(bar, (t) => { const i = +(t.dataset.era || 0); chooseEra(i); });
-  view(K.view);
 
   /* ---------- the era: chosen here, or followed from the year ---------- */
   function chooseEra(i: number): void {
