@@ -25,6 +25,9 @@
    not turn by itself under prefers-reduced-motion. The shape and the screen maths are in tree3d-shape.ts
    (no DOM; tested in tree3d.test.ts). */
 import { TRUNK_HEIGHT as H, TRUNK_RADIUS as TR0, acornSeed, layAcorns, lawnReach, buildTree, chooseRoots, confirmedAncestors, genOf, regionMiddle, hashStr, hitTest, placeBoxes, project, rng, yawToFront } from './tree3d-shape.ts';
+import { buildMesh } from './tree3d-mesh.ts';
+import { createTreeGl } from './tree3d-gl.ts';
+import type { GlAcorn, GlColours, TreeGl } from './tree3d-gl.ts';
 import type { Box, V3, Camera, Projected, TreeDescendant, TreeModel, TreeNode, TreePlace } from './tree3d-shape.ts';
 /* the page builds the model with this module's own copy, so one import gives it everything */
 export { buildTree, chooseRoots, confirmedAncestors, genOf, regionMiddle };
@@ -46,6 +49,8 @@ export interface Tree3dOptions {
   onTrack?: (at: { x: number; y: number }) => void;
   /** how much of the top of the stage the page keeps (its caption, px): the tree starts below it and no name goes into it */
   reserveTop?: () => number;
+  /** draw in 2D even where WebGL2 is there (tests) */
+  noGl?: boolean;
 }
 export interface Tree3d {
   /** turn the tree to bring this person forward and mark them (null: let it go) */
@@ -53,8 +58,8 @@ export interface Tree3d {
   /** stop or restart the slow turn; → whether it is turning now */
   setTurning(on: boolean): boolean;
   turning(): boolean;
-  /** frames drawn and the average time a frame's drawing took (ms) */
-  stats(): { frames: number; ms: number; running: boolean };
+  /** frames drawn, the average time a frame's drawing took (ms), which renderer draws, and how long the 3D mesh took to build (ms) */
+  stats(): { frames: number; ms: number; running: boolean; renderer: 'webgl2' | '2d'; meshMs: number; growing: boolean };
   destroy(): void;
 }
 interface Palette { bg0: string; bg1: string; bg: number[]; bark: number[]; hi: number[]; dark: number[]; soil: number[]; leaf: number[][][]; side: number[][]; gold: number[]; nut: number[]; ink: string; goldInk: string; halo: string; muted: string; glow: string; dark2: boolean }
@@ -98,6 +103,8 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   const cam: Camera = { yaw: rand() * TAU, pitch: 0.2, dist: size * 3.4, f: 1, cx: 0, cy: 0, y0 };
   let pal = palette(isDark()), cw = 0, ch = 0, dpr = 1, zoom = 1, raf = 0, last = 0, dead = false, onScreen = true;
   let turning = !reduced(), hovering = false, cruise = false, idleUntil = 0, spin = 0, yawT: number | null = null, focusId: string | null = null, hoverIdx = -1, frames = 0, msSum = 0, msN = 0;
+  /* the 3D renderer (tree3d-gl.ts) while there is WebGL2, else the 2D drawing below; the growth from the ground up */
+  let gl3: TreeGl | null = null, mode: 'webgl2' | '2d' = '2d', meshMs = 0, growT = 1, growMs = 1800, nodeGrow: Float32Array | null = null, backEl: HTMLCanvasElement | null = null, backKey = '';
   let C: { bark: string[]; hi: string[]; dark: string[]; root: string[]; rootHi: string[]; side: string[][]; gold: string[]; leaf: string[][][] } = colours();
   function isDark(): boolean { const bg = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim(); return /^#/.test(bg) ? hex(bg.length === 4 ? '#' + bg[1] + bg[1] + bg[2] + bg[2] + bg[3] + bg[3] : bg).reduce((s, v) => s + v, 0) < 380 : false; }
   function colours(): typeof C {
@@ -140,7 +147,11 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     cw = Math.max(1, Math.round(r.width)); ch = Math.max(1, Math.round(r.height));
     canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr);
     canvas.style.width = cw + 'px'; canvas.style.height = ch + 'px';
+    if (gl3) gl3.resize(cw, ch, dpr);
+    if (backEl) { backEl.width = Math.round(cw * dpr); backEl.height = Math.round(ch * dpr); backKey = ''; }
+    const wasWide = lawnWide;
     layLawn();
+    if (gl3 && wasWide !== lawnWide) pushAcorns();
     const top = keepTop(), bottom = model.nodes.some((n) => n.kind === 'place') ? 40 : 12;
     /* the tree as seen from eight turns, at the scale of one: what must fit (the widest turn may be wider than any one view) */
     const e = extents(), sw = (cw * (cw < 520 ? 1.08 : 0.96)) / (e.x1 - e.x0), sh = (ch - top - bottom) / (e.y1 - e.y0);
@@ -150,6 +161,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   function step(dt: number): boolean {
     let moving = false;
     cruise = false;
+    if (growT < 1) { growT = reduced() ? 1 : Math.min(1, growT + dt / growMs); moving = true; if (growT >= 1) stage.dataset.grown = '1'; }
     if (yawT !== null) {
       const d = Math.atan2(Math.sin(yawT - cam.yaw), Math.cos(yawT - cam.yaw));
       if (reduced() || Math.abs(d) < 0.002) { cam.yaw = yawT; yawT = null; } else { cam.yaw += d * (1 - Math.exp(-dt / 260)); moving = true; }
@@ -162,7 +174,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     raf = 0;
     if (dead) return;
     /* the slow turn alone needs no more than about 30 frames a second: the others are skipped (battery) */
-    if (cruise && last && t - last < 30 && onScreen && !document.hidden) { raf = requestAnimationFrame(frame); return; }
+    if (cruise && growT >= 1 && last && t - last < 30 && onScreen && !document.hidden) { raf = requestAnimationFrame(frame); return; }
     const dt = last ? Math.min(64, t - last) : 16;
     const moved = step(dt);
     const fading = draw(dt);
@@ -176,11 +188,19 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   function draw(dt = 0): boolean {
     if (cw < 40 || ch < 40) return false; /* not laid out (or hidden): nothing to draw yet */
     const t0 = performance.now();
+    /* the acorns lie on the lawn in the view's own frame: projected without the turn */
+    still.pitch = cam.pitch; still.dist = cam.dist; still.f = cam.f; still.cx = cam.cx; still.cy = cam.cy; still.y0 = cam.y0;
+    model.nodes.forEach((n, i) => { project(n.kind === 'acorn' ? lawnAt(i) : n.pos, n.kind === 'acorn' ? still : cam, nodeP[i]); });
+    if (mode === 'webgl2' && gl3) {
+      /* in 3D the picture is WebGL's; this canvas keeps only the names, over it; the sky and the soil are a layer under both */
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, cw, ch);
+      layers();
+      if (backEl && backKey !== layerKey) { const g = backEl.getContext('2d'); if (g && back) { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, backEl.width, backEl.height); g.drawImage(back, 0, 0, backEl.width, backEl.height); } backKey = layerKey; }
+      gl3.render({ cam, grow: growU(), highlight: hiIdx() });
+      return finish(dt, t0);
+    }
     const pp: Projected = { x: 0, y: 0, z: 0, s: 0 };
     for (let i = 0, n = W.length / 4; i < n; i++) { project([W[i * 4], W[i * 4 + 1], W[i * 4 + 2]], cam, pp); P[i * 4] = pp.x; P[i * 4 + 1] = pp.y; P[i * 4 + 2] = pp.z; P[i * 4 + 3] = pp.s; }
-    /* the acorns lie on the lawn in the view's own frame: projected without the turn */
-    const still: Camera = { ...cam, yaw: 0 };
-    model.nodes.forEach((n, i) => { project(n.kind === 'acorn' ? lawnAt(i) : n.pos, n.kind === 'acorn' ? still : cam, nodeP[i]); });
     model.leaves.forEach((l, i) => { project(l.pos, cam, leafP[i]); });
     for (const it of items) it.z = it.t === 0 ? (P[pieces[it.i].i0 * 4 + 2] + P[pieces[it.i].i1 * 4 + 2]) / 2 : it.t === 1 ? leafP[it.i].z : nodeP[it.i].z - size * (model.nodes[it.i].kind === 'acorn' ? 0.01 : 0.22); /* a marker sits on its fork: drawn over the limbs that meet there (an acorn lies on the ground: its own depth) */
     items.sort((a, c) => c.z - a.z);
@@ -194,12 +214,76 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
       else if (it.t === 1) leaf(it.i);
       else marker(it.i);
     }
+    return finish(dt, t0);
+  }
+  function finish(dt: number, t0: number): boolean {
     const fading = labels(dt);
-    const hi = hoverIdx >= 0 ? hoverIdx : focusId ? model.nodes.findIndex((n) => n.id === focusId) : -1;
+    const hi = hiIdx();
     if (hi >= 0 && o.onTrack) o.onTrack({ x: nodeP[hi].x, y: nodeP[hi].y - markR(hi) });
     const ms = performance.now() - t0;
     frames++; msSum += ms; msN++;
     return fading;
+  }
+  const still: Camera = { ...cam, yaw: 0 };
+  function hiIdx(): number { return hoverIdx >= 0 ? hoverIdx : focusId ? model.nodes.findIndex((n) => n.id === focusId) : -1; }
+  /* the growth as the shaders take it: fast at first, slowing as the leaves unfurl, and a little past 1 so the last leaf is out */
+  function growU(): number { return (1 - Math.pow(1 - growT, 2.4)) * 1.06; }
+  /* has this person (or place, or acorn) appeared yet? */
+  function grown(i: number): boolean { return !nodeGrow || nodeGrow[i] + 0.03 <= growU(); }
+  /* ---- the 3D renderer ---- */
+  function rgb(c: number[], k = 1): number[] { return [c[0] / 255 * k, c[1] / 255 * k, c[2] / 255 * k]; }
+  function blend(a: number[], b2: number[], t: number): number[] { return [a[0] + (b2[0] - a[0]) * t, a[1] + (b2[1] - a[1]) * t, a[2] + (b2[2] - a[2]) * t]; }
+  function glColours(): GlColours {
+    const d = pal.dark2;
+    return {
+      bark: rgb(pal.bark, d ? 1.05 : 1.25), barkDark: rgb(blend(pal.bark, pal.dark, 0.7)), soil: rgb(blend(pal.soil, pal.bg, 0.3)),
+      grass: rgb(blend(pal.leaf[0][1], pal.bg, d ? 0.35 : 0.3), d ? 0.8 : 1.0), grassDark: rgb(blend(pal.leaf[0][0], pal.bg, 0.2), d ? 0.7 : 0.9),
+      side: [rgb(pal.side[0]), rgb(pal.side[1]), rgb(pal.gold)], gold: rgb(pal.gold), leaf: pal.leaf[0].concat(pal.leaf[1]).map((c) => rgb(c)),
+      nut: rgb(pal.nut, 1.1), cap: rgb(blend(pal.bark, pal.dark, 0.4)), fog: rgb(pal.bg), dark: d,
+      sky: d ? [0.42, 0.48, 0.44] : [0.92, 0.95, 0.9], light: d ? [0.95, 0.9, 0.78] : [1.08, 1.02, 0.9],
+    };
+  }
+  /* the acorns for the 3D renderer: lying tipped on the lawn, each turned its own way (seeded), dropping in turn */
+  function pushAcorns(): void {
+    if (!gl3) return;
+    const list: GlAcorn[] = [];
+    let k = 0;
+    model.nodes.forEach((n, i) => {
+      if (n.kind !== 'acorn') return;
+      const h = hashStr(n.id), size = n.gen === -1 ? 0.16 : 0.11, tilt = ((h % 2) ? 1 : -1) * (1.05 + ((h >> 3) % 30) / 100), turn = ((h >> 8) % 628) / 100;
+      const at = lawnAt(i), grow = Math.min(0.97, 0.86 + 0.015 * k++);
+      if (nodeGrow) nodeGrow[i] = grow;
+      list.push({ pos: [at[0], 0.29 * size * Math.abs(Math.sin(tilt)), at[2]], size, tilt, turn, grow, node: i });
+    });
+    gl3.setAcorns(list);
+  }
+  function startGl(): void {
+    if (o.noGl || typeof WebGL2RenderingContext === 'undefined') return;
+    try {
+      const phone = cw < 600, mesh = buildMesh(model, { leafCap: phone ? 3000 : 7000, leafDensity: 6 });
+      meshMs = mesh.ms; stage.dataset.meshMs = mesh.ms.toFixed(1);
+      const g = createTreeGl({
+        stage, over: canvas, mesh, lawn: b.rxz * 1.08, bounds: b, shadow: phone ? 1024 : 2048, seed: hashStr(selfId + ':lawn'),
+        onLost: () => { mode = '2d'; stage.dataset.renderer = mode; if (!raf) draw(); },
+        onRestored: () => { mode = 'webgl2'; stage.dataset.renderer = mode; if (gl3) { gl3.resize(cw, ch, dpr); gl3.setColours(glColours()); } pushAcorns(); if (!raf) draw(); },
+      });
+      if (!g) return;
+      gl3 = g; mode = 'webgl2'; nodeGrow = mesh.nodeGrow;
+      gl3.resize(cw, ch, dpr); gl3.setColours(glColours()); pushAcorns();
+      backEl = document.createElement('canvas'); backEl.className = 't3-back'; backEl.setAttribute('aria-hidden', 'true'); backEl.style.pointerEvents = 'none';
+      backEl.width = Math.round(cw * dpr); backEl.height = Math.round(ch * dpr);
+      stage.insertBefore(backEl, stage.querySelector('.t3-gl'));
+      /* it grows from the ground when Home opens; again in the same visit, more quickly; never under reduced motion */
+      let again = false;
+      try { again = sessionStorage.getItem('fh-t3-grown') === '1'; sessionStorage.setItem('fh-t3-grown', '1'); } catch (_) { /* first time, then */ }
+      growMs = again ? 900 : 1800; growT = reduced() ? 1 : 0;
+      if (growT >= 1) stage.dataset.grown = '1';
+    } catch (e) {
+      /* a shader the device will not compile, or the like: the 2D drawing stands */
+      if (gl3) gl3.destroy();
+      gl3 = null; mode = '2d'; nodeGrow = null; growT = 1;
+    }
+    stage.dataset.renderer = mode;
   }
   /* what does not change as the tree turns (the sky, the glow, the soil and the ground with its grass) is painted
      once into two layers, again only when the size, the zoom, the tilt or the theme changes */
@@ -397,7 +481,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     /* the trunk first, then the places (every root keeps its name while it is clear of the others, nearest first), then the people nearest */
     const want = (i: number): number => { const n = model.nodes[i]; return (lit(i) ? -100 : n.kind === 'self' ? -50 : n.kind === 'acorn' ? (n.gen === -1 ? -45 : -35) : n.kind === 'place' ? -40 : 0) + (nodeP[i].z - cam.dist) / size + (n.kind === 'anc' ? n.gen * 0.08 : 0); };
     /* people: only the near half of the tree is named; whoever is pointed at or in focus has the page's card instead (or, with no card, a name of their own) */
-    const cand = all.filter((i) => (lit(i) ? !o.onHover : model.nodes[i].kind !== 'anc' || nodeP[i].z < cam.dist + size * 0.1)).sort((x, y) => want(x) - want(y));
+    const cand = all.filter((i) => grown(i) && (lit(i) ? !o.onHover : model.nodes[i].kind !== 'anc' || nodeP[i].z < cam.dist + size * 0.1)).sort((x, y) => want(x) - want(y));
     const keep = new Set<number>();
     for (const [k, a] of placeBoxes(cand.map(boxes), cw, ch, max, keepTop())) {
       const i = cand[k];
@@ -428,7 +512,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   const ptrs = new Map<number, { x: number; y: number }>();
   let downAt: { x: number; y: number; t: number } | null = null, dragged = false, pinch0 = 0, zoom0 = 1, engaged = false, lastMove = { x: 0, t: 0, v: 0 };
   function local(e: PointerEvent | WheelEvent): { x: number; y: number } { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
-  function pick(x: number, y: number): number { return hitTest(model.nodes.map((_, i) => ({ x: nodeP[i].x, y: nodeP[i].y, r: markR(i), z: nodeP[i].z })), x, y, 9); }
+  function pick(x: number, y: number): number { return hitTest(model.nodes.map((_, i) => ({ x: nodeP[i].x, y: nodeP[i].y, r: grown(i) ? markR(i) : -99, z: nodeP[i].z })), x, y, 9); }
   function setHover(i: number): void {
     if (i === hoverIdx) return;
     hoverIdx = i; canvas.style.cursor = i >= 0 ? (model.nodes[i].kind === 'place' ? 'default' : 'pointer') : dragged ? 'grabbing' : 'grab';
@@ -481,7 +565,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { fit(); }) : null;
   const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((es) => { onScreen = es[es.length - 1].isIntersecting; if (onScreen) wake(); else if (raf) { cancelAnimationFrame(raf); raf = 0; last = 0; } }) : null;
   const dm = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-  const retheme = (): void => { pal = palette(isDark()); C = colours(); if (!raf) draw(); };
+  const retheme = (): void => { pal = palette(isDark()); C = colours(); if (gl3) gl3.setColours(glColours()); if (!raf) draw(); };
   const mo = typeof MutationObserver === 'function' ? new MutationObserver(retheme) : null;
   if (ro) ro.observe(stage); if (io) io.observe(stage); if (mo) mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   if (dm && dm.addEventListener) dm.addEventListener('change', retheme);
@@ -491,7 +575,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   canvas.addEventListener('wheel', onWheel, { passive: false });
   canvas.style.cursor = 'grab';
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { nameW.fill(-1); nameW2.fill(-1); if (!dead && !raf) draw(); }, () => { /* the fallback type stands */ });
-  fit(); wake();
+  fit(); startGl(); labelA.fill(0); fit(); wake();
 
   return {
     focus(id) {
@@ -510,9 +594,10 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     },
     setTurning(on) { turning = on; idleUntil = 0; wake(); return turning; },
     turning: () => turning,
-    stats: () => ({ frames, ms: msN ? msSum / msN : 0, running: !!raf }),
+    stats: () => ({ frames, ms: msN ? msSum / msN : 0, running: !!raf, renderer: mode, meshMs, growing: growT < 1 }),
     destroy() {
       dead = true; if (raf) cancelAnimationFrame(raf); raf = 0;
+      if (gl3) gl3.destroy(); gl3 = null; if (backEl) backEl.remove();
       if (ro) ro.disconnect(); if (io) io.disconnect(); if (mo) mo.disconnect();
       if (dm && dm.removeEventListener) dm.removeEventListener('change', retheme);
       document.removeEventListener('visibilitychange', onVisible);
