@@ -200,7 +200,7 @@ v.home = (seq) => {
     '<section class="home-hero home-compact ' + sideClass(p) + '"><p class="eyebrow">' + esc(u.shortName()) + '</p>' +
     '<div class="home-who"><a class="home-face" href="#p-' + esc(p.id) + '" aria-label="Open the profile of ' + esc(p.name) + '">' + avatar(p) + '</a>' +
     '<div class="home-name"><h1>' + esc(p.name) + '</h1><p class="home-years">' + esc([u.when(p), own ? 'This is you' : ''].filter(Boolean).join(' · ')) + '</p></div></div>' +
-    '<p class="hero-lede">' + lede + (n.leads ? '<span class="home-leads">' + leadsSaid(n.leads) + ': the tree can show ' + (n.leads === 1 ? 'it' : 'them') + ', dashed.</span>' : '') + '</p>' +
+    '<p class="hero-lede">' + lede + (n.leads ? '<span class="home-leads">' + leadsSaid(n.leads) + ': the tree can show ' + (n.leads === 1 ? 'it' : 'them') + ', dashed. <a class="home-tree-link" href="#tree">Open the full tree</a></span>' : ' <a class="home-tree-link" href="#tree">Open the full tree</a>') + '</p>' +
     '</section>' + homeTreeStage(p, own) +
     /* the numbers follow the tree they count */
     (stats.length ? '<dl class="home-stats home-stats-after" aria-label="In numbers, for ' + esc(whose) + ' family">' + stats.map((x) => '<div><dt>' + x[1] + '</dt><dd>' + esc(x[0]) + '</dd></div>').join('') + '</dl>' : '') +
@@ -237,8 +237,7 @@ function homeTreeStage(p: LightPerson, own: boolean): string {
     '<div class="t3-cap" id="t3-cap"><span class="t3-eyebrow">' + (own ? 'Your family tree' : 'The family tree of') + '</span><b>' + esc(p.name) + '</b></div>' +
     '<div class="t3-tip" id="t3-tip" hidden aria-hidden="true"></div>' +
     '<nav class="t3-list" id="t3-list" aria-label="' + esc((own ? 'Your' : first + '’s') + ' family on the tree, generation by generation') + '"><p class="note">Growing the tree…</p></nav></div>' +
-    '<div class="t3-bar">' +
-    '<div class="t3-acts"><a class="btn" href="#tree">Open the full tree</a></div></div></section>';
+    '</section>';
 }
 /* the acorns: children and grandchildren by proven links (the index's own children lists), each graded confirmed,
    the rule the ancestors follow; a grandchild under the child they descend through */

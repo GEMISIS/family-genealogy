@@ -2660,3 +2660,6 @@ main > .ld-panel { min-height: 50vh; }
   .pv-box i::after { inset: -14px; }
   .pv-card-a .btn { min-height: 44px; }
 }
+
+/* Home: the link to the Tree page at the end of the sentence above the tree */
+.home-tree-link { font-weight: 600; white-space: nowrap; }
