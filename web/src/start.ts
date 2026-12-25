@@ -390,7 +390,10 @@ function defaultId(): string | null { return myId() || rootId(); }
 /* the Tree page's own person (A.lookFrom): a lens over the remembered choice, never written to it */
 let lens: string | null = null;
 A.lookFrom = (id) => { lens = id; };
-function startId(): string | null { if (lens && st.P[lens]) return lens; const s = remembered(); return s.id && st.P[s.id] ? s.id : defaultId(); }
+/* Every page counts from the signed-in person (the configured root where nobody is signed in). There is no
+   "starting from" choice any more: the Tree page shows someone else's tree through its own lens (above), and
+   the earlier remembered choice is left stored but no longer read here. */
+function startId(): string | null { if (lens && st.P[lens]) return lens; return defaultId(); }
 function current(): string | null { askServer(); return startId(); }
 
 /* ---------- what is worked out for one starting person (dropped when they, the account or the record change) ---------- */
@@ -552,12 +555,9 @@ A.setStart = (id) => {
 };
 
 /* ---------- the switcher ---------- */
-A.startSwitcher = () => {
-  const p = A.start();
-  if (!p) return '';
-  return '<div class="start-sw" data-start-sw><button type="button" class="start-btn" data-start-open aria-haspopup="dialog">' +
-    '<span class="start-l">Starting from:</span> <b class="start-n">' + u.esc(p.name) + (A.startIsMe() ? ' (you)' : '') + '</b><span class="start-c">Change</span></button></div>';
-};
+/* No page draws a "Starting from" bar any more (the owner asked for it to go, page by page, until none was
+   left). The function stays so that the pages that used to place it need not change: it draws nothing. */
+A.startSwitcher = () => '';
 A.bindStartSwitcher = (root) => {
   root.querySelectorAll<HTMLElement>('[data-start-open]').forEach((b) => {
     if (b.dataset.startBound) return;
