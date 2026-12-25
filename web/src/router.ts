@@ -161,6 +161,8 @@ function route(): void {
   }
   if (!st.loaded) return;
   if ((m = hsh.match(/^p-(.+)$/))) { v.person(m[1], n); mark = 'people'; }
+  /* "Edit my profile" (api mode): the profile in edit mode; another person's edit address shows their page */
+  else if (st.api && (m = hsh.match(/^edit-(.+)$/))) { v.person(m[1], n, true); mark = 'people'; }
   /* Tree, Places and times, Stories and Photos are pages their own modules register (above), with the old
      addresses (#places, #service, #visit, #gallery) as redirects */
   else if (hsh === 'people') { v.people(); mark = 'people'; }

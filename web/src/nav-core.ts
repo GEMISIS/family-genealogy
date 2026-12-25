@@ -52,6 +52,8 @@ export function routeToPath(route: string, names: PeopleNames = RAW_NAMES): stri
   let m: RegExpExecArray | null;
   const who = (id: string): string => seg(names.slug(id));
   if ((m = /^p-(.+)$/.exec(r))) return '/people/' + who(m[1]);
+  /* "Edit my profile": the member's own page in edit mode */
+  if ((m = /^edit-(.+)$/.exec(r))) return '/people/' + who(m[1]) + '/edit';
   if ((m = /^tree-pedigree-([^/]+)(?:\/(.+))?$/.exec(r))) return '/tree/pedigree/' + who(m[1]) + (m[2] ? '/' + who(m[2]) : '');
   if ((m = /^tree-(.+)$/.exec(r))) return '/tree/' + who(m[1]);
   if ((m = /^journey-(.+)$/.exec(r))) return '/journeys/' + seg(m[1]);
@@ -95,7 +97,7 @@ export function pathToRoute(pathname: string, search: string, names: PeopleNames
   const q = search && search.length > 1 ? (search[0] === '?' ? search : '?' + search) : '';
   if (!n) return 'home';
   switch (a) {
-    case 'people': return n === 1 ? 'people' : n === 2 ? 'p-' + id(b) : MISSING;
+    case 'people': return n === 1 ? 'people' : n === 2 ? 'p-' + id(b) : n === 3 && c === 'edit' ? 'edit-' + id(b) : MISSING;
     case 'tree':
       if (n === 1) return 'tree';
       if (b === 'pedigree') return n === 2 ? 'tree-pedigree' : n === 3 ? 'tree-pedigree-' + id(c) : n === 4 ? 'tree-pedigree-' + id(c) + '/' + id(s[3]) : MISSING;

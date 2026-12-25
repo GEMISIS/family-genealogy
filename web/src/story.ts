@@ -749,7 +749,9 @@ function drawFrame(): Tabs {
   const flash = st.flash;
   st.flash = null;
   u.show('<div class="wrap narrow story-page pg-wide pg-tabbed"><div class="page-h"><h1>My story</h1><p>Where you have lived, where you have moved, what has happened in your life, and your pictures, in your own words. All of it is about you' +
-    '<span id="st-me"></span>; to add something about anyone else, <a href="#suggest">suggest a change</a>.</p></div>' +
+    '<span id="st-me"></span>; to add something about anyone else, <a href="#suggest">suggest a change</a>.</p>' +
+    /* "Edit my profile" changes the member's own page directly (profile-edit.ts); this page stays as it is for now */
+    (st.user && st.user.personId ? '<p class="pe-pointer">You can now change your own page in the tree directly, section by section: <a href="#edit-' + esc(st.user.personId) + '">Edit my profile</a>.</p>' : '') + '</div>' +
     (flash ? '<p class="flash" role="status">' + esc(flash) + '</p>' : '') +
     '<div id="st-top" class="story-top"></div>' + tabsHtml(ST) + '<div class="pg-panels" id="st-panels"></div><p class="note"><a href="#account">Back to your account</a></p></div>');
   return tabsWire(ST, stWant || tabsLast(ST) || 'homes', !stWant);

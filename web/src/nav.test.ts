@@ -15,7 +15,7 @@ const names = namesFor(FAMILY);
 
 /* every route the router knows, with its clean path (the family above for the people in them) */
 const TABLE: Array<[string, string]> = [
-  ['home', '/'], ['people', '/people'], ['p-abel', '/people/abel-rowan-1915'], ['p-clara', '/people/clara-linden'],
+  ['home', '/'], ['people', '/people'], ['p-abel', '/people/abel-rowan-1915'], ['p-clara', '/people/clara-linden'], ['edit-abel', '/people/abel-rowan-1915/edit'],
   ['tree', '/tree'], ['tree-abel', '/tree/abel-rowan-1915'], ['tree-pedigree', '/tree/pedigree'],
   ['tree-pedigree-abel', '/tree/pedigree/abel-rowan-1915'], ['tree-pedigree-abel/mabel-sedge', '/tree/pedigree/abel-rowan-1915/mabel-sedge-1882'],
   ['times', '/places'], ['service', '/places/wars'],
@@ -83,6 +83,9 @@ test('paths that are not the app: the API, assets, the invite page, files', () =
   for (const p of ['/', '/people', '/nothing-here', '/people/abel/extra']) assert.equal(isAppPath(p), true, p);
   assert.equal(pathToRoute('/nothing-here', ''), MISSING);
   assert.equal(pathToRoute('/people/abel/extra', ''), MISSING);
+  assert.equal(pathToRoute('/people/abel/edit/more', ''), MISSING);
+  /* a person whose slug would be "edit" gets a tag, so /people/edit is never ambiguous with the edit address */
+  assert.equal(pathToRoute('/people/abel-rowan-1915/edit', '', names), 'edit-abel');
   assert.equal(pathToRoute('/account/Signin', ''), MISSING);
 });
 

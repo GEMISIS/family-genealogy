@@ -249,7 +249,7 @@ function who(s: { by?: Author }): string {
 
 /* ================= notices: what happened that an administrator should look at (nothing is emailed) ================= */
 const NOTICE_PAGE: Record<string, readonly [string, string]> = {
-  'identity-declined': ['admin-users', 'Accounts'], 'identity-self-confirmed': ['admin-identity', 'Identity'], 'identity-request': ['admin-identity', 'Identity'], 'identity-claim': ['admin-identity', 'Identity'], contribution: ['admin-contributions', 'Contributions'],
+  'identity-declined': ['admin-users', 'Accounts'], 'identity-self-confirmed': ['admin-identity', 'Identity'], 'identity-request': ['admin-identity', 'Identity'], 'identity-claim': ['admin-identity', 'Identity'], contribution: ['admin-contributions', 'Contributions'], 'profile-applied': ['admin-changes', 'Change log'],
 };
 function noticeText(n: AdminNotice, accounts: Map<string, AdminAccount> | null): string {
   const a = accounts ? accounts.get(n.accountId) : undefined, name = '<b>' + esc(a ? a.name || a.email : 'An account that has since been removed') + '</b>';
@@ -259,6 +259,7 @@ function noticeText(n: AdminNotice, accounts: Map<string, AdminAccount> | null):
   if (n.type === 'identity-request') return name + ' could not find themselves in the tree and asked to be added.';
   if (n.type === 'identity-claim') return name + ' joined with a group link and says they are ' + (person || 'someone in the tree') + '. Approve it, or say it is not them, on the Identity page.';
   if (n.type === 'contribution') return name + ' added to their own story' + (person ? ' (' + person + ')' : '') + '. It is in the contributions for you to look at.';
+  if (n.type === 'profile-applied') return name + ' changed their own page' + (person ? ' (' + person.replace(/>[^<]*</, '>open it<') + ')' : '') + '. It shows already; each change is in the change log, where it can be undone.';
   return 'Something needs a look on the account of ' + name + ' (' + esc(n.type) + ').';
 }
 function drawNotices(seq: number, said?: string): void {
