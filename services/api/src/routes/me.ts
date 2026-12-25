@@ -7,12 +7,14 @@
  * relative, and switching it off closes it again at once.
  */
 import type { ProfilePatch } from '../core/profile';
-import { linkStatusOf, openBranchOf } from '../core/profile';
+import { linkStatusOf, openBranchOf, setupShown } from '../core/profile';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
 import { TokenLimitError } from '../core/tokens';
 import type { SessionUser } from '../core/types';
 import { asText, isId } from '../core/validate';
+import type { AppDeps } from '../deps';
+import type { HttpRes } from '../http';
 import { error, json, readJsonBody } from '../http';
 import type { Route } from './types';
 import { signedIn } from './types';
@@ -56,6 +58,54 @@ async function startOf(deps: { db: import('../db/types').Db }, user: SessionUser
 
 const EDITABLE = new Set(['givenName', 'familyName', 'birthSurname', 'researchConsent']);
 
+/**
+ * Saves a member's names and research consent: the one path both the account page (`PATCH /api/me`) and
+ * the setup's research question (`POST /api/setup/research`) take, so that switching consent on is the same
+ * write, the same log line and the same refresh of the open branches wherever it is done. `requested`
+ * undefined leaves consent as it is.
+ */
+export async function saveAccount(
+  deps: AppDeps,
+  user: SessionUser,
+  names: { givenName?: string; familyName?: string; birthSurname?: string },
+  requested: boolean | undefined,
+): Promise<{ ok: true; user: SessionUser; snap: Snapshot } | { ok: false; res: HttpRes }> {
+  const snap = await deps.tree.get();
+  const current = await deps.profiles.get(user.sub, { fresh: true });
+  const personId: string | null = typeof current.personId === 'string' && snap.index.pos.has(current.personId) ? current.personId : null;
+
+  // Consent opens the branch of the person this account belongs to. Without that person in the
+  // record (hidden, say) there is no branch to open.
+  const wasOn = current.researchConsent === true;
+  if (requested === true && personId === null) {
+    return { ok: false, res: error(400, 'link_required', 'Your account is not linked to anyone in the tree at the moment. Ask an administrator, then switch on research consent.') };
+  }
+  const consent = personId === null ? false : requested !== undefined ? requested : wasOn;
+  const nowIso = new Date(deps.now()).toISOString();
+  const attrs: ProfilePatch = { ...names, researchConsent: consent };
+  if (consent !== wasOn) attrs.researchConsentAt = nowIso;
+
+  if (Object.keys(names).length) await deps.auth.updateUser(user.sub, names);
+  // one row holds it: the branch is open exactly while this account has consent switched on
+  const profile = await deps.profiles.patch(user.sub, attrs);
+  deps.research.invalidate();
+  if (consent !== wasOn) deps.log('research_consent', { on: consent, link: linkStatusOf(profile), open: openBranchOf(profile) !== null });
+
+  const updated: SessionUser = {
+    ...user,
+    givenName: profile.givenName ?? user.givenName,
+    familyName: profile.familyName ?? user.familyName,
+    birthSurname: profile.birthSurname ?? user.birthSurname,
+    personId: typeof profile.personId === 'string' && profile.personId ? profile.personId : null,
+    linkStatus: linkStatusOf(profile),
+    researchConsent: profile.researchConsent === true,
+    researchConsentAt: profile.researchConsentAt ?? null,
+    // the setup's research question is answered once consent is on
+    ...(user.settled !== undefined ? { setup: setupShown(profile) } : {}),
+  };
+  return { ok: true, user: updated, snap };
+}
+
 export const meRoutes: Route[] = [
   signedIn('GET', '/api/me', async ({ user, deps }) => json(200, { user: userView(user, await deps.tree.get()) })),
 
@@ -89,38 +139,9 @@ export const meRoutes: Route[] = [
       return error(400, 'invalid_input', 'researchConsent must be true or false.');
     }
 
-    const snap = await deps.tree.get();
-    const current = await deps.profiles.get(user.sub, { fresh: true });
-    const personId: string | null = typeof current.personId === 'string' && snap.index.pos.has(current.personId) ? current.personId : null;
-
-    // Consent opens the branch of the person this account belongs to. Without that person in the
-    // record (hidden, say) there is no branch to open.
-    const wasOn = current.researchConsent === true;
-    if (body.researchConsent === true && personId === null) {
-      return error(400, 'link_required', 'Your account is not linked to anyone in the tree at the moment. Ask an administrator, then switch on research consent.');
-    }
-    const consent = personId === null ? false : body.researchConsent !== undefined ? (body.researchConsent as boolean) : wasOn;
-    const nowIso = new Date(deps.now()).toISOString();
-    const attrs: ProfilePatch = { ...names, researchConsent: consent };
-    if (consent !== wasOn) attrs.researchConsentAt = nowIso;
-
-    if (Object.keys(names).length) await deps.auth.updateUser(user.sub, names);
-    // one row holds it: the branch is open exactly while this account has consent switched on
-    const profile = await deps.profiles.patch(user.sub, attrs);
-    deps.research.invalidate();
-    if (consent !== wasOn) deps.log('research_consent', { on: consent, link: linkStatusOf(profile), open: openBranchOf(profile) !== null });
-
-    const updated: SessionUser = {
-      ...user,
-      givenName: profile.givenName ?? user.givenName,
-      familyName: profile.familyName ?? user.familyName,
-      birthSurname: profile.birthSurname ?? user.birthSurname,
-      personId: typeof profile.personId === 'string' && profile.personId ? profile.personId : null,
-      linkStatus: linkStatusOf(profile),
-      researchConsent: profile.researchConsent === true,
-      researchConsentAt: profile.researchConsentAt ?? null,
-    };
-    return json(200, { user: userView(updated, snap) });
+    const done = await saveAccount(deps, user, names, body.researchConsent as boolean | undefined);
+    if (!done.ok) return done.res;
+    return json(200, { user: userView(done.user, done.snap) });
   }),
 
   // The person the member sees the family from, and their recent choices.

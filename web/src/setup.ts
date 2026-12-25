@@ -13,6 +13,9 @@
                sees a holding page; an administrator goes to the admin pages (the router sends them there later too)
      settled   the later steps (details, picture, life), drawn by story.ts through `v.setupSteps`
                into the element `SETUP_STEP_BOX`; this module draws the page around them
+     research  between details and picture: "May relatives research your branch of the family?", two equal
+               answers, asked once (`researchStep`). A member who finished the setup before the question existed
+               gets it alone: no list of steps, and the record opens again after one tap
 
    When the last step is done or skipped the record is opened at the member's own profile. */
 import './ui.ts';
@@ -32,7 +35,7 @@ declare module './core.ts' {
 
 const esc = u.esc, field = u.field, val = u.val;
 
-const STEP_LABEL: Record<SetupStepId, string> = { 'confirm-identity': 'Who you are', details: 'Your details', picture: 'Your picture', life: 'Your life' };
+const STEP_LABEL: Record<SetupStepId, string> = { 'confirm-identity': 'Who you are', details: 'Your details', research: 'Research', picture: 'Your picture', life: 'Your life' };
 const STATUS_WORD: Record<SetupStepStatus, string> = { done: 'Done', current: 'Now', skipped: 'Skipped', todo: 'To do' };
 const TITLE = 'Set up your account';
 
@@ -40,6 +43,8 @@ const TITLE = 'Set up your account';
 function isStepsView(f: unknown): f is SetupStepsView { return typeof f === 'function'; }
 function stepsView(): SetupStepsView | null { const f: unknown = Reflect.get(v, 'setupSteps'); return isStepsView(f) ? f : null; }
 function laterStep(s: SetupStatus): SetupLaterStep | null { return s.state === 'details' || s.state === 'picture' || s.state === 'life' ? s.state : null; }
+/* the research question is all that is left: a member who finished the setup before it existed is asked it alone */
+function alone(s: SetupStatus): boolean { return s.settled && s.state === 'research' && s.steps.every((x) => x.id === 'research' || x.status === 'done' || x.status === 'skipped'); }
 /* nothing left to do: the last step was passed, or every step is done or skipped */
 function over(s: SetupStatus): boolean { return s.settled && (s.state === 'done' || s.steps.every((x) => x.status === 'done' || x.status === 'skipped')); }
 
@@ -49,6 +54,8 @@ let typed: SetupSearch | null = null;
 let approvalFirst = false;
 /* a step of the setup was drawn in this visit: finishing it is then worth a word */
 let walked = false;
+/* the step drawn was the research question on its own (see `alone`) */
+let lone = false;
 
 /* what a member wrote to the administrators, as the API gives it back: the parts that were filled in */
 function sentRows(d: SetupRequestDetails | undefined): [string, string][] {
@@ -78,16 +85,17 @@ function visibility(s: SetupStatus): string {
     'What you add is visible to you and the administrators at once, and to the rest of the family after an administrator approves it.';
 }
 function shell(s: SetupStatus): HTMLElement {
-  const me = st.user, gate = A.gated();
-  u.show('<div class="wrap narrow setup"><div class="page-h"><h1>' + (s.settled ? 'Tell the family about yourself' : 'Welcome') + '</h1><p>' +
-    (s.settled ? 'A few short steps about you. Each one can be skipped, and you can come back to any of them later from your account page.' :
+  const me = st.user, gate = A.gated(), one = alone(s);
+  u.show('<div class="wrap narrow setup' + (one ? ' setup-one' : '') + '"><div class="page-h"><h1>' + (one ? 'One question for you' : s.settled ? 'Tell the family about yourself' : 'Welcome') + '</h1><p>' +
+    (one ? 'Since you set up your account, one question has been added. Answer it once and you will not be asked again.' :
+      s.settled ? 'A few short steps about you. Each one can be skipped, and you can come back to any of them later from your account page.' :
       'Before the family record opens, one thing has to be settled: who you are in the family tree. It takes a minute.') + '</p></div>' +
-    stepList(s) +
-    (s.settled ? '<p class="setup-vis" id="setup-vis">' + esc(visibility(s)) + '</p>' : '') +
+    (one ? '' : stepList(s)) +
+    (s.settled && s.state !== 'research' ? '<p class="setup-vis" id="setup-vis">' + esc(visibility(s)) + '</p>' : '') +
     '<div id="setup-body"></div>' +
     (gate ? '<div class="setup-foot">' + (me && me.isAdmin ? '<p class="note">You are an administrator: <a href="#admin">the admin pages</a> are open to you already, for example to link your own account on the Users page.</p>' : '') +
       '<p class="note">Signed in as <b>' + esc(me ? me.email : '') + '</b>. Until this step is settled, nothing of the family record is shown.</p><button type="button" class="btn quiet small" id="setup-out">Sign out</button></div>' :
-      '<p class="note setup-later"><a href="#home">Leave the rest for later</a> and open the family record. You can pick this up again from your own menu (under your name, at the top right): “Finish setting up”.</p>') +
+      one ? '' : '<p class="note setup-later"><a href="#home">Leave the rest for later</a> and open the family record. You can pick this up again from your own menu (under your name, at the top right): “Finish setting up”.</p>') +
     '</div>');
   const out = u.$('setup-out'); if (out) out.addEventListener('click', () => { A.signOut(); });
   return u.el('setup-body');
@@ -101,7 +109,8 @@ function toast(text: string, at: string): void {
   t.id = 'setup-toast'; t.className = 'flash setup-toast'; t.setAttribute('role', 'status'); t.textContent = text;
   document.body.appendChild(t);
   const gone = (): void => { t.remove(); window.removeEventListener('hashchange', left); };
-  function left(): void { if (location.hash !== at) gone(); }
+  /* home is the plain address: the router takes `#home` out of it */
+  function left(): void { if (location.hash !== at && !(at === '#home' && !location.hash)) gone(); }
   window.addEventListener('hashchange', left);
   setTimeout(gone, 9000);
 }
@@ -139,9 +148,10 @@ function draw(n: number, s: SetupStatus, moved: boolean): void {
     /* an administrator opening this page on purpose (from their menu) gets the form; the router lands them on the admin pages */
     if (!st.user.isAdmin) { holdStep(moved); return; }
   }
-  walked = true;
+  walked = true; lone = alone(s);
   const box = shell(s), step = laterStep(s);
-  if (s.settled && step) later(n, s, step, box);
+  if (s.settled && s.state === 'research') researchStep(n, box);
+  else if (s.settled && step) later(n, s, step, box);
   else if (s.identity.mode === 'confirm' && s.identity.person) confirmStep(n, box, s.identity.person);
   else if (s.identity.mode === 'find') { approvalFirst = s.identity.approvalFirst === true; findStep(n, box, s.identity.lastRequest); }
   else waitingStep(n, box, s.identity.request);
@@ -149,11 +159,12 @@ function draw(n: number, s: SetupStatus, moved: boolean): void {
 }
 /* the setup is over: the record, at the member's own page */
 function finish(): void {
-  const told = walked; walked = false; typed = null;
+  const told = walked, one = lone; walked = false; lone = false; typed = null;
   const open = (): void => {
     const id = st.user && st.user.personId;
-    const to = id && st.P[id] ? '#p-' + id : '#home';
-    if (told) toast(to === '#home' ? 'You are all set up.' : 'You are all set up. This is your own page in the family record.', to);
+    /* the research question asked on its own: back to the record's front page, which is where the member was going */
+    const to = !one && id && st.P[id] ? '#p-' + id : '#home';
+    if (told) toast(one ? 'Thank you. You can change your answer at any time on your account page.' : to === '#home' ? 'You are all set up.' : 'You are all set up. This is your own page in the family record.', to);
     location.replace(to);
   };
   /* an MCP client's connection request may have been waiting for this account to be allowed in */
@@ -179,6 +190,35 @@ function later(n: number, s: SetupStatus, step: SetupLaterStep, box: HTMLElement
     u.busy(btn, true, 'One moment…');
     setupApi.step(step, 'skip').then((next) => { if (A.current(n)) apply(n, next, true); }, (e: StoreError) => { u.busy(btn, false); failed(u.el('su-form'), e); });
   });
+}
+
+/* ---------- research: "May relatives research your branch of the family?" ---------- */
+/* Two equal answers, neither chosen beforehand; either is recorded and the setup moves on. Yes switches research consent
+   on exactly as the account page's switch does; Not now leaves it off. Neither is asked again. */
+function researchStep(n: number, box: HTMLElement): void {
+  const me = st.user, pending = !!me && me.linkStatus === 'pending';
+  box.innerHTML = '<section class="panel setup-research" role="group" aria-labelledby="su-h" aria-describedby="su-r-what">' +
+    '<h2 id="su-h" class="setup-q" tabindex="-1">May relatives research your branch of the family?</h2>' +
+    '<div id="su-r-what"><p>If you say yes, other relatives who have signed in, and the AI assistants they connect, may look for more about you, your ancestors and your descendants, and send in what they find.</p>' +
+    '<p>Nothing they send is added to the family record until an administrator has checked it. You can change your mind at any time on your account page.</p>' +
+    (pending ? '<p class="note">An administrator still has to confirm your place in the tree. If you say yes, your branch opens once they have.</p>' : '') + '</div>' +
+    '<div id="su-form">' + u.formTop() + '</div>' +
+    '<div class="actions setup-choice"><button type="button" class="btn" id="su-r-yes">Yes, that is fine</button><button type="button" class="btn" id="su-r-no">Not now</button></div></section>';
+  const form = u.el('su-form'), yes = u.el('su-r-yes', HTMLButtonElement), no = u.el('su-r-no', HTMLButtonElement);
+  function answer(btn: HTMLButtonElement, other: HTMLButtonElement, consent: boolean): void {
+    u.busy(btn, true, 'Saving…'); other.disabled = true;
+    setupApi.research(consent).then((s) => {
+      if (!A.current(n)) return;
+      /* consent and the setup's step are on the account: read it again, so that the header and the account page agree */
+      A.settle().then(() => { if (A.current(n)) apply(n, s, true); }, () => { if (A.current(n)) apply(n, s, true); });
+    }, (e: StoreError) => {
+      u.busy(btn, false); other.disabled = false;
+      if (e.code === 'identity_required' || e.code === 'unlinked') { read(n, true); return; }
+      failed(form, e);
+    });
+  }
+  yes.addEventListener('click', () => { answer(yes, no, true); });
+  no.addEventListener('click', () => { answer(no, yes, false); });
 }
 
 /* ---------- identity: "Is this you?" ---------- */

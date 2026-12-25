@@ -5,8 +5,11 @@
    touches the family record: `/api/setup*` are the only data routes open before identity is settled. */
 import { api } from './store.ts';
 
-/** Where the setup stands. `confirm-identity` until the account's person is settled. */
-export type SetupState = 'confirm-identity' | 'details' | 'picture' | 'life' | 'done';
+/** Where the setup stands. `confirm-identity` until the account's person is settled. `research` ("May relatives
+    research your branch of the family?") is not stored: it is current while a settled member past "Your details" has
+    research consent off and has never answered it, and it is the one step a member who finished the setup before it
+    existed is asked (once, alone). */
+export type SetupState = 'confirm-identity' | 'details' | 'research' | 'picture' | 'life' | 'done';
 /** The steps a member walks through (every state but `done`). */
 export type SetupStepId = Exclude<SetupState, 'done'>;
 /** The steps after identity: the ones `POST /api/setup/step` moves past. */
@@ -157,4 +160,7 @@ export const setupApi = {
   request: (body: SetupPersonRequest): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/identity/request', body),
   /** Moves past one of the later steps. */
   step: (step: SetupLaterStep, action: 'done' | 'skip'): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/step', { step, action }),
+  /** The research question: true switches research consent on (as the account page's switch does), false ("Not now")
+      leaves it off; either way it is not asked again. */
+  research: (consent: boolean): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/research', { consent }),
 };

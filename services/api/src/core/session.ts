@@ -16,7 +16,7 @@ import type { HttpReq } from '../http';
 import type { AuthTokens, IdClaims, IdTokenVerifier } from '../ports';
 import { TokenExpiredError } from '../ports';
 import type { Profile, ProfileService } from './profile';
-import { identitySettled, linkStatusOf } from './profile';
+import { identitySettled, linkStatusOf, setupShown } from './profile';
 import type { SessionUser } from './types';
 
 export const ID_COOKIE = 'fh_id';
@@ -135,7 +135,7 @@ export function userFromClaims(claims: IdClaims, profile: Profile): SessionUser 
     personId: typeof profile.personId === 'string' && profile.personId ? profile.personId : null,
     linkStatus: linkStatusOf(profile),
     ...(profile.status === 'unlinked' ? { unlinked: true } : {}),
-    ...(profile.exists === true ? { settled: identitySettled(profile), setup: profile.setupState ?? 'confirm-identity' } : {}),
+    ...(profile.exists === true ? { settled: identitySettled(profile), setup: setupShown(profile) } : {}),
     // the admins group of the identity provider is the one source of truth, read from the verified token
     isAdmin: claims.groups.includes(ADMINS_GROUP),
     researchConsent: profile.researchConsent === true,

@@ -4,6 +4,7 @@
  * setup with "Is this you?".
  */
 import { describe, expect, it } from 'vitest';
+import { createGroupInvite } from '../src/core/invites';
 import { nameScore, strictName } from '../src/core/setup';
 import { totpNow } from '../src/core/totp';
 import type { Reply, TestApp } from './fixtures';
@@ -275,13 +276,15 @@ describe('"Is this you?"', () => {
     const status = (await c.get('/api/setup')).body;
     expect(status).toMatchObject({ state: 'confirm-identity', settled: false, selfContributions: 'approve-first' });
     expect(status.identity).toEqual({ mode: 'confirm', person: { name: 'Bea Alder', birthYear: 1975, parents: ['Gus Alder', 'Ivy Alder'] } });
-    expect(status.steps).toEqual([{ id: 'confirm-identity', status: 'current' }, { id: 'details', status: 'todo' }, { id: 'picture', status: 'todo' }, { id: 'life', status: 'todo' }]);
+    expect(status.steps).toEqual([{ id: 'confirm-identity', status: 'current' }, { id: 'details', status: 'todo' }, { id: 'research', status: 'todo' }, { id: 'picture', status: 'todo' }, { id: 'life', status: 'todo' }]);
     expect((await c.post('/api/setup/identity', {})).status).toBe(400);
     const yes = (await c.post('/api/setup/identity', { confirm: true })).body;
     expect(yes).toMatchObject({ state: 'details', settled: true, identity: { mode: 'settled' } });
     expect((await c.get('/api/index')).status).toBe(200);
     // the rest is resumable and skippable; a skipped step is recorded as skipped, not done
-    expect((await c.post('/api/setup/step', { step: 'details', action: 'done' })).body.state).toBe('picture');
+    // after the details, the research question (test: "the research question in the setup", below)
+    expect((await c.post('/api/setup/step', { step: 'details', action: 'done' })).body.state).toBe('research');
+    expect((await c.post('/api/setup/research', { consent: false })).body.state).toBe('picture');
     expect((await c.post('/api/setup/step', { step: 'picture', action: 'skip' })).body).toMatchObject({ state: 'life', steps: expect.arrayContaining([{ id: 'picture', status: 'skipped' }, { id: 'details', status: 'done' }]) });
     expect((await c.get('/api/me')).body.user.setup).toBe('life');
     expect((await c.post('/api/setup/step', { step: 'life', action: 'done' })).body.state).toBe('done');
@@ -558,5 +561,152 @@ describe('approving a request to be added when the person is already in the reco
     expect(made).toMatchObject({ status: 'approved', sub, personId: expect.stringMatching(/^gil-quill/) });
     expect(await people(t)).toBe(before + 1);
     expect(await account(t, 'gil@family.test')).toMatchObject({ person_id: made.personId });
+  });
+});
+
+describe('the research question in the setup', () => {
+  // Lee's branch reaches Hal Fenn (his mother's father), who is not on a direct line: only Lee's consent opens it
+  const hal = { personId: 'hal', kind: 'addition', summary: 'A finding', details: 'x', sources: goodSources };
+  const ids = (r: Reply) => (r.body.steps as { id: string; status: string }[]).map((x) => `${x.id}:${x.status}`);
+  const auditCount = async (t: TestApp) => Number((await t.db.query<{ n: number }>('SELECT count(*)::int AS n FROM fh.change_log'))[0].n);
+
+  it('a new member is asked after their details; yes switches consent on exactly as the account switch does, and opens the branch', async () => {
+    const t = makeApp();
+    const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test');
+    const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test');
+    const sub = (await lee.get('/api/me')).body.user.sub as string;
+    expect(ids(await lee.get('/api/setup'))).toEqual(['confirm-identity:done', 'details:current', 'research:todo', 'picture:todo', 'life:todo']);
+    const asked = await lee.post('/api/setup/step', { step: 'details', action: 'done' });
+    expect(asked.body.state).toBe('research');
+    expect(ids(asked)).toEqual(['confirm-identity:done', 'details:done', 'research:current', 'picture:todo', 'life:todo']);
+    expect((await lee.get('/api/me')).body.user.setup).toBe('research');
+    expect((await bea.post('/api/suggestions', hal)).body.error).toBe('branch_closed');
+    // an answer is true or false, nothing else
+    for (const body of [{}, { consent: 'yes' }, { consent: 1 }]) expect((await lee.post('/api/setup/research', body)).status).toBe(400);
+
+    const logAt = t.log.length, audits = await auditCount(t);
+    const yes = await lee.post('/api/setup/research', { consent: true });
+    expect(yes.body.state).toBe('picture');
+    expect(ids(yes)).toEqual(['confirm-identity:done', 'details:done', 'research:done', 'picture:current', 'life:todo']);
+    expect((await lee.get('/api/me')).body.user).toMatchObject({ researchConsent: true, researchConsentAt: new Date(t.now()).toISOString(), setup: 'picture' });
+    expect(await account(t, 'lee@family.test')).toMatchObject({ research_consent: true });
+    // the branch is open to another member's suggestion (which still waits for an administrator)
+    expect((await bea.post('/api/suggestions', hal)).status).toBe(200);
+    expect((await bea.get('/api/research/open')).body.branches).toEqual([expect.objectContaining({ personId: 'lee' })]);
+    const fromSetup = t.log.slice(logAt).filter((l) => l.event === 'research_consent');
+    expect(fromSetup).toEqual([{ event: 'research_consent', fields: { on: true, link: 'confirmed', open: true } }]);
+    expect(await auditCount(t)).toBe(audits);
+
+    // the account page's switch: off, then on again, writes the very same record
+    t.advance(60_000);
+    expect((await lee.patch('/api/me', { researchConsent: false })).body.user).toMatchObject({ researchConsent: false, setup: 'picture' });
+    const logOn = t.log.length;
+    expect((await lee.patch('/api/me', { researchConsent: true })).body.user).toMatchObject({ researchConsent: true, researchConsentAt: new Date(t.now()).toISOString() });
+    expect(t.log.slice(logOn).filter((l) => l.event === 'research_consent')).toEqual(fromSetup);
+    expect(await auditCount(t)).toBe(audits);
+    // switched off on the account page, the question does not come back
+    await lee.patch('/api/me', { researchConsent: false });
+    expect((await lee.get('/api/setup')).body.state).toBe('picture');
+    expect((await t.app.deps.profiles.get(sub, { fresh: true })).researchConsent).toBe(false);
+  });
+
+  it('"Not now" leaves consent off, the branch closed, and is not asked again', async () => {
+    const t = makeApp();
+    const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test');
+    const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test');
+    await lee.post('/api/setup/step', { step: 'details', action: 'skip' });
+    expect((await lee.get('/api/setup')).body.state).toBe('research');
+    const logAt = t.log.length;
+    const no = await lee.post('/api/setup/research', { consent: false });
+    expect(no.body.state).toBe('picture');
+    expect(ids(no)).toEqual(['confirm-identity:done', 'details:skipped', 'research:done', 'picture:current', 'life:todo']);
+    expect(await account(t, 'lee@family.test')).toMatchObject({ research_consent: false });
+    expect((await lee.get('/api/me')).body.user).toMatchObject({ researchConsent: false, researchConsentAt: new Date(t.now()).toISOString(), setup: 'picture' });
+    expect(t.log.slice(logAt).map((l) => l.event)).not.toContain('research_consent');
+    expect((await bea.post('/api/suggestions', hal)).body.error).toBe('branch_closed');
+    // through to the end and back again: never asked again
+    await lee.post('/api/setup/step', { step: 'picture', action: 'skip' });
+    expect((await lee.post('/api/setup/step', { step: 'life', action: 'skip' })).body.state).toBe('done');
+    t.advance(86400_000);
+    await lee.post('/api/auth/refresh');
+    expect((await lee.get('/api/me')).body.user.setup).toBe('done');
+    expect((await lee.get('/api/setup')).body).toMatchObject({ state: 'done', steps: expect.arrayContaining([{ id: 'research', status: 'done' }]) });
+    // answering again changes nothing: "Not now" never switches consent off, and the time of the first answer stays
+    const at = (await account(t, 'lee@family.test')).research_consent_at;
+    expect((await lee.post('/api/setup/research', { consent: false })).body.state).toBe('done');
+    expect((await account(t, 'lee@family.test')).research_consent_at).toEqual(at);
+    // the account page can still say yes later
+    expect((await lee.patch('/api/me', { researchConsent: true })).body.user.researchConsent).toBe(true);
+    expect((await lee.post('/api/setup/research', { consent: false })).status).toBe(200);
+    expect(await account(t, 'lee@family.test')).toMatchObject({ research_consent: true });
+  });
+
+  it('an account that already has consent on is not asked', async () => {
+    const t = makeApp();
+    const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test');
+    await lee.patch('/api/me', { researchConsent: true });
+    const next = await lee.post('/api/setup/step', { step: 'details', action: 'done' });
+    expect(next.body.state).toBe('picture');
+    expect(ids(next)).toContain('research:done');
+    expect((await lee.get('/api/me')).body.user.setup).toBe('picture');
+  });
+
+  it('a member who settled the setup before the question existed is asked it once, alone, and is never blocked by it', async () => {
+    const t = makeApp();
+    const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test');
+    const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test');
+    // as the live accounts are: setup finished (or skipped) long ago, consent never touched
+    const sub = (await lee.get('/api/me')).body.user.sub as string;
+    await t.db.execute("UPDATE fh.account SET setup_state = 'done', setup_skipped = $2 WHERE id = $1", [sub, ['picture']]);
+    t.app.deps.forgetUser(sub);
+    expect((await lee.get('/api/me')).body.user).toMatchObject({ settled: true, setup: 'research' });
+    const s = (await lee.get('/api/setup')).body;
+    expect(s.state).toBe('research');
+    // everything else is done or skipped: the app shows the question on its own
+    expect(s.steps.filter((x: { id: string; status: string }) => x.id !== 'research').every((x: { status: string }) => x.status === 'done' || x.status === 'skipped')).toBe(true);
+    // nothing is closed meanwhile: the record, suggestions, the account page all answer
+    expect((await lee.get('/api/index')).status).toBe(200);
+    expect((await lee.post('/api/suggestions', { ...hal, personId: 'gus' })).status).toBe(200);
+    expect((await lee.patch('/api/me', { givenName: 'Lee' })).status).toBe(200);
+    expect((await lee.get('/api/me')).body.user.setup).toBe('research');
+    // one answer and it is over
+    const no = await lee.post('/api/setup/research', { consent: false });
+    expect(no.body.state).toBe('done');
+    expect((await lee.get('/api/me')).body.user.setup).toBe('done');
+    expect((await bea.post('/api/suggestions', hal)).body.error).toBe('branch_closed');
+    // and the other answer, for a second such member, opens their branch
+    const uma = await signUpRelative(t, await inviteFor(t, 'uma'), 'uma@family.test');
+    const umaSub = (await uma.get('/api/me')).body.user.sub as string;
+    await t.db.execute("UPDATE fh.account SET setup_state = 'done' WHERE id = $1", [umaSub]);
+    t.app.deps.forgetUser(umaSub);
+    expect((await uma.get('/api/me')).body.user.setup).toBe('research');
+    expect((await uma.post('/api/setup/research', { consent: true })).body.state).toBe('done');
+    expect((await uma.get('/api/me')).body.user).toMatchObject({ setup: 'done', researchConsent: true });
+  });
+
+  it('an account waiting for an administrator (a group link\'s claim) is not asked before it is linked', async () => {
+    const t = makeApp();
+    const admin = await signInAdmin(t);
+    const { code } = await createGroupInvite(t.db, { label: 'Alder cousins', expiresDays: 7, maxUses: 3 }, 'fixture-admin', t.now());
+    const c = new Client(t.app);
+    expect((await c.post('/api/auth/register', { email: 'cous@family.test', password: PASSWORD, givenName: 'Cous', familyName: 'In', inviteCode: code })).status).toBe(200);
+    expect((await c.post('/api/auth/confirm', { email: 'cous@family.test', code: t.auth.lastCode('cous@family.test'), password: PASSWORD })).status).toBe(200);
+    expect((await signIn(t, c, 'cous@family.test')).status).toBe(200);
+    const found = (await c.post('/api/setup/identity/search', { name: 'Lee Alder', born: '1980' })).body.candidates;
+    if (!found.length) await admin.patch('/api/admin/people/lee', { fields: { born: { d: '1980' } } });
+    const again = found.length ? found : (await c.post('/api/setup/identity/search', { name: 'Lee Alder', born: '1980' })).body.candidates;
+    const held = (await c.post('/api/setup/identity/claim', { ref: again[0].ref })).body;
+    expect(held).toMatchObject({ settled: false, state: 'confirm-identity', identity: { mode: 'waiting' } });
+    expect(ids({ body: held } as Reply)).toContain('research:todo');
+    expect((await c.get('/api/me')).body.user.setup).toBe('confirm-identity');
+    // the question cannot be answered before then either
+    expect((await c.post('/api/setup/research', { consent: true })).body.error).toBe('identity_required');
+    expect((await c.post('/api/setup/research', { consent: false })).body.error).toBe('identity_required');
+    expect(await account(t, 'cous@family.test')).toMatchObject({ research_consent: false, research_consent_at: null });
+    // approved: linked and settled; asked after the details like any new member
+    const req = (await admin.get('/api/admin/identity')).body.requests[0];
+    expect((await admin.post(`/api/admin/identity/requests/${req.id}/decision`, { decision: 'approve' })).status).toBe(200);
+    expect((await c.get('/api/setup')).body.state).toBe('details');
+    expect((await c.post('/api/setup/step', { step: 'details', action: 'done' })).body.state).toBe('research');
   });
 });

@@ -275,7 +275,7 @@ Auth
   (`linkStatus`: `"none"` for an account no administrator has linked to a person, `"pending"` when the member
   found themselves and no administrator has confirmed it, `"confirmed"` otherwise; `settled`: the member has
   answered "Is this you?" with yes, and until then only `GET /api/me` and `/api/setup/*` answer)
-- `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean}` → `{user}` (`researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
+- `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean}` → `{user}` (`researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
 - `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
 - `GET /api/me/tokens` → `[{id,label,created,lastUsed}]`; `POST /api/me/tokens` `{label}` → `{id,label,token}` (shown once); `DELETE /api/me/tokens/{id}`
 
@@ -1564,7 +1564,8 @@ section is the detail. `docs/database.md` describes every table and query.
 - Unchanged: `GET /api/auth/mfa`, `POST /api/auth/mfa/code`, `/mfa/email`, `/mfa/setup/totp`,
   `/mfa/setup/verify`, `/mfa/setup/email`, `/refresh`, `/logout`, `/forgot`, `/reset`, `GET /api/auth/next`.
 - `GET /api/me` → `{user}` with, besides the earlier fields, `settled: boolean`, `setup:
-  "confirm-identity"|"details"|"picture"|"life"|"done"` and, only for an unlinked account, `unlinked: true`.
+  "confirm-identity"|"details"|"research"|"picture"|"life"|"done"` (`research` while the research question is
+  owed, below) and, only for an unlinked account, `unlinked: true`.
   `PATCH /api/me` takes `givenName`, `familyName`, `birthSurname`, `researchConsent` (`personId` → `410 link_by_admin`).
 
 ### Routes: first-sign-in setup (signed in; the only data routes open before identity is settled)
@@ -1595,6 +1596,30 @@ section is the detail. `docs/database.md` describes every table and query.
   `name` and `relation` required) → the status with `identity.mode: "waiting"`. `409 already_requested`.
 - `POST /api/setup/step` `{step: "details"|"picture"|"life", action: "done"|"skip"}` → the status. Needs a
   settled identity (`409 identity_required`).
+- **The research question** (step `research`, between `details` and `picture`: the one step that affects other
+  people's work, so it comes early). "May relatives research your branch of the family?" with "If you say yes,
+  other relatives who have signed in, and the AI assistants they connect, may look for more about you, your
+  ancestors and your descendants, and send in what they find. Nothing they send is added to the family record
+  until an administrator has checked it. You can change your mind at any time on your account page." and two
+  equal buttons, neither chosen beforehand: **Yes, that is fine** / **Not now**. It is not a stored
+  `setup_state` (whose CHECK has no room for it) but derived from the consent (`researchOwed` in
+  `core/profile.ts`): it is `current`, and `state` is `"research"`, while the identity is settled, the stored
+  state is past details (`picture`, `life` or `done`), `research_consent` is off and `research_consent_at` is
+  null; it is `done` once consent is on or the question was answered (either way). `research_consent_at` is
+  therefore the time of the member's last decision about consent: switching it on the account page, or "Not
+  now" here. It is never cleared, so the question is asked once. A member who finished or skipped the setup
+  before the question existed has never decided, so they are asked it once, alone (`user.setup: "research"`;
+  the app shows it after sign-in or on the front page, never in place of a page they asked for, with no list
+  of steps and nothing else of the setup), and either answer opens the front page again. It never closes
+  anything: the record stays open whatever the answer, and the request is refused only before identity is
+  settled. An account still waiting for an administrator (a group link's claim, a request) is not asked
+  until it is linked and settled.
+  `POST /api/setup/research` `{consent: true|false}` → the status. `true` switches research consent on through
+  the very path of `PATCH /api/me {researchConsent: true}` (`saveAccount` in `routes/me.ts`: the same write,
+  timestamp, `research_consent` log line and refresh of the open branches; `400 link_required` when the
+  account's person is not in the record). `false` leaves consent off and sets `research_consent_at` if it was
+  null (consent that is on is never switched off here: that is the account page's job). `409
+  identity_required` before identity is settled; `400 invalid_input` for anything but a boolean.
 
 ### Routes: a member's own story (signed in, identity settled; always about the member's own person)
 

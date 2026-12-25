@@ -49,7 +49,7 @@ export interface Profile {
   linkDecidedAt?: string | null;
   linkDecidedBy?: string | null;
   researchConsent?: boolean;
-  /** ISO time the consent switch last changed. */
+  /** ISO time of the member's last decision about research consent: the switch changed, or "Not now" answered in the setup. */
   researchConsentAt?: string | null;
   /** The admin whose invite this account registered with. */
   invitedBy?: string | null;
@@ -145,6 +145,21 @@ export function identitySettled(profile: Profile): boolean {
 /** The person whose branch this account opens for research, or null: an active account, its link an administrator's, with consent switched on. */
 export function openBranchOf(profile: Profile): string | null {
   return profile.exists !== false && profile.researchConsent === true && profile.status === 'active' && linkStatusOf(profile) === 'confirmed' ? (profile.personId as string) : null;
+}
+
+/**
+ * Whether the setup's research question is still owed: a settled member who is past "Your details", has
+ * consent off, and has never decided about it. `research_consent_at` is the time of the member's last
+ * decision about research consent (switching it either way, or answering "Not now" in the setup), so a
+ * member who has decided once, here or on the account page, is never asked again. It is never cleared.
+ */
+export function researchOwed(profile: Profile): boolean {
+  return identitySettled(profile) && profile.researchConsent !== true && !profile.researchConsentAt && (profile.setupState === 'picture' || profile.setupState === 'life' || profile.setupState === 'done');
+}
+
+/** The setup step an account is at as the API reports it (`user.setup`): the stored state, or `research` while that question is owed. */
+export function setupShown(profile: Profile): SetupState | 'research' {
+  return researchOwed(profile) ? 'research' : (profile.setupState ?? 'confirm-identity');
 }
 
 const CACHE_MS = 30_000;

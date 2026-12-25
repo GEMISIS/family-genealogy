@@ -2350,24 +2350,25 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .cx-msg { display: grid; gap: .5rem; justify-items: start; }
 .cx-msg textarea { width: 100%; min-height: 6.5rem; resize: vertical; font: inherit; line-height: 1.45; padding: .6rem .75rem; border: 1px solid var(--rule, currentColor); border-radius: .5rem; background: transparent; color: inherit; }
 
-/* ---------- account page: one tab per part (account.ts wireTabs) ----------
+/* ---------- pages in parts: one tab per part (tabs.ts; the account page, My story, Suggest a change, My suggestions) ----------
    The strip of tabs sits under the page's title, in the house's pill style (the Tree and Admin strips). Where the
-   five do not fit on one line (a phone) the strip scrolls sideways, snaps to a tab, keeps the chosen one in sight
-   and fades softly at the side where there is more. Only the chosen tab's panel is shown. */
-.acct .page-h { padding-bottom: 14px; }
-.ac-tabs-box { margin: 0 0 18px; min-width: 0; }
-.ac-tabs { position: relative; display: flex; gap: 2px; width: max-content; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-inline: 36px; padding: 3px; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); }
-.ac-tabs::-webkit-scrollbar { display: none; }
-.ac-tabs a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 999px; font: 500 15px/1.2 var(--ui); color: var(--muted); text-decoration: none; white-space: nowrap; scroll-snap-align: start; -webkit-tap-highlight-color: transparent; }
-.ac-tabs a:hover { color: var(--ink); background: var(--paper); }
-.ac-tabs a[aria-selected="true"] { background: var(--ink); color: var(--paper); }
-.ac-tabs a:focus-visible { outline: 2px solid var(--acorn); outline-offset: -2px; }
-.ac-tabs.fade-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent); }
-.ac-tabs.fade-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 44px), transparent); }
-.ac-tabs.fade-l.fade-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); }
-@media (prefers-reduced-motion: no-preference) { .ac-tabs { scroll-behavior: smooth; } }
+   tabs do not fit on one line the strip scrolls sideways, snaps to a tab, keeps the chosen one in sight and fades
+   softly at the side where there is more. Only the chosen tab's panel is shown. `.pg-tabbed` holds the row and
+   the panels (`.pg-panels`); `.pg-wide` is the page that widens for the column of tabs. */
+.pg-wide > .page-h { padding-bottom: 14px; }
+.pg-tabs-box { margin: 0 0 18px; min-width: 0; }
+.pg-tabs { position: relative; display: flex; gap: 2px; width: max-content; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-inline: 36px; padding: 3px; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); }
+.pg-tabs::-webkit-scrollbar { display: none; }
+.pg-tabs a { flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 999px; font: 500 15px/1.2 var(--ui); color: var(--muted); text-decoration: none; white-space: nowrap; scroll-snap-align: start; -webkit-tap-highlight-color: transparent; }
+.pg-tabs a:hover { color: var(--ink); background: var(--paper); }
+.pg-tabs a[aria-selected="true"] { background: var(--ink); color: var(--paper); }
+.pg-tabs a:focus-visible { outline: 2px solid var(--acorn); outline-offset: -2px; }
+.pg-tabs.fade-r { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 44px), transparent); }
+.pg-tabs.fade-l { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 44px), transparent); }
+.pg-tabs.fade-l.fade-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); mask-image: linear-gradient(to right, transparent, #000 44px, #000 calc(100% - 44px), transparent); }
+@media (prefers-reduced-motion: no-preference) { .pg-tabs { scroll-behavior: smooth; } }
+.pg-tabbed [role="tabpanel"][hidden] { display: none; }
 .acct .ac-card { margin: 0 0 22px; }
-.acct .ac-card[hidden] { display: none; }
 /* the panel's heading takes focus when a tab is chosen from the keyboard: a ring then, never for a tap */
 .acct .ac-h:focus { outline: none; }
 .acct .ac-h:focus-visible { outline: 2px solid var(--acorn); outline-offset: 4px; border-radius: 4px; }
@@ -2375,24 +2376,25 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .acct .ac-tokens > p { margin: 0; }
 .acct .ac-tokens .tbl { font-size: 14px; }
 @media (max-width: 720px) {
-  .acct .page-h { padding-bottom: 10px; }
-  .ac-tabs-box { margin-bottom: 14px; }
-  .ac-tabs a { padding: 0 15px; }
+  .pg-wide > .page-h { padding-bottom: 10px; }
+  .pg-tabs-box { margin-bottom: 14px; }
+  .pg-tabs a { padding: 0 15px; }
 }
 /* a wide screen (the header on one row): the tabs as a column beside the panel, as on a settings page, kept in
-   sight while a long panel scrolls */
+   sight while a long panel scrolls; what is above or below the tabs spans both columns */
 @media (min-width: 1041px) {
-  .wrap.acct { max-width: 1080px; display: grid; grid-template-columns: 200px minmax(0, 1fr); column-gap: 32px; align-items: start; }
-  .acct > .page-h { grid-column: 1 / -1; }
-  .ac-tabs-box { position: sticky; top: 84px; }
-  .ac-tabs { flex-direction: column; width: 100%; border-radius: 14px; padding: 4px; }
-  .ac-tabs a { justify-content: flex-start; border-radius: 10px; }
+  .wrap.pg-wide { max-width: 1080px; }
+  .pg-tabbed { display: grid; grid-template-columns: 200px minmax(0, 1fr); column-gap: 32px; align-items: start; }
+  .pg-tabbed > :not(.pg-tabs-box):not(.pg-panels) { grid-column: 1 / -1; }
+  .pg-tabs-box { position: sticky; top: 84px; }
+  .pg-tabs { flex-direction: column; width: 100%; border-radius: 14px; padding: 4px; }
+  .pg-tabs a { justify-content: flex-start; border-radius: 10px; }
 }
 /* a phone: five tabs do not fit on one line, so two rows of whole tabs (three, then two), all in sight at once */
 @media (max-width: 560px) {
-  .ac-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; border-radius: 14px; overflow: visible; -webkit-mask-image: none; mask-image: none; }
-  .ac-tabs a { grid-column: span 2; padding: 4px 6px; border-radius: 10px; white-space: normal; text-align: center; }
-  .ac-tabs a:nth-child(n+4) { grid-column: span 3; }
+  .pg-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; border-radius: 14px; overflow: visible; -webkit-mask-image: none; mask-image: none; }
+  .pg-tabs a { grid-column: span 2; padding: 4px 6px; border-radius: 10px; white-space: normal; text-align: center; }
+  .pg-tabs a:nth-child(n+4) { grid-column: span 3; }
 }
 
 /* ---------- Home tree, second pass: place names on the roots, acorns for the children, and a lighter phone layout
@@ -2415,3 +2417,151 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .tree-kids.on { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 .tree-kids select option { color: var(--ink); background: var(--surface); font-weight: 500; }
 @media (max-width: 720px) { .tree-kids select { font-size: 16px; } }
+
+/* ---------- Places and times: every place the family has lived, behind the year (times.ts, globe.ts drawHomes) ---------- */
+.tm-globe { grid-area: globe; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-content: center; gap: 8px; min-width: 0; width: 100%; }
+.tm-card .tm-globe .tm-stage { grid-area: auto; width: min(100%, max(320px, 100vh - 476px), 620px); }
+.tm-legend { width: 100%; max-width: 620px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 18px; font: 13px/1.35 var(--ui); color: var(--muted); }
+.tm-legend[hidden] { display: none; }
+.tm-homes-ck { color: var(--ink); font: 500 13.5px/1.35 var(--ui); display: inline-flex; gap: 8px; align-items: center; min-height: 32px; }
+.tm-homes-ck input { width: 18px; height: 18px; margin: 0; }
+.tm-keys { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.tm-keys li { display: inline-flex; align-items: center; gap: 6px; }
+.tm-keys svg { flex: none; }
+.tm-legend:has(#tm-homes:not(:checked)) .tm-keys li:not(.tm-key-year) { opacity: .45; }
+.globe-tip { max-height: min(340px, 70%); overflow: auto; overscroll-behavior: contain; }
+.globe-tip .tm-tiph { opacity: 1; font-weight: 600; margin-top: 5px; }
+.globe-tip .tm-tiph.now { color: color-mix(in srgb, var(--acorn) 55%, var(--paper)); }
+.globe-tip .tm-tipnames { opacity: 1; line-height: 1.45; }
+.globe-tip .tm-tipnames a { margin: 0; font-weight: 400; }
+.globe-tip .tm-tipall { justify-self: start; margin-top: 6px; padding: 4px 10px; min-height: 32px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--paper) 45%, transparent); background: none; color: var(--paper); font: 500 12.5px/1.2 var(--ui); cursor: pointer; }
+.globe-tip .tm-tipall:hover { border-color: var(--paper); }
+.tm-lived { margin: 8px 0 28px; }
+.tm-lived .h3 { margin-top: 14px; }
+.tm-lived-past { margin-top: 12px; }
+.tm-lmark { width: 16px; height: 16px; justify-self: center; box-sizing: border-box; }
+.tm-lmark.now { background: var(--acorn); clip-path: polygon(50% 0, 100% 46%, 84% 46%, 84% 100%, 16% 100%, 16% 46%, 0 46%); }
+.tm-lmark.past { width: 13px; height: 13px; border: 2px solid var(--oak); border-radius: 50%; }
+.tm-lmark.past.vague { border-style: dashed; }
+@media (max-width: 700px) {
+  .tm-card .tm-globe .tm-stage { width: 100%; }
+  .tm-globe { gap: 4px; }
+  .tm-legend { padding: 0 16px 4px; gap: 2px; font-size: 12.5px; }
+  .tm-keys { gap: 2px 12px; }
+  .tm-homes-ck { min-height: 36px; }
+}
+
+/* ---------- pages in parts (tabs.ts): My story, Suggest a change, My suggestions ----------
+   The row, the column and the phone's two rows are the account page's (above, "pages in parts"); here what those
+   pages add: a count beside a label, four tabs on a phone, and their panels' spacing. */
+.pg-tab-n { display: inline-block; margin-left: 7px; min-width: 1.7em; padding: 2px 6px; border: 1px solid var(--rule); border-radius: 999px; background: var(--paper); color: var(--muted); font: 600 12px/1.2 var(--ui); font-variant-numeric: tabular-nums; text-align: center; }
+.pg-tabs a[aria-selected="true"] .pg-tab-n { background: transparent; border-color: currentColor; color: inherit; }
+/* the heading that a tab chosen from the keyboard takes the focus to: a ring then, never for a tap */
+.pg-panels h2[tabindex="-1"]:focus { outline: none; }
+.pg-panels h2[tabindex="-1"]:focus-visible { outline: 2px solid var(--acorn); outline-offset: 4px; border-radius: 4px; }
+@media (max-width: 560px) {
+  /* four tabs: two rows of two */
+  .pg-tabs a:first-child:nth-last-child(4), .pg-tabs a:first-child:nth-last-child(4) ~ a { grid-column: span 3; }
+  .pg-tab-n { margin-left: 5px; }
+}
+/* My story (story.ts): what the family sees, and where the contribution stands, above the tabs; a panel's blocks as before */
+.story-page .st-panel > .panel { margin: 0 0 22px; }
+.story-page > .story-top { margin: 0 0 18px; }
+/* Suggest a change (account.ts): who it is about above the tabs, the form of the chosen kind beside or under them */
+.sg-form { gap: 0; }
+.sg-form > .sg-lead { margin: 0 0 18px; }
+.sg-form > .sg-panel { margin: 0 0 18px; }
+.sg-kind-h { margin-bottom: 0; }
+.sg-form > p { margin: 0; }
+/* My suggestions (account.ts): a panel's heading, then the suggestions as cards */
+.mine-panel > .h3 { margin: 0 0 14px; }
+.mine-panel .card-h h3 { font-size: 24px; }
+.mine-page .page-h + p { margin: 0 0 16px; }
+
+/* ---------- loading: one indicator for every box that waits for data (web/src/loading.ts) ----------
+   A small swaying acorn and a few plain words; for lists, quiet placeholders in the shape of what is coming.
+   It appears only after 150 ms (the script decides, or .ld-late by itself for a whole page) and is still under
+   reduced motion. */
+.ld { --ld-fill: color-mix(in srgb, var(--rule) 55%, var(--surface)); color: var(--muted); font: 15px/1.45 var(--ui); width: 100%; flex: 1 1 100%; grid-column: 1 / -1; font-style: normal; }
+/* a note: one short line, where a small part of a box is still coming */
+.ld-note .ld-say { justify-content: flex-start; padding: 6px 0; gap: 8px; }
+.ld-note .ld-words { font-size: 14.5px; }
+.ld-note .ld-acorn { width: 18px; height: 18px; }
+/* laid over a stage or a canvas that is still empty */
+.ld-over { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 1; }
+.ld-over .ld-say { background: color-mix(in srgb, var(--surface) 88%, transparent); border-radius: 999px; padding: 10px 18px; }
+.globe-wait .ld-panel { min-height: 0; padding: 0; }
+.globe-wait .ld-say { background: color-mix(in srgb, var(--surface) 88%, transparent); border-radius: 999px; padding: 10px 18px; }
+.ld-say { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 18px 8px; text-align: left; }
+.ld-words { font-style: italic; font-family: var(--body); font-size: 16px; color: var(--muted); min-height: 1.45em; }
+.ld-slow .ld-words { max-width: 46ch; }
+.ld-acorn { flex: none; transform-origin: 50% 8%; animation: ld-sway 2.4s ease-in-out infinite; }
+.ld-acorn .ld-stem { stroke: var(--oak); }
+.ld-acorn .ld-cap { fill: var(--oak); }
+.ld-acorn .ld-nut { fill: var(--acorn); }
+@keyframes ld-sway { 0%, 100% { transform: rotate(-14deg); } 50% { transform: rotate(14deg); } }
+/* a panel: the indicator in the middle of the box, at the box's own height */
+.ld-panel { display: grid; place-items: center; min-height: inherit; height: 100%; padding: 24px 0; }
+main > .ld-panel { min-height: 50vh; }
+/* a whole page that has nothing to draw yet: it shows itself after 150 ms */
+.ld-late { animation: ld-in .25s ease-out 150ms both; }
+@keyframes ld-in { from { opacity: 0; } }
+/* placeholders */
+.ld-skel { display: grid; gap: 10px; }
+.ld-skel i { display: block; font-style: normal; }
+.ld-bar { height: 12px; border-radius: 6px; background: var(--ld-fill); animation: ld-pulse 1.8s ease-in-out infinite; }
+.ld-thin { height: 9px; opacity: .8; }
+.ld-title { height: 26px; border-radius: 8px; }
+.ld-num { width: 22px; flex: none; height: 10px; margin-top: 3px; }
+.ld-gap { height: 6px; }
+.ld-dot { flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--ld-fill); animation: ld-pulse 1.8s ease-in-out infinite; }
+.ld-big { width: 96px; height: 96px; }
+.ld-col { display: grid; gap: 8px; flex: 1 1 auto; min-width: 0; align-content: center; }
+.ld-skel > :nth-child(3n+2) .ld-bar, .ld-skel > :nth-child(3n+2).ld-tile { animation-delay: .3s; }
+.ld-skel > :nth-child(3n) .ld-bar, .ld-skel > :nth-child(3n).ld-tile { animation-delay: .6s; }
+@keyframes ld-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .5; } }
+/* rows: like the People list */
+.ld-rows-skel { gap: 0; border-top: 1px solid var(--rule); }
+.ld-row { display: flex; align-items: center; gap: 14px; padding: 12px 4px; border-bottom: 1px solid var(--rule); min-height: 62px; }
+/* cards: stories, review queues */
+.ld-cards-skel { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.ld-card { display: grid; gap: 10px; align-content: start; min-height: 120px; padding: 18px; border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); }
+/* tiles: a photo grid */
+.ld-tiles-skel { display: flex; flex-wrap: wrap; gap: 6px; }
+.ld-tile { flex: 1 1 160px; height: var(--row, 190px); border-radius: 6px; background: var(--ld-fill); animation: ld-pulse 1.8s ease-in-out infinite; }
+/* lines: a list of sources */
+.ld-lines-skel { gap: 16px; max-width: 860px; }
+.ld-line { display: flex; gap: 10px; align-items: flex-start; }
+/* a profile: the header, the text and the family beside it */
+.ld-profile-skel { gap: 28px; }
+.ld-phead { display: flex; gap: 22px; align-items: center; padding-bottom: 22px; border-bottom: 1px solid var(--rule); }
+.ld-pbody { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, 300px); gap: 32px; }
+.ld-rail .ld-row { border: 0; padding: 4px 0; min-height: 0; }
+@media (max-width: 720px) {
+  .ld-row { padding: 12px 14px; border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); margin-bottom: 10px; min-height: 74px; }
+  .ld-row .ld-dot { width: 48px; height: 48px; }
+  .ld-rows-skel { border-top: 0; }
+  .ld-tile { height: var(--row, 112px); flex-basis: 100px; }
+  .ld-big { width: 72px; height: 72px; }
+  .ld-pbody { grid-template-columns: minmax(0, 1fr); }
+  .ld-say { padding: 14px 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ld-acorn, .ld-bar, .ld-dot, .ld-tile { animation: none; }
+  .ld-acorn { transform: rotate(-8deg); }
+  .ld-late { animation-duration: 1ms; }
+}
+
+/* ---------- setup: the research question (setup.ts researchStep) ---------- */
+/* five steps in the strip once "Research" is among them (two to a row on a phone, as before) */
+.setup-steps:has(> li:nth-child(5)) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.setup-research #su-r-what { display: grid; gap: 10px; max-width: 62ch; }
+.setup-research #su-r-what p { margin: 0; }
+/* two equal answers: the same size, the same weight, neither chosen beforehand */
+.setup-choice { margin-top: 14px; }
+.setup-choice .btn { flex: 1 1 0; min-width: 0; max-width: 240px; min-height: 44px; font-size: 15px; }
+.setup-one .page-h p { max-width: 62ch; }
+@media (max-width: 640px) {
+  .setup-steps:has(> li:nth-child(5)) { grid-template-columns: 1fr 1fr; }
+  .setup-choice .btn { max-width: none; }
+}

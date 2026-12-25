@@ -468,7 +468,7 @@ export interface SessionUser {
    * admin, the admin area).
    */
   settled?: boolean;
-  /** Where the first-sign-in setup stands: confirm-identity, details, picture, life or done. */
+  /** Where the first-sign-in setup stands: confirm-identity, details, research, picture, life or done (`research` while that question is owed). */
   setup?: string;
   /** Always false for bearer-token callers: tokens never carry admin rights. */
   isAdmin: boolean;

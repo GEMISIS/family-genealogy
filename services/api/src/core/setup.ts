@@ -2,8 +2,16 @@
  * The first-sign-in setup, and "Is this you?".
  *
  * Every account goes through a short setup the first time it signs in: confirm-identity → details →
- * picture → life → done (`fh.account.setup_state`; a skipped step is recorded as skipped, not done,
- * and the setup can be left and picked up again). Until identity is settled the account gets no
+ * research → picture → life → done (`fh.account.setup_state`; a skipped step is recorded as skipped, not
+ * done, and the setup can be left and picked up again).
+ *
+ * `research` ("May relatives research your branch of the family?") is not a stored state: it is the one
+ * question that affects other people's work, so it is derived from the consent itself (`researchOwed` in
+ * core/profile.ts). It is current while a settled member is past "Your details" (stored `picture`, `life`
+ * or `done`), has consent off and has never decided about it (`research_consent_at` is null). "Yes" switches
+ * consent on through the account page's own path (`saveAccount` in routes/me.ts); "Not now" leaves it off
+ * and records the time of the answer in `research_consent_at`, so it is asked once. A member who settled
+ * the setup before the question existed is asked it once, alone; nothing else of the setup comes back. Until identity is settled the account gets no
  * family data: the router lets it reach its own account and these routes, nothing else.
  *
  * Settling identity:
@@ -46,7 +54,7 @@ import type { KV } from '../ports';
 import type { AdminService } from './admin';
 import { writeAudit } from './audit';
 import type { ProfileService, SetupState } from './profile';
-import { SETUP_STATES, identitySettled, iso } from './profile';
+import { SETUP_STATES, identitySettled, iso, researchOwed } from './profile';
 import { allowToday } from './rate';
 import type { Snapshot, TreeService } from './snapshot';
 import { fold, squash } from './tree';
@@ -110,10 +118,13 @@ export interface IdentityRequestView {
   kind: 'claim' | 'request';
 }
 
+/** A step as the API reports it: the stored states, and `research`, which is derived from the consent. */
+export type SetupStep = SetupState | 'research';
+
 export interface SetupStatus {
-  state: SetupState;
+  state: SetupStep;
   /** Steps in order, each `todo`, `current`, `done` or `skipped`. */
-  steps: { id: SetupState; status: 'todo' | 'current' | 'done' | 'skipped' }[];
+  steps: { id: SetupStep; status: 'todo' | 'current' | 'done' | 'skipped' }[];
   /** Whether the account may see the family record yet. */
   settled: boolean;
   /**
@@ -156,6 +167,8 @@ export interface SetupService {
   requestPerson(user: SessionUser, body: unknown): Promise<SetupStatus>;
   /** Moves past a step after identity: `{step, action: "done" | "skip"}`. */
   step(user: SessionUser, body: unknown): Promise<SetupStatus>;
+  /** "Not now" to the research question: consent stays off and the answer's time is kept, so it is not asked again. ("Yes" is `saveAccount`.) */
+  declineResearch(user: SessionUser): Promise<SetupStatus>;
   // administrators
   identityQueue(): Promise<{ selfConfirmed: Record<string, unknown>[]; requests: Record<string, unknown>[] }>;
   decideRequest(admin: SessionUser, id: string, body: unknown): Promise<Record<string, unknown>>;
@@ -317,7 +330,11 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     const state: SetupState = settled ? (profile.setupState === 'confirm-identity' ? 'details' : (profile.setupState ?? 'details')) : 'confirm-identity';
     const skipped = new Set(profile.setupSkipped ?? []);
     const at = SETUP_STATES.indexOf(state);
-    const steps = SETUP_STATES.filter((s) => s !== 'done').map((id, i) => ({ id, status: skipped.has(id) ? ('skipped' as const) : i < at ? ('done' as const) : i === at ? ('current' as const) : ('todo' as const) }));
+    const owed = settled && researchOwed(profile);
+    const steps: SetupStatus['steps'] = SETUP_STATES.filter((s) => s !== 'done').map((id, i) => ({ id, status: skipped.has(id) ? ('skipped' as const) : i < at ? ('done' as const) : i === at && !owed ? ('current' as const) : ('todo' as const) }));
+    // after "Your details": done once answered (either way) or consent is on; current while owed
+    const answered = profile.researchConsent === true || !!profile.researchConsentAt;
+    steps.splice(SETUP_STATES.indexOf('details') + 1, 0, { id: 'research', status: owed ? 'current' : answered ? 'done' : 'todo' });
     const identity: SetupStatus['identity'] = { mode: 'settled' };
     if (!settled) {
       const requests = await db.query<Row>("SELECT id, status, note, details, created_at, decided_at FROM fh.identity_request WHERE account_id = $1 ORDER BY (status = 'pending') DESC, created_at DESC, id DESC LIMIT 1", [user.sub]);
@@ -338,7 +355,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         if (await joinedByGroup(db, user.sub)) identity.approvalFirst = true;
       }
     }
-    return { state, steps, settled, identity, selfContributions: deps.mode };
+    return { state: owed ? 'research' : state, steps, settled, identity, selfContributions: deps.mode };
   }
 
   const done = async (user: SessionUser): Promise<SetupStatus> => {
@@ -508,6 +525,17 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       const current = SETUP_STATES.indexOf(profile.setupState === 'confirm-identity' ? 'details' : (profile.setupState ?? 'details'));
       const next = SETUP_STATES[Math.max(current, SETUP_STATES.indexOf(step) + 1)];
       await db.execute('UPDATE fh.account SET setup_state = $2, setup_skipped = $3, updated_at = $4 WHERE id = $1', [user.sub, next, [...skipped], nowIso()]);
+      return done(user);
+    },
+
+    async declineResearch(user) {
+      const profile = await profiles.get(user.sub, { fresh: true });
+      if (!identitySettled(profile)) return refuse(409, 'identity_required', 'Settle who you are first.');
+      // only an unanswered question is answered: consent that is on stays on (switching it off is the account page's job)
+      if (profile.researchConsent !== true && !profile.researchConsentAt) {
+        await db.execute('UPDATE fh.account SET research_consent_at = $2, updated_at = $2 WHERE id = $1 AND research_consent = false AND research_consent_at IS NULL', [user.sub, nowIso()]);
+        deps.log?.('research_question', { answer: 'not-now' });
+      }
       return done(user);
     },
 

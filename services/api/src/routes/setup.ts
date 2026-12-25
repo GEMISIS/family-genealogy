@@ -9,11 +9,12 @@
  */
 import { SetupError } from '../core/setup';
 import { StoryError } from '../core/story';
-import { linkStatusOf } from '../core/profile';
+import { identitySettled, linkStatusOf } from '../core/profile';
 import { writeAudit } from '../core/audit';
 import { isId, isSub } from '../core/validate';
 import type { HttpRes } from '../http';
 import { error, json, readJsonBody } from '../http';
+import { saveAccount } from './me';
 import type { Route } from './types';
 import { adminOnly, signedIn } from './types';
 
@@ -41,6 +42,20 @@ export const setupRoutes: Route[] = [
   signedIn('POST', '/api/setup/identity/request', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.requestPerson(user, readJsonBody(req))))),
   // the steps after identity: {step: "details" | "picture" | "life", action: "done" | "skip"}
   signedIn('POST', '/api/setup/step', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.step(user, readJsonBody(req))))),
+  // "May relatives research your branch of the family?": {consent: true} switches research consent on through
+  // the account page's own path (saveAccount); {consent: false} ("Not now") leaves it off and keeps when it was answered
+  signedIn('POST', '/api/setup/research', ({ req, user, deps }) =>
+    answering(async () => {
+      const consent = readJsonBody(req).consent;
+      if (typeof consent !== 'boolean') return error(400, 'invalid_input', 'Answer with {consent: true} or {consent: false}.');
+      if (!consent) return json(200, await deps.setup.declineResearch(user));
+      if (!identitySettled(await deps.profiles.get(user.sub, { fresh: true }))) return error(409, 'identity_required', 'Settle who you are first.');
+      const saved = await saveAccount(deps, user, {}, true);
+      if (!saved.ok) return saved.res;
+      deps.forgetUser(user.sub);
+      return json(200, await deps.setup.status(user));
+    }),
+  ),
 
   // --- the member's own story (in the setup and later from the account page) ---------------------------
   signedIn('GET', '/api/me/story', ({ user, deps }) => answering(async () => json(200, await deps.story.get(user)))),
