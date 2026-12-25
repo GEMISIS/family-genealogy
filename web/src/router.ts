@@ -161,7 +161,8 @@ function route(): void {
   else if (hsh === 'help-new') { if (st.api) v.helpNew(n); else v.help(n); nav = 'help'; }
   else if ((m = hsh.match(/^help-(.+)$/))) { v.helpAction(m[1], n); nav = 'help'; }
   else if (hsh === 'sources') { v.sources(); nav = 'sources'; }
-  else if (hsh === 'research') { v.research(); nav = 'research'; }
+  /* Open questions is put away for now (its page is long and raw); an old link goes to the page beside it */
+  else if (hsh === 'research') { location.replace('#walls'); return; }
   else if (hsh === 'walls') { v.walls(n); nav = 'walls'; }
   else if ((m = hsh.match(/^wall-(.+)$/))) { v.wall(m[1], n); nav = 'walls'; }
   else if (st.api && isPublic(hsh)) { v[hsh](n); nav = ''; }

@@ -47,10 +47,9 @@ function tried(w: WallBrief): string { return w.searched ? plural(w.searched, 's
 /* how a record can be reached, in words (the file's own word when it is not one of ours) */
 function access(a: string | undefined): string | undefined { return (a && ACCESS[a]) || a; }
 
-/* Open questions and this view are one section of the site: the same two tabs head both pages */
-v.unknownTabs = (cur) => {
-  return '<nav class="seg tabs" aria-label="What is still unknown">' + [['research', 'Open questions, branch by branch'], ['walls', 'Where the trail stops']].map((t) => '<a href="#' + t[0] + '"' + (t[0] === cur ? ' aria-current="page"' : '') + '>' + t[1] + '</a>').join('') + '</nav>';
-};
+/* Open questions and this view were two tabs of one section. Open questions is put away for now, so there is
+   nothing to switch between and no tab bar; `cur` stays so that both pages keep calling this as they did. */
+v.unknownTabs = (_cur) => '';
 
 /* ---------- on a profile: "The trail stops here" ---------- */
 v.wallBlock = (w, actions) => {
