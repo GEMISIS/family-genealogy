@@ -2545,7 +2545,7 @@ main > .ld-panel { min-height: 50vh; }
 /* a list's words stand where its count will be, at the same height, so the rows do not move when it lands */
 .ld-rows > .ld-say, .ld-lines > .ld-say, .ld-cards > .ld-say { padding: 6px 8px; }
 /* the counts above the lists that are filled in with the answer keep their line meanwhile */
-#jr-count, #ap-n, #as-n { min-height: 1.5em; }
+#ap-n, #as-n { min-height: 1.5em; }
 @media (max-width: 720px) {
   .ld-row { padding: 12px 14px; border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); margin-bottom: 10px; min-height: 74px; }
   .ld-row .ld-dot { width: 48px; height: 48px; }

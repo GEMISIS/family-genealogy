@@ -3,6 +3,8 @@
 import { A, FH, st, u } from './core.ts';
 import { store } from './store.ts';
 import { knownYears } from './year.ts';
+import { LONG_WORDS, announce, indicatorHtml, wait as waitIn, whileLoading as whileIn } from './loading.ts';
+import type { WaitOptions, WaitShape } from './loading.ts';
 import type { Born, Branch, LightPerson, Media, Meta, PersonLine, Story, StoreError, User } from './types.ts';
 
 /** A constructor of one kind of element (`HTMLInputElement`, `HTMLButtonElement`, …). */
@@ -130,7 +132,21 @@ declare module './core.ts' {
     esc(s: unknown): string;
     h(html: string): DocumentFragment;
     show(html: string): void;
-    loading(text?: string): void;
+    /** The whole page waits (nothing of it can be drawn yet): the indicator alone, appearing after 150 ms. Prefer
+        `whileLoading` on the one box that waits, so the page's frame stays put. */
+    loading(text?: string, shape?: WaitShape): void;
+    /** Shows the loading indicator in `box` if the wait lasts more than 150 ms (loading.ts has the rules). → stop:
+        call it when the data is here or failed; it resolves when the box may be drawn. */
+    wait(box: HTMLElement, words: string, o?: WaitOptions): () => Promise<void>;
+    /** The answer of `p`, handed on once the indicator in `box` is gone:
+        `u.whileLoading(box, 'Finding the people…', store.search(…), { shape: 'rows', count: 8 }).then(draw, fail)` */
+    whileLoading<T>(box: HTMLElement, words: string, p: Promise<T>, o?: WaitOptions): Promise<T>;
+    /** A page whose body is all data (a list page): its heading is drawn at once, and the indicator waits under it.
+        → the answer, as `whileLoading` hands it on; the page then draws itself whole (with the same heading). */
+    /** The indicator as HTML, for a box whose own code takes it away when it is ready (a globe's "Drawing the
+        globe…"): it shows itself after 150 ms. Not a live region: the box's own words say what it is. */
+    waitHtml(words: string, shape?: WaitShape): string;
+    pageWhile<T>(title: string, words: string, p: Promise<T>, o?: WaitOptions & { narrow?: boolean }): Promise<T>;
     problem(title: string, e?: { message?: string } | null, retry?: (() => void) | null): void;
     /** only http(s) links from contributed text become live links ('' otherwise) */
     safeUrl(s: unknown): string;
@@ -230,7 +246,24 @@ u.esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '
 const esc = u.esc;
 u.h = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content; };
 u.show = (html) => { main.innerHTML = ''; main.appendChild(u.h(html)); };
-u.loading = (text) => { u.show('<p class="loading" role="status">' + esc(text || 'Opening the family record…') + '</p>'); };
+u.loading = (text, shape) => {
+  u.show(indicatorHtml(text || 'Opening the family record…', shape || 'panel', undefined, true, esc));
+  const ind = main.querySelector<HTMLElement>('[data-ld]');
+  if (!ind) return;
+  announce(ind);
+  main.setAttribute('aria-busy', 'true');
+  /* the page replaces it when it is drawn; until then, after a long wait, the honest words */
+  const gone = new MutationObserver(() => { if (ind.isConnected) return; gone.disconnect(); clearTimeout(slow); if (!main.querySelector(':scope > [data-ld]')) main.removeAttribute('aria-busy'); });
+  gone.observe(main, { childList: true });
+  const slow = setTimeout(() => { if (!ind.isConnected) return; const w = ind.querySelector<HTMLElement>('.ld-words'); if (w) { w.removeAttribute('data-words'); w.textContent = LONG_WORDS; } ind.classList.add('ld-slow'); }, 8000);
+};
+u.wait = waitIn;
+u.whileLoading = whileIn;
+u.waitHtml = (words, shape) => indicatorHtml(words, shape || 'panel', undefined, true, esc, false, true);
+u.pageWhile = (title, words, p, o) => {
+  u.show('<div class="wrap' + (o && o.narrow ? ' narrow' : '') + '"><div class="page-h"><h1>' + esc(title) + '</h1></div><div id="page-wait"></div></div>');
+  return whileIn(u.el('page-wait'), words, p, o);
+};
 u.problem = (title, e, retry) => {
   u.show('<div class="wrap"><div class="page-h"><h1>' + esc(title) + '</h1><p>' + esc((e && e.message) || 'Something went wrong.') + '</p></div>' +
     (retry ? '<p><button class="btn" type="button" id="retry">Try again</button></p>' : '<p><a class="btn quiet" href="#home">Back to Home</a></p>') + '</div>');

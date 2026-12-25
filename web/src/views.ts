@@ -309,8 +309,10 @@ function mountHomeTree(p: LightPerson, own: boolean, seq: number): void {
   };
   /* the display names of places come with the births table: without them, the codes' own names stand */
   const names = placeNames().then((x) => x, (): PlaceNames => ({}));
-  if (tree3dLib) { const lib = tree3dLib; names.then((nm) => { go(lib, nm); }); }
-  else Promise.all([import('./tree3d.ts'), names]).then(([m, nm]) => { tree3dLib = m; go(m, nm); }, () => { reloadIfUpdated(); const l = u.$('t3-list'); if (l) l.innerHTML = '<p class="note">The tree could not be drawn here. <a href="#tree">Open the full tree</a>.</p>'; });
+  /* the stage shows the loading indicator over its empty canvas until the tree is grown */
+  const stop = u.wait(stage, 'Growing the tree…', { over: true });
+  if (tree3dLib) { const lib = tree3dLib; names.then((nm) => stop().then(() => { go(lib, nm); })); }
+  else Promise.all([import('./tree3d.ts'), names]).then(([m, nm]) => stop().then(() => { tree3dLib = m; go(m, nm); }), () => stop().then(() => { reloadIfUpdated(); const l = u.$('t3-list'); if (l) l.innerHTML = '<p class="note">The tree could not be drawn here. <a href="#tree">Open the full tree</a>.</p>'; }));
 }
 /* ---------- person (full record loaded on demand) ---------- */
 function facts(p: Person): string {
@@ -375,9 +377,10 @@ u.main.addEventListener('click', (e) => {
 function isScope(x: unknown): x is ResearchScope { return typeof x === 'object' && x !== null && 'open' in x && typeof x.open === 'boolean'; }
 v.person = (id, seq) => {
   const lp = P(id);
-  u.loading(lp ? 'Opening the record for ' + lp.name + '…' : 'Opening the record…');
+  /* the profile's own shape (portrait, name, text, family) waits in the page until the record is here */
+  const words = lp ? 'Opening the record for ' + lp.name + '…' : 'Opening the record…';
   /* the names, rival values and other ties come with the answer in api mode (records.ts shows them) */
-  store.person(id).then((r) => { if (A.current(seq)) renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null); },
+  u.whileLoading(u.main, words, store.person(id), { shape: 'profile' }).then((r) => { if (A.current(seq)) renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null); },
     (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'Not in the record' : 'This profile could not be opened', e, e.status === 404 ? null : () => { A.route(); }); });
 };
 /* api mode: is this person's branch open for suggestions? (direct line, or a relative consented) */
@@ -458,7 +461,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     (p.wall ? '<div class="wallbox"><b>Where the paper runs out</b><span>' + p.wall + '</span></div>' : '') +
     (wall && v.wallBlock ? v.wallBlock(wall, actions) : actions.length && v.actionsBlock ? v.actionsBlock(actions) : '') +
     (service.length && v.serviceBlock ? v.serviceBlock(service, cites) : '') +
-    (withLinks ? '<section class="life" id="p-life"><h2 class="h3">A life over time</h2><p class="note" role="status">Reading the years…</p></section>' : (timeline ? '<section>' + timeline + '</section>' : '') + journeys) +
+    (withLinks ? '<section class="life" id="p-life"><h2 class="h3">A life over time</h2><div class="life-years"></div></section>' : (timeline ? '<section>' + timeline + '</section>' : '') + journeys) +
     /* other names, records that disagree, ties to other people, the people a household enslaved (records.ts) */
     (records ? '<div class="p-records" id="p-records"></div>' : '') +
     /* the person's pictures: drawn by the photos module (`v.personPictures`) */
@@ -506,7 +509,7 @@ v.people = () => {
     '<div class="pf-f"><label for="pf-o">Order</label><select id="pf-o">' + orders.map((x) => '<option value="' + x[0] + '"' + (f.order === x[0] ? ' selected' : '') + '>' + x[1] + '</option>').join('') + '</select></div>' +
     '<label class="ck" for="pf-p"><input type="checkbox" id="pf-p"' + (f.ph ? ' checked' : '') + '> Only people with a picture</label></div></details></div>' +
     '<p class="place-filter" id="pf-place"' + (f.country || f.a ? '' : ' hidden') + '>' + (f.country ? 'Born in <b id="pf-place-l">' + esc(f.placeLabel || [f.region, f.country].filter(Boolean).join(', ')) + '</b>' + (f.a ? ', direct ancestors only' : '') : 'Direct ancestors only') + ' <button type="button" class="btn quiet small" id="pf-place-x">' + (f.country ? 'Show people born anywhere' : 'Show everyone') + '</button></p>' +
-    '<div class="pager" id="pf-pager-top"></div><div class="pcards" id="pf-rows" aria-live="polite" aria-busy="true"></div><div class="pager" id="pf-pager"></div></div>');
+    '<div id="pf-list"><div class="pager" id="pf-pager-top"></div><div class="pcards" id="pf-rows" aria-live="polite"></div><div class="pager" id="pf-pager"></div></div></div>');
   A.bindStartSwitcher(main());
   const $ = u.el, search = $('pf-q', HTMLInputElement);
   let seq = 0;
@@ -524,16 +527,17 @@ v.people = () => {
       '<span class="pcard-r">' + esc(u.relOf(p)) + '</span><span class="pcard-p">' + esc(place) + '</span><span class="pcard-s">' + pill(p) + '</span></a>';
   }
   function draw(): void {
-    const n = ++seq; $('pf-rows').setAttribute('aria-busy', 'true');
-    store.search({ q: f.q, group: f.group, status: f.status, side: f.side, order: f.order, ancestorsOnly: f.a, photo: f.ph, within: f.scope && from ? from.id : null, relation: f.scope || 'both', country: f.country, region: f.region, limit: PAGE, offset: f.page * PAGE }).then((r) => {
+    const n = ++seq;
+    /* the count, the rows and the pager wait together: the search box and the filters above them stay as they are */
+    u.whileLoading($('pf-list'), f.q || narrowedNow() ? 'Looking through the record…' : 'Finding the people…', store.search({ q: f.q, group: f.group, status: f.status, side: f.side, order: f.order, ancestorsOnly: f.a, photo: f.ph, within: f.scope && from ? from.id : null, relation: f.scope || 'both', country: f.country, region: f.region, limit: PAGE, offset: f.page * PAGE }), { shape: 'rows', count: 10 }).then((r) => {
       const rows = u.$('pf-rows');
       if (n !== seq || !rows) return;
       if (!r.people.length && r.total && f.page > 0) { f.page = 0; draw(); return; }
       pager(r.total);
       rows.innerHTML = r.people.map(card).join('');
-      rows.setAttribute('aria-busy', 'false');
-    }, (e: StoreError) => { const rows = u.$('pf-rows'); if (n === seq && rows) { rows.innerHTML = '<p class="note">' + esc(e.message) + '</p>'; rows.setAttribute('aria-busy', 'false'); } });
+    }, (e: StoreError) => { const rows = u.$('pf-rows'); if (n === seq && rows) rows.innerHTML = '<p class="note">' + esc(e.message) + '</p>'; });
   }
+  function narrowedNow(): boolean { return !!(f.group || f.side || f.status || f.ph || f.scope || f.country || f.a); }
   const typed = u.debounce(() => { f.q = search.value.trim(); f.page = 0; draw(); }, 250);
   search.addEventListener('input', typed);
   const again = (): void => { f.page = 0; draw(); };
@@ -554,12 +558,14 @@ const KIND_LABEL: Record<string, string> = { vital: 'Birth, marriage and death r
 v.KIND_LABEL = KIND_LABEL;
 v.sources = () => {
   show('<div class="wrap"><div class="page-h"><h1>Sources</h1><p>' + esc(st.meta.sources || '') + ' sources stand behind this record. “Read in full” means the page was opened and the claim checked against it; other marks say how far the check went.</p></div>' +
-    '<div class="filters"><label class="sr" for="sf-q">Search sources</label><input id="sf-q" type="search" placeholder="Search titles and notes"><label class="sr" for="sf-k">Kind</label><select id="sf-k"><option value="">All kinds</option>' + Object.keys(KIND_LABEL).map((k) => '<option value="' + k + '">' + esc(KIND_LABEL[k]) + '</option>').join('') + '</select><label class="ck" for="sf-o"><input type="checkbox" id="sf-o"> Read in full only</label></div><p class="note copy-sum" id="sf-copies" hidden></p><p class="note" id="sf-n" aria-live="polite"></p><ol class="srclist" id="sf-list" style="margin-top:14px;max-width:860px"></ol><p id="sf-more"></p></div>');
+    '<div class="filters"><label class="sr" for="sf-q">Search sources</label><input id="sf-q" type="search" placeholder="Search titles and notes"><label class="sr" for="sf-k">Kind</label><select id="sf-k"><option value="">All kinds</option>' + Object.keys(KIND_LABEL).map((k) => '<option value="' + k + '">' + esc(KIND_LABEL[k]) + '</option>').join('') + '</select><label class="ck" for="sf-o"><input type="checkbox" id="sf-o"> Read in full only</label></div><div id="sf-res"><p class="note copy-sum" id="sf-copies" hidden></p><p class="note" id="sf-n" aria-live="polite"></p><ol class="srclist" id="sf-list" style="margin-top:14px;max-width:860px"></ol><p id="sf-more"></p></div></div>');
   const $ = u.el, search = $('sf-q', HTMLInputElement), kind = $('sf-k', HTMLSelectElement), opened = $('sf-o', HTMLInputElement);
   let seq = 0, offset = 0;
   function draw(more?: boolean): void {
     const n = ++seq; if (!more) offset = 0;
-    store.sources({ q: search.value.trim(), kind: kind.value, opened: opened.checked, limit: PAGE, offset }).then((r) => {
+    /* the first hundred: the counts and the list wait together; the next hundred wait under the list */
+    const asked = store.sources({ q: search.value.trim(), kind: kind.value, opened: opened.checked, limit: PAGE, offset });
+    (more ? u.whileLoading($('sf-more'), 'Fetching the next sources…', asked) : u.whileLoading($('sf-res'), 'Gathering the sources…', asked, { shape: 'lines', count: 8 })).then((r) => {
       const list = u.$('sf-list');
       if (n !== seq || !list) return;
       /* the list names the people who cite a source; the family links, journeys and other records cited to it come

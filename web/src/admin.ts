@@ -262,6 +262,7 @@ function noticeText(n: AdminNotice, accounts: Map<string, AdminAccount> | null):
   return 'Something needs a look on the account of ' + name + ' (' + esc(n.type) + ').';
 }
 function drawNotices(seq: number, said?: string): void {
+  /* no indicator of its own: there are usually no notices, and a line that came and went would move the queue under it */
   Promise.all([adminApi.notices(), accountsBySub().then((m) => m, () => null)]).then((r) => {
     const box = u.$('adm-notices');
     if (!A.current(seq) || !box) return;
@@ -288,7 +289,7 @@ function drawNotices(seq: number, said?: string): void {
 const QUEUES: readonly (readonly [SuggestionStatus, string])[] = [['pending', 'Waiting'], ['approved', 'Approved'], ['rejected', 'Rejected']];
 v.admin = (seq) => {
   const status = st.adminStatus || 'pending';
-  u.show('<div class="wrap">' + A.adminTabs('admin') + '<div id="adm-notices"></div><div class="filters"><div class="seg" role="group" aria-label="Which suggestions">' + QUEUES.map((s) => { return '<button type="button" data-st="' + s[0] + '" aria-pressed="' + (s[0] === status) + '">' + s[1] + '</button>'; }).join('') + '</div></div><div id="q-flash"></div><div id="q-props"></div><div id="q-list"><p class="loading" role="status">Loading suggestions…</p></div></div>');
+  u.show('<div class="wrap">' + A.adminTabs('admin') + '<div id="adm-notices"></div><div class="filters"><div class="seg" role="group" aria-label="Which suggestions">' + QUEUES.map((s) => { return '<button type="button" data-st="' + s[0] + '" aria-pressed="' + (s[0] === status) + '">' + s[1] + '</button>'; }).join('') + '</div></div><div id="q-flash"></div><div id="q-props"></div><div id="q-list"></div></div>');
   buttons(u.main, '[data-st]').forEach((b) => { b.addEventListener('click', () => { const q = QUEUES.find((x) => x[0] === b.dataset.st); if (q) st.adminStatus = q[0]; v.admin(seq); }); });
   drawNotices(seq);
   drawQueue(seq);
@@ -305,7 +306,7 @@ function drawQueue(seq: number, said?: string): void {
     box.innerHTML = list.length ? '<h2 class="h3">Proposed help-wanted actions (' + list.length + ')</h2>' : '';
     list.forEach((p) => { box.appendChild(proposalCard(p, pstatus, seq)); });
   }, () => { });
-  store.admin.suggestions(status).then((list) => {
+  u.whileLoading(u.el('q-list'), 'Fetching the suggestions…', store.admin.suggestions(status), { shape: 'cards', count: 3 }).then((list) => {
     if (!A.current(seq)) return;
     list = list.slice().sort((a, b) => { return String(status === 'pending' ? a.created || '' : b.decidedAt || b.created || '').localeCompare(String(status === 'pending' ? b.created || '' : a.decidedAt || a.created || '')); });
     const box = u.el('q-list');
@@ -638,14 +639,14 @@ v.adminContributions = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-contributions') +
     '<p class="note adm-lede">What members add about themselves (where they have lived, events of their own life, their pictures) arrives here as one contribution for each member. Decide <b>everything in it at once</b>, or approve or decline <b>one entry or picture at a time</b>: what you have not decided goes on waiting. Apart from that, any entry can be hidden from members (and shown again) or removed for good, before or after it is decided.</p>' +
     '<div class="filters"><div class="seg" role="group" aria-label="Which contributions">' + CONTRIBS.map((s) => '<button type="button" data-ct="' + s[0] + '" aria-pressed="' + (s[0] === status) + '">' + s[1] + '</button>').join('') + '</div></div>' +
-    '<div id="ct-flash"></div><div id="ct-list"><p class="loading" role="status">Loading contributions…</p></div></div>');
+    '<div id="ct-flash"></div><div id="ct-list"></div></div>');
   buttons(u.main, '[data-ct]').forEach((b) => { b.addEventListener('click', () => { const q = CONTRIBS.find((x) => x[0] === b.dataset.ct); if (q) st.adminContrib = q[0]; v.adminContributions(seq); }); });
   drawContributions(seq);
   u.title('Admin · contributions');
 };
 function drawContributions(seq: number, said?: string): void {
   const status = st.adminContrib || 'pending';
-  adminApi.contributions(status).then((r) => {
+  u.whileLoading(u.el('ct-list'), 'Fetching the contributions…', adminApi.contributions(status), { shape: 'cards', count: 3 }).then((r) => {
     if (!A.current(seq)) return;
     const box = u.el('ct-list'), list = r.slice();
     /* waiting: oldest first, as the API lists them; decided: the latest decision first */
@@ -787,7 +788,7 @@ v.adminInvites = (seq) => {
     '<div class="two">' + field({ id: 'inv-days', label: 'Expires after (days)', type: 'number', value: String(INVITE_DAYS), required: true, hint: 'The invite stops working after this many days: a whole number from 1 to ' + INVITE_MAX_DAYS + '.', attrs: ' min="1" max="' + INVITE_MAX_DAYS + '" step="1" inputmode="numeric"' }) +
     '<div id="inv-note-part">' + field({ id: 'inv-label', label: 'Note for yourself', optional: true, hint: 'For example how you sent it.', attrs: ' maxlength="80"' }) + '</div></div>' +
     '<button class="btn" type="submit" id="inv-go">Create the invite</button></form><div id="inv-new"></div></section>' +
-    '<section class="panel"><h2 class="h3">Invites</h2><div id="inv-flash"></div><div id="inv-list"><p class="note" role="status">Loading…</p></div></section></div>');
+    '<section class="panel"><h2 class="h3">Invites</h2><div id="inv-flash"></div><div id="inv-list"></div></section></div>');
   const form = u.el('f-inv', HTMLFormElement);
   const who2 = personPicker(u.el('inv-who-box'), { id: 'inv-who', label: 'Who is the invite for?', hint: 'Find the relative in the tree: someone living, who is not a child.' });
   let kind: InviteKind = 'person';
@@ -857,7 +858,7 @@ function joinedList(i: Invite): string {
   }).join('') + '</ul>';
 }
 function drawInvites(seq: number, said?: string): void {
-  Promise.all([store.admin.invites(), accountsBySub().then((m) => m, () => null)]).then((r) => {
+  u.whileLoading(u.el('inv-list'), 'Fetching the invites…', Promise.all([store.admin.invites(), accountsBySub().then((m) => m, () => null)]), { shape: 'rows', count: 4 }).then((r) => {
     if (!A.current(seq)) return;
     const box = u.el('inv-list'), list = r[0], accounts = r[1];
     /* for each invite: whether it has been used (by whom, when) or how many have joined, and the day it stops or stopped working */

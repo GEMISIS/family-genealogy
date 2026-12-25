@@ -221,7 +221,7 @@ function adminPeople(seq: number): void {
   u.show('<div class="wrap">' + head('admin-people') + carriedFor('admin-people') +
     '<section class="panel" aria-labelledby="ap-h"><h2 id="ap-h" class="h3">Find a person</h2><p class="note">Open someone to edit their names and fields, their parents, children and partners, to hide or remove them, or to merge two rows that are one person.</p>' +
     '<div class="filters"><label class="sr" for="ap-q">Name</label><input id="ap-q" type="search" placeholder="Type a name" autocomplete="off" spellcheck="false"></div>' +
-    '<p class="note" id="ap-n" aria-live="polite"></p><div id="ap-list"><p class="note">Loading…</p></div><div id="ap-hidden"></div></section>' +
+    '<p class="note" id="ap-n" aria-live="polite"></p><div id="ap-list"></div><div id="ap-hidden"></div></section>' +
     '<section class="panel" aria-labelledby="ac-h"><h2 id="ac-h" class="h3">Add a person</h2><p class="note">For someone the record does not have yet. Look for them above first: two rows for one person have to be merged afterwards. Parents, children and partners are added on the new person’s page.</p>' +
     '<form id="f-ac" class="form" novalidate>' + u.formTop() +
     '<div class="two">' + field({ id: 'ac-name', label: 'Name', required: true, hint: 'As it should read everywhere: given names, then surname.', attrs: ' maxlength="200"' }) + field({ id: 'ac-sex', label: 'Sex', options: SEX }) + '</div>' +
@@ -234,7 +234,7 @@ function adminPeople(seq: number): void {
   const q = u.el('ap-q', HTMLInputElement), box = u.el('ap-list'), count = u.el('ap-n');
   function find(): void {
     const mine = ++n, text = q.value.trim();
-    recordApi.people(text, limit).then((r) => {
+    u.whileLoading(box, 'Finding the people…', recordApi.people(text, limit), { shape: 'rows', count: 6 }).then((r) => {
       if (!A.current(seq) || mine !== n) return;
       count.textContent = r.total ? (r.people.length < r.total ? 'Showing ' + r.people.length + ' of ' + r.total : plural(r.total, 'person', 'people')) + (text ? ' matching “' + text + '”' : ', by name') + '.' : '';
       box.innerHTML = r.people.length ? '<table class="tbl"><caption class="sr">People</caption><thead><tr><th scope="col">Name</th><th scope="col">Years</th><th scope="col">Relation</th><th scope="col">Marked</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' +
@@ -305,24 +305,27 @@ function relatedIds(rec: AdminPersonRecord): string[] {
 }
 
 function adminPerson(seq: number, id: string, after?: After): void {
-  if (!after) u.loading('Opening the record…');
   closeSlot();
+  /* the admin tabs at once; the record waits under them (after a save the page stays as it is until it is drawn again) */
+  let box: HTMLElement | null = null;
+  if (!after) { u.show('<div class="wrap">' + head('admin-people') + '<div id="ar-wait"></div></div>'); box = u.el('ar-wait'); }
+  const stop = box ? u.wait(box, 'Opening the record…', { shape: 'lines', count: 6 }) : (): Promise<void> => Promise.resolve();
   Promise.all([recordApi.person(id), recordApi.hidden().then((h): HiddenMarks | null => h, (): HiddenMarks | null => null)]).then(([rec, hidden]) => {
     const strangers = relatedIds(rec).filter((x) => !st.P[x]), numbers = Array.from(new Set(rec.linkCitations.map((c) => c.source)));
     return Promise.all([
       Promise.all(strangers.map((x) => recordApi.person(x).then((r): [string, string] => [x, r.person.name], (): [string, string] => [x, x]))),
       Promise.all(numbers.map((n) => sourceByNumber(n).then(null, () => null))),
-    ]).then(([named]) => {
+    ]).then(([named]) => stop().then(() => {
       if (!A.current(seq)) return;
       const names: Record<string, string> = {};
       named.forEach((x) => { names[x[0]] = x[1]; });
       drawPerson({ seq, id, rec, hidden, names }, after);
-    });
-  }).catch((e: StoreError) => {
+    }));
+  }).catch((e: StoreError) => stop().then(() => {
     if (!A.current(seq)) return;
     if (e.status === 404) u.show('<div class="wrap">' + head('admin-people') + '<section class="panel"><h2 class="h3">No such person</h2><p>Nobody in the record has the id “' + esc(id) + '”. They may have been merged into another row, or removed.</p><p><a class="btn quiet" href="#admin-people">Back to People</a></p></section></div>');
     else u.problem('This record could not be opened', e, () => { adminPerson(seq, id); });
-  });
+  }));
 }
 /* after a write: the index and the record are read again and the page is drawn from them */
 function again(ctx: Ctx, after: After): void { refresh().then(() => { if (A.current(ctx.seq)) adminPerson(ctx.seq, ctx.id, after); }); }
@@ -920,7 +923,7 @@ function adminSources(seq: number, uploadId: string | null): void {
   const q = u.el('as-q', HTMLInputElement), box = u.el('as-list'), count = u.el('as-n');
   function find(): void {
     const mine = ++n, text = q.value.trim();
-    findSources(text, 20).then((r) => {
+    u.whileLoading(box, 'Finding the sources…', findSources(text, 20), { shape: 'lines', count: 5 }).then((r) => {
       if (!A.current(seq) || mine !== n) return;
       count.textContent = text ? (r.total ? (r.sources.length < r.total ? 'Showing ' + r.sources.length + ' of ' + r.total + ' sources' : plural(r.total, 'source', 'sources')) + ' matching “' + text + '”.' : '') : r.total ? 'The first ' + r.sources.length + ' of ' + plural(r.total, 'source', 'sources') + ', by number.' : '';
       box.innerHTML = r.sources.length ? '<ul class="ar-list ar-srcs">' + r.sources.map((s) => '<li><div class="ar-row-h"><span class="ar-src">' + sourceLine(s) + '</span><button type="button" class="btn quiet small" data-open="' + s.n + '"' + (s.n === chosen ? ' aria-current="true"' : '') + '>Open<span class="sr"> source ' + s.n + '</span></button></div></li>').join('') + '</ul>'
@@ -950,10 +953,11 @@ function adminSources(seq: number, uploadId: string | null): void {
 function openSource(seq: number, n: number, uploadId: string | null, after?: { flash?: string; focus?: string }): void {
   const at = u.el('as-one'), y = window.scrollY;
   chosen = n;
-  if (!at.innerHTML) at.innerHTML = '<section class="panel"><p class="note" role="status">Opening source ' + n + '…</p></section>';
   SRC.delete(n);
   /* one request gives the source as it is now (who holds it and its reference included) and its files in page order */
-  Promise.all([recordApi.source(n), recordApi.hidden().then((h): HiddenMarks | null => h, (): HiddenMarks | null => null), recordApi.approvedSuggestions().then(null, (): Suggestion[] | null => null)]).then(([d, hidden, approved]) => {
+  const asked = Promise.all([recordApi.source(n), recordApi.hidden().then((h): HiddenMarks | null => h, (): HiddenMarks | null => null), recordApi.approvedSuggestions().then(null, (): Suggestion[] | null => null)]);
+  /* a source being opened waits in its box; one drawn again after a change stays as it is until then */
+  (after ? asked : u.whileLoading(at, 'Opening source ' + n + '…', asked, { shape: 'panel', height: 220 })).then(([d, hidden, approved]) => {
     if (!A.current(seq) || chosen !== n) return;
     closeSlot();
     if (!d) { chosen = null; at.innerHTML = '<section class="panel"><p class="field-err" role="alert">Source ' + n + ' is not in the record any more.</p></section>'; return; }
@@ -1047,8 +1051,8 @@ function drawSource(seq: number, s: HeldSource, files: SourceFile[], hidden: Hid
 function adminUnsourced(seq: number): void {
   u.show('<div class="wrap">' + head('admin-unsourced') + '<section class="panel" aria-labelledby="au-h"><h2 id="au-h" class="h3">Links without a source</h2>' +
     '<p class="note">Every parent link and every partnership should say which source it rests on. This report lists the ones nothing is cited for yet, so they can be worked through: open either person, find the link, and use “Cite a source”. A link graded Rejected and a step relation are not asked for a source, and are not counted.</p>' +
-    '<div id="au-body"><p class="loading" role="status">Reading the links…</p></div></section></div>');
-  recordApi.unsourced().then((r) => {
+    '<div id="au-body"></div></section></div>');
+  u.whileLoading(u.el('au-body'), 'Reading the links…', recordApi.unsourced(), { shape: 'rows', count: 6 }).then((r) => {
     if (!A.current(seq)) return;
     const t = r.totals, who = (id: string, name: string): string => '<a href="#admin-person-' + esc(id) + '">' + esc(name) + '</a>';
     const total = (label: string, open: number, all: number): string => '<div class="ar-total"><b>' + open + ' <span class="note">of ' + all + '</span></b><span>' + label + '</span><span class="note">' + (all ? (open ? Math.round(100 * (all - open) / all) + '% have a source' : 'every one has a source') : 'none on record') + '</span></div>';

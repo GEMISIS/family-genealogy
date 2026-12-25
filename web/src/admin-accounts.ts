@@ -49,14 +49,14 @@ v.adminUsers = (seq) => {
     '<section class="panel" aria-labelledby="acc-h"><h2 class="h3" id="acc-h">Accounts</h2>' +
     '<p class="note">One row for each account. An account belongs to one person in the tree: the person its invite was made for, unless it is changed here. “Manage” opens what can be done with an account.</p>' +
     '<p class="note"><b>Administrator rights come from the sign-in service.</b> The <code>admins</code> group of the Cognito user pool is the source of truth: the role shown here is read from that group, changing a role here changes the group, and a change made in the Cognito console counts just the same.</p>' +
-    '<div id="acc-list"><p class="note" role="status">Loading…</p></div></section></div>');
+    '<div id="acc-list"></div></section></div>');
   drawAccounts(seq);
   u.title('Admin · accounts');
 };
 
 function drawAccounts(seq: number, said?: string): void {
   const none: UnlinkedAccount[] = [];
-  Promise.all([accountsBySub(true), adminApi.unlinked().then((l) => l, () => none)]).then((r) => {
+  u.whileLoading(u.el('acc-list'), 'Fetching the accounts…', Promise.all([accountsBySub(true), adminApi.unlinked().then((l) => l, () => none)]), { shape: 'rows', count: 5 }).then((r) => {
     if (!A.current(seq)) return;
     const accounts = r[0], me = st.user ? st.user.sub : '', box = u.el('acc-list');
     const list = Array.from(accounts.values()).sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
@@ -221,15 +221,17 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
 v.adminIdentity = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-identity') + '<div id="idn-flash"></div>' +
     '<section class="panel idn-claims" aria-labelledby="idn-claim-h"><h2 class="h3" id="idn-claim-h">Joined with a group link: is this them?</h2>' +
-    '<p class="note">A group link can be passed on, so when someone who joined with one picks themselves in the tree, nothing opens for them until you say it is them. If you are not sure, ask them, or ask a relative.</p><div id="idn-claim"><p class="note" role="status">Loading…</p></div></section>' +
+    '<p class="note">A group link can be passed on, so when someone who joined with one picks themselves in the tree, nothing opens for them until you say it is them. If you are not sure, ask them, or ask a relative.</p><div id="idn-claim"></div></section>' +
     '<section class="panel" aria-labelledby="idn-self-h"><h2 class="h3" id="idn-self-h">Links members made themselves</h2>' +
-    '<p class="note">An account that arrived without a person asks its member who they are. When they find themselves in the tree the link counts for them at once, but it opens no branch for research until an administrator has confirmed it.</p><div id="idn-self"><p class="note" role="status">Loading…</p></div></section>' +
+    '<p class="note">An account that arrived without a person asks its member who they are. When they find themselves in the tree the link counts for them at once, but it opens no branch for research until an administrator has confirmed it.</p><div id="idn-self"></div></section>' +
     '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. Their account sees no family data until you have decided and, when you link it to a person, until they have answered “Is this you?” about that person.</p><div id="idn-req"></div></div>');
   drawIdentity(seq);
   u.title('Admin · identity');
 };
 function drawIdentity(seq: number, said?: string): void {
-  Promise.all([adminApi.identity(), accountsBySub().then((m) => m, () => null)]).then((r) => {
+  /* the two lists come in one answer: each waits in its own box */
+  const both = Promise.all([adminApi.identity(), accountsBySub().then((m) => m, () => null)]);
+  u.whileLoading(u.el('idn-claim'), 'Fetching the group-link claims…', u.whileLoading(u.el('idn-self'), 'Fetching the links members made…', both, { shape: 'rows', count: 2 }), { shape: 'rows', count: 2 }).then((r) => {
     if (!A.current(seq)) return;
     const q = r[0], accounts = r[1], selfBox = u.el('idn-self'), reqBox = u.el('idn-req');
     const done = (text: string): void => { refreshTabs(); drawIdentity(seq, text); };

@@ -199,7 +199,7 @@ function mapBlock(ctx: Ctx, b: Extract<StoryBlock, { type: 'map' }>): string {
   return '<section class="sto-map' + (globe ? ' has-globe' : '') + '" data-map="' + k + '">' + (b.title ? '<h3>' + esc(b.title) + '</h3>' : '<h3 class="sr">Places</h3>') +
     '<div class="sto-map-g">' +
     (globe ? '<div class="sto-map-globe"><div class="globe-stage" tabindex="0" role="group" aria-label="Globe of the places in this story">' +
-      '<canvas role="img" aria-label="' + esc(label) + '"></canvas><div class="globe-tip" hidden></div><p class="globe-wait note">Drawing the globe…</p>' +
+      '<canvas role="img" aria-label="' + esc(label) + '"></canvas><div class="globe-tip" hidden></div><div class="globe-wait">' + u.waitHtml('Drawing the globe…') + '</div>' +
       '<div class="globe-tools">' + TOOLS.map((t) => '<button type="button" data-zoom="' + t[0] + '" aria-label="' + t[1] + '" title="' + t[1] + '"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">' + (t[3] ? '<circle cx="6" cy="6" r="3.4" fill="none" stroke="currentColor" stroke-width="1.3"/>' : '') + '<path d="' + t[2] + '" stroke="currentColor" stroke-width="' + (t[3] ? 1.3 : 1.6) + '" stroke-linecap="round"/></svg></button>').join('') + '</div></div>' +
       '<p class="note sto-map-cap">Each marker stands in the middle of the state or country the place is in. Drag to turn the globe.</p></div>' : '') +
     '<ol class="sto-map-list">' + b.places.map((p) => '<li><b>' + esc(p.name) + '</b>' + (p.year != null || p.note ? '<span>' + esc([p.year != null ? String(p.year) : '', p.note || ''].filter(Boolean).join(' · ')) + '</span>' : '') + '</li>').join('') + '</ol></div></section>';
@@ -417,9 +417,8 @@ function startMaps(root: HTMLElement, ctx: Ctx, alive: () => boolean): void {
 
 /* ---------- one story ---------- */
 v.story = (slug, seq) => {
-  u.loading('Opening the story…');
   sweep();
-  storiesApi.story(slug).then((doc) => gather(doc, false)).then((ctx) => {
+  u.whileLoading(u.main, 'Opening the story…', storiesApi.story(slug).then((doc) => gather(doc, false))).then((ctx) => {
     if (!A.current(seq)) return;
     show(articleHtml(ctx));
     const art = u.main.querySelector<HTMLElement>('.sto-art');
@@ -468,6 +467,20 @@ function pageHead(tab: Tab): string {
   return '<div class="page-h"><h1>' + (tab === 'stories' ? 'Stories' : 'Places to visit') + '</h1><p>' + (tab === 'stories' ? 'The family history, told one branch at a time. Each story is written from the records on the profiles it links to.' : 'Graves, monuments, buildings and museum pieces where this family’s history can be seen in person, nearest home first.') + '</p></div>' +
     '<nav class="sto-tabs" aria-label="Stories and places to visit">' + t('stories', 'stories', 'Stories') + t('places', 'stories-places', 'Places to visit') + '</nav>';
 }
+/* The page of either tab: on a change of tab the tabs stay where they are (only the chosen one is marked again),
+   the heading is the new tab's, and only the panel under them is drawn again. → the panel. */
+function tabPage(tab: Tab, body: string): HTMLElement {
+  const page = u.main.querySelector<HTMLElement>(':scope > .sto-page'), panel = u.$('sto-body'), tabs = page && page.querySelector('.sto-tabs'), head = page && page.querySelector('.page-h');
+  if (page && panel && tabs && head) {
+    const t = u.h(pageHead(tab)), newHead = t.querySelector('.page-h');
+    if (newHead) head.replaceWith(newHead);
+    tabs.querySelectorAll('a').forEach((a) => { if (a.getAttribute('href') === (tab === 'stories' ? '#stories' : '#stories-places')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    panel.innerHTML = body;
+    return panel;
+  }
+  show('<div class="wrap sto-page">' + pageHead(tab) + '<div id="sto-body">' + body + '</div></div>');
+  return u.el('sto-body');
+}
 
 /* ---------- every story ---------- */
 function storyCard(s: Story): string {
@@ -481,9 +494,9 @@ function storyCard(s: Story): string {
 }
 v.stories = () => {
   const list = st.stories;
-  show('<div class="wrap sto-page">' + pageHead('stories') +
+  tabPage('stories',
     (list.length ? '<div class="sto-list">' + list.map(storyCard).join('') + '</div>' : '<p class="note sto-empty">The stories are still being written. The places to visit are ready.</p>') +
-    (st.api && st.user ? '<aside class="sto-invite"><div><h2>Do you know a story?</h2><p>Write it down as you would tell it. An administrator reads it and adds it to the stories here.</p></div><a class="btn" href="#stories-write">Write a story</a></aside>' : '') + '</div>');
+    (st.api && st.user ? '<aside class="sto-invite"><div><h2>Do you know a story?</h2><p>Write it down as you would tell it. An administrator reads it and adds it to the stories here.</p></div><a class="btn" href="#stories-write">Write a story</a></aside>' : ''));
   u.title('Stories');
   /* the read-only build: its list says nothing of how long a read each is, so it is counted from the text (in memory) */
   if (list.length && !st.api) storiesApi.all().then((docs) => {
@@ -497,12 +510,18 @@ v.stories = () => {
 const shown: Record<Relevance, boolean> = { names: true, unit: true, context: true };
 function isRelevance(s: string | undefined): s is Relevance { return s === 'names' || s === 'unit' || s === 'context'; }
 v.storiesPlaces = (seq) => {
-  u.loading('Opening the places to visit…');
+  /* the heading and the tabs at once; the places wait in the panel under them */
+  const panel = tabPage('places', '');
+  u.title('Places to visit');
   sweep();
-  Promise.all([storiesApi.visit(), storiesApi.all().then((d) => d, (): StoryDoc[] => [])]).then((r) => {
+  u.whileLoading(panel, 'Finding the places to visit…', Promise.all([storiesApi.visit(), storiesApi.all().then((d) => d, (): StoryDoc[] => [])]), { shape: 'cards', count: 4 }).then((r) => {
     if (!A.current(seq)) return;
-    if (!r[0]) { show('<div class="wrap sto-page">' + pageHead('places') + '<p class="note sto-empty">The places to visit are not part of this copy of the family record yet.</p></div>'); u.title('Places to visit'); return; }
+    if (!r[0]) { tabPage('places', '<p class="note sto-empty">The places to visit are not part of this copy of the family record yet.</p>'); return; }
     drawPlaces(r[0], r[1]);
+  }, (e: StoreError) => {
+    if (!A.current(seq) || !panel.isConnected) return;
+    panel.innerHTML = '<p class="field-err" role="alert">The places to visit could not be read: ' + esc(e.message) + ' <button type="button" class="btn quiet small" id="sto-retry">Try again</button></p>';
+    u.el('sto-retry').addEventListener('click', () => { A.route(); });
   });
 };
 function drawPlaces(d: VisitData, docs: StoryDoc[]): void {
@@ -515,10 +534,10 @@ function drawPlaces(d: VisitData, docs: StoryDoc[]): void {
   const isNear = (x: { near_home?: 1; rg: string }): boolean => !!x.near_home || nearIds.has(x.rg);
   const count = (rel: Relevance): number => entries.filter((e) => e.relevance === rel).length;
   const nGraves = graves.reduce((t, g) => t + g.people.length, 0);
-  show('<div class="wrap sto-page">' + pageHead('places') +
+  tabPage('places',
     '<div class="sto-filter"><p class="sto-filter-l" id="sto-rel-l">Which places to show</p><div class="sto-chips" role="group" aria-labelledby="sto-rel-l">' +
     REL.map((r) => '<button type="button" class="sto-chip" data-rel="' + r[0] + '" aria-pressed="' + shown[r[0]] + '" title="' + esc(r[2]) + '"' + (count(r[0]) ? '' : ' disabled') + '>' + r[1] + ' <span>' + count(r[0]) + '</span></button>').join('') + '</div>' +
-    '<p class="note" id="sto-n" aria-live="polite"></p></div><div id="sto-places"></div></div>');
+    '<p class="note" id="sto-n" aria-live="polite"></p></div><div id="sto-places"></div>');
   const people = (g: Grave): string => g.people.map((q) => (P(q.id) ? '<a href="#p-' + esc(q.id) + '">' + esc(q.name) + '</a>' : esc(q.name))).join(', ');
   /* the burial grounds of a region, folded away until asked for (they name ancestors: shown with that choice) */
   function gravesOf(list: Grave[], label: string): string {

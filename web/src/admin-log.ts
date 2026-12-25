@@ -68,12 +68,12 @@ function hiddenSections(h: HiddenList): HiddenSection[] {
 v.adminHidden = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-hidden') +
     '<p class="note adm-lede">Everything that is hidden now. Hiding takes something out of every member’s sight at once, and out of what assistants are told, and deletes nothing: “Unhide” shows it again. Things are hidden, and removed for good, where they are shown (a person’s admin page, a contribution, a source). A disabled account is on the <a href="#admin-users">Accounts</a> page.</p>' +
-    '<div id="hid-flash"></div><div id="hid-list"><p class="loading" role="status">Loading what is hidden…</p></div></div>');
+    '<div id="hid-flash"></div><div id="hid-list"></div></div>');
   drawHidden(seq);
   u.title('Admin · hidden');
 };
 function drawHidden(seq: number, said?: string): void {
-  Promise.all([adminApi.hidden(), accountsBySub().then((m) => m, () => null)]).then((r) => {
+  u.whileLoading(u.el('hid-list'), 'Fetching what is hidden…', Promise.all([adminApi.hidden(), accountsBySub().then((m) => m, () => null)]), { shape: 'rows', count: 4 }).then((r) => {
     if (!A.current(seq)) return;
     const box = u.el('hid-list'), accounts: Accounts = r[1], sections = hiddenSections(r[0]).filter((s) => s.rows.length), rows: HiddenRow[] = [];
     box.innerHTML = sections.length ? sections.map((s) => '<section class="panel"><h2 class="h3">' + s.title + ' (' + s.rows.length + ')</h2>' + (s.note ? '<p class="note">' + s.note + '</p>' : '') +
@@ -225,7 +225,7 @@ v.adminChanges = (seq, query) => {
     u.field({ id: 'log-table', label: 'Kind of record', options: kinds, value: table }) +
     u.field({ id: 'log-row', label: 'Row', optional: true, value: row, hint: 'An id, as the log shows it: a person’s id, <code>s12</code> for source 12.', attrs: ' spellcheck="false" autocomplete="off" maxlength="200"' }) +
     '<div class="actions"><button type="submit" class="btn">Show</button>' + (table || row ? '<a class="btn quiet" href="#admin-changes">Show everything</a>' : '') + '</div></div></form>' +
-    '<div id="log-flash"></div><div id="log-list"><p class="loading" role="status">Loading the change log…</p></div><p id="log-more"></p></div>');
+    '<div id="log-flash"></div><div id="log-list"></div><p id="log-more"></p></div>');
   const form = u.el('log-f', HTMLFormElement);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -301,7 +301,7 @@ function drawLog(seq: number, filter: { table: string; row: string }, said?: str
       done: () => { store.invalidate(); A.reloadIndex(); drawLog(seq, filter, 'Undone: the change of ' + stamp(c.at) + ' to ' + name + '. The undo is in the log as an entry of its own, with your reason.'); },
     });
   }
-  Promise.all([page(), accountsBySub().then((m) => m, () => null)]).then((r) => {
+  u.whileLoading(u.el('log-list'), 'Fetching the change log…', Promise.all([page(), accountsBySub().then((m) => m, () => null)]), { shape: 'cards', count: 4 }).then((r) => {
     if (!A.current(seq)) return;
     accounts = r[1];
     box.innerHTML = r[0].length ? '' : '<p class="note">' + (filtered ? 'The log has nothing for this filter.' : 'The log is empty.') + '</p>';

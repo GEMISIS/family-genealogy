@@ -136,8 +136,7 @@ v.actionsBlock = (list) => {
 
 /* ---------- the list ---------- */
 v.help = (seq) => {
-  u.loading('Opening the help-wanted list…');
-  store.actions().then((d) => { if (A.current(seq)) drawList(d); }, (e: StoreError) => { if (A.current(seq)) u.problem('The help-wanted list could not be opened', e, () => { A.route(); }); });
+  u.pageWhile('Help wanted', 'Fetching the help-wanted list…', store.actions(), { shape: 'cards', count: 4 }).then((d) => { if (A.current(seq)) drawList(d); }, (e: StoreError) => { if (A.current(seq)) u.problem('The help-wanted list could not be opened', e, () => { A.route(); }); });
 };
 function drawList(d: ActionsData): void {
   const blank: HelpFilter = { kind: '', branch: '', who: '', status: 'todo' }, f = st.hf = Object.assign(blank, st.hf || {});
@@ -299,8 +298,7 @@ function sourceRows(box: HTMLElement, prefix: string): SourceRows {
 
 /* ---------- one action ---------- */
 v.helpAction = (id, seq) => {
-  u.loading('Opening the step…');
-  store.action(id).then((d) => { if (A.current(seq)) drawAction(d, seq); },
+  u.whileLoading(u.main, 'Opening the step…', store.action(id), { shape: 'lines', count: 6 }).then((d) => { if (A.current(seq)) drawAction(d, seq); },
     (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'Not on the list' : 'This step could not be opened', e.status === 404 ? { message: 'That step is not on the help-wanted list. It may have been finished and taken off.' } : e, e.status === 404 ? null : () => { A.route(); }); });
 };
 function drawAction(d: ActionDetail, seq: number): void {
@@ -355,7 +353,7 @@ function drawAction(d: ActionDetail, seq: number): void {
       const pid = person ? person.value : a.settles[0] ? a.settles[0].id : undefined, n = ++scopeSeq;
       rest.disabled = false; sbox.innerHTML = '';
       if (!pid) return;
-      store.researchScope(pid).then((rs) => { if (n !== scopeSeq) return; const shut = rs && rs.open === false; rest.disabled = shut; sbox.innerHTML = shut ? v.researchLine(rs) : ''; }, () => { });
+      u.whileLoading(sbox, 'Checking whether this branch is open for research…', store.researchScope(pid), { shape: 'note' }).then((rs) => { if (n !== scopeSeq) return; const shut = rs && rs.open === false; rest.disabled = shut; sbox.innerHTML = shut ? v.researchLine(rs) : ''; }, () => { });
     }
     function toggle(on: boolean): void { form.hidden = !on; open.setAttribute('aria-expanded', String(on)); open.hidden = on; if (on) { scope(); (form.querySelector<HTMLElement>('textarea, select') || form).focus(); } else open.focus(); }
     open.addEventListener('click', () => { toggle(true); });
@@ -464,7 +462,7 @@ v.helpNew = (seq) => {
       u.main.focus();
     }, (e2: StoreError) => { u.busy(btn, false); u.showErrors(form, [{ id: e2.code === 'unknown_person' ? 'pa-person' : '', msg: e2.message }]); });
   });
-  store.myProposals().then((list) => {
+  u.whileLoading(u.el('pa-mine'), 'Fetching what you have proposed…', store.myProposals()).then((list) => {
     const box = u.$('pa-mine');
     if (!A.current(seq) || !box || !list.length) return;
     const word: Record<string, string> = { pending: 'Waiting for an administrator', approved: 'On the list', declined: 'Not taken up' }, cls: Record<string, string> = { pending: 'pending', approved: 'approved', declined: 'rejected' };

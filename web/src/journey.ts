@@ -178,7 +178,7 @@ const TOOLS: [string, string, string, boolean][] = [['in', 'Zoom in', 'M6 1.5v9M
 /* the box a route's globe is drawn in; `said` is its text alternative (the same places are always listed beside it) */
 function mapBox(key: string, said: string): string {
   return '<div class="jr-globe" data-jr-map="' + esc(key) + '"><div class="globe-stage" tabindex="0" role="group" aria-label="Globe of the route">' +
-    '<canvas role="img" aria-label="' + esc(said) + '"></canvas><div class="globe-tip" hidden></div><p class="globe-wait note">Drawing the globe…</p>' +
+    '<canvas role="img" aria-label="' + esc(said) + '"></canvas><div class="globe-tip" hidden></div><div class="globe-wait">' + u.waitHtml('Drawing the globe…') + '</div>' +
     '<div class="globe-tools">' + TOOLS.map((t) => '<button type="button" data-zoom="' + t[0] + '" aria-label="' + t[1] + '" title="' + t[1] + '"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">' + (t[3] ? '<circle cx="6" cy="6" r="3.4" fill="none" stroke="currentColor" stroke-width="1.3"/>' : '') + '<path d="' + t[2] + '" stroke="currentColor" stroke-width="' + (t[3] ? 1.3 : 1.6) + '" stroke-linecap="round"/></svg></button>').join('') + '</div></div>' +
     '<p class="note jr-globe-cap"></p></div>';
 }
@@ -381,9 +381,8 @@ function journeyHtml(j: Journey, pictures: Media[]): string {
 }
 
 v.journey = (id, seq) => {
-  u.loading('Opening the journey…');
   sweep();
-  journeysApi.get(id).then((j) => {
+  u.whileLoading(u.main, 'Opening the journey…', journeysApi.get(id), { shape: 'lines', count: 6 }).then((j) => {
     if (!A.current(seq)) return;
     if (!j) { u.problem('Journey not found', { message: 'There is no journey at this address. It may have been renamed or taken out of the record.' }, null); return; }
     const pictures: Media[] = [];
@@ -429,7 +428,7 @@ v.journeys = (seq) => {
     '<div class="page-h"><p class="jr-back"><a href="#times"><span aria-hidden="true">←</span> Places and times</a></p><h1>Journeys</h1><p>Moves, crossings and migrations on record: who went, from where to where, how, and how it is known.</p></div></div>' +
     '<div class="pf jr-pf"><div class="pf-main"><div class="pf-f pf-q"><label for="jr-q">Search</label><input id="jr-q" type="search" placeholder="A ship, a place or a name" value="' + esc(f.q) + '"></div>' +
     (start ? '<div class="pf-f"><span class="jr-pf-l" id="jr-whose-l">Whose journeys</span><div class="seg jr-seg" role="group" aria-labelledby="jr-whose-l"><button type="button" data-all="0" aria-pressed="' + !f.all + '">' + esc(whose) + ' family</button><button type="button" data-all="1" aria-pressed="' + f.all + '">Everyone</button></div></div>' : '') + '</div></div>' +
-    '<p class="note jr-count" id="jr-count" role="status"></p><div id="jr-list"><p class="loading" role="status">Finding the journeys…</p></div></div>');
+    '<p class="note jr-count" id="jr-count" role="status"></p><div id="jr-list"></div></div>');
   const root = u.main.querySelector<HTMLElement>('.jr-all');
   if (!root) return;
   if (typeof A.bindStartSwitcher === 'function') A.bindStartSwitcher(root);
@@ -470,7 +469,7 @@ v.journeys = (seq) => {
     if (to) { to.scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' }); to.focus({ preventScroll: true }); return; }
     if (u.hit(e, '[data-clear]')) { if (f.q.trim()) { f.q = ''; search.value = ''; } else f.all = true; draw(); search.focus(); }
   });
-  journeysApi.list().then((list) => {
+  u.whileLoading(box, 'Finding the journeys…', journeysApi.list(), { shape: 'rows', count: 8 }).then((list) => {
     if (!A.current(seq) || !box.isConnected) return;
     all = list; hay = list.map(haystack); fam = startFamily();
     draw();

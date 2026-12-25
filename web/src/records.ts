@@ -160,6 +160,7 @@ v.personRecords = (box, o) => {
   box.innerHTML = namesHtml(o) + alternatesHtml(o) + tiesHtml(o) + '<div id="rec-ens-slot"></div>';
   nameSources(box);
   const slot = box.querySelector<HTMLElement>('#rec-ens-slot');
+  /* no indicator: most profiles have none of these records, and a line that came and went would move the sections under it */
   lifeApi.enslaved(o.person.id).then((list) => { if (slot && slot.isConnected && A.current(o.seq)) slot.innerHTML = enslavedHtml(o, list); }, (e: StoreError) => {
     /* said only where it matters: a profile with no such records loses nothing when the list cannot be read */
     if (slot && slot.isConnected && A.current(o.seq) && st.user && st.user.isAdmin) slot.innerHTML = '<p class="note" role="alert">The records of enslaved people could not be read. ' + esc(e.message) + '</p>';

@@ -123,14 +123,13 @@ function loadFiles(d: HTMLDetailsElement): void {
   if (!body || !d.open || d.dataset.state === 'loading' || d.dataset.state === 'ok') return;
   const ns = (d.dataset.files || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
   d.dataset.state = 'loading';
-  body.innerHTML = '<p class="note" role="status">Looking for the files…</p>';
   /* a source whose title the profile does not have (one cited only for a family link) is asked for whole, by its
      number: the answer carries its title and its files together */
   const heads = ns.length > 1 || d.dataset.heads === '1', rests = d.dataset.rests === '1';
   const one = (n: number): Promise<FilesOf> => (rests || (heads && !titles[n])
     ? lifeApi.source(n).then((got): FilesOf => { if (!got) return { source: n, files: [], missing: true }; titles[n] = got.source.title; return rests ? { source: n, files: got.files, detail: got } : { source: n, files: got.files }; })
     : lifeApi.files(n));
-  Promise.all(ns.map(one)).then((list) => {
+  u.whileLoading(body, 'Looking for the files…', Promise.all(ns.map(one)), { shape: 'note' }).then((list) => {
     if (!body.isConnected) return;
     const total = list.reduce((t, f) => t + f.files.length, 0), cited = list.reduce((t, f) => t + (f.detail ? restsCount(f.detail) : 0), 0);
     d.dataset.state = 'ok';
@@ -272,7 +271,12 @@ v.linkEvidence = (box, o) => {
   Object.keys(o.sources).forEach((n) => { titles[Number(n)] = o.sources[Number(n)].title; });
   markLine(box, o.person.id);
   const ask = (): void => {
-    lifeApi.links(o.person.id).then((links) => { if (A.current(o.seq) && box.isConnected) { drawLinks(box, o, links); markLine(box, o.person.id); } }, (e: StoreError) => {
+    /* the family is drawn already, from the index: a short line under it says its sources are on their way */
+    const wait = document.createElement('div');
+    wait.className = 'fam-wait';
+    box.appendChild(wait);
+    u.whileLoading(wait, 'Fetching the sources of these links…', lifeApi.links(o.person.id), { shape: 'note' }).then((links) => { wait.remove(); if (A.current(o.seq) && box.isConnected) { drawLinks(box, o, links); markLine(box, o.person.id); } }, (e: StoreError) => {
+      wait.remove();
       if (!A.current(o.seq) || !box.isConnected) return;
       const note = document.createElement('p');
       note.className = 'note'; note.setAttribute('role', 'alert');
@@ -395,7 +399,8 @@ v.life = (box, o) => {
   closeMap();
   profile(o.seq);
   const ask = (): void => {
-    lifeApi.life(o.person.id).then((life) => {
+    /* the heading stays; the years wait under it */
+    u.whileLoading(box.querySelector<HTMLElement>('.life-years') || box, 'Reading the years…', lifeApi.life(o.person.id), { shape: 'lines', count: 5 }).then((life) => {
       if (!A.current(o.seq) || !box.isConnected) return;
       /* the sources the entries cite come with their titles (those of journeys, work, service and milestones too) */
       Object.keys(life.sources).forEach((n) => { titles[Number(n)] = life.sources[n].title; });
@@ -404,7 +409,7 @@ v.life = (box, o) => {
       if (!A.current(o.seq) || !box.isConnected) return;
       /* the record's own timeline stands in; without one, the section says what happened */
       box.innerHTML = (o.fallback || '<h2 class="h3">A life over time</h2>') + '<p class="note" role="alert">' + (o.fallback ? 'The fuller life over time could not be read. ' : '') + esc(e.message) + ' <button type="button" class="btn quiet small" id="life-retry">Try again</button></p>';
-      u.el('life-retry').addEventListener('click', () => { box.innerHTML = '<h2 class="h3">A life over time</h2><p class="note" role="status">Reading the years…</p>'; ask(); });
+      u.el('life-retry').addEventListener('click', () => { box.innerHTML = '<h2 class="h3">A life over time</h2><div class="life-years"></div>'; ask(); });
     });
   };
   ask();
@@ -621,7 +626,7 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
   const tool = (id: string, label: string, d: string, ring?: boolean): string => '<button type="button" id="' + id + '" aria-label="' + label + '" title="' + label + '"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">' + (ring ? '<circle cx="6" cy="6" r="3.4" fill="none" stroke="currentColor" stroke-width="1.3"/>' : '') + '<path d="' + d + '" stroke="currentColor" stroke-width="' + (ring ? 1.3 : 1.6) + '" stroke-linecap="round"/></svg></button>';
   box.innerHTML = '<h2 class="h3">A life over time</h2><div class="life-grid' + (mapped ? ' has-map' : '') + (decades ? ' by-decade' : '') + '" id="life-grid">' +
     (mapped ? '<div class="life-map" id="life-map"><div class="globe-stage" id="life-stage" tabindex="0" role="group" aria-label="Globe of the places of this life" aria-describedby="life-keys">' +
-      '<canvas id="life-canvas" role="img" aria-label="A globe of the places of this life. The same places are in the timeline."></canvas><div class="globe-tip" id="life-tip" hidden></div><p class="globe-wait note" id="life-wait">Drawing the globe…</p>' +
+      '<canvas id="life-canvas" role="img" aria-label="A globe of the places of this life. The same places are in the timeline."></canvas><div class="globe-tip" id="life-tip" hidden></div><div class="globe-wait" id="life-wait">' + u.waitHtml('Drawing the globe…') + '</div>' +
       '<div class="globe-tools">' + tool('life-zin', 'Zoom in', 'M6 1.5v9M1.5 6h9') + tool('life-zout', 'Zoom out', 'M1.5 6h9') + tool('life-home', 'Show the whole path', 'M6 .6v2.2M6 9.2v2.2M.6 6h2.2M9.2 6h2.2', true) + '</div></div>' +
       '<p class="sr" id="life-keys">Arrow keys turn the globe, plus and minus zoom, Home shows the whole path. Every place on it is also a button in the timeline.</p>' +
       '<p class="note life-cap" id="life-cap"></p><p class="note life-say" id="life-say" aria-live="polite"></p></div>' : '') +

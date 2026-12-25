@@ -250,7 +250,7 @@ function canopy(seq: number): void {
     chart.select(id);
     /* the summary: two lines of it; the profile has all of it */
     const sum = u.el('cnp-sum');
-    store.person(id).then((r) => {
+    u.whileLoading(sum, 'Fetching a short summary…', store.person(id), { shape: 'note' }).then((r) => {
       if (open !== id || !A.current(seq) || !document.contains(sum)) return;
       const text = (r.person.summary || '').trim();
       if (text) { sum.dataset.full = text; clampLines(sum, text, 2); } else sum.classList.add('none');

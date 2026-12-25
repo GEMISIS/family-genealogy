@@ -63,8 +63,7 @@ v.wallBlock = (w, actions) => {
 
 /* ---------- the list ---------- */
 v.walls = (seq) => {
-  u.loading('Opening the ends of the lines…');
-  store.walls().then((d) => { if (A.current(seq)) drawList(d); }, (e: StoreError) => { if (A.current(seq)) u.problem('This page could not be opened', e, () => { A.route(); }); });
+  u.pageWhile('Where the trail stops', 'Finding where each line stops…', store.walls(), { shape: 'rows', count: 8 }).then((d) => { if (A.current(seq)) drawList(d); }, (e: StoreError) => { if (A.current(seq)) u.problem('This page could not be opened', e, () => { A.route(); }); });
 };
 function drawList(d: WallsData): void {
   const blank: WallFilter = { verdict: '', branch: '', open: false, stale: false }, f = st.wf = Object.assign(blank, st.wf || {}), all = d.walls, c: Partial<WallCounts> = d.counts || {};
@@ -102,8 +101,7 @@ function drawList(d: WallsData): void {
 
 /* ---------- one wall: the whole file ---------- */
 v.wall = (id, seq) => {
-  u.loading('Opening the file…');
-  store.wall(id).then((d) => { if (A.current(seq)) drawWall(d); },
+  u.whileLoading(u.main, 'Opening the file…', store.wall(id), { shape: 'lines', count: 6 }).then((d) => { if (A.current(seq)) drawWall(d); },
     (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'No file for this person' : 'This file could not be opened', e.status === 404 ? { message: 'There is no end-of-line file for that person: either their parents are known, or the file has not been written yet.' } : e, e.status === 404 ? null : () => { A.route(); }); });
 };
 function cell(th: string, html: string): string { return '<td data-th="' + th + '">' + html + '</td>'; }
@@ -155,7 +153,7 @@ function drawWall(d: WallDetail): void {
   function show2(item: number): void {
     form.hidden = false; open.hidden = true; open.setAttribute('aria-expanded', 'true');
     if (which) { which.value = item ? String(item) : ''; if (item) fill(item); }
-    store.researchScope(w.id).then((rs) => { const shut = rs && rs.open === false; rest.disabled = shut; scope.innerHTML = shut ? v.researchLine(rs) : ''; }, () => { });
+    u.whileLoading(scope, 'Checking whether this branch is open for research…', store.researchScope(w.id), { shape: 'note' }).then((rs) => { const shut = rs && rs.open === false; rest.disabled = shut; scope.innerHTML = shut ? v.researchLine(rs) : ''; }, () => { });
     form.scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' }); u.el('rc-result').focus({ preventScroll: true });
   }
   open.addEventListener('click', () => { show2(0); });
