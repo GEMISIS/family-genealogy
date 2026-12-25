@@ -251,7 +251,7 @@ export function renderProfileMessage(site: NoticeSite, m: ProfileMessage): { sub
   const title = oneLine(site.siteTitle);
   const line = oneLine(m.line).slice(0, 200);
   const heading = m.kind === 'proposed' ? 'A relative suggested a change to a page' : m.kind === 'approved' ? 'Your suggested change was approved' : 'Your suggested change was not accepted';
-  const href = `${origin(site)}${m.kind === 'proposed' ? '/me/approvals' : '/suggestions'}`;
+  const href = `${origin(site)}${m.kind === 'proposed' ? '/changes-to-my-page' : '/my-suggestions'}`;
   const lead =
     m.kind === 'proposed'
       ? `${oneLine(m.who).slice(0, 120)} suggested a change on ${title}. It shows once you agree to it (or an administrator does).`

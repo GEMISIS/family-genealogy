@@ -19,6 +19,7 @@ import './admin-accounts.ts';
 import './admin-log.ts';
 import './setup.ts';
 import './story.ts';
+import './approvals.ts';
 import './life.ts';
 import './records.ts';
 import './admin-record.ts';

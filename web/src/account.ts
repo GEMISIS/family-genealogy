@@ -10,6 +10,7 @@ import { draw as drawQr } from './qr.ts';
 import { api, store } from './store.ts';
 import { draftOf } from './stories-api.ts'; /* a story sent for review is drawn as a story (stories.ts), not as fields */
 import { connectHtml, wireConnect } from './account-connect.ts';
+import { changeCard, profileOf } from './change-card.ts';
 import './setup-api.ts'; /* what `User` says about the first-sign-in setup (settled, setup, unlinked) */
 import { ALT_FIELDS, MEANS_OPTIONS, NAME_KINDS, TOWN_ONLY, endsOf, factDraftHtml, factDraftOf, isWithdrawn, journeyDraftHtml, journeyDraftOf, journeyRecord, journeyRefusal, journeyTitle, peopleList, placeHintOf, plainIn, proposeApi, whenOf } from './propose.ts';
 import type { FactDraft, ProposalBase } from './propose.ts';
@@ -1166,6 +1167,13 @@ function drawMine(root: HTMLElement, tabs: Tabs, said?: string): void {
     list = list.slice().sort((a, b) => { return String(b.created || '').localeCompare(String(a.created || '')); });
     const box = root, cards: Record<MineTab, string[]> = { waiting: [], approved: [], declined: [], withdrawn: [] };
     list.forEach((s, i) => {
+      /* a change to a page (Edit profile): the change card, with who it waits for or what became of it */
+      const prof = profileOf(s);
+      if (prof) {
+        const tab: MineTab = prof.state === 'waiting' ? 'waiting' : prof.state === 'applied' ? 'approved' : prof.state === 'withdrawn' ? 'withdrawn' : 'declined';
+        cards[tab].push(changeCard(prof, { mode: 'mine', me: st.user ? st.user.personId : null }).replace(/<\/article>$/, (prof.state === 'waiting' ? '<div class="actions"><button type="button" class="btn quiet small" data-withdraw="' + i + '">Take it back<span class="sr">: ' + esc(prof.summary) + '</span></button></div>' : '') + '</article>'));
+        return;
+      }
       const gone = isWithdrawn(s), waits = s.status === 'pending', again = waits ? resendDraft(s) : null, files = (s.attachments || []).length;
       cards[mineTabOf(s)].push('<article class="card sg st-' + esc(s.status) + '"><header class="card-h"><span class="status ' + esc(s.status) + '">' + esc(gone ? 'Withdrawn' : A.statusWord(s.status)) + '</span><h3>' + esc(s.summary) + '</h3><p class="note">' + esc(kindWord(s.kind)) + ' · ' + A.personLink(s) + (s.created ? ' · sent ' + esc(u.date(s.created)) : '') + '</p></header>' +
         (gone ? '<p class="note">You withdrew it' + (s.decidedAt ? ' on ' + esc(u.date(s.decidedAt)) : '') + ', so no administrator decided it and nothing of it joined the record.</p>' : s.note ? '<p class="admin-note"><b>Note from the administrator:</b> ' + esc(s.note) + '</p>' : '') +

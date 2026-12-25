@@ -8,7 +8,7 @@ import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { nav, slugSearch } from './nav.ts';
 import { extrasOf } from './life-api.ts';
-import { aboutHeading, ownOf, statementOnly } from './profile-core.ts';
+import { aboutHeading, ownOf, promptWords, statementOnly } from './profile-core.ts';
 import { profileApi } from './profile-api.ts';
 import type { PersonOwn } from './profile-core.ts';
 import { yearIn } from './year.ts';
@@ -356,18 +356,7 @@ u.main.addEventListener('click', (e) => {
   e.preventDefault();
   const t = u.$('src-' + a.dataset.src);
   const to = (x: HTMLElement): void => { x.scrollIntoView({ block: 'center', behavior: u.reduced() ? 'auto' : 'smooth' }); x.style.background = 'var(--acorn-wash)'; setTimeout(() => { x.style.background = ''; }, 1600); };
-  if (t) { to(t); return; }
-  /* a source cited by a line or a name added on the site is not in the answer's list: fetched, added to it, then shown */
-  const list = u.$('ps-srclist'), n = Number(a.dataset.src);
-  if (!st.api || !list || !n) return;
-  profileApi.source(n).then((s) => {
-    if (!s || !list.isConnected || u.$('src-' + n)) return;
-    list.insertAdjacentHTML('beforeend', srcItem(s));
-    const box = u.$('ps-sources'), c = u.$('ps-src-n');
-    if (box) box.hidden = false;
-    if (c) c.textContent = String(list.children.length);
-    const added = u.$('src-' + n); if (added) to(added);
-  });
+  if (t) to(t);
 });
 /* A saved copy opens as a plain link in a new tab, which only works while the hour-long session cookie is
    good. After a long read, renew the session first and then open the copy in the tab the click opened. */
@@ -416,8 +405,11 @@ interface StepLine {
 function renderPerson(p: Person, srcs: Source[], media: Media[], research: ResearchScope | null, service: ServiceEntry[], visit: VisitEntry[], actions: ActionBrief[], wall: PersonWall | null, shown: number, extras: PersonExtras | null, own: PersonOwn | null, askedEdit: boolean): void {
   const S: Record<number, Source> = {}; srcs.forEach((s) => { S[s.n] = s; });
   /* "Edit my profile": the member's own page only, online (profile-edit.ts); another page's edit address shows the page, and says why */
-  const ownPage = st.api && !!st.user && st.user.personId === p.id, edit = askedEdit && ownPage;
-  if (askedEdit && !ownPage) nav.set('p-' + p.id);
+  const ownPage = st.api && !!st.user && st.user.personId === p.id;
+  /* someone else's page: a member whose link an administrator confirmed suggests changes in the same edit mode (each is agreed by the person, a parent or an administrator) */
+  const canSuggest = st.api && !!st.user && !ownPage && !st.user.isAdmin && st.user.linkStatus === 'confirmed' && !!st.user.personId;
+  const edit = askedEdit && (ownPage || canSuggest);
+  if (askedEdit && !edit) nav.set('p-' + p.id);
   /* the sources cited for one field (born…) are not in the answer's list: they are fetched after the page is drawn */
   const fieldNums = own ? Object.keys(own.fieldSources).reduce((a: number[], k) => a.concat(own.fieldSources[k]), []) : [];
   const fieldCites = (field: string): string => { const l = own ? own.fieldSources[field] || [] : []; return l.map((n) => '<a class="cite" href="#src-' + esc(n) + '" data-src="' + esc(n) + '" aria-label="Source ' + esc(n) + '">' + esc(n) + '</a>').join('') + (l.length ? '<span class="pe-fs" data-fs="' + esc(l.join(' ')) + '" hidden>Family statement</span>' : ''); };
@@ -471,12 +463,14 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   /* provided by the photos module, by augmentation, when it is part of the bundle */
   const drawPictures: unknown = Reflect.get(v, 'personPictures'), pictures = typeof drawPictures === 'function';
   show('<div class="wrap"><article class="person ' + sideClass(p) + '">' +
-    (askedEdit && !ownPage ? '<p class="pe-refused" role="status">Only ' + esc(A.firstName(p)) + ' or an administrator can change this page. To correct something on it, use “Suggest a change”.</p>' : '') +
+    (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page. To correct something on it, use “Suggest a change”.') + '</p>' : '') +
     '<header class="p-head" id="ps-head">' + (portrait ? '<button type="button" class="avatar-btn" aria-label="Enlarge the portrait of ' + esc(p.name) + '">' + avatar(who, 'zoom') + '</button>' : avatar(who)) + '<div class="p-meta"><div class="p-tags">' + (relLine ? '<span class="rel">' + esc(relLine) + '</span>' : '') + '</div>' +
     '<h1 id="p-name">' + esc(p.name) + '</h1><p class="p-dates">' + esc(dates) + '</p>' + (p.aka && p.aka.length ? '<p class="p-aka">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
     '<div class="p-tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (group ? '<span class="ahn">' + esc(group.label) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated from a suggestion</span>' : '') +
-    '</div>' + (ahn > 1 ? '<p class="note ahn-note" id="p-ahn-note" hidden>An Ahnentafel number says where an ancestor stands, counted from ' + (A.startIsMe() ? 'you' : esc(startP ? A.firstName(startP) : 'the starting person')) + ' as № 1: a person’s father has twice their number, and their mother twice their number plus one.</p>' : '') + (edit ? '<div class="p-acts pe-bar"><p class="pe-lede" id="pe-lede">Opening your page for editing…</p><a class="btn" href="#p-' + esc(p.id) + '" id="pe-done">Done</a></div>' : '<div class="p-acts">' + (ownPage ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Edit my profile</a>' : '') + (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '<button type="button" class="btn" id="p-start">Start the tree from here</button>') +
-    (st.api && (!research || research.open) ? '<a class="btn quiet" href="#suggest-' + esc(p.id) + '">Suggest a change</a>' : '') + '</div>') +
+    '</div>' + (ahn > 1 ? '<p class="note ahn-note" id="p-ahn-note" hidden>An Ahnentafel number says where an ancestor stands, counted from ' + (A.startIsMe() ? 'you' : esc(startP ? A.firstName(startP) : 'the starting person')) + ' as № 1: a person’s father has twice their number, and their mother twice their number plus one.</p>' : '') + (edit ? '<div class="p-acts pe-bar"><p class="pe-lede" id="pe-lede">Opening the page for editing…</p><a class="btn" href="#p-' + esc(p.id) + '" id="pe-done">Done</a></div>' : '<div class="p-acts">' + (ownPage ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Edit my profile</a>' : canSuggest ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Suggest a change to this page</a>' : '') + (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '<button type="button" class="btn" id="p-start">Start the tree from here</button>') +
+    (st.api && (!research || research.open) ? '<a class="btn quiet" href="#suggest-' + esc(p.id) + '">' + (canSuggest ? 'Other suggestions' : 'Suggest a change') + '</a>' : '') + '</div>') +
+    /* the member's own page: what relatives suggested, waiting for their answer (approvals.ts) */
+    (ownPage && !edit ? '<p class="pe-prompt" id="pe-prompt" role="status" hidden></p>' : '') +
     (st.api ? v.researchLine(research) : '') + '</div></header>' +
     '<div class="p-main" id="p-main">' +
     /* About, in the person's (or the family's) own words, above the research's summary */
@@ -511,20 +505,10 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     v.linkEvidence(u.el('p-fam'), { person: p, sources: S, cites, seq: shown });
   }
   if (records && extras) v.personRecords(u.el('p-records'), { person: p, extras, sources: S, cites, seq: shown });
-  if (fieldNums.length) fieldSourcesIn(fieldNums.filter((n, i, a) => a.indexOf(n) === i), S, shown);
+  if (fieldNums.length) u.main.querySelectorAll<HTMLElement>('[data-fs]').forEach((m) => { m.hidden = !statementOnly((m.dataset.fs || '').split(' ').map(Number), S); });
+  if (ownPage && !edit) profileApi.waiting(true).then((n) => { const pr = u.$('pe-prompt'); if (!A.current(shown) || !pr || !n) return; pr.innerHTML = esc(promptWords(n)) + ' <a href="#approvals">Look at them</a>'; pr.hidden = false; });
   if (edit) editMode(p.id, shown);
   u.title(p.name);
-}
-/* the sources of a field (born…) the answer does not list: fetched one by one, added to the list, and the
-   "Family statement" mark shown where every source of a field is the family's own word */
-function fieldSourcesIn(nums: number[], S: Record<number, Source>, shown: number): void {
-  Promise.all(nums.map((n) => (S[n] ? Promise.resolve(S[n]) : profileApi.source(n)))).then((got) => {
-    if (!A.current(shown)) return;
-    const list = u.$('ps-srclist'), box = u.$('ps-sources');
-    got.forEach((s) => { if (s && !S[s.n]) { S[s.n] = s; if (list) list.insertAdjacentHTML('beforeend', srcItem(s)); } });
-    if (box && list) { box.hidden = !list.children.length; const n = u.$('ps-src-n'); if (n) n.textContent = String(list.children.length); }
-    u.main.querySelectorAll<HTMLElement>('[data-fs]').forEach((m) => { m.hidden = !statementOnly((m.dataset.fs || '').split(' ').map(Number), S); });
-  });
 }
 /* edit mode: profile-edit.ts, loaded the first time it is needed */
 type ProfileEditModule = typeof import('./profile-edit.ts');
@@ -534,7 +518,7 @@ function editMode(personId: string, shown: number): void {
   if (profileEditLib) { go(profileEditLib); return; }
   import('./profile-edit.ts').then((m) => { profileEditLib = m; go(m); }, () => {
     reloadIfUpdated();
-    const box = u.$('p-main'); if (A.current(shown) && box) box.innerHTML = '<p class="note">The page could not be opened for editing. <a href="#p-' + esc(personId) + '">Back to your page</a>.</p>';
+    const box = u.$('p-main'); if (A.current(shown) && box) box.innerHTML = '<p class="note">The page could not be opened for editing. <a href="#p-' + esc(personId) + '">Back to the page</a>.</p>';
   });
 }
 

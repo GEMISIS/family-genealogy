@@ -13,6 +13,8 @@ import { store } from './store.ts';
 import { adminApi } from './admin-api.ts';
 import type { AdminAccount, AdminNotice, Contribution, ContributionChoice, ContributionEvent, ContributionPicture, ContributionStatus, EditedDecision, ModerationTarget } from './admin-api.ts';
 import { draftEditor, editKindOf } from './admin-draft.ts';
+import { changeCard, profileOf, wireCards } from './change-card.ts';
+import type { ProfileChangeItem } from './profile-core.ts';
 import type { DraftEditor } from './admin-draft.ts';
 import type { AskOptions, ElementKind, FormError, Picker, PickerOptions } from './ui.ts';
 import type { ActionBase, Author, DecisionInput, Invite, InviteInput, PatchOp, PersonLine, Proposal, ProposalDecisionInput, ProposalStatus, StoreError, Suggestion, SuggestionSource, SuggestionStatus } from './types.ts';
@@ -327,7 +329,24 @@ function attachLinks(s: Suggestion): string {
   return '<p class="fam-label">Approved files</p><ul class="up-list plain">' + files.map((f) => '<li><span>' + esc(f.name) + '</span><a href="#admin-sources?upload=' + esc(encodeURIComponent(f.id)) + '">Attach to a source<span class="sr">: ' + esc(f.name) + '</span></a></li>').join('') + '</ul>';
 }
 const EDIT_WORD: Record<'story' | 'journey' | 'fact', string> = { story: 'the story', journey: 'the journey', fact: 'the record' };
+/* a change to a page (Edit profile): the change card, shared with the person's inbox and My suggestions, with who is
+   expected to answer and who has agreed; Approve, or Not right with the reason the sender is told */
+function profileCard(s: Suggestion, item: ProfileChangeItem, status: SuggestionStatus, seq: number): HTMLElement {
+  const box = document.createElement('div'), sid = safeId(s.id);
+  box.className = 'adm-cc';
+  box.innerHTML = changeCard(item, { mode: 'admin', me: st.user ? st.user.personId : null, actions: status === 'pending' });
+  const el = box.firstElementChild instanceof HTMLElement ? box.firstElementChild : box;
+  wireCards(el.parentElement || box, {
+    find: (id) => (id === item.id ? item : undefined),
+    decide: (_x, body) => store.admin.decide(s.id, body as DecisionInput),
+    done: (_x, d) => { refreshTabs(); if (d === 'approve') { store.invalidate(); A.reloadIndex(); } drawQueue(seq, d === 'gone' ? '“' + s.summary + '” had been decided or taken back meanwhile.' : (d === 'approve' ? 'Approved “' : 'Turned down “') + s.summary + '”.' + (d === 'reject' ? ' The sender is told why.' : '')); },
+  });
+  removeBox(el, s, sid, seq);
+  return box;
+}
 function card(s: Suggestion, status: SuggestionStatus, seq: number): HTMLElement {
+  const prof = profileOf(s);
+  if (prof) return profileCard(s, prof, status, seq);
   const el = document.createElement('article'), sid = safeId(s.id);
   el.className = 'card sg st-' + (s.status || status);
   const head = '<header class="card-h"><span class="status ' + esc(s.status || status) + '">' + esc(A.statusWord(s.status || status)) + '</span><h2>' + esc(s.summary) + '</h2>' +

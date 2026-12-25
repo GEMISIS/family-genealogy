@@ -5,12 +5,15 @@
      POST /api/people/{id}/profile/changes  → 200 {applied: true, change, profile} or 202 {applied: false, change}
      POST /api/suggestions/{id}/withdraw     → a waiting change taken back (the route every suggestion uses)
      GET  /api/sources?q=                    → "A source already in the record"
-     GET  /api/sources/{n}                   → one source (a field's sources are not in a person's answer)
+     GET  /api/sources/{n}                   → one source
+     GET  /api/me/approvals                  → changes waiting for the member's answer ({waiting, agreed, count})
+     POST /api/me/approvals/{id}             → the member agrees, or turns it down with a reason
+     GET  /api/me                            → `approvalsWaiting`, the count on the member's menu
 
    A refusal comes as the store's StoreError ({status, code, message, body}); `body` is the whole
    error answer (`now` of `409 changed_since` holds only the changed fields, so the editor still reads the page again). */
 import { api, enc } from './store.ts';
-import type { ChangeAnswer, ProfileChange, ProfileEdit } from './profile-core.ts';
+import type { ChangeAnswer, ProfileChange, ProfileChangeItem, ProfileEdit } from './profile-core.ts';
 import type { Source, SourcesResult } from './types.ts';
 
 export * from './profile-core.ts';
@@ -21,4 +24,20 @@ export const profileApi = {
   withdraw: (changeId: string): Promise<unknown> => api<unknown>('POST', '/api/suggestions/' + enc(changeId) + '/withdraw'),
   findSources: (q: string): Promise<SourcesResult> => api<SourcesResult>('GET', '/api/sources?q=' + enc(q) + '&limit=8'),
   source: (n: number): Promise<Source | null> => api<{ source?: Source }>('GET', '/api/sources/' + enc(n)).then((j) => (j && j.source ? j.source : null), () => null),
+  approvals: (): Promise<Approvals> => api<Approvals>('GET', '/api/me/approvals').then((j) => { setCount(j.count); return j; }),
+  answer: (id: string, body: { decision: 'approve' | 'reject'; note?: string; acceptCurrent?: true }): Promise<ProfileChangeItem> =>
+    api<{ change: ProfileChangeItem }>('POST', '/api/me/approvals/' + enc(id), body).then((j) => j.change),
+  /** How many changes wait for the member's answer (cached for a minute; `fresh` reads it again). */
+  waiting(fresh?: boolean): Promise<number> {
+    if (!fresh && countAt && Date.now() - countAt < 60000) return Promise.resolve(count);
+    if (!fresh && asking) return asking;
+    asking = api<{ approvalsWaiting?: number }>('GET', '/api/me').then((j) => { asking = null; setCount(typeof j.approvalsWaiting === 'number' ? j.approvalsWaiting : 0); return count; }, () => { asking = null; return count; });
+    return asking;
+  },
+  /** Calls `fn` with the count whenever it is read. */
+  onCount(fn: (n: number) => void): void { listeners.push(fn); },
 };
+export interface Approvals { waiting: ProfileChangeItem[]; agreed: ProfileChangeItem[]; count: number }
+let count = 0, countAt = 0, asking: Promise<number> | null = null;
+const listeners: ((n: number) => void)[] = [];
+function setCount(n: number): void { count = Math.max(0, n | 0); countAt = Date.now(); listeners.forEach((f) => { f(count); }); }

@@ -24,7 +24,7 @@ import { dateField, dateSureLock, dateValueCheck, dateWire } from './datefield.t
 import { placeField, placeWire } from './placefield.ts';
 import { sourceField, sourceWire } from './sourcefield.ts';
 import { profileApi } from './profile-api.ts';
-import { EVENT_KINDS, NAME_KINDS, NAME_KIND_WORDS, aboutChange, bornChange, changeWaits, countWords, eventWord, headerChange, isEventKind, isStoryLine, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sexWord, splitFields, statementOnly, targetOf, waitingWords } from './profile-core.ts';
+import { EVENT_KINDS, NAME_KINDS, NAME_KIND_WORDS, aboutChange, approvalWords, confirmer, sentWords, bornChange, changeWaits, countWords, eventWord, headerChange, isEventKind, isStoryLine, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sexWord, splitFields, statementOnly, targetOf, waitingWords } from './profile-core.ts';
 import type { ChangeView, LifeItem, LifeItemIn, ProfileChange, ProfileEdit, ProfileOp, SectionKey, Sex, SourceRef } from './profile-core.ts';
 import type { PlaceControl } from './placefield.ts';
 import type { SourceControl } from './sourcefield.ts';
@@ -62,30 +62,38 @@ nav.onChange(() => { if (!indexStale || /^edit-/.test(nav.route())) return; inde
 export function mountProfileEdit(o: EditOptions): void {
   const id = o.personId, main = o.main;
   let P: ProfileEdit | null = null, open: Open | null = null, snapshot = '';
-  let places: PlaceControl | null = null, src: SourceControl | null = null;
+  let places: PlaceControl | null = null, srcCtl: SourceControl | null = null;
 
   const alive = (): boolean => A.current(o.seq) && main.isConnected;
   const first = (): string => (P ? A.firstName({ name: P.header.name.value || P.person.name }) : '');
+  /* the member's own page, or someone else's (where each change is a suggestion the person, a parent or an administrator agrees to) */
+  const own = (): boolean => !!P && P.mine;
+  /* on one's own page, and for a parent on their account-less child's, new information applies at once and a change to
+     what is there waits (rule 1): the "administrator checks" lines are for those; elsewhere the top line says who agrees */
+  const rule1 = (): boolean => !!P && (P.mine || P.can.outcome === 'at-once');
+  const yourPage = (): string => (own() ? 'your page' : 'the page');
+  const src = (): string => (own() ? sourceField('pe-src') : sourceField('pe-src', { empty: true, selfNote: 'Without a source, this needs to be confirmed by ' + (P ? confirmer(P.can) : 'an administrator') + '.' }));
 
   /* ---------- the frame ---------- */
-  u.whileLoading(main, 'Opening your page for editing…', profileApi.get(id), { shape: 'cards', count: 4 }).then((p) => {
+  u.whileLoading(main, 'Opening the page for editing…', profileApi.get(id), { shape: 'cards', count: 4 }).then((p) => {
     if (!alive()) return;
     P = p;
-    if (!p.mine || !p.can.edit) { refuseHere(); return; }
+    if (!p.can.edit) { refuseHere(); return; }
     frame();
   }, (e: StoreError) => {
     if (!alive()) return;
     if (e.code === 'identity_required' || e.code === 'unlinked') { nav.go('setup'); return; }
-    main.innerHTML = '<div class="pe-problem"><p>Your page could not be opened for editing. ' + esc(e.message || '') + '</p><p><a class="btn quiet" href="#p-' + esc(id) + '">Back to your page</a></p></div>';
+    main.innerHTML = '<div class="pe-problem"><p>The page could not be opened for editing. ' + esc(e.message || '') + '</p><p><a class="btn quiet" href="#p-' + esc(id) + '">Back to your page</a></p></div>';
   });
 
   function refuseHere(): void {
-    main.innerHTML = '<div class="pe-problem"><p>Only the person themselves or an administrator can change this page.</p><p><a class="btn quiet" href="#p-' + esc(id) + '">Back to the page</a></p></div>';
+    if (o.lede) o.lede.textContent = '';
+    main.innerHTML = '<div class="pe-problem"><p>' + esc(P ? approvalWords(P.can, first()) : 'Only the person themselves or an administrator can change this page.') + '</p><p><a class="btn quiet" href="#p-' + esc(id) + '">Back to the page</a></p></div>';
   }
 
   function frame(): void {
     if (!P) return;
-    if (o.lede) o.lede.textContent = outcomeWords(P.can);
+    if (o.lede) o.lede.textContent = own() ? outcomeWords(P.can) : approvalWords(P.can, first());
     main.innerHTML = '<p class="sr" id="pe-live" aria-live="polite"></p>' +
       ORDER.map((k) => '<section class="pe-sec" id="pe-s-' + k + '" aria-labelledby="pe-h-' + k + '"></section>').join('') +
       '<section class="pe-sec pe-srcs" id="pe-s-sources" aria-labelledby="pe-h-sources"></section>';
@@ -114,8 +122,8 @@ export function mountProfileEdit(o: EditOptions): void {
     const fixedBtn = k === 'header' || k === 'about' || k === 'born';
     const locked = fixedBtn && fieldHidden(k);
     const btn = locked || (open && open.key === k) ? '' : fixedBtn ? '<button type="button" class="btn quiet small pe-edit" id="pe-e-' + k + '" data-edit="' + k + '"><span aria-hidden="true">Edit</span><span class="sr">Edit ' + esc(TITLES[k].toLowerCase()) + '</span></button>' : '';
-    const title = k === 'about' ? 'In your own words' : TITLES[k];
-    return '<div class="pe-sec-h"><h2 class="h3" id="pe-h-' + k + '" tabindex="-1">' + esc(title) + '</h2>' + btn + '</div>' + (fixedBtn && !locked && sectionWaits(k) ? checked() : '') + '<p class="pe-saved" id="pe-ok-' + k + '" hidden></p>';
+    const title = k === 'about' ? (own() ? 'In your own words' : 'In ' + first() + '’s own words') : TITLES[k];
+    return '<div class="pe-sec-h"><h2 class="h3" id="pe-h-' + k + '" tabindex="-1">' + esc(title) + '</h2>' + btn + '</div>' + (fixedBtn && !locked && rule1() && sectionWaits(k) ? checked() : '') + '<p class="pe-saved" id="pe-ok-' + k + '" hidden></p>';
   }
   const checked = (): string => '<p class="pe-checked">An administrator checks changes to this.</p>';
   /** a fixed section whose change (of a value it has now) waits for an administrator */
@@ -163,7 +171,7 @@ export function mountProfileEdit(o: EditOptions): void {
   }
   function onPage(t: string | null): boolean { return !!P && !!t && (P.life.some((l) => l.id === t) || P.header.names.some((n) => n.id === t)); }
   function chip(c: ChangeView, life: LifeItem[], now: number): string {
-    return '<p class="pe-wait"><span>' + esc(waitingWords(c, life, now)) + '</span>' + (c.canWithdraw ? ' <button type="button" class="btn quiet small" data-withdraw="' + esc(c.id) + '">Take it back</button>' : '') + '</p>';
+    return '<p class="pe-wait"><span>' + esc(waitingWords(c, life, now, c.agreed && P && confirmer(P.can) !== 'an administrator' ? confirmer(P.can) : '')) + '</span>' + (c.canWithdraw ? ' <button type="button" class="btn quiet small" data-withdraw="' + esc(c.id) + '">Take it back</button>' : '') + '</p>';
   }
   const none = (s: string): string => '<span class="pe-none">' + esc(s) + '</span>';
   const research = (): string => '<span class="pe-from">From the family research.</span> <a class="pe-wrong" href="#suggest-' + esc(id) + '">Tell us this is wrong</a>';
@@ -172,8 +180,8 @@ export function mountProfileEdit(o: EditOptions): void {
     if (!P) return '';
     const h = P.header;
     if (k === 'header') {
-      const pic = h.portrait ? '<img class="pe-thumb" src="' + esc(pictureUrl(h.portrait)) + '" alt="Your profile picture">' : none('None chosen');
-      return '<dl class="pe-dl"><dt>Name on your page</dt><dd>' + esc(h.name.value) + cites(h.name.sources) + mark(h.name.sources) + '</dd>' +
+      const pic = h.portrait ? '<img class="pe-thumb" src="' + esc(pictureUrl(h.portrait)) + '" alt="' + (own() ? 'Your' : 'The') + ' profile picture">' : none('None chosen');
+      return '<dl class="pe-dl"><dt>Name on ' + yourPage() + '</dt><dd>' + esc(h.name.value) + cites(h.name.sources) + mark(h.name.sources) + '</dd>' +
         '<dt>Surname at birth</dt><dd>' + (h.birthSurname.value ? esc(h.birthSurname.value) : none('Not given')) + '</dd>' +
         '<dt>Sex</dt><dd>' + esc(sexWord(h.sex.value).replace(/^./, (c) => c.toUpperCase())) + cites(h.sex.sources) + mark(h.sex.sources) + '</dd>' +
         '<dt>Profile picture</dt><dd>' + pic + '</dd></dl>' + chips(k, null);
@@ -181,13 +189,14 @@ export function mountProfileEdit(o: EditOptions): void {
     if (k === 'names') {
       const rows = h.names.map((n) => '<li class="pe-line' + (n.origin === 'record' || !n.editable ? ' pe-research' : '') + '"><div class="pe-line-t"><b>' + esc(n.full) + '</b><span>' + esc([NAME_KIND_WORDS[n.kind] || n.kind, n.fromYear ? 'from ' + n.fromYear : ''].filter(Boolean).join(', ')) + cites(n.sources) + mark(n.sources) + '</span>' +
         (n.origin === 'record' || !n.editable ? '<span class="pe-line-r">' + (n.editable ? '<span class="pe-from">From the family research.</span>' : research()) + '</span>' : '') + '</div>' +
-        (n.editable ? '<div class="pe-line-b"><button type="button" class="btn quiet small" id="pe-ld-' + esc(n.id) + '" data-drop="' + esc(n.id) + '">Take away<span class="sr"> the name ' + esc(n.full) + '</span></button>' + (changeWaits(n, true, P!.can) ? checked() : '') + '</div>' : '') + chips(k, n.id) + '</li>').join('');
-      return (rows ? '<ul class="pe-lines">' + rows + '</ul>' : '<p class="pe-empty">No other names yet: a married name, a nickname, another spelling of your name.</p>') + chips(k, null);
+        (n.editable ? '<div class="pe-line-b"><button type="button" class="btn quiet small" id="pe-ld-' + esc(n.id) + '" data-drop="' + esc(n.id) + '">Take away<span class="sr"> the name ' + esc(n.full) + '</span></button>' + (rule1() && changeWaits(n, true, P!.can) ? checked() : '') + '</div>' : '') + chips(k, n.id) + '</li>').join('');
+      return (rows ? '<ul class="pe-lines">' + rows + '</ul>' : '<p class="pe-empty">No other names yet: a married name, a nickname, another spelling of ' + (own() ? 'your name' : 'the name') + '.</p>') + chips(k, null);
     }
     if (k === 'about') {
       if (P.about.hidden) return '<p class="pe-empty">An administrator has hidden this part of the page.</p>';
       const t = P.about.value;
-      return (t ? '<div class="pe-about">' + t.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/\n/g, '<br>') + '</p>').join('') + '</div>' : '<p class="pe-empty">Nothing yet. A few lines in your own words: what you do, where you grew up, what you would like the family to know.</p>') + chips(k, null);
+      const empty = own() ? 'Nothing yet. A few lines in your own words: what you do, where you grew up, what you would like the family to know.' : 'Nothing yet.';
+      return (t ? '<div class="pe-about">' + t.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/\n/g, '<br>') + '</p>').join('') + '</div>' : '<p class="pe-empty">' + esc(empty) + '</p>') + (own() ? '' : '<p class="pe-checked">Only ' + esc(first()) + ' writes this part of the page.</p>') + chips(k, null);
     }
     if (k === 'born') {
       if (P.born.hidden) return '<p class="pe-empty">An administrator has hidden this part of the page.</p>';
@@ -196,7 +205,7 @@ export function mountProfileEdit(o: EditOptions): void {
     }
     const type = LIFE_TYPE[k] as LifeItem['type'];
     const lines = P.life.filter((l) => l.type === type);
-    const empty: Record<string, string> = { home: 'No homes yet. Add the towns you have lived in, with the years.', event: 'No life events yet: school, service, a move abroad, an award…', work: 'No work yet: the jobs you have had, with the years.' };
+    const empty: Record<string, string> = own() ? { home: 'No homes yet. Add the towns you have lived in, with the years.', event: 'No life events yet: school, service, a move abroad, an award…', work: 'No work yet: the jobs you have had, with the years.' } : { home: 'No homes on the page yet.', event: 'No life events on the page yet.', work: 'No work on the page yet.' };
     return (lines.length ? '<ul class="pe-lines">' + lines.map(lineHtml).join('') + '</ul>' : '<p class="pe-empty">' + esc(empty[type]) + '</p>') + chips(k, null);
   }
   function lineHtml(l: LifeItem): string {
@@ -210,7 +219,7 @@ export function mountProfileEdit(o: EditOptions): void {
       (l.type !== 'home' && l.text && l.text !== main1 ? '<span class="pe-line-s">' + esc(l.text) + '</span>' : '') +
       (l.pending ? '<span class="pe-line-p">Sent from My story: waiting for an administrator.</span>' : '') +
       (fromResearch ? '<span class="pe-line-r">' + (l.editable ? '<span class="pe-from">From the family research.</span>' : research()) + '</span>' : '') + '</div>' +
-      (l.editable ? '<div class="pe-line-b"><button type="button" class="btn quiet small" id="pe-le-' + esc(l.id) + '" data-line="' + esc(l.id) + '">Edit<span class="sr"> ' + esc(what) + '</span></button><button type="button" class="btn quiet small" id="pe-ld-' + esc(l.id) + '" data-drop="' + esc(l.id) + '">Take away<span class="sr"> ' + esc(what) + '</span></button>' + (P && changeWaits(l, true, P.can) ? checked() : '') + '</div>' : '') +
+      (l.editable ? '<div class="pe-line-b"><button type="button" class="btn quiet small" id="pe-le-' + esc(l.id) + '" data-line="' + esc(l.id) + '">Edit<span class="sr"> ' + esc(what) + '</span></button><button type="button" class="btn quiet small" id="pe-ld-' + esc(l.id) + '" data-drop="' + esc(l.id) + '">Take away<span class="sr"> ' + esc(what) + '</span></button>' + (P && rule1() && changeWaits(l, true, P.can) ? checked() : '') + '</div>' : '') +
       chips(k as SectionKey, l.id) + '</li>';
   }
 
@@ -239,24 +248,24 @@ export function mountProfileEdit(o: EditOptions): void {
     const h = P.header;
     if (open.remove) {
       const what = k === 'names' ? (h.names.find((n) => n.id === open!.item) || { full: '' }).full : lineOf(open.item)?.place || lineOf(open.item)?.title || '';
-      return formOpen('<p class="pe-q">Take away <b>' + esc(what) + '</b> from your page?</p>' +
+      return formOpen('<p class="pe-q">Take away <b>' + esc(what) + '</b> from ' + yourPage() + '?</p>' +
         field({ id: 'pe-why', label: 'Why?', textarea: true, rows: 2, hint: 'A few words for the record, such as “It was a mistake” or “I never lived there”.', attrs: ' maxlength="300"' }) + actions('Take it away', true));
     }
     if (k === 'header') {
       const pics = h.pictures.filter((x) => x.canBePortrait);
-      const choose = pics.length
+      const choose = !own() ? '<p class="note">Only ' + esc(first()) + ' or an administrator chooses the profile picture.</p>' : pics.length
         ? '<fieldset class="group pe-pics"><legend>Profile picture</legend><p class="hint" id="pe-pic-hint">Choose one of your pictures. The square cut from it shows beside your name.</p><div class="pe-pic-row">' +
-          pics.map((x, i) => '<label class="pe-pic"><input type="radio" name="pe-pic" value="' + esc(x.mediaId) + '"' + (x.chosen ? ' checked' : '') + ' aria-describedby="pe-pic-hint"><img src="' + esc(pictureUrl(x.photo)) + '" alt=""><span>' + esc(x.caption || 'Picture ' + (i + 1)) + '</span></label>').join('') + '</div></fieldset>'
+          pics.map((x, i) => '<label class="pe-pic"><input type="radio" name="pe-pic" value="' + esc(x.mediaId) + '"' + (x.chosen ? ' checked' : '') + ' aria-describedby="pe-pic-hint"><img src="' + esc(x.url || pictureUrl(x.photo)) + '" alt=""><span>' + esc(x.caption || 'Picture ' + (i + 1)) + '</span></label>').join('') + '</div></fieldset>'
         : '<p class="note">To choose a profile picture, first add a picture of yourself on <a href="#my-story-pictures">My story</a>.</p>';
-      return formOpen(field({ id: 'pe-name', label: 'Name on your page', value: h.name.value, required: true, hint: 'As the family knows you, for example “Kit Alder”.', attrs: ' maxlength="200" autocomplete="name"' }) +
+      return formOpen(field({ id: 'pe-name', label: 'Name on ' + yourPage(), value: h.name.value, required: true, hint: own() ? 'As the family knows you, for example “Kit Alder”.' : 'As the family knows them, for example “Kit Alder”.', attrs: ' maxlength="200" autocomplete="name"' }) +
         field({ id: 'pe-bs', label: 'Surname at birth', optional: true, value: h.birthSurname.value || '', hint: 'If it was different, for example before marriage.', attrs: ' maxlength="200" autocomplete="off"' }) +
         '<fieldset class="group pe-sex"><legend>Sex</legend><div class="pe-radios">' + ([['F', 'Female'], ['M', 'Male'], ['U', 'Not recorded']] as const).map((x) => '<label class="pe-radio"><input type="radio" name="pe-sex" value="' + x[0] + '"' + (h.sex.value === x[0] ? ' checked' : '') + '> ' + x[1] + '</label>').join('') + '</div></fieldset>' +
-        choose + sourceField('pe-src') + actions('Save'));
+        choose + src() + actions('Save'));
     }
     if (k === 'names') {
       return formOpen(field({ id: 'pe-nk', label: 'What kind of name', options: NAME_KINDS.map((x) => [x, NAME_KIND_WORDS[x]] as const), value: 'married' }) +
         field({ id: 'pe-nf', label: 'The name in full', required: true, hint: 'For example “Kit Rowan”.', attrs: ' maxlength="200" autocomplete="off"' }) +
-        yearBox('pe-ny', 'From the year', null) + sourceField('pe-src') + actions('Add the name'));
+        yearBox('pe-ny', 'From the year', null) + src() + actions('Add the name'));
     }
     if (k === 'about') {
       const t = P.about.value || '';
@@ -267,14 +276,14 @@ export function mountProfileEdit(o: EditOptions): void {
       const b = P.born.value || {};
       return formOpen(dateField('pe-bd', 'Date of birth', false, b.d || '', { sure: true, hint: 'The year is enough. Add the month and the day if you like.' }) +
         placeField('pe-bp', 'Place of birth', { value: b.p || '', cc: b.cc, rg: b.rg, hint: 'The country, the state or region, then the town or city. Please do not enter a street address.' }) +
-        sourceField('pe-src') + actions('Save'));
+        src() + actions('Save'));
     }
     const l = lineOf(open.item);
     if (k === 'homes') {
       return formOpen(placeField('pe-place', 'Where it was', { required: true, value: l ? l.place : '', hint: 'The country, the state or region, then the town or city. Please do not enter a street address.' }) +
         '<div class="pe-years">' + yearBox('pe-from', 'From', l ? l.fromYear : null) + yearBox('pe-to', 'To', l ? l.toYear : null) + '</div>' +
         field({ id: 'pe-text', label: 'Anything to add', optional: true, value: l ? l.text : '', hint: 'For example “With my grandparents”.', attrs: ' maxlength="600" autocomplete="off"' }) +
-        sourceField('pe-src') + actions(l ? 'Save' : 'Add the home'));
+        src() + actions(l ? 'Save' : 'Add the home'));
     }
     if (k === 'events') {
       const story = !!l && isStoryLine(l), kind = l ? l.kind : 'education';
@@ -284,7 +293,7 @@ export function mountProfileEdit(o: EditOptions): void {
         placeField('pe-place', 'Where', { value: l ? l.place : '' }) +
         (story ? '' : field({ id: 'pe-org', label: 'School, church, regiment or other organisation', optional: true, value: l ? l.organization : '', attrs: ' maxlength="200" autocomplete="off"' }) +
           field({ id: 'pe-text', label: 'A sentence about it', optional: true, textarea: true, rows: 2, value: l ? l.text : '', attrs: ' maxlength="600"' })) +
-        sourceField('pe-src') + actions(l ? 'Save' : 'Add the event'));
+        src() + actions(l ? 'Save' : 'Add the event'));
     }
     const fy = l ? yearOfText(l.date) : null, ty = l ? yearOfText(l.end) : null;
     return formOpen(field({ id: 'pe-title', label: 'What the work was', required: true, value: l ? l.title : '', hint: 'For example “Teacher” or “Nurse at the county hospital”.', attrs: ' maxlength="200" autocomplete="off"' }) +
@@ -292,14 +301,14 @@ export function mountProfileEdit(o: EditOptions): void {
       placeField('pe-place', 'Where', { value: l ? l.place : '' }) +
       '<div class="pe-years">' + yearBox('pe-from', 'From', fy) + yearBox('pe-to', 'To', ty) + '</div>' +
       field({ id: 'pe-text', label: 'A sentence about it', optional: true, textarea: true, rows: 2, value: l ? l.text : '', attrs: ' maxlength="600"' }) +
-      sourceField('pe-src') + actions(l ? 'Save' : 'Add the work'));
+      src() + actions(l ? 'Save' : 'Add the work'));
   }
   function yearOfText(s: string): number | null { const m = /\b(\d{4})\b/.exec(s || ''); return m ? Number(m[1]) : null; }
 
   function wireForm(k: SectionKey): void {
     const f = u.el('pe-form', HTMLFormElement);
     places = u.$('pe-place-box') ? placeWire('pe-place') : u.$('pe-bp-box') ? placeWire('pe-bp') : null;
-    src = u.$('pe-src-box') ? sourceWire('pe-src') : null;
+    srcCtl = u.$('pe-src-box') ? sourceWire('pe-src') : null;
     if (u.$('pe-bd-box')) { dateWire('pe-bd'); dateSureLock('pe-bd', true); }
     if (u.$('pe-date-box')) dateWire('pe-date');
     const about = u.$('pe-about', HTMLTextAreaElement);
@@ -339,7 +348,7 @@ export function mountProfileEdit(o: EditOptions): void {
   }
   function close(k: SectionKey, said?: string): void {
     const back = open ? open.back : '';
-    open = null; places = null; src = null;
+    open = null; places = null; srcCtl = null;
     draw(k);
     lock();
     const b = (back && u.$(back)) || u.$('pe-e-' + k) || u.$('pe-a-' + k) || u.$('pe-h-' + k);
@@ -363,7 +372,7 @@ export function mountProfileEdit(o: EditOptions): void {
   function save(k: SectionKey, f: HTMLFormElement): void {
     if (!P || !open) return;
     const errs: FormError[] = [];
-    const sources = (): SourceRef[] => (src ? src.check(errs) : []);
+    const sources = (): SourceRef[] => (srcCtl ? srcCtl.check(errs) : []);
     const ops: ProfileOp[] = [];
     let srcs: SourceRef[] = [], later: (() => ProfileOp | null) | null = null;
     if (open.remove) {
@@ -476,7 +485,7 @@ export function mountProfileEdit(o: EditOptions): void {
       return last ? send(last) : Promise.resolve();
     };
     const removal = ops.length === 1 && (ops[0].op === 'name-remove' || ops[0].op === 'life-remove');
-    const said = (): string => (sent.length && !saved.length && sent.length === 1 ? 'Sent. An administrator will check it.' : removal && saved.length ? 'Taken away.' : resultWords(saved, sent));
+    const said = (): string => (!own() && sent.length && !saved.length ? (P ? sentWords(P.can, sent.length) : 'Sent.') : sent.length && !saved.length && sent.length === 1 ? 'Sent. An administrator will check it.' : removal && saved.length ? 'Taken away.' : own() ? resultWords(saved, sent) : resultWords(saved, sent).replace(/\byour\b/g, 'the').replace(/\bYour\b/g, 'The'));
     const settle = (): Promise<void> => (sent.length ? profileApi.get(id).then((p) => { P = p; }, () => undefined) : Promise.resolve());
     step(0).then(settle).then(() => {
       if (!alive()) return;
@@ -518,7 +527,7 @@ export function mountProfileEdit(o: EditOptions): void {
     }
     let at = '';
     if (e.code === 'street_address') at = places ? places.focusId() : '';
-    else if (e.code === 'source_required' || e.code === 'invalid_source') { if (src) { src.open(); at = src.focusId(); } }
+    else if (e.code === 'source_required' || e.code === 'invalid_source') { if (srcCtl) { srcCtl.open(); at = srcCtl.focusId(); } }
     else if (e.code === 'reason_required') at = u.$('pe-why') ? 'pe-why' : '';
     const msg = (before ? before + ' But: ' : '') + (e.code === 'street_address' ? TOWN_ONLY : e.message || 'That could not be saved. Try again.');
     u.showErrors(f, [{ id: at, msg }]);

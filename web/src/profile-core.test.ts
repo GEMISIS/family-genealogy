@@ -1,8 +1,8 @@
 /* npx tsx --test web/src/profile-core.test.ts   ("Edit profile" without the page: web/src/profile-core.ts) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aboutChange, aboutHeading, bornChange, changeWaits, changeWords, countWords, headerChange, lineChanged, lineWas, opNoun, outcomeWords, ownOf, pictureUrl, resultWords, sectionOf, sentWhen, sourceOf, sourceSaid, splitFields, statementOnly, waitingWords } from './profile-core.ts';
-import type { ChangeView, LifeItem, SourceDraft } from './profile-core.ts';
+import { approvalWords, changeRows, confirmer, lineWords, namesAnd, outcomeOf, promptWords, reasonProblem, sentWords, waitingFor, aboutChange, aboutHeading, bornChange, changeWaits, changeWords, countWords, headerChange, lineChanged, lineWas, opNoun, outcomeWords, ownOf, pictureUrl, resultWords, sectionOf, sentWhen, sourceOf, sourceSaid, splitFields, statementOnly, waitingWords } from './profile-core.ts';
+import type { ChangeView, LifeItem, ProfileChangeItem, SourceDraft } from './profile-core.ts';
 
 const home: LifeItem = { id: 'self-1', type: 'home', kind: 'residence', title: '', date: '', end: '', fromYear: 1980, toYear: 1990, place: 'Millbrook, Ohio', text: '', organization: '', sources: [], origin: 'self', editable: true };
 const job: LifeItem = { id: 'occ-1', type: 'work', kind: 'work', title: 'Teacher', date: '1990', end: '1995', fromYear: 1990, toYear: 1995, place: '', text: '', organization: 'Millbrook High', sources: [], origin: 'site', editable: true };
@@ -127,4 +127,58 @@ test('"How do you know?": what each choice sends, and what stops it', () => {
   assert.deepEqual(sourceOf({ ...d, choice: 'existing', n: 12, note: 'p. 4' }).ref, { kind: 'existing', n: 12, note: 'p. 4' });
   assert.equal(sourceSaid({ kind: 'existing', n: 12 }, { 12: 'Census 1900' }), 'Source 12: Census 1900');
   assert.equal(sourceSaid({ kind: 'self' }), 'I know this myself');
+});
+
+const greta = { id: 'greta', name: 'Greta Voss' }, emil = { id: 'emil', name: 'Emil Linden' };
+
+test('someone else\'s page: who will be asked, who confirms, what the section says after sending', () => {
+  const subj = { edit: true, outcome: 'admin' as const, approval: { needs: 'subject' as const, by: [greta] } };
+  const par = { edit: true, outcome: 'admin' as const, approval: { needs: 'parent' as const, by: [emil, greta] } };
+  const adm = { edit: true, outcome: 'admin' as const, approval: { needs: 'admin' as const, by: [] } };
+  const own = { edit: true, outcome: 'at-once' as const, approval: { needs: 'parent' as const, by: [emil] } };
+  assert.equal(approvalWords(subj, 'Greta'), 'Greta will be asked to agree to each change.');
+  assert.equal(approvalWords(par, 'Tess'), 'Emil and Greta will be asked to agree to each change to Tess’s page.');
+  assert.equal(approvalWords(adm, 'Abel'), 'An administrator checks each change.');
+  assert.equal(approvalWords(own, 'Tess'), 'New things you add show straight away; an administrator checks changes to what is already there.');
+  assert.match(approvalWords({ edit: false, why: 'link_unconfirmed', outcome: 'admin' }, 'Greta'), /once an administrator has confirmed/);
+  assert.equal(confirmer(subj), 'Greta');
+  assert.equal(confirmer(adm), 'an administrator');
+  assert.equal(sentWords(subj), 'Sent. Greta will be asked to agree to it.');
+  assert.equal(sentWords(adm, 2), 'Sent. An administrator will check them.');
+  assert.equal(namesAnd(['A', 'B', 'C']), 'A, B and C');
+});
+
+test('who a waiting change waits for', () => {
+  assert.equal(waitingFor({ needs: 'subject', waitingOn: [greta] }), 'Waiting for Greta to agree');
+  assert.equal(waitingFor({ needs: 'admin', agreed: true, waitingOn: [] }, 'Greta'), 'Greta agreed. Waiting for an administrator');
+  assert.equal(waitingFor({ needs: 'admin', waitingOn: [] }), 'Waiting for an administrator');
+});
+
+test('a change before and after, in words', () => {
+  assert.deepEqual(changeRows({ before: { born: { d: '1984' } }, after: { born: { d: '3 May 1984' } } }), [{ label: 'Date of birth', before: '1984', after: '3 May 1984' }]);
+  assert.deepEqual(changeRows({ before: { born: { d: '1984', p: 'Dunmere' } }, after: { born: { d: '1985', p: 'Leeds' } } }), [{ label: 'Born', before: '1984, Dunmere', after: '1985, Leeds' }]);
+  assert.deepEqual(changeRows({ before: { sex: 'F' }, after: { sex: 'U' } }), [{ label: 'Sex', before: 'Female', after: 'Not recorded' }]);
+  assert.deepEqual(changeRows({ before: { birthSurname: null }, after: { birthSurname: 'Voss' } }), [{ label: 'Surname at birth', before: '', after: 'Voss' }]);
+  assert.deepEqual(changeRows({ before: null, after: { kind: 'married', full: 'Clara Rowan', fromYear: 2010 } }), [{ label: 'Married name', before: '', after: 'Clara Rowan, from 2010' }]);
+  assert.deepEqual(changeRows({ before: { type: 'home', place: 'Leeds', fromYear: 1980, toYear: 1990 }, after: null }), [{ label: 'Home', before: 'Leeds, 1980 to 1990', after: '' }]);
+  assert.deepEqual(changeRows({ before: null, after: { type: 'work', title: 'Teacher', organization: 'Millbrook High', date: '1990', place: { name: 'Millbrook', cc: 'US' } } }), [{ label: 'Work', before: '', after: 'Teacher, Millbrook High, Millbrook, 1990' }]);
+  assert.equal(lineWords({ type: 'event', title: 'Confirmed', date: '1998' }), 'Confirmed, 1998');
+});
+
+test('what became of a change, for its sender', () => {
+  const base: ProfileChangeItem = { id: 's', personId: 'greta', person: greta, summary: 'Born: 1950', before: null, after: null, sources: [], sourceLines: [], created: '', by: { name: 'Clara', person: null, mine: true }, state: 'waiting', needs: 'subject', expected: [greta], agreed: [], critical: false, unverified: false };
+  assert.equal(outcomeOf(base), 'Waiting for Greta to agree.');
+  assert.equal(outcomeOf({ ...base, agreed: [{ person: greta, role: 'subject', at: null }], needs: 'admin' }), 'Greta agreed. Waiting for an administrator.');
+  assert.equal(outcomeOf({ ...base, state: 'declined', decidedRole: 'subject', note: 'Wrong year' }), 'Not accepted by Greta: “Wrong year”');
+  assert.equal(outcomeOf({ ...base, state: 'applied', decidedRole: 'admin' }), 'Approved by an administrator. It shows on the page.');
+  assert.equal(outcomeOf({ ...base, state: 'withdrawn' }), 'You took it back.');
+});
+
+test('the reason for turning a change down, and the prompt', () => {
+  assert.match(reasonProblem('no'), /at least 3/);
+  assert.equal(reasonProblem('That is not correct'), '');
+  assert.match(reasonProblem('x'.repeat(301)), /At most 300/);
+  assert.match(reasonProblem('a <b>'), /Plain text/);
+  assert.equal(promptWords(1), 'A suggested change to your page is waiting for you.');
+  assert.equal(promptWords(2), '2 suggested changes to your page are waiting for you.');
 });

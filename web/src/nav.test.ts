@@ -26,7 +26,7 @@ const TABLE: Array<[string, string]> = [
   ['sources', '/sources'], ['walls', '/trail'], ['wall-abel', '/trail/abel'], ['help', '/help'], ['help-new', '/help/new'], ['help-act-order', '/help/act-order'],
   ['account', '/account'], ['account-signin', '/account/signin'], ['my-story', '/my-story'], ['my-story-moves', '/my-story/moves'],
   ['suggest', '/suggest'], ['suggest-photo', '/suggest/photo'], ['suggest-abel', '/suggest/about/abel-rowan-1915'],
-  ['mine', '/my-suggestions'], ['mine-approved', '/my-suggestions/approved'], ['setup', '/setup'],
+  ['mine', '/my-suggestions'], ['mine-approved', '/my-suggestions/approved'], ['approvals', '/changes-to-my-page'], ['approvals-agreed', '/changes-to-my-page/agreed'], ['setup', '/setup'],
   ['admin', '/admin'], ['admin-users', '/admin/users'], ['admin-identity', '/admin/identity'], ['admin-hidden', '/admin/hidden'], ['admin-people', '/admin/people'],
   ['admin-person-abel', '/admin/people/abel-rowan-1915'], ['admin-unsourced', '/admin/unsourced'], ['admin-contributions', '/admin/contributions'], ['admin-invites', '/admin/invites'],
   ['admin-changes', '/admin/changes'], ['admin-changes?table=person&row=abel', '/admin/changes?table=person&row=abel'],
@@ -84,6 +84,7 @@ test('paths that are not the app: the API, assets, the invite page, files', () =
   assert.equal(pathToRoute('/nothing-here', ''), MISSING);
   assert.equal(pathToRoute('/people/abel/extra', ''), MISSING);
   assert.equal(pathToRoute('/people/abel/edit/more', ''), MISSING);
+  assert.equal(pathToRoute('/changes-to-my-page/other', ''), MISSING);
   /* a person whose slug would be "edit" gets a tag, so /people/edit is never ambiguous with the edit address */
   assert.equal(pathToRoute('/people/abel-rowan-1915/edit', '', names), 'edit-abel');
   assert.equal(pathToRoute('/account/Signin', ''), MISSING);

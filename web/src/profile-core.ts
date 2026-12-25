@@ -111,6 +111,8 @@ export interface PictureRow {
   caption: string;
   /** "p/<file>.jpg", as the record names files (pictureUrl turns it into an address) */
   photo: string | null;
+  /** the address the API serves it at */
+  url?: string;
   chosen: boolean;
   canBePortrait: boolean;
 }
@@ -147,6 +149,37 @@ export interface ChangeView {
   decidedRole?: string;
   decidedAt?: string;
   canWithdraw: boolean;
+  /** While it waits: who answers now (an administrator once the person has agreed to a critical change). */
+  needs?: Needs;
+  /** The person (or a parent) has agreed; it waits for an administrator as well. */
+  agreed?: true;
+}
+
+/** Who answers a change to someone else's page: the person, a parent of an account-less child, or an administrator. */
+export type Needs = 'subject' | 'parent' | 'admin';
+
+/** A change to a page as the person's inbox, the administrators' queue and My suggestions show it. */
+export interface ProfileChangeItem {
+  id: string;
+  personId: string;
+  person: PersonBrief | null;
+  summary: string;
+  /** the part of the page as it is now (null: the change adds something), and as the change would leave it (null: it removes it) */
+  before: unknown;
+  after: unknown;
+  sources: SourceRef[];
+  sourceLines: { title: string; url?: string; citation?: string; quote?: string }[];
+  created: string;
+  by: { name: string; person: PersonBrief | null; mine: boolean };
+  state: 'waiting' | 'applied' | 'declined' | 'withdrawn';
+  needs: Needs;
+  expected: PersonBrief[];
+  agreed: { person: PersonBrief | null; role: 'subject' | 'parent'; at: string | null }[];
+  critical: boolean;
+  unverified: boolean;
+  note?: string;
+  decidedRole?: string;
+  decidedAt?: string;
 }
 
 export interface SourceBrief {
@@ -160,7 +193,7 @@ export interface SourceBrief {
 export interface ProfileEdit {
   person: PersonBrief;
   mine: boolean;
-  can: { edit: boolean; why?: 'not_own_page' | 'link_unconfirmed'; outcome: 'at-once' | 'admin' };
+  can: { edit: boolean; why?: 'not_own_page' | 'link_unconfirmed'; outcome: 'at-once' | 'admin'; approval?: { needs: Needs; by: PersonBrief[] } };
   header: {
     name: Field<string>;
     birthSurname: Field<string | null>;
@@ -375,9 +408,121 @@ export function sentWhen(iso: string, nowMs: number): string {
 }
 
 /** The quiet line under a value that waits: "Waiting for an administrator: born 1950 (you sent this today)." */
-export function waitingWords(c: ChangeView, life: readonly LifeItem[], nowMs: number): string {
+export function waitingWords(c: ChangeView, life: readonly LifeItem[], nowMs: number, agreedBy = ''): string {
   const when = sentWhen(c.created, nowMs);
-  return 'Waiting for an administrator: ' + changeWords(c.op, life) + (c.by.mine ? ' (you sent this' + (when ? ' ' + when : '') + ')' : when ? ' (sent ' + when + ')' : '') + '.';
+  return waitingFor(c, agreedBy) + ': ' + changeWords(c.op, life) + (c.by.mine ? ' (you sent this' + (when ? ' ' + when : '') + ')' : when ? ' (' + (c.by.name ? c.by.name + ' sent this' : 'sent') + ' ' + when + ')' : '') + '.';
+}
+
+/** Names as a list in words: "Greta", "Emil and Greta", "Ann, Bea and Cal". */
+export function namesAnd(names: readonly string[]): string {
+  return names.length < 2 ? names[0] || '' : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
+}
+const firstOf = (p: { name?: string } | null | undefined): string => String((p && p.name) || '').trim().split(/\s+/)[0] || '';
+const firstNames = (l: readonly ({ name?: string } | null)[]): string => namesAnd(l.map(firstOf).filter(Boolean));
+
+/** Who a waiting change waits for, at the start of its chip: "Waiting for Greta to agree", "Greta agreed. Waiting for
+    an administrator", "Waiting for an administrator". */
+export function waitingFor(c: { needs?: Needs; agreed?: true; waitingOn: PersonBrief[] }, agreedBy = ''): string {
+  if (c.agreed) return (agreedBy ? agreedBy + ' agreed' : 'Agreed') + '. Waiting for an administrator';
+  if ((c.needs === 'subject' || c.needs === 'parent') && c.waitingOn.length) return 'Waiting for ' + firstNames(c.waitingOn) + ' to agree';
+  return 'Waiting for an administrator';
+}
+
+/** The top line of edit mode on someone else's page: who will be asked. */
+export function approvalWords(can: ProfileEdit['can'], firstName: string): string {
+  if (!can.edit) return can.why === 'link_unconfirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'This page can be changed by the person themselves and by administrators.';
+  const a = can.approval;
+  if (can.outcome === 'at-once') return 'New things you add show straight away; an administrator checks changes to what is already there.';
+  if (a && a.needs === 'subject') return (firstOf(a.by[0]) || firstName) + ' will be asked to agree to each change.';
+  if (a && a.needs === 'parent' && a.by.length) return firstNames(a.by) + ' will be asked to agree to each change to ' + firstName + '’s page.';
+  return 'An administrator checks each change.';
+}
+
+/** Who confirms a change resting on the sender's own word: "Greta", "Emil and Greta", "an administrator". */
+export function confirmer(can: ProfileEdit['can']): string {
+  const a = can.approval;
+  if (a && (a.needs === 'subject' || a.needs === 'parent') && a.by.length) return firstNames(a.by);
+  return 'an administrator';
+}
+
+/** What the section says after a change to someone else's page was sent. */
+export function sentWords(can: ProfileEdit['can'], n = 1): string {
+  const a = can.approval, it = n === 1 ? 'it' : 'them';
+  if (a && (a.needs === 'subject' || a.needs === 'parent') && a.by.length) return 'Sent. ' + firstNames(a.by) + ' will be asked to agree to ' + it + '.';
+  return 'Sent. An administrator will check ' + it + '.';
+}
+
+/* ---------- a change, before and after, in plain words ---------- */
+
+/** One line of a change: what part, how it is now, how it would be ('' for nothing). */
+export interface ChangeRow { label: string; before: string; after: string }
+const sv = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
+function rec(v: unknown): Record<string, unknown> { return isRecord(v) ? v : {}; }
+function placeName(v: unknown): string { return typeof v === 'string' ? v : isRecord(v) ? sv(v.name) || sv(v.place) : ''; }
+/** A line of a life (or an item sent for one) in words: "Millbrook, Ohio, 2002 to 2008", "Teacher, Millbrook High, 1990 to 1995". */
+export function lineWords(v: unknown): string {
+  const l = rec(v);
+  if (!Object.keys(l).length) return '';
+  if (l.type === 'home') return [placeName(l.place), yearsOf(l.fromYear as number, l.toYear as number), sv(l.text)].filter(Boolean).join(', ');
+  const when = [sv(l.date), sv(l.end)].filter(Boolean).join(' to ');
+  return [sv(l.title) || sv(l.text), sv(l.organization), placeName(l.place), when].filter(Boolean).join(', ');
+}
+const LINE_LABEL: Record<string, string> = { home: 'Home', event: 'Life event', work: 'Work' };
+const nameWords = (v: unknown): string => { const n = rec(v); return [sv(n.full), n.fromYear ? 'from ' + n.fromYear : ''].filter(Boolean).join(', '); };
+
+/** The rows of a change, from its `before` and `after` (the shapes of `ProfileChangeItem`). */
+export function changeRows(item: { before: unknown; after: unknown }): ChangeRow[] {
+  const b = item.before, a = item.after, out: ChangeRow[] = [];
+  const ra = rec(a), rb = rec(b);
+  const isFields = ['name', 'birthSurname', 'sex', 'about', 'born'].some((k) => k in ra || k in rb);
+  if (isFields) {
+    const LABEL: Record<string, string> = { name: 'Name', birthSurname: 'Surname at birth', sex: 'Sex', about: 'In their own words' };
+    for (const k of ['name', 'birthSurname', 'sex', 'about']) {
+      if (!(k in ra) && !(k in rb)) continue;
+      const f = (v: unknown): string => (k === 'sex' ? (sv(v) ? sexWord(sv(v)).replace(/^./, (c) => c.toUpperCase()) : '') : sv(v));
+      out.push({ label: LABEL[k], before: f(rb[k]), after: f(ra[k]) });
+    }
+    if ('born' in ra || 'born' in rb) {
+      const nb = rec(rb.born), na = rec(ra.born);
+      const parts = Object.keys(na).filter((x) => x === 'd' || x === 'p');
+      const keys = parts.length ? parts : ['d', 'p'].filter((x) => x in nb);
+      if (keys.length === 2) out.push({ label: 'Born', before: [sv(nb.d), sv(nb.p)].filter(Boolean).join(', '), after: [sv(na.d), sv(na.p)].filter(Boolean).join(', ') });
+      else keys.forEach((x) => { out.push({ label: x === 'd' ? 'Date of birth' : 'Place of birth', before: sv(nb[x]), after: sv(na[x]) }); });
+    }
+    return out;
+  }
+  if ('mediaId' in ra || 'mediaId' in rb) return [{ label: 'Profile picture', before: rb.mediaId ? 'The picture before' : '', after: ra.mediaId ? 'Another of their pictures' : '' }];
+  const one = Object.keys(ra).length ? ra : rb;
+  if ('full' in one && 'kind' in one) return [{ label: NAME_KIND_WORDS[sv(one.kind)] || 'Another name', before: nameWords(b), after: nameWords(a) }];
+  if ('type' in one) return [{ label: LINE_LABEL[sv(one.type)] || 'A line of the life', before: lineWords(b), after: lineWords(a) }];
+  return out;
+}
+
+/** What became of a change, for its sender: "Applied", "Not accepted: “…”", "Taken back", or who it waits for. */
+export function outcomeOf(item: ProfileChangeItem): string {
+  if (item.state === 'applied') return item.decidedRole === 'admin' ? 'Approved by an administrator. It shows on the page.' : item.decidedRole === 'subject' ? 'Agreed by ' + (firstOf(item.person) || 'the person') + '. It shows on the page.' : item.decidedRole === 'parent' ? 'Agreed by a parent. It shows on the page.' : 'It shows on the page.';
+  if (item.state === 'declined') return 'Not accepted' + (item.decidedRole === 'subject' ? ' by ' + (firstOf(item.person) || 'the person') : item.decidedRole === 'parent' ? ' by a parent' : item.decidedRole === 'admin' ? ' by an administrator' : '') + (item.note ? ': “' + item.note + '”' : '.');
+  if (item.state === 'withdrawn') return 'You took it back.';
+  if (item.agreed.length) return firstNames(item.agreed.map((x) => x.person)) + ' agreed. Waiting for an administrator.';
+  if (item.needs !== 'admin' && item.expected.length) return 'Waiting for ' + firstNames(item.expected) + ' to agree.';
+  return 'Waiting for an administrator.';
+}
+
+/** The reasons offered under "Not right" (one tap fills the box; the words can be changed). */
+export const DECLINE_REASONS: readonly string[] = ['That is not correct', 'I would rather not share this', 'The source is about someone else', 'It is already on the page'];
+
+/** The reason given when turning a change down: problems in words ('' when it may be sent). */
+export function reasonProblem(t: string): string {
+  const s = t.trim();
+  if (s.length < 3) return 'Say in a few words why it is not right (at least 3 characters).';
+  if (s.length > 300) return 'At most 300 characters (it has ' + s.length + ').';
+  if (/[<>]/.test(s)) return 'Plain text only: leave out < and >.';
+  return '';
+}
+
+/** The prompt on a member's own page when changes wait for them. */
+export function promptWords(n: number): string {
+  return n === 1 ? 'A suggested change to your page is waiting for you.' : n + ' suggested changes to your page are waiting for you.';
 }
 
 /** What the top of edit mode says will happen to a change. */

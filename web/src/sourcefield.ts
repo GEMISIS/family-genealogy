@@ -34,22 +34,26 @@ const CHOICES: readonly (readonly [SourceChoice, string, string])[] = [
 export interface SourceFieldOptions {
   /** What is chosen to begin with (default: "I know this myself"). */
   choice?: SourceChoice;
+  /** Nothing chosen to begin with, and the choices open (someone else's page: every change says how they know). */
+  empty?: boolean;
+  /** A quiet line under "I know this myself" ("Without a source, this needs to be confirmed by Greta."). */
+  selfNote?: string;
   /** The words over it (default "How do you know?"). */
   legend?: string;
 }
 
 export function sourceField(id: string, o: SourceFieldOptions = {}): string {
-  const c = o.choice || 'self';
+  const c: SourceChoice | '' = o.empty ? '' : o.choice || 'self';
   const part = (k: SourceChoice, html: string): string => '<div class="srcf-part" data-for="' + k + '"' + (k === c ? '' : ' hidden') + '>' + html + '</div>';
   return '<fieldset class="group srcf" id="' + id + '-box" data-choice="' + c + '">' +
     '<legend>' + esc(o.legend || 'How do you know?') + '</legend>' +
-    '<div class="srcf-now"><span class="srcf-said" id="' + id + '-said">' + esc(sourceSaid(c === 'self' ? { kind: 'self' } : null)) + '</span>' +
-    '<button type="button" class="btn quiet small" id="' + id + '" aria-expanded="false" aria-controls="' + id + '-pick" aria-describedby="' + id + '-said ' + id + '-err">Change</button></div>' +
+    '<div class="srcf-now"><span class="srcf-said" id="' + id + '-said">' + esc(c === '' ? 'Choose one below' : sourceSaid(c === 'self' ? { kind: 'self' } : null)) + '</span>' +
+    '<button type="button" class="btn quiet small" id="' + id + '" aria-expanded="' + (c === '' ? 'true' : 'false') + '" aria-controls="' + id + '-pick" aria-describedby="' + id + '-said ' + id + '-err">' + (c === '' ? 'Hide the choices' : 'Change') + '</button></div>' +
     '<p class="field-err" id="' + id + '-err" hidden></p>' +
-    '<div class="srcf-pick" id="' + id + '-pick" hidden>' +
+    '<div class="srcf-pick" id="' + id + '-pick"' + (c === '' ? '' : ' hidden') + '>' +
     '<div class="srcf-opts" role="radiogroup" aria-label="How do you know?">' + CHOICES.map((x) =>
       '<label class="srcf-opt"><input type="radio" name="' + id + '-c" value="' + x[0] + '"' + (x[0] === c ? ' checked' : '') + '><span><b>' + esc(x[1]) + '</b><small>' + esc(x[2]) + '</small></span></label>').join('') + '</div>' +
-    part('self', field({ id: id + '-note', label: 'How you know', optional: true, hint: 'A few words, if you like: “I was there”, “My mother told me”.', attrs: ' maxlength="600" autocomplete="off"' })) +
+    part('self', (o.selfNote ? '<p class="srcf-self-note">' + esc(o.selfNote) + '</p>' : '') + field({ id: id + '-note', label: 'How you know', optional: true, hint: 'A few words, if you like: “I was there”, “My mother told me”.', attrs: ' maxlength="600" autocomplete="off"' })) +
     part('link', field({ id: id + '-url', label: 'The address of the page', type: 'url', hint: 'Copy it from the browser’s address bar. It starts with https://.', attrs: ' maxlength="2000" autocomplete="off" spellcheck="false" inputmode="url"' }) +
       field({ id: id + '-ltitle', label: 'What the page is', hint: 'For example “Obituary in the Millbrook Gazette”.', attrs: ' maxlength="300" autocomplete="off"' })) +
     part('citation', field({ id: id + '-title', label: 'What it is', hint: 'For example “Birth certificate of Kit Alder” or “Parish register of St Mary’s”.', attrs: ' maxlength="300" autocomplete="off"' }) +
@@ -82,19 +86,20 @@ export function sourceWire(id: string): SourceControl {
   const q = u.el(id + '-q', HTMLInputElement), hits = u.el(id + '-hits'), chosenBox = u.el(id + '-chosen');
   const titles: Record<number, string> = {};
   let n: number | null = null, seq = 0;
-  const choice = (): SourceChoice => {
+  const choice = (): SourceChoice | '' => {
     const r = box.querySelector<HTMLInputElement>('input[name="' + id + '-c"]:checked');
-    const v = r ? r.value : 'self';
+    if (!r) return '';
+    const v = r.value;
     return v === 'link' || v === 'citation' || v === 'existing' ? v : 'self';
   };
-  const draft = (): SourceDraft => ({ choice: choice(), url: u.val(id + '-url'), linkTitle: u.val(id + '-ltitle'), title: u.val(id + '-title'), citation: u.val(id + '-cite'), quote: u.val(id + '-quote'), sourceKind: u.val(id + '-kind'), n, note: choice() === 'existing' ? u.val(id + '-enote') : u.val(id + '-note') });
+  const draft = (): SourceDraft => ({ choice: choice() || 'self', url: u.val(id + '-url'), linkTitle: u.val(id + '-ltitle'), title: u.val(id + '-title'), citation: u.val(id + '-cite'), quote: u.val(id + '-quote'), sourceKind: u.val(id + '-kind'), n, note: choice() === 'existing' ? u.val(id + '-enote') : u.val(id + '-note') });
   function showChoice(): void {
     const c = choice();
     box.dataset.choice = c;
     box.querySelectorAll<HTMLElement>('.srcf-part').forEach((p) => { p.hidden = (p.dataset.for || '').split(' ').indexOf(c) < 0; });
     tell();
   }
-  function tell(): void { const r = sourceOf(draft()).ref; said.textContent = r ? sourceSaid(r, titles) : CHOICES.filter((x) => x[0] === choice()).map((x) => x[1] + ': fill it in below')[0] || ''; }
+  function tell(): void { if (!choice()) { said.textContent = 'Choose one below'; return; } const r = sourceOf(draft()).ref; said.textContent = r ? sourceSaid(r, titles) : CHOICES.filter((x) => x[0] === choice()).map((x) => x[1] + ': fill it in below')[0] || ''; }
   function setOpen(on: boolean): void { pick.hidden = !on; btn.setAttribute('aria-expanded', String(on)); btn.textContent = on ? 'Hide the choices' : 'Change'; }
   function drawChosen(): void {
     chosenBox.hidden = n === null;
@@ -120,8 +125,9 @@ export function sourceWire(id: string): SourceControl {
   hits.addEventListener('click', (e) => { const b = u.hit<HTMLElement>(e, '[data-n]'); if (!b) return; n = Number(b.dataset.n) || null; drawChosen(); tell(); u.el(id + '-enote').focus(); });
   const partId: Record<SourceProblem['part'], string> = { url: id + '-url', linkTitle: id + '-ltitle', title: id + '-title', citation: id + '-cite', quote: id + '-quote', n: id + '-q', note: id + '-note' };
   return {
-    read: () => sourceOf(draft()).ref,
+    read: () => (choice() ? sourceOf(draft()).ref : null),
     check: (errs) => {
+      if (!choice()) { errs.push({ id, msg: 'Say how you know: choose one of the four below.' }); setOpen(true); return []; }
       const d = draft(), r = sourceOf(d);
       r.problems.forEach((p) => { errs.push({ id: p.part === 'note' && d.choice === 'existing' ? id + '-enote' : partId[p.part], msg: p.msg }); });
       if (r.problems.length) setOpen(true);

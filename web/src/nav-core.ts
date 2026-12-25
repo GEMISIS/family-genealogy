@@ -27,7 +27,7 @@ const FIXED: Record<string, string> = {
   home: '/', people: '/people', tree: '/tree', 'tree-pedigree': '/tree/pedigree', times: '/places', places: '/places', service: '/places/wars',
   journeys: '/journeys', stories: '/stories', 'stories-places': '/stories/places', 'stories-write': '/stories/write', visit: '/stories/places',
   photos: '/photos', gallery: '/photos', sources: '/sources', walls: '/trail', research: '/trail', help: '/help', 'help-new': '/help/new',
-  account: '/account', 'my-story': '/my-story', mine: '/my-suggestions', suggest: '/suggest', setup: '/setup', admin: '/admin',
+  account: '/account', 'my-story': '/my-story', mine: '/my-suggestions', approvals: '/changes-to-my-page', 'approvals-agreed': '/changes-to-my-page/agreed', suggest: '/suggest', setup: '/setup', admin: '/admin',
   ...SIGN_IN,
 };
 /** The admin pages that are one word after `admin-`. */
@@ -119,6 +119,7 @@ export function pathToRoute(pathname: string, search: string, names: PeopleNames
     case 'help': return n === 1 ? 'help' : n === 2 ? 'help-' + b : MISSING;
     case 'account': return n === 1 ? 'account' : n === 2 && /^[a-z]+$/.test(b) ? 'account-' + b : MISSING;
     case 'my-story': return n === 1 ? 'my-story' : n === 2 && /^[a-z]+$/.test(b) ? 'my-story-' + b : MISSING;
+    case 'changes-to-my-page': return n === 1 ? 'approvals' : n === 2 && b === 'agreed' ? 'approvals-agreed' : MISSING;
     case 'my-suggestions': return n === 1 ? 'mine' : n === 2 && /^[a-z]+$/.test(b) ? 'mine-' + b : MISSING;
     case 'suggest':
       if (n === 1) return 'suggest';
