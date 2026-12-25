@@ -68,8 +68,10 @@ export function inviteDescription(title: string, shortName?: string): string {
  * JavaScript, so this must be in the HTML served at /. Only the site title and generic words appear.
  * Without an image (CI has none) the card tags are left out.
  */
-export function renderIndexHtml(html: string, opts: { title: string; origin: string; withImage: boolean }): string {
-  return renderShell(html, { pageTitle: opts.title, siteTitle: opts.title, description: SHARE_DESCRIPTION, url: opts.origin + '/', image: opts.withImage ? `${opts.origin}/${SHARE_CARD_PATH}` : null, imageAlt: opts.title });
+export function renderIndexHtml(html: string, opts: { title: string; origin: string; withImage: boolean; tagline?: string }): string {
+  // the deployment's own line about itself, when it gives one, then how people join
+  const description = opts.tagline && opts.tagline.trim() ? `${opts.tagline.trim().replace(/\.$/, '')}. Relatives join by invitation.` : SHARE_DESCRIPTION;
+  return renderShell(html, { pageTitle: opts.title, siteTitle: opts.title, description, url: opts.origin + '/', image: opts.withImage ? `${opts.origin}/${SHARE_CARD_PATH}` : null, imageAlt: opts.title });
 }
 
 /**
@@ -122,6 +124,8 @@ export interface SiteProps {
   siteTitle: string;
   /** The short name for the page header, when the configuration gives one. */
   siteShortName?: string;
+  /** One line about the site for the link preview's description, when the configuration gives one. */
+  siteTagline?: string;
   /** Absolute path to web/. If it does not exist, a one-file placeholder is deployed. */
   webDir: string;
   /** Domain of the HTTP API's execute-api endpoint. */
@@ -288,7 +292,7 @@ export class Site extends Construct {
     const sources = [shell, runtimeConfig];
     if (hasIndex) {
       const template = readFileSync(indexPath, 'utf8');
-      const html = renderIndexHtml(template, { title: props.siteTitle, origin: this.siteUrl, withImage: hasCard });
+      const html = renderIndexHtml(template, { title: props.siteTitle, origin: this.siteUrl, withImage: hasCard, tagline: props.siteTagline });
       sources.push(s3deploy.Source.data('index.html', html));
       // the invite links' page (/invite, by the function above): the same shell, its own title and card;
       // uploaded as invite.html, so it is served as text/html with the same headers and cache rules

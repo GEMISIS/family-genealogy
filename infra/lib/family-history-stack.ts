@@ -197,6 +197,7 @@ export class FamilyHistoryStack extends Stack {
       hostedZone,
       siteTitle: config.siteTitle,
       siteShortName: config.siteShortName,
+      siteTagline: config.siteTagline,
       webDir: props.webDir ?? join(REPO_ROOT, 'web'),
       apiOriginDomain: api.originDomain,
       dataBucket: storage.dataBucket,

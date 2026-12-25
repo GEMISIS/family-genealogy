@@ -29,7 +29,16 @@ const ACORN = '#d9b657';
 const SERIF = "Georgia, 'Times New Roman', 'Liberation Serif', serif";
 const MARGIN = 100;
 const MAX_TEXT_WIDTH = CARD_WIDTH - 2 * MARGIN;
-const TAGLINE = 'Family history · A private record, by invitation';
+/** The small line under the name, when the configuration gives none (`siteTagline`). */
+export const TAGLINE = 'Family history · A private record, by invitation';
+
+/** The small line at 34 px, or smaller when it is long, so that it stays between the margins. */
+function tagText(tagline: string, y: number): string {
+  const text = tagline.replace(/\s+/g, ' ').trim() || TAGLINE;
+  let size = 34;
+  while (size > 20 && lineWidth(text, size) > MAX_TEXT_WIDTH) size -= 1;
+  return `<text x="${MARGIN}" y="${y}" font-family="${SERIF}" font-size="${size}" fill="${ACORN}">${escapeXml(text)}</text>`;
+}
 
 export const escapeXml = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -62,7 +71,7 @@ export function fitName(name: string): { lines: string[]; size: number } {
 }
 
 /** The text layer: a veil for contrast, the name, a gold rule, the small line. */
-export function cardSvg(name: string): string {
+export function cardSvg(name: string, tagline = TAGLINE): string {
   const { lines, size } = fitName(name);
   const lead = Math.round(size * 1.12);
   const block = lead * (lines.length - 1);
@@ -77,7 +86,7 @@ export function cardSvg(name: string): string {
 <rect width="${CARD_WIDTH}" height="${CARD_HEIGHT}" fill="url(#v)"/>
 <g font-family="${SERIF}" fill="${PAPER}">${tspans}</g>
 <rect x="${MARGIN}" y="${ruleY}" width="96" height="4" fill="${ACORN}"/>
-<text x="${MARGIN}" y="${tagY}" font-family="${SERIF}" font-size="34" fill="${ACORN}">${escapeXml(TAGLINE)}</text>
+${tagText(tagline, tagY)}
 </svg>`;
 }
 
@@ -93,7 +102,7 @@ export function fitSubName(name: string): { lines: string[]; size: number } {
 }
 
 /** The invite card's text layer: the same veil, "You're invited" large, the family's name beneath, the gold rule, a small line. */
-export function inviteCardSvg(name: string): string {
+export function inviteCardSvg(name: string, tagline = TAGLINE): string {
   const head = 132;
   const sub = fitSubName(name);
   const subLead = Math.round(sub.size * 1.18);
@@ -108,16 +117,16 @@ export function inviteCardSvg(name: string): string {
 <g font-family="${SERIF}" fill="${PAPER}"><text x="${MARGIN}" y="${headY}" font-size="${head}">${escapeXml(INVITE_HEADLINE)}</text></g>
 <g font-family="${SERIF}" fill="${PAPER}" fill-opacity="0.92">${subs}</g>
 <rect x="${MARGIN}" y="${ruleY}" width="96" height="4" fill="${ACORN}"/>
-<text x="${MARGIN}" y="${tagY}" font-family="${SERIF}" font-size="34" fill="${ACORN}">${escapeXml(TAGLINE)}</text>
+${tagText(tagline, tagY)}
 </svg>`;
 }
 
 /** The finished PNG: the main card, or with `invite` the card of an invite link. */
-export async function renderCard(name: string, opts: { invite?: boolean } = {}): Promise<Buffer> {
+export async function renderCard(name: string, opts: { invite?: boolean; tagline?: string } = {}): Promise<Buffer> {
   if (!existsSync(PHOTO)) throw new Error(`${PHOTO} is missing`);
   return sharp(readFileSync(PHOTO))
     .resize(CARD_WIDTH, CARD_HEIGHT, { fit: 'cover', position: 'centre' })
-    .composite([{ input: Buffer.from(opts.invite ? inviteCardSvg(name) : cardSvg(name)) }])
+    .composite([{ input: Buffer.from(opts.invite ? inviteCardSvg(name, opts.tagline) : cardSvg(name, opts.tagline)) }])
     // a palette PNG: link-preview fetchers skip large images, and a photograph as a full-colour PNG is over a megabyte
     .png({ compressionLevel: 9, palette: true, quality: 85, effort: 10 })
     .toBuffer();
@@ -135,12 +144,16 @@ async function main(): Promise<void> {
   const { flags } = parseArgs(process.argv.slice(2));
   const out = typeof flags.out === 'string' ? resolve(flags.out) : DEFAULT_OUT;
   const overridden = typeof flags.short === 'string' || typeof flags.title === 'string';
-  const name = cardName(flags, overridden ? {} : readConfigFile());
+  const config = overridden ? {} : readConfigFile();
+  const name = cardName(flags, config);
+  // --tagline, else the config's siteTagline, else the built-in line
+  const fromConfig = config && typeof config === 'object' ? (config as Record<string, unknown>).siteTagline : undefined;
+  const tagline = typeof flags.tagline === 'string' ? flags.tagline : typeof fromConfig === 'string' && fromConfig.trim() ? fromConfig.trim() : undefined;
   const inviteOut = typeof flags['invite-out'] === 'string' ? resolve(flags['invite-out']) : join(dirname(out), INVITE_FILE);
   mkdirSync(dirname(out), { recursive: true });
   mkdirSync(dirname(inviteOut), { recursive: true });
-  writeFileSync(out, await renderCard(name));
-  writeFileSync(inviteOut, await renderCard(name, { invite: true }));
+  writeFileSync(out, await renderCard(name, { tagline }));
+  writeFileSync(inviteOut, await renderCard(name, { invite: true, tagline }));
   console.log(`share card: ${out}`);
   console.log(`invite card: ${inviteOut}`);
 }

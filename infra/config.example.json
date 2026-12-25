@@ -8,6 +8,8 @@
   "siteTitle": "Family history",
   "_siteShortName": "Optional. A shorter name for the page header (at most 40 characters), shown before and after sign-in. Empty: the title is used.",
   "siteShortName": "",
+  "_siteTagline": "Optional. One line about the site (at most 100 characters) for the picture and description that appear when its link is shared in a message. Empty: a general line is used.",
+  "siteTagline": "",
   "_siteCredit": "Optional. One line shown at the foot of the pages once someone has signed in (at most 80 characters), such as who made the site. It is not on the public sign-in page. Empty: nothing is shown.",
   "siteCredit": "",
   "_emailFrom": "Optional. The address registration-code, password-reset and sign-in code emails come from. Its domain must be inside the hosted zone; the stack verifies that domain with Amazon SES by adding three DKIM CNAME records (nothing else in the zone is touched). Empty means no-reply@<domainName>.",
