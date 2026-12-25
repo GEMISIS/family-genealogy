@@ -15,7 +15,9 @@ import { lifeApi, pictureOf } from './life-api.ts';
 import type { FamilyLink, Life, LifeEntry, LifeJourney, LifeMilestone, LifeOccupation, LifePlace, LifeService, LifeType, PartnerLink, PersonLinks, SourceDetail, SourceFile, SourceFiles } from './life-api.ts';
 import type { JourneyPlace } from './journeys-api.ts';
 import type { Globe, GlobeTarget, GlobeTopology, LonLat } from './globe.ts';
-import type { Media, Person, Source, StoreError } from './types.ts';
+import type { LightPerson, Media, Person, Source, StoreError } from './types.ts';
+import { iconForEntry, lifeIcon, lineMark } from './life-icons.ts';
+import type { IconName } from './life-icons.ts';
 
 type GlobeModule = typeof import('./globe.ts');
 
@@ -162,6 +164,51 @@ export function sourceLinks(ns: number[], about: string, cites: (list?: number[]
   };
 }
 
+/* ================= the children, and the reader's own line through them ================= */
+/* The children of a person as the Family block finds them: those whose `parents` name the person (st.KIDS),
+   and those who name the person only as a possible parent (`leadParents`): a lead, shown as one. */
+interface ChildOf { id: string; lead: boolean }
+function childrenOf(pid: string): ChildOf[] {
+  const proven = (st.KIDS[pid] || []).filter((k) => !!st.P[k]);
+  const leads = Object.keys(st.P).filter((k) => proven.indexOf(k) < 0 && (st.P[k].leadParents || []).indexOf(pid) >= 0);
+  return proven.map((id) => ({ id, lead: false })).concat(leads.map((id) => ({ id, lead: true })));
+}
+/* How the signed-in reader comes down through a child: they are the child (`you`), they descend from the child
+   by proven links (`yours`), or only if a lead holds (`you-lead`, `lead`). A reader who is not a descendant,
+   or has no person, has none. */
+type LineWord = 'you' | 'you-lead' | 'yours' | 'lead';
+const LINE_SAY: Record<LineWord, string> = { you: 'You', 'you-lead': 'You, if the lead holds', yours: 'Your line', lead: 'Your line, if the lead holds' };
+function upFrom(me: string, leads: boolean): Set<string> {
+  const seen = new Set<string>([me]), queue = [me];
+  for (let i = 0; i < queue.length; i++) {
+    const p = st.P[queue[i]];
+    if (!p) continue;
+    (p.parents || []).concat(leads ? p.leadParents || [] : []).forEach((x) => { if (!seen.has(x)) { seen.add(x); queue.push(x); } });
+  }
+  return seen;
+}
+function linesThrough(kids: ChildOf[]): Record<string, LineWord> {
+  const me = st.user && st.user.personId, out: Record<string, LineWord> = {};
+  if (!me || !st.P[me]) return out;
+  const proven = upFrom(me, false), any = upFrom(me, true);
+  kids.forEach((k) => {
+    if (k.id === me) out[k.id] = k.lead ? 'you-lead' : 'you';
+    else if (!k.lead && proven.has(k.id)) out[k.id] = 'yours';
+    else if (any.has(k.id)) out[k.id] = 'lead';
+  });
+  return out;
+}
+function lineHtml(w: LineWord): string {
+  return '<span class="lf-line' + (w === 'lead' || w === 'you-lead' ? ' if-lead' : '') + '">' + lineMark() + esc(LINE_SAY[w]) + '</span>';
+}
+/* the year of a child's birth as written ("12 Feb 1915", "c. 1910"): none without a birth date */
+function bornYear(q: LightPerson): number | null { const m = /\b(1[0-9]\d\d|20\d\d)\b/.exec((q.born && q.born.d) || ''); return m ? Number(m[1]) : null; }
+function bornQualifier(d: string): string | undefined {
+  return /^\s*(abt\.?|about|c\.|ca\.?|circa|est\.?)/i.test(d) ? 'about' : /^\s*bef/i.test(d) ? 'before' : /^\s*aft/i.test(d) ? 'after' : undefined;
+}
+/** A child's birth, for the person's life over time. `entry` is the record's own line when it has one. */
+interface ChildBirth { child: LightPerson; lead: boolean; line?: LineWord; other: string }
+
 /* ================= the sources of each family link ================= */
 type Side = 'parent' | 'child' | 'partner';
 const GRADE_WORD: Record<string, string> = { probable: 'Probable', lead: 'Lead only', alternative: 'An alternative reading', rejected: 'Rejected' };
@@ -207,11 +254,24 @@ function drawLinks(box: HTMLElement, o: LinkOptions, links: PersonLinks): void {
   rest('parents', 'parent', (all) => (all ? 'Adoptive and foster parents' : 'Other parents on record'));
   rest('children', 'child', (all) => (all ? 'Adopted and foster children' : 'Other children on record'));
 }
+/* the child of the Family block that the reader descends through: the same mark as in the life over time */
+function markLine(box: HTMLElement, pid: string): void {
+  const lines = linesThrough(childrenOf(pid));
+  box.querySelectorAll<HTMLElement>('.fam-link[data-link="child"]').forEach((row) => {
+    const w = lines[row.dataset.id || ''], ev = row.querySelector('.fam-ev');
+    if (!w || row.querySelector('.lf-line')) return;
+    const span = document.createElement('span');
+    span.innerHTML = lineHtml(w);
+    const mark = span.firstElementChild;
+    if (mark) row.insertBefore(mark, ev);
+  });
+}
 v.linkEvidence = (box, o) => {
   profile(o.seq);
   Object.keys(o.sources).forEach((n) => { titles[Number(n)] = o.sources[Number(n)].title; });
+  markLine(box, o.person.id);
   const ask = (): void => {
-    lifeApi.links(o.person.id).then((links) => { if (A.current(o.seq) && box.isConnected) drawLinks(box, o, links); }, (e: StoreError) => {
+    lifeApi.links(o.person.id).then((links) => { if (A.current(o.seq) && box.isConnected) { drawLinks(box, o, links); markLine(box, o.person.id); } }, (e: StoreError) => {
       if (!A.current(o.seq) || !box.isConnected) return;
       const note = document.createElement('p');
       note.className = 'note'; note.setAttribute('role', 'alert');
@@ -231,7 +291,7 @@ v.linkEvidence = (box, o) => {
    The list is the API's, in the API's order: nothing is merged, sorted or left out here (the record's own
    birth or death and the research's line for the same event arrive as one entry). */
 const KIND_WORD: Record<string, string> = { birth: 'Born', baptism: 'Baptised', work: 'Work', military: 'Military service', migration: 'Moved', marriage: 'Married', death: 'Died', burial: 'Buried', picture: 'Photograph' };
-const EVENT_LABEL: Record<string, string> = { birth: 'Birth', baptism: 'Baptism', residence: 'Home', work: 'Work', military: 'Military service', migration: 'Move', marriage: 'Marriage', death: 'Death', burial: 'Burial' };
+const EVENT_LABEL: Record<string, string> = { child: 'Child born', birth: 'Birth', baptism: 'Baptism', residence: 'Home', work: 'Work', military: 'Military service', migration: 'Move', marriage: 'Marriage', death: 'Death', burial: 'Burial' };
 const MILESTONE_LABEL: Record<string, string> = { education: 'Education', election: 'Election', office: 'Office', religious: 'Church', legal: 'Court', property: 'Land and property', honour: 'Honour', census: 'Census', membership: 'Member', work: 'Work', military: 'Military service', migration: 'Move', residence: 'Home' };
 const GRADE_NOTE: Record<string, string> = { probable: 'Probable', lead: 'A lead, not proven', rejected: 'Rejected' };
 const JOURNEY_KIND: Record<string, string> = { emigration: 'Emigration', migration: 'Migration', relocation: 'A move of home', voyage: 'Sea voyage', military: 'Movement under orders', return: 'Return' };
@@ -349,8 +409,43 @@ v.life = (box, o) => {
   ask();
 };
 
+/* The births of the person's children, from the people index, each at its year among the life's own entries
+   (after what the record has for that year). A child whose birth the record's own timeline already tells (a
+   line of that year naming the child's birth or baptism) is not said twice: that line gets the link and the
+   mark instead. A child with no birth date is left to the Family block, which lists every child. */
+function withChildren(person: Person, life: Life): { entries: LifeEntry[]; kids: Map<LifeEntry, ChildBirth> } {
+  const kids = new Map<LifeEntry, ChildBirth>(), entries = life.entries.slice(), list = childrenOf(person.id), lines = linesThrough(list);
+  const others = (q: LightPerson): string[] => (q.parents || []).concat(q.leadParents || []).filter((x) => x !== person.id && !!st.P[x]);
+  const partners = new Set<string>();
+  list.forEach((k) => { others(st.P[k.id]).forEach((x) => partners.add(x)); });
+  (person.spouses || []).forEach((s) => partners.add(s.id));
+  const many = partners.size > 1;
+  list.forEach((k) => {
+    const q = st.P[k.id], year = bornYear(q), d = (q.born && q.born.d) || '';
+    if (year == null) return;
+    const info: ChildBirth = { child: q, lead: k.lead, other: many ? (others(q).map((x) => st.P[x].name)[0] || '') : '' };
+    if (lines[k.id]) info.line = lines[k.id];
+    const first = firstName(q.name).toLowerCase();
+    const told = life.entries.filter((e) => e.year === year && !kids.has(e) && /\b(born|birth|bapti[sz]|christen)/i.test(e.text) && e.text.toLowerCase().indexOf(first) >= 0)[0];
+    if (told) { kids.set(told, info); return; }
+    const e: LifeEntry = { type: 'event', kind: 'child', year, date: d, text: '', placeText: (q.born && q.born.p) || '', place: null, sources: [], origin: 'record' };
+    const sure = bornQualifier(d);
+    if (sure) e.qualifier = sure;
+    kids.set(e, info);
+    const at = entries.findIndex((x) => x.year != null && x.year > year);
+    if (at < 0) entries.push(e); else entries.splice(at, 0, e);
+  });
+  return { entries, kids };
+}
+/* the picture beside an entry */
+function iconOf(e: LifeEntry, kid: boolean): IconName {
+  if (kid && e.kind === 'child') return 'child';
+  return iconForEntry({ kind: e.kind, text: [e.text, e.milestone ? e.milestone.title : ''].join(' '), means: e.journey ? e.journey.means : '', journeyKind: e.journey ? e.journey.kind : '' });
+}
+
 function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
-  const entries = life.entries, undated = life.undated, first = firstName(life.person.name || o.person.name);
+  const merged = withChildren(o.person, life), kids = merged.kids;
+  const entries = merged.entries, undated = life.undated, first = firstName(life.person.name || o.person.name);
   const own = !!st.user && st.user.personId === o.person.id;
   const add = own ? '<p class="life-add"><a class="btn quiet small" href="#my-story">Add to your story</a></p>' : '';
   if (!entries.length && !undated.length) {
@@ -455,7 +550,9 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
     const battles = n ? '<details class="lf-battles"' + (n <= 2 ? ' open' : '') + '><summary>' + esc(plainBattles ? plural(n, 'battle', 'battles') : plural(n, 'battle or other action', 'battles and other actions')) + '<span class="lf-battles-n">: ' + esc(sentence(sv.battles.slice(0, 3).map((b) => b.name), n - 3, 'more', 'more')) + '</span></summary><ul>' +
       sv.battles.map((b) => {
         const say = [PRESENCE[b.presence] || '', OUTCOME[b.outcome] || ''].filter(Boolean).join(', '), pl = b.placeText || (b.place ? b.place.name : '');
-        return '<li><span class="lf-bn"><b>' + esc(b.name) + '</b>' + (b.kind && b.kind !== 'battle' && b.kind !== 'other' ? ' <span class="lf-bk">' + esc(b.kind) + '</span>' : '') + '</span>' +
+        /* a battle, siege or raid has the crossed swords; a march, a prison, a garrison none */
+        const fight = !b.kind || ['battle', 'siege', 'raid', 'surrender', 'other'].indexOf(b.kind) >= 0;
+        return '<li' + (fight ? ' class="lf-fight"' : '') + '><span class="lf-bn">' + (fight ? '<span class="lf-bi">' + lifeIcon('battle', 16) + '</span>' : '') + '<b>' + esc(b.name) + '</b>' + (b.kind && b.kind !== 'battle' && b.kind !== 'other' ? ' <span class="lf-bk">' + esc(b.kind) + '</span>' : '') + '</span>' +
           (b.date.text || pl ? '<span class="lf-where">' + [b.date.text ? '<span class="lf-date">' + esc(b.date.text) + '</span>' : '', pl ? placeBtn(b.place ? b.place.name : pl) : ''].filter(Boolean).join('<span aria-hidden="true">·</span>') + '</span>' : '') +
           (say || GRADE_NOTE[b.grade] ? '<span class="lf-d">' + esc([say, GRADE_NOTE[b.grade] || ''].filter(Boolean).join(' · ')) + '</span>' : '') + (b.note ? '<span class="lf-d">' + esc(b.note) + '</span>' : '') + '</li>';
       }).join('') + '</ul></details>' : '';
@@ -473,10 +570,21 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
       where: where(fuller(e.date) ? e.date : '', e.placeText || (e.place ? e.place.name : '')), grade: m.grade, sources: e.sources, about: 'this entry',
     };
   }
+  /* one of the person's children born: "Daughter Mabel born", linked to her page, with the other parent when
+     the person had children by more than one */
+  function childParts(e: LifeEntry, k: ChildBirth): Parts {
+    const q = k.child, word = q.sex === 'F' ? 'Daughter' : q.sex === 'M' ? 'Son' : 'Child';
+    return {
+      title: '<a class="lf-kid" href="#p-' + esc(q.id) + '">' + esc(word + ' ' + firstName(q.name) + ' born') + '</a>',
+      lines: line(k.other ? 'With ' + esc(k.other) : ''),
+      where: where(fuller(e.date) ? e.date : '', e.placeText), grade: k.lead ? 'lead' : '', sources: [], about: q.name,
+    };
+  }
   function item(e: LifeEntry, dated: boolean): string {
-    const t = e.type, pic = t === 'picture' ? pictureOf(e) : null, label = labelOf(e, t);
+    const t = e.type, pic = t === 'picture' ? pictureOf(e) : null, kid = kids.get(e), mine = kid && e.kind === 'child', label = labelOf(e, t);
     let p: Parts;
-    if (e.journey) p = journeyParts(e, e.journey);
+    if (kid && mine) p = childParts(e, kid);
+    else if (e.journey) p = journeyParts(e, e.journey);
     else if (e.occupation) p = occupationParts(e, e.occupation);
     else if (e.service) p = serviceParts(e, e.service);
     else if (e.milestone) p = milestoneParts(e, e.milestone);
@@ -486,11 +594,15 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
       p = { title: esc(title), lines: '', where: where(fuller(e.date) ? e.date : '', e.placeText || (e.place ? e.place.name : '')), grade: '', sources: e.sources, about: title || label || 'this entry' };
     }
     const c = cited(p.sources, p.about), ids = (live && stopsOf.get(e)) || [];
-    const marks = (GRADE_NOTE[p.grade] ? '<span class="lf-grade">' + esc(GRADE_NOTE[p.grade]) + '</span>' : '') + (e.origin === 'self' ? '<span class="lf-by">Told by ' + esc(first) + '</span>' : '') + (e.pending ? '<span class="status pending">Waiting for an administrator</span>' : '');
+    /* the record's own line for a child's birth links to the child too */
+    if (kid && !mine) p.tail = (p.tail || '') + line('<a class="lf-kid" href="#p-' + esc(kid.child.id) + '">' + esc(kid.child.name) + '</a>');
+    const marks = (kid && kid.line ? lineHtml(kid.line) : '') + (GRADE_NOTE[p.grade] ? '<span class="lf-grade">' + esc(GRADE_NOTE[p.grade]) + '</span>' : '') + (e.origin === 'self' ? '<span class="lf-by">Told by ' + esc(first) + '</span>' : '') + (e.pending ? '<span class="status pending">Waiting for an administrator</span>' : '');
     if (pic) pictures.push(pic);
-    return '<li class="lf lf-' + esc(t) + (e.pending ? ' waiting' : '') + '"' + (ids.length ? ' data-stops="' + ids.join(' ') + '"' : '') + '>' + (dated ? '<span class="when">' + esc(years(e)) + '</span>' : '') + '<span class="what">' +
-      (label ? '<span class="lf-k">' + esc(label) + '</span>' : '') +
-      (p.title || c.links ? '<span class="lf-t">' + p.title + c.links + '</span>' : '') + p.lines + p.where + (p.tail || '') +
+    return '<li class="lf lf-' + esc(mine ? 'child' : t) + (kid && kid.line ? ' lf-mine' : '') + (e.pending ? ' waiting' : '') + '"' + (ids.length ? ' data-stops="' + ids.join(' ') + '"' : '') + '>' + (dated ? '<span class="when">' + esc(years(e)) + '</span> ' : '') +
+      '<span class="lf-i">' + lifeIcon(iconOf(e, !!kid)) + '</span><span class="what">' +
+      /* the spaces and the colon are for a page read without its styles (the grid drops them) */
+      (label ? '<span class="lf-k">' + esc(label) + '<span class="sr">:</span></span> ' : '') +
+      (p.title || c.links ? '<span class="lf-t">' + p.title + c.links + '</span> ' : '') + p.lines + p.where + (p.tail || '') +
       (pic ? '<button type="button" class="thumb lf-pic" data-pic="' + (pictures.length - 1) + '" aria-label="Enlarge: ' + esc(pic.caption || 'Photograph') + '"><img src="' + esc(pic.url) + '" alt="' + esc(pic.caption || '') + '" loading="lazy"></button>' : '') +
       (marks ? '<span class="lf-marks">' + marks + '</span>' : '') + c.files + '</span></li>';
   }
