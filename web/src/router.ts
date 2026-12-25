@@ -121,8 +121,13 @@ function toRegister(): void {
   location.replace('#register');
 }
 function route(): void {
+  /* Home is the site's plain address: a link to #home lands here, and the address bar is tidied without loading
+     the page again (the entry in the history is replaced, so Back still goes where it should). */
+  if (location.hash === '#home') history.replaceState(history.state, '', location.pathname + location.search);
   const hsh = (location.hash || '#home').slice(1), n = ++seq;
   let nav = 'home', m: RegExpMatchArray | null;
+  /* the Tree page counts from its own person while it shows (start.ts A.lookFrom); every other page from the remembered one */
+  if (typeof A.lookFrom === 'function') A.lookFrom(null);
   v.closeLightbox();
   const dlg = u.$<HTMLDialogElement>('dlg'); if (dlg && dlg.open) dlg.close();
   /* the list under "Find a person" belongs to the page it was opened on */

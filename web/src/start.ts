@@ -89,6 +89,10 @@ declare module './core.ts' {
     startSwitcher(): string;
     /** Wires every switcher under `root` (call it after `u.show`). */
     bindStartSwitcher(root: HTMLElement): void;
+    /** The Tree page's own person, for as long as that page is showing: while set (and in the record),
+        everything here counts from them instead of the remembered starting person, which is left as it
+        was. The router puts it back to null before every page; the Tree page sets it again. */
+    lookFrom(id: string | null): void;
 
     /* ---- beyond the contract ---- */
     /** The starting person's descendants, nearest first. */
@@ -383,7 +387,10 @@ function announce(): void {
 function myId(): string | null { const id = st.api && st.user ? st.user.personId : null; return id && st.P[id] ? id : null; }
 function rootId(): string | null { const id = st.ROOTS[0]; return id && st.P[id] ? id : null; }
 function defaultId(): string | null { return myId() || rootId(); }
-function startId(): string | null { const s = remembered(); return s.id && st.P[s.id] ? s.id : defaultId(); }
+/* the Tree page's own person (A.lookFrom): a lens over the remembered choice, never written to it */
+let lens: string | null = null;
+A.lookFrom = (id) => { lens = id; };
+function startId(): string | null { if (lens && st.P[lens]) return lens; const s = remembered(); return s.id && st.P[s.id] ? s.id : defaultId(); }
 function current(): string | null { askServer(); return startId(); }
 
 /* ---------- what is worked out for one starting person (dropped when they, the account or the record change) ---------- */

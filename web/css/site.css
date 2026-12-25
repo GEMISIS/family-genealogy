@@ -2218,13 +2218,13 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .idn-claim-list li > p { flex: 1 1 340px; margin: 0; }
 .idn-claim-list .actions { display: inline-flex; gap: 8px; }
 
-/* ---------- Tree page: whose tree (heading, "Back to your tree", the search box and the quick picks) ---------- */
+/* ---------- Tree page: whose tree (heading, "Back to your tree", the search box and the shortcuts) ---------- */
 .tree-who { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0; flex: 1 1 auto; }
 .tree-who h1 { min-width: 0; overflow-wrap: anywhere; }
+/* focused by the page when the tree changes (for the screen reader and the keyboard's place), never by a person: no ring */
 .tree-who h1:focus { outline: none; }
-.tree-who h1:focus-visible { outline: 2px solid var(--acorn); outline-offset: 4px; border-radius: 4px; }
 .tree-back { flex: none; min-height: 44px; }
-.tree-pick { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 18px; margin: -4px 0 16px; }
+.tree-pick { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 18px; margin: 2px 0 18px; }
 .tree-find { flex: 0 1 360px; min-width: 0; }
 .tree-find .picker input { min-height: 46px; font-size: 16px; }
 .tree-chips { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
@@ -2235,11 +2235,107 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .tree-chip:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
 .tree-chip[aria-current="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); cursor: default; }
 .tree-chip[aria-current="true"] span { color: inherit; opacity: .75; }
+/* the pedigree moved up: "See …’s tree" under the trail back down, above the boxes */
+.pg-trail + .pg-acts { margin: -2px 0 14px; }
 @media (max-width: 720px) {
   .tree-who h1 { font-size: 32px; }
-  .tree-pick { flex-direction: column; align-items: stretch; margin-top: 0; }
+  .tree-pick { flex-direction: column; flex-wrap: nowrap; align-items: stretch; margin-top: 0; }
   .tree-find { flex: none; }
   /* one row that scrolls sideways rather than three rows of chips above the chart */
   .tree-chips { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 2px 16px 4px; scrollbar-width: none; }
   .tree-chip { flex: none; min-height: 44px; }
 }
+
+/* ---------- Home: the 3D ancestry tree (tree3d.ts, views.ts homeTreeStage) ----------
+   The profile summary above it is compact; the tree takes the stage (about two thirds of the window on a
+   wide screen, a square-ish block on a phone). The canvas is decorative to assistive technology: the list
+   inside the stage is the text alternative and what Tab walks through (focus turns the tree). */
+.home-compact { padding-top: clamp(12px, 2vw, 20px); gap: 10px; }
+.home-compact .home-face .avatar { --sz: clamp(64px, 8vw, 96px); }
+.home-compact .home-name h1 { font-size: clamp(30px, 4.4vw, 52px); }
+.home-compact .hero-lede { max-width: 62ch; font-size: 17px; }
+.home-compact .home-stats { padding-top: 10px; gap: 10px 22px; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
+.home-compact .home-stats dd { font-size: clamp(22px, 2.4vw, 30px); }
+.t3 { margin-top: clamp(16px, 2.4vw, 26px); }
+.t3-stage { position: relative; height: clamp(420px, 66vh, 780px); border-radius: 18px; overflow: hidden; background: #e3e9dc; border: 1px solid var(--rule); box-shadow: var(--shadow); isolation: isolate; }
+.t3-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; -webkit-tap-highlight-color: transparent; user-select: none; }
+.t3-stage:focus-within { outline: 2px solid var(--acorn); outline-offset: 3px; }
+.t3-cap { position: absolute; top: 14px; left: 0; right: 0; display: grid; justify-items: center; gap: 2px; padding: 0 16px; text-align: center; pointer-events: none; color: #1d2820; }
+.t3-cap b { font: 400 clamp(24px, 3vw, 34px)/1.05 var(--display); text-shadow: 0 0 12px rgba(241, 243, 234, .9); }
+.t3-eyebrow { font: 400 13px/1.2 var(--caps); letter-spacing: .14em; text-transform: lowercase; font-variant: small-caps; color: #6b5a20; }
+.t3-tip { position: absolute; z-index: 2; transform: translate(-50%, calc(-100% - 10px)); display: grid; gap: 1px; max-width: 240px; padding: 8px 11px 9px; border-radius: 10px; background: rgba(244, 246, 239, .96); color: #1d2820; border: 1px solid #bcc7b5; box-shadow: 0 6px 18px rgba(29, 40, 32, .18); pointer-events: none; font: 13px/1.35 var(--ui); text-align: center; }
+.t3-tip b { font: 400 17px/1.2 var(--display); }
+.t3-tip span { color: #56645a; }
+.t3-tip .t3-more { color: #6b5a20; font-weight: 500; }
+.t3-tip .t3-lead { font-style: italic; }
+/* the people as links: out of sight, but reachable and read; focus shows on the stage and the marker */
+.t3-list { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.t3-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; margin-top: 12px; }
+.t3-hint { flex: 1 1 26em; max-width: 64ch; font: 14px/1.45 var(--ui); color: var(--muted); }
+.t3-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.t3-acts .ck { font: 500 14px/1.3 var(--ui); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .t3-stage { background: #111813; }
+  :root:not([data-theme="light"]) .t3-cap { color: #f1ebdc; }
+  :root:not([data-theme="light"]) .t3-cap b { text-shadow: 0 0 14px rgba(11, 16, 13, .9); }
+  :root:not([data-theme="light"]) .t3-eyebrow { color: #d9b657; }
+  :root:not([data-theme="light"]) .t3-tip { background: rgba(27, 35, 30, .96); color: #e4e9dd; border-color: #34423a; }
+  :root:not([data-theme="light"]) .t3-tip span { color: #9eab9f; }
+  :root:not([data-theme="light"]) .t3-tip .t3-more { color: #d9b657; }
+}
+:root[data-theme="dark"] .t3-stage { background: #111813; }
+:root[data-theme="dark"] .t3-cap { color: #f1ebdc; }
+:root[data-theme="dark"] .t3-cap b { text-shadow: 0 0 14px rgba(11, 16, 13, .9); }
+:root[data-theme="dark"] .t3-eyebrow { color: #d9b657; }
+:root[data-theme="dark"] .t3-tip { background: rgba(27, 35, 30, .96); color: #e4e9dd; border-color: #34423a; }
+:root[data-theme="dark"] .t3-tip span { color: #9eab9f; }
+:root[data-theme="dark"] .t3-tip .t3-more { color: #d9b657; }
+@media (max-width: 720px) {
+  .t3-stage { height: auto; aspect-ratio: 1 / 1.12; max-height: 78vh; border-radius: 14px; margin: 0 -4px; }
+  .t3-cap { top: 10px; }
+  .t3-acts { width: 100%; }
+  .t3-acts .btn:last-child { flex: 1 1 auto; }
+}
+@media (hover: none) { .t3-how { display: none; } }
+
+/* ---- life.ts, third pass: a small picture for each kind of entry (life-icons.ts) in its own column beside the
+   years, the births of the person's children, and the reader's own line marked on the child they descend through ---- */
+.life-list li { grid-template-columns: 96px 22px minmax(0, 1fr); column-gap: 12px; }
+.life-list.undated li { grid-template-columns: 22px minmax(0, 1fr); }
+.lf-i { width: 22px; height: 22px; align-self: start; color: var(--tone, var(--oak)); line-height: 0; }
+.lf-i svg { display: block; width: 22px; height: 22px; }
+.life-list li.lf-mine .lf-i { color: var(--acorn); }
+.life-list .lf-kid { color: var(--ink); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.life-list .lf-kid:hover { color: var(--autumn); }
+.lf-line { display: inline-flex; align-items: center; gap: 5px; font: 600 12.5px/1.4 var(--ui); letter-spacing: .02em; color: var(--acorn); }
+.lf-line svg { flex: none; }
+.lf-line.if-lead { font-weight: 400; font-style: italic; }
+.fam-link > .lf-line { padding-left: 14px; }
+.lf-bi { display: inline-block; vertical-align: -3px; margin-right: 6px; color: var(--muted); line-height: 0; }
+.lf-bi svg { display: block; }
+@media (max-width: 520px) {
+  /* the picture, then the years and the kind on one line; what happened under them, beside the picture's column */
+  .life-list li { grid-template-columns: 22px auto minmax(0, 1fr); column-gap: 10px; }
+  .life-list li > .lf-i { grid-column: 1; grid-row: 1; margin-top: -1px; }
+  .life-list .when { grid-column: 2; }
+  .life-list li > .what > * { grid-column: 2 / -1; }
+  .life-list li > .what > .lf-k { grid-column: 3; }
+  .life-list.undated li { grid-template-columns: 22px minmax(0, 1fr); }
+  .life-list.undated li > .what > .lf-k { grid-column: 2; }
+}
+@media (min-width: 1180px) {
+  .life-grid.has-map .life-list li { grid-template-columns: 22px auto minmax(0, 1fr); column-gap: 10px; }
+  .life-grid.has-map .life-list li > .lf-i { grid-column: 1; grid-row: 1; margin-top: -1px; }
+  .life-grid.has-map .life-list .when { grid-column: 2; }
+  .life-grid.has-map .life-list li > .what > * { grid-column: 2 / -1; }
+  .life-grid.has-map .life-list li > .what > .lf-k { grid-column: 3; }
+  .life-grid.has-map .life-list.undated li { grid-template-columns: 22px minmax(0, 1fr); }
+  .life-grid.has-map .life-list.undated li > .what > .lf-k { grid-column: 2; }
+}
+@media print {
+  .lf-i, .lf-bi, .life-list li.lf-mine .lf-i, .lf-line { color: #000; }
+}
+
+/* the stops of a proposed journey in the administrator's editor (admin-draft.ts): each holds a place control and a date control, so a stop is one column */
+.rowset.de-stop { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+.rowset.de-stop .rm { justify-self: start; margin-top: 0; }
