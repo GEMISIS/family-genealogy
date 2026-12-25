@@ -56,7 +56,7 @@ import type { PlaceNames, ThenNames } from './places.ts';
 import { bySide, isLead, keepLeads, serviceExtras, serviceRow, serviceYears, warYears, yearIn } from './service.ts';
 import type { Follower, FollowPlace, FollowView, Globe, GlobeArc, GlobeHome, GlobeMarker, GlobeSite, GlobeTarget, GlobeTint, LonLat } from './globe.ts';
 import type { LightPerson, ServiceEntry, ServiceView, Source, War } from './types.ts';
-import { timeline } from './timeline.ts';
+import { sidesCard, timeline } from './timeline.ts';
 
 /** What the page is set to; kept between visits. */
 export interface TimesState {
@@ -782,7 +782,7 @@ v.times = function (seq) {
       '<p class="note">' + (o.only && !pool.length ? 'Nobody on record was in uniform in ' + year() : (w.sides && seen.length ? groups.map((g) => g[1].length + ' ' + g[0].replace(/^Served on/, 'on')).join(' · ') : plural(seen.length, 'record', 'records')) + (o.only ? ' in ' + year() : '')) +
       (held > 0 ? ' · ' + plural(held, 'unproven lead', 'unproven leads') + ' not shown <button type="button" class="linkish" data-leads="1">Show unproven leads</button>' : '') +
       (rest > 0 ? ' · <button type="button" class="linkish" data-war="' + esc(w.id) + '">' + (pool.length ? rest + ' more in other years' : rest + ' served in other years') + (isWar(w) ? ' of this war' : '') + '</button>' : '') + '</p>' +
-      groups.map((g) => (g[0] ? '<p class="tm-side">' + esc(g[0]) + ' <span>' + g[1].length + '</span></p>' : '') + '<div class="svc-list">' + g[1].map((e) => serviceRow(e, SRC, rel)).join('') + '</div>').join('') + battlesHtml(w) + '</div>';
+      (seen.length ? sidesCard(w, seen) : '') + battlesHtml(w) + '</div>';
   }
   /* the battles and sites of the war that is chosen: marked on the globe, and listed here (each goes to its year and place) */
   function battlesHtml(w: War): string {
@@ -1250,7 +1250,8 @@ v.times = function (seq) {
     setYear: (y) => { pause(); setYear(y, true); },
     show: (o) => {
       pause();
-      if (o.war && hasGlobe && warOf(o.war)) pickWar(o.war);
+      if (o.at && G) { f.war = o.war && warOf(o.war) && inWar(o.war, o.year) ? o.war : null; f.place = null; setYear(o.year, true); G.unpin(); G.lookAt(o.at, 500); }
+      else if (o.war && hasGlobe && warOf(o.war)) pickWar(o.war);
       else {
         f.war = null; f.place = null; setYear(o.year, true);
         const at = o.cc && G ? G.locate(o.cc, o.rg || '') : null;

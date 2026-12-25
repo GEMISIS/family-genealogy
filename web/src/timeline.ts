@@ -16,19 +16,22 @@
      once it is out of sight.
 
    Links to people are written `#p-<id>` (nav.ts turns them into clean paths in API mode). */
-import { st, u } from './core.ts';
+import { A, st, u } from './core.ts';
+import { nav } from './nav.ts';
+import { timesApi } from './times-api.ts';
+import type { Battle, Conflict } from './times-api.ts';
 import { countryName, placeSaid, regionName, townOf } from './places.ts';
 import type { PlaceNames } from './places.ts';
 import { journeyRoute, startFamily } from './journey.ts';
 import type { JourneyBrief } from './journey.ts';
 import { iconFor, lifeIcon } from './life-icons.ts';
-import { serviceExtras } from './service.ts';
+import { serviceExtras, serviceRow } from './service.ts';
 import type { HistoricalEvent } from './times-api.ts';
-import type { LightPerson, ServiceEntry, ServiceView, War } from './types.ts';
+import type { LightPerson, ServiceEntry, ServiceView, Source, War } from './types.ts';
 import {
-  aliveIn, between, busiest, chooseMarks, decadesOf, entriesFor, eraAt, erasFor, familyEvents, familyLine, firstRows, inEra, isWarOf, journeysIn, leadEntry, sidesOf, whereIn, yearsSaid,
+  aliveIn, balanceLine, battlesNamed, between, busiest, conflictOfWar, fateOf, oppositePairs, pairWords, serviceShort, sidesView, chooseMarks, decadesOf, entriesFor, eraAt, erasFor, familyEvents, familyLine, firstRows, inEra, isWarOf, journeysIn, leadEntry, whereIn, yearsSaid,
 } from './timeline-data.ts';
-import type { Decade, Era, FamEvent, Mark, MarkEvent, TLLife } from './timeline-data.ts';
+import type { Decade, Era, FamEvent, Mark, MarkEvent, SideCol, SideLine, SidesView, TLLife } from './timeline-data.ts';
 
 /** What the page does for the timeline. */
 export interface TimelineHost {
@@ -37,7 +40,7 @@ export interface TimelineHost {
   /** moves the year (a row, an era, "Go to year"): the globe follows, the page does not scroll */
   setYear(y: number): void;
   /** a landmark on the globe: its year (or its war, chosen as the scrubber's bands choose one), turned to its place, and the globe brought into view */
-  show(o: { year: number; cc: string | null; rg: string | null; war: string | null }): void;
+  show(o: { year: number; cc: string | null; rg: string | null; war: string | null; at?: [number, number] }): void;
   /** unproven leads shown or not (the viewer's choice; the page draws everything again) */
   leads(on: boolean): void;
 }
@@ -220,6 +223,8 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
 
   function draw(d: TimelineData): void {
     D = d;
+    CTX = { d, host };
+    if (!CF && !cfAsked) { cfAsked = true; timesApi.conflicts().then((c) => { CF = c; if (box.isConnected && shown >= 0) showEra(shown, true); }, () => { CF = []; }); }
     family = startFamily();
     events = familyEvents(d.lives, {
       ok, direct: (id) => { const p = st.P[id]; return !!p && p.gen != null && p.gen >= 0; }, journeys: d.journeys || [], leads: d.leads,
@@ -336,15 +341,10 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
     if (a.length <= show + 1) return a.join(', ');
     return a.slice(0, show).join(', ') + ' <button type="button" class="linkish" data-morenames="1">and ' + (a.length - show) + ' more<span class="sr"> ' + what + '</span></button><span hidden>, ' + a.slice(show).join(', ') + '</span>';
   }
-  /* who of the family served in a war, by side, each a link */
+  /* who of the family served in a war, by side: the short form, with the button to the window (war-sides below) */
   function servedHtml(warId: string, S: ServiceView): string {
-    const d = D as TimelineData, w: War | undefined = S.wars.find((x) => x.id === warId);
-    if (!w) return '';
-    const seen = entriesFor(S.entries, warId, d.leads), held = entriesFor(S.entries, warId, true).length - seen.length;
-    const who = (e: ServiceEntry): string => (e.person && st.P[e.person] ? person(e.person) : e.via && st.P[e.via] ? '<a href="#p-' + esc(e.via) + '">' + esc(e.name) + '</a>' : esc(e.name)) + (leadEntry(e) ? ' (unproven lead)' : '');
-    const groups = sidesOf(w, seen);
-    return (seen.length ? '<p><b>In uniform:</b> ' + plural(seen.length, 'record', 'records') + ' of the family. ' + groups.map((g) => (g[0] ? esc(g[0].replace(/^Served on /, 'On ')) + ' (' + g[1].length + '): ' : '') + names(g[1].map(who), 4, 'who served')).join('; ') + '</p>' : '<p>Nobody of the family is on record as serving in it.</p>') +
-      (held > 0 ? '<p class="note">' + plural(held, 'unproven lead', 'unproven leads') + ' not shown. <button type="button" class="linkish" data-leads="1">Show unproven leads</button></p>' : '');
+    const w: War | undefined = S.wars.find((x) => x.id === warId);
+    return w ? sidesCard(w, entriesFor(S.entries, warId, true)) : '';
   }
   function moreHtml(m: Mark<LandEvent>): string {
     const e = m.e, d = D as TimelineData, href = u.safeUrl(e.url);
@@ -457,4 +457,195 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
   }
 
   return { draw, year: setYearFromPage };
+}
+
+/* ================= who fought for whom (one component for the timeline's war cards and the globe's war view) =================
+
+   - On a card: one line of balance, each side as a chip with its mark and count, close relatives on opposite sides
+     when the records prove it, and the button "See who fought for whom".
+   - The button opens a window (a <dialog> opened with showModal, as the photo viewer is): the sides as columns on
+     a laptop and as tabs on a phone, each person a row; a row opens that person inside the window (their service
+     in this war in full, with its sources, and "Open full profile"). Escape, the Close button and the phone's Back
+     close it: opening it adds one step to the history at the same address (no address of its own), and Back takes
+     that step away; focus goes back to the button that opened it.
+   - A side's mark is its place in the record of wars' list of sides (timeline-data.ts `sidesView`): the same side
+     has the same mark everywhere on the page. The globe does not colour sides, so there is nothing there to match. */
+
+/* the page the window belongs to (set by the timeline when it draws), and the record of wars, read once */
+let CTX: { d: TimelineData; host: TimelineHost } | null = null;
+let CF: Conflict[] | null = null, cfAsked = false;
+const MARK_WORDS = ['circle', 'square', 'triangle', 'diamond'];
+function markHtml(i: number): string { return '<i class="ws-m ' + (i < 0 ? 'none' : 'm' + (i % 4)) + '" aria-hidden="true"></i>'; }
+function sidesFor(w: War): { sides: { id: string; name: string }[]; conflict: Conflict | null } {
+  const c = CF && CTX ? conflictOfWar(w, CTX.d.history, CF) : null;
+  /* before the record of wars is read, or for a war it does not have: the sides the service records themselves name */
+  const own = (w.sides || []).filter((x) => x.id !== 'both').map((x) => ({ id: x.id, name: x.label }));
+  return { sides: c && c.sides.length ? c.sides : own, conflict: c };
+}
+function leadsOn(): boolean { return !!(CTX ? CTX.d.leads : st.showLeads); }
+function viewOf(w: War, entries: readonly ServiceEntry[]): SidesView { return sidesView(entries, sidesFor(w).sides, leadsOn()); }
+function countWords(c: SideCol): string { return String(c.people) + (c.leads ? ', and ' + c.leads + ' unproven' : ''); }
+function personLink(id: string): string { const p = st.P[id]; return p ? '<a href="#p-' + u.esc(id) + '">' + u.esc(p.name) + '</a>' : ''; }
+function pairsHtml(v: SidesView): string {
+  return oppositePairs(v, (id) => (st.P[id] ? st.P[id].parents || [] : [])).map((p) => '<p class="ws-pair">' + u.esc(pairWords(p, (id) => st.P[id] && st.P[id].sex)) + ' ' + personLink(p.a) + ' and ' + personLink(p.b) + ' served on opposite sides.</p>').join('');
+}
+function chipsHtml(v: SidesView): string {
+  return v.cols.concat(v.unknown ? [v.unknown] : []).filter((c) => c.people || c.leads).map((c) => '<span class="ws-chip' + (c.marker < 0 ? ' none' : '') + '">' + markHtml(c.marker) + '<span>' + u.esc(c.name) + '</span><b>' + u.esc(countWords(c)) + '</b></span>').join('');
+}
+/** The short form of a war's sides for a card: the balance, the sides as chips, close relatives on opposite sides,
+    and the button that opens the window. `entries`: the war's records (leads included: the leads switch decides). */
+export function sidesCard(w: War, entries: readonly ServiceEntry[]): string {
+  const v = viewOf(w, entries);
+  if (!v.total && !v.held) return '<p>Nobody of the family is on record as serving in it.</p>';
+  return '<div class="ws-sum"><p class="ws-bal">' + u.esc(balanceLine(v)) + '</p>' + (v.total ? '<p class="ws-chips">' + chipsHtml(v) + '</p>' : '') + pairsHtml(v) +
+    '<p class="ws-act">' + (v.total ? '<button type="button" class="btn small ws-open" data-sides="' + u.esc(w.id) + '">See who fought for whom<span class="sr">: ' + u.esc(w.label) + '</span></button>' : '') +
+    (v.held ? '<span class="note">' + plural(v.held, 'unproven lead', 'unproven leads') + ' not shown. <button type="button" class="linkish" data-leads="1">Show unproven leads</button></span>' : '') + '</p></div>';
+}
+
+/* ---------- the window ---------- */
+interface Open { w: War; v: SidesView; lines: SideLine[]; ids: Map<string, number>; battles: { b: Battle; n: number }[]; back: Element | null; pushed: boolean; go: string | null; all: Set<string>; pick: string; person: SideLine | null; row: number }
+let W: Open | null = null;
+let DLG: HTMLDialogElement | null = null;
+function dlg(): HTMLDialogElement {
+  if (DLG) return DLG;
+  const d = document.createElement('dialog');
+  d.className = 'ws-dlg'; d.id = 'ws-dlg'; d.setAttribute('aria-labelledby', 'ws-h');
+  d.innerHTML = '<header class="ws-head"><h2 id="ws-h" tabindex="-1"></h2><button type="button" class="btn quiet small ws-x" data-wsclose="1">Close</button></header><div class="ws-scroll" id="ws-scroll"></div>';
+  document.body.appendChild(d);
+  d.addEventListener('cancel', (e) => { e.preventDefault(); closeSides(); });
+  d.addEventListener('close', () => { if (W) closeSides(); });
+  d.addEventListener('click', onClick);
+  d.addEventListener('keydown', onKey);
+  /* a click on the backdrop (outside the window's box) closes it */
+  d.addEventListener('pointerdown', (e) => { if (e.target === d) { const r = d.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSides(); } });
+  DLG = d;
+  return d;
+}
+/* Back while the window is open: the step it added is gone, so it closes (and goes on to a profile if one was chosen) */
+window.addEventListener('popstate', () => {
+  if (!W) { if (goAfter) { const r = goAfter; goAfter = null; nav.go(r); } return; }
+  W.pushed = false; closeSides();
+});
+let goAfter: string | null = null;
+document.addEventListener('click', (e) => {
+  const b = u.hit(e, '[data-sides]');
+  if (!b || !CTX || !CTX.d.service) return;
+  e.preventDefault();
+  openSides(b.dataset.sides || '', b);
+});
+
+function openSides(warId: string, opener: Element): void {
+  const S = CTX && CTX.d.service, w = S ? S.wars.find((x) => x.id === warId) : undefined;
+  if (!S || !w) return;
+  const v = viewOf(w, entriesFor(S.entries, warId, true)), lines = v.cols.concat(v.unknown ? [v.unknown] : []).flatMap((c) => c.lines), ids = new Map<string, number>();
+  lines.forEach((l, i) => { ids.set(l.key, i); });
+  W = { w, v, lines, ids, battles: [], back: opener, pushed: false, go: null, all: new Set(), pick: (v.cols[0] || v.unknown || { key: '' }).key, person: null, row: -1 };
+  const d = dlg();
+  u.el('ws-h').innerHTML = u.esc(w.label) + (w.from ? ' <span>' + u.esc(yearsSaid(w.from, w.to ?? w.from, CTX ? CTX.d.now : 9999)) + '</span>' : '');
+  drawSides();
+  if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
+  document.documentElement.classList.add('ws-lock');
+  nav.set(nav.route(), { push: true, state: { fhSides: 1 } }); W.pushed = true;
+  u.el('ws-h').focus();
+  /* the battles the records name, with their places (the record of wars), when they have been read */
+  const c = sidesFor(w).conflict, mine = W;
+  if (c) timesApi.battles(c.id).then((bs) => { if (W !== mine) return; W.battles = battlesNamed(lines.filter((l) => !l.lead || leadsOn()), bs); if (!W.person) { const box = u.$('ws-fought'); if (box) box.outerHTML = foughtHtml(); } }, () => { /* told without them */ });
+}
+function closeSides(): void {
+  if (!W) return;
+  const o = W; W = null;
+  const d = dlg();
+  if (d.open) { if (typeof d.close === 'function') d.close(); else d.removeAttribute('open'); }
+  document.documentElement.classList.remove('ws-lock');
+  u.el('ws-scroll').innerHTML = '';
+  /* the step the window added is taken away; a chosen profile is gone to once it has */
+  if (o.pushed) { goAfter = o.go; history.back(); } else if (o.go) nav.go(o.go);
+  if (!o.go) {
+    const back = o.back instanceof HTMLElement && o.back.isConnected ? o.back : document.querySelector<HTMLElement>('[data-sides="' + o.w.id + '"]');
+    if (back) back.focus({ preventScroll: true });
+  }
+}
+function rowHtml(l: SideLine, i: number): string {
+  const e = l.e, p = e.person ? st.P[e.person] : undefined, via = !p && e.via ? st.P[e.via] : undefined, fate = fateOf(e);
+  const other = l.other != null && W ? W.ids.get(l.other) : undefined, otherLine = other != null && W ? W.lines[other] : undefined;
+  const sub = [p ? u.when(p) : e.years || '', p && e.person ? A.rel(e.person, { short: true }) : via ? 'on the profile of ' + via.name : ''].filter(Boolean).join(' · ');
+  return '<li id="ws-l-' + i + '" class="' + (l.lead ? 'lead' : '') + '"><button type="button" class="ws-row" data-wsrow="' + i + '">' +
+    (p ? u.avatar(p) : '<span class="avatar" aria-hidden="true">' + u.esc(u.initials({ name: e.name })) + '</span>') +
+    '<span class="ws-rt"><b>' + u.esc(e.name) + '</b>' + (sub ? '<span>' + u.esc(sub) + '</span>' : '') + '<span class="ws-svc">' + u.esc(serviceShort(e) || 'Unit and rank not yet found') + (l.said ? ' · side: ' + u.esc(l.said) : '') + '</span>' +
+    '<span class="ws-tags">' + (fate ? '<span class="ws-fate f-' + fate.split(' ')[0].toLowerCase() + '">' + fate + '</span>' : '') + (l.turn ? '<span class="ws-turn">' + (l.turn === 'first' ? 'First side' : 'Later side') + ' · changed sides</span>' : '') + (l.lead ? '<span class="ws-lead">Not proven</span>' : '') + '</span></span></button>' +
+    (otherLine && other != null ? '<button type="button" class="linkish ws-jump" aria-controls="ws-l-' + other + '" data-wsjump="' + other + '">' + (l.turn === 'first' ? 'Later' : 'Earlier') + ' on the side of ' + u.esc(colName(otherLine.col)) + '</button>' : '') + '</li>';
+}
+function colName(key: string): string { const c = W ? W.v.cols.concat(W.v.unknown ? [W.v.unknown] : []).find((x) => x.key === key) : undefined; return c ? c.name : ''; }
+const CAP = 6;
+function drawSides(): void {
+  if (!W) return;
+  const v = W.v, cols = v.cols.concat(v.unknown ? [v.unknown] : []).filter((c) => c.lines.length), box = u.el('ws-scroll');
+  const colHtml = (c: SideCol, j: number): string => {
+    const all = W && W.all.has(c.key), shown = all ? c.lines : c.lines.slice(0, CAP);
+    return '<section class="ws-col' + (c.marker < 0 ? ' none' : '') + (W && W.pick === c.key ? ' on' : '') + '" id="ws-c-' + j + '" aria-labelledby="ws-ch-' + j + '">' +
+      '<h3 class="ws-ch" id="ws-ch-' + j + '">' + markHtml(c.marker) + '<span class="ws-cname">' + u.esc(c.name) + '</span><span class="ws-cn">' + u.esc(countWords(c)) + '<span class="sr"> ' + (c.people === 1 ? 'person' : 'people') + (c.marker >= 0 ? ', marked with a ' + MARK_WORDS[c.marker % 4] : '') + '</span></span></h3>' +
+      '<ul class="ws-list" aria-labelledby="ws-ch-' + j + '">' + shown.map((l) => rowHtml(l, W ? W.ids.get(l.key) || 0 : 0)).join('') + '</ul>' +
+      (shown.length < c.lines.length ? '<p class="ws-all"><button type="button" class="linkish" data-wsall="' + u.esc(c.key) + '">Show all ' + c.lines.length + '<span class="sr"> for ' + u.esc(c.name) + '</span></button></p>' : '') + '</section>';
+  };
+  box.innerHTML = '<p class="ws-bal">' + u.esc(balanceLine(v)) + '</p>' + pairsHtml(v) +
+    (cols.length > 1 ? '<div class="ws-tabs" role="tablist" aria-label="Sides">' + cols.map((c, j) => '<button type="button" role="tab" id="ws-t-' + j + '" aria-controls="ws-c-' + j + '" aria-selected="' + (W && W.pick === c.key) + '" tabindex="' + (W && W.pick === c.key ? 0 : -1) + '" data-wspick="' + u.esc(c.key) + '">' + markHtml(c.marker) + '<span>' + u.esc(c.name) + '</span><b>' + c.people + '</b></button>').join('') + '</div>' : '') +
+    '<div class="ws-cols n' + cols.length + '">' + cols.map(colHtml).join('') + '</div>' + foughtHtml() +
+    (v.held ? '<p class="note">' + plural(v.held, 'unproven lead', 'unproven leads') + ' not shown (the page’s switch for unproven leads is off).</p>' : '');
+}
+function foughtHtml(): string {
+  if (!W || !W.battles.length) return '<p class="ws-fought" id="ws-fought" hidden></p>';
+  const hasGlobe = !!(CTX && CTX.d.hasGlobe), item = (x: { b: Battle; n: number }): string => (hasGlobe && x.b.lat != null && x.b.lon != null ? '<button type="button" class="linkish" data-wsbattle="' + u.esc(x.b.id) + '">' + u.esc(x.b.name) + '<span class="sr">: show on the globe</span></button>' : u.esc(x.b.name)) + ' <span class="ws-bn">' + x.n + '</span>';
+  const first = W.battles.slice(0, 4), rest = W.battles.slice(4);
+  return '<p class="ws-fought" id="ws-fought"><b>Where they fought:</b> ' + first.map(item).join(' · ') + (rest.length ? ' <button type="button" class="linkish" data-morenames="1">and ' + rest.length + ' more</button><span hidden> · ' + rest.map(item).join(' · ') + '</span>' : '') +
+    ' <span class="note">(the number is how many of the family the records place there' + (hasGlobe ? '; a name shows the battle on the globe' : '') + ')</span></p>';
+}
+function personHtml(l: SideLine): string {
+  const e = l.e, p = e.person ? st.P[e.person] : undefined, via = !p && e.via ? st.P[e.via] : undefined, S = CTX && CTX.d.service;
+  const src: Record<number, Source> = {}; (S ? S.sources || [] : []).forEach((x) => { src[x.n] = x; });
+  const rel = (id: string): string => A.rel(id, { short: true });
+  const mine = W ? W.lines.filter((x) => x.who === l.who && x.key !== l.key && x.e.id !== e.id).map((x) => x.e) : [];
+  const fate = fateOf(e), target = p ? e.person : via ? e.via : null;
+  return '<div class="ws-person"><p><button type="button" class="btn quiet small" data-wsback="1">‹ Back to the sides</button></p>' +
+    '<div class="ws-p-head">' + (p ? u.avatar(p, 'big') : '<span class="avatar big" aria-hidden="true">' + u.esc(u.initials({ name: e.name })) + '</span>') + '<div>' +
+    '<h3 id="ws-p-h" tabindex="-1">' + u.esc(e.name) + '</h3><p class="note">' + u.esc([p ? u.when(p) : e.years || '', p && e.person ? A.rel(e.person) : via ? 'a relative shown on the profile of ' + via.name : e.rel || ''].filter(Boolean).join(' · ')) + '</p>' +
+    '<p class="ws-p-side">' + markHtml((W && W.v.cols.find((c) => c.key === l.col) || { marker: -1 }).marker) + u.esc(colName(l.col)) + (l.turn ? ' · ' + (l.turn === 'first' ? 'first side; changed sides later' : 'later side, after changing sides') : '') + (fate ? ' · ' + fate : '') + (l.lead ? ' · <span class="ws-lead">Not proven</span>' : '') + '</p></div></div>' +
+    serviceRow(e, src, rel).replace('<details class="svc-more">', '<details class="svc-more" open>') +
+    (mine.length ? '<p class="ws-also">Their other service record' + (mine.length === 1 ? '' : 's') + ' in this war:</p>' + mine.map((x) => serviceRow(x, src, rel)).join('') : '') +
+    '<p class="ws-p-act">' + (target ? '<a class="btn small" href="#p-' + u.esc(target) + '" data-wsprofile="' + u.esc(target) + '">Open full profile<span class="sr"> of ' + u.esc(p ? p.name : (via ? via.name : '')) + '</span></a>' : '') + '<button type="button" class="btn quiet small" data-wsback="1">Back to the sides</button></p></div>';
+}
+function onClick(e: MouseEvent): void {
+  if (!W) return;
+  if (u.hit(e, '[data-wsclose]')) { closeSides(); return; }
+  const row = u.hit(e, '[data-wsrow]');
+  if (row) { const i = +(row.dataset.wsrow || 0), l = W.lines[i]; if (!l) return; W.person = l; W.row = i; u.el('ws-scroll').innerHTML = personHtml(l); u.el('ws-scroll').scrollTop = 0; u.el('ws-p-h').focus(); return; }
+  if (u.hit(e, '[data-wsback]')) { W.person = null; drawSides(); const r = u.$('ws-l-' + W.row); if (!r) { const c = W.lines[W.row]; if (c) { W.all.add(c.col); W.pick = c.col; drawSides(); } } const b = document.querySelector<HTMLElement>('#ws-l-' + W.row + ' .ws-row'); if (b) { b.focus(); b.scrollIntoView({ block: 'nearest' }); } return; }
+  const all = u.hit(e, '[data-wsall]');
+  if (all) { const k = all.dataset.wsall || ''; const c = W.v.cols.concat(W.v.unknown ? [W.v.unknown] : []).find((x) => x.key === k); W.all.add(k); drawSides(); if (c) { const b = document.querySelector<HTMLElement>('#ws-l-' + (W.ids.get(c.lines[CAP] ? c.lines[CAP].key : '') ?? -1) + ' .ws-row'); if (b) b.focus(); } return; }
+  const pick = u.hit(e, '[data-wspick]');
+  if (pick) { W.pick = pick.dataset.wspick || ''; drawSides(); const t = document.querySelector<HTMLElement>('[data-wspick="' + W.pick + '"]'); if (t) t.focus(); return; }
+  const jump = u.hit(e, '[data-wsjump]');
+  if (jump) {
+    e.preventDefault();
+    const i = +(jump.dataset.wsjump || 0), l = W.lines[i];
+    if (l && !u.$('ws-l-' + i)) { W.all.add(l.col); }
+    if (l) { W.pick = l.col; drawSides(); }
+    const b = document.querySelector<HTMLElement>('#ws-l-' + i + ' .ws-row'); if (b) { b.scrollIntoView({ block: 'center' }); b.focus(); }
+    return;
+  }
+  const more = u.hit(e, '[data-morenames]');
+  if (more) { const rest = more.nextElementSibling; if (rest instanceof HTMLElement) { rest.hidden = false; more.remove(); } return; }
+  const bat = u.hit(e, '[data-wsbattle]');
+  if (bat && CTX) { const x = W.battles.find((y) => y.b.id === bat.dataset.wsbattle), host = CTX.host, w = W.w; if (x && x.b.lat != null && x.b.lon != null) { const at: [number, number] = [x.b.lon, x.b.lat]; closeSides(); host.show({ year: x.b.year ?? (w.from || 0), cc: null, rg: null, war: w.id, at }); } return; }
+  const prof = u.hit(e, '[data-wsprofile]');
+  if (prof && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) { e.preventDefault(); W.go = 'p-' + (prof.dataset.wsprofile || ''); closeSides(); }
+}
+function onKey(e: KeyboardEvent): void {
+  if (!W) return;
+  const t = e.target instanceof HTMLElement ? e.target : null;
+  if (t && t.getAttribute('role') === 'tab' && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
+    const tabs = Array.from(document.querySelectorAll<HTMLElement>('.ws-tabs [role=tab]')), i = tabs.indexOf(t);
+    const j = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+    e.preventDefault(); W.pick = tabs[j].dataset.wspick || ''; drawSides();
+    const n = document.querySelector<HTMLElement>('[data-wspick="' + W.pick + '"]'); if (n) n.focus();
+  }
 }

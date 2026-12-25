@@ -349,3 +349,209 @@ export function journeysIn<J extends JourneyLite>(list: readonly J[], from: numb
     return a != null && ((a >= from && a <= to) || (b != null && b >= from && b <= to));
   });
 }
+
+/* ---------------------------------------------------------------- who fought for whom */
+
+/** A side of a war as the record of wars names it (times-api.ts `Conflict['sides']`). */
+export interface SideDef { id: string; name: string }
+/** One line in a side's column: a service record, and where it stands among the person's records in this war. */
+export interface SideLine {
+  e: ServiceEntry;
+  /** the column it is in, and the person it is (their id, or the name for a relative with no profile) */
+  col: string;
+  who: string;
+  lead: boolean;
+  /** the side as the record writes it, when the column is named otherwise */
+  said?: string;
+  /** a person on more than one side: this line is their first or later side, and the key of the other line */
+  turn?: 'first' | 'later';
+  other?: string;
+  /** unique within the war: the record's id and the column */
+  key: string;
+}
+/** One side's column (or the column of records with no side). `marker` is the side's place in the record of
+    wars' list (the same side has the same mark everywhere); -1 for no side. */
+export interface SideCol {
+  key: string;
+  name: string;
+  marker: number;
+  /** a side of the record of wars (true), or the sides as the records write them that match none (one column for
+      all of those: they are not said to be opposing sides) */
+  matched: boolean;
+  lines: SideLine[];
+  /** people (each counted once) whose records are proven, and those whose are only leads (counted when shown) */
+  people: number;
+  leads: number;
+}
+/** The sides of one war for the family. */
+export interface SidesView {
+  cols: SideCol[];
+  unknown: SideCol | null;
+  /** people who served, each counted once (proven only unless leads are shown); on more than one side; leads held back */
+  total: number;
+  both: number;
+  /** people on more than one side where one of those sides rests on an unproven record (only when leads are shown) */
+  bothLeads: number;
+  held: number;
+}
+const STOP = new Set(['the', 'and', 'of', 'forces', 'force', 'allies', 'allied', 'ally', 'including', 'with', 'army', 'state', 'states', 'then', 'their', 'native']);
+function words(s: string): string[] { return s.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter((w) => w.length >= 3 && !STOP.has(w)); }
+/** Splits a side as the record writes it into the sides served, in order: "Confederate, then Union" → two. */
+export function sidesWritten(s: string | undefined): string[] {
+  return String(s || '').split(/\s*(?:,\s*|;\s*|\s)then\s+/i).map((x) => x.trim()).filter(Boolean);
+}
+/** The side of the record of wars a written side is: by the record's side group (`sg` "union" is "acw-union"),
+    else by the words they share ("Patriot (claimed)" is "Patriot (Continental Army and state forces)"); null when none. */
+export function matchSide(written: string, sg: string | undefined, sides: readonly SideDef[]): SideDef | null {
+  if (sg && sg !== 'both') { const by = sides.find((s) => s.id === sg || s.id.endsWith('-' + sg)); if (by) return by; }
+  const mine = words(written);
+  let best: SideDef | null = null, score = 0;
+  /* words alike by their first five letters: "colony" and "colonies", "colonists" */
+  const stem = (w: string): string => w.slice(0, 5), ours = mine.map(stem);
+  sides.forEach((s) => { const n = words(s.name).map(stem).filter((w) => ours.indexOf(w) >= 0).length; if (n > score) { score = n; best = s; } });
+  return best;
+}
+/* the column of a written side with no side of the record of wars: its words without what is in brackets */
+function plainSide(s: string): string { return s.replace(/\s*\([^)]*\)/g, '').trim() || s.trim(); }
+/** The family's records of one war set out by side. `entries` are the war's records in the record's order
+    (earliest first), leads included; with `leads` off they are held back and counted. A record that names two
+    sides ("Confederate, then Union"), or a person with records on two sides, stands in both columns, marked
+    first and later, and is counted once. */
+export function sidesView(entries: readonly ServiceEntry[], sides: readonly SideDef[], leads: boolean): SidesView {
+  const cols = new Map<string, SideCol>(), unknown: SideCol = { key: '', name: 'Side not recorded', marker: -1, matched: false, lines: [], people: 0, leads: 0 };
+  let held = 0;
+  const said = new Map<string, number>();
+  const colFor = (written: string, sg: string | undefined): SideCol => {
+    const m = matchSide(written, sg, sides), key = m ? m.id : 'w:', plain = plainSide(written);
+    if (!m) said.set(plain, (said.get(plain) || 0) + 1);
+    let c = cols.get(key);
+    if (!c) { c = { key, name: m ? m.name : plain, marker: m ? sides.indexOf(m) : sides.length, matched: !!m, lines: [], people: 0, leads: 0 }; cols.set(key, c); }
+    return c;
+  };
+  const byWho = new Map<string, SideLine[]>();
+  entries.forEach((e) => {
+    const lead = leadEntry(e);
+    if (lead && !leads) { held++; return; }
+    const who = e.person || 'n:' + e.name + '|' + (e.via || ''), written = sidesWritten(e.side);
+    const targets = written.length ? written.map((w) => colFor(w, written.length === 1 ? e.sg : undefined)) : [unknown];
+    targets.forEach((c) => {
+      if (c.lines.some((l) => l.e.id === e.id)) return;
+      const line: SideLine = { e, col: c.key, who, lead, key: e.id + '@' + c.key };
+      if (!c.matched) line.said = plainSide(written[targets.indexOf(c)] || '');
+      c.lines.push(line);
+      const l = byWho.get(who); if (l) l.push(line); else byWho.set(who, [line]);
+    });
+  });
+  /* a person on more than one side: their lines in record order, first and later, each pointing at the next */
+  let both = 0, bothLeads = 0;
+  byWho.forEach((lines) => {
+    const sideKeys = new Set(lines.filter((l) => l.col !== '' && l.col !== 'w:').map((l) => l.col));
+    if (sideKeys.size < 2) return;
+    /* counted as having served on both sides only on proven records; an unproven one is counted apart */
+    const proven = new Set(lines.filter((l) => !l.lead && l.col !== '' && l.col !== 'w:').map((l) => l.col));
+    if (proven.size >= 2) both++; else bothLeads++;
+    lines.forEach((l, i) => { l.turn = i === 0 ? 'first' : 'later'; l.other = (lines[i + 1] || lines[i - 1]).key; });
+  });
+  const count = (c: SideCol): void => {
+    const proven = new Set<string>(), unproven = new Set<string>();
+    c.lines.forEach((l) => { (l.lead ? unproven : proven).add(l.who); });
+    unproven.forEach((w) => { if (proven.has(w)) unproven.delete(w); });
+    c.people = proven.size; c.leads = unproven.size;
+  };
+  /* the column of sides that match none is named by the side most of its records write; a line says its own when it differs */
+  const other = cols.get('w:');
+  if (other) {
+    other.name = Array.from(said.entries()).sort((a, b) => b[1] - a[1])[0][0];
+    other.lines.forEach((l) => { if (l.said === other.name) delete l.said; });
+  }
+  const list = Array.from(cols.values()).sort((a, b) => a.marker - b.marker);
+  list.forEach(count); count(unknown);
+  const all = new Set<string>();
+  byWho.forEach((lines, who) => { if (lines.some((l) => !l.lead)) all.add(who); });
+  return { cols: list, unknown: unknown.lines.length ? unknown : null, total: all.size, both, bothLeads, held };
+}
+/** The one line above the columns, in plain words. */
+export function balanceLine(v: SidesView): string {
+  const c = v.cols.filter((x) => x.people), n = (x: SideCol): string => x.people + ' for ' + x.name, none = v.unknown ? v.unknown.people : 0;
+  if (!v.total) return v.held ? 'Only unproven leads are on record for this war.' : 'Nobody of the family is on record as serving in it.';
+  const matched = c.filter((x) => x.matched).length;
+  let s: string;
+  if (!c.length) s = v.total + ' of the family served; the records do not say on which side.';
+  else if (c.length === 1) s = (none ? 'All ' + c[0].people + ' whose side is recorded served for ' : (v.total === 1 ? 'The one who served was for ' : 'All ' + v.total + ' served for ')) + c[0].name + '.';
+  /* two sides of the record of wars: opposing sides; a side the record of wars does not have is not said to oppose one */
+  else if (matched >= 2 && matched === c.length) s = 'The family fought on ' + (c.length === 2 ? 'both sides' : c.length + ' sides') + ': ' + listWords(c.map(n)) + '.';
+  else s = listWords(c.map((x, i) => (i ? n(x) : x.people + ' served for ' + x.name))) + '.';
+  if (c.length && none) s += ' ' + none + ' more with no side on record.';
+  if (v.both) s += ' ' + v.both + (v.both === 1 ? ' served on both sides, counted once.' : ' served on both sides, each counted once.');
+  if (v.bothLeads) s += ' ' + v.bothLeads + (v.bothLeads === 1 ? ' more is on both sides by an unproven record.' : ' more are on both sides by unproven records.');
+  return s;
+}
+/** Close relatives on opposite sides: two proven people in different side columns (neither of them on both
+    sides) who are siblings (they share a proven parent) or parent and child. At most `max` pairs, nearest first. */
+export interface OppositePair { a: string; b: string; kind: 'siblings' | 'parent' }
+export function oppositePairs(v: SidesView, parents: (id: string) => readonly string[], max = 2): OppositePair[] {
+  const side = new Map<string, Set<string>>();
+  v.cols.forEach((c) => { if (!c.matched) return; c.lines.forEach((l) => { if (l.lead || !l.e.person) return; const s = side.get(l.e.person); if (s) s.add(c.key); else side.set(l.e.person, new Set([c.key])); }); });
+  const one = Array.from(side.entries()).filter(([, s]) => s.size === 1).map(([id, s]) => [id, Array.from(s)[0]] as [string, string]);
+  const out: OppositePair[] = [];
+  for (let i = 0; i < one.length && out.length < max; i++) for (let j = i + 1; j < one.length && out.length < max; j++) {
+    const [a, sa] = one[i], [b, sb] = one[j];
+    if (sa === sb) continue;
+    const pa = parents(a), pb = parents(b);
+    if (pa.indexOf(b) >= 0) out.push({ a: b, b: a, kind: 'parent' });
+    else if (pb.indexOf(a) >= 0) out.push({ a, b, kind: 'parent' });
+    else if (pa.some((x) => pb.indexOf(x) >= 0)) out.push({ a, b, kind: 'siblings' });
+  }
+  return out;
+}
+/** "Brothers", "Sisters", "Brother and sister"; "Father and son", "Mother and daughter", "Parent and child". */
+export function pairWords(p: OppositePair, sex: (id: string) => string | undefined): string {
+  const a = sex(p.a), b = sex(p.b);
+  if (p.kind === 'siblings') return a === 'M' && b === 'M' ? 'Brothers' : a === 'F' && b === 'F' ? 'Sisters' : a && b && a !== 'U' && b !== 'U' ? (a === 'M' ? 'Brother and sister' : 'Sister and brother') : 'Siblings';
+  return (a === 'M' ? 'Father' : a === 'F' ? 'Mother' : 'Parent') + ' and ' + (b === 'M' ? 'son' : b === 'F' ? 'daughter' : 'child');
+}
+/** What became of a man in his service, in words, when the record's own words say it plainly ('' otherwise). */
+export function fateOf(e: Pick<ServiceEntry, 'fate' | 'to'>): '' | 'Died in service' | 'Captured' | 'Wounded' | 'Came home' {
+  const t = (e.fate || '') + ' ' + (e.to || '');
+  if (/\b(killed in action|killed at|killed in|died of (his )?wounds|died in (service|prison|camp|hospital|captivity)|died while serving|mortally wounded)\b/i.test(t)) return 'Died in service';
+  if (/\b(captured|taken prisoner|prisoner of war|POW)\b/i.test(t)) return 'Captured';
+  if (/\bwounded\b/i.test(t)) return 'Wounded';
+  if (/\b(survived|mustered out|honou?rabl[ey] discharged|discharged|came home|returned home|returned to)\b/i.test(t)) return 'Came home';
+  return '';
+}
+/** A record's service in a few words: the rank and unit as their first words go, and the years. */
+export function serviceShort(e: Pick<ServiceEntry, 'rank' | 'unit' | 'from' | 'to'>): string {
+  const cut = (s: string | undefined, n: number): string => { const t = String(s || '').replace(/\s*\([^)]*\)?/g, '').split(/[;]/)[0].trim(); return t.length > n ? t.slice(0, n - 1).replace(/[\s,]+\S*$/, '') + '…' : t; };
+  const a = yearIn(e.from), b = yearIn(e.to), years = a && b && b !== a ? a + '–' + b : String(a || b || '');
+  return [cut(e.rank, 28), cut(e.unit, 46), years].filter(Boolean).join(' · ');
+}
+/** The battles the records name, with how many of the family each record places there: a battle counts when its
+    name, without "Battle of" and what is in brackets, is written in a record's engagements (the service records
+    do not link battles; this reads their words). Most first. */
+export function battlesNamed<B extends { id: string; name: string }>(lines: readonly SideLine[], battles: readonly B[]): { b: B; n: number }[] {
+  const key = (n: string): string => n.replace(/\s*\([^)]*\)/g, '').replace(/^(the\s+)?(first|second|third)?\s*(battle|siege|capture|surrender|massacre|raid|sack|fall)\s+(of|at)\s+(the\s+)?/i, '').trim().toLowerCase();
+  const out: { b: B; n: number }[] = [];
+  battles.forEach((b) => {
+    const k = key(b.name);
+    if (k.length < 4) return;
+    const re = new RegExp('(^|[^a-z])' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^a-z])', 'i'), who = new Set<string>();
+    lines.forEach((l) => { if ((l.e.engagements || []).some((x) => re.test(x))) who.add(l.who); });
+    if (who.size) out.push({ b, n: who.size });
+  });
+  return out.sort((a, b) => b.n - a.n || (a.b.name < b.b.name ? -1 : 1));
+}
+/** The war of the record of wars a war of the service records is: by the shared-timeline event both are tied to,
+    else by the words of their names in the same years (times.ts `conflictFor`). */
+export function conflictOfWar<C extends { id: string; name: string; from: number | null; to: number | null; event: string }>(w: War, events: readonly { id: string; war?: string }[], conflicts: readonly C[]): C | null {
+  const ev = events.find((e) => e.war === w.id), by = ev ? conflicts.find((c) => c.event === ev.id) : undefined;
+  if (by) return by;
+  if (w.from == null) return null;
+  const from = w.from, mine = words(w.label.replace(/\bii\b/gi, 'two').replace(/\bi\b/gi, 'one'));
+  let best: C | null = null, score = 0;
+  conflicts.forEach((c) => {
+    if (c.from == null || c.from > from || from > (c.to ?? c.from)) return;
+    const n = words(c.name.replace(/\bii\b/gi, 'two').replace(/\bi\b/gi, 'one')).filter((x) => mine.indexOf(x) >= 0).length;
+    if (n > score) { score = n; best = c; }
+  });
+  return best;
+}

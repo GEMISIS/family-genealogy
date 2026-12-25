@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   ERAS, MAJOR, aliveIn, between, busiest, chooseMarks, decadesOf, diedYear, entriesFor, eraAt, erasFor, familyEvents, familyLine, firstRows, inEra, journeysIn, listWords, marriagePlace, sidesOf, stayAt, whereIn, yearsSaid,
 } from './timeline-data.ts';
+import { balanceLine, battlesNamed, conflictOfWar, fateOf, matchSide, oppositePairs, pairWords, serviceShort, sidesView, sidesWritten } from './timeline-data.ts';
 import type { FamEvent, JourneyLite, Mark, MarkEvent, TLLife } from './timeline-data.ts';
 type JourneyBrief = JourneyLite & Record<string, unknown>;
 import type { ServiceEntry, War } from './types.ts';
@@ -176,4 +177,96 @@ test('service: records by war and side, leads only when shown; journeys of the y
   const js = [j('left-in', 1860, 1861), j('arrived-in', 1855, 1862), j('outside', 1850, 1851), j('lead', 1862, null, 'lead'), j('nodate', null, null)];
   assert.deepEqual(journeysIn(js, 1861, 1865, false).map((x) => x.id), ['left-in', 'arrived-in']);
   assert.deepEqual(journeysIn(js, 1861, 1865, true).map((x) => x.id), ['left-in', 'arrived-in', 'lead']);
+});
+
+const CW = [{ id: 'acw-union', name: 'Union (United States)' }, { id: 'acw-confederate', name: 'Confederate States' }];
+const rec = (id: string, o: Partial<ServiceEntry> = {}): ServiceEntry => ({ id, war: 'cw', name: id, grade: 'confirmed', src: [], ...o });
+
+test('sides: grouped by the record of wars, changed sides counted once, no side kept, leads on and off', () => {
+  const list = [
+    rec('s1', { person: 'amos', side: 'Union', sg: 'union' }),
+    rec('s2', { person: 'bert', side: 'Union', sg: 'union' }),
+    rec('s3', { person: 'cal', side: 'Confederate', sg: 'confederate' }),
+    rec('s4', { person: 'dan', side: 'Union', sg: 'union' }),
+    rec('s5', { person: 'dan', side: 'Confederate', sg: 'confederate' }),
+    rec('s6', { person: 'eli', side: 'Confederate, then Union', sg: 'both' }),
+    rec('s7', { person: 'fay' }),
+    rec('s8', { person: 'gus', side: 'Union', sg: 'union', grade: 'lead' }),
+  ];
+  const v = sidesView(list, CW, false);
+  assert.deepEqual(v.cols.map((c) => [c.name, c.people, c.marker]), [['Union (United States)', 4, 0], ['Confederate States', 3, 1]]);
+  assert.equal(v.unknown && v.unknown.people, 1);
+  assert.equal(v.total, 6, 'dan and eli once each');
+  assert.equal(v.both, 2);
+  assert.equal(v.held, 1);
+  const dan = v.cols.flatMap((c) => c.lines).filter((l) => l.who === 'dan');
+  assert.deepEqual(dan.map((l) => l.turn), ['first', 'later']);
+  assert.equal(dan[0].other, dan[1].key);
+  assert.equal(dan[1].other, dan[0].key);
+  const eli = v.cols.flatMap((c) => c.lines).filter((l) => l.who === 'eli');
+  assert.equal(eli.length, 2);
+  assert.deepEqual(eli.map((l) => l.turn).sort(), ['first', 'later']);
+  assert.equal(balanceLine(v), 'The family fought on both sides: 4 for Union (United States) and 3 for Confederate States. 1 more with no side on record. 2 served on both sides, each counted once.');
+  const on = sidesView(list, CW, true);
+  assert.equal(on.cols[0].leads, 1);
+  assert.equal(on.held, 0);
+  assert.equal(on.cols[0].lines.find((l) => l.e.id === 's8')?.lead, true);
+  /* a man on both sides by an unproven record: not counted as having served on both, told apart, only with leads on */
+  const half = [rec('h1', { person: 'hal', side: 'Union', sg: 'union' }), rec('h2', { person: 'hal', side: 'Confederate', sg: 'confederate', grade: 'lead' })];
+  assert.deepEqual([sidesView(half, CW, true).both, sidesView(half, CW, true).bothLeads], [0, 1]);
+  assert.match(balanceLine(sidesView(half, CW, true)), /1 more is on both sides by an unproven record\.$/);
+  assert.deepEqual([sidesView(half, CW, false).both, sidesView(half, CW, false).bothLeads], [0, 0]);
+  assert.doesNotMatch(balanceLine(sidesView(half, CW, false)), /both/);
+});
+
+test('sides: one side is a single list; sides the record of wars does not know are not called opposing', () => {
+  const ww = sidesView([rec('a', { side: 'United States', person: 'a' }), rec('b', { side: 'United States', person: 'b' })], [{ id: 'ww2-allies', name: 'Allies' }, { id: 'ww2-axis', name: 'Axis powers' }], false);
+  assert.equal(ww.cols.length, 1);
+  assert.equal(balanceLine(ww), 'All 2 served for United States.');
+  const militia = sidesView([rec('a', { side: 'English colonial government', person: 'a' }), rec('b', { side: 'English colonial government', person: 'b' }), rec('c', { side: 'Connecticut / New Haven Colony', person: 'c' })], [], false);
+  assert.equal(militia.cols.length, 1, 'one column for the sides as written');
+  assert.equal(militia.cols[0].name, 'English colonial government');
+  assert.equal(militia.cols[0].lines[2].said, 'Connecticut / New Haven Colony');
+  assert.equal(militia.both, 0);
+  assert.doesNotMatch(balanceLine(militia), /both sides/);
+  /* written sides that share words with the record of wars' sides */
+  const kpw = [{ id: 'kpw-colonists', name: 'New England colonies and Native allies' }, { id: 'kpw-native', name: 'Wampanoag, Nipmuc, Narragansett and allies' }];
+  assert.equal(matchSide('Plymouth Colony (English colonists)', undefined, kpw)?.id, 'kpw-colonists');
+  assert.equal(matchSide('Patriot (claimed)', undefined, [{ id: 'arw-patriot', name: 'Patriot (Continental Army and state forces)' }, { id: 'arw-loyalist', name: 'Loyalist' }])?.id, 'arw-patriot');
+  assert.equal(matchSide('Union', 'union', CW)?.id, 'acw-union');
+  assert.deepEqual(sidesWritten('Confederate, then Union'), ['Confederate', 'Union']);
+  assert.deepEqual(sidesWritten(''), []);
+  assert.equal(balanceLine(sidesView([rec('x', { grade: 'lead', side: 'Union', sg: 'union' })], CW, false)), 'Only unproven leads are on record for this war.');
+});
+
+test('close relatives on opposite sides: siblings and parent and child, proven, not those on both sides', () => {
+  const v = sidesView([
+    rec('1', { person: 'ann1', side: 'Union', sg: 'union' }), rec('2', { person: 'bro2', side: 'Confederate', sg: 'confederate' }),
+    rec('3', { person: 'dad', side: 'Union', sg: 'union' }), rec('4', { person: 'kid', side: 'Confederate', sg: 'confederate' }),
+    rec('5', { person: 'turn', side: 'Union', sg: 'union' }), rec('6', { person: 'turn', side: 'Confederate', sg: 'confederate' }),
+    rec('7', { person: 'lead', side: 'Confederate', sg: 'confederate', grade: 'lead' }),
+  ], CW, true);
+  const P: Record<string, string[]> = { ann1: ['pa'], bro2: ['pa'], kid: ['dad'], turn: ['pa'], lead: ['pa'], dad: [] };
+  const pairs = oppositePairs(v, (id) => P[id] || [], 5);
+  assert.deepEqual(pairs.map((p) => p.a + '/' + p.b + ':' + p.kind), ['ann1/bro2:siblings', 'dad/kid:parent']);
+  const sex: Record<string, string> = { ann1: 'M', bro2: 'M', dad: 'M', kid: 'M' };
+  assert.equal(pairWords(pairs[0], (id) => sex[id]), 'Brothers');
+  assert.equal(pairWords(pairs[1], (id) => sex[id]), 'Father and son');
+  assert.equal(pairWords({ a: 'x', b: 'y', kind: 'siblings' }, () => undefined), 'Siblings');
+});
+
+test('a record in a few words, its fate, the battles it names, and its war in the record of wars', () => {
+  assert.equal(fateOf({ fate: 'Wounded in the right arm at Gettysburg; died of wounds in August' }), 'Died in service');
+  assert.equal(fateOf({ fate: 'Captured at the Wilderness and held at a prison camp; exchanged' }), 'Captured');
+  assert.equal(fateOf({ fate: 'Survived; later a railroad engineer' }), 'Came home');
+  assert.equal(fateOf({ fate: 'Contracted a disease in camp that later killed him' }), '');
+  assert.equal(serviceShort({ rank: 'Private; left as Wagoner', unit: 'Company K, 124th Infantry (nine months)', from: '6 Aug 1862', to: 'May 1863 (nine-month term)' }), 'Private · Company K, 124th Infantry · 1862–1863');
+  const v = sidesView([rec('1', { person: 'a', side: 'Union', sg: 'union', engagements: ['Gettysburg, the Peach Orchard, 2 Jul 1863', 'Antietam'] }), rec('2', { person: 'b', side: 'Union', sg: 'union', engagements: ['At Gettysburg in July'] })], CW, false);
+  const fought = battlesNamed(v.cols[0].lines, [{ id: 'g', name: 'Battle of Gettysburg' }, { id: 'a', name: 'Battle of Antietam' }, { id: 'w', name: 'Battle of the Wilderness' }]);
+  assert.deepEqual(fought.map((f) => f.b.id + ':' + f.n), ['g:2', 'a:1']);
+  const conflicts = [{ id: 'american-civil-war', name: 'American Civil War', from: 1861, to: 1865, event: 'american-civil-war' }, { id: 'world-war-i', name: 'World War I', from: 1914, to: 1918, event: 'world-war-i' }, { id: 'world-war-ii', name: 'World War II', from: 1939, to: 1945, event: 'world-war-ii' }];
+  assert.equal(conflictOfWar({ id: 'civil-war', label: 'Civil War', from: 1861, to: 1865, count: 1 }, [], conflicts)?.id, 'american-civil-war');
+  assert.equal(conflictOfWar({ id: 'world-war-1', label: 'World War I', from: 1917, to: 1918, count: 1 }, [], conflicts)?.id, 'world-war-i');
+  assert.equal(conflictOfWar({ id: 'world-war-2', label: 'World War II', from: 1941, to: 1945, count: 1 }, [], conflicts)?.id, 'world-war-ii');
+  assert.equal(conflictOfWar({ id: 'x', label: 'Anything', from: 1941, to: 1945, count: 1 }, [{ id: 'world-war-ii', war: 'x' }], conflicts)?.id, 'world-war-ii');
 });
