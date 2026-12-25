@@ -11,6 +11,7 @@ import './ui.ts';
 import { A, FH, st, u, v, routes } from './core.ts';
 import type { RouteDef } from './core.ts';
 import { store } from './store.ts';
+import { MISSING, nav } from './nav.ts';
 import { setupSkip } from './setup-api.ts'; /* and what `User` says about the setup (settled, setup, unlinked) */
 import type { StoreError, Story, User } from './types.ts';
 
@@ -35,6 +36,8 @@ declare module './core.ts' {
     /** Reads the account again (`GET /api/me`) after the setup changed it, and applies the answer: the record
         is loaded once identity is settled (without replacing the page), and dropped if it no longer is. */
     settle(): Promise<void>;
+    /** the page a signed-out visit was heading for (a route; '' when none), taken: setup.ts goes there when the setup is over */
+    takeNext(): string;
     /** resolves true when the page is leaving for an OAuth request that was waiting for this sign-in */
     resumeOAuth(): Promise<boolean>;
     signOut(): void;
@@ -90,7 +93,9 @@ A.drawHeader = () => {
   u.el('foot-res-note').textContent = '';
 };
 
-/* ---------- router (plain #name hashes only) ---------- */
+/* ---------- router ----------
+   The router matches route words (`photos`, `p-<id>`, `account-signin`): nav.ts reads them from the clean path
+   (API mode) or from the fragment (the static build), and is how every page moves to another. */
 /* the page a module registered for this hash (core.ts addRoute), if any */
 function registered(hsh: string): { def: RouteDef; hit: RegExpExecArray | null } | null {
   for (const def of routes) {
@@ -116,15 +121,17 @@ function inviteLink(hsh: string): boolean {
 /* On to the registration page, with the code taken out of the address (and of the history): from /invite#<code>
    back to the site's own address, without loading the page again. */
 function toRegister(): void {
+  if (nav.api) { nav.go('register', { replace: true }); return; }
   if (atInvitePath()) { history.replaceState(null, '', location.pathname.replace(/invite\/?$/, '') + '#register'); route(); return; }
-  location.replace('#register');
+  nav.go('register', { replace: true });
 }
 function route(): void {
   /* Home is the site's plain address: a link to #home lands here, and the address bar is tidied without loading
-     the page again (the entry in the history is replaced, so Back still goes where it should). */
-  if (location.hash === '#home') history.replaceState(history.state, '', location.pathname + location.search);
-  const hsh = (location.hash || '#home').slice(1), n = ++seq;
-  let nav = 'home', m: RegExpMatchArray | null;
+     the page again (the entry in the history is replaced, so Back still goes where it should). In API mode the
+     same tidying puts an old address (/#photos) and a person by id (/people/<id>) into their clean form. */
+  const hsh = nav.route(), n = ++seq;
+  nav.tidy(hsh);
+  let mark = 'home', m: RegExpMatchArray | null;
   /* the Tree page counts from its own person while it shows (start.ts A.lookFrom); every other page from the remembered one */
   if (typeof A.lookFrom === 'function') A.lookFrom(null);
   v.closeLightbox();
@@ -133,7 +140,7 @@ function route(): void {
   const found = u.$('q-results'); if (found && !found.hidden) { found.hidden = true; u.el('q').setAttribute('aria-expanded', 'false'); }
   if (st.api && inviteLink(hsh)) { toRegister(); return; }
   if (st.api && !st.user) {
-    if (!isPublic(hsh)) { if (hsh && hsh !== 'home' && hsh !== 'login') remember(hsh); location.replace('#login'); return; }
+    if (!isPublic(hsh)) { if (hsh && hsh !== 'home' && hsh !== 'login' && hsh !== MISSING) remember(hsh); nav.go('login', { replace: true }); return; }
     v[hsh](n); setNav(''); focusMain(); return;
   }
   /* pages a module registered for itself (core.ts addRoute): the api-only screens */
@@ -143,50 +150,51 @@ function route(): void {
      none of its data is asked for. An admin page is never shown to anyone else, whatever else it says. */
   if (gated()) {
     if (own && (own.def.admin ? isAdmin : !!own.def.open)) { own.def.view(n, own.hit); setNav(own.def.nav || ''); focusMain(); return; }
-    if (hsh !== 'setup') location.replace(adminSkipped() ? '#admin' : '#setup');
+    if (hsh !== 'setup') nav.go(adminSkipped() ? 'admin' : 'setup', { replace: true });
     return;
   }
-  if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password')) { location.replace('#home'); return; }
+  if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password')) { nav.go('home', { replace: true }); return; }
   if (own) {
     if (!own.def.open && !st.loaded) return;
     /* a page in tabs (tabs.ts) answers true when it was showing already and only the tab changed: focus and scroll stay */
     if (!own.def.admin || isAdmin) { const same: unknown = own.def.view(n, own.hit); setNav(own.def.nav || ''); if (same !== true) focusMain(); return; }
   }
   if (!st.loaded) return;
-  if ((m = hsh.match(/^p-(.+)$/))) { v.person(m[1], n); nav = 'people'; }
+  if ((m = hsh.match(/^p-(.+)$/))) { v.person(m[1], n); mark = 'people'; }
   /* Tree, Places and times, Stories and Photos are pages their own modules register (above), with the old
      addresses (#places, #service, #visit, #gallery) as redirects */
-  else if (hsh === 'people') { v.people(); nav = 'people'; }
-  else if (hsh === 'help') { v.help(n); nav = 'help'; }
-  else if (hsh === 'help-new') { if (st.api) v.helpNew(n); else v.help(n); nav = 'help'; }
-  else if ((m = hsh.match(/^help-(.+)$/))) { v.helpAction(m[1], n); nav = 'help'; }
-  else if (hsh === 'sources') { v.sources(); nav = 'sources'; }
+  else if (hsh === 'people') { v.people(); mark = 'people'; }
+  else if (hsh === 'help') { v.help(n); mark = 'help'; }
+  else if (hsh === 'help-new') { if (st.api) v.helpNew(n); else v.help(n); mark = 'help'; }
+  else if ((m = hsh.match(/^help-(.+)$/))) { v.helpAction(m[1], n); mark = 'help'; }
+  else if (hsh === 'sources') { v.sources(); mark = 'sources'; }
   /* Open questions is put away for now (its page is long and raw); an old link goes to the page beside it */
-  else if (hsh === 'research') { location.replace('#walls'); return; }
-  else if (hsh === 'walls') { v.walls(n); nav = 'walls'; }
-  else if ((m = hsh.match(/^wall-(.+)$/))) { v.wall(m[1], n); nav = 'walls'; }
-  else if (st.api && isPublic(hsh)) { v[hsh](n); nav = ''; }
+  else if (hsh === 'research') { nav.go('walls', { replace: true }); return; }
+  else if (hsh === 'walls') { v.walls(n); mark = 'walls'; }
+  else if ((m = hsh.match(/^wall-(.+)$/))) { v.wall(m[1], n); mark = 'walls'; }
+  else if (st.api && isPublic(hsh)) { v[hsh](n); mark = ''; }
   /* #account and its tabs (#account-signin …): a change of tab on the page already showing is not a new page */
-  else if (st.api && (m = hsh.match(/^account(?:-([a-z]+))?$/))) { if (v.account(n, m[1] || '') === true) { setNav('account'); return; } nav = 'account'; }
+  else if (st.api && (m = hsh.match(/^account(?:-([a-z]+))?$/))) { if (v.account(n, m[1] || '') === true) { setNav('account'); return; } mark = 'account'; }
   /* #suggest, #suggest-<kind of suggestion> (its tab) or #suggest-<person>; #mine and its tabs (#mine-approved …): the same */
-  else if (st.api && (m = hsh.match(/^suggest(?:-(.+))?$/))) { if (v.suggest(m[1] || null) === true) { setNav('suggest'); return; } nav = 'suggest'; }
-  else if (st.api && (m = hsh.match(/^mine(?:-([a-z]+))?$/))) { if (v.mine(n, m[1] || '') === true) { setNav('mine'); return; } nav = 'mine'; }
-  else if (st.api && /^admin/.test(hsh) && !isAdmin) { u.problem('Admin', { message: 'The admin pages are only for administrators.' }); nav = ''; }
+  else if (st.api && (m = hsh.match(/^suggest(?:-(.+))?$/))) { if (v.suggest(m[1] || null) === true) { setNav('suggest'); return; } mark = 'suggest'; }
+  else if (st.api && (m = hsh.match(/^mine(?:-([a-z]+))?$/))) { if (v.mine(n, m[1] || '') === true) { setNav('mine'); return; } mark = 'mine'; }
+  else if (st.api && /^admin/.test(hsh) && !isAdmin) { u.problem('Admin', { message: 'The admin pages are only for administrators.' }); mark = ''; }
   else if (/^src-\d+$/.test(hsh)) { return; }
-  else { v.home(n); nav = 'home'; }
-  setNav(nav);
+  else if (hsh === MISSING) { notFound(); mark = ''; }
+  else { v.home(n); mark = 'home'; }
+  setNav(mark);
   focusMain();
 }
 A.route = route;
 /* Marks the current page where it is listed: the bar of sections, the member's menu, the footer's research
    links. A page of the member's menu that names another entry as its own (`nav`) is marked by its address. */
-function setNav(nav: string): void {
-  const here = location.hash;
+function setNav(mark: string): void {
+  const here = nav.route();
   const all = Array.from(document.querySelectorAll<HTMLElement>('[data-nav]'));
   all.forEach((a) => { a.removeAttribute('aria-current'); });
   /* an entry that is not offered (the member's menu in the read-only build, the admin pages for a member) is never the current one; the menu being closed does not count */
   const shown = (a: HTMLElement): boolean => !a.hidden && !(a.closest('#me') && u.el('me').hidden) && !(a.closest('#foot-res') && u.el('foot-res').hidden);
-  const on = all.find((a) => a.getAttribute('href') === here && !!a.closest('#me-list') && shown(a)) || all.find((a) => a.dataset.nav === nav && shown(a)) || null;
+  const on = all.find((a) => nav.routeOf(a.getAttribute('href')) === here && !!a.closest('#me-list') && shown(a)) || all.find((a) => a.dataset.nav === mark && shown(a)) || null;
   if (on) on.setAttribute('aria-current', 'page');
   /* the member's button is marked while one of its pages is open */
   const btn = u.el('me-btn'), mine = !!(on && on.closest('#me-list'));
@@ -215,7 +223,7 @@ function navMenu(): void {
     closeMenu();
     /* the entry of the page that is open already (after "Thank you" on the suggestion page, say) opens it afresh:
        the address does not change, so nothing else would happen */
-    if (a instanceof HTMLAnchorElement && a.getAttribute('href') === location.hash) route();
+    if (a instanceof HTMLAnchorElement && nav.routeOf(a.getAttribute('href')) === nav.route()) route();
   });
   u.el('me-out').addEventListener('click', () => { A.signOut(); });
   /* beside the site's name on a phone the search box is narrow: its hint is one short word there, so none of it is cut off */
@@ -227,8 +235,16 @@ function navMenu(): void {
 }
 let first = true;
 function focusMain(): void { window.scrollTo(0, 0); if (first) { first = false; return; } u.main.focus({ preventScroll: true }); }
+/* the page a signed-out visit was heading for (a route), taken once signing in is done, and the setup or the
+   research question with it when they come first (setup.ts takes it when it is over) */
 function remember(h: string): void { try { sessionStorage.setItem('fh-next', h); } catch (e) { } }
-function takeNext(): string { let h = ''; try { h = sessionStorage.getItem('fh-next') || ''; sessionStorage.removeItem('fh-next'); } catch (e) { } return h; }
+function takeNext(): string { let h = ''; try { h = sessionStorage.getItem('fh-next') || ''; sessionStorage.removeItem('fh-next'); } catch (e) { } return isPublic(h) || h === MISSING || h === 'setup' ? '' : h; }
+A.takeNext = takeNext;
+/* an address that names no page of the site; a person's address that names nobody is the profile's own "Not in the record" */
+function notFound(): void {
+  u.problem('Page not found', { message: 'There is no page at this address. It may have been moved, or the link may be cut short.' }, null);
+  u.title('Page not found');
+}
 
 /* ---------- loading the record ---------- */
 function byOrder(a: Story, b: Story): number { return (a.order || 0) - (b.order || 0); }
@@ -273,34 +289,36 @@ function forget(): void {
   u.title('Sign in'); A.drawHeader();
 }
 store.onAuthRequired(() => {
-  const was = !!st.user, h = (location.hash || '').slice(1);
+  const was = !!st.user, h = nav.route();
   forget();
   if (was) st.flash = 'Your session ended. Sign in again to carry on where you were.';
   /* a person opening their invite link has no session yet: the link leads to the registration page, not to sign-in */
   if (inviteLink(h)) { toRegister(); return; }
-  if (h && !isPublic(h) && h !== 'home') remember(h);
-  if (location.hash === '#login') route(); else location.replace('#login');
+  if (h && !isPublic(h) && h !== 'home' && h !== MISSING) remember(h);
+  if (nav.route() === 'login') route(); else nav.go('login', { replace: true });
 });
-function toSetup(): void { if (location.hash === '#setup') route(); else location.replace('#setup'); }
+function toSetup(): void { if (nav.route() === 'setup') route(); else nav.go('setup', { replace: true }); }
 A.signedIn = (user, fresh) => {
   st.user = user;
   /* identity not settled: the setup and nothing else. The record is not asked for. */
   if (gated()) {
-    dropRecord(); takeNext(); A.drawHeader();
+    /* the page that was asked for (fh-next) is kept: the setup goes there when it is over */
+    dropRecord(); A.drawHeader();
     /* an administrator who is not settled still has the admin pages: a page load that asked for one stays there */
-    const asked = registered((location.hash || '').slice(1));
-    if (user.isAdmin && asked && asked.def.admin) route(); else if (adminSkipped()) location.replace('#admin'); else toSetup();
+    const asked = registered(nav.route());
+    if (user.isAdmin && asked && asked.def.admin) route(); else if (adminSkipped()) nav.go('admin', { replace: true }); else toSetup();
     return;
   }
   A.drawHeader();
   loadRecord().then(() => {
-    const h = (location.hash || '').slice(1);
-    /* the later steps of the setup (details, picture, life) wait: straight after signing in they come first;
+    const h = nav.route();
+    /* the later steps of the setup (details, picture, life) and the research question wait: straight after
+       signing in they come first, and the page that was asked for (fh-next) is kept for when they are over;
        a page load goes to them unless it asked for a page of its own (the setup can be left and picked up again) */
-    if (setupPending() && (fresh || !h || h === 'home' || h === 'setup' || isPublic(h))) { takeNext(); toSetup(); return; }
+    if (setupPending() && (fresh || !h || h === 'home' || h === 'setup' || isPublic(h))) { toSetup(); return; }
     const next = takeNext();
-    if (next && !isPublic(next) && location.hash !== '#' + next) location.replace('#' + next);
-    else if (isPublic(h) || !location.hash) location.replace('#home');
+    if (next && nav.route() !== next) nav.go(next, { replace: true });
+    else if (isPublic(h)) nav.go('home', { replace: true });
     else route();
   }, failLoad);
 };
@@ -327,7 +345,7 @@ A.resumeOAuth = () => {
   });
 };
 A.signOut = () => {
-  store.logout().then(null, () => { }).then(() => { forget(); st.flash = 'You are signed out.'; if (location.hash === '#login') route(); else location.replace('#login'); });
+  store.logout().then(null, () => { }).then(() => { forget(); st.flash = 'You are signed out.'; if (nav.route() === 'login') route(); else nav.go('login', { replace: true }); });
 };
 
 function start(): void {
@@ -336,7 +354,7 @@ function start(): void {
   store.me().then((user) => {
     /* sent to #login but the session was still good (or was refreshed): no form to fill in, so resume here */
     /* (not before identity is settled: the OAuth pages treat such an account as signed out) */
-    if (location.hash === '#login' && user.settled !== false) return A.resumeOAuth().then((leaving) => { if (!leaving) A.signedIn(user); });
+    if (nav.route() === 'login' && user.settled !== false) return A.resumeOAuth().then((leaving) => { if (!leaving) A.signedIn(user); });
     A.signedIn(user);
   }, (e: StoreError | null | undefined) => {
     if (e && e.code === 'signin') return; /* the auth handler has shown the sign-in page */
@@ -349,5 +367,5 @@ document.title = FH.title || document.title;
 A.drawHeader();
 navMenu();
 v.findBox();
-window.addEventListener('hashchange', route);
+nav.onChange(route);
 start();

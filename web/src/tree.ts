@@ -24,6 +24,7 @@ import './ui.ts';
 import './start.ts';
 import { leadsSaid } from './start.ts';
 import { A, addRoute, st, u, v } from './core.ts';
+import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { create } from './canopy.ts';
 import { keepLeads } from './service.ts';
@@ -127,7 +128,7 @@ function tabs(cur: TreeView): string {
 function wireTop(cur: TreeView): void {
   const p = A.start(), box = u.$('tree-find-box');
   if (!p || !box) return;
-  const go = (id: string): void => { if (id !== p.id) location.hash = treeHash(id, cur); };
+  const go = (id: string): void => { if (id !== p.id) nav.go(treeHash(id, cur)); };
   const pk = u.picker(box, { id: 'tree-find', label: 'Show someone else’s tree', placeholder: 'Type a name', onChange: (q) => { if (!q) return; if (q.id === p.id) pk.set(null); else go(q.id); } });
   u.main.querySelectorAll<HTMLElement>('.tree-chip[data-tree]').forEach((b) => { b.addEventListener('click', () => { go(b.dataset.tree || ''); }); });
   const kidsSel = u.$('tree-kids');
@@ -150,7 +151,7 @@ function cleanup(): void {
 }
 /** The chart on the page now, null when the Canopy tab is not showing (for tests, and for a module that wants to point at someone in it). */
 export function chartNow(): Canopy | null { return live ? live.chart : null; }
-window.addEventListener('hashchange', () => { setTimeout(() => { if (live && !document.contains(live.stage)) cleanup(); }, 0); });
+nav.onChange(() => { setTimeout(() => { if (live && !document.contains(live.stage)) cleanup(); }, 0); });
 
 /* ---------- the canopy ---------- */
 /* a text cut to a number of lines at a word, never inside one (the whole of it is on the profile) */
@@ -432,7 +433,7 @@ function treePage(n: number, view: TreeView, who: string | null, up: string | nu
     id = kept().id || baseId();
     if (!id) { u.problem('Tree', { message: 'No one is at the centre of the record yet.' }); return; }
     up = null;
-    try { history.replaceState(history.state, '', '#' + treeHash(id, view)); } catch (e) { /* the page still shows them */ }
+    try { nav.set(treeHash(id, view)); } catch (e) { /* the page still shows them */ }
   }
   keep(id);
   A.lookFrom(id);
@@ -443,7 +444,7 @@ function treePage(n: number, view: TreeView, who: string | null, up: string | nu
   if (changed) setTimeout(() => { const h = u.$('tree-h'); if (h && A.current(n)) h.focus({ preventScroll: true }); }, 0);
 }
 /* leaving the page: the next visit to it is not a change of tree */
-window.addEventListener('hashchange', () => { if (!/^#tree(-|$)/.test(location.hash)) shownId = null; });
+nav.onChange(() => { if (!/^tree(-|$)/.test(nav.route())) shownId = null; });
 
 v.canopy = canopy;
 addRoute({ match: 'tree', view: (n) => { treePage(n, 'canopy', null, null); }, nav: 'tree', static: true });

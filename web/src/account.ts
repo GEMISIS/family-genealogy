@@ -5,6 +5,7 @@
    be withdrawn, or withdrawn and opened in the form again to be changed and sent). */
 import './ui.ts';
 import { A, st, u, v } from './core.ts';
+import { nav } from './nav.ts';
 import { draw as drawQr } from './qr.ts';
 import { api, store } from './store.ts';
 import { draftOf } from './stories-api.ts'; /* a story sent for review is drawn as a story (stories.ts), not as fields */
@@ -181,7 +182,7 @@ function nextStep(r: AuthStep): Promise<void> | undefined {
 type SignInPage = 'login' | 'signin-code' | 'signin-setup' | 'signin-password';
 /* the page a step of signing in is finished on */
 function stepPage(r: AuthStep | null | undefined): SignInPage { return r && r.next === 'password' ? 'signin-password' : r && r.next === 'setup' ? 'signin-setup' : r && r.next === 'signin' ? 'login' : 'signin-code'; }
-function go(name: SignInPage): void { if (location.hash === '#' + name) v[name](); else location.hash = name; }
+function go(name: SignInPage): void { if (nav.route() === name) v[name](); else nav.go(name); }
 /* the step this browser's sign-in is at: from the answer just received, or asked again after a reload */
 function signinState(): Promise<AuthStep> {
   if (st.signin) return Promise.resolve(st.signin);
@@ -254,8 +255,8 @@ v['signin-setup'] = () => {
       '<form id="f-setup" class="form" novalidate>' + u.formTop() +
       '<section class="mfa-step"><h2 class="h3">1. Add this site to an authenticator app</h2>' +
       '<p class="note">Use any authenticator app on your phone (Google Authenticator, Microsoft Authenticator, 1Password, Authy and the like). In the app choose “add account”, then scan this code.</p>' +
-      '<div class="mfa-qr" id="mfa-qr"><p class="note">Preparing your key…</p></div>' +
-      '<details class="mfa-key"><summary>Can’t scan it? Enter the key by hand</summary><div id="mfa-key-box"><p class="note">Preparing your key…</p></div></details></section>' +
+      '<div class="mfa-qr" id="mfa-qr"></div>' +
+      '<details class="mfa-key"><summary>Can’t scan it? Enter the key by hand</summary><div id="mfa-key-box"></div></details></section>' +
       '<section class="mfa-step"><h2 class="h3">2. Enter the code the app shows</h2>' +
       field({ id: 'setup-code', label: 'Six-digit code', autocomplete: 'one-time-code', required: true, hint: 'It changes every 30 seconds.', attrs: ' inputmode="numeric" spellcheck="false" maxlength="7"' }) +
       (email ? '<div class="mfa-backup"><label class="ck" for="setup-backup"><input type="checkbox" id="setup-backup" aria-describedby="setup-backup-hint"> Also let me sign in with a code sent by email when my phone is not to hand</label><p class="hint" id="setup-backup-hint">With this on, a forgotten password can no longer be reset by email (the same mailbox would open both locks): an administrator helps instead.</p></div>' : '') +
@@ -264,7 +265,8 @@ v['signin-setup'] = () => {
         '<button class="btn quiet" type="button" id="setup-email">Email me a code each time instead</button><p class="field-err" id="setup-email-err" hidden></p></section>' : ''),
       '<a href="#login">Start again</a>');
     const form = u.el('f-setup', HTMLFormElement);
-    store.mfa.setupTotp().then((k) => {
+    const keyP = store.mfa.setupTotp();
+    Promise.all([u.whileLoading(u.el('mfa-qr'), 'Preparing your key…', keyP, { shape: 'panel', height: 220 }), u.whileLoading(u.el('mfa-key-box'), 'Preparing your key…', keyP, { shape: 'note' })]).then(([k]) => {
       const qr = u.$('mfa-qr'), box = u.$('mfa-key-box'); if (!qr || !box) return;
       /* The key stays in this page: the picture is drawn here (qr.ts), nothing is fetched and no link carries it. */
       const label = encodeURIComponent(k.issuer) + ':' + encodeURIComponent(k.account);
@@ -379,7 +381,7 @@ v.register = () => {
     authApi.register(f).then(() => {
       remember('fh-email', f.email); remember('fh-invite', null); setRegWaiting(f.email);
       st.flash = 'We emailed a code to ' + f.email + '.';
-      location.hash = 'confirm';
+      nav.go('confirm');
     }, (e: StoreError) => {
       u.busy(btn, false);
       if (e.code === 'invite_invalid') u.showErrors(form, [{ id: 'reg-invite', msg: inviteMalformed(f.inviteCode) ? INVITE_MALFORMED : INVITE_REFUSED }]);
@@ -413,7 +415,7 @@ v.confirm = () => {
     const btn = u.el('conf-go'); u.busy(btn, true, 'Finishing…');
     authApi.confirm(val('conf-email'), code, pw).then(() => {
       remember('fh-email', val('conf-email')); setRegWaiting(null);
-      st.flash = 'Your account is ready. Sign in with the password you just chose; then you set up two-factor sign-in.'; location.hash = 'login';
+      st.flash = 'Your account is ready. Sign in with the password you just chose; then you set up two-factor sign-in.'; nav.go('login');
     }, (e: StoreError) => {
       u.busy(btn, false);
       u.showErrors(form, e.code === 'invalid_code' ? [{ id: 'conf-code', msg: 'That code did not work. Enter the newest code we emailed, in the same browser you registered in. If you registered in another browser or on another device, or more than a day ago, register again. If this email address already has an account, sign in instead.' }] :
@@ -443,7 +445,7 @@ v.forgot = () => {
     if (u.showErrors(form, u.emailOk(email) ? [] : [{ id: 'fg-email', msg: email ? 'Enter a full email address, like name@example.com.' : 'Enter your email address.' }])) return;
     const btn = u.el('fg-go'); u.busy(btn, true, 'Sending…');
     store.forgot(email).then(() => {
-      remember('fh-email', email); st.flash = 'If an account uses ' + email + ', a reset code is on its way. Enter it below with your new password.'; location.hash = 'reset';
+      remember('fh-email', email); st.flash = 'If an account uses ' + email + ', a reset code is on its way. Enter it below with your new password.'; nav.go('reset');
     }, (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
   });
   u.title('Forgot your password?');
@@ -465,7 +467,7 @@ v.reset = () => {
     const pp = u.pwProblem(pw); if (pp) errs.push({ id: 'rs-password', msg: pp });
     if (u.showErrors(form, errs)) return;
     const btn = u.el('rs-go'); u.busy(btn, true, 'Saving…');
-    store.reset(email, code, pw).then(() => { remember('fh-email', email); st.flash = 'Password changed. Sign in with your new password.'; location.hash = 'login'; },
+    store.reset(email, code, pw).then(() => { remember('fh-email', email); st.flash = 'Password changed. Sign in with your new password.'; nav.go('login'); },
       (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
   });
   u.title('Set a new password');
@@ -503,13 +505,13 @@ v.account = (n, tab) => {
       more('Lost your phone, or forgot your password?', '<p>To change a forgotten password, choose <b>Change my password</b>: we email you a code to set a new one.</p><p>' + esc(LOST) + '</p><p><b>Sign out</b> ends your session on this browser only.</p>')) +
     card('ac-ai', 'Connect an AI assistant', connectHtml()) +
     card('ac-res', 'What your assistant may research', '<div id="me-consent-box"></div>' +
-      more('More about this', '<p id="me-consent-more"></p><h3 class="ac-sub" id="ac-open-h">Where research is welcome now</h3><p>Suggestions, from you or an assistant, can be sent about these parts of the family. Everything else stays closed until someone in that branch switches this on.</p><div id="open-branches" aria-labelledby="ac-open-h"><p class="note">Loading the open branches…</p></div>')) +
+      more('More about this', '<p id="me-consent-more"></p><h3 class="ac-sub" id="ac-open-h">Where research is welcome now</h3><p>Suggestions, from you or an assistant, can be sent about these parts of the family. Everything else stays closed until someone in that branch switches this on.</p><div id="open-branches" aria-labelledby="ac-open-h"></div>')) +
     card('ac-adv', 'Advanced',
       '<p>For people who set up tools by hand. Most people never need this.</p>' +
       /* the tab is its own place now, so the tokens are shown open rather than behind a disclosure */
       '<div class="ac-tokens" id="ac-tokens"><h3 class="ac-sub">Personal access tokens</h3><p>A token is a key that lets one tool reach the family record as you, without the sign-in step. It works for that alone, stops working after a year, and you can have up to ten. Give each a label so you know where it is used, and revoke any you no longer need.</p>' +
         '<form id="f-tok" class="form inline" novalidate>' + u.formTop() + field({ id: 'tok-label', label: 'Label for the new token', hint: 'For example “Claude on my laptop”.', required: true, attrs: ' maxlength="60"' }) + '<button class="btn" type="submit" id="tok-go">Create token</button></form>' +
-        '<div id="tok-new" hidden></div><div id="tok-list"><p class="note">Loading your tokens…</p></div></div>') +
+        '<div id="tok-new" hidden></div><div id="tok-list"></div></div>') +
     '</div></div>');
   const shown = tabsWire(AC, want || tabsLast(AC) || 'you', !want);
   const form = u.el('f-me', HTMLFormElement); u.wireForm(form);
@@ -577,8 +579,8 @@ function drawConsent(): void {
 /* the direct lines are listed unless the answer says otherwise (it never does today) */
 function notFalse(x: boolean | undefined): boolean { return x !== false; }
 function drawOpen(): void {
-  if (!u.$('open-branches')) return;
-  store.researchOpen().then((r) => {
+  const at = u.$('open-branches'); if (!at) return;
+  u.whileLoading(at, 'Finding the open branches…', store.researchOpen(), { shape: 'rows', count: 3 }).then((r) => {
     const list = (r && r.branches) || [];
     const box = u.$('open-branches'); if (!box) return;
     box.innerHTML = '<ul class="plain">' + (notFalse(r.directLine) ? '<li><b>The direct lines</b> of ' + esc(u.rootsAnd()) + ': every ancestor, their spouses, and their brothers and sisters who have died.</li>' : '') +
@@ -605,7 +607,7 @@ function drawMe(): void {
   const confirmed = me.linkStatus === 'confirmed';
   box.innerHTML = '<div class="me-linked"><h3 class="ac-sub">In the family tree</h3><div class="me-row">' + u.chip(p) + '<span class="status ' + (confirmed ? 'approved' : 'pending') + '">' + (confirmed ? 'Confirmed' : 'Waiting for an administrator') + '</span></div>' +
     (confirmed ? '' : '<p class="link-state pending" id="me-link-state" role="status">An administrator still has to confirm that this is you. You can use the whole site meanwhile.</p>') +
-    '<div id="me-rel" class="me-rel" aria-live="polite"><p class="note">Working out how you are related…</p></div>' +
+    '<div id="me-rel" class="me-rel" aria-live="polite"></div>' +
     '<div class="ac-actions"><a class="btn quiet" href="#p-' + esc(p.id) + '">Your profile</a><a class="btn quiet" href="#my-story">Your story and pictures</a></div>' +
     '<details class="ac-more"><summary>' + (confirmed ? 'Not you?' : 'More about this') + '</summary><div class="ac-more-body">' +
     (confirmed ? '<p' + ' id="me-link-state" role="status">An administrator confirmed that this is you. If it is not, ask an administrator to put it right; it cannot be changed here.</p>' :
@@ -613,7 +615,7 @@ function drawMe(): void {
     '<p>“Your story and pictures” is what you have added about your own life, and where to add more.</p></div></details></div>';
   const roots = st.ROOTS.filter((r) => { return st.P[r]; });
   if (roots.indexOf(p.id) >= 0) { u.el('me-rel').innerHTML = '<p>You are at the centre of the tree.</p>'; return; }
-  Promise.all(roots.map((r) => { return store.relationship(p.id, r).catch((): Relationship => { return { label: null, inverse: null, path: [] }; }); })).then((rs) => {
+  u.whileLoading(u.el('me-rel'), 'Working out how you are related…', Promise.all(roots.map((r) => { return store.relationship(p.id, r).catch((): Relationship => { return { label: null, inverse: null, path: [] }; }); })), { shape: 'note' }).then((rs) => {
     const el = u.$('me-rel'); if (!el) return;
     el.innerHTML = '<ul class="plain">' + rs.map((r, i) => {
       const root = st.P[roots[i]], first = esc(String(root.name).split(' ')[0]);
@@ -623,7 +625,8 @@ function drawMe(): void {
   });
 }
 function drawTokens(): void {
-  store.tokens().then((list) => {
+  const at = u.$('tok-list'); if (!at) return;
+  u.whileLoading(at, 'Fetching your tokens…', store.tokens(), { shape: 'rows', count: 2 }).then((list) => {
     const box = u.$('tok-list'); if (!box) return;
     box.innerHTML = list.length ? '<table class="tbl"><caption class="sr">Your personal access tokens</caption><thead><tr><th scope="col">Label</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Expires</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' +
       list.map((t) => { return '<tr><td data-th="Label">' + esc(t.label || '(no label)') + '</td><td data-th="Created">' + esc(u.date(t.created)) + '</td><td data-th="Last used">' + esc(t.lastUsed ? u.date(t.lastUsed) : 'Never') + '</td><td data-th="Expires">' + esc(t.expires ? u.date(t.expires) : '—') + '</td><td><button type="button" class="btn quiet small" data-revoke="' + esc(t.id) + '" data-label="' + esc(t.label || '') + '">Revoke “' + esc(t.label || 'token') + '”</button></td></tr>'; }).join('') + '</tbody></table>' : '<p class="note">You have no personal access tokens.</p>';
@@ -833,8 +836,8 @@ v.suggest = (arg) => {
     const person = pk.get(), box = u.el('sg-scope'), rest = u.el('sg-rest', HTMLFieldSetElement), n2 = ++scopeSeq;
     showKind(); closed = false; rest.disabled = false;
     if (!person) { box.innerHTML = '<p class="note">With no person chosen you can send a family story, a journey or a general note. For a correction, an addition, a photograph, a fact or a missing person, choose the person it is about first.</p>'; return; }
-    box.innerHTML = '<p class="note">Checking whether ' + esc(person.name) + '’s branch is open for research…</p>';
-    store.researchScope(person.id).then((r) => {
+    box.innerHTML = '';
+    u.whileLoading(box, 'Checking whether this branch is open for research…', store.researchScope(person.id), { shape: 'note' }).then((r) => {
       if (n2 !== scopeSeq) return;
       closed = !!r && r.open === false;
       rest.disabled = closed;
@@ -1148,7 +1151,7 @@ v.mine = (seq, tab) => {
   const want = tabOf(MINE, tab), showing = tabsLive(MINE);
   if (showing) { showing.show(want || 'waiting', 'none'); return true; }
   u.show('<div class="wrap narrow mine-page pg-wide pg-tabbed"><div class="page-h"><h1>My suggestions</h1><p>Everything you have sent, newest first, with what the administrator decided. One that is still waiting can be withdrawn, or changed and sent again.</p></div><p><a class="btn" href="#suggest">Suggest a change</a></p><div id="mine-flash"></div>' + tabsHtml(MINE) +
-    '<div id="mine-list" class="pg-panels">' + MINE_TABS.map(([t, , h]) => '<section class="mine-panel"' + panelAttrs(MINE, 'mine-p-' + t) + '><h2 class="h3" id="mine-h-' + t + '" tabindex="-1">' + esc(h) + '</h2><div class="mine-cards" id="mine-c-' + t + '"><p class="loading" role="status">Loading your suggestions…</p></div></section>').join('') + '</div></div>');
+    '<div id="mine-list" class="pg-panels">' + MINE_TABS.map(([t, , h]) => '<section class="mine-panel"' + panelAttrs(MINE, 'mine-p-' + t) + '><h2 class="h3" id="mine-h-' + t + '" tabindex="-1">' + esc(h) + '</h2><div class="mine-cards" id="mine-c-' + t + '"></div></section>').join('') + '</div></div>');
   const tabs = tabsWire(MINE, want || tabsLast(MINE) || 'waiting', !want);
   drawMine(u.el('mine-list'), tabs);
   u.title('My suggestions');
@@ -1157,7 +1160,8 @@ v.mine = (seq, tab) => {
 /* reads the list (again) and draws it into the page's panels (`root`, while it is on the screen); `said` is what was just done */
 function drawMine(root: HTMLElement, tabs: Tabs, said?: string): void {
   const alive = (): boolean => root.isConnected;
-  store.mySuggestions().then((list) => {
+  const asked = store.mySuggestions();
+  Promise.all(MINE_TABS.map(([t]) => u.whileLoading(u.el('mine-c-' + t), 'Fetching your suggestions…', asked, { shape: 'cards', count: 3 }))).then(([list]) => {
     if (!alive()) return;
     list = list.slice().sort((a, b) => { return String(b.created || '').localeCompare(String(a.created || '')); });
     const box = root, cards: Record<MineTab, string[]> = { waiting: [], approved: [], declined: [], withdrawn: [] };
@@ -1204,7 +1208,7 @@ function drawMine(root: HTMLElement, tabs: Tabs, said?: string): void {
         const s = list[Number(b.dataset.again)], r = resendDraft(s);
         if (!('draft' in r)) return;
         u.ask({ title: 'Change it and send it again?', body: '<p>“' + esc(s.summary) + '” is withdrawn now, and the form opens with what you sent, for you to change and send.</p><p><b>Until you send it again, nothing of it is waiting</b> with the administrators' + ((s.attachments || []).length ? ', and the files you attached have to be added again' : '') + '. The withdrawal itself cannot be undone.</p>', ok: 'Withdraw it and open the form', cancel: 'Leave it as it is', danger: true })
-          .then((yes) => { if (yes && alive()) withdraw(b, s, () => { remember(DRAFT, JSON.stringify(r.draft)); location.hash = SG.hash(sgTabOf(r.draft.kind) || 'correction'); }); });
+          .then((yes) => { if (yes && alive()) withdraw(b, s, () => { remember(DRAFT, JSON.stringify(r.draft)); nav.go(SG.hash(sgTabOf(r.draft.kind) || 'correction').slice(1)); }); });
       });
     });
   }, (e: StoreError) => { if (alive()) MINE_TABS.forEach(([t]) => { u.el('mine-c-' + t).innerHTML = '<p class="field-err">Your suggestions could not be loaded: ' + esc(e.message) + '</p>'; }); });

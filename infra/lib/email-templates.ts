@@ -41,9 +41,10 @@ export function escapeHtml(s: string): string {
 function origin(site: EmailSite): string {
   return site.siteUrl.replace(/\/+$/, '');
 }
-/** The page a hash route lives at, e.g. route "login" -> https://example.org/#login */
-function link(site: EmailSite, route: string): string {
-  return `${origin(site)}/#${route}`;
+/** The site's clean address of a sign-in page: login -> https://example.org/login, forgot -> …/forgot-password.
+    (Mail sent before the clean addresses linked to /#login and /#forgot: those still lead to the same pages.) */
+function link(site: EmailSite, route: 'login' | 'forgot'): string {
+  return `${origin(site)}/${route === 'forgot' ? 'forgot-password' : route}`;
 }
 /** The address as plain text, without the scheme. */
 function plainAddress(site: EmailSite): string {

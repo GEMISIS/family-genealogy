@@ -271,6 +271,22 @@ function likelyEntry(snap: Snapshot, i: number, match: LikelyPerson['match'], ac
   };
 }
 
+/**
+ * Everyone already in the record whose full name (or one of whose other names) is exactly `typed.name`,
+ * folded (`namesakes`, empty when there is nobody), and for an administrator the list to choose from: the
+ * namesakes first, then the other likely entries for what was typed, at most ten. Shared by identity
+ * requests and picture tags that name someone new (core/tag-people.ts): a second person of a name already
+ * in the record is made only when the administrator says so (`allowDuplicate`).
+ */
+export function namesakeCandidates(snap: Snapshot, typed: { name: string; birthSurname?: string; born?: string; parents?: string }, accounts: Set<string>): { namesakes: LikelyPerson[]; candidates: LikelyPerson[] } {
+  const whole = fullName(typed.name);
+  const found: number[] = [];
+  if (whole) snap.index.people.forEach((p, i) => { if ([p.name, ...(p.aka ?? [])].some((n) => typeof n === 'string' && fullName(n) === whole)) found.push(i); });
+  const namesakes = found.map((i) => likelyEntry(snap, i, 'name', accounts));
+  const rest = likelyPeople(snap, typed, accounts).filter((c) => !namesakes.some((f) => f.personId === c.personId));
+  return { namesakes, candidates: [...namesakes, ...rest].slice(0, MAX_ADMIN_CANDIDATES) };
+}
+
 /** How well a typed name fits a person: 0 no match; higher is closer. The first name and a surname must both fit. */
 export function nameScore(typed: { name: string; birthSurname?: string }, person: { name: string; aka?: string[] }): number {
   const given = words(typed.name);
@@ -598,16 +614,9 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         const newName = typeof body.person.name === 'string' ? fullName(body.person.name) : '';
         if (newName && body.allowDuplicate !== true) {
           const snap = await tree.get();
-          const namesakes: number[] = [];
-          snap.index.people.forEach((p, i) => { if ([p.name, ...(p.aka ?? [])].some((n) => typeof n === 'string' && fullName(n) === newName)) namesakes.push(i); });
-          if (namesakes.length) {
-            const linked = await linkedPeople();
-            // the namesakes first, then whatever else is likely for what the member wrote
-            const first = namesakes.map((i) => likelyEntry(snap, i, 'name', linked));
-            const rest = likelyPeople(snap, { ...typedIn(request.details), name: String(body.person.name) }, linked).filter((c) => !first.some((f) => f.personId === c.personId));
-            const candidates = [...first, ...rest].slice(0, MAX_ADMIN_CANDIDATES);
-            return refuse(409, 'namesake_exists', `There is already a ${snap.index.people[namesakes[0]].name} in the record. Link the account to that person, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
-          }
+          // the namesakes first, then whatever else is likely for what the member wrote
+          const { namesakes, candidates } = namesakeCandidates(snap, { ...typedIn(request.details), name: String(body.person.name) }, await linkedPeople());
+          if (namesakes.length) return refuse(409, 'namesake_exists', `There is already a ${namesakes[0].name} in the record. Link the account to that person, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
         }
         const parents = Array.isArray(body.parents) ? body.parents : [];
         // the admin service validates every field like any other new person; a member is living

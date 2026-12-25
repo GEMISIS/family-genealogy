@@ -21,6 +21,7 @@
    else costs one walk up from that person, and is kept until the starting person or the record changes. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
+import { nav } from './nav.ts';
 import { readStart, writeStart } from './start-api.ts';
 import type { LightPerson, PersonLine } from './types.ts';
 
@@ -603,7 +604,7 @@ function panel(): HTMLDialogElement {
     if (b) A.setStart(b.dataset.startId || null);
   });
   d.addEventListener('close', () => { d.classList.remove('searching'); if (opener && document.contains(opener)) opener.focus(); opener = null; });
-  window.addEventListener('hashchange', closePanel);
+  nav.onChange(closePanel);
   window.addEventListener('resize', () => { if (d.open) place(d); });
   return d;
 }

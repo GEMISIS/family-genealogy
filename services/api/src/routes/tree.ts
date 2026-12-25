@@ -9,7 +9,7 @@ import { lifeOf, linkEvidence } from '../core/life';
 import { relativeView } from '../core/relative';
 import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, searchSources, storyView } from '../core/snapshot';
 import { SuggestionError } from '../core/suggestions';
-import { TagError, validateTagBody } from '../core/tags';
+import { TagError, validateReplaceBody, validateTagBody } from '../core/tags';
 import { aliveByDecade, eras, timesAt } from '../core/times';
 import type { Relation, SearchParams } from '../core/tree';
 import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, TREE_MAX_DOWN, TREE_MAX_UP, birthEvents, birthplaces, relationship, search, subtree } from '../core/tree';
@@ -53,10 +53,14 @@ async function tagging(run: () => Promise<HttpRes>): Promise<HttpRes> {
   try {
     return await run();
   } catch (e) {
+    if ((e instanceof TagError || e instanceof SuggestionError) && e.extra) return json(e.status, { error: e.code, message: e.message, ...e.extra });
     if (e instanceof TagError || e instanceof SuggestionError) return error(e.status, e.code, e.message);
     throw e;
   }
 }
+/** What a tag request answers: the picture as it is now, and whether the change shows already. */
+const tagAnswer = (out: { applied: boolean; suggestionId?: string; personId?: string; view: object }): HttpRes =>
+  json(out.applied ? 200 : 202, { applied: out.applied, ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...(out.personId ? { personId: out.personId } : {}), ...out.view });
 const noSuchPerson = (): HttpRes => error(404, 'not_found', 'That person is not in the record.');
 
 export const treeRoutes: Route[] = [
@@ -346,12 +350,21 @@ export const treeRoutes: Route[] = [
 
   // Tag a person in a picture, by selection. An administrator's tag applies at once (200,
   // applied: true); a member's waits for one (202, applied: false, with the suggestion's id).
+  // `newPerson` instead of `personId`: someone who is not in the tree yet.
   signedIn('POST', '/api/media/:id/tags', ({ req, params, user, deps }) =>
     tagging(async () => {
       if (!isMediaId(params.id)) return noSuchPicture();
       const body = readJsonBody(req);
-      const out = await deps.tags.change(user, validateTagBody('add', params.id, body.personId, body));
-      return json(out.applied ? 200 : 202, { applied: out.applied, ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...out.view });
+      return tagAnswer(await deps.tags.change(user, validateTagBody('add', params.id, body.personId, body), { allowDuplicate: body.allowDuplicate === true }));
+    }),
+  ),
+
+  // "This is someone else": the box of {personId} names another person (or someone new), as one request.
+  signedIn('POST', '/api/media/:id/tags/:personId/replace', ({ req, params, user, deps }) =>
+    tagging(async () => {
+      if (!isMediaId(params.id) || !isId(params.personId)) return noSuchPicture();
+      const body = readJsonBody(req);
+      return tagAnswer(await deps.tags.change(user, validateReplaceBody(params.id, params.personId, body), { allowDuplicate: body.allowDuplicate === true }));
     }),
   ),
 
@@ -359,8 +372,7 @@ export const treeRoutes: Route[] = [
   signedIn('PATCH', '/api/media/:id/tags/:personId', ({ req, params, user, deps }) =>
     tagging(async () => {
       if (!isMediaId(params.id)) return noSuchPicture();
-      const out = await deps.tags.change(user, validateTagBody('move', params.id, params.personId, readJsonBody(req)));
-      return json(out.applied ? 200 : 202, { applied: out.applied, ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...out.view });
+      return tagAnswer(await deps.tags.change(user, validateTagBody('move', params.id, params.personId, readJsonBody(req))));
     }),
   ),
 
@@ -369,8 +381,7 @@ export const treeRoutes: Route[] = [
     tagging(async () => {
       if (!isMediaId(params.id) || !isId(params.personId)) return noSuchPicture();
       const reason = typeof req.query.reason === 'string' ? req.query.reason.replace(/[<>]/g, '').trim().slice(0, 500) : '';
-      const out = await deps.tags.change(user, { op: 'remove', mediaId: params.id, personId: params.personId, ...(reason ? { reason } : {}) });
-      return json(out.applied ? 200 : 202, { applied: out.applied, ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...out.view });
+      return tagAnswer(await deps.tags.change(user, { op: 'remove', mediaId: params.id, personId: params.personId, ...(reason ? { reason } : {}) }));
     }),
   ),
 

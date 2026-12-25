@@ -9,6 +9,7 @@
    is sent (JPEG or PNG only, the size cap), and is only ever shown through the API's signed links. */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
+import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { setupApi } from './setup-api.ts';
 import { cropControl } from './crop.ts';
@@ -82,7 +83,7 @@ function personOf(id: string): PersonLine { return met[id] || st.P[id] || { id, 
 
 function toSetup(e: StoreError): boolean {
   if (e.code !== 'identity_required' && e.code !== 'unlinked') return false;
-  location.hash = '#setup';
+  nav.go('setup');
   return true;
 }
 /* an answer of the API, said where it belongs: at the field it is about, else at the top of the form */
@@ -242,7 +243,7 @@ function homesBlock(box: HTMLElement, cx: Ctx): Block {
 function movesBlock(box: HTMLElement, cx: Ctx): Block {
   const me = st.P[cx.story.personId], user = st.user;
   const name = me ? me.name : user ? (user.givenName + ' ' + user.familyName).trim() : 'A member of the family';
-  box.innerHTML = heading('sm-h', 'Moves and journeys') + '<p class="note">When you moved from one town to another, or made a journey worth remembering. An administrator adds each one to the family’s journeys, where it shows on your page and on the map.</p><div id="sm-list"><p class="note" role="status">Looking for the moves you have sent…</p></div>' +
+  box.innerHTML = heading('sm-h', 'Moves and journeys') + '<p class="note">When you moved from one town to another, or made a journey worth remembering. An administrator adds each one to the family’s journeys, where it shows on your page and on the map.</p><div id="sm-list"></div>' +
     '<form class="form story-form" id="sm-form" novalidate><h3 class="story-form-h" id="sm-title">I moved</h3>' + u.formTop() +
     '<p class="hint">Give where you moved from, where you moved to, or both.</p>' +
     placeField('sm-from', 'Where you moved from') + placeField('sm-to', 'Where you moved to') +
@@ -287,14 +288,14 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
   }
   /* the member's own journey suggestions: those they travel in themselves, without the ones they took back */
   function read(then?: () => void): void {
-    store.mySuggestions().then((all) => {
+    u.whileLoading(list, 'Looking for the moves you have sent…', store.mySuggestions(), { shape: 'rows', count: 3 }).then((all) => {
       sent = all.filter((sg) => { const j = journeyDraftOf(sg); return !!j && !isWithdrawn(sg) && j.people.some((x) => x.id === cx.story.personId); }).sort((a, b) => String(a.created || '').localeCompare(String(b.created || '')));
       if (editing && !sent.some((sg) => editing !== null && sg.id === editing.id)) editing = null;
       draw(); if (then) then();
     }, (e: StoreError) => {
       if (toSetup(e) || !box.isConnected) return;
       list.innerHTML = '<p class="field-err" role="alert">The moves you have sent could not be read. ' + esc(e.message || '') + ' <button type="button" class="btn quiet small" id="sm-retry">Try again</button></p>';
-      u.el('sm-retry').addEventListener('click', () => { list.innerHTML = '<p class="note" role="status">Looking for the moves you have sent…</p>'; read(); });
+      u.el('sm-retry').addEventListener('click', () => { list.innerHTML = ''; read(); });
       if (then) then();
     });
   }
@@ -743,19 +744,26 @@ const ST: TabsDef = {
 /* the tab the page opens at, until the story has been read */
 let stWant: StTab | null = null;
 
-function drawPage(story: Story): void {
-  const cx: Ctx = { story, fresh: 0, draws: [] }, me = st.P[story.personId], flash = st.flash;
+/* the frame of the page (heading, tabs), drawn at once and kept while the story is read */
+function drawFrame(): Tabs {
+  const flash = st.flash;
   st.flash = null;
   u.show('<div class="wrap narrow story-page pg-wide pg-tabbed"><div class="page-h"><h1>My story</h1><p>Where you have lived, where you have moved, what has happened in your life, and your pictures, in your own words. All of it is about you' +
-    (me ? ' (<a href="#p-' + esc(me.id) + '">' + esc(me.name) + '</a> in the tree)' : '') + '; to add something about anyone else, <a href="#suggest">suggest a change</a>.</p></div>' +
+    '<span id="st-me"></span>; to add something about anyone else, <a href="#suggest">suggest a change</a>.</p></div>' +
     (flash ? '<p class="flash" role="status">' + esc(flash) + '</p>' : '') +
-    '<div id="st-top" class="story-top"></div>' + tabsHtml(ST) + '<div class="pg-panels">' +
+    '<div id="st-top" class="story-top"></div>' + tabsHtml(ST) + '<div class="pg-panels" id="st-panels"></div><p class="note"><a href="#account">Back to your account</a></p></div>');
+  return tabsWire(ST, stWant || tabsLast(ST) || 'homes', !stWant);
+}
+
+function drawPage(story: Story, tabs: Tabs): void {
+  const cx: Ctx = { story, fresh: 0, draws: [] }, me = st.P[story.personId];
+  if (me) u.el('st-me').innerHTML = ' (<a href="#p-' + esc(me.id) + '">' + esc(me.name) + '</a> in the tree)';
+  u.el('st-panels').innerHTML =
     '<div class="st-panel"' + panelAttrs(ST, 'st-p-homes') + '><section class="panel" id="st-homes" aria-labelledby="sh-h"></section></div>' +
     '<div class="st-panel"' + panelAttrs(ST, 'st-p-moves') + '><section class="panel" id="st-moves" aria-labelledby="sm-h"></section></div>' +
     '<div class="st-panel"' + panelAttrs(ST, 'st-p-events') + '><section class="panel" id="st-events" aria-labelledby="se-h"></section></div>' +
-    '<div class="st-panel"' + panelAttrs(ST, 'st-p-pictures') + '><section class="panel" id="st-profile" aria-labelledby="sp-h"></section><section class="panel" id="st-pics" aria-labelledby="sx-h"></section></div>' +
-    '</div><p class="note"><a href="#account">Back to your account</a></p></div>');
-  const tabs: Tabs = tabsWire(ST, stWant || tabsLast(ST) || 'homes', !stWant);
+    '<div class="st-panel"' + panelAttrs(ST, 'st-p-pictures') + '><section class="panel" id="st-profile" aria-labelledby="sp-h"></section><section class="panel" id="st-pics" aria-labelledby="sx-h"></section></div>';
+  tabs.show(tabs.current(), 'none');
   /* how many there are of each, beside the tab (none while there are none) */
   const counts = (): void => {
     const ev = cx.story.events, n = (x: number): number | null => (x ? x : null);
@@ -778,8 +786,8 @@ v.myStory = (n, tab) => {
   if (showing) { showing.show(want || 'homes', 'none'); return true; }
   stWant = want;
   u.title('My story');
-  u.loading('Opening your story…');
-  storyApi.get().then((story) => { if (A.current(n)) drawPage(story); }, (e: StoreError) => {
+  const tabs = drawFrame();
+  u.whileLoading(u.el('st-panels'), 'Opening your story…', storyApi.get(), { shape: 'cards', count: 3 }).then((story) => { if (A.current(n)) drawPage(story, tabs); }, (e: StoreError) => {
     if (!A.current(n) || toSetup(e)) return;
     u.problem('Your story could not be opened', e, () => { A.route(); });
   });
@@ -857,13 +865,12 @@ v.setupSteps = (n, status, refresh) => {
   /* the shell says who sees what a member adds; alone, the step says it itself. The heading is there at once
      (the shell gives it the focus); what is under it comes with the story. */
   const vis = u.$('setup-vis') ? '' : '<p class="flash" id="st-vis">' + esc(visibility(status.selfContributions)) + '</p>';
-  const waiting = '<p class="note" role="status">Opening your story…</p>';
   box.innerHTML = vis + (step === 'picture' ?
-    '<section class="panel" aria-labelledby="ss-h"><h2 class="setup-q" id="ss-h" tabindex="-1">Your profile picture</h2><div id="ss-body">' + waiting + '</div></section>' :
-    '<h2 class="setup-q story-life-h" id="ss-h" tabindex="-1">Your life so far</h2><p class="story-life-p">Where you have lived, what has happened, and photographs. Add as much or as little as you like: each part can be added to several times, and all of it can be changed later from your account page.</p><div id="ss-body">' + waiting + '</div>');
+    '<section class="panel" aria-labelledby="ss-h"><h2 class="setup-q" id="ss-h" tabindex="-1">Your profile picture</h2><div id="ss-body"></div></section>' :
+    '<h2 class="setup-q story-life-h" id="ss-h" tabindex="-1">Your life so far</h2><p class="story-life-p">Where you have lived, what has happened, and photographs. Add as much or as little as you like: each part can be added to several times, and all of it can be changed later from your account page.</p><div id="ss-body"></div>');
   const body = u.el('ss-body');
   function open(): void {
-    storyApi.get().then((story) => {
+    u.whileLoading(body, 'Opening your story…', storyApi.get(), { shape: 'panel', height: 240 }).then((story) => {
       if (!A.current(n) || !body.isConnected) return;
       const cx: Ctx = { story, fresh: 0, draws: [] };
       body.innerHTML = '';
@@ -872,7 +879,7 @@ v.setupSteps = (n, status, refresh) => {
       if (!A.current(n) || !body.isConnected) return;
       if (e.code === 'identity_required' || e.code === 'unlinked') { refresh(); return; }
       body.innerHTML = '<p class="field-err" role="alert">' + esc(e.message || 'Your story could not be opened.') + '</p><p><button class="btn" type="button" id="st-retry">Try again</button></p>';
-      u.el('st-retry').addEventListener('click', () => { body.innerHTML = waiting; open(); });
+      u.el('st-retry').addEventListener('click', () => { body.innerHTML = ''; open(); });
     });
   }
   open();

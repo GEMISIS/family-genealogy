@@ -6,6 +6,7 @@
    empties what earlier entries kept of the removed thing: those say "content removed". */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
+import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { adminApi } from './admin-api.ts';
 import { storiesApi } from './stories-api.ts';
@@ -232,7 +233,7 @@ v.adminChanges = (seq, query) => {
     const t = u.el('log-table', HTMLSelectElement).value, r = u.val('log-row');
     if (u.showErrors(form, r && !FILTER_OK.test(r) ? [{ id: 'log-row', msg: 'A row id has only letters, digits and the signs - _ . : / | ~ in it.' }] : [])) return;
     const next = '#admin-changes' + (t || r ? '?' + (t ? 'table=' + encodeURIComponent(t) : '') + (t && r ? '&' : '') + (r ? 'row=' + encodeURIComponent(r) : '') : '');
-    if (location.hash === next) v.adminChanges(seq, query); else location.hash = next;
+    if (nav.route() === next.slice(1)) v.adminChanges(seq, query); else nav.go(next.slice(1));
   });
   if ((table && !FILTER_OK.test(table)) || (row && !FILTER_OK.test(row))) { u.el('log-list').innerHTML = '<p class="field-err">That filter cannot be used: a kind or a row id has only letters, digits and the signs - _ . : / | ~ in it.</p>'; }
   else drawLog(seq, { table: table, row: row });

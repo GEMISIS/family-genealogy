@@ -22,13 +22,14 @@ for (const [name, make, needsUsername] of cases) {
     assert.ok(!/<script/i.test(body));
     assert.ok(!body.includes('http://'));
     assert.ok(!/\ssrc=/i.test(body));
-    assert.ok(body.includes('https://family.example.org/#'));
+    assert.ok(body.includes('https://family.example.org/login') || body.includes('https://family.example.org/forgot-password'));
+    assert.ok(!body.includes('/#'), 'clean addresses, not the old hash ones');
   });
   test(`${name} email escapes the title`, () => {
     const { subject, body } = make(nasty);
     assert.ok(!body.includes('<b>'));
     assert.ok(body.includes('Acme &lt;b&gt; &amp; &quot;Sons&quot;'));
     assert.ok(subject.includes('Acme <b> & "Sons"'), 'subject is plain text');
-    assert.ok(!body.includes('.org//#'));
+    assert.ok(!body.includes('.org//'));
   });
 }

@@ -17,6 +17,7 @@ import { reloadIfUpdated } from './fresh.ts';
 import './start.ts';
 import type { Topology } from 'topojson-specification';
 import { A, FH, addRoute, st, u, v } from './core.ts';
+import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { townOf } from './places.ts';
 import { DRAFT_LIMITS, draftOf, placesOfStory, readMinutes, storiesApi, storyPeople, storyRefs, toDoc } from './stories-api.ts';
@@ -474,7 +475,7 @@ function tabPage(tab: Tab, body: string): HTMLElement {
   if (page && panel && tabs && head) {
     const t = u.h(pageHead(tab)), newHead = t.querySelector('.page-h');
     if (newHead) head.replaceWith(newHead);
-    tabs.querySelectorAll('a').forEach((a) => { if (a.getAttribute('href') === (tab === 'stories' ? '#stories' : '#stories-places')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    tabs.querySelectorAll('a').forEach((a) => { if (nav.routeOf(a.getAttribute('href')) === (tab === 'stories' ? 'stories' : 'stories-places')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     panel.innerHTML = body;
     return panel;
   }
@@ -1015,8 +1016,8 @@ addRoute({ match: 'stories', view: () => { v.stories(); }, nav: 'stories', stati
 addRoute({ match: 'stories-places', view: (n) => { v.storiesPlaces(n); }, nav: 'stories', static: true });
 addRoute({ match: /^s-(.+)$/, view: (n, m) => { v.story(m ? m[1] : '', n); }, nav: 'stories', static: true });
 /* other spellings of the same pages land on them */
-addRoute({ match: /^story-(.+)$/, view: (_n, m) => { location.replace('#s-' + (m ? m[1] : '')); }, nav: 'stories', static: true });
-addRoute({ match: 'visit', view: () => { location.replace('#stories-places'); }, nav: 'stories', static: true });
+addRoute({ match: /^story-(.+)$/, view: (_n, m) => { nav.go('s-' + (m ? m[1] : ''), { replace: true }); }, nav: 'stories', static: true });
+addRoute({ match: 'visit', view: () => { nav.go('stories-places', { replace: true }); }, nav: 'stories', static: true });
 /* writing is for the online site only */
 if (st.api) {
   addRoute({ match: 'stories-write', view: (n) => { v.storyWrite(n); }, nav: 'stories' });

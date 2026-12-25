@@ -22,6 +22,7 @@
 import './ui.ts';
 import './start.ts';
 import { A, addRoute, st, u, v } from './core.ts';
+import { nav } from './nav.ts';
 import { enc, store } from './store.ts';
 import { photosApi, tagsIn } from './photos-api.ts';
 import type { PendingTag, PhotoTag, PhotoView, Region, TagAnswer, TagBody } from './photos-api.ts';
@@ -113,18 +114,18 @@ function photosPage(of?: string | null): void {
       : '<p class="note ph-none">' + (st.media.length ? 'No pictures match this yet.' + (F.kind || anc || who ? ' <button type="button" class="btn quiet" id="ph-all">Show every picture</button>' : '') : 'No pictures have been added to the record yet.') + '</p>';
     u.el('ph-more').innerHTML = n > F.shown ? '<button type="button" class="btn quiet" id="ph-more-btn">Show more pictures (' + (n - F.shown) + ' left)</button>' : '';
     const more = u.$('ph-more-btn'); if (more) more.addEventListener('click', () => { F.shown += PAGE; draw(); const next = grid.querySelectorAll<HTMLElement>('[data-media]')[F.shown - PAGE]; if (next) next.focus(); });
-    const all = u.$('ph-all'); if (all) all.addEventListener('click', () => { F.kind = ''; F.anc = false; F.shown = PAGE; if (who) location.hash = '#photos'; else photosPage(); });
+    const all = u.$('ph-all'); if (all) all.addEventListener('click', () => { F.kind = ''; F.anc = false; F.shown = PAGE; if (who) nav.go('photos'); else photosPage(); });
     u.main.querySelectorAll<HTMLElement>('[data-kind]').forEach((b) => { b.setAttribute('aria-pressed', String((b.dataset.kind || '') === F.kind)); });
     u.main.querySelectorAll<HTMLElement>('[data-anc]').forEach((b) => { b.setAttribute('aria-pressed', String((b.dataset.anc === '1') === (!!anc))); });
     u.el('ph-start').hidden = !anc;
   }
   u.picker(u.el('ph-pick'), {
     id: 'ph-of', label: 'Pictures of one person', placeholder: 'Type a name', value: who,
-    onChange: (p) => { F.shown = PAGE; location.hash = p ? '#photos-of-' + enc(p.id) : '#photos'; },
+    onChange: (p) => { F.shown = PAGE; nav.go(p ? 'photos-of-' + enc(p.id) : 'photos'); },
   });
   u.main.querySelectorAll<HTMLElement>('[data-kind]').forEach((b) => { b.addEventListener('click', () => { F.kind = b.dataset.kind || ''; F.shown = PAGE; draw(); }); });
   u.main.querySelectorAll<HTMLElement>('[data-anc]').forEach((b) => {
-    b.addEventListener('click', () => { F.anc = b.dataset.anc === '1'; F.shown = PAGE; if (who) location.hash = '#photos'; else draw(); });
+    b.addEventListener('click', () => { F.anc = b.dataset.anc === '1'; F.shown = PAGE; if (who) nav.go('photos'); else draw(); });
   });
   wireGrid(grid, () => shownList);
   A.bindStartSwitcher(u.main);
@@ -489,13 +490,12 @@ function step(d: number): void {
 /* ---------- opening, closing and the address ---------- */
 /* Opening a picture of the record puts its own address in the bar without drawing the page again, as a
    new step of history, so the phone's Back closes the viewer and the page beneath is as it was left. */
-let swallow = false;
 function address(): void {
   const m = cur();
   if (!inRecord(m)) return;
-  const to = '#photo-' + enc(m.id);
-  if (V.routed || V.pushed) history.replaceState(history.state, '', to);
-  else { V.under = location.hash; history.pushState({ fhPhoto: 1 }, '', to); V.pushed = true; }
+  const to = 'photo-' + enc(m.id);
+  if (V.routed || V.pushed) nav.set(to);
+  else { V.under = nav.here(); nav.set(to, { push: true, state: { fhPhoto: 1 } }); V.pushed = true; }
 }
 function openViewer(list: Media[], i: number, routed?: boolean): void {
   if (!list.length || i < 0 || i >= list.length) return;
@@ -526,8 +526,8 @@ function closeViewer(): void {
   V.pushed = V.routed = false;
   shut();
   /* back to the page's own address; the page beneath is already the right one, so the router is not asked */
-  if (pushed) { swallow = true; setTimeout(() => { swallow = false; }, 800); history.back(); }
-  else if (routed) history.replaceState(null, '', '#photos');
+  if (pushed) { nav.skipNext(); history.back(); }
+  else if (routed) nav.set('photos', { state: null });
 }
 v.lightbox = (list, i) => { openViewer(list, i); };
 v.closeLightbox = () => { V.pushed = V.routed = false; shut(); };
@@ -537,14 +537,12 @@ v.closeLightbox = () => { V.pushed = V.routed = false; shut(); };
    close the viewer and let the router go there. Browsers fire popstate for a followed #link as well as for
    Back, so the two are told apart by where the address now points; swallowing both left the old page showing
    under the new address until the page was reloaded. */
-window.addEventListener('popstate', () => {
-  if (!V.open || !V.pushed || /^#photo-/.test(location.hash)) return;
-  const back = location.hash === V.under;
+nav.first(() => {
+  if (!V.open || !V.pushed || /^photo-/.test(nav.route())) return false;
+  const back = nav.here() === V.under;
   V.pushed = false; shut();
-  if (back) { swallow = true; setTimeout(() => { swallow = false; }, 800); }
+  return back;
 });
-/* this module loads before the router, so this listener runs before the router's */
-window.addEventListener('hashchange', (e) => { if (swallow) { swallow = false; e.stopImmediatePropagation(); } });
 /* the browser closed the dialog itself (never the close this module asked for, which is over by then) */
 DLG.addEventListener('close', () => { if (V.open && !DLG.open) closeViewer(); });
 
@@ -613,7 +611,7 @@ function markAt(f: { x: number; y: number }): Mark | null {
   return hits[0] || null;
 }
 /* to a person's profile: the address changes, the viewer closes (popstate, above) and the router draws the profile */
-function toProfile(personId: string): void { location.hash = '#p-' + personId; }
+function toProfile(personId: string): void { nav.go('p-' + personId); }
 
 /* ---------- touch, mouse and pen on the picture ---------- */
 type Gesture =
@@ -942,10 +940,30 @@ function removeTag(personId: string): void {
   });
 }
 /* an administrator decides a request that waits, here on the picture; the picture is then read again */
-function decide(suggestionId: string, decision: 'approve' | 'reject', btn: HTMLElement): void {
+/* Turning a request down needs a reason, which the person who sent it is told: the button opens a short box for it. */
+function askWhy(btn: HTMLElement): void {
+  const id = btn.dataset.reject || '';
+  if (!id) return;
+  const had = btn.parentElement ? btn.parentElement.querySelector<HTMLInputElement>('.pv-why input') : null;
+  if (had) { had.focus(); return; }
+  const box = document.createElement('span');
+  box.className = 'pv-why';
+  box.innerHTML = '<label for="pv-why-i">Why is it not right? <span class="note">They are told.</span></label><input id="pv-why-i" type="text" maxlength="300" autocomplete="off"><button type="button" class="btn small">Turn it down</button>';
+  btn.after(box);
+  const inp = box.querySelector('input') as HTMLInputElement, go = box.querySelector('button') as HTMLButtonElement;
+  const send = (): void => {
+    const why = inp.value.trim();
+    if (why.length < 3) { inp.setAttribute('aria-invalid', 'true'); inp.focus(); return; }
+    decide(id, 'reject', go, why);
+  };
+  go.addEventListener('click', (e) => { e.stopPropagation(); send(); });
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
+  inp.focus();
+}
+function decide(suggestionId: string, decision: 'approve' | 'reject', btn: HTMLElement, note?: string): void {
   const m = cur();
   u.busy(btn, true, decision === 'approve' ? 'Approving…' : 'Turning down…');
-  photosApi.decide(suggestionId, decision).then(() => photosApi.view(m.id)).then((a) => {
+  photosApi.decide(suggestionId, decision, note).then(() => photosApi.view(m.id)).then((a) => {
     applied(m, a);
     if (V.marked) V.marked[m.id] = a.tags.filter((t) => t.region || t.label || t.order != null);
     V.hot = null;
@@ -976,7 +994,7 @@ function act(e: Event): boolean {
   else if (other) { const k = mark(other.dataset.else); if (k) startTagging({ replacing: k }); }
   else if (remove) removeTag(remove.dataset.remove || '');
   else if (yes) decide(yes.dataset.approve || '', 'approve', yes);
-  else if (no) decide(no.dataset.reject || '', 'reject', no);
+  else if (no) askWhy(no);
   else if (wd) {
     u.busy(wd, true, 'Withdrawing…');
     withdrawn(m, wd.dataset.withdraw || '').then(() => { V.hot = null; V.msg = 'Withdrawn. Nobody will be asked about it now.'; V.err = ''; V.done = null; redraw(); const b = u.$('pv-tag'); if (b) b.focus({ preventScroll: true }); say(V.msg); }, (x: StoreError) => { V.hot = null; V.err = x.message; V.msg = ''; V.done = null; redraw(); });
@@ -997,7 +1015,7 @@ CARD.addEventListener('click', (e) => {
 /* back to the box whose card was closed */
 function refocus(key: string | null): void { const b = key ? TAGS.querySelector<HTMLElement>('[data-tag="' + CSS.escape(key) + '"]') : null; if (b) b.focus({ preventScroll: true }); }
 function copyLink(): void {
-  const href = location.href.replace(/#.*$/, '') + '#photo-' + enc(cur().id), btn = u.el('pv-link'), row = u.el('pv-addr'), input = u.el('pv-addr-in', HTMLInputElement);
+  const href = new URL(nav.href('photo-' + enc(cur().id)), location.href).href, btn = u.el('pv-link'), row = u.el('pv-addr'), input = u.el('pv-addr-in', HTMLInputElement);
   input.value = href;
   const shown = (): void => { row.hidden = false; input.focus(); input.select(); };
   if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(href).then(() => { btn.textContent = 'Link copied'; say('Link copied.'); }, shown); else shown();
@@ -1068,14 +1086,14 @@ new ResizeObserver(() => { if (V.open) fit(); }).observe(STAGE);
 /* ================= routes ================= */
 addRoute({ match: 'photos', view: () => { photosPage(); }, nav: 'photos', static: true });
 addRoute({ match: /^photos-of-(.+)$/, view: (_n, hit) => { photosPage(hit ? decodeURIComponent(hit[1]) : null); }, nav: 'photos', static: true });
-addRoute({ match: 'gallery', view: () => { location.replace('#photos'); }, nav: 'photos', static: true });
+addRoute({ match: 'gallery', view: () => { nav.go('photos', { replace: true }); }, nav: 'photos', static: true });
 /* one picture's own address: the viewer over the Photos page, moving through every picture of the record */
 addRoute({
   match: /^photo-(.+)$/, nav: 'photos', static: true,
   view: (_n, hit) => {
     const id = hit ? decodeURIComponent(hit[1]) : '', m = st.M[id];
     photosPage();
-    if (!m) { u.el('ph-n').textContent = 'That picture is not in the record. It may have been removed.'; history.replaceState(null, '', '#photos'); return; }
+    if (!m) { u.el('ph-n').textContent = 'That picture is not in the record. It may have been removed.'; nav.set('photos', { state: null }); return; }
     const all = st.media.filter((x) => !x.hidden || x.id === id);
     openViewer(all, all.indexOf(m), true);
   },

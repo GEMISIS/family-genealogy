@@ -321,7 +321,14 @@ an `identity_request` with `person_id` set and `details.claim = true` waits for 
 status, who decided and when, the patch that was applied; uploaded files by S3 key.
 Two kinds carry something an approval publishes as it stands, in `proposed`: `kind = 'story'` with
 `proposed.story` (a chapter draft in typed blocks) and `kind = 'tag'` with `proposed.tag`
-(`{op, mediaId, personId, region?, label?, order?}`).
+(`{op: "add"|"move"|"remove"|"replace", mediaId, personId?, replacesId?, newPerson?, region?, label?,
+order?}`: `replacesId` is the person a replace takes the box from; `newPerson` (`{name, born?, died?, sex?,
+living?, relative?: {relativeId, relation}, note?}`) names someone not in the tree yet, with no `personId`).
+When an approval makes or links the person for a `newPerson`, `proposed.outcome = {personId, created,
+attached?}` records who the tag went to. A tag request has `person_id` null when it names someone new who
+is attached to nobody. A turned-down tag request keeps the administrator's reason in `note` (required for
+this kind), and its audit entry (`change_log.action = 'tag-request-declined'`, `table_name = 'suggestion'`)
+keeps who, when and the reason. All of this lives in the existing columns: no migration was needed.
 
 **`identity_request`** — someone who signed in and is not in the tree: what they told us, for an
 administrator to decide. `person_id` is the person an approval linked; for a claim (`details.claim`,

@@ -2,6 +2,8 @@
    The steps are data (PRODUCTS below), one entry per assistant, so that a menu a vendor renames is a one-line fix.
    Each entry says where its steps come from and when they were checked: check them again before trusting them. */
 import { u } from './core.ts';
+import { store } from './store.ts';
+import type { StoreError } from './types.ts';
 
 const esc = u.esc;
 
@@ -135,7 +137,51 @@ export function connectHtml(): string {
     '<div class="cx-can">' +
     '<div><h3 class="cx-h">What it can do</h3><ul><li>Search the family</li><li>Read profiles and their sources</li><li>Explain how two people are related</li><li>Send suggestions, which an administrator checks first</li></ul></div>' +
     '<div><h3 class="cx-h">What it cannot do</h3><ul><li>Change the record by itself</li><li>See anything you cannot see</li></ul></div></div>' +
-    '<p class="cx-conn"><a class="btn quiet" href="/oauth/connections">See or disconnect your connected assistants</a></p>';
+    '<section class="cx-conn" aria-labelledby="cx-conn-h"><h3 class="cx-h" id="cx-conn-h">Connected assistants</h3><div id="cx-conn-list"></div><p class="note" id="cx-conn-said" role="status"></p></section>';
+}
+
+/* The assistants this account has connected, each with Disconnect (one more tap confirms it), from the API; the
+   server's own Connected apps page is the way there only if the list cannot be read. */
+function drawConnections(said?: string): void {
+  const box = u.$('cx-conn-list'); if (!box) return;
+  const tell = (s: string): void => { const t = u.$('cx-conn-said'); if (t) t.textContent = s; };
+  tell(said || '');
+  u.whileLoading(box, 'Fetching your connected assistants…', store.connections(), { shape: 'rows', count: 1 }).then((list) => {
+    if (!box.isConnected) return;
+    if (!list.length) { box.innerHTML = '<p class="note">No assistant is connected yet.</p>'; return; }
+    box.innerHTML = '<ul class="plain cx-conns">' + list.map((c, i) => {
+      const name = c.name || c.host || 'An assistant';
+      return '<li class="cx-conn-row" data-i="' + i + '"><span>Connected: <b>' + esc(name) + '</b>' + (c.host && c.name ? ' <span class="note">(' + esc(c.host) + ')</span>' : '') + ', since ' + esc(u.date(c.connectedAt)) + (c.lastUsedAt ? ' <span class="note">· last used ' + esc(u.date(c.lastUsedAt)) + '</span>' : '') + '</span>' +
+        '<span class="cx-conn-act"><button type="button" class="btn quiet small" data-cx-off="' + i + '">Disconnect<span class="sr"> ' + esc(name) + '</span></button>' +
+        '<span class="cx-conn-sure" hidden><button type="button" class="btn small danger" data-cx-yes="' + i + '">Disconnect ' + esc(name) + '</button><button type="button" class="btn quiet small" data-cx-no="' + i + '">Keep it</button></span></span></li>';
+    }).join('') + '</ul>';
+    box.querySelectorAll<HTMLButtonElement>('[data-cx-off]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const sure = b.nextElementSibling; if (!(sure instanceof HTMLElement)) return;
+        b.hidden = true; sure.hidden = false;
+        const yes = sure.querySelector<HTMLButtonElement>('[data-cx-yes]'); if (yes) yes.focus();
+      });
+    });
+    box.querySelectorAll<HTMLButtonElement>('[data-cx-no]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const sure = b.parentElement, off = sure && sure.previousElementSibling;
+        if (sure) sure.hidden = true;
+        if (off instanceof HTMLElement) { off.hidden = false; off.focus(); }
+      });
+    });
+    box.querySelectorAll<HTMLButtonElement>('[data-cx-yes]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const c = list[Number(b.dataset.cxYes)]; if (!c) return;
+        const name = c.name || c.host || 'The assistant';
+        u.busy(b, true, 'Disconnecting…');
+        store.deleteConnection(c.id).then(() => { drawConnections(name + ' is disconnected: it can no longer read the family record.'); },
+          (e: StoreError) => { u.busy(b, false); if (e.code === 'not_found') { drawConnections(name + ' was already disconnected.'); return; } tell('It could not be disconnected: ' + (e.message || 'try again.')); });
+      });
+    });
+  }, () => {
+    if (!box.isConnected) return;
+    box.innerHTML = '<p class="note">The list of connected assistants could not be read just now.</p><p><a class="btn quiet" href="/oauth/connections">See or disconnect your connected assistants</a></p>';
+  });
 }
 
 /** Draws the chosen assistant's steps and wires the choices. `toTokens` opens the token section. */
@@ -154,4 +200,5 @@ export function wireConnect(url: string, toTokens: () => void): void {
     b.addEventListener('click', () => { const p = PRODUCTS.find((x) => x.id === b.dataset.cx); if (!p) return; keep(p.id); draw(p); });
   });
   draw(chosen());
+  drawConnections();
 }

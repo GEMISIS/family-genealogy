@@ -20,6 +20,7 @@
    When the last step is done or skipped the record is opened at the member's own profile. */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
+import { nav } from './nav.ts';
 import { SETUP_STEP_BOX, setupApi, setupSkip } from './setup-api.ts';
 import { dateField, dateRead, dateText, dateWire } from './datefield.ts';
 import type { SetupCandidate, SetupIdentityRequest, SetupLaterStep, SetupPersonCard, SetupPersonRequest, SetupRequestDetails, SetupSearch, SetupStatus, SetupStepId, SetupStepStatus, SetupStepsView } from './setup-api.ts';
@@ -108,21 +109,21 @@ function toast(text: string, at: string): void {
   const t = document.createElement('p');
   t.id = 'setup-toast'; t.className = 'flash setup-toast'; t.setAttribute('role', 'status'); t.textContent = text;
   document.body.appendChild(t);
-  const gone = (): void => { t.remove(); window.removeEventListener('hashchange', left); };
-  /* home is the plain address: the router takes `#home` out of it */
-  function left(): void { if (location.hash !== at && !(at === '#home' && !location.hash)) gone(); }
-  window.addEventListener('hashchange', left);
+  const gone = (): void => { t.remove(); off(); };
+  function left(): void { if (nav.route() !== at) gone(); }
+  const off = nav.onChange(left);
   setTimeout(gone, 9000);
 }
 
 /* ---------- reading the status and acting on it ---------- */
 v.setup = (n) => {
-  u.loading('One moment…');
   u.title(TITLE);
-  read(n, false);
+  u.show('');
+  read(n, false, (p) => u.whileLoading(u.main, 'One moment…', p));
 };
-function read(n: number, moved: boolean): void {
-  setupApi.status().then((s) => { if (A.current(n)) apply(n, s, moved); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem(TITLE, e, () => { v.setup(n); }); });
+/* `wait` shows the indicator while the status is read (only on arrival: a later read keeps the page as it is) */
+function read(n: number, moved: boolean, wait: (p: Promise<SetupStatus>) => Promise<SetupStatus> = (p) => p): void {
+  wait(setupApi.status()).then((s) => { if (A.current(n)) apply(n, s, moved); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem(TITLE, e, () => { v.setup(n); }); });
 }
 /* `s` is the newest answer of the API. When it disagrees with what the app knows of the account (identity was
    settled just now, or by an administrator meanwhile, or is no longer), the account is read again first: that
@@ -162,10 +163,12 @@ function finish(): void {
   const told = walked, one = lone; walked = false; lone = false; typed = null;
   const open = (): void => {
     const id = st.user && st.user.personId;
-    /* the research question asked on its own: back to the record's front page, which is where the member was going */
-    const to = !one && id && st.P[id] ? '#p-' + id : '#home';
-    if (told) toast(one ? 'Thank you. You can change your answer at any time on your account page.' : to === '#home' ? 'You are all set up.' : 'You are all set up. This is your own page in the family record.', to);
-    location.replace(to);
+    /* the page the member was heading for when they signed in (their session had run out at it, say) comes first;
+       else the research question asked on its own goes back to the record's front page, and the whole setup to
+       the member's own page */
+    const next = A.takeNext(), mine = !one && id && st.P[id] ? 'p-' + id : 'home', to = next || mine;
+    if (told) toast(one ? 'Thank you. You can change your answer at any time on your account page.' : to === 'home' || to !== mine ? 'You are all set up.' : 'You are all set up. This is your own page in the family record.', to);
+    nav.go(to, { replace: true });
   };
   /* an MCP client's connection request may have been waiting for this account to be allowed in */
   if (told) A.resumeOAuth().then((leaving) => { if (!leaving) open(); }, open); else open();
@@ -400,7 +403,7 @@ function wireSkip(n: number, keep: () => void): void {
     const me = st.user;
     if (!me || !A.current(n)) return;
     keep(); setupSkip.set(me.sub);
-    if (me.isAdmin) location.assign('#admin'); else holdStep(true);
+    if (me.isAdmin) nav.go('admin'); else holdStep(true);
   });
 }
 /* A member who skipped: signed in, nothing of the record shown, and nothing asked of the API. */

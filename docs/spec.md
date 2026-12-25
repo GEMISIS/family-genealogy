@@ -75,9 +75,11 @@ push (README, "Before you push").
   - default behaviour → **S3 site bucket** (private, OAC): the app shell only (`web/index.html`, `css/`, `img/`,
     `geo/` and the built bundle `dist/`; not `src/`, `build.ts` or `tsconfig.json`), which
     contains **no family data and no family names**. SPA fallback: a CloudFront Function on this
-    behaviour only rewrites extension-less paths to `/index.html` (not distribution-wide 403/404
-    error pages, which would also replace the API's own 403/404 JSON with `index.html`). A missing
-    file with an extension (e.g. `/dist/nope.js`) returns S3's 403.
+    behaviour only (not distribution-wide 403/404 error pages, which would also replace the API's own
+    403/404 JSON with `index.html`) serves `/index.html` for a GET or HEAD whose path has no file
+    extension and is not under a reserved prefix (the app's clean addresses; see "Addresses" under
+    Browser app), `/invite.html` for `/invite`. A missing file with an extension (e.g. `/dist/nope.js`)
+    or a path under a reserved folder returns S3's 403.
     The deployment never uploads `web/data/**`, `web/p/**` or `web/js/config.js`; it writes
     `js/config.js` as `window.FH = {"mode":"api","title":<siteTitle>,"shortName":<siteShortName, when set>,"geo":<boolean>}` (`geo` = the map
     geometry files `web/geo/*.json` are in the shell; the app never asks for them otherwise).
@@ -269,7 +271,7 @@ Auth
 - `POST /api/auth/forgot` `{email}` → `{ok:true}` always; `POST /api/auth/reset` `{email,code,password}`
 - `GET /api/auth/next` → `{next: "/oauth/authorize?…" | "/oauth/connections" | null}`: where the person was headed
   before they had to sign in (the `fh_next` cookie, read once and cleared). The app calls it after a
-  successful sign-in (and when it lands on `#login` with a session that is still good) and navigates there
+  successful sign-in (and when it lands on `/login` with a session that is still good) and navigates there
   only if it is a same-origin path that is exactly `/oauth/authorize` (plus query) or `/oauth/connections`.
 - `GET /api/me` → `{user:{sub,email,givenName,familyName,birthSurname,personId,linkStatus,settled,setup,unlinked?,isAdmin,researchConsent,researchConsentAt}}`
   (`linkStatus`: `"none"` for an account no administrator has linked to a person, `"pending"` when the member
@@ -370,11 +372,11 @@ MCP and OAuth (same Lambda, same domain; details under "API implementation notes
 - `POST /oauth/register` (RFC 7591 dynamic client registration; public clients only, no secret is ever issued).
   A client may instead use an https **Client ID Metadata Document** URL as its `client_id` (what the current
   MCP authorization spec prefers; advertised as `client_id_metadata_document_supported`).
-- `GET /oauth/authorize` — needs a site session; without one, redirect to `/#login` with the validated request
+- `GET /oauth/authorize` — needs a site session; without one, redirect to `/login` with the validated request
   remembered (`fh_next` cookie, read through `GET /api/auth/next`); with one, show a small consent page ("Allow
   <client> to read the family record and send suggestions as <name>?") served by the Lambda;
   `POST /oauth/authorize` (the consent form) redirects to the client with `code` (Allow) or `error=access_denied` (Deny).
-  PKCE with `S256` is mandatory. The browser is only ever redirected to a registered redirect URI or to `/#login`.
+  PKCE with `S256` is mandatory. The browser is only ever redirected to a registered redirect URI or to `/login`.
 - `POST /oauth/token` (authorization_code + PKCE S256, refresh_token; form-encoded), `POST /oauth/revoke` (RFC 7009)
 - `GET /oauth/connections` — a Lambda-served page listing the apps the signed-in person has allowed, each
   with a "Remove access" button (`POST /oauth/connections`). The account page should link to it.
@@ -382,7 +384,7 @@ MCP and OAuth (same Lambda, same domain; details under "API implementation notes
   the authorization); all stored as SHA-256 hashes with TTL. One scope: `mcp`.
 
 MCP tools (results are compact JSON in a text block, repeated as `structuredContent` from 2025-06-18 on; every
-person carries the profile URL `<siteOrigin>/#p-<id>`; every list is capped and says `truncated: true` when cut)
+person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id, which never changes when a name is corrected; the app shows the person's readable `/people/<slug>` once the page opens); stories, ends of line and help-wanted steps are `/stories/<slug>`, `/trail/<id>` and `/help/<id>`; every list is capped and says `truncated: true` when cut)
 - `search_people {query?, within?, relation?, limit?, offset?}` (20 by default, 50 at most; `query` or `within` required)
 - `get_person {id}` — full profile as the snapshot holds it, with family (names and URLs), cited sources and research scope
 - `get_ancestors {id, generations?}` (default 4, max 12; ancestors reached only through a lead carry
@@ -444,7 +446,7 @@ person carries the profile URL `<siteOrigin>/#p-<id>`; every list is capped and 
   `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?"),
   `core/story.ts` and `core/images.ts` (a member's own story and pictures), `core/admin.ts` and
   `core/fact-admin.ts` (what an administrator does directly), `core/life.ts`, `core/times.ts`,
-  `core/journeys.ts`, `core/facts.ts`, `core/blocks.ts`, `core/tags.ts`, `core/relative.ts` (the member pages).
+  `core/journeys.ts`, `core/facts.ts`, `core/blocks.ts`, `core/tags.ts` with `core/tag-people.ts` (someone not in the tree yet, named in a picture), `core/relative.ts` (the member pages).
 - `core/actions.ts` (the help-wanted list's live state, notes, reports through `suggestions.create`, proposals,
   the admin's controls), `core/walls.ts` (the list of ends of line, one wall with its re-check reports, filing a
   re-check through `suggestions.create`), `core/uploads.ts` (attachments), `core/rate.ts` (per-person daily allowances).
@@ -483,8 +485,60 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   are a row that scrolls sideways when it must (a fade marks the cut edge; the current page is scrolled into
   view); everything else (Sources, Open questions, Where the trail stops and, in api mode, Suggest a change, My
   suggestions, Admin, Account) is under a **More** menu button that never scrolls away (`aria-expanded`, arrow keys, Escape; marked
-  when one of its pages is open). All routes are unchanged plain `#name` hashes. From 1260 px up the name,
+  when one of its pages is open). Addresses: see below. From 1260 px up the name,
   the row and the search box share one line; below that the row has a line of its own.
+- **Addresses** (`src/nav-core.ts`, the table and the slugs, unit-tested in `nav.test.ts`; `src/nav.ts`, the only
+  module that reads or changes the address bar). The router matches *route words* (`photos`, `p-<id>`,
+  `tree-pedigree-<id>/<id>`, `account-signin`, `admin-changes?table=…`), the same in both modes:
+  - **API mode** (the deployed site and the dev server, `FH.mode === "api"`): clean paths with the History API,
+    no page reloads. A plain left click on a link of the app moves in place (a delegated handler; a click with a
+    modifier key, a middle click, `target`, `download` or `rel="external"` is the browser's). The views still write
+    `href="#route"`; a MutationObserver rewrites every such link to its path as soon as it is drawn (before
+    paint), touching only words the route table knows, so `#main` (Skip to content) and `#src-<n>` (footnote
+    jumps) stay anchors. Copy link and open in a new tab therefore give the clean address.
+  - **Static mode** (the read-only build of `tools/assemble-site.ts`, opened from any folder or host): the route
+    in the fragment, `#photos`, exactly as before.
+  - The table (route ↔ path): `home` `/`; `people` `/people`; `p-<id>` `/people/<slug>`; `tree` `/tree`;
+    `tree-<id>` `/tree/<slug>`; `tree-pedigree` `/tree/pedigree`; `tree-pedigree-<id>[/<ancestor>]`
+    `/tree/pedigree/<slug>[/<slug>]`; `times` `/places` (`service` `/places/wars`, which lands on the wars);
+    `journeys` `/journeys`; `journey-<id>` `/journeys/<id>`; `stories` `/stories`; `stories-places`
+    `/stories/places`; `s-<slug>` `/stories/<slug>` (a story whose slug is `places`, `write` or `story`:
+    `/stories/story/<slug>`); `stories-write[-<id>]` `/stories/write[/<id>]`; `photos` `/photos`; `photo-<id>`
+    `/photos/<id>`; `photos-of-<id>` `/photos/of/<slug>`; `sources` `/sources`; `walls` `/trail`; `wall-<id>`
+    `/trail/<id>`; `help` `/help`; `help-new` `/help/new`; `help-<id>` `/help/<id>`; `account[-<tab>]`
+    `/account[/<tab>]`; `my-story[-<tab>]` `/my-story[/<tab>]`; `mine[-<tab>]` `/my-suggestions[/<tab>]`;
+    `suggest` `/suggest`, `suggest-<tab>` `/suggest/<tab>`, `suggest-<person>` `/suggest/about/<slug>`; `setup`
+    `/setup`; `admin` `/admin`, `admin-<page>` `/admin/<page>`, `admin-person-<id>` `/admin/people/<slug>`,
+    `admin-changes?…` `/admin/changes?…`, `admin-sources?upload=…` `/admin/sources?upload=…`; `login` `/login`,
+    `register` `/register`, `forgot` `/forgot-password`, `reset` `/reset-password`, `confirm` `/confirm`,
+    `signin-code` `/login/code`, `signin-setup` `/login/setup`, `signin-password` `/login/password`. The old
+    words (`places`, `gallery`, `visit`, `story-<slug>`, `research`) map to the page they always reached.
+  - Reserved first segments, never app routes: `api`, `oauth`, `mcp`, `.well-known`, `dist`, `css`, `img`, `js`,
+    `geo`, `data`, `p`, `invite`, and any last segment with a file extension. Invite links stay `/invite#<code>`
+    (the code in the fragment, never sent to a server); `#register-<code>` keeps working.
+  - **People's slugs**: the name and the year of birth, lower-case ASCII words joined by hyphens (accents folded,
+    `ß` → `ss`, punctuation dropped): `abel-rowan-1915`; without a birth year on record (a death year alone does
+    not count) just the name: `clara-linden`. Namesakes (the same slug), a slug that is a reserved word
+    (`pedigree`, `of`, `about`, `new`, `write`, `places`, `story`, `wars`, `index`, `edit`) and a slug that is
+    another person's id all get `-<tag>`, the tag being the id itself when it folds to at most 8 letters and
+    digits, else 6 base-36 characters of its FNV-1a hash: so adding a person changes no one's address but a new
+    namesake's pair (and the rare person whose slug is the new person's id). Built from the people index in
+    memory, again whenever it is loaded. `/people/<id>` and the old `#p-<id>` always resolve and are replaced by the
+    slug form; a slug that matches nobody (a name corrected since, or a pair of namesakes that split) shows "Not in
+    the record" with a search box filled with the slug's words. Stories, journeys and photos keep their ids/slugs.
+  - **Old addresses**: loading any old hash form (`/#photos`, `/#p-<id>`, `/#account-signin`) shows the page and
+    replaces the address with the clean one (no extra history step), so links already sent keep working. Server
+    links use the clean paths too (`/login`, `/forgot-password`, the OAuth sign-in redirect), and so do the URLs
+    the MCP tools hand out (`/people/<id>`, `/stories/<slug>`, `/trail/<id>`, `/help/<id>`), built from the same
+    table (`web/src/nav-core.ts`).
+  - **Direct visits and refresh**: the CloudFront Function (above) and the dev server (`services/api/src/local.ts`)
+    serve the app shell for every app path, with HTTP 200; a path that names no page shows the app's "Page not
+    found" view (still 200). The deployed shell and the dev server's shell carry absolute asset addresses
+    (`/css/site.css`, `/dist/main.js`: `infra/lib/site.ts` `absoluteAssets`); `web/index.html` and the static build
+    keep relative ones. The bundle's own fetches of app files (`dist/version.json`, `geo/*`, `data/*`) go through
+    `nav.asset()`, which knows the app's root in both modes; lazily loaded chunks resolve from `dist/main.js`.
+  - **After signing in** the page a signed-out visit was heading for is opened, also when the first-sign-in setup
+    or the one-off research question comes first (it is kept until they are over).
 - In api mode also: sign in with a second factor, register (with an administrator's invite; the password is
   chosen when the emailed code is entered, in the same browser that registered), "choose a new password" for an
   account made in the user pool, the first-sign-in setup ("Is this you?", details, picture, life),
@@ -1491,7 +1545,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   says the member will be asked to set it up again); admin rights given or removed; the account disabled,
   enabled again (`/api/admin/users/{sub}/disable`, or `hide`/`unhide` with `kind: account`) or removed. Each
   says what changed and when (UTC), "if this was you, there is nothing to do", and what to do if not (reset the
-  password from the sign-in page, tell a family administrator), with one button to `#login`; never a password,
+  password from the sign-in page, tell a family administrator), with one button to `/login`; never a password,
   code, IP address or anyone else's name. The look matches the Cognito emails (`infra/lib/email-templates.ts`),
   with a plain-text part. Sending never fails the request or holds it longer than 3 s; a failure is one log
   line (`notice_failed`, with the notice's kind and no address). Templates for a password changed from the
@@ -1937,14 +1991,16 @@ shown on a card in, or named in the text of.
 A tag says a person is in a picture, optionally where. There is no automatic matching of faces
 anywhere: a tag exists only because somebody chose a person.
 
-- `GET /api/media/{id}` → `{media: Media, tags: [Tag], pending: [PendingTag]}`; `404 not_found`.
+- `GET /api/media/{id}` → `{media: Media, tags: [Tag], pending: [PendingTag], declined: [DeclinedTag]}`;
+  `404 not_found` (`PendingTag` and `DeclinedTag` in full under "Tag requests" below).
   `Tag`: `{person: PersonBrief, region: {x, y, w, h}|null, label: string|null, order: number|null}`.
   `region` is in fractions of the picture's width and height from its top left corner (0 to 1);
   `label` is what is written there (a name on a headstone); `order` is the place in the row from left
   to right, 1 first. Tags are listed in `order` where it is set, then in the order the people were
   listed. `media.people` stays in listed order. `PendingTag`: `{id (the suggestion), op: "add"|"move"|
-  "remove", person: PersonBrief|null, region, label, order, mine, created}`: the caller's own tags
-  waiting for an administrator; an administrator sees everyone's (`mine` false for other people's).
+  "remove"|"replace", person: PersonBrief|null, replaces: PersonBrief|null, newPerson: NewPerson|null, region,
+  label, order, mine, created, candidates?}`: the caller's own tags waiting for an administrator; an
+  administrator sees everyone's (`mine` false for other people's).
 - `POST /api/media/{id}/tags` `{personId, region?: {x, y, w, h}|null, label?: string|null, order?:
   1..200|null}` adds a tag (for someone already tagged: sets what is given).
   `PATCH /api/media/{id}/tags/{personId}` `{region?, label?, order?}` moves it (at least one field;
@@ -1958,13 +2014,122 @@ anywhere: a tag exists only because somebody chose a person.
   A tag request needs no source and is not subject to the research-scope rule; an administrator decides
   each one through the ordinary queue (`GET /api/admin/suggestions` shows `kind: "tag"` with
   `proposed.tag = {op, mediaId, personId, region?, label?, order?}`; approve or reject with
-  `POST /api/admin/suggestions/{id}/decision`; `409 conflict` when the tag can no longer be applied as
-  asked). `POST /api/suggestions` does not accept `kind: "tag"`.
+  `POST /api/admin/suggestions/{id}/decision`, a rejection with its reason in `note` (required for tags,
+  below); `409 conflict` when the tag can no longer be applied as asked). `POST /api/suggestions` does not accept `kind: "tag"`.
 - Removing the tag of the person whose portrait is cut from the picture takes them off the picture's
   list of people and keeps the portrait.
 - `GET /api/people/{id}`: `media` (the person's pictures, as before) now carries `tag: {region, label}`
   on a picture where that person has a region or a label.
 - An import never moves or removes a tag made on the site.
+
+### Tag requests: "this is someone else", someone not in the tree yet, and a reason when turned down
+
+Owner's request (25 Dec 2026): "this is someone else" is one request; someone not in the tree yet can be
+named, with a quick profile; turning a request down sends a reason. Storage is the suggestion row as
+before (`kind: "tag"`, `proposed.tag`, docs/database.md); no migration. Names are still only ever given by
+people: nothing here proposes, matches or guesses anyone.
+
+**Shapes.**
+- `NewPerson` (someone not in the tree yet): `{name, born?, died?, sex?, living?, relative?, note?}`.
+  `name` 2–120 characters of plain text (no `<` `>`); `born` / `died` date text as the forms send it, at
+  most 120 characters ("about 1920", "1924", "14 March 1924"); `sex` `"M"|"F"|"U"`; `living: true` only when
+  the member says they are alive (refused with a `died`); `relative: {relativeId, relation}` with `relation`
+  one of `parent` (they are a parent of the relative), `child`, `spouse`, `sibling`, `other`; `note` at most
+  300 characters of plain text, how the member knows. Other fields are ignored.
+- `PendingTag` (in `pending` of `GET /api/media/{id}` and of every tag answer): `{id, op, person, replaces,
+  newPerson, region, label, order, mine, created, candidates?}`. `person`: the person to be tagged (for a
+  replace, the right one), `null` for someone new; `replaces`: for `op: "replace"`, the person the box names
+  now, else `null`; `newPerson`: the proposal as sent, else `null`; `region` / `label` / `order`: what the
+  request sets (`null` also when it leaves the value as it is). `candidates` (administrators only, with
+  `newPerson`): `LikelyPerson[]` as identity requests give them (`{personId, name, born, died, living, minor,
+  parents, hasAccount, match}`), people of exactly that name first (`match: "name"`), at most ten.
+- `DeclinedTag` (in `declined` of `GET /api/media/{id}`): the caller's OWN requests about that picture that
+  an administrator turned down (not those they withdrew), newest first: `{id, op, person, replaces,
+  newPerson, region, label, order, created, decidedAt, note}`, `note` being the reason. Nobody else's are
+  ever listed; for an administrator it is their own too (theirs apply at once, so it is normally empty).
+
+**A member's calls** (each waits as ONE suggestion: `202 {applied: false, suggestionId, media, tags,
+pending, declined}`; an administrator's applies at once: `200 {applied: true, personId?, media, tags,
+pending, declined}`, `personId` being the person made when the call named someone new):
+- Tag someone in the record: `POST /api/media/{id}/tags` `{personId, region?, label?, order?}` (as before).
+- Tag someone not in the tree yet: `POST /api/media/{id}/tags` `{newPerson: NewPerson, region?, label?,
+  order?}` (no `personId`). An administrator may add `allowDuplicate: true`.
+- "This is someone else": `POST /api/media/{id}/tags/{personId}/replace` `{personId: "<the right person>",
+  region?, label?, order?}` or `{newPerson: NewPerson, region?, label?, order?}` (`{personId}` in the path is
+  the person the box names now). Approved (or an administrator's), in ONE transaction: the path person's tag
+  goes as a removal does (a portrait cut from the picture stays), and the right person takes the box with
+  its region, words and place in the row, unless the request gives its own, and its place in
+  `media.people`. Someone already tagged in the picture (listed without a box, say) is given the box.
+  Turned down: the picture is as it was. An administrator may add `allowDuplicate: true`.
+- Move and remove: as before. Withdraw any of them: `DELETE /api/media/{id}/tags/pending/{suggestionId}` or
+  `POST /api/suggestions/{id}/withdraw` (as before; a withdrawal is not "turned down": no reason, no email).
+- One request per person and picture: a member's request is refused with `409 already_pending` when any
+  person it names (the person tagged, and for a replace also the person replaced) is named by another of
+  their own waiting requests on the same picture, or, for someone new, when another of their waiting
+  requests on that picture names someone new of the same name (case, accents and spacing do not count).
+  Other members are not affected.
+- What waits is filed under the person tagged (`suggestion.personId`); for someone new, under the person
+  replaced, else the relative named, else nobody (`null`). The summary reads "Change the tag of A to B in a
+  picture" or "Tag NAME (not in the tree yet) in a picture".
+- A new person attached to a relative is research into that relative's branch: a member's request is
+  refused `403 branch_closed` when that branch is closed (not for the member's own person).
+- Errors: `400 invalid_tag` (a bad region, label or order; `personId` and `newPerson` both or neither; a
+  replace naming the same person; a `newPerson` field out of bounds; `relation: "parent"` for a relative who
+  already has two parents), `403 branch_closed`, `404 not_found` (picture, person, relative, or the person to
+  replace is not tagged in the picture), `409 nothing_to_change`, `409 already_pending`, `409 namesake_exists`
+  (administrator only, below), `429 too_many_pending`.
+
+**What the administrator sees**: `GET /api/admin/suggestions?status=pending` lists each request once,
+`kind: "tag"`, `proposed.tag = {op, mediaId, personId?, replacesId?, newPerson?, region?, label?, order?}`,
+and for a waiting request that names someone new, `candidates` (as above). `GET /api/media/{id}` gives the
+same in `pending` for the picture. Members never get `candidates`.
+
+**The decision**: `POST /api/admin/suggestions/{id}/decision` → `200 {suggestion}`.
+- `{decision: "approve"}`: applies it. For a request naming someone new this creates the person, then the
+  tag; `suggestion.proposed.outcome = {personId, created: true, attached}` says who (`attached` false when
+  the stated relation could not attach them: `other`, or `sibling` of someone with no parents on record).
+- `{decision: "approve", person: NewPerson}`: the same, making the person as the administrator corrected the
+  proposal (`400 invalid_decision` when a field is out of bounds).
+- `{decision: "approve", existingPersonId}`: someone new is really someone already in the record: the tag
+  is made for them and nobody is created (`outcome = {personId, created: false}`). `400 invalid_person` for
+  someone not in the record, or for the person a replace takes the box from.
+- `allowDuplicate: true` with either create form: make the person even though someone of exactly that name
+  (folded, also among other names) is in the record. Without it: `409 namesake_exists` `{error, message,
+  candidates}` and nothing changes; the request still waits.
+- `{decision: "reject", note}`: turns any tag request down (add, move, remove, replace, someone new). `note`
+  is the reason, REQUIRED for tag requests: 3–300 characters of plain text (`400 reason_required`
+  otherwise). The same field name as every other "turn down" on the site (suggestions, identity requests,
+  contributions, proposals: `note`), where it stays optional. The picture and the record are as they were.
+  The reason is kept on the suggestion (`note`), shown to the member in `GET /api/suggestions` (status
+  `rejected`, `note`) and in `declined` of `GET /api/media/{id}`, written to the audit trail
+  (`change_log`: `action: "tag-request-declined"`, `table_name: "suggestion"`, `row_id` the suggestion,
+  `reason` the note), and emailed to the member once (below).
+- `existingPersonId` or `person` on anything but the approval of a request naming someone new:
+  `400 invalid_decision`. Other errors as before: `404 not_found`, `409 already_decided`, `409 conflict`
+  (the tag can no longer be applied as asked, e.g. the person to replace is no longer tagged).
+
+**A person made from a picture** is a real entry, made through the same path as an administrator's new
+person and an approved `addPerson` (patch → records → rows, one transaction with the tag and the decision):
+- grade (`status`) `probable`: a relative's word without a document. `confirmed` needs a record that states
+  it, and the administrator's own add-person form starts at `probable`; `lead` would leave them out of the
+  counts and never show them as an ancestor. Not marked living unless the proposal says `living: true` (the
+  administrator's own form has an explicit "Living" box; a missing date of death proves nothing).
+- `evidence` says they were named in a picture by a relative with no document yet, the stated relation and
+  the member's note.
+- attached through the usual link rules: `child` → their parent is the relative; `parent` → added to the
+  relative's parents (the link graded `probable`, like the person, rather than the relative's grade);
+  `spouse` → a partnership; `sibling` → the relative's parents become theirs; `other` or no relative →
+  unattached. In the people index as soon as the tree reloads.
+- the change log entry of every record written carries the suggestion's id and the reason "Named in a picture
+  by <member name> (account <sub>); tag request <id>" ("Named in a picture by an administrator" for an
+  administrator's own).
+
+**The email** (core/notices.ts `tagDeclined`, a non-security sibling of the security notices: same layout,
+same rules: sent after the decision is stored, never fails or delays the answer beyond the notice timeout,
+logs `notice_sent` / `notice_failed` with `notice: "tag-request-declined"` and no address). Subject "Your
+name suggestion for a photograph was not accepted · <site>"; the administrator's reason; a button "Open the
+photograph" to `<site origin>/photos/<media id>`. It names nobody (not the people in the picture, not the
+administrator). Only for a request turned down, never for an approval or a withdrawal.
 
 ## Journeys: travelling from one place to another
 

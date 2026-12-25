@@ -25,9 +25,18 @@ export const WEB_EXCLUDES = [
 ];
 
 /**
+ * First path segments that are never the app's pages: the API's (sent to the API by their own behaviours, listed
+ * so that a bare /api is not answered with the shell), the shell's asset folders, and the invite page. Kept in step
+ * with RESERVED_PREFIXES in web/src/nav-core.ts.
+ */
+export const RESERVED_PATH_PREFIXES = ['api', 'oauth', 'mcp', '.well-known', 'dist', 'css', 'img', 'js', 'geo', 'data', 'p', 'invite'] as const;
+
+/**
  * The viewer-request function of the static behaviour. /invite is the invite links' page (its own preview card);
- * /invite/ is sent to /invite, so that the page's relative addresses (css/site.css) resolve from the root (a
- * redirect keeps the #fragment, where the code is). Every other extension-less path is the app shell.
+ * /invite/ is sent to /invite (a redirect keeps the #fragment, where the code is). The app's clean addresses
+ * (/photos, /people/abel-rowan-1915) are its own routes: a GET or HEAD for a path with no file extension and not
+ * under a reserved prefix gets the app shell (/index.html), with the same headers, while the address the browser
+ * shows stays as it is. Everything else goes to the bucket unchanged; the function only ever rewrites to the shell.
  */
 export const SPA_FALLBACK_CODE = [
   'function handler(event) {',
@@ -35,11 +44,25 @@ export const SPA_FALLBACK_CODE = [
   '  var uri = req.uri;',
   "  if (uri === '/invite') { req.uri = '/invite.html'; return req; }",
   "  if (uri === '/invite/') { return { statusCode: 301, statusDescription: 'Moved Permanently', headers: { location: { value: '/invite' } } }; }",
+  "  var method = req.method || 'GET';",
+  "  if (method !== 'GET' && method !== 'HEAD') { return req; }",
+  `  var reserved = ${JSON.stringify(RESERVED_PATH_PREFIXES)};`,
+  "  var first = uri.split('/')[1] || '';",
+  '  if (reserved.indexOf(first) !== -1) { return req; }',
   "  var last = uri.substring(uri.lastIndexOf('/') + 1);",
-  "  if (last === '' || last.indexOf('.') === -1) { req.uri = '/index.html'; }",
+  "  if (last.indexOf('.') === -1) { req.uri = '/index.html'; }",
   '  return req;',
   '}',
 ].join('\n');
+
+/**
+ * The shell's own files by absolute address (css/site.css → /css/site.css), so that the page works at any depth of
+ * clean address (/people/abel-rowan-1915). Links, anchors (#main) and full URLs are left alone. The static build
+ * keeps web/index.html's relative addresses: it is opened from any folder.
+ */
+export function absoluteAssets(html: string): string {
+  return html.replace(/(<(?:link|script|img)\b[^>]*?\s(?:href|src)=")(?![a-z][a-z0-9+.-]*:|\/|#)([^"]+")/gi, (_m, a: string, b: string) => `${a}/${b}`);
+}
 
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -113,7 +136,7 @@ function renderShell(html: string, opts: { pageTitle: string; siteTitle: string;
     tags.push(meta('name', 'twitter:card', 'summary'), meta('name', 'twitter:title', t), meta('name', 'twitter:description', d));
   }
   // function replacers: the values may contain "$"
-  return html
+  return absoluteAssets(html)
     .replace(/<title>[^<]*<\/title>/, () => `<title>${t}</title>`)
     .replace(/<\/title>/, () => `</title>\n${tags.join('\n')}`);
 }

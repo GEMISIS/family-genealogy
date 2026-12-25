@@ -17,6 +17,7 @@ import { storiesApi } from './stories-api.ts';
 import { timesApi } from './times-api.ts';
 import { placeSaid } from './places.ts';
 import type { Media, Source, VisitEntry } from './types.ts';
+import { nav } from './nav.ts';
 
 export type JourneyKind = 'emigration' | 'migration' | 'relocation' | 'voyage' | 'military' | 'return' | 'other';
 export type JourneyMeans = 'ship' | 'wagon' | 'rail' | 'road' | 'air' | 'foot' | 'river' | 'unknown';
@@ -324,7 +325,7 @@ interface Built {
 let built: Promise<Built> | null = null;
 function file(): Promise<Built> {
   if (built) return built;
-  const p = fetch('data/journeys.json', { credentials: 'same-origin' }).then((r): Promise<unknown> | null => (r.ok ? r.json() : null)).then((j): Built => {
+  const p = fetch(nav.asset('data/journeys.json'), { credentials: 'same-origin' }).then((r): Promise<unknown> | null => (r.ok ? r.json() : null)).then((j): Built => {
     const out: Built = { briefs: [], raw: new Map(), sources: new Map() }, entries = isRecord(j) ? list(j.journeys) : list(j);
     entries.forEach((x) => { const b = briefOf(x); if (b && isRecord(x) && !out.raw.has(b.id)) { out.briefs.push(b); out.raw.set(b.id, x); } });
     out.briefs = sortBriefs(out.briefs);

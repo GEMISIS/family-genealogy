@@ -20,8 +20,12 @@
  *    enslaved, a rival value for a fact, or a tie to another person. Everyone it names must be in
  *    research scope; approving it writes the record;
  *  - a picture tag (`kind: "tag"`, made only by the tag routes, core/tags.ts): approving it makes,
- *    moves or removes the tag. A tag needs no source (the picture is the evidence) and is not
- *    research into a branch, so the scope rule does not apply to it; an administrator still decides.
+ *    moves, removes or replaces the tag, making the person first when it names someone not in the
+ *    tree yet (or tagging the person the administrator links instead: core/tag-people.ts). A tag needs
+ *    no source (the picture is the evidence) and is not research into a branch, so the scope rule does
+ *    not apply to it here (core/tags.ts checks the relative a new person is attached to); an
+ *    administrator still decides. Turning one down takes a reason (`note`, 3 to 300 characters): it is
+ *    kept on the suggestion, written to the audit trail and emailed to the member.
  *
  * A report on a "Help wanted" action (core/actions.ts) is a suggestion like any other: it comes
  * through `create` with `opts.action`, so every rule above applies to it unchanged.
@@ -39,8 +43,8 @@ import type { FactType, ReadFact } from '../db/facts';
 import { FACTS, FactError, PROPOSABLE_FACTS, attachSources, loadFact, newFactId, organizationIndex, planFact, readFact } from '../db/facts';
 import { planJourney } from '../db/journey-writer';
 import { planPublishStory } from '../db/story-writer';
-import type { TagChange } from '../db/tag-writer';
-import { TagError, planTag } from '../db/tag-writer';
+import type { NewPersonProposal, TagRequest } from '../db/tag-writer';
+import { TagError } from '../db/tag-writer';
 import { Plan, selectIn } from '../db/sync';
 import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
@@ -50,16 +54,20 @@ import type { StoryContext, StoryDraft } from './blocks';
 import { StoryDraftError, slugOf, validateStoryDraft } from './blocks';
 import type { PlaceHint, ValidatedJourney } from './journeys';
 import { JourneyError, journeyContext, validateJourney } from './journeys';
-import type { PatchContext } from './overlays';
-import { validatePatch } from './overlays';
+import { patchContext, validatePatch } from './overlays';
 import { PatchError, applyOps, peopleOfPatch } from './patch';
 import { iso } from './profile';
 import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
+import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
+import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
 import { asHttpUrl, asText, isId, isPlainObject } from './validate';
+
+/** Moved to core/overlays.ts (core/tag-people.ts uses it too); kept here for the modules that import it from here. */
+export { patchContext };
 
 export const SUGGESTION_KINDS = ['correction', 'addition', 'new-person', 'photo', 'story', 'journey', 'fact', 'other'] as const;
 /** `tag` is made by the picture tag routes only; it cannot be sent as a suggestion. */
@@ -68,6 +76,9 @@ export const SUGGESTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
 export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
 /** Kinds that may be sent without an anchor person. */
 const UNANCHORED_KINDS: readonly SuggestionKind[] = ['story', 'journey', 'fact', 'other'];
+/** How long the reason for turning down a picture tag may be. */
+export const TAG_REASON_MIN = 3;
+export const TAG_REASON_MAX = 300;
 
 /** What `proposed.relation` may say when a suggestion adds a parent. */
 export const PARENT_RELATIONS = ['parent', 'step-parent', 'adoptive-parent'] as const;
@@ -150,6 +161,8 @@ export interface Suggestion extends SuggestionInput {
   recheck?: { what?: string; url?: string; outcome: string; result: string };
   /** Only ever shown to admins: an administrator has hidden this suggestion from everyone else. */
   hidden?: true;
+  /** Admins only, on a waiting picture tag that names someone not in the tree yet: entries it may be (namesakes first). */
+  candidates?: LikelyPerson[];
 }
 
 /** A refusal with the HTTP status and error code the routes (and MCP tools) pass on. */
@@ -158,6 +171,8 @@ export class SuggestionError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** More fields for the answer's body, beside `error` and `message` (`candidates` with `namesake_exists`). */
+    readonly extra?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'SuggestionError';
@@ -272,7 +287,8 @@ export function validateSuggestionInput(body: unknown, opts: { tag?: boolean } =
   }
 
   if (personId === null) {
-    if (!UNANCHORED_KINDS.includes(kind as SuggestionKind)) {
+    // a picture tag for someone new who is attached to nobody has no anchor either
+    if (!UNANCHORED_KINDS.includes(kind as SuggestionKind) && !opts.tag) {
       throw new SuggestionError(400, 'anchor_required', 'Choose the person this is about (for a new person: the relative they attach to).');
     }
     if (proposed) {
@@ -294,6 +310,12 @@ export interface DecisionInput {
   journey?: unknown;
   /** For a proposed structured record: the administrator's edited version. */
   fact?: unknown;
+  /** For a picture tag naming someone not in the tree yet: tag this person already in the record instead (nobody is made). */
+  existingPersonId?: string;
+  /** For a picture tag naming someone not in the tree yet: the person to make, as the administrator corrected it. */
+  person?: NewPersonProposal;
+  /** Make the new person even though someone of the same name is in the record. */
+  allowDuplicate?: true;
 }
 
 export function validateDecisionInput(body: unknown): DecisionInput {
@@ -323,6 +345,22 @@ export function validateDecisionInput(body: unknown): DecisionInput {
     if (body.decision !== 'approve') throw new SuggestionError(400, 'invalid_decision', 'Only an approval can carry a record.');
     out.fact = body.fact;
   }
+  if (body.existingPersonId !== undefined && body.existingPersonId !== null) {
+    if (body.decision !== 'approve') throw new SuggestionError(400, 'invalid_decision', 'Only an approval can link a person.');
+    if (!isId(body.existingPersonId)) throw new SuggestionError(400, 'invalid_person', 'existingPersonId must be a person in the record.');
+    out.existingPersonId = body.existingPersonId;
+  }
+  if (body.person !== undefined && body.person !== null) {
+    if (body.decision !== 'approve') throw new SuggestionError(400, 'invalid_decision', 'Only an approval can make a person.');
+    if (out.existingPersonId) throw new SuggestionError(400, 'invalid_decision', 'Send existingPersonId or person, not both.');
+    try {
+      out.person = validateNewPerson(body.person);
+    } catch (e) {
+      if (e instanceof TagError) throw new SuggestionError(400, 'invalid_decision', e.message.replace(/^newPerson/, 'person'));
+      throw e;
+    }
+  }
+  if (body.allowDuplicate === true) out.allowDuplicate = true;
   return out;
 }
 
@@ -372,35 +410,9 @@ function checkedFact(raw: unknown, snap: Snapshot, orgId: (name: string) => stri
   }
 }
 
-/** What a patch may refer to, given the current snapshot. */
-export function patchContext(snap: Snapshot): PatchContext {
-  const idx = snap.index;
-  return {
-    hasPerson: (id) => idx.pos.has(id),
-    hasSource: (n) => snap.sourceByN.has(n),
-    isDescendant: (ancestorId, id) => {
-      const a = idx.pos.get(ancestorId);
-      const d = idx.pos.get(id);
-      if (a === undefined || d === undefined) return false;
-      const seen = new Set<number>([a]);
-      const queue = [a];
-      while (queue.length) {
-        for (const c of idx.children[queue.pop()!]) {
-          if (c === d) return true;
-          if (!seen.has(c)) {
-            seen.add(c);
-            queue.push(c);
-          }
-        }
-      }
-      return false;
-    },
-  };
-}
-
 /** What the author (not an admin) may see of a suggestion. */
 export function ownerView(s: Suggestion): Omit<Suggestion, 'patch' | 'decidedBy'> {
-  const { patch: _patch, decidedBy: _decidedBy, ...rest } = s;
+  const { patch: _patch, decidedBy: _decidedBy, candidates: _candidates, ...rest } = s;
   return rest;
 }
 
@@ -414,7 +426,7 @@ export interface SuggestionService {
    * Throws SuggestionError: 400 invalid_suggestion / anchor_required, 404 unknown_person,
    * 403 branch_closed, 429 too_many_pending.
    */
-  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagChange }): Promise<Suggestion>;
+  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest }): Promise<Suggestion>;
   /**
    * The sender takes back a suggestion that is still waiting: it is closed as `rejected` with the note
    * "Withdrawn by its sender", and nothing of it joins the record. To revise one, withdraw it and send it again.
@@ -422,7 +434,9 @@ export interface SuggestionService {
    */
   withdraw(user: SessionUser, id: string): Promise<Omit<Suggestion, 'patch' | 'decidedBy'>>;
   /** Pending picture tags: the caller's own, or everyone's (for an administrator). */
-  pendingTags(mediaId: string, authorId: string | null): Promise<{ id: string; by: string; tag: TagChange; created: string }[]>;
+  pendingTags(mediaId: string, authorId: string | null): Promise<{ id: string; by: string; tag: TagRequest; created: string }[]>;
+  /** One member's picture tags on one picture that an administrator turned down (not those they withdrew), newest first, with the reason. */
+  declinedTags(mediaId: string, authorId: string): Promise<{ id: string; tag: TagRequest; created: string; decidedAt: string; note: string }[]>;
   /** The caller's own suggestions, newest first, without admin-only fields. */
   listMine(user: SessionUser): Promise<Omit<Suggestion, 'patch' | 'decidedBy'>[]>;
   /** Admin only (the caller checks): suggestions by status, newest first. */
@@ -432,8 +446,9 @@ export interface SuggestionService {
   get(id: string): Promise<Suggestion | null>;
   /**
    * Admin only (the caller checks): records a decision; an approval with a patch changes the record,
-   * in the same transaction. Throws SuggestionError: 400 invalid_decision / invalid_patch,
-   * 404 not_found, 409 already_decided / conflict.
+   * in the same transaction. Throws SuggestionError: 400 invalid_decision / invalid_patch /
+   * reason_required (a picture tag turned down without a reason) / invalid_person, 404 not_found,
+   * 409 already_decided / conflict / namesake_exists.
    */
   decide(admin: SessionUser, id: string, body: unknown): Promise<Suggestion>;
   /**
@@ -467,6 +482,16 @@ export interface SuggestionServiceDeps {
    * Without it, the scans of an approved record are left for an administrator to file.
    */
   fileUnderSource?: (admin: SessionUser, n: number, uploadId: string) => Promise<unknown>;
+  /**
+   * Tells a member their picture tag was turned down (core/notices.ts `tagDeclined`). Called after the
+   * decision is stored; it must not throw (a failure is caught here as well) and the decision stands either way.
+   */
+  tagDeclined?: (authorId: string, what: { mediaId: string; reason: string }) => Promise<void>;
+}
+
+/** The person a waiting picture tag proposes to make, when it names someone not in the tree yet. */
+function newPersonOf(tag: unknown): NewPersonProposal | null {
+  return isPlainObject(tag) && !tag.personId && isPlainObject(tag.newPerson) && typeof tag.newPerson.name === 'string' ? (tag.newPerson as unknown as NewPersonProposal) : null;
 }
 
 function newId(nowMs: number): string {
@@ -663,7 +688,15 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
     async listByStatus(status, opts) {
       const limit = Math.min(500, Math.max(1, opts?.limit ?? 200));
       const rows = await db.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE status = $1 ORDER BY created_at DESC, id DESC LIMIT $2', [status, limit]);
-      return withAttachments(rows);
+      const list = await withAttachments(rows);
+      // a waiting picture tag that names someone new comes with the entries already in the record it may be
+      const naming = status === 'pending' ? list.filter((x) => x.kind === 'tag' && newPersonOf(x.proposed?.tag)) : [];
+      if (naming.length) {
+        const snap = await tree.get();
+        const accounts = await linkedPeople(db);
+        for (const x of naming) x.candidates = candidatesFor(snap, newPersonOf(x.proposed?.tag) as NewPersonProposal, accounts).candidates;
+      }
+      return list;
     },
 
     async withdraw(user, id) {
@@ -682,10 +715,21 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const rows = authorId
         ? await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'tag' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 ORDER BY created_at, id LIMIT 200", [authorId])
         : await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'tag' AND status = 'pending' ORDER BY created_at, id LIMIT 500");
-      const out: { id: string; by: string; tag: TagChange; created: string }[] = [];
+      const out: { id: string; by: string; tag: TagRequest; created: string }[] = [];
       for (const r of rows) {
-        const tag = r.proposed?.tag as TagChange | undefined;
+        const tag = r.proposed?.tag as TagRequest | undefined;
         if (tag && tag.mediaId === mediaId) out.push({ id: r.id, by: r.author_id, tag, created: iso(r.created_at) ?? '' });
+      }
+      return out;
+    },
+
+    async declinedTags(mediaId, authorId) {
+      // withdrawn ones are closed by their sender (decided_by is the author): not turned down
+      const rows = await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'tag' AND status = 'rejected' AND hidden_at IS NULL AND author_id = $1 AND (decided_by IS NULL OR decided_by <> $1) ORDER BY decided_at DESC, id DESC LIMIT 200", [authorId]);
+      const out: { id: string; tag: TagRequest; created: string; decidedAt: string; note: string }[] = [];
+      for (const r of rows) {
+        const tag = r.proposed?.tag as TagRequest | undefined;
+        if (tag && tag.mediaId === mediaId) out.push({ id: r.id, tag, created: iso(r.created_at) ?? '', decidedAt: iso(r.decided_at) ?? '', note: r.note ?? '' });
       }
       return out;
     },
@@ -753,7 +797,31 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const type = isPlainObject(raw) && typeof raw.type === 'string' ? raw.type : '';
         fact = checkedFact(raw, await tree.get(), await organizationIndex(db), given ?? ((PROPOSABLE_FACTS as readonly string[]).includes(type) && FACTS[type as FactType].key.length === 1 ? newFactId(FACTS[type as FactType], now()) : undefined));
       } else if (input.fact !== undefined) throw new SuggestionError(400, 'invalid_decision', 'Only a proposed record can be approved with a record.');
-      const tag = input.decision === 'approve' && item.kind === 'tag' ? ((item.proposed?.tag as TagChange | undefined) ?? null) : null;
+      // a picture tag: turning it down takes a reason; approving one that names someone new makes them, or links someone else
+      const asked = item.kind === 'tag' ? ((item.proposed?.tag as TagRequest | undefined) ?? null) : null;
+      if (item.kind === 'tag' && input.decision === 'reject' && (!input.note || input.note.length < TAG_REASON_MIN || input.note.length > TAG_REASON_MAX)) {
+        throw new SuggestionError(400, 'reason_required', `Say in a few words why it is turned down (${TAG_REASON_MIN} to ${TAG_REASON_MAX} characters, in note). The member is told.`);
+      }
+      const naming = asked && !asked.personId ? (asked.newPerson ?? null) : null;
+      if ((input.existingPersonId !== undefined || input.person !== undefined) && !(input.decision === 'approve' && naming)) {
+        throw new SuggestionError(400, 'invalid_decision', 'Only a picture tag that names someone not in the tree yet can be approved with existingPersonId or person.');
+      }
+      const tag = input.decision === 'approve' && asked ? asked : null;
+      let tagSnap: Snapshot | null = null;
+      if (tag) {
+        tagSnap = await tree.get();
+        if (input.existingPersonId !== undefined) {
+          if (!tagSnap.index.pos.has(input.existingPersonId)) throw new SuggestionError(400, 'invalid_person', 'Choose someone who is in the record.');
+          if (input.existingPersonId === tag.replacesId) throw new SuggestionError(400, 'invalid_person', 'That is the person the box names now. Choose someone else, or turn the request down.');
+        } else if (naming && input.allowDuplicate !== true) {
+          try {
+            await refuseNamesake(db, tagSnap, input.person ?? naming);
+          } catch (e) {
+            if (e instanceof TagError) throw new SuggestionError(e.status, e.code, e.message.replace('Tag that person instead', 'Link that person ({existingPersonId})'), e.extra);
+            throw e;
+          }
+        }
+      }
 
       const nowMs = now();
       const decidedAt = new Date(nowMs).toISOString();
@@ -768,6 +836,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           // One admin wins: only a suggestion that is still pending can be decided.
           const locked = await q.execute("UPDATE fh.suggestion SET status = $2, decided_at = $3, decided_by = $4, note = $5, patch = $6, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, status, decidedAt, admin.sub, input.note ?? null, patch ?? null]);
           if (!locked) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
+          // a turned-down picture tag: who, when and why go to the audit trail (the change log), with the decision
+          if (asked && status === 'rejected') await writeAudit(q, nowMs, admin, { action: 'tag-request-declined', kind: 'suggestion', target: id, reason: input.note ?? '', detail: { op: asked.op, newPerson: !!naming } });
           if (draft || tag || journey || fact) {
             const plan = new Plan();
             // The sources sent with a journey or a record become sources of the record and are cited by
@@ -809,7 +879,18 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               // the suggestion keeps the chapter as it was published, under the address it got
               await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), story: { ...draft, slug } }]);
             }
-            if (tag) await planTag(q, plan, tag, { accountId: item.author_id, suggestionId: id });
+            if (tag && tagSnap) {
+              const made = await planTagRequest(q, plan, tagSnap, tag, {
+                accountId: item.author_id,
+                suggestionId: id,
+                // who proposed the person is kept with every record the approval writes
+                personReason: `Named in a picture by ${item.author_name || 'a member'} (account ${item.author_id}); tag request ${id}`,
+                ...(input.existingPersonId !== undefined ? { personId: input.existingPersonId } : {}),
+                ...(input.person !== undefined ? { newPerson: input.person } : {}),
+              });
+              // the suggestion keeps who the tag went to: the person made, or the one linked instead
+              if (naming) await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), outcome: { personId: made.personId, created: made.created, ...(made.attached !== undefined ? { attached: made.attached } : {}) } }]);
+            }
             await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
           }
           if (!changes) return;
@@ -827,7 +908,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         });
       } catch (e) {
         if (e instanceof PatchError) throw new SuggestionError(409, 'conflict', `${e.message} Reload and look at the suggestion again.`);
-        if (e instanceof TagError) throw new SuggestionError(409, 'conflict', `${e.message} The tag cannot be applied as it was asked for; reject it, or tag the picture yourself.`);
+        if (e instanceof TagError) throw new SuggestionError(409, 'conflict', `${e.message} The tag cannot be applied as it was asked for; turn it down, or tag the picture yourself.`);
         // a foreign key or unique violation: the record moved between the check and the write
         if (sqlState(e) === '23514') throw new SuggestionError(409, 'conflict', 'A value of the record is not one the record takes. Edit it, or reject it.');
         if (sqlState(e) === '23503' || sqlState(e) === '23505') throw new SuggestionError(409, 'conflict', 'The record changed while this was being approved. Reload and try again.');
@@ -852,6 +933,14 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
             }
           }
           if (filed) tree.invalidate();
+        }
+      }
+      // the member is told, by email, that their picture tag was turned down and why (never for an approval)
+      if (asked && status === 'rejected' && deps.tagDeclined) {
+        try {
+          await deps.tagDeclined(item.author_id, { mediaId: asked.mediaId, reason: input.note ?? '' });
+        } catch (e) {
+          deps.log?.('tag_declined_notice_failed', { id, reason: e instanceof Error ? e.name : 'unknown' });
         }
       }
       deps.log?.('suggestion_decided', { id, status, patch: !!patch, story: !!draft, tag: !!tag, journey: !!journey, ...(filed ? { filed, source: scanSource } : {}) });

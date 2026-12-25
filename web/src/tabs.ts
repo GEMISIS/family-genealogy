@@ -18,6 +18,7 @@
    tabs may share one panel (Suggest a change: one form, a kind of suggestion per tab): it is then never hidden,
    and is labelled by whichever of its tabs is chosen. */
 import { u } from './core.ts';
+import { nav } from './nav.ts';
 
 /** One tab: its address word, its label (plain text), the id of its panel and of what Enter takes the focus to. */
 export interface TabDef {
@@ -106,7 +107,8 @@ export function tabsWire(d: TabsDef, first: string, plain: boolean): Tabs {
         if (x.panel === def.panel) { p.hidden = false; p.setAttribute('aria-labelledby', d.key + '-t-' + t); } else p.hidden = true;
       });
       now = t; last[d.key] = t;
-      if (how !== 'none' && location.hash !== d.hash(t)) { if (how === 'push') history.pushState(null, '', d.hash(t)); else history.replaceState(history.state, '', d.hash(t)); }
+      const r = d.hash(t).replace(/^#/, '');
+      if (how !== 'none' && nav.route() !== r) nav.set(r, { push: how === 'push' });
       inView(at(t)); edges(list);
       if (d.shown) d.shown(t, how);
       if (into) { const h = u.$(def.focus); if (h) h.focus(); }

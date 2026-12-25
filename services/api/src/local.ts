@@ -13,8 +13,10 @@
  *  - attachments are "uploaded" to a folder under the system temp directory: the presigned PUT of
  *    production becomes `PUT /local-upload/uploads/quarantine/<id>.<ext>`, which checks the type and
  *    the exact size the way the signed S3 link does, and downloads come back as attachments;
- *  - everything else is served from `web/` if it exists (extension-less paths fall back to
- *    `index.html`, like the CloudFront function does), otherwise a one-line placeholder.
+ *  - everything else is served from `web/` if it exists, otherwise a one-line placeholder. As the CloudFront
+ *    function does, a path with no file extension outside the reserved folders (the app's clean addresses,
+ *    /people/abel-rowan-1915) gets the app shell, with its own files by absolute address as the deployment
+ *    writes them (infra/lib/site.ts absoluteAssets), so a page at any depth loads.
  *
  * Sign-in has its second factor here too: codes that would be emailed are printed on the console,
  * and authenticator codes are checked for real (memory/auth.ts).
@@ -233,6 +235,12 @@ async function serveUpload(req: IncomingMessage, res: ServerResponse, store: Fil
   });
 }
 
+/* first path segments that are never the app's pages (as infra/lib/site.ts RESERVED_PATH_PREFIXES) */
+const RESERVED_FOLDERS = ['api', 'oauth', 'mcp', '.well-known', 'dist', 'css', 'img', 'js', 'geo', 'data', 'p', 'invite'];
+/* the shell's own files by absolute address (as infra/lib/site.ts absoluteAssets does at deploy) */
+function absoluteAssets(html: string): string {
+  return html.replace(/(<(?:link|script|img)\b[^>]*?\s(?:href|src)=")(?![a-z][a-z0-9+.-]*:|\/|#)([^"]+")/gi, (_m, a: string, b: string) => `${a}/${b}`);
+}
 async function serveStatic(urlPath: string, res: ServerResponse): Promise<void> {
   if (!existsSync(join(webDir, 'index.html'))) {
     return send(res, 200, 'text/html; charset=utf-8', '<!doctype html><title>Family history</title><p>The web app (web/) is not here yet; the API is at /api.</p>');
@@ -256,7 +264,11 @@ async function serveStatic(urlPath: string, res: ServerResponse): Promise<void> 
   }
   let file = resolve(webDir, '.' + (path.startsWith('/') ? path : '/' + path));
   if (file !== webDir && !file.startsWith(webDir + sep)) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');
-  if (!extname(file)) file = join(webDir, 'index.html'); // single-page app fallback
+  // the app's clean addresses: the shell (not under an asset folder, no file extension); the shell itself and the
+  // invite page (production serves the same shell there, with its own preview card) the same way
+  if ((!extname(file) && !RESERVED_FOLDERS.includes(parts[0] ?? '')) || path === '/index.html' || path === '/invite') {
+    return send(res, 200, TYPES['.html'], absoluteAssets(await readFile(join(webDir, 'index.html'), 'utf8')));
+  }
   if (!(await isFile(file))) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');
   return send(res, 200, TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream', await readFile(file));
 }

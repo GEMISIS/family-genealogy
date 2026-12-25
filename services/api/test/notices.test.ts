@@ -38,8 +38,8 @@ describe('password reset (the forgot-password flow)', () => {
     expect(subjects(t)).toEqual(['Your password was reset · Test family']);
     const [mail] = t.outbox;
     expect(mail.text).toContain('If this was you, there is nothing to do.');
-    expect(mail.text).toContain(`${ORIGIN}/#forgot`);
-    expect(mail.text).toContain(`${ORIGIN}/#login`);
+    expect(mail.text).toContain(`${ORIGIN}/forgot-password`);
+    expect(mail.text).toContain(`${ORIGIN}/login`);
     expect(mail.text).toContain('1 June 2026 at 12:00 UTC');
     // never the password or the code
     for (const body of [mail.html, mail.text]) {
@@ -95,7 +95,7 @@ describe('the second step of signing in', () => {
     expect((await admin.post(`/api/admin/users/${user.sub}/mfa-reset`)).status).toBe(200);
     expect(subjects(t)).toEqual(['Your second sign-in step was reset · Test family']);
     expect(t.outbox[0].text).toContain('you will be asked to set it up again');
-    expect(t.outbox[0].text).toContain(`${ORIGIN}/#forgot`);
+    expect(t.outbox[0].text).toContain(`${ORIGIN}/forgot-password`);
     // no name of the administrator
     expect(t.outbox[0].text).not.toMatch(/Ada|Admin\b/);
   });
@@ -131,8 +131,8 @@ describe('an account disabled, enabled again or removed by an administrator', ()
     expect((await admin.post('/api/admin/unhide', { kind: 'account', id: user.sub })).status).toBe(200);
     expect(subjects(t)).toEqual(['Your account was disabled · Test family', 'Your account was enabled again · Test family']);
     // the disabled notice has no sign-in button: the account cannot sign in
-    expect(t.outbox[0].html).not.toContain(`${ORIGIN}/#login`);
-    expect(t.outbox[1].html).toContain(`href="${ORIGIN}/#login"`);
+    expect(t.outbox[0].html).not.toContain(`${ORIGIN}/login`);
+    expect(t.outbox[1].html).toContain(`href="${ORIGIN}/login"`);
   });
 
   it('removed: one notice to the address it had; none when the removal is refused', async () => {
@@ -217,7 +217,7 @@ describe('what a notice looks like', () => {
       expect(text).toContain('25 December 2026 at 14:05 UTC');
       expect(html).toMatch(/nothing to do/);
       expect(subject).not.toMatch(/[\r\n]/);
-      for (const href of html.match(/href="[^"]*"/g) ?? []) expect(href).toMatch(/^href="https:\/\/family\.test\/#(login|forgot)"$/);
+      for (const href of html.match(/href="[^"]*"/g) ?? []) expect(href).toMatch(/^href="https:\/\/family\.test\/(login|forgot-password)"$/);
       expect((html.match(/Go to the sign-in page/g) ?? []).length).toBeLessThanOrEqual(1);
     }
   });

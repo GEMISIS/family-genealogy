@@ -13,6 +13,7 @@
    The calls and their shapes are in admin-record-api.ts. */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
+import { nav } from './nav.ts';
 import { store } from './store.ts';
 import type { FormError, Picker } from './ui.ts';
 import type { Media, Person, PersonLine, StoreError, Suggestion } from './types.ts';
@@ -48,7 +49,7 @@ function head(cur: string): string {
 
 /* a message for the page a write leads to (the new person's page, the list after a removal): shown once */
 let carried: { hash: string; html: string } | null = null;
-function carry(hash: string, html: string): void { carried = { hash, html }; location.hash = hash; }
+function carry(hash: string, html: string): void { carried = { hash, html }; nav.go(hash.replace(/^#/, '')); }
 function carriedFor(hash: string): string { const c = carried; carried = null; return c && c.hash === hash ? '<p class="flash" role="status">' + c.html + '</p>' : ''; }
 
 /* ---------- words ---------- */

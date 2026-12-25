@@ -182,6 +182,7 @@ export const photosApi = {
   view: (mediaId: string): Promise<PhotoView> => api<unknown>('GET', path(mediaId)).then(viewOf),
   /** An administrator approves or turns down a tag that waits, through the ordinary review queue
       (`POST /api/admin/suggestions/{id}/decision`; `409 conflict` when it can no longer be applied as asked). */
-  decide: (suggestionId: string, decision: 'approve' | 'reject'): Promise<void> =>
-    api<unknown>('POST', '/api/admin/suggestions/' + enc(suggestionId) + '/decision', { decision }).then(() => undefined),
+  decide: (suggestionId: string, decision: 'approve' | 'reject', note?: string): Promise<void> =>
+    /* turning a request down takes the reason (`note`, 3 to 300 characters): the person who sent it is told */
+    api<unknown>('POST', '/api/admin/suggestions/' + enc(suggestionId) + '/decision', note ? { decision, note } : { decision }).then(() => undefined),
 };

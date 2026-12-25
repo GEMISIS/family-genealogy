@@ -41,6 +41,7 @@
 import './ui.ts';
 import './start.ts';
 import { A, FH, addRoute, st, u, v } from './core.ts';
+import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { timesApi } from './times-api.ts';
 import { knownYears } from './year.ts';
@@ -55,6 +56,7 @@ import type { PlaceNames, ThenNames } from './places.ts';
 import { bySide, isLead, keepLeads, serviceExtras, serviceRow, serviceYears, warYears, yearIn } from './service.ts';
 import type { Follower, FollowPlace, FollowView, Globe, GlobeArc, GlobeHome, GlobeMarker, GlobeSite, GlobeTarget, GlobeTint, LonLat } from './globe.ts';
 import type { LightPerson, ServiceEntry, ServiceView, Source, War } from './types.ts';
+import { timeline } from './timeline.ts';
 
 /** What the page is set to; kept between visits. */
 export interface TimesState {
@@ -339,7 +341,7 @@ v.times = function (seq) {
     '<div class="page-h"><h1>Places and times</h1><p>Where ' + esc(whose) + ' family was, year by year, and what was happening around them. Each person is shown where a dated home or a census return places them by that year; with neither, where they were born.</p></div></div>' +
     '<section class="tm-card' + (FH.geo ? '' : ' no-globe') + '" id="tm-card" aria-label="The family, year by year"' + (FH.geo ? '' : ' hidden') + '>' +
     '<div class="tm-globe"><div class="globe-stage tm-stage" id="tm-stage" tabindex="0" role="group" aria-label="Globe" aria-describedby="tm-keys">' +
-    '<canvas id="tm-canvas" role="img" aria-label="A globe showing where the family was, year by year. The same places are listed beside it."></canvas><div class="globe-tip" id="tm-tip" hidden></div><p class="globe-wait note" id="tm-wait">Drawing the globe…</p>' +
+    '<canvas id="tm-canvas" role="img" aria-label="A globe showing where the family was, year by year. The same places are listed beside it."></canvas><div class="globe-tip" id="tm-tip" hidden></div><div class="globe-wait" id="tm-wait">' + u.waitHtml('Drawing the globe…') + '</div>' +
     '<div class="globe-tools"><button type="button" id="tm-zin" aria-label="Zoom in" title="Zoom in">' + ICON.zin + '</button><button type="button" id="tm-zout" aria-label="Zoom out" title="Zoom out">' + ICON.zout + '</button>' +
     '<button type="button" id="tm-home" aria-label="Centre the globe on the family" title="Centre on the family">' + ICON.home + '</button></div></div>' +
     '<div class="tm-legend" id="tm-legend" hidden><label class="ck tm-homes-ck" for="tm-homes"><input type="checkbox" id="tm-homes"' + (f.homes === false ? '' : ' checked') + '> Show every place the family has lived</label>' +
@@ -361,9 +363,9 @@ v.times = function (seq) {
     '<button type="button" class="btn quiet small tm-zoom" id="tm-zoom" aria-pressed="false" hidden></button></div></div>' +
     '<aside class="tm-panel" id="tm-panel" aria-label="That year">' +
     '<button type="button" class="tm-grip" id="tm-grip" aria-expanded="false" aria-controls="tm-panel-b"><i aria-hidden="true"></i><span id="tm-grip-t">Who was where</span><b aria-hidden="true"></b></button>' +
-    '<div class="tm-panel-b" id="tm-panel-b" tabindex="-1"><p class="loading" role="status">Finding everyone…</p></div></aside></section>' +
+    '<div class="tm-panel-b" id="tm-panel-b" tabindex="-1"></div></aside></section>' +
     '<p class="sr" role="status" id="tm-status"></p>' +
-    '<div id="tm-list"><p class="loading" role="status">Finding everyone…</p></div></div>');
+    '<div id="tm-list"></div></div>');
   const root = u.main.firstElementChild;
   if (!(root instanceof HTMLElement)) throw new TypeError('the Places and times page is not on the page');
   A.bindStartSwitcher(root);
@@ -478,8 +480,8 @@ v.times = function (seq) {
   function pause(): void { if (!playing) return; stop(); setPlay(false); update(true); }
   function onHidden(): void { if (document.hidden) pause(); }
   document.addEventListener('visibilitychange', onHidden);
-  function onHash(): void { if (location.hash !== '#times' && leave) leave(); }
-  window.addEventListener('hashchange', onHash);
+  function onHash(): void { if (nav.route() !== 'times' && leave) leave(); }
+  const offHash = nav.onChange(onHash);
   function onSize(): void { fitSheet(); bands(); }
   window.addEventListener('resize', onSize);
   let fitRaf = 0;
@@ -487,7 +489,7 @@ v.times = function (seq) {
   window.addEventListener('scroll', onScroll, { passive: true });
   leave = () => {
     dead = true; stop(); clearTimeout(drawTimer); clearTimeout(sayTimer); clearTimeout(restTimer); clearTimeout(scrubTimer);
-    document.removeEventListener('visibilitychange', onHidden); window.removeEventListener('hashchange', onHash);
+    document.removeEventListener('visibilitychange', onHidden); offHash();
     window.removeEventListener('resize', onSize); window.removeEventListener('scroll', onScroll); cancelAnimationFrame(fitRaf);
     if (G) { G.destroy(); G = null; A.globe = null; }
     leave = null;
@@ -556,7 +558,7 @@ v.times = function (seq) {
     for (let i = 0; i < bars.length; i++) { const d = vlo + i * 10; bars[i].setAttribute('class', d <= y && y < d + 10 ? 'on' : ''); }
     within(axis, '[data-war]').forEach((b) => { b.setAttribute('aria-pressed', String(b.dataset.war === f.war)); b.classList.toggle('now', inWar(b.dataset.war || '', y)); });
     bandCaption();
-    within(list, '.tm-era').forEach((s) => { s.classList.toggle('now', +(s.dataset.from || 0) <= y && y <= +(s.dataset.to || 0)); });
+    tl.year(y);
   }
   function scale(): Scales { if (!sc) sc = tally().scales; return sc; }
   function marks(m: Moment): GlobeMarker[] { return m.spots.map((s) => ({ key: s.key, cc: s.cc, rg: s.rg, at: s.at, n: s.n, guess: s.guess, name: s.name, then: s.then.replace(/\s*\([^)]*\)/g, '') })); }
@@ -643,7 +645,7 @@ v.times = function (seq) {
     if (namedState !== 'ok') {
       /* only the nameless series so far (or the names could not be read): how many, no more */
       const n = moves.reduce((t, mv) => t + (touches(y, mv.from, mv.to) ? mv.journeys : 0), 0);
-      return n ? head + '<p class="note">' + plural(n, 'journey', 'journeys') + ' on record. ' + (namedState === 'failed' ? 'Who travelled could not be read just now.' : 'Finding who travelled…') + ' <a href="#journeys">All journeys</a></p></section>' : '';
+      return n ? head + '<p class="note">' + plural(n, 'journey', 'journeys') + ' on record. ' + (namedState === 'failed' ? 'Who travelled could not be read just now. ' : '') + '<a href="#journeys">All journeys</a></p>' + (namedState === 'failed' ? '' : u.waitHtml('Finding who travelled…', 'note')) + '</section>' : '';
     }
     const list = onTheMove(y), show = phone() ? 4 : 5;
     if (!list.length) return quiet ? '<section aria-label="Journeys">' + quiet + '</section>' : '';
@@ -1241,37 +1243,25 @@ v.times = function (seq) {
     return out;
   }
   function eraTitle(e: Era): string { return e.title || (e.from % 100 === 0 && e.to === e.from + 99 ? 'The ' + e.from + 's' : span(e.from, e.to, NOW)); }
+  /* The timeline under the globe (timeline.ts): the eras as tabs, the landmarks of history and the family's own
+     years in each, and every place the family has lived beside it. It follows the year and moves it. */
+  const tl = timeline(list, {
+    year,
+    setYear: (y) => { pause(); setYear(y, true); },
+    show: (o) => {
+      pause();
+      if (o.war && hasGlobe && warOf(o.war)) pickWar(o.war);
+      else {
+        f.war = null; f.place = null; setYear(o.year, true);
+        const at = o.cc && G ? G.locate(o.cc, o.rg || '') : null;
+        if (G && at) { G.unpin(); G.lookAt(at, 500); } else centre();
+      }
+      card.scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' });
+    },
+    leads: (on) => { showLeads(on); },
+  });
   function eraList(): void {
-    /* the journeys that set out in each era (by name, once the named list has arrived) */
-    const setOut = (e: Era): JourneyBrief[] => named.filter((j) => { const y = journeyYear(j); return y !== null && y >= e.from && y <= e.to; });
-    const ws = wars(), loose = ws.filter((w) => !dated(w)), shownEras = eras.map((e, i) => ({ e, i, g: eraSpots(e), mv: setOut(e) })).filter((x) => x.g.alive || x.e.wars.length || x.mv.length);
-    const none = !shownEras.length && !loose.length;
-    let leads = 0;
-    if (S) S.entries.forEach((e) => { if (isLead(e)) leads++; });
-    list.innerHTML = '<div id="tm-lived">' + livedHtml() + '</div><div class="section-h tm-list-h"><h2>' + (hasGlobe ? 'The same, era by era' : 'Era by era') + '</h2>' + (hasGlobe ? '' : '<span class="note">The globe is not available here, so this list is the whole page.</span>') + '</div>' +
-      (none ? '<p class="note">' + (lives.length ? 'Nothing to list yet.' : 'Nobody in this family’s record has a birth year yet, so there is nothing to put in time.') + '</p>' : '') +
-      (!hasGlobe && ws.some(isWar) ? '<div class="tm-jump" role="group" aria-label="Go to a war">' + ws.filter(isWar).map((w) => '<button type="button" class="btn quiet small" data-war="' + esc(w.id) + '">' + esc(w.label) + ' <b>' + entriesOf(w).length + '</b></button>').join('') + '</div>' : '') +
-      shownEras.map(({ e, i, g, mv }) => {
-        const max = g.spots.reduce((a, s) => Math.max(a, s.n), 1), evs = touching(e.from, e.to, g.spots), title = eraTitle(e), years = span(e.from, e.to, NOW);
-        return '<section class="tm-era" id="tm-era-' + e.from + '" data-from="' + e.from + '" data-to="' + e.to + '" aria-labelledby="tm-era-h-' + e.from + '"><header class="tm-era-h"><h3 id="tm-era-h-' + e.from + '">' + esc(title) + '</h3>' + (title !== years ? '<p class="tm-era-y">' + esc(years) + '</p>' : '') +
-          (hasGlobe ? '<button type="button" class="btn quiet small" data-goyear="' + e.from + '">Show ' + e.from + ' on the globe</button>' : '') + '</header><div class="tm-era-b">' +
-          (g.alive ? '<div class="tm-era-c"><h4 class="h3">Where they were</h4><p class="note">' + plural(g.alive, 'person', 'people') + ' alive in these years, each where a dated home or a census placed them as the years began (or at their birth), else where they were born.</p><ul class="tm-spots">' + g.spots.map((s) => spotLine(s, max, String(i), false)).join('') + '</ul>' +
-            (g.unplaced ? '<p class="note">' + plural(g.unplaced, 'more person has', 'more people have') + ' no place the map knows.</p>' : '') + '</div>' : '') +
-          (mv.length ? '<div class="tm-era-c"><h4 class="h3">On the move <span class="tm-h3-n">' + plural(mv.length, 'journey', 'journeys') + '</span></h4><ul class="tm-moves">' + mv.slice(0, 5).map(moveItem).join('') + '</ul>' +
-            (mv.length > 5 ? '<details class="tm-more"><summary>' + plural(mv.length - 5, 'more journey', 'more journeys') + '</summary><ul class="tm-moves">' + mv.slice(5).map(moveItem).join('') + '</ul></details>' : '') + '</div>' : '') +
-          (evs.length ? '<div class="tm-era-c"><h4 class="h3">What was happening</h4>' + eventList(evs, 3) + '</div>' : '') +
-          (e.wars.some(isWar) ? '<div class="tm-era-c tm-era-w"><h4 class="h3">In uniform</h4>' + e.wars.filter(isWar).map((w) => warBlock(w, { id: 'tm-war-' + w.id, level: 5, named: e.wars.length === 1 && title === w.label })).join('') + '</div>' : '') +
-          (e.wars.some((w) => !isWar(w)) ? '<div class="tm-era-c tm-era-w"><h4 class="h3">Other service</h4>' + e.wars.filter((w) => !isWar(w)).map((w) => warBlock(w, { id: 'tm-war-' + w.id, level: 5 })).join('') + '</div>' : '') + '</div></section>';
-      }).join('') +
-      (loose.length ? '<section class="tm-era" aria-labelledby="tm-era-h-loose"><header class="tm-era-h"><h3 id="tm-era-h-loose">Service with no dates yet</h3></header><div class="tm-era-b"><div class="tm-era-c tm-era-w">' + loose.map((w) => warBlock(w, { id: 'tm-war-' + w.id, level: 4 })).join('') + '</div></div></section>' : '') +
-      (S ? '<section class="tm-svc-all" aria-label="About the service records"><p class="note">' + plural(S.entries.length, 'service record', 'service records') + ' for ' + plural(S.people, 'person', 'people') + ' in all. Each carries a grade: how sure it is that the man in the military record is the man in this family.' +
-        (S.checked ? ' A further ' + plural(S.checked, 'man', 'men') + ' of military age ' + (S.checked === 1 ? 'was' : 'were') + ' looked for and no service was found.' : '') + '</p>' +
-        (leads ? '<p><label class="ck" for="tm-leads"><input type="checkbox" id="tm-leads"' + (st.showLeads ? ' checked' : '') + '> Show unproven leads (' + leads + ')</label></p>' : '') + serviceExtras(S) + '</section>' : svcError ? '<p class="field-err">The service records could not be opened: ' + esc(svcError) + '</p>' : '') +
-      (undated ? '<p class="note tm-foot">' + plural(undated, 'person in this family has', 'people in this family have') + ' no birth year on record and cannot be placed in time' +
-        (nowOnly.length ? '; the ' + nowOnly.length + ' of them marked living are counted in ' + NOW + ' only' : '') + '.</p>' : '') +
-      (namedState === 'ok' && named.length ? '<p class="note tm-foot tm-nodate"><a href="#journeys">All ' + named.length + ' journeys</a>' + (noDate ? ' · <a href="#journeys">' + plural(noDate, 'journey', 'journeys') + ' with no date</a>, which are not on the time axis' : '') + '</p>' : '');
-    const box = $('tm-leads', HTMLInputElement);
-    if (box) box.addEventListener('change', () => { showLeads(box.checked); const again = $('tm-leads'); if (again) again.focus({ preventScroll: true }); });
+    tl.draw({ lo, hi, now: NOW, lives, presentOnly: nowOnly, undated, history: H, service: S, svcError, journeys: namedState === 'ok' ? named : null, noDate, names, hasGlobe, leads: !!st.showLeads, lived: livedHtml() });
   }
   /* unproven leads shown or not (the viewer's choice, kept): the wars are drawn again where they stand */
   function showLeads(on: boolean): void { keepLeads(on); eraList(); if (cur) { head(cur); words(cur); } }
@@ -1292,13 +1282,16 @@ v.times = function (seq) {
     arrived = true; st.tmGo = null;
     pickWar(first.id);
   }
+  /* the list and the side panel wait (the rest of the page is drawn already); both are cleared before they are drawn, or on failure */
+  const waits = [u.wait(list, 'Finding everyone…', { shape: 'rows', count: 8 }), u.wait(body, 'Finding everyone…', { shape: 'rows', count: 4 })];
+  const unwait = (): Promise<void> => Promise.all(waits.map((w) => w())).then(() => undefined);
   Promise.all([
     store.service().then(null, (e: unknown) => { svcError = message(e) || 'Something went wrong.'; return null; }),
     timesApi.history().then(null, (): HistoricalEvent[] => []),
     timesApi.residences().then(null, (): Residences => { homesFailed = true; return {}; }),
     placeNames(),
     timesApi.conflicts().then(null, (): Conflict[] => []),
-  ]).then((r) => {
+  ]).then((r) => unwait().then(() => r), (e: unknown) => unwait().then(() => { throw e; })).then((r) => {
     if (!alive()) return;
     S = r[0]; H = r[1].map((e) => ({ ...e })); homes = r[2]; names = r[3]; CF = r[4];
     /* The read-only build's timeline does not say which of its events a war of the service records is: the
@@ -1336,7 +1329,7 @@ v.times = function (seq) {
     eraList();
     update(true);
     arrive();
-  }, (e: unknown) => { if (alive()) list.innerHTML = '<p class="field-err">This page could not be put together: ' + esc(message(e) || 'something went wrong') + '</p>'; });
+  }, (e: unknown) => { if (alive()) { list.innerHTML = '<p class="field-err">This page could not be put together: ' + esc(message(e) || 'something went wrong') + '</p>'; body.innerHTML = '<p class="note">Nothing to show for this year.</p>'; } });
 
   /* The journeys do not hold the page up. The nameless series by decade first (small: Play can start from it), then
      the named list, which takes over: it knows the stops, the years a journey lasted and who travelled, so it can be
@@ -1384,5 +1377,5 @@ v.times = function (seq) {
 
 addRoute({ match: 'times', view: (n) => { v.times(n); }, nav: 'times', static: true });
 /* the old addresses: Places (which had no deeper links than itself), and In uniform, which lands on the wars */
-addRoute({ match: 'places', view: () => { location.replace('#times'); }, nav: 'times', static: true });
-addRoute({ match: 'service', view: () => { st.tmGo = 'wars'; location.replace('#times'); }, nav: 'times', static: true });
+addRoute({ match: 'places', view: () => { nav.go('times', { replace: true }); }, nav: 'times', static: true });
+addRoute({ match: 'service', view: () => { st.tmGo = 'wars'; nav.go('times', { replace: true }); }, nav: 'times', static: true });

@@ -6,6 +6,7 @@ import './ui.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
+import { nav, slugSearch } from './nav.ts';
 import { extrasOf } from './life-api.ts';
 import { yearIn } from './year.ts';
 import { leadsSaid } from './start.ts';
@@ -77,6 +78,8 @@ v.indexLoaded = (people) => {
   let roots = people.filter((p) => p.gen === 0).map((p) => p.id);
   if (!roots.length) roots = people.filter((p) => p.side === 'r').map((p) => p.id);
   st.P = Pm; st.KIDS = KIDS; st.ROOTS = roots;
+  /* the people's addresses (their slugs) follow the index */
+  nav.people(people);
 };
 v.mediaLoaded = (media) => { st.media = media; st.M = {}; media.forEach((m) => { st.M[m.id] = m; }); };
 v.metaLoaded = (meta) => { st.meta = meta || {}; st.GROUP = {}; (st.meta.branches || []).forEach((b) => { st.GROUP[b.id] = b; }); };
@@ -100,7 +103,7 @@ v.findBox = () => {
   q.addEventListener('input', later); q.addEventListener('focus', draw);
   q.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { box.hidden = true; q.blur(); }
-    if (e.key === 'Enter' && hits[cur]) { location.hash = 'p-' + hits[cur].id; box.hidden = true; q.value = ''; q.blur(); }
+    if (e.key === 'Enter' && hits[cur]) { nav.go('p-' + hits[cur].id); box.hidden = true; q.value = ''; q.blur(); }
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hits.length) { e.preventDefault(); cur = (cur + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length; box.querySelectorAll('a').forEach((a, i) => { a.classList.toggle('on', i === cur); }); }
   });
   box.addEventListener('click', (e) => { const a = e.target instanceof Element ? e.target.closest('a') : null; if (a && a.dataset.more) st.pf = Object.assign(st.pf || {}, { q: q.value.trim(), page: 0 }); box.hidden = true; q.value = ''; });
@@ -214,7 +217,7 @@ function main(): HTMLElement { return u.main; }
 type Tree3dModule = typeof import('./tree3d.ts');
 let tree3dLib: Tree3dModule | null = null, homeTree: { stage: HTMLElement; tree: { destroy(): void } } | null = null;
 function dropHomeTree(): void { if (homeTree) { homeTree.tree.destroy(); homeTree = null; } }
-window.addEventListener('hashchange', () => { setTimeout(() => { if (homeTree && !document.contains(homeTree.stage)) dropHomeTree(); }, 0); });
+nav.onChange(() => { setTimeout(() => { if (homeTree && !document.contains(homeTree.stage)) dropHomeTree(); }, 0); });
 /* how many generations the tree draws: five where the stage is phone-narrow, six where there is room for them */
 function homeGens(): number { return Math.min(document.documentElement.clientWidth, window.innerWidth || 9999) < 600 ? 5 : 6; }
 function genWord(g: number): string { return g === 1 ? 'Parents' : g === 2 ? 'Grandparents' : g === 3 ? 'Great-grandparents' : (g - 2) + (g - 2 === 2 ? 'nd' : g - 2 === 3 ? 'rd' : 'th') + ' great-grandparents'; }
@@ -289,7 +292,7 @@ function mountHomeTree(p: LightPerson, own: boolean, seq: number): void {
     const place = (at: { x: number; y: number }): void => { tip.style.left = Math.round(Math.max(90, Math.min(stage.clientWidth - 90, at.x))) + 'px'; tip.style.top = Math.round(at.y) + 'px'; };
     const tree = lib.createTree3d({
       stage, canvas, model, reduced: u.reduced,
-      onPick: (id) => { location.hash = 'p-' + id; },
+      onPick: (id) => { nav.go('p-' + id); },
       onHover: (x, at) => {
         if (!x || !at) { tip.hidden = true; return; }
         tip.innerHTML = x.kind === 'place'
@@ -379,8 +382,20 @@ v.person = (id, seq) => {
   const words = lp ? 'Opening the record for ' + lp.name + '…' : 'Opening the record…';
   /* the names, rival values and other ties come with the answer in api mode (records.ts shows them) */
   u.whileLoading(u.main, words, store.person(id), { shape: 'profile' }).then((r) => { if (A.current(seq)) renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null); },
-    (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'Not in the record' : 'This profile could not be opened', e, e.status === 404 ? null : () => { A.route(); }); });
+    (e: StoreError) => { if (!A.current(seq)) return; if (e.status === 404) notInRecord(id, e); else u.problem('This profile could not be opened', e, () => { A.route(); }); });
 };
+/* nobody has this address: a name corrected since the link was made, say. The words of the address are in a search box. */
+function notInRecord(word: string, e: StoreError): void {
+  u.problem('Not in the record', e, null);
+  const words = slugSearch(word), box = u.main.querySelector('.wrap');
+  if (!box) return;
+  box.insertAdjacentHTML('beforeend', '<form class="form nf-find" id="nf-find" role="search"><div class="field"><label for="nf-q">Look for them by name</label><input id="nf-q" type="search" value="' + esc(words) + '" autocomplete="off"></div><button class="btn" type="submit">Search the people</button></form>');
+  u.el('nf-find').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    st.pf = Object.assign(st.pf || {}, { q: u.el('nf-q', HTMLInputElement).value.trim(), page: 0 });
+    nav.go('people');
+  });
+}
 /* api mode: is this person's branch open for suggestions? (direct line, or a relative consented) */
 v.researchLine = (r) => {
   if (!r) return '';
@@ -474,7 +489,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   /* what the number means: said on a tap, not only under a mouse */
   const ahnBtn = u.$('p-ahn'), ahnNote = u.$('p-ahn-note');
   if (ahnBtn && ahnNote) ahnBtn.addEventListener('click', () => { ahnNote.hidden = !ahnNote.hidden; ahnBtn.setAttribute('aria-expanded', String(!ahnNote.hidden)); });
-  const from = u.$('p-start'); if (from) from.addEventListener('click', () => { A.setStart(p.id); location.hash = 'tree'; });
+  const from = u.$('p-start'); if (from) from.addEventListener('click', () => { A.setStart(p.id); nav.go('tree'); });
   const picBox = u.$('person-pictures'); if (picBox && typeof drawPictures === 'function') drawPictures.call(v, p.id, picBox);
   if (withLinks) {
     v.life(u.el('p-life'), { person: p, cites, seq: shown, fallback: timeline + journeys });

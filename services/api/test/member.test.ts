@@ -573,7 +573,7 @@ describe('picture tags by selection', () => {
     expect(asked.status, JSON.stringify(asked.body)).toBe(202);
     expect(asked.body.applied).toBe(false);
     expect(asked.body.tags.map((x: { person: { id: string } }) => x.person.id)).toEqual(['gus']);
-    expect(asked.body.pending).toEqual([{ id: asked.body.suggestionId, op: 'add', person: { id: 'ned', name: 'Ned Alder', years: '1920 – 1990', sex: 'M' }, region, label: 'N. Alder', order: 1, mine: true, created: asked.body.pending[0].created }]);
+    expect(asked.body.pending).toEqual([{ id: asked.body.suggestionId, op: 'add', person: { id: 'ned', name: 'Ned Alder', years: '1920 – 1990', sex: 'M' }, replaces: null, newPerson: null, region, label: 'N. Alder', order: 1, mine: true, created: asked.body.pending[0].created }]);
     // her own to see, not another member's; an administrator sees it in the picture and in the queue
     expect((await lee.get('/api/media/m-gus')).body.pending).toEqual([]);
     expect((await admin.get('/api/media/m-gus')).body.pending).toMatchObject([{ op: 'add', mine: false, person: { id: 'ned' } }]);
@@ -592,7 +592,7 @@ describe('picture tags by selection', () => {
     const move = await bea.patch('/api/media/m-gus/tags/ned', { order: 2 });
     expect(move.status).toBe(202);
     expect(move.body.pending).toMatchObject([{ op: 'move', order: 2 }]);
-    await admin.post(`/api/admin/suggestions/${move.body.suggestionId}/decision`, { decision: 'reject' });
+    await admin.post(`/api/admin/suggestions/${move.body.suggestionId}/decision`, { decision: 'reject', note: 'The order was right before.' });
     expect((await lee.get('/api/media/m-gus')).body.tags[0]).toMatchObject({ person: { id: 'ned' }, order: 1 });
     const remove = await lee.del('/api/media/m-gus/tags/ned');
     expect(remove.status).toBe(202);

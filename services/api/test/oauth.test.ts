@@ -313,7 +313,7 @@ describe('authorization code flow with PKCE', () => {
     const long = 'A1b2-C3d4_E5f6.'.repeat(260); // 3,900 characters
     const r = await browser.get(authorizeUrl(clientId, s256(verifier), { state: long }));
     expect(r.status).toBe(302);
-    expect(r.headers['location']).toBe('/#login'); // accepted: on to sign-in, not back to the app with an error
+    expect(r.headers['location']).toBe('/login'); // accepted: on to sign-in, not back to the app with an error
     // too long for a cookie: the cookie carries a handle, and the request is kept here
     expect(r.setCookies[0]).toMatch(/^fh_next=k[A-Za-z0-9_-]{20,80}; HttpOnly; Secure; SameSite=Strict; Path=\/api\/auth; Max-Age=600$/);
     const next = await browser.get('/api/auth/next');
@@ -340,7 +340,7 @@ describe('authorization code flow with PKCE', () => {
     const url = authorizeUrl(clientId, s256(verifier), { junk: 'dropped' });
     const r = await browser.get(url);
     expect(r.status).toBe(302);
-    expect(r.headers['location']).toBe('/#login');
+    expect(r.headers['location']).toBe('/login');
     expect(r.setCookies).toHaveLength(1);
     expect(r.setCookies[0]).toMatch(/^fh_next=[A-Za-z0-9_-]+; HttpOnly; Secure; SameSite=Strict; Path=\/api\/auth; Max-Age=600$/);
 
@@ -366,17 +366,17 @@ describe('authorization code flow with PKCE', () => {
     t.auth.seedUser({ email: 'rel@family.test', password: 'Correct-Horse-9', givenName: 'Rel', familyName: 'Ative', mfa: 'totp' });
     const browser = new Client(t.app);
     const url = authorizeUrl(clientId, s256(verifier));
-    expect((await browser.get(url)).headers['location']).toBe('/#login');
+    expect((await browser.get(url)).headers['location']).toBe('/login');
 
     // the password is right, and the authorization endpoint still sees nobody
     const password = await browser.post('/api/auth/login', { email: 'rel@family.test', password: 'Correct-Horse-9' });
     expect(password.body).toEqual({ next: 'code', factor: 'totp', canEmail: false });
     const half = await browser.get(url);
     expect(half.status).toBe(302);
-    expect(half.headers['location']).toBe('/#login');
+    expect(half.headers['location']).toBe('/login');
     // nor does a wrong code change that
     expect((await browser.post('/api/auth/mfa/code', { code: '000000' === t.auth.totpCode('rel@family.test') ? '111111' : '000000' })).status).toBe(400);
-    expect((await browser.get(url)).headers['location']).toBe('/#login');
+    expect((await browser.get(url)).headers['location']).toBe('/login');
 
     // the second factor makes the session the consent page rides on
     expect((await browser.post('/api/auth/mfa/code', { code: t.auth.totpCode('rel@family.test') })).status).toBe(200);
@@ -952,7 +952,7 @@ describe('client ID metadata documents', () => {
     const anon = new Client(t.app);
     const first = await anon.get(authorizeUrl(CLIENT_URL, s256(f.verifier)));
     expect(first.status).toBe(302);
-    expect(first.headers['location']).toBe('/#login');
+    expect(first.headers['location']).toBe('/login');
     expect(calls).toHaveLength(0);
     // …and an unverified redirect URI is never redirected to, even with an error to report
     const broken = await anon.get(authorizeUrl(CLIENT_URL, s256(f.verifier), { code_challenge_method: 'plain', redirect_uri: 'https://evil.example/cb' }));
@@ -1125,7 +1125,7 @@ describe('connected apps', () => {
     const anon = new Client(t.app);
     const r = await anon.get('/oauth/connections');
     expect(r.status).toBe(302);
-    expect(r.headers['location']).toBe('/#login');
+    expect(r.headers['location']).toBe('/login');
     expect((await anon.get('/api/auth/next')).body).toEqual({ next: '/oauth/connections' });
     expect((await browserForm(anon, '/oauth/connections', { csrf: 'x', grant: 'y' })).status).toBe(401);
   });

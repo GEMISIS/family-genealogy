@@ -27,6 +27,7 @@
    born. Nothing is asked for twice in a visit. */
 import { FH } from './core.ts';
 import { api, enc, store } from './store.ts';
+import { nav } from './nav.ts';
 
 /** The kinds the API knows; the page words anything else as "other". */
 export type HistoryKind = 'war' | 'migration' | 'settlement' | 'epidemic' | 'law' | 'disaster' | 'other';
@@ -172,7 +173,7 @@ function battlesOf(list: unknown): Battle[] {
 }
 /* a data file of the static build; null when the build did not write it */
 function file(name: string): Promise<unknown> {
-  return fetch('data/' + name, { credentials: 'same-origin' }).then((r): Promise<unknown> | null => (r.ok ? r.json() : null)).catch(() => null);
+  return fetch(nav.asset('data/' + name), { credentials: 'same-origin' }).then((r): Promise<unknown> | null => (r.ok ? r.json() : null)).catch(() => null);
 }
 
 const STATIC = FH.mode === 'static';

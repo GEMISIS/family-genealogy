@@ -23,6 +23,7 @@ import { JOURNEY_FORMAT_HELP, JOURNEY_KINDS, journeyDetail, listJourneys } from 
 import { ASSOCIATION_KINDS, DISPOSITIONS, ENDED_AS, MILESTONE_KINDS, NAME_KINDS, OUTCOMES, PRESENCE, PROPOSABLE_FACTS } from '../db/facts';
 import { BRANCH_CLOSED_MESSAGE } from '../core/research';
 import type { Snapshot } from '../core/snapshot';
+import { routeToPath } from '../../../../web/src/nav-core.ts';
 import { searchSources } from '../core/snapshot';
 import { SUGGESTION_KINDS, SuggestionError } from '../core/suggestions';
 import type { Relation, TreePerson } from '../core/tree';
@@ -143,8 +144,18 @@ function personId(snap: Snapshot, args: Args, key: string, required: boolean): s
 // shaping
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * The address of a page of the site, from its route word, in the clean form the browser app uses (the one table of
+ * addresses is web/src/nav-core.ts, shared so the two cannot drift). People are addressed by id here, not by the
+ * readable name-and-year form: an address an assistant has handed out must keep working when a name is corrected,
+ * and the app shows the readable address as soon as the page opens.
+ */
+function siteUrl(deps: AppDeps, route: string): string {
+  return deps.config.siteOrigin + (routeToPath(route) ?? '/');
+}
+
 function profileUrl(deps: AppDeps, id: string): string {
-  return `${deps.config.siteOrigin}/#p-${id}`;
+  return siteUrl(deps, `p-${id}`);
 }
 
 /** Id, name and profile URL: how a person is named inside another record. Unknown ids keep their id. */
@@ -233,14 +244,14 @@ function kinView(ctx: ToolContext, p: TreePerson): Record<string, unknown> {
 }
 
 function wallUrl(deps: AppDeps, id: string): string {
-  return `${deps.config.siteOrigin}/#wall-${id}`;
+  return siteUrl(deps, `wall-${id}`);
 }
 
 const VERDICT_GUIDE =
   'Verdicts: "open-good" (unsearched records that plausibly name them exist and can be reached), "open-offline" (it needs a record that is not online), "cold-silent" (the surviving records were read and do not name them), "cold-lost" (the records do not survive or do not reach back), "unplaced" (the person cannot be placed anywhere yet).';
 
 function actionUrl(deps: AppDeps, id: string): string {
-  return `${deps.config.siteOrigin}/#help-${id}`;
+  return siteUrl(deps, `help-${id}`);
 }
 
 /** An action as a line in a list. */
@@ -595,7 +606,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       if (story.dek) out.dek = story.dek;
       if (story.branch) out.branch = story.branch;
       if (story.side) out.side = story.side;
-      out.url = `${ctx.deps.config.siteOrigin}/#s-${story.slug}`;
+      out.url = siteUrl(ctx.deps, `s-${story.slug}`);
       if (Array.isArray(story.people) && story.people.length) out.people = refs(ctx, snap, story.people);
       out.body = body;
       return out;

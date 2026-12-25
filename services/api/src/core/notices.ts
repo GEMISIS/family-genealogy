@@ -12,6 +12,11 @@
  * background, the site's dark green header band and button, serif headings, tables and inline
  * styles only, no images, scripts or tracking. Every notice also has a plain-text alternative.
  *
+ * One notice here is not about security: `tagDeclined`, which tells a member that an administrator turned
+ * down their suggestion of a name for a photograph, and why. It is kept beside the security notices as a
+ * small sibling (`renderTagDeclined`, `NoticeService.tagDeclined`) because it shares the layout and the
+ * sending rules below; it carries the administrator's reason and a link to the picture, and nobody's name.
+ *
  * Sending never fails or holds up the request that caused it: `send` catches every error, waits
  * at most `timeoutMs`, and logs one line (`notice_sent` / `notice_failed`) with the notice's kind
  * and no address. Until the SES account has production access, mail to addresses outside the
@@ -83,7 +88,8 @@ export function maskEmail(address: string): string {
 }
 
 const origin = (site: NoticeSite) => site.siteOrigin.replace(/\/+$/, '');
-const route = (site: NoticeSite, name: 'login' | 'forgot') => `${origin(site)}/#${name}`;
+/* the clean addresses of the sign-in pages (mail sent earlier links to /#login and /#forgot, which still lead there) */
+const route = (site: NoticeSite, name: 'login' | 'forgot') => `${origin(site)}/${name === 'forgot' ? 'forgot-password' : name}`;
 const plainAddress = (site: NoticeSite) => origin(site).replace(/^https?:\/\//, '');
 /** One line for headers and subjects: no line breaks. */
 const oneLine = (s: string) => s.replace(/[\r\n\t]+/g, ' ').trim();
@@ -208,6 +214,28 @@ function specOf(n: Notice): Spec {
   }
 }
 
+/**
+ * Not a security notice (see the top of the file): a member's suggested name for a photograph was turned
+ * down. The reason is the administrator's own words; the button opens the photograph. No names. Pure.
+ */
+export function renderTagDeclined(site: NoticeSite, what: { mediaId: string; reason: string }): { subject: string; html: string; text: string } {
+  const title = oneLine(site.siteTitle);
+  const heading = 'Your name suggestion for a photograph was not accepted';
+  const href = `${origin(site)}/photos/${encodeURIComponent(what.mediaId)}`;
+  const reason = what.reason.trim();
+  const lead = `A family administrator looked at the name you suggested for someone in a photograph on ${title}, and did not accept it. The photograph is as it was.`;
+  const after = 'If you know more, you are welcome to suggest it again from the photograph, or to tell an administrator.';
+  const inner = [
+    p(escapeHtml(lead)),
+    facts([['Why', escapeHtml(reason).replace(/\n/g, '<br>')]]),
+    p(escapeHtml(after)),
+    button(href, 'Open the photograph'),
+    p('This is an automatic message about a suggestion you sent. Replies to it are not read.', `font-size:14px;color:${MUTED};margin:8px 0 0;`),
+  ].join('\n');
+  const text = [title, '', heading, '', lead, '', `Why: ${reason}`, '', after, '', `The photograph: ${href}`, '', 'This is an automatic message about a suggestion you sent. Replies to it are not read.', '', `${title} · ${plainAddress(site)}`].join('\n');
+  return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, `Not accepted: ${oneLine(reason)}`.slice(0, 120), heading, inner), text };
+}
+
 /** The subject, HTML and plain text of one notice. Pure. */
 export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { subject: string; html: string; text: string } {
   const spec = specOf(notice);
@@ -291,6 +319,8 @@ export interface NoticeService {
   addressOf(sub: string): Promise<string | null>;
   /** `addressOf` then `send`. */
   toAccount(sub: string, notice: Notice): Promise<void>;
+  /** Not a security notice: tells a member their name for a photograph was turned down, and why. Never throws. */
+  tagDeclined(sub: string, what: { mediaId: string; reason: string }): Promise<void>;
 }
 
 export interface NoticeDeps {
@@ -318,8 +348,9 @@ export function createNoticeService(deps: NoticeDeps): NoticeService {
     }
   };
 
-  const send = async (to: string | null | undefined, notice: Notice): Promise<void> => {
-    const kind = notice.kind;
+  const send = (to: string | null | undefined, notice: Notice): Promise<void> => deliver(to, notice.kind, () => renderNotice(deps.site, notice, deps.now()));
+
+  const deliver = async (to: string | null | undefined, kind: string, render: () => { subject: string; html: string; text: string }): Promise<void> => {
     if (!to || !to.includes('@')) {
       deps.log('notice_failed', { notice: kind, reason: 'no_address' });
       return;
@@ -330,7 +361,7 @@ export function createNoticeService(deps: NoticeDeps): NoticeService {
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const message: MailMessage = { to, ...renderNotice(deps.site, notice, deps.now()) };
+      const message: MailMessage = { to, ...render() };
       const late = new Promise<'late'>((resolve) => {
         timer = setTimeout(() => resolve('late'), timeoutMs);
         timer.unref?.();
@@ -351,6 +382,9 @@ export function createNoticeService(deps: NoticeDeps): NoticeService {
     addressOf,
     async toAccount(sub, notice) {
       await send(await addressOf(sub), notice);
+    },
+    async tagDeclined(sub, what) {
+      await deliver(await addressOf(sub), 'tag-request-declined', () => renderTagDeclined(deps.site, what));
     },
   };
 }

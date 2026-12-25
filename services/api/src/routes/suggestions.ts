@@ -11,6 +11,7 @@ export async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
   try {
     return await run();
   } catch (e) {
+    if (e instanceof SuggestionError && e.extra) return json(e.status, { error: e.code, message: e.message, ...e.extra });
     if (e instanceof SuggestionError) return error(e.status, e.code, e.message);
     throw e;
   }

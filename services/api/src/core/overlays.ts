@@ -10,6 +10,7 @@
  * the flags `living` and `minor` are ordinary fields that only label a person. What keeps the record
  * safe is the same for everyone: research scope on submission, and an admin's decision on each patch.
  */
+import type { Snapshot } from './snapshot';
 import type { Overlay, PatchOp, Person, Source } from './types';
 import { asHttpUrl, asText, isPlainObject, neutralizeAngles } from './validate';
 
@@ -20,6 +21,32 @@ export interface PatchContext {
   hasSource(n: number): boolean;
   /** True when `id` is a descendant of `ancestorId` (used to refuse parent loops). Optional. */
   isDescendant?(ancestorId: string, id: string): boolean;
+}
+
+/** What a patch may refer to, given the current snapshot. */
+export function patchContext(snap: Snapshot): PatchContext {
+  const idx = snap.index;
+  return {
+    hasPerson: (id) => idx.pos.has(id),
+    hasSource: (n) => snap.sourceByN.has(n),
+    isDescendant: (ancestorId, id) => {
+      const a = idx.pos.get(ancestorId);
+      const d = idx.pos.get(id);
+      if (a === undefined || d === undefined) return false;
+      const seen = new Set<number>([a]);
+      const queue = [a];
+      while (queue.length) {
+        for (const c of idx.children[queue.pop()!]) {
+          if (c === d) return true;
+          if (!seen.has(c)) {
+            seen.add(c);
+            queue.push(c);
+          }
+        }
+      }
+      return false;
+    },
+  };
 }
 
 export type PatchCheck = { ok: true; ops: PatchOp[] } | { ok: false; message: string };

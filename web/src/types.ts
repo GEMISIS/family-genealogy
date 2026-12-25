@@ -1141,6 +1141,17 @@ export interface PersonalToken {
   expires: string;
 }
 
+/** An assistant (an OAuth app) the account has connected (`GET /api/me/connections`): never a token or a secret. */
+export interface AssistantConnection {
+  id: string;
+  /** what the app calls itself (unverified); null without one */
+  name: string | null;
+  /** the site that identifies it; null for an app that registered itself */
+  host: string | null;
+  connectedAt: string;
+  lastUsedAt: string | null;
+}
+
 /** The answer that creates a token: the only time its text is shown. */
 export interface CreatedToken extends PersonalToken {
   token: string;

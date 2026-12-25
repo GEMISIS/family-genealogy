@@ -158,6 +158,6 @@ export function connectionsPage(v: { userName: string; csrf: string; connections
       ? `<ul>\n${rows}\n</ul>\n`
       : '<p class="note">No apps are connected by sign-in at the moment.</p>\n') +
     '<p class="note">Personal access tokens are separate: create and revoke them on your account page.</p>\n' +
-    '<p><a href="/#account">Back to your account</a></p>';
+    '<p><a href="/account">Back to your account</a></p>';
   return page(200, 'Connected apps', body);
 }

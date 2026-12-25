@@ -4,10 +4,11 @@
 import type { Topology } from 'topojson-specification';
 import { FH } from './core.ts';
 import { knownYears } from './year.ts';
+import { nav } from './nav.ts';
 import type {
   Action, ActionBase, ActionBrief, ActionDetail, ActionEdit, ActionNote, ActionReportAnswer, ActionReportInput, ActionsData, ActionsFile,
   ActionStatusInput, Attachment, BirthEvents, Born, CopyKind, CreatedToken, DecisionInput, Invite, InviteInput, LightPerson,
-  Media, Meta, OkAnswer, OpenResearch, Person, PersonalToken, PersonDetail, PersonRef, PersonWall, PlacesFile,
+  Media, Meta, OkAnswer, OpenResearch, Person, PersonalToken, AssistantConnection, PersonDetail, PersonRef, PersonWall, PlacesFile,
   ProfileUpdate, Proposal, ProposalDecisionInput, ProposalInput, RecheckInput, RegisterInput, Relationship,
   RemovedSuggestion, RemovedUpload, ResearchScope, SearchParams, SearchResult, ServiceData, ServiceView, SignInStep, Source, SourcesParams,
   SourcesResult, SourceView, StoreError, Story, Subtree, Suggestion, SuggestionInput, TotpSetup, TreePerson, UploadTicket, User, VisitData, Wall,
@@ -128,6 +129,9 @@ export interface Store {
   tokens(): Promise<PersonalToken[]>;
   createToken(label: string): Promise<CreatedToken>;
   deleteToken(id: string): Promise<OkAnswer>;
+  /** the assistants connected to this account (OAuth), and disconnecting one */
+  connections(): Promise<AssistantConnection[]>;
+  deleteConnection(id: string): Promise<OkAnswer>;
 
   /* suggestions */
   suggest(s: SuggestionInput): Promise<Suggestion>;
@@ -198,7 +202,7 @@ const extras: Extras = {};
 function extra<K extends keyof Extras>(f: K): NonNullable<Extras[K]> {
   const had = extras[f];
   if (had) return had;
-  const p: NonNullable<Extras[K]> = fetch('data/' + f, { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const p: NonNullable<Extras[K]> = fetch(nav.asset('data/' + f), { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   extras[f] = p;
   return p;
 }
@@ -221,7 +225,7 @@ let db: Promise<Db> | null = null;
 function load(): Promise<Db> {
   if (db) return db;
   function get<T>(f: string): Promise<T> {
-    return fetch('data/' + f, { credentials: 'same-origin' }).then((r): Promise<T> => {
+    return fetch(nav.asset('data/' + f), { credentials: 'same-origin' }).then((r): Promise<T> => {
       if (!r.ok) throw fail(r.status, 'load', 'data/' + f + ' answered ' + r.status);
       return r.json();
     });
@@ -266,7 +270,7 @@ function subtree(d: Db, id: string, relation: string): Record<string, 1> {
 
 let pn: Promise<PlacesFile | null> | null = null;
 function placeNames(): Promise<PlacesFile | null> {
-  if (!pn) pn = fetch('data/places.json', { credentials: 'same-origin' }).then((r): Promise<PlacesFile> | null => (r.ok ? r.json() : null)).catch(() => null);
+  if (!pn) pn = fetch(nav.asset('data/places.json'), { credentials: 'same-origin' }).then((r): Promise<PlacesFile> | null => (r.ok ? r.json() : null)).catch(() => null);
   return pn;
 }
 /* bundled map geometry (web/geo/*.json); resolves null when the files are not there. Whoever writes
@@ -275,7 +279,7 @@ function placeNames(): Promise<PlacesFile | null> {
 const geoCache: Record<string, Promise<Topology | null>> = {};
 function geo(name: string): Promise<Topology | null> {
   if (!FH.geo) return Promise.resolve(null);
-  if (!geoCache[name]) geoCache[name] = fetch('geo/' + name, { credentials: 'same-origin' }).then((r): Promise<Topology> | null => (r.ok ? r.json() : null)).catch(() => null);
+  if (!geoCache[name]) geoCache[name] = fetch(nav.asset('geo/' + name), { credentials: 'same-origin' }).then((r): Promise<Topology> | null => (r.ok ? r.json() : null)).catch(() => null);
   return geoCache[name];
 }
 
@@ -608,6 +612,8 @@ const remote: Store = {
   tokens: () => call<Listed<PersonalToken>>('GET', '/api/me/tokens').then((j) => list(j, 'tokens')),
   createToken: (label) => call<CreatedToken>('POST', '/api/me/tokens', { label }),
   deleteToken: (id) => call<OkAnswer>('DELETE', '/api/me/tokens/' + enc(id)),
+  connections: () => call<Listed<AssistantConnection>>('GET', '/api/me/connections').then((j) => list(j, 'connections')),
+  deleteConnection: (id) => call<OkAnswer>('DELETE', '/api/me/connections/' + enc(id)),
 
   /* research scope (family rule: a branch is open when it is a direct line or a member consented) */
   researchScope: (personId) => call<ResearchScope & { research?: ResearchScope }>('GET', '/api/research/scope' + qs({ personId })).then((j) => j.research || j),
@@ -653,7 +659,7 @@ const offline: Store = {
   idle: () => 0,
   relationship: unsupported, researchScope: unsupported, researchOpen: unsupported,
   me: unsupported, updateMe: unsupported, login: unsupported, authNext: unsupported, register: unsupported, confirmEmail: unsupported, resend: unsupported,
-  forgot: unsupported, reset: unsupported, logout: unsupported, tokens: unsupported, createToken: unsupported, deleteToken: unsupported,
+  forgot: unsupported, reset: unsupported, logout: unsupported, tokens: unsupported, createToken: unsupported, deleteToken: unsupported, connections: unsupported, deleteConnection: unsupported,
   suggest: unsupported, mySuggestions: unsupported,
   takeAction: unsupported, releaseAction: unsupported, noteAction: unsupported, reportAction: unsupported, proposeAction: unsupported, myProposals: unsupported,
   upload: unsupported, reportRecheck: unsupported,

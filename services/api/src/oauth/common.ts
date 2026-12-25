@@ -47,7 +47,7 @@ export const PATHS = {
   protectedResource: '/.well-known/oauth-protected-resource',
   authorizationServer: '/.well-known/oauth-authorization-server',
   mcp: '/mcp',
-  login: '/#login',
+  login: '/login',
 } as const;
 
 /** RFC 8414 issuer identifier: the site origin, nothing else. */

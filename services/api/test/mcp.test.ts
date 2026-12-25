@@ -111,7 +111,7 @@ async function tool(w: World, name: string, args: Record<string, unknown> = {}, 
   return { data: result.structuredContent, isError: false, text: result.content[0].text };
 }
 
-const url = (id: string) => `${ORIGIN}/#p-${id}`;
+const url = (id: string) => `${ORIGIN}/people/${id}`;
 const ids = (list: { id: string }[]) => list.map((p) => p.id);
 
 // ---------------------------------------------------------------------------------------------
@@ -661,7 +661,7 @@ describe('tools', () => {
       dek: 'Bees and ledgers',
       branch: 'alder',
       side: 'p',
-      url: `${ORIGIN}/#s-the-alders`,
+      url: `${ORIGIN}/stories/the-alders`,
       people: [{ id: 'gus', name: 'Gus Alder', url: url('gus') }],
       body: [{ text: 'Once there were bees.' }],
     });
@@ -1021,7 +1021,7 @@ describe('tools for the pages beyond the tree', () => {
     const all = await tool(w, 'list_actions');
     expect(all.data).toMatchObject({ updated: '2026-05-01', total: 5, truncated: false });
     expect(ids(all.data.actions)).toEqual(['act-order-cert', 'act-read-register', 'act-retry-page', 'act-ask-hal', 'act-anyone']);
-    expect(all.data.actions[0]).toMatchObject({ url: `${ORIGIN}/#help-act-order-cert`, kind: 'order-by-post', value: 'decisive', status: 'open', cost: '$25', assistantCanDoIt: false, settles: [{ id: 'gus', name: 'Gus Alder', url: url('gus') }] });
+    expect(all.data.actions[0]).toMatchObject({ url: `${ORIGIN}/help/act-order-cert`, kind: 'order-by-post', value: 'decisive', status: 'open', cost: '$25', assistantCanDoIt: false, settles: [{ id: 'gus', name: 'Gus Alder', url: url('gus') }] });
     expect(ids((await tool(w, 'list_actions', { assistantCanDoIt: true })).data.actions)).toEqual(['act-read-register', 'act-retry-page']);
     expect(ids((await tool(w, 'list_actions', { person: 'gus', value: 'high' })).data.actions)).toEqual(['act-retry-page']);
     expect(ids((await tool(w, 'list_actions', { branch: 'brezina' })).data.actions)).toEqual(['act-retry-page']);
@@ -1075,7 +1075,7 @@ describe('tools for the pages beyond the tree', () => {
     const upload = await uploadFile(w.t, w.admin, { name: 'register page.png', type: 'image/png', size: 5000 });
     const made = await tool(w, 'report_action', { id: 'act-retry-page', answers: ['John and Mary', '', 'attached'], details: 'Read on the free page.', sources: goodSources, attachments: [upload] });
     expect(made.isError).toBe(false);
-    expect(made.data).toMatchObject({ status: 'pending', action: { id: 'act-retry-page', status: 'reported', url: `${ORIGIN}/#help-act-retry-page` }, person: { id: 'gus', name: 'Gus Alder', url: url('gus') }, attachments: 1 });
+    expect(made.data).toMatchObject({ status: 'pending', action: { id: 'act-retry-page', status: 'reported', url: `${ORIGIN}/help/act-retry-page` }, person: { id: 'gus', name: 'Gus Alder', url: url('gus') }, attachments: 1 });
     expect(made.data.message).toContain('Nothing has been added to the family record');
     const queued = (await w.admin.get('/api/admin/suggestions?status=pending')).body.suggestions;
     expect(queued).toHaveLength(1);
@@ -1092,7 +1092,7 @@ describe('tools for the pages beyond the tree', () => {
     const all = await tool(w, 'list_walls');
     expect(all.data.counts).toMatchObject({ total: 3, open: 2, stale: 1 });
     expect(ids(all.data.walls)).toEqual(['abe', 'hal', 'mia']);
-    expect(all.data.walls[0]).toMatchObject({ url: `${ORIGIN}/#wall-abe`, profile: url('abe'), verdict: 'open-good', searches: 2, foundNothing: 1, recheckItems: 2, stale: true, lastChecked: '2026-03-02', region: 'Pennsylvania' });
+    expect(all.data.walls[0]).toMatchObject({ url: `${ORIGIN}/trail/abe`, profile: url('abe'), verdict: 'open-good', searches: 2, foundNothing: 1, recheckItems: 2, stale: true, lastChecked: '2026-03-02', region: 'Pennsylvania' });
     expect(ids((await tool(w, 'list_walls', { openOnly: true })).data.walls)).toEqual(['abe', 'mia']);
     expect(ids((await tool(w, 'list_walls', { stale: true })).data.walls)).toEqual(['abe']);
     expect(ids((await tool(w, 'list_walls', { verdict: 'cold-silent' })).data.walls)).toEqual(['hal']);
@@ -1130,7 +1130,7 @@ describe('tools for the pages beyond the tree', () => {
 
     const made = await tool(w, 'report_recheck', { id: 'abe', item: 1, result: 'Still nothing: no Alder between 1855 and 1865.', sources: src });
     expect(made.isError).toBe(false);
-    expect(made.data).toMatchObject({ status: 'pending', wall: { id: 'abe', name: 'Abe Alder', url: `${ORIGIN}/#wall-abe` }, recheck: { what: 'Search the register index again', outcome: 'nothing' } });
+    expect(made.data).toMatchObject({ status: 'pending', wall: { id: 'abe', name: 'Abe Alder', url: `${ORIGIN}/trail/abe` }, recheck: { what: 'Search the register index again', outcome: 'nothing' } });
     expect(made.data.message).toContain('Nothing has been added to the family record');
     const queued = (await w.admin.get('/api/admin/suggestions?status=pending')).body.suggestions;
     expect(queued).toHaveLength(1);
