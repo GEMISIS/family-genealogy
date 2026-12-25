@@ -4,6 +4,7 @@
    topojson-client: a chunk of its own, fetched when a page first needs the map) and its geometry
    (web/geo/*.json). */
 import './ui.ts';
+import { reloadIfUpdated } from './fresh.ts';
 import { store } from './store.ts';
 import { usStateName } from './place-text.ts';
 import type { LightPerson } from './types.ts';
@@ -120,7 +121,7 @@ export function loadGlobe(): Promise<GlobeModule> {
   if (loading) return loading;
   const p = import('./globe.ts').then((m) => (globeLib = m));
   loading = p;
-  p.catch(() => { loading = null; });
+  p.catch(() => { loading = null; reloadIfUpdated(); });
   return p;
 }
 /** the globe's module once it has loaded */

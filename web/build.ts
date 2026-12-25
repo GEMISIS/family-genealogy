@@ -4,7 +4,7 @@
 
    The page (web/index.html) loads dist/main.js as a module. web/dist is build output: it is emptied first
    and never edited by hand. tools/assemble-site.ts calls buildWeb() before it copies web/ into a site. */
-import { existsSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { build, context } from 'esbuild';
 import type { BuildOptions, Metafile, Plugin } from 'esbuild';
@@ -49,7 +49,7 @@ function clean(outdir: string): void {
   const rel = path.relative(outdir, WEB);
   if (rel === '' || !rel.startsWith('..')) throw new Error(`buildWeb: will not empty ${outdir}: it contains the app's own folder`);
   if (!existsSync(outdir)) return;
-  const foreign = readdirSync(outdir, { recursive: true, encoding: 'utf8' }).filter((f) => !/(^|[\\/])(chunks|\.DS_Store|share-card\.png|share-card-invite\.png)$|\.js$|\.js\.map$|\.css$|\.css\.map$/.test(f));
+  const foreign = readdirSync(outdir, { recursive: true, encoding: 'utf8' }).filter((f) => !/(^|[\\/])(chunks|\.DS_Store|share-card\.png|share-card-invite\.png|version\.json)$|\.js$|\.js\.map$|\.css$|\.css\.map$/.test(f));
   if (foreign.length) throw new Error(`buildWeb: will not empty ${outdir}: it holds files that are not bundles (${foreign.slice(0, 3).join(', ')})`);
   rmSync(outdir, { recursive: true, force: true });
 }
@@ -59,6 +59,10 @@ export async function buildWeb(opts: BuildWebOptions = {}): Promise<BuiltFile[]>
   const outdir = path.resolve(opts.outdir ?? path.join(WEB, 'dist'));
   const log = opts.log !== false;
   clean(outdir);
+  /* Which build this is, known to the bundle and published beside it (dist/version.json): a page opened before
+     a deploy can then tell that its lazily loaded parts were replaced, and load itself again (web/src/fresh.ts). */
+  const version = Date.now().toString(36);
+  const stamp = (): void => { mkdirSync(outdir, { recursive: true }); writeFileSync(path.join(outdir, 'version.json'), JSON.stringify({ v: version }) + '\n'); };
   const options: BuildOptions = {
     absWorkingDir: REPO,
     entryPoints: [path.join(WEB, 'src', 'main.ts')],
@@ -73,9 +77,11 @@ export async function buildWeb(opts: BuildWebOptions = {}): Promise<BuiltFile[]>
     sourcemap: opts.sourcemap === true,
     metafile: true,
     logLevel: 'warning',
+    define: { __FH_BUILD__: JSON.stringify(version) },
   };
   if (!opts.watch) {
     const files = outputs((await build(options)).metafile);
+    stamp();
     if (log) report(files);
     return files;
   }
@@ -89,6 +95,7 @@ export async function buildWeb(opts: BuildWebOptions = {}): Promise<BuiltFile[]>
         const files = outputs(result.metafile);
         if (result.errors.length) console.error(`web: build failed (${result.errors.length} ${result.errors.length === 1 ? 'error' : 'errors'}); waiting for changes`);
         else if (log) { console.log(`web: built ${new Date().toLocaleTimeString()}`); report(files); }
+        if (!result.errors.length) stamp();
         if (first) { first(files); first = null; }
       });
     },

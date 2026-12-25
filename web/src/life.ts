@@ -7,6 +7,7 @@
    The data comes through life-api.ts. The static site has none of this: views.ts draws these blocks only
    in api mode, and nothing here asks the server before one of them is on the page. */
 import './ui.ts';
+import { reloadIfUpdated } from './fresh.ts';
 import type { Topology } from 'topojson-specification';
 import { A, FH, st, u, v } from './core.ts';
 import { store } from './store.ts';
@@ -375,7 +376,7 @@ function loadGlobe(): Promise<GlobeModule> {
   if (loading) return loading;
   const p = import('./globe.ts').then((m) => (globeLib = m));
   loading = p;
-  p.catch(() => { loading = null; });
+  p.catch(() => { loading = null; reloadIfUpdated(); });
   return p;
 }
 function isTopology(x: Topology | null): x is GlobeTopology { return !!x && !!x.objects; }

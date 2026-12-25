@@ -13,6 +13,7 @@
    Both modes: the read-only build draws the same pages from data/stories.json, data/visit.json and the
    people index. Nothing here writes. */
 import './ui.ts';
+import { reloadIfUpdated } from './fresh.ts';
 import './start.ts';
 import type { Topology } from 'topojson-specification';
 import { A, FH, addRoute, st, u, v } from './core.ts';
@@ -350,7 +351,7 @@ function loadGlobe(): Promise<GlobeModule> {
   if (loading) return loading;
   const p = import('./globe.ts').then((m) => (globeLib = m));
   loading = p;
-  p.catch(() => { loading = null; });
+  p.catch(() => { loading = null; reloadIfUpdated(); });
   return p;
 }
 function isTopology(x: Topology | null): x is GlobeTopology { return !!x && !!x.objects; }
