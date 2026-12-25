@@ -22,7 +22,6 @@
    drawing and moves it into view, and Enter opens the card. */
 import './ui.ts';
 import './start.ts';
-import { leadsSaid } from './start.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
@@ -134,7 +133,8 @@ function wireTop(cur: TreeView): void {
   const kidsSel = u.$('tree-kids');
   if (kidsSel instanceof HTMLSelectElement) kidsSel.addEventListener('change', () => { if (kidsSel.value) go(kidsSel.value); });
 }
-function leadsSwitch(): string { return '<label class="ck tree-leads" for="tree-leads"><input type="checkbox" id="tree-leads"' + (st.showLeads ? ' checked' : '') + '> Show unproven leads</label>'; }
+/* n: how many leads the switch would add (the fan chart says it here, not in a sentence of its own) */
+function leadsSwitch(n?: number): string { return '<label class="ck tree-leads" for="tree-leads"><input type="checkbox" id="tree-leads"' + (st.showLeads ? ' checked' : '') + '> Show ' + (n ? n.toLocaleString('en-US') + ' ' : '') + (n === 1 ? 'unproven lead' : 'unproven leads') + '</label>'; }
 /* someone with no parents on record: a line that says so, and where to go from here */
 function noParents(p: LightPerson): string {
   const hidden = !st.showLeads && (p.leadParents || []).some((id) => st.P[id]);
@@ -188,9 +188,8 @@ function canopy(seq: number): void {
     (someLeads ? '<span><i style="background:transparent;outline:1.5px dashed var(--oak);outline-offset:-1px"></i>Dashed: unproven lead</span>' : '');
   u.show('<div class="wrap tree-pg">' + tabs('canopy') +
     '<section class="cnp" aria-label="Fan chart"><p class="note cnp-note">' + (me ? 'You are' : esc(start.name) + ' is') + ' at the centre, with ' + count(counted.ancestors, 'ancestor', 'ancestors') + ' in ' + count(counted.generations, 'generation', 'generations') +
-    ' around on the evidence. Each ring is a generation; a gap is a parent not yet found.' +
-    (counted.leads ? '<span class="cnp-leads">' + leadsSaid(counted.leads) + (st.showLeads ? ', shown dashed.' : ', not shown: “Show unproven leads” draws ' + (counted.leads === 1 ? 'it' : 'them') + ', dashed.') + '</span>' : '') + '</p>' +
-    '<div class="cnp-key">' + key + (someLeads ? leadsSwitch() : '') + '</div>' +
+    '. A gap is a parent not yet found.</p>' +
+    '<div class="cnp-key">' + key + (someLeads ? leadsSwitch(counted.leads) : '') + '</div>' +
     '<div class="cnp-body"><div class="cnp-main"><button type="button" class="cnp-skip" id="cnp-skip">Skip the chart: read the same people as a list</button>' +
     '<div class="cnp-stage" id="cnp-stage" tabindex="0" role="group" aria-label="Fan chart: ' + esc(count(counted.ancestors, 'ancestor', 'ancestors') + ' of ' + start.name + (leadsOn ? ', and ' + count(counted.leads, 'unproven lead', 'unproven leads') : '')) + '" aria-describedby="cnp-keys">' +
     '<canvas id="cnp-canvas"><ul>' + [start].concat(anc.map((a) => st.P[a.id])).map((p) => '<li><button type="button" data-id="' + esc(p.id) + '">' + esc(said(p, !!(ahn.get(p.id) || {}).lead)) + '</button></li>').join('') + '</ul></canvas></div>' +
