@@ -3,8 +3,8 @@
    Every person here is invented. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTree, genOf, hitTest, placeLabels, project, yawToFront } from './tree3d-shape.ts';
-import type { Camera, TreeAncestor, TreeData, V3 } from './tree3d-shape.ts';
+import { arc, buildTree, chooseRoots, confirmedAncestors, genOf, hitTest, placeBoxes, placeLabels, project, regionMiddle, yawToFront } from './tree3d-shape.ts';
+import type { Camera, LinePerson, TreeAncestor, TreeData, TreePlace, V3 } from './tree3d-shape.ts';
 
 /** a full pedigree of `gens` generations above the root (Ahnentafel 2 … 2^(gens+1) - 1) */
 function pedigree(gens: number, skip: (ahn: number) => boolean = () => false): TreeAncestor[] {
@@ -16,7 +16,7 @@ function pedigree(gens: number, skip: (ahn: number) => boolean = () => false): T
   }
   return out;
 }
-const data = (ancestors: TreeAncestor[], maxGen = 6, extra: Partial<TreeData> = {}): TreeData => ({ root: { id: 'root-1', name: 'Ada Example', years: '1990 – now' }, ancestors, descendants: [], maxGen, ...extra });
+const data = (ancestors: TreeAncestor[], maxGen = 6, extra: Partial<TreeData> = {}): TreeData => ({ root: { id: 'root-1', name: 'Ada Example', years: '1990 – now' }, ancestors, places: [], maxGen, ...extra });
 
 test('genOf: the generation of an Ahnentafel number, past 32 bits too', () => {
   assert.equal(genOf(1), 0);
@@ -67,14 +67,10 @@ test('buildTree: past maxGen only counted, as leaves on the tip they go on from'
   assert.equal(buildTree(data(pedigree(3), 5)).leaves.length, 0);
 });
 
-test('buildTree: a missing parent leaves a stub, not a person; leads are marked', () => {
-  const anc = pedigree(2, (n) => n === 3); /* no mother, nor her parents */
-  anc.push({ id: 'lead-6', name: 'Maybe Example', years: '', ahn: 5, lead: true });
-  const m = buildTree(data(anc.filter((a) => a.ahn !== 5).concat(anc.filter((a) => a.id === 'lead-6'))));
+test('buildTree: a missing parent leaves a stub, not a person', () => {
+  const m = buildTree(data(pedigree(2, (n) => n === 3))); /* no mother, nor her parents */
   assert.deepEqual(m.nodes.filter((n) => n.kind === 'anc').map((n) => n.ahn).sort((x, y) => x - y), [2, 4, 5]);
-  assert.equal(m.nodes.find((n) => n.ahn === 5)!.lead, true);
-  assert.equal(m.nodes.find((n) => n.ahn === 4)!.lead, false);
-  assert.ok(m.limbs.some((l) => l.lead), 'the lead’s limb is drawn as a lead');
+  assert.ok(m.limbs.filter((l) => l.kind === 'twig').length > 0);
 });
 
 test('buildTree: few ancestors still grow a crown; none at all still stands', () => {
@@ -94,16 +90,61 @@ test('buildTree: few ancestors still grow a crown; none at all still stands', ()
   }
 });
 
-test('buildTree: children and grandchildren are roots, below the ground', () => {
-  const m = buildTree(data(pedigree(2), 6, { descendants: [
-    { id: 'k1', name: 'Kid One', years: '', gen: -1 }, { id: 'k2', name: 'Kid Two', years: '', gen: -1 },
-    { id: 'g1', name: 'Grand One', years: '', gen: -2, via: 'k1' }, { id: 'g2', name: 'Grand Two', years: '', gen: -2, via: 'nobody' },
-  ] }));
-  const desc = m.nodes.filter((n) => n.kind === 'desc');
-  assert.deepEqual(desc.map((n) => n.id), ['k1', 'g1', 'k2']); /* a grandchild without a drawn parent is left out */
-  for (const n of desc) assert.ok(n.pos[1] < 0);
-  assert.ok(m.nodes.find((n) => n.id === 'g1')!.pos[1] < m.nodes.find((n) => n.id === 'k1')!.pos[1]);
+test('confirmedAncestors: proven links to confirmed parents only; the line stops at the first who is not', () => {
+  const people: Record<string, LinePerson> = {
+    me: { parents: ['dad', 'mum'] },
+    dad: { parents: ['gf', 'gm'], sex: 'M', status: 'confirmed' },
+    mum: { parents: ['mgf', 'mgm'], sex: 'F', status: 'probable' }, /* not confirmed: neither she nor her parents are drawn */
+    gf: { parents: ['ggf'], sex: 'M', status: 'confirmed' },
+    gm: { parents: [], sex: 'F', status: 'confirmed', possible: 1 }, /* reached through a possible parent */
+    ggf: { parents: [], sex: 'M', status: 'lead' },
+    mgf: { parents: [], sex: 'M', status: 'confirmed' }, mgm: { parents: [], sex: 'F', status: 'confirmed' },
+  };
+  assert.deepEqual(confirmedAncestors('me', (id) => people[id]), [{ id: 'dad', ahn: 2 }, { id: 'gf', ahn: 4 }]);
+  /* the mother's number is 2n + 1 whatever order the parents are listed in; someone met twice keeps the smaller number */
+  const twice: Record<string, LinePerson> = {
+    me: { parents: ['b', 'a'] }, a: { parents: ['x'], sex: 'M', status: 'confirmed' }, b: { parents: ['x'], sex: 'F', status: 'confirmed' }, x: { parents: [], sex: 'F', status: 'confirmed' },
+  };
+  assert.deepEqual(confirmedAncestors('me', (id) => twice[id]), [{ id: 'a', ahn: 2 }, { id: 'b', ahn: 3 }, { id: 'x', ahn: 5 }]);
+  assert.deepEqual(confirmedAncestors('nobody', () => undefined), []);
+});
+
+const pl = (key: string, count: number, from = 0): TreePlace => ({ key, name: key, count, from, at: regionMiddle(key) });
+
+test('chooseRoots: the most ancestors first, then spread out over neighbours', () => {
+  /* three neighbouring states with many ancestors, and two far countries with a few */
+  const places = [pl('US/TN', 40, 1780), pl('US/KY', 30, 1790), pl('US/NC', 28, 1750), pl('DE/NI', 6, 1700), pl('IE', 3, 1820)];
+  const two = chooseRoots(places, 2).map((p) => p.key);
+  assert.equal(two[0], 'US/TN');
+  assert.ok(two[1] === 'DE/NI' || two[1] === 'IE', 'a far country before a neighbouring state: ' + two.join());
+  assert.deepEqual(chooseRoots(places, 9).map((p) => p.key).sort(), places.map((p) => p.key).sort(), 'all of them when there is room');
+  assert.deepEqual(chooseRoots(places, 3), chooseRoots(places.slice().reverse(), 3), 'deterministic, whatever the order given');
+  /* far-off regions with as many ancestors beat near ones */
+  assert.ok(chooseRoots([pl('US/VA', 10), pl('US/MD', 10), pl('GB/ENG', 10)], 2).some((p) => p.key === 'GB/ENG'));
+  assert.deepEqual(chooseRoots([], 5), []);
+  assert.deepEqual(chooseRoots([pl('US/OH', 0)], 5), []);
+});
+
+test('regionMiddle and arc: a state, a country, an anchor first, the distance on the globe', () => {
+  assert.ok(regionMiddle('US/TN'));
+  assert.deepEqual(regionMiddle('DE/XX'), regionMiddle('DE'), 'an unlisted region: its country');
+  assert.deepEqual(regionMiddle('DE/NI', { 'DE/NI': [9, 52] }), [9, 52]);
+  assert.equal(regionMiddle('ZZ'), undefined);
+  const km = (a: string, b: string): number => arc(regionMiddle(a)!, regionMiddle(b)!) * 6371;
+  assert.ok(km('US/TN', 'US/KY') < 500 && km('US/TN', 'GB/ENG') > 6000);
+});
+
+test('buildTree: each place is a root below the ground; older origins reach deeper; none: plain roots', () => {
+  const m = buildTree(data(pedigree(2), 6, { places: [pl('US/TN', 20, 1640), pl('GB/ENG', 4, 1600), pl('US/OH', 2, 1850)] }));
+  const roots = m.nodes.filter((n) => n.kind === 'place');
+  assert.deepEqual(roots.map((n) => n.name).sort(), ['GB/ENG', 'US/OH', 'US/TN']);
+  for (const n of roots) assert.ok(n.pos[1] < 0);
+  const depth = (k: string): number => -roots.find((n) => n.name === k)!.pos[1];
+  assert.ok(depth('GB/ENG') > depth('US/OH'));
+  assert.equal(roots.find((n) => n.name === 'US/TN')!.count, 20);
+  assert.equal(roots.find((n) => n.name === 'US/TN')!.from, 1640);
   assert.ok(m.bounds.ymin < -0.5 && m.bounds.ymax > 1 && m.bounds.rxz > 1);
+  assert.equal(buildTree(data(pedigree(2))).nodes.filter((n) => n.kind === 'place').length, 0);
 });
 
 const cam = (over: Partial<Camera> = {}): Camera => ({ yaw: 0, pitch: 0, dist: 5, f: 500, cx: 200, cy: 150, y0: 0, ...over });
@@ -144,3 +185,25 @@ test('placeLabels: in order, inside, never overlapping, at most max', () => {
   assert.deepEqual(placeLabels(boxes, 400, 300, 10), [0, 2, 4]);
   assert.deepEqual(placeLabels(boxes, 400, 300, 2), [0, 2]);
 });
+
+test('buildTree: children are acorns on the ground, clear of the trunk and each other; grandchildren beside their parent', () => {
+  const m = buildTree(data(pedigree(2), 6, { descendants: [
+    { id: 'k1', name: 'Kid One', years: '', gen: -1 }, { id: 'k2', name: 'Kid Two', years: '', gen: -1 }, { id: 'k3', name: 'Kid Three', years: '', gen: -1 },
+    { id: 'g1', name: 'Grand One', years: '', gen: -2, via: 'k1' }, { id: 'g2', name: 'Grand Two', years: '', gen: -2, via: 'k1' }, { id: 'g3', name: 'Grand Three', years: '', gen: -2, via: 'nobody' },
+  ] }));
+  const acorns = m.nodes.filter((n) => n.kind === 'acorn');
+  assert.deepEqual(acorns.map((n) => n.id), ['k1', 'k2', 'k3', 'g1', 'g2'], 'a grandchild without a drawn parent is left out');
+  const flat = (a: V3, b: V3): number => Math.hypot(a[0] - b[0], a[2] - b[2]);
+  for (const n of acorns) { assert.ok(Math.abs(n.pos[1]) < 0.05, 'on the ground'); assert.ok(Math.hypot(n.pos[0], n.pos[2]) > 0.3, 'clear of the trunk'); }
+  for (let i = 0; i < acorns.length; i++) for (let j = i + 1; j < acorns.length; j++) assert.ok(flat(acorns[i].pos, acorns[j].pos) > 0.08, acorns[i].id + ' and ' + acorns[j].id + ' apart');
+  const k1 = acorns.find((n) => n.id === 'k1')!;
+  for (const g of acorns.filter((n) => n.gen === -2)) assert.ok(flat(g.pos, k1.pos) < 0.3, g.id + ' beside its parent');
+  assert.equal(buildTree(data(pedigree(2))).nodes.filter((n) => n.kind === 'acorn').length, 0, 'no descendants: no acorns');
+});
+
+test('placeBoxes: a label takes the first clear place offered; nothing above the top kept for the caption', () => {
+  const a = { x: 10, y: 50, w: 40, h: 20 }, b1 = { x: 20, y: 55, w: 40, h: 20 }, b2 = { x: 100, y: 55, w: 40, h: 20 };
+  assert.deepEqual(placeBoxes([[a], [b1, b2]], 400, 300, 9), [[0, 0], [1, 1]]);
+  assert.deepEqual(placeBoxes([[a]], 400, 300, 9, 60), [], 'under the caption');
+});
+

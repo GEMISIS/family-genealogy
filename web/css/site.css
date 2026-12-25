@@ -2394,3 +2394,15 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
   .ac-tabs a { grid-column: span 2; padding: 4px 6px; border-radius: 10px; white-space: normal; text-align: center; }
   .ac-tabs a:nth-child(n+4) { grid-column: span 3; }
 }
+
+/* ---------- Home tree, second pass: place names on the roots, acorns for the children, and a lighter phone layout
+   (views.ts homeTreeStage). A phone reads the short hint; a wider screen the full one. ---------- */
+.t3-short { display: none; }
+@media (max-width: 720px) {
+  .t3-long { display: none; }
+  .t3-short { display: block; }
+  .t3-bar { margin-top: 10px; gap: 10px; }
+  .t3-hint { flex-basis: 100%; font-size: 14px; }
+  .t3-acts { justify-content: flex-end; }
+  .t3-acts .btn:last-child { flex: 0 1 auto; }
+}

@@ -2,9 +2,10 @@
 
    The starting person is the trunk. It forks into two great limbs, the father's and the mother's, and each
    limb forks again for that parent's parents, and so on: every fork is a couple, every twig tip an
-   ancestor. A line the record cannot follow ends in a bare twig; a parent not yet found leaves a short bare
-   stub; a tip whose line goes on past what is drawn carries a cluster of leaves (the count is in its card).
-   Below the ground, the person's children and grandchildren are roots; with none, plain roots hold it up.
+   ancestor, and only confirmed ancestors are on it (views.ts walks the confirmed line). A line that stops
+   ends in a bare twig; a parent not found or not confirmed leaves a short bare stub; a tip whose line goes
+   on past what is drawn carries a cluster of leaves (the count is in its card). Below the ground, each root
+   is a place the family comes from, named at its tip in gold; with none known, plain roots hold it up.
 
    Shape: each person owns a patch of the crown's dome (azimuth by cosine of the angle from the vertical, so
    equal shares are equal areas). A couple splits their child's patch in two, by azimuth and by height in
@@ -16,18 +17,18 @@
    Drawing: every limb is sampled once; a frame projects the samples (perspective, a slow turn about the
    vertical, a slight look down), sorts the pieces of limb, the leaves and the markers far to near, and fills
    each piece as a tapered outline with a lit edge, a shadowed edge and engraved bark lines on the thick
-   ones. Farther pieces fade toward the ground colour. Names are written last, for the few people nearest
-   the viewer, never overlapping.
+   ones. Farther pieces fade toward the ground colour. Names are written last, never overlapping: the trunk,
+   then the root places, then the few people nearest the viewer.
 
    Like the globe and the canopy it knows nothing about the record (views.ts hands it people), runs its
    loop only while something moves, stops when the page is hidden or the canvas is off screen, and does
    not turn by itself under prefers-reduced-motion. The shape and the screen maths are in tree3d-shape.ts
    (no DOM; tested in tree3d.test.ts). */
-import { TRUNK_HEIGHT as H, TRUNK_RADIUS as TR0, buildTree, hashStr, hitTest, placeLabels, project, rng, yawToFront } from './tree3d-shape.ts';
-import type { Camera, Projected, TreeModel, TreeNode } from './tree3d-shape.ts';
+import { TRUNK_HEIGHT as H, TRUNK_RADIUS as TR0, buildTree, chooseRoots, confirmedAncestors, genOf, regionMiddle, hashStr, hitTest, placeBoxes, project, rng, yawToFront } from './tree3d-shape.ts';
+import type { Box, Camera, Projected, TreeDescendant, TreeModel, TreeNode, TreePlace } from './tree3d-shape.ts';
 /* the page builds the model with this module's own copy, so one import gives it everything */
-export { buildTree };
-export type { TreeModel, TreeNode };
+export { buildTree, chooseRoots, confirmedAncestors, genOf, regionMiddle };
+export type { TreeDescendant, TreeModel, TreeNode, TreePlace };
 
 const TAU = Math.PI * 2;
 
@@ -43,6 +44,8 @@ export interface Tree3dOptions {
   onHover?: (n: TreeNode | null, at: { x: number; y: number } | null) => void;
   /** where the person pointed at or in focus stands now, each frame the tree moves */
   onTrack?: (at: { x: number; y: number }) => void;
+  /** how much of the top of the stage the page keeps (its caption, px): the tree starts below it and no name goes into it */
+  reserveTop?: () => number;
 }
 export interface Tree3d {
   /** turn the tree to bring this person forward and mark them (null: let it go) */
@@ -54,14 +57,14 @@ export interface Tree3d {
   stats(): { frames: number; ms: number; running: boolean };
   destroy(): void;
 }
-interface Palette { bg0: string; bg1: string; bg: number[]; bark: number[]; hi: number[]; dark: number[]; soil: number[]; leaf: number[][][]; side: number[][]; gold: number[]; ink: string; halo: string; muted: string; glow: string; dark2: boolean }
+interface Palette { bg0: string; bg1: string; bg: number[]; bark: number[]; hi: number[]; dark: number[]; soil: number[]; leaf: number[][][]; side: number[][]; gold: number[]; nut: number[]; ink: string; goldInk: string; halo: string; muted: string; glow: string; dark2: boolean }
 function hex(h: string): number[] { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
 function palette(dark: boolean): Palette {
   return dark
     ? { dark2: true, bg0: '#18231c', bg1: '#0b100d', bg: hex('#111813'), bark: hex('#7a6650'), hi: hex('#c9b593'), dark: hex('#2a221a'), soil: hex('#2a2219'), side: [hex('#7cc096'), hex('#e59062')], gold: hex('#d9b657'),
-      leaf: [[hex('#4f8a5e'), hex('#7cc096'), hex('#a7cf7a')], [hex('#b8562a'), hex('#e59062'), hex('#e8b45a')]], ink: '#f1ebdc', halo: 'rgba(11,16,13,.86)', muted: '#b9c2b4', glow: 'rgba(217,182,87,.10)' }
+      leaf: [[hex('#4f8a5e'), hex('#7cc096'), hex('#a7cf7a')], [hex('#b8562a'), hex('#e59062'), hex('#e8b45a')]], nut: hex('#9a7346'), ink: '#f1ebdc', goldInk: '#e2c26a', halo: 'rgba(11,16,13,.86)', muted: '#b9c2b4', glow: 'rgba(217,182,87,.10)' }
     : { dark2: false, bg0: '#f1f3ea', bg1: '#d9e1d0', bg: hex('#e3e9dc'), bark: hex('#5a4632'), hi: hex('#a08660'), dark: hex('#2a1f15'), soil: hex('#a8957a'), side: [hex('#2c6a45'), hex('#ad4f24')], gold: hex('#94741c'),
-      leaf: [[hex('#2c6a45'), hex('#4f8a4a'), hex('#7a9c3a')], [hex('#ad4f24'), hex('#c8702e'), hex('#c99a2e')]], ink: '#1d2820', halo: 'rgba(241,243,234,.9)', muted: '#4d5a50', glow: 'rgba(148,116,28,.10)' };
+      leaf: [[hex('#2c6a45'), hex('#4f8a4a'), hex('#7a9c3a')], [hex('#ad4f24'), hex('#c8702e'), hex('#c99a2e')]], nut: hex('#8a5f30'), ink: '#1d2820', goldInk: '#6b5210', halo: 'rgba(241,243,234,.9)', muted: '#4d5a50', glow: 'rgba(148,116,28,.10)' };
 }
 const STEPS = 16;
 function mix(a: number[], b: number[], t: number, alpha = 1): string { return 'rgba(' + Math.round(a[0] + (b[0] - a[0]) * t) + ',' + Math.round(a[1] + (b[1] - a[1]) * t) + ',' + Math.round(a[2] + (b[2] - a[2]) * t) + ',' + alpha + ')'; }
@@ -112,18 +115,20 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     for (let k = 0; k < 8; k++) {
       c.yaw = (k * TAU) / 8;
       for (let i = 0; i < W.length; i += 8) { project([W[i], W[i + 1], W[i + 2]], c, pp); x0 = Math.min(x0, pp.x); x1 = Math.max(x1, pp.x); y0 = Math.min(y0, pp.y); y1 = Math.max(y1, pp.y); }
+      for (const n of model.nodes) { project(n.pos, c, pp); x0 = Math.min(x0, pp.x); x1 = Math.max(x1, pp.x); y0 = Math.min(y0, pp.y); y1 = Math.max(y1, pp.y); }
       for (const l of model.leaves) { project(l.pos, c, pp); x0 = Math.min(x0, pp.x); x1 = Math.max(x1, pp.x); y0 = Math.min(y0, pp.y); y1 = Math.max(y1, pp.y); }
     }
     ext = { key, x0, x1, y0, y1 };
     return ext;
   }
+  function keepTop(): number { const t = o.reserveTop ? o.reserveTop() : 0; return t > 0 ? Math.min(ch * 0.25, t + 6) : Math.min(104, ch * (cw < 520 ? 0.13 : 0.16)); }
   function fit(): void {
     const r = stage.getBoundingClientRect();
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     cw = Math.max(1, Math.round(r.width)); ch = Math.max(1, Math.round(r.height));
     canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr);
     canvas.style.width = cw + 'px'; canvas.style.height = ch + 'px';
-    const top = Math.min(104, ch * (cw < 520 ? 0.13 : 0.16)), bottom = model.nodes.some((n) => n.kind === 'desc') ? 34 : 12;
+    const top = keepTop(), bottom = model.nodes.some((n) => n.kind === 'place') ? 40 : 12;
     /* the tree as seen from eight turns, at the scale of one: what must fit (the widest turn may be wider than any one view) */
     const e = extents(), sw = (cw * (cw < 520 ? 1.08 : 0.96)) / (e.x1 - e.x0), sh = (ch - top - bottom) / (e.y1 - e.y0);
     cam.f = Math.max(1, Math.min(sw, sh) * zoom); cam.cx = cw / 2; cam.cy = top + (ch - top - bottom) / 2 - ((e.y0 + e.y1) / 2) * cam.f;
@@ -162,7 +167,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     for (let i = 0, n = W.length / 4; i < n; i++) { project([W[i * 4], W[i * 4 + 1], W[i * 4 + 2]], cam, pp); P[i * 4] = pp.x; P[i * 4 + 1] = pp.y; P[i * 4 + 2] = pp.z; P[i * 4 + 3] = pp.s; }
     model.nodes.forEach((n, i) => { project(n.pos, cam, nodeP[i]); });
     model.leaves.forEach((l, i) => { project(l.pos, cam, leafP[i]); });
-    for (const it of items) it.z = it.t === 0 ? (P[pieces[it.i].i0 * 4 + 2] + P[pieces[it.i].i1 * 4 + 2]) / 2 : it.t === 1 ? leafP[it.i].z : nodeP[it.i].z - size * 0.22; /* a marker sits on its fork: drawn over the limbs that meet there */
+    for (const it of items) it.z = it.t === 0 ? (P[pieces[it.i].i0 * 4 + 2] + P[pieces[it.i].i1 * 4 + 2]) / 2 : it.t === 1 ? leafP[it.i].z : nodeP[it.i].z - size * (model.nodes[it.i].kind === 'acorn' ? 0.01 : 0.22); /* a marker sits on its fork: drawn over the limbs that meet there (an acorn lies on the ground: its own depth) */
     items.sort((a, c) => c.z - a.z);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     background();
@@ -250,13 +255,9 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     const w = (i: number): number => Math.max(0.45, W[i * 4 + 3] * P[i * 4 + 3]);
     let wmax = 0;
     for (let i = pc.i0; i <= pc.i1; i++) wmax = Math.max(wmax, w(i));
-    const alpha = limb.lead ? 0.5 : 1;
-    ctx.globalAlpha = alpha;
     if (wmax < 1.1) {
       ctx.strokeStyle = isRoot ? C.root[f] : C.bark[f]; ctx.lineWidth = Math.max(0.8, wmax * 2); ctx.lineCap = 'round';
-      if (limb.lead) ctx.setLineDash([2, 3]);
       ctx.beginPath(); ctx.moveTo(sx(pc.i0), sy(pc.i0)); for (let i = pc.i0 + 1; i <= pc.i1; i++) ctx.lineTo(sx(i), sy(i)); ctx.stroke();
-      ctx.setLineDash([]); ctx.globalAlpha = 1;
       return;
     }
     /* the normal at each sample (from its neighbours along the whole limb, so pieces meet), and the side toward the light */
@@ -274,7 +275,6 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     ctx.beginPath(); ctx.arc(sx(pc.i1), sy(pc.i1), w(pc.i1), 0, TAU);
     if (pc.i0 === at) { if (limb.kind === 'trunk') ctx.ellipse(sx(pc.i0), sy(pc.i0), w(pc.i0), w(pc.i0) * Math.sin(cam.pitch), 0, 0, TAU); else if (!isRoot) ctx.arc(sx(pc.i0), sy(pc.i0), w(pc.i0), 0, TAU); }
     ctx.fill();
-    if (limb.lead) { ctx.setLineDash([3, 3]); ctx.strokeStyle = C.hi[f]; ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]); }
     /* light from the upper left: a lit edge and a shadowed one */
     const edge = (sign: number, k2: number, width: number, colour: string): void => {
       ctx.strokeStyle = colour; ctx.lineWidth = Math.max(0.6, width); ctx.lineCap = 'round'; ctx.beginPath();
@@ -314,37 +314,81 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     }
     ctx.fill(); ctx.restore();
   }
-  function markR(i: number): number { const n = model.nodes[i], s = nodeP[i].s; return n.kind === 'self' ? Math.max(8, s * TR0 * 1.2) : Math.max(2.4, Math.min(7, s * (n.gen <= 2 ? 0.04 : n.gen <= 4 ? 0.03 : 0.022))); }
+  function markR(i: number): number { const n = model.nodes[i], s = nodeP[i].s; return n.kind === 'acorn' ? acornSize(i) * 0.75 : n.kind === 'self' ? Math.max(8, s * TR0 * 1.2) : Math.max(2.4, Math.min(7, s * (n.gen <= 2 ? 0.04 : n.gen <= 4 ? 0.03 : 0.022))); }
+  /* an acorn, about as tall as this many px: a child's larger than a grandchild's */
+  function acornSize(i: number): number { const n = model.nodes[i]; return Math.max(n.gen === -1 ? 15 : 10, Math.min(n.gen === -1 ? 30 : 20, nodeP[i].s * (n.gen === -1 ? 0.13 : 0.085))); }
+  /* nut and cap, in the bark's browns, lying a little tipped (seeded by the person, turning with the tree), the cap's rim in gold */
+  function acorn(i: number, on: boolean): void {
+    const p = nodeP[i], f = fog(p.z), h = acornSize(i), w = h * 0.62, tilt = ((hashStr(model.nodes[i].id) % 100) / 100 - 0.5) * 1.4 + Math.sin(cam.yaw) * 0.15;
+    ctx.save(); ctx.translate(p.x, p.y - h * 0.35); ctx.rotate(tilt);
+    /* a soft shadow on the grass */
+    ctx.fillStyle = mix(pal.dark, pal.bg, 0.3, 0.25); ctx.beginPath(); ctx.ellipse(0, h * 0.55, w * 0.8, h * 0.16, 0, 0, TAU); ctx.fill();
+    /* the nut */
+    ctx.fillStyle = mix(pal.nut, pal.bg, f / (STEPS - 1) * 0.45); ctx.beginPath(); ctx.ellipse(0, h * 0.12, w * 0.5, h * 0.46, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = mix(pal.hi, pal.bg, f / (STEPS - 1) * 0.5, 0.55); ctx.beginPath(); ctx.ellipse(-w * 0.17, h * 0.05, w * 0.13, h * 0.24, -0.2, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, h * 0.56, Math.max(0.8, w * 0.07), 0, TAU); ctx.fillStyle = mix(pal.dark, pal.bg, 0.2); ctx.fill();
+    /* the cap: a dome over the top of the nut, hatched like the bark, with a stalk */
+    ctx.fillStyle = mix(pal.bark, pal.dark, 0.35); ctx.beginPath(); ctx.ellipse(0, -h * 0.17, w * 0.58, h * 0.24, 0, Math.PI, TAU); ctx.lineTo(w * 0.58, -h * 0.13); ctx.ellipse(0, -h * 0.13, w * 0.58, h * 0.07, 0, 0, Math.PI); ctx.closePath(); ctx.fill();
+    if (h > 9) { ctx.strokeStyle = mix(pal.dark, pal.bg, 0.1, 0.6); ctx.lineWidth = 0.7; ctx.beginPath(); for (let k = -2; k <= 2; k++) { ctx.moveTo(k * w * 0.2 - w * 0.08, -h * 0.34); ctx.lineTo(k * w * 0.2 + w * 0.08, -h * 0.12); } ctx.stroke(); }
+    ctx.strokeStyle = C.gold[f]; ctx.lineWidth = Math.max(1, h * 0.07); ctx.beginPath(); ctx.ellipse(0, -h * 0.13, w * 0.58, h * 0.07, 0, 0, Math.PI); ctx.stroke();
+    ctx.strokeStyle = mix(pal.bark, pal.dark, 0.5); ctx.lineWidth = Math.max(1, h * 0.08); ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(0, -h * 0.4); ctx.quadraticCurveTo(w * 0.1, -h * 0.55, w * 0.25, -h * 0.58); ctx.stroke();
+    ctx.restore();
+    if (on) { ctx.beginPath(); ctx.arc(p.x, p.y - h * 0.35, h * 0.75 + 3, 0, TAU); ctx.strokeStyle = mix(pal.gold, pal.gold, 0, 0.95); ctx.lineWidth = 2; ctx.stroke(); }
+  }
   function marker(i: number): void {
     const n = model.nodes[i], p = nodeP[i], f = fog(p.z), r = markR(i), on = i === hoverIdx || n.id === focusId;
+    if (n.kind === 'acorn') { acorn(i, on); return; }
     if (n.kind === 'self') { if (on) { ctx.beginPath(); ctx.arc(p.x, p.y, r + 3, 0, TAU); ctx.strokeStyle = mix(pal.gold, pal.gold, 0, 0.95); ctx.lineWidth = 2; ctx.stroke(); } return; }
     const fill = n.kind === 'anc' ? C.side[n.side][f] : C.gold[f];
     ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, TAU);
-    if (n.lead) { ctx.fillStyle = mix(pal.bg, pal.bg, 0, 0.9); ctx.fill(); ctx.setLineDash([2, 2]); ctx.strokeStyle = fill; ctx.lineWidth = 1.4; ctx.stroke(); ctx.setLineDash([]); }
-    else { ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = n.status === 'probable' ? C.hi[f] : C.gold[f]; ctx.lineWidth = 1.2; ctx.stroke(); }
+    ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = n.kind === 'place' ? C.hi[f] : C.gold[f]; ctx.lineWidth = 1.2; ctx.stroke();
     if (on) { ctx.beginPath(); ctx.arc(p.x, p.y, r + 4, 0, TAU); ctx.strokeStyle = mix(pal.gold, pal.gold, 0, 0.95); ctx.lineWidth = 2; ctx.stroke(); }
   }
   /* names: the nearest people (and the trunk, and whoever is pointed at) get one, while there is room */
   const FONT = '"IM Fell English", "Iowan Old Style", Georgia, serif', UI = '"IBM Plex Sans", system-ui, sans-serif';
   function short(name: string): string { if (name.length <= 24) return name; const w = name.split(/\s+/); return w.length > 2 ? w[0] + ' ' + w[w.length - 1] : name.slice(0, 23) + '…'; }
-  const nameW = new Float32Array(model.nodes.length).fill(-1);
-  function subOf(n: TreeNode): string { return [n.years, n.lead ? 'unproven' : '', n.more ? '+' + n.more.toLocaleString('en-US') + ' more' : ''].filter(Boolean).join(' · '); }
-  function box(i: number): { x: number; y: number; w: number; h: number } {
+  const nameW = new Float32Array(model.nodes.length).fill(-1), placeCount = model.nodes.filter((n) => n.kind === 'place').length;
+  function nameFont(n: TreeNode): string { return (n.kind === 'self' ? '600 18px ' : n.kind === 'place' && cw < 520 ? '14px ' : '15px ') + FONT; }
+  function subFont(n: TreeNode): string { return (n.kind === 'place' && cw < 520 ? '500 10.5px ' : '500 11.5px ') + UI; }
+  function placeSub(n: TreeNode): string { const c = n.count || 0; return c.toLocaleString('en-US') + (c === 1 ? ' ancestor' : ' ancestors') + (n.from ? ' · from ' + n.from : ''); }
+  function subOf(n: TreeNode): string { return n.kind === 'place' ? placeSub(n) : [n.years, n.more ? '+' + n.more.toLocaleString('en-US') + ' more' : ''].filter(Boolean).join(' · '); }
+  /* where a name may stand: a person's above their marker, the trunk's on it; a place's under its root's tip, or
+     beside it, or above it (the place it stood last is tried first, so names do not hop about) */
+  const alt = new Int8Array(model.nodes.length), nameW2 = new Float32Array(model.nodes.length).fill(-1), ALTS = [0, 1, 2, 3, 4, 5, 6];
+  function boxes(i: number): Box[] {
     const n = model.nodes[i], p = nodeP[i], big = n.kind === 'self';
     if (nameW[i] < 0) {
-      ctx.font = (big ? '600 18px ' : '15px ') + FONT; nameW[i] = ctx.measureText(short(n.name)).width + 2;
-      ctx.font = '500 11.5px ' + UI; nameW[i] = Math.max(nameW[i], ctx.measureText(subOf(n)).width + 2);
+      ctx.font = nameFont(n); nameW[i] = ctx.measureText(short(n.name)).width + 2;
+      ctx.font = subFont(n); nameW[i] = Math.max(nameW[i], ctx.measureText(subOf(n)).width + 2);
     }
-    const w = nameW[i], h = big ? 36 : 30, r = markR(i) + 3;
-    return { x: p.x - w / 2, y: big ? p.y - h / 2 : n.kind === 'desc' ? p.y + r : p.y - r - h, w, h };
+    const w = nameW[i], h = big ? 36 : n.kind === 'place' && cw < 520 ? 27 : 30, r = markR(i) + 3;
+    if (n.kind === 'acorn') {
+      /* an acorn's name: over it, or beside it, or under it (the place it stood last first) */
+      const top = p.y - acornSize(i) * 1.1 - 2, all = [{ x: p.x - w / 2, y: top - h, w, h }, { x: p.x + r + 2, y: p.y - r - 12, w, h }, { x: p.x - r - 2 - w, y: p.y - r - 12, w, h }, { x: p.x - w / 2, y: p.y + 4, w, h }];
+      return alt[i] ? [all[alt[i]]].concat(all.filter((_, k) => k !== alt[i])) : all;
+    }
+    if (n.kind !== 'place') return [{ x: p.x - w / 2, y: big ? p.y - h / 2 : p.y - r - h, w, h }];
+    /* and when none of those is clear: the name alone (its count is in its card and in the list) */
+    if (nameW2[i] < 0) { ctx.font = nameFont(n); nameW2[i] = ctx.measureText(short(n.name)).width + 2; }
+    const w2 = nameW2[i], h2 = 17;
+    const all = [{ x: p.x - w / 2, y: p.y + r - 2, w, h }, { x: p.x + r + 2, y: p.y - 9, w, h }, { x: p.x - r - 2 - w, y: p.y - 9, w, h }, { x: p.x - w / 2, y: p.y - r - h, w, h },
+      { x: p.x - w2 / 2, y: p.y + r - 2, w: w2, h: h2 }, { x: p.x + r + 2, y: p.y - 9, w: w2, h: h2 }, { x: p.x - r - 2 - w2, y: p.y - 9, w: w2, h: h2 }];
+    return alt[i] ? [all[alt[i]]].concat(all.filter((_, k) => k !== alt[i])) : all;
   }
+  function box(i: number): Box { return boxes(i)[0]; }
   function labels(dt: number): boolean {
-    const max = cw < 520 ? 5 : 9, all = model.nodes.map((_, i) => i);
+    const all = model.nodes.map((_, i) => i), max = (cw < 520 ? 4 : 9) + placeCount;
     const lit = (i: number): boolean => i === hoverIdx || model.nodes[i].id === focusId;
-    const want = (i: number): number => { const n = model.nodes[i]; return (lit(i) ? -100 : n.kind === 'self' ? -50 : 0) + (nodeP[i].z - cam.dist) / size + Math.abs(n.gen) * 0.08; };
-    /* only the near half of the tree is named, and the trunk; whoever is pointed at or in focus has the page's card instead (or, with no card, a name of their own) */
-    const cand = all.filter((i) => (lit(i) ? !o.onHover : model.nodes[i].kind === 'self' || nodeP[i].z < cam.dist + size * 0.1)).sort((x, y) => want(x) - want(y));
-    const keep = new Set(placeLabels(cand.map(box), cw, ch, max).map((k) => cand[k]));
+    /* the trunk first, then the places (every root keeps its name while it is clear of the others, nearest first), then the people nearest */
+    const want = (i: number): number => { const n = model.nodes[i]; return (lit(i) ? -100 : n.kind === 'self' ? -50 : n.kind === 'place' ? -40 : 0) + (nodeP[i].z - cam.dist) / size + (n.kind === 'anc' ? n.gen * 0.08 : n.kind === 'acorn' ? -n.gen * 0.08 : 0); };
+    /* people: only the near half of the tree is named; whoever is pointed at or in focus has the page's card instead (or, with no card, a name of their own) */
+    const cand = all.filter((i) => (lit(i) ? !o.onHover : model.nodes[i].kind === 'self' || model.nodes[i].kind === 'place' || nodeP[i].z < cam.dist + size * 0.1)).sort((x, y) => want(x) - want(y));
+    const keep = new Set<number>();
+    for (const [k, a] of placeBoxes(cand.map(boxes), cw, ch, max, keepTop())) {
+      const i = cand[k];
+      if (a && model.nodes[i].kind !== 'anc' && model.nodes[i].kind !== 'self') { const n2 = model.nodes[i].kind === 'acorn' ? 4 : 7, list = ALTS.slice(0, n2), was = alt[i], order = was ? [was].concat(list.filter((x) => x !== was)) : list; alt[i] = order[a]; }
+      keep.add(i);
+    }
     let fading = false;
     const k = reduced() ? 1 : 1 - Math.exp(-dt / 200);
     ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
@@ -355,11 +399,11 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
       if (labelA[i] < 0.02) continue;
       const n = model.nodes[i], bx = box(i), big = n.kind === 'self';
       ctx.globalAlpha = labelA[i];
-      ctx.font = (big ? '600 18px ' : '15px ') + FONT; ctx.lineWidth = 4; ctx.strokeStyle = pal.halo; ctx.fillStyle = pal.ink;
-      const x = bx.x + bx.w / 2, y1 = bx.y + (big ? 17 : 14);
+      ctx.font = nameFont(n); ctx.lineWidth = 4; ctx.strokeStyle = pal.halo; ctx.fillStyle = n.kind === 'place' ? pal.goldInk : pal.ink;
+      const x = bx.x + bx.w / 2, y1 = bx.y + (big ? 17 : n.kind === 'place' && cw < 520 ? 13 : 14);
       ctx.strokeText(short(n.name), x, y1); ctx.fillText(short(n.name), x, y1);
-      const sub = subOf(n);
-      if (sub) { ctx.font = '500 11.5px ' + UI; ctx.lineWidth = 3.5; ctx.fillStyle = pal.muted; ctx.strokeText(sub, x, y1 + 14); ctx.fillText(sub, x, y1 + 14); }
+      const sub = n.kind === 'place' && alt[i] >= 4 ? '' : subOf(n);
+      if (sub) { const dy = n.kind === 'place' && cw < 520 ? 12.5 : 14; ctx.font = subFont(n); ctx.lineWidth = 3.5; ctx.fillStyle = pal.muted; ctx.strokeText(sub, x, y1 + dy); ctx.fillText(sub, x, y1 + dy); }
     }
     ctx.globalAlpha = 1;
     return fading;
@@ -372,7 +416,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   function pick(x: number, y: number): number { return hitTest(model.nodes.map((_, i) => ({ x: nodeP[i].x, y: nodeP[i].y, r: markR(i), z: nodeP[i].z })), x, y, 9); }
   function setHover(i: number): void {
     if (i === hoverIdx) return;
-    hoverIdx = i; canvas.style.cursor = i >= 0 ? 'pointer' : dragged ? 'grabbing' : 'grab';
+    hoverIdx = i; canvas.style.cursor = i >= 0 ? (model.nodes[i].kind === 'place' ? 'default' : 'pointer') : dragged ? 'grabbing' : 'grab';
     if (o.onHover) o.onHover(i >= 0 ? model.nodes[i] : null, i >= 0 ? { x: nodeP[i].x, y: nodeP[i].y - markR(i) } : null);
     wake(); if (!raf) draw();
   }
@@ -402,7 +446,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     const p = local(e), was = ptrs.has(e.pointerId);
     ptrs.delete(e.pointerId);
     if (!was || ptrs.size) return;
-    if (!dragged && downAt && e.type === 'pointerup') { const i = pick(p.x, p.y); if (i >= 0 && o.onPick) o.onPick(model.nodes[i].id); }
+    if (!dragged && downAt && e.type === 'pointerup') { const i = pick(p.x, p.y); if (i >= 0 && o.onPick && model.nodes[i].kind !== 'place') o.onPick(model.nodes[i].id); }
     else if (dragged && !reduced() && performance.now() - lastMove.t < 80) spin = Math.max(-3, Math.min(3, lastMove.v));
     if (dragged) turning = false; /* they have turned it (a drag, a swipe or a pinch): it is theirs to place now */
     downAt = null; dragged = false; canvas.style.cursor = 'grab';
@@ -431,7 +475,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   canvas.addEventListener('pointerup', onUp); canvas.addEventListener('pointercancel', onUp); canvas.addEventListener('pointerleave', onLeave); canvas.addEventListener('pointerenter', onEnter);
   canvas.addEventListener('wheel', onWheel, { passive: false });
   canvas.style.cursor = 'grab';
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { nameW.fill(-1); if (!dead && !raf) draw(); }, () => { /* the fallback type stands */ });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { nameW.fill(-1); nameW2.fill(-1); if (!dead && !raf) draw(); }, () => { /* the fallback type stands */ });
   fit(); wake();
 
   return {
