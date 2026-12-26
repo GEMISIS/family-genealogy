@@ -390,7 +390,7 @@ function pedigree(id: string | null, gens?: number): void {
   }
 
   let shown = 0, missing = 0;
-  /* goDown: the bottom row's people with parents on record, the way further back */
+  /* goDown: everyone under the top person who has parents on record: it puts that person at the top */
   function box(p: LightPerson, g: number, side: string, goDown: boolean, lead: boolean): string {
     const rel = p.id === start.id ? (A.startIsMe() ? 'You: the tree starts here' : 'The tree starts here') : A.rel(p.id);
     shown++;
@@ -408,7 +408,7 @@ function pedigree(id: string | null, gens?: number): void {
       const leadOf = (q: LightPerson | null): boolean => lead || (!!q && p.parents.indexOf(q.id) < 0);
       below = '<ul class="pg-ul">' + branch(fm[0], g + 1, g === 0 ? 'side-p' : side, 'Father', leadOf(fm[0])) + branch(fm[1], g + 1, g === 0 ? 'side-m' : side, 'Mother', leadOf(fm[1])) + '</ul>';
     }
-    return '<li class="pg-li">' + box(p, g, side, g === G - 1 && any, lead) + below + '</li>';
+    return '<li class="pg-li">' + box(p, g, side, g > 0 && any, lead) + below + '</li>';
   }
   const tree = branch(focus, 0, 'side-r', '', false), fm0 = couple(focus);
   u.show('<div class="wrap tree-pg">' + tabs('pedigree') +
