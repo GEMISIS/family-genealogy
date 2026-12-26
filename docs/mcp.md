@@ -25,6 +25,7 @@ Thirty tools. Twenty-three only read; seven write, and none of those changes the
 | `get_person_records` | What is behind a person's page: work, military records, milestones (offices, court cases, land), names, records that disagree, ties to other people, records of the enslaved, pictures, places and the sources of each family link. |
 | `get_ancestors` / `get_descendants` | A person's tree upwards or downwards, nearest generation first. Ancestors reached only through an unproven link are marked as such. |
 | `list_highlights` | Threads worth pulling, computed from the record: emigrations, soldiers, the earliest ancestors, offices and court cases, long lives, large families, chapters, trails that can still be followed, surnames, birthplaces. |
+| `list_under_researched` | Who to dig into next: people ranked by how thin the research on them is, how close they are to you and how likely records survive, each with the reasons and the next call. |
 | `find_relationship` | How two people are related, in both directions, with the people linking them. |
 | `list_branches` | An overview of the record and the branches it is organised into. |
 | `get_story` | The written chapters of the family history. |

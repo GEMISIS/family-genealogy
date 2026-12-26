@@ -37,6 +37,7 @@ import { PERSON_BUDGET, SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer
 import type { Section } from './person';
 import { PERSON_ID, ToolError, brief, object, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
+import { UNDER_RESEARCHED_TOOL } from './thin';
 
 export { ToolError } from './shared';
 export type { ToolContext, ToolDefinition } from './shared';
@@ -404,6 +405,8 @@ const DEFINED: readonly ToolDefinition[] = [
       return listHighlights(ctx, snap, { kind, within, limit: integer(args, 'limit', HIGHLIGHTS_DEFAULT, 1, HIGHLIGHTS_MAX), offset: integer(args, 'offset', 0, 0, 100_000) });
     },
   },
+
+  UNDER_RESEARCHED_TOOL,
 
   {
     name: 'find_relationship',

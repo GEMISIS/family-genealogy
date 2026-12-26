@@ -18,6 +18,7 @@ const TOOL_NAMES = [
   'get_ancestors',
   'get_descendants',
   'list_highlights',
+  'list_under_researched',
   'find_relationship',
   'list_branches',
   'get_story',
