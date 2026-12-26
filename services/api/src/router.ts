@@ -108,9 +108,22 @@ export function createApp(base: BaseDeps): App {
     return { res: await route.handler({ req, deps, params, user: session.user }), route: route.path };
   }
 
+  /**
+   * The site is private, so nothing is to be crawled; the machine endpoints an assistant's own fetcher needs are
+   * named as allowed, for fetchers that ask before they call. (Without this file the answer was the bucket's 403,
+   * which some fetchers read as "everything is refused".)
+   */
+  function robots(req: HttpReq): HttpRes {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return error(405, 'method_not_allowed');
+    const body = 'User-agent: *\nAllow: /mcp\nAllow: /oauth/\nAllow: /.well-known/\nDisallow: /\n';
+    return { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff' }, body: req.method === 'HEAD' ? '' : body };
+  }
+
   async function dispatch(req: HttpReq): Promise<{ res: HttpRes; route: string }> {
     const p = req.path;
-    if (p === '/mcp') return { res: await handleMcp(req, deps), route: '/mcp' };
+    // a client that writes the address with a closing slash means the same endpoint
+    if (p === '/mcp' || p === '/mcp/') return { res: await handleMcp(req, deps), route: '/mcp' };
+    if (p === '/robots.txt') return { res: robots(req), route: 'robots' };
     if (p.startsWith('/oauth/') || p.startsWith('/.well-known/')) return { res: await handleOAuth(req, deps), route: 'oauth' };
     if (p.startsWith('/api/')) return api(req);
     return { res: error(404, 'not_found'), route: 'unknown' };

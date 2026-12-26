@@ -346,7 +346,7 @@ async function main(): Promise<void> {
   const onRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = req.url ?? '/';
     const path = url.split('?')[0];
-    if (path.startsWith('/api/') || path === '/api' || path === '/mcp' || path.startsWith('/oauth/') || path.startsWith('/.well-known/')) {
+    if (path.startsWith('/api/') || path === '/api' || path === '/mcp' || path === '/mcp/' || path === '/robots.txt' || path.startsWith('/oauth/') || path.startsWith('/.well-known/')) {
       try {
         const out = await app.handle(await fromNodeRequest(req));
         for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);

@@ -152,6 +152,21 @@ export function readForm(req: HttpReq, maxBytes = MAX_FORM_BYTES): Map<string, s
   return out;
 }
 
+/**
+ * The names of the fields a client sent, for the log: names only, never a value, and only names that look like
+ * protocol field names (so nothing a client typed freely is written down). Says what kind of client is calling
+ * when one stops half way through connecting.
+ */
+export function fieldNames(keys: Iterable<string>): string {
+  return [...keys].filter((k) => /^[a-z][a-z0-9_]{0,39}$/.test(k)).sort().slice(0, 24).join(' ');
+}
+
+/** One of the values this server knows, or 'other' (or 'none-sent'): a client's own text never reaches the log. */
+export function knownValue(v: unknown, known: readonly string[]): string {
+  if (v === undefined || v === null) return 'none-sent';
+  return typeof v === 'string' && known.includes(v) ? v : 'other';
+}
+
 /** True when the value is absent or an empty string (OAuth treats both as "not sent"). */
 export function blank(v: string | undefined): v is undefined | '' {
   return v === undefined || v === '';

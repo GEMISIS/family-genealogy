@@ -1105,6 +1105,11 @@ describe('robustness', () => {
     const send = (method: string, path: string) => anon.send(method, path, method === 'POST' ? {} : undefined, { csrf: false, origin: null });
     expect((await send('POST', '/mcp')).status).toBe(401);
     expect((await send('GET', '/mcp')).status).toBe(405);
+    // the same endpoint with a closing slash, and a robots file that names the machine endpoints as allowed
+    expect((await send('POST', '/mcp/')).status).toBe(401);
+    const robots = await send('GET', '/robots.txt');
+    expect(robots.status).toBe(200);
+    expect(String(robots.raw.body)).toBe('User-agent: *\nAllow: /mcp\nAllow: /oauth/\nAllow: /.well-known/\nDisallow: /\n');
     expect((await send('POST', '/oauth/token')).status).toBe(400);
     expect((await send('GET', '/oauth/authorize')).status).toBe(400);
     expect((await send('GET', '/.well-known/oauth-authorization-server')).status).toBe(200);

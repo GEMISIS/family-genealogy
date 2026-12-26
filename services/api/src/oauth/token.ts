@@ -18,7 +18,7 @@ import type { KVItem } from '../ports';
 import type { CodeItem } from './authorize';
 import { isOurResource } from './authorize';
 import { clientKnownForToken, touchClient } from './clients';
-import { CODE_RE, CODE_USED_TTL, MAX_CLIENT_ID_CHARS, OAuthError, SCOPE, blank, noStoreJson, nowSeconds, readForm, safeEqual, sha256Base64Url, sha256Hex } from './common';
+import { CODE_RE, CODE_USED_TTL, MAX_CLIENT_ID_CHARS, OAuthError, SCOPE, blank, fieldNames, noStoreJson, nowSeconds, readForm, safeEqual, sha256Base64Url, sha256Hex } from './common';
 
 /** RFC 7636 section 4.1: 43 to 128 unreserved characters. */
 const VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
@@ -91,7 +91,7 @@ async function authorizationCode(form: Map<string, string>, deps: AppDeps): Prom
   ok = (blank(redirectUri) || safeEqual(item.redirectUri, redirectUri)) && ok;
   ok = !blank(verifier) && VERIFIER_RE.test(verifier) && safeEqual(sha256Base64Url(verifier), item.challenge) && ok;
   if (!ok) {
-    deps.log('oauth_token', { grant: 'authorization_code', ok: false });
+    deps.log('oauth_token', { grant: 'authorization_code', ok: false, sent: fieldNames(form.keys()) });
     return invalidGrant();
   }
   requireOurResource(deps, resource);
@@ -107,7 +107,7 @@ async function authorizationCode(form: Map<string, string>, deps: AppDeps): Prom
     return invalidGrant();
   }
   await touchClient(deps, client);
-  deps.log('oauth_token', { grant: 'authorization_code', ok: true });
+  deps.log('oauth_token', { grant: 'authorization_code', ok: true, sent: fieldNames(form.keys()) });
   return noStoreJson(200, tokens);
 }
 

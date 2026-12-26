@@ -28,6 +28,8 @@ import {
   OAuthError,
   SCOPE,
   contentType,
+  fieldNames,
+  knownValue,
   noStoreJson,
   nowSeconds,
 } from './common';
@@ -152,7 +154,14 @@ export async function registerClient(req: HttpReq, deps: AppDeps): Promise<HttpR
   if (clientUri) item.clientUri = clientUri;
   if (applicationType) item.applicationType = applicationType;
   await deps.kv.put(item);
-  deps.log('oauth_register', { ok: true });
+  deps.log('oauth_register', {
+    ok: true,
+    sent: fieldNames(Object.keys(body)),
+    auth: knownValue(body.token_endpoint_auth_method, ['none', 'client_secret_basic', 'client_secret_post', 'private_key_jwt']),
+    app: applicationType ?? 'none-sent',
+    grants: Array.isArray(body.grant_types) ? body.grant_types.map((g) => knownValue(g, ['authorization_code', 'refresh_token', 'client_credentials'])).slice(0, 6).join(' ') : 'none-sent',
+    uris: redirectUris.length,
+  });
 
   const out: Record<string, unknown> = {
     client_id: clientId,

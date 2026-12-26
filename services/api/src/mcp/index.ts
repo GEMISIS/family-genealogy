@@ -254,6 +254,7 @@ export async function handleMcp(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
   // 1. browsers
   const origin = req.headers['origin'];
   if (origin !== undefined && origin !== deps.config.siteOrigin && !deps.config.extraOrigins.includes(origin)) {
+    deps.log('mcp_refused', { why: 'origin' });
     return send(403, rpcError(null, { code: INVALID_REQUEST, message: 'Origin not allowed' }));
   }
   // 2. method

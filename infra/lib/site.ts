@@ -12,7 +12,7 @@ import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import { Construct } from 'constructs';
 
 /** CloudFront paths served by the API (everything else is the static app shell). */
-export const API_PATH_PATTERNS = ['/api/*', '/mcp', '/oauth/*', '/.well-known/*'] as const;
+export const API_PATH_PATTERNS = ['/api/*', '/mcp', '/mcp/', '/oauth/*', '/.well-known/*', '/robots.txt'] as const;
 
 /**
  * Never uploaded to the site bucket: family data lives only in the private data bucket.
