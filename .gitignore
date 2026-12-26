@@ -30,3 +30,6 @@ cdk.context.json
 /sample/research/_raw-photos.json
 /sample/research/*/lead-targets.json
 /sample/stories/_media-*.list
+
+# worktrees an assistant makes while it works: never part of the repository
+/.claude/worktrees/
