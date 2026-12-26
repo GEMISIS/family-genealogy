@@ -2,9 +2,10 @@
 
      #tree-<id>                   Canopy: the fan chart, a canvas that zooms and moves (canopy.ts), with a
                                   card for the person chosen and the same people as a plain list underneath
-     #tree-pedigree-<id>          Pedigree: boxes, that person first, a few generations at a time
-     #tree-pedigree-<id>/<up>     the pedigree moved up to an ancestor ("Go up from here"); the tree stays
-                                  <id>'s, and a trail above the boxes leads back down
+     #tree-pedigree-<id>          Pedigree: a descending chart, that person at the top and each generation of
+                                  ancestors a row below, as many rows as fit the width without scrolling sideways
+     #tree-pedigree-<id>/<up>     the pedigree moved down to an ancestor ("Go down from here"), who is then at
+                                  the top; the tree stays <id>'s, and a trail above the boxes leads back up
      #tree, #tree-pedigree        whoever's tree was last shown in this browser session (else the member's
                                   own), the address then rewritten to name them
 
@@ -41,8 +42,6 @@ declare module './core.ts' {
 const esc = u.esc;
 /* the card is a sheet from the bottom below this width, and sits beside the chart from it up */
 const SHEET = '(max-width: 999px)';
-/* a phone: the pedigree is a column of boxes rather than a chart */
-const PHONE = '(max-width: 720px)';
 function media(q: string): boolean { return typeof window.matchMedia === 'function' && window.matchMedia(q).matches; }
 function ordinal(n: number): string { const t = n % 100; return n + (t >= 11 && t <= 13 ? 'th' : n % 10 === 1 ? 'st' : n % 10 === 2 ? 'nd' : n % 10 === 3 ? 'rd' : 'th'); }
 /* a generation, counted up from the starting person */
@@ -138,7 +137,7 @@ function leadsSwitch(n?: number): string { return '<label class="ck tree-leads" 
 /* someone with no parents on record: a line that says so, and where to go from here */
 function noParents(p: LightPerson): string {
   const hidden = !st.showLeads && (p.leadParents || []).some((id) => st.P[id]);
-  return '<div class="panel tree-none"><p><b>' + esc(p.name) + '’s parents are not on record yet</b>, so there is no tree to draw above ' + esc(A.firstName(p)) + '.</p>' +
+  return '<div class="panel tree-none"><p><b>' + esc(p.name) + '’s parents are not on record yet</b>, so there is no tree of ' + esc(A.firstName(p)) + '’s ancestors to draw.</p>' +
     '<p class="note">' + (hidden ? 'One possible parent is kept as an unproven lead: switch “Show unproven leads” on to see it. ' : '') + 'To see a tree, choose someone else with “Show someone else’s tree” above.</p>' +
     '<p class="actions"><a class="btn" href="#p-' + esc(p.id) + '">Open ' + esc(A.firstName(p)) + '’s profile</a></p></div>';
 }
@@ -336,8 +335,26 @@ function wireLeads(again: () => void): void {
 }
 
 /* ---------- the pedigree ---------- */
-/* generations shown at once: three in a column on a phone, four on a tablet, five on a wide screen */
-function pedGens(): number { return media(PHONE) ? 3 : media('(max-width: 1099px)') ? 4 : 5; }
+/* generations shown at once: the bottom row holds twice as many people as the row above it, so as many rows
+   as leave each person in the bottom row at least PG_MIN pixels across (2 to 4: 8 across on a wide screen,
+   4 across on a phone). The width is the chart's own once it is drawn, else worked out from the window as
+   `.wrap` pads it (clamp(16px, 4vw, 40px), at most 1400px wide). */
+const PG_MIN = 70;
+function pedWidth(): number {
+  const t = u.$('pg-tree');
+  if (t && t.clientWidth) return t.clientWidth;
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  return Math.min(vw, 1400) - 2 * Math.min(40, Math.max(16, vw * 0.04));
+}
+function pedGens(w: number): number { let g = 2; while (g < 4 && w / Math.pow(2, g) >= PG_MIN) g++; return g; }
+/* every box in a row as tall as the tallest, so that each row of the chart is one straight line */
+function alignRows(): void {
+  const t = u.$('pg-tree');
+  if (!t) return;
+  const rows = new Map<string, HTMLElement[]>();
+  t.querySelectorAll<HTMLElement>('.pg-box').forEach((b) => { b.style.minHeight = ''; const g = b.dataset.g || ''; const r = rows.get(g); if (r) r.push(b); else rows.set(g, [b]); });
+  rows.forEach((r) => { const h = Math.max(...r.map((b) => b.offsetHeight)); r.forEach((b) => { b.style.minHeight = h + 'px'; }); });
+}
 /* father and mother, as far as the record says which is which */
 function couple(p: LightPerson): [LightPerson | null, LightPerson | null] {
   let f: LightPerson | null = null, m: LightPerson | null = null;
@@ -345,17 +362,17 @@ function couple(p: LightPerson): [LightPerson | null, LightPerson | null] {
   return [f, m];
 }
 let pedWatch = false, pedUp: string | null = null;
-function pedigree(id: string | null): void {
+function pedigree(id: string | null, gens?: number): void {
   cleanup();
   const first = A.start();
   if (!first) { u.problem('Tree', { message: 'No one is at the centre of the record yet.' }); return; }
   const start: LightPerson = first;
-  const focus = (id && st.P[id]) || start, moved = focus.id !== start.id, G = pedGens(), anc = A.ancestors();
+  const focus = (id && st.P[id]) || start, moved = focus.id !== start.id, G = gens || pedGens(pedWidth()), anc = A.ancestors();
   const someLeads = st.index.some((p) => (p.leadParents || []).length > 0);
   u.title((A.startIsMe() ? 'Your tree' : start.name + '’s tree') + ': pedigree');
-  const up = (q: LightPerson | null): string => treeHash(start.id, 'pedigree', q ? q.id : null);
+  const moveTo = (q: LightPerson | null): string => treeHash(start.id, 'pedigree', q ? q.id : null);
 
-  /* the trail back down: from the starting person to the one the pedigree was moved up to */
+  /* the trail back up: from the starting person to the child of the one the pedigree was moved down to */
   let trail = '';
   if (moved) {
     const at = new Map<number, string>();
@@ -363,39 +380,41 @@ function pedigree(id: string | null): void {
     const mine = anc.find((a) => a.id === focus.id), steps: LightPerson[] = [];
     if (mine) for (let n = Math.floor(mine.ahn / 2); n > 1; n = Math.floor(n / 2)) { const q = st.P[at.get(n) || '']; if (q) steps.unshift(q); }
     const link = (p: LightPerson, hash: string): string => '<li><a href="#' + esc(hash) + '">' + esc(p.name) + '</a></li>';
-    /* a long way up: the middle of the trail folds away */
+    /* a long way down: the middle of the trail folds away */
     const fold = steps.length > 5 ? steps.splice(1, steps.length - 3) : [];
-    trail = '<nav class="pg-trail" aria-label="Back down the tree"><span class="pg-trail-l">' + (mine ? 'Back down to' : 'Back to') + '</span><ol>' + link(start, up(null)) +
-      (fold.length ? link(steps[0], up(steps[0])) + '<li class="pg-fold"><button type="button" class="btn quiet small" id="pg-fold" aria-expanded="false">' + fold.length + ' more</button></li>' + fold.map((p) => '<li class="pg-folded" hidden><a href="#' + esc(up(p)) + '">' + esc(p.name) + '</a></li>').join('') + steps.slice(1).map((p) => link(p, up(p))).join('')
-        : steps.map((p) => link(p, up(p))).join('')) +
+    trail = '<nav class="pg-trail" aria-label="Back up the tree"><span class="pg-trail-l">' + (mine ? 'Back up to' : 'Back to') + '</span><ol>' + link(start, moveTo(null)) +
+      (fold.length ? link(steps[0], moveTo(steps[0])) + '<li class="pg-fold"><button type="button" class="btn quiet small" id="pg-fold" aria-expanded="false">' + fold.length + ' more</button></li>' + fold.map((p) => '<li class="pg-folded" hidden><a href="#' + esc(moveTo(p)) + '">' + esc(p.name) + '</a></li>').join('') + steps.slice(1).map((p) => link(p, moveTo(p))).join('')
+        : steps.map((p) => link(p, moveTo(p))).join('')) +
       '</ol></nav>' +
       (mine ? '' : '<p class="note pg-aside">' + esc(focus.name) + ' is not one of ' + esc(A.startIsMe() ? 'your' : A.firstName(start) + '’s') + ' direct ancestors: this is ' + esc(A.firstName(focus)) + '’s own pedigree.</p>');
   }
 
   let shown = 0, missing = 0;
-  function box(p: LightPerson, g: number, side: string, goUp: boolean, lead: boolean): string {
+  /* goDown: the bottom row's people with parents on record, the way further back */
+  function box(p: LightPerson, g: number, side: string, goDown: boolean, lead: boolean): string {
     const rel = p.id === start.id ? (A.startIsMe() ? 'You: the tree starts here' : 'The tree starts here') : A.rel(p.id);
     shown++;
-    return '<div class="pg-box ' + side + ' ' + (lead ? 'lead' : esc(p.status || '')) + (g === 0 ? ' pg-first' : '') + '">' +
+    return '<div class="pg-box ' + side + ' ' + (lead ? 'lead' : esc(p.status || '')) + (g === 0 ? ' pg-first' : '') + '" data-g="' + g + '">' +
       '<a class="pg-who" href="#p-' + esc(p.id) + '">' + face(p, side) + '<span class="pg-t"><b>' + esc(p.name) + '</b>' +
       (lead ? '<span class="pg-l">Unproven lead</span>' : '') + (u.when(p) ? '<span class="pg-y">' + esc(u.when(p)) + '</span>' : '') + (rel ? '<span class="pg-r">' + esc(rel) + '</span>' : '') + '</span></a>' +
-      (goUp ? '<a class="pg-up" href="#' + esc(up(p)) + '" aria-label="Go up from here: ' + esc(p.name) + '">Go up from here</a>' : '') + '</div>';
+      (goDown ? '<a class="pg-down" href="#' + esc(moveTo(p)) + '" aria-label="Go down from here: ' + esc(p.name) + '"><span>Go down from here</span></a>' : '') + '</div>';
   }
   function branch(p: LightPerson | null, g: number, side: string, word: string, lead: boolean): string {
-    if (!p) { missing++; return '<li class="pg-li"><div class="pg-box ghost"><span class="pg-l">' + word + '</span><b>Not yet found</b></div></li>'; }
+    if (!p) { missing++; return '<li class="pg-li"><div class="pg-box ghost" data-g="' + g + '"><span class="pg-l">' + word + '</span><b>Not yet found</b></div></li>'; }
     const fm = couple(p), any = !!(fm[0] || fm[1]);
-    let above = '';
+    /* the parents, in the row below: father on the left, mother on the right */
+    let below = '';
     if (g < G - 1 && (g < 2 || any)) {
       const leadOf = (q: LightPerson | null): boolean => lead || (!!q && p.parents.indexOf(q.id) < 0);
-      above = '<ul class="pg-ul">' + branch(fm[0], g + 1, g === 0 ? 'side-p' : side, 'Father', leadOf(fm[0])) + branch(fm[1], g + 1, g === 0 ? 'side-m' : side, 'Mother', leadOf(fm[1])) + '</ul>';
+      below = '<ul class="pg-ul">' + branch(fm[0], g + 1, g === 0 ? 'side-p' : side, 'Father', leadOf(fm[0])) + branch(fm[1], g + 1, g === 0 ? 'side-m' : side, 'Mother', leadOf(fm[1])) + '</ul>';
     }
-    return '<li class="pg-li">' + box(p, g, side, g > 0 && any, lead) + above + '</li>';
+    return '<li class="pg-li">' + box(p, g, side, g === G - 1 && any, lead) + below + '</li>';
   }
   const tree = branch(focus, 0, 'side-r', '', false), fm0 = couple(focus);
   u.show('<div class="wrap tree-pg">' + tabs('pedigree') +
     /* no sentence of instructions here: the chart explains itself; only the leads switch, when there are leads */
     (someLeads ? '<div class="pg-head" style="justify-content:flex-end">' + leadsSwitch() + '</div>' : '') + trail +
-    /* moved up: the trail leads back down; this makes it that ancestor's own tree (the relationships then count from them) */
+    /* moved down: the trail leads back up; this makes it that ancestor's own tree (the relationships then count from them) */
     (moved ? '<p class="actions pg-acts"><a class="btn" href="#' + esc(treeHash(focus.id, 'pedigree')) + '">See ' + esc(A.firstName(focus)) + '’s tree</a></p>' : '') +
     (!fm0[0] && !fm0[1] ? noParents(focus) : '') +
     '<ul class="pg-tree pg-g' + G + '" id="pg-tree" aria-label="Pedigree of ' + esc(focus.name) + ': ' + shown + ' people, ' + missing + ' not yet found">' + tree + '</ul></div>');
@@ -410,12 +429,21 @@ function pedigree(id: string | null): void {
   });
   pedUp = id;
   wireLeads(() => { pedigree(id); });
-  /* a width that asks for another number of generations draws the boxes again */
+  /* the width worked out beforehand was not the chart's own (a scrollbar, say): drawn again with the right number of rows */
+  const fit = pedGens(pedWidth());
+  if (!gens && fit !== G) { pedigree(id, fit); return; }
+  alignRows();
+  /* the type and the pictures arrive after the boxes: the rows are lined up again as they do */
+  if (document.fonts) document.fonts.ready.then(alignRows, () => { /* the rows stay as drawn */ });
+  const chart = u.$('pg-tree');
+  if (chart) chart.addEventListener('load', u.debounce(alignRows, 60), true);
+  /* a width that asks for another number of generations draws the boxes again; any other change lines the rows up again */
   if (!pedWatch) {
     pedWatch = true;
     window.addEventListener('resize', u.debounce(() => {
       const t = u.$('pg-tree');
-      if (!t || t.classList.contains('pg-g' + pedGens())) return;
+      if (!t) return;
+      if (t.classList.contains('pg-g' + pedGens(pedWidth()))) { alignRows(); return; }
       const y = window.scrollY;
       pedigree(pedUp);
       window.scrollTo(0, y);

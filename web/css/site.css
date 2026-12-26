@@ -1376,7 +1376,7 @@ main:focus-visible { outline: none; }
 /* ---------- end of photos.ts ---------- */
 
 /* ---- tree (tree.ts, canopy.ts): the Tree page — its two tabs, the canopy (a canvas fan chart, its tools, the
-   card of the person chosen, the same people as a list) and the pedigree (boxes; a column of them on a phone) ---- */
+   card of the person chosen, the same people as a list) and the pedigree (boxes, top down: the person, their parents in the row below) ---- */
 .wrap.tree-pg { max-width: 1400px; }
 .tree-top { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; padding: clamp(16px, 2.2vw, 26px) 0 16px; }
 .tree-top h1 { font-size: clamp(34px, 4vw, 48px); }
@@ -1471,7 +1471,7 @@ main:focus-visible { outline: none; }
   .tree-ul { columns: 1; }
 }
 
-/* the pedigree: one nested list, drawn as a chart from left to right (a parent pair to the right of their child) */
+/* the pedigree: one nested list, drawn as a chart from the top down (a parent pair in the row below their child) */
 .pg-head { display: flex; flex-wrap: wrap; gap: 4px 24px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .pg-head .note { flex: 1 1 320px; max-width: 70ch; }
 .pg-trail { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); font: 14.5px/1.4 var(--ui); }
@@ -1482,66 +1482,75 @@ main:focus-visible { outline: none; }
 .pg-trail a, .pg-trail b { display: inline-flex; align-items: center; min-height: 40px; overflow-wrap: anywhere; }
 .pg-trail a { font-weight: 500; }
 .pg-aside { margin: -4px 0 12px; }
+/* the chart, top down: each person's item holds their box and, under it, a list of their two parents (father on
+   the left, mother on the right) that splits the item's width in two, so each row is evenly spaced and a place
+   still empty keeps its share. tree.ts chooses how many rows fit the width and makes each row's boxes one height. */
 .pg-tree, .pg-ul { list-style: none; margin: 0; padding: 0; }
-.pg-tree { --pg-gap: 26px; display: flex; margin-bottom: 8px; }
-.pg-li { position: relative; display: flex; align-items: center; flex: 1 1 0; min-width: 0; }
-.pg-ul { position: relative; display: flex; flex-direction: column; justify-content: center; flex: 1 1 0; min-width: 0; padding-left: var(--pg-gap); }
-/* every box is one column wide: with n generations, a list that holds g of them has g columns and g gaps */
-.pg-g5 > .pg-li > .pg-box { width: calc((100% - 4 * var(--pg-gap)) / 5); }
-.pg-g5 > .pg-li > .pg-ul > .pg-li > .pg-box { width: calc((100% - 3 * var(--pg-gap)) / 4); }
-.pg-g5 > .pg-li > .pg-ul > .pg-li > .pg-ul > .pg-li > .pg-box { width: calc((100% - 2 * var(--pg-gap)) / 3); }
-.pg-g5 > .pg-li > .pg-ul > .pg-li > .pg-ul > .pg-li > .pg-ul > .pg-li > .pg-box { width: calc((100% - var(--pg-gap)) / 2); }
-.pg-g4 > .pg-li > .pg-box { width: calc((100% - 3 * var(--pg-gap)) / 4); }
-.pg-g4 > .pg-li > .pg-ul > .pg-li > .pg-box { width: calc((100% - 2 * var(--pg-gap)) / 3); }
-.pg-g4 > .pg-li > .pg-ul > .pg-li > .pg-ul > .pg-li > .pg-box { width: calc((100% - var(--pg-gap)) / 2); }
-.pg-box { flex: none; width: 100%; min-width: 0; margin: 5px 0; display: grid; border: 1px solid var(--rule); border-left: 3px solid var(--tone, var(--rule)); border-radius: 10px; background: var(--surface); }
-.pg-box.probable { border-style: dashed; border-left-style: solid; }
+.pg-tree { --pg-vg: 32px; --pg-hg: 14px; --pg-line: 1.5px solid var(--rule); display: flex; margin: 6px 0 8px; }
+.pg-li { position: relative; display: flex; flex-direction: column; align-items: center; flex: 1 1 0; min-width: 0; }
+.pg-ul { position: relative; display: flex; align-self: stretch; }
+.pg-box { container-type: inline-size; flex: none; width: calc(100% - var(--pg-hg)); max-width: 250px; display: flex; flex-direction: column; border: 1px solid var(--rule); border-top: 3px solid var(--tone, var(--rule)); border-radius: 10px; background: var(--surface); }
+.pg-box.pg-first { max-width: 340px; background: var(--acorn-wash); border-color: var(--acorn); }
+.pg-box.probable { border-style: dashed; border-top-style: solid; }
 .pg-box.lead { border-style: dotted; background: transparent; }
 .pg-box.lead b { font-weight: 400; font-style: italic; }
-.pg-box.ghost { border: 1px dashed var(--rule); background: transparent; padding: 9px 12px; color: var(--muted); gap: 1px; }
-.pg-box.ghost b { font: 400 14px/1.3 var(--ui); }
-.pg-box.pg-first { background: var(--acorn-wash); border-color: var(--acorn); }
-.pg-who { display: flex; gap: 9px; align-items: flex-start; padding: 9px 10px 9px 9px; text-decoration: none; min-width: 0; border-radius: 8px; }
+.pg-box.ghost { border: 1px dashed var(--rule); background: transparent; padding: 8px 10px; color: var(--muted); gap: 1px; align-items: center; justify-content: center; text-align: center; }
+.pg-box.ghost b { font: 400 13.5px/1.3 var(--ui); }
+.pg-who { flex: 1 0 auto; display: flex; gap: 9px; align-items: flex-start; min-height: 44px; padding: 9px 10px; text-decoration: none; min-width: 0; border-radius: 8px; }
 .pg-who:hover b { text-decoration: underline; text-decoration-color: var(--tone, currentColor); }
-.pg-who .avatar { --sz: 34px; border-width: 1px; }
+.pg-who .avatar { --sz: 34px; border-width: 1px; flex: none; }
 .pg-t { display: grid; gap: 1px; min-width: 0; }
 .pg-t b { font: 600 14.5px/1.22 var(--body); overflow-wrap: anywhere; }
 .pg-y, .pg-r, .pg-l { font: 12.5px/1.3 var(--ui); color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .pg-l { font-style: italic; }
-.pg-up { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 10px; border-top: 1px solid var(--rule); font: 500 13px/1.2 var(--ui); text-decoration: none; color: var(--ink); border-radius: 0 0 9px 9px; }
-.pg-up::before { content: "↑"; color: var(--tone, var(--muted)); font-weight: 600; }
-.pg-up:hover { background: var(--paper); }
-/* the lines: a stub out of the child, a bar joining the two parents, a stub into each */
-.pg-ul::before { content: ""; position: absolute; left: 0; top: 50%; width: calc(var(--pg-gap) / 2); border-top: 1.5px solid var(--rule); }
-.pg-ul > .pg-li::before { content: ""; position: absolute; left: calc(var(--pg-gap) / -2); top: 50%; width: calc(var(--pg-gap) / 2); border-top: 1.5px solid var(--rule); }
-.pg-ul > .pg-li::after { content: ""; position: absolute; left: calc(var(--pg-gap) / -2); border-left: 1.5px solid var(--rule); }
-.pg-ul > .pg-li:first-child::after { top: 50%; bottom: 0; }
-.pg-ul > .pg-li:last-child::after { top: 0; bottom: 50%; }
+.pg-down { display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 4px 8px; border-top: 1px solid var(--rule); font: 500 13px/1.2 var(--ui); text-align: center; text-decoration: none; color: var(--ink); border-radius: 0 0 8px 8px; }
+.pg-down span::before { content: "↓"; margin-right: 5px; color: var(--tone, var(--muted)); font-weight: 600; }
+.pg-down:hover { background: var(--paper); }
+/* a narrow box (the deeper rows): the picture above the name, everything centred; a drawn initial is left out */
+@container (max-width: 179px) {
+  .pg-who { flex-direction: column; align-items: center; gap: 5px; padding: 8px 6px; text-align: center; }
+  .pg-t { justify-items: center; width: 100%; }
+  .pg-who .avatar { --sz: 28px; }
+  .pg-who .avatar:not(:has(img)) { display: none; }
+}
+/* narrower still (the bottom row on a phone): name and years only; the relationship is still read out */
+@container (max-width: 119px) {
+  .pg-who { padding: 7px 4px; }
+  .pg-who .avatar { display: none; }
+  .pg-t b { font-size: 13.5px; }
+  .pg-y, .pg-l { font-size: 12px; }
+  .pg-r { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .pg-down { padding: 4px 3px; font-size: 12.5px; }
+  .pg-box.ghost { padding: 6px 4px; }
+  .pg-box.ghost b { font-size: 12.5px; }
+}
+/* the narrowest (the bottom row on a small phone): the same, a size smaller, to keep whole words on a line */
+@container (max-width: 89px) {
+  .pg-who { padding: 7px 2px; }
+  .pg-t b { font-size: 12.5px; line-height: 1.2; letter-spacing: -.01em; }
+  .pg-y, .pg-l { font-size: 11.5px; letter-spacing: -.01em; }
+  .pg-down { padding: 4px 2px; font-size: 12px; }
+}
+/* the lines: a stub down out of the child, a bar from the father's middle to the mother's, a stub down into each */
+.pg-ul::before { content: ""; position: absolute; top: 0; left: 50%; height: calc(var(--pg-vg) / 2); border-left: var(--pg-line); margin-left: -.75px; }
+.pg-ul > .pg-li { padding-top: var(--pg-vg); }
+.pg-ul > .pg-li::before { content: ""; position: absolute; top: calc(var(--pg-vg) / 2); border-top: var(--pg-line); margin-top: -.75px; }
+.pg-ul > .pg-li:first-child::before { left: 50%; right: 0; }
+.pg-ul > .pg-li:last-child::before { left: 0; right: 50%; }
+.pg-ul > .pg-li::after { content: ""; position: absolute; top: calc(var(--pg-vg) / 2); left: 50%; height: calc(var(--pg-vg) / 2); border-left: var(--pg-line); margin-left: -.75px; }
 .pg-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .pg-acts .btn { min-height: 46px; }
 @media (max-width: 1099px) {
-  .pg-tree { --pg-gap: 20px; }
-  .pg-g4 .pg-ul .pg-ul .pg-who .avatar:not(:has(img)) { display: none; }
+  .pg-tree { --pg-hg: 8px; }
 }
 @media (max-width: 720px) {
-  /* a phone: a column, each person's father and mother under them and set in a step */
-  .pg-tree { --pg-gap: 22px; display: block; }
-  .pg-li { display: block; }
-  .pg-ul { display: block; padding-left: var(--pg-gap); }
-  .pg-tree .pg-li > .pg-box { width: auto; }
-  .pg-box { margin: 10px 0; }
-  .pg-who { padding: 11px 12px; gap: 11px; }
-  .pg-who .avatar { --sz: 42px; }
-  .pg-t b { font-size: 16.5px; }
-  .pg-y, .pg-r, .pg-l { font-size: 13.5px; }
-  .pg-up { min-height: 46px; font-size: 14.5px; padding: 6px 12px; }
-  .pg-box.ghost { padding: 12px; }
-  .pg-ul::before { display: none; }
-  .pg-ul > .pg-li::before { left: calc(var(--pg-gap) / -2); top: 32px; width: calc(var(--pg-gap) / 2); }
-  .pg-ul > .pg-li::after, .pg-ul > .pg-li:first-child::after { left: calc(var(--pg-gap) / -2); top: -10px; bottom: 0; }
-  .pg-ul > .pg-li:last-child::after { top: -10px; bottom: auto; height: 42px; }
+  .pg-tree { --pg-vg: 26px; --pg-hg: 6px; }
   .pg-trail a, .pg-trail b { min-height: 44px; }
   .pg-acts .btn { flex: 1 1 100%; justify-content: center; min-height: 48px; }
+}
+@media (max-width: 480px) {
+  /* a phone held upright: the chart takes all but a few pixels of the width, the boxes closer together */
+  .pg-tree { --pg-hg: 4px; margin-inline: -10px; }
 }
 /* ---------- end of tree.ts ---------- */
 
@@ -2240,7 +2249,7 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .tree-chip:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
 .tree-chip[aria-current="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); cursor: default; }
 .tree-chip[aria-current="true"] span { color: inherit; opacity: .75; }
-/* the pedigree moved up: "See …’s tree" under the trail back down, above the boxes */
+/* the pedigree moved down: "See …’s tree" under the trail back up, above the boxes */
 .pg-trail + .pg-acts { margin: -2px 0 14px; }
 @media (max-width: 720px) {
   .tree-who h1 { font-size: 32px; }
