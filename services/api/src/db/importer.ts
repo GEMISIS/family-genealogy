@@ -274,9 +274,11 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   siteKept.citations = written.kept.citations;
   for (const a of alternates) {
     // one rival value per person and field from the import, under a fixed id: a later import replaces it
-    const value = typeof a.research === 'string' || typeof a.research === 'number' ? String(a.research) : null;
+    // a list the research wrote (the narrative's paragraphs, the timeline's lines) is kept as one text
+    const asText = (v: unknown): string | null => (typeof v === 'string' || typeof v === 'number' ? String(v) : Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : x && typeof x === 'object' ? [(x as { d?: unknown }).d, (x as { t?: unknown }).t].filter((y) => typeof y === 'string' && y).join(': ') : '')).filter(Boolean).join('\n\n').slice(0, 1000) : null);
+    const value = asText(a.research);
     if (value === null || !value.trim() || value.length > 1000) continue;
-    const site = typeof a.site === 'string' || typeof a.site === 'number' ? String(a.site).slice(0, 1000) : null;
+    const site = asText(a.site)?.slice(0, 1000) ?? null;
     const id = `alt-import-${a.personId}-${a.key.replace(/[^A-Za-z0-9]+/g, '-')}`.slice(0, 120);
     const fact = readFact('alternate', { subject_table: 'person', subject: a.personId, field: ALTERNATE_FIELD[a.key] ?? a.key, value, ...(site ? { preferred: site } : {}), note: 'What the family research says. The page shows the value set on the site.', grade: 'unknown' }, { hasPerson: (id) => id === a.personId, hasSource: () => false }, { id, lenient: true });
     // its own origin: the structured file's rival values (origin 'import') are those the structured import replaces

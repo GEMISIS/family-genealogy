@@ -195,10 +195,10 @@ describe('edit my profile', () => {
     expect(e).toMatchObject({ type: 'event', title: 'Degree in history', origin: 'site', editable: true });
     expect((await rows(t, 'SELECT origin, grade, contributed_by, import_hash FROM fh.event WHERE id = $1', [e.id]))[0]).toMatchObject({ origin: 'milestone', grade: 'probable', import_hash: null });
     expect((await change(bea, 'bea', { op: { op: 'life-remove', id: w.id, reason: 'Entered twice.' } })).body.profile.life.some((l: { id: string }) => l.id === w.id)).toBe(false);
-    // the research's own lines are not changed here
+    // the research's own lines can be changed too, after an administrator's check
     const research = (await bea.get('/api/people/bea/profile')).body.life.find((l: { origin: string }) => l.origin === 'research');
-    expect(research).toMatchObject({ editable: false });
-    expect((await change(bea, 'bea', { op: { op: 'life-remove', id: research.id, reason: 'Not true.' } })).status).toBe(404);
+    expect(research).toMatchObject({ editable: true, onChange: 'admin' });
+    expect((await change(bea, 'bea', { op: { op: 'life-remove', id: research.id, reason: 'Not true.' } })).status).toBe(202);
   });
 
   it('the portrait is chosen among the pictures of the page', async () => {

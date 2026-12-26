@@ -32,7 +32,7 @@ describe("someone else's page", () => {
     expect((await lee.get('/api/research/scope?personId=bea')).body.open).toBe(false);
     const p = (await lee.get('/api/people/bea/profile')).body;
     expect(p.can).toMatchObject({ edit: true, outcome: 'admin', approval: { needs: 'subject', by: [expect.objectContaining({ id: 'bea' })] } });
-    expect([p.about.editable, p.born.onChange]).toEqual([false, 'admin']);
+    expect([p.about.editable, p.born.onChange, p.born.alsoAdmin]).toEqual([false, 'subject', true]);
     const r = await change(lee, 'bea', { op: { op: 'fields', fields: { born: { d: '13 Mar 1975' } }, was: { born: bornWas } }, sources: register });
     expect(r.status).toBe(202);
     expect(r.body.change).toMatchObject({ state: 'waiting', needs: 'subject', waitingOn: [expect.objectContaining({ id: 'bea' })], canWithdraw: true });

@@ -2627,7 +2627,7 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
 
 **Rules.**
 - One change is one section saved. Text is plain (no `<` `>`). About: at most 1,200 characters, may be
-  emptied (`null`). `died`, `buried` and `living` are refused in phase 1 (`400 invalid_change`).
+  emptied (`null`). `died`, `buried`, `living` and the research's texts: see "Every fact of a page, editable where it stands".
 - **`was`.** `fields` must carry, for each key it changes, the value the page showed (`born` compared on
   `d` and `p`). Where the page now holds something else: `409 changed_since` with `now: {<key>: <value>}`;
   the editor shows the section again with the current value. A key the page already holds as asked is
@@ -2773,6 +2773,88 @@ names and lines added on the site, cite. `header.pictures[].url` in `ProfileEdit
 can show (`/api/media/file/<name>`); `photo` stays. A tag answer that made a person carries `personId` and
 `person: PersonBrief`; `POST /api/admin/suggestions/{id}/decision` answers `{suggestion, personId?,
 person?}` when the approval made or linked a person.
+
+### Every fact of a page, editable where it stands
+
+Owner (25 Dec 2026): "admins can just edit"; suggesting an edit should "keep the same view but make the
+fields editable". So every fact the profile page draws has an op behind it, and `GET
+/api/people/{id}/profile` describes each in one shape. No migration.
+
+**What the page shows, and what changes it.**
+
+| Fact on the page | Key | Op | Notes |
+|---|---|---|---|
+| Name | `field:name` | `fields.name` | critical; cannot be emptied |
+| Birth surname | `field:birthSurname` | `fields.birthSurname` | critical when set |
+| Sex | `field:sex` | `fields.sex` | critical when recorded (U is empty); cannot be emptied |
+| Other names ("Also recorded as") | `name:<id>` | `name-add`, `name-remove` | record names removed after an administrator's check; titles and the structured files' names read-only |
+| Portrait | `portrait` | `portrait` | the person or an administrator |
+| About | `field:about` | `fields.about` | the person's own words; an administrator may only empty it, with a reason (`note`) |
+| Born (date, place) | `field:born` | `fields.born` `{d, p, cc?, rg?}` | each part critical when it has a value |
+| Died (date, place) | `field:died` | `fields.died` `{d, p, cc?, rg?}` | for someone marked living: a death report (below); else critical when it has a value. `cc`/`rg` go to the place row |
+| Buried (place, memorial page) | `field:buried` | `fields.buried` `{p, u, cc?, rg?}` | each part critical when it has a value |
+| Living | `field:living` | `fields.living` (`true`/`false`) | `false` for someone marked living: a death report |
+| Summary | `field:summary` | `fields.summary` | the research's text: critical when it has a value |
+| Evidence ("The record") | `field:evidence` | `fields.evidence` | as summary |
+| Where the paper runs out | `field:wall` | `fields.wall` | as summary |
+| Research note | `field:changes` | `fields.changes` | as summary |
+| Narrative paragraphs | `paragraph:<i>` | `paragraph-add`, `paragraph-edit`, `paragraph-remove` | the research's `bio`: changing or removing a paragraph is critical; adding one is new |
+| Timeline lines | `life:<person>:t<i>` | `life-edit`, `life-remove`; new lines with `life-add` (`type: 'event'`) | the research's: critical. An edit or removal changes the record's `timeline` (marked) |
+| Homes ("Lived", homes in a life) | `life:<id>` | `life-add`, `life-edit`, `life-remove` | as before (a research home leaves `lived`) |
+| Life events (milestones), work | `life:<id>` | `life-add`, `life-edit`, `life-remove` | as before |
+| How sure the record is (the grade pill) | `field:status` | `fields.status` | an administrator's judgement only (`400 invalid_change` for anyone else) |
+| Branch | `field:group` | `fields.group` | an administrator only |
+
+Read-only on the page, and why: the relation line, the Ahnentafel number and the line of descent are
+worked out from the family links (they change when the links do, in phase 3); `years` is the research's
+own wording of the dates, shown only when born and died say nothing; "Updated from a suggestion" is a
+mark of history; family connections (parents, partners, children, married lines) are phase 3; chapters,
+journeys, service records, places to visit, ends of line and tasks, records that disagree, ties to other
+people, the people a household enslaved, and the sources list have their own editors and proposals; the
+pictures are tagged in the photo viewer.
+
+**Death reports (owner's rule 7).** For anyone but an administrator, setting a died part on someone marked
+living, or `living: false`, is a report: it is split from the rest of the change, waits for administrators
+only (`approvals` empty, `needs: 'admin'`), is never in the person's inbox, `pending` or email (nor a
+parent's), needs a source (`400 source_required`; a link to a death record online, a written citation;
+"I know this myself" alone is accepted and marked `unverified`), and its `ProfileChangeItem` carries
+`deathReport: true`. An administrator sets it directly. Setting died on someone already not living
+follows the ordinary rules.
+
+**Administrators just edit.** An administrator's change applies at once to any page, closed branches
+included; sources and a reason are optional, and a reason given in `note` is kept on every change-log
+entry it writes. They may set the portrait, the grade and the branch. About on someone else's page: only
+`about: null`, with a `note` (`400 invalid_change` / `400 reason_required`).
+
+**New ops.** `paragraph-add {text, index?}` (`index` 0-based, default the end), `paragraph-edit {index, text,
+was}`, `paragraph-remove {index, reason, was}`; `was` is the paragraph as shown (`409 changed_since` with
+`now: {index, text}` when it differs). `fields` gains `died`, `buried`, `living`, `summary`, `evidence`, `wall`,
+`changes` (texts at most 6000 characters, plain, `null` empties) and, for administrators, `status`
+(`confirmed | probable | lead | rejected | unknown`) and `group` (a branch id or `null`). A text change needs a
+source from anyone but an administrator. `ProfileChangeItem.before/after`: paragraphs as `{index, text}`;
+the new fields as their values (parts as `{d, p}` / `{p, u}`).
+
+**The per-fact description** (all additive):
+- `Field<T>` gains `key`, `removable`, `origin: 'research' | 'site' | 'own'`, `waiting: string[]` (ids of the
+  waiting changes about it the caller may see, in `pending`), `alsoAdmin?: true`, `report?: true` (died,
+  living: a change is a death report for this caller), and `parts` for died and buried too.
+- `onChange` is now `'at-once' | 'admin' | 'subject' | 'parent'`: on someone else's page, who answers first
+  (with `alsoAdmin: true` when an administrator decides as well, for a critical fact that has a value); on
+  one's own page and for a parent of an account-less child, rule 1 (`at-once` / `admin`); an administrator:
+  `at-once`; a self-confirmed member: `admin`; a death report: `admin`.
+- `ProfileEdit` gains `living`, `texts: {summary, evidence, wall, changes}`, `paragraphs: ParagraphView[]`
+  (`{key, index, text, sources, editable, removable, onChange, alsoAdmin?, origin, waiting}`), `status`, `group`,
+  `lists: {names, life, paragraphs}` (each `{canAdd, onChange, alsoAdmin?}`), and `facts: FactView[]`: every
+  fact above in one list, `{key, label, op, value, editable, removable, onChange, alsoAdmin?, sources, origin,
+  waiting, hidden?}`. `died` and `buried` are now editable.
+- `header.names[]` gain `key`, `factOrigin`, `removable`, `waiting`, `alsoAdmin?`; `life[]` gain `key`,
+  `factOrigin`, `removable`, `waiting`, `alsoAdmin?` (`pending` on a life line keeps its meaning: a "My story"
+  line waiting for an administrator).
+
+**The import.** The new fields are marked like the others (`summary`, `evidence`, `wall`, `changes`, `bio`,
+`timeline`, `died.*`, `buried.*`, `living`, `status`, `group`), so the import keeps the site's value; a list the
+research changes again (paragraphs, timeline) is kept as one rival text (`alternate_fact`, origin
+`import-kept`, the lines as `date: text` joined by blank lines, at most 1,000 characters).
 
 ### `GET /api/people/{id}` adds
 
