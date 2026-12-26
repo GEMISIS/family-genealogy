@@ -193,7 +193,7 @@ export function connectionSummary(op: ConnectionOp, pageName: string, who: (id: 
     const what = [op.kind, op.start?.d ? `from ${op.start.d}` : '', op.end?.d ? `to ${op.end.d}` : '', op.end?.reason ?? ''].filter(Boolean).join(', ');
     return `Change the link to ${o?.name ?? op.otherId}${what ? `: ${what}` : ''}`;
   }
-  return `Remove the link to ${o?.name ?? op.otherId}: ${op.reason}`;
+  return `Remove the link to ${o?.name ?? op.otherId}${op.reason ? `: ${op.reason}` : ''}`;
 }
 
 /** The before and after of a connection change, as the inbox and the queue show them. */

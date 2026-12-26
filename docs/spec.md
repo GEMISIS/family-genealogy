@@ -2670,7 +2670,7 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
   `profile-applied` (`{accountId, personId}`) per member per day. Nothing is emailed.
 
 **Errors.** `400 invalid_change`, `source_required`, `invalid_source`, `street_address`, `reason_required`
-(3 to 300 characters for `name-remove` and `life-remove`); `403 not_own_page`, `identity_required`;
+(3 to 300 characters for a member's `name-remove`, `life-remove`, `paragraph-remove` and `connection-remove`; optional for an administrator); `403 not_own_page`, `identity_required`;
 `404 unknown_person`, `not_found` (a line or name that is not the page's or cannot be changed here);
 `409 changed_since` (with `now`), `already_pending`; `429 too_many_changes`, `too_many_pending`.
 
@@ -2738,8 +2738,9 @@ interface ProfileChangeItem {
   id: string; personId: string; person: PersonBrief | null;
   summary: string;                 // "Born: 13 Mar 1975"
   before: unknown; after: unknown; // the part of the page as it is now, and as the change would leave it (null: added / removed)
-  sources: SourceRef[]; sourceLines: { title: string; url?: string; citation?: string; quote?: string }[];
-  created: string; by: { name: string; person: PersonBrief | null; mine: boolean };
+  sources: SourceRef[]; sourceLines: { title: string; n?: number; url?: string; citation?: string; quote?: string }[];
+  // a source already in the record: its own title, its number (n) and link; the sender's note as citation
+  created: string; by: { name: string; person: PersonBrief | null; mine: boolean };   // name: the account's; person: the sender's entry in the tree (its display name)
   state: 'waiting' | 'applied' | 'declined' | 'withdrawn';
   needs: 'subject' | 'parent' | 'admin'; expected: PersonBrief[];
   agreed: { person: PersonBrief | null; role: 'subject' | 'parent'; at: string | null }[];
@@ -2823,8 +2824,12 @@ follows the ordinary rules.
 
 **Administrators just edit.** An administrator's change applies at once to any page, closed branches
 included; sources and a reason are optional, and a reason given in `note` is kept on every change-log
-entry it writes. They may set the portrait, the grade and the branch. About on someone else's page: only
-`about: null`, with a `note` (`400 invalid_change` / `400 reason_required`).
+entry it writes. A removal (`name-remove`, `life-remove`, `paragraph-remove`, `connection-remove`) needs no
+`reason` from an administrator (it is kept in the change log when given; a member's removal still needs 3
+to 300 characters). They may set the portrait, the grade and the branch. About on someone else's page: only
+`about: null`, with a `note` (`400 invalid_change` / `400 reason_required`) — the one reason still required
+of an administrator, because it takes away the person's own words, which no source or import can bring
+back, and the person can then be told why.
 
 **New ops.** `paragraph-add {text, index?}` (`index` 0-based, default the end), `paragraph-edit {index, text,
 was}`, `paragraph-remove {index, reason, was}`; `was` is the paragraph as shown (`409 changed_since` with

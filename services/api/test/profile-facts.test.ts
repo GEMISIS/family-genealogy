@@ -175,4 +175,31 @@ describe('every fact of a page has a change behind it', () => {
     const a = (await admin.get('/api/people/bea/profile')).body;
     for (const key of ['field:born', 'field:status', 'field:group', 'field:living', 'paragraph:0', 'life:bea:t0']) expect(of(a, key), key).toMatchObject({ editable: true, onChange: 'at-once' });
   });
+
+  it('an administrator removes without a reason (kept when given); a member still says why', async () => {
+    const { t, admin, bea, lee } = await world();
+    await admin.patch('/api/admin/people/bea', { fields: { aka: ['Bea Fenwick'] } });
+    const nameId = (await bea.get('/api/people/bea/profile')).body.header.names.find((n: { full: string }) => n.full === 'Bea Fenwick').id;
+    expect((await change(bea, 'bea', { op: { op: 'name-remove', id: nameId } })).body.error).toBe('reason_required');
+    expect((await change(bea, 'bea', { op: { op: 'paragraph-remove', index: 0, was: 'Bea still keeps <b>bees</b>.' } })).body.error).toBe('reason_required');
+    expect((await change(lee, 'bea', { op: { op: 'connection-remove', relation: 'parent', otherId: 'gus' } })).body.error).toBe('reason_required');
+    expect((await change(admin, 'bea', { op: { op: 'name-remove', id: nameId } })).status).toBe(200);
+    expect((await change(admin, 'bea', { op: { op: 'paragraph-remove', index: 0, was: 'Bea still keeps <b>bees</b>.' } })).status).toBe(200);
+    expect((await change(admin, 'bea', { op: { op: 'life-remove', id: 'bea:t0' } })).status).toBe(200);
+    const removed = await change(admin, 'bea', { op: { op: 'connection-remove', relation: 'parent', otherId: 'ivy' } });
+    expect(removed.status).toBe(200);
+    expect(removed.body.change.summary).toBe('Remove the link to Ivy Alder');
+    const withWhy = await change(admin, 'gus', { op: { op: 'life-remove', id: 'gus:t0', reason: 'A duplicate.' } });
+    expect((await rows(t, 'SELECT reason FROM fh.change_log WHERE suggestion_id = $1', [withWhy.body.change.id]))[0].reason).toBe('A duplicate.');
+    const without = await rows(t, "SELECT reason FROM fh.change_log WHERE table_name = 'parent_link' AND suggestion_id = $1", [removed.body.change.id]);
+    expect(without[0].reason).toBeNull();
+  });
+
+  it('a source already in the record reads by its title and number; the sender is named by their person too', async () => {
+    const { bea, lee } = await world();
+    await change(lee, 'bea', { op: { op: 'life-add', item: { type: 'home', place: 'Harwell' } }, sources: [{ kind: 'existing', n: 2, note: 'Household list' }] });
+    const item = (await bea.get('/api/me/approvals')).body.waiting[0];
+    expect(item.sourceLines).toEqual([{ title: 'Census return', n: 2, url: 'https://example.org/census', citation: 'Household list' }]);
+    expect(item.by).toMatchObject({ name: 'Lee Alder', person: { id: 'lee', name: 'Lee Alder' } });
+  });
 });

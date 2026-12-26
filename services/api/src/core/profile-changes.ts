@@ -502,8 +502,14 @@ function sourceRefs(v: unknown): SourceRef[] {
 }
 
 /** Checks the shape of a change. Throws ProfileError(400). What it points at is checked when it is planned. */
-export function validateProfileChange(body: unknown, nowMs: number): ProfileChange {
+export function validateProfileChange(body: unknown, nowMs: number, opts: { admin?: boolean } = {}): ProfileChange {
   if (!isPlainObject(body) || !isPlainObject(body.op)) return invalid('Send {op: {op: "fields" | "name-add" | …, …}, sources: […]}.');
+  // a removal says why; an administrator "can just edit": their reason is optional (kept in the change log when given)
+  const why = (v: unknown): string => {
+    if (!opts.admin) return reason(v);
+    if (!present(v)) return '';
+    return asText(v, { min: 1, max: REASON_MAX, multiline: true, noAngles: true }) ?? refuse(400, 'invalid_change', `The reason is plain text of at most ${REASON_MAX} characters.`);
+  };
   const raw = body.op;
   const sources = sourceRefs(body.sources);
   const note = optText(body.note, 600, 'note', true);
@@ -543,7 +549,7 @@ export function validateProfileChange(body: unknown, nowMs: number): ProfileChan
     case 'name-remove':
     case 'life-remove':
       if (!isId(raw.id) && !(typeof raw.id === 'string' && /^[A-Za-z0-9_:~.-]{1,200}$/.test(raw.id))) return invalid('id must be the id of the line to remove.');
-      op = { op: raw.op, id: raw.id as string, reason: reason(raw.reason) };
+      op = { op: raw.op, id: raw.id as string, reason: why(raw.reason) };
       break;
     case 'life-add':
       op = { op: 'life-add', item: lifeItemIn(raw.item, nowMs) };
@@ -563,13 +569,13 @@ export function validateProfileChange(body: unknown, nowMs: number): ProfileChan
       const index = raw.index === undefined && raw.op === 'paragraph-add' ? undefined : typeof raw.index === 'number' && Number.isInteger(raw.index) && raw.index >= 0 && raw.index <= 40 ? raw.index : invalid('index must be the place of the paragraph, counted from 0.');
       const text = raw.op === 'paragraph-remove' ? '' : (asText(raw.text, { min: 1, max: 6000, multiline: true, noAngles: true }) ?? invalid('text is a paragraph of plain text, at most 6000 characters, without < or >.'));
       const was = raw.op === 'paragraph-add' ? '' : typeof raw.was === 'string' ? raw.was : invalid('was must be the paragraph as the page showed it.');
-      op = raw.op === 'paragraph-add' ? { op: 'paragraph-add', text, ...(index !== undefined ? { index } : {}) } : raw.op === 'paragraph-edit' ? { op: 'paragraph-edit', index: index as number, text, was } : { op: 'paragraph-remove', index: index as number, reason: reason(raw.reason), was };
+      op = raw.op === 'paragraph-add' ? { op: 'paragraph-add', text, ...(index !== undefined ? { index } : {}) } : raw.op === 'paragraph-edit' ? { op: 'paragraph-edit', index: index as number, text, was } : { op: 'paragraph-remove', index: index as number, reason: why(raw.reason), was };
       break;
     }
     case 'connection-add':
     case 'connection-edit':
     case 'connection-remove':
-      op = readConnectionOp(raw, reason);
+      op = readConnectionOp(raw, why);
       break;
     default:
       return invalid('op must be fields, name-add, name-remove, life-add, life-edit, life-remove, portrait, paragraph-add, paragraph-edit, paragraph-remove, connection-add, connection-edit or connection-remove.');
@@ -683,11 +689,15 @@ export function namesFor(snap: Snapshot, personId: string): Names {
 }
 
 /** What `fh.suggestion.sources` keeps of the refs: titles, links and citations, as every suggestion's sources read. */
-function sourceProjection(refs: SourceRef[], authorName: string): { title: string; url?: string; citation?: string; quote?: string }[] {
+function sourceProjection(refs: SourceRef[], authorName: string, snap?: Snapshot): { title: string; n?: number; url?: string; citation?: string; quote?: string }[] {
   return refs.map((r) => {
     if (r.kind === 'link') return { title: r.title, url: r.url, ...(r.quote ? { quote: r.quote } : {}) };
     if (r.kind === 'citation') return { title: r.title, citation: r.citation, ...(r.quote ? { quote: r.quote } : {}) };
-    if (r.kind === 'existing') return { title: `Source ${r.n} of the record`, citation: `Source ${r.n}${r.note ? `: ${r.note}` : ''}` };
+    if (r.kind === 'existing') {
+      // a source already in the record, by its own title and number
+      const s = snap?.sourceByN.get(r.n);
+      return { title: s?.title || `Source ${r.n} of the record`, n: r.n, ...(s?.url ? { url: s.url } : {}), ...(r.note ? { citation: r.note } : {}) };
+    }
     return { title: `I know this myself (${authorName || 'family statement'})`, ...(r.note ? { citation: r.note } : {}) };
   });
 }
@@ -1060,7 +1070,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     if (!check.ok) refuse(400, 'invalid_change', check.message);
     const { people } = await loadPeopleFull(q, [id]);
     const out = applyOps(check.ok ? check.ops : [], people, 0);
-    await planPeople(q, plan, out.people, { suggestionId: ctx.suggestionId, reason: op.op === 'paragraph-remove' ? op.reason : null, siteEdit: { by: ctx.accountId, at: ctx.at } });
+    await planPeople(q, plan, out.people, { suggestionId: ctx.suggestionId, reason: op.op === 'paragraph-remove' ? op.reason || null : null, siteEdit: { by: ctx.accountId, at: ctx.at } });
     if (src.numbers.length) src.numbers.forEach((n, i) => plan.insert(CITE_FIELD_SPEC, { id: `f:${id}:bio:${n}:${randomBytes(4).toString('hex')}`, source_id: sourceIdOf(n), person_id: id, field: 'bio', note: src.notes.get(n) ?? null, position: 100 + i }));
     return { ...result, fields: ['bio'], sources: src.numbers };
   }
@@ -1079,7 +1089,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
 
   if (op.op === 'connection-add' || op.op === 'connection-edit' || op.op === 'connection-remove') {
     const src = await planSources(q, plan, op.op === 'connection-remove' ? [] : change.sources, ctx, statement);
-    const out = await planConnection(q, plan, snap, id, op, { suggestionId: ctx.suggestionId, accountId: ctx.accountId, authorName: ctx.authorName, reason: op.op === 'connection-remove' ? op.reason : (change.note ?? null), sources: src, acceptCurrent: ctx.acceptCurrent });
+    const out = await planConnection(q, plan, snap, id, op, { suggestionId: ctx.suggestionId, accountId: ctx.accountId, authorName: ctx.authorName, reason: op.op === 'connection-remove' ? op.reason || null : (change.note ?? null), sources: src, acceptCurrent: ctx.acceptCurrent });
     return { ...result, fields: ['connections'], sources: src.numbers, made: out.made ? [out.made] : [] };
   }
 
@@ -1101,14 +1111,14 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
       const aka = (person.aka ?? []).filter((a) => a !== row.full_text);
       if (aka.length) person.aka = aka;
       else delete person.aka;
-      await planPeople(q, plan, [person], { suggestionId: ctx.suggestionId, reason: op.reason, siteEdit: { by: ctx.accountId, at: ctx.at } });
+      await planPeople(q, plan, [person], { suggestionId: ctx.suggestionId, reason: op.reason || null, siteEdit: { by: ctx.accountId, at: ctx.at } });
       return { ...result, fields: ['names'] };
     }
     if (row.origin === 'import') return refuse(400, 'invalid_change', 'This name comes from the research\'s own files and cannot be removed here. Tell an administrator through Suggest a change.');
     const stored = await loadFact(q, FACTS.name, { id: op.id });
     if (!stored) return refuse(404, 'not_found', 'No such name on this page.');
     planDeleteFact(plan, FACTS.name, { id: op.id });
-    plan.log({ table: FACTS.name.table, rowId: op.id, action: 'delete', before: factOut(FACTS.name, stored.row, stored.src), after: null, reason: op.reason, suggestionId: ctx.suggestionId, detail: { type: 'name' } });
+    plan.log({ table: FACTS.name.table, rowId: op.id, action: 'delete', before: factOut(FACTS.name, stored.row, stored.src), after: null, reason: op.reason || null, suggestionId: ctx.suggestionId, detail: { type: 'name' } });
     return { ...result, fields: ['names'] };
   }
 
@@ -1119,16 +1129,16 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   if (op.op === 'life-remove') {
     const l = line as LifeRow;
     if (l.store === 'life' && l.item.origin === 'research') {
-      if (/:t\d+$/.test(l.item.id)) await planTimelineLine(q, plan, id, l.item.id, null, ctx, op.reason);
-      else await planLivedWithout(q, plan, id, l.item.id, ctx, op.reason);
+      if (/:t\d+$/.test(l.item.id)) await planTimelineLine(q, plan, id, l.item.id, null, ctx, op.reason || null);
+      else await planLivedWithout(q, plan, id, l.item.id, ctx, op.reason || null);
     }
-    else if (l.item.origin === 'research') planHideResearchLine(plan, l, ctx, op.reason);
-    else if (l.store === 'life') await planLifeEvent(q, plan, { op: 'delete', id: op.id }, { suggestionId: ctx.suggestionId, reason: op.reason });
+    else if (l.item.origin === 'research') planHideResearchLine(plan, l, ctx, op.reason || null);
+    else if (l.store === 'life') await planLifeEvent(q, plan, { op: 'delete', id: op.id }, { suggestionId: ctx.suggestionId, reason: op.reason || null });
     else {
       const spec = l.store === 'milestone' ? FACTS.milestone : FACTS.occupation;
       const stored = await loadFact(q, spec, { id: op.id });
       planDeleteFact(plan, spec, { id: op.id });
-      plan.log({ table: spec.table, rowId: op.id, action: 'delete', before: stored ? factOut(spec, stored.row, stored.src) : null, after: null, reason: op.reason, suggestionId: ctx.suggestionId, detail: { type: spec.type } });
+      plan.log({ table: spec.table, rowId: op.id, action: 'delete', before: stored ? factOut(spec, stored.row, stored.src) : null, after: null, reason: op.reason || null, suggestionId: ctx.suggestionId, detail: { type: spec.type } });
     }
     return { ...result, fields: ['life'] };
   }
@@ -1293,7 +1303,7 @@ async function planTimelineLine(q: Queryable, plan: Plan, personId: string, even
 }
 
 /** A milestone or work of the research's structured files is hidden, not deleted (that import would bring it back). */
-function planHideResearchLine(plan: Plan, l: LifeRow, ctx: ApplyContext, why: string): void {
+function planHideResearchLine(plan: Plan, l: LifeRow, ctx: ApplyContext, why: string | null): void {
   const table = l.store === 'milestone' ? 'event' : 'occupation';
   plan.statement(`UPDATE fh.${table} SET hidden_at = $2, hidden_by = $3 WHERE id = $1`, [l.item.id, ctx.at, ctx.accountId], 1);
   plan.log({ table, rowId: l.item.id, action: 'hidden', before: lineValue(l.item), after: null, reason: why, suggestionId: ctx.suggestionId, detail: { type: l.store } });
@@ -1355,7 +1365,7 @@ export interface ProfileChangeItem {
   after: unknown;
   sources: SourceRef[];
   /** The sources as titles, links and citations (as every suggestion's `sources` read). */
-  sourceLines: { title: string; url?: string; citation?: string; quote?: string }[];
+  sourceLines: { title: string; n?: number; url?: string; citation?: string; quote?: string }[];
   created: string;
   by: { name: string; person: PersonBrief | null; mine: boolean };
   state: 'waiting' | 'applied' | 'declined' | 'withdrawn';
@@ -1457,7 +1467,8 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
       before,
       after,
       sources: Array.isArray(change.sources) ? change.sources : [],
-      sourceLines: Array.isArray(r.sources) ? (r.sources as ProfileChangeItem['sourceLines']) : [],
+      // read again from the change: a source already in the record by its title and number (earlier rows stored only its number)
+      sourceLines: Array.isArray(change.sources) ? sourceProjection(change.sources, String(r.author_name ?? ''), snap) : Array.isArray(r.sources) ? (r.sources as ProfileChangeItem['sourceLines']) : [],
       created: iso(r.created_at as Date) ?? '',
       by: { name: String(r.author_name ?? ''), person: authorPerson ? briefById(snap, authorPerson) : null, mine: viewer !== undefined && viewer === author },
       state,
@@ -1892,7 +1903,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       const asked = piece.report ? [] : approvers;
       const stored = await deps.suggestions.create(
         user,
-        { personId, kind: 'profile', summary: summaryOf(piece.change.op, namesFor(snap, personId)), details: piece.change.note ?? '', sources: sourceProjection(piece.change.sources, authorName) },
+        { personId, kind: 'profile', summary: summaryOf(piece.change.op, namesFor(snap, personId)), details: piece.change.note ?? '', sources: sourceProjection(piece.change.sources, authorName, snap) },
         {
           via: 'web',
           profile: {
@@ -2085,7 +2096,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const names = namesFor(snap, personId);
     const stored = await deps.suggestions.create(
       user,
-      { personId, kind: 'profile', summary: summaryOf(op, names), details: change.note ?? '', sources: sourceProjection(change.sources, authorName) },
+      { personId, kind: 'profile', summary: summaryOf(op, names), details: change.note ?? '', sources: sourceProjection(change.sources, authorName, snap) },
       {
         via: 'web',
         profile: {
@@ -2150,7 +2161,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       if (!isId(personId)) return refuse(404, 'unknown_person', 'That person is not in the record.');
       if (!user.personId || user.settled === false) return refuse(403, 'identity_required', 'Settle who you are in the tree first.');
       const nowMs = now();
-      const change = validateProfileChange(body, nowMs);
+      const change = validateProfileChange(body, nowMs, { admin: user.isAdmin });
       const snap = await tree.get();
       if (!snap.index.pos.has(personId)) return refuse(404, 'unknown_person', 'That person is not in the record.');
       const approval = user.personId !== personId && !user.isAdmin ? await whoApproves(db, snap, personId) : null;
@@ -2209,7 +2220,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       const store = async (c: ProfileChange, apply: boolean, meta?: Record<string, unknown>): Promise<ChangeView> => {
         const stored = await deps.suggestions.create(
           user,
-          { personId, kind: 'profile', summary: summaryOf(c.op, namesFor(snap, personId)), details: c.note ?? '', sources: sourceProjection(c.sources, authorName) },
+          { personId, kind: 'profile', summary: summaryOf(c.op, namesFor(snap, personId)), details: c.note ?? '', sources: sourceProjection(c.sources, authorName, snap) },
           {
             via: opts?.via ?? 'web',
             profile: {
