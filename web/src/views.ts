@@ -317,7 +317,7 @@ function facts(p: Person, fieldMark?: (field: string) => string): string {
   if (p.died) rows.push(['Died', [p.died.d, p.died.p].filter(Boolean).join(', '), undefined, 'died']);
   if (p.buried && (p.buried.p || p.buried.u)) rows.push(['Buried', u.safeUrl(p.buried.u) ? '<a href="' + esc(p.buried.u) + '" target="_blank" rel="noopener">' + esc(p.buried.p || 'Burial record') + '</a>' : esc(p.buried.p), 1, 'buried']);
   if (p.lived) rows.push(['Lived', p.lived, undefined, 'lived']);
-  (p.spouses || []).forEach((s) => { const q = P(s.id); if (s.m && q) rows.push(['Married', '<a href="#p-' + esc(s.id) + '">' + esc(q.name) + '</a>, ' + esc(s.m), 1]); });
+  (p.spouses || []).forEach((s) => { const q = P(s.id); if (s.m && q) rows.push(['Married', '<a href="#p-' + esc(s.id) + '">' + esc(q.name) + '</a>, ' + esc(s.m), 1, 'married:' + s.id]); });
   if (p.evidence) rows.push(['Evidence', p.evidence, undefined, 'evidence']);
   return rows.length ? '<dl class="facts">' + rows.map((r) => '<dt' + (r[3] ? ' data-fact="' + r[3] + '"' : '') + '>' + r[0] + '</dt><dd' + (r[3] ? ' data-fact-v="' + r[3] + '"' : '') + '>' + (r[2] ? r[1] : esc(r[1])) + '</dd>').join('') + '</dl>' : '';
 }
@@ -371,33 +371,26 @@ u.main.addEventListener('click', (e) => {
 });
 /* an older answer carried the scope on the person itself */
 function isScope(x: unknown): x is ResearchScope { return typeof x === 'object' && x !== null && 'open' in x && typeof x.open === 'boolean'; }
-/* Going into editing and out of it is a change of address (`/people/<slug>/edit`), so the page is drawn again: the
-   reader is put back where they were on it (the life over time arrives a moment later, so once more after it). */
-let scrollBack: { id: string; y: number } | null = null;
-function keepScroll(id: string): void { scrollBack = { id, y: window.scrollY }; }
-function putBack(id: string): void {
-  const b = scrollBack; scrollBack = null;
-  if (!b || b.id !== id || !b.y) return;
-  let moved = false;
-  const mine = (): void => { moved = true; };
-  ['wheel', 'touchstart', 'keydown'].forEach((t) => { window.addEventListener(t, mine, { once: true, passive: true }); });
-  const go = (): void => { if (!moved) window.scrollTo(0, b.y); };
-  go(); setTimeout(go, 350); setTimeout(go, 1000);
-}
 v.person = (id, seq, edit) => {
   const lp = P(id);
   /* the profile's own shape (portrait, name, text, family) waits in the page until the record is here */
   const words = lp ? 'Opening the record for ' + lp.name + '…' : 'Opening the record…';
   /* the names, rival values and other ties come with the answer in api mode (records.ts shows them) */
-  u.whileLoading(u.main, words, store.person(id), { shape: 'profile' }).then((r) => { if (A.current(seq)) { drawPerson(r, seq, !!edit); putBack(id); } },
+  u.whileLoading(u.main, words, store.person(id), { shape: 'profile' }).then((r) => { if (A.current(seq)) { drawPerson(r, seq, !!edit); } },
     (e: StoreError) => { if (!A.current(seq)) return; if (e.status === 404) notInRecord(id, e); else u.problem('This profile could not be opened', e, () => { A.route(); }); });
 };
-function drawPerson(r: PersonDetail, seq: number, edit: boolean): void {
-  renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null, st.api ? ownOf(r) : null, edit);
+type DrawAgain = Awaited<ReturnType<typeof v.lifeAgain>>;
+function drawPerson(r: PersonDetail, seq: number, edit: boolean, again?: DrawAgain): void {
+  renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null, st.api ? ownOf(r) : null, edit, again);
 }
-/* in editing, after a save: the record read again and the page drawn again where it stands, without the loading indicator */
-function redrawPerson(id: string, seq: number): Promise<void> {
-  return store.person(id).then((r) => { if (!A.current(seq)) return; const y = window.scrollY; drawPerson(r, seq, true); window.scrollTo(0, y); });
+/* in editing, after a save: the record, the life and the links read again, and what changed drawn where it stands, all
+   at once (`before` runs just ahead of it: the editor takes its pencils off) */
+function redrawPerson(id: string, seq: number, before: () => void): Promise<void> {
+  return Promise.all([store.person(id), lifeOn() ? v.lifeAgain(id) : (): void => undefined]).then(([r, again]) => {
+    if (!A.current(seq)) return;
+    before();
+    drawPerson(r, seq, true, again);
+  });
 }
 /* nobody has this address: a name corrected since the link was made, say. The words of the address are in a search box. */
 function notInRecord(word: string, e: StoreError): void {
@@ -423,7 +416,7 @@ interface StepLine {
   kind: string | undefined;
   sub: string;
 }
-function renderPerson(p: Person, srcs: Source[], media: Media[], research: ResearchScope | null, service: ServiceEntry[], visit: VisitEntry[], actions: ActionBrief[], wall: PersonWall | null, shown: number, extras: PersonExtras | null, own: PersonOwn | null, askedEdit: boolean): void {
+function renderPerson(p: Person, srcs: Source[], media: Media[], research: ResearchScope | null, service: ServiceEntry[], visit: VisitEntry[], actions: ActionBrief[], wall: PersonWall | null, shown: number, extras: PersonExtras | null, own: PersonOwn | null, askedEdit: boolean, again?: DrawAgain): void {
   const S: Record<number, Source> = {}; srcs.forEach((s) => { S[s.n] = s; });
   /* "Edit my profile": the member's own page only, online (profile-edit.ts); another page's edit address shows the page, and says why */
   const ownPage = st.api && !!st.user && st.user.personId === p.id;
@@ -433,6 +426,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const canAdmin = st.api && !!st.user && !ownPage && st.user.isAdmin;
   const edit = askedEdit && (ownPage || canSuggest || canAdmin);
   if (askedEdit && !edit) nav.set('p-' + p.id);
+  const editWord = ownPage ? 'Edit my profile' : canSuggest ? 'Suggest changes' : canAdmin ? 'Edit this page' : '';
   /* the sources cited for one field (born…) are not in the answer's list: they are fetched after the page is drawn */
   const fieldNums = own ? Object.keys(own.fieldSources).reduce((a: number[], k) => a.concat(own.fieldSources[k]), []) : [];
   const fieldCites = (field: string): string => { const l = own ? own.fieldSources[field] || [] : []; return l.map((n) => '<a class="cite" href="#src-' + esc(n) + '" data-src="' + esc(n) + '" aria-label="Source ' + esc(n) + '">' + esc(n) + '</a>').join('') + (l.length ? '<span class="pe-fs" data-fs="' + esc(l.join(' ')) + '" hidden>Family statement</span>' : ''); };
@@ -445,13 +439,17 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     const theirs = q.parents || [], shared = mine.filter((x) => theirs.indexOf(x) >= 0).length;
     (shared < Math.max(mine.length, theirs.length) && mine.length === 2 && theirs.length === 2 ? halfSibs : sibs).push(q);
   }); });
-  const stepParents: StepLine[] = [];
-  (p.steps || []).forEach((x) => { const q = P(x.id), via = x.via ? P(x.via) : undefined; if (!q || !via) return;
+  /* a step link of its own (one added on the site) comes through no marriage: it has a card like any other link */
+  const stepParents: StepLine[] = [], ownStep: Record<string, 1> = {};
+  (p.steps || []).forEach((x) => { const q = P(x.id), via = x.via ? P(x.via) : undefined; if (!q) return;
+    if (!x.via) { ownStep[q.id] = 1; stepParents.push({ q, kind: x.kind, sub: q.sex === 'F' ? 'Stepmother' : q.sex === 'M' ? 'Stepfather' : 'Step-parent' }); return; }
+    if (!via) return;
     const whose = via.sex === 'F' ? 'mother' : via.sex === 'M' ? 'father' : 'parent', spouseWord = q.sex === 'F' ? 'wife' : q.sex === 'M' ? 'husband' : 'spouse';
     stepParents.push({ q, kind: x.kind, sub: x.kind === 'step' ? (q.sex === 'F' ? 'Stepmother' : q.sex === 'M' ? 'Stepfather' : 'Step-parent') + ' · married ' + via.name.split(' ')[0] : (whose.charAt(0).toUpperCase() + whose.slice(1)) + '’s ' + (x.kind === 'earlier' ? 'earlier ' : 'other ') + spouseWord }); });
   stepParents.forEach((sp) => { if (sp.kind === 'earlier') return; (st.KIDS[sp.q.id] || []).forEach((k) => { const q = P(k); if (!q || k === p.id || sibSeen[k]) return; sibSeen[k] = 1; stepSibs.push(q); }); });
   const stepKids: LightPerson[] = [], kidSeen: Record<string, 1> = {}; (st.KIDS[p.id] || []).forEach((k) => { kidSeen[k] = 1; });
   (p.spouses || []).forEach((sx) => { (st.KIDS[sx.id] || []).forEach((k) => { const q = P(k); if (!q || kidSeen[k]) return; kidSeen[k] = 1; const mark = (q.steps || []).filter((y) => y.id === p.id)[0]; if (!mark || mark.kind !== 'earlier') stepKids.push(q); }); });
+  Object.keys(st.P).forEach((k) => { const q = st.P[k]; if (kidSeen[k] || !(q.steps || []).some((y) => y.id === p.id && !y.via)) return; kidSeen[k] = 1; ownStep[k] = 1; stepKids.push(q); });
   [sibs, halfSibs, stepSibs, stepKids].forEach((a) => { a.sort(byBirth); });
   /* from this ancestor down to the starting person */
   const line = A.lineTo(p.id).map(P).filter(known);
@@ -470,6 +468,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   /* link: the list is one side of a family link (life.ts writes the sources cited for each link under its chip) */
   const withLinks = lifeOn();
   const fam = (label: string, list: PersonLine[], ghost?: string, link?: 'parent' | 'child' | 'partner'): string => (list.length || ghost ? '<p class="fam-label">' + label + '</p>' + list.map((q) => (link && withLinks ? '<div class="fam-link" data-link="' + link + '" data-id="' + esc(q.id) + '">' + chip(q) + '<div class="fam-ev"></div></div>' : chip(q))).join('') + (ghost || '') : '');
+  const stepCard = (side: 'parent' | 'child', q: PersonLine, sub?: string): string => (ownStep[q.id] && withLinks ? '<div class="fam-link" data-link="' + side + '" data-id="' + esc(q.id) + '">' + chip(q, sub) + '<div class="fam-ev"></div></div>' : chip(q, sub));
   const more = (which: 'parents' | 'children'): string => (withLinks ? '<div class="fam-more" data-more="' + which + '" hidden></div>' : '');
   /* the record's own timeline: all there is on the static site, and what stands when the life cannot be read */
   const timeline = p.timeline ? '<h2 class="h3">Timeline</h2><ol class="timeline">' + p.timeline.map((t) => '<li><span class="when">' + esc(t.d) + '</span><span class="what">' + esc(t.t) + cites(t.s) + '</span></li>').join('') + '</ol>' : '';
@@ -485,15 +484,18 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const group = groupOf(p);
   /* provided by the photos module, by augmentation, when it is part of the bundle */
   const drawPictures: unknown = Reflect.get(v, 'personPictures'), pictures = typeof drawPictures === 'function';
-  show('<div class="wrap"><article class="person ' + sideClass(p) + '">' +
+  const html = '<div class="wrap"><article class="person ' + sideClass(p) + '">' +
     (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page. To correct something on it, use “Suggest a change”.') + '</p>' : '') +
     '<header class="p-head" id="ps-head">' + (portrait ? '<button type="button" class="avatar-btn" aria-label="Enlarge the portrait of ' + esc(p.name) + '">' + avatar(who, 'zoom') + '</button>' : avatar(who)) + '<div class="p-meta"><div class="p-tags">' + (relLine ? '<span class="rel">' + esc(relLine) + '</span>' : '') + '</div>' +
-    '<h1 id="p-name" data-fact="header">' + esc(p.name) + '</h1><p class="p-dates" data-fact="dates">' + esc(dates) + '</p>' + (p.aka && p.aka.length ? '<p class="p-aka" data-fact="names">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
-    '<div class="p-tags" data-fact="tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (group ? '<span class="ahn" data-fact="group">' + esc(group.label) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated from a suggestion</span>' : '') +
-    '</div>' + (ahn > 1 ? '<p class="note ahn-note" id="p-ahn-note" hidden>An Ahnentafel number says where an ancestor stands, counted from ' + (A.startIsMe() ? 'you' : esc(startP ? A.firstName(startP) : 'the starting person')) + ' as № 1: a person’s father has twice their number, and their mother twice their number plus one.</p>' : '') + (edit ? '<section class="p-acts pe-bar" aria-label="Editing this page"><p class="pe-lede" id="pe-lede">Opening the page for editing…</p><a class="btn" href="#p-' + esc(p.id) + '" id="pe-done">Done</a><p class="sr" id="pe-live" aria-live="polite"></p></section>' : '<div class="p-acts">' + (ownPage ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Edit my profile</a>' : canSuggest ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Suggest a change to this page</a>' : canAdmin ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Edit this page</a>' : '') + (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '<button type="button" class="btn" id="p-start">Start the tree from here</button>') +
-    (st.api && (!research || research.open) ? '<a class="btn quiet" href="#suggest-' + esc(p.id) + '">' + (canSuggest ? 'Other suggestions' : 'Suggest a change') + '</a>' : '') + '</div>') +
-    /* the member's own page: what relatives suggested, waiting for their answer (approvals.ts) */
-    (ownPage && !edit ? '<p class="pe-prompt" id="pe-prompt" role="status" hidden></p>' : '') +
+    '<h1 id="p-name" data-fact="header">' + esc(p.name) + '</h1><p class="p-dates" data-fact="dates">' + esc(dates) + '</p>' + (!records && p.aka && p.aka.length ? '<p class="p-aka">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
+    '<div class="p-tags" data-fact="tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (group ? '<span class="ahn" data-fact="group">' + esc(group.label) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated on the site</span>' : '') +
+    '</div>' + (ahn > 1 ? '<p class="note ahn-note" id="p-ahn-note" hidden>An Ahnentafel number says where an ancestor stands, counted from ' + (A.startIsMe() ? 'you' : esc(startP ? A.firstName(startP) : 'the starting person')) + ' as № 1: a person’s father has twice their number, and their mother twice their number plus one.</p>' : '') +
+    /* the one way to change a page: this button turns the page to editing and back where it stands (setEditing) */
+    '<div class="p-acts">' + (editWord ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit" data-w="' + editWord + '">' + editWord + '</a>' : '') + (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '<button type="button" class="btn" id="p-start">Start the tree from here</button>') +
+    /* a member who cannot change the page (their link not confirmed yet) keeps the Suggest a change page */
+    (st.api && !ownPage && !canSuggest && !canAdmin && (!research || research.open) ? '<a class="btn quiet" href="#suggest-' + esc(p.id) + '">Suggest a change</a>' : '') + '</div>' +
+    /* the member's own page: what relatives suggested, waiting for their answer (approvals.ts); kept in both modes */
+    (ownPage ? '<p class="pe-prompt" id="pe-prompt" role="status" hidden></p>' : '') +
     (st.api ? v.researchLine(research) : '') + '</div></header>' +
     '<div class="p-main" id="p-main">' +
     /* About, in the person's (or the family's) own words, above the research's summary */
@@ -514,39 +516,129 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     (visit.length && v.visitBlock ? v.visitBlock(visit) : '') +
     (cited.length || st.api ? '<section id="ps-sources"' + (cited.length ? '' : ' hidden') + '><h2 class="h3">Sources (<span id="ps-src-n">' + cited.length + '</span>)</h2><ol class="srclist" id="ps-srclist">' + cited.map((s) => srcItem(s)).join('') + '</ol></section>' : '') +
     (p.changes ? '<p class="changes" data-fact="changes"><b>Research note.</b> ' + esc(p.changes) + '</p>' : '') + '</div>' +
-    '<aside class="p-rail"><section class="fam"' + (withLinks ? ' id="p-fam"' : '') + '><h2 class="h3">Family</h2>' + fam('Parents', parents, ghostPar, 'parent') + fam('Possible parents, not proven', leads, undefined, 'parent') + more('parents') + (stepParents.length ? '<p class="fam-label">Step-parents and a parent’s other marriages</p>' + stepParents.map((sp) => chip(sp.q, sp.sub)).join('') : '') + fam((p.spouses || []).length > 1 ? 'Spouses' : 'Spouse', (p.spouses || []).map((s) => P(s.id)).filter(known), undefined, 'partner') + fam('Children', kids, undefined, 'child') + more('children') + fam('Stepchildren', stepKids) + fam('Brothers and sisters', sibs) + fam('Half-brothers and half-sisters', halfSibs) + fam('Step-brothers and step-sisters', stepSibs) + '</section>' +
+    '<aside class="p-rail"><section class="fam"' + (withLinks ? ' id="p-fam"' : '') + '><h2 class="h3">Family</h2>' + fam('Parents', parents, ghostPar, 'parent') + fam('Possible parents, not proven', leads, undefined, 'parent') + more('parents') + (stepParents.length ? '<p class="fam-label">Step-parents and a parent’s other marriages</p>' + stepParents.map((sp) => stepCard('parent', sp.q, sp.sub)).join('') : '') + fam((p.spouses || []).length > 1 ? 'Spouses' : 'Spouse', (p.spouses || []).map((s) => P(s.id)).filter(known), undefined, 'partner') + fam('Children', kids, undefined, 'child') + more('children') + (stepKids.length ? '<p class="fam-label">Stepchildren</p>' + stepKids.map((q) => stepCard('child', q)).join('') : '') + fam('Brothers and sisters', sibs) + fam('Half-brothers and half-sisters', halfSibs) + fam('Step-brothers and step-sisters', stepSibs) + '</section>' +
     (line.length > 2 ? '<section><h2 class="h3">Line of descent</h2><div class="lineage">' + line.map((q, i) => '<a href="#p-' + esc(q.id) + '" class="' + sideClass(q) + (i === 0 ? ' me' : '') + '"><span>' + esc(q.name) + '<small>' + esc(u.when(q) || u.relOf(q)) + '</small></span></a>').join('') + '</div></section>' : '') +
-    '</aside></article></div>');
-  const av = main().querySelector('.avatar-btn'); if (av && portrait) av.addEventListener('click', () => { v.lightbox(media, media.indexOf(portrait)); });
+    '</aside></article></div>';
+  /* again (a change was saved while editing): only the parts that say something else are written anew */
+  const had = { pics: u.$('person-pictures'), recs: u.$('p-records') };
+  if (again && drawn) patchPage(drawn.html, html); else show(html);
+  const names = extras ? JSON.stringify([extras, p.aka, p.born, p.died, p.buried]) : '';
+  const sameNames = !!again && !!drawn && drawn.names === names && had.recs === u.$('p-records');
+  drawn = { id: p.id, seq: shown, html, names, editing: !!again };
+  const av = once('.avatar-btn'); if (av && portrait) av.addEventListener('click', () => { v.lightbox(media, media.indexOf(portrait)); });
   /* what the number means: said on a tap, not only under a mouse */
-  const ahnBtn = u.$('p-ahn'), ahnNote = u.$('p-ahn-note');
+  const ahnBtn = once('#p-ahn'), ahnNote = u.$('p-ahn-note');
   if (ahnBtn && ahnNote) ahnBtn.addEventListener('click', () => { ahnNote.hidden = !ahnNote.hidden; ahnBtn.setAttribute('aria-expanded', String(!ahnNote.hidden)); });
-  const from = u.$('p-start'); if (from) from.addEventListener('click', () => { A.setStart(p.id); nav.go('tree'); });
-  /* into editing and back: the reader stays where they are on the page */
-  const into = u.$('p-edit'); if (into) into.addEventListener('click', () => { keepScroll(p.id); });
-  const picBox = u.$('person-pictures'); if (picBox && typeof drawPictures === 'function') drawPictures.call(v, p.id, picBox);
-  if (withLinks) {
+  const from = once('#p-start'); if (from) from.addEventListener('click', () => { A.setStart(p.id); nav.go('tree'); });
+  /* into editing and back: the page stays as it is, only the address changes (a click with a modifier is the browser's) */
+  const into = once('#p-edit');
+  if (into) into.addEventListener('click', (e) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); if (drawn && drawn.editing) stopEditing(); else { nav.set('edit-' + p.id, { push: true, state: { peIn: 1 } }); setEditing(true); } });
+  const picBox = u.$('person-pictures'); if (picBox && picBox !== had.pics && typeof drawPictures === 'function') drawPictures.call(v, p.id, picBox);
+  if (withLinks && again) again(u.$('p-life'), u.$('p-fam'), { person: p, sources: S, cites, seq: shown, fallback: timeline + journeys });
+  else if (withLinks) {
     v.life(u.el('p-life'), { person: p, cites, seq: shown, fallback: timeline + journeys });
     v.linkEvidence(u.el('p-fam'), { person: p, sources: S, cites, seq: shown });
   }
-  if (records && extras) v.personRecords(u.el('p-records'), { person: p, extras, sources: S, cites, seq: shown });
+  if (records && extras && !sameNames) v.personRecords(u.el('p-records'), { person: p, extras, sources: S, cites, seq: shown });
   if (fieldNums.length) u.main.querySelectorAll<HTMLElement>('[data-fs]').forEach((m) => { m.hidden = !statementOnly((m.dataset.fs || '').split(' ').map(Number), S); });
-  if (ownPage && !edit) profileApi.waiting(true).then((n) => { const pr = u.$('pe-prompt'); if (!A.current(shown) || !pr || !n) return; pr.innerHTML = esc(promptWords(n)) + ' <a href="#approvals">Look at them</a>'; pr.hidden = false; });
-  if (edit) editMode(p.id, shown);
+  if (ownPage && !again) profileApi.waiting(true).then((n) => { const pr = u.$('pe-prompt'); if (!A.current(shown) || !pr || !n) return; pr.innerHTML = esc(promptWords(n)) + ' <a href="#approvals">Look at them</a>'; pr.hidden = false; });
+  if (again) editButton(); else if (edit) setEditing(true);
   u.title(p.name);
 }
+/* an element of the page whose listeners are still to be added (null when it stayed through a redraw and has them) */
+function once(sel: string): HTMLElement | null {
+  const e = main().querySelector<HTMLElement>(sel);
+  if (!e || wired.has(e)) return null;
+  wired.add(e); return e;
+}
+const wired = new WeakSet<Element>();
+
+/* ---------- drawing the page again where it stands ----------
+   `was` and `now` are the profile's HTML as it was drawn and as it would be drawn now; the page itself holds more by
+   then (the life, the links' sources, the pictures, opened lists). Only the elements that differ between the two are
+   touched, so nothing else is drawn again, moves or loses its state. */
+const partKey = (e: Element): string => e.id || (e.getAttribute('data-fact') || e.getAttribute('data-fact-v') || e.getAttribute('data-id') || e.getAttribute('data-para') || '') + ' ' + e.tagName + ' ' + (e.classList[0] || '');
+const ownText = (e: Element): string => Array.from(e.childNodes).map((n) => (n.nodeType === 3 ? n.nodeValue || '' : '')).join('');
+const attrsOf = (e: Element): string => Array.from(e.attributes).map((a) => a.name + '=' + a.value).join('\n');
+function patch(live: Element, was: Element, now: Element): void {
+  if (was.isEqualNode(now)) return;
+  const from = Array.from(was.children), on = Array.from(live.children), to = Array.from(now.children);
+  if (attrsOf(was) !== attrsOf(now) || ownText(was) !== ownText(now) || !to.length || from.length !== on.length) { live.replaceWith(document.importNode(now, true)); return; }
+  const left = from.map((x, i) => ({ key: partKey(x), was: x, live: on[i] }));
+  /* what stands before the next part (the parts keep their order) */
+  let next: Element | null = live.firstElementChild;
+  for (const n of to) {
+    const i = left.findIndex((x) => x.key === partKey(n));
+    if (i < 0) { live.insertBefore(document.importNode(n, true), next); continue; }
+    left.splice(0, i).forEach((x) => { x.live.remove(); });
+    const [part] = left.splice(0, 1);
+    next = part.live.nextElementSibling;
+    patch(part.live, part.was, n);
+  }
+  left.forEach((x) => { x.live.remove(); });
+}
+function patchPage(was: string, now: string): void {
+  const at = (h: string): DocumentFragment => { const t = document.createElement('template'); t.innerHTML = h; return t.content; };
+  const a = at(was), b = at(now);
+  /* the Family panel's own additions (life.ts, the waiting links) take chips away and add some: it is written anew then,
+     and filled in the same moment */
+  const fam = u.main.querySelector('.p-rail .fam'), famWas = a.querySelector('.p-rail .fam'), famNow = b.querySelector('.p-rail .fam');
+  if (fam && famWas && famNow && fam.children.length !== famWas.children.length) { fam.replaceWith(document.importNode(famNow, true)); famWas.replaceWith(famNow.cloneNode(true)); }
+  ['#ps-head', '#p-main', '.p-rail'].forEach((sel) => { const l = u.main.querySelector(sel), x = a.querySelector(sel), y = b.querySelector(sel); if (l && x && y) patch(l, x, y); });
+}
+
+/* ---------- editing: a state of the page as it stands ----------
+   The address says it (`/people/<slug>/edit`); the button in the heading, the bar at the foot of the window and the
+   pencils (profile-edit.ts) come and go, and nothing on the page is drawn again or moves. */
+let drawn: { id: string; seq: number; html: string; names: string; editing: boolean } | null = null;
+let closeEditor: (() => void) | null = null;
+function setEditing(on: boolean): void {
+  const art = u.main.querySelector<HTMLElement>('article.person'), head = u.$('ps-head');
+  if (!drawn || !art || !head) return;
+  drawn.editing = on;
+  if (closeEditor) { closeEditor(); closeEditor = null; }
+  const bar = u.$('pe-bar'); if (bar) bar.remove();
+  editButton();
+  if (!on) return;
+  head.insertAdjacentHTML('afterend', '<section class="pe-bar" id="pe-bar" aria-label="Editing this page"><div class="pe-bar-in"><p class="pe-lede" id="pe-lede">Opening the page for editing…</p><p class="pe-toast" id="pe-toast" hidden></p><div class="pe-bar-b">' +
+    '<button type="button" class="btn" id="pe-review" hidden>Review</button><button type="button" class="btn quiet" id="pe-waits" hidden></button><button type="button" class="btn" id="pe-add" disabled>Add to this page</button><button type="button" class="btn quiet" id="pe-hist">History</button><button type="button" class="btn quiet" id="pe-done">Done</button></div>' +
+    '</div><p class="sr" id="pe-live" aria-live="polite"></p></section>');
+  editMode(drawn.id, drawn.seq);
+}
+/* the button in the heading says where it leads now */
+function editButton(): void {
+  const b = u.$('p-edit');
+  if (b && drawn) { b.textContent = drawn.editing ? 'Done' : b.dataset.w || ''; b.setAttribute('href', '#' + (drawn.editing ? 'p-' : 'edit-') + drawn.id); }
+}
+/* "Done": one step back when editing was entered from the page as read, else the address is changed in place */
+function stopEditing(): void {
+  if (!drawn) return;
+  const id = drawn.id, y = window.scrollY, state: unknown = history.state;
+  if (state && typeof state === 'object' && 'peIn' in state) {
+    window.addEventListener('popstate', () => { window.scrollTo(0, y); requestAnimationFrame(() => { window.scrollTo(0, y); }); }, { once: true });
+    nav.skipNext(600); history.back();
+  } else nav.set('p-' + id);
+  setEditing(false);
+}
+/* Back and Forward between the page and its editing: the same page, so it is not drawn again */
+nav.first(() => {
+  const m = /^(p|edit)-(.+)$/.exec(nav.route()), art = u.main.querySelector('article.person');
+  if (!m || !drawn || !art || drawn.id !== m[2] || !A.current(drawn.seq) || !u.$('p-edit') || drawn.editing === (m[1] === 'edit')) return false;
+  setEditing(m[1] === 'edit');
+  return true;
+});
 /* edit mode: profile-edit.ts, loaded the first time it is needed */
 type ProfileEditModule = typeof import('./profile-edit.ts');
 let profileEditLib: ProfileEditModule | null = null;
 function editMode(personId: string, shown: number): void {
   const go = (m: ProfileEditModule): void => {
     const box = u.main.querySelector<HTMLElement>('article.person');
-    if (A.current(shown) && box) m.mountProfileEdit({ personId, root: box, lede: u.$('pe-lede'), seq: shown, redraw: () => redrawPerson(personId, shown), leave: (to) => { keepScroll(personId); nav.go(to); } });
+    if (A.current(shown) && box && drawn && drawn.editing && u.$('pe-bar')) closeEditor = m.mountProfileEdit({ personId, root: box, lede: u.$('pe-lede'), seq: shown, redraw: (before) => redrawPerson(personId, shown, before), leave: stopEditing });
   };
   if (profileEditLib) { go(profileEditLib); return; }
   import('./profile-edit.ts').then((m) => { profileEditLib = m; go(m); }, () => {
     reloadIfUpdated();
-    const box = u.$('p-main'); if (A.current(shown) && box) box.innerHTML = '<p class="note">The page could not be opened for editing. <a href="#p-' + esc(personId) + '">Back to the page</a>.</p>';
+    const lede = u.$('pe-lede'); if (A.current(shown) && lede) lede.textContent = 'The page could not be opened for editing. Choose Done, and try again.';
   });
 }
 

@@ -129,6 +129,66 @@ describe('reviewing suggested changes', () => {
     expect((await tom.get('/api/people/nobody/profile/history')).status).toBe(404);
   });
 
+  it('the history pages on past a row the reader may not see: full pages, `next` while older ones remain', async () => {
+    const { t, admin, bea, lee } = await world();
+    // 53 changes she may see, and among the newest a turned-down report that she has died
+    const sent: string[] = [];
+    let about: string | null = null;
+    for (let n = 1; n <= 53; n++) {
+      t.advance(1000);
+      sent.unshift((await change(bea, 'bea', { op: { op: 'fields', fields: { about: `Words ${n}.` }, was: { about } } })).body.change.id);
+      about = `Words ${n}.`;
+      if (n === 30) {
+        t.advance(1000);
+        const report = (await change(lee, 'bea', { op: { op: 'fields', fields: { living: false }, was: { living: true } }, sources: register })).body.change.id;
+        await admin.post(`/api/admin/suggestions/${report}/decision`, { decision: 'reject' });
+      }
+    }
+    const pages = async (c: Client) => {
+      const out: string[][] = [];
+      let next: string | null = null;
+      do {
+        const body: { changes: { id: string }[]; next: string | null } = (await c.get(`/api/people/bea/profile/history${next ? `?cursor=${next}` : ''}`)).body;
+        out.push(body.changes.map((x) => x.id));
+        next = body.next;
+      } while (next);
+      return out;
+    };
+    expect(await pages(bea)).toEqual([sent.slice(0, 50), sent.slice(50)]);
+    expect((await pages(admin)).map((p) => p.length)).toEqual([50, 4]);
+  }, 60_000);
+
+  it('a removal carries its sender\'s reason, apart from the decider\'s, wherever the change is read', async () => {
+    const { t, admin, bea, lee } = await world();
+    const why = 'She never lived there.';
+    await change(admin, 'bea', home('Harwell'));
+    const line = (await bea.get('/api/people/bea/profile')).body.life.find((l: { place: string }) => l.place === 'Harwell');
+    const id = (await change(lee, 'bea', { op: { op: 'life-remove', id: line.id, reason: why } })).body.change.id;
+    const find = (list: { id: string }[]) => list.find((x) => x.id === id);
+    expect(find((await bea.get('/api/people/bea/profile')).body.review)).toMatchObject({ reason: why });
+    expect(find((await bea.get('/api/me/approvals')).body.waiting)).toMatchObject({ reason: why });
+    const queued = (await admin.get('/api/admin/suggestions')).body.suggestions.find((s: { id: string }) => s.id === id);
+    expect(queued.profile).toMatchObject({ reason: why });
+    await admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'reject', note: 'The register says otherwise.' });
+    expect(find((await bea.get('/api/people/bea/profile/history')).body.changes)).toMatchObject({ reason: why, note: 'The register says otherwise.' });
+    // emptying About: the reason is the change's note
+    await change(bea, 'bea', { op: { op: 'fields', fields: { about: 'My words.' }, was: { about: null } } });
+    const emptied = await change(admin, 'bea', { op: { op: 'fields', fields: { about: null }, was: { about: 'My words.' } }, note: 'Not fit for the page.' });
+    const history = (await bea.get('/api/people/bea/profile/history')).body.changes;
+    expect(history.find((x: { id: string }) => x.id === emptied.body.change.id)).toMatchObject({ reason: 'Not fit for the page.' });
+    // nothing but a removal has one
+    expect(history.filter((x: { reason?: string }) => x.reason)).toHaveLength(2);
+    // other members read what was applied without the reasons; a removal's sender still reads their own
+    const again = (await change(lee, 'bea', { op: { op: 'life-remove', id: line.id, reason: why } })).body.change.id;
+    await admin.post(`/api/admin/suggestions/${again}/decision`, { decision: 'approve' });
+    const tom = await signUpRelative(t, await inviteFor(t, 'tom'), 'tom@family.test', 'Tom', 'Alder');
+    const forTom = (await tom.get('/api/people/bea/profile/history')).body.changes;
+    expect(forTom.map((x: { id: string }) => x.id)).toEqual(expect.arrayContaining([again, emptied.body.change.id]));
+    expect(forTom.filter((x: { reason?: string }) => x.reason)).toEqual([]);
+    const forLee = (await lee.get('/api/people/bea/profile/history')).body.changes;
+    expect(forLee.filter((x: { reason?: string }) => x.reason).map((x: { id: string }) => x.id)).toEqual([again]);
+  });
+
   it('each fact says who suggested and who kept its latest change made on the site; research facts say nothing', async () => {
     const { admin, bea, lee } = await world();
     const h = (await change(lee, 'bea', home('Harwell'))).body.change.id;

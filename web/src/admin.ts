@@ -14,6 +14,9 @@ import { adminApi } from './admin-api.ts';
 import type { AdminAccount, AdminNotice, Contribution, ContributionChoice, ContributionEvent, ContributionPicture, ContributionStatus, EditedDecision, ModerationTarget } from './admin-api.ts';
 import { draftEditor, editKindOf } from './admin-draft.ts';
 import { changeCard, profileOf, wireCards } from './change-card.ts';
+import { profileApi } from './profile-api.ts';
+import { nav } from './nav.ts';
+import { namesAnd, sentWhen } from './profile-core.ts';
 import type { ProfileChangeItem } from './profile-core.ts';
 import type { DraftEditor } from './admin-draft.ts';
 import type { AskOptions, ElementKind, FormError, Picker, PickerOptions } from './ui.ts';
@@ -313,14 +316,37 @@ function drawQueue(seq: number, said?: string): void {
     if (!A.current(seq)) return;
     list = list.slice().sort((a, b) => { return String(status === 'pending' ? a.created || '' : b.decidedAt || b.created || '').localeCompare(String(status === 'pending' ? b.created || '' : a.decidedAt || a.created || '')); });
     const box = u.el('q-list');
-    if (!list.length) box.innerHTML = '<p class="note">' + (status === 'pending' ? 'Nothing is waiting for review.' : 'No ' + status + ' suggestions.') + '</p>';
+    /* changes to a person's page are reviewed on that page: the queue lists the pages (profile-api.ts `pages`) */
+    if (status === 'pending') list = list.filter((s) => !profileOf(s));
+    if (!list.length) box.innerHTML = '<p class="note" data-q-none>' + (status === 'pending' ? 'Nothing is waiting for review.' : 'No ' + status + ' suggestions.') + '</p>';
     else {
       box.innerHTML = '<p class="note">' + list.length + ' suggestion' + (list.length === 1 ? '' : 's') + (status === 'pending' ? ', oldest first.' : ', newest first.') + '</p>';
       list.forEach((s) => { box.appendChild(card(s, status, seq)); });
       if (typeof v.storyDrafts === 'function') v.storyDrafts(box, list);
     }
+    if (status === 'pending') pagesBlock(seq);
     if (said) flashAt('q-flash', said);
   }, (e: StoreError) => { if (A.current(seq)) u.el('q-list').innerHTML = '<p class="field-err">Suggestions could not be loaded: ' + esc(e.message) + '</p>'; });
+}
+/* the pages with suggested changes waiting: one line each, which opens the page in review */
+function pagesBlock(seq: number): void {
+  let box = u.$('q-pages');
+  if (!box) { u.el('q-list').insertAdjacentHTML('beforebegin', '<div id="q-pages"></div>'); box = u.el('q-pages'); }
+  profileApi.pages().then((pages) => {
+    const b = u.$('q-pages');
+    if (!A.current(seq) || !b) return;
+    b.innerHTML = pages.length ? '<section class="pr-queue" aria-labelledby="pr-queue-h"><h2 class="h3" id="pr-queue-h">Pages with suggested changes (' + pages.length + ')</h2><ul class="pr-pages">' + pages.map((pg) => {
+      const from = pg.from.map((w) => w.name).filter(Boolean), name = pg.person ? pg.person.name : pg.personId;
+      const rest = pg.waiting - pg.forAdmin;
+      return '<li><div class="pr-pg"><p><b>' + esc(name) + '</b> · ' + pg.waiting + (pg.waiting === 1 ? ' change' : ' changes') + (from.length ? ' · from ' + esc(from.length > 3 ? from.slice(0, 3).join(', ') + ' and others' : namesAnd(from)) : '') + ' · ' + esc(sentWhen(pg.oldest, Date.now()).replace(/^on /, '')) + '</p>' +
+        (pg.deathReport || pg.newPerson || rest > 0 ? '<p class="pr-marks">' + (pg.deathReport ? '<span class="pr-mark pr-death">Death report</span>' : '') + (pg.newPerson ? '<span class="pr-mark">Someone new</span>' : '') + (rest > 0 ? '<span class="pr-note">' + rest + ' waiting for the people first</span>' : '') + '</p>' : '') +
+        '</div><button type="button" class="btn" data-review="' + esc(pg.personId) + '">Review<span class="sr"> the changes to ' + esc(name) + '’s page</span></button></li>';
+    }).join('') + '</ul></section>' : '';
+    /* with pages listed, an empty list below is about the other kinds only */
+    const none = u.el('q-list').querySelector('[data-q-none]');
+    if (none && pages.length) none.textContent = 'No other suggestions are waiting.';
+    b.querySelectorAll<HTMLElement>('[data-review]').forEach((x) => { x.addEventListener('click', () => { try { sessionStorage.setItem('pe-review', x.dataset.review || ''); } catch { /* opens without */ } nav.go('edit-' + (x.dataset.review || '')); }); });
+  }, (e: StoreError) => { const b = u.$('q-pages'); if (A.current(seq) && b) b.innerHTML = '<p class="field-err">The pages with suggested changes could not be loaded: ' + esc(e.message) + '</p>'; });
 }
 /* an approved file can become a scan of a source: that is done on the Sources page, which takes the upload's id */
 function attachLinks(s: Suggestion): string {

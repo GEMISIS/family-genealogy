@@ -58,10 +58,8 @@ function named(ns: number[], o: RecordsOptions, about: string): { text: string; 
 /* ---------- also written as ---------- */
 const NAME_KIND: Record<string, string> = { birth: 'Name at birth', married: 'Married name', alias: 'Also known as', spelling: 'A spelling in a record', nickname: 'Nickname', title: 'Title' };
 function namesHtml(o: RecordsOptions): string {
-  const list = o.extras.names, aka = o.person.aka || [];
-  /* the record's own "also recorded as" is in the heading already: the section is for what says more than that */
-  const more = list.some((n) => n.origin !== 'record' || n.src.length > 0 || n.fromYear != null || aka.indexOf(n.full) < 0);
-  if (!more) return '';
+  /* the one place of a profile's other names (the heading lists none), so one added on the site stands with the rest */
+  const list = o.extras.names;
   return section('rec-names', 'Also written as', 'Other names and spellings ' + esc(firstName(o.person.name)) + ' is found under, and where each one was found.', list.map((n: PersonName) => {
     const src = named(n.src, o, 'the name ' + n.full);
     return '<li class="rec-item"><span class="rec-main"><b>' + esc(n.full) + '</b></span><span class="rec-k">' + esc([NAME_KIND[n.kind] || '', n.fromYear != null ? 'from ' + n.fromYear : ''].filter(Boolean).join(' · ')) + '</span>' +
@@ -157,8 +155,11 @@ function enslavedHtml(o: RecordsOptions, list: EnslavedRecord[]): string {
 }
 
 v.personRecords = (box, o) => {
+  /* drawn again after a change of the names (profile-edit.ts): the records under them stay as they are */
+  const had = box.querySelector<HTMLElement>('#rec-ens-slot');
   box.innerHTML = namesHtml(o) + alternatesHtml(o) + tiesHtml(o) + '<div id="rec-ens-slot"></div>';
   nameSources(box);
+  if (had) { const s = box.querySelector('#rec-ens-slot'); if (s) s.replaceWith(had); return; }
   const slot = box.querySelector<HTMLElement>('#rec-ens-slot');
   /* no indicator: most profiles have none of these records, and a line that came and went would move the sections under it */
   lifeApi.enslaved(o.person.id).then((list) => { if (slot && slot.isConnected && A.current(o.seq)) slot.innerHTML = enslavedHtml(o, list); }, (e: StoreError) => {

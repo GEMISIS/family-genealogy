@@ -11,6 +11,7 @@
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
+import { store } from './store.ts';
 import { profileApi } from './profile-api.ts';
 import { changeCard, wireCards } from './change-card.ts';
 import { panelAttrs, tabOf, tabsHtml, tabsLast, tabsLive, tabsWire } from './tabs.ts';
@@ -56,9 +57,16 @@ function draw(n: number, tabs: Tabs, said?: string): void {
     const me = st.user ? st.user.personId : null;
     TABS.forEach(([t, , , empty]) => {
       const list = t === 'waiting' ? d.waiting : d.agreed;
-      u.el('ap-c-' + t).innerHTML = list.length ? list.map((x) => changeCard(x, { mode: 'inbox', me })).join('') : '<p class="note ap-empty">' + esc(empty) + '</p>';
+      u.el('ap-c-' + t).innerHTML = list.length ? list.map((x) => changeCard(x, { mode: 'inbox', me, actions: t === 'waiting' })).join('') : '<p class="note ap-empty">' + esc(empty) + '</p>';
       tabs.count(t, list.length || (t === 'waiting' ? 0 : null), list.length === 1 ? 'change' : 'changes');
     });
+    /* the changes waiting, page by page: each page opens in review, where the facts are */
+    const pages: Record<string, string> = {};
+    d.waiting.forEach((x) => { const at = reviewPage(x, me); if (at) pages[at.id] = at.name; });
+    const head = u.$('ap-review');
+    const html = Object.keys(pages).map((pid) => '<button type="button" class="btn" data-review="' + esc(pid) + '">Review on ' + esc(pid === me ? 'your page' : pages[pid] + '’s page') + '</button>').join('');
+    if (head) head.innerHTML = html; else u.el('ap-flash').insertAdjacentHTML('afterend', '<div class="ap-review" id="ap-review">' + html + '</div>');
+    u.el('ap-review').querySelectorAll<HTMLElement>('[data-review]').forEach((x) => { x.addEventListener('click', () => { try { sessionStorage.setItem('pe-review', x.dataset.review || ''); } catch { /* opens without */ } nav.go('edit-' + (x.dataset.review || '')); }); });
     const fb = u.el('ap-flash');
     fb.innerHTML = said ? '<p class="flash" role="status" tabindex="-1">' + esc(said) + '</p>' : '';
     if (said && fb.firstElementChild instanceof HTMLElement) fb.firstElementChild.focus({ preventScroll: true });
@@ -75,10 +83,25 @@ function draw(n: number, tabs: Tabs, said?: string): void {
     });
   }
 }
+/* the page a waiting change is reviewed on: its own, when the reader answers for it (their own, or their child's);
+   a family link suggested on the other person's page is answered from the reader's end of it */
+function reviewPage(x: ProfileChangeItem, me: string | null): { id: string; name: string } | null {
+  const mine = (pid: string): boolean => pid === me || (!!me && (st.KIDS[me] || []).indexOf(pid) >= 0);
+  let pid = x.personId;
+  if (x.link && !mine(pid)) {
+    const other = Reflect.get(Object(Reflect.get(Object(x.after || x.before), 'person')), 'id');
+    pid = typeof other === 'string' && mine(other) ? other : me || pid;
+  }
+  const name = pid === x.personId && x.person ? x.person.name : st.P[pid] ? st.P[pid].name : '';
+  return pid && (name || pid === me) ? { id: pid, name } : null;
+}
 let lastAnswer: ProfileChangeItem | null = null;
 function saidAgree(item: ProfileChangeItem): string {
   const c = lastAnswer && lastAnswer.id === item.id ? lastAnswer : null;
+  /* a link that applied changed the tree: the people index is read again */
+  if (c && c.state === 'applied' && c.link) { store.invalidate(); A.reloadIndex(); }
   if (c && c.state === 'applied') return 'Agreed: “' + item.summary + '”. It shows on the page now.';
+  if (c && !c.critical) return 'Agreed: “' + item.summary + '”. It is not on the page yet: someone else has still to agree.';
   return 'Agreed: “' + item.summary + '”. It changes something already on the page, so an administrator checks it too. It is under “Agreed, with an administrator”.';
 }
 

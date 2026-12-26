@@ -1429,6 +1429,9 @@ export interface ProfileChangeItem {
   outcome: string;
   /** When it was decided (or sent, while it waits). */
   when: string;
+  /** The sender's reason for a removal (emptying About included). */
+  reason?: string;
+  /** The decider's reason. */
   note?: string;
   decidedRole?: string;
   decidedAt?: string;
@@ -1533,6 +1536,12 @@ export function keysOf(op: ProfileOp, made: readonly string[] = []): { keys: str
   }
 }
 
+/** Why the sender wants something removed (an emptied About's reason travels as the change's `note`); undefined for anything else. */
+function removalReason({ op, note }: ProfileChange): string | undefined {
+  if (op.op === 'name-remove' || op.op === 'life-remove' || op.op === 'paragraph-remove' || op.op === 'connection-remove') return op.reason || undefined;
+  return op.op === 'fields' && 'about' in op.fields && !op.fields.about ? note || undefined : undefined;
+}
+
 /** The words for how a change ended, for the sender and the page ("Kept by an administrator", "Not kept by an administrator"). */
 function outcomeText(state: ProfileChangeItem['state'], role: unknown, note: string | null): string {
   const by = role === 'admin' ? 'an administrator' : role === 'subject' ? 'the person' : role === 'parent' ? 'a parent' : role === 'members' ? 'both people of the link' : role === 'self' ? 'the person themselves' : 'an administrator';
@@ -1601,6 +1610,8 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
       accounts ??= await linkedPeople(q);
       item.candidates = candidatesFor(snap, cop.other.newPerson, accounts).candidates;
     }
+    const why = removalReason(change);
+    if (why) item.reason = why;
     if (typeof r.note === 'string' && r.note) item.note = r.note;
     if (typeof r.decided_role === 'string') item.decidedRole = r.decided_role;
     if (r.decided_at) item.decidedAt = iso(r.decided_at as Date) ?? undefined;
@@ -2370,21 +2381,33 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       if (!isId(personId)) return null;
       const snap = await tree.get();
       if (!snap.index.pos.has(personId)) return null;
-      const care = user.isAdmin || (await pagesInMyCare(user)).includes(personId);
+      const mine = await pagesInMyCare(user);
+      const care = user.isAdmin || mine.includes(personId);
       const params: unknown[] = [personId, HISTORY_PAGE + 1];
-      let where = "kind = 'profile' AND status <> 'pending' AND hidden_at IS NULL AND (person_id = $1 OR other_person_id = $1)";
+      // everything that hides a row is in the WHERE, so that the LIMIT counts only rows that are served
+      let where = "kind = 'profile' AND status <> 'pending' AND hidden_at IS NULL AND (person_id = $1 OR other_person_id = $1) AND jsonb_typeof(proposed #> '{change,op}') = 'object'";
       if (cursor && /^[0-9a-z]{9,40}$/.test(cursor)) {
         params.push(cursor);
         where += ` AND id < $${params.length}`;
       }
       // other members: what was applied only, without what was turned down or why
       if (!care) where += " AND status = 'approved'";
-      const rows = (await db.query<Row>(`SELECT * FROM fh.suggestion WHERE ${where} ORDER BY id DESC LIMIT $2`, params))
-        // a report that someone has died: administrators (and its sender) only
-        .filter((r) => user.isAdmin || r.author_id === user.sub || !(isPlainObject(r.proposed) && r.proposed.deathReport === true));
+      // a report that someone has died: administrators (and its sender) only
+      if (!user.isAdmin) {
+        params.push(user.sub);
+        where += ` AND (author_id = $${params.length} OR (proposed -> 'deathReport') IS DISTINCT FROM 'true'::jsonb)`;
+      }
+      const rows = await db.query<Row>(`SELECT * FROM fh.suggestion WHERE ${where} ORDER BY id DESC LIMIT $2`, params);
       const page = rows.slice(0, HISTORY_PAGE);
       const items = await describeProfileChanges(db, snap, page, user.sub, { admin: user.isAdmin });
-      if (!care) for (const i of items) delete i.note;
+      if (!care) {
+        // reasons stay with those concerned: the sender, and anyone who was asked to decide the change
+        const asked = new Set(page.filter((r) => approversOf(r.approvals).some((a) => mine.includes(a.personId))).map((r) => String(r.id)));
+        for (const i of items) {
+          delete i.note;
+          if (!i.by.mine && !asked.has(i.id)) delete i.reason;
+        }
+      }
       return { changes: items, next: rows.length > HISTORY_PAGE ? String(page[page.length - 1].id) : null };
     },
 

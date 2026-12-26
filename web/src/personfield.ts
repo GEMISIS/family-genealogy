@@ -65,6 +65,8 @@ export interface PersonDialogOptions {
   extra?: string;
   /** plain words above the buttons (what happens next) */
   note?: string;
+  /** the form for someone new leaves out "How do you know?" (the caller asks it in its own step) */
+  noNote?: boolean;
   /** someone new may be named (default true) */
   allowNew?: boolean;
   /** sends the choice while the dialog stays open (see above) */
@@ -297,7 +299,7 @@ function draw(): void {
         : '<fieldset class="group pd-rel" id="pd-rel-box"><legend>How are they related to someone in the tree? <span class="opt">(optional)</span></legend>' +
           u.field({ id: 'pd-rel', label: 'They are', options: ([['', 'Choose how'] as const] as readonly (readonly [string, string])[]).concat(RELATION_WORDS), value: r ? r.relation : '' }) +
           '<div class="field" id="pd-relp-box"></div></fieldset>') +
-      u.field({ id: 'pd-note', label: 'How do you know?', optional: true, textarea: true, rows: 2, hint: 'A few words for whoever checks it: “She was my grandmother’s sister”, “Her name is on the back of the photo”.', attrs: ' maxlength="300"' }) +
+      (o.noNote ? '' : u.field({ id: 'pd-note', label: 'How do you know?', optional: true, textarea: true, rows: 2, hint: 'A few words for whoever checks it: “She was my grandmother’s sister”, “Her name is on the back of the photo”.', attrs: ' maxlength="300"' })) +
       '</div>' + tail;
     dateWire('pd-born'); dateWire('pd-died');
     if (!fixed) {

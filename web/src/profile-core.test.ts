@@ -1,7 +1,7 @@
 /* npx tsx --test web/src/profile-core.test.ts   ("Edit profile" without the page: web/src/profile-core.ts) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { entryKey, itemKey, approvalWords, changeRows, confirmer, lineWords, namesAnd, outcomeOf, promptWords, reasonProblem, sentWords, waitingFor, aboutChange, aboutHeading, bornChange, changeWaits, changeWords, countWords, headerChange, lineChanged, lineWas, opNoun, outcomeWords, ownOf, pictureUrl, resultWords, sectionOf, sentWhen, sourceOf, sourceSaid, splitFields, statementOnly, waitingWords } from './profile-core.ts';
+import { entryKey, itemKey, approvalWords, changeRows, confirmer, lineWords, namesAnd, outcomeOf, promptWords, reasonProblem, sentWords, waitingFor, linkWaitWords, linkWhat, marriedWhen, twoParentsWords, unusualWords, aboutChange, aboutHeading, bornChange, changeWaits, changeWords, countWords, headerChange, lineChanged, lineWas, opNoun, outcomeWords, ownOf, pictureUrl, resultWords, sectionOf, sentWhen, sourceOf, sourceSaid, splitFields, statementOnly, waitingWords } from './profile-core.ts';
 import type { ChangeView, LifeItem, ProfileChangeItem, SourceDraft } from './profile-core.ts';
 
 const home: LifeItem = { id: 'self-1', type: 'home', kind: 'residence', title: '', date: '', end: '', fromYear: 1980, toYear: 1990, place: 'Millbrook, Ohio', text: '', organization: '', sources: [], origin: 'self', editable: true };
@@ -207,4 +207,29 @@ test('the new facts: their section, their words, before and after', () => {
   assert.deepEqual(changeRows({ before: { index: 1, text: 'Old' }, after: { index: 1, text: 'New' } }), [{ label: 'A paragraph of the life story', before: 'Old', after: 'New' }]);
   assert.deepEqual(changeRows({ before: { status: 'confirmed' }, after: { status: 'probable' } }), [{ label: 'How sure the record is', before: 'Confirmed', after: 'Probable' }]);
   assert.equal(changeWaits({ onChange: 'subject' }, true, { edit: true, outcome: 'admin' }), true);
+});
+
+test('a link: what saving does, the chip while it waits, and the marriage line', () => {
+  const base = { admin: false, own: true, remove: false, add: null, onChange: 'subject' as const, first: 'Clara', other: 'Greta' };
+  assert.equal(linkWhat({ ...base, admin: true, remove: true }), 'Shows straight away. It is kept in the change log.');
+  assert.match(linkWhat({ ...base, remove: true }), /^An administrator checks every removal/);
+  assert.match(linkWhat({ ...base, add: 'new' }), /someone new/);
+  assert.equal(linkWhat(base), 'It shows once Greta agrees. An administrator answers if nobody can for them.');
+  assert.equal(linkWhat({ ...base, own: false, alsoAdmin: true }), 'It shows once Clara and Greta agree and an administrator has checked it.');
+  const greta = [{ id: 'greta-voss', name: 'Greta Voss' }];
+  assert.equal(linkWaitWords({ needs: 'subject', waitingOn: greta }, 'clara-linden'), 'Waiting for Greta to agree');
+  assert.equal(linkWaitWords({ needs: 'subject', waitingOn: greta }, 'greta-voss'), 'Waiting for your answer');
+  assert.equal(linkWaitWords({ needs: 'admin', waitingOn: [] }), 'Waiting for an administrator');
+  /* the sender's own side counts as agreed: a link's words never say so */
+  const op = { op: 'connection-remove' as const, relation: 'parent' as const, otherId: 'x', reason: '' };
+  assert.equal(waitingFor({ needs: 'admin', agreed: true, waitingOn: [], op }), 'Waiting for an administrator');
+  assert.equal(twoParentsWords('parent', 'Tess'), 'Tess already has two birth parents on record. Choose another kind: adoptive, step or foster parent.');
+  assert.equal(unusualWords('Greta', 'Tess', 2000, 2011), 'Greta would have been 11 when Tess was born. Is that right?');
+  assert.equal(marriedWhen('12 June 1950, Millbrook', '12 June 1950', ''), '12 June 1950, Millbrook');
+  assert.equal(marriedWhen('12 June 1950, Millbrook', '1951', ''), '1951, Millbrook');
+  assert.equal(marriedWhen('12 June 1950 (by licence)', '1951', ''), '1951');
+  assert.equal(marriedWhen('Millbrook', '1951', ''), '1951, Millbrook');
+  assert.equal(marriedWhen('12 June 1950, Millbrook', '1951', 'Ohio'), '1951, Ohio');
+  assert.equal(marriedWhen('at Millbrook', '', ''), 'at Millbrook');
+  assert.equal(marriedWhen('12 June 1950', '', ''), '');
 });

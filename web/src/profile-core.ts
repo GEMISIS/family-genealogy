@@ -70,7 +70,91 @@ export type ProfileOp =
   | { op: 'portrait'; mediaId: string }
   | { op: 'paragraph-add'; text: string; index?: number }
   | { op: 'paragraph-edit'; index: number; text: string; was: string }
-  | { op: 'paragraph-remove'; index: number; reason: string; was: string };
+  | { op: 'paragraph-remove'; index: number; reason: string; was: string }
+  | ({ op: 'connection-add'; relation: Relation; other: { personId: string } | { newPerson: NewPersonIn }; allowUnusual?: true; allowDuplicate?: true } & LinkDetails)
+  | ({ op: 'connection-edit'; relation: Relation; otherId: string; was: Record<string, unknown> } & LinkDetails)
+  | { op: 'connection-remove'; relation: Relation; otherId: string; reason: string };
+
+/* ---------- family connections ---------- */
+export type Relation = 'parent' | 'partner' | 'child';
+/** A link's kind, its start and end (a partner's only). */
+export interface LinkDetails { kind?: string; start?: { d?: string | null; p?: string | null; cc?: string; rg?: string }; end?: { d?: string | null; reason?: string | null } }
+/** Someone not in the tree yet, as the API takes it (personfield.ts NewPersonProposal, without `relative`). */
+export interface NewPersonIn { name: string; born?: string; died?: string; sex?: 'M' | 'F' | 'U'; living?: true; note?: string }
+/** One link of the page's person, as `GET …/profile` lists them (`connections`). */
+export interface ConnectionFact {
+  key: string;
+  relation: Relation;
+  person: PersonBrief | null;
+  kind: string;
+  /** "mother", "adoptive father", "wife", "son" */
+  role: string;
+  grade?: string;
+  start: { d: string | null; p: string | null } | null;
+  end: { d: string | null; reason: string | null } | null;
+  value: Record<string, unknown>;
+  editable: boolean;
+  removable: boolean;
+  onChange: OnChange;
+  alsoAdmin?: true;
+  onRemove: OnChange;
+  sources: number[];
+  origin: string;
+  waiting: string[];
+}
+export interface ConnectionRule { canAdd: boolean; onChange: OnChange; onNewPerson: OnChange; alsoAdmin?: true }
+export const PARENT_KINDS: readonly (readonly [string, string])[] = [['birth', 'Birth parent'], ['adoptive', 'Adoptive parent'], ['step', 'Step-parent'], ['foster', 'Foster parent']];
+export const CHILD_KINDS: readonly (readonly [string, string])[] = [['birth', 'Birth child'], ['adoptive', 'Adopted child'], ['step', 'Stepchild'], ['foster', 'Foster child']];
+export const PARTNER_KINDS: readonly (readonly [string, string])[] = [['marriage', 'Married'], ['partnership', 'Partners, not married']];
+export const END_REASONS: readonly (readonly [string, string])[] = [['', 'It has not ended'], ['death', 'One of them died'], ['divorce', 'Divorce'], ['separation', 'They separated'], ['annulment', 'Annulment'], ['other', 'Another way']];
+const REL_NOUN: Record<Relation, string> = { parent: 'a parent', partner: 'a partner', child: 'a child' };
+/** "Add a parent", "Add a partner", "Add a child". */
+export function addWords(r: Relation): string { return 'Add ' + REL_NOUN[r]; }
+/** The kinds a link may be, for the form. */
+export function kindsOf(r: Relation): readonly (readonly [string, string])[] { return r === 'partner' ? PARTNER_KINDS : r === 'parent' ? PARENT_KINDS : CHILD_KINDS; }
+/** The kind in words, lower case ("birth parent", "married"). */
+export function kindWord(r: Relation, kind: string): string { const k = kindsOf(r).find((x) => x[0] === kind); return k ? k[1].toLowerCase() : kind; }
+/** Parent and child ages for "Greta would have been 11 when Tess was born. Is that right?" (null: the years are not known). */
+export function unusualWords(parentName: string, childName: string, parentBorn: unknown, childBorn: unknown): string {
+  const y = (v: unknown): number | null => { const m = /\b(\d{4})\b/.exec(String(v == null ? '' : v)); return m ? Number(m[1]) : null; };
+  const a = y(parentBorn), b = y(childBorn);
+  if (a === null || b === null) return 'The dates of birth look unusual for a parent and a child. Is the link right?';
+  const age = b - a;
+  return age <= 0 ? parentName + ' was born ' + (age === 0 ? 'the same year as' : -age + ' years after') + ' ' + childName + '. Is that right?' : parentName + ' would have been ' + age + ' when ' + childName + ' was born. Is that right?';
+}
+
+/** What saving or removing a link does, in the dialog's line. `add`: who is being added (null: a link already there). */
+export interface LinkWhat { admin: boolean; own: boolean; remove: boolean; add: 'person' | 'new' | null; onChange: OnChange; alsoAdmin?: boolean; first: string; other: string }
+export function linkWhat(o: LinkWhat): string {
+  if (o.admin) return 'Shows straight away. It is kept in the change log.';
+  if (o.remove) return (o.own ? '' : 'This is a suggestion. ') + 'An administrator checks every removal. The link stays until then.';
+  if (o.add === 'new') return 'An administrator checks someone new before they show.';
+  if (o.onChange === 'at-once') return 'Shows straight away.';
+  if (o.onChange === 'admin') return 'An administrator checks this before it shows.';
+  /* a link not made yet: who answers for the other person (themself, a parent, nobody) is not known here */
+  if (o.add === 'person') return (o.own ? o.other + ', or whoever answers for them, is' : o.first + ' and ' + o.other + ', or whoever answers for them, are') + ' asked to agree. An administrator answers if nobody can.';
+  const who = o.own ? (o.onChange === 'parent' ? 'a parent of ' + o.other : o.other) : o.first + ' and ' + o.other;
+  return 'It shows once ' + who + (o.own ? ' agrees' : ' agree') + (o.alsoAdmin ? ' and an administrator has checked it.' : '. An administrator answers if nobody can for them.');
+}
+/** A third birth parent, refused: whose, and the kinds to choose instead. */
+export function twoParentsWords(relation: Relation, childName: string): string {
+  return childName + ' already has two birth parents on record. Choose another kind: ' + (relation === 'child' ? 'adopted child, stepchild or foster child.' : 'adoptive, step or foster parent.');
+}
+/** The chip on a relative's card while a change of the link waits. `me`: the reader's own entry. */
+export function linkWaitWords(c: { needs?: Needs; waitingOn: PersonBrief[] }, me?: string | null): string {
+  if (me && c.needs !== 'admin' && c.waitingOn.some((p) => p.id === me)) return 'Waiting for your answer';
+  return waitingFor({ needs: c.needs, waitingOn: c.waitingOn });
+}
+/** A marriage's date and place as the page says them. The research words both together (`written`); that wording is
+    kept while the link's date is still the one it gives, and gives way once the date or place was entered on its own. */
+export function marriedWhen(written: string, startDate: string, startPlace: string): string {
+  if (startPlace) return [startDate, startPlace].filter(Boolean).join(', ');
+  const lead = written.split(/[,(;]/)[0].trim(), year = /\b\d{4}\b/.test(lead);
+  if ((year ? lead : '') === startDate) return written || startDate;
+  /* the date was changed: the place the record words after the old date still holds */
+  const rest = written.slice(written.split(/[,(;]/)[0].length);
+  return [startDate, year ? (rest.charAt(0) === ',' ? rest.slice(1).trim() : '') : written].filter(Boolean).join(', ');
+}
 
 export interface FieldsIn {
   name?: string;
@@ -122,8 +206,20 @@ export interface Field<T> {
   alsoAdmin?: true;
   /** died, living: a change is a death report for this caller (to the administrators only) */
   report?: true;
+  attribution?: Attribution;
 }
 export type OnChange = 'at-once' | 'admin' | 'subject' | 'parent';
+/** Someone who proposed, agreed to or decided a change. */
+export interface Who { person: PersonBrief | null; name: string; accountId?: string }
+/** The latest change made on the site that applied to a fact. */
+export interface Attribution { proposedBy: Who; decidedBy: Who | null; decidedRole?: string; when?: string; changeId?: string }
+/** "Suggested by Clara Linden, kept by Gerald Rowan on 25 Dec 2026", "Changed by Clara Linden on …". */
+export function attributionWords(a: Attribution | null | undefined, day: (iso: string) => string): string {
+  if (!a || !a.proposedBy) return '';
+  const p = a.proposedBy.name || 'someone', d = a.decidedBy ? a.decidedBy.name : '', when = a.when ? ' on ' + day(a.when) : '';
+  if (!d || d === p) return (a.decidedRole === 'admin' ? 'Changed by an administrator, ' + p : 'Changed by ' + p) + when + '.';
+  return 'Suggested by ' + p + ', ' + (a.decidedRole === 'admin' ? 'kept by ' + d : 'agreed by ' + d) + when + '.';
+}
 /** One fact of the page, as `GET …/profile` lists them all (`facts`). */
 export interface FactView {
   key: string;
@@ -138,6 +234,7 @@ export interface FactView {
   origin: string;
   waiting: string[];
   hidden?: true;
+  attribution?: Attribution;
 }
 export interface ParagraphView { key: string; index: number; text: string; sources: number[]; editable: boolean; removable: boolean; onChange: OnChange; alsoAdmin?: true; origin: string; waiting: string[] }
 export interface ListRule { canAdd: boolean; onChange: OnChange; alsoAdmin?: true }
@@ -222,6 +319,8 @@ export interface ProfileChangeItem {
   after: unknown;
   sources: SourceRef[];
   sourceLines: { title: string; url?: string; citation?: string; quote?: string }[];
+  /** the sender’s reason for a removal (served only to those concerned with the change) */
+  reason?: string;
   created: string;
   by: { name: string; person: PersonBrief | null; mine: boolean };
   state: 'waiting' | 'applied' | 'declined' | 'withdrawn';
@@ -232,6 +331,21 @@ export interface ProfileChangeItem {
   unverified: boolean;
   /** a member saying that someone marked living has died: it goes to the administrators only */
   deathReport?: true;
+  /** a family connection */
+  link?: true;
+  /** who proposed, who agreed (each side), who decided, and what became of it, in words */
+  proposedBy?: Who;
+  agreedBy?: (Who & { role: 'subject' | 'parent'; side: PersonBrief | null; at: string | null })[];
+  decidedBy?: Who | null;
+  outcome?: string;
+  when?: string;
+  /** the fact it is about (`keys`: all of them); something new: where it would appear */
+  key?: string;
+  keys?: string[];
+  appearsIn?: 'names' | 'life' | 'paragraphs' | 'connections';
+  position?: number;
+  /** for administrators, a new person's namesakes in the tree (first) */
+  candidates?: { personId: string; name?: string; born?: string | number | null; died?: string | number | null; parents?: string[]; match?: string }[];
   note?: string;
   decidedRole?: string;
   decidedAt?: string;
@@ -270,7 +384,10 @@ export interface ProfileEdit {
   paragraphs?: ParagraphView[];
   status?: Field<string>;
   group?: Field<string | null>;
-  lists?: { names: ListRule; life: ListRule; paragraphs: ListRule };
+  lists?: { names: ListRule; life: ListRule; paragraphs: ListRule; connections?: Record<Relation, ConnectionRule> };
+  connections?: ConnectionFact[];
+  /** the waiting changes this caller may review, oldest first, each tied to its fact (`key`) */
+  review?: ProfileChangeItem[];
   facts?: FactView[];
 }
 
@@ -388,7 +505,7 @@ export function isStoryLine(i: LifeItem): boolean { return i.type === 'event' &&
 
 /* ---------- the parts of the page ---------- */
 
-export type SectionKey = 'header' | 'names' | 'about' | 'born' | 'homes' | 'events' | 'work' | 'died' | 'buried' | 'text' | 'para' | 'status' | 'group';
+export type SectionKey = 'header' | 'names' | 'about' | 'born' | 'homes' | 'events' | 'work' | 'died' | 'buried' | 'text' | 'para' | 'status' | 'group' | 'conn';
 const TYPE_SECTION: Record<LifeItem['type'], SectionKey> = { home: 'homes', event: 'events', work: 'work' };
 export function sectionOfType(t: LifeItem['type']): SectionKey { return TYPE_SECTION[t]; }
 
@@ -408,6 +525,7 @@ export function sectionOf(op: ProfileOp, life: readonly LifeItem[]): SectionKey 
     }
     case 'portrait': return 'header';
     case 'paragraph-add': case 'paragraph-edit': case 'paragraph-remove': return 'para';
+    case 'connection-add': case 'connection-edit': case 'connection-remove': return 'conn';
     case 'name-add': case 'name-remove': return 'names';
     case 'life-add': case 'life-edit': return op.item ? sectionOfType(op.item.type) : 'events';
     case 'life-remove': { const l = life.find((x) => x.id === op.id); return l ? sectionOfType(l.type) : 'events'; }
@@ -459,6 +577,9 @@ export function changeWords(op: ProfileOp, life: readonly LifeItem[] = []): stri
     case 'paragraph-add': return 'a new paragraph: “' + cut(op.text, 60) + '”';
     case 'paragraph-edit': return 'a paragraph changed: “' + cut(op.text, 60) + '”';
     case 'paragraph-remove': return 'taking away a paragraph';
+    case 'connection-add': return 'adding ' + ('newPerson' in op.other ? op.other.newPerson.name + ' (not in the tree yet)' : 'a link') + ' as ' + REL_NOUN[op.relation];
+    case 'connection-edit': return 'a change to the link: ' + kindWord(op.relation, op.kind || '');
+    case 'connection-remove': return 'taking away the link';
     case 'name-add': return (NAME_KIND_WORDS[op.name.kind] || 'another name').toLowerCase() + ' ' + op.name.full;
     case 'name-remove': return 'taking away a name';
     case 'life-add': case 'life-edit': {
@@ -500,7 +621,9 @@ const firstNames = (l: readonly ({ name?: string } | null)[]): string => namesAn
 
 /** Who a waiting change waits for, at the start of its chip: "Waiting for Greta to agree", "Greta agreed. Waiting for
     an administrator", "Waiting for an administrator". */
-export function waitingFor(c: { needs?: Needs; agreed?: true; waitingOn: PersonBrief[] }, agreedBy = ''): string {
+export function waitingFor(c: { needs?: Needs; agreed?: true; waitingOn: PersonBrief[]; op?: ProfileOp }, agreedBy = ''): string {
+  /* a link counts its sender's own side as agreed from the start: it says who is still to answer, never "Agreed" */
+  if (c.op && c.op.op.indexOf('connection-') === 0 && c.agreed) return waitingFor({ needs: c.needs, waitingOn: c.waitingOn });
   if (c.agreed) return (agreedBy ? agreedBy + ' agreed' : 'Agreed') + '. Waiting for an administrator';
   if ((c.needs === 'subject' || c.needs === 'parent') && c.waitingOn.length) return 'Waiting for ' + firstNames(c.waitingOn) + ' to agree';
   return 'Waiting for an administrator';
@@ -577,12 +700,27 @@ export function changeRows(item: { before: unknown; after: unknown }): ChangeRow
     }
     return out;
   }
+  if ('relation' in ra || 'relation' in rb) return [linkRow(rb, ra)];
   if (('index' in ra || 'index' in rb) && ('text' in ra || 'text' in rb) && !('type' in ra || 'type' in rb)) return [{ label: 'A paragraph of the life story', before: sv(rb.text), after: sv(ra.text) }];
   if ('mediaId' in ra || 'mediaId' in rb) return [{ label: 'Profile picture', before: rb.mediaId ? 'The picture before' : '', after: ra.mediaId ? 'Another of their pictures' : '' }];
   const one = Object.keys(ra).length ? ra : rb;
   if ('full' in one && 'kind' in one) return [{ label: NAME_KIND_WORDS[sv(one.kind)] || 'Another name', before: nameWords(b), after: nameWords(a) }];
   if ('type' in one) return [{ label: LINE_LABEL[sv(one.type)] || 'A line of the life', before: lineWords(b), after: lineWords(a) }];
   return out;
+}
+
+/** A link, before and after (`{relation, person | newPerson, kind, start?, end?}`), as one row. */
+function linkRow(b: Record<string, unknown>, a: Record<string, unknown>): ChangeRow {
+  const one = Object.keys(a).length ? a : b, rel = (sv(one.relation) || 'parent') as Relation;
+  const said = (x: Record<string, unknown>): string => {
+    if (!Object.keys(x).length) return '';
+    const per = rec(x.person), np = rec(x.newPerson);
+    const who = sv(per.name) || (sv(np.name) ? sv(np.name) + ' (not in the tree yet)' : '');
+    const st = rec(x.start), en = rec(x.end);
+    const when = [sv(st.d) ? 'from ' + sv(st.d) : '', sv(st.p), sv(en.d) ? 'until ' + sv(en.d) : '', sv(en.reason)].filter(Boolean).join(', ');
+    return [who, sv(x.kind) ? kindWord(rel, sv(x.kind)) : '', when].filter(Boolean).join(', ');
+  };
+  return { label: rel === 'partner' ? 'Partner' : rel === 'parent' ? 'Parent' : 'Child', before: said(b), after: said(a) };
 }
 
 /** What became of a change, for its sender: "Applied", "Not accepted: “…”", "Taken back", or who it waits for. */
@@ -652,6 +790,9 @@ export function opNoun(op: ProfileOp): string {
     case 'paragraph-add': return 'the new paragraph';
     case 'paragraph-edit': return 'the paragraph';
     case 'paragraph-remove': return 'taking away the paragraph';
+    case 'connection-add': return 'the new link';
+    case 'connection-edit': return 'the link';
+    case 'connection-remove': return 'taking away the link';
     case 'name-add': return 'the name ' + op.name.full;
     case 'name-remove': return 'taking away the name';
     case 'life-add': case 'life-edit': return op.item.type === 'home' ? 'your home' : op.item.type === 'work' ? 'your work' : 'the event';

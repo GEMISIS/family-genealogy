@@ -11,6 +11,7 @@ import { reloadIfUpdated } from './fresh.ts';
 import type { Topology } from 'topojson-specification';
 import { A, FH, st, u, v } from './core.ts';
 import { store } from './store.ts';
+import { nav } from './nav.ts';
 import { placeSaid, townOf } from './places.ts';
 import { lifeApi, pictureOf } from './life-api.ts';
 import type { FamilyLink, Life, LifeEntry, LifeJourney, LifeMilestone, LifeOccupation, LifePlace, LifeService, LifeType, PartnerLink, PersonLinks, SourceDetail, SourceFile, SourceFiles } from './life-api.ts';
@@ -18,7 +19,7 @@ import type { JourneyPlace } from './journeys-api.ts';
 import type { Globe, GlobeTarget, GlobeTopology, LonLat } from './globe.ts';
 import type { LightPerson, Media, Person, Source, StoreError } from './types.ts';
 import { iconForEntry, lifeIcon, lineMark } from './life-icons.ts';
-import { entryKey } from './profile-core.ts';
+import { entryKey, marriedWhen } from './profile-core.ts';
 import type { IconName } from './life-icons.ts';
 
 type GlobeModule = typeof import('./globe.ts');
@@ -48,6 +49,9 @@ declare module './core.ts' {
     life(box: HTMLElement, o: LifeOptions): void;
     /** a profile's family block: under each parent, child and partner, the sources cited for that link (api mode) */
     linkEvidence(box: HTMLElement, o: LinkOptions): void;
+    /** after a change made on the page (profile-edit.ts): reads the life and the links again, without a loading line,
+        and answers with what draws them where they stand. What did not change is not touched. */
+    lifeAgain(id: string): Promise<(life: HTMLElement | null, fam: HTMLElement | null, o: LifeOptions & LinkOptions) => void>;
     /** a closed disclosure that lists the files of these sources when it is opened; label says whose they are (api mode).
         `heads`: each source's files under its number and title. `rests`: also what else rests on each source (the
         family links, journeys, work and service it is cited for), from `GET /api/sources/{n}`. */
@@ -222,7 +226,7 @@ function evidenceHtml(l: FamilyLink | PartnerLink, side: Side, o: LinkOptions, s
   if (isPartner(l)) {
     /* a place of its own is one an administrator entered: then their date and place stand; otherwise the marriage
        as the record words it (date and place together), else the date alone */
-    const written = l.startPlace ? [l.startDate, l.startPlace].filter(Boolean).join(', ') : l.written || l.startDate;
+    const written = marriedWhen(l.written, l.startDate, l.startPlace);
     if (l.kind && l.kind !== 'marriage') words.push(cap(l.kind));
     when = [written ? (l.kind && l.kind !== 'marriage' ? 'From ' : 'Married ') + written : '', l.endDate || l.endReason ? 'ended ' + [l.endDate, l.endReason ? '(' + l.endReason + ')' : ''].filter(Boolean).join(' ') : ''].filter(Boolean).join(' · ');
   } else {
@@ -236,6 +240,9 @@ function evidenceHtml(l: FamilyLink | PartnerLink, side: Side, o: LinkOptions, s
     (ns.length ? '<span class="fam-src"><span class="fam-src-l">' + (ns.length === 1 ? 'Source' : 'Sources') + (l.basis === 'child' ? (side === 'child' ? ' of ' + esc(l.name) + '’s entry' : ' of this entry') : '') + '</span>' + cited + '</span>' + v.filesBox(ns, 'of the ' + plural(ns.length, 'source', 'sources') + ' for the link with ' + l.name, true)
       : '<span class="fam-none">No source yet<span class="sr"> for the link with ' + esc(l.name) + '</span></span>');
 }
+/* writes a part only when it says something else than before (what a reader opened in it stays open) */
+const written = new WeakMap<HTMLElement, string>();
+function fill(el: HTMLElement, html: string): void { if (written.get(el) === html) return; written.set(el, html); el.innerHTML = html; }
 function drawLinks(box: HTMLElement, o: LinkOptions, links: PersonLinks): void {
   const by: Record<Side, (FamilyLink | PartnerLink)[]> = { parent: links.parents, child: links.children, partner: links.partners }, seen: Record<string, 1> = {};
   box.querySelectorAll<HTMLElement>('.fam-link').forEach((row) => {
@@ -243,17 +250,58 @@ function drawLinks(box: HTMLElement, o: LinkOptions, links: PersonLinks): void {
     if (!ev || (side !== 'parent' && side !== 'child' && side !== 'partner')) return;
     const l = by[side].filter((x) => x.id === row.dataset.id)[0];
     seen[side + ' ' + row.dataset.id] = 1;
-    if (l) ev.innerHTML = evidenceHtml(l, side, o, !isPartner(l) && l.possible && side === 'parent');
+    if (l) fill(ev, evidenceHtml(l, side, o, !isPartner(l) && l.possible && side === 'parent'));
   });
+  marriedRows(box, links.partners);
   /* links the record holds that the block does not list by itself: adoptive and foster ones, and children who are only possible */
   const rest = (which: 'parents' | 'children', side: 'parent' | 'child', label: (all: boolean) => string): void => {
     const slot = box.querySelector<HTMLElement>('[data-more="' + which + '"]'), list = links[which].filter((l) => !seen[side + ' ' + l.id] && st.P[l.id]);
-    if (!slot || !list.length) return;
-    slot.innerHTML = '<p class="fam-label">' + label(list.every((l) => l.kind === 'adoptive' || l.kind === 'foster')) + '</p>' + list.map((l) => '<div class="fam-link" data-link="' + side + '" data-id="' + esc(l.id) + '">' + u.chip(st.P[l.id]) + '<div class="fam-ev">' + evidenceHtml(l, side, o) + '</div></div>').join('');
-    slot.hidden = false;
+    if (!slot) return;
+    slot.hidden = !list.length;
+    fill(slot, !list.length ? '' : '<p class="fam-label">' + label(list.every((l) => l.kind === 'adoptive' || l.kind === 'foster')) + '</p>' + list.map((l) => '<div class="fam-link" data-link="' + side + '" data-id="' + esc(l.id) + '">' + u.chip(st.P[l.id]) + '<div class="fam-ev">' + evidenceHtml(l, side, o) + '</div></div>').join(''));
   };
   rest('parents', 'parent', (all) => (all ? 'Adoptive and foster parents' : 'Other parents on record'));
   rest('children', 'child', (all) => (all ? 'Adopted and foster children' : 'Other children on record'));
+  onceEach(box, links.parents.concat(links.children));
+}
+/* someone with a link of their own (an adopted child, say) is not listed again as a stepchild or a parent's other
+   marriage, which the index works out from the birth links alone */
+function onceEach(box: HTMLElement, links: FamilyLink[]): void {
+  /* a chip's address is rewritten to the clean path once it is on the page (nav.ts) */
+  const theirs = new Set(links.filter((l) => (l.kind === 'adoptive' || l.kind === 'foster') && st.P[l.id]).map((l) => nav.href('p-' + l.id)));
+  Array.from(box.querySelectorAll<HTMLAnchorElement>(':scope > a.chip')).forEach((a) => {
+    if (!theirs.has(a.getAttribute('href') || '')) return;
+    const label = a.previousElementSibling, next = a.nextElementSibling;
+    a.remove();
+    if (label && label.classList.contains('fam-label') && (!next || next.classList.contains('fam-label') || !next.classList.contains('chip'))) label.remove();
+  });
+}
+/* The record's "Married" lines are drawn from the index's wording (views.ts): they are made to say what the links say,
+   so a date or a place changed on the site stands in both, and a marriage added there gets its line. */
+function marriedRows(box: HTMLElement, partners: PartnerLink[]): void {
+  const page = box.closest('article'), dl = page ? page.querySelector('dl.facts') : null;
+  if (!page || !dl) return;
+  /* a line put here for a link that is gone goes with it */
+  dl.querySelectorAll<HTMLElement>('dd[data-added]').forEach((x) => { if (!partners.some((l) => 'married:' + l.id === x.dataset.factV && (l.startDate || l.startPlace))) { if (x.previousElementSibling) x.previousElementSibling.remove(); x.remove(); } });
+  partners.forEach((l) => {
+    if (!st.P[l.id] || l.grade === 'rejected') return;
+    const when = marriedWhen(l.written, l.startDate, l.startPlace), key = 'married:' + l.id;
+    let dd = Array.from(dl.querySelectorAll<HTMLElement>('dd')).filter((x) => x.dataset.factV === key)[0];
+    if (!dd) {
+      if (!l.startDate && !l.startPlace) return;
+      const dt = document.createElement('dt'), before = dl.querySelector('dt[data-fact="evidence"]');
+      dd = document.createElement('dd');
+      dt.dataset.fact = dd.dataset.factV = key; dd.dataset.added = '1';
+      dd.innerHTML = '<a href="#p-' + esc(l.id) + '">' + esc(st.P[l.id].name) + '</a>';
+      dl.insertBefore(dt, before); dl.insertBefore(dd, before);
+    }
+    const dt = dd.previousElementSibling, a = dd.querySelector('a');
+    if (dt) dt.textContent = l.kind === 'partnership' ? 'Partner' : 'Married';
+    if (!a) return;
+    /* only the words after the name: the editor's button beside them stays */
+    const words = when ? ', ' + when : '', node = a.nextSibling;
+    if (node && node.nodeType === Node.TEXT_NODE) node.textContent = words; else a.after(words);
+  });
 }
 /* the child of the Family block that the reader descends through: the same mark as in the life over time */
 function markLine(box: HTMLElement, pid: string): void {
@@ -389,9 +437,13 @@ function geometry(name: string): Promise<GlobeTopology | null> {
   return store.geo(name).then((topo) => (isTopology(topo) ? loadGlobe().then(() => topo, () => null) : null));
 }
 /* the globe of the life on the page; it goes when the page does */
-let G: Globe | null = null, gone: MutationObserver | null = null, sized: (() => void) | null = null;
+let G: Globe | null = null, onGlobe: { label(t: GlobeTarget, pinned: boolean): string; pick(t: GlobeTarget | null): void; home(): void } | null = null, gone: MutationObserver | null = null, sized: (() => void) | null = null;
+/* what each life view was drawn from, and the stops its globe shows */
+const drawnFrom = new WeakMap<HTMLElement, string>();
+let stopsDrawn = '';
 function closeMap(): void {
   if (G) { G.destroy(); G = null; A.lifeGlobe = null; }
+  onGlobe = null;
   if (gone) { gone.disconnect(); gone = null; }
   if (sized) { window.removeEventListener('resize', sized); sized = null; }
 }
@@ -415,6 +467,11 @@ v.life = (box, o) => {
   };
   ask();
 };
+
+v.lifeAgain = (id) => Promise.all([lifeApi.life(id).then((x): Life | null => x, () => null), lifeApi.links(id).then((x): PersonLinks | null => x, () => null)]).then(([life, links]) => (box, fam, o) => {
+  if (life && box) { Object.keys(life.sources).forEach((n) => { titles[Number(n)] = life.sources[n].title; }); drawLife(box, o, life, true); }
+  if (fam) { if (links) drawLinks(fam, o, links); markLine(fam, id); }
+});
 
 /* The births of the person's children, from the people index, each at its year among the life's own entries
    (after what the record has for that year). A child whose birth the record's own timeline already tells (a
@@ -450,13 +507,18 @@ function iconOf(e: LifeEntry, kid: boolean): IconName {
   return iconForEntry({ kind: e.kind, text: [e.text, e.milestone ? e.milestone.title : ''].join(' '), means: e.journey ? e.journey.means : '', journeyKind: e.journey ? e.journey.kind : '' });
 }
 
-function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
+/* again: the life was drawn here before and has been read again after a change: nothing is done when it says the
+   same; otherwise the list is written anew under its heading, and a globe that is there stays and is told the new path */
+function drawLife(box: HTMLElement, o: LifeOptions, life: Life, again = false): void {
   const merged = withChildren(o.person, life), kids = merged.kids;
+  const from = JSON.stringify([life, childrenOf(o.person.id).map((k) => [k, st.P[k.id].name, st.P[k.id].born])]);
+  if (again && drawnFrom.get(box) === from) return;
+  drawnFrom.set(box, from);
   const entries = merged.entries, undated = life.undated, first = firstName(life.person.name || o.person.name);
   const own = !!st.user && st.user.personId === o.person.id;
-  const add = own ? '<p class="life-add"><a class="btn quiet small" href="#my-story">Add to your story</a></p>' : '';
   if (!entries.length && !undated.length) {
-    box.innerHTML = '<h2 class="h3">A life over time</h2><p class="note">' + (own ? 'Nothing in your life has a date or a place in the record yet.' : 'Nothing with a date or a place is on record for ' + esc(first) + ' yet.') + '</p>' + add;
+    closeMap();
+    box.innerHTML = '<h2 class="h3">A life over time</h2><p class="note">' + (own ? 'Nothing in your life has a date or a place in the record yet.' : 'Nothing with a date or a place is on record for ' + esc(first) + ' yet.') + '</p>';
     return;
   }
 
@@ -616,6 +678,11 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
       (marks ? '<span class="lf-marks">' + marks + '</span>' : '') + c.files + '</span></li>';
   }
   const decades = entries.length >= DECADES_FROM && Math.floor((entries[0].year || 0) / 10) !== Math.floor((entries[entries.length - 1].year || 0) / 10);
+  const oldLists = u.$('life-lists'), oldMap = u.$('life-map'), stopKey = JSON.stringify([Array.from(stops.values()), path]);
+  /* the page as it stands takes the new list: with its globe when both have one, or when neither has */
+  const keepMap = again && mapped && !!G && !!oldMap, inPlace = again && !!oldLists && (keepMap || (!mapped && !oldMap));
+  if (again && !inPlace) closeMap();
+  if (keepMap) live = true;
   function lists(): string {
     pictures.length = 0;
     let dated = '';
@@ -627,13 +694,20 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
     return dated + (undated.length ? '<h3 class="life-h">Undated</h3><p class="note life-u">On record without a year, so not placed on the line above.</p><ul class="timeline life-list undated">' + undated.map((e) => item(e, false)).join('') + '</ul>' : '');
   }
   const tool = (id: string, label: string, d: string, ring?: boolean): string => '<button type="button" id="' + id + '" aria-label="' + label + '" title="' + label + '"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">' + (ring ? '<circle cx="6" cy="6" r="3.4" fill="none" stroke="currentColor" stroke-width="1.3"/>' : '') + '<path d="' + d + '" stroke="currentColor" stroke-width="' + (ring ? 1.3 : 1.6) + '" stroke-linecap="round"/></svg></button>';
-  box.innerHTML = '<h2 class="h3">A life over time</h2><div class="life-grid' + (mapped ? ' has-map' : '') + (decades ? ' by-decade' : '') + '" id="life-grid">' +
+  if (inPlace && oldLists) {
+    const fresh = document.createElement('div'), open = Array.from(oldLists.querySelectorAll('details')).map((d) => d.open);
+    fresh.className = 'life-lists'; fresh.id = 'life-lists'; fresh.innerHTML = lists();
+    const now = Array.from(fresh.querySelectorAll('details'));
+    if (now.length === open.length) now.forEach((d, i) => { d.open = open[i]; });
+    oldLists.replaceWith(fresh);
+    u.el('life-grid').className = 'life-grid' + (mapped ? ' has-map' : '') + (decades ? ' by-decade' : '');
+  } else box.innerHTML = '<h2 class="h3">A life over time</h2><div class="life-grid' + (mapped ? ' has-map' : '') + (decades ? ' by-decade' : '') + '" id="life-grid">' +
     (mapped ? '<div class="life-map" id="life-map"><div class="globe-stage" id="life-stage" tabindex="0" role="group" aria-label="Globe of the places of this life" aria-describedby="life-keys">' +
       '<canvas id="life-canvas" role="img" aria-label="A globe of the places of this life. The same places are in the timeline."></canvas><div class="globe-tip" id="life-tip" hidden></div><div class="globe-wait" id="life-wait">' + u.waitHtml('Drawing the globe…') + '</div>' +
       '<div class="globe-tools">' + tool('life-zin', 'Zoom in', 'M6 1.5v9M1.5 6h9') + tool('life-zout', 'Zoom out', 'M1.5 6h9') + tool('life-home', 'Show the whole path', 'M6 .6v2.2M6 9.2v2.2M.6 6h2.2M9.2 6h2.2', true) + '</div></div>' +
       '<p class="sr" id="life-keys">Arrow keys turn the globe, plus and minus zoom, Home shows the whole path. Every place on it is also a button in the timeline.</p>' +
       '<p class="note life-cap" id="life-cap"></p><p class="note life-say" id="life-say" aria-live="polite"></p></div>' : '') +
-    '<div class="life-lists" id="life-lists">' + lists() + '</div></div>' + add;
+    '<div class="life-lists" id="life-lists">' + lists() + '</div></div>';
   const listBox = u.el('life-lists');
   let sel: string | null = null;
   function mark(): void {
@@ -651,6 +725,7 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
   listBox.addEventListener('click', (e) => { const b = u.hit(e, '[data-pic]'); if (b) v.lightbox(pictures, Number(b.dataset.pic)); });
   /* the decade headings stay under the site's header while their decade is read (narrow screens: see the styles) */
   const top = document.querySelector<HTMLElement>('.top');
+  if (sized) window.removeEventListener('resize', sized);
   sized = (): void => { box.style.setProperty('--lf-top', (top && getComputedStyle(top).position === 'sticky' ? Math.round(top.getBoundingClientRect().height) : 0) + 'px'); };
   sized(); window.addEventListener('resize', sized);
   if (!gone) { gone = new MutationObserver(() => { if (!box.isConnected) closeMap(); }); gone.observe(u.main, { childList: true }); }
@@ -693,6 +768,21 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
   listBox.addEventListener('pointerover', (e) => { const li = u.hit(e, 'li[data-stops]'); if (G && e.pointerType === 'mouse') G.highlight(li ? (li.dataset.stops || '').split(' ')[0] : sel); });
   listBox.addEventListener('pointerleave', () => { if (G) G.highlight(sel); });
 
+  const pick = (t: GlobeTarget | null): void => { if (t && t.type === 'marker') select(t.key, 'map'); else { select(null, 'map'); if (G) G.unpin(); } };
+  /* the globe on the page answers to this list; what it shows, and says of itself */
+  function show(g: Globe): void {
+    onGlobe = { label: tip, pick, home: () => { fit(); } };
+    if (stopsDrawn !== stopKey || !keepMap) {
+      stopsDrawn = stopKey;
+      g.setData({ markers: order.map((s) => ({ key: s.id, cc: '', rg: '', at: s.at, n: 1, name: townOf(s.name) + ' · ' + stopSpan(s) })), scale: 6, path });
+      fit(true);
+    }
+    const named = order.map((s) => s.name + ' (' + stopSpan(s) + ')').join(', '), travelled = entries.some((e) => !!e.journey && (stopsOf.get(e) || []).length > 1);
+    u.el('life-canvas').setAttribute('aria-label', 'A globe with ' + plural(order.length, 'place', 'places') + ' of this life' + (path.length > 1 ? ', joined in year order' : '') + ': ' + named + '. The same places are in the timeline.');
+    u.el('life-cap').textContent = (path.length > 1 ? plural(order.length, 'place', 'places') + ' with known coordinates, joined in year order' + (travelled ? '; a journey is followed through its stops' : '') + '.' : plural(order.length, 'place', 'places') + ' with known coordinates.') + ' Choose a place in the timeline to find it on the globe, or a marker to find it in the timeline.';
+  }
+  if (keepMap && G) { u.el('life-say').textContent = ''; G.highlight(null); G.unpin(); show(G); return; }
+
   Promise.all([geometry('countries-110m.json'), geometry('states-10m.json')]).then((r) => {
     if (!A.current(o.seq) || !mapBox.isConnected) return;
     const world = r[0], lib = globeLib;
@@ -703,20 +793,16 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
         stage: u.el('life-stage'), canvas: u.el('life-canvas', HTMLCanvasElement), tip: u.el('life-tip'), world, states: r[1], reduced: u.reduced,
         /* nothing is tinted here: the outlines need no codes */
         ccOf: () => '', stateOf: () => '',
-        label: tip, pickable: (t) => t.type === 'marker', onHome: () => { fit(); },
-        onPick: (t) => { if (t && t.type === 'marker') select(t.key, 'map'); else { select(null, 'map'); if (G) G.unpin(); } },
+        label: (t, pinned) => (onGlobe ? onGlobe.label(t, pinned) : ''), pickable: (t) => t.type === 'marker', onHome: () => { if (onGlobe) onGlobe.home(); },
+        onPick: (t) => { if (onGlobe) onGlobe.pick(t); },
       });
     } catch { noMap(); return; }
     G = g; A.lifeGlobe = g;
     u.el('life-wait').hidden = true; mapBox.classList.add('ready');
-    g.setData({ markers: order.map((s) => ({ key: s.id, cc: '', rg: '', at: s.at, n: 1, name: townOf(s.name) + ' · ' + stopSpan(s) })), scale: 6, path });
-    fit(true);
+    show(g);
     u.el('life-zin').addEventListener('click', () => { g.zoomBy(1.5); });
     u.el('life-zout').addEventListener('click', () => { g.zoomBy(1 / 1.5); });
-    u.el('life-home').addEventListener('click', () => { fit(); });
-    const named = order.map((s) => s.name + ' (' + stopSpan(s) + ')').join(', '), travelled = entries.some((e) => !!e.journey && (stopsOf.get(e) || []).length > 1);
-    u.el('life-canvas').setAttribute('aria-label', 'A globe with ' + plural(order.length, 'place', 'places') + ' of this life' + (path.length > 1 ? ', joined in year order' : '') + ': ' + named + '. The same places are in the timeline.');
-    u.el('life-cap').textContent = (path.length > 1 ? plural(order.length, 'place', 'places') + ' with known coordinates, joined in year order' + (travelled ? '; a journey is followed through its stops' : '') + '.' : plural(order.length, 'place', 'places') + ' with known coordinates.') + ' Choose a place in the timeline to find it on the globe, or a marker to find it in the timeline.';
+    u.el('life-home').addEventListener('click', () => { if (onGlobe) onGlobe.home(); });
     /* the places become buttons now that there is a globe to find them on */
     live = true;
     redraw();

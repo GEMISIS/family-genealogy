@@ -716,7 +716,6 @@ a.act:hover { box-shadow: var(--shadow); }
 .lf-pic img { display: block; }
 .life-h { font: 500 12.5px/1 var(--ui); color: var(--muted); margin: 20px 0 6px; }
 .life-u { font-size: 13px; }
-.life-add { margin-top: 14px; }
 .life-map { display: grid; gap: 8px; justify-items: center; min-width: 0; }
 .life-map .globe-stage { grid-area: auto; width: min(100%, 340px); }
 .life-map.ready .globe-tools { opacity: 1; }
@@ -2322,6 +2321,9 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
    years, the births of the person's children, and the reader's own line marked on the child they descend through ---- */
 .life-list > li { grid-template-columns: 96px 22px minmax(0, 1fr); column-gap: 12px; }
 .life-list.undated > li { grid-template-columns: 22px minmax(0, 1fr); }
+/* whatever else is put into an entry has its whole width: left to itself the grid would put it under the picture, in a
+   column of 22 pixels */
+.life-list > li > :not(.when, .lf-i, .what, .pe-abs) { grid-column: 1 / -1; }
 .lf-i { width: 22px; height: 22px; align-self: start; color: var(--tone, var(--oak)); line-height: 0; }
 .lf-i svg { display: block; width: 22px; height: 22px; }
 .life-list > li.lf-mine .lf-i { color: var(--acorn); }
@@ -2945,61 +2947,83 @@ html.ws-lock, html.ws-lock body { overflow: hidden; }
 .ws-dlg { overflow: clip; }
 .ws-jump { justify-self: start; text-align: left; }
 
-/* ---------- "Edit my profile" (profile-edit.ts, sourcefield.ts; views.ts draws the button, About and the bar) ---------- */
+/* ---------- editing a profile (profile-edit.ts, sourcefield.ts; views.ts draws the button, About and the bar) ---------- */
 .p-own { display: grid; gap: 8px; max-width: 40em; }
 .p-own p { margin: 0; font-size: 17px; line-height: 1.6; }
 .pe-refused { margin: 0 0 14px; padding: 10px 14px; border-left: 3px solid var(--acorn); background: var(--acorn-wash); border-radius: 0 8px 8px 0; font: 15px/1.5 var(--ui); }
-.pe-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
-.pe-lede { margin: 0; flex: 1 1 18em; font: 15px/1.5 var(--ui); color: var(--ink); }
-.pe-bar .btn { min-height: 44px; padding: 0 22px; }
-/* editing in place: the page as it is, with a quiet pencil beside each fact the reader may change */
-.pe-pen { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; margin: 0 0 0 6px; padding: 0; border: 1px solid transparent; border-radius: 999px; background: var(--acorn-wash); color: var(--ink); vertical-align: middle; cursor: pointer; flex: none; position: relative; }
-.pe-pen::after { content: ""; position: absolute; inset: -6px; }
-.pe-pen:hover { border-color: var(--acorn); }
-.pe-pen:focus-visible, .pe-ph:focus-visible, .pe-drop:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
-.pe-pen[disabled], .pe-ph[disabled], .pe-drop[disabled] { opacity: .45; cursor: not-allowed; }
-.pe-ph { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 12px; border: 1px dashed var(--acorn); border-radius: 999px; background: transparent; color: var(--ink); font: 500 14px/1.2 var(--ui); cursor: pointer; }
-.pe-ph:hover { background: var(--acorn-wash); }
-.pe-ph-row { margin: 6px 0 0; }
-.pe-ph-sec { justify-items: start; }
-.pe-namerow { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
-.pe-namerow h1 { min-width: 0; }
-.p-own[data-fact="about"] { position: relative; }
-.pe-pen-at { position: absolute; top: -6px; right: 0; }
-.pe-line-b { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-left: 4px; vertical-align: middle; }
-.pe-drop { min-height: 32px; padding: 2px 10px; border: 1px solid var(--rule); border-radius: 999px; background: transparent; color: var(--muted); font: 500 12.5px/1.2 var(--ui); cursor: pointer; }
-.pe-drop:hover { color: var(--ink); border-color: var(--ink); }
-.pe-adds { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.pe-more { margin-top: 14px; }
-.pe-more-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.pe-more-list li { display: block; padding: 6px 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
-.pe-more-h { margin: 0 0 6px; font: 600 13px/1.3 var(--ui); color: var(--muted); }
-.pe-editing { outline: 2px solid var(--acorn); outline-offset: 4px; border-radius: 4px; }
-.pe-inline { display: grid; gap: 10px; margin: 10px 0 6px; padding: 14px 16px 16px; border: 1px solid var(--acorn); border-radius: 12px; background: var(--surface); min-width: 0; }
-.pe-li { list-style: none; grid-column: 1 / -1; display: block; }
-.pe-in-h { justify-self: start; margin: 0; font: 600 12px/1.2 var(--ui); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); outline: none; border-radius: 3px; }
-.pe-in-h:focus-visible { outline: 2px solid var(--acorn); outline-offset: 3px; }
+/* the button keeps the width of its longer words, so that nothing beside it moves when it says "Done" */
+#p-edit { display: inline-grid; place-content: center; justify-items: center; gap: 0; }
+#p-edit::after { content: attr(data-w); height: 0; overflow: hidden; visibility: hidden; }
+/* editing: the page as it is, with a quiet pencil that takes no room, so nothing moves (profile-edit.ts puts it there),
+   and every edit in one dialog. The pencil of a line of text stands right after its last word (an absolute box without
+   a place of its own stays where the text ended); that of an entry of the life in the margin beside it; that of a card
+   or a section at its top right corner. */
+.pe-anchor { position: relative; }
+.pe-abs { position: absolute; top: -9px; right: 0; z-index: 1; }
+:is(h1, p, dd).pe-anchor > .pe-abs, .p-tags .pe-abs { top: auto; right: auto; margin: -4px 0 0 8px; }
+h1.pe-anchor > .pe-abs { margin-top: -.2em; }
+.p-tags .pe-abs { margin: -9px 0 0 17px; }
+li.pe-anchor > .pe-abs { top: 8px; right: -32px; }
+.fam-link.pe-anchor > .pe-abs { top: 10px; right: 10px; }
+.wallbox.pe-anchor > .pe-abs { top: 6px; right: 6px; }
+.pe-pen { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); color: var(--ink); cursor: pointer; position: relative; }
+.pe-pen::after { content: ""; position: absolute; inset: -2px; }
+@media (pointer: coarse) { .pe-pen::after { inset: -8px; } }
+.pe-pen:hover { border-color: var(--acorn); background: var(--acorn-wash); }
+.pe-pen:focus-visible, .pe-wait-b:focus-visible, .pe-menu-b:focus-visible, .pe-drop:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
+.pe-pen[disabled], .pe-wait-b[disabled] { cursor: default; }
+/* something waits here: a dashed line round the fact, and "Waiting" set on that line, over the space between the rows */
+.pe-wait-b { position: absolute; top: -15px; right: 8px; z-index: 3; min-height: 20px; padding: 1px 9px; border: 1px solid var(--acorn); border-radius: 999px; background: var(--surface); color: var(--ink); font: 600 11.5px/1.3 var(--ui); letter-spacing: 0; text-transform: none; cursor: pointer; }
+.pe-wait-b::after { content: ""; position: absolute; inset: -12px -6px; }
+.pe-anchor:has(> .pe-abs) > .pe-wait-b { right: 44px; } /* the section’s pencil has the corner */
+.pe-waiting { outline: 1px dashed var(--acorn); outline-offset: 3px; border-radius: 4px; }
+/* narrow pages: the row itself is what is tapped, and the pencil is a small mark in the margin beside it. Links and
+   buttons in the row stay above it. */
+@media (max-width: 900px) {
+  :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs { inset: -6px -16px -6px 0; margin: 0; }
+  dd.pe-anchor > .pe-abs { top: -9px; bottom: -9px; }
+  li.pe-anchor > .pe-abs { top: 1px; bottom: 0; }
+  :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs > .pe-pen { position: static; float: right; width: 14px; height: 100%; max-height: 40px; margin-right: 2px; border: 0; background: none; color: var(--muted); }
+  :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs > .pe-pen::after { inset: 0; }
+  :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs svg { width: 14px; height: 14px; }
+  :is(h1, p, dd, li, .p-tags).pe-anchor :is(a, button, summary):not(.pe-pen, .pe-wait-b) { position: relative; z-index: 2; }
+}
+/* the rows of the record stand far enough apart to be tapped one by one (read or edited: the page is the same) */
+@media (max-width: 600px), (pointer: coarse) { #ps-record .facts { row-gap: 18px; } }
+/* the bar of editing: fixed at the foot of the window (above the bar of sections on a phone); room is kept for it
+   under the end of the page, and a control the keyboard reaches is not brought to rest behind it */
+body.pe-mode { --pe-bar: 72px; padding-bottom: calc(var(--tabbar, 0px) + var(--pe-bar)); }
+html:has(body.pe-mode) { scroll-padding-bottom: 150px; }
+.pe-bar { position: fixed; left: 0; right: 0; bottom: var(--tabbar, 0px); z-index: 19; background: var(--surface); border-top: 1px solid var(--rule); box-shadow: 0 -4px 16px rgba(0,0,0,.08); }
+.pe-bar-in { max-width: 1100px; margin: 0 auto; padding: 8px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.pe-lede, .pe-toast { margin: 0; flex: 1 1 18em; min-width: 0; font: 14px/1.4 var(--ui); color: var(--ink); }
+.pe-lede[hidden], .pe-toast[hidden] { display: none; }
+.pe-bar-b { display: flex; flex-wrap: wrap; gap: 8px; }
+.pe-bar .btn { min-height: 44px; padding: 0 16px; }
+.pe-toast { font-weight: 600; color: var(--oak); }
+.pe-toast::before { content: "✓ "; }
+.pe-toast.pe-sent { color: var(--acorn); }
+.pe-toast.pe-sent::before { content: ""; }
+/* the dialog (the person dialog's frame: pd-dlg) */
+.pe-dlg .pd-body { padding-bottom: 0; scroll-padding-bottom: 84px; }
+.pe-what { margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--acorn-wash); font: 14px/1.45 var(--ui); }
+.btn.pe-rm { margin-left: auto; color: var(--autumn); border-color: transparent; }
+.pe-menu { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.pe-menu-b { display: grid; align-content: center; gap: 2px; width: 100%; min-height: 48px; padding: 8px 14px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); color: var(--ink); text-align: left; font: 500 15px/1.35 var(--ui); cursor: pointer; overflow-wrap: anywhere; }
+.pe-menu-b:hover { border-color: var(--acorn); }
+.pe-menu-b small { color: var(--muted); font-size: 13px; }
+.pe-dlg .cc { margin: 0; border-left-width: 1px; }
 .pe-names { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .pe-names li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 6px 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.pe-drop { min-height: 36px; padding: 2px 12px; border: 1px solid var(--rule); border-radius: 999px; background: transparent; color: var(--muted); font: 500 13px/1.2 var(--ui); cursor: pointer; }
 .pe-nk { font: 13px/1.4 var(--ui); color: var(--muted); }
+.pe-dlg .pv-chips { flex-wrap: wrap; overflow: visible; }
+.pe-dlg .pv-chip { white-space: normal; }
 .pe-sub { margin: 4px 0 0; font: 600 13px/1.3 var(--ui); }
-.pe-saved { margin: 6px 0 0; font: 600 14px/1.4 var(--ui); color: var(--oak); }
-.pe-saved::before { content: "✓ "; }
-.pe-saved.pe-sent { color: var(--acorn); }
-.pe-saved.pe-sent::before { content: ""; }
-.pe-checked { display: inline-block; margin: 0 0 0 6px; font: 13px/1.4 var(--ui); color: var(--muted); }
 .pe-fs { display: inline-block; margin-left: 6px; padding: 1px 7px; border: 1px solid var(--acorn); border-radius: 999px; font: 600 11px/1.5 var(--ui); color: var(--acorn); vertical-align: 2px; white-space: nowrap; }
 .pe-fs[hidden] { display: none; }
-.pe-wrong { display: inline-block; margin-left: 6px; padding: 6px 0; font: 13px/1.4 var(--ui); }
-.pe-wait { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--acorn-wash); font: 14px/1.45 var(--ui); overflow-wrap: anywhere; }
+.pe-wait { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--acorn-wash); font: 14px/1.45 var(--ui); overflow-wrap: anywhere; }
 .pe-wait > span { flex: 1 1 14em; min-width: 0; }
-li > .pe-wait, li > .pe-saved, li > .pe-moved { grid-column: 1 / -1; }
-.pe-report { margin: 0; padding: 8px 12px; border-left: 3px solid var(--autumn); background: var(--autumn-wash); border-radius: 0 8px 8px 0; font: 600 14px/1.45 var(--ui); }
-.cc-death { border-color: var(--autumn); color: var(--autumn); }
-[data-para] .pe-line-b, .wallbox .pe-pen, .changes .pe-pen { vertical-align: middle; }
-.p-tags .pe-pen { width: 28px; height: 28px; margin-left: 2px; }
-.p-tags .pe-ph { min-height: 28px; padding: 2px 10px; font-size: 12.5px; }
-.pe-moved { margin: 6px 0 10px; padding: 10px 12px; border-left: 3px solid var(--autumn); background: var(--autumn-wash); border-radius: 0 8px 8px 0; font: 14.5px/1.5 var(--ui); }
 .pe-form { gap: 14px; }
 .pe-form .field input, .pe-form .field select, .pe-form .field textarea { font-size: 16px; min-height: 44px; }
 .pe-q { margin: 0; font: 16px/1.5 var(--ui); overflow-wrap: anywhere; }
@@ -3015,8 +3039,8 @@ li > .pe-wait, li > .pe-saved, li > .pe-moved { grid-column: 1 / -1; }
 .pe-pic { display: grid; justify-items: center; gap: 4px; width: 96px; padding: 6px; border: 1px solid var(--rule); border-radius: 10px; cursor: pointer; font: 12.5px/1.3 var(--ui); text-align: center; overflow-wrap: anywhere; }
 .pe-pic img { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; }
 .pe-pic:has(input:checked) { border-color: var(--oak); box-shadow: 0 0 0 1px var(--oak); }
-/* Save and Cancel stay in sight: above the bar of sections on a phone, and above the on-screen keyboard (--pe-kb, set as it opens) */
-.pe-actions { position: sticky; bottom: max(var(--pe-kb, 0px), var(--tabbar, 0px)); z-index: 2; display: flex; flex-wrap: wrap; gap: 10px; margin: 4px -16px -16px; padding: 12px 16px; background: var(--surface); border-top: 1px solid var(--rule); border-radius: 0 0 12px 12px; }
+/* Save and Cancel stay in sight at the foot of the dialog */
+.pe-actions { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 10px; margin: 4px -18px 0; padding: 12px 18px; padding-bottom: max(12px, env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--rule); }
 .pe-actions .btn { min-height: 44px; padding: 0 22px; font-size: 15px; }
 .badge.statement { border-color: var(--acorn); color: var(--acorn); }
 /* "How do you know?" */
@@ -3044,16 +3068,19 @@ li > .pe-wait, li > .pe-saved, li > .pe-moved { grid-column: 1 / -1; }
 .srcf-chosen span { flex: 1 1 12em; min-width: 0; }
 .pe-pointer { margin: 10px 0 0; padding: 10px 14px; border-left: 3px solid var(--oak); background: var(--oak-wash); border-radius: 0 8px 8px 0; font: 15px/1.5 var(--ui); }
 @media (max-width: 600px) {
-  .pe-inline { padding: 12px 12px 14px; margin-left: -4px; margin-right: -4px; }
-  .pe-actions { margin: 4px -12px -14px; padding: 10px 12px; }
-  .pe-actions .btn { flex: 1 1 0; }
-  .pe-pen { width: 36px; height: 36px; }
-  .pe-pen::after { inset: -4px; }
-  .pe-drop, .pe-ph { min-height: 44px; }
-  .pe-pen-at { top: -10px; }
-  .p-tags .pe-pen { width: 36px; height: 36px; }
-  .p-tags .pe-ph { min-height: 44px; }
+  body.pe-mode { --pe-bar: 124px; }
+  html:has(body.pe-mode) { scroll-padding-bottom: 180px; }
+  .pe-bar-in { padding: 6px 10px; gap: 4px 8px; }
+  .pe-lede, .pe-toast { font-size: 13px; flex-basis: 100%; }
+  .pe-bar .btn { padding: 0 12px; font-size: 14px; }
+  .pe-actions .btn { flex: 1 1 auto; }
 }
+/* a full-height sheet: a short form's buttons are at the foot of the screen too */
+@media (max-width: 700px) {
+  .pe-dlg .pd-body, .pe-form { display: flex; flex-direction: column; }
+  .pe-form { flex: 1 0 auto; }
+  .pe-form > *, .pe-dlg .pd-body > * { flex-shrink: 0; }
+  .pe-actions { margin: auto -14px 0; padding-left: 14px; padding-right: 14px; }
 }
 
 /* ---- "Who is it?" (personfield.ts): one dialog for choosing a person in the tree or naming someone not in it yet,
@@ -3185,7 +3212,6 @@ html.pd-lock, html.pd-lock body { overflow: hidden; }
   .pv-chip { flex: none; white-space: nowrap; }
 }
 /* a section that opens is scrolled to below the sticky header; the record's own numbers (above 100,000) fit their column */
-.pe-inline { scroll-margin-top: 76px; scroll-margin-bottom: 120px; }
 .srclist li { grid-template-columns: minmax(30px, max-content) minmax(0, 1fr); }
 
 /* ---------- Edit profile, phase 2: suggested changes (change-card.ts, approvals.ts, the badge, the prompt) ---------- */
@@ -3234,3 +3260,86 @@ html.pd-lock, html.pd-lock body { overflow: hidden; }
 }
 /* "How do you know?" for an administrator: no source needed; one quiet line says what a source adds */
 .srcf-hint { margin: -2px 0 0; }
+/* reviewing by page (approvals.ts) and who made each change (profile-edit.ts) */
+.ap-review { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.ap-review .btn { min-height: 44px; }
+.ap-review:empty { display: none; }
+.pe-attr { margin: 0; font: 13.5px/1.45 var(--ui); color: var(--muted); }
+
+/* ---------- reviewing suggested changes (pr-): the page's review and history dialogs (profile-edit.ts), the inbox's
+   small dialog (change-card.ts) and the queue's list of pages (admin.ts) ---------- */
+.pr-count { align-self: center; font: 600 14px/1.35 var(--ui); color: var(--ink); }
+.pr-count[hidden] { display: none; }
+.pr-last { margin: 0; padding: 6px 12px; border-left: 3px solid var(--oak); background: var(--oak-wash); border-radius: 0 8px 8px 0; font: 600 14px/1.45 var(--ui); }
+.pr-why { display: grid; gap: 8px; }
+.pr-why[hidden], .pr-moved[hidden], .pr-acts[hidden] { display: none; }
+.pr-why label { font: 600 15px/1.3 var(--ui); }
+.pr-why textarea { width: 100%; min-height: 56px; font-size: 16px; }
+.pr-why .field-err, .pr-why .hint { margin: 0; }
+.pr-why .pv-chips { flex-wrap: wrap; overflow: visible; }
+.pr-why .pv-chip { min-height: 40px; flex: 0 1 auto; white-space: normal; }
+.pr-why .pv-chip[aria-pressed="true"] { border-color: var(--oak); background: var(--oak-wash); box-shadow: 0 0 0 1px var(--oak); }
+.pr-moved { display: grid; gap: 8px; padding: 12px; border-left: 3px solid var(--autumn); background: var(--autumn-wash); border-radius: 0 8px 8px 0; font: 15px/1.5 var(--ui); }
+.pr-moved p { margin: 0; overflow-wrap: anywhere; }
+.pe-dlg .pr-moved { margin-bottom: 16px; }
+/* "Already in the tree?": the namesakes of someone new */
+.pe-dlg .cc-cands { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--acorn); border-radius: 10px; background: var(--acorn-wash); font: 14.5px/1.45 var(--ui); }
+.pe-dlg .cc-cands p { margin: 0; font-weight: 600; }
+.pe-dlg .cc-cands ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.pe-dlg .cc-cands li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; overflow-wrap: anywhere; }
+.pe-dlg .cc-cands .btn { min-height: 44px; }
+.pr-acts { align-items: stretch; }
+.pr-acts .btn { min-height: 48px; }
+.pr-acts .btn[hidden] { display: none; }
+.pr-about { margin: 0; font: 600 16px/1.4 var(--ui); overflow-wrap: anywhere; }
+.pr-dlg .cc-acts .btn, .pr-dlg .pv-dec .btn { min-height: 48px; }
+.pr-dlg .pv-chips { flex-wrap: wrap; overflow: visible; }
+.pr-dlg .pv-chip { min-height: 40px; flex: 0 1 auto; white-space: normal; }
+.pr-dlg textarea { font-size: 16px; }
+.pr-dlg .pd-body { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
+.pr-hist { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.pr-h { display: grid; gap: 6px; padding: 0 0 12px; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.pr-h:focus-visible { outline: 2px solid var(--acorn); outline-offset: 3px; }
+.pr-h h3 { margin: 0; font: 600 16px/1.35 var(--ui); }
+.pr-h .cc-rows { gap: 4px; }
+.pr-h .cc-row dd { font-size: 15px; }
+.pr-h-who { list-style: none; margin: 0; padding: 0; font: 13.5px/1.5 var(--ui); color: var(--muted); }
+.pr-h-who li:last-child { color: var(--ink); font-weight: 600; }
+.pr-h-why { margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--acorn-wash); font: 14px/1.45 var(--ui); }
+.pr-queue { margin: 0 0 22px; }
+.pr-pages { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.pr-pages li { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); }
+.pr-pg { flex: 1 1 auto; min-width: 0; display: grid; gap: 6px; font: 15px/1.45 var(--ui); overflow-wrap: anywhere; }
+.pr-pg p { margin: 0; }
+.pr-pages .btn { flex: none; min-height: 44px; padding: 0 18px; }
+.pr-marks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.pr-mark { padding: 1px 9px; border: 1px solid var(--acorn); border-radius: 999px; font: 600 12px/1.6 var(--ui); color: var(--acorn); }
+.pr-death { border-color: var(--autumn); color: var(--autumn); }
+.pr-note { font: 13px/1.4 var(--ui); color: var(--muted); }
+@media (max-width: 600px) {
+  /* the bar is short of room on a phone: while a review is offered, its count says what matters */
+  .pe-bar-b .pr-count { flex: 1 0 100%; }
+  .pe-bar-in:has(.pr-count:not([hidden])) .pe-lede { display: none; }
+  .pr-pages li { flex-wrap: wrap; }
+  .pr-pages .btn { flex: 1 1 100%; justify-content: center; }
+}
+/* where the dialog is a full-height sheet */
+@media (max-width: 700px) {
+  /* the decision buttons stay at its foot, so they do not move from one change to the next */
+  .pe-dlg .pd-body:has(> .pr-acts) { display: flex; flex-direction: column; }
+  .pe-dlg .pd-body:has(> .pr-acts) > * { flex: none; }
+  /* the body has 14px of padding here: the footer reaches its edges and no further, so nothing slides sideways */
+  .pe-dlg .pd-body > .pr-acts { margin: auto -14px 0; }
+  .pe-dlg .pd-body > .pr-foot { margin-left: -14px; margin-right: -14px; }
+  .pr-acts .btn { flex: 1 1 40%; justify-content: center; }
+}
+
+/* ---------- family links (profile-edit.ts): a waiting link's chip on the relative's card, over its edge so the card
+   keeps its size; a link not made yet has a dashed card at the end of the panel ---------- */
+.fam-link .pe-wait-b.pl-wait { position: absolute; top: -20px; right: 36px; min-height: 0; padding: 2px 9px; background: var(--surface); white-space: nowrap; font-size: 11.5px; line-height: 1.35; }
+.pl-waiting { display: grid; gap: 8px; }
+.pl-waiting[hidden] { display: none; }
+.pl-ghost { width: 100%; text-align: left; cursor: pointer; color: var(--ink); font: inherit; }
+.pl-ghost:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
+.pl-chip { justify-self: start; margin-top: 3px; padding: 1px 9px; border: 1px dashed var(--acorn); border-radius: 999px; background: var(--acorn-wash); font: 600 11.5px/1.5 var(--ui); color: var(--ink); }
+.pl-keep { margin: 0; }

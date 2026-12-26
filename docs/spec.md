@@ -2995,13 +2995,18 @@ who should learn why their suggestion about that person was refused. Tag request
 {role: 'subject' | 'parent', side: PersonBrief | null, at})[]`, `decidedBy: Who | null`, `outcome` (in
 words: "Kept by an administrator", "Not kept by an administrator: …", "Changed by the person themselves",
 "Withdrawn by its sender", "Waiting"), `when` (decided, or sent while it waits), and `key`, `keys`,
-`appearsIn?`, `position?`. A decided item's `before`/`after` are what it changed then. `Who = {person:
+`appearsIn?`, `position?`. It also gains `reason?: string`: the sender's reason for a removal
+(`name-remove`, `life-remove`, `paragraph-remove`, `connection-remove`, and emptying About, where it is the
+change's `note`), absent when none was given. It is served to administrators, the page's person (or the parent answering for
+them), the sender and anyone asked to decide the change; other members reading history do not get it. It is not `note`,
+which is the decider's reason. A decided item's `before`/`after` are what it changed then. `Who = {person:
 PersonBrief | null, name, accountId?}`: `name` is the person's display name where the account is linked
 (else the account's names; never an address); `accountId` for administrators only.
 
 **History.** `GET /api/people/{id}/profile/history?cursor=` → `{changes: ProfileChangeItem[], next: string
 | null}`: the page's decided changes (applied, declined, withdrawn; links seen from either end), newest sent
-first, 50 a page (`next` is the next `cursor`). Administrators see everything; the person and a parent who
+first, 50 a page (`next` is the next `cursor`, null when no older change the caller may see remains; what
+the caller may not see is left out before the page is counted, so every page but the last is full). Administrators see everything; the person and a parent who
 answers for them everything but death reports about them; anyone else only what was applied, without
 declined changes or reasons (`note` left out); a death report is shown to administrators and its sender only.
 `404 not_found` for a person not in the record.

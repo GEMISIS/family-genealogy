@@ -41,9 +41,21 @@ export const profileApi = {
     }, () => { asking = null; return count; });
     return asking;
   },
+  /** Decisions on suggested changes, several at once: an administrator's (`keep | decline`) or the person's (`approve | reject`). */
+  decideAdmin: (decisions: { id: string; decision: 'keep' | 'decline'; note?: string; acceptCurrent?: true }[]): Promise<DecisionResult[]> =>
+    api<{ results: DecisionResult[] }>('POST', '/api/admin/profile-changes/decisions', { decisions }).then((j) => j.results || []),
+  decideMine: (decisions: { id: string; decision: 'approve' | 'reject'; note?: string; acceptCurrent?: true }[]): Promise<DecisionResult[]> =>
+    api<{ results: DecisionResult[] }>('POST', '/api/me/approvals/decisions', { decisions }).then((j) => { profileApiCount(); return j.results || []; }),
+  history: (personId: string, cursor?: string | null): Promise<{ changes: ProfileChangeItem[]; next: string | null }> =>
+    api<{ changes: ProfileChangeItem[]; next: string | null }>('GET', '/api/people/' + enc(personId) + '/profile/history' + (cursor ? '?cursor=' + enc(cursor) : '')),
+  /** The pages with changes waiting, for the administrators' queue. */
+  pages: (): Promise<WaitingPage[]> => api<{ pages: WaitingPage[] }>('GET', '/api/admin/profile-changes/pages').then((j) => j.pages || []),
   /** Calls `fn` with the count whenever it is read. */
   onCount(fn: (n: number) => void): void { listeners.push(fn); },
 };
+export interface DecisionResult { id: string; outcome: 'applied' | 'declined' | 'changed_since' | 'already_decided' | 'refused' | 'waiting'; code?: string; message?: string; now?: unknown }
+export interface WaitingPage { personId: string; person: { id: string; name: string; years?: string } | null; waiting: number; from: { name: string; person: { id: string; name: string } | null }[]; oldest: string; deathReport: boolean; newPerson: boolean; forAdmin: number }
+function profileApiCount(): void { setTimeout(() => { profileApi.waiting(true); }, 0); }
 export interface Approvals { waiting: ProfileChangeItem[]; agreed: ProfileChangeItem[]; count: number }
 let count = 0, countAt = 0, asking: Promise<number> | null = null;
 const listeners: ((n: number) => void)[] = [];
