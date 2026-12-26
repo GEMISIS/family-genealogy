@@ -83,6 +83,25 @@ describe('list_under_researched', () => {
     expect(row(old, 'eve').scoreParts.survival).toBe(0.1);
   });
 
+  it('counts work on record and disputed facts', async () => {
+    const structured = {
+      organizations: [],
+      occupations: [{ person_id: 'sam', title: 'Beekeeper', from: '1910', from_year: 1910, grade: 'confirmed', src: [1] }],
+      milestones: [],
+      service: [],
+      enslaved: [],
+      associations: [],
+      names: [],
+      alternate_facts: [{ person_id: 'sam', field: 'birth_place', preferred: '', alternate: 'York, England', note: 'Another register.', src: [2] }],
+    };
+    const { data } = await tool(await world({ ...fullRaw(), structured }), all);
+    const sam = row(data, 'sam');
+    expect(codes(sam)).toContain('records-disagree');
+    expect(codes(sam)).not.toContain('no-records');
+    expect(sam.known).toContain('has records');
+    expect(codes(row(data, 'eve'))).toContain('no-records');
+  });
+
   it('ranks within one person\'s ancestors, direct only unless asked', async () => {
     const w = await world();
     const direct = (await tool(w, { of: 'ned', limit: 50 })).data;
