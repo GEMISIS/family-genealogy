@@ -2808,7 +2808,7 @@ fields editable". So every fact the profile page draws has an op behind it, and 
 Read-only on the page, and why: the relation line, the Ahnentafel number and the line of descent are
 worked out from the family links (they change when the links do, in phase 3); `years` is the research's
 own wording of the dates, shown only when born and died say nothing; "Updated from a suggestion" is a
-mark of history; family connections (parents, partners, children, married lines) are phase 3; chapters,
+mark of history; family connections (parents, partners, children) are in "Family connections (phase 3)" below; the married lines are the partnerships; chapters,
 journeys, service records, places to visit, ends of line and tasks, records that disagree, ties to other
 people, the people a household enslaved, and the sources list have their own editors and proposals; the
 pictures are tagged in the photo viewer.
@@ -2855,6 +2855,99 @@ the new fields as their values (parts as `{d, p}` / `{p, u}`).
 `timeline`, `died.*`, `buried.*`, `living`, `status`, `group`), so the import keeps the site's value; a list the
 research changes again (paragraphs, timeline) is kept as one rival text (`alternate_fact`, origin
 `import-kept`, the lines as `date: text` joined by blank lines, at most 1,000 characters).
+
+### Family connections (phase 3)
+
+Owner: "only allow direct connection updates to the person (grandparents should be done on the parents
+page)"; a new person gets "a quick fill out … searching for existing folks supported too"; rule 3: a
+connection both members agree to applies without an administrator; a new person, or removing a
+connection, always waits for an administrator; "admins can just edit". Server: `core/profile-links.ts`,
+`core/profile-changes.ts`. No migration (008's `other_person_id`, `approvals`, `origin` carry it).
+
+**Ops** on `POST /api/people/{id}/profile/changes`, always between the page's person and one other:
+- `connection-add {relation: 'parent' | 'partner' | 'child', other: {personId} | {newPerson: {name, born?, died?, sex?, living?, note?}}, kind?, start?, end?, allowUnusual?, allowDuplicate?}`.
+  `kind` for a parent or child: `birth` (default), `adoptive`, `step`, `foster`; for a partner: `marriage`
+  (default), `partnership`. A partner also takes `start: {d?, p?}` and `end: {d?, reason?}` (`reason`:
+  divorce, death, separation, annulment, other); a parent link has no dates of its own (`400`).
+  `newPerson` is the photo tags' shape (core/tag-people.ts `validateNewPerson`).
+- `connection-edit {relation, otherId, kind?, start?, end?, was}` — `was` is the link as shown (`value` in
+  `connections`): `409 changed_since` with `now` when it differs.
+- `connection-remove {relation, otherId, reason}` (3 to 300 characters).
+- Anything else (`grandparent`, an in-law, a cousin): `400 invalid_change` ("open that person's page").
+  **Brothers and sisters stay derived**: they are the people who share a parent; `relation: 'sibling'` is
+  refused with "added on a parent's page, as that parent's child".
+
+**Clean links** (refused in plain words): nobody their own parent or partner (`400 invalid_change`); a
+circle of descent (`409 would_loop`); a third birth parent (`409 too_many_parents`, "choose adoptive, step
+or foster"); parent and partner of the same person (`409 conflict`); the same link twice (`409
+already_connected`); a removed or merged person (`404 unknown_person`). Dates: a parent born the same year
+as or after the child when both dates are exact: `400 implausible_dates`; a parent under 12 or over 75 at
+the birth (or born after the child where a date is uncertain): `409 unusual_dates {parentBorn,
+childBorn}`, which the caller confirms by sending again with `allowUnusual: true`. A new person: `409
+namesake_exists {candidates}` when someone of that name is in the record; a member's `allowDuplicate`
+sends it on to an administrator, whose approval checks again (`allowDuplicate`, or `existingPersonId` to
+link someone in the record instead); an administrator's own `allowDuplicate` makes the person at once.
+
+**Who decides** (`proposeLink`, reasons in the code; an administrator's change applies at once):
+- each of the two people is a side, answered as `whoApproves` decides for that person (themselves with a
+  confirmed account; a parent with one for an account-less child; otherwise an administrator);
+- the proposer's own side counts as agreed (they are that person, or the parent answering for them); a
+  third member's proposal asks both;
+- when every side has agreed the link applies with no administrator (`decided_role: 'members'`), and the
+  administrators get an `admin-notice` of type `connection-agreed` (`{accountId, personId, refId}`);
+- an administrator decides in the end (after the sides have agreed) for: a new person, every removal, a
+  change of kind or dates to a link the research made or that a document supports, a side nobody can answer
+  for (no confirmed account, a child without a parent account, someone who has died), and a proposer whose
+  own link is only self-confirmed;
+- sources: required from members for adding and changing ("I know this myself" is allowed, and marked
+  `unverified` unless the proposer is one of the two people and the other answers);
+- a waiting link is listed in each side's inbox (`GET /api/me/approvals`; `other_person_id` finds it), and
+  each side answers once (`POST /api/me/approvals/{id}`; `409 already_decided` for a side that has).
+  Emails as for other changes: to each side's people who have not agreed; to the sender when decided.
+
+**Applying.** Links are written with `origin = 'site'` (graded `probable`, with their citations and
+change-log entries `parent_link` / `partnership`, undoable from the change log). A new person is made as an
+approved tag makes one (`planNewPerson`: graded `probable`, unattached, with its own change-log entry; its
+`evidence` says it was named on a page), then linked. Removing a link made on the site deletes it (its
+citations kept in the log entry); removing one the research made grades it `rejected` with `origin =
+'site'`, so it leaves the tree and the import never brings it back. A changed research link becomes the
+site's (`origin = 'site'`) and the import leaves it alone. Every write moves the tree version, so every copy
+of the function reloads the people index (parents, partners, children of both ends) on its next read; the
+answer to the change carries the page again (`profile`), and `/api/index` has a new `etag`. The research's
+stored generation and relation labels are not recomputed (the page works relations out from the links).
+Step relations are not derived from a partnership made on the site.
+
+**Answers.** As for other changes: `200 {applied: true, change, profile, personId?, person?}` (an
+administrator's change, or a link both sides had agreed to already — e.g. a parent linking themselves to
+their own account-less child), `202 {applied: false, change}` otherwise. `personId`/`person`: the person
+made. `POST /api/admin/suggestions/{id}/decision` answers `personId`/`person` too when the approval made one.
+
+**`GET /api/people/{id}/profile`** gains `connections: ConnectionFact[]` and `lists.connections`:
+
+```ts
+interface ConnectionFact {
+  key: string;                       // "connection:parent:gus"
+  relation: 'parent' | 'partner' | 'child';
+  person: PersonBrief | null; kind: string; role: string;   // role: "mother", "adoptive father", "wife", "son"
+  grade: string;
+  start: { d: string | null; p: string | null } | null;     // partners only
+  end: { d: string | null; reason: string | null } | null;
+  value: Record<string, unknown>;    // what `was` compares: {kind} (+ start, end for a partner)
+  editable: boolean; removable: boolean;
+  onChange: Outcome; alsoAdmin?: true;                       // changing its kind or dates
+  onRemove: Outcome;                                         // removing: always ends with an administrator
+  sources: number[]; origin: 'research' | 'site'; waiting: string[];
+}
+lists.connections: Record<'parent' | 'partner' | 'child', { canAdd: boolean; onChange: Outcome; onNewPerson: Outcome; alsoAdmin?: true }>
+```
+A step relation the research derived from a marriage is not listed as a link of its own. `facts` lists
+each link too (`op: 'connection-edit'`). For adding, `onChange: 'subject'` means "the other person, or an
+administrator when nobody can answer for them"; `onNewPerson` is `admin` (an administrator: `at-once`).
+
+**Readable items.** `ProfileChangeItem.summary`: "Add a parent: Greta Voss (mother)", "New person: Juno
+Reed, as a child of Bea Alder", "Change the link to Lee Alder: partnership", "Remove the link to Lee Alder:
+<reason>"; `before`/`after`: `{relation, person, kind, start?, end?}` (a new person as `newPerson`); `link:
+true`; for administrators, a new person's item carries `candidates` (namesakes first), as the tag queue does.
 
 ### `GET /api/people/{id}` adds
 

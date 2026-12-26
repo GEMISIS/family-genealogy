@@ -16,12 +16,30 @@ import { iso } from './profile';
 import type { PersonBrief, Snapshot } from './snapshot';
 import { briefById } from './snapshot';
 
+/** A refusal with the HTTP status and code the route passes on (and anything else for the answer's body). */
+export class ProfileError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly extra?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'ProfileError';
+  }
+}
+
 /** Who answers a change: the person, a parent of an account-less child, or only an administrator. */
 export type Needs = 'subject' | 'parent' | 'admin';
 
 export interface Approver {
   personId: string;
   role: 'subject' | 'parent';
+  /**
+   * The person of the change this approver answers for. A change to one page has one side (the page's
+   * person: absent here); a family link has two, and each side must agree (`allSettled`).
+   */
+  side?: string;
   /** The account that agreed, and when (absent: not yet). */
   by?: string;
   at?: string;
@@ -74,13 +92,26 @@ export function approversOf(v: unknown): Approver[] {
   return v.filter((a): a is Approver => !!a && typeof a === 'object' && typeof (a as Approver).personId === 'string' && ((a as Approver).role === 'subject' || (a as Approver).role === 'parent'));
 }
 
+/** The side an approver answers for (`fallback`: the change's own person, for a change to one page). */
+export const sideOf = (a: Approver, fallback: string): string => a.side ?? fallback;
+
+/** The sides of a change nobody has agreed for yet. */
+export function unsettledSides(approvers: readonly Approver[], fallback: string): string[] {
+  const sides = [...new Set(approvers.map((a) => sideOf(a, fallback)))];
+  return sides.filter((side) => !approvers.some((a) => a.by && sideOf(a, fallback) === side));
+}
+
+/** Every side that has people to ask has agreed. */
+export const allSettled = (approvers: readonly Approver[], fallback: string): boolean => approvers.length > 0 && unsettledSides(approvers, fallback).length === 0;
+
 /**
- * Who a waiting change is waiting for now: nobody but an administrator once one of its people has agreed
- * (it is then a critical change, which needs an administrator as well) or when it has nobody; else them.
+ * Who a waiting change is waiting for now: the people of a side nobody has agreed for yet; once every side
+ * has agreed (a change that needs an administrator as well), or when nobody can be asked, an administrator.
  */
-export function needsNow(approvers: readonly Approver[]): Needs {
-  if (!approvers.length || approvers.some((a) => a.by)) return 'admin';
-  return approvers[0].role;
+export function needsNow(approvers: readonly Approver[], fallback: string): Needs {
+  const open = unsettledSides(approvers, fallback);
+  if (!approvers.length || !open.length) return 'admin';
+  return (approvers.find((a) => sideOf(a, fallback) === open[0]) as Approver).role;
 }
 
 /** How a person who has agreed is shown. */

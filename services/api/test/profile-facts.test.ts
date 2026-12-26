@@ -155,7 +155,7 @@ describe('every fact of a page has a change behind it', () => {
     expect(of(mine, 'field:status')).toMatchObject({ editable: false, onChange: 'admin' });
     expect(of(mine, 'field:living')).toMatchObject({ value: true, onChange: 'admin' });
     expect(of(mine, 'paragraph:0')).toMatchObject({ op: 'paragraph-edit', onChange: 'admin', origin: 'research' });
-    expect(mine.lists).toEqual({ names: { canAdd: true, onChange: 'at-once' }, life: { canAdd: true, onChange: 'at-once' }, paragraphs: { canAdd: true, onChange: 'at-once' } });
+    expect(mine.lists).toMatchObject({ names: { canAdd: true, onChange: 'at-once' }, life: { canAdd: true, onChange: 'at-once' }, paragraphs: { canAdd: true, onChange: 'at-once' } });
     // a waiting change is shown against the fact it is about
     const w = await change(bea, 'bea', { op: { op: 'fields', fields: { summary: 'Another summary.' }, was: { summary: 'Keeps the family papers.' } }, sources: self });
     expect(of((await bea.get('/api/people/bea/profile')).body, 'field:summary').waiting).toEqual([w.body.change.id]);

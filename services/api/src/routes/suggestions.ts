@@ -52,7 +52,10 @@ export const suggestionRoutes: Route[] = [
       const suggestion = await deps.suggestions.decide(user, params.id, readJsonBody(req));
       // a decision that made (or linked) a person for a picture tag names them, with a small record of them
       const outcome = suggestion.proposed?.outcome;
-      const personId = outcome && typeof outcome === 'object' && typeof (outcome as { personId?: unknown }).personId === 'string' ? (outcome as { personId: string }).personId : null;
+      const made = (suggestion.proposed?.applied as { made?: unknown[] } | undefined)?.made;
+      // (or, for a family link to someone new, the person the approval made)
+      const linked = suggestion.kind === 'profile' && Array.isArray(made) && typeof made[0] === 'string' && suggestion.profile?.link ? (made[0] as string) : null;
+      const personId = outcome && typeof outcome === 'object' && typeof (outcome as { personId?: unknown }).personId === 'string' ? (outcome as { personId: string }).personId : linked;
       return json(200, { suggestion, ...(personId ? { personId, person: briefById(await deps.tree.get(), personId) } : {}) });
     }),
   ),

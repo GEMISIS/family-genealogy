@@ -135,7 +135,7 @@ const RELATION_WORDS: Record<NewPersonRelation, string> = { parent: 'a parent of
  * Plans the new person (and the relative's record when they become its parent). Returns their id and
  * whether they were attached to the relative. Throws TagError: 400 invalid_tag, 409 conflict.
  */
-export async function planNewPerson(q: Queryable, plan: Plan, snap: Snapshot, p: NewPersonProposal, opts: { suggestionId?: string | null; reason: string }): Promise<{ personId: string; attached: boolean }> {
+export async function planNewPerson(q: Queryable, plan: Plan, snap: Snapshot, p: NewPersonProposal, opts: { suggestionId?: string | null; reason: string; evidence?: string }): Promise<{ personId: string; attached: boolean }> {
   checkRelative(snap, p, 409);
   const id = await newPersonId(q, snap, p.name);
   const person: Record<string, unknown> = { id, name: p.name, status: NEW_PERSON_STATUS };
@@ -174,7 +174,7 @@ export async function planNewPerson(q: Queryable, plan: Plan, snap: Snapshot, p:
     }
   }
   const said = p.relative ? ` They are said to be ${RELATION_WORDS[p.relative.relation]} ${relativeName}.` : '';
-  person.evidence = `Named in a picture by a relative; no document yet.${said}${p.note ? ` In their words: “${p.note}”` : ''}`.slice(0, 4000);
+  person.evidence = (opts.evidence ?? `Named in a picture by a relative; no document yet.${said}${p.note ? ` In their words: “${p.note}”` : ''}`).slice(0, 4000);
 
   const check = validatePatch(ops, patchContext(snap));
   if (!check.ok) throw new TagError(400, 'invalid_tag', check.message);

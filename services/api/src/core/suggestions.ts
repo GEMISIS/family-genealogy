@@ -524,7 +524,9 @@ export interface SuggestionServiceDeps {
  */
 export interface ProfileStore {
   change: Record<string, unknown>;
-  decidedRole?: 'self' | 'admin' | 'parent' | 'subject';
+  decidedRole?: 'self' | 'admin' | 'parent' | 'subject' | 'members';
+  /** The second person of a change that joins two (a family link). */
+  otherPersonId?: string | null;
   apply?: (q: Queryable, suggestionId: string) => Promise<Record<string, unknown>>;
   /** Who besides an administrator may agree (`fh.suggestion.approvals`); some may have agreed already. */
   approvals?: unknown[];
@@ -617,10 +619,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
     );
   }
   /** Adds the readable form of each change to a page. */
-  async function withProfile(rows: SuggestionRow[], list: Suggestion[], viewer?: string): Promise<Suggestion[]> {
+  async function withProfile(rows: SuggestionRow[], list: Suggestion[], viewer?: string, candidates = false): Promise<Suggestion[]> {
     const profiles = rows.filter((r) => r.kind === 'profile');
     if (!profiles.length) return list;
-    const items = new Map((await describeProfileChanges(db, await tree.get(), profiles, viewer)).map((x) => [x.id, x]));
+    const items = new Map((await describeProfileChanges(db, await tree.get(), profiles, viewer, { candidates })).map((x) => [x.id, x]));
     for (const s of list) {
       const item = items.get(s.id);
       if (item) s.profile = item;
@@ -731,9 +733,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       }
       await db.tx(async (q) => {
         await q.execute(
-          `INSERT INTO fh.suggestion (id, status, kind, person_id, person_name, summary, details, proposed, sources, via, author_id, author_name, author_email, action_id, wall_id, report, created_at, updated_at, decided_at, decided_by, decided_role, approvals)
-           VALUES ($1, $17, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $18, $19, $20, $21)`,
-          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created, suggestion.status, atOnce ? created : null, atOnce ? user.sub : null, atOnce ? (opts?.profile?.decidedRole ?? 'self') : null, opts?.profile?.approvals?.length ? opts.profile.approvals : null],
+          `INSERT INTO fh.suggestion (id, status, kind, person_id, person_name, summary, details, proposed, sources, via, author_id, author_name, author_email, action_id, wall_id, report, created_at, updated_at, decided_at, decided_by, decided_role, approvals, other_person_id)
+           VALUES ($1, $17, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $18, $19, $20, $21, $22)`,
+          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created, suggestion.status, atOnce ? created : null, atOnce ? user.sub : null, atOnce ? (opts?.profile?.decidedRole ?? 'self') : null, opts?.profile?.approvals?.length ? opts.profile.approvals : null, opts?.profile?.otherPersonId ?? null],
         );
         if (attachments.length && uploads) await uploads.attach(q, user, attachments, suggestion.id);
         // a change applied at once: the record changes in this same transaction, and the suggestion keeps what it did
@@ -756,7 +758,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
     async listByStatus(status, opts) {
       const limit = Math.min(500, Math.max(1, opts?.limit ?? 200));
       const rows = await db.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE status = $1 ORDER BY created_at DESC, id DESC LIMIT $2', [status, limit]);
-      const list = await withProfile(rows, await withAttachments(rows));
+      const list = await withProfile(rows, await withAttachments(rows), undefined, true);
       // a waiting picture tag that names someone new comes with the entries already in the record it may be
       const naming = status === 'pending' ? list.filter((x) => x.kind === 'tag' && newPersonOf(x.proposed?.tag)) : [];
       if (naming.length) {
@@ -874,12 +876,32 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         throw new SuggestionError(400, 'reason_required', `Say in a few words why it is turned down (${TAG_REASON_MIN} to ${TAG_REASON_MAX} characters, in note). The sender is told.`);
       }
       const naming = asked && !asked.personId ? (asked.newPerson ?? null) : null;
-      if ((input.existingPersonId !== undefined || input.person !== undefined) && !(input.decision === 'approve' && naming)) {
-        throw new SuggestionError(400, 'invalid_decision', 'Only a picture tag that names someone not in the tree yet can be approved with existingPersonId or person.');
+      // a family link that makes a new person: the administrator may link someone in the record instead, or make them
+      const linkChange = item.kind === 'profile' && isPlainObject(item.proposed?.change) ? (item.proposed.change as unknown as ProfileChange) : null;
+      const newInLink = linkChange && linkChange.op.op === 'connection-add' && 'newPerson' in linkChange.op.other ? linkChange.op.other.newPerson : null;
+      if ((input.existingPersonId !== undefined || input.person !== undefined) && !(input.decision === 'approve' && (naming || newInLink))) {
+        throw new SuggestionError(400, 'invalid_decision', 'Only a picture tag or a family link that names someone not in the tree yet can be approved with existingPersonId or person.');
       }
       const tag = input.decision === 'approve' && asked ? asked : null;
       // a change to a page that waited (a member whose link is self-confirmed): applied as it would have been, checked against the page now
-      const profileChange = item.kind === 'profile' && input.decision === 'approve' && isPlainObject(item.proposed?.change) ? (item.proposed.change as unknown as ProfileChange) : null;
+      let profileChange = item.kind === 'profile' && input.decision === 'approve' && isPlainObject(item.proposed?.change) ? (item.proposed.change as unknown as ProfileChange) : null;
+      if (profileChange && newInLink && profileChange.op.op === 'connection-add') {
+        if (input.existingPersonId !== undefined) {
+          if (!(await tree.get()).index.pos.has(input.existingPersonId)) throw new SuggestionError(400, 'invalid_person', 'Choose someone who is in the record.');
+          profileChange = { ...profileChange, op: { ...profileChange.op, other: { personId: input.existingPersonId } } };
+        } else {
+          const person = input.person ? { ...input.person, relative: undefined } : newInLink;
+          profileChange = { ...profileChange, op: { ...profileChange.op, other: { newPerson: person } } };
+          if (input.allowDuplicate !== true) {
+            try {
+              await refuseNamesake(db, await tree.get(), person);
+            } catch (e) {
+              if (e instanceof TagError) throw new SuggestionError(e.status, e.code, e.message.replace('Tag that person instead', 'Link that person ({existingPersonId})'), e.extra);
+              throw e;
+            }
+          }
+        }
+      }
       if (input.acceptCurrent && item.kind !== 'profile') throw new SuggestionError(400, 'invalid_decision', 'Only a change to a page can be approved with acceptCurrent.');
       const profileSnap = profileChange ? await tree.get() : null;
       const profileAuthor = profileChange ? ((await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [item.author_id]))[0]?.person_id ?? null) : null;
