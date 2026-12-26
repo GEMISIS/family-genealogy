@@ -14,7 +14,7 @@ import type { PersonOwn } from './profile-core.ts';
 import { yearIn } from './year.ts';
 import { leadsSaid } from './start.ts';
 import type { PersonExtras } from './life-api.ts';
-import type { ActionBrief, Branch, CopyKind, LightPerson, Media, Meta, Person, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
+import type { ActionBrief, Branch, CopyKind, LightPerson, Media, Meta, Person, PersonDetail, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
 
 /** The filters of the People page, kept while the record is open so the list comes back as it was left. */
 export interface PeopleFilter {
@@ -310,15 +310,16 @@ function mountHomeTree(p: LightPerson, own: boolean, seq: number): void {
 /* ---------- person (full record loaded on demand) ---------- */
 function facts(p: Person, fieldMark?: (field: string) => string): string {
   /* label, value, and 1 when the value is already HTML */
-  const rows: [string, string | undefined, 1?][] = [];
-  /* the sources cited for the birth itself, set on the site (and "Family statement" when only the family said it) */
-  if (p.born) rows.push(fieldMark && fieldMark('born') ? ['Born', esc([p.born.d, p.born.p].filter(Boolean).join(', ')) + fieldMark('born'), 1] : ['Born', [p.born.d, p.born.p].filter(Boolean).join(', ')]);
-  if (p.died) rows.push(['Died', [p.died.d, p.died.p].filter(Boolean).join(', ')]);
-  if (p.buried && (p.buried.p || p.buried.u)) rows.push(['Buried', u.safeUrl(p.buried.u) ? '<a href="' + esc(p.buried.u) + '" target="_blank" rel="noopener">' + esc(p.buried.p || 'Burial record') + '</a>' : esc(p.buried.p), 1]);
-  if (p.lived) rows.push(['Lived', p.lived]);
+  const rows: [string, string | undefined, 1?, string?][] = [];
+  /* the sources cited for the birth itself, set on the site (and "Family statement" when only the family said it); the
+     fourth part is the fact's key, which the editor (profile-edit.ts) puts its button beside */
+  if (p.born) rows.push(fieldMark && fieldMark('born') ? ['Born', esc([p.born.d, p.born.p].filter(Boolean).join(', ')) + fieldMark('born'), 1, 'born'] : ['Born', [p.born.d, p.born.p].filter(Boolean).join(', '), undefined, 'born']);
+  if (p.died) rows.push(['Died', [p.died.d, p.died.p].filter(Boolean).join(', '), undefined, 'died']);
+  if (p.buried && (p.buried.p || p.buried.u)) rows.push(['Buried', u.safeUrl(p.buried.u) ? '<a href="' + esc(p.buried.u) + '" target="_blank" rel="noopener">' + esc(p.buried.p || 'Burial record') + '</a>' : esc(p.buried.p), 1, 'buried']);
+  if (p.lived) rows.push(['Lived', p.lived, undefined, 'lived']);
   (p.spouses || []).forEach((s) => { const q = P(s.id); if (s.m && q) rows.push(['Married', '<a href="#p-' + esc(s.id) + '">' + esc(q.name) + '</a>, ' + esc(s.m), 1]); });
-  if (p.evidence) rows.push(['Evidence', p.evidence]);
-  return rows.length ? '<dl class="facts">' + rows.map((r) => '<dt>' + r[0] + '</dt><dd>' + (r[2] ? r[1] : esc(r[1])) + '</dd>').join('') + '</dl>' : '';
+  if (p.evidence) rows.push(['Evidence', p.evidence, undefined, 'evidence']);
+  return rows.length ? '<dl class="facts">' + rows.map((r) => '<dt' + (r[3] ? ' data-fact="' + r[3] + '"' : '') + '>' + r[0] + '</dt><dd' + (r[3] ? ' data-fact-v="' + r[3] + '"' : '') + '>' + (r[2] ? r[1] : esc(r[1])) + '</dd>').join('') + '</dl>' : '';
 }
 /* The saved copy of a source. Online, each kind that exists opens through the API ("Text", "As saved", "PDF",
    the downloaded Internet Archive capture); a source with a link and no copy says "Link only" so the gaps show.
@@ -370,14 +371,34 @@ u.main.addEventListener('click', (e) => {
 });
 /* an older answer carried the scope on the person itself */
 function isScope(x: unknown): x is ResearchScope { return typeof x === 'object' && x !== null && 'open' in x && typeof x.open === 'boolean'; }
+/* Going into editing and out of it is a change of address (`/people/<slug>/edit`), so the page is drawn again: the
+   reader is put back where they were on it (the life over time arrives a moment later, so once more after it). */
+let scrollBack: { id: string; y: number } | null = null;
+function keepScroll(id: string): void { scrollBack = { id, y: window.scrollY }; }
+function putBack(id: string): void {
+  const b = scrollBack; scrollBack = null;
+  if (!b || b.id !== id || !b.y) return;
+  let moved = false;
+  const mine = (): void => { moved = true; };
+  ['wheel', 'touchstart', 'keydown'].forEach((t) => { window.addEventListener(t, mine, { once: true, passive: true }); });
+  const go = (): void => { if (!moved) window.scrollTo(0, b.y); };
+  go(); setTimeout(go, 350); setTimeout(go, 1000);
+}
 v.person = (id, seq, edit) => {
   const lp = P(id);
   /* the profile's own shape (portrait, name, text, family) waits in the page until the record is here */
   const words = lp ? 'Opening the record for ' + lp.name + '…' : 'Opening the record…';
   /* the names, rival values and other ties come with the answer in api mode (records.ts shows them) */
-  u.whileLoading(u.main, words, store.person(id), { shape: 'profile' }).then((r) => { if (A.current(seq)) renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null, st.api ? ownOf(r) : null, !!edit); },
+  u.whileLoading(u.main, words, store.person(id), { shape: 'profile' }).then((r) => { if (A.current(seq)) { drawPerson(r, seq, !!edit); putBack(id); } },
     (e: StoreError) => { if (!A.current(seq)) return; if (e.status === 404) notInRecord(id, e); else u.problem('This profile could not be opened', e, () => { A.route(); }); });
 };
+function drawPerson(r: PersonDetail, seq: number, edit: boolean): void {
+  renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null, st.api ? ownOf(r) : null, edit);
+}
+/* in editing, after a save: the record read again and the page drawn again where it stands, without the loading indicator */
+function redrawPerson(id: string, seq: number): Promise<void> {
+  return store.person(id).then((r) => { if (!A.current(seq)) return; const y = window.scrollY; drawPerson(r, seq, true); window.scrollTo(0, y); });
+}
 /* nobody has this address: a name corrected since the link was made, say. The words of the address are in a search box. */
 function notInRecord(word: string, e: StoreError): void {
   u.problem('Not in the record', e, null);
@@ -408,7 +429,9 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const ownPage = st.api && !!st.user && st.user.personId === p.id;
   /* someone else's page: a member whose link an administrator confirmed suggests changes in the same edit mode (each is agreed by the person, a parent or an administrator) */
   const canSuggest = st.api && !!st.user && !ownPage && !st.user.isAdmin && st.user.linkStatus === 'confirmed' && !!st.user.personId;
-  const edit = askedEdit && (ownPage || canSuggest);
+  /* an administrator edits anyone's page in the same edit mode: the change applies at once, into the change log */
+  const canAdmin = st.api && !!st.user && !ownPage && st.user.isAdmin;
+  const edit = askedEdit && (ownPage || canSuggest || canAdmin);
   if (askedEdit && !edit) nav.set('p-' + p.id);
   /* the sources cited for one field (born…) are not in the answer's list: they are fetched after the page is drawn */
   const fieldNums = own ? Object.keys(own.fieldSources).reduce((a: number[], k) => a.concat(own.fieldSources[k]), []) : [];
@@ -465,22 +488,22 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   show('<div class="wrap"><article class="person ' + sideClass(p) + '">' +
     (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page. To correct something on it, use “Suggest a change”.') + '</p>' : '') +
     '<header class="p-head" id="ps-head">' + (portrait ? '<button type="button" class="avatar-btn" aria-label="Enlarge the portrait of ' + esc(p.name) + '">' + avatar(who, 'zoom') + '</button>' : avatar(who)) + '<div class="p-meta"><div class="p-tags">' + (relLine ? '<span class="rel">' + esc(relLine) + '</span>' : '') + '</div>' +
-    '<h1 id="p-name">' + esc(p.name) + '</h1><p class="p-dates">' + esc(dates) + '</p>' + (p.aka && p.aka.length ? '<p class="p-aka">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
-    '<div class="p-tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (group ? '<span class="ahn">' + esc(group.label) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated from a suggestion</span>' : '') +
-    '</div>' + (ahn > 1 ? '<p class="note ahn-note" id="p-ahn-note" hidden>An Ahnentafel number says where an ancestor stands, counted from ' + (A.startIsMe() ? 'you' : esc(startP ? A.firstName(startP) : 'the starting person')) + ' as № 1: a person’s father has twice their number, and their mother twice their number plus one.</p>' : '') + (edit ? '<div class="p-acts pe-bar"><p class="pe-lede" id="pe-lede">Opening the page for editing…</p><a class="btn" href="#p-' + esc(p.id) + '" id="pe-done">Done</a></div>' : '<div class="p-acts">' + (ownPage ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Edit my profile</a>' : canSuggest ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Suggest a change to this page</a>' : '') + (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '<button type="button" class="btn" id="p-start">Start the tree from here</button>') +
+    '<h1 id="p-name" data-fact="header">' + esc(p.name) + '</h1><p class="p-dates" data-fact="dates">' + esc(dates) + '</p>' + (p.aka && p.aka.length ? '<p class="p-aka" data-fact="names">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
+    '<div class="p-tags" data-fact="tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (group ? '<span class="ahn" data-fact="group">' + esc(group.label) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated from a suggestion</span>' : '') +
+    '</div>' + (ahn > 1 ? '<p class="note ahn-note" id="p-ahn-note" hidden>An Ahnentafel number says where an ancestor stands, counted from ' + (A.startIsMe() ? 'you' : esc(startP ? A.firstName(startP) : 'the starting person')) + ' as № 1: a person’s father has twice their number, and their mother twice their number plus one.</p>' : '') + (edit ? '<section class="p-acts pe-bar" aria-label="Editing this page"><p class="pe-lede" id="pe-lede">Opening the page for editing…</p><a class="btn" href="#p-' + esc(p.id) + '" id="pe-done">Done</a><p class="sr" id="pe-live" aria-live="polite"></p></section>' : '<div class="p-acts">' + (ownPage ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Edit my profile</a>' : canSuggest ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Suggest a change to this page</a>' : canAdmin ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit">Edit this page</a>' : '') + (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '<button type="button" class="btn" id="p-start">Start the tree from here</button>') +
     (st.api && (!research || research.open) ? '<a class="btn quiet" href="#suggest-' + esc(p.id) + '">' + (canSuggest ? 'Other suggestions' : 'Suggest a change') + '</a>' : '') + '</div>') +
     /* the member's own page: what relatives suggested, waiting for their answer (approvals.ts) */
     (ownPage && !edit ? '<p class="pe-prompt" id="pe-prompt" role="status" hidden></p>' : '') +
     (st.api ? v.researchLine(research) : '') + '</div></header>' +
     '<div class="p-main" id="p-main">' +
     /* About, in the person's (or the family's) own words, above the research's summary */
-    (own && own.about ? '<section class="p-own" id="ps-about"><h2 class="h3">' + esc(aboutHeading(own.about, A.firstName(p), ownPage)) + '</h2>' + own.about.text.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/\n/g, '<br>') + '</p>').join('') + '</section>' : '') +
-    (p.summary ? '<p class="p-summary">' + esc(p.summary) + '</p>' : '') +
-    (p.bio ? '<div class="prose">' + p.bio.map((x) => '<p>' + x + '</p>').join('') + '</div>' : '<p class="note">No narrative has been written for this person yet.</p>') +
+    (own && own.about ? '<section class="p-own" id="ps-about" data-fact="about"><h2 class="h3">' + esc(aboutHeading(own.about, A.firstName(p), ownPage)) + '</h2>' + own.about.text.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/\n/g, '<br>') + '</p>').join('') + '</section>' : '') +
+    (p.summary ? '<p class="p-summary" data-fact="summary">' + esc(p.summary) + '</p>' : '') +
+    (p.bio ? '<div class="prose" data-fact="bio">' + p.bio.map((x, i) => '<p data-para="' + i + '">' + x + '</p>').join('') + '</div>' : '<p class="note" data-fact="bio-none">No narrative has been written for this person yet.</p>') +
     /* the stories this person is in (stories.ts), right under their own: both modes */
     (typeof v.storiesOf === 'function' ? v.storiesOf(p.id) : '') +
     (facts(p) ? '<section id="ps-record"><h2 class="h3">The record</h2>' + facts(p, fieldCites) + '</section>' : '') +
-    (p.wall ? '<div class="wallbox"><b>Where the paper runs out</b><span>' + p.wall + '</span></div>' : '') +
+    (p.wall ? '<div class="wallbox" data-fact="wall"><b>Where the paper runs out</b><span>' + p.wall + '</span></div>' : '') +
     (wall && v.wallBlock ? v.wallBlock(wall, actions) : actions.length && v.actionsBlock ? v.actionsBlock(actions) : '') +
     (service.length && v.serviceBlock ? v.serviceBlock(service, cites) : '') +
     (withLinks ? '<section class="life" id="p-life"><h2 class="h3">A life over time</h2><div class="life-years"></div></section>' : (timeline ? '<section>' + timeline + '</section>' : '') + journeys) +
@@ -490,7 +513,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     (pictures ? '<div id="person-pictures"></div>' : '') +
     (visit.length && v.visitBlock ? v.visitBlock(visit) : '') +
     (cited.length || st.api ? '<section id="ps-sources"' + (cited.length ? '' : ' hidden') + '><h2 class="h3">Sources (<span id="ps-src-n">' + cited.length + '</span>)</h2><ol class="srclist" id="ps-srclist">' + cited.map((s) => srcItem(s)).join('') + '</ol></section>' : '') +
-    (p.changes ? '<p class="changes"><b>Research note.</b> ' + esc(p.changes) + '</p>' : '') + '</div>' +
+    (p.changes ? '<p class="changes" data-fact="changes"><b>Research note.</b> ' + esc(p.changes) + '</p>' : '') + '</div>' +
     '<aside class="p-rail"><section class="fam"' + (withLinks ? ' id="p-fam"' : '') + '><h2 class="h3">Family</h2>' + fam('Parents', parents, ghostPar, 'parent') + fam('Possible parents, not proven', leads, undefined, 'parent') + more('parents') + (stepParents.length ? '<p class="fam-label">Step-parents and a parent’s other marriages</p>' + stepParents.map((sp) => chip(sp.q, sp.sub)).join('') : '') + fam((p.spouses || []).length > 1 ? 'Spouses' : 'Spouse', (p.spouses || []).map((s) => P(s.id)).filter(known), undefined, 'partner') + fam('Children', kids, undefined, 'child') + more('children') + fam('Stepchildren', stepKids) + fam('Brothers and sisters', sibs) + fam('Half-brothers and half-sisters', halfSibs) + fam('Step-brothers and step-sisters', stepSibs) + '</section>' +
     (line.length > 2 ? '<section><h2 class="h3">Line of descent</h2><div class="lineage">' + line.map((q, i) => '<a href="#p-' + esc(q.id) + '" class="' + sideClass(q) + (i === 0 ? ' me' : '') + '"><span>' + esc(q.name) + '<small>' + esc(u.when(q) || u.relOf(q)) + '</small></span></a>').join('') + '</div></section>' : '') +
     '</aside></article></div>');
@@ -499,6 +522,8 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const ahnBtn = u.$('p-ahn'), ahnNote = u.$('p-ahn-note');
   if (ahnBtn && ahnNote) ahnBtn.addEventListener('click', () => { ahnNote.hidden = !ahnNote.hidden; ahnBtn.setAttribute('aria-expanded', String(!ahnNote.hidden)); });
   const from = u.$('p-start'); if (from) from.addEventListener('click', () => { A.setStart(p.id); nav.go('tree'); });
+  /* into editing and back: the reader stays where they are on the page */
+  const into = u.$('p-edit'); if (into) into.addEventListener('click', () => { keepScroll(p.id); });
   const picBox = u.$('person-pictures'); if (picBox && typeof drawPictures === 'function') drawPictures.call(v, p.id, picBox);
   if (withLinks) {
     v.life(u.el('p-life'), { person: p, cites, seq: shown, fallback: timeline + journeys });
@@ -514,7 +539,10 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
 type ProfileEditModule = typeof import('./profile-edit.ts');
 let profileEditLib: ProfileEditModule | null = null;
 function editMode(personId: string, shown: number): void {
-  const go = (m: ProfileEditModule): void => { const box = u.$('p-main'); if (A.current(shown) && box) m.mountProfileEdit({ personId, main: box, lede: u.$('pe-lede'), seq: shown }); };
+  const go = (m: ProfileEditModule): void => {
+    const box = u.main.querySelector<HTMLElement>('article.person');
+    if (A.current(shown) && box) m.mountProfileEdit({ personId, root: box, lede: u.$('pe-lede'), seq: shown, redraw: () => redrawPerson(personId, shown), leave: (to) => { keepScroll(personId); nav.go(to); } });
+  };
   if (profileEditLib) { go(profileEditLib); return; }
   import('./profile-edit.ts').then((m) => { profileEditLib = m; go(m); }, () => {
     reloadIfUpdated();

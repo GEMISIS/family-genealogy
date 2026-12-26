@@ -1,7 +1,7 @@
 /* npx tsx --test web/src/profile-core.test.ts   ("Edit profile" without the page: web/src/profile-core.ts) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { approvalWords, changeRows, confirmer, lineWords, namesAnd, outcomeOf, promptWords, reasonProblem, sentWords, waitingFor, aboutChange, aboutHeading, bornChange, changeWaits, changeWords, countWords, headerChange, lineChanged, lineWas, opNoun, outcomeWords, ownOf, pictureUrl, resultWords, sectionOf, sentWhen, sourceOf, sourceSaid, splitFields, statementOnly, waitingWords } from './profile-core.ts';
+import { entryKey, itemKey, approvalWords, changeRows, confirmer, lineWords, namesAnd, outcomeOf, promptWords, reasonProblem, sentWords, waitingFor, aboutChange, aboutHeading, bornChange, changeWaits, changeWords, countWords, headerChange, lineChanged, lineWas, opNoun, outcomeWords, ownOf, pictureUrl, resultWords, sectionOf, sentWhen, sourceOf, sourceSaid, splitFields, statementOnly, waitingWords } from './profile-core.ts';
 import type { ChangeView, LifeItem, ProfileChangeItem, SourceDraft } from './profile-core.ts';
 
 const home: LifeItem = { id: 'self-1', type: 'home', kind: 'residence', title: '', date: '', end: '', fromYear: 1980, toYear: 1990, place: 'Millbrook, Ohio', text: '', organization: '', sources: [], origin: 'self', editable: true };
@@ -181,4 +181,30 @@ test('the reason for turning a change down, and the prompt', () => {
   assert.match(reasonProblem('a <b>'), /Plain text/);
   assert.equal(promptWords(1), 'A suggested change to your page is waiting for you.');
   assert.equal(promptWords(2), '2 suggested changes to your page are waiting for you.');
+});
+
+test('a line of the profile and its entry in "A life over time" share a key', () => {
+  assert.equal(itemKey({ type: 'home', fromYear: 2002, title: '', text: '', place: 'Millbrook, Ohio' }), entryKey({ type: 'self', kind: 'residence', year: 2002, text: '', placeText: 'Millbrook, Ohio' }));
+  assert.equal(itemKey({ type: 'home', fromYear: null, title: '', text: '', place: 'Harwell, Ohio' }), entryKey({ type: 'home', kind: 'residence', year: null, text: '', placeText: 'Harwell, Ohio' }));
+  assert.equal(itemKey({ type: 'work', fromYear: 2009, title: 'Music teacher', text: '', place: '' }), entryKey({ type: 'occupation', kind: 'occupation', year: 2009, text: 'Music teacher', placeText: '', occupation: { title: 'Music teacher' } }));
+  assert.equal(itemKey({ type: 'event', fromYear: 2002, title: 'Graduated', text: '', place: 'Dunmere' }), entryKey({ type: 'milestone', kind: 'education', year: 2002, text: 'Graduated', placeText: 'Dunmere', milestone: { title: 'Graduated' } }));
+  assert.equal(entryKey({ type: 'picture', kind: 'picture', year: 2000, text: '', placeText: '' }), null);
+});
+
+test('the research\'s words for a birth or death in the life view match the timeline line', () => {
+  assert.equal(entryKey({ type: 'fact', kind: 'birth', year: 1915, text: 'Born at Millbrook', placeText: 'Millbrook, Ohio' }), itemKey({ type: 'event', fromYear: 1915, title: 'Born at Millbrook', text: 'Born at Millbrook', place: '' }));
+  assert.equal(entryKey({ type: 'fact', kind: 'birth', year: 1984, text: '', placeText: 'Dunmere' }), null);
+});
+
+test('the new facts: their section, their words, before and after', () => {
+  assert.equal(sectionOf({ op: 'fields', fields: { died: { d: '1955' } }, was: {} }, []), 'died');
+  assert.equal(sectionOf({ op: 'fields', fields: { living: false }, was: {} }, []), 'died');
+  assert.equal(sectionOf({ op: 'fields', fields: { summary: 'x' }, was: {} }, []), 'text');
+  assert.equal(sectionOf({ op: 'paragraph-edit', index: 1, text: 'x', was: 'y' }, []), 'para');
+  assert.equal(changeWords({ op: 'fields', fields: { died: { d: '1955', p: 'Leeds' }, living: false }, was: {} }), 'died 1955, Leeds; has died');
+  assert.equal(changeWords({ op: 'paragraph-remove', index: 0, reason: 'x', was: 'y' }), 'taking away a paragraph');
+  assert.deepEqual(changeRows({ before: { died: { d: '9 Oct 1955' } }, after: { died: { d: '8 Oct 1955' } } }), [{ label: 'Date of death', before: '9 Oct 1955', after: '8 Oct 1955' }]);
+  assert.deepEqual(changeRows({ before: { index: 1, text: 'Old' }, after: { index: 1, text: 'New' } }), [{ label: 'A paragraph of the life story', before: 'Old', after: 'New' }]);
+  assert.deepEqual(changeRows({ before: { status: 'confirmed' }, after: { status: 'probable' } }), [{ label: 'How sure the record is', before: 'Confirmed', after: 'Probable' }]);
+  assert.equal(changeWaits({ onChange: 'subject' }, true, { edit: true, outcome: 'admin' }), true);
 });

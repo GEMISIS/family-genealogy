@@ -18,6 +18,7 @@ import type { JourneyPlace } from './journeys-api.ts';
 import type { Globe, GlobeTarget, GlobeTopology, LonLat } from './globe.ts';
 import type { LightPerson, Media, Person, Source, StoreError } from './types.ts';
 import { iconForEntry, lifeIcon, lineMark } from './life-icons.ts';
+import { entryKey } from './profile-core.ts';
 import type { IconName } from './life-icons.ts';
 
 type GlobeModule = typeof import('./globe.ts');
@@ -604,7 +605,9 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life): void {
     if (kid && !mine) p.tail = (p.tail || '') + line('<a class="lf-kid" href="#p-' + esc(kid.child.id) + '">' + esc(kid.child.name) + '</a>');
     const marks = (kid && kid.line ? lineHtml(kid.line) : '') + (GRADE_NOTE[p.grade] ? '<span class="lf-grade">' + esc(GRADE_NOTE[p.grade]) + '</span>' : '') + (e.origin === 'self' ? '<span class="lf-by">Told by ' + esc(first) + '</span>' : '') + (e.pending ? '<span class="status pending">Waiting for an administrator</span>' : '');
     if (pic) pictures.push(pic);
-    return '<li class="lf lf-' + esc(mine ? 'child' : t) + (kid && kid.line ? ' lf-mine' : '') + (e.pending ? ' waiting' : '') + '"' + (ids.length ? ' data-stops="' + ids.join(' ') + '"' : '') + '>' + (dated ? '<span class="when">' + esc(years(e)) + '</span> ' : '') +
+    /* the key of the line of the profile behind it (profile-core.ts), for the editor's buttons beside it */
+    const lk = entryKey(e);
+    return '<li class="lf lf-' + esc(mine ? 'child' : t) + (kid && kid.line ? ' lf-mine' : '') + (e.pending ? ' waiting' : '') + '"' + (ids.length ? ' data-stops="' + ids.join(' ') + '"' : '') + (lk ? ' data-lk="' + esc(lk) + '"' : '') + '>' + (dated ? '<span class="when">' + esc(years(e)) + '</span> ' : '') +
       '<span class="lf-i">' + lifeIcon(iconOf(e, !!kid)) + '</span><span class="what">' +
       /* the spaces and the colon are for a page read without its styles (the grid drops them) */
       (label ? '<span class="lf-k">' + esc(label) + '<span class="sr">:</span></span> ' : '') +

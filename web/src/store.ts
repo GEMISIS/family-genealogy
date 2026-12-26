@@ -579,7 +579,8 @@ const remote: Store = {
   media: () => once('media', () => call<Listed<Media>>('GET', '/api/media').then((j) => list(j, 'media'))),
 
   /* account */
-  me: () => call<{ user: User }>('GET', '/api/me').then((j) => j.user),
+  /* `approvalsWaiting` (changes waiting for the member's answer) comes beside the user: it is kept on it */
+  me: () => call<{ user: User; approvalsWaiting?: number }>('GET', '/api/me').then((j) => (typeof j.approvalsWaiting === 'number' ? Object.assign(j.user, { approvalsWaiting: j.approvalsWaiting }) : j.user)),
   updateMe: (f) => call<{ user: User }>('PATCH', '/api/me', f).then((j) => j.user),
   login: (email, password) => call<SignInStep>('POST', '/api/auth/login', { email, password }, { auth: true }),
   /* Where the person was headed before they had to sign in: GET /api/auth/next → {next: "/oauth/authorize?…"}

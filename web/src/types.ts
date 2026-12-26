@@ -1086,6 +1086,8 @@ export interface User {
   personId: string | null;
   /** "none" without a link, "pending" until an admin agrees, "confirmed" after. */
   linkStatus: LinkStatus;
+  /** Api mode: how many suggested changes to the member's page (or their account-less child's) wait for their answer. */
+  approvalsWaiting?: number;
   isAdmin: boolean;
   /** "You may research my branch of the family". */
   researchConsent: boolean;

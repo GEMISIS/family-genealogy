@@ -38,6 +38,9 @@ export interface SourceFieldOptions {
   empty?: boolean;
   /** A quiet line under "I know this myself" ("Without a source, this needs to be confirmed by Greta."). */
   selfNote?: string;
+  /** With `empty`: no source may be sent (an administrator's change); the choices start closed, with `hint` beside the line. */
+  optional?: boolean;
+  hint?: string;
   /** The words over it (default "How do you know?"). */
   legend?: string;
 }
@@ -45,12 +48,13 @@ export interface SourceFieldOptions {
 export function sourceField(id: string, o: SourceFieldOptions = {}): string {
   const c: SourceChoice | '' = o.empty ? '' : o.choice || 'self';
   const part = (k: SourceChoice, html: string): string => '<div class="srcf-part" data-for="' + k + '"' + (k === c ? '' : ' hidden') + '>' + html + '</div>';
-  return '<fieldset class="group srcf" id="' + id + '-box" data-choice="' + c + '">' +
+  return '<fieldset class="group srcf" id="' + id + '-box" data-choice="' + c + '"' + (o.optional ? ' data-optional="1"' : '') + '>' +
     '<legend>' + esc(o.legend || 'How do you know?') + '</legend>' +
-    '<div class="srcf-now"><span class="srcf-said" id="' + id + '-said">' + esc(c === '' ? 'Choose one below' : sourceSaid(c === 'self' ? { kind: 'self' } : null)) + '</span>' +
-    '<button type="button" class="btn quiet small" id="' + id + '" aria-expanded="' + (c === '' ? 'true' : 'false') + '" aria-controls="' + id + '-pick" aria-describedby="' + id + '-said ' + id + '-err">' + (c === '' ? 'Hide the choices' : 'Change') + '</button></div>' +
+    '<div class="srcf-now"><span class="srcf-said" id="' + id + '-said">' + esc(c === '' ? (o.optional ? 'No source given' : 'Choose one below') : sourceSaid(c === 'self' ? { kind: 'self' } : null)) + '</span>' +
+    '<button type="button" class="btn quiet small" id="' + id + '" aria-expanded="' + (c === '' && !o.optional ? 'true' : 'false') + '" aria-controls="' + id + '-pick" aria-describedby="' + id + '-said ' + id + '-err">' + (c === '' && !o.optional ? 'Hide the choices' : c === '' ? 'Add a source' : 'Change') + '</button></div>' +
+    (o.hint ? '<p class="hint srcf-hint">' + esc(o.hint) + '</p>' : '') +
     '<p class="field-err" id="' + id + '-err" hidden></p>' +
-    '<div class="srcf-pick" id="' + id + '-pick"' + (c === '' ? '' : ' hidden') + '>' +
+    '<div class="srcf-pick" id="' + id + '-pick"' + (c === '' && !o.optional ? '' : ' hidden') + '>' +
     '<div class="srcf-opts" role="radiogroup" aria-label="How do you know?">' + CHOICES.map((x) =>
       '<label class="srcf-opt"><input type="radio" name="' + id + '-c" value="' + x[0] + '"' + (x[0] === c ? ' checked' : '') + '><span><b>' + esc(x[1]) + '</b><small>' + esc(x[2]) + '</small></span></label>').join('') + '</div>' +
     part('self', (o.selfNote ? '<p class="srcf-self-note">' + esc(o.selfNote) + '</p>' : '') + field({ id: id + '-note', label: 'How you know', optional: true, hint: 'A few words, if you like: “I was there”, “My mother told me”.', attrs: ' maxlength="600" autocomplete="off"' })) +
@@ -99,8 +103,8 @@ export function sourceWire(id: string): SourceControl {
     box.querySelectorAll<HTMLElement>('.srcf-part').forEach((p) => { p.hidden = (p.dataset.for || '').split(' ').indexOf(c) < 0; });
     tell();
   }
-  function tell(): void { if (!choice()) { said.textContent = 'Choose one below'; return; } const r = sourceOf(draft()).ref; said.textContent = r ? sourceSaid(r, titles) : CHOICES.filter((x) => x[0] === choice()).map((x) => x[1] + ': fill it in below')[0] || ''; }
-  function setOpen(on: boolean): void { pick.hidden = !on; btn.setAttribute('aria-expanded', String(on)); btn.textContent = on ? 'Hide the choices' : 'Change'; }
+  function tell(): void { if (!choice()) { said.textContent = box.dataset.optional ? 'No source given' : 'Choose one below'; return; } const r = sourceOf(draft()).ref; said.textContent = r ? sourceSaid(r, titles) : CHOICES.filter((x) => x[0] === choice()).map((x) => x[1] + ': fill it in below')[0] || ''; }
+  function setOpen(on: boolean): void { pick.hidden = !on; btn.setAttribute('aria-expanded', String(on)); btn.textContent = on ? 'Hide the choices' : choice() ? 'Change' : box.dataset.optional ? 'Add a source' : 'Change'; }
   function drawChosen(): void {
     chosenBox.hidden = n === null;
     chosenBox.innerHTML = n === null ? '' : '<span><b>Source ' + esc(n) + '</b> ' + esc(titles[n] || '') + '</span><button type="button" class="btn quiet small" id="' + id + '-other">Choose another</button>';
@@ -127,7 +131,7 @@ export function sourceWire(id: string): SourceControl {
   return {
     read: () => (choice() ? sourceOf(draft()).ref : null),
     check: (errs) => {
-      if (!choice()) { errs.push({ id, msg: 'Say how you know: choose one of the four below.' }); setOpen(true); return []; }
+      if (!choice()) { if (box.dataset.optional) return []; errs.push({ id, msg: 'Say how you know: choose one of the four below.' }); setOpen(true); return []; }
       const d = draft(), r = sourceOf(d);
       r.problems.forEach((p) => { errs.push({ id: p.part === 'note' && d.choice === 'existing' ? id + '-enote' : partId[p.part], msg: p.msg }); });
       if (r.problems.length) setOpen(true);

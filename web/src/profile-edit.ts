@@ -1,21 +1,22 @@
-/* "Edit my profile" (api mode, the member's own page): `/people/<slug>/edit`. Loaded on demand by views.ts, as
-   tree3d.ts is, and drawn into the profile's main column (`#p-main`); the header and the family rail stay.
+/* Editing a profile in place (api mode): `/people/<slug>/edit`. Loaded on demand by views.ts, as tree3d.ts is.
 
-   The page is in sections, each edited in place, one at a time: its content is replaced by its form, in one
-   column, with Save and Cancel; the other sections' buttons wait until it is closed. Focus goes to the section's
-   heading when it opens and back to the button that opened it when it closes; "Saved" is said politely.
+   The page stays as it is: the header, the record, "A life over time", the pictures, everything where it was. Each
+   fact the reader may change gets a small, quiet pencil beside it ("Edit date of birth"); lists get "Add a home",
+   "Add an event", "Add work" at their end; a fact that is empty and may be filled shows a quiet "Add a date of
+   birth" in its place. Choosing one opens its form just under it (the shared date, place and source controls),
+   with Save and Cancel; one at a time; focus goes into the form and back to the pencil. A save redraws the page where
+   it stands, with "Saved" (or "Sent…" and the waiting chip) beside the fact. A slim bar under the name says whose
+   page this is and who decides (the person's own page, a suggestion to someone else's, an administrator), with
+   "Done", which goes back to the page as readers see it, at the same place.
 
-     Name and picture   display name, surname at birth, sex, the profile picture among the person's pictures
-     Other names        married name, nickname, another spelling… (add one; take away one added on the site)
-     In your own words  a short text (1,200 characters, plain), shown on the page above the research summary
-     Born               the date (no "How sure" on one's own birthday) and the place (with its country and region)
-     Homes, Life events, Work   lines added on the site are changed or taken away; the research's lines are
-                        greyed, with "Tell us this is wrong" (Suggest a change, about this person)
+   Who may do what is the server's (`GET /api/people/{id}/profile`): `editable` on each fact, `can` for the page.
+   The facts are a registry (FACTS below): a key, where its pencil stands on the page, its form, the change it
+   sends. Facts the server cannot change yet (died, buried, living, the research's summary and timeline lines) are
+   in it with no form: they get a pencil when the server says they are editable and a form is added for them.
 
-   Every save is one change of `POST /api/people/{id}/profile/changes` (profile-api.ts). Applied at once (200), the
-   section is drawn again from the page the answer carries, with "Saved". Waiting for an administrator (202: a
-   member whose link is only self-confirmed), the page is read again and a quiet chip under the value says so,
-   with "Take it back". `409 changed_since`: the section is drawn again with what is saved now, and says so. */
+   Every save is one change of `POST /api/people/{id}/profile/changes` (profile-api.ts), or one per field where a
+   form holds several, so that one that waits never holds up one that applies at once. `409 changed_since`: the
+   page is drawn again with what is saved now, and says so at the fact. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
 import { nav } from './nav.ts';
@@ -24,8 +25,8 @@ import { dateField, dateSureLock, dateValueCheck, dateWire } from './datefield.t
 import { placeField, placeWire } from './placefield.ts';
 import { sourceField, sourceWire } from './sourcefield.ts';
 import { profileApi } from './profile-api.ts';
-import { EVENT_KINDS, NAME_KINDS, NAME_KIND_WORDS, aboutChange, approvalWords, confirmer, sentWords, bornChange, changeWaits, countWords, eventWord, headerChange, isEventKind, isStoryLine, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sexWord, splitFields, statementOnly, targetOf, waitingWords } from './profile-core.ts';
-import type { ChangeView, LifeItem, LifeItemIn, ProfileChange, ProfileEdit, ProfileOp, SectionKey, Sex, SourceRef } from './profile-core.ts';
+import { EVENT_KINDS, GRADES, NAME_KINDS, NAME_KIND_WORDS, TEXT_FIELDS, TEXT_MAX, TEXT_WORDS, aboutChange, approvalWords, bornChange, changeWaits, confirmer, countWords, eventWord, headerChange, isEventKind, isStoryLine, itemKey, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sentWords, splitFields, targetOf, waitingWords } from './profile-core.ts';
+import type { ChangeView, FactView, LifeItem, LifeItemIn, ProfileChange, ProfileEdit, ProfileOp, SectionKey, Sex, SourceRef, TextField } from './profile-core.ts';
 import type { PlaceControl } from './placefield.ts';
 import type { SourceControl } from './sourcefield.ts';
 import type { FormError } from './ui.ts';
@@ -39,67 +40,106 @@ const TOWN_ONLY = 'Give the town or village, not a street address. Street addres
 
 export interface EditOptions {
   personId: string;
-  /** the profile's main column: the sections are drawn into it */
-  main: HTMLElement;
-  /** the line under the name that says what will happen to a change */
+  /** the profile (`article.person`), as readers see it */
+  root: HTMLElement;
+  /** the bar's line that says what will happen to a change */
   lede: HTMLElement | null;
   /** the page being drawn (A.current) */
   seq: number;
+  /** reads the record again and draws the page again where it stands (this module is mounted again on it) */
+  redraw(): Promise<void>;
+  /** leaves editing for a route, keeping the place on the page */
+  leave(route: string): void;
 }
 
-const TITLES: Record<SectionKey, string> = { header: 'Name and picture', names: 'Other names', about: 'In your own words', born: 'Born', homes: 'Homes', events: 'Life events', work: 'Work' };
-const ADD: Partial<Record<SectionKey, string>> = { names: 'Add a name', homes: 'Add a home', events: 'Add an event', work: 'Add work' };
-const ORDER: SectionKey[] = ['header', 'names', 'about', 'born', 'homes', 'events', 'work'];
-const LIFE_TYPE: Partial<Record<SectionKey, LifeItem['type']>> = { homes: 'home', events: 'event', work: 'work' };
+/** The form a fact opens: one of the forms below (null: the server has no change for it yet). */
+interface FactDef {
+  key: string;
+  /** what its pencil says after "Edit" ("date of birth"), and its empty placeholder after "Add" */
+  label: string;
+  empty?: string;
+  form: SectionKey | null;
+  /** the caller may change it (the server's `editable`, and the page's rules) */
+  editable(P: ProfileEdit, who: Who): boolean;
+  /** it has a value now (else its placeholder stands in for it) */
+  has(P: ProfileEdit): boolean;
+}
+interface Who { own: boolean; admin: boolean }
 
-/** What is open: a section's form; for a list, a line (by id), a new line ('new'), or a line being taken away. */
-interface Open { key: SectionKey; item: string | null; remove: boolean; back: string }
+/* The facts of the page, in the order they are drawn. Each has a key, its words, its form and whether the caller may
+   change it: the server's own word (`facts`: editable, hidden) where it gives one, else the fields of older answers.
+   Where its pencil goes is `anchorOf` below (by the key: the view marks each fact with `data-fact`). */
+const factOf = (P: ProfileEdit, key: string): FactView | undefined => (P.facts ? P.facts.find((f) => f.key === key) : undefined);
+const may = (P: ProfileEdit, key: string, fallback: boolean): boolean => { const f = factOf(P, key); return f ? f.editable && !f.hidden : fallback; };
+const isLiving = (P: ProfileEdit): boolean => (P.living ? P.living.value === true : !!P.person.living);
+const textOf = (P: ProfileEdit, k: TextField): string | null => { const t = P.texts && P.texts[k]; return t && typeof t.value === 'string' && t.value ? t.value : null; };
+const FACTS: readonly FactDef[] = [
+  { key: 'header', label: 'name, sex and picture', form: 'header', editable: (P) => may(P, 'field:name', P.header.name.editable), has: () => true },
+  { key: 'names', label: 'other names', empty: 'another name', form: 'names', editable: (P) => (P.lists ? P.lists.names.canAdd || P.header.names.some((n) => n.editable) : P.can.edit && P.header.name.editable), has: (P) => P.header.names.length > 0 },
+  { key: 'born', label: 'date and place of birth', empty: 'a date and place of birth', form: 'born', editable: (P) => may(P, 'field:born', P.born.editable && !P.born.hidden), has: (P) => !!(P.born.value && (P.born.value.d || P.born.value.p)) },
+  /* died: for someone marked living, setting it is a death report (never on one's own page) */
+  { key: 'died', label: 'date and place of death', empty: 'a date and place of death', form: 'died', editable: (P, w) => may(P, 'field:died', P.died.editable) && !(w.own && isLiving(P)), has: (P) => !!(P.died.value && (P.died.value.d || P.died.value.p)) },
+  { key: 'buried', label: 'burial', empty: 'where they are buried', form: 'buried', editable: (P) => may(P, 'field:buried', P.buried.editable) && !isLiving(P), has: (P) => !!(P.buried.value && (P.buried.value.p || P.buried.value.u)) },
+  /* About is only ever the person's own words: an administrator may only empty it, with a reason */
+  { key: 'about', label: 'your own words', empty: 'a few lines in your own words', form: 'about', editable: (P, w) => (w.own || (w.admin && !!P.about.value)) && may(P, 'field:about', P.about.editable && !P.about.hidden), has: (P) => !!P.about.value },
+  { key: 'text:summary', label: 'summary', empty: 'a summary', form: 'text', editable: (P) => may(P, 'field:summary', false), has: (P) => !!textOf(P, 'summary') },
+  { key: 'text:evidence', label: 'evidence', empty: 'the evidence', form: 'text', editable: (P) => may(P, 'field:evidence', false), has: (P) => !!textOf(P, 'evidence') },
+  { key: 'text:wall', label: 'where the paper runs out', empty: 'where the paper runs out', form: 'text', editable: (P) => may(P, 'field:wall', false), has: (P) => !!textOf(P, 'wall') },
+  { key: 'text:changes', label: 'research note', empty: 'a research note', form: 'text', editable: (P) => may(P, 'field:changes', false), has: (P) => !!textOf(P, 'changes') },
+  /* an administrator's judgement: the grade, and the branch */
+  { key: 'status', label: 'how sure the record is', form: 'status', editable: (P, w) => w.admin && may(P, 'field:status', false), has: () => true },
+  { key: 'group', label: 'branch', form: 'group', editable: (P, w) => w.admin && may(P, 'field:group', false), has: () => true },
+];
+const ADDS: readonly (readonly [SectionKey, string])[] = [['homes', 'Add a home'], ['events', 'Add an event'], ['work', 'Add work']];
+const TITLES: Record<SectionKey, string> = { header: 'Name, sex and picture', names: 'Other names', about: 'In your own words', born: 'Date and place of birth', homes: 'A home', events: 'A life event', work: 'Work', died: 'Date and place of death', buried: 'Burial', text: 'Text', para: 'A paragraph of the life story', status: 'How sure the record is', group: 'Branch' };
+const PEN = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>';
 
-/* the index (names, portraits) is read again once the reader leaves edit mode after a change */
+/** What is open: a fact's form (key), for a line its id or 'new', or a line or name being taken away. */
+interface Open { key: SectionKey; item: string | null; remove: boolean; back: string; at: string }
+
+/* the index (names, portraits) is read again once the reader leaves editing after a change */
 let indexStale = false;
 nav.onChange(() => { if (!indexStale || /^edit-/.test(nav.route())) return; indexStale = false; store.invalidate(); A.reloadIndex(); });
+/* across a redraw after a save: the page as the editor read it, and what to say and where to put the focus */
+interface Here { saidAt(at: string, words: string): void; anchorOf(key: string): HTMLElement | null }
+let keep: { id: string; P: ProfileEdit; after: ((here: Here) => void) | null } | null = null;
 
 export function mountProfileEdit(o: EditOptions): void {
-  const id = o.personId, main = o.main;
+  const id = o.personId, root = o.root;
   let P: ProfileEdit | null = null, open: Open | null = null, snapshot = '';
   let places: PlaceControl | null = null, srcCtl: SourceControl | null = null;
 
-  const alive = (): boolean => A.current(o.seq) && main.isConnected;
+  const alive = (): boolean => A.current(o.seq) && root.isConnected;
   const first = (): string => (P ? A.firstName({ name: P.header.name.value || P.person.name }) : '');
   /* the member's own page, or someone else's (where each change is a suggestion the person, a parent or an administrator agrees to) */
   const own = (): boolean => !!P && P.mine;
+  /* an administrator on someone else's page: changes apply at once, the portrait may be chosen, About stays the person's own */
+  const admin = (): boolean => !!P && !P.mine && !!st.user && st.user.isAdmin;
+  const who = (): Who => ({ own: own(), admin: admin() });
   /* on one's own page, and for a parent on their account-less child's, new information applies at once and a change to
-     what is there waits (rule 1): the "administrator checks" lines are for those; elsewhere the top line says who agrees */
-  const rule1 = (): boolean => !!P && (P.mine || P.can.outcome === 'at-once');
+     what is there waits (rule 1): the "administrator checks" lines are for those; elsewhere the bar says who agrees */
+  const rule1 = (): boolean => !!P && (P.mine || (P.can.outcome === 'at-once' && !admin()));
   const yourPage = (): string => (own() ? 'your page' : 'the page');
-  const src = (): string => (own() ? sourceField('pe-src') : sourceField('pe-src', { empty: true, selfNote: 'Without a source, this needs to be confirmed by ' + (P ? confirmer(P.can) : 'an administrator') + '.' }));
+  const src = (): string => (own() ? sourceField('pe-src') : admin() ? sourceField('pe-src', { empty: true, optional: true, hint: 'Optional for an administrator. A source makes the fact stronger: its number shows beside it.' }) : sourceField('pe-src', { empty: true, selfNote: 'Without a source, this needs to be confirmed by ' + (P ? confirmer(P.can) : 'an administrator') + '.' }));
 
-  /* ---------- the frame ---------- */
-  u.whileLoading(main, 'Opening the page for editing…', profileApi.get(id), { shape: 'cards', count: 4 }).then((p) => {
-    if (!alive()) return;
-    P = p;
-    if (!p.can.edit) { refuseHere(); return; }
-    frame();
-  }, (e: StoreError) => {
-    if (!alive()) return;
-    if (e.code === 'identity_required' || e.code === 'unlinked') { nav.go('setup'); return; }
-    main.innerHTML = '<div class="pe-problem"><p>The page could not be opened for editing. ' + esc(e.message || '') + '</p><p><a class="btn quiet" href="#p-' + esc(id) + '">Back to your page</a></p></div>';
-  });
+  function refuseHere(): void { if (o.lede) o.lede.textContent = P ? approvalWords(P.can, first()) : 'Only the person themselves or an administrator can change this page.'; }
 
-  function refuseHere(): void {
-    if (o.lede) o.lede.textContent = '';
-    main.innerHTML = '<div class="pe-problem"><p>' + esc(P ? approvalWords(P.can, first()) : 'Only the person themselves or an administrator can change this page.') + '</p><p><a class="btn quiet" href="#p-' + esc(id) + '">Back to the page</a></p></div>';
-  }
-
-  function frame(): void {
+  function start(): void {
     if (!P) return;
-    if (o.lede) o.lede.textContent = own() ? outcomeWords(P.can) : approvalWords(P.can, first());
-    main.innerHTML = '<p class="sr" id="pe-live" aria-live="polite"></p>' +
-      ORDER.map((k) => '<section class="pe-sec" id="pe-s-' + k + '" aria-labelledby="pe-h-' + k + '"></section>').join('') +
-      '<section class="pe-sec pe-srcs" id="pe-s-sources" aria-labelledby="pe-h-sources"></section>';
-    ORDER.forEach(draw);
-    drawSources();
-    main.addEventListener('click', onClick);
+    if (o.lede) o.lede.textContent = own() ? outcomeWords(P.can) : admin() ? 'You are an administrator: changes show straight away and are kept in the change log.' : approvalWords(P.can, first());
+    root.classList.add('pe-on');
+    decorate();
+    root.addEventListener('click', onClick);
+    const done = u.$('pe-done');
+    if (done) done.addEventListener('click', (e) => { e.preventDefault(); leave('p-' + id); });
+    /* "A life over time" arrives after the page: its lines get their buttons when it does (and when it is drawn again) */
+    const life = u.$('p-life');
+    if (life) {
+      const later = u.debounce(() => { if (alive()) decorateLife(); }, 60);
+      const watch = new MutationObserver(() => { if (!root.isConnected) { watch.disconnect(); return; } if (!life.querySelector('[data-pe-done]')) later(); });
+      watch.observe(life, { childList: true, subtree: true });
+      decorateLife();
+    }
     keyboardRoom();
   }
 
@@ -108,131 +148,200 @@ export function mountProfileEdit(o: EditOptions): void {
     const vv = window.visualViewport;
     if (!vv) return;
     const fit = (): void => {
-      if (!main.isConnected) { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); return; }
-      const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-      main.style.setProperty('--pe-kb', Math.round(kb) + 'px');
+      if (!root.isConnected) { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); return; }
+      root.style.setProperty('--pe-kb', Math.round(Math.max(0, window.innerHeight - vv.height - vv.offsetTop)) + 'px');
     };
     vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); fit();
   }
 
-  /* ---------- drawing a section ---------- */
-  function sec(k: SectionKey): HTMLElement { return u.el('pe-s-' + k); }
-  function head(k: SectionKey): string {
-    if (!P) return '';
-    const fixedBtn = k === 'header' || k === 'about' || k === 'born';
-    const locked = fixedBtn && fieldHidden(k);
-    const btn = locked || (open && open.key === k) ? '' : fixedBtn ? '<button type="button" class="btn quiet small pe-edit" id="pe-e-' + k + '" data-edit="' + k + '"><span aria-hidden="true">Edit</span><span class="sr">Edit ' + esc(TITLES[k].toLowerCase()) + '</span></button>' : '';
-    const title = k === 'about' ? (own() ? 'In your own words' : 'In ' + first() + '’s own words') : TITLES[k];
-    return '<div class="pe-sec-h"><h2 class="h3" id="pe-h-' + k + '" tabindex="-1">' + esc(title) + '</h2>' + btn + '</div>' + (fixedBtn && !locked && rule1() && sectionWaits(k) ? checked() : '') + '<p class="pe-saved" id="pe-ok-' + k + '" hidden></p>';
+  /* ---------- the pencils, beside the facts ---------- */
+  const pen = (key: string, label: string): string => '<button type="button" class="pe-pen" id="pe-pen-' + esc(key) + '" data-fact-edit="' + esc(key) + '" aria-label="Edit ' + esc(label) + '" title="Edit ' + esc(label) + '">' + PEN + '</button>';
+  const placeholder = (key: string, words: string): string => '<button type="button" class="pe-ph" id="pe-pen-' + esc(key) + '" data-fact-edit="' + esc(key) + '"><span aria-hidden="true">+</span> Add ' + esc(words) + '</button>';
+  const checked = (): string => '<span class="pe-checked">Changes are checked by an administrator</span>';
+  const q = <T extends HTMLElement = HTMLElement>(sel: string): T | null => root.querySelector<T>(sel);
+
+  /** Where a fact's pencil, form, chip and "Saved" go: the element after which they are put. */
+  function anchorOf(key: string): HTMLElement | null {
+    if (key === 'header') return q('.pe-namerow') || q('[data-fact="header"]');
+    if (key === 'names') return q('[data-fact="names"]') || q('[data-ph="names"]');
+    if (key === 'born') { const dt = q('dt[data-fact="born"]'); return dt ? dt.closest<HTMLElement>('dl') : q('[data-ph="born"]'); }
+    if (key === 'about') return q('[data-fact="about"]');
+    if (key === 'died' || key === 'buried') { const dt = q('dt[data-fact="' + key + '"]'); return dt ? dt.closest<HTMLElement>('dl') : q('[data-ph="' + key + '"]'); }
+    if (key === 'text:evidence') { const dt = q('dt[data-fact="evidence"]'); return dt ? dt.closest<HTMLElement>('dl') : q('[data-ph="text:evidence"]'); }
+    if (key.indexOf('text:') === 0) return q('[data-fact="' + key.slice(5) + '"]') || q('[data-ph="' + key + '"]');
+    if (key === 'status' || key === 'group') return q('[data-fact="tags"]');
+    if (key === 'para:new') return q('.pe-para-add');
+    if (key.indexOf('para:') === 0) return q('[data-para="' + key.slice(5) + '"]');
+    if (key.indexOf('life:') === 0) return q('[data-pe-line="' + cssq(key.slice(5)) + '"]');
+    if (key.indexOf('add:') === 0) return q('.pe-adds');
+    return q('[data-fact="' + key + '"]');
   }
-  const checked = (): string => '<p class="pe-checked">An administrator checks changes to this.</p>';
-  /** a fixed section whose change (of a value it has now) waits for an administrator */
-  function sectionWaits(k: SectionKey): boolean {
+  /** What is outlined while its form is open: the fact itself (for born, its row of the record). */
+  function markOf(key: string): HTMLElement | null {
+    if (key === 'born') return q('dd[data-fact-v="born"]') || q('[data-ph="born"]');
+    if (key === 'header') return q('[data-fact="header"]');
+    if (key === 'died' || key === 'buried' || key === 'text:evidence') return q('dd[data-fact-v="' + key.replace('text:', '') + '"]') || q('[data-ph="' + key + '"]');
+    if (key === 'status') return q('[data-fact="tags"] .pill');
+    if (key === 'group') return q('[data-fact="group"]');
+    if (key.indexOf('text:') === 0 || key.indexOf('para:') === 0) return anchorOf(key);
+    return null;
+  }
+  const cssq = (s: string): string => s.replace(/["\\]/g, '\\$&');
+
+  function decorate(): void {
+    if (!P) return;
+    const w = who(), P0 = P;
+    for (const f of FACTS) {
+      if (!f.form || !f.editable(P0, w)) continue;
+      const has = f.has(P0);
+      if (f.key === 'header') {
+        const h1 = q<HTMLElement>('[data-fact="header"]');
+        if (!h1 || h1.closest('.pe-namerow')) continue;
+        const row = document.createElement('div'); row.className = 'pe-namerow';
+        h1.replaceWith(row); row.appendChild(h1);
+        row.insertAdjacentHTML('beforeend', pen('header', f.label) + (rule1() && headerWaits() ? checked() : ''));
+      } else if (f.key === 'names' || (f.key === 'born' && !has)) {
+        const at = q('[data-fact="names"]');
+        if (f.key === 'names' && at && has) at.insertAdjacentHTML('beforeend', ' ' + pen('names', f.label));
+        else {
+          const after = q('[data-fact="dates"]');
+          if (after) (f.key === 'names' && q('[data-ph="born"]') ? q('[data-ph="born"]') as HTMLElement : after).insertAdjacentHTML('afterend', '<p class="pe-ph-row" data-ph="' + f.key + '">' + placeholder(f.key, f.empty || f.label) + '</p>');
+        }
+      } else if (f.key === 'born') {
+        const dd = q('dd[data-fact-v="born"]');
+        if (dd) dd.insertAdjacentHTML('beforeend', ' ' + pen('born', f.label) + (rule1() && bornWaits() ? ' ' + checked() : ''));
+      } else if (f.key === 'died' || f.key === 'buried' || f.key === 'text:evidence') {
+        const k = f.key.replace('text:', '');
+        const dd = q('dd[data-fact-v="' + k + '"]');
+        const living = isLiving(P0);
+        if (dd) dd.insertAdjacentHTML('beforeend', ' ' + pen(f.key, f.label));
+        else if (f.key === 'died' || f.key === 'buried' || w.admin) {
+          /* someone living: "has died" is a report (not on their own page); a burial only for someone who has died */
+          const words = f.key === 'died' && living ? 'that ' + first() + ' has died' : f.empty || f.label;
+          if (f.key === 'died' && living && w.own) continue;
+          const after = q('[data-ph="died"]') || q('[data-ph="born"]') || q('[data-fact="dates"]');
+          if (after) after.insertAdjacentHTML('afterend', '<p class="pe-ph-row" data-ph="' + f.key + '">' + (f.key === 'died' && living ? placeholder(f.key, words).replace('</span> Add ', '</span> Report ') : placeholder(f.key, words)) + '</p>');
+        }
+      } else if (f.key.indexOf('text:') === 0) {
+        const el = q('[data-fact="' + f.key.slice(5) + '"]');
+        if (el) el.insertAdjacentHTML('beforeend', ' ' + pen(f.key, f.label));
+        else if (w.admin) {
+          /* an empty research text: only an administrator is offered it, quietly, where it would stand */
+          const at = f.key === 'text:summary' ? q('[data-fact="about"]') || null : q('#ps-sources');
+          const html = '<p class="pe-ph-row" data-ph="' + f.key + '">' + placeholder(f.key, f.empty || f.label) + '</p>';
+          if (f.key === 'text:summary') { if (at) at.insertAdjacentHTML('afterend', html); else { const m = q('#p-main'); if (m) m.insertAdjacentHTML('afterbegin', html); } }
+          else if (at) at.insertAdjacentHTML('beforebegin', html);
+        }
+      } else if (f.key === 'status' || f.key === 'group') {
+        const tags = q('[data-fact="tags"]');
+        if (!tags) continue;
+        const at = f.key === 'status' ? tags.querySelector('.pill') : q('[data-fact="group"]');
+        if (at) at.insertAdjacentHTML('afterend', pen(f.key, f.label));
+        else tags.insertAdjacentHTML('beforeend', placeholder(f.key, f.label === 'branch' ? 'a branch' : f.label));
+      } else if (f.key === 'about') {
+        const sec = q('[data-fact="about"]');
+        if (sec) sec.insertAdjacentHTML('afterbegin', '<span class="pe-pen-at">' + pen('about', f.label) + '</span>');
+        else {
+          const main = q('#p-main');
+          if (main) main.insertAdjacentHTML('afterbegin', '<section class="p-own pe-ph-sec" data-fact="about">' + placeholder('about', f.empty || f.label) + '</section>');
+        }
+      }
+    }
+    decorateParagraphs();
+    chips();
+  }
+  /* the narrative's paragraphs: a pencil and "Take away" at each, "Add a paragraph" after them */
+  function decorateParagraphs(): void {
+    if (!P || !P.paragraphs) return;
+    const paras = P.paragraphs;
+    root.querySelectorAll<HTMLElement>('[data-para]').forEach((el) => {
+      const pv = paras.find((x) => String(x.index) === el.dataset.para);
+      if (!pv || !pv.editable || el.querySelector('.pe-pen')) return;
+      el.insertAdjacentHTML('beforeend', ' <span class="pe-line-b"><button type="button" class="pe-pen" id="pe-pen-para-' + pv.index + '" data-para-edit="' + pv.index + '" aria-label="Edit paragraph ' + (pv.index + 1) + ' of the life story" title="Edit">' + PEN + '</button>' +
+        (pv.removable ? '<button type="button" class="pe-drop" id="pe-drop-para-' + pv.index + '" data-para-drop="' + pv.index + '">Take away<span class="sr"> paragraph ' + (pv.index + 1) + '</span></button>' : '') + '</span>');
+    });
+    if (P.lists && P.lists.paragraphs.canAdd && !q('.pe-para-add')) {
+      const after = q('[data-fact="bio"]') || q('[data-fact="bio-none"]');
+      if (after) after.insertAdjacentHTML('afterend', '<p class="pe-ph-row pe-para-add">' + placeholder('para:new', 'a paragraph to the life story') + '</p>');
+    }
+  }
+  function headerWaits(): boolean {
     if (!P) return false;
     const h = P.header, can = P.can;
-    if (k === 'header') return changeWaits(h.name, !!h.name.value, can) || changeWaits(h.birthSurname, !!h.birthSurname.value, can) || changeWaits(h.sex, h.sex.value !== 'U', can);
-    if (k === 'born') {
-      const b = P.born.value || {}, parts = P.born.parts;
-      if (parts) return (!!b.d && parts.d === 'admin') || (!!b.p && parts.p === 'admin');
-      return changeWaits(P.born, !!(b.d || b.p), can);
-    }
-    if (k === 'about') return changeWaits(P.about, !!P.about.value, can);
-    return false;
+    return changeWaits(h.name, !!h.name.value, can) || changeWaits(h.birthSurname, !!h.birthSurname.value, can) || changeWaits(h.sex, h.sex.value !== 'U', can);
   }
-  function fieldHidden(k: SectionKey): boolean {
-    if (!P) return true;
-    if (k === 'about') return !!P.about.hidden || !P.about.editable;
-    if (k === 'born') return !!P.born.hidden || !P.born.editable;
-    if (k === 'header') return !P.header.name.editable;
-    return false;
+  function bornWaits(): boolean {
+    if (!P) return false;
+    const b = P.born.value || {}, parts = P.born.parts;
+    if (parts) return (!!b.d && parts.d === 'admin') || (!!b.p && parts.p === 'admin');
+    return changeWaits(P.born, !!(b.d || b.p), P.can);
   }
-  function draw(k: SectionKey): void {
-    if (!P) return;
-    const box = sec(k);
-    const isOpen = !!open && open.key === k;
-    box.classList.toggle('pe-open', isOpen);
-    box.innerHTML = head(k) + '<div class="pe-b" id="pe-b-' + k + '">' + (isOpen ? form(k) : view(k)) + '</div>' + (ADD[k] && !(isOpen && open && open.item === 'new') ? '<p class="pe-add-row"><button type="button" class="btn quiet pe-add" id="pe-a-' + k + '" data-add="' + k + '">+ ' + esc(ADD[k] || '') + '</button></p>' : '');
-    if (isOpen) wireForm(k);
+
+  /* the lines of "A life over time": a pencil and "Take away" beside each that may be changed; "Tell us this is wrong"
+     beside the research's for a member; "Add a home / an event / work" at the end; lines the life view does not show
+     (none should be) listed after it, so that every one can be reached */
+  function decorateLife(): void {
+    const life = u.$('p-life');
+    if (!P || !life || !life.querySelector('.life-years > *, .life-list, .lf')) return;
+    const w = who(), seen = new Set<string>();
+    const byKey = new Map<string, LifeItem[]>();
+    P.life.forEach((l) => { const k = itemKey(l); byKey.set(k, (byKey.get(k) || []).concat(l)); });
+    life.querySelectorAll<HTMLElement>('li[data-lk]').forEach((li) => {
+      if (li.dataset.peDone) return;
+      li.dataset.peDone = '1';
+      const cand = (byKey.get(li.dataset.lk || '') || []).filter((l) => !seen.has(l.id));
+      const l = cand[0];
+      if (!l) return;
+      seen.add(l.id);
+      li.dataset.peLine = l.id;
+      const what = li.querySelector('.what') || li;
+      what.insertAdjacentHTML('beforeend', lineButtons(l, w));
+    });
+    life.querySelectorAll<HTMLElement>('li[data-pe-line]').forEach((li) => { seen.add(li.dataset.peLine || ''); });
+    const rest = P.life.filter((l) => l.editable && !seen.has(l.id));
+    const old = life.querySelector('.pe-more'); if (old) old.remove();
+    if (rest.length) life.insertAdjacentHTML('beforeend', '<div class="pe-more"><p class="pe-more-h">Also on ' + esc(yourPage()) + '</p><ul class="pe-more-list">' + rest.map((l) => '<li class="lf" data-pe-line="' + esc(l.id) + '" data-pe-done="1"><span class="what"><span class="lf-t">' + esc(lineWords(l)) + '</span>' + lineButtons(l, w) + '</span></li>').join('') + '</ul></div>');
+    if (!life.querySelector('.pe-adds') && P.can.edit) life.insertAdjacentHTML('beforeend', '<div class="pe-adds" data-pe-done="1">' + ADDS.map(([k, words]) => '<button type="button" class="pe-ph" id="pe-pen-add-' + k + '" data-fact-edit="add:' + k + '"><span aria-hidden="true">+</span> ' + esc(words) + '</button>').join('') + '</div>');
+    chips(true);
     lock();
+    if (saidLater) { const [at, words] = saidLater; saidLater = null; if (anchorOf(at) || anchorOf('add:')) { const a = anchorOf(at) || anchorOf('add:'); if (a) a.insertAdjacentHTML(a.tagName === 'LI' ? 'beforeend' : 'afterend', '<p class="pe-saved' + (/administrator|asked|agree/i.test(words) ? ' pe-sent' : '') + '">' + esc(words) + '</p>'); } }
+  }
+  function lineWords(l: LifeItem): string {
+    const years = l.type === 'home' ? [l.fromYear, l.toYear].filter((x) => x).join(' to ') : [l.date, l.end].filter(Boolean).join(' to ');
+    return [l.type === 'home' ? l.place : l.title || l.text, years].filter(Boolean).join(', ');
+  }
+  function lineButtons(l: LifeItem, w: Who): string {
+    const what = l.type === 'home' ? 'the home in ' + l.place : '“' + (l.title || l.text) + '”';
+    if (!l.editable) return w.admin || l.origin !== 'research' ? '' : ' <a class="pe-wrong" href="#suggest-' + esc(id) + '">Tell us this is wrong</a>';
+    return '<span class="pe-line-b"><button type="button" class="pe-pen" id="pe-pen-life-' + esc(l.id) + '" data-line="' + esc(l.id) + '" aria-label="Edit ' + esc(what) + '" title="Edit">' + PEN + '</button>' +
+      '<button type="button" class="pe-drop" id="pe-drop-' + esc(l.id) + '" data-drop="' + esc(l.id) + '">Take away<span class="sr"> ' + esc(what) + '</span></button>' + (P && rule1() && changeWaits(l, true, P.can) ? checked() : '') + '</span>';
+  }
+
+  /* the waiting changes, each under the fact it is about */
+  function chips(lifeOnly?: boolean): void {
+    if (!P) return;
+    const now = Date.now(), agreedBy = confirmer(P.can) !== 'an administrator' ? confirmer(P.can) : '';
+    root.querySelectorAll(lifeOnly ? '#p-life .pe-wait' : '.pe-wait').forEach((x) => { x.remove(); });
+    for (const c of P.pending) {
+      const k = sectionOf(c.op, P.life), t = targetOf(c.op);
+      const life = k === 'homes' || k === 'events' || k === 'work';
+      if (lifeOnly !== undefined && lifeOnly !== life) continue;
+      const at = life ? (t && anchorOf('life:' + t)) || anchorOf('add:') : anchorOf(chipAt(c.op, k)) || anchorOf('header');
+      if (!at) continue;
+      const html = '<div class="pe-wait"><span>' + esc(waitingWords(c, P.life, now, c.agreed ? agreedBy : '')) + '</span>' + (c.canWithdraw ? ' <button type="button" class="btn quiet small" data-withdraw="' + esc(c.id) + '">Take it back</button>' : '') + '</div>';
+      if (at.tagName === 'LI') at.insertAdjacentHTML('beforeend', html); else at.insertAdjacentHTML('afterend', html);
+    }
+  }
+  /** The fact a waiting change is shown under (a change of several fields: under the first). */
+  function chipAt(op: ProfileOp, k: SectionKey): string {
+    if (op.op === 'paragraph-add') return 'para:new';
+    if (op.op === 'paragraph-edit' || op.op === 'paragraph-remove') return 'para:' + op.index;
+    if (op.op === 'fields' && k === 'text') { const t = TEXT_FIELDS.find((x) => x in op.fields); return 'text:' + (t || 'summary'); }
+    return k;
   }
   /* while a form is open, every other button that opens one waits */
   function lock(): void {
-    main.querySelectorAll<HTMLButtonElement>('[data-edit], [data-add], [data-line], [data-drop], [data-withdraw]').forEach((b) => { b.disabled = !!open && !b.closest('#pe-form'); });
-  }
-
-  function cites(list: readonly number[] | undefined): string {
-    return (list || []).map((n) => '<a class="cite" href="#src-' + esc(n) + '" data-src="' + esc(n) + '" aria-label="Source ' + esc(n) + '">' + esc(n) + '</a>').join('');
-  }
-  function mark(list: readonly number[] | undefined): string { return P && list && statementOnly(list, P.sources) ? ' <span class="pe-fs" title="Known from what a member of the family said">Family statement</span>' : ''; }
-  function chips(k: SectionKey, target: string | null): string {
-    if (!P) return '';
-    const life = P.life, now = Date.now();
-    return P.pending.filter((c) => sectionOf(c.op, life) === k && (target === null ? !targetOf(c.op) || !onPage(targetOf(c.op)) : targetOf(c.op) === target)).map((c) => chip(c, life, now)).join('');
-  }
-  function onPage(t: string | null): boolean { return !!P && !!t && (P.life.some((l) => l.id === t) || P.header.names.some((n) => n.id === t)); }
-  function chip(c: ChangeView, life: LifeItem[], now: number): string {
-    return '<p class="pe-wait"><span>' + esc(waitingWords(c, life, now, c.agreed && P && confirmer(P.can) !== 'an administrator' ? confirmer(P.can) : '')) + '</span>' + (c.canWithdraw ? ' <button type="button" class="btn quiet small" data-withdraw="' + esc(c.id) + '">Take it back</button>' : '') + '</p>';
-  }
-  const none = (s: string): string => '<span class="pe-none">' + esc(s) + '</span>';
-  const research = (): string => '<span class="pe-from">From the family research.</span> <a class="pe-wrong" href="#suggest-' + esc(id) + '">Tell us this is wrong</a>';
-
-  function view(k: SectionKey): string {
-    if (!P) return '';
-    const h = P.header;
-    if (k === 'header') {
-      const pic = h.portrait ? '<img class="pe-thumb" src="' + esc(pictureUrl(h.portrait)) + '" alt="' + (own() ? 'Your' : 'The') + ' profile picture">' : none('None chosen');
-      return '<dl class="pe-dl"><dt>Name on ' + yourPage() + '</dt><dd>' + esc(h.name.value) + cites(h.name.sources) + mark(h.name.sources) + '</dd>' +
-        '<dt>Surname at birth</dt><dd>' + (h.birthSurname.value ? esc(h.birthSurname.value) : none('Not given')) + '</dd>' +
-        '<dt>Sex</dt><dd>' + esc(sexWord(h.sex.value).replace(/^./, (c) => c.toUpperCase())) + cites(h.sex.sources) + mark(h.sex.sources) + '</dd>' +
-        '<dt>Profile picture</dt><dd>' + pic + '</dd></dl>' + chips(k, null);
-    }
-    if (k === 'names') {
-      const rows = h.names.map((n) => '<li class="pe-line' + (n.origin === 'record' || !n.editable ? ' pe-research' : '') + '"><div class="pe-line-t"><b>' + esc(n.full) + '</b><span>' + esc([NAME_KIND_WORDS[n.kind] || n.kind, n.fromYear ? 'from ' + n.fromYear : ''].filter(Boolean).join(', ')) + cites(n.sources) + mark(n.sources) + '</span>' +
-        (n.origin === 'record' || !n.editable ? '<span class="pe-line-r">' + (n.editable ? '<span class="pe-from">From the family research.</span>' : research()) + '</span>' : '') + '</div>' +
-        (n.editable ? '<div class="pe-line-b"><button type="button" class="btn quiet small" id="pe-ld-' + esc(n.id) + '" data-drop="' + esc(n.id) + '">Take away<span class="sr"> the name ' + esc(n.full) + '</span></button>' + (rule1() && changeWaits(n, true, P!.can) ? checked() : '') + '</div>' : '') + chips(k, n.id) + '</li>').join('');
-      return (rows ? '<ul class="pe-lines">' + rows + '</ul>' : '<p class="pe-empty">No other names yet: a married name, a nickname, another spelling of ' + (own() ? 'your name' : 'the name') + '.</p>') + chips(k, null);
-    }
-    if (k === 'about') {
-      if (P.about.hidden) return '<p class="pe-empty">An administrator has hidden this part of the page.</p>';
-      const t = P.about.value;
-      const empty = own() ? 'Nothing yet. A few lines in your own words: what you do, where you grew up, what you would like the family to know.' : 'Nothing yet.';
-      return (t ? '<div class="pe-about">' + t.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/\n/g, '<br>') + '</p>').join('') + '</div>' : '<p class="pe-empty">' + esc(empty) + '</p>') + (own() ? '' : '<p class="pe-checked">Only ' + esc(first()) + ' writes this part of the page.</p>') + chips(k, null);
-    }
-    if (k === 'born') {
-      if (P.born.hidden) return '<p class="pe-empty">An administrator has hidden this part of the page.</p>';
-      const b = P.born.value || {}, said = [b.d, b.p].filter(Boolean).join(', ');
-      return '<p class="pe-val">' + (said ? esc(said) + cites(P.born.sources) + mark(P.born.sources) : none('Not given')) + '</p>' + chips(k, null);
-    }
-    const type = LIFE_TYPE[k] as LifeItem['type'];
-    const lines = P.life.filter((l) => l.type === type);
-    const empty: Record<string, string> = own() ? { home: 'No homes yet. Add the towns you have lived in, with the years.', event: 'No life events yet: school, service, a move abroad, an award…', work: 'No work yet: the jobs you have had, with the years.' } : { home: 'No homes on the page yet.', event: 'No life events on the page yet.', work: 'No work on the page yet.' };
-    return (lines.length ? '<ul class="pe-lines">' + lines.map(lineHtml).join('') + '</ul>' : '<p class="pe-empty">' + esc(empty[type]) + '</p>') + chips(k, null);
-  }
-  function lineHtml(l: LifeItem): string {
-    const k = LIFE_TYPE.homes === l.type ? 'homes' : l.type === 'work' ? 'work' : 'events';
-    const years = l.type === 'home' ? [l.fromYear, l.toYear].filter((x) => x).join(' to ') : [l.date, l.end].filter(Boolean).join(' to ');
-    const main1 = l.type === 'home' ? l.place : l.title || l.text;
-    const sub = l.type === 'home' ? [years, l.text] : l.type === 'work' ? [l.organization, l.place, years] : [l.type === 'event' && l.kind ? eventWord(l.kind) : '', l.organization, l.place, years];
-    const what = l.type === 'home' ? 'the home in ' + l.place : '“' + (main1 || '') + '”';
-    const fromResearch = l.origin === 'research';
-    return '<li class="pe-line' + (fromResearch ? ' pe-research' : '') + '"><div class="pe-line-t"><b>' + esc(main1 || '(no words)') + '</b><span>' + esc(sub.filter(Boolean).join(' · ')) + cites(l.sources) + mark(l.sources) + '</span>' +
-      (l.type !== 'home' && l.text && l.text !== main1 ? '<span class="pe-line-s">' + esc(l.text) + '</span>' : '') +
-      (l.pending ? '<span class="pe-line-p">Sent from My story: waiting for an administrator.</span>' : '') +
-      (fromResearch ? '<span class="pe-line-r">' + (l.editable ? '<span class="pe-from">From the family research.</span>' : research()) + '</span>' : '') + '</div>' +
-      (l.editable ? '<div class="pe-line-b"><button type="button" class="btn quiet small" id="pe-le-' + esc(l.id) + '" data-line="' + esc(l.id) + '">Edit<span class="sr"> ' + esc(what) + '</span></button><button type="button" class="btn quiet small" id="pe-ld-' + esc(l.id) + '" data-drop="' + esc(l.id) + '">Take away<span class="sr"> ' + esc(what) + '</span></button>' + (P && rule1() && changeWaits(l, true, P.can) ? checked() : '') + '</div>' : '') +
-      chips(k as SectionKey, l.id) + '</li>';
-  }
-
-  function drawSources(): void {
-    if (!P) return;
-    const box = u.$('pe-s-sources');
-    if (!box) return;
-    const list = Object.keys(P.sources).map((n) => P!.sources[n]).sort((a, b) => a.n - b.n);
-    box.hidden = !list.length;
-    box.innerHTML = list.length ? '<h2 class="h3" id="pe-h-sources">Sources on this page (' + list.length + ')</h2><ol class="srclist">' + list.map((s) => {
-      const url = u.safeUrl(s.url), stmt = s.kind === 'family-statement' || s.checked === 'statement';
-      return '<li id="src-' + esc(s.n) + '"><span class="n">' + esc(s.n) + '</span><div><span class="t">' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(s.title) + '</a>' : esc(s.title)) + '</span>' + (stmt ? '<span class="badge statement">In their own words</span>' : '') + '</div></li>';
-    }).join('') + '</ol>' : '';
+    root.querySelectorAll<HTMLButtonElement>('[data-fact-edit], [data-line], [data-drop], [data-withdraw], [data-para-edit], [data-para-drop]').forEach((b) => { b.disabled = !!open && !b.closest('#pe-form'); });
   }
 
   /* ---------- the forms ---------- */
@@ -247,13 +356,14 @@ export function mountProfileEdit(o: EditOptions): void {
     if (!P || !open) return '';
     const h = P.header;
     if (open.remove) {
-      const what = k === 'names' ? (h.names.find((n) => n.id === open!.item) || { full: '' }).full : lineOf(open.item)?.place || lineOf(open.item)?.title || '';
+      const pw = k === 'para' ? paraOf(open.item) : null;
+      const what = k === 'names' ? (h.names.find((n) => n.id === open!.item) || { full: '' }).full : pw ? '“' + (pw.text.replace(/<[^>]*>/g, '').slice(0, 80)) + (pw.text.length > 80 ? '…' : '') + '”' : lineOf(open.item)?.place || lineOf(open.item)?.title || '';
       return formOpen('<p class="pe-q">Take away <b>' + esc(what) + '</b> from ' + yourPage() + '?</p>' +
         field({ id: 'pe-why', label: 'Why?', textarea: true, rows: 2, hint: 'A few words for the record, such as “It was a mistake” or “I never lived there”.', attrs: ' maxlength="300"' }) + actions('Take it away', true));
     }
     if (k === 'header') {
       const pics = h.pictures.filter((x) => x.canBePortrait);
-      const choose = !own() ? '<p class="note">Only ' + esc(first()) + ' or an administrator chooses the profile picture.</p>' : pics.length
+      const choose = !own() && !admin() ? '<p class="note">Only ' + esc(first()) + ' or an administrator chooses the profile picture.</p>' : pics.length
         ? '<fieldset class="group pe-pics"><legend>Profile picture</legend><p class="hint" id="pe-pic-hint">Choose one of your pictures. The square cut from it shows beside your name.</p><div class="pe-pic-row">' +
           pics.map((x, i) => '<label class="pe-pic"><input type="radio" name="pe-pic" value="' + esc(x.mediaId) + '"' + (x.chosen ? ' checked' : '') + ' aria-describedby="pe-pic-hint"><img src="' + esc(x.url || pictureUrl(x.photo)) + '" alt=""><span>' + esc(x.caption || 'Picture ' + (i + 1)) + '</span></label>').join('') + '</div></fieldset>'
         : '<p class="note">To choose a profile picture, first add a picture of yourself on <a href="#my-story-pictures">My story</a>.</p>';
@@ -263,9 +373,43 @@ export function mountProfileEdit(o: EditOptions): void {
         choose + src() + actions('Save'));
     }
     if (k === 'names') {
-      return formOpen(field({ id: 'pe-nk', label: 'What kind of name', options: NAME_KINDS.map((x) => [x, NAME_KIND_WORDS[x]] as const), value: 'married' }) +
+      /* the names there are, each with "Take away" where it may be, then a new one */
+      const rows = h.names.map((n) => '<li><span><b>' + esc(n.full) + '</b> <span class="pe-nk">' + esc(NAME_KIND_WORDS[n.kind] || n.kind) + (n.fromYear ? ', from ' + n.fromYear : '') + '</span></span>' + (n.editable ? '<button type="button" class="pe-drop" data-drop="' + esc(n.id) + '">Take away<span class="sr"> the name ' + esc(n.full) + '</span></button>' : '') + '</li>').join('');
+      return formOpen((rows ? '<ul class="pe-names">' + rows + '</ul><p class="pe-sub">Add another</p>' : '') + field({ id: 'pe-nk', label: 'What kind of name', options: NAME_KINDS.map((x) => [x, NAME_KIND_WORDS[x]] as const), value: 'married' }) +
         field({ id: 'pe-nf', label: 'The name in full', required: true, hint: 'For example “Kit Rowan”.', attrs: ' maxlength="200" autocomplete="off"' }) +
         yearBox('pe-ny', 'From the year', null) + src() + actions('Add the name'));
+    }
+    if (k === 'about' && !own()) {
+      /* an administrator may only take someone's own words away, saying why */
+      return formOpen('<p class="pe-q">Take ' + esc(first()) + '’s own words away from the page? Only ' + esc(first()) + ' writes them; you can empty them, and the reason is kept.</p>' +
+        field({ id: 'pe-why', label: 'Why?', textarea: true, rows: 2, attrs: ' maxlength="300"' }) + actions('Take the words away', true));
+    }
+    const P0 = P;
+    if (k === 'died') {
+      const d = P0.died.value || {}, report = !!P0.died.report || (isLiving(P0) && !admin());
+      return formOpen((report ? '<p class="pe-report">This goes to the administrators only. ' + esc(first()) + ' is not told.</p>' : '') +
+        dateField('pe-dd', 'Date of death', false, d.d || '', { sure: true }) +
+        placeField('pe-dp', 'Place of death', { value: d.p || '', cc: d.cc, rg: d.rg }) + src() + actions(report ? 'Send the report' : 'Save'));
+    }
+    if (k === 'buried') {
+      const b = P0.buried.value || {};
+      return formOpen(placeField('pe-bup', 'Where they are buried', { value: b.p || '', hint: 'The town, or the cemetery and its town. Please do not enter a street address.' }) +
+        field({ id: 'pe-bu', label: 'A memorial page', optional: true, type: 'url', value: b.u || '', hint: 'The address of a grave or memorial page online, starting with https://.', attrs: ' maxlength="2000" autocomplete="off" spellcheck="false" inputmode="url"' }) + src() + actions('Save'));
+    }
+    if (k === 'text') {
+      const tk = (open.item || 'summary') as TextField, t = textOf(P0, tk) || '';
+      return formOpen(field({ id: 'pe-tv', label: cap(TEXT_WORDS[tk]), textarea: true, rows: tk === 'summary' ? 3 : 5, value: t, hint: 'Plain text. Leave it empty to take it away.', attrs: ' maxlength="' + TEXT_MAX + '"' }) + src() + actions('Save'));
+    }
+    if (k === 'para') {
+      const pw = paraOf(open.item);
+      return formOpen(field({ id: 'pe-pv', label: pw ? 'Paragraph ' + (pw.index + 1) : 'A new paragraph', textarea: true, rows: 6, value: pw ? pw.text.replace(/<[^>]*>/g, '') : '', hint: 'Plain text, as it should read in the life story.', attrs: ' maxlength="' + TEXT_MAX + '"' }) + src() + actions(pw ? 'Save' : 'Add the paragraph'));
+    }
+    if (k === 'status') {
+      return formOpen(field({ id: 'pe-status', label: 'How sure the record is', options: GRADES, value: P0.status ? P0.status.value : 'unknown', hint: 'Your judgement as an administrator: it shows as the mark beside the name.' }) + src() + actions('Save'));
+    }
+    if (k === 'group') {
+      const opts: (readonly [string, string])[] = [['', 'No branch'] as const, ...(st.meta.branches || []).map((x): readonly [string, string] => [String(x.id), String(x.label)])];
+      return formOpen(field({ id: 'pe-group', label: 'Branch', options: opts, value: P0.group && P0.group.value ? P0.group.value : '' }) + src() + actions('Save'));
     }
     if (k === 'about') {
       const t = P.about.value || '';
@@ -307,7 +451,8 @@ export function mountProfileEdit(o: EditOptions): void {
 
   function wireForm(k: SectionKey): void {
     const f = u.el('pe-form', HTMLFormElement);
-    places = u.$('pe-place-box') ? placeWire('pe-place') : u.$('pe-bp-box') ? placeWire('pe-bp') : null;
+    places = u.$('pe-place-box') ? placeWire('pe-place') : u.$('pe-bp-box') ? placeWire('pe-bp') : u.$('pe-dp-box') ? placeWire('pe-dp') : u.$('pe-bup-box') ? placeWire('pe-bup') : null;
+    if (u.$('pe-dd-box')) dateWire('pe-dd');
     srcCtl = u.$('pe-src-box') ? sourceWire('pe-src') : null;
     if (u.$('pe-bd-box')) { dateWire('pe-bd'); dateSureLock('pe-bd', true); }
     if (u.$('pe-date-box')) dateWire('pe-date');
@@ -318,9 +463,9 @@ export function mountProfileEdit(o: EditOptions): void {
     }
     const nk = u.$('pe-nk', HTMLSelectElement);
     if (nk) { const yr = u.el('pe-ny').closest<HTMLElement>('.field'); const fit = (): void => { if (yr) yr.hidden = nk.value !== 'married'; }; nk.addEventListener('change', fit); fit(); }
-    u.el('pe-cancel').addEventListener('click', () => { close(k); });
+    u.el('pe-cancel').addEventListener('click', () => { close(); });
     f.addEventListener('submit', (e) => { e.preventDefault(); save(k, f); });
-    f.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !(e.target instanceof HTMLSelectElement)) { e.preventDefault(); close(k); } });
+    f.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !(e.target instanceof HTMLSelectElement)) { e.preventDefault(); close(); } });
     snapshot = formState(f);
   }
   function formState(f: HTMLFormElement): string {
@@ -330,43 +475,91 @@ export function mountProfileEdit(o: EditOptions): void {
   function dirty(): boolean { const f = u.$('pe-form', HTMLFormElement); return !!f && formState(f) !== snapshot; }
 
   /* ---------- opening and closing ---------- */
+  function lineOf2(lid: string): LifeItem | null { return P ? P.life.find((l) => l.id === lid) || null : null; }
+  function sectionKeyOf(l: LifeItem): SectionKey { return l.type === 'home' ? 'homes' : l.type === 'work' ? 'work' : 'events'; }
   function onClick(e: Event): void {
     const b = u.hit<HTMLButtonElement>(e, 'button');
-    if (!b || b.disabled || open) { if (b && b.dataset.withdraw && !b.disabled) withdraw(b); return; }
-    if (b.dataset.edit) begin({ key: b.dataset.edit as SectionKey, item: null, remove: false, back: b.id });
-    else if (b.dataset.add) begin({ key: b.dataset.add as SectionKey, item: 'new', remove: false, back: b.id });
-    else if (b.dataset.line) { const l = lineOf(b.dataset.line); if (l) begin({ key: sectionKeyOf(l), item: l.id, remove: false, back: b.id }); }
-    else if (b.dataset.drop) { const l = lineOf(b.dataset.drop); begin({ key: l ? sectionKeyOf(l) : 'names', item: b.dataset.drop, remove: true, back: 'pe-a-' + (l ? sectionKeyOf(l) : 'names') }); }
-    else if (b.dataset.withdraw) withdraw(b);
+    if (!b || b.disabled) return;
+    if (b.dataset.withdraw) { withdraw(b); return; }
+    /* inside the names form: "Take away" beside a name turns the form into the question why */
+    if (open && open.key === 'names' && b.dataset.drop && b.closest('#pe-form')) { begin({ key: 'names', item: b.dataset.drop, remove: true, back: open.back, at: 'names' }); return; }
+    if (open) return;
+    const fk = b.dataset.factEdit;
+    if (fk && fk.indexOf('add:') === 0) begin({ key: fk.slice(4) as SectionKey, item: 'new', remove: false, back: b.id, at: 'add:' });
+    else if (fk === 'para:new') begin({ key: 'para', item: 'new', remove: false, back: b.id, at: 'para:new' });
+    else if (fk) { const f = FACTS.find((x) => x.key === fk); if (f && f.form) begin({ key: f.form, item: f.form === 'names' ? 'new' : f.form === 'text' ? fk.slice(5) : null, remove: false, back: b.id, at: fk }); }
+    else if (b.dataset.paraEdit) begin({ key: 'para', item: b.dataset.paraEdit, remove: false, back: b.id, at: 'para:' + b.dataset.paraEdit });
+    else if (b.dataset.paraDrop) begin({ key: 'para', item: b.dataset.paraDrop, remove: true, back: 'pe-pen-para-new', at: 'para:' + b.dataset.paraDrop });
+    else if (b.dataset.line) { const l = lineOf2(b.dataset.line); if (l) begin({ key: sectionKeyOf(l), item: l.id, remove: false, back: b.id, at: 'life:' + l.id }); }
+    else if (b.dataset.drop) { const l = lineOf2(b.dataset.drop); if (l) begin({ key: sectionKeyOf(l), item: l.id, remove: true, back: b.id, at: 'life:' + l.id }); }
   }
-  function sectionKeyOf(l: LifeItem): SectionKey { return l.type === 'home' ? 'homes' : l.type === 'work' ? 'work' : 'events'; }
   function begin(to: Open): void {
+    shut();
     open = to;
-    draw(to.key);
-    const h = u.$('pe-h-' + to.key);
-    if (h) { h.focus({ preventScroll: true }); sec(to.key).scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' }); }
-  }
-  function close(k: SectionKey, said?: string): void {
-    const back = open ? open.back : '';
-    open = null; places = null; srcCtl = null;
-    draw(k);
+    const at = anchorOf(to.at) || anchorOf('header');
+    if (!at) { open = null; return; }
+    const title = to.remove ? 'Take it away?' : to.key === 'about' && !own() ? 'In ' + first() + '’s own words' : to.key === 'text' ? cap(TEXT_WORDS[(to.item || 'summary') as TextField]) : TITLES[to.key];
+    const box = '<div class="pe-inline" id="pe-in" role="group" aria-labelledby="pe-in-h"><h2 class="pe-in-h" id="pe-in-h" tabindex="-1">' + esc(title) + '</h2>' + form(to.key) + '</div>';
+    if (at.tagName === 'LI') at.insertAdjacentHTML('afterend', '<li class="pe-li">' + box + '</li>'); else at.insertAdjacentHTML('afterend', box);
+    (markOf(to.at) || at).classList.add('pe-editing');
+    wireForm(to.key);
     lock();
-    const b = (back && u.$(back)) || u.$('pe-e-' + k) || u.$('pe-a-' + k) || u.$('pe-h-' + k);
-    if (b) b.focus({ preventScroll: false });
-    if (said) saidHere(k, said);
+    const h = u.$('pe-in-h');
+    if (h) { h.focus({ preventScroll: true }); h.scrollIntoView({ block: 'nearest', behavior: u.reduced() ? 'auto' : 'smooth' }); }
   }
-  function saidHere(k: SectionKey, words: string): void {
-    const ok = u.$('pe-ok-' + k), live = u.$('pe-live');
-    if (ok) { ok.textContent = words; ok.hidden = false; ok.classList.toggle('pe-sent', /administrator/.test(words)); setTimeout(() => { ok.hidden = true; }, 8000); }
+  /* takes the open form away (nothing is redrawn) */
+  function shut(): void {
+    const box = u.$('pe-in');
+    if (box) { const li = box.closest('.pe-li'); (li || box).remove(); }
+    root.querySelectorAll('.pe-editing').forEach((x) => { x.classList.remove('pe-editing'); });
+    open = null; places = null; srcCtl = null;
+  }
+  let stalePage = false;
+  function close(said?: string): void {
+    const back = open ? open.back : '', at = open ? open.at : '';
+    if (stalePage) { stalePage = false; shut(); redrawThen(back, at, said || ''); return; }
+    shut(); lock();
+    const b = (back && u.$(back)) || u.$('pe-pen-' + at);
+    if (b) b.focus({ preventScroll: true });
+    if (said) saidAt(at, said);
+  }
+  /* "Saved" (or what became of it) beside the fact, and said politely */
+  let saidLater: [string, string] | null = null;
+  function saidAt(at: string, words: string): void {
+    /* a line of the life: said once "A life over time" has arrived (it is drawn after the page) */
+    if ((at.indexOf('life:') === 0 || at.indexOf('add:') === 0) && !anchorOf(at)) {
+      saidLater = [at, words];
+      const live0 = u.$('pe-live'); if (live0) { live0.textContent = ''; setTimeout(() => { live0.textContent = words; }, 60); }
+      return;
+    }
+    const a = anchorOf(at) || anchorOf('add:') || anchorOf('header');
+    root.querySelectorAll('.pe-saved').forEach((x) => { x.remove(); });
+    if (a) {
+      const html = '<p class="pe-saved' + (/administrator|asked|agree/i.test(words) ? ' pe-sent' : '') + '">' + esc(words) + '</p>';
+      if (a.tagName === 'LI') a.insertAdjacentHTML('beforeend', html); else a.insertAdjacentHTML('afterend', html);
+      setTimeout(() => { root.querySelectorAll('.pe-saved').forEach((x) => { x.remove(); }); }, 9000);
+    }
+    const live = u.$('pe-live');
     if (live) { live.textContent = ''; setTimeout(() => { live.textContent = words; }, 60); }
   }
-  /** Leaving edit mode with a form open and changed: asked first. */
-  function leave(to: string): void {
-    if (!dirty()) { nav.go(to); return; }
-    u.ask({ title: 'Leave without saving?', body: '<p>What you typed under “' + esc(open ? TITLES[open.key] : '') + '” has not been saved.</p>', ok: 'Leave without saving', cancel: 'Stay' }).then((yes) => { if (yes) nav.go(to); });
+  /** after a change: the page drawn again where it stands; then the focus back on the fact's button and the words beside it */
+  function redrawThen(back: string, at: string, words: string, alert?: string): void {
+    if (!P) return;
+    keep = { id, P, after: (here) => {
+      const b = u.$(back) || u.$('pe-pen-' + at) || u.$('pe-pen-add-' + at.replace(/^add:/, ''));
+      if (b) b.focus({ preventScroll: true });
+      if (words) here.saidAt(at, words);
+      if (alert) { const a = here.anchorOf(at); if (a) a.insertAdjacentHTML(a.tagName === 'LI' ? 'beforeend' : 'afterend', '<p class="pe-moved" role="alert">' + esc(alert) + '</p>'); }
+    } };
+    o.redraw().then(() => { if (keep) { keep = null; decorate(); } }, () => { keep = null; shut(); decorate(); });
   }
-  const done = u.$('pe-done');
-  if (done) done.addEventListener('click', (e) => { e.preventDefault(); leave('p-' + id); });
+  const cap = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
+  const paraOf = (i: string | null): { index: number; text: string } | null => { const pv = P && P.paragraphs ? P.paragraphs.find((x) => String(x.index) === i) : undefined; return pv ? { index: pv.index, text: pv.text } : null; };
+  /** Leaving editing with a form open and changed: asked first. */
+  function leave(to: string): void {
+    if (!dirty()) { o.leave(to); return; }
+    u.ask({ title: 'Leave without saving?', body: '<p>What you typed under “' + esc(open ? TITLES[open.key] : '') + '” has not been saved.</p>', ok: 'Leave without saving', cancel: 'Stay' }).then((yes) => { if (yes) o.leave(to); });
+  }
 
   /* ---------- saving ---------- */
   function save(k: SectionKey, f: HTMLFormElement): void {
@@ -374,13 +567,65 @@ export function mountProfileEdit(o: EditOptions): void {
     const errs: FormError[] = [];
     const sources = (): SourceRef[] => (srcCtl ? srcCtl.check(errs) : []);
     const ops: ProfileOp[] = [];
-    let srcs: SourceRef[] = [], later: (() => ProfileOp | null) | null = null;
+    let srcs: SourceRef[] = [], later: (() => ProfileOp | null) | null = null, note = '';
+    const plainText = (fid: string, what: string, max: number): string => {
+      const t = (u.$(fid, HTMLTextAreaElement) || { value: '' }).value.replace(/\r\n/g, '\n').trim();
+      if (t.length > max) errs.push({ id: fid, msg: what + ' can be at most ' + max.toLocaleString('en-US') + ' characters (it has ' + t.length.toLocaleString('en-US') + ').' });
+      else if (/[<>]/.test(t)) errs.push({ id: fid, msg: 'Plain text only: leave out < and >.' });
+      return t;
+    };
+    const why = (): string => {
+      const w = val('pe-why');
+      if (w.length < 3 || w.length > 300) errs.push({ id: 'pe-why', msg: 'Say in a few words why (3 to 300 characters).' });
+      else if (/[<>]/.test(w)) errs.push({ id: 'pe-why', msg: 'Plain text only: leave out < and >.' });
+      return w;
+    };
     if (open.remove) {
-      const why = val('pe-why');
-      if (why.length < 3 || why.length > 300) errs.push({ id: 'pe-why', msg: 'Say in a few words why (3 to 300 characters).' });
-      else if (/[<>]/.test(why)) errs.push({ id: 'pe-why', msg: 'Plain text only: leave out < and >.' });
-      if (k === 'names') ops.push({ op: 'name-remove', id: open.item || '', reason: why });
-      else ops.push({ op: 'life-remove', id: open.item || '', reason: why });
+      const w = why();
+      if (k === 'names') ops.push({ op: 'name-remove', id: open.item || '', reason: w });
+      else if (k === 'para') { const pw = paraOf(open.item); if (pw) ops.push({ op: 'paragraph-remove', index: pw.index, reason: w, was: pw.text }); }
+      else ops.push({ op: 'life-remove', id: open.item || '', reason: w });
+    } else if (k === 'about' && !own()) {
+      note = why();
+      ops.push({ op: 'fields', fields: { about: null }, was: { about: P.about.value } });
+    } else if (k === 'died') {
+      const now = P.died.value || {};
+      const d = dateValueCheck('pe-dd', errs, { what: 'the date of death', maxLen: 120, original: now.d || '' });
+      const pl = places ? places.check(errs, { what: 'the place of death', maxLen: 200, original: now.p || '' }) : { text: '', cc: '', rg: '' };
+      srcs = sources();
+      const died: Record<string, unknown> = {};
+      if ((now.d || '') !== d) died.d = d || null;
+      if ((now.p || '') !== pl.text) { died.p = pl.text || null; if (pl.text && pl.cc) { died.cc = pl.cc; if (pl.rg) died.rg = pl.rg; } }
+      if (Object.keys(died).length) {
+        const living = isLiving(P) && (!!d || !!pl.text);
+        ops.push({ op: 'fields', fields: { died, ...(living ? { living: false } : {}) }, was: { died: { d: now.d ?? null, p: now.p ?? null }, ...(living ? { living: true } : {}) } } as ProfileOp);
+      }
+    } else if (k === 'buried') {
+      const now = P.buried.value || {};
+      const pl = places ? places.check(errs, { what: 'the place', maxLen: 200, original: now.p || '' }) : { text: '', cc: '', rg: '' };
+      const url = val('pe-bu');
+      if (url && !/^https?:\/\/[^\s]+$/i.test(url)) errs.push({ id: 'pe-bu', msg: 'That does not look like a web address. It should start with https://.' });
+      srcs = sources();
+      const buried: Record<string, unknown> = {};
+      if ((now.p || '') !== pl.text) { buried.p = pl.text || null; if (pl.text && pl.cc) { buried.cc = pl.cc; if (pl.rg) buried.rg = pl.rg; } }
+      if ((now.u || '') !== url) buried.u = url || null;
+      if (Object.keys(buried).length) ops.push({ op: 'fields', fields: { buried }, was: { buried: { p: now.p ?? null, u: now.u ?? null } } } as ProfileOp);
+    } else if (k === 'text') {
+      const tk = (open.item || 'summary') as TextField, old = textOf(P, tk), t = plainText('pe-tv', cap(TEXT_WORDS[tk]), TEXT_MAX);
+      srcs = sources();
+      if ((old || '') !== t) ops.push({ op: 'fields', fields: { [tk]: t || null }, was: { [tk]: old } } as ProfileOp);
+    } else if (k === 'para') {
+      const pw = paraOf(open.item), t = plainText('pe-pv', 'The paragraph', TEXT_MAX);
+      if (!t) errs.push({ id: 'pe-pv', msg: pw ? 'To take the paragraph away, use “Take away” beside it.' : 'Write the paragraph.' });
+      srcs = sources();
+      if (t && pw && pw.text.replace(/<[^>]*>/g, '') !== t) ops.push({ op: 'paragraph-edit', index: pw.index, text: t, was: pw.text });
+      else if (t && !pw) ops.push({ op: 'paragraph-add', text: t });
+    } else if (k === 'status') {
+      const v = val('pe-status'); srcs = sources();
+      if (P.status && v !== P.status.value) ops.push({ op: 'fields', fields: { status: v }, was: { status: P.status.value } });
+    } else if (k === 'group') {
+      const v = val('pe-group') || null, old = P.group ? P.group.value : null; srcs = sources();
+      if (v !== old) ops.push({ op: 'fields', fields: { group: v }, was: { group: old } });
     } else if (k === 'header') {
       const name = val('pe-name'), bs = val('pe-bs');
       if (!name) errs.push({ id: 'pe-name', msg: 'Your name is needed.' });
@@ -424,10 +669,10 @@ export function mountProfileEdit(o: EditOptions): void {
       }
     }
     if (u.showErrors(f, errs)) return;
-    if (!ops.length) { close(k, 'Nothing had changed.'); return; }
+    if (!ops.length) { close('Nothing had changed.'); return; }
     const btn = u.el('pe-save', HTMLButtonElement);
     u.busy(btn, true, 'Saving…');
-    run(ops, srcs, k, f, btn, later);
+    run(ops, srcs, k, f, btn, later, note);
   }
   function yearIn(fid: string, what: string, errs: FormError[]): number | null {
     const s = val(fid);
@@ -467,10 +712,10 @@ export function mountProfileEdit(o: EditOptions): void {
   /* A save may be several changes (each field of the header, the date and the place of birth, the picture): one
      request each, one after the other, so that one which waits for an administrator never holds up one that applies
      at once. It stops at the first refusal; what went before it stays done, and the line says so. */
-  function run(ops: ProfileOp[], sources: SourceRef[], k: SectionKey, f: HTMLFormElement, btn: HTMLButtonElement, later: (() => ProfileOp | null) | null): void {
+  function run(ops: ProfileOp[], sources: SourceRef[], k: SectionKey, f: HTMLFormElement, btn: HTMLButtonElement, later: (() => ProfileOp | null) | null, note = ''): void {
     const saved: string[] = [], sent: string[] = [];
     const send = (op: ProfileOp): Promise<void> => {
-      const change: ProfileChange = { op, sources: op.op === 'portrait' || op.op === 'name-remove' || op.op === 'life-remove' || (op.op === 'fields' && 'about' in op.fields) ? [] : sources };
+      const change: ProfileChange = { op, sources: op.op === 'portrait' || op.op === 'name-remove' || op.op === 'life-remove' || op.op === 'paragraph-remove' || (op.op === 'fields' && 'about' in op.fields) ? [] : sources, ...(note ? { note } : {}) };
       return profileApi.send(id, change).then((r) => {
         indexStale = true;
         if (r.applied && r.profile) P = r.profile;
@@ -484,44 +729,33 @@ export function mountProfileEdit(o: EditOptions): void {
       const last = later ? later() : null; later = null;
       return last ? send(last) : Promise.resolve();
     };
-    const removal = ops.length === 1 && (ops[0].op === 'name-remove' || ops[0].op === 'life-remove');
+    const removal = ops.length === 1 && (ops[0].op === 'name-remove' || ops[0].op === 'life-remove' || ops[0].op === 'paragraph-remove');
     const said = (): string => (!own() && sent.length && !saved.length ? (P ? sentWords(P.can, sent.length) : 'Sent.') : sent.length && !saved.length && sent.length === 1 ? 'Sent. An administrator will check it.' : removal && saved.length ? 'Taken away.' : own() ? resultWords(saved, sent) : resultWords(saved, sent).replace(/\byour\b/g, 'the').replace(/\bYour\b/g, 'The'));
     const settle = (): Promise<void> => (sent.length ? profileApi.get(id).then((p) => { P = p; }, () => undefined) : Promise.resolve());
+    const back = open ? open.back : '', at = open ? open.at : '';
     step(0).then(settle).then(() => {
       if (!alive()) return;
-      afterChange();
-      close(k, said());
+      redrawThen(back, at, said());
     }, (e: StoreError) => {
       if (!alive()) return;
       u.busy(btn, false);
       if (saved.length || sent.length) {
-        /* part of the save went through: the section shows it, and the form stays open for the rest */
-        settle().then(() => { if (!alive()) return; afterChange(); refused(e, k, f, said()); });
+        /* part of the save went through: the form stays open for the rest, and the page is drawn again when it closes */
+        stalePage = true;
+        settle().then(() => { if (alive()) refused(e, k, f, said()); });
         return;
       }
       refused(e, k, f);
     });
   }
-  /* the parts of the page outside the sections that show what was saved: the name and portrait in the header, the sources */
-  function afterChange(): void {
-    if (!P) return;
-    const h1 = u.$('p-name');
-    if (h1) h1.textContent = P.header.name.value;
-    const av = document.querySelector<HTMLElement>('.p-head .avatar');
-    const url = P.header.portrait ? pictureUrl(P.header.portrait) : '';
-    if (av && url) av.innerHTML = '<img src="' + esc(url) + '" alt="">';
-    u.title(P.header.name.value);
-    ORDER.forEach((x) => { if (!open || x !== open.key) draw(x); });
-    drawSources();
-  }
   function refused(e: StoreError, k: SectionKey, f: HTMLFormElement, before?: string): void {
     if (e.code === 'identity_required' || e.code === 'unlinked') { nav.go('setup'); return; }
     if (e.code === 'changed_since') {
+      const back = open ? open.back : '', at = open ? open.at : '';
       profileApi.get(id).then((p) => {
         if (!alive()) return;
-        P = p; afterChange(); close(k);
-        const b = u.$('pe-b-' + k);
-        if (b) b.insertAdjacentHTML('afterbegin', '<p class="pe-moved" role="alert">This part of your page was changed somewhere else while you had it open, so your change was not saved. It now shows what is saved. Make your change again if it is still needed.</p>');
+        P = p;
+        redrawThen(back, at, '', 'This was changed somewhere else while you had it open, so your change was not saved. The page now shows what is saved. Make your change again if it is still needed.');
       }, () => { u.showErrors(f, [{ id: '', msg: e.message }]); });
       return;
     }
@@ -531,22 +765,35 @@ export function mountProfileEdit(o: EditOptions): void {
     else if (e.code === 'reason_required') at = u.$('pe-why') ? 'pe-why' : '';
     const msg = (before ? before + ' But: ' : '') + (e.code === 'street_address' ? TOWN_ONLY : e.message || 'That could not be saved. Try again.');
     u.showErrors(f, [{ id: at, msg }]);
-    if (e.code === 'not_found') profileApi.get(id).then((p) => { if (alive()) { P = p; afterChange(); } }, () => undefined);
+    void k;
   }
 
   function withdraw(b: HTMLButtonElement): void {
     const cid = b.dataset.withdraw || '';
     const c = P ? P.pending.find((x) => x.id === cid) : null;
     const k: SectionKey = c && P ? sectionOf(c.op, P.life) : 'header';
+    const t = c ? targetOf(c.op) : null;
+    const at = k === 'homes' || k === 'events' || k === 'work' ? (t ? 'life:' + t : 'add:') : k;
     u.busy(b, true, 'Taking it back…');
     profileApi.withdraw(cid).then(() => profileApi.get(id)).then((p) => {
       if (!alive()) return;
-      P = p; afterChange(); draw(k);
-      const h = u.$('pe-h-' + k); if (h) h.focus();
-      const live = u.$('pe-live'); if (live) live.textContent = 'Taken back. Nothing was changed.';
+      P = p;
+      redrawThen('pe-pen-' + at, at, 'Taken back. Nothing was changed.');
     }, (e: StoreError) => {
       u.busy(b, false);
       b.insertAdjacentHTML('afterend', '<span class="field-err">' + esc(e.code === 'already_decided' ? 'An administrator has decided it already.' : e.message) + '</span>');
+    });
+  }
+
+  /* ---------- starting (last: every function and constant above is ready, even when it runs at once) ---------- */
+  /* after a redraw: the words and the focus are put on this page, by this mount's own helpers */
+  if (keep && keep.id === id) { const k = keep; keep = null; P = k.P; start(); if (k.after) k.after({ saidAt, anchorOf }); }
+  else {
+    keep = null;
+    profileApi.get(id).then((p) => { if (!alive()) return; P = p; if (!p.can.edit) { refuseHere(); return; } start(); }, (e: StoreError) => {
+      if (!alive()) return;
+      if (e.code === 'identity_required' || e.code === 'unlinked') { nav.go('setup'); return; }
+      if (o.lede) o.lede.textContent = 'The page could not be opened for editing. ' + (e.message || '');
     });
   }
 }

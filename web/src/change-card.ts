@@ -54,6 +54,7 @@ export function changeBody(item: ProfileChangeItem, o: CardOptions): string {
   const agreed = item.agreed.length && item.state !== 'declined' && item.state !== 'withdrawn' ? '<p class="cc-agreed">' + esc(item.agreed.map((a) => (a.person ? a.person.name : 'Someone') + (a.role === 'parent' ? ' (a parent)' : '') + ' agreed' + (a.at ? ' ' + sentWhen(a.at, Date.now()) : '')).join('; ')) + '.' + (item.state === 'waiting' ? ' It changes something already on the page, so an administrator decides it too.' : '') + '</p>' : '';
   const expected = o.mode === 'admin' && item.state === 'waiting' && item.needs !== 'admin' && item.expected.length ? '<p class="cc-expect">Also waiting for ' + esc(item.expected.map((p) => p.name).join(' and ')) + ' to answer. Your decision settles it.</p>' : '';
   return (rows.length ? '<dl class="cc-rows">' + rows.map(row).join('') + '</dl>' : '<p>' + esc(item.summary) + '</p>') +
+    (item.deathReport ? '<p class="cc-mark cc-death">A death report: it goes to the administrators only, and ' + esc(first(item.person) || 'the person') + ' is not told.</p>' : '') +
     (item.unverified ? '<p class="cc-mark">Unverified: their own word, with no record behind it.</p>' : '') + srcs + agreed + expected;
 }
 

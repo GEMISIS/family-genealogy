@@ -12,7 +12,8 @@
 
    A refusal comes as the store's StoreError ({status, code, message, body}); `body` is the whole
    error answer (`now` of `409 changed_since` holds only the changed fields, so the editor still reads the page again). */
-import { api, enc } from './store.ts';
+import { api, enc, store } from './store.ts';
+import { st } from './core.ts';
 import type { ChangeAnswer, ProfileChange, ProfileChangeItem, ProfileEdit } from './profile-core.ts';
 import type { Source, SourcesResult } from './types.ts';
 
@@ -31,7 +32,13 @@ export const profileApi = {
   waiting(fresh?: boolean): Promise<number> {
     if (!fresh && countAt && Date.now() - countAt < 60000) return Promise.resolve(count);
     if (!fresh && asking) return asking;
-    asking = api<{ approvalsWaiting?: number }>('GET', '/api/me').then((j) => { asking = null; setCount(typeof j.approvalsWaiting === 'number' ? j.approvalsWaiting : 0); return count; }, () => { asking = null; return count; });
+    /* the same read tells whether an administrator has confirmed the member's link since the page was loaded */
+    asking = store.me().then((user) => {
+      asking = null;
+      if (st.user && user.sub === st.user.sub && user.linkStatus !== st.user.linkStatus) st.user.linkStatus = user.linkStatus;
+      setCount(typeof user.approvalsWaiting === 'number' ? user.approvalsWaiting : 0);
+      return count;
+    }, () => { asking = null; return count; });
     return asking;
   },
   /** Calls `fn` with the count whenever it is read. */

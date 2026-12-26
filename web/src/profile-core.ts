@@ -67,7 +67,10 @@ export type ProfileOp =
   | { op: 'life-add'; item: LifeItemIn }
   | { op: 'life-edit'; id: string; item: LifeItemIn; was?: Record<string, unknown> }
   | { op: 'life-remove'; id: string; reason: string }
-  | { op: 'portrait'; mediaId: string };
+  | { op: 'portrait'; mediaId: string }
+  | { op: 'paragraph-add'; text: string; index?: number }
+  | { op: 'paragraph-edit'; index: number; text: string; was: string }
+  | { op: 'paragraph-remove'; index: number; reason: string; was: string };
 
 export interface FieldsIn {
   name?: string;
@@ -75,7 +78,25 @@ export interface FieldsIn {
   birthSurname?: string | null;
   about?: string | null;
   born?: DatePlace;
+  died?: DatePlace;
+  buried?: { p?: string | null; u?: string | null; cc?: string; rg?: string };
+  living?: boolean;
+  /** the research's texts (plain, at most 6,000 characters; null empties) */
+  summary?: string | null;
+  evidence?: string | null;
+  wall?: string | null;
+  changes?: string | null;
+  /** an administrator's: the grade, and the branch */
+  status?: string;
+  group?: string | null;
 }
+/** The research's texts a page shows, by their field. */
+export const TEXT_FIELDS = ['summary', 'evidence', 'wall', 'changes'] as const;
+export type TextField = (typeof TEXT_FIELDS)[number];
+export const TEXT_WORDS: Record<TextField, string> = { summary: 'summary', evidence: 'evidence', wall: 'where the paper runs out', changes: 'research note' };
+export const TEXT_MAX = 6000;
+/** The grades of the record, in the words the page uses. */
+export const GRADES: readonly (readonly [string, string])[] = [['confirmed', 'Confirmed'], ['probable', 'Probable'], ['lead', 'Lead only'], ['unknown', 'Name not yet found'], ['rejected', 'Rejected']];
 export type Sex = 'M' | 'F' | 'U';
 
 export interface ProfileChange {
@@ -90,10 +111,36 @@ export interface Field<T> {
   hidden?: true;
   setOnSite?: string;
   editable: boolean;
-  /** What happens to a change of this field: it shows at once, or it waits for an administrator (absent on older answers). */
+  /** What happens to a change of this field: it shows at once, or who answers first (absent on older answers). */
   onChange?: OnChange;
+  key?: string;
+  removable?: boolean;
+  origin?: 'research' | 'site' | 'own';
+  /** ids of the waiting changes about it (in `pending`) */
+  waiting?: string[];
+  /** an administrator decides as well */
+  alsoAdmin?: true;
+  /** died, living: a change is a death report for this caller (to the administrators only) */
+  report?: true;
 }
-export type OnChange = 'at-once' | 'admin';
+export type OnChange = 'at-once' | 'admin' | 'subject' | 'parent';
+/** One fact of the page, as `GET …/profile` lists them all (`facts`). */
+export interface FactView {
+  key: string;
+  label: string;
+  op: string;
+  value: unknown;
+  editable: boolean;
+  removable: boolean;
+  onChange: OnChange;
+  alsoAdmin?: true;
+  sources: number[];
+  origin: string;
+  waiting: string[];
+  hidden?: true;
+}
+export interface ParagraphView { key: string; index: number; text: string; sources: number[]; editable: boolean; removable: boolean; onChange: OnChange; alsoAdmin?: true; origin: string; waiting: string[] }
+export interface ListRule { canAdd: boolean; onChange: OnChange; alsoAdmin?: true }
 
 export interface NameRow {
   id: string;
@@ -104,6 +151,9 @@ export interface NameRow {
   origin: string;
   editable: boolean;
   onChange?: OnChange;
+  key?: string;
+  removable?: boolean;
+  waiting?: string[];
 }
 
 export interface PictureRow {
@@ -134,6 +184,9 @@ export interface LifeItem {
   editable: boolean;
   pending?: true;
   onChange?: OnChange;
+  key?: string;
+  removable?: boolean;
+  waiting?: string[];
 }
 
 export interface ChangeView {
@@ -177,6 +230,8 @@ export interface ProfileChangeItem {
   agreed: { person: PersonBrief | null; role: 'subject' | 'parent'; at: string | null }[];
   critical: boolean;
   unverified: boolean;
+  /** a member saying that someone marked living has died: it goes to the administrators only */
+  deathReport?: true;
   note?: string;
   decidedRole?: string;
   decidedAt?: string;
@@ -204,11 +259,19 @@ export interface ProfileEdit {
   };
   about: Field<string | null> & { by: PersonBrief | null; own: boolean };
   born: Field<DatePlace> & { parts?: { d: OnChange; p: OnChange } };
-  died: Field<{ d?: string; p?: string }>;
-  buried: Field<{ p?: string; u?: string }>;
+  died: Field<{ d?: string; p?: string; cc?: string; rg?: string }> & { parts?: { d: OnChange; p: OnChange } };
+  buried: Field<{ p?: string; u?: string }> & { parts?: { p: OnChange; u: OnChange } };
   life: LifeItem[];
   sources: Record<string, SourceBrief>;
   pending: ChangeView[];
+  /* the server's per-fact description (absent on older answers) */
+  living?: Field<boolean>;
+  texts?: Partial<Record<TextField, Field<string | null>>>;
+  paragraphs?: ParagraphView[];
+  status?: Field<string>;
+  group?: Field<string | null>;
+  lists?: { names: ListRule; life: ListRule; paragraphs: ListRule };
+  facts?: FactView[];
 }
 
 /** What `POST …/profile/changes` answers: applied at once (with the page as it is now), or waiting. */
@@ -325,7 +388,7 @@ export function isStoryLine(i: LifeItem): boolean { return i.type === 'event' &&
 
 /* ---------- the parts of the page ---------- */
 
-export type SectionKey = 'header' | 'names' | 'about' | 'born' | 'homes' | 'events' | 'work';
+export type SectionKey = 'header' | 'names' | 'about' | 'born' | 'homes' | 'events' | 'work' | 'died' | 'buried' | 'text' | 'para' | 'status' | 'group';
 const TYPE_SECTION: Record<LifeItem['type'], SectionKey> = { home: 'homes', event: 'events', work: 'work' };
 export function sectionOfType(t: LifeItem['type']): SectionKey { return TYPE_SECTION[t]; }
 
@@ -336,9 +399,15 @@ export function sectionOf(op: ProfileOp, life: readonly LifeItem[]): SectionKey 
       const f = op.fields || {};
       if ('born' in f) return 'born';
       if ('about' in f) return 'about';
+      if ('died' in f || 'living' in f) return 'died';
+      if ('buried' in f) return 'buried';
+      if (TEXT_FIELDS.some((k) => k in f)) return 'text';
+      if ('status' in f) return 'status';
+      if ('group' in f) return 'group';
       return 'header';
     }
     case 'portrait': return 'header';
+    case 'paragraph-add': case 'paragraph-edit': case 'paragraph-remove': return 'para';
     case 'name-add': case 'name-remove': return 'names';
     case 'life-add': case 'life-edit': return op.item ? sectionOfType(op.item.type) : 'events';
     case 'life-remove': { const l = life.find((x) => x.id === op.id); return l ? sectionOfType(l.type) : 'events'; }
@@ -377,10 +446,19 @@ export function changeWords(op: ProfileOp, life: readonly LifeItem[] = []): stri
         const said = [d, p].filter(Boolean).join(', ');
         parts.push(said ? 'born ' + said : 'date and place of birth taken away');
       }
-      if (f.about !== undefined) parts.push(f.about ? 'your own words: “' + cut(f.about, 60) + '”' : 'your own words taken away');
+      if (f.about !== undefined) parts.push(f.about ? 'your own words: “' + cut(f.about, 60) + '”' : 'the own words taken away');
+      if (f.died) { const said = [f.died.d, f.died.p].filter(Boolean).join(', '); parts.push(said ? 'died ' + said : 'date and place of death taken away'); }
+      if (f.living !== undefined) parts.push(f.living ? 'living' : 'has died');
+      if (f.buried) { const said = [f.buried.p, f.buried.u ? 'memorial page' : ''].filter(Boolean).join(', '); parts.push(said ? 'buried ' + said : 'burial taken away'); }
+      TEXT_FIELDS.forEach((k) => { const t = f[k]; if (t !== undefined) parts.push(t ? TEXT_WORDS[k] + ': “' + cut(t, 60) + '”' : TEXT_WORDS[k] + ' taken away'); });
+      if (f.status !== undefined) parts.push('how sure: ' + (GRADES.find((g) => g[0] === f.status) || ['', f.status])[1].toLowerCase());
+      if (f.group !== undefined) parts.push(f.group ? 'branch ' + f.group : 'no branch');
       return parts.join('; ') || 'a change to the page';
     }
     case 'portrait': return 'a new profile picture';
+    case 'paragraph-add': return 'a new paragraph: “' + cut(op.text, 60) + '”';
+    case 'paragraph-edit': return 'a paragraph changed: “' + cut(op.text, 60) + '”';
+    case 'paragraph-remove': return 'taking away a paragraph';
     case 'name-add': return (NAME_KIND_WORDS[op.name.kind] || 'another name').toLowerCase() + ' ' + op.name.full;
     case 'name-remove': return 'taking away a name';
     case 'life-add': case 'life-edit': {
@@ -474,12 +552,12 @@ const nameWords = (v: unknown): string => { const n = rec(v); return [sv(n.full)
 export function changeRows(item: { before: unknown; after: unknown }): ChangeRow[] {
   const b = item.before, a = item.after, out: ChangeRow[] = [];
   const ra = rec(a), rb = rec(b);
-  const isFields = ['name', 'birthSurname', 'sex', 'about', 'born'].some((k) => k in ra || k in rb);
+  const isFields = ['name', 'birthSurname', 'sex', 'about', 'born', 'died', 'buried', 'living', 'summary', 'evidence', 'wall', 'changes', 'status', 'group'].some((k) => k in ra || k in rb);
   if (isFields) {
-    const LABEL: Record<string, string> = { name: 'Name', birthSurname: 'Surname at birth', sex: 'Sex', about: 'In their own words' };
-    for (const k of ['name', 'birthSurname', 'sex', 'about']) {
+    const LABEL: Record<string, string> = { name: 'Name', birthSurname: 'Surname at birth', sex: 'Sex', about: 'In their own words', summary: 'Summary', evidence: 'Evidence', wall: 'Where the paper runs out', changes: 'Research note', status: 'How sure the record is', group: 'Branch', living: 'Living' };
+    for (const k of ['name', 'birthSurname', 'sex', 'about', 'summary', 'evidence', 'wall', 'changes', 'status', 'group', 'living']) {
       if (!(k in ra) && !(k in rb)) continue;
-      const f = (v: unknown): string => (k === 'sex' ? (sv(v) ? sexWord(sv(v)).replace(/^./, (c) => c.toUpperCase()) : '') : sv(v));
+      const f = (v: unknown): string => (k === 'sex' ? (sv(v) ? sexWord(sv(v)).replace(/^./, (c) => c.toUpperCase()) : '') : k === 'living' ? (v === true ? 'Yes' : v === false ? 'No: has died' : '') : k === 'status' ? (GRADES.find((g) => g[0] === v) || ['', sv(v)])[1] : sv(v));
       out.push({ label: LABEL[k], before: f(rb[k]), after: f(ra[k]) });
     }
     if ('born' in ra || 'born' in rb) {
@@ -489,8 +567,17 @@ export function changeRows(item: { before: unknown; after: unknown }): ChangeRow
       if (keys.length === 2) out.push({ label: 'Born', before: [sv(nb.d), sv(nb.p)].filter(Boolean).join(', '), after: [sv(na.d), sv(na.p)].filter(Boolean).join(', ') });
       else keys.forEach((x) => { out.push({ label: x === 'd' ? 'Date of birth' : 'Place of birth', before: sv(nb[x]), after: sv(na[x]) }); });
     }
+    if ('died' in ra || 'died' in rb) {
+      const nb = rec(rb.died), na = rec(ra.died);
+      (['d', 'p'] as const).filter((x) => x in na || x in nb).forEach((x) => { out.push({ label: x === 'd' ? 'Date of death' : 'Place of death', before: sv(nb[x]), after: sv(na[x]) }); });
+    }
+    if ('buried' in ra || 'buried' in rb) {
+      const nb = rec(rb.buried), na = rec(ra.buried);
+      (['p', 'u'] as const).filter((x) => x in na || x in nb).forEach((x) => { out.push({ label: x === 'p' ? 'Buried' : 'Memorial page', before: sv(nb[x]), after: sv(na[x]) }); });
+    }
     return out;
   }
+  if (('index' in ra || 'index' in rb) && ('text' in ra || 'text' in rb) && !('type' in ra || 'type' in rb)) return [{ label: 'A paragraph of the life story', before: sv(rb.text), after: sv(ra.text) }];
   if ('mediaId' in ra || 'mediaId' in rb) return [{ label: 'Profile picture', before: rb.mediaId ? 'The picture before' : '', after: ra.mediaId ? 'Another of their pictures' : '' }];
   const one = Object.keys(ra).length ? ra : rb;
   if ('full' in one && 'kind' in one) return [{ label: NAME_KIND_WORDS[sv(one.kind)] || 'Another name', before: nameWords(b), after: nameWords(a) }];
@@ -536,7 +623,7 @@ export function outcomeWords(can: ProfileEdit['can']): string {
     outcome. A value that is empty today never waits (filling it in is new information). */
 export function changeWaits(x: { onChange?: OnChange } | null | undefined, hasValue: boolean, can: ProfileEdit['can']): boolean {
   if (!hasValue) return false;
-  if (x && x.onChange) return x.onChange === 'admin';
+  if (x && x.onChange) return x.onChange !== 'at-once';
   return can.outcome === 'admin';
 }
 
@@ -555,11 +642,16 @@ export function opNoun(op: ProfileOp): string {
   switch (op.op) {
     case 'fields': {
       const f = op.fields || {}, k = Object.keys(f);
-      const one: Record<string, string> = { name: 'your name', birthSurname: 'your surname at birth', sex: 'your sex', about: 'your own words' };
+      const one: Record<string, string> = { name: 'your name', birthSurname: 'your surname at birth', sex: 'your sex', about: 'your own words', living: 'the death', summary: 'the summary', evidence: 'the evidence', wall: 'where the paper runs out', changes: 'the research note', status: 'how sure the record is', group: 'the branch' };
       if (f.born) { const b = f.born; return 'd' in b && 'p' in b ? 'your date and place of birth' : 'd' in b ? 'your date of birth' : 'your place of birth'; }
+      if (f.died) return 'the date and place of death';
+      if (f.buried) return 'the burial';
       return k.length === 1 ? one[k[0]] || 'the change' : 'your details';
     }
     case 'portrait': return 'your profile picture';
+    case 'paragraph-add': return 'the new paragraph';
+    case 'paragraph-edit': return 'the paragraph';
+    case 'paragraph-remove': return 'taking away the paragraph';
     case 'name-add': return 'the name ' + op.name.full;
     case 'name-remove': return 'taking away the name';
     case 'life-add': case 'life-edit': return op.item.type === 'home' ? 'your home' : op.item.type === 'work' ? 'your work' : 'the event';
@@ -655,3 +747,26 @@ export const CITATION_KINDS: readonly (readonly [string, string])[] = [
   ['book', 'A book or journal'], ['newspaper', 'A newspaper'], ['military', 'A military record'], ['immigration', 'Passenger list or citizenship papers'],
   ['probate', 'A will'], ['other', 'Something else'],
 ];
+
+/* ---------- where a line of the life stands on the page ---------- */
+
+/** One key for a line of a life, the same from the profile (LifeItem) and from "A life over time" (life.ts):
+    which list it is in, its first year, and its words. The life view marks each entry with it (`data-lk`), so the
+    editor can put an edit button beside the entry it changes. */
+export function lifeKey(group: 'home' | 'event' | 'work', year: number | null | undefined, words: string): string {
+  return group + '|' + (year || '') + '|' + String(words || '').toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+/** The key of a line of the profile. */
+export function itemKey(i: Pick<LifeItem, 'type' | 'fromYear' | 'title' | 'text' | 'place'>): string {
+  return lifeKey(i.type, i.fromYear, i.type === 'home' ? i.place : i.title || i.text);
+}
+/** The key of an entry of "A life over time" (null: an entry no profile line stands behind, such as a picture). */
+export function entryKey(e: { type: string; kind: string; year: number | null; text: string; placeText: string; occupation?: { title?: string } | null; milestone?: { title?: string } | null }): string | null {
+  if (e.type === 'home' || (e.type === 'self' && e.kind === 'residence')) return lifeKey('home', e.year, e.placeText);
+  if (e.type === 'occupation') return lifeKey('work', e.year, (e.occupation && e.occupation.title) || e.text);
+  if (e.type === 'milestone') return lifeKey('event', e.year, (e.milestone && e.milestone.title) || e.text);
+  if (e.type === 'self' || e.type === 'event') return lifeKey('event', e.year, e.text);
+  /* the person's own birth or death: the life view carries the research's timeline words for it */
+  if (e.type === 'fact' && e.text) return lifeKey('event', e.year, e.text);
+  return null;
+}
