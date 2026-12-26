@@ -1,8 +1,8 @@
 /** The read side: meta, index, people, search, tree, relationship, sources and their saved copies, media, stories, places, service, places to see, research scope. */
 import { copyDelivery, copyPath, isCopyKind } from '../core/copies';
-import { wallBrief } from '../core/walls';
 import { fileDelivery } from '../core/admin';
-import { alternatesOf, associationsOf, battleDetail, conflictDetail, conflictList, enslavedDetail, enslavedSearch, namesOf } from '../core/facts';
+import { battleDetail, conflictDetail, conflictList, enslavedDetail, enslavedSearch, namesOf } from '../core/facts';
+import { personPage } from '../core/person-page';
 import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_KINDS, journeyArcs, journeyDetail, journeysIn, listJourneys } from '../core/journeys';
 import { lifeOf, linkEvidence } from '../core/life';
@@ -90,55 +90,8 @@ export const treeRoutes: Route[] = [
 
   signedIn('GET', '/api/people/:id', async ({ params, user, deps }) => {
     if (!isId(params.id)) return noSuchPerson();
-    const snap = await deps.tree.get();
-    // the light record is in memory; the long texts and the timeline are read for this one person
-    const detail = await deps.tree.person(params.id);
-    if (!detail) return noSuchPerson();
-    const [research, actions] = await Promise.all([deps.research.scope(params.id), deps.actions.forPerson(user, params.id)]);
-    // actions: the open "Help wanted" steps that would settle something about this person (brief; the full step is at /api/actions/{id})
-    const brief = actions.map((a) => ({ id: a.id, title: a.title, kind: a.kind, value: a.value, question: a.question ?? '', cost: a.cost ?? '', time: a.time ?? '', who: a.who ?? '', status: a.state.status }));
-    // wall: when this person is an end of line, the short form of their file (the whole of it is at /api/walls/{id})
-    const w = snap.wallById.get(params.id);
-    const wall = w ? { ...wallBrief(w), verdict_why: w.verdict_why ?? '', not_yet: (w.not_yet ?? []).slice(0, 5) } : null;
-    // each picture with where this person is in it, when somebody has marked that; and the chapters they appear in
-    const media = detail.media.map((m) => {
-      const tag = snap.tags.get(m.id)?.find((t) => t.personId === params.id);
-      return tag && (tag.region || tag.label) ? { ...m, tag: { region: tag.region, label: tag.label } } : m;
-    });
-    // the names the person goes by, the rival values on record for their facts, and other ties to people
-    const [names, rivals, associations] = await Promise.all([namesOf(deps.db, snap, params.id), alternatesOf(deps.db, 'person', params.id), associationsOf(deps.db, snap, params.id)]);
-    // the value the record keeps, where the rival was recorded without it and the field is one the record has
-    const kept: Record<string, string | undefined> = { birth_date: detail.person.born?.d, birth_place: detail.person.born?.p, death_date: detail.person.died?.d, death_place: detail.person.died?.p, burial_place: detail.person.buried?.p, name: detail.person.name };
-    const alternates = rivals.map((a) => (a.preferred === '' && kept[a.field] ? { ...a, preferred: kept[a.field] as string } : a));
-    const stories = (snap.storiesOf.get(params.id) ?? []).map((slug) => snap.storyBySlug.get(slug)).filter((s) => s !== undefined).map((s) => ({ slug: s.slug, title: s.title, kicker: s.kicker ?? '' }));
-    // About, in the person's or the family's own words (who wrote it), and the sources cited for one field (born, name…)
-    const own = (await deps.db.query<{ about: string | null; about_by: string | null }>('SELECT about, about_by FROM fh.person WHERE id = $1', [params.id]))[0];
-    const hiddenAbout = (await deps.db.query("SELECT 1 FROM fh.hidden_field WHERE person_id = $1 AND field = 'about'", [params.id])).length > 0;
-    const writer = own?.about && own.about_by ? ((await deps.db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [own.about_by]))[0]?.person_id ?? null) : null;
-    const about = own?.about && !hiddenAbout ? { text: own.about, by: writer ? briefById(snap, writer) : null, own: writer === params.id } : null;
-    const fieldSources: Record<string, number[]> = {};
-    for (const c of await deps.db.query<{ field: string; source_id: string }>('SELECT c.field, c.source_id FROM fh.citation c JOIN fh.source s ON s.id = c.source_id WHERE c.person_id = $1 AND c.field IS NOT NULL AND s.hidden_at IS NULL ORDER BY c.position', [params.id])) {
-      const n = Number(c.source_id.slice(1));
-      if (snap.sourceByN.has(n)) (fieldSources[c.field] ??= []).push(n);
-    }
-    // the sources the field citations and the lines and names added on the site cite, beside those of the record (one fetch for the page)
-    const siteCited = await deps.db.query<{ source_id: string }>(
-      `SELECT c.source_id FROM fh.citation c WHERE (c.person_id = $1 AND c.field IS NOT NULL)
-          OR c.event_id IN (SELECT id FROM fh.event WHERE person_id = $1 AND hidden_at IS NULL AND (origin IN ('self', 'site') OR (origin = 'milestone' AND import_hash IS NULL)))
-          OR c.occupation_id IN (SELECT id FROM fh.occupation WHERE person_id = $1 AND hidden_at IS NULL AND origin = 'site')
-       UNION SELECT source_id FROM fh.person_name WHERE person_id = $1 AND origin <> 'record' AND source_id IS NOT NULL`,
-      [params.id],
-    );
-    const have = new Set(detail.sources.map((x) => x.n));
-    const sources = [...detail.sources];
-    for (const c of siteCited) {
-      const src = snap.sourceByN.get(Number(c.source_id.slice(1)));
-      if (src && !have.has(src.n)) {
-        have.add(src.n);
-        sources.push(src);
-      }
-    }
-    return json(200, { ...detail, sources, media, stories, names, alternates, associations, about, fieldSources, research: research ?? { open: false, reason: 'closed' }, actions: brief, wall });
+    const page = await personPage(deps, user, params.id);
+    return page ? json(200, page) : noSuchPerson();
   }),
 
   // A life over time: the dated facts, homes and pictures of one person in year order, each with its

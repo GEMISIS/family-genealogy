@@ -426,6 +426,8 @@ export interface SearchParams {
   /** Only direct ancestors of the roots (`gen > 0`). */
   ancestorsOnly?: boolean;
   order?: 'gen' | 'name' | 'born';
+  /** A further test of the caller's own, given the person's position in the index. */
+  keep?: (position: number) => boolean;
   limit?: number;
   offset?: number;
 }
@@ -465,6 +467,7 @@ export function search(idx: TreeIndex, params: SearchParams = {}): SearchResult 
     if (photo && !p.photo) continue;
     if (ancestorsOnly && !(typeof p.gen === 'number' && p.gen > 0)) continue;
     if (words.length && !matchesAll(idx.search[i], words)) continue;
+    if (params.keep && !params.keep(i)) continue;
     if (total >= offset && out.length < limit) out.push(p);
     total++;
   }

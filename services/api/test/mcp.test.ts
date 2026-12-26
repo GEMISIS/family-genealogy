@@ -14,8 +14,10 @@ const MODERN = '2026-07-28';
 const TOOL_NAMES = [
   'search_people',
   'get_person',
+  'get_person_records',
   'get_ancestors',
   'get_descendants',
+  'list_highlights',
   'find_relationship',
   'list_branches',
   'get_story',
@@ -478,7 +480,7 @@ describe('protocol: stateless requests (2026-07-28)', () => {
       ['list_open_questions', { branch: 'no-such-branch' }],
       ['birthplaces', { scope: 'everyone' }],
       ['get_research_scope', { personId: '../etc' }],
-      ['list_branches', { verbose: true }],
+      ['list_branches', { depth: 2 }],
     ] as const) {
       const r = await tool(w, name, args as Record<string, unknown>);
       expect(r.isError, `${name} ${JSON.stringify(args).slice(0, 40)}`).toBe(true);
@@ -533,27 +535,29 @@ describe('tools', () => {
       died: { d: '2015', p: 'York, England' },
       src: [1, 2],
       timeline: [{ d: '1950', t: 'Born in Leeds', s: [5] }],
-      bio: ['Gus kept bees.'],
-      summary: 'A beekeeper.',
     });
-    expect(data.person).not.toHaveProperty('photo');
-    expect(data.person).not.toHaveProperty('media');
+    // the life story is one markdown document, sent once; its old two-part form is not sent beside it
+    expect(data.story).toBe('# A beekeeper.\n\nGus kept **bees**.');
+    for (const old of ['photo', 'media', 'bio', 'summary', 'narrative', 'unions', 'spouses']) expect(data.person, old).not.toHaveProperty(old);
     expect(data.family).toEqual({
       parents: [
         { id: 'ned', name: 'Ned Alder', url: url('ned') },
         { id: 'ada', name: 'Ada Alder', url: url('ada') },
       ],
-      spouses: [{ id: 'ivy', name: 'Ivy Alder', url: url('ivy') }],
+      // the marriage ended with his death; Ivy outlived him, so she is not marked late on his page
+      spouses: [{ id: 'ivy', name: 'Ivy Alder', url: url('ivy'), ended: { how: 'death', date: '2015', year: 2015, whoDied: 'Gus Alder' }, label: 'Late wife · died 2020' }],
       children: [
         { id: 'tom', name: 'Tom Alder', url: url('tom') },
         { id: 'bea', name: 'Bea Alder', url: url('bea') },
       ],
       siblings: [{ id: 'ray', name: 'Ray Alder', url: url('ray') }],
+      // Ivy's son by Rex: a stepchild, as the page's Family panel lists him
+      stepChildren: [{ id: 'otto', name: 'Otto Marsh', url: url('otto') }],
     });
     expect(data.sources.map((s: { n: number }) => s.n)).toEqual([1, 2, 5]);
     expect(data.sources[0]).toEqual({ n: 1, title: 'Parish register of Leeds', says: 'Baptism of Gus Alder', url: 'https://example.org/register', kind: 'church', checked: 'opened' });
     expect(data.research).toMatchObject({ open: true, reason: 'direct-line' });
-    expect(data.media).toEqual([{ id: 'm-gus', kind: 'portrait', caption: 'Gus with his hives' }]);
+    expect(data.media).toEqual([{ id: 'm-gus', kind: 'portrait', caption: 'Gus with his hives', portrait: true }]);
 
     const abe = (await tool(w, 'get_person', { id: 'abe' })).data;
     expect(abe.family.possibleParents).toEqual([{ id: 'zed', name: 'Zed Alder', url: url('zed') }]);
@@ -571,10 +575,12 @@ describe('tools', () => {
     Object.assign(kit, { years: 'b. 2015', summary: 'The elder of the two.' });
     const w = await world(raw);
     const t = (await tool(w, 'get_person', { id: 'tom' })).data;
-    expect(t.person).toMatchObject({ id: 'tom', living: 1, bio: ['Tom mends clocks.'], lived: 'Leeds', born: { d: '1975', p: 'Leeds' }, src: [2] });
+    expect(t.person).toMatchObject({ id: 'tom', living: 1, lived: 'Leeds', born: { d: '1975', p: 'Leeds' }, src: [2] });
+    expect(t.story).toBe('Tom *mends* clocks.');
     expect(t.sources.map((s: { n: number }) => s.n)).toEqual([2]);
     const k = (await tool(w, 'get_person', { id: 'kit' })).data;
-    expect(k.person).toMatchObject({ id: 'kit', living: 1, minor: 1, years: '2015 – now', summary: 'The elder of the two.' });
+    expect(k.person).toMatchObject({ id: 'kit', living: 1, minor: 1, years: '2015 – now' });
+    expect(k.story).toContain('The elder of the two.');
     const found = (await tool(w, 'search_people', { query: 'kit' })).data.people[0];
     expect(found).toMatchObject({ id: 'kit', living: true, minor: true, years: '2015 – now', parents: ['tom', 'ana'] });
   });

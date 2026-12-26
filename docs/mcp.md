@@ -16,20 +16,22 @@ signed-in relative can see, and nothing an administrator can do.
 
 ## What the server offers
 
-Twenty-eight tools. Twenty-one only read; seven write, and none of those changes the record.
+Thirty tools. Twenty-three only read; seven write, and none of those changes the record.
 
 | Tool | What it does |
 |---|---|
-| `search_people` | Find people by name or place (birth and married surnames both match); optionally only within one person's ancestors or descendants. |
-| `get_person` | One person's full profile: dates and places, biography, timeline, research notes, family, and every numbered source the profile cites. |
+| `search_people` | Find people by name or place (birth and married surnames both match), optionally only within one person's ancestors or descendants, and by surname, place, years of birth or death, war, journeys, a life story or pictures. |
+| `get_person` | One person's full profile: names, dates and places, the life story, timeline, research notes, family (marriages that ended say how), journeys, service, pictures and every numbered source the profile cites, with a plain list of what is missing, unsourced or disputed (`gaps`). A very long profile is shortened unless `full` is asked for. |
+| `get_person_records` | What is behind a person's page: work, military records, milestones (offices, court cases, land), names, records that disagree, ties to other people, records of the enslaved, pictures, places and the sources of each family link. |
 | `get_ancestors` / `get_descendants` | A person's tree upwards or downwards, nearest generation first. Ancestors reached only through an unproven link are marked as such. |
+| `list_highlights` | Threads worth pulling, computed from the record: emigrations, soldiers, the earliest ancestors, offices and court cases, long lives, large families, chapters, trails that can still be followed, surnames, birthplaces. |
 | `find_relationship` | How two people are related, in both directions, with the people linking them. |
 | `list_branches` | An overview of the record and the branches it is organised into. |
 | `get_story` | The written chapters of the family history. |
-| `search_sources` | Search the numbered sources (census returns, registers, obituaries, …) and see who cites each one. |
+| `search_sources` | Search the numbered sources (census returns, registers, obituaries, …), or read them by number, and see who cites each one. |
 | `list_open_questions` | What is still unknown: open questions, rejected claims, and brick walls. |
 | `birthplaces` | Where people were born, by modern country and region and by what those places were called at the time. |
-| `get_research_scope` | Whether suggestions about a particular person are accepted (see the rule below). |
+| `get_research_scope` | Whether suggestions about a particular person, or up to 50 at once, are accepted (see the rule below). |
 | `list_open_branches` | Where research is welcome right now. |
 | `suggest_change` | Send a correction, addition, new person, photograph or story idea to the review queue. |
 | `propose_story` | Send a draft chapter, written as typed blocks (headings, paragraphs, quotes with their source, pictures, person cards, places to visit, journey cards, a short timeline, a small map), to the review queue. An administrator reads it, may edit it, and publishes it or declines it. Sources are required for factual claims. |
@@ -50,6 +52,11 @@ Twenty-eight tools. Twenty-one only read; seven write, and none of those changes
 
 Every person in a result comes with a link to their profile on the site. Lists are capped (for
 example 20 people per search, 200 per tree) and say `truncated: true` when there is more.
+
+A tool that only reads is forgiving about how it is asked: a number sent as text, an empty value, a
+different word for the same argument, a page address or a full name where a person id belongs. What
+was read differently is said in the answer (`argumentNotes`). The tools that write take exactly what
+they describe.
 
 ### Help wanted and your assistant
 

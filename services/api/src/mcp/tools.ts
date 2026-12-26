@@ -21,42 +21,25 @@ import { BLOCK_FORMAT_HELP, STORY_MAX_BLOCKS, convertLegacyBody } from '../core/
 import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_FORMAT_HELP, JOURNEY_KINDS, journeyDetail, listJourneys } from '../core/journeys';
 import { ASSOCIATION_KINDS, DISPOSITIONS, ENDED_AS, MILESTONE_KINDS, NAME_KINDS, OUTCOMES, PRESENCE, PROPOSABLE_FACTS } from '../db/facts';
-import { BRANCH_CLOSED_MESSAGE } from '../core/research';
 import type { Snapshot } from '../core/snapshot';
-import { routeToPath } from '../../../../web/src/nav-core.ts';
 import { searchSources } from '../core/snapshot';
 import { SUGGESTION_KINDS, SuggestionError } from '../core/suggestions';
 import type { Relation, TreePerson } from '../core/tree';
-import { TREE_MAX_DOWN, TREE_MAX_UP, relationship, search, subtree } from '../core/tree';
-import type { LightPerson, Person, SessionUser } from '../core/types';
+import { TREE_MAX_DOWN, TREE_MAX_UP, fold, relationship, squash, subtree } from '../core/tree';
 import { ACTION_KINDS, ACTION_STATUSES, ACTION_VALUES, SEARCH_RESULTS, WALL_VERDICTS } from '../core/types';
 import { listWalls } from '../core/walls';
 import { isId } from '../core/validate';
 import type { AppDeps } from '../deps';
+import { forgiving, note, resolvePerson } from './args';
+import { searchFiltered, SEARCH_FILTER_SCHEMA, SEARCH_FILTERS } from './find';
+import { HIGHLIGHT_KINDS, listHighlights } from './highlights';
+import { PERSON_BUDGET, SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer } from './person';
+import type { Section } from './person';
+import { PERSON_ID, ToolError, brief, object, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
+import type { ToolContext, ToolDefinition } from './shared';
 
-export interface ToolContext {
-  deps: AppDeps;
-  /** The account behind the bearer token. `isAdmin` is always false here. */
-  user: SessionUser;
-}
-
-export interface ToolDefinition {
-  name: string;
-  title: string;
-  description: string;
-  inputSchema: Record<string, unknown>;
-  /** False for the tools that write: `suggest_change`, `take_action`, `report_action`, `report_recheck`. */
-  readOnly: boolean;
-  run(args: Record<string, unknown>, ctx: ToolContext): Promise<Record<string, unknown>>;
-}
-
-/** A refusal or a mistake in the arguments, told to the model as a tool result with `isError`. */
-export class ToolError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ToolError';
-  }
-}
+export { ToolError } from './shared';
+export type { ToolContext, ToolDefinition } from './shared';
 
 // ---------------------------------------------------------------------------------------------
 // limits
@@ -91,6 +74,9 @@ const WALL_LIST_DEFAULT = 25;
 const WALL_LIST_MAX = 60;
 const WALL_ROWS_MAX = 40;
 const QUERY_MAX_CHARS = 200;
+const SCOPE_MAX = 50;
+const HIGHLIGHTS_DEFAULT = 20;
+const HIGHLIGHTS_MAX = 40;
 
 // ---------------------------------------------------------------------------------------------
 // arguments
@@ -100,7 +86,7 @@ type Args = Record<string, unknown>;
 
 function only(args: Args, allowed: readonly string[]): void {
   for (const k of Object.keys(args)) {
-    if (!allowed.includes(k)) throw new ToolError(`Unknown argument "${k.slice(0, 40)}". This tool takes: ${allowed.length ? allowed.join(', ') : 'no arguments'}.`);
+    if (!allowed.includes(k)) throw new ToolError(`Unknown argument "${k.slice(0, 40)}". This tool takes: ${allowed.length ? allowed.join(', ') : 'no arguments'}. Send it again without "${k.slice(0, 40)}".`);
   }
 }
 
@@ -116,7 +102,7 @@ function text(args: Args, key: string, max: number): string | undefined {
 function integer(args: Args, key: string, def: number, min: number, max: number): number {
   const v = args[key];
   if (v === undefined || v === null) return def;
-  if (typeof v !== 'number' || !Number.isInteger(v)) throw new ToolError(`"${key}" must be a whole number.`);
+  if (typeof v !== 'number' || !Number.isInteger(v)) throw new ToolError(`"${key}" must be a whole number, for example {"${key}": 20}.`);
   return Math.min(max, Math.max(min, v));
 }
 
@@ -127,113 +113,62 @@ function choice<T extends string>(args: Args, key: string, options: readonly T[]
   return v as T;
 }
 
-/** A person id that exists in the record. */
-function personId(snap: Snapshot, args: Args, key: string, required: true): string;
-function personId(snap: Snapshot, args: Args, key: string, required: false): string | undefined;
-function personId(snap: Snapshot, args: Args, key: string, required: boolean): string | undefined {
+/** A yes/no filter: absent is undefined. */
+function flag(args: Args, key: string): boolean | undefined {
+  const v = args[key];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'boolean') throw new ToolError(`"${key}" must be true or false.`);
+  return v;
+}
+
+/** A war by its id or its name as the site shows it ("Civil War"); anything else is left for the tool to refuse. */
+function warId(ctx: ToolContext, snap: Snapshot, v: string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  if (squashed(v) === 'any') return 'any';
+  const wars = snap.service?.wars ?? [];
+  return byLabel(ctx, 'war', v, wars.map((w) => ({ id: w.id, label: w.label })));
+}
+
+const squashed = (s: string): string => squash(fold(s));
+
+/** A list's entry sent by its label instead of its id (a branch, a war, a region). */
+function byLabel(ctx: ToolContext, key: string, v: string, list: readonly { id: string; label: string }[]): string {
+  if (list.some((x) => x.id === v)) return v;
+  const found = list.filter((x) => squashed(x.id) === squashed(v) || squashed(x.label) === squashed(v));
+  if (found.length !== 1) return v;
+  note(ctx, `Read "${key}": "${v.slice(0, 60)}" as the id "${found[0]!.id}".`);
+  return found[0]!.id;
+}
+
+/** The branch a read tool's argument names, by id or label. */
+function branchId(ctx: ToolContext, snap: Snapshot, args: Args): string | undefined {
+  const v = text(args, 'branch', 80);
+  return v === undefined ? undefined : byLabel(ctx, 'branch', v, Array.isArray(snap.meta.branches) ? snap.meta.branches : []);
+}
+
+/** The person a read tool's argument names: an id, or what `resolvePerson` can read as one. */
+function personId(ctx: ToolContext, snap: Snapshot, args: Args, key: string, required: true): string;
+function personId(ctx: ToolContext, snap: Snapshot, args: Args, key: string, required: false): string | undefined;
+function personId(ctx: ToolContext, snap: Snapshot, args: Args, key: string, required: boolean): string | undefined {
   const v = args[key];
   if (v === undefined || v === null || v === '') {
-    if (required) throw new ToolError(`"${key}" is required: the id of a person in the record. Use search_people to find ids.`);
+    if (required) throw new ToolError(`"${key}" is required: the id of a person in the record, for example {"${key}": "given-surname-1850"}. Use search_people to find ids.`);
     return undefined;
   }
-  if (!isId(v) || !snap.index.pos.has(v)) throw new ToolError(`No person with that id ("${key}"). Use search_people to find ids.`);
-  return v;
+  return resolvePerson(ctx, snap, v, key);
 }
 
 // ---------------------------------------------------------------------------------------------
 // shaping
 // ---------------------------------------------------------------------------------------------
 
-/**
- * The address of a page of the site, from its route word, in the clean form the browser app uses (the one table of
- * addresses is web/src/nav-core.ts, shared so the two cannot drift). People are addressed by id here, not by the
- * readable name-and-year form: an address an assistant has handed out must keep working when a name is corrected,
- * and the app shows the readable address as soon as the page opens.
- */
-function siteUrl(deps: AppDeps, route: string): string {
-  return deps.config.siteOrigin + (routeToPath(route) ?? '/');
-}
-
-function profileUrl(deps: AppDeps, id: string): string {
-  return siteUrl(deps, `p-${id}`);
-}
-
-/** Id, name and profile URL: how a person is named inside another record. Unknown ids keep their id. */
-function ref(ctx: ToolContext, snap: Snapshot, id: string): Record<string, unknown> {
-  const i = snap.index.pos.get(id);
-  if (i === undefined) return { id };
-  return { id, name: snap.index.people[i].name, url: profileUrl(ctx.deps, id) };
-}
-
 function refs(ctx: ToolContext, snap: Snapshot, ids: readonly string[], max = RELATIVES_MAX): Record<string, unknown>[] {
   return ids.slice(0, max).map((id) => ref(ctx, snap, id));
-}
-
-function place(v: { d?: string; p?: string } | undefined): Record<string, string> | undefined {
-  if (!v || typeof v !== 'object') return undefined;
-  const out: Record<string, string> = {};
-  if (typeof v.d === 'string' && v.d) out.d = v.d;
-  if (typeof v.p === 'string' && v.p) out.p = v.p;
-  return Object.keys(out).length ? out : undefined;
-}
-
-/** A person as a line in a list: the light record's own fields, with the profile URL. */
-function brief(ctx: ToolContext, p: LightPerson): Record<string, unknown> {
-  const out: Record<string, unknown> = { id: p.id, name: p.name, url: profileUrl(ctx.deps, p.id) };
-  if (p.years) out.years = p.years;
-  if (p.sex) out.sex = p.sex;
-  if (p.status) out.status = p.status;
-  if (p.rel) out.rel = p.rel;
-  if (typeof p.gen === 'number') out.gen = p.gen;
-  if (p.group) out.group = p.group;
-  const born = place(p.born);
-  if (born) out.born = born;
-  const died = place(p.died);
-  if (died) out.died = died;
-  if (p.living === 1) out.living = true;
-  if (p.minor === 1) out.minor = true;
-  if (p.parents.length) out.parents = p.parents;
-  if (p.spouses.length) out.spouses = p.spouses.map((s) => s.id);
-  if (p.nsrc) out.sourceCount = p.nsrc;
-  return out;
-}
-
-/** The first `max` characters, cut at a word, with an ellipsis. */
-function shorten(s: string, max: number): string {
-  if (s.length <= max) return s;
-  const cut = s.slice(0, max);
-  const space = cut.lastIndexOf(' ');
-  return (space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, '') + '…';
-}
-
-/** `<b>bold</b> &amp; more` → `bold & more`. The record only uses <b>, <i> and <em>. */
-function plain(html: unknown): string {
-  if (typeof html !== 'string') return '';
-  return html
-    .replace(/<[^>]{0,200}>/g, '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&');
 }
 
 /** Story text links people as `[[id|Name]]`; for a reader that is `Name (person id)`. */
 function storyText(html: unknown): string {
   return plain(html).replace(/\[\[([A-Za-z0-9_-]{1,80})\|([^\]]{1,200})\]\]/g, '$2 (person $1)');
-}
-
-function sourceView(s: { n: number; title: string; says?: string; quote?: string; url?: string; kind?: string; checked?: string; dead?: number; wb?: string }): Record<string, unknown> {
-  const out: Record<string, unknown> = { n: s.n, title: s.title };
-  if (s.says) out.says = s.says;
-  if (s.quote) out.quote = s.quote;
-  if (s.url) out.url = s.url;
-  if (s.kind) out.kind = s.kind;
-  if (s.checked) out.checked = s.checked;
-  if (s.dead) out.linkDead = true;
-  if (s.wb) out.archivedCopy = s.wb;
-  return out;
 }
 
 function kinView(ctx: ToolContext, p: TreePerson): Record<string, unknown> {
@@ -298,53 +233,53 @@ const SOURCES_SCHEMA: Record<string, unknown> = {
   },
 };
 
-const SCOPE_EXPLANATION: Record<string, string> = {
-  'direct-line': 'Open. This person is on the direct ancestral lines of the family (a direct ancestor, the husband or wife of one, or a deceased brother or sister of one), which are always open for research.',
-  consented: 'Open. A family member in this branch has switched on research consent, which opens it for every signed-in relative.',
-  closed: BRANCH_CLOSED_MESSAGE,
-};
-
-// ---------------------------------------------------------------------------------------------
-// schema fragments
-// ---------------------------------------------------------------------------------------------
-
-const PERSON_ID = (what: string): Record<string, unknown> => ({ type: 'string', description: `${what} Person ids look like "given-surname-1850"; find them with search_people.`, maxLength: 80 });
-const object = (properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> => ({ type: 'object', properties, required, additionalProperties: false });
-
 // ---------------------------------------------------------------------------------------------
 // the tools
 // ---------------------------------------------------------------------------------------------
 
-export const TOOLS: readonly ToolDefinition[] = [
+const DEFINED: readonly ToolDefinition[] = [
   {
     name: 'search_people',
     title: 'Search people',
     readOnly: true,
     description:
-      'Find people in the family record by name or place. Every word of `query` must match the person\'s name, another name they were known by (birth and married surnames both work) or a place they were born, died or lived; matching ignores case, accents and punctuation. ' +
-      'Use `within` with a person id to search only that person\'s tree: their `ancestors`, `descendants` or `both` (the default). With `within` and no `query` you get that whole sub-tree. ' +
+      'Find people in the family record by name or place, and by filters. Every word of `query` must match the person\'s name, another name they were known by (birth and married surnames both work) or a place they were born, died or lived; matching ignores case, accents and punctuation. ' +
+      'Filters (alone or together): `surname`, `place`, `bornFrom`/`bornTo`, `diedFrom`/`diedTo`, `hasStory`, `hasPictures`, `war` ("any" or a war id) and `travelled`. ' +
+      'Use `within` with a person id to search only that person\'s tree: their `ancestors`, `descendants` or `both` (the default). With `within` and nothing else you get that whole sub-tree. ' +
       'Returns `{total, people, truncated}`: each person has id, name, url (their profile on the family site), years, status, rel (relationship to the children at the root of the tree), birth and death, parents and spouses (ids). Results come nearest generation first; use `offset` for the next page. Follow with get_person for the full profile.',
     inputSchema: object({
-      query: { type: 'string', description: 'Name and/or place words, for example "mary rowan" or "rowan ohio". At most 8 words are used.', maxLength: QUERY_MAX_CHARS },
+      query: { type: 'string', description: 'Name and/or place words, for example "mary rowan" or "rowan ohio". At most 8 words are used. Years go in bornFrom/bornTo, not here.', maxLength: QUERY_MAX_CHARS },
       within: PERSON_ID('Restrict the search to the tree of this person.'),
       relation: { type: 'string', enum: ['ancestors', 'descendants', 'both'], description: 'With `within`: which side of that person\'s tree. Default both.' },
+      ...SEARCH_FILTER_SCHEMA,
       limit: { type: 'integer', minimum: 1, maximum: SEARCH_MAX, description: `How many people to return. Default ${SEARCH_DEFAULT}, at most ${SEARCH_MAX}.` },
       offset: { type: 'integer', minimum: 0, description: 'Skip this many matches (for the next page). Default 0.' },
     }),
     async run(args, ctx) {
-      only(args, ['query', 'within', 'relation', 'limit', 'offset']);
+      only(args, ['query', 'within', 'relation', ...SEARCH_FILTERS, 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
       const query = text(args, 'query', QUERY_MAX_CHARS);
-      const within = personId(snap, args, 'within', false);
+      const within = personId(ctx, snap, args, 'within', false);
       const relation = choice<Relation>(args, 'relation', ['ancestors', 'descendants', 'both']);
-      if (!query && !within) throw new ToolError('Give a `query` (name or place words), or `within` (a person id) to list that person\'s tree.');
+      const year = (k: string) => (args[k] === undefined || args[k] === null ? undefined : integer(args, k, 0, 0, 2100));
+      const filters = {
+        surname: text(args, 'surname', 80),
+        place: text(args, 'place', 80),
+        bornFrom: year('bornFrom'),
+        bornTo: year('bornTo'),
+        diedFrom: year('diedFrom'),
+        diedTo: year('diedTo'),
+        hasStory: flag(args, 'hasStory'),
+        hasPictures: flag(args, 'hasPictures'),
+        war: warId(ctx, snap, text(args, 'war', 40)),
+        travelled: flag(args, 'travelled'),
+      };
+      if (!query && !within && Object.values(filters).every((v) => v === undefined || v === false)) {
+        throw new ToolError(`Say what to look for: \`query\` (name or place words, {"query": "surname"}), \`within\` (a person id), or a filter (${SEARCH_FILTERS.join(', ')}).`);
+      }
       const limit = integer(args, 'limit', SEARCH_DEFAULT, 1, SEARCH_MAX);
       const offset = integer(args, 'offset', 0, 0, 10_000_000);
-      const found = search(snap.index, { q: query, within, relation: within ? (relation ?? 'both') : undefined, limit, offset, order: 'gen' });
-      const truncated = offset + found.people.length < found.total;
-      const out: Record<string, unknown> = { total: found.total, returned: found.people.length, offset, truncated, people: found.people.map((p) => brief(ctx, p)) };
-      if (truncated) out.note = `Showing ${found.people.length} of ${found.total}. Ask again with offset ${offset + found.people.length} for more, or add words to narrow the search.`;
-      return out;
+      return searchFiltered(ctx, snap, { query, within, relation, limit, offset, ...filters });
     },
   },
 
@@ -353,64 +288,40 @@ export const TOOLS: readonly ToolDefinition[] = [
     title: 'Get a person\'s profile',
     readOnly: true,
     description:
-      'The full profile of one person: names, dates and places, biography, timeline, the research notes (`evidence`, `summary`, `wall` for a brick wall, `changes`), their family (parents, possible parents that are only leads, step-parents, spouses, children, brothers and sisters, each with id, name and url), every source the profile cites (`sources`, numbered) and whether research on this person is open (`research`). ' +
-      'Cite source numbers when you repeat facts. `status` tells you how firm the person\'s place in the tree is; never present a `lead` or `probable` link as proven.',
-    inputSchema: object({ id: PERSON_ID('The person to read.') }, ['id']),
+      'Everything on one person\'s profile: `person` (names in parts, dates and places, timeline, research notes), `family` (parents, possible parents that are only leads, step-parents, spouses, children, brothers and sisters, each with id, name and url; a marriage that ended says how and when in `ended`), `gaps` (a plain list of what is missing, unsourced, disputed or due for another look, with the call that goes into each: start research here), `story` (the life story, one markdown document), `about` (their own words), journeys, service, chapters, pictures, every source the profile cites (`sources`, numbered), whether research on them is open (`research`), and `moreOnRecord`: what get_person_records holds for them (work, milestones, names, records that disagree, ties, and more). ' +
+      'Cite source numbers when you repeat facts. `status` tells you how firm the person\'s place in the tree is; never present a `lead` or `probable` link as proven. ' +
+      `A very long profile is shortened to about ${Math.round(PERSON_BUDGET / 1000)},000 characters and says what was cut; \`full: true\` returns all of it.`,
+    inputSchema: object({ id: PERSON_ID('The person to read.'), full: { type: 'boolean', description: 'true: nothing shortened, even for a very long profile.' } }, ['id']),
     async run(args, ctx) {
-      only(args, ['id']);
+      only(args, ['id', 'full']);
       const snap = await ctx.deps.tree.get();
-      const id = personId(snap, args, 'id', true);
-      // through the same service the site's own profile route reads: nothing an admin has hidden is in it
-      const detail = await ctx.deps.tree.person(id);
-      if (!detail) throw new ToolError('No person with that id. Use search_people to find ids.');
-      const p: Person = detail.person;
-      const idx = snap.index;
-      const i = idx.pos.get(id) as number;
+      const id = personId(ctx, snap, args, 'id', true);
+      return personAnswer(ctx, id, flag(args, 'full') === true);
+    },
+  },
 
-      // the record as it is, minus what only makes sense in a browser (image paths behind the site login)
-      const { photo: _photo, media: _media, narrative: _document, bio, parents, leadParents, spouses, steps, adoptive, ...rest } = p;
-      const person: Record<string, unknown> = { ...rest, url: profileUrl(ctx.deps, id) };
-      if (Array.isArray(bio) && bio.length) person.bio = bio.map(plain);
-
-      const children = idx.children[i].map((c) => idx.people[c].id);
-      const siblings: string[] = [];
-      for (const parent of idx.parents[i]) {
-        for (const c of idx.children[parent]) {
-          const cid = idx.people[c].id;
-          if (c !== i && !siblings.includes(cid)) siblings.push(cid);
-        }
+  {
+    name: 'get_person_records',
+    title: 'Get the records behind a person\'s page',
+    readOnly: true,
+    description:
+      'The structured records on one person\'s page, which get_person only counts: `work` (occupations), `service` (military records with their battles), `milestones` (offices, elections, court cases, land, censuses, schooling and so on), `homes`, `events` (marriages and their endings, entries they added themselves; with the section asked for by name, the timeline too), `journeys`, `names` (every name and spelling), `disputed` (records that disagree with what the family record keeps), `ties` (guardians, witnesses, executors and other links), `enslaved` (records of people they held in slavery, or of their own enslavement), `pictures`, `places` (places to see), `links` (the sources behind each family link) and `notes`. Returns the sources those cite. ' +
+      'Read this before propose_fact, so you do not send what is already there. Ask for some `sections` to keep the answer short or to see more of a long list.',
+    inputSchema: object(
+      { id: PERSON_ID('Whose records.'), sections: { type: 'array', maxItems: SECTIONS.length, items: { type: 'string', enum: [...SECTIONS] }, description: 'Only these sections. Omit for everything on record.' } },
+      ['id'],
+    ),
+    async run(args, ctx) {
+      only(args, ['id', 'sections']);
+      const snap = await ctx.deps.tree.get();
+      const id = personId(ctx, snap, args, 'id', true);
+      let sections: Section[] | undefined;
+      if (args.sections !== undefined && args.sections !== null) {
+        const list = args.sections;
+        if (!Array.isArray(list) || list.some((s) => !(SECTIONS as readonly unknown[]).includes(s))) throw new ToolError(`"sections" must be a list from: ${SECTIONS.join(', ')}. For example {"sections": ["work", "names"]}.`);
+        if (list.length) sections = list as Section[];
       }
-      const family: Record<string, unknown> = {
-        parents: refs(ctx, snap, parents),
-        spouses: spouses.slice(0, RELATIVES_MAX).map((s) => (s.m ? { ...ref(ctx, snap, s.id), married: s.m } : ref(ctx, snap, s.id))),
-        children: refs(ctx, snap, children),
-        siblings: refs(ctx, snap, siblings),
-      };
-      if (Array.isArray(leadParents) && leadParents.length) family.possibleParents = refs(ctx, snap, leadParents);
-      if (Array.isArray(adoptive) && adoptive.length) family.adoptiveParents = refs(ctx, snap, adoptive);
-      if (Array.isArray(steps) && steps.length) {
-        family.stepParents = steps.slice(0, RELATIVES_MAX).map((s) => ({ ...ref(ctx, snap, s.id), ...(s.via ? { marriedTo: s.via } : {}), ...(s.kind ? { kind: s.kind } : {}) }));
-      }
-      if (children.length > RELATIVES_MAX || siblings.length > RELATIVES_MAX) family.truncated = true;
-
-      const scope = (await ctx.deps.research.scope(id)) ?? { open: false, reason: 'closed' as const };
-      const research: Record<string, unknown> = { open: scope.open, reason: scope.reason, explanation: SCOPE_EXPLANATION[scope.reason] };
-      if (scope.via) research.openedBy = ref(ctx, snap, scope.via.personId);
-
-      const out: Record<string, unknown> = { person, family, sources: detail.sources.map(sourceView), research };
-      if (detail.media.length) {
-        out.media = detail.media.map((m) => {
-          const v: Record<string, unknown> = { id: m.id };
-          if (m.kind) v.kind = m.kind;
-          if (m.caption) v.caption = m.caption;
-          if (m.year !== undefined) v.year = m.year;
-          if (m.credit) v.credit = m.credit;
-          if (m.page_url) v.page_url = m.page_url;
-          return v;
-        });
-        out.mediaNote = 'The images themselves are on the profile page (url), behind the site login.';
-      }
-      return out;
+      return recordsAnswer(ctx, id, sections);
     },
   },
 
@@ -432,7 +343,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     async run(args, ctx) {
       only(args, ['id', 'generations']);
       const snap = await ctx.deps.tree.get();
-      const id = personId(snap, args, 'id', true);
+      const id = personId(ctx, snap, args, 'id', true);
       const generations = integer(args, 'generations', ANCESTOR_DEFAULT_GENERATIONS, 1, TREE_MAX_UP);
       const tree = subtree(snap.index, id, generations, 0, { leads: true, maxPeople: KIN_MAX + 1 });
       if (!tree) throw new ToolError('No person with that id. Use search_people to find ids.');
@@ -460,7 +371,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     async run(args, ctx) {
       only(args, ['id', 'generations']);
       const snap = await ctx.deps.tree.get();
-      const id = personId(snap, args, 'id', true);
+      const id = personId(ctx, snap, args, 'id', true);
       const generations = integer(args, 'generations', DESCENDANT_DEFAULT_GENERATIONS, 1, TREE_MAX_DOWN);
       const tree = subtree(snap.index, id, 0, generations, { maxPeople: KIN_MAX + 1 });
       if (!tree) throw new ToolError('No person with that id. Use search_people to find ids.');
@@ -468,6 +379,29 @@ export const TOOLS: readonly ToolDefinition[] = [
       const out: Record<string, unknown> = { person: ref(ctx, snap, id), generations, returned: people.length, truncated: tree.truncated, descendants: people.map((p) => kinView(ctx, p)) };
       if (tree.truncated) out.note = `Only the nearest ${people.length} descendants are shown. Ask for fewer generations, or call get_descendants on one of them.`;
       return out;
+    },
+  },
+
+  {
+    name: 'list_highlights',
+    title: 'Find something interesting in the family',
+    readOnly: true,
+    description:
+      'Threads worth pulling, worked out from the record: emigrations, soldiers by war, the earliest known ancestor of each branch, offices, court cases and honours, long journeys, long lives, large families, written chapters, the best documented people, trails that can still be followed, places to visit, surnames and birthplaces. Start here for "show me something interesting about my family". ' +
+      'Returns `highlights`, each with its `kind`, one plain sentence (`why`), the people (with urls, and their `status` when not confirmed) and `next` (the tool and arguments that open it). Without `kind` you get a mix and the count of each kind; with `kind` you get that kind in full, ranked (use `offset` for more). `within` a person id keeps to that person and their ancestors, for "my" family. ' +
+      'Every sentence is computed from the record; do not add to it, and say so when it calls something a lead or probable.',
+    inputSchema: object({
+      kind: { type: 'string', enum: [...HIGHLIGHT_KINDS], description: 'Only highlights of this kind.' },
+      within: PERSON_ID('Only what concerns this person or their ancestors.'),
+      limit: { type: 'integer', minimum: 1, maximum: HIGHLIGHTS_MAX, description: `How many to return. Default ${HIGHLIGHTS_DEFAULT}, at most ${HIGHLIGHTS_MAX}.` },
+      offset: { type: 'integer', minimum: 0, description: 'With `kind`: skip this many. Default 0.' },
+    }),
+    async run(args, ctx) {
+      only(args, ['kind', 'within', 'limit', 'offset']);
+      const snap = await ctx.deps.tree.get();
+      const kind = choice(args, 'kind', HIGHLIGHT_KINDS);
+      const within = personId(ctx, snap, args, 'within', false);
+      return listHighlights(ctx, snap, { kind, within, limit: integer(args, 'limit', HIGHLIGHTS_DEFAULT, 1, HIGHLIGHTS_MAX), offset: integer(args, 'offset', 0, 0, 100_000) });
     },
   },
 
@@ -482,8 +416,8 @@ export const TOOLS: readonly ToolDefinition[] = [
     async run(args, ctx) {
       only(args, ['a', 'b']);
       const snap = await ctx.deps.tree.get();
-      const a = personId(snap, args, 'a', true);
-      const b = personId(snap, args, 'b', true);
+      const a = personId(ctx, snap, args, 'a', true);
+      const b = personId(ctx, snap, args, 'b', true);
       const r = relationship(snap.index, a, b);
       const out: Record<string, unknown> = { a: ref(ctx, snap, a), b: ref(ctx, snap, b), label: r.label, inverse: r.inverse ?? null };
       if (r.path) out.path = r.path.map((id) => ref(ctx, snap, id));
@@ -506,7 +440,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       const snap = await ctx.deps.tree.get();
       const m = snap.meta;
       const all = Array.isArray(m.branches) ? m.branches : [];
-      const branch = text(args, 'branch', 80);
+      const branch = branchId(ctx, snap, args);
       if (branch && !all.some((b) => b.id === branch)) throw new ToolError(`No branch with that id. The branch ids are: ${all.map((b) => b.id).join(', ') || '(none)'}.`);
       const record: Record<string, unknown> = {};
       for (const k of ['title', 'rootNames', 'built', 'people', 'ancestors', 'generations', 'earliestYear', 'sources', 'media'] as const) {
@@ -550,7 +484,8 @@ export const TOOLS: readonly ToolDefinition[] = [
     async run(args, ctx) {
       only(args, ['slug']);
       const snap = await ctx.deps.tree.get();
-      const slug = text(args, 'slug', 80);
+      const wanted = text(args, 'slug', 80);
+      const slug = wanted === undefined ? undefined : byLabel(ctx, 'slug', wanted, snap.storyList.map((x) => ({ id: x.slug, label: x.title })));
       if (!slug) {
         return {
           stories: snap.storyList.map((s) => {
@@ -619,23 +554,34 @@ export const TOOLS: readonly ToolDefinition[] = [
     readOnly: true,
     description:
       'Search the numbered sources behind the record (census returns, parish registers, obituaries, headstones, probate, books and so on). Every word of `query` must occur in the source\'s title, what it says or its quotation. ' +
-      'Each source has its number `n` (the number profiles cite), title, what it says, a quotation when one was taken, its link, its kind, how it was checked (`opened` means read in full) and the people citing it (`citedBy`, up to 8, with urls; `citedCount` is the full number). ' +
+      'Or give `numbers` to read those sources. Each source has its number `n` (the number profiles cite), title, what it says, a quotation when one was taken, its link, its kind, how it was checked (`opened` means read in full) and the people citing it (`citedBy`, up to 8, with urls; `citedCount` is the full number). ' +
       `Returns at most ${SOURCES_MAX} sources per call; \`truncated: true\` means more matched (use \`offset\`).`,
     inputSchema: object(
       {
         query: { type: 'string', description: 'Words to look for, for example "census 1850" or a surname.', maxLength: QUERY_MAX_CHARS },
+        numbers: { type: 'array', maxItems: SOURCES_MAX, items: { type: 'integer' }, description: 'Source numbers to read, for example the `src` of a journey or a service entry. Instead of `query`.' },
         kind: { type: 'string', description: 'Only sources of this kind, for example census, church, obituary, headstone, probate, newspaper, vital, military, land, book.', maxLength: 40 },
         limit: { type: 'integer', minimum: 1, maximum: SOURCES_MAX, description: `How many to return. Default ${SOURCES_DEFAULT}, at most ${SOURCES_MAX}.` },
         offset: { type: 'integer', minimum: 0, description: 'Skip this many matches. Default 0.' },
       },
-      ['query'],
     ),
     async run(args, ctx) {
-      only(args, ['query', 'kind', 'limit', 'offset']);
+      only(args, ['query', 'numbers', 'kind', 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
       const query = text(args, 'query', QUERY_MAX_CHARS);
       const kind = text(args, 'kind', 40);
-      if (!query && !kind) throw new ToolError('Give a `query` (words to look for in the sources).');
+      if (args.numbers !== undefined && args.numbers !== null) {
+        const wanted = args.numbers;
+        if (!Array.isArray(wanted) || !wanted.every((n) => Number.isInteger(n))) throw new ToolError('"numbers" must be a list of source numbers, for example {"numbers": [12, 40]}.');
+        const sources = (wanted as number[]).slice(0, SOURCES_MAX).map((n) => snap.sourceByN.get(n)).filter((x) => x !== undefined);
+        return {
+          total: sources.length,
+          returned: sources.length,
+          truncated: wanted.length > SOURCES_MAX,
+          sources: sources.map((x) => ({ ...sourceView(x), citedCount: (snap.citedBy.get(x.n) ?? []).length, citedBy: (snap.citedBy.get(x.n) ?? []).slice(0, 8).map((i) => ref(ctx, snap, snap.index.people[i]!.id)) })),
+        };
+      }
+      if (!query && !kind) throw new ToolError('Give a `query` (words to look for in the sources), for example {"query": "census 1850"}, or `numbers` (source numbers).');
       if (kind && !/^[A-Za-z0-9_-]{1,40}$/.test(kind)) throw new ToolError('"kind" must be a single word such as census or obituary.');
       const limit = integer(args, 'limit', SOURCES_DEFAULT, 1, SOURCES_MAX);
       const offset = integer(args, 'offset', 0, 0, 10_000_000);
@@ -666,7 +612,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       only(args, ['branch']);
       const snap = await ctx.deps.tree.get();
       const all = Array.isArray(snap.meta.branches) ? snap.meta.branches : [];
-      const branch = text(args, 'branch', 80);
+      const branch = branchId(ctx, snap, args);
       if (branch && !all.some((b) => b.id === branch)) {
         throw new ToolError(`No branch with that id. The branch ids are: ${all.map((b) => b.id).join(', ') || '(none)'}.`);
       }
@@ -745,18 +691,41 @@ export const TOOLS: readonly ToolDefinition[] = [
     title: 'Check whether research on a person is open',
     readOnly: true,
     description:
-      'Whether suggestions about a person are accepted. Call this BEFORE researching someone. The family\'s rule: research is always open on the direct ancestral lines (a direct ancestor of the children at the root of the tree, the husband or wife of one, or a deceased brother or sister of one), and otherwise only in a branch that one of its own members has opened: they register on the site, link themselves to their entry in the tree, an administrator confirms that link, and they switch on research consent. ' +
-      'Returns `open` (true or false), `reason` ("direct-line", "consented" or "closed"), `explanation`, and for a consented branch `openedBy` (the person whose consent opened it). If it is closed, do not research that person or their branch: tell the family member that a relative in that branch has to open it. Nobody, including administrators, can bypass this.',
-    inputSchema: object({ personId: PERSON_ID('The person you want to research or suggest a change about.') }, ['personId']),
+      'Whether suggestions about a person are accepted. Call this BEFORE researching someone; for several people send them all at once as `personIds` (up to 50) instead of one call each. The family\'s rule: research is always open on the direct ancestral lines (a direct ancestor of the children at the root of the tree, the husband or wife of one, or a deceased brother or sister of one), and otherwise only in a branch that one of its own members has opened: they register on the site, link themselves to their entry in the tree, an administrator confirms that link, and they switch on research consent. ' +
+      'Returns `open` (true or false), `reason` ("direct-line", "consented" or "closed"), `explanation`, and for a consented branch `openedBy` (the person whose consent opened it); with `personIds`, `results` with the same for each. If it is closed, do not research that person or their branch: tell the family member that a relative in that branch has to open it. Nobody, including administrators, can bypass this. Follow with get_person (its `gaps` say what to look for).',
+    inputSchema: object({
+      personId: PERSON_ID('The person you want to research or suggest a change about. Give this or `personIds`.'),
+      personIds: { type: 'array', maxItems: SCOPE_MAX, items: { type: 'string', maxLength: 80 }, description: 'Several people at once.' },
+    }),
     async run(args, ctx) {
-      only(args, ['personId']);
+      only(args, ['personId', 'personIds']);
       const snap = await ctx.deps.tree.get();
-      const id = personId(snap, args, 'personId', true);
-      const scope = await ctx.deps.research.scope(id);
-      if (!scope) throw new ToolError('No person with that id. Use search_people to find ids.');
-      const out: Record<string, unknown> = { person: ref(ctx, snap, id), open: scope.open, reason: scope.reason, explanation: SCOPE_EXPLANATION[scope.reason] };
-      if (scope.via) out.openedBy = ref(ctx, snap, scope.via.personId);
-      return out;
+      const one = async (id: string) => {
+        const scope = await ctx.deps.research.scope(id);
+        if (!scope) throw new ToolError('No person with that id. Use search_people to find ids.');
+        const out: Record<string, unknown> = { person: ref(ctx, snap, id), open: scope.open, reason: scope.reason, explanation: SCOPE_EXPLANATION[scope.reason] };
+        if (scope.via) out.openedBy = ref(ctx, snap, scope.via.personId);
+        return out;
+      };
+      // a list sent under the single name is the list
+      if (Array.isArray(args.personId)) args = { personIds: args.personId };
+      if (args.personIds === undefined || args.personIds === null) return one(personId(ctx, snap, args, 'personId', true));
+      if (!Array.isArray(args.personIds) || !args.personIds.length) throw new ToolError('"personIds" must be a list of person ids, for example {"personIds": ["given-surname-1850", "given-surname-1852"]}.');
+      const single = personId(ctx, snap, args, 'personId', false);
+      const sent: unknown[] = [...(single ? [single] : []), ...args.personIds];
+      const results: Record<string, unknown>[] = [];
+      for (const v of sent.slice(0, SCOPE_MAX)) {
+        try {
+          const { explanation: _explanation, ...rest } = await one(resolvePerson(ctx, snap, v, 'personIds'));
+          results.push(rest);
+        } catch (e) {
+          // one wrong id does not lose the answers for the others
+          if (!(e instanceof ToolError)) throw e;
+          results.push({ sent: String(v).slice(0, 80), error: e.message });
+        }
+      }
+      const reasons = [...new Set(results.map((r) => r.reason).filter((r): r is string => typeof r === 'string'))];
+      return { results, explanations: Object.fromEntries(reasons.map((r) => [r, SCOPE_EXPLANATION[r]])), truncated: sent.length > SCOPE_MAX };
     },
   },
 
@@ -948,15 +917,17 @@ export const TOOLS: readonly ToolDefinition[] = [
       only(args, ['personId', 'kind', 'yearFrom', 'yearTo', 'fromCountry', 'toCountry']);
       const snap = await ctx.deps.tree.get();
       const f: JourneyFilter = {};
-      if (typeof args.personId === 'string' && args.personId) {
-        if (!snap.index.pos.has(args.personId)) throw new ToolError('No person with that id. Use search_people to find the id.');
-        f.person = args.personId;
+      const person = personId(ctx, snap, args, 'personId', false);
+      if (person) f.person = person;
+      const kind = choice(args, 'kind', JOURNEY_KINDS);
+      if (kind) f.kind = kind;
+      for (const k of ['yearFrom', 'yearTo'] as const) if (args[k] !== undefined && args[k] !== null) f[k] = integer(args, k, 0, 100, 2100);
+      for (const k of ['fromCountry', 'toCountry'] as const) {
+        const v = text(args, k, 80);
+        if (v === undefined) continue;
+        if (!/^[A-Za-z]{2}$/.test(v)) throw new ToolError(`"${k}" must be a two-letter country code, for example "DE", "IE" or "US".`);
+        f[k] = v.toUpperCase();
       }
-      if (typeof args.kind === 'string' && (JOURNEY_KINDS as readonly string[]).includes(args.kind)) f.kind = args.kind;
-      if (typeof args.yearFrom === 'number') f.yearFrom = args.yearFrom;
-      if (typeof args.yearTo === 'number') f.yearTo = args.yearTo;
-      if (typeof args.fromCountry === 'string' && args.fromCountry) f.fromCountry = args.fromCountry.toUpperCase();
-      if (typeof args.toCountry === 'string' && args.toCountry) f.toCountry = args.toCountry.toUpperCase();
       const found = listJourneys(snap, f);
       return {
         total: found.length,
@@ -1068,7 +1039,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     title: 'Propose a structured record about a person',
     readOnly: false,
     description:
-      'Send one structured record about a person to the family site in the name of the signed-in family member: work, a life milestone, military service, a battle, a name, a record of someone a family enslaved, a rival value for a fact, or a tie to another person. THIS DOES NOT CHANGE THE RECORD. It waits as a suggestion of kind "fact"; an administrator checks it and adds it or declines it.\n' +
+      'Send one structured record about a person to the family site in the name of the signed-in family member: work, a life milestone, military service, a battle, a name, a record of someone a family enslaved, a rival value for a fact, or a tie to another person. Read what is already on record with get_person_records first. THIS DOES NOT CHANGE THE RECORD. It waits as a suggestion of kind "fact"; an administrator checks it and adds it or declines it.\n' +
       '`fact` is an object with a `type` and that type\'s fields. Dates are given as the documents give them ("about 1850", "1736/7", "between 1849 and 1855"); places are towns, never street addresses; `src` and `source` are source numbers the record already has.\n' +
       '- occupation: person, title, sector, organization (a name), place, from, to, note, grade, src.\n' +
       `- milestone: person, kind (${MILESTONE_KINDS.join(' | ')}), title, date, end, place, organization, outcome, detail (for an election: {"office","party","opponent","votes"}), text, grade, src.\n` +
@@ -1166,9 +1137,10 @@ export const TOOLS: readonly ToolDefinition[] = [
       only(args, ['war', 'person', 'grade', 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
       if (!snap.service) throw new ToolError('The service records have not been published to the site yet.');
-      const war = text(args, 'war', 40);
+      const named = warId(ctx, snap, text(args, 'war', 40));
+      const war = named === 'any' ? undefined : named;
       if (war && !snap.service.wars.some((w) => w.id === war)) throw new ToolError(`No war with that id. The wars on record are: ${snap.service.wars.map((w) => w.id).join(', ')}.`);
-      const person = personId(snap, args, 'person', false);
+      const person = personId(ctx, snap, args, 'person', false);
       const grade = choice(args, 'grade', ['confirmed', 'probable', 'lead'] as const);
       const limit = integer(args, 'limit', SERVICE_DEFAULT, 1, SERVICE_MAX);
       const offset = integer(args, 'offset', 0, 0, 100_000);
@@ -1225,7 +1197,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       const kind = choice(args, 'kind', ['museum object', 'manuscript', 'monument', 'flag', 'battlefield', 'cemetery', 'building', 'marker'] as const);
       const relevance = choice(args, 'relevance', ['names', 'unit', 'context'] as const);
       if (args.nearHome !== undefined && args.nearHome !== null && typeof args.nearHome !== 'boolean') throw new ToolError('"nearHome" must be true or false.');
-      const person = personId(snap, args, 'person', false);
+      const person = personId(ctx, snap, args, 'person', false);
       const limit = integer(args, 'limit', VISIT_DEFAULT, 1, VISIT_MAX);
       const offset = integer(args, 'offset', 0, 0, 100_000);
       const all = visit.entries.filter((e) => (!region || e.rg === region) && (!kind || e.kind === kind) && (!relevance || e.relevance === relevance) && (args.nearHome !== true || e.near_home === 1) && (!person || e.people.some((p) => p.id === person)));
@@ -1279,8 +1251,8 @@ export const TOOLS: readonly ToolDefinition[] = [
       const kind = choice(args, 'kind', ACTION_KINDS);
       const value = choice(args, 'value', ACTION_VALUES);
       const status = choice(args, 'status', ACTION_STATUSES);
-      const branch = text(args, 'branch', 80);
-      const person = personId(snap, args, 'person', false);
+      const branch = branchId(ctx, snap, args);
+      const person = personId(ctx, snap, args, 'person', false);
       if (args.assistantCanDoIt !== undefined && args.assistantCanDoIt !== null && typeof args.assistantCanDoIt !== 'boolean') throw new ToolError('"assistantCanDoIt" must be true or false.');
       const limit = integer(args, 'limit', ACTIONS_DEFAULT, 1, ACTIONS_MAX);
       const offset = integer(args, 'offset', 0, 0, 100_000);
@@ -1436,7 +1408,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       only(args, ['verdict', 'branch', 'openOnly', 'stale', 'query', 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
       const verdict = choice(args, 'verdict', WALL_VERDICTS);
-      const branch = text(args, 'branch', 80);
+      const branch = branchId(ctx, snap, args);
       for (const k of ['openOnly', 'stale']) if (args[k] !== undefined && args[k] !== null && typeof args[k] !== 'boolean') throw new ToolError(`"${k}" must be true or false.`);
       const limit = integer(args, 'limit', WALL_LIST_DEFAULT, 1, WALL_LIST_MAX);
       const offset = integer(args, 'offset', 0, 0, 100_000);
@@ -1476,10 +1448,10 @@ export const TOOLS: readonly ToolDefinition[] = [
     inputSchema: object({ id: PERSON_ID('The person whose line stops (a wall\'s id is the person\'s id).') }, ['id']),
     async run(args, ctx) {
       only(args, ['id']);
-      const id = text(args, 'id', 80);
-      const detail = id ? await ctx.deps.walls.get(ctx.user, id) : null;
-      if (!detail) throw new ToolError('There is no end-of-line file for that person. Use list_walls to find them; a person with known parents has none.');
       const snap = await ctx.deps.tree.get();
+      const id = personId(ctx, snap, args, 'id', true);
+      const detail = await ctx.deps.walls.get(ctx.user, id);
+      if (!detail) throw new ToolError('There is no end-of-line file for that person. Use list_walls to find them; a person with known parents has none.');
       const w = detail.wall;
       const scope = await ctx.deps.research.scope(w.id);
       const actions = await ctx.deps.actions.forPerson(ctx.user, w.id);
@@ -1553,6 +1525,9 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
   },
 ];
+
+/** The tools as they are called: the read tools read their arguments leniently (args.ts); the write tools are strict. */
+export const TOOLS: readonly ToolDefinition[] = DEFINED.map(forgiving);
 
 export const TOOL_BY_NAME: ReadonlyMap<string, ToolDefinition> = new Map(TOOLS.map((t) => [t.name, t]));
 
