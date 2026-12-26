@@ -657,7 +657,7 @@ v.storyWrite = (seq, again) => {
     if (!A.current(seq)) return;
     const s = list.find((x) => x.id === again), draft = draftOf(s);
     if (!s || !draft || s.status === 'approved' || isWithdrawn(s)) {
-      show('<div class="wrap narrow sto-write"><div class="page-h"><h1>This story cannot be changed here</h1><p>' + (s && s.status === 'approved' ? 'An administrator has published it. To change a published story, write to an administrator or suggest a change.' : 'It is not among the stories you have sent that still wait for an administrator.') + '</p></div><p class="actions"><a class="btn" href="#stories">Back to the stories</a><a class="btn quiet" href="#mine">My suggestions</a></p></div>');
+      show('<div class="wrap narrow sto-write"><div class="page-h"><h1>This story cannot be changed here</h1><p>' + (s && s.status === 'approved' ? 'An administrator has published it. To change a published story, write to an administrator.' : 'It is not among the stories you have sent that still wait for an administrator.') + '</p></div><p class="actions"><a class="btn" href="#stories">Back to the stories</a><a class="btn quiet" href="#mine">My suggestions</a></p></div>');
       u.title('Write a story');
       return;
     }

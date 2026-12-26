@@ -1,4 +1,4 @@
-/* A page in parts, one tab per part (the ARIA tabs pattern), as the account page, My story, Suggest a change and
+/* A page in parts, one tab per part (the ARIA tabs pattern), as the account page, My story and
    My suggestions use it.
 
    - Each tab has its own address (`#account-signin`; the page's plain address is its first tab), so that a part can
@@ -15,7 +15,7 @@
      chosen tab in sight and fades at the side where there is more (site.css, "pages in parts").
 
    The markup: `tabsHtml` for the row; each panel carries `panelAttrs` (hidden until its tab is chosen). Several
-   tabs may share one panel (Suggest a change: one form, a kind of suggestion per tab): it is then never hidden,
+   tabs may share one panel (one form, a tab for each kind of thing): it is then never hidden,
    and is labelled by whichever of its tabs is chosen. */
 import { u } from './core.ts';
 import { nav } from './nav.ts';

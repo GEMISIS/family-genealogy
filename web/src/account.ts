@@ -1,8 +1,8 @@
 /* Api mode only: sign in (password, a new password when the first was a temporary one, then the second factor or
    setting one up), register with an invite and finish with the emailed code and a password, forgot/reset password,
-   account (names, birth surname, who the account is in the tree, MCP connection and personal tokens), suggest a
-   change (a journey and a structured fact among the kinds: propose.ts), my suggestions (one that still waits can
-   be withdrawn, or withdrawn and opened in the form again to be changed and sent). */
+   account (names, birth surname, who the account is in the tree, MCP connection and personal tokens), my
+   suggestions (one that still waits can be withdrawn, or opened in its dialog again to be changed and sent:
+   send-dialog.ts). Changes themselves are made on each person's page. */
 import './ui.ts';
 import { A, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
@@ -12,16 +12,12 @@ import { draftOf } from './stories-api.ts'; /* a story sent for review is drawn 
 import { connectHtml, wireConnect } from './account-connect.ts';
 import { changeCard, profileOf } from './change-card.ts';
 import './setup-api.ts'; /* what `User` says about the first-sign-in setup (settled, setup, unlinked) */
-import { ALT_FIELDS, MEANS_OPTIONS, NAME_KINDS, TOWN_ONLY, endsOf, factDraftHtml, factDraftOf, isWithdrawn, journeyDraftHtml, journeyDraftOf, journeyRecord, journeyRefusal, journeyTitle, peopleList, placeHintOf, plainIn, proposeApi, whenOf } from './propose.ts';
-import type { FactDraft, ProposalBase } from './propose.ts';
-import { dateControl, dateField, dateWire } from './datefield.ts';
-import type { DateControl } from './datefield.ts';
-import { placeField, placeSend, placeWire } from './placefield.ts';
+import { factDraftHtml, isWithdrawn, journeyDraftHtml, proposeApi } from './propose.ts';
+import { againOf } from './send-dialog.ts';
 import { panelAttrs, tabOf, tabsHtml, tabsLast, tabsLive, tabsWire } from './tabs.ts';
 import type { Tabs, TabsDef } from './tabs.ts';
-import type { PlaceControl, PlaceValue } from './placefield.ts';
 import type { FormError } from './ui.ts';
-import type { LightPerson, OkAnswer, PersonLine, Relationship, ReportView, SignInStep, StoreError, Suggestion, SuggestionInput, SuggestionKind, SuggestionSource, User } from './types.ts';
+import type { OkAnswer, Relationship, ReportView, SignInStep, StoreError, Suggestion, SuggestionKind, User } from './types.ts';
 
 /** A step of signing in as the API answers it: `SignInStep`, and "password" when the password just given was a
     temporary one (an account an administrator made): a new one is chosen before the second factor. */
@@ -74,9 +70,6 @@ declare module './core.ts' {
     /** the account page at one of its tabs (`#account-<tab>`; none: the first, or the last one shown in this visit).
         True when the page was showing already and only the tab changed: the router then leaves focus and scroll alone. */
     account(n?: number, tab?: string): boolean | void;
-    /** the suggestion form at the tab of a kind of suggestion (`#suggest-<tab>`), or about that person
-        (`#suggest-<person>`); true when it was showing already and only the tab changed */
-    suggest(tabOrPerson?: string | null): boolean | void;
     /** my suggestions at one of its tabs (`#mine-<tab>`); true when it was showing already and only the tab changed */
     mine(seq: number, tab?: string): boolean | void;
   }
@@ -643,411 +636,6 @@ function drawTokens(): void {
   }, (e: StoreError) => { const box = u.$('tok-list'); if (box) box.innerHTML = '<p class="field-err">Your tokens could not be loaded: ' + esc(e.message) + '</p>'; });
 }
 
-/* ---------- suggest a change ---------- */
-/* a journey and a fact are suggestions too, each with a short form of its own in place of the free text */
-type FormKind = SuggestionKind | 'journey' | 'fact';
-const KINDS: readonly (readonly [FormKind, string])[] = [['correction', 'A correction to something in the record'], ['addition', 'Something to add to a person'], ['new-person', 'A person who is missing'], ['photo', 'A photograph or document'], ['journey', 'A journey someone made'], ['fact', 'A fact about someone: their work, another name, a date that differs'], ['story', 'A family story'], ['other', 'Something else']];
-/* the kinds that can be sent with nobody chosen above */
-const NO_PERSON: readonly FormKind[] = ['story', 'journey', 'other'];
-const FACT_TYPES: readonly (readonly [string, string])[] = [['occupation', 'Work they did'], ['name', 'Another name or spelling'], ['alternate', 'A record that says something different']];
-/* The fields a proposed value may name, in plain words, and what kind of value each takes: a date and a place get
-   their controls (datefield.ts, placefield.ts), the kind of parent a list; the rest are words as written. */
-type PropType = 'date' | 'place' | 'relation' | 'text';
-const PROP_FIELDS: readonly (readonly [key: string, label: string, type: PropType])[] = [['name', 'Name', 'text'], ['born.d', 'Date of birth', 'date'], ['born.p', 'Place of birth', 'place'], ['died.d', 'Date of death', 'date'], ['died.p', 'Place of death', 'place'],
-  ['buried.p', 'Place of burial', 'place'], ['spouse', 'Husband, wife or partner', 'text'], ['married', 'Marriage', 'text'], ['parents', 'Parents', 'text'], ['relation', 'Which kind of parent', 'relation'], ['children', 'Children', 'text'],
-  ['aka', 'Also known as', 'text'], ['lived', 'Where they lived', 'text'], ['occupation', 'Work', 'text'], ['summary', 'Summary', 'text']];
-const RELATION_OPTIONS: readonly (readonly [string, string])[] = [['', 'Choose one'], ['parent', 'Parent (by birth)'], ['step-parent', 'Step-parent'], ['adoptive-parent', 'Adoptive parent']];
-const PARENT_KEYS = ['parent', 'parents', 'parentId'], RELATIONS = ['parent', 'step-parent', 'adoptive-parent'];
-const DRAFT = 'fh-suggest-draft';
-/* The kinds as tabs: one form, and a tab for each way a relative thinks of what they have (a mistake, something to
-   add, a photograph, a journey, a story). Choosing a tab chooses the kind; where a tab holds several kinds the
-   list under its heading chooses among them. The person it is about is chosen above the tabs, for all of them.
-   [tab, its label, the heading of the panel, the kinds under it] */
-type SgTab = 'correction' | 'addition' | 'photo' | 'journey' | 'story';
-const SG_TABS: readonly (readonly [SgTab, string, string, readonly FormKind[]])[] = [
-  ['correction', 'Correction', 'A correction to something in the record', ['correction']],
-  ['addition', 'Addition', 'Something to add', ['addition', 'fact', 'new-person']],
-  ['photo', 'Photo', 'A photograph or document', ['photo']],
-  ['journey', 'Journey', 'A journey someone made', ['journey']],
-  ['story', 'Story or other', 'A family story, or something else', ['story', 'other']],
-];
-/* the page's own part of a change of tab (the form that is showing) */
-let sgShown: (t: SgTab) => void = () => { };
-const SG: TabsDef = {
-  key: 'sg', label: 'Kinds of suggestion',
-  tabs: SG_TABS.map(([id, label]) => ({ id, label, panel: 'sg-p', focus: 'sg-kind-h' })),
-  hash: (t) => (t === 'correction' ? '#suggest' : '#suggest-' + t),
-  shown: (t) => { const g = SG_TABS.find((x) => x[0] === t); if (g) sgShown(g[0]); },
-};
-/** The tab a kind of suggestion is under. */
-function sgTabOf(kind: string | undefined): SgTab | null { const g = SG_TABS.find((x) => x[3].some((k) => k === kind)); return g ? g[0] : null; }
-/* the person the page showing was opened for (#suggest-<person>), and the tab it opened at */
-let sgFor: string | null = null, sgFirst: SgTab = 'correction';
-const BRANCH_CLOSED = 'No one in this branch of the family has approved research yet, so suggestions about it cannot be sent. A relative in this branch who has an account here can switch on research consent on their account page.';
-/** Dates of history: from the year 1000 to now, as a journey (160 characters) or a fact (80) keeps them. */
-const JOURNEY_DATE = { min: 1000, maxLen: 160 }, FACT_DATE = { min: 1000, maxLen: 80 };
-
-/* the form as last typed, kept for the session so that a reload or a look at a profile does not lose it */
-interface DraftSource { title?: string; url?: string; citation?: string; quote?: string }
-/* the journey and the fact as typed: plain values by the id of their control (a place's codes under "<id>:cc" and
-   "<id>:rg"), the stops ([place, date, cc, rg]), and the travellers' ids */
-interface Draft { personId?: string; kind?: string; summary?: string; details?: string; proposed?: [string, string][]; sources?: DraftSource[]; typed?: Record<string, string>; stops?: string[][]; travellers?: string[];
-  /** the summary of the suggestion this draft was withdrawn from, to be changed and sent again (My suggestions) */
-  again?: string }
-function readDraft(): Draft {
-  let j: unknown;
-  try { j = JSON.parse(recall(DRAFT) || '{}'); } catch (e) { return {}; }
-  if (!isRecord(j)) return {};
-  const text = (x: unknown): string | undefined => (typeof x === 'string' ? x : undefined);
-  const d: Draft = { personId: text(j.personId), kind: text(j.kind), summary: text(j.summary), details: text(j.details), again: text(j.again) };
-  if (Array.isArray(j.proposed)) d.proposed = j.proposed.filter((p: unknown): p is unknown[] => Array.isArray(p)).map((p) => [text(p[0]) || '', text(p[1]) || '']);
-  if (Array.isArray(j.sources)) d.sources = j.sources.filter(isRecord).map((s) => ({ title: text(s.title), url: text(s.url), citation: text(s.citation), quote: text(s.quote) }));
-  const typed = j.typed;
-  if (isRecord(typed)) { const t: Record<string, string> = {}; Object.keys(typed).forEach((k) => { const x = typed[k]; if (typeof x === 'string') t[k] = x; }); d.typed = t; }
-  if (Array.isArray(j.stops)) d.stops = j.stops.filter((p: unknown): p is unknown[] => Array.isArray(p)).map((p) => [text(p[0]) || '', text(p[1]) || '', text(p[2]) || '', text(p[3]) || '']);
-  if (Array.isArray(j.travellers)) d.travellers = j.travellers.filter((x: unknown): x is string => typeof x === 'string');
-  return d;
-}
-/* a row of the form, with the number its ids carry */
-type PropRow = [key: string, value: string, i: string];
-interface SourceRow { title: string; url: string; citation: string; quote: string; i: string }
-interface Collected { personId: string; kind: string; summary: string; details: string; proposed: PropRow[]; sources: SourceRow[] }
-/* the controls of the journey and the fact forms, kept in the draft by their ids: plain ones, places and dates */
-const TYPED = ['sg-j-how', 'sg-j-vessel', 'sg-j-says', 'sg-f-type', 'sg-f-title', 'sg-f-org', 'sg-f-full', 'sg-f-nkind', 'sg-f-year', 'sg-f-field', 'sg-f-note'];
-const TYPED_PLACES = ['sg-j-from', 'sg-j-to', 'sg-f-place'], TYPED_DATES = ['sg-j-depart', 'sg-j-arrive', 'sg-f-from', 'sg-f-to'];
-/* what "the other record says" is, for each fact it can be about */
-const ALT_TYPE: Record<string, PropType> = { birth_date: 'date', death_date: 'date', birth_place: 'place', death_place: 'place', name: 'text' };
-/* the numbers (data-i) of the rows under `box` */
-function rowNumbers(box: ParentNode, selector: string): string[] {
-  return Array.from(box.querySelectorAll(selector)).map((r) => (r instanceof HTMLElement ? r.dataset.i : undefined) || '');
-}
-
-/* a longer text of a form (several lines) */
-function plainMulti(id: string, what: string, max: number, errs: FormError[]): string {
-  const s = val(id);
-  if (s.length > max) errs.push({ id, msg: what + ' can be at most ' + max + ' characters (it has ' + s.length + ').' });
-  else if (/[<>]/.test(s)) errs.push({ id, msg: what + ' must be plain text: leave out < and >.' });
-  return s;
-}
-
-v.suggest = (arg) => {
-  /* #suggest-<tab> names a kind of suggestion; any other word is a person */
-  const want = tabOf(SG, arg) as SgTab | null, personId = want ? null : arg, showing = tabsLive(SG);
-  if (showing && (want || !personId || personId === sgFor)) { showing.show(want || (personId ? sgFirst : 'correction'), 'none'); return true; }
-  let draft = readDraft();
-  if (personId && draft.personId && draft.personId !== personId) draft = {};
-  const who = (personId && st.P[personId]) || (draft.personId && st.P[draft.personId]) || null, t = draft.typed || {};
-  const altType = ALT_TYPE[t['sg-f-field'] || 'birth_date'] || 'text';
-  /* a place or a date of the draft, into its control */
-  const placeAt = (id: string, legend: string, o: { required?: boolean } = {}): string => placeField(id, legend, { required: o.required, value: t[id] || '', cc: t[id + ':cc'], rg: t[id + ':rg'] });
-  const dateAt = (id: string, legend: string): string => dateField(id, legend, false, t[id] || '', { sure: true });
-  u.show('<div class="wrap narrow pg-wide sg-page"><div class="page-h"><h1>Suggest a change</h1><p>Spotted a mistake, or know something the record is missing? Send it with the source that shows it. An administrator checks every suggestion before it becomes part of the record.</p></div>' +
-    (draft.again ? '<p class="flash" role="status">You withdrew “' + esc(draft.again) + '”. This is what you sent: change what you need to and send it again. Until you do, nothing of it is waiting with the administrators' + (draft.kind === 'photo' || draft.kind === 'journey' ? ', and any file you attached has to be added again' : '') + '.</p>' : '') +
-    '<form id="f-sg" class="form sg-form pg-tabbed" novalidate><div class="panel sg-lead">' + u.formTop() +
-    '<div class="field" id="sg-who"></div><div id="sg-scope" class="scope-msg" aria-live="polite"></div></div>' + tabsHtml(SG) +
-    '<div class="panel sg-panel pg-panels"' + panelAttrs(SG, 'sg-p') + '><h2 class="h3 sg-kind-h" id="sg-kind-h" tabindex="-1"></h2>' +
-    '<fieldset class="bare" id="sg-rest">' +
-    field({ id: 'sg-kind', label: 'What kind of change', options: KINDS, value: draft.kind || (who ? 'correction' : 'story'), required: true }) +
-    /* a journey: who, from where to where, when and how, in place of the free text */
-    '<fieldset class="group sg-kindform" id="sg-journey" hidden><legend>The journey</legend><p class="hint">Fill in what the source tells you; leave the rest empty. Places are towns or cities, never street addresses.</p>' +
-    '<div class="field" id="sg-j-who"></div>' +
-    placeAt('sg-j-from', 'Where the journey started') + placeAt('sg-j-to', 'Where it ended') +
-    '<div class="sg-stops"><p class="rowset-h" id="sg-j-stops-h">Stops on the way <span class="opt">(optional)</span></p><p class="hint">Ports and towns passed through, in the order they were reached.</p><div id="sg-j-stops" role="group" aria-labelledby="sg-j-stops-h"></div><p class="field-err" id="sg-j-stops-err" hidden></p><button type="button" class="btn quiet small" id="sg-j-stop-add">Add a stop</button></div>' +
-    dateAt('sg-j-depart', 'When they left') + dateAt('sg-j-arrive', 'When they arrived') +
-    '<div class="two">' + field({ id: 'sg-j-how', label: 'How they travelled', optional: true, options: MEANS_OPTIONS, value: t['sg-j-how'] || '' }) + field({ id: 'sg-j-vessel', label: 'Name of the ship or train', optional: true, value: t['sg-j-vessel'], attrs: ' maxlength="120" autocomplete="off"' }) + '</div>' +
-    field({ id: 'sg-j-says', label: 'What the source says', optional: true, textarea: true, rows: 3, value: t['sg-j-says'], hint: 'In a few sentences: who is named, their ages, where they were bound.', attrs: ' maxlength="3000"' }) + '</fieldset>' +
-    /* a fact: one of three short forms */
-    '<fieldset class="group sg-kindform" id="sg-fact" hidden><legend>The fact</legend>' +
-    field({ id: 'sg-f-type', label: 'What it is', options: FACT_TYPES, value: t['sg-f-type'] || 'occupation' }) +
-    '<div data-fact="occupation">' + field({ id: 'sg-f-title', label: 'The work', value: t['sg-f-title'], hint: 'As the source words it: “farmer”, “joiner”, “schoolteacher”.', attrs: ' maxlength="200" autocomplete="off"' }) +
-    field({ id: 'sg-f-org', label: 'Who for', optional: true, value: t['sg-f-org'], hint: 'An employer, a mill, a school.', attrs: ' maxlength="200" autocomplete="off"' }) +
-    placeAt('sg-f-place', 'Where they worked') + dateAt('sg-f-from', 'From') + dateAt('sg-f-to', 'Until') + '</div>' +
-    '<div data-fact="name" hidden>' + field({ id: 'sg-f-full', label: 'The name, as it is written', value: t['sg-f-full'], attrs: ' maxlength="200" autocomplete="off"' }) +
-    '<div class="two">' + field({ id: 'sg-f-nkind', label: 'What kind of name', options: NAME_KINDS, value: t['sg-f-nkind'] || 'spelling' }) + field({ id: 'sg-f-year', label: 'Used from (year)', optional: true, value: t['sg-f-year'], hint: 'Four digits, for example 1904.', attrs: ' inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off"' }) + '</div></div>' +
-    '<div data-fact="alternate" hidden>' + field({ id: 'sg-f-field', label: 'What the two records disagree about', options: ALT_FIELDS, value: t['sg-f-field'] || 'birth_date' }) +
-    '<div data-alt="date"' + (altType === 'date' ? '' : ' hidden') + '>' + dateField('sg-f-vdate', 'What this other record says', true, altType === 'date' ? t['sg-f-value'] || '' : '', { sure: true, hint: 'The family record keeps what it says now; this is shown beside it.' }) + '</div>' +
-    '<div data-alt="place"' + (altType === 'place' ? '' : ' hidden') + '>' + placeField('sg-f-vplace', 'What this other record says', { required: true, value: altType === 'place' ? t['sg-f-value'] || '' : '', hint: 'The place as this other record gives it. The family record keeps what it says now; this is shown beside it.' }) + '</div>' +
-    '<div data-alt="text"' + (altType === 'text' ? '' : ' hidden') + '>' + field({ id: 'sg-f-value', label: 'What this other record says', value: altType === 'text' ? t['sg-f-value'] : '', hint: 'The name exactly as this other record writes it. The family record keeps what it says now; this is shown beside it.', attrs: ' maxlength="1000" autocomplete="off"' }) + '</div></div>' +
-    field({ id: 'sg-f-note', label: 'Anything to add', optional: true, textarea: true, rows: 2, value: t['sg-f-note'], hint: 'How sure the source is, or why it might be wrong.', attrs: ' maxlength="2000"' }) + '</fieldset>' +
-    '<div id="sg-generic">' +
-    field({ id: 'sg-summary', label: 'Summary', required: true, value: draft.summary, hint: 'One line, for example “Born 1872, not 1874”.', attrs: ' maxlength="200"' }) +
-    field({ id: 'sg-details', label: 'Details', textarea: true, rows: 5, required: true, value: draft.details, hint: 'What should change and why. Say how you know.' }) +
-    '<fieldset class="group"><legend>Proposed values <span class="opt">(optional)</span></legend><p class="hint">If you know exactly what something in the record should say, add it here: choose what it is, then give the value. If you are adding a parent, also add “Which kind of parent”.</p><div id="sg-props"></div><button type="button" class="btn quiet small" id="sg-prop-add">Add a proposed value</button></fieldset></div>' +
-    '<fieldset class="group"><legend>Sources <span class="req">(at least one)</span></legend><p class="hint">Each source needs a title and either a web address or a citation (for example “a census entry with year, district and page”).</p><div id="sg-srcs"></div><button type="button" class="btn quiet small" id="sg-src-add">Add another source</button></fieldset>' +
-    '<p class="hint" id="sg-up-lead" hidden>If you have scans of the source (a passenger list, a letter), add them below in page order: page 1 first.</p><div id="sg-up"></div>' +
-    '<div class="actions"><button class="btn" type="submit" id="sg-go">Send the suggestion for review</button>' + '</div></fieldset></div>' + (who ? '<p><a class="btn quiet" href="#p-' + esc(who.id) + '">Back to ' + esc(who.name) + '</a></p>' : '') + '</form></div>');
-  const form = u.el('f-sg', HTMLFormElement), up = A.uploader ? A.uploader(u.el('sg-up'), { id: 'sg-files' }) : null;
-  let n = 0;
-  /* the places and dates of the journey and the fact */
-  const places: Record<string, PlaceControl> = {}, dates: Record<string, DateControl> = {};
-  TYPED_PLACES.concat(['sg-f-vplace']).forEach((id) => { places[id] = placeWire(id); });
-  TYPED_DATES.concat(['sg-f-vdate']).forEach((id) => { dateWire(id); dates[id] = dateControl(id); });
-  const pk = u.picker(u.el('sg-who'), { id: 'sg-person', label: 'Who it is about', optional: true, hint: 'For a missing person, choose the relative they attach to. Leave empty only for a family story or a general note.', value: who, onChange: () => { scope(); save(); } });
-  let scopeSeq = 0, closed = false;
-  /* family rule: suggestions about a person need that branch open; with nobody chosen only a story, a journey or a
-     note can be sent (the line under the person says so, and sending says it again at the person) */
-  /* the tab chooses the kind: the list under its heading holds that tab's kinds (and is not shown for one alone);
-     the kind last chosen under each tab comes back with it */
-  const picked: Partial<Record<SgTab, FormKind>> = {};
-  function setGroup(t: SgTab): void {
-    const g = SG_TABS.find((x) => x[0] === t) || SG_TABS[0], sel = u.el('sg-kind', HTMLSelectElement);
-    const cur = g[3].find((k) => k === sel.value) || picked[t] || g[3][0];
-    sel.innerHTML = g[3].map((k) => { const o = KINDS.find((x) => x[0] === k); return '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + esc(o ? o[1] : k) + '</option>'; }).join('');
-    sel.value = cur; picked[t] = cur;
-    const box = sel.closest<HTMLElement>('.field'); if (box) box.hidden = g[3].length < 2;
-    u.el('sg-kind-h').textContent = g[2];
-    showKind();
-  }
-  u.el('sg-kind').addEventListener('change', () => { const t = sgTabOf(u.el('sg-kind', HTMLSelectElement).value); if (t) picked[t] = u.el('sg-kind', HTMLSelectElement).value as FormKind; });
-  /* ---- a journey and a fact: their own short forms, shown in place of the summary and the details ---- */
-  const travellers = peopleList(u.el('sg-j-who'), { id: 'sg-j-person', label: 'Who travelled', hint: 'Find each traveller by name; you can add several. Everyone has to be in the family record.', value: (draft.travellers || []).map((id) => st.P[id]).filter((x): x is LightPerson => !!x), onChange: () => { save(); } });
-  /* each stop: a place and a date, with its controls by the row's number */
-  const stopAt: Record<string, { place: PlaceControl; date: DateControl; was: string }> = {};
-  function stopRow(place?: string, date?: string, cc?: string, rg?: string): void {
-    const i = ++n, row = document.createElement('div'); row.className = 'rowset stop'; row.dataset.i = String(i);
-    row.innerHTML = placeField('sg-jsp-' + i, 'A stop on the way', { required: true, value: place || '', cc, rg }) + dateField('sg-jsd-' + i, 'When they were there', false, date || '', { sure: true }) + '<button type="button" class="btn quiet small rm">Remove this stop</button>';
-    row.querySelector('.rm')?.addEventListener('click', () => { row.remove(); delete stopAt[i]; save(); u.el('sg-j-stop-add').focus(); });
-    u.el('sg-j-stops').appendChild(row);
-    dateWire('sg-jsd-' + i);
-    stopAt[i] = { place: placeWire('sg-jsp-' + i), date: dateControl('sg-jsd-' + i), was: date || '' };
-  }
-  function stops(): { place: PlaceValue; date: string; i: string }[] { return rowNumbers(u.el('sg-j-stops'), '.stop').map((i) => ({ place: stopAt[i].place.read(), date: stopAt[i].date.text(), i })); }
-  function showKind(): void {
-    const kind = u.el('sg-kind', HTMLSelectElement).value, person = pk.get();
-    u.el('sg-journey').hidden = kind !== 'journey'; u.el('sg-fact').hidden = kind !== 'fact'; u.el('sg-generic').hidden = kind === 'journey' || kind === 'fact';
-    /* the person the form was opened for is the first traveller, until the member says otherwise */
-    if (kind === 'journey' && person && !travellers.get().length && !travellers.touched()) travellers.set([person]);
-    const ft = u.el('sg-f-type', HTMLSelectElement).value, at = ALT_TYPE[u.el('sg-f-field', HTMLSelectElement).value] || 'text';
-    form.querySelectorAll<HTMLElement>('[data-fact]').forEach((x) => { x.hidden = x.dataset.fact !== ft; });
-    form.querySelectorAll<HTMLElement>('[data-alt]').forEach((x) => { x.hidden = x.dataset.alt !== at; });
-    const lead = u.$('sg-up-lead'); if (lead) lead.hidden = kind !== 'journey';
-  }
-  /* what "the other record says", from the control the fact it is about uses */
-  function altValue(): { text: string; focus: string; check(errs: FormError[]): string } {
-    const at = ALT_TYPE[val('sg-f-field')] || 'text';
-    if (at === 'date') return { text: dates['sg-f-vdate'].text(), focus: dates['sg-f-vdate'].focusId(), check: (errs) => dates['sg-f-vdate'].check(errs, { ...FACT_DATE, maxLen: 1000, required: true, what: 'what the other record says', original: t['sg-f-value'] }) };
-    if (at === 'place') return { text: places['sg-f-vplace'].read().text, focus: places['sg-f-vplace'].focusId(), check: (errs) => places['sg-f-vplace'].check(errs, { required: true, maxLen: 1000, what: 'what the other record says' }).text };
-    return { text: val('sg-f-value'), focus: 'sg-f-value', check: (errs) => { const s = plainIn('sg-f-value', 'What the record says', 1000, errs); if (!s) errs.push({ id: 'sg-f-value', msg: 'Write what this other record says.' }); return s; } };
-  }
-  u.el('sg-kind').addEventListener('change', showKind);
-  u.el('sg-f-type').addEventListener('change', showKind);
-  u.el('sg-f-field').addEventListener('change', showKind);
-  u.el('sg-j-stop-add').addEventListener('click', () => { stopRow(); u.el('sg-jsp-' + n + '-cc').focus(); });
-  function scope(): void {
-    const person = pk.get(), box = u.el('sg-scope'), rest = u.el('sg-rest', HTMLFieldSetElement), n2 = ++scopeSeq;
-    showKind(); closed = false; rest.disabled = false;
-    if (!person) { box.innerHTML = '<p class="note">With no person chosen you can send a family story, a journey or a general note. For a correction, an addition, a photograph, a fact or a missing person, choose the person it is about first.</p>'; return; }
-    box.innerHTML = '';
-    u.whileLoading(box, 'Checking whether this branch is open for research…', store.researchScope(person.id), { shape: 'note' }).then((r) => {
-      if (n2 !== scopeSeq) return;
-      closed = !!r && r.open === false;
-      rest.disabled = closed;
-      box.innerHTML = v.researchLine(r);
-    }, () => { if (n2 === scopeSeq) box.innerHTML = ''; });
-  }
-  /* ---- proposed values: what it is (a list), and the value in the control that kind of value takes ---- */
-  const propAt: Record<string, { type: PropType; text(): string; focus(): string; check(errs: FormError[]): void }> = {};
-  function propFields(k: string): readonly (readonly [string, string, PropType])[] { return PROP_FIELDS.some((f) => f[0] === k) || !k ? PROP_FIELDS : PROP_FIELDS.concat([[k, k, 'text']]); }
-  function propValue(i: number, k: string, value: string): void {
-    const f = propFields(k).find((x) => x[0] === k), type: PropType = f ? f[2] : 'text', label = 'What it should say', box = u.el('sg-pv-box-' + i), id = 'sg-pv-' + i;
-    if (type === 'date') {
-      box.innerHTML = dateField(id, label, true, value, { sure: true }); dateWire(id);
-      const c = dateControl(id);
-      propAt[i] = { type, text: () => c.text(), focus: () => c.focusId(), check: (errs) => { c.check(errs, { ...FACT_DATE, maxLen: 200, required: true, what: 'the date', original: value || undefined }); } };
-    } else if (type === 'place') {
-      box.innerHTML = placeField(id, label, { required: true, value });
-      const c = placeWire(id);
-      propAt[i] = { type, text: () => c.read().text, focus: () => c.focusId(), check: (errs) => { c.check(errs, { required: true, maxLen: 200 }); } };
-    } else {
-      box.innerHTML = type === 'relation' ? field({ id, label, options: RELATION_OPTIONS, value }) : field({ id, label, value, attrs: ' maxlength="1000" autocomplete="off"' });
-      propAt[i] = { type, text: () => val(id), focus: () => id, check: (errs) => { const s = val(id); if (/[<>]/.test(s)) errs.push({ id, msg: 'The value must be plain text: leave out < and >.' }); } };
-    }
-  }
-  function propRow(k?: string, vv?: string): void {
-    const i = ++n, row = document.createElement('div'); row.className = 'rowset prop'; row.dataset.i = String(i);
-    row.innerHTML = field({ id: 'sg-pk-' + i, label: 'What it is', options: ([['', 'Choose what it is']] as (readonly [string, string])[]).concat(propFields(k || '').map((f): readonly [string, string] => [f[0], f[1]])), value: k || '' }) +
-      '<div class="sg-pv" id="sg-pv-box-' + i + '"></div><button type="button" class="btn quiet small rm">Remove this value</button>';
-    row.querySelector('.rm')?.addEventListener('click', () => { row.remove(); delete propAt[i]; save(); });
-    u.el('sg-props').appendChild(row);
-    propValue(i, k || '', vv || '');
-    u.el('sg-pk-' + i, HTMLSelectElement).addEventListener('change', () => {
-      /* a value already given stays when the new field takes the same kind of value */
-      const was = propAt[i], next = (PROP_FIELDS.find((f) => f[0] === val('sg-pk-' + i)) || ['', '', 'text'])[2];
-      propValue(i, val('sg-pk-' + i), was && was.type === next ? was.text() : '');
-    });
-  }
-  function srcRow(s: DraftSource = {}): void {
-    const i = ++n, row = document.createElement('div'); row.className = 'rowset src'; row.dataset.i = String(i);
-    row.innerHTML = '<p class="rowset-h">Source</p>' + field({ id: 'sg-st-' + i, label: 'Title', value: s.title, hint: '', attrs: ' maxlength="300"' }) + '<div class="two">' + field({ id: 'sg-su-' + i, label: 'Web address', type: 'url', value: s.url, hint: 'Starting with https://', attrs: ' inputmode="url" autocomplete="url" spellcheck="false" maxlength="1000"' }) + field({ id: 'sg-sc-' + i, label: 'Or a citation', value: s.citation, attrs: ' maxlength="1000"' }) + '</div>' +
-      field({ id: 'sg-sq-' + i, label: 'Quote from the source', optional: true, textarea: true, rows: 2, value: s.quote }) + '<button type="button" class="btn quiet small rm">Remove this source</button>';
-    row.querySelector('.rm')?.addEventListener('click', () => {
-      if (u.el('sg-srcs').children.length > 1) { row.remove(); save(); }
-      else { row.querySelectorAll('input,textarea').forEach((x) => { if (x instanceof HTMLInputElement || x instanceof HTMLTextAreaElement) x.value = ''; }); save(); }
-    });
-    u.el('sg-srcs').appendChild(row);
-  }
-  (draft.proposed || []).forEach((p) => { propRow(p[0], p[1]); });
-  (draft.stops || []).forEach((p) => { stopRow(p[0], p[1], p[2], p[3]); });
-  (draft.sources && draft.sources.length ? draft.sources : [{}]).forEach((s) => { srcRow(s); });
-  u.el('sg-prop-add').addEventListener('click', () => { propRow(); u.el('sg-pk-' + n).focus(); });
-  u.el('sg-src-add').addEventListener('click', () => { srcRow(); u.el('sg-st-' + n).focus(); });
-  function collect(): Collected {
-    const props: PropRow[] = [], srcs: SourceRow[] = [], person = pk.get();
-    rowNumbers(u.el('sg-props'), '.prop').forEach((i) => { props.push([val('sg-pk-' + i), propAt[i] ? propAt[i].text() : '', i]); });
-    rowNumbers(u.el('sg-srcs'), '.src').forEach((i) => { srcs.push({ title: val('sg-st-' + i), url: val('sg-su-' + i), citation: val('sg-sc-' + i), quote: val('sg-sq-' + i), i: i }); });
-    return { personId: person ? person.id : '', kind: u.el('sg-kind', HTMLSelectElement).value, summary: val('sg-summary'), details: val('sg-details'), proposed: props, sources: srcs };
-  }
-  function save(): void {
-    if (!u.$('sg-props')) return;
-    const d = collect(), typed: Record<string, string> = {};
-    TYPED.forEach((id) => { const x = val(id); if (x) typed[id] = x; });
-    TYPED_PLACES.forEach((id) => { const x = places[id].read(); if (x.text) { typed[id] = x.text; if (x.cc) typed[id + ':cc'] = x.cc; if (x.rg) typed[id + ':rg'] = x.rg; } });
-    TYPED_DATES.forEach((id) => { const x = dates[id].text(); if (x) typed[id] = x; });
-    const alt = altValue().text; if (alt) typed['sg-f-value'] = alt;
-    remember(DRAFT, JSON.stringify({ personId: d.personId, kind: d.kind, summary: d.summary, details: d.details, proposed: d.proposed.map((p) => { return [p[0], p[1]]; }), sources: d.sources, typed, stops: stops().map((x) => [x.place.text, x.date, x.place.cc, x.place.rg]), travellers: travellers.get().map((x) => x.id) }));
-  }
-  const later = u.debounce(save, 300);
-  form.addEventListener('input', later); form.addEventListener('change', later);
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const d = collect(), errs: FormError[] = [];
-    let good = 0;
-    if (closed) { u.showErrors(form, [{ id: '', msg: BRANCH_CLOSED }]); return; }
-    const structured = d.kind === 'journey' || d.kind === 'fact';
-    /* a journey or a fact: its own fields are checked here, the sources with everything else below */
-    let journey: ReturnType<typeof journeyRecord> | null = null, fact: FactDraft | null = null, auto = '', note = '';
-    if (d.kind === 'journey') {
-      const fromV = places['sg-j-from'].check(errs, { what: 'where the journey started', maxLen: 240 }), toV = places['sg-j-to'].check(errs, { what: 'where it ended', maxLen: 240 });
-      const depart = dates['sg-j-depart'].check(errs, { ...JOURNEY_DATE, what: 'when they left', original: t['sg-j-depart'] }), arrive = dates['sg-j-arrive'].check(errs, { ...JOURNEY_DATE, what: 'when they arrived', original: t['sg-j-arrive'] });
-      const from = fromV.text, to = toV.text, vessel = plainIn('sg-j-vessel', 'The name', 120, errs), who2 = travellers.get();
-      const on = rowNumbers(u.el('sg-j-stops'), '.stop').map((i) => {
-        const s = stopAt[i], place = s.place.check(errs, { required: true, what: 'the stop', maxLen: 240 }), date = s.date.check(errs, { ...JOURNEY_DATE, what: 'the date there', original: s.was });
-        return { place, date };
-      });
-      note = plainMulti('sg-j-says', 'What the source says', 3000, errs);
-      if (!who2.length) errs.unshift({ id: 'sg-j-person', msg: 'Say who travelled: find at least one person in the family record.' });
-      if (!from && !to) errs.push({ id: places['sg-j-from'].focusId(), msg: 'Say where the journey started or where it ended: the town or city.' });
-      if (on.length > 30) errs.push({ id: 'sg-j-stops', msg: 'A journey can have at most 30 stops.' });
-      journey = journeyRecord({ title: journeyTitle(who2.map((x) => x.name), from, to, ['travels', 'travel']), kind: 'other', from: placeSend(fromV), to: placeSend(toV), depart, arrive, means: val('sg-j-how'), vessel, summary: note, stops: on.map((x) => ({ place: placeSend(x.place), date: x.date })), people: who2.map((x) => x.id) });
-      const when = whenOf({ depart, arrive });
-      auto = ('Journey: ' + endsOf({ from, to }) + (when ? ' (' + when.charAt(0).toLowerCase() + when.slice(1) + ')' : '')).slice(0, 300);
-    } else if (d.kind === 'fact') {
-      const type = val('sg-f-type'), pid = d.personId, pname = pid && st.P[pid] ? st.P[pid].name : 'someone';
-      note = plainMulti('sg-f-note', 'The note', 2000, errs);
-      if (!pid) errs.push({ id: 'sg-person', msg: 'Choose the person this fact is about.' });
-      if (type === 'occupation') {
-        const title = plainIn('sg-f-title', 'The work', 200, errs), org = plainIn('sg-f-org', 'The name', 200, errs), place = places['sg-f-place'].check(errs, { what: 'where they worked', maxLen: 160 });
-        const from = dates['sg-f-from'].check(errs, { ...FACT_DATE, what: 'when it began', original: t['sg-f-from'] }), to = dates['sg-f-to'].check(errs, { ...FACT_DATE, what: 'when it ended', original: t['sg-f-to'] });
-        if (!title) errs.push({ id: 'sg-f-title', msg: 'Say what work it was.' });
-        const f: FactDraft = { type: 'occupation', person: pid, title };
-        if (org) f.organization = org; /* the place's codes go beside it (db/facts.ts reads them there), so an administrator's "edit before approving" keeps them as sent */
-        if (place.text) { f.place = place.text; if (place.cc) { f.cc = place.cc; if (place.rg) f.rg = place.rg; } } if (from) f.from = from; if (to) f.to = to; if (note) f.note = note;
-        fact = f; auto = 'Work of ' + pname + ': ' + title;
-      } else if (type === 'name') {
-        const full = plainIn('sg-f-full', 'The name', 200, errs), year = val('sg-f-year'), now = new Date().getFullYear();
-        if (!full) errs.push({ id: 'sg-f-full', msg: 'Write the name as the source has it.' });
-        if (year && (!/^\d{4}$/.test(year) || Number(year) < 1000 || Number(year) > now)) errs.push({ id: 'sg-f-year', msg: 'Give the year with four digits, from 1000 to ' + now + ', or leave it empty.' });
-        const f: FactDraft = { type: 'name', person: pid, kind: val('sg-f-nkind') || 'spelling', full };
-        if (/^\d{4}$/.test(year)) f.from_year = Number(year);
-        fact = f; auto = 'Another name for ' + pname + ': ' + full;
-      } else {
-        const fieldName = val('sg-f-field'), word = ALT_FIELDS.find((x) => x[0] === fieldName), value = altValue().check(errs);
-        const f: FactDraft = { type: 'alternate', subject: pid, field: fieldName, value };
-        if (note) f.note = note;
-        fact = f; auto = (word ? word[1] : 'A fact') + ' (' + pname + '): another record says ' + value;
-      }
-      auto = auto.slice(0, 300);
-    }
-    if (!structured && d.summary.length < 3) errs.push({ id: 'sg-summary', msg: 'Write a one-line summary of the change.' });
-    if (!d.personId && NO_PERSON.every((k) => k !== d.kind) && d.kind !== 'fact') errs.push({ id: 'sg-person', msg: 'Choose the person this is about (for a missing person: the relative they attach to).' });
-    if (!structured) {
-      const relRow = d.proposed.find((p) => p[0] === 'relation'), parRow = d.proposed.find((p) => PARENT_KEYS.indexOf(p[0].split('.')[0]) >= 0 && !!p[1]);
-      if (relRow && relRow[1] && RELATIONS.indexOf(relRow[1]) < 0) errs.push({ id: 'sg-pv-' + relRow[2], msg: '“Which kind of parent” must be a parent, a step-parent or an adoptive parent.' });
-      else if (parRow && !(relRow && relRow[1])) errs.push({ id: 'sg-pk-' + parRow[2], msg: 'You are proposing a parent: add “Which kind of parent” as well.' });
-    }
-    if (structured) d.proposed = [];
-    if (!d.personId && d.proposed.some((p) => { return p[0] || p[1]; })) errs.push({ id: 'sg-person', msg: 'Proposed values need a person: choose who they apply to, or remove them.' });
-    if (!structured && !d.details) errs.push({ id: 'sg-details', msg: 'Add the details: what should change and how you know.' });
-    d.proposed.forEach((p) => {
-      const ctl = propAt[p[2]], label = (PROP_FIELDS.find((f) => f[0] === p[0]) || [p[0], p[0]])[1];
-      if (!p[0] && !p[1]) return;
-      if (!p[0]) errs.push({ id: 'sg-pk-' + p[2], msg: 'Choose what “' + p[1] + '” is, or remove that row.' });
-      else if (!p[1]) errs.push({ id: ctl ? ctl.focus() : 'sg-pv-' + p[2], msg: 'Say what “' + label + '” should be, or remove that row.' });
-      else if (ctl) ctl.check(errs);
-    });
-    d.sources.forEach((s, k) => {
-      const any = s.title || s.url || s.citation || s.quote, label = 'Source ' + (k + 1);
-      if (!any) return;
-      if (!s.title) errs.push({ id: 'sg-st-' + s.i, msg: label + ': give it a title.' });
-      if (!s.url && !s.citation) errs.push({ id: 'sg-su-' + s.i, msg: label + ': add a web address or a citation.' });
-      if (s.url && !u.safeUrl(s.url)) errs.push({ id: 'sg-su-' + s.i, msg: label + ': the web address should start with https:// or http://.' });
-      if (s.title && (s.citation || u.safeUrl(s.url))) good++;
-    });
-    if (!good && !errs.some((x) => { return /^sg-s[tu]-/.test(x.id); })) errs.push({ id: 'sg-st-' + d.sources[0].i, msg: 'Add at least one source: a title plus a web address or a citation. Suggestions without a source cannot be reviewed.' });
-    if (up && up.busy()) errs.push({ id: 'sg-files', msg: 'A file is still being sent. Wait a moment and send the suggestion again.' });
-    if (u.showErrors(form, errs)) return;
-    /* the list only offers the kinds there are */
-    const kind = KINDS.find((k) => k[0] === d.kind);
-    if (!kind) { u.showErrors(form, [{ id: '', msg: 'Something went wrong. Try again.' }]); return; }
-    const sources = d.sources.filter((s) => s.title).map((s) => { const o: SuggestionSource = { title: s.title }; if (s.url) o.url = s.url; if (s.citation) o.citation = s.citation; if (s.quote) o.quote = s.quote; return o; });
-    const btn = u.el('sg-go'); u.busy(btn, true, 'Sending…');
-    let sending: Promise<Suggestion>;
-    if (journey || fact) {
-      /* what was written beside it travels inside the journey or the fact itself (its summary, its note), not a second time as details */
-      const base: ProposalBase = { personId: d.personId || null, summary: auto, sources };
-      if (up && up.ids().length) base.attachments = up.ids();
-      sending = journey ? proposeApi.journey(base, journey) : fact ? proposeApi.fact(base, fact) : Promise.reject(new Error('Nothing to send.'));
-    } else {
-      const plainKind = kind[0];
-      if (plainKind === 'journey' || plainKind === 'fact') { u.busy(btn, false); return; }
-      const body: SuggestionInput = { personId: d.personId || null, kind: plainKind, summary: d.summary, details: d.details, sources };
-      const prop = A.nest(d.proposed.filter((p) => p[0] && p[1]));
-      if (Object.keys(prop).length) body.proposed = prop;
-      if (up && up.ids().length) body.attachments = up.ids();
-      sending = store.suggest(body);
-    }
-    sending.then(() => {
-      remember(DRAFT, null);
-      u.show('<div class="wrap narrow"><div class="page-h"><h1>Thank you</h1><p>Your suggestion is waiting for an administrator to review it. You can follow it on your suggestions page.</p></div><div class="actions"><a class="btn" href="#mine">See my suggestions</a>' + (d.personId && st.P[d.personId] ? '<a class="btn quiet" href="#p-' + esc(d.personId) + '">Back to ' + esc(st.P[d.personId].name) + '</a>' : '') + '<a class="btn quiet" href="#suggest">Suggest something else</a></div></div>');
-      u.main.focus();
-    }, (e: StoreError) => {
-      u.busy(btn, false);
-      /* a journey: the API's refusal at the field it names (a traveller whose branch is closed is named in it) */
-      if (journey && (e.code === 'invalid_journey' || e.code === 'branch_closed')) {
-        const firstStop = rowNumbers(u.el('sg-j-stops'), '.stop')[0];
-        const r = journeyRefusal(e, { from: places['sg-j-from'].focusId(), to: places['sg-j-to'].focusId(), depart: dates['sg-j-depart'].focusId(), arrive: dates['sg-j-arrive'].focusId(), vessel: 'sg-j-vessel', stops: firstStop ? stopAt[firstStop].place.focusId() : 'sg-j-stops', people: 'sg-j-person', says: 'sg-j-says' });
-        u.showErrors(form, [r.id === 'sg-j-person' && e.code === 'branch_closed' ? { id: r.id, msg: r.msg + ' Take them out of the travellers to send the journey without them.' } : r]);
-        return;
-      }
-      if (fact && e.code === 'invalid_fact') { u.showErrors(form, [factRefusal(e, val('sg-f-type'), { place: places['sg-f-place'].focusId(), from: dates['sg-f-from'].focusId(), to: dates['sg-f-to'].focusId(), value: altValue().focus })]); return; }
-      if (e.code === 'branch_closed') { closed = true; u.el('sg-scope').innerHTML = v.researchLine({ open: false, reason: 'closed' }); u.showErrors(form, [{ id: '', msg: BRANCH_CLOSED }]); u.el('sg-rest', HTMLFieldSetElement).disabled = true; return; }
-      if (e.code === 'anchor_required') { u.showErrors(form, [{ id: 'sg-person', msg: e.message || 'Choose the person this is about.' }]); return; }
-      if (e.code === 'unknown_person') { u.showErrors(form, [{ id: 'sg-person', msg: 'That person is no longer in the record. Choose someone else.' }]); return; }
-      u.showErrors(form, errorFor(e));
-    });
-  });
-  /* the tab: the one the address names, else the kind of the draft, else (a plain #suggest) the one last shown in
-     this visit, else the first; from a profile with nothing typed yet, a correction */
-  let wired = false;
-  sgShown = (t) => { if (!form.isConnected) return; setGroup(t); if (wired) save(); };
-  sgFor = personId || null;
-  sgFirst = want || sgTabOf(draft.kind) || (personId ? null : tabsLast(SG) as SgTab | null) || 'correction';
-  tabsWire(SG, sgFirst, !want && !personId); wired = true;
-  scope();
-  u.title('Suggest a change');
-  return false;
-};
-/* what the API refuses in a proposed fact ("title is needed.", "place: give the town…"), at the control it is about */
-function factRefusal(e: StoreError, type: string, at2: { place: string; from: string; to: string; value: string }): FormError {
-  const m = e.message || 'The fact could not be sent. Try again.', f = (/^([a-z_]+)\b/.exec(m) || ['', ''])[1];
-  const at: Record<string, Record<string, string>> = {
-    occupation: { title: 'sg-f-title', organization: 'sg-f-org', place: at2.place, from: at2.from, to: at2.to, note: 'sg-f-note', person: 'sg-person' },
-    name: { full: 'sg-f-full', kind: 'sg-f-nkind', from_year: 'sg-f-year', person: 'sg-person' },
-    alternate: { value: at2.value, field: 'sg-f-field', note: 'sg-f-note', subject: 'sg-person' },
-  };
-  const id = (at[type] || {})[f] || '';
-  return { id, msg: id && /street address/i.test(m) ? TOWN_ONLY : m };
-}
 /* [["born.d","1872"]] → {born:{d:"1872"}}; values that look like JSON arrays/objects are parsed */
 A.nest = (pairs) => {
   const out: Record<string, unknown> = {};
@@ -1096,45 +684,6 @@ A.personLink = (s) => {
   const p = st.P[s.personId];
   return '<a href="#p-' + esc(s.personId) + '">' + esc((p && p.name) || s.personName || s.personId) + '</a>';
 };
-/* What the Suggest a change form needs to open with a suggestion as it was sent (the form's own draft); or the
-   page of its own that changes it and sends it again (`href`: a story, on the page it was written on, which
-   withdraws the earlier version itself); or why it cannot be opened anywhere (`why` is HTML). */
-function resendDraft(s: Suggestion): { draft: Draft } | { href: string } | { why: string } {
-  const kind: string = s.kind, base: Draft = { personId: s.personId || '', kind, sources: (s.sources || []).map((x) => ({ title: x.title, url: x.url, citation: x.citation, quote: x.quote })), again: s.summary };
-  if (s.actionId || s.wallId) return { why: 'This is a report: to change it, withdraw it and send a new one from the page it reports on.' };
-  if (kind === 'tag') return { why: 'This is a tag on a picture: after withdrawing it, tag the picture again on its own page.' };
-  if (kind === 'story' && draftOf(s)) return { href: '#stories-write-' + encodeURIComponent(s.id) };
-  if (kind === 'journey') {
-    const j = journeyDraftOf(s), raw = s.proposed ? s.proposed.journey : null;
-    if (!j) return { why: 'This journey cannot be opened in the form: withdraw it and send it again.' };
-    /* a move the member added to their own story is changed there */
-    if (isRecord(raw) && raw.kind === 'relocation' && j.people.length === 1 && !!st.user && j.people[0].id === st.user.personId) return { why: 'This is a move from your own story: change or delete it under <a href="#my-story-moves">Your story and pictures</a>.' };
-    base.typed = { 'sg-j-from': j.from, 'sg-j-to': j.to, 'sg-j-depart': j.depart, 'sg-j-arrive': j.arrive, 'sg-j-how': j.means === 'unknown' ? '' : j.means, 'sg-j-vessel': j.vessel, 'sg-j-says': j.summary };
-    /* the country and region the API kept beside each place, for the map */
-    ([['sg-j-from', j.from], ['sg-j-to', j.to]] as const).forEach(([id, name]) => { const h = placeHintOf(s, name); if (h && base.typed) { base.typed[id + ':cc'] = h.cc; base.typed[id + ':rg'] = h.rg; } });
-    base.stops = j.stops.map((x) => { const h = placeHintOf(s, x.place); return [x.place, x.date, h ? h.cc : '', h ? h.rg : '']; });
-    base.travellers = j.people.map((x) => x.id);
-    return { draft: base };
-  }
-  if (kind === 'fact') {
-    const f = factDraftOf(s), text = (k: string): string => { const x = f ? f[k] : ''; return typeof x === 'string' ? x : typeof x === 'number' ? String(x) : ''; };
-    const type = text('type');
-    /* a place sent with its codes is {place, cc, rg} */
-    const pl = f ? f.place : null, at = isRecord(pl) ? pl : f, place = isRecord(pl) ? (typeof pl.place === 'string' ? pl.place : '') : text('place');
-    if (type === 'occupation') {
-      base.typed = { 'sg-f-type': type, 'sg-f-title': text('title'), 'sg-f-org': text('organization'), 'sg-f-place': place, 'sg-f-from': text('from'), 'sg-f-to': text('to'), 'sg-f-note': text('note') };
-      if (at && typeof at.cc === 'string' && at.cc) { base.typed['sg-f-place:cc'] = at.cc; base.typed['sg-f-place:rg'] = typeof at.rg === 'string' ? at.rg : ''; }
-    }
-    else if (type === 'name') base.typed = { 'sg-f-type': type, 'sg-f-full': text('full'), 'sg-f-nkind': text('kind'), 'sg-f-year': text('from_year') };
-    else if (type === 'alternate') base.typed = { 'sg-f-type': type, 'sg-f-field': text('field'), 'sg-f-value': text('value'), 'sg-f-note': text('note') };
-    else return { why: 'This kind of record was not sent from the form on this site: to change it, withdraw it and send it again the way it was sent.' };
-    base.personId = s.personId || text('person') || text('subject');
-    return { draft: base };
-  }
-  base.summary = s.summary; base.details = s.details;
-  base.proposed = A.flat(s.proposed);
-  return { draft: base };
-}
 /* One tab for each thing that can become of a suggestion, each with how many there are, so that what is still
    waiting is seen at a glance (#mine is the first; #mine-approved, -declined, -withdrawn the others). The list is
    read once; a withdrawal reads it again and the counts follow. [tab, its label, the heading of its panel, what
@@ -1151,10 +700,11 @@ function mineTabOf(s: Suggestion): MineTab { return isWithdrawn(s) ? 'withdrawn'
 v.mine = (seq, tab) => {
   const want = tabOf(MINE, tab), showing = tabsLive(MINE);
   if (showing) { showing.show(want || 'waiting', 'none'); return true; }
-  u.show('<div class="wrap narrow mine-page pg-wide pg-tabbed"><div class="page-h"><h1>My suggestions</h1><p>Everything you have sent, newest first, with what the administrator decided. One that is still waiting can be withdrawn, or changed and sent again.</p></div><p><a class="btn" href="#suggest">Suggest a change</a></p><div id="mine-flash"></div>' + tabsHtml(MINE) +
+  u.show('<div class="wrap narrow mine-page pg-wide pg-tabbed"><div class="page-h"><h1>My suggestions</h1><p>Everything you have sent, newest first, with what the administrator decided. One that is still waiting can be withdrawn, or changed and sent again. To send something new, open a <a href="#people">person’s page</a>.</p></div><div id="mine-flash"></div>' + tabsHtml(MINE) +
     '<div id="mine-list" class="pg-panels">' + MINE_TABS.map(([t, , h]) => '<section class="mine-panel"' + panelAttrs(MINE, 'mine-p-' + t) + '><h2 class="h3" id="mine-h-' + t + '" tabindex="-1">' + esc(h) + '</h2><div class="mine-cards" id="mine-c-' + t + '"></div></section>').join('') + '</div></div>');
   const tabs = tabsWire(MINE, want || tabsLast(MINE) || 'waiting', !want);
-  drawMine(u.el('mine-list'), tabs);
+  const said = st.mineSaid || undefined; st.mineSaid = null;
+  drawMine(u.el('mine-list'), tabs, said);
   u.title('My suggestions');
   return false;
 };
@@ -1174,14 +724,14 @@ function drawMine(root: HTMLElement, tabs: Tabs, said?: string): void {
         cards[tab].push(changeCard(prof, { mode: 'mine', me: st.user ? st.user.personId : null }).replace(/<\/article>$/, (prof.state === 'waiting' ? '<div class="actions"><button type="button" class="btn quiet small" data-withdraw="' + i + '">Take it back<span class="sr">: ' + esc(prof.summary) + '</span></button></div>' : '') + '</article>'));
         return;
       }
-      const gone = isWithdrawn(s), waits = s.status === 'pending', again = waits ? resendDraft(s) : null, files = (s.attachments || []).length;
+      const gone = isWithdrawn(s), waits = s.status === 'pending', again = waits ? againOf(s) : null;
       cards[mineTabOf(s)].push('<article class="card sg st-' + esc(s.status) + '"><header class="card-h"><span class="status ' + esc(s.status) + '">' + esc(gone ? 'Withdrawn' : A.statusWord(s.status)) + '</span><h3>' + esc(s.summary) + '</h3><p class="note">' + esc(kindWord(s.kind)) + ' · ' + A.personLink(s) + (s.created ? ' · sent ' + esc(u.date(s.created)) : '') + '</p></header>' +
         (gone ? '<p class="note">You withdrew it' + (s.decidedAt ? ' on ' + esc(u.date(s.decidedAt)) : '') + ', so no administrator decided it and nothing of it joined the record.</p>' : s.note ? '<p class="admin-note"><b>Note from the administrator:</b> ' + esc(s.note) + '</p>' : '') +
         '<details><summary>What you sent</summary>' + A.suggestionBody(s) + '</details>' +
-        (waits ? '<div class="actions">' + (again && 'draft' in again ? '<button type="button" class="btn quiet small" data-again="' + i + '">Change and send again<span class="sr">: ' + esc(s.summary) + '</span></button>' :
+        (waits ? '<div class="actions">' + (again && 'open' in again ? '<button type="button" class="btn quiet small" data-again="' + i + '">Change and send again<span class="sr">: ' + esc(s.summary) + '</span></button>' :
           again && 'href' in again ? '<a class="btn quiet small" href="' + esc(again.href) + '">Change and send again<span class="sr">: ' + esc(s.summary) + '</span></a>' : '') +
           '<button type="button" class="btn quiet small" data-withdraw="' + i + '">Withdraw<span class="sr">: ' + esc(s.summary) + '</span></button></div>' +
-          (again && 'why' in again ? '<p class="hint">' + again.why + '</p>' : again && 'draft' in again && files ? '<p class="hint">“Change and send again” withdraws it and opens the form with what you sent. ' + (files === 1 ? 'The file you attached does' : 'The ' + files + ' files you attached do') + ' not come along: add ' + (files === 1 ? 'it' : 'them') + ' again in the form.</p>' : '') +
+          (again && 'why' in again ? '<p class="hint">' + again.why + '</p>' : '') +
           '<p class="field-err" role="alert" hidden></p>' : '') + '</article>');
     });
     MINE_TABS.forEach(([t, , , empty]) => {
@@ -1211,16 +761,20 @@ function drawMine(root: HTMLElement, tabs: Tabs, said?: string): void {
           .then((yes) => { if (yes && alive()) withdraw(b, s, () => { if (alive()) drawMine(root, tabs, 'Withdrawn: “' + s.summary + '”.'); }); });
       });
     });
+    /* changed in its dialog and sent; only then is the earlier one withdrawn, so closing the dialog loses nothing */
     buttons(box, '[data-again]').forEach((b) => {
       b.addEventListener('click', () => {
-        const s = list[Number(b.dataset.again)], r = resendDraft(s);
-        if (!('draft' in r)) return;
-        u.ask({ title: 'Change it and send it again?', body: '<p>“' + esc(s.summary) + '” is withdrawn now, and the form opens with what you sent, for you to change and send.</p><p><b>Until you send it again, nothing of it is waiting</b> with the administrators' + ((s.attachments || []).length ? ', and the files you attached have to be added again' : '') + '. The withdrawal itself cannot be undone.</p>', ok: 'Withdraw it and open the form', cancel: 'Leave it as it is', danger: true })
-          .then((yes) => { if (yes && alive()) withdraw(b, s, () => { remember(DRAFT, JSON.stringify(r.draft)); nav.go(SG.hash(sgTabOf(r.draft.kind) || 'correction').slice(1)); }); });
+        const s = list[Number(b.dataset.again)], r = againOf(s);
+        if (!('open' in r)) return;
+        r.open(b, (words) => {
+          proposeApi.withdraw(s.id).then(() => words + ' The earlier version is withdrawn.', (e: StoreError) => words + (e.code === 'already_decided' ? ' An administrator had already decided the earlier version, so it stands as it was.' : ' The earlier version could not be withdrawn (' + (e.message || 'try again') + '): the administrators have both.'))
+            .then((said) => { if (alive()) drawMine(root, tabs, said); });
+        });
       });
     });
   }, (e: StoreError) => { if (alive()) MINE_TABS.forEach(([t]) => { u.el('mine-c-' + t).innerHTML = '<p class="field-err">Your suggestions could not be loaded: ' + esc(e.message) + '</p>'; }); });
 }
-const KIND_WORD: Record<FormKind, string> = { correction: 'Correction', addition: 'Addition', 'new-person': 'Missing person', photo: 'Photograph or document', journey: 'Journey', fact: 'Fact', story: 'Family story', other: 'Other' };
-function kindWord(k: string | null | undefined): string { const f = KINDS.find((x) => x[0] === k); return f ? KIND_WORD[f[0]] : (k || ''); }
+/* a journey and a fact are suggestions too */
+const KIND_WORD: Record<SuggestionKind | 'journey' | 'fact', string> = { correction: 'Correction', addition: 'Addition', 'new-person': 'Missing person', photo: 'Photograph or document', journey: 'Journey', fact: 'Fact', story: 'Family story', other: 'Other' };
+function kindWord(k: string | null | undefined): string { const w: Record<string, string> = KIND_WORD; return k ? w[k] || k : ''; }
 A.kindWord = kindWord;

@@ -13,7 +13,7 @@ import { SuggestionError } from '../core/suggestions';
 import { TagError, validateReplaceBody, validateTagBody } from '../core/tags';
 import { aliveByDecade, eras, timesAt } from '../core/times';
 import type { Relation, SearchParams } from '../core/tree';
-import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, TREE_MAX_DOWN, TREE_MAX_UP, birthEvents, birthplaces, relationship, search, subtree } from '../core/tree';
+import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, TREE_MAX_DOWN, TREE_MAX_UP, birthEvents, birthplaces, relationship, search, subtree, surnameCounts } from '../core/tree';
 import { intParam, isId } from '../core/validate';
 import type { HttpReq, HttpRes } from '../http';
 import { error, json, readJsonBody } from '../http';
@@ -84,6 +84,9 @@ export const treeRoutes: Route[] = [
       body: snap.indexBody(),
     };
   }),
+
+  // the surnames of the index, current and at birth, each person counted once per surname
+  signedIn('GET', '/api/surnames', async ({ deps }) => json(200, surnameCounts((await deps.tree.get()).index))),
 
   signedIn('GET', '/api/people/:id', async ({ params, user, deps }) => {
     if (!isId(params.id)) return noSuchPerson();

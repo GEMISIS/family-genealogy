@@ -1,7 +1,8 @@
 /* npx tsx --test web/src/profile-core.test.ts   ("Edit profile" without the page: web/src/profile-core.ts) */
+import { composeName as serverCompose, parseName } from '../../services/api/src/core/name-parts.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { entryKey, itemKey, approvalWords, changeRows, confirmer, lineWords, namesAnd, outcomeOf, promptWords, reasonProblem, sentWords, waitingFor, linkWaitWords, linkWhat, marriedWhen, twoParentsWords, unusualWords, aboutChange, aboutHeading, bornChange, changeWaits, changeWords, countWords, headerChange, lineChanged, lineWas, opNoun, outcomeWords, ownOf, pictureUrl, resultWords, sectionOf, sentWhen, sourceOf, sourceSaid, splitFields, statementOnly, waitingWords } from './profile-core.ts';
+import { entryKey, itemKey, approvalWords, changeRows, confirmer, lineWords, namesAnd, outcomeOf, promptWords, reasonProblem, sentWords, waitingFor, linkWaitWords, linkWhat, marriedWhen, twoParentsWords, unusualWords, aboutChange, aboutHeading, bornChange, changeWaits, changeWords, countWords, headerChange, lineChanged, lineWas, opNoun, outcomeWords, ownOf, pictureUrl, resultWords, sectionOf, sentWhen, sourceOf, sourceSaid, splitFields, statementOnly, waitingWords, partsChange, showsAs, EVENT_KINDS, eventWord, expectedRest, expectedWords, partnerLines, partnersHeading, endedAfter, marriedAlreadyWords, addWords, END_REASONS } from './profile-core.ts';
 import type { ChangeView, LifeItem, ProfileChangeItem, SourceDraft } from './profile-core.ts';
 
 const home: LifeItem = { id: 'self-1', type: 'home', kind: 'residence', title: '', date: '', end: '', fromYear: 1980, toYear: 1990, place: 'Millbrook, Ohio', text: '', organization: '', sources: [], origin: 'self', editable: true };
@@ -232,4 +233,87 @@ test('a link: what saving does, the chip while it waits, and the marriage line',
   assert.equal(marriedWhen('12 June 1950, Millbrook', '1951', 'Ohio'), '1951, Ohio');
   assert.equal(marriedWhen('at Millbrook', '', ''), 'at Millbrook');
   assert.equal(marriedWhen('12 June 1950', '', ''), '');
+});
+
+/* against the server's own reading and putting together of names (`nameWith` of core/name-fields.ts, restated: that
+   file cannot be loaded under this project's module settings) */
+type ServerParts = { given: string | null; surname: string | null; suffix: string | null; nickname: string | null };
+function nameWith(name: string, birthSurname: string | null, parts: ServerParts, sent: Partial<ServerParts>): string {
+  const said = parseName(name, birthSurname), base = { ...parts, prefix: said.prefix, inner: said.inner, maiden: said.maiden };
+  const next = serverCompose({ ...base, ...sent });
+  return next === serverCompose(base) ? name : next;
+}
+const SHAPES: [string, string | null][] = [
+  ['Abel James Rowan', null], ['Capt. Abel Rowan', null], ['Nora Jane Alder Hale', 'Alder'], ['Nora Hale (née Alder)', null],
+  ['Nora Hale (née Alder)', 'Alder'], ['Christopher "Kit" Alder Jr.', null], ['Pieter van der Berg', null], ['Anna Alder', 'Alder'],
+  ['Sarah', null], ['John Rowan, III', null], ['Mrs. Van Dyke', null], ['Mary Ann de la Cruz Santos', 'de la Cruz'],
+  ['Kit (Kitty) Alder', null], ['Abel Rowan the younger', null], ['Ines Rowan (1801-1870)', null], ['Mary St. John', 'Mary'],
+];
+
+test('"Shows as" says what the server will put together', () => {
+  for (const [name, birthSurname] of SHAPES) {
+    const p = parseName(name, birthSurname);
+    const parts = { given: p.given ?? '', surname: p.surname ?? '', suffix: p.suffix ?? '', nickname: p.nickname ?? '' };
+    const changes: Partial<typeof parts>[] = [{}, { given: 'Abel James' }, { surname: 'Sedge' }, { suffix: 'III' }, { nickname: '“Ned”' }, { suffix: '', nickname: '' }];
+    for (const c of changes) {
+      const sent = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v.replace(/[“”]/g, '') || null]));
+      const server = nameWith(name, birthSurname, { given: p.given, surname: p.surname, suffix: p.suffix, nickname: p.nickname }, sent);
+      assert.equal(showsAs({ name, birthSurname, ...parts }, { ...parts, ...c }), server, name + ' ' + JSON.stringify(c));
+    }
+  }
+});
+
+test('the name in parts: one request, only what changed, each with the value shown', () => {
+  const shown = { given: 'Nora', surname: 'Hale', suffix: '', nickname: '', birthSurname: null };
+  assert.equal(partsChange(shown, { ...shown, given: ' Nora ', birthSurname: '' }), null);
+  const op = partsChange(shown, { ...shown, surname: 'Rowan', nickname: '"Nell"', birthSurname: 'Alder' });
+  assert.deepEqual(op, { op: 'fields', fields: { surname: 'Rowan', nickname: 'Nell', birthSurname: 'Alder' }, was: { surname: 'Hale', nickname: null, birthSurname: null } });
+  assert.equal(opNoun(op!), 'your name');
+  assert.equal(changeWords(op!), 'last name Rowan; nickname Nell; surname at birth Alder');
+});
+
+test('an expected date of birth: read back and written with a short month', () => {
+  assert.equal(expectedRest('Expected Jan 2027'), 'Jan 2027');
+  assert.equal(expectedRest('expected 14 January 2027'), '14 January 2027');
+  assert.equal(expectedRest('14 January 2027'), null);
+  assert.equal(expectedRest(''), null);
+  assert.equal(expectedWords('January 2027'), 'Expected Jan 2027');
+  assert.equal(expectedWords('14 September 2027'), 'Expected 14 Sep 2027');
+  assert.equal(expectedWords('May 2027'), 'Expected May 2027');
+  assert.equal(expectedWords('2027'), 'Expected 2027');
+});
+
+test('a move is called "A move"', () => {
+  assert.equal(eventWord('migration'), 'A move');
+  assert.equal(EVENT_KINDS.find((k) => k[0] === 'migration')?.[1], 'A move');
+});
+
+test('partners: those of now first, then former ones by date, each saying how it ended', () => {
+  const people: Record<string, { sex?: string; died?: { d?: string } | null; living?: 1 }> = { me: { sex: 'M' }, now: { sex: 'F', living: 1 }, ex1: { sex: 'F' }, ex2: { sex: 'F', living: 1 }, late: { sex: 'F', died: { d: '3 May 2001' } }, mate: {} };
+  const link = (year: number | null, reason: string | null, ended: number | null, by = 'link', who?: string) => ({ start: year ? { year } : null, end: reason || ended ? { reason, year: ended, by, ...(who ? { who } : {}) } : null });
+  const unions = [
+    { id: 'now', kind: 'marriage', ...link(2005, null, null) }, { id: 'ex2', kind: 'marriage', ...link(1990, 'divorce', 1994) }, { id: 'ex1', kind: 'marriage', ...link(1970, 'annulment', 1971) },
+    { id: 'late', kind: 'marriage', ...link(1995, 'death', 2001, 'death', 'late') }, { id: 'mate', kind: 'partnership', ...link(1980, 'separation', null) },
+  ];
+  assert.deepEqual(partnerLines('me', ['late', 'now', 'ex2', 'mate', 'ex1'], unions, (id) => people[id]), [
+    { id: 'now', label: '' }, { id: 'ex1', label: 'Former wife · annulled 1971' }, { id: 'mate', label: 'Former partner · separated' }, { id: 'ex2', label: 'Former wife · divorced 1994' }, { id: 'late', label: 'Late wife · died 2001' },
+  ]);
+  /* from the page of the one who died first, the survivor is still the husband */
+  assert.deepEqual(partnerLines('late', ['me'], [{ id: 'me', kind: 'marriage', ...link(1995, 'death', 2001, 'death', 'late') }], (id) => (id === 'late' ? people.late : people.me)), [{ id: 'me', label: '' }]);
+  assert.deepEqual(partnerLines('me', ['now'], undefined, (id) => people[id]), [{ id: 'now', label: '' }]);
+  assert.equal(partnersHeading(unions, 5), 'Spouses and partners');
+  assert.equal(partnersHeading([{ kind: 'partnership' }], 1), 'Partner');
+  assert.equal(partnersHeading(undefined, 2), 'Spouses');
+});
+
+test('the words of an ending and of a second marriage', () => {
+  assert.equal(endedAfter('1970, Dunmere', 'divorce', '1984'), 'divorced 1984');
+  assert.equal(endedAfter('', 'other', ''), 'ended');
+  assert.equal(endedAfter('1970; divorced 1984', 'divorce', '1984'), '');
+  assert.equal(endedAfter('1970', 'death', '1984'), '');
+  assert.equal(endedAfter('1970', '', ''), '');
+  assert.equal(marriedAlreadyWords('Owen Rowan', ['Clara Linden']), 'Owen Rowan is recorded as married to Clara Linden, with no end. Add this marriage anyway?');
+  assert.equal(addWords('sibling'), 'Add a brother or sister');
+  assert.equal(addWords('parent', 'step'), 'Add a step-parent');
+  assert.deepEqual(END_REASONS.map((x) => x[0]), ['divorce', 'separation', 'annulment', 'death', 'other']);
 });

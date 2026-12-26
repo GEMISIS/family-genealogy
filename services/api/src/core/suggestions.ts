@@ -62,7 +62,7 @@ import { BRANCH_CLOSED_MESSAGE } from './research';
 import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
 import type { ProfileChange, ProfileChangeItem } from './profile-changes';
-import { ProfileError, describeProfileChanges, planProfileChange } from './profile-changes';
+import { ProfileError, describeProfileChanges, newPersonIn, planProfileChange } from './profile-changes';
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
@@ -311,7 +311,8 @@ export function validateSuggestionInput(body: unknown, opts: { tag?: boolean; pr
 
   if (personId === null) {
     // a picture tag for someone new who is attached to nobody has no anchor either
-    if (!UNANCHORED_KINDS.includes(kind as SuggestionKind) && !opts.tag) {
+    // (nor has a new person added on their own from the site: core/profile-changes.ts `addPerson`)
+    if (!UNANCHORED_KINDS.includes(kind as SuggestionKind) && !opts.tag && !opts.profile) {
       throw new SuggestionError(400, 'anchor_required', 'Choose the person this is about (for a new person: the relative they attach to).');
     }
     if (proposed) {
@@ -513,6 +514,8 @@ export interface SuggestionServiceDeps {
    * decision is stored; it must not throw (a failure is caught here as well) and the decision stands either way.
    */
   tagDeclined?: (authorId: string, what: { mediaId: string; reason: string }) => Promise<void>;
+  /** A change to a page that will not be kept (turned down, withdrawn, removed): what was stored for it goes. */
+  profileDiscarded?: (change: Record<string, unknown>) => Promise<void>;
   /** Tells the sender of a change to a page that an administrator approved it or turned it down (and why). Must not throw. */
   profileDecided?: (authorId: string, what: { approved: boolean; line: string; reason?: string }) => Promise<void>;
 }
@@ -628,6 +631,15 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (item) s.profile = item;
     }
     return list;
+  }
+  /** Cleans up after a change to a page that will not be kept (a picture waiting for it). */
+  async function discarded(row: { kind: string; proposed: Record<string, unknown> | null }): Promise<void> {
+    if (row.kind !== 'profile' || !isPlainObject(row.proposed?.change)) return;
+    try {
+      await deps.profileDiscarded?.(row.proposed.change);
+    } catch (e) {
+      deps.log?.('profile_discard_failed', { name: e instanceof Error ? e.name : 'unknown' });
+    }
   }
   const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
 
@@ -775,6 +787,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const at = new Date(now()).toISOString();
       const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, note = $4, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, WITHDRAWN_NOTE]);
       if (!done) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
+      await discarded(item);
       const withdrawn = (await this.get(id)) as Suggestion;
       if (uploads && withdrawn.attachments?.length) await uploads.decided(withdrawn.attachments, id, 'rejected');
       deps.log?.('suggestion_withdrawn', { id, kind: item.kind });
@@ -879,13 +892,27 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const naming = asked && !asked.personId ? (asked.newPerson ?? null) : null;
       // a family link that makes a new person: the administrator may link someone in the record instead, or make them
       const linkChange = item.kind === 'profile' && isPlainObject(item.proposed?.change) ? (item.proposed.change as unknown as ProfileChange) : null;
-      const newInLink = linkChange && linkChange.op.op === 'connection-add' && 'newPerson' in linkChange.op.other ? linkChange.op.other.newPerson : null;
+      const newInLink = linkChange ? newPersonIn(linkChange.op) : null;
+      const alone = linkChange?.op.op === 'person-add';
+      if (alone && input.existingPersonId !== undefined) throw new SuggestionError(400, 'invalid_decision', 'This person is linked to nobody: if they are in the record already, turn it down.');
       if ((input.existingPersonId !== undefined || input.person !== undefined) && !(input.decision === 'approve' && (naming || newInLink))) {
         throw new SuggestionError(400, 'invalid_decision', 'Only a picture tag or a family link that names someone not in the tree yet can be approved with existingPersonId or person.');
       }
       const tag = input.decision === 'approve' && asked ? asked : null;
       // a change to a page that waited (a member whose link is self-confirmed): applied as it would have been, checked against the page now
       let profileChange = item.kind === 'profile' && input.decision === 'approve' && isPlainObject(item.proposed?.change) ? (item.proposed.change as unknown as ProfileChange) : null;
+      if (profileChange && newInLink && profileChange.op.op === 'person-add') {
+        const person = input.person ? { ...input.person, relative: undefined } : newInLink;
+        profileChange = { ...profileChange, op: { ...profileChange.op, person } };
+        if (input.allowDuplicate !== true) {
+          try {
+            await refuseNamesake(db, await tree.get(), person);
+          } catch (e) {
+            if (e instanceof TagError) throw new SuggestionError(e.status, e.code, e.message.replace('Tag that person instead', 'Turn this down, or send {allowDuplicate: true}'), e.extra);
+            throw e;
+          }
+        }
+      }
       if (profileChange && newInLink && profileChange.op.op === 'connection-add') {
         if (input.existingPersonId !== undefined) {
           if (!(await tree.get()).index.pos.has(input.existingPersonId)) throw new SuggestionError(400, 'invalid_person', 'Choose someone who is in the record.');
@@ -938,10 +965,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           if (item.kind === 'profile') await q.execute("UPDATE fh.suggestion SET decided_role = 'admin' WHERE id = $1", [id]);
           // who turned it down, and why if they said, go to the audit trail with the decision
           if (item.kind === 'profile' && status === 'rejected') await writeAudit(q, nowMs, admin, { action: 'profile-change-declined', kind: 'suggestion', target: id, reason: input.note ?? '', detail: { role: 'admin' } });
-          if (profileChange && profileSnap && item.person_id) {
+          if (profileChange && profileSnap && (item.person_id || alone)) {
             const plan = new Plan();
             const applied = await planProfileChange(q, plan, profileSnap, profileChange, {
-              personId: item.person_id,
+              personId: item.person_id ?? '',
               role: profileAuthor === item.person_id ? 'self' : 'admin',
               authorPersonId: profileAuthor,
               accountId: item.author_id,
@@ -1055,6 +1082,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           if (filed) tree.invalidate();
         }
       }
+      if (status === 'rejected') await discarded(item);
       // the sender of a change to a page is told how it was decided (a change they applied themselves is not "decided")
       if (item.kind === 'profile' && deps.profileDecided && item.author_id !== admin.sub) {
         try {
@@ -1093,6 +1121,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         // what the change log kept of the approved change stays; its link to the suggestion's text is gone with the text
         await writeAudit(q, now(), admin, { action: 'suggestion-removed', target: id, reason, detail: { status: item.status, attachments: attached.length, versions, changeKept } });
       });
+      await discarded(item);
       deps.log?.('suggestion_removed', { id, attachments: attached.length, versions });
       return { id, attachments: attached.length, versions, changeKept };
     },

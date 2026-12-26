@@ -205,6 +205,11 @@ batches. It is idempotent: a second run with nothing changed changes
 nothing, and a run that was interrupted can simply be started again. The JSON files themselves are
 no longer uploaded anywhere: the `data/` prefix of the data bucket is not used any more.
 
+Migration 010 (the life story as one document): run `npx tsx scripts/db-migrate.ts`, then deploy, then
+`npx tsx scripts/import-workspace.ts`, which fills `fh.person.narrative`. In that order: the new code needs
+the column, and code from before it would change `summary` and `biography` under a filled one. Until the
+import has run, the API composes the document when it is read.
+
 Then the files:
 
 ```sh

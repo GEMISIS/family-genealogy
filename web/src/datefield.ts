@@ -1,6 +1,6 @@
 /* A date as a year, and a month and a day if the person likes: the control of the setup's date of birth
    (setup.ts), of when a picture was taken and of every date of "My story" (story.ts), and of the dates of a
-   journey and of a fact on the Suggest a change page (account.ts).
+   journey and of a rival record (send-dialog.ts).
 
    It writes the same text the API reads (`yearIn` takes the four digits): "14 March 1950", "March 1950" or
    "1950". `id` is the year's input (errors are shown and focused there); the month is `<id>-m`, the day `<id>-d`.

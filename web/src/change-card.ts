@@ -14,8 +14,11 @@
    review (profile-edit.ts) shows the same card in its dialog, with its own buttons. */
 import './ui.ts';
 import { u } from './core.ts';
+import { hold } from './hold.ts';
 import { DECLINE_REASONS, changeRows, outcomeOf, reasonProblem, sentWhen } from './profile-core.ts';
+import { lifeChangePicture } from './profile-life-core.ts';
 import type { ProfileChangeItem } from './profile-core.ts';
+import { storyRows } from './story-card.ts';
 import type { StoreError } from './types.ts';
 
 const esc = u.esc;
@@ -42,13 +45,17 @@ const cardId = (id: string): string => 'cc-' + id.replace(/[^A-Za-z0-9_-]/g, '_'
 
 /** What changed, before → after, one row per part ('' when the change has no rows to show). */
 export function rowsHtml(item: ProfileChangeItem): string {
+  /* a life story is shown as it would read, not as a row (story-card.ts) */
+  const story = storyRows(item);
+  if (story) return story;
   const rows = changeRows(item);
   const row = (r: { label: string; before: string; after: string }): string => {
     const was = r.before ? '<s class="cc-was"><span class="sr">Before: </span>' + esc(r.before) + '</s>' : '';
     const now = r.after ? '<b class="cc-now"><span class="sr">' + (r.before ? 'After: ' : 'Added: ') + '</span>' + esc(r.after) + '</b>' : '<span class="cc-gone">taken away</span>';
     return '<div class="cc-row"><dt>' + esc(r.label) + '</dt><dd>' + (r.before && r.after ? was + '<span class="cc-arrow" aria-hidden="true">→</span>' + now : r.before ? was + ' ' + now : now + ' <span class="cc-new">new</span>') + '</dd></div>';
   };
-  return rows.length ? '<dl class="cc-rows">' + rows.map(row).join('') + '</dl>' : '';
+  const pic = lifeChangePicture(item);
+  return (pic ? '<img class="ple-preview" src="' + esc(pic) + '" alt="The picture this is about">' : '') + (rows.length ? '<dl class="cc-rows">' + rows.map(row).join('') + '</dl>' : '');
 }
 
 /** The part of the page before and after, how they know, and who has agreed (no header, no buttons). */
@@ -72,7 +79,7 @@ export function changeBody(item: ProfileChangeItem, o: CardOptions): string {
 export function changeCard(item: ProfileChangeItem, o: CardOptions): string {
   const waits = item.state === 'waiting', acts = o.actions !== false && waits && o.mode !== 'mine';
   const yours = !!o.me && item.personId === o.me;
-  const page = yours ? 'your page' : item.person ? (o.inDialog ? esc(item.person.name) : '<a href="#p-' + esc(item.person.id) + '">' + esc(item.person.name) + '</a>') + '’s page' : 'a page';
+  const page = yours ? 'your page' : item.person ? (o.inDialog ? esc(item.person.name) : '<a href="#p-' + esc(item.person.id) + '">' + esc(item.person.name) + '</a>') + '’s page' : 'the family tree'; /* a new person on no page yet (POST /api/people) */
   /* "You agreed" only when the reader is among those who did (the other side of a family link may have) */
   const iAgreed = o.mode === 'inbox' && item.agreed.some((a) => !!a.person && a.person.id === o.me);
   const from = item.by.mine ? 'You suggested this' : 'Suggested by <b>' + esc((item.by.person && item.by.person.name) || item.by.name || 'a member of the family') + '</b>';
@@ -130,7 +137,7 @@ export function wireCards(root: HTMLElement, o: WireOptions): void {
   function dialog(item: ProfileChangeItem, title: string, html: string, from: HTMLElement): HTMLDialogElement {
     shut();
     opener = from;
-    root.insertAdjacentHTML('beforeend', '<dialog class="pd-dlg pr-dlg" data-cc="' + esc(item.id) + '" aria-labelledby="pr-dlg-t"><div class="pd-head"><h2 id="pr-dlg-t">' + esc(title) + '</h2><button type="button" class="btn quiet small pd-x" data-why-x>Close</button></div>' +
+    root.insertAdjacentHTML('beforeend', '<dialog class="pd-dlg pr-dlg" data-cc="' + esc(item.id) + '" aria-labelledby="pr-dlg-t"><div class="pd-head"><h2 id="pr-dlg-t" tabindex="-1">' + esc(title) + '</h2><button type="button" class="btn quiet small pd-x" data-why-x>Close</button></div>' +
       '<div class="pd-body"><p class="pr-about">' + esc(item.summary) + '</p>' + html + '<p class="field-err cc-err" role="alert" hidden></p></div></dialog>');
     const d = root.lastElementChild as HTMLDialogElement;
     box = d;
@@ -140,11 +147,10 @@ export function wireCards(root: HTMLElement, o: WireOptions): void {
   }
   function send(card: HTMLElement, item: ProfileChangeItem, body: { decision: 'approve' | 'reject'; note?: string; acceptCurrent?: true; existingPersonId?: string; allowDuplicate?: true }, btn: HTMLElement): void {
     errAt(card, '');
-    /* the button's words come back as they were, with the part only a screen reader hears */
-    const html = btn.innerHTML;
-    u.busy(btn, true, body.decision === 'approve' ? 'Sending…' : 'Turning it down…');
-    o.decide(item, body).then(() => { shut(); o.done(item, body.decision); }, (e: StoreError) => {
-      u.busy(btn, false); btn.innerHTML = html;
+    /* nothing in the card (or its dialog) can be changed or left until the answer arrives */
+    const release = hold(card, btn, body.decision === 'approve' ? 'Sending…' : 'Turning it down…');
+    o.decide(item, body).then(() => { release(); shut(); o.done(item, body.decision); }, (e: StoreError) => {
+      release();
       if (e.code === 'changed_since') {
         const now = nowWords(e.body && (e.body as Record<string, unknown>).now);
         const d = dialog(item, 'It has changed since', '<div class="cc-moved" role="alert"><p>This part of the page has changed since it was suggested' + (now ? '. It now reads: <b>' + esc(now) + '</b>' : '') + '.</p><p>Apply the suggestion anyway, in place of what is there now? Or leave it, and nothing changes.</p></div>' +

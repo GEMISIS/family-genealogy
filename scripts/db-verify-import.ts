@@ -15,6 +15,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { convertLegacyBody, inlineMarkupOk, inlinePeople, storyRefs } from '../services/api/src/core/blocks';
+import { composeNarrative } from '../services/api/src/core/narrative';
 import { buildSnapshot, createTreeService, personDetail } from '../services/api/src/core/snapshot';
 import type { Person } from '../services/api/src/core/types';
 import { JOURNEY_SOURCE_BASE, importWorkspace, readWorkspace } from '../services/api/src/db/importer';
@@ -45,8 +46,15 @@ function firstDifference(a: unknown, b: unknown, path = ''): string | null {
   return path || '/';
 }
 
+/** A person without the name parts: the database serves them beside the record, the built JSON holds the surname only. */
+function record<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v), (k, x: unknown) => (['given', 'surname', 'suffix', 'nickname', 'birthSurname', 'birthSurnameDerived', 'surnameAtBirth', 'unions'].includes(k) ? undefined : x)) as T;
+}
+
 async function main(): Promise<number> {
   const ws = readWorkspace(workspace);
+  // a workspace built before the life story was one document: it is served composed all the same
+  for (const p of ws.people) p.narrative ??= composeNarrative(p.summary, p.bio) || undefined;
   console.log(`workspace: ${workspace}`);
   const db = new PgliteDb();
   const t0 = Date.now();
@@ -210,8 +218,8 @@ async function main(): Promise<number> {
   let peopleDiff = 0;
   const where = new Map<string, number>();
   for (const p of fromJson.index.people) {
-    const want = personDetail(fromJson, p.id);
-    const got = await tree.person(p.id);
+    const want = record(personDetail(fromJson, p.id));
+    const got = record(await tree.person(p.id));
     const d = firstDifference(want, got);
     if (d) {
       peopleDiff++;
@@ -225,12 +233,12 @@ async function main(): Promise<number> {
   const step = Math.max(1, Math.floor(fromJson.index.people.length / profiles));
   for (let i = 0; i < fromJson.index.people.length && sample.length < profiles; i += step) sample.push(fromJson.index.people[i]);
   let sampleDiff = 0;
-  for (const p of sample) if (firstDifference(personDetail(fromJson, p.id), await tree.person(p.id))) sampleDiff++;
+  for (const p of sample) if (firstDifference(record(personDetail(fromJson, p.id)), record(await tree.person(p.id)))) sampleDiff++;
   check(`${sample.length} sampled profiles match`, sampleDiff === 0);
 
   // the search text of a person also holds the names recorded beside the record, so it may be longer than the JSON's
   const lightSql = fromSql.index.light.map((l, i) => ({ ...l, q: l.q.startsWith(fromJson.index.light[i]?.q ?? '\u0000') ? fromJson.index.light[i].q : l.q }));
-  check('light index', firstDifference(fromJson.index.light, lightSql) === null, firstDifference(fromJson.index.light, lightSql) ?? '');
+  check('light index', firstDifference(record(fromJson.index.light), record(lightSql)) === null, firstDifference(record(fromJson.index.light), record(lightSql)) ?? '');
   console.log(`     people whose search text gained names recorded beside the record: ${fromSql.index.light.filter((l, i) => l.q !== fromJson.index.light[i]?.q).length}`);
   const builtSources = fromSql.sources.filter((x) => x.n <= JOURNEY_SOURCE_BASE);
   check('sources', firstDifference(fromJson.sources, builtSources) === null, firstDifference(fromJson.sources, builtSources) ?? '');

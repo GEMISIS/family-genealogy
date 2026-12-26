@@ -7,14 +7,17 @@ import { reloadIfUpdated } from './fresh.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { nav, slugSearch } from './nav.ts';
+import { narrativeBlock } from './md.ts';
 import { extrasOf } from './life-api.ts';
-import { aboutHeading, ownOf, promptWords, statementOnly } from './profile-core.ts';
+import { aboutHeading, ownOf, partnerLines, partnersHeading, promptWords, statementOnly } from './profile-core.ts';
+import { freeDialog } from './send-dialog.ts';
+import { addPerson } from './add-person.ts';
 import { profileApi } from './profile-api.ts';
 import type { PersonOwn } from './profile-core.ts';
 import { yearIn } from './year.ts';
 import { leadsSaid } from './start.ts';
 import type { PersonExtras } from './life-api.ts';
-import type { ActionBrief, Branch, CopyKind, LightPerson, Media, Meta, Person, PersonDetail, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
+import type { ActionBrief, CopyKind, LightPerson, Media, Meta, Person, PersonDetail, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
 
 /** The filters of the People page, kept while the record is open so the list comes back as it was left. */
 export interface PeopleFilter {
@@ -43,6 +46,8 @@ declare module './core.ts' {
   interface State {
     /** the People filters; another page may set some of them before sending the reader there */
     pf?: Partial<PeopleFilter> | null;
+    /** a line shown once at the top of the People page (an old address that leads there: router.ts) */
+    peopleNote?: string | null;
   }
   interface Views {
     /** index: everyone by id, their children, and the people at the centre of the record */
@@ -85,8 +90,6 @@ v.indexLoaded = (people) => {
 };
 v.mediaLoaded = (media) => { st.media = media; st.M = {}; media.forEach((m) => { st.M[m.id] = m; }); };
 v.metaLoaded = (meta) => { st.meta = meta || {}; st.GROUP = {}; (st.meta.branches || []).forEach((b) => { st.GROUP[b.id] = b; }); };
-/* the branch a person is filed under, when the record names one */
-function groupOf(p: { group?: string }): Branch | undefined { return p.group ? st.GROUP[p.group] : undefined; }
 
 /* ---------- header search box ---------- */
 v.findBox = () => {
@@ -462,12 +465,17 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const bornText = p.born ? [p.born.d, p.born.p].filter(Boolean).join(', ') : '', diedText = p.died ? [p.died.d, p.died.p].filter(Boolean).join(', ') : '';
   const expected = /^expected\b/i.test(bornText || p.years || '');
   const lifeWords = u.whenWords(p);
-  const dates = [bornText ? (expected ? bornText : 'Born ' + bornText) : (p.living ? lifeWords.charAt(0).toUpperCase() + lifeWords.slice(1) : ''), p.died && diedText ? 'Died ' + diedText : ''].filter(Boolean).join(' · ') || p.years;
+  /* a baby's expected date may be said by the years alone, with only a place recorded for the birth */
+  const due = !(p.born && p.born.d) && /^expected\b/i.test(p.years || '') ? [p.years!.charAt(0).toUpperCase() + p.years!.slice(1), bornText].filter(Boolean).join(', ') : '';
+  const dates = [due || (bornText ? (expected ? bornText : 'Born ' + bornText) : (p.living ? lifeWords.charAt(0).toUpperCase() + lifeWords.slice(1) : '')), p.died && diedText ? 'Died ' + diedText : ''].filter(Boolean).join(' · ') || p.years;
   const cited = (p.src || []).map((n) => S[n]).filter(known);
   srcs.forEach((s) => { if (cited.indexOf(s) < 0) cited.push(s); });
   /* link: the list is one side of a family link (life.ts writes the sources cited for each link under its chip) */
   const withLinks = lifeOn();
-  const fam = (label: string, list: PersonLine[], ghost?: string, link?: 'parent' | 'child' | 'partner'): string => (list.length || ghost ? '<p class="fam-label">' + label + '</p>' + list.map((q) => (link && withLinks ? '<div class="fam-link" data-link="' + link + '" data-id="' + esc(q.id) + '">' + chip(q) + '<div class="fam-ev"></div></div>' : chip(q))).join('') + (ghost || '') : '');
+  const fam = (label: string, list: PersonLine[], ghost?: string, link?: 'parent' | 'child' | 'partner', subs?: Record<string, string>): string => (list.length || ghost ? '<p class="fam-label">' + label + '</p>' + list.map((q) => (link && withLinks ? '<div class="fam-link" data-link="' + link + '" data-id="' + esc(q.id) + '">' + chip(q, subs && subs[q.id]) + '<div class="fam-ev"></div></div>' : chip(q, subs && subs[q.id]))).join('') + (ghost || '') : '');
+  /* husbands, wives and partners: those of now first, then former ones by date, each saying how it ended */
+  const partners = partnerLines(p.id, (p.spouses || []).map((s) => s.id).filter((x) => !!P(x)), p.unions, (x) => P(x));
+  const partnerSubs: Record<string, string> = {}; partners.forEach((x) => { if (x.label) partnerSubs[x.id] = x.label; });
   const stepCard = (side: 'parent' | 'child', q: PersonLine, sub?: string): string => (ownStep[q.id] && withLinks ? '<div class="fam-link" data-link="' + side + '" data-id="' + esc(q.id) + '">' + chip(q, sub) + '<div class="fam-ev"></div></div>' : chip(q, sub));
   const more = (which: 'parents' | 'children'): string => (withLinks ? '<div class="fam-more" data-more="' + which + '" hidden></div>' : '');
   /* the record's own timeline: all there is on the static site, and what stands when the life cannot be read */
@@ -481,27 +489,30 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const leads = (p.leadParents || []).map(P).filter(known);
   const listed = P(p.id), photo = p.photo || (listed ? listed.photo : undefined);
   const who = Object.assign({}, p, { photo });
-  const group = groupOf(p);
   /* provided by the photos module, by augmentation, when it is part of the bundle */
   const drawPictures: unknown = Reflect.get(v, 'personPictures'), pictures = typeof drawPictures === 'function';
+  /* the row of buttons under the name (no row at all when there is nothing to put in it): the one way to change a
+     page, which turns it to editing and back where it stands (setEditing); the tree, on the starting person's page;
+     and for a member who cannot change the page (their link not confirmed yet), "Suggest a change", which opens its dialog here */
+  const acts = (editWord ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit" data-w="' + editWord + '">' + editWord + '</a>' : '') +
+    (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '') +
+    (st.api && !ownPage && !canSuggest && !canAdmin && (!research || research.open) ? '<button type="button" class="btn quiet" id="p-suggest">Suggest a change</button>' : '');
   const html = '<div class="wrap"><article class="person ' + sideClass(p) + '">' +
-    (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page. To correct something on it, use “Suggest a change”.') + '</p>' : '') +
+    (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page.') + '</p>' : '') +
     '<header class="p-head" id="ps-head">' + (portrait ? '<button type="button" class="avatar-btn" aria-label="Enlarge the portrait of ' + esc(p.name) + '">' + avatar(who, 'zoom') + '</button>' : avatar(who)) + '<div class="p-meta"><div class="p-tags">' + (relLine ? '<span class="rel">' + esc(relLine) + '</span>' : '') + '</div>' +
-    '<h1 id="p-name" data-fact="header">' + esc(p.name) + '</h1><p class="p-dates" data-fact="dates">' + esc(dates) + '</p>' + (!records && p.aka && p.aka.length ? '<p class="p-aka">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
-    '<div class="p-tags" data-fact="tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (group ? '<span class="ahn" data-fact="group">' + esc(group.label) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated on the site</span>' : '') +
+    '<h1 id="p-name" data-fact="header">' + esc(p.name) + '</h1><p class="p-dates" data-fact="dates">' + (dates ? esc(dates) : editWord ? '<span class="p-nodates">Dates not recorded</span>' : '') + '</p>' + (!records && p.aka && p.aka.length ? '<p class="p-aka">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
+    '<div class="p-tags" data-fact="tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (p.surnameAtBirth ? '<span class="ahn" data-fact="group"><span class="sr">' + (p.birthSurname ? 'Surname at birth: ' : 'Surname: ') + '</span>' + esc(p.surnameAtBirth) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated on the site</span>' : '') +
     '</div>' + (ahn > 1 ? '<p class="note ahn-note" id="p-ahn-note" hidden>An Ahnentafel number says where an ancestor stands, counted from ' + (A.startIsMe() ? 'you' : esc(startP ? A.firstName(startP) : 'the starting person')) + ' as № 1: a person’s father has twice their number, and their mother twice their number plus one.</p>' : '') +
-    /* the one way to change a page: this button turns the page to editing and back where it stands (setEditing) */
-    '<div class="p-acts">' + (editWord ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit" data-w="' + editWord + '">' + editWord + '</a>' : '') + (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '<button type="button" class="btn" id="p-start">Start the tree from here</button>') +
-    /* a member who cannot change the page (their link not confirmed yet) keeps the Suggest a change page */
-    (st.api && !ownPage && !canSuggest && !canAdmin && (!research || research.open) ? '<a class="btn quiet" href="#suggest-' + esc(p.id) + '">Suggest a change</a>' : '') + '</div>' +
+    (acts ? '<div class="p-acts">' + acts + '</div>' : '') +
     /* the member's own page: what relatives suggested, waiting for their answer (approvals.ts); kept in both modes */
     (ownPage ? '<p class="pe-prompt" id="pe-prompt" role="status" hidden></p>' : '') +
     (st.api ? v.researchLine(research) : '') + '</div></header>' +
     '<div class="p-main" id="p-main">' +
     /* About, in the person's (or the family's) own words, above the research's summary */
     (own && own.about ? '<section class="p-own" id="ps-about" data-fact="about"><h2 class="h3">' + esc(aboutHeading(own.about, A.firstName(p), ownPage)) + '</h2>' + own.about.text.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/\n/g, '<br>') + '</p>').join('') + '</section>' : '') +
-    (p.summary ? '<p class="p-summary" data-fact="summary">' + esc(p.summary) + '</p>' : '') +
-    (p.bio ? '<div class="prose" data-fact="bio">' + p.bio.map((x, i) => '<p data-para="' + i + '">' + x + '</p>').join('') + '</div>' : '<p class="note" data-fact="bio-none">No narrative has been written for this person yet.</p>') +
+    /* the life story: one block where the answer has a `narrative` (md.ts), else the summary and paragraphs */
+    narrativeBlock(p, (p.summary ? '<p class="p-summary" data-fact="summary">' + esc(p.summary) + '</p>' : '') +
+    (p.bio ? '<div class="prose" data-fact="bio">' + p.bio.map((x, i) => '<p data-para="' + i + '">' + x + '</p>').join('') + '</div>' : '<p class="note" data-fact="bio-none">No narrative has been written for this person yet.</p>')) +
     /* the stories this person is in (stories.ts), right under their own: both modes */
     (typeof v.storiesOf === 'function' ? v.storiesOf(p.id) : '') +
     (facts(p) ? '<section id="ps-record"><h2 class="h3">The record</h2>' + facts(p, fieldCites) + '</section>' : '') +
@@ -516,7 +527,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     (visit.length && v.visitBlock ? v.visitBlock(visit) : '') +
     (cited.length || st.api ? '<section id="ps-sources"' + (cited.length ? '' : ' hidden') + '><h2 class="h3">Sources (<span id="ps-src-n">' + cited.length + '</span>)</h2><ol class="srclist" id="ps-srclist">' + cited.map((s) => srcItem(s)).join('') + '</ol></section>' : '') +
     (p.changes ? '<p class="changes" data-fact="changes"><b>Research note.</b> ' + esc(p.changes) + '</p>' : '') + '</div>' +
-    '<aside class="p-rail"><section class="fam"' + (withLinks ? ' id="p-fam"' : '') + '><h2 class="h3">Family</h2>' + fam('Parents', parents, ghostPar, 'parent') + fam('Possible parents, not proven', leads, undefined, 'parent') + more('parents') + (stepParents.length ? '<p class="fam-label">Step-parents and a parent’s other marriages</p>' + stepParents.map((sp) => stepCard('parent', sp.q, sp.sub)).join('') : '') + fam((p.spouses || []).length > 1 ? 'Spouses' : 'Spouse', (p.spouses || []).map((s) => P(s.id)).filter(known), undefined, 'partner') + fam('Children', kids, undefined, 'child') + more('children') + (stepKids.length ? '<p class="fam-label">Stepchildren</p>' + stepKids.map((q) => stepCard('child', q)).join('') : '') + fam('Brothers and sisters', sibs) + fam('Half-brothers and half-sisters', halfSibs) + fam('Step-brothers and step-sisters', stepSibs) + '</section>' +
+    '<aside class="p-rail"><section class="fam"' + (withLinks ? ' id="p-fam"' : '') + '><h2 class="h3">Family</h2>' + fam('Parents', parents, ghostPar, 'parent') + fam('Possible parents, not proven', leads, undefined, 'parent') + more('parents') + (stepParents.length ? '<p class="fam-label">Step-parents and a parent’s other marriages</p>' + stepParents.map((sp) => stepCard('parent', sp.q, sp.sub)).join('') : '') + fam(partnersHeading(p.unions, (p.spouses || []).length), partners.map((x) => P(x.id)).filter(known), undefined, 'partner', partnerSubs) + fam('Children', kids, undefined, 'child') + more('children') + (stepKids.length ? '<p class="fam-label">Stepchildren</p>' + stepKids.map((q) => stepCard('child', q)).join('') : '') + fam('Brothers and sisters', sibs) + fam('Half-brothers and half-sisters', halfSibs) + fam('Step-brothers and step-sisters', stepSibs) + '</section>' +
     (line.length > 2 ? '<section><h2 class="h3">Line of descent</h2><div class="lineage">' + line.map((q, i) => '<a href="#p-' + esc(q.id) + '" class="' + sideClass(q) + (i === 0 ? ' me' : '') + '"><span>' + esc(q.name) + '<small>' + esc(u.when(q) || u.relOf(q)) + '</small></span></a>').join('') + '</div></section>' : '') +
     '</aside></article></div>';
   /* again (a change was saved while editing): only the parts that say something else are written anew */
@@ -529,7 +540,14 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   /* what the number means: said on a tap, not only under a mouse */
   const ahnBtn = once('#p-ahn'), ahnNote = u.$('p-ahn-note');
   if (ahnBtn && ahnNote) ahnBtn.addEventListener('click', () => { ahnNote.hidden = !ahnNote.hidden; ahnBtn.setAttribute('aria-expanded', String(!ahnNote.hidden)); });
-  const from = once('#p-start'); if (from) from.addEventListener('click', () => { A.setStart(p.id); nav.go('tree'); });
+  const sug = once('#p-suggest'); if (sug) sug.addEventListener('click', () => {
+    freeDialog({ personId: p.id, title: 'Suggest a change', kind: 'correction', opener: sug, note: 'A whole family story has its own page: <a href="#stories-write">Write a story</a>.', done: (words) => {
+      const row = sug.parentElement; if (!row) return;
+      let said = row.parentElement?.querySelector<HTMLElement>('.pl-sent');
+      if (!said) { row.insertAdjacentHTML('afterend', '<p class="pl-sent" role="status"></p>'); said = row.nextElementSibling as HTMLElement; }
+      said.textContent = words;
+    } });
+  });
   /* into editing and back: the page stays as it is, only the address changes (a click with a modifier is the browser's) */
   const into = once('#p-edit');
   if (into) into.addEventListener('click', (e) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); if (drawn && drawn.editing) stopEditing(); else { nav.set('edit-' + p.id, { push: true, state: { peIn: 1 } }); setEditing(true); } });
@@ -619,6 +637,8 @@ function stopEditing(): void {
     nav.skipNext(600); history.back();
   } else nav.set('p-' + id);
   setEditing(false);
+  /* the button that was pressed went with the bar: focus goes to the one that opens it again, the page staying put */
+  u.$('p-edit')?.focus({ preventScroll: true });
 }
 /* Back and Forward between the page and its editing: the same page, so it is not drawn again */
 nav.first(() => {
@@ -654,7 +674,12 @@ v.people = () => {
   const scopes: [string, string][] = [['', 'Everyone in the record']];
   if (from) scopes.push(['ancestors', whose + ' ancestors'], ['descendants', whose + ' descendants'], ['both', whose + ' ancestors and descendants']);
   const narrowed = !!(f.group || f.side || f.status || f.ph || f.order !== 'gen');
+  /* who may add a person (`POST /api/people`): an administrator, or a member whose place an administrator confirmed */
+  const mayAdd = st.api && !!st.user && !!st.user.personId && (st.user.isAdmin || st.user.linkStatus === 'confirmed');
+  const note = st.peopleNote; st.peopleNote = null;
   show('<div class="wrap people"><div class="page-h"><h1>People</h1><p>Everyone in the record. Search by any name a person was known by — birth and married surnames included — or by place.</p></div>' +
+    (note ? '<p class="flash" role="status">' + esc(note) + '</p>' : '') +
+    (mayAdd ? '<div class="pl-add"><button type="button" class="btn" id="pf-add">Add a person</button><p class="pl-sent" id="pf-added" role="status" hidden></p></div>' : '') +
     A.startSwitcher() +
     '<div class="pf"><div class="pf-main"><div class="pf-f pf-q"><label for="pf-q">Search</label><input id="pf-q" type="search" placeholder="A name or a place" value="' + esc(f.q) + '"></div>' +
     '<div class="pf-f"><label for="pf-scope">Show</label><select id="pf-scope">' + scopes.map((x) => '<option value="' + x[0] + '"' + (f.scope === x[0] ? ' selected' : '') + '>' + esc(x[1]) + '</option>').join('') + '</select></div></div>' +
@@ -668,6 +693,7 @@ v.people = () => {
     '<div id="pf-list"><div class="pager" id="pf-pager-top"></div><div class="pcards" id="pf-rows" aria-live="polite"></div><div class="pager" id="pf-pager"></div></div></div>');
   A.bindStartSwitcher(main());
   const $ = u.el, search = $('pf-q', HTMLInputElement);
+  const add = u.$('pf-add'); if (add) add.addEventListener('click', () => { addPerson(add); });
   let seq = 0;
   function pager(total: number): void {
     const first = total ? f.page * PAGE + 1 : 0, to = Math.min(total, (f.page + 1) * PAGE), last = Math.max(0, Math.ceil(total / PAGE) - 1);

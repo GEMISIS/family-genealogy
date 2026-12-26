@@ -65,6 +65,14 @@ export interface PersonBase {
   side?: Side;
   /** Branch id (`meta.branches[].id`). */
   group?: string;
+  /** The name's parts ("Names in parts"), absent when empty. `birthSurname` only where it differs from `surname`;
+      `surnameAtBirth` is it, else the surname. */
+  surname?: string;
+  suffix?: string;
+  birthSurname?: string;
+  surnameAtBirth?: string;
+  /** `birthSurname` is read from a parent's surname inside the name, not recorded. */
+  birthSurnameDerived?: true;
   status?: PersonStatus;
   /** "1907 – 1970", "b. 1961". */
   years?: string;
@@ -78,6 +86,8 @@ export interface PersonBase {
   /** Reached only through a possible parent. */
   possible?: number;
   spouses: Spouse[];
+  /** how each partner link stands, beside `spouses` and in its order (api mode) */
+  unions?: Union[];
   /** Labels only: nobody's details are held back because of them. */
   living?: 1;
   minor?: 1;
@@ -95,8 +105,19 @@ export interface PersonBase {
   overlay?: true;
 }
 
+/** How one partner link stands (served only; docs/spec.md, "Adding people, and ended marriages"). `end` by `death`:
+    none is recorded and one of the two has died (`who`: the earlier death). */
+export interface Union {
+  id: string;
+  kind: string;
+  start: { d: string | null; year: number | null } | null;
+  end: { reason: string | null; d: string | null; year: number | null; p?: string; by: 'link' | 'death'; who?: string } | null;
+}
+
 /** A full person record (a profile). */
 export interface Person extends PersonBase {
+  given?: string;
+  nickname?: string;
   src: number[];
   aka?: string[];
   buried?: Buried;

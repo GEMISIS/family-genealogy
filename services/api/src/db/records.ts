@@ -14,8 +14,10 @@
  * comes back with its empty place.
  */
 import { createHash } from 'node:crypto';
+import { parseName } from '../core/name-parts';
 import { fold, squash } from '../core/tree';
 import type { CopyKind, Media, Person, Source, SourceCopies, Story, TimelineEntry } from '../core/types';
+import { servedNarrative } from './narrative';
 import type { Row } from './types';
 
 // ---------------------------------------------------------------------------------------------
@@ -109,24 +111,12 @@ export const linkGradeOf = (status: unknown): string => {
 };
 
 /**
- * Given names and surname, read from the name as displayed: nicknames in quotes and notes in
- * brackets are left out, a trailing Jr./Sr./II is kept with the given names. Best effort, for
- * sorting and for the index on surname; an administrator can correct either. The birth surname is
- * never guessed.
+ * Given names (a suffix kept with them) and surname of a name in the list of names
+ * (fh.person_name), read by core/name-parts.ts. The birth surname is never guessed.
  */
 export function splitName(name: string): { given: string | null; surname: string | null } {
-  const plain = name
-    .replace(/"[^"]*"|“[^”]*”/g, ' ')
-    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const words = plain.split(' ').filter(Boolean);
-  const suffix: string[] = [];
-  while (words.length > 1 && /^(jr\.?|sr\.?|ii|iii|iv|esq\.?)$/i.test(words[words.length - 1].replace(/,$/, ''))) suffix.unshift(words.pop() as string);
-  if (!words.length) return { given: null, surname: null };
-  if (words.length === 1) return { given: words[0], surname: null };
-  const surname = (words.pop() as string).replace(/,$/, '');
-  return { given: [...words, ...suffix].join(' ').replace(/,$/, ''), surname };
+  const p = parseName(name);
+  return { given: [p.given, p.suffix].filter(Boolean).join(' ') || null, surname: p.surname };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -225,6 +215,7 @@ export interface PersonRow extends Row {
   burial_plot: string | null;
   name_prefix: string | null;
   name_suffix: string | null;
+  nickname: string | null;
   birth_qualifier: string | null;
   birth_year_to: number | null;
   death_qualifier: string | null;
@@ -236,6 +227,7 @@ export interface PersonRow extends Row {
   evidence: string | null;
   summary: string | null;
   biography: string[] | null;
+  narrative: string | null;
   research_note: string | null;
   change_note: string | null;
   branch_id: string | null;
@@ -254,13 +246,13 @@ export const PERSON_COLUMNS = [
   'id', 'display_name', 'given_names', 'surname', 'birth_surname', 'also_known_as', 'sex',
   'birth_date', 'birth_year', 'birth_place', 'birth_place_id', 'birth_country', 'birth_region', 'birth_place_then', 'birth_place_quality',
   'death_date', 'death_year', 'death_place', 'death_place_id', 'burial_place', 'memorial_url', 'burial_place_id', 'burial_plot',
-  'name_prefix', 'name_suffix', 'birth_qualifier', 'birth_year_to', 'death_qualifier', 'death_year_to',
-  'lived', 'is_living', 'is_minor', 'grade', 'evidence', 'summary', 'biography', 'research_note', 'change_note', 'branch_id',
+  'name_prefix', 'name_suffix', 'nickname', 'birth_qualifier', 'birth_year_to', 'death_qualifier', 'death_year_to',
+  'lived', 'is_living', 'is_minor', 'grade', 'evidence', 'summary', 'biography', 'narrative', 'research_note', 'change_note', 'branch_id',
   'side', 'years_text', 'relation_label', 'relation_via_id', 'generation', 'possible_generation', 'step_generation', 'is_new',
 ] as const;
 
 /** The columns the function does not keep in memory: read when one person's page is asked for. */
-export const PERSON_HEAVY_COLUMNS = ['evidence', 'summary', 'biography', 'change_note'] as const;
+export const PERSON_HEAVY_COLUMNS = ['evidence', 'summary', 'biography', 'narrative', 'change_note'] as const;
 
 export interface LinkRow extends Row {
   child_id: string;
@@ -299,7 +291,7 @@ export interface PartnershipRow extends Row {
   origin?: string | null;
 }
 
-export const PARTNERSHIP_COLUMNS = ['id', 'person_a_id', 'person_b_id', 'kind', 'start_date', 'start_year', 'start_place', 'end_date', 'end_reason', 'grade', 'evidence', 'text_a', 'text_b', 'position_a', 'position_b', 'start_qualifier', 'start_year_to', 'end_year', 'end_qualifier'] as const;
+export const PARTNERSHIP_COLUMNS = ['id', 'person_a_id', 'person_b_id', 'kind', 'start_date', 'start_year', 'start_place', 'end_date', 'end_reason', 'grade', 'evidence', 'text_a', 'text_b', 'position_a', 'position_b', 'start_qualifier', 'start_year_to', 'end_year', 'end_qualifier', 'end_place'] as const;
 
 export interface EventRow extends Row {
   id: string;
@@ -418,12 +410,13 @@ export function personRows(p: Person, resolve?: PlaceResolver): PersonParts {
   const deathYear = yearIn(died?.d);
   const birth = parseDate(born?.d);
   const death = parseDate(died?.d);
-  const name = splitName(p.name);
+  const name = parseName(p.name);
 
   const person: PersonRow = {
     id: p.id,
     display_name: p.name,
     given_names: name.given,
+    nickname: name.nickname,
     surname: name.surname,
     birth_surname: null,
     // other names are rows of fh.person_name now
@@ -446,7 +439,7 @@ export function personRows(p: Person, resolve?: PlaceResolver): PersonParts {
     burial_place_id: place(buried?.p, undefined, deathYear),
     burial_plot: text(buried?.plot),
     name_prefix: text(p.prefix),
-    name_suffix: text(p.suffix),
+    name_suffix: text(p.suffix) ?? name.suffix,
     birth_qualifier: birth.qualifier,
     birth_year_to: birth.yearTo,
     death_qualifier: death.qualifier,
@@ -458,6 +451,7 @@ export function personRows(p: Person, resolve?: PlaceResolver): PersonParts {
     evidence: text(p.evidence),
     summary: text(p.summary),
     biography: Array.isArray(p.bio) ? p.bio.filter((b): b is string => typeof b === 'string') : null,
+    narrative: text(p.narrative),
     research_note: text(p.wall),
     change_note: text(p.changes),
     branch_id: text(p.group),
@@ -556,6 +550,7 @@ export function partnershipRow(a: SpouseSide | undefined, b: SpouseSide | undefi
     start_place: null,
     end_date: null,
     end_reason: null,
+    end_place: null,
     grade: 'confirmed',
     evidence: null,
     text_a: sideA?.text ?? null,
@@ -662,7 +657,8 @@ export function assemblePeople(rows: PeopleRows, opts: { heavy: boolean; known?:
     const names = (namesOf.get(r.id) ?? []).filter((n) => n.kind !== 'birth' && n.kind !== 'title' && (opts.allNames || n.origin === 'record')).sort((a, b) => (a.origin === 'record' ? 0 : 1) - (b.origin === 'record' ? 0 : 1) || a.position - b.position);
     set('aka', names.length ? [...new Set(names.map((n) => n.full_text))] : Array.isArray(r.also_known_as) && !rows.names ? r.also_known_as : undefined);
     set('prefix', r.name_prefix ?? undefined);
-    set('suffix', r.name_suffix ?? undefined);
+    // only a suffix the record itself states: one the name already says is a part of the name (db/name-parts.ts)
+    if (r.name_suffix !== null && r.name_suffix !== parseName(r.display_name, r.birth_surname).suffix) set('suffix', r.name_suffix);
     if (r.is_living) p.living = 1;
     if (r.is_minor) p.minor = 1;
     if (r.is_new) p.isNew = 1;
@@ -697,7 +693,11 @@ export function assemblePeople(rows: PeopleRows, opts: { heavy: boolean; known?:
     const steps = mine
       .filter((l) => l.step_position !== null)
       .sort((a, b) => (a.step_position ?? 0) - (b.step_position ?? 0))
-      .map((l) => ({ id: l.parent_id, ...(l.via_parent_id !== null ? { via: l.via_parent_id } : {}), ...(l.step_timing !== null ? { kind: STEP_KIND[l.step_timing] ?? 'other' } : {}) }));
+      .map((l) => {
+        // a step-parent added on the site names no marriage of its own: the one to a parent of the child, when there is one
+        const via = l.via_parent_id ?? (l.origin === 'site' ? (partnersOf.get(l.parent_id) ?? []).find((s) => mine.some((m) => m.parent_id === s.other && (m.kind === 'birth' || m.kind === 'adoptive') && !m.is_possible))?.other : undefined);
+        return { id: l.parent_id, ...(via ? { via } : {}), ...(l.step_timing !== null ? { kind: STEP_KIND[l.step_timing] ?? 'other' } : {}) };
+      });
     if (steps.length && shown('steps')) p.steps = steps;
     set('stepGen', r.step_generation ?? undefined);
     const adoptive = pick((l) => l.kind === 'adoptive');
@@ -713,6 +713,8 @@ export function assemblePeople(rows: PeopleRows, opts: { heavy: boolean; known?:
       set('evidence', r.evidence ?? undefined);
       set('summary', r.summary ?? undefined);
       set('bio', Array.isArray(r.biography) ? r.biography : undefined);
+      const story = servedNarrative(r.narrative, r.summary, r.biography, hidden);
+      if (story !== undefined) p.narrative = story;
       set('changes', r.change_note ?? undefined);
       const timeline = (eventsOf?.get(r.id) ?? [])
         .filter((e) => e.origin === 'timeline')

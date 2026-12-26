@@ -4,12 +4,15 @@
  * about a person, a field, an event or a picture an administrator has hidden.
  */
 
+import { yearIn } from '../db/records';
 import { selectIn } from '../db/sync';
 import type { Queryable, Row } from '../db/types';
 import type { MilestoneOut, OccupationOut, ServiceOut } from './facts';
 import { occupationsOf, organizationsById, serviceOf, visible } from './facts';
 import type { JourneyPlace } from './journeys';
 import type { Snapshot } from './snapshot';
+import { followsDates } from './lifespan';
+import { marksOf } from '../db/site-fields';
 
 
 export interface LifePlace {
@@ -30,7 +33,7 @@ export interface LifeEntry {
    * `milestone` (an office, an election, a court case, a land grant, a census entry…).
    */
   type: 'fact' | 'event' | 'home' | 'self' | 'picture' | 'journey' | 'occupation' | 'service' | 'milestone';
-  /** birth | baptism | residence | work | military | migration | marriage | death | burial | other | picture | journey | occupation | service | education | election | office | religious | legal | property | honour | census | membership */
+  /** birth | baptism | residence | work | military | migration | marriage | marriage-end | death | burial | other | picture | journey | occupation | service | education | election | office | religious | legal | property | honour | census | membership */
   kind: string;
   year: number | null;
   /** The last year of a stay (residences). */
@@ -67,6 +70,20 @@ export interface LifeEntry {
   origin: 'record' | 'research' | 'self';
   /** Only on a person's own entry that no administrator has approved yet (shown to them and to administrators). */
   pending?: true;
+  /** kinds `marriage` and `marriage-end`, drawn from the partner link: with whom, what kind of link, and how it ended. */
+  marriage?: { partnerId: string; kind: string; end: { date: string; reason: string } | null };
+}
+
+/**
+ * The place a marriage's own words name ("13 May 1955, Some County"): what follows a leading date, or all
+ * of it when nothing in front is a date. A partnership the research wrote keeps its place only there.
+ */
+export function marriagePlaceOf(written: unknown): string | null {
+  if (typeof written !== 'string' || !written.trim()) return null;
+  const lead = written.split(/[,(;]/)[0];
+  if (!/\b\d{4}\b/.test(lead)) return written.trim();
+  const rest = written.slice(lead.length);
+  return rest.startsWith(',') ? rest.slice(1).trim() || null : null;
 }
 
 export interface Life {
@@ -86,7 +103,7 @@ const KIND_ORDER: Record<string, number> = { birth: 0, baptism: 1, burial: 9, de
 export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: { sub: string; isAdmin: boolean }): Promise<Life | null> {
   const row = (
     await q.query<Row>(
-      'SELECT id, display_name, years_text, birth_date, birth_year, birth_place, birth_place_id, death_date, death_year, death_place, death_place_id, burial_place, burial_place_id, birth_qualifier, birth_year_to, death_qualifier, death_year_to FROM fh.person WHERE id = $1 AND hidden_at IS NULL',
+      'SELECT id, display_name, years_text, birth_date, birth_year, birth_place, birth_place_id, death_date, death_year, death_place, death_place_id, burial_place, burial_place_id, birth_qualifier, birth_year_to, death_qualifier, death_year_to, site_fields FROM fh.person WHERE id = $1 AND hidden_at IS NULL',
       [id],
     )
   )[0];
@@ -101,7 +118,7 @@ export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: 
   );
   const person = snap.index.people[snap.index.pos.get(id) as number];
   const mediaIds = hidden.has('media') ? [] : (person.media ?? []);
-  const mediaRows = mediaIds.length ? await selectIn<Row>(q, 'SELECT id, year, taken_date, taken_year, place_id, place_text, origin, review, caption FROM fh.media', 'id', mediaIds, 'AND hidden_at IS NULL') : [];
+  const mediaRows = mediaIds.length ? await selectIn<Row>(q, 'SELECT id, year, taken_date, taken_year, place_id, place_text, origin, review, caption, contributed_by FROM fh.media', 'id', mediaIds, 'AND hidden_at IS NULL') : [];
   if (viewer && !hidden.has('media')) {
     const waiting = await q.query<Row>("SELECT m.id, m.year, m.taken_date, m.taken_year, m.place_id, m.place_text, m.origin, m.review, m.caption, m.contributed_by FROM fh.media m JOIN fh.media_person mp ON mp.media_id = m.id WHERE mp.person_id = $1 AND m.review = 'pending' AND m.hidden_at IS NULL", [id]);
     mediaRows.push(...waiting.filter(mayPending));
@@ -166,11 +183,13 @@ export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: 
     }
     all.push(entry);
   }
+  // "told by them" is said of a picture only when the person added it themselves, not someone else to their page
+  const ownAccount = mediaRows.some((m) => m.origin === 'self') ? (await q.query<{ id: string }>('SELECT id FROM fh.account WHERE person_id = $1', [id]))[0]?.id : undefined;
   for (const m of mediaRows) {
     // a picture that is waiting for approval is not in the shared record: it is fetched by its own route
     const record = snap.mediaById.get(String(m.id)) ?? (m.review === 'pending' ? { id: m.id, caption: m.caption ?? '', url: `/api/story/pictures/${m.id}/file` } : undefined);
     if (!record) continue;
-    const entry: LifeEntry & { order: number } = { type: 'picture', kind: 'picture', year: num(m.taken_year), date: typeof m.taken_date === 'string' ? m.taken_date : typeof m.year === 'string' ? m.year : '', text: typeof m.caption === 'string' ? m.caption : '', placeText: typeof m.place_text === 'string' ? m.place_text : '', place: placeOf(m.place_id), sources: [], media: record, origin: m.origin === 'self' ? 'self' : 'research', order: 7 };
+    const entry: LifeEntry & { order: number } = { type: 'picture', kind: 'picture', year: num(m.taken_year), date: typeof m.taken_date === 'string' ? m.taken_date : typeof m.year === 'string' ? m.year : '', text: typeof m.caption === 'string' ? m.caption : '', placeText: typeof m.place_text === 'string' ? m.place_text : '', place: placeOf(m.place_id), sources: [], media: record, origin: m.origin !== 'self' ? 'research' : m.contributed_by === ownAccount ? 'self' : 'record', order: 7 };
     if (m.review === 'pending') entry.pending = true;
     all.push(entry);
   }
@@ -212,23 +231,85 @@ export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: 
   }
   // The record's own birth or death and the line the research wrote for the same event in the same
   // year ("Born at …", with its sources) are one event: it is given once, with the record's date and
-  // place and the research's words and sources. Nothing else is folded together.
+  // place and the research's words and sources. A date or place of birth or death changed on the site is
+  // the event's from then on: the research's line folds into it all the same, its sources kept and its
+  // words (which say the old date) left out.
+  const marks = row.site_fields && typeof row.site_fields === 'object' ? (row.site_fields as Record<string, unknown>) : {};
+  const takeLine = (kind: string, match: (x: LifeEntry) => boolean): LifeEntry | null => {
+    const i = all.findIndex((x) => x.type === 'event' && x.kind === kind && x.origin === 'research' && !x.pending && match(x));
+    return i < 0 ? null : all.splice(i, 1)[0];
+  };
+  const merge = (own: LifeEntry, line: LifeEntry) => {
+    own.sources = [...own.sources, ...line.sources.filter((n) => !own.sources.includes(n))];
+  };
+  const agrees = (own: LifeEntry, x: LifeEntry) => x.year === own.year && (!x.placeText || !own.placeText || x.placeText === own.placeText);
   for (const own of all.filter((e) => e.type === 'fact' && (e.kind === 'birth' || e.kind === 'death'))) {
-    const i = all.findIndex((x) => x.type === 'event' && x.kind === own.kind && x.year === own.year && x.origin === 'research' && !x.pending && (!x.placeText || !own.placeText || x.placeText === own.placeText));
-    if (i < 0) continue;
-    const [line] = all.splice(i, 1);
+    const field = own.kind === 'birth' ? 'born' : 'died';
+    const changed = !!(marks[`${field}.d`] || marks[`${field}.p`]);
+    const line = takeLine(own.kind, (x) => agrees(own, x)) ?? (changed ? takeLine(own.kind, () => true) : null);
+    if (!line) continue;
+    merge(own, line);
+    if (!agrees(own, line)) continue;
     own.text = line.text;
     own.date = own.date || line.date;
     own.placeText = own.placeText || line.placeText;
     own.place = own.place ?? line.place;
-    own.sources = [...own.sources, ...line.sources.filter((n) => !own.sources.includes(n))];
+  }
+  // marriages and partnerships that have a date or a place, from the links themselves, so that what is
+  // changed on a link shows here; the research's line about the same marriage is the same entry
+  if (!hidden.has('spouses')) {
+    const unions = await q.query<Row>("SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, text_a, text_b, end_date, end_year, end_reason, end_place, origin FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected' ORDER BY position_a, id", [id]);
+    const cited = unions.length ? await selectIn<Row>(q, 'SELECT c.partnership_id, c.source_id FROM fh.citation c JOIN fh.source s ON s.id = c.source_id', 'c.partnership_id', unions.map((u) => u.id), 'AND s.hidden_at IS NULL ORDER BY c.position') : [];
+    for (const u of unions) {
+      const partnerId = String(u.person_a_id === id ? u.person_b_id : u.person_a_id);
+      const i = snap.index.pos.get(partnerId);
+      const written = u.person_a_id === id ? (u.text_a ?? u.text_b) : (u.text_b ?? u.text_a);
+      const date = typeof u.start_date === 'string' ? u.start_date : '';
+      const placeText = typeof u.start_place === 'string' ? u.start_place : (marriagePlaceOf(written) ?? '');
+      if (i === undefined) continue;
+      const name = snap.index.people[i].name;
+      const end = u.end_date || u.end_reason ? { date: typeof u.end_date === 'string' ? u.end_date : '', reason: typeof u.end_reason === 'string' ? u.end_reason : '' } : null;
+      const sources = cited.filter((c) => c.partnership_id === u.id).map((c) => Number(String(c.source_id).slice(1)));
+      // the end of it is an entry of its own, on both pages; a death is already its own fact there
+      if (end && end.reason !== 'death') {
+        const partnership = u.kind === 'partnership';
+        const words = end.reason === 'divorce' ? `Divorced from ${name}` : end.reason === 'separation' ? `Separated from ${name}` : end.reason === 'annulment' ? 'Marriage annulled' : partnership ? `Partnership with ${name} ended` : `Marriage to ${name} ended`;
+        const ended: LifeEntry & { order: number } = { type: 'event', kind: 'marriage-end', year: num(u.end_year) ?? yearIn(end.date), date: end.date, text: words, placeText: typeof u.end_place === 'string' ? u.end_place : '', place: null, sources, origin: 'record', order: 5.5, marriage: { partnerId, kind: String(u.kind), end } };
+        // the research's own line about it is the same entry
+        const said = takeLine('other', (x) => ended.year !== null && x.year === ended.year && /^(divorced|separated|annulled|marriage annulled)\b/i.test(x.text.trim()));
+        if (said) {
+          merge(ended, said);
+          ended.text = said.text;
+          ended.placeText = ended.placeText || said.placeText;
+          ended.place = said.place;
+        }
+        all.push(ended);
+      }
+      if (!date && !placeText) continue;
+      const year = num(u.start_year);
+      const ended = end ? ` (ended ${[end.date, end.reason].filter(Boolean).join(', ')})` : '';
+      const words = `${u.kind === 'partnership' ? 'Partners with' : 'Married'} ${name}`;
+      const entry: LifeEntry & { order: number } = { type: 'event', kind: 'marriage', year, date, text: `${words}${ended}`, placeText, place: null, sources: [...sources], origin: 'record', order: 5, marriage: { partnerId, kind: String(u.kind), end } };
+      const first = name.split(' ')[0];
+      const line = takeLine('marriage', (x) => (year !== null && x.year === year) || x.text.includes(first));
+      if (line) {
+        merge(entry, line);
+        // the research's words stand unless the link was changed here and they say another year
+        if (u.origin !== 'site' || line.year === year) entry.text = `${line.text}${ended}`;
+        entry.date = entry.date || line.date;
+        if (entry.year === null) entry.year = line.year;
+        entry.placeText = entry.placeText || line.placeText;
+      }
+      all.push(entry);
+    }
   }
   const strip = ({ order: _order, ...rest }: LifeEntry & { order: number }): LifeEntry => rest;
   const dated = all.filter((e) => e.year !== null).sort((a, b) => (a.year as number) - (b.year as number) || a.order - b.order);
   const used = new Map<string, LifePlace>();
   for (const e of all) if (e.place) used.set(e.place.id, e.place);
   return {
-    person: { id, name: String(row.display_name), years: typeof row.years_text === 'string' ? row.years_text : '' },
+    // the research's words, unless the dates were changed here: then the line the index serves (core/lifespan.ts)
+    person: { id, name: String(row.display_name), years: followsDates(marksOf(row.site_fields)) ? (person.years ?? '') : typeof row.years_text === 'string' ? row.years_text : '' },
     entries: dated.map(strip),
     undated: all.filter((e) => e.year === null).sort((a, b) => a.order - b.order).map(strip),
     places: [...used.values()],

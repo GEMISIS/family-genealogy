@@ -24,12 +24,15 @@
  * decides.
  */
 import { randomBytes } from 'node:crypto';
+import { PART_COLUMNS, nextParts } from '../db/name-parts';
 import { planPeople } from '../db/people-writer';
 import type { Plan } from '../db/sync';
 import type { NewPersonProposal, NewPersonRelation, TagRequest } from '../db/tag-writer';
 import { NEW_PERSON_RELATIONS, TagError, planReplace, planTag } from '../db/tag-writer';
 import { loadPeopleFull } from '../db/tree-store';
 import type { Queryable, Row } from '../db/types';
+import { readNameFields } from './name-fields';
+import { NAME_PARTS, composeName } from './name-parts';
 import { patchContext, validatePatch } from './overlays';
 import { PatchError, applyOps, peopleOfPatch } from './patch';
 import type { LikelyPerson } from './setup';
@@ -50,8 +53,13 @@ const invalid = (message: string): never => {
 /** Checks a proposed new person. Throws TagError(400, invalid_tag). Whether the relative exists is `checkRelative`'s. */
 export function validateNewPerson(v: unknown): NewPersonProposal {
   if (!isPlainObject(v)) return invalid('newPerson must be {name, born?, died?, sex?, living?, relative?, note?}.');
-  const name = asText(v.name, { min: 2, max: 120, noAngles: true }) ?? invalid('newPerson.name: their name, 2 to 120 characters of plain text.');
-  const out: NewPersonProposal = { name };
+  const parts = readNameFields(v, invalid);
+  const given: Partial<NewPersonProposal> = Object.fromEntries(NAME_PARTS.flatMap((k) => (parts[k] ? [[k, parts[k]]] : [])));
+  if (v.birthSurname !== undefined && v.birthSurname !== null && v.birthSurname !== '') given.birthSurname = asText(v.birthSurname, { min: 1, max: 200, noAngles: true }) ?? invalid('newPerson.birthSurname: at most 200 characters of plain text.');
+  // a name given in parts alone is put together from them
+  const said = v.name === undefined || v.name === null || v.name === '' ? (given.given || given.surname ? composeName(given) : v.name) : v.name;
+  const name = asText(said, { min: 2, max: 120, noAngles: true }) ?? invalid('newPerson.name: their name, 2 to 120 characters of plain text (or their given names and surname).');
+  const out: NewPersonProposal = { name, ...given };
   for (const k of ['born', 'died'] as const) {
     const x = v[k];
     if (x === undefined || x === null || x === '') continue;
@@ -135,7 +143,7 @@ const RELATION_WORDS: Record<NewPersonRelation, string> = { parent: 'a parent of
  * Plans the new person (and the relative's record when they become its parent). Returns their id and
  * whether they were attached to the relative. Throws TagError: 400 invalid_tag, 409 conflict.
  */
-export async function planNewPerson(q: Queryable, plan: Plan, snap: Snapshot, p: NewPersonProposal, opts: { suggestionId?: string | null; reason: string; evidence?: string }): Promise<{ personId: string; attached: boolean }> {
+export async function planNewPerson(q: Queryable, plan: Plan, snap: Snapshot, p: NewPersonProposal, opts: { suggestionId?: string | null; reason: string; evidence?: string; by?: string | null; at?: string | null }): Promise<{ personId: string; attached: boolean }> {
   checkRelative(snap, p, 409);
   const id = await newPersonId(q, snap, p.name);
   const person: Record<string, unknown> = { id, name: p.name, status: NEW_PERSON_STATUS };
@@ -188,6 +196,17 @@ export async function planNewPerson(q: Queryable, plan: Plan, snap: Snapshot, p:
   }
   // the link is written from the relative's record, so it would carry the relative's grade; it is as sure as the person
   if (p.relative?.relation === 'parent') plan.statement("UPDATE fh.parent_link SET grade = $3 WHERE child_id = $1 AND parent_id = $2 AND grade = 'confirmed'", [p.relative.relativeId, id, NEW_PERSON_STATUS], 1);
+  // parts given as parts are kept as given (the record's writer read them from the name)
+  const set = Object.fromEntries(NAME_PARTS.flatMap((k) => (p[k] ? [[k, p[k] as string]] : [])));
+  if (Object.keys(set).length || p.birthSurname) {
+    const next = nextParts({ name: p.name, birthSurname: p.birthSurname ?? null, marks: {}, set, keepMarks: true, by: opts.by ?? null, at: opts.at ?? null });
+    const columns = Object.values(PART_COLUMNS);
+    plan.statement(
+      `UPDATE fh.person SET ${columns.map((c, i) => `${c} = $${i + 2}`).join(', ')}, birth_surname = $${columns.length + 2}, site_fields = $${columns.length + 3} WHERE id = $1`,
+      [id, ...columns.map((c) => next.columns[c]), p.birthSurname ?? null, Object.keys(next.marks).length ? next.marks : null],
+      1,
+    );
+  }
   return { personId: id, attached };
 }
 

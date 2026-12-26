@@ -13,6 +13,9 @@ import type { CitationRow, EventRow, LinkRow, PartnershipRow, PersonNameRow, Pla
 import { CITATION_COLUMNS, EVENT_COLUMNS, LINK_COLUMNS, PARTNERSHIP_COLUMNS, PERSON_COLUMNS, PERSON_NAME_COLUMNS, canonical, linkGradeOf, normalisePlace, partnershipIdOf, partnershipRow, personRows, placeIdOf } from './records';
 import type { Plan, TableSpec } from './sync';
 import { selectIn } from './sync';
+import type { NamePartsIn } from './name-parts';
+import { derivedBirthOf, nextParts } from './name-parts';
+import { foldTextMarks, reconcileTexts, sameTexts } from './narrative';
 import { marksOf, nextMarks } from './site-fields';
 import { loadPeopleFull } from './tree-store';
 import type { Queryable, Row } from './types';
@@ -26,9 +29,9 @@ export const PERSON_NAME_SPEC: TableSpec = { table: 'fh.person_name', key: ['id'
 export const PLACE_SPEC: TableSpec = { table: 'fh.place', key: ['id'], columns: ['id', 'name', 'normalised_name', 'kind', 'country', 'region', 'latitude', 'longitude', 'names_then', 'parent_place_id'] };
 export const BRANCH_SPEC: TableSpec = { table: 'fh.branch', key: ['id'], columns: ['id', 'label', 'side', 'summary', 'open_questions', 'rejected_claims', 'position', 'listed'] };
 
-/** A record as it is compared and logged: without what belongs to the picture rows or to the reader. */
+/** A record as it is compared and logged: without what belongs to the picture rows or to the reader, and the name parts (columns beside the record). */
 export function comparable(p: Person): Person {
-  const { media: _media, photo: _photo, overlay: _overlay, ...rest } = p;
+  const { media: _media, photo: _photo, overlay: _overlay, given: _given, surname: _surname, nickname: _nickname, birthSurname: _birth, birthSurnameDerived: _derived, surnameAtBirth: _atBirth, ...rest } = p;
   return rest as Person;
 }
 
@@ -53,6 +56,8 @@ export interface PlanPeopleOptions {
    * keeping the earlier value (a value removed for good). Without it the marks carry no name or time.
    */
   siteEdit?: { by: string | null; at: string | null; keepValues?: boolean };
+  /** Name parts (and a birth surname changing with them) the site gives, by person id (db/name-parts.ts). */
+  nameParts?: ReadonlyMap<string, NamePartsIn>;
 }
 
 export interface PlanPeopleResult {
@@ -116,6 +121,8 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
   for (const p of people) {
     const was = before.get(p.id) ?? null;
     result.before.set(p.id, was);
+    // the summary, the paragraphs and the one document they are the old form of (db/narrative.ts)
+    if (!isImport) reconcileTexts(was, p);
     const row = existingRow.get(p.id);
     const hash = opts.importHash?.(p);
     if (was && canonical(comparable(was)) === canonical(comparable(p))) {
@@ -137,13 +144,19 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
     const extra: Row = hash !== undefined ? { import_hash: hash } : {};
     if (row) {
       // the fields changed on the site are marked, so that the import keeps them (db/site-fields.ts)
-      if (!isImport && was) {
-        const stored = marksOf(row.site_fields);
-        const marks = nextMarks(stored, comparable(was), comparable(p), { at: opts.siteEdit?.at ?? null, by: opts.siteEdit?.by ?? null, keepValues: opts.siteEdit?.keepValues });
-        if (canonical(marks) !== canonical(stored)) extra.site_fields = Object.keys(marks).length ? marks : null;
-      }
-      // a birth surname an administrator recorded is not part of the record and stays
-      plan.update(PERSON_SPEC, { ...parts.person, birth_surname: row.birth_surname ?? null }, extra);
+      const stored = marksOf(row.site_fields);
+      const by = { at: opts.siteEdit?.at ?? null, by: opts.siteEdit?.by ?? null, keepValues: opts.siteEdit?.keepValues };
+      const marked = !isImport && was ? foldTextMarks(stored, nextMarks(stored, comparable(was), comparable(p), by), was, p, by) : stored;
+      // the name's parts: those set on the site stay, until the site itself changes the name (db/name-parts.ts)
+      const given = opts.nameParts?.get(p.id);
+      const birthSurname = given?.birthSurname !== undefined ? given.birthSurname : (row.birth_surname ?? null);
+      const derivedBirth = given ? await derivedBirthOf(q, p.id, { display_name: p.name, birth_surname: birthSurname, site_fields: null }) : null;
+      const named = nextParts({ name: p.name, birthSurname, derivedBirth, row, marks: marked, set: given?.set, keepMarks: isImport || row.display_name === p.name, recordSuffix: typeof p.suffix === 'string' ? p.suffix : null, by: opts.siteEdit?.by ?? null, at: opts.siteEdit?.at ?? null });
+      if (canonical(named.marks) !== canonical(stored)) extra.site_fields = Object.keys(named.marks).length ? named.marks : null;
+      // a birth surname recorded on the site is not part of the record and stays
+      // a write on the site that leaves the story alone leaves its column as it is
+      const story = !isImport && was && sameTexts(was, p) ? { narrative: row.narrative ?? null } : {};
+      plan.update(PERSON_SPEC, { ...parts.person, ...named.columns, ...story, birth_surname: row.birth_surname ?? null }, extra);
       result.updated.push(p.id);
     } else {
       plan.insert(PERSON_SPEC, parts.person, { ...extra, position: await positionFor(p) });
@@ -242,7 +255,7 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
   plan.diff(PARTNERSHIP_SPEC, oldPartnerships, [...wanted.values()], {
     keep: (old, w) => {
       const o = old as PartnershipRow;
-      const untouched = o.start_date === null && o.start_place === null && o.end_date === null && o.end_reason === null;
+      const untouched = o.start_date === null && o.start_place === null && o.end_date === null && o.end_reason === null && (o.end_place ?? null) === null;
       return {
         ...w,
         kind: o.kind,
@@ -258,6 +271,7 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
         start_place: o.start_place,
         end_date: o.end_date,
         end_reason: o.end_reason,
+        end_place: o.end_place ?? null,
       };
     },
     extra: siteOrigin,

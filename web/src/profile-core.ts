@@ -4,6 +4,7 @@
 
    Nothing here may touch `window` or `document`: profile-core.test.ts reads it under node. profile-api.ts makes
    the calls; profile-edit.ts and sourcefield.ts draw the page. */
+import { lifeChangeRows, lifeChangeWords } from './profile-life-core.ts';
 
 /* ---------- the shapes ---------- */
 
@@ -40,10 +41,10 @@ export const NAME_KIND_WORDS: Record<string, string> = { married: 'Married name'
 /** The kinds of life event a page offers (the server's `LIFE_EVENT_KINDS`), in its words. */
 export const EVENT_KINDS: readonly (readonly [string, string])[] = [
   ['education', 'School, college or training'], ['work', 'Work'], ['military', 'Military service'], ['religious', 'Religious: a baptism, a confirmation…'],
-  ['migration', 'A move to another country'], ['legal', 'Legal: a change of name, citizenship…'], ['property', 'A house or land'], ['membership', 'A club, society or union'],
+  ['migration', 'A move'], ['legal', 'Legal: a change of name, citizenship…'], ['property', 'A house or land'], ['membership', 'A club, society or union'],
   ['office', 'A post or office held'], ['election', 'An election'], ['honour', 'An honour or award'], ['other', 'Something else'],
 ];
-const EVENT_WORD: Record<string, string> = { education: 'School or training', work: 'Work', military: 'Military service', religious: 'Religious', migration: 'Move to another country', legal: 'Legal', property: 'House or land', membership: 'Club or society', office: 'Post held', election: 'Election', honour: 'Honour', other: 'Event', birth: 'Birth', baptism: 'Baptism', marriage: 'Marriage', residence: 'Home', census: 'Census' };
+const EVENT_WORD: Record<string, string> = { education: 'School or training', work: 'Work', military: 'Military service', religious: 'Religious', migration: 'A move', legal: 'Legal', property: 'House or land', membership: 'Club or society', office: 'Post held', election: 'Election', honour: 'Honour', other: 'Event', birth: 'Birth', baptism: 'Baptism', marriage: 'Marriage', residence: 'Home', census: 'Census' };
 export function eventWord(kind: string): string { return EVENT_WORD[kind] || (kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : 'Event'); }
 export function isEventKind(kind: string): boolean { return EVENT_KINDS.some((k) => k[0] === kind); }
 
@@ -71,16 +72,18 @@ export type ProfileOp =
   | { op: 'paragraph-add'; text: string; index?: number }
   | { op: 'paragraph-edit'; index: number; text: string; was: string }
   | { op: 'paragraph-remove'; index: number; reason: string; was: string }
-  | ({ op: 'connection-add'; relation: Relation; other: { personId: string } | { newPerson: NewPersonIn }; allowUnusual?: true; allowDuplicate?: true } & LinkDetails)
-  | ({ op: 'connection-edit'; relation: Relation; otherId: string; was: Record<string, unknown> } & LinkDetails)
+  | ({ op: 'connection-add'; relation: AddRelation; other: { personId: string } | { newPerson: NewPersonIn }; coParentId?: string; sharedParentIds?: string[]; allowUnusual?: true; allowDuplicate?: true } & LinkDetails)
+  | ({ op: 'connection-edit'; relation: Relation; otherId: string; was: Record<string, unknown>; allowUnusual?: true } & LinkDetails)
   | { op: 'connection-remove'; relation: Relation; otherId: string; reason: string };
 
 /* ---------- family connections ---------- */
 export type Relation = 'parent' | 'partner' | 'child';
-/** A link's kind, its start and end (a partner's only). */
-export interface LinkDetails { kind?: string; start?: { d?: string | null; p?: string | null; cc?: string; rg?: string }; end?: { d?: string | null; reason?: string | null } }
+/** What may be added: a direct link, or a brother or sister (kept as links to the parents they share). */
+export type AddRelation = Relation | 'sibling';
+/** A link's kind, its start and end (a partner's only; `end: null` clears it). */
+export interface LinkDetails { kind?: string; start?: { d?: string | null; p?: string | null; cc?: string; rg?: string }; end?: { d?: string | null; reason?: string | null; p?: string | null } | null }
 /** Someone not in the tree yet, as the API takes it (personfield.ts NewPersonProposal, without `relative`). */
-export interface NewPersonIn { name: string; born?: string; died?: string; sex?: 'M' | 'F' | 'U'; living?: true; note?: string }
+export interface NewPersonIn { name: string; given?: string; surname?: string; suffix?: string; nickname?: string; birthSurname?: string; born?: string; died?: string; sex?: 'M' | 'F' | 'U'; living?: true; note?: string }
 /** One link of the page's person, as `GET …/profile` lists them (`connections`). */
 export interface ConnectionFact {
   key: string;
@@ -91,7 +94,7 @@ export interface ConnectionFact {
   role: string;
   grade?: string;
   start: { d: string | null; p: string | null } | null;
-  end: { d: string | null; reason: string | null } | null;
+  end: { d: string | null; reason: string | null; p?: string | null } | null;
   value: Record<string, unknown>;
   editable: boolean;
   removable: boolean;
@@ -106,10 +109,11 @@ export interface ConnectionRule { canAdd: boolean; onChange: OnChange; onNewPers
 export const PARENT_KINDS: readonly (readonly [string, string])[] = [['birth', 'Birth parent'], ['adoptive', 'Adoptive parent'], ['step', 'Step-parent'], ['foster', 'Foster parent']];
 export const CHILD_KINDS: readonly (readonly [string, string])[] = [['birth', 'Birth child'], ['adoptive', 'Adopted child'], ['step', 'Stepchild'], ['foster', 'Foster child']];
 export const PARTNER_KINDS: readonly (readonly [string, string])[] = [['marriage', 'Married'], ['partnership', 'Partners, not married']];
-export const END_REASONS: readonly (readonly [string, string])[] = [['', 'It has not ended'], ['death', 'One of them died'], ['divorce', 'Divorce'], ['separation', 'They separated'], ['annulment', 'Annulment'], ['other', 'Another way']];
-const REL_NOUN: Record<Relation, string> = { parent: 'a parent', partner: 'a partner', child: 'a child' };
-/** "Add a parent", "Add a partner", "Add a child". */
-export function addWords(r: Relation): string { return 'Add ' + REL_NOUN[r]; }
+/** How a marriage or partnership ended ("Did it end?" asks first whether it did). */
+export const END_REASONS: readonly (readonly [string, string])[] = [['divorce', 'Divorce'], ['separation', 'Separation'], ['annulment', 'Annulment'], ['death', 'A death'], ['other', 'Something else']];
+const REL_NOUN: Record<AddRelation, string> = { parent: 'a parent', partner: 'a partner', child: 'a child', sibling: 'a brother or sister' };
+/** "Add a parent", "Add a partner", "Add a child", "Add a step-parent" (`kind`), "Add a brother or sister". */
+export function addWords(r: AddRelation, kind?: string): string { return 'Add ' + (r === 'parent' && kind === 'step' ? 'a step-parent' : REL_NOUN[r]); }
 /** The kinds a link may be, for the form. */
 export function kindsOf(r: Relation): readonly (readonly [string, string])[] { return r === 'partner' ? PARTNER_KINDS : r === 'parent' ? PARENT_KINDS : CHILD_KINDS; }
 /** The kind in words, lower case ("birth parent", "married"). */
@@ -136,6 +140,48 @@ export function linkWhat(o: LinkWhat): string {
   const who = o.own ? (o.onChange === 'parent' ? 'a parent of ' + o.other : o.other) : o.first + ' and ' + o.other;
   return 'It shows once ' + who + (o.own ? ' agrees' : ' agree') + (o.alsoAdmin ? ' and an administrator has checked it.' : '. An administrator answers if nobody can for them.');
 }
+/* ---------- partners in the order they are listed, and how a link that is over is said ---------- */
+type UnionIn = { id: string; kind: string; start: { year: number | null } | null; end: { reason: string | null; year: number | null; by: string; who?: string } | null };
+const ENDED_WORD: Record<string, string> = { divorce: 'divorced', separation: 'separated', annulment: 'annulled', other: 'ended' };
+const yearOf = (d: unknown): number | null => { const m = /\b(\d{4})\b/.exec(String(d == null ? '' : d)); return m ? Number(m[1]) : null; };
+/** The partners of `pageId`'s person: those of now first, then former ones by date. `label` is '' for one of now, else
+    "Former wife · divorced 1984", "Late husband · died 2001", "Former partner". Where a death ended it, "late" is
+    said of the one who died and never of the survivor (as the server words the role). `of`: sex, death and whether
+    living, as the people index has them. */
+export function partnerLines(pageId: string, ids: readonly string[], unions: readonly UnionIn[] | undefined, of: (id: string) => { sex?: string; died?: { d?: string } | null; living?: unknown } | undefined): { id: string; label: string }[] {
+  const lines = ids.map((id) => {
+    const x = (unions || []).find((y) => y.id === id), end = x ? x.end : null, p = of(id);
+    const at = (x && x.start && x.start.year) ?? (end && end.year) ?? 9999;
+    if (!x || !end) return { id, label: '', at };
+    const word = x.kind === 'partnership' ? 'partner' : p && p.sex === 'F' ? 'wife' : p && p.sex === 'M' ? 'husband' : 'spouse';
+    if (end.by === 'death' || end.reason === 'death') {
+      /* the partner outlived the page's person: from here they are the wife or husband still */
+      if (p && (p.living || (!p.died && !!of(pageId)?.died))) return { id, label: '', at };
+      const died = (p && p.died && yearOf(p.died.d)) || end.year;
+      return { id, label: 'Late ' + word + (died ? ' · died ' + died : ''), at };
+    }
+    return { id, label: 'Former ' + word + ' · ' + (ENDED_WORD[end.reason || 'other'] || 'ended') + (end.year ? ' ' + end.year : ''), at };
+  });
+  return lines.sort((a, b) => Number(!!a.label) - Number(!!b.label) || a.at - b.at).map((l) => ({ id: l.id, label: l.label }));
+}
+/** The heading over them in the Family panel. */
+export function partnersHeading(unions: readonly { kind: string }[] | undefined, n: number): string {
+  const loose = (unions || []).filter((x) => x.kind === 'partnership').length;
+  if (loose && loose === n) return n > 1 ? 'Partners' : 'Partner';
+  return loose ? 'Spouses and partners' : n > 1 ? 'Spouses' : 'Spouse';
+}
+/** What the record's "Married" row adds after when and where, for an end entered on the link ("divorced 1984", as
+    the server words it). A death is its own fact, and words that say the end already are left alone. */
+export function endedAfter(written: string, reason: string, date: string): string {
+  if ((!reason && !date) || reason === 'death' || /divorc|annul|separat|ended/i.test(written)) return '';
+  return [ENDED_WORD[reason || 'other'] || 'ended', date].filter(Boolean).join(' ');
+}
+
+/** A second marriage while one is open (`409 already_married`): asked in plain words. */
+export function marriedAlreadyWords(name: string, partners: readonly string[]): string {
+  return name + ' is recorded as married to ' + namesAnd(partners.filter(Boolean)) + ', with no end. Add this marriage anyway?';
+}
+
 /** A third birth parent, refused: whose, and the kinds to choose instead. */
 export function twoParentsWords(relation: Relation, childName: string): string {
   return childName + ' already has two birth parents on record. Choose another kind: ' + (relation === 'child' ? 'adopted child, stepchild or foster child.' : 'adoptive, step or foster parent.');
@@ -158,6 +204,11 @@ export function marriedWhen(written: string, startDate: string, startPlace: stri
 
 export interface FieldsIn {
   name?: string;
+  /** the name's parts, never sent with `name` (null empties) */
+  given?: string | null;
+  surname?: string | null;
+  suffix?: string | null;
+  nickname?: string | null;
   sex?: Sex;
   birthSurname?: string | null;
   about?: string | null;
@@ -167,6 +218,8 @@ export interface FieldsIn {
   living?: boolean;
   /** the research's texts (plain, at most 6,000 characters; null empties) */
   summary?: string | null;
+  /** the life story as one markdown document (md.ts; null empties) */
+  narrative?: string | null;
   evidence?: string | null;
   wall?: string | null;
   changes?: string | null;
@@ -365,7 +418,13 @@ export interface ProfileEdit {
   can: { edit: boolean; why?: 'not_own_page' | 'link_unconfirmed'; outcome: 'at-once' | 'admin'; approval?: { needs: Needs; by: PersonBrief[] } };
   header: {
     name: Field<string>;
-    birthSurname: Field<string | null>;
+    /** `derived`: none is recorded, and the server read one from a parent's surname inside the name */
+    birthSurname: Field<string | null> & { derived?: string };
+    /* the name's parts (absent on an older server) */
+    given?: Field<string | null>;
+    surname?: Field<string | null>;
+    suffix?: Field<string | null>;
+    nickname?: Field<string | null>;
     sex: Field<Sex>;
     names: NameRow[];
     portrait: string | null;
@@ -467,11 +526,81 @@ export function headerChange(shown: { name: string; birthSurname: string | null;
   return Object.keys(fields).length ? { op: 'fields', fields, was } : null;
 }
 
+/* ---------- names in parts ---------- */
+
+export const NAME_PARTS = ['given', 'surname', 'suffix', 'nickname'] as const;
+export type NamePart = (typeof NAME_PARTS)[number];
+export type NameParts = Record<NamePart, string>;
+const PART_LABEL: Record<NamePart, string> = { given: 'First and middle names', surname: 'Last name', suffix: 'Suffix', nickname: 'Known as' };
+const PART_WORDS: Record<NamePart, string> = { given: 'first and middle names', surname: 'last name', suffix: 'suffix', nickname: 'nickname' };
+/** A nickname is kept without the quotes someone types around it, as the server keeps it. */
+const partValue = (k: NamePart, v: string): string => (k === 'nickname' ? v.trim().replace(/^["“]+|["”]+$/g, '') : v).trim();
+
+/** What a name holds beside its parts: a title in front, the birth surname between, a "(née …)". */
+interface Kept { prefix?: string | null; inner?: string | null; maiden?: string | null }
+const words = (s: string): string[] => s.split(/\s+/).filter(Boolean);
+const fold = (s: string): string => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/’/g, "'").trim();
+
+/** The server's `composeName` (services/api/src/core/name-parts.ts). */
+export function composeName(parts: Partial<Record<NamePart, string | null>> & Kept): string {
+  const given = words(parts.given ?? '');
+  const held = (s: string): boolean => fold(s) === fold(parts.surname ?? '') || fold(s) === fold(given.slice(-words(s).length).join(' '));
+  const inner = parts.inner && !held(parts.inner) ? parts.inner : null;
+  const maiden = parts.maiden && !held(parts.maiden) ? `(née ${parts.maiden})` : null;
+  return [parts.prefix, parts.given, parts.nickname ? `"${parts.nickname}"` : null, inner, parts.surname, parts.suffix, maiden]
+    .map((x) => (x ?? '').trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
+const TITLE = /^(dr|rev|revd|reverend|capt|captain|judge|gov|governor|mrs|mr|miss|ms|sgt|cpl|col|colonel|maj|lt|lieut|gen|pvt|ensign|deacon|pastor|fr|sir|dame|hon)\.?$/i;
+/** A short reading of the server's `parseName`, for what a name put together again keeps. */
+function keptIn(name: string, birthSurname: string | null, surname: string): Kept {
+  const nee = /\((?:née|nee|born)\s+([^()\d]+)\)/i.exec(name)?.[1].trim() || null;
+  const w = words(name.replace(/\([^()]*\)|\[[^\]]*\]|"[^"]*"|“[^”]*”/g, ' ').split(',')[0]);
+  const titles: string[] = [];
+  while (w.length > 1 && TITLE.test(w[0])) titles.push(w.shift() as string);
+  const at = (part: string): number => {
+    const p = words(part);
+    for (let i = w.length - p.length; p.length && i >= 0; i--) if (p.every((x, k) => fold(x) === fold(w[i + k]))) return i;
+    return -1;
+  };
+  const birth = birthSurname?.trim() || nee || '';
+  const found = at(birth), last = at(surname), between = found > 0 && found + words(birth).length < w.length;
+  return { prefix: titles.join(' ') || null, inner: between ? w.slice(found, last > found ? last : w.length).join(' ') : null, maiden: found < 0 ? nee : null };
+}
+
+/** The name the page will show once the parts are these: the name as written when they would not change it. */
+export function showsAs(shown: { name: string; birthSurname: string | null } & NameParts, now: NameParts): string {
+  const kept = keptIn(shown.name, shown.birthSurname, shown.surname);
+  const made = (p: NameParts): string => composeName({ ...kept, given: p.given, surname: p.surname, suffix: p.suffix, nickname: p.nickname });
+  const next = made({ given: now.given.trim(), surname: now.surname.trim(), suffix: now.suffix.trim(), nickname: partValue('nickname', now.nickname) });
+  return next === made(shown) ? shown.name : next;
+}
+
+/** The `fields` op for the name in parts and the surname at birth, or null. Those of one save wait together, so they
+    go in one request. */
+export function partsChange(shown: { birthSurname: string | null } & NameParts, now: { birthSurname: string } & NameParts): Extract<ProfileOp, { op: 'fields' }> | null {
+  const fields: FieldsIn = {}, was: Record<string, unknown> = {};
+  for (const k of [...NAME_PARTS, 'birthSurname'] as const) {
+    const v = k === 'birthSurname' ? now[k].trim() : partValue(k, now[k]);
+    if (!same(shown[k], v)) { fields[k] = v || null; was[k] = shown[k] || null; }
+  }
+  return Object.keys(fields).length ? { op: 'fields', fields, was } : null;
+}
+
 /** The `fields` op for About (an emptied text is null), or null when it is as it was. */
 export function aboutChange(shown: string | null, now: string): Extract<ProfileOp, { op: 'fields' }> | null {
   const t = now.replace(/\r\n/g, '\n').trim();
   if (same(shown, t)) return null;
   return { op: 'fields', fields: { about: t || null }, was: { about: shown } };
+}
+
+/** The date an "Expected Jan 2027" names ("Jan 2027"); null when the words are not of a date still expected. */
+export function expectedRest(s: string): string | null { const m = /^\s*expected\s+(.+?)\s*$/i.exec(s || ''); return m ? m[1] : null; }
+/** A date still expected, as the record writes it: the month short ("14 January 2027" → "Expected 14 Jan 2027"). */
+export function expectedWords(date: string): string {
+  return 'Expected ' + date.replace(/\b(January|February|March|April|June|July|August|September|October|November|December)\b/, (m) => m.slice(0, 3));
 }
 
 /** The `fields` op for Born: the date and the place, compared as the server compares them (on `d` and `p`); the
@@ -553,10 +682,12 @@ function yearsOf(from?: number | null, to?: number | null): string {
 
 /** What a change does, in a few plain words, starting with a small letter ("born 3 May 1950, Millbrook"). */
 export function changeWords(op: ProfileOp, life: readonly LifeItem[] = []): string {
+  const entry = lifeChangeWords(op); if (entry) return entry;
   switch (op.op) {
     case 'fields': {
       const f = op.fields || {}, parts: string[] = [];
       if (f.name !== undefined) parts.push('name ' + f.name);
+      NAME_PARTS.forEach((k) => { const t = f[k]; if (t !== undefined) parts.push(t ? PART_WORDS[k] + ' ' + t : 'no ' + PART_WORDS[k]); });
       if (f.birthSurname !== undefined) parts.push(f.birthSurname ? 'surname at birth ' + f.birthSurname : 'no surname at birth');
       if (f.sex !== undefined) parts.push('sex ' + sexWord(f.sex));
       if (f.born) {
@@ -568,6 +699,7 @@ export function changeWords(op: ProfileOp, life: readonly LifeItem[] = []): stri
       if (f.died) { const said = [f.died.d, f.died.p].filter(Boolean).join(', '); parts.push(said ? 'died ' + said : 'date and place of death taken away'); }
       if (f.living !== undefined) parts.push(f.living ? 'living' : 'has died');
       if (f.buried) { const said = [f.buried.p, f.buried.u ? 'memorial page' : ''].filter(Boolean).join(', '); parts.push(said ? 'buried ' + said : 'burial taken away'); }
+      if (f.narrative !== undefined) parts.push(f.narrative ? 'the life story, rewritten' : 'the life story taken away');
       TEXT_FIELDS.forEach((k) => { const t = f[k]; if (t !== undefined) parts.push(t ? TEXT_WORDS[k] + ': “' + cut(t, 60) + '”' : TEXT_WORDS[k] + ' taken away'); });
       if (f.status !== undefined) parts.push('how sure: ' + (GRADES.find((g) => g[0] === f.status) || ['', f.status])[1].toLowerCase());
       if (f.group !== undefined) parts.push(f.group ? 'branch ' + f.group : 'no branch');
@@ -622,8 +754,8 @@ const firstNames = (l: readonly ({ name?: string } | null)[]): string => namesAn
 /** Who a waiting change waits for, at the start of its chip: "Waiting for Greta to agree", "Greta agreed. Waiting for
     an administrator", "Waiting for an administrator". */
 export function waitingFor(c: { needs?: Needs; agreed?: true; waitingOn: PersonBrief[]; op?: ProfileOp }, agreedBy = ''): string {
-  /* a link counts its sender's own side as agreed from the start: it says who is still to answer, never "Agreed" */
-  if (c.op && c.op.op.indexOf('connection-') === 0 && c.agreed) return waitingFor({ needs: c.needs, waitingOn: c.waitingOn });
+  /* a link (and a journey others are on) counts its sender's own side as agreed from the start: it says who is still to answer, never "Agreed" */
+  if (c.op && /^(connection|journey)-/.test(c.op.op) && c.agreed) return waitingFor({ needs: c.needs, waitingOn: c.waitingOn });
   if (c.agreed) return (agreedBy ? agreedBy + ' agreed' : 'Agreed') + '. Waiting for an administrator';
   if ((c.needs === 'subject' || c.needs === 'parent') && c.waitingOn.length) return 'Waiting for ' + firstNames(c.waitingOn) + ' to agree';
   return 'Waiting for an administrator';
@@ -673,12 +805,13 @@ const nameWords = (v: unknown): string => { const n = rec(v); return [sv(n.full)
 
 /** The rows of a change, from its `before` and `after` (the shapes of `ProfileChangeItem`). */
 export function changeRows(item: { before: unknown; after: unknown }): ChangeRow[] {
+  const entry = lifeChangeRows(item); if (entry) return entry;
   const b = item.before, a = item.after, out: ChangeRow[] = [];
   const ra = rec(a), rb = rec(b);
-  const isFields = ['name', 'birthSurname', 'sex', 'about', 'born', 'died', 'buried', 'living', 'summary', 'evidence', 'wall', 'changes', 'status', 'group'].some((k) => k in ra || k in rb);
+  const isFields = ['name', ...NAME_PARTS, 'birthSurname', 'sex', 'about', 'born', 'died', 'buried', 'living', 'summary', 'evidence', 'wall', 'changes', 'status', 'group'].some((k) => k in ra || k in rb);
   if (isFields) {
-    const LABEL: Record<string, string> = { name: 'Name', birthSurname: 'Surname at birth', sex: 'Sex', about: 'In their own words', summary: 'Summary', evidence: 'Evidence', wall: 'Where the paper runs out', changes: 'Research note', status: 'How sure the record is', group: 'Branch', living: 'Living' };
-    for (const k of ['name', 'birthSurname', 'sex', 'about', 'summary', 'evidence', 'wall', 'changes', 'status', 'group', 'living']) {
+    const LABEL: Record<string, string> = { name: 'Name', ...PART_LABEL, birthSurname: 'Surname at birth', sex: 'Sex', about: 'In their own words', summary: 'Summary', evidence: 'Evidence', wall: 'Where the paper runs out', changes: 'Research note', status: 'How sure the record is', group: 'Branch', living: 'Living' };
+    for (const k of ['name', ...NAME_PARTS, 'birthSurname', 'sex', 'about', 'summary', 'evidence', 'wall', 'changes', 'status', 'group', 'living']) {
       if (!(k in ra) && !(k in rb)) continue;
       const f = (v: unknown): string => (k === 'sex' ? (sv(v) ? sexWord(sv(v)).replace(/^./, (c) => c.toUpperCase()) : '') : k === 'living' ? (v === true ? 'Yes' : v === false ? 'No: has died' : '') : k === 'status' ? (GRADES.find((g) => g[0] === v) || ['', sv(v)])[1] : sv(v));
       out.push({ label: LABEL[k], before: f(rb[k]), after: f(ra[k]) });
@@ -780,10 +913,11 @@ export function opNoun(op: ProfileOp): string {
   switch (op.op) {
     case 'fields': {
       const f = op.fields || {}, k = Object.keys(f);
-      const one: Record<string, string> = { name: 'your name', birthSurname: 'your surname at birth', sex: 'your sex', about: 'your own words', living: 'the death', summary: 'the summary', evidence: 'the evidence', wall: 'where the paper runs out', changes: 'the research note', status: 'how sure the record is', group: 'the branch' };
+      const one: Record<string, string> = { name: 'your name', birthSurname: 'your surname at birth', sex: 'your sex', about: 'your own words', narrative: 'the life story', living: 'the death', summary: 'the summary', evidence: 'the evidence', wall: 'where the paper runs out', changes: 'the research note', status: 'how sure the record is', group: 'the branch' };
       if (f.born) { const b = f.born; return 'd' in b && 'p' in b ? 'your date and place of birth' : 'd' in b ? 'your date of birth' : 'your place of birth'; }
       if (f.died) return 'the date and place of death';
       if (f.buried) return 'the burial';
+      if (NAME_PARTS.some((x) => x in f)) return 'your name';
       return k.length === 1 ? one[k[0]] || 'the change' : 'your details';
     }
     case 'portrait': return 'your profile picture';

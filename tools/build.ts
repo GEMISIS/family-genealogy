@@ -15,6 +15,9 @@ import * as SV from './service.ts';
 import * as WL from './walls.ts';
 import { uniqueMediaIds } from './lib/media-ids.ts';
 import { resolve } from './lib/workspace.ts';
+/* one reading of a name for the site, the import and this build (the module imports nothing) */
+import { composeNarrative } from '../services/api/src/core/narrative.ts';
+import { birthSurnameFromParents, parseName, sameName } from '../services/api/src/core/name-parts.ts';
 import type { Side } from './lib/workspace.ts';
 import type { ActionsFile, ArchiveIndex, BasePerson, BaseSource, Findings, FindingsSource, HomeEntry, HomesData, JourneyPlace, LinkCheck, MediaItem, Meta, Overrides, PersonRecord,
   PersonStep, PersonTimelineItem, RawPhoto, RejectedClaim, SavedCopy, SourceKey, SourceRecord, Story } from './lib/types.ts';
@@ -458,6 +461,8 @@ for (const p of P.values()) {
     src: p.src.filter(n => sources[n]),
   };
   if (p.aka && p.aka.length) rec.aka = p.aka.filter(a => a && a !== p.name);
+  /* the surname connects people; the build records no birth surnames, so both say the same until the pass below */
+  const { surname } = parseName(p.name); if (surname) { rec.surname = surname; rec.surnameAtBirth = surname; }
   if (living) rec.living = 1; if (minor) rec.minor = 1; if (p.isNew) rec.isNew = 1;
   /* Family decisions (24 Dec 2026): living relatives, children included, are shown in full like
      everyone else, within the research bounds. The living/minor flags are kept only as labels. */
@@ -470,9 +475,17 @@ for (const p of P.values()) {
   if (p.wall) rec.wall = safeInline(p.wall);
   if (p.changes && !/^verified,? no change\.?$/i.test(p.changes.trim())) rec.changes = p.changes;
   if (paras.length) rec.bio = paras;
+  const narrative = composeNarrative(rec.summary, rec.bio);
+  if (narrative) rec.narrative = narrative;
   if (p.relVia) rec.relVia = p.relVia;
   out.push(rec);
 }
+{ /* a maiden name inside the name, where a parent has that surname (as the API derives it; `parents` holds no leads) */
+  const byId = new Map(out.map(r => [r.id, r]));
+  for (const r of out) {
+    const found = birthSurnameFromParents(r.name, r, r.parents.flatMap(id => byId.get(id) ?? []));
+    if (found && !sameName(found, r.surname)) { r.birthSurname = found; r.birthSurnameDerived = true; r.surnameAtBirth = found; }
+  } }
 
 /* ---------- media ---------- */
 let media: MediaItem[] = [];

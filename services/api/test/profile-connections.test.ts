@@ -49,7 +49,8 @@ describe('family connections', () => {
   it('a third member proposing asks both, and it applies when both have agreed', async () => {
     const { t, bea, lee } = await world();
     const tom = await signUpRelative(t, await inviteFor(t, 'tom'), 'tom@family.test', 'Tom', 'Alder');
-    const r = await change(tom, 'bea', add('partner', { personId: 'lee' }));
+    // lee is recorded as married to uma, so a second marriage is confirmed
+    const r = await change(tom, 'bea', add('partner', { personId: 'lee' }, { allowUnusual: true }));
     expect(r.body.change.waitingOn.map((p: { id: string }) => p.id).sort()).toEqual(['bea', 'lee']);
     expect((await answer(bea, r.body.change.id)).body.change).toMatchObject({ state: 'waiting', needs: 'subject' });
     expect((await answer(bea, r.body.change.id)).status).toBe(409);
@@ -83,7 +84,7 @@ describe('family connections', () => {
     expect((await rows(t, 'SELECT grade FROM fh.person WHERE id = $1', [decided.body.personId]))[0].grade).toBe('probable');
     expect(await rows(t, 'SELECT kind, origin FROM fh.parent_link WHERE child_id = $1', [decided.body.personId])).toEqual([{ kind: 'birth', origin: 'site' }]);
     // removing: a site-made link goes; the research's is kept as rejected (and so stays out of the tree)
-    await change(admin, 'bea', add('partner', { personId: 'lee' }));
+    await change(admin, 'bea', add('partner', { personId: 'lee' }, { allowUnusual: true }));
     const gone = await change(bea, 'bea', { op: { op: 'connection-remove', relation: 'partner', otherId: 'lee', reason: 'We never married.' } });
     expect(gone.body.change).toMatchObject({ summary: 'Remove the link to Lee Alder: We never married.', needs: 'subject' });
     expect((await answer(lee, gone.body.change.id)).body.change).toMatchObject({ state: 'waiting', needs: 'admin' });
@@ -115,7 +116,8 @@ describe('family connections', () => {
     const far = await err({ op: { op: 'connection-add', relation: 'grandparent', other: { personId: 'ned' } }, sources: register });
     expect(far.error).toBe('invalid_change');
     expect(far.message).toMatch(/open that person's page/);
-    expect((await err({ op: { op: 'connection-add', relation: 'sibling', other: { personId: 'tom' } }, sources: register })).message).toMatch(/parent's page/);
+    // tom is a child of both of her parents already
+    expect((await err({ op: { op: 'connection-add', relation: 'sibling', other: { personId: 'tom' } }, sources: register })).error).toBe('already_connected');
     expect((await err({ op: { op: 'connection-add', relation: 'partner', other: { personId: 'lee' } } })).error).toBe('source_required');
   });
 
@@ -172,7 +174,7 @@ describe('family connections', () => {
     expect(mine.lists.connections).toEqual({ parent: { canAdd: true, onChange: 'subject', onNewPerson: 'admin', alsoAdmin: true }, partner: { canAdd: true, onChange: 'subject', onNewPerson: 'admin', alsoAdmin: true }, child: { canAdd: true, onChange: 'subject', onNewPerson: 'admin', alsoAdmin: true } });
     expect(mine.facts.some((f: { key: string; op: string }) => f.key === 'connection:parent:gus' && f.op === 'connection-edit')).toBe(true);
     // a link between two members, made on the site on nobody's document: each sees that the other answers
-    await change(admin, 'bea', { op: { op: 'connection-add', relation: 'partner', other: { personId: 'lee' } } });
+    await change(admin, 'bea', { op: { op: 'connection-add', relation: 'partner', other: { personId: 'lee' }, allowUnusual: true } });
     const asBea = conn((await bea.get('/api/people/bea/profile')).body, 'connection:partner:lee');
     expect(asBea, JSON.stringify(asBea)).toMatchObject({ origin: 'site', onChange: 'subject', onRemove: 'subject' });
     expect(asBea.alsoAdmin).toBeUndefined();

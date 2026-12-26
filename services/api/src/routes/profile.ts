@@ -8,7 +8,7 @@ import { MAX_BULK, ProfileError, outcomeOfError } from '../core/profile-changes'
 import { isPlainObject } from '../core/validate';
 import { SuggestionError } from '../core/suggestions';
 import type { HttpRes } from '../http';
-import { error, json, readJsonBody } from '../http';
+import { MAX_LONG_BODY_BYTES, error, json, readJsonBody } from '../http';
 import type { Route } from './types';
 import { adminOnly, signedIn } from './types';
 
@@ -76,10 +76,18 @@ export const profileRoutes: Route[] = [
   signedIn('GET', '/api/me/approvals', ({ user, deps }) => profiling(async () => json(200, await deps.profileEdits.approvals(user)))),
   signedIn('POST', '/api/me/approvals/:id', ({ req, params, user, deps }) => profiling(async () => json(200, { change: await deps.profileEdits.answer(user, params.id, readJsonBody(req)) }))),
 
+  // Someone not on a page yet (docs/spec.md, "Adding people, and ended marriages"): 200 an administrator's, made; 202 a member's, waiting.
+  signedIn('POST', '/api/people', ({ req, user, deps }) =>
+    profiling(async () => {
+      const out = await deps.profileEdits.addPerson(user, readJsonBody(req));
+      return json(out.applied ? 200 : 202, out);
+    }),
+  ),
+
   // 200 {applied: true, change, profile}: it shows already. 202 {applied: false, change}: it waits for an administrator.
   signedIn('POST', '/api/people/:id/profile/changes', ({ req, params, user, deps }) =>
     profiling(async () => {
-      const out = await deps.profileEdits.submit(user, params.id, readJsonBody(req), { via: 'web' });
+      const out = await deps.profileEdits.submit(user, params.id, readJsonBody(req, MAX_LONG_BODY_BYTES), { via: 'web' });
       return json(out.applied ? 200 : 202, out);
     }),
   ),

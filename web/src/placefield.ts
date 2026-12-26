@@ -1,6 +1,6 @@
 /* A place as a country, a state or region, a town (and a county where the record's names use one): the
    control of every place a member gives (where they lived, a move, a life event, a picture; the ends and the
-   stops of a journey and the place of a fact on the Suggest a change page).
+   stops of a journey and the place of a rival record, send-dialog.ts).
 
      Country           a list: the countries the family record's places are in first (the most used one is
                        chosen to begin with), then every country

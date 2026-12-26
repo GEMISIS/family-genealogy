@@ -59,6 +59,8 @@ run(async () => {
     if (report.skipped.length) console.log(`  ${report.skipped.length} reference(s) to things the workspace does not have were left out`);
     if (report.duplicateMedia) console.log(`  warning: ${report.duplicateMedia} picture record(s) share an id with another and were stored as <id>--<n>; the build should make picture ids unique (tools/photos.ts)`);
     if (report.placesTidied) console.log(`  ${report.placesTidied} place name(s) put right (no space before a comma, initials with their full stop)`);
+    if (report.namePartsFilled) console.log(`  ${report.namePartsFilled} person(s) had their name parts (given names, surname, suffix, nickname) filled`);
+    if (report.narrativesFilled) console.log(`  ${report.narrativesFilled} person(s) had their life story filled in as one document`);
     const kept = report.siteKept;
     if (kept.fields || kept.links || kept.partnerships || kept.citations || kept.alternates) {
       console.log(`  kept as changed on the site: ${kept.fields} field(s) of ${kept.people} person(s), ${kept.links} parent link(s), ${kept.partnerships} partnership(s), ${kept.citations} citation(s)`);

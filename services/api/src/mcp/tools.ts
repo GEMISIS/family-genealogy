@@ -368,7 +368,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       const i = idx.pos.get(id) as number;
 
       // the record as it is, minus what only makes sense in a browser (image paths behind the site login)
-      const { photo: _photo, media: _media, bio, parents, leadParents, spouses, steps, adoptive, ...rest } = p;
+      const { photo: _photo, media: _media, narrative: _document, bio, parents, leadParents, spouses, steps, adoptive, ...rest } = p;
       const person: Record<string, unknown> = { ...rest, url: profileUrl(ctx.deps, id) };
       if (Array.isArray(bio) && bio.length) person.bio = bio.map(plain);
 

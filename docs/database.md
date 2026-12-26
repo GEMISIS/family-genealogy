@@ -40,13 +40,14 @@ Types: ids are `text`; `jsonb` only where a value is a list or free-form (`detai
 
 **`person`** — one row per human being. Key `id` (the readable id used in links).
 `display_name`, `given_names`, `surname` (read from the name, best effort, editable), `birth_surname`
-(never guessed), `name_prefix`, `name_suffix` (Capt., Rev.; Jr.), `sex` (M, F, U), `birth_date`,
+(recorded only, never written by a guess), `nickname` (migration 009), `name_prefix`,
+`name_suffix` (Capt., Rev.; Jr.), `sex` (M, F, U), `birth_date`,
 `birth_year`, `birth_qualifier`, `birth_year_to`, `birth_place`, `birth_place_id` → place,
 `birth_country`, `birth_region`, `birth_place_then`, `birth_place_quality` (exact, region, guess),
 `death_date`, `death_year`, `death_qualifier`, `death_year_to`, `death_place`, `death_place_id`,
 `burial_place` and `burial_place_id` (the cemetery), `burial_plot` (the plot within it, kept apart),
 `memorial_url` (the grave's page on a memorial site), `visibility`, `lived`, `is_living`, `is_minor`, `grade` (confirmed, probable, lead,
-rejected, unknown), `evidence`, `summary`, `biography`, `research_note`, `change_note`, `branch_id` →
+rejected, unknown), `evidence`, `summary`, `biography`, `narrative`, `research_note`, `change_note`, `branch_id` →
 branch, `position` (list order), `hidden_at`/`hidden_by`, `import_hash`, `updated_by`.
 Also `side`, `years_text`, `relation_label`, `relation_via_id`, `generation`, `possible_generation`,
 `step_generation`, `is_new`: **as the research build worked them out for this family's root people**.
@@ -61,6 +62,13 @@ when, by whom and what the record held before (`{"born.d": {"at", "by", "was"}, 
 born, died and buried count part by part). The import keeps the site's value of every marked field
 (docs/spec.md, "The import and what was changed on the site"); a change that puts the earlier value back
 removes the mark.
+Migration 010 adds the life story (docs/spec.md, "Life story in one document"): `narrative` (`text`,
+markdown, at most 20,000 characters as the site accepts it), the summary line and paragraphs as one
+document, with `summary` and `biography` kept as its older form (derived from it once the story is changed
+on the site); and `narrative_research`, the research's document for a story changed on the site, once the
+research says something new. Both are nullable and start empty: the API composes the document from the
+older columns until the import (`npx tsx scripts/import-workspace.ts`) or a change on the site fills it.
+The mark that it was changed on the site is `narrative` in `site_fields`.
 
 **`hidden_field`** — one field of one person that an administrator has hidden. Key (`person_id`, `field`).
 
@@ -76,7 +84,7 @@ alone, and no writer rewrites or deletes from a person record a `foster` link or
 (the record has no way to say either).
 
 **`partnership`** — a marriage or partnership. Key `id` (`<a>~<b>`), `person_a_id` < `person_b_id`,
-unique together. `kind`, `start_date`, `start_year`, `start_place`, `end_date`, `end_reason`, `grade`,
+unique together. `kind`, `start_date`, `start_year`, `start_place`, `end_date`, `end_reason`, `end_place` (011), `grade`,
 `evidence`, `text_a`/`text_b` (the marriage as each person's own record words it; the two differ in
 places), `position_a`/`position_b`. `origin` (008): as for `parent_link`. A partnership graded
 `rejected` is not a spouse in the record, and no writer rewrites or deletes it from a person record.

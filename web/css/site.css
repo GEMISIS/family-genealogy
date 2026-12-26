@@ -1827,6 +1827,9 @@ main :where(p, li, dd, blockquote, figcaption, q, td, .note, .hint, .wallbox, .p
   .lf-dec-h { position: sticky; top: var(--lf-top, 0px); z-index: 3; margin: 0 -4px; padding: 10px 4px 8px; }
   .lf-battles li .lf-place { padding: 2px 0; }
 }
+/* a battle's row is inside an entry of the list, not an entry itself: it keeps its one column (the rules above for
+   the list's rows would squeeze its date, place and notes into a sliver) */
+.life-grid .life-list .lf-battles li, .life-list .lf-battles li { grid-template-columns: minmax(0, 1fr); padding: 0; }
 
 /* ---- records.ts: a profile's sections beside the record itself (also written as, records disagree, other ties, the people a household enslaved) ---- */
 .p-records { display: grid; gap: 26px; min-width: 0; }
@@ -1849,18 +1852,12 @@ main :where(p, li, dd, blockquote, figcaption, q, td, .note, .hint, .wallbox, .p
 .rec-item .cite { cursor: pointer; background: none; }
 .rec-person .rec-main b { font-size: 17px; }
 
-/* ---- propose.ts (with its forms in story.ts and account.ts): a proposed journey or fact read back, the journey and fact forms of "Suggest a change", "I moved" ---- */
+/* ---- propose.ts (with its forms in story.ts and send-dialog.ts): a proposed journey or fact read back, the journey form, "I moved" ---- */
 .jd { display: grid; gap: 6px; margin: 6px 0 10px; min-width: 0; }
 .jd-ends { font-size: 17px; line-height: 1.35; overflow-wrap: anywhere; }
 .jd-title { margin-top: -4px; }
 .jd-facts { grid-template-columns: minmax(6.5em, max-content) minmax(0, 1fr); }
 .jd-stops { margin: 0; padding-left: 1.3em; display: grid; gap: 2px; }
-.sg-kindform { margin: 4px 0; }
-.sg-kindform[hidden], .sg-kindform [data-fact][hidden], #sg-generic[hidden] { display: none; }
-#sg-generic { display: grid; gap: inherit; }
-.sg-kindform [data-fact] { display: grid; gap: 10px; }
-.sg-stops { display: grid; gap: 6px; justify-items: start; }
-.sg-stops > div { justify-self: stretch; }
 .rowset.stop { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto; }
 /* a message under one field of the row does not push the others down */
 .rowset.stop { align-items: start; }
@@ -2174,9 +2171,8 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .pf .pf-old label { cursor: pointer; padding: 6px 0; }
 .pf .pf-then { display: grid; gap: 8px; }
 .pf select, .dq select { max-width: 100%; }
-.rowset.stop, .rowset.prop { grid-template-columns: minmax(0, 1fr); align-items: start; }
-.rowset.stop .rm, .rowset.prop .rm { justify-self: start; }
-.sg-pv:empty { display: none; }
+.rowset.stop { grid-template-columns: minmax(0, 1fr); align-items: start; }
+.rowset.stop .rm { justify-self: start; }
 
 /* ---------- account page: cards with one job each, and the "Connect an AI assistant" chooser (account.ts, account-connect.ts) ---------- */
 .acct .ac-card { gap: 16px; padding: clamp(18px, 4vw, 28px); margin: 22px 0; font: 16px/1.55 var(--ui); }
@@ -2366,7 +2362,7 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .cx-msg { display: grid; gap: .5rem; justify-items: start; }
 .cx-msg textarea { width: 100%; min-height: 6.5rem; resize: vertical; font: inherit; line-height: 1.45; padding: .6rem .75rem; border: 1px solid var(--rule, currentColor); border-radius: .5rem; background: transparent; color: inherit; }
 
-/* ---------- pages in parts: one tab per part (tabs.ts; the account page, My story, Suggest a change, My suggestions) ----------
+/* ---------- pages in parts: one tab per part (tabs.ts; the account page, My story, My suggestions) ----------
    The strip of tabs sits under the page's title, in the house's pill style (the Tree and Admin strips). Where the
    tabs do not fit on one line the strip scrolls sideways, snaps to a tab, keeps the chosen one in sight and fades
    softly at the side where there is more. Only the chosen tab's panel is shown. `.pg-tabbed` holds the row and
@@ -2471,7 +2467,7 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
   .tm-homes-ck { min-height: 36px; font-size: 13px; }
 }
 
-/* ---------- pages in parts (tabs.ts): My story, Suggest a change, My suggestions ----------
+/* ---------- pages in parts (tabs.ts): My story, My suggestions ----------
    The row, the column and the phone's two rows are the account page's (above, "pages in parts"); here what those
    pages add: a count beside a label, four tabs on a phone, and their panels' spacing. */
 .pg-tab-n { display: inline-block; margin-left: 7px; min-width: 1.7em; padding: 2px 6px; border: 1px solid var(--rule); border-radius: 999px; background: var(--paper); color: var(--muted); font: 600 12px/1.2 var(--ui); font-variant-numeric: tabular-nums; text-align: center; }
@@ -2487,12 +2483,6 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 /* My story (story.ts): what the family sees, and where the contribution stands, above the tabs; a panel's blocks as before */
 .story-page .st-panel > .panel { margin: 0 0 22px; }
 .story-page > .story-top { margin: 0 0 18px; }
-/* Suggest a change (account.ts): who it is about above the tabs, the form of the chosen kind beside or under them */
-.sg-form { gap: 0; }
-.sg-form > .sg-lead { margin: 0 0 18px; }
-.sg-form > .sg-panel { margin: 0 0 18px; }
-.sg-kind-h { margin-bottom: 0; }
-.sg-form > p { margin: 0; }
 /* My suggestions (account.ts): a panel's heading, then the suggestions as cards */
 .mine-panel > .h3 { margin: 0 0 14px; }
 .mine-panel .card-h h3 { font-size: 24px; }
@@ -2955,38 +2945,55 @@ html.ws-lock, html.ws-lock body { overflow: hidden; }
 #p-edit { display: inline-grid; place-content: center; justify-items: center; gap: 0; }
 #p-edit::after { content: attr(data-w); height: 0; overflow: hidden; visibility: hidden; }
 /* editing: the page as it is, with a quiet pencil that takes no room, so nothing moves (profile-edit.ts puts it there),
-   and every edit in one dialog. The pencil of a line of text stands right after its last word (an absolute box without
-   a place of its own stays where the text ended); that of an entry of the life in the margin beside it; that of a card
-   or a section at its top right corner. */
+   and every edit in one dialog. No pencil ever stands on words or on another control: that of the name, of a date or
+   of a line of text is just past the box of the words (which ends where they do, below; a paragraph's is beside its
+   last line, in the margin); those of a card, a box or an entry of the life are in the margin beside it; that of the
+   row of pills follows the last of them; that of a section is over its top right corner, above its heading. */
 .pe-anchor { position: relative; }
-.pe-abs { position: absolute; top: -9px; right: 0; z-index: 1; }
-:is(h1, p, dd).pe-anchor > .pe-abs, .p-tags .pe-abs { top: auto; right: auto; margin: -4px 0 0 8px; }
-h1.pe-anchor > .pe-abs { margin-top: -.2em; }
-.p-tags .pe-abs { margin: -9px 0 0 17px; }
-li.pe-anchor > .pe-abs { top: 8px; right: -32px; }
-.fam-link.pe-anchor > .pe-abs { top: 10px; right: 10px; }
-.wallbox.pe-anchor > .pe-abs { top: 6px; right: 6px; }
-.pe-pen { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); color: var(--ink); cursor: pointer; position: relative; }
+.pe-abs { position: absolute; top: -9px; right: 0; z-index: 1; display: flex; }
+li.pe-anchor > .pe-abs { top: 8px; right: -28px; }
+.fam-link.pe-anchor > .pe-abs, .wallbox.pe-anchor > .pe-abs { top: 9px; right: -34px; }
+/* a wide page: the margin beside a fact holds its pencil. The name, the dates and the record's values are as wide as
+   their words (read or edited: the page is the same), so the pencil beside them stands beside the words */
+@media (min-width: 901px) {
+  .p-head h1, .p-head .p-dates, #ps-record .facts dd { justify-self: start; min-width: 0; }
+  :is(h1, p, dd).pe-anchor > .pe-abs { top: auto; right: auto; left: 100%; bottom: calc((1lh - 28px) / 2); margin-left: 6px; }
+  /* the row of pills: a place of no width after the last of them, whatever and however many they are */
+  .p-tags.pe-anchor > .pe-abs { position: relative; flex: none; top: auto; right: auto; width: 0; height: 0; margin: 0 0 0 -8px; }
+  .p-tags.pe-anchor > .pe-abs > .pe-pen { position: absolute; left: 8px; top: -14px; }
+}
+.pe-pen { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); color: var(--ink); cursor: pointer; position: relative; }
 .pe-pen::after { content: ""; position: absolute; inset: -2px; }
 @media (pointer: coarse) { .pe-pen::after { inset: -8px; } }
 .pe-pen:hover { border-color: var(--acorn); background: var(--acorn-wash); }
 .pe-pen:focus-visible, .pe-wait-b:focus-visible, .pe-menu-b:focus-visible, .pe-drop:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
 .pe-pen[disabled], .pe-wait-b[disabled] { cursor: default; }
-/* something waits here: a dashed line round the fact, and "Waiting" set on that line, over the space between the rows */
-.pe-wait-b { position: absolute; top: -15px; right: 8px; z-index: 3; min-height: 20px; padding: 1px 9px; border: 1px solid var(--acorn); border-radius: 999px; background: var(--surface); color: var(--ink); font: 600 11.5px/1.3 var(--ui); letter-spacing: 0; text-transform: none; cursor: pointer; }
-.pe-wait-b::after { content: ""; position: absolute; inset: -12px -6px; }
-.pe-anchor:has(> .pe-abs) > .pe-wait-b { right: 44px; } /* the section’s pencil has the corner */
-.pe-waiting { outline: 1px dashed var(--acorn); outline-offset: 3px; border-radius: 4px; }
+/* the picture beside the name: the whole circle opens "Name, sex and picture"; the mark sits at its foot */
+.p-head.pe-anchor > .pe-av-w { --av: clamp(96px, 16vw, 168px); grid-area: 1 / 1 / 2 / 2; top: 0; bottom: 0; left: 0; right: auto; margin: auto 0; width: var(--av); height: var(--av); }
+.pe-pen.pe-av { width: 100%; height: 100%; border: 0; border-radius: 999px; background: none; }
+.pe-pen.pe-av::after { inset: 0; }
+.pe-av-mark { position: absolute; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); color: var(--ink); box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
+.pe-av:hover .pe-av-mark { border-color: var(--acorn); background: var(--acorn-wash); }
+.p-nodates { font-style: italic; }
+/* something waits here: a dashed line round the fact, and a small clock in the margin to its left, which opens it */
+.pe-wait-b { position: absolute; top: 2px; left: -16px; z-index: 3; display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; padding: 0; border: 0; border-radius: 999px; background: var(--acorn); color: var(--paper); cursor: pointer; }
+.pe-wait-b::after { content: ""; position: absolute; inset: -12px -8px -12px -12px; }
+.pe-waiting { outline: 1px dashed var(--acorn); outline-offset: 1px; border-radius: 4px; }
 /* narrow pages: the row itself is what is tapped, and the pencil is a small mark in the margin beside it. Links and
    buttons in the row stay above it. */
 @media (max-width: 900px) {
-  :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs { inset: -6px -16px -6px 0; margin: 0; }
+  :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs { inset: -6px -16px -6px 0; margin: 0; display: block; }
   dd.pe-anchor > .pe-abs { top: -9px; bottom: -9px; }
   li.pe-anchor > .pe-abs { top: 1px; bottom: 0; }
   :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs > .pe-pen { position: static; float: right; width: 14px; height: 100%; max-height: 40px; margin-right: 2px; border: 0; background: none; color: var(--muted); }
   :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs > .pe-pen::after { inset: 0; }
   :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs svg { width: 14px; height: 14px; }
   :is(h1, p, dd, li, .p-tags).pe-anchor :is(a, button, summary):not(.pe-pen, .pe-wait-b) { position: relative; z-index: 2; }
+  /* a card or a box is itself a link or words: its mark is beside it, and is tapped from the margin */
+  .fam-link.pe-anchor > .pe-abs, .wallbox.pe-anchor > .pe-abs { top: 4px; right: -15px; }
+  :is(.fam-link, .wallbox).pe-anchor > .pe-abs > .pe-pen { width: 14px; height: 40px; border: 0; background: none; color: var(--muted); }
+  :is(.fam-link, .wallbox).pe-anchor > .pe-abs > .pe-pen::after { inset: 0 -1px 0 -10px; }
+  :is(.fam-link, .wallbox).pe-anchor > .pe-abs svg { width: 14px; height: 14px; }
 }
 /* the rows of the record stand far enough apart to be tapped one by one (read or edited: the page is the same) */
 @media (max-width: 600px), (pointer: coarse) { #ps-record .facts { row-gap: 18px; } }
@@ -3036,12 +3043,21 @@ html:has(body.pe-mode) { scroll-padding-bottom: 150px; }
 .pe-radio { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font: 15px/1.3 var(--ui); cursor: pointer; }
 .pe-radio input, .pe-pic input, .srcf-opt input { width: 20px; height: 20px; accent-color: var(--oak); flex: none; }
 .pe-pic-row { display: flex; flex-wrap: wrap; gap: 10px; }
-.pe-pic { display: grid; justify-items: center; gap: 4px; width: 96px; padding: 6px; border: 1px solid var(--rule); border-radius: 10px; cursor: pointer; font: 12.5px/1.3 var(--ui); text-align: center; overflow-wrap: anywhere; }
-.pe-pic img { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; }
+.pe-pic { display: grid; justify-items: center; gap: 4px; width: 104px; padding: 6px; border: 1px solid var(--rule); border-radius: 10px; cursor: pointer; font: 12.5px/1.3 var(--ui); text-align: center; overflow-wrap: anywhere; }
+.pe-picture:empty, #pe-addpic:empty { display: none; }
+.pe-picture { display: grid; gap: 10px; }
+.pe-expect { align-self: start; justify-self: start; }
+.pe-pic img { width: 80px; height: 80px; border-radius: 50%; object-fit: cover; }
 .pe-pic:has(input:checked) { border-color: var(--oak); box-shadow: 0 0 0 1px var(--oak); }
 /* Save and Cancel stay in sight at the foot of the dialog */
 .pe-actions { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 10px; margin: 4px -18px 0; padding: 12px 18px; padding-bottom: max(12px, env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--rule); }
 .pe-actions .btn { min-height: 44px; padding: 0 22px; font-size: 15px; }
+/* sending (hold.ts): the button pressed says so, with a turning mark; the rest of the dialog waits */
+:is(.pd-dlg, .cc) .btn[aria-busy="true"] { opacity: 1; cursor: progress; }
+:is(.pd-dlg, .cc) .btn[aria-busy="true"]::before { content: ""; flex: none; display: inline-block; width: .9em; height: .9em; margin-right: .5em; vertical-align: -.1em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: pe-turn .8s linear infinite; }
+@keyframes pe-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { :is(.pd-dlg, .cc) .btn[aria-busy="true"]::before { animation: none; } }
+:is(.pd-dlg, .cc)[aria-busy="true"] { cursor: progress; }
 .badge.statement { border-color: var(--acorn); color: var(--acorn); }
 /* "How do you know?" */
 .srcf { gap: 8px; }
@@ -3336,10 +3352,180 @@ html.pd-lock, html.pd-lock body { overflow: hidden; }
 
 /* ---------- family links (profile-edit.ts): a waiting link's chip on the relative's card, over its edge so the card
    keeps its size; a link not made yet has a dashed card at the end of the panel ---------- */
-.fam-link .pe-wait-b.pl-wait { position: absolute; top: -20px; right: 36px; min-height: 0; padding: 2px 9px; background: var(--surface); white-space: nowrap; font-size: 11.5px; line-height: 1.35; }
+/* in the margin to the card's left, as on every other fact: the card's pencil has the one to its right */
+.fam-link.pe-anchor > .pe-abs:has(> .pl-wait) { top: 0; right: auto; left: 0; }
+.fam-link .pe-wait-b.pl-wait { top: 14px; }
 .pl-waiting { display: grid; gap: 8px; }
 .pl-waiting[hidden] { display: none; }
 .pl-ghost { width: 100%; text-align: left; cursor: pointer; color: var(--ink); font: inherit; }
 .pl-ghost:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
 .pl-chip { justify-self: start; margin-top: 3px; padding: 1px 9px; border: 1px dashed var(--acorn); border-radius: 999px; background: var(--acorn-wash); font: 600 11.5px/1.5 var(--ui); color: var(--ink); }
 .pl-keep { margin: 0; }
+
+/* ---- profile-life-edit.ts: every entry of a life changed from the page (prefix ple-). The pencils are the lines'
+   own (.pe-abs); a battle's stands beside its name. "Looks like a repeat" sits on the entry's upper edge. Neither
+   takes room. ---- */
+.lf-battles li.pe-anchor > .ple-at { top: -2px; }
+li.pe-anchor > .pe-abs.ple-dup { inset: -9px 8px auto auto; margin: 0; z-index: 3; padding: 0 8px; border: 1px solid var(--acorn); border-radius: 999px; background: var(--surface); color: var(--ink); font: 600 11px/16px var(--ui); letter-spacing: 0; white-space: nowrap; pointer-events: none; }
+.ple-stops { min-width: 0; }
+.ple-stop-list { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
+.ple-stop-list:empty { display: none; }
+.ple-stop { min-width: 0; padding: 4px; border: 1px solid var(--rule); border-radius: 10px; }
+.ple-stop-h { display: flex; align-items: center; gap: 4px; }
+.ple-stop-t { flex: 1 1 auto; min-width: 0; min-height: 44px; display: flex; align-items: baseline; gap: 6px; padding: 6px; border: 0; background: none; color: var(--ink); text-align: left; font: 500 15px/1.35 var(--ui); cursor: pointer; overflow-wrap: anywhere; }
+.ple-stop-t > span:last-child { min-width: 0; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+.ple-stop-t small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
+.ple-stop-i { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ple-stop-b { flex: none; width: 44px; height: 44px; padding: 0; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); color: var(--ink); font: 18px/1 var(--ui); cursor: pointer; }
+.ple-stop-b:disabled { opacity: .35; cursor: default; }
+.ple-stop-f { display: grid; gap: 12px; padding: 8px 6px 4px; }
+.ple-stop-f[hidden] { display: none; }
+.ple-me { margin: 0 0 6px; font: 14.5px/1.4 var(--ui); }
+.ple-who .story-people .btn { min-height: 44px; }
+.ple-removals { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 8px; border-top: 1px solid var(--rule); }
+.ple-removals .note { margin: 0; }
+.btn.ple-rm { margin-left: 0; min-height: 44px; height: auto; max-width: 100%; border-color: var(--rule); line-height: 1.3; text-align: left; white-space: normal; }
+.ple-preview { justify-self: center; align-self: center; max-width: 100%; max-height: 220px; width: auto; height: auto; object-fit: contain; border-radius: 8px; }
+.ple-preview[hidden] { display: none; }
+.ple-form input[type="file"] { width: 100%; max-width: 100%; }
+.ple-progress { display: grid; gap: 4px; font: 14px/1.4 var(--ui); }
+.ple-progress[hidden] { display: none; }
+.ple-progress progress { width: 100%; accent-color: var(--oak); }
+.ple-addpic { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.ple-addpic .btn { min-height: 44px; }
+.ple-addpic .field-err { margin: 0; }
+.ple-own { margin: -8px 0 0; }
+.ple-go { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.ple-go .btn { min-height: 44px; height: auto; max-width: 100%; white-space: normal; text-align: left; }
+.ple-group { display: grid; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; overflow-wrap: anywhere; }
+.ple-covered { margin: 0; font: 600 15px/1.4 var(--ui); }
+.ple-why { margin: 0; font: 14px/1.45 var(--ui); color: var(--muted); }
+.ple-by { margin: 0; padding-left: 18px; font: 14px/1.45 var(--ui); }
+.ple-choose { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.ple-choose .btn { min-height: 44px; }
+/* narrow pages: a row is what is tapped. A battle's row lies inside its service's, so it is stacked above that */
+@media (max-width: 900px) {
+  .lf-battles li.pe-anchor > .ple-at { top: -2px; bottom: -2px; z-index: 2; }
+  .life-list .lf-battles li.pe-anchor :is(a, button, summary):not(.pe-pen, .pe-wait-b) { position: relative; z-index: 3; }
+}
+@media (max-width: 600px) {
+  .pe-bar .btn.ple-dups { order: -1; flex: 1 1 100%; min-height: 36px; font-size: 13px; }
+  body.pe-mode:has(#ple-dups:not([hidden])) { --pe-bar: 148px; }
+  html:has(#ple-dups:not([hidden])) { scroll-padding-bottom: 205px; }
+}
+
+/* ---------- the life story: one block of the person's page (md.ts draws it, `p-story`), its one pencil, its editor
+   (richtext.ts, profile-story.ts, `rt-`) and its before and after on a review card. The large line is `.p-summary`
+   and paragraphs stand as far apart as they did; the editor shows the words the same way. ---------- */
+.p-story > * { max-width: 66ch; }
+.p-story > :where(ul, ol, blockquote) { margin: 0; }
+.p-story > * + * { margin-top: 1em; }
+.p-story > .p-summary { max-width: 34em; }
+.p-story > .p-summary + *, .p-story > * + .p-summary { margin-top: 30px; }
+.p-story > .p-summary + .p-summary { margin-top: .6em; }
+.p-story .p-summary em { font-style: normal; }
+.p-story :is(strong, b) { font-weight: 600; }
+.p-story .p-story-h { font-size: 23px; line-height: 1.2; }
+.p-story > * + .p-story-h { margin-top: 1.4em; }
+.p-story > .p-story-h + * { margin-top: .55em; }
+.p-story :is(ul, ol) { padding-left: 1.4em; }
+.p-story li + li { margin-top: .3em; }
+.p-story blockquote { padding: 1px 0 1px 16px; border-left: 3px solid var(--acorn); font-style: italic; }
+.p-story blockquote em { font-style: normal; }
+/* the paragraphs of one quote stand as one */
+.p-story > blockquote + blockquote { margin-top: 0; padding-top: .55em; }
+.p-story a { text-decoration-color: var(--muted); }
+.p-story a:hover { text-decoration-color: currentColor; }
+
+/* the pencil of the whole block, placed as a paragraph's is (the editor's styles above): on a wide page just past
+   the block, beside its last line, the block being only as wide as its words (read or edited: the page is the same);
+   on a narrow one the block is what is tapped, with a small mark in the margin, and its links stay above that */
+.p-main > .p-story { justify-self: start; max-width: 100%; min-width: 0; }
+@media (min-width: 901px) {
+  .p-story.pe-anchor > .pe-abs { top: auto; right: auto; left: 100%; bottom: calc((1lh - 28px) / 2); margin-left: 6px; }
+}
+@media (max-width: 900px) {
+  .p-story.pe-anchor > .pe-abs { inset: -6px -16px -6px 0; margin: 0; display: block; }
+  .p-story.pe-anchor > .pe-abs > .pe-pen { position: static; float: right; width: 14px; height: 100%; max-height: 40px; margin-right: 2px; border: 0; background: none; color: var(--muted); }
+  .p-story.pe-anchor > .pe-abs > .pe-pen::after { inset: 0; }
+  .p-story.pe-anchor > .pe-abs svg { width: 14px; height: 14px; }
+  .p-story.pe-anchor a { position: relative; z-index: 2; }
+}
+
+/* the editor, in the dialog all edits share */
+#pe-dlg.rt-dlg { width: min(820px, 94vw); }
+@media (max-width: 700px) { #pe-dlg.rt-dlg { width: 100vw; } }
+.rt { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.rt-bar { position: sticky; top: -16px; z-index: 3; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: -8px -2px 0; padding: 8px 2px; background: var(--paper); }
+.rt-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.rt-b { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; min-width: 0; padding: 4px 11px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); color: var(--ink); font: 500 13px/1.15 var(--ui); cursor: pointer; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+.rt-b:hover { border-color: var(--ink); }
+.rt-b[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.rt-b[aria-disabled="true"] { opacity: .45; cursor: default; border-color: var(--rule); }
+/* Undo and Redo keep to the right, also where the tools need a second row */
+@media (min-width: 701px) { .rt-b[data-rt="undo"] { margin-left: auto; } }
+.rt-ic { display: flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; }
+.rt-ic b { font: 700 17px/1 var(--ui); }
+.rt-ic i { font: italic 600 18px/1 Georgia, serif; }
+.rt-big-i { font: italic 400 21px/1 var(--display); }
+.rt-h-i { font: 400 18px/1 var(--display); }
+.rt-link { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px 12px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); }
+.rt-link-b { display: flex; flex-wrap: wrap; gap: 8px; }
+.rt-link-b .btn { min-height: 40px; }
+.rt-area .ProseMirror { position: relative; white-space: pre-wrap; white-space: break-spaces; word-wrap: break-word; overflow-wrap: anywhere; font-variant-ligatures: none; }
+.rt-text { min-height: 15em; padding: 16px 18px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); outline: none; cursor: text; }
+.rt-text:focus { border-color: var(--acorn); box-shadow: 0 0 0 1px var(--acorn); }
+.rt-text a { cursor: text; }
+.rt-text li > p { margin: 0; }
+.rt-text .ProseMirror-separator { display: inline !important; width: 0; height: 0; margin: 0; border: 0; }
+.rt-text .ProseMirror-gapcursor { display: none; }
+.rt-count { margin: 0; font: 13.5px/1.4 var(--ui); color: var(--muted); text-align: right; }
+.rt-count.over { color: var(--autumn); font-weight: 600; }
+.rt-wait { margin: 0; font: 15px/1.5 var(--ui); color: var(--muted); }
+/* someone else changed it while it was open: what the page reads now, and the choice */
+.rt-moved { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px; border: 2px solid var(--autumn); border-radius: 10px; background: var(--autumn-wash); font: 14.5px/1.45 var(--ui); }
+.rt-moved:focus { outline: 2px solid var(--autumn); outline-offset: 2px; }
+.rt-moved .rt-now { max-height: 14em; overflow: auto; padding: 10px 12px; border-radius: 8px; background: var(--surface); font: 400 16px/1.55 var(--body); }
+.rt-moved .rt-now .p-summary { font-size: 19px; }
+.rt-moved .btn { min-height: 44px; }
+@media (max-width: 700px) {
+  .rt-bar { top: -14px; margin-top: -6px; padding: 6px 2px; }
+  .rt-tools { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+  .rt-b { flex-direction: column; gap: 2px; min-height: 46px; padding: 3px 1px; font-size: 11px; }
+  .rt-text { min-height: max(14em, 38dvh); padding: 12px; }
+}
+
+/* a change to it, on a review card: before and after as they would show, a few lines of each */
+.rt-cmp { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.rt-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; justify-items: start; padding: 8px 12px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); }
+.rt-side-l { margin: 0; font: 600 11.5px/1.3 var(--ui); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.rt-clamp { justify-self: stretch; max-height: 7.8em; overflow: hidden; font-size: 15.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.rt-clamp.rt-cut { -webkit-mask-image: linear-gradient(#000 62%, transparent); mask-image: linear-gradient(#000 62%, transparent); }
+.rt-clamp.rt-open { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.rt-clamp .p-summary { font-size: 19px; }
+.rt-clamp .p-story-h { font-size: 18px; }
+.rt-clamp.p-story > .p-summary + *, .rt-clamp.p-story > * + .p-summary { margin-top: .8em; }
+.rt-none { margin: 0; font: italic 14.5px/1.5 var(--ui); color: var(--muted); }
+.rt-all { min-height: 36px; padding: 2px 12px; border: 1px solid var(--rule); border-radius: 999px; background: transparent; color: var(--ink); font: 500 13px/1.2 var(--ui); cursor: pointer; }
+.rt-all:hover { border-color: var(--ink); }
+
+/* a missing parent's card in editing: the whole card adds one, laid over it so the card keeps its size */
+.chip.ghost.pe-anchor > .pe-abs { inset: -3px -1px -3px -3px; margin: 0; }
+.pl-addcover { display: flex; align-items: center; justify-content: flex-end; width: 100%; height: 100%; min-height: 44px; padding: 0 12px; border: 1px dashed var(--acorn); border-radius: 10px; background: transparent; color: var(--ink); font: 600 13px/1.2 var(--ui); cursor: pointer; }
+.pl-addcover:hover { background: var(--acorn-wash); }
+.pl-addcover:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
+/* the link form's choices ("Who is the other parent?") and what belongs to an end */
+.pl-choices { gap: 8px; min-width: 0; }
+.pl-choices[hidden], .pl-end[hidden], #pe-co-else[hidden] { display: none; }
+.pl-end { display: grid; gap: 14px; }
+/* a journey's stops in its dialog (send-dialog.ts) */
+.pl-stops { display: grid; gap: 6px; justify-items: start; }
+.pl-stops > div { justify-self: stretch; }
+/* "Add a person" on the People page, and the line that says something was sent */
+.pl-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 14px; }
+.pl-add .btn, #p-suggest { min-height: 44px; }
+.pl-sent { margin: 8px 0 0; font: 600 14px/1.45 var(--ui); color: var(--oak); }
+.pl-sent[hidden] { display: none; }
+/* the dialogs' Close is as tall as anything else a finger taps */
+@media (max-width: 700px), (pointer: coarse) { .pd-x { min-height: 44px; } }
+@media (max-width: 700px), (pointer: coarse) { .pe-dlg input[type="file"], .pd-back .linkish { min-height: 44px; } }

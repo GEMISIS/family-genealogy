@@ -48,7 +48,7 @@ const YEAR_ATTRS = ' inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autoco
 /** The dates of a member's own life: from FIRST_YEAR to this year, at most 80 characters as the story routes keep them. */
 const LIFE_DATE = { min: FIRST_YEAR, maxLen: 80 };
 /* residence is not here: places lived in have their own section */
-const KINDS: readonly (readonly [StoryEventKind, string])[] = [['birth', 'Birth'], ['baptism', 'Baptism or christening'], ['work', 'Work'], ['military', 'Military service'], ['migration', 'A move to another country'], ['marriage', 'Marriage'], ['other', 'Something else']];
+const KINDS: readonly (readonly [StoryEventKind, string])[] = [['birth', 'Birth'], ['baptism', 'Baptism or christening'], ['work', 'Work'], ['military', 'Military service'], ['migration', 'A move'], ['marriage', 'Marriage'], ['other', 'Something else']];
 const KIND_WORD: Record<string, string> = { residence: 'Lived here', birth: 'Birth', baptism: 'Baptism', work: 'Work', military: 'Military service', migration: 'Move', marriage: 'Marriage', other: 'Other' };
 /** The kinds that can last: they take a last year as well. */
 const LASTS: Record<string, boolean> = { work: true, military: true, other: true };
@@ -749,7 +749,7 @@ function drawFrame(): Tabs {
   const flash = st.flash;
   st.flash = null;
   u.show('<div class="wrap narrow story-page pg-wide pg-tabbed"><div class="page-h"><h1>My story</h1><p>Where you have lived, where you have moved, what has happened in your life, and your pictures, in your own words. All of it is about you' +
-    '<span id="st-me"></span>; to add something about anyone else, <a href="#suggest">suggest a change</a>.</p>' +
+    '<span id="st-me"></span>; to add something about anyone else, open their page from <a href="#people">People</a>.</p>' +
     /* "Edit my profile" changes the member's own page directly (profile-edit.ts); this page stays as it is for now */
     (st.user && st.user.personId ? '<p class="pe-pointer">You can now change your own page in the tree directly, section by section: <a href="#edit-' + esc(st.user.personId) + '">Edit my profile</a>.</p>' : '') + '</div>' +
     (flash ? '<p class="flash" role="status">' + esc(flash) + '</p>' : '') +

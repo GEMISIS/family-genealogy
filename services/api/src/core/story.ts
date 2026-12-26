@@ -126,6 +126,37 @@ export function looksLikeStreetAddress(place: string): boolean {
 
 const newId = (nowMs: number, prefix: string) => `${prefix}${nowMs.toString(36)}${randomBytes(5).toString('hex')}`;
 
+type Refuse = (status: number, code: string, message: string) => never;
+
+/** The sender's own upload of a picture, not used yet and arrived whole. */
+export async function findPictureUpload(deps: { db: Db; blobs: BlobStore }, accountId: string, uploadId: unknown, refuse: Refuse): Promise<Row> {
+  const upload = (await deps.db.query<Row>("SELECT * FROM fh.attachment WHERE id = $1 AND uploaded_by = $2 AND status = 'new'", [uploadId, accountId]))[0];
+  if (!upload) return refuse(400, 'invalid_upload', 'That upload could not be found. Choose the picture again.');
+  if (!PICTURE_TYPES.has(String(upload.content_type))) return refuse(400, 'invalid_upload', 'A picture must be a JPEG or PNG file. Photos saved as HEIC (the iPhone default) cannot be read here: choose JPEG or PNG.');
+  const stored = await deps.blobs.head(String(upload.s3_key));
+  if (!stored || stored.size !== Number(upload.bytes)) return refuse(400, 'invalid_upload', 'The picture did not finish uploading. Choose it again.');
+  return upload;
+}
+
+/**
+ * Re-encoded before anything else happens to it: decoded, upright, all metadata dropped, no larger than it
+ * needs to be. The uploaded original is deleted by the same step, and so is anything that turns out not to
+ * be a picture.
+ */
+export async function preparePicture(deps: { db: Db; images: ImageProcessor }, upload: Row, crop: Crop | undefined, refuse: Refuse): Promise<{ imageKey: string; avatarKey: string; width: number; height: number; crop: Crop }> {
+  const name = randomBytes(12).toString('hex');
+  const imageKey = `media/${name}.jpg`;
+  const avatarKey = `media/${name}a.jpg`;
+  try {
+    const result = await deps.images.process({ sourceKey: String(upload.s3_key), imageKey, avatarKey, crop });
+    return { imageKey, avatarKey, width: result.width, height: result.height, crop: result.crop };
+  } catch (e) {
+    if (!(e instanceof ImageError)) throw e;
+    await deps.db.execute('DELETE FROM fh.attachment WHERE id = $1', [upload.id]);
+    return e.code === 'too_large' ? refuse(413, 'too_large', 'That picture is too large to read. Choose a smaller one.') : refuse(400, 'not_an_image', 'That file could not be read as a picture. Choose a JPEG or PNG file (photos saved as HEIC cannot be read here).');
+  }
+}
+
 export function createStoryService(deps: { db: Db; tree: TreeService; blobs: BlobStore; images?: ImageProcessor; mode: 'approve-first' | 'publish-then-review'; notify?: (notice: { type: string; accountId: string; personId?: string; refId?: string }) => Promise<void>; resolved?: (refId: string) => Promise<void>; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): StoryService {
   const { db, tree, blobs, now, mode } = deps;
   const nowIso = () => new Date(now()).toISOString();
@@ -210,7 +241,8 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
   });
   const ownEvent = async (q: Queryable, user: SessionUser, id: string): Promise<Row> => (await q.query<Row>("SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.event x WHERE id = $1 AND origin = 'self' AND contributed_by = $2", [id, user.sub]))[0] ?? refuse(404, 'not_found', 'No such entry of yours.');
   const ownPicture = async (q: Queryable, user: SessionUser, id: string): Promise<Row> => (await q.query<Row>("SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.media x WHERE id = $1 AND origin = 'self' AND contributed_by = $2", [id, user.sub]))[0] ?? refuse(404, 'not_found', 'No such picture of yours.');
-  const peopleOf = (q: Queryable, ids: string[]) => (ids.length ? q.query<Row>(`SELECT media_id, person_id, is_profile_picture, position FROM fh.media_person WHERE media_id IN (${ids.map((_x, i) => `$${i + 1}`).join(', ')})`, ids) : Promise.resolve([]));
+  // a row kept only to say someone was taken off a picture (position -1) is not someone in it
+  const peopleOf = (q: Queryable, ids: string[]) => (ids.length ? q.query<Row>(`SELECT media_id, person_id, is_profile_picture, position FROM fh.media_person WHERE (position >= 0 OR is_profile_picture) AND media_id IN (${ids.map((_x, i) => `$${i + 1}`).join(', ')})`, ids) : Promise.resolve([]));
   /** What is already public changes the shared tree at once. */
   const publicNow = async (q: Queryable, row: { review?: unknown }) => {
     if (row.review !== 'pending') await bumpTreeVersion(q, nowIso());
@@ -327,31 +359,12 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const personId = me(user);
       if (!deps.images) return refuse(503, 'unavailable', 'Pictures cannot be added at the moment.');
       if (!isPlainObject(body) || !isId(body.uploadId)) return refuse(400, 'invalid_input', 'Upload the picture first, then send {uploadId, …}.');
-      const upload = (await db.query<Row>("SELECT * FROM fh.attachment WHERE id = $1 AND uploaded_by = $2 AND status = 'new'", [body.uploadId, user.sub]))[0];
-      if (!upload) return refuse(400, 'invalid_upload', 'That upload could not be found. Choose the picture again.');
-      if (!PICTURE_TYPES.has(String(upload.content_type))) return refuse(400, 'invalid_upload', 'A picture must be a JPEG or PNG file. Photos saved as HEIC (the iPhone default) cannot be read here: choose JPEG or PNG.');
-      const stored = await blobs.head(String(upload.s3_key));
-      if (!stored || stored.size !== Number(upload.bytes)) return refuse(400, 'invalid_upload', 'The picture did not finish uploading. Choose it again.');
+      const upload = await findPictureUpload({ db, blobs }, user.sub, body.uploadId, refuse);
       const { row, place } = pictureFields(body);
       const people = await peopleIn(personId, body.people);
       if (Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.media WHERE contributed_by = $1 AND origin = 'self'", [user.sub]))[0].n) >= MAX_STORY_PICTURES) return refuse(429, 'too_many', 'That is a great many pictures. Remove some first.');
 
-      // Re-encoded before anything else happens to it: decoded, upright, all metadata dropped, no
-      // larger than it needs to be. The uploaded original is deleted by the same step, and so is
-      // anything that turns out not to be a picture.
-      const name = randomBytes(12).toString('hex');
-      const imageKey = `media/${name}.jpg`;
-      const avatarKey = `media/${name}a.jpg`;
-      let result;
-      try {
-        result = await deps.images.process({ sourceKey: String(upload.s3_key), imageKey, avatarKey, crop: isPlainObject(body.crop) ? (body.crop as unknown as Crop) : undefined });
-      } catch (e) {
-        if (e instanceof ImageError) {
-          await db.execute('DELETE FROM fh.attachment WHERE id = $1', [upload.id]);
-          return e.code === 'too_large' ? refuse(413, 'too_large', 'That picture is too large to read. Choose a smaller one.') : refuse(400, 'not_an_image', 'That file could not be read as a picture. Choose a JPEG or PNG file (photos saved as HEIC cannot be read here).');
-        }
-        throw e;
-      }
+      const { imageKey, avatarKey, ...result } = await preparePicture({ db, images: deps.images }, upload, isPlainObject(body.crop) ? (body.crop as unknown as Crop) : undefined, refuse);
       const id = newId(now(), 'self-');
       const profile = body.profile === true;
       let made: { id: string; fresh: boolean } | undefined;

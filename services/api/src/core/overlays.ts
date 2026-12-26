@@ -234,10 +234,11 @@ function cleanField(key: string, v: unknown, self: string | null, ctx: PatchCont
     case 'changes':
       return plain(v, 6000, key, true);
     case 'bio': {
-      if (!Array.isArray(v) || v.length > 40) bad('bio must be a list of at most 40 paragraphs.');
+      // as many paragraphs as a life story of the longest kind can give (core/narrative.ts)
+      if (!Array.isArray(v) || v.length > 1000) bad('bio must be a list of at most 1000 paragraphs.');
       return (v as unknown[]).map((para) => {
-        const s = asText(para, { min: 1, max: 6000 });
-        if (s === null) bad('bio paragraphs must be text of at most 6000 characters.');
+        const s = asText(para, { min: 1, max: 24000 });
+        if (s === null) bad('bio paragraphs must be text of at most 24000 characters.');
         return sanitizeBioHtml(s as string);
       });
     }

@@ -14,7 +14,11 @@
 import { randomBytes } from 'node:crypto';
 import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_FILE_SPEC, SOURCE_SPEC } from '../db/importer';
 import { loadJourneyRecords, planDeleteJourney, planJourney } from '../db/journey-writer';
+import { mergeNarrative } from './narrative';
+import { forgetStory, servedNarrative } from '../db/narrative';
+import { derivedBirthOf, isPartMark, planNameParts, storedParts } from '../db/name-parts';
 import { comparable, planDeletePerson, planPeople } from '../db/people-writer';
+import { marksOf } from '../db/site-fields';
 import type { LinkRow, PartnershipRow, SourceRow } from '../db/records';
 import { LINK_COLUMNS, PARTNERSHIP_COLUMNS, SOURCE_COLUMNS, partnershipIdOf, sourceIdOf, sourceOf, sourceRow, splitName, yearIn } from '../db/records';
 import { Plan, bumpTreeVersion } from '../db/sync';
@@ -141,7 +145,13 @@ export interface AdminDeps {
   notices?: NoticeService;
 }
 
-const UNDOABLE = new Set(['person', 'source', 'parent_link', 'partnership', 'journey', 'person-profile']);
+/** The names the administrator's editor shows: the parts as the site reads them (db/name-parts.ts). */
+async function editorNames(q: Queryable, id: string, row: Row): Promise<{ given: string; surname: string; birthSurname: string }> {
+  const parts = storedParts(row, await derivedBirthOf(q, id, row));
+  return { given: parts.given ?? '', surname: parts.surname ?? '', birthSurname: typeof row.birth_surname === 'string' ? row.birth_surname : '' };
+}
+
+const UNDOABLE = new Set(['person', 'source', 'parent_link', 'partnership', 'journey', 'person-profile', 'person-names']);
 const CITATION_ROW_SPEC: TableSpec = { table: 'fh.citation', key: ['id'], columns: ['id', 'source_id', 'person_id', 'event_id', 'partnership_id', 'child_id', 'parent_id', 'note', 'position'] };
 
 function slug(name: string): string {
@@ -328,7 +338,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
       const cites = await db.query<Row>('SELECT id, source_id, child_id, parent_id, partnership_id, note FROM fh.citation WHERE child_id = $1 OR parent_id = $1 OR partnership_id IN (SELECT id FROM fh.partnership WHERE person_a_id = $1 OR person_b_id = $1)', [id]);
       return {
         person,
-        names: { given: row.given_names ?? '', surname: row.surname ?? '', birthSurname: row.birth_surname ?? '' },
+        names: await editorNames(db, id, row),
         hidden: row.hidden_at !== null,
         hiddenFields,
         parentLinks: rows.links.map(linkView),
@@ -371,19 +381,22 @@ export function createAdminService(deps: AdminDeps): AdminService {
       }
       if (body.names !== undefined) {
         if (!isPlainObject(body.names)) return refuse(400, 'invalid_input', 'names must be an object.');
-        const values: Row = {};
-        if ('given' in body.names) values.given_names = text(body.names.given, 200, 'Given names');
-        if ('surname' in body.names) values.surname = text(body.names.surname, 200, 'Surname');
-        if ('birthSurname' in body.names) values.birth_surname = text(body.names.birthSurname, 200, 'Birth surname');
-        if (Object.keys(values).length) {
+        const set: Partial<Record<'given' | 'surname', string | null>> = {};
+        if ('given' in body.names) set.given = text(body.names.given, 200, 'Given names') || null;
+        if ('surname' in body.names) set.surname = text(body.names.surname, 200, 'Surname') || null;
+        const birth = 'birthSurname' in body.names ? text(body.names.birthSurname, 200, 'Birth surname') || null : undefined;
+        if (Object.keys(set).length || birth !== undefined) {
           const nowMs = now();
           await write(() =>
             db.tx(async (q) => {
-              const before = (await q.query<Row>('SELECT given_names, surname, birth_surname FROM fh.person WHERE id = $1', [id]))[0];
               const plan = new Plan();
-              const sets = Object.keys(values).map((c, i) => `${c} = $${i + 2}`);
-              plan.statement(`UPDATE fh.person SET ${sets.join(', ')}, updated_at = $${sets.length + 2}, updated_by = $${sets.length + 3} WHERE id = $1`, [id, ...Object.values(values), new Date(nowMs).toISOString(), admin.sub], 1);
-              plan.log({ table: 'person-names', rowId: id, action: 'update', before, after: { ...before, ...values } });
+              if (birth !== undefined) {
+                const before = (await q.query<Row>('SELECT birth_surname FROM fh.person WHERE id = $1', [id]))[0];
+                plan.statement('UPDATE fh.person SET birth_surname = $2, updated_at = $3, updated_by = $4 WHERE id = $1', [id, birth, new Date(nowMs).toISOString(), admin.sub], 1);
+                plan.log({ table: 'person-profile', rowId: id, action: 'update', before, after: { birth_surname: birth } });
+              }
+              // the parts typed here are marked, so the import keeps them; the others are read again (db/name-parts.ts)
+              await planNameParts(q, plan, id, { set, ...(birth !== undefined ? { birthSurname: birth } : {}) }, { by: admin.sub, at: new Date(nowMs).toISOString() });
               await plan.applyIn(q, { actor: actorOf(admin), nowMs });
             }),
           );
@@ -394,8 +407,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
     },
 
     async personNames(id) {
-      const row = (await db.query<Row>('SELECT given_names, surname, birth_surname FROM fh.person WHERE id = $1', [id]))[0] ?? {};
-      return { given: typeof row.given_names === 'string' ? row.given_names : '', surname: typeof row.surname === 'string' ? row.surname : '', birthSurname: typeof row.birth_surname === 'string' ? row.birth_surname : '' };
+      const row = (await db.query<Row>('SELECT display_name, given_names, surname, name_suffix, nickname, birth_surname, site_fields FROM fh.person WHERE id = $1', [id]))[0];
+      return row ? editorNames(db, id, row) : { given: '', surname: '', birthSurname: '' };
     },
 
     async mergePeople(admin, fromId, body) {
@@ -450,9 +463,9 @@ export function createAdminService(deps: AdminDeps): AdminService {
               const intoIsA = into < other;
               const [textMine, textOther, posMine, posOther] = mineIsA ? [s.text_a, s.text_b, s.position_a, s.position_b] : [s.text_b, s.text_a, s.position_b, s.position_a];
               await q.execute(
-                `INSERT INTO fh.partnership (id, person_a_id, person_b_id, kind, start_date, start_year, start_place, end_date, end_reason, grade, evidence, text_a, text_b, position_a, position_b, created_at, updated_at, updated_by, origin)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17, 'site')`,
-                [newId, intoIsA ? into : other, intoIsA ? other : into, s.kind, s.start_date, s.start_year, s.start_place, s.end_date, s.end_reason, s.grade, s.evidence, intoIsA ? textMine : textOther, intoIsA ? textOther : textMine, intoIsA ? posMine + 100 : posOther, intoIsA ? posOther : posMine + 100, at, admin.sub],
+                `INSERT INTO fh.partnership (id, person_a_id, person_b_id, kind, start_date, start_year, start_place, end_date, end_reason, grade, evidence, text_a, text_b, position_a, position_b, created_at, updated_at, updated_by, origin, end_place)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17, 'site', $18)`,
+                [newId, intoIsA ? into : other, intoIsA ? other : into, s.kind, s.start_date, s.start_year, s.start_place, s.end_date, s.end_reason, s.grade, s.evidence, intoIsA ? textMine : textOther, intoIsA ? textOther : textMine, intoIsA ? posMine + 100 : posOther, intoIsA ? posOther : posMine + 100, at, admin.sub, s.end_place ?? null],
               );
               n.partnerships = (n.partnerships ?? 0) + 1;
             }
@@ -485,6 +498,11 @@ export function createAdminService(deps: AdminDeps): AdminService {
           const [a, b] = [(await q.query<Row>('SELECT * FROM fh.person WHERE id = $1', [into]))[0], (await q.query<Row>('SELECT * FROM fh.person WHERE id = $1', [fromId]))[0]];
           const values: Row = {};
           for (const c of fill) if ((a[c] === null || a[c] === '') && b[c] !== null && b[c] !== '') values[c] = b[c];
+          // the story is one document: the other row's whole when this one has none, else what it lacked joins it
+          if ('summary' in values || 'biography' in values) {
+            const bare = !a.summary && !a.biography && !a.narrative;
+            values.narrative = bare ? (b.narrative ?? null) : mergeNarrative(servedNarrative(a.narrative, a.summary, a.biography), (values.summary ?? a.summary) as string | null, (values.biography ?? a.biography) as string[] | null) || null;
+          }
           // the other row's name and its other names join the kept person's names
           const kept = await q.query<Row>('SELECT full_text, position FROM fh.person_name WHERE person_id = $1', [into]);
           const theirs = await q.query<Row>('SELECT full_text FROM fh.person_name WHERE person_id = $1 ORDER BY position', [fromId]);
@@ -603,7 +621,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
             const count = async (p: string) => Number((await q.query<{ n: number | string }>('SELECT count(*) AS n FROM fh.partnership WHERE person_a_id = $1 OR person_b_id = $1', [p]))[0].n);
             const [first, second] = a < b ? [a, b] : [b, a];
             old = undefined;
-            const fresh: PartnershipRow = { id: newId, person_a_id: first, person_b_id: second, kind: 'marriage', start_date: null, start_year: null, start_place: null, end_date: null, end_reason: null, grade: 'probable', evidence: null, text_a: null, text_b: null, position_a: await count(first), position_b: await count(second) };
+            const fresh: PartnershipRow = { id: newId, person_a_id: first, person_b_id: second, kind: 'marriage', start_date: null, start_year: null, start_place: null, end_date: null, end_reason: null, end_place: null, grade: 'probable', evidence: null, text_a: null, text_b: null, position_a: await count(first), position_b: await count(second) };
             return save(q, undefined, fresh);
           }
           return save(q, old, { ...old });
@@ -990,12 +1008,16 @@ export function createAdminService(deps: AdminDeps): AdminService {
             await planPeople(q, plan, [next as unknown as Person], { log: false, siteEdit: { by: admin.sub, at, keepValues: false } });
             await plan.applyIn(q, { actor: actorOf(admin), nowMs });
             await q.execute('DELETE FROM fh.hidden_field WHERE person_id = $1 AND field = $2', [id, field]);
+            // the story's document holds the summary and the paragraphs, and so does the research's rival of it
+            const story = field === 'summary' || field === 'bio';
+            if (story) await forgetStory(q, id);
             // earlier entries for this person lose the field too
             const entries = await q.query<{ id: string; before: unknown; after: unknown }>("SELECT id, before, after FROM fh.change_log WHERE table_name = 'person' AND row_id = $1 AND (before IS NOT NULL OR after IS NOT NULL)", [id]);
             for (const e of entries) {
               const strip = (v: unknown): unknown => {
                 if (!isPlainObject(v)) return v;
                 const { [field]: _gone, ...rest } = v;
+                if (story) delete rest.narrative;
                 for (const k of ['kept', 'merged']) if (isPlainObject(rest[k])) rest[k] = strip(rest[k]);
                 return rest;
               };
@@ -1114,6 +1136,16 @@ export function createAdminService(deps: AdminDeps): AdminService {
             } else {
               await planPeople(q, plan, [entry.before as Person], { action: 'undo', undoes: changeId, siteEdit: { by: admin.sub, at } });
             }
+          } else if (table === 'person-names') {
+            const was = isPlainObject(entry.before) ? entry.before : {};
+            const cols = ['given_names', 'surname', 'name_suffix', 'nickname', 'birth_surname'].filter((c) => c in was);
+            const current = (await q.query<Row>('SELECT given_names, surname, name_suffix, nickname, birth_surname, site_fields FROM fh.person WHERE id = $1', [rowId]))[0];
+            if (!current || !cols.length) return stale();
+            const marks = Object.fromEntries(Object.entries(marksOf(current.site_fields)).filter(([k]) => !isPartMark(k)));
+            if (isPlainObject(was.part_marks)) Object.assign(marks, was.part_marks);
+            plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${cols.length + 2} WHERE id = $1`, [rowId, ...cols.map((c) => was[c] ?? null), Object.keys(marks).length ? marks : null], 1);
+            const { site_fields: _marks, ...shown } = current;
+            plan.log({ table, rowId, action: 'undo', before: shown, after: was, undoes: changeId });
           } else if (table === 'person-profile') {
             // About and the birth surname as they were (the person's own row, beside the record)
             const was = isPlainObject(entry.before) ? entry.before : {};
@@ -1121,6 +1153,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
             if (!current) return stale();
             const cols = ['about', 'about_by', 'birth_surname'].filter((c) => c in was);
             if (cols.length) plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [rowId, ...cols.map((c) => was[c] ?? null)], 1);
+            if (cols.includes('birth_surname')) await planNameParts(q, plan, rowId, { birthSurname: (was.birth_surname as string | null) ?? null }, { by: admin.sub, at });
             plan.log({ table, rowId, action: 'undo', before: current, after: was, undoes: changeId });
           } else if (table === 'journey') {
             const current = (await loadJourneyRecords(q, [rowId])).get(rowId) ?? null;

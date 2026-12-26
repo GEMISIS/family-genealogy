@@ -19,7 +19,7 @@ import type { JourneyPlace } from './journeys-api.ts';
 import type { Globe, GlobeTarget, GlobeTopology, LonLat } from './globe.ts';
 import type { LightPerson, Media, Person, Source, StoreError } from './types.ts';
 import { iconForEntry, lifeIcon, lineMark } from './life-icons.ts';
-import { entryKey, marriedWhen } from './profile-core.ts';
+import { endedAfter, entryKey, lifeKey, marriedWhen } from './profile-core.ts';
 import type { IconName } from './life-icons.ts';
 
 type GlobeModule = typeof import('./globe.ts');
@@ -299,7 +299,7 @@ function marriedRows(box: HTMLElement, partners: PartnerLink[]): void {
     if (dt) dt.textContent = l.kind === 'partnership' ? 'Partner' : 'Married';
     if (!a) return;
     /* only the words after the name: the editor's button beside them stays */
-    const words = when ? ', ' + when : '', node = a.nextSibling;
+    const said = [when, endedAfter(when, l.endReason, l.endDate)].filter(Boolean).join('; '), words = said ? ', ' + said : '', node = a.nextSibling;
     if (node && node.nodeType === Node.TEXT_NODE) node.textContent = words; else a.after(words);
   });
 }
@@ -344,8 +344,8 @@ v.linkEvidence = (box, o) => {
    Every item says what kind of thing it is in a quiet word before its text; a long life is grouped by decade.
    The list is the API's, in the API's order: nothing is merged, sorted or left out here (the record's own
    birth or death and the research's line for the same event arrive as one entry). */
-const KIND_WORD: Record<string, string> = { birth: 'Born', baptism: 'Baptised', work: 'Work', military: 'Military service', migration: 'Moved', marriage: 'Married', death: 'Died', burial: 'Buried', picture: 'Photograph' };
-const EVENT_LABEL: Record<string, string> = { child: 'Child born', birth: 'Birth', baptism: 'Baptism', residence: 'Home', work: 'Work', military: 'Military service', migration: 'Move', marriage: 'Marriage', death: 'Death', burial: 'Burial' };
+const KIND_WORD: Record<string, string> = { birth: 'Born', baptism: 'Baptised', work: 'Work', military: 'Military service', migration: 'Moved', marriage: 'Married', 'marriage-end': 'Marriage ended', death: 'Died', burial: 'Buried', picture: 'Photograph' };
+const EVENT_LABEL: Record<string, string> = { child: 'Child born', birth: 'Birth', baptism: 'Baptism', residence: 'Home', work: 'Work', military: 'Military service', migration: 'Move', marriage: 'Marriage', 'marriage-end': 'End of a marriage', death: 'Death', burial: 'Burial' };
 const MILESTONE_LABEL: Record<string, string> = { education: 'Education', election: 'Election', office: 'Office', religious: 'Church', legal: 'Court', property: 'Land and property', honour: 'Honour', census: 'Census', membership: 'Member', work: 'Work', military: 'Military service', migration: 'Move', residence: 'Home' };
 const GRADE_NOTE: Record<string, string> = { probable: 'Probable', lead: 'A lead, not proven', rejected: 'Rejected' };
 const JOURNEY_KIND: Record<string, string> = { emigration: 'Emigration', migration: 'Migration', relocation: 'A move of home', voyage: 'Sea voyage', military: 'Movement under orders', return: 'Return' };
@@ -507,6 +507,17 @@ function iconOf(e: LifeEntry, kid: boolean): IconName {
   return iconForEntry({ kind: e.kind, text: [e.text, e.milestone ? e.milestone.title : ''].join(' '), means: e.journey ? e.journey.means : '', journeyKind: e.journey ? e.journey.kind : '' });
 }
 
+/* the server's key of an entry, as the profile answer's `facts` have it ('' for a home or a line, which the answer
+   of the life gives no id): the editor puts each entry's button by it (profile-life-edit.ts) */
+function entryId(e: LifeEntry, childId: string): string {
+  if (e.journey) return 'journey:' + e.journey.id;
+  if (e.service) return 'service:' + e.service.id;
+  if (e.type === 'picture') { const m = pictureOf(e); return m ? 'picture:' + m.id : ''; }
+  if (childId) return 'derived:child:' + childId;
+  if (e.marriage) return 'derived:' + (e.kind === 'marriage-end' ? 'marriage-end:' : 'marriage:') + e.marriage.partnerId;
+  return e.type === 'fact' ? 'derived:' + e.kind : '';
+}
+
 /* again: the life was drawn here before and has been read again after a change: nothing is done when it says the
    same; otherwise the list is written anew under its heading, and a globe that is there stays and is told the new path */
 function drawLife(box: HTMLElement, o: LifeOptions, life: Life, again = false): void {
@@ -621,7 +632,7 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life, again = false): 
         const say = [PRESENCE[b.presence] || '', OUTCOME[b.outcome] || ''].filter(Boolean).join(', '), pl = b.placeText || (b.place ? b.place.name : '');
         /* a battle, siege or raid has the crossed swords; a march, a prison, a garrison none */
         const fight = !b.kind || ['battle', 'siege', 'raid', 'surrender', 'other'].indexOf(b.kind) >= 0;
-        return '<li' + (fight ? ' class="lf-fight"' : '') + '><span class="lf-bn">' + (fight ? '<span class="lf-bi">' + lifeIcon('battle', 16) + '</span>' : '') + '<b>' + esc(b.name) + '</b>' + (b.kind && b.kind !== 'battle' && b.kind !== 'other' ? ' <span class="lf-bk">' + esc(b.kind) + '</span>' : '') + '</span>' +
+        return '<li data-entry="battle:' + esc(sv.id) + '/' + esc(b.id) + '"' + (fight ? ' class="lf-fight"' : '') + '><span class="lf-bn">' + (fight ? '<span class="lf-bi">' + lifeIcon('battle', 16) + '</span>' : '') + '<b>' + esc(b.name) + '</b>' + (b.kind && b.kind !== 'battle' && b.kind !== 'other' ? ' <span class="lf-bk">' + esc(b.kind) + '</span>' : '') + '</span>' +
           (b.date.text || pl ? '<span class="lf-where">' + [b.date.text ? '<span class="lf-date">' + esc(b.date.text) + '</span>' : '', pl ? placeBtn(b.place ? b.place.name : pl) : ''].filter(Boolean).join('<span aria-hidden="true">·</span>') + '</span>' : '') +
           (say || GRADE_NOTE[b.grade] ? '<span class="lf-d">' + esc([say, GRADE_NOTE[b.grade] || ''].filter(Boolean).join(' · ')) + '</span>' : '') + (b.note ? '<span class="lf-d">' + esc(b.note) + '</span>' : '') + '</li>';
       }).join('') + '</ul></details>' : '';
@@ -668,8 +679,10 @@ function drawLife(box: HTMLElement, o: LifeOptions, life: Life, again = false): 
     const marks = (kid && kid.line ? lineHtml(kid.line) : '') + (GRADE_NOTE[p.grade] ? '<span class="lf-grade">' + esc(GRADE_NOTE[p.grade]) + '</span>' : '') + (e.origin === 'self' ? '<span class="lf-by">Told by ' + esc(first) + '</span>' : '') + (e.pending ? '<span class="status pending">Waiting for an administrator</span>' : '');
     if (pic) pictures.push(pic);
     /* the key of the line of the profile behind it (profile-core.ts), for the editor's buttons beside it */
-    const lk = entryKey(e);
-    return '<li class="lf lf-' + esc(mine ? 'child' : t) + (kid && kid.line ? ' lf-mine' : '') + (e.pending ? ' waiting' : '') + '"' + (ids.length ? ' data-stops="' + ids.join(' ') + '"' : '') + (lk ? ' data-lk="' + esc(lk) + '"' : '') + '>' + (dated ? '<span class="when">' + esc(years(e)) + '</span> ' : '') +
+    const lk = entryKey(e), eid = entryId(e, mine && kid ? kid.child.id : '');
+    const vital = e.type === 'fact' ? (e.kind === 'birth' ? 'born' : e.kind === 'death' ? 'died' : e.kind === 'burial' ? 'buried' : '') : '';
+    const lid = e.occupation ? e.occupation.id : e.milestone ? e.milestone.id : '';
+    return '<li class="lf lf-' + esc(mine ? 'child' : t) + (kid && kid.line ? ' lf-mine' : '') + (e.pending ? ' waiting' : '') + '"' + (ids.length ? ' data-stops="' + ids.join(' ') + '"' : '') + (lk ? ' data-lk="' + esc(lk) + '"' : '') + (eid ? ' data-entry="' + esc(eid) + '"' : '') + (vital ? ' data-vital="' + vital + '"' : '') + (lid ? ' data-lid="' + esc(lid) + '"' : '') + (e.kind === 'residence' && t !== 'home' ? ' data-lh="' + esc(lifeKey('home', e.year, e.placeText)) + '"' : '') + '>' + (dated ? '<span class="when">' + esc(years(e)) + '</span> ' : '') +
       '<span class="lf-i">' + lifeIcon(iconOf(e, !!kid)) + '</span><span class="what">' +
       /* the spaces and the colon are for a page read without its styles (the grid drops them) */
       (label ? '<span class="lf-k">' + esc(label) + '<span class="sr">:</span></span> ' : '') +

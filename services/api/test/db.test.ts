@@ -20,7 +20,7 @@ import { Plan, PlanTooLargeError } from '../src/db/sync';
 import { loadPeopleFull, treeVersion } from '../src/db/tree-store';
 import { TX_ATTEMPTS, backoffMs, isRetryable, withRetry } from '../src/db/types';
 import type { TestApp } from './fixtures';
-import { fixtureActions, fixtureCopies, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, makeApp, seededDatabase } from './fixtures';
+import { fixtureActions, fixtureCopies, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, makeApp, seededDatabase, withStory } from './fixtures';
 
 const ACTOR = { accountId: null, kind: 'script' as const, label: 'test' };
 const count = async (db: PgliteDb, table: string) => Number((await db.query<{ n: number }>(`SELECT count(*) AS n FROM fh.${table}`))[0].n);
@@ -110,7 +110,7 @@ describe('migrations', () => {
     }
   });
 
-  it('008 (profile edits) applies on top of a database at 007 that holds people, links, partnerships, suggestions and citations, and leaves every row as it was', async () => {
+  it('008 (profile edits), 009 (name parts), 010 (the life story) and 011 (where a marriage ended) apply on top of a database at 007 that holds people, links, partnerships, suggestions and citations, and leaves every row as it was', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fh-mig-'));
     try {
       for (const f of readdirSync(SCHEMA_DIR)) if (/^00[1-7]_.*\.sql$/.test(f)) copyFileSync(join(SCHEMA_DIR, f), join(dir, f));
@@ -125,9 +125,10 @@ describe('migrations', () => {
       await db.execute("INSERT INTO fh.suggestion (id, kind, person_id, summary, sources, author_id) VALUES ('sg1', 'correction', 'bea', 'A date', '[]', 'acct-1')");
       const tables = ['person', 'parent_link', 'partnership', 'source', 'citation', 'suggestion'];
       const before = Object.fromEntries(await Promise.all(tables.map(async (t) => [t, await db.query(`SELECT * FROM fh.${t} ORDER BY 1, 2`)])));
-      expect((await migrate(db)).applied.map((m) => m.slice(0, 3))).toEqual(['008']);
+      // (later migrations follow them)
+      expect((await migrate(db)).applied.map((m) => m.slice(0, 3))).toEqual(expect.arrayContaining(['008', '009', '010', '011']));
       // every row is as it was, with the new columns empty
-      const added: Record<string, string[]> = { person: ['about', 'about_by', 'site_fields'], parent_link: ['origin'], partnership: ['origin'], source: ['media_id'], citation: ['field'], suggestion: ['other_person_id', 'approvals', 'decided_role'] };
+      const added: Record<string, string[]> = { person: ['about', 'about_by', 'site_fields', 'nickname', 'narrative', 'narrative_research'], parent_link: ['origin'], partnership: ['origin', 'end_place'], source: ['media_id'], citation: ['field'], suggestion: ['other_person_id', 'approvals', 'decided_role'] };
       for (const t of tables) {
         const after = await db.query<Row>(`SELECT * FROM fh.${t} ORDER BY 1, 2`);
         expect(after.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !added[t].includes(k)))), t).toEqual(before[t]);
@@ -286,7 +287,7 @@ describe('records and rows', () => {
       const want = strip(people[i]);
       // a marriage is one row: someone married to a person who does not name them back is still their spouse
       if (people[i].id === 'rex' || people[i].id === 'val' || people[i].id === 'abe') continue;
-      expect(strip(back[i]), people[i].id).toEqual({ ...want, gen: want.gen ?? null });
+      expect(strip(back[i]), people[i].id).toEqual({ ...withStory(want), gen: want.gen ?? null });
     }
   });
 });
@@ -301,7 +302,11 @@ describe('import', () => {
     for (const p of fromJson.index.people) {
       // (see above: spouses are two-way in the database)
       if (['rex', 'val', 'abe', 'ivy'].includes(p.id)) continue;
-      expect(await tree.person(p.id), p.id).toEqual(personDetail(fromJson, p.id));
+      // the database also serves the name in parts and how each partner link stands (the fixture records carry neither)
+      const got = (await tree.person(p.id))!;
+      const { given: _given, surname: _surname, surnameAtBirth: _atBirth, unions: _unions, ...person } = got.person;
+      const want = personDetail(fromJson, p.id)!;
+      expect({ ...got, person }, p.id).toEqual({ ...want, person: withStory(want.person) });
     }
     expect(fromSql.sources).toEqual(fromJson.sources);
     expect(fromSql.media).toEqual(fromJson.media);

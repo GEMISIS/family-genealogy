@@ -14,7 +14,8 @@ export interface PeopleNames {
 /** Without the people index (signed out, the static build): ids as they are. */
 export const RAW_NAMES: PeopleNames = { slug: (id) => id, id: (w) => w };
 
-/** The tabs of Suggest a change: any other word after `suggest-` is a person. */
+/** Old addresses only (router.ts sends them on): the tabs of the former Suggest a change page. Any other word after
+    `suggest-` is a person. */
 export const SUGGEST_TABS: readonly string[] = ['correction', 'addition', 'photo', 'journey', 'story'];
 /** The pages a signed-out visitor may open, by route, with their paths. */
 const SIGN_IN: Record<string, string> = {

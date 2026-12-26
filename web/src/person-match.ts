@@ -13,6 +13,12 @@ export type NewPersonRelation = 'parent' | 'child' | 'spouse' | 'sibling' | 'oth
 export interface NewPersonProposal {
   /** 2 to 120 characters of plain text */
   name: string;
+  /* the name in parts, as the short form collects it ("Names in parts") */
+  given?: string;
+  surname?: string;
+  suffix?: string;
+  nickname?: string;
+  birthSurname?: string;
   /** date text as the forms write it: "about 1920", "1924", "14 March 1924" */
   born?: string;
   died?: string;

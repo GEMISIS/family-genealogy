@@ -20,18 +20,23 @@ import { store } from './store.ts';
 import { MONTHS, dateField, dateSureLock, dateValueCheck, dateWire, parseDate } from './datefield.ts';
 import { placeField, placeWire } from './placefield.ts';
 import { sourceField, sourceWire } from './sourcefield.ts';
+import { hold } from './hold.ts';
 import { profileApi } from './profile-api.ts';
 import type { DecisionResult } from './profile-api.ts';
 import { changeCard, nowWords, rowsHtml } from './change-card.ts';
+import { lifeEditor } from './profile-life-edit.ts';
+import { ENTRY_KEY, lifeChipKey } from './profile-life-core.ts';
 import type { DecisionInput } from './types.ts';
-import { personDialog } from './personfield.ts';
+import { personDialog, personPicker } from './personfield.ts';
+import { freeDialog, journeyDialog, recordDialog } from './send-dialog.ts';
+import { storyEditing } from './profile-story.ts';
 import { candidateIds } from './person-match.ts';
 import type { PersonChoice } from './personfield.ts';
-import { attributionWords, END_REASONS, addWords, kindWord, kindsOf, unusualWords, waitingFor, EVENT_KINDS, GRADES, NAME_KINDS, NAME_KIND_WORDS, DECLINE_REASONS, TEXT_FIELDS, TEXT_MAX, TEXT_WORDS, aboutChange, approvalWords, bornChange, changeWaits, confirmer, countWords, eventWord, headerChange, isEventKind, isStoryLine, itemKey, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sentWords, splitFields, targetOf, waitingWords, linkWaitWords, linkWhat, twoParentsWords } from './profile-core.ts';
-import type { ConnectionFact, NewPersonIn, ProfileChangeItem, Relation, ChangeView, FactView, LifeItem, LifeItemIn, ProfileChange, ProfileEdit, ProfileOp, SectionKey, Sex, SourceRef, TextField } from './profile-core.ts';
+import { attributionWords, END_REASONS, addWords, kindWord, kindsOf, unusualWords, waitingFor, EVENT_KINDS, GRADES, NAME_KINDS, NAME_KIND_WORDS, DECLINE_REASONS, TEXT_FIELDS, TEXT_MAX, TEXT_WORDS, aboutChange, approvalWords, bornChange, changeWaits, confirmer, countWords, eventWord, headerChange, NAME_PARTS, partsChange, showsAs, isEventKind, isStoryLine, itemKey, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sentWords, splitFields, targetOf, waitingWords, linkWaitWords, linkWhat, twoParentsWords, expectedRest, expectedWords, marriedAlreadyWords, partnerLines } from './profile-core.ts';
+import type { AddRelation, ConnectionFact, LinkDetails, NewPersonIn, ProfileChangeItem, Relation, ChangeView, FactView, LifeItem, LifeItemIn, NameParts, ProfileChange, ProfileEdit, ProfileOp, SectionKey, Sex, SourceRef, TextField } from './profile-core.ts';
 import type { PlaceControl } from './placefield.ts';
 import type { SourceControl } from './sourcefield.ts';
-import type { FormError } from './ui.ts';
+import type { FormError, Picker } from './ui.ts';
 import type { StoreError } from './types.ts';
 
 const esc = u.esc, field = u.field, val = u.val;
@@ -87,11 +92,13 @@ const FACTS: readonly FactDef[] = [
   { key: 'text:evidence', label: 'evidence', form: 'text', editable: (P) => may(P, 'field:evidence', false), has: (P) => !!textOf(P, 'evidence') },
   { key: 'text:wall', label: 'where the paper runs out', form: 'text', editable: (P) => may(P, 'field:wall', false), has: (P) => !!textOf(P, 'wall') },
   { key: 'text:changes', label: 'research note', form: 'text', editable: (P) => may(P, 'field:changes', false), has: (P) => !!textOf(P, 'changes') },
-  /* an administrator's judgement: the grade, and the branch */
-  { key: 'status', label: 'how sure the record is, and its branch', form: 'status', editable: (P, w) => w.admin && (may(P, 'field:status', false) || may(P, 'field:group', false)), has: () => true },
+  /* an administrator's judgement: the grade */
+  { key: 'status', label: 'how sure the record is', form: 'status', editable: (P, w) => w.admin && may(P, 'field:status', false), has: () => true },
 ];
-const TITLES: Record<SectionKey, string> = { header: 'Name, sex and picture', names: 'Other names', about: 'In your own words', born: 'Date and place of birth', homes: 'A home', events: 'A life event', work: 'Work', died: 'Date and place of death', buried: 'Burial', text: '', para: 'A paragraph of the life story', status: 'How sure the record is, and its branch', group: 'Branch', conn: 'A family link' };
+const TITLES: Record<SectionKey, string> = { header: 'Name, sex and picture', names: 'Other names', about: 'In your own words', born: 'Date and place of birth', homes: 'A home', events: 'A life event', work: 'Work', died: 'Date and place of death', buried: 'Burial', text: '', para: 'A paragraph of the life story', status: 'How sure the record is', group: 'Branch', conn: 'A family link' };
 const PEN = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>';
+
+const WAIT = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/></svg>';
 
 /* The research writes "12 Feb 1915"; the date control writes months in full. Such a date opens in its Year, Month and
    Day (not as "written another way"), and one left as it was is saved as it was written. */
@@ -115,7 +122,7 @@ const STEP = { peDlg: 1 };
 export function mountProfileEdit(o: EditOptions): () => void {
   const id = o.personId, root = o.root;
   let P: ProfileEdit | null = null, open: Open | null = null, snapshot = '';
-  let places: PlaceControl | null = null, srcCtl: SourceControl | null = null;
+  let places: PlaceControl | null = null, endPlace: PlaceControl | null = null, srcCtl: SourceControl | null = null;
 
   /* the index (names, portraits) is read again once the reader leaves editing after a change */
   let ended = false, indexStale = false;
@@ -140,6 +147,17 @@ export function mountProfileEdit(o: EditOptions): () => void {
     ends.push(() => { m.disconnect(); });
   }
 
+  /* journeys, pictures, service, the derived entries, repeats and adding a picture: profile-life-edit.ts */
+  const lifeEd = lifeEditor({
+    id, root, data: () => P, setData: (p) => { P = p; }, alive, admin, own, first,
+    open: (title, html, back, at) => { open = { key: 'text', item: '__life', remove: false, back, at }; showDialog(title, html); },
+    settled: () => { const f = u.$('pe-form', HTMLFormElement); if (f) snapshot = formState(f); },
+    dirty: () => dirty(), cancel: () => { tryClose(); }, close: (said) => { close(said); }, hide: () => { shut(); },
+    redraw: (back, at, words, alert, reindex) => { redrawThen(back, at, words, alert, reindex); }, begin: (to) => { begin(to); },
+    src: () => src(), why: () => whyField(), stale: () => { indexStale = true; }, marks: () => { marks(); lock(); }, onEnd: (f) => { ends.push(f); },
+    attach: (el, html) => { attach(el, html); }, lockDlg: (btn, words) => { lockDlg(btn, words); }, unlockDlg: () => { unlockDlg(); },
+  });
+
   function start(): void {
     if (!P) return;
     if (o.lede) o.lede.textContent = admin() ? 'You are an administrator: changes show straight away.' : own() ? outcomeWords(P.can) : 'You are suggesting changes. ' + approvalWords(P.can, first());
@@ -154,7 +172,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     offerReview();
     /* "A life over time" and the names arrive after the page, and are drawn again when they change: their lines get
        their pencils in the same moment (before the page is painted) */
-    watch(u.$('p-life'), () => { if (q('#p-life li[data-lk]:not([data-pe-done])')) decorateLife(); });
+    watch(u.$('p-life'), () => { if (q('#p-life li.lf:not([data-pe-done])')) decorateLife(); });
     watch(u.$('p-records'), () => { if (anchorOf('names') && !q('#pe-pen-names')) { decorateNames(); marks(); lock(); } });
     /* the Family panel's adopted, foster and other links arrive after the page (life.ts): their cards get pencils then */
     const again = u.debounce(() => { if (!alive()) return; decorateFamily(); marks(); lock(); }, 80);
@@ -184,9 +202,8 @@ export function mountProfileEdit(o: EditOptions): () => void {
   function attach(el: HTMLElement | null, html: string): void {
     if (!el) return;
     el.classList.add('pe-anchor');
-    /* after the last of the small marks beside a name, on a wide page (never inside a button) */
-    const last = el.classList.contains('p-tags') && window.matchMedia('(min-width: 901px)').matches ? el.lastElementChild : null;
-    (last instanceof HTMLElement && last.localName === 'span' ? last : el).insertAdjacentHTML('beforeend', '<span class="pe-abs">' + html + '</span>');
+    /* always a child of the fact itself, never of a mark inside it: the styles say where it stands */
+    el.insertAdjacentHTML('beforeend', '<span class="pe-abs">' + html + '</span>');
   }
 
   /** The element a fact's pencil (and its "waiting" mark) is on. */
@@ -194,11 +211,14 @@ export function mountProfileEdit(o: EditOptions): () => void {
     if (key === 'header') return q('[data-fact="header"]');
     if (key === 'names') { const h = u.$('rec-names'); return h ? h.closest<HTMLElement>('section') : null; }
     if (key === 'about') return q('[data-fact="about"]');
-    if (key === 'born' || key === 'died' || key === 'buried') return q('dd[data-fact-v="' + key + '"]');
+    if (key === 'narrative') return q('[data-fact="narrative"]') || q('[data-fact="bio-none"]');
+    if (key === 'born' || key === 'died') return q('dd[data-fact-v="' + key + '"]') || q('[data-fact="dates"]');
+    if (key === 'buried') return q('dd[data-fact-v="buried"]');
     if (key === 'text:evidence') return q('dd[data-fact-v="evidence"]');
     if (key.indexOf('text:') === 0) return q('[data-fact="' + key.slice(5) + '"]');
     if (key === 'status' || key === 'group') return q('[data-fact="tags"]');
     if (key.indexOf('para:') === 0) return q('[data-para="' + key.slice(5) + '"]');
+    if (ENTRY_KEY.test(key)) return q('li[data-entry="' + cssq(key) + '"]');
     if (key.indexOf('life:') === 0) return q('li[data-pe-line="' + cssq(key.slice(5)) + '"]');
     if (key.indexOf('conn:') === 0) { const [, rel, oid] = key.split(':'); return q('.fam-link[data-link="' + rel + '"][data-id="' + cssq(oid) + '"]'); }
     return null;
@@ -209,6 +229,16 @@ export function mountProfileEdit(o: EditOptions): () => void {
     root.querySelectorAll('.pe-anchor, .pe-waiting').forEach((x) => { x.classList.remove('pe-anchor', 'pe-waiting'); });
     root.querySelectorAll<HTMLElement>('[data-pe-done]').forEach((x) => { delete x.dataset.peDone; delete x.dataset.peLine; });
   }
+  /* the life story as one section, with a dialog of its own kind (profile-story.ts) */
+  const story = storyEditing({
+    id, profile: () => P, take: (p) => { P = p; }, admin, own, first, alive,
+    pencil: () => { attach(anchorOf('narrative'), pen('narrative', 'the life story', 'data-story="edit"')); },
+    show: (title, html) => { open = { key: 'text', item: '__story', remove: false, back: 'pe-pen-narrative', at: 'narrative' }; showDialog(title, html); },
+    arm: (f) => { snapshot = formState(f); },
+    source: () => src(), leave: () => { tryClose(); }, close: (said) => { close(said); },
+    redraw: (said) => { redrawThen('pe-pen-narrative', 'narrative', said); }, stale: () => { stalePage = true; },
+    lock: (btn, words) => { lockDlg(btn, words); }, unlock: () => { unlockDlg(); },
+  });
   function decorate(): void {
     if (!P) return;
     const w = who(), P0 = P;
@@ -216,6 +246,9 @@ export function mountProfileEdit(o: EditOptions): () => void {
       if (!f.editable(P0, w) || f.key === 'names' || !f.has(P0)) continue; /* an empty fact is added from "Add to this page" */
       attach(anchorOf(f.key), pen(f.key, f.label));
     }
+    decorateDates();
+    decoratePicture();
+    story.decorate();
     decorateParagraphs();
     decorateNames();
     decorateFamily();
@@ -223,6 +256,31 @@ export function mountProfileEdit(o: EditOptions): () => void {
     marks();
     lock();
   }
+  const fact = (key: string): FactDef | undefined => FACTS.find((x) => x.key === key);
+  const can = (key: string): boolean => { const f = fact(key); return !!f && !!P && f.editable(P, who()); };
+  /* the line of dates under the name is the one place the dates of birth and death are always reached from: whether or
+     not the record has a row for them, and when the date is only an expected one */
+  const datesKeys = (): string[] => ['born', 'died'].filter((k) => can(k) && (k === 'born' || !isLiving(P as ProfileEdit)));
+  function decorateDates(): void {
+    const keys = datesKeys();
+    if (!keys.length) return;
+    const born = fact('born') as FactDef, died = fact('died') as FactDef;
+    attach(q('[data-fact="dates"]'), keys.length > 1 ? pen('dates', 'the dates of birth and death', 'data-dates="1"') : pen('dates', keys[0] === 'born' ? born.label : died.label, 'data-fact-edit="' + keys[0] + '"'));
+  }
+  /* born or died: asked when both may be changed */
+  function whichDate(): void {
+    open = { key: 'text', item: '__dates', remove: false, back: 'pe-pen-dates', at: 'dates' };
+    showDialog('Which date?', '<ul class="pe-menu">' + datesKeys().map((k) => '<li><button type="button" class="pe-menu-b" data-when="' + k + '">' + esc(cap((fact(k) as FactDef).label)) + '</button></li>').join('') + '</ul><div class="pe-actions"><button type="button" class="btn quiet" id="pe-cancel">Cancel</button></div>');
+    u.el('pe-cancel').addEventListener('click', () => { close(); });
+  }
+  /* the picture beside the name opens "Name, sex and picture": the whole circle is the button, with a mark at its foot */
+  function decoratePicture(): void {
+    const head = q('#ps-head');
+    if (!head || !can('header') || head.querySelector('.pe-av')) return;
+    head.classList.add('pe-anchor');
+    head.insertAdjacentHTML('beforeend', '<span class="pe-abs pe-av-w"><button type="button" class="pe-pen pe-av" id="pe-pen-avatar" data-fact-edit="header" aria-label="Edit name, sex and picture" title="Edit name, sex and picture"><span class="pe-av-mark">' + PEN + '</span></button></span>');
+  }
+
   /* other names: the pencil on "Also written as" (records.ts draws it after the page) */
   function decorateNames(): void {
     if (!P) return;
@@ -250,22 +308,28 @@ export function mountProfileEdit(o: EditOptions): () => void {
       const dd = c.relation === 'partner' ? q('dd[data-fact-v="married:' + cssq(c.person.id) + '"]') : null;
       if (dd && !dd.querySelector('.pe-pen')) attach(dd, pen('m-' + c.person.id, 'the marriage to ' + c.person.name, 'data-conn="' + esc(c.key) + '"'));
     }
+    /* "Parents not yet found" / "Mother not yet found": the card itself adds one; it keeps its size */
+    const rules = P && P.lists && P.lists.connections, ghost = q('.p-rail .fam .chip.ghost:not(.pl-ghost)');
+    if (rules && rules.parent.canAdd && ghost && !ghost.querySelector('.pl-addcover')) attach(ghost, '<button type="button" class="pl-addcover" data-conn-add="parent" aria-label="' + esc('Add a parent: ' + (ghost.textContent || '')) + '" title="Add a parent"><span aria-hidden="true">+ Add</span></button>');
   }
   /* A waiting link: a chip on the relative's card, over its edge, so the card keeps its size. One that would add
      someone has no card yet: a dashed one at the end of the panel, so nothing above it moves. A change sent from the
      other person's page is turned round (their parent is this page's child). */
-  interface LinkWait { id: string; relation: Relation; kind: string; otherId: string; name: string; adds: boolean; words: string }
+  interface LinkWait { id: string; relation: AddRelation; kind: string; otherId: string; name: string; adds: boolean; words: string }
   function linkWaits(): LinkWait[] {
     if (!P) return [];
     const out: LinkWait[] = [], me = st.user ? st.user.personId : null;
     for (const x of P.review || []) {
-      const l = (x.after || x.before) as { relation?: Relation; kind?: string; person?: { id: string; name: string }; newPerson?: { name: string } } | null;
+      const l = (x.after || x.before) as { relation?: AddRelation; kind?: string; person?: { id: string; name: string }; newPerson?: { name: string }; coParent?: { id: string }; sharedParents?: ({ id: string } | null)[] } | null;
       if (!x.link || x.state !== 'waiting' || !l || !l.relation) continue;
-      const here = x.personId === id, other = here ? l.person : x.person, name = other ? other.name : l.newPerson ? l.newPerson.name : '';
+      const here = x.personId === id;
+      /* sent from the other parent's page: here it is a child */
+      const byParent = !here && ((!!l.coParent && l.coParent.id === id) || (l.sharedParents || []).some((s) => !!s && s.id === id));
+      const other = here || byParent ? l.person : x.person, name = other ? other.name : here || byParent ? (l.newPerson ? l.newPerson.name : '') : '';
       if (!name) continue;
-      const relation: Relation = here || l.relation === 'partner' ? l.relation : l.relation === 'parent' ? 'child' : 'parent';
+      const relation: AddRelation = byParent ? 'child' : here || l.relation === 'partner' || l.relation === 'sibling' ? l.relation : l.relation === 'parent' ? 'child' : 'parent';
       const c = P.pending.find((p) => p.id === x.id);
-      out.push({ id: x.id, relation, kind: l.kind || '', otherId: other ? other.id : '', name, adds: !x.before, words: linkWaitWords(c || { needs: x.needs, waitingOn: x.expected }, me) });
+      out.push({ id: x.id, relation, kind: byParent && l.relation === 'sibling' ? '' : l.kind || '', otherId: other ? other.id : '', name, adds: !x.before, words: linkWaitWords(c || { needs: x.needs, waitingOn: x.expected }, me) });
     }
     return out;
   }
@@ -279,12 +343,12 @@ export function mountProfileEdit(o: EditOptions): () => void {
       if (card) by.set(card, (by.get(card) || []).concat(w));
       else if (w.adds) {
         const q0 = st.P[w.otherId];
-        ghosts.push('<button type="button" class="chip ghost pl-ghost" data-waits="' + esc(w.id) + '">' + (q0 ? u.avatar(q0) : '') + '<span class="chip-t"><span class="chip-n">' + (w.otherId ? esc(w.name) : '<i>' + esc(w.name) + '</i>') + '</span><span class="chip-y">' + esc(cap(w.kind ? kindWord(w.relation, w.kind) : w.relation)) + (w.otherId ? '' : ' · <i>not in the tree yet</i>') + '</span><span class="pl-chip">' + esc(w.words) + '</span></span></button>');
+        ghosts.push('<button type="button" class="chip ghost pl-ghost" data-waits="' + esc(w.id) + '">' + (q0 ? u.avatar(q0) : '') + '<span class="chip-t"><span class="chip-n">' + (w.otherId ? esc(w.name) : '<i>' + esc(w.name) + '</i>') + '</span><span class="chip-y">' + esc(cap(w.relation === 'sibling' ? (w.kind === 'half' ? 'half-brother or half-sister' : 'brother or sister') : w.kind ? kindWord(w.relation, w.kind) : w.relation)) + (w.otherId ? '' : ' · <i>not in the tree yet</i>') + '</span><span class="pl-chip">' + esc(w.words) + '</span></span></button>');
       }
     }
     by.forEach((list, card) => {
       card.classList.add('pe-waiting');
-      attach(card, '<button type="button" class="pe-wait-b pl-wait" data-waits="' + esc(list.map((w) => w.id).join(' ')) + '">' + esc(list[0].words) + '<span class="sr">: the link to ' + esc(list[0].name) + '</span></button>');
+      attach(card, '<button type="button" class="pe-wait-b pl-wait" data-waits="' + esc(list.map((w) => w.id).join(' ')) + '" title="' + esc(list[0].words) + '">' + WAIT + '<span class="sr">' + esc(list[0].words) + ': the link to ' + esc(list[0].name) + '</span></button>');
     });
     /* written only when it differs: the panel is watched for changes */
     const want = ghosts.length ? '<p class="fam-label">Waiting to be added</p>' + ghosts.join('') : '';
@@ -305,21 +369,27 @@ export function mountProfileEdit(o: EditOptions): () => void {
   }
 
   /* the lines of "A life over time": a pencil on each that may be changed (it arrives after the page) */
+  const LIFE_ENTRIES = 'li[data-lk], li[data-lid], li[data-vital]';
   const byKey = (): Map<string, LifeItem[]> => { const m = new Map<string, LifeItem[]>(); (P ? P.life : []).forEach((l) => { const k = itemKey(l); m.set(k, (m.get(k) || []).concat(l)); }); return m; };
   function decorateLife(): void {
     const life = u.$('p-life');
     if (!P || !life) return;
     const keys = byKey(), seen = new Set<string>();
     life.querySelectorAll<HTMLElement>('li[data-pe-line]').forEach((li) => { seen.add(li.dataset.peLine || ''); });
-    life.querySelectorAll<HTMLElement>('li[data-lk]').forEach((li) => {
+    life.querySelectorAll<HTMLElement>(LIFE_ENTRIES).forEach((li) => {
       if (li.dataset.peDone) return;
       li.dataset.peDone = '1';
-      const l = (keys.get(li.dataset.lk || '') || []).filter((x) => !seen.has(x.id))[0];
+      /* "Born", "Died" and "Buried" are the record's own facts, dated or not: the same dialog as in the header */
+      const vital = li.dataset.vital || '';
+      if (vital && can(vital)) { attach(li, pen('life-' + vital, (fact(vital) as FactDef).label, 'data-fact-edit="' + vital + '"')); return; }
+      const free = (list: LifeItem[] | undefined): LifeItem | undefined => (list || []).filter((x) => !seen.has(x.id))[0];
+      const l = free(P!.life.filter((x) => x.id === li.dataset.lid)) || free(keys.get(li.dataset.lk || '')) || free(keys.get(li.dataset.lh || ''));
       if (!l) return;
       seen.add(l.id);
       li.dataset.peLine = l.id;
-      if (l.editable) attach(li, pen('life-' + l.id, l.type === 'home' ? 'the home in ' + l.place : '“' + (l.title || l.text) + '”', 'data-line="' + esc(l.id) + '"'));
+      if (l.editable) attach(li, pen('life-' + l.id, l.type === 'home' ? (l.place ? 'the home in ' + l.place : 'this home') : '“' + (l.title || l.text) + '”', 'data-line="' + esc(l.id) + '"'));
     });
+    lifeEd.decorate();
     marks();
     lock();
   }
@@ -342,7 +412,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const rv = reviewable();
     rv.forEach((x) => { put(x.id, anchorOf(keyAt(x.key || ''))); });
     for (const c of P.pending) { if (rv.some((x) => x.id === c.id)) continue; put(c.id, anchorOf(chipAt(c.op, sectionOf(c.op, P.life)))); }
-    by.forEach((ids, el) => { el.classList.add('pe-anchor', 'pe-waiting'); el.insertAdjacentHTML('beforeend', '<button type="button" class="pe-wait-b" data-waits="' + esc(ids.join(' ')) + '">Waiting<span class="sr">: ' + ids.length + ' suggested ' + (ids.length === 1 ? 'change' : 'changes') + '</span></button>'); });
+    by.forEach((ids, el) => { el.classList.add('pe-anchor', 'pe-waiting'); el.insertAdjacentHTML('beforeend', '<button type="button" class="pe-wait-b" data-waits="' + esc(ids.join(' ')) + '" title="Waiting">' + WAIT + '<span class="sr">Waiting: ' + ids.length + ' suggested ' + (ids.length === 1 ? 'change' : 'changes') + '</span></button>'); });
     famWaits();
     const ids = rv.map((x) => x.id).concat(P.pending.filter((c) => !rv.some((x) => x.id === c.id)).map((c) => c.id)), n = rv.length ? 0 : ids.length, b = u.$('pe-waits');
     if (b) { b.hidden = !n; b.textContent = n === 1 ? '1 waiting' : n + ' waiting'; b.dataset.waits = ids.join(' '); }
@@ -350,7 +420,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
   /** The server's key of a fact (`field:born`, `life:<id>`, `connection:parent:<id>`…) → where it is on this page. */
   function keyAt(k: string): string {
     const [kind, rest] = [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)];
-    if (kind === 'field') return rest === 'name' || rest === 'birthSurname' || rest === 'sex' ? 'header' : rest === 'living' ? 'died' : rest === 'group' ? 'status' : TEXT_FIELDS.indexOf(rest as TextField) >= 0 ? 'text:' + rest : rest;
+    if (kind === 'field') return rest === 'name' || (NAME_PARTS as readonly string[]).includes(rest) || rest === 'birthSurname' || rest === 'sex' ? 'header' : rest === 'living' ? 'died' : rest === 'group' ? 'status' : TEXT_FIELDS.indexOf(rest as TextField) >= 0 ? 'text:' + rest : rest;
     if (k === 'portrait') return 'header';
     if (kind === 'name') return 'names';
     if (kind === 'life') return rest === 'new' ? 'new' : 'life:' + rest;
@@ -360,6 +430,9 @@ export function mountProfileEdit(o: EditOptions): () => void {
   }
   /** The fact a waiting change is about (a change of several fields: the first). */
   function chipAt(op: ProfileOp, k: SectionKey): string {
+    /* the life story is one section, also for a change sent as a paragraph or a summary */
+    if (story.served() && (op.op.indexOf('paragraph-') === 0 || (op.op === 'fields' && ('narrative' in op.fields || 'summary' in op.fields)))) return 'narrative';
+    const entry = lifeChipKey(op); if (entry) return entry;
     if (op.op === 'paragraph-add' || op.op === 'connection-add' || op.op === 'life-add' || op.op === 'name-add') return 'new';
     if (op.op === 'paragraph-edit' || op.op === 'paragraph-remove') return 'para:' + op.index;
     if (op.op === 'connection-edit' || op.op === 'connection-remove') return 'conn:' + op.relation + ':' + op.otherId;
@@ -391,27 +464,72 @@ export function mountProfileEdit(o: EditOptions): () => void {
   }
   const connOf = (key: string | null): ConnectionFact | null => conns().find((c) => c.key === key) || null;
   /* someone being added: the relation, who (chosen in the dialog), and what the member confirmed */
-  let adding: { relation: Relation; choice: PersonChoice; allowDuplicate?: true; allowUnusual?: true } | null = null;
+  let adding: { relation: AddRelation; choice: PersonChoice; kind?: string; allowDuplicate?: true; allowUnusual?: true } | null = null;
+  /* a change of a link's kind or dates whose unusual dates the person has confirmed */
+  let unusualOk = false, coPick: Picker | null = null;
   const choiceName = (c: PersonChoice): string => ('newPerson' in c ? c.newPerson.name : st.P[c.personId] ? st.P[c.personId].name : 'them');
   /* who is being added, in a line (written again when the namesake step changes who) */
-  const addingLead = (): string => (!adding ? '' : 'Adding ' + ('newPerson' in adding.choice ? '<i>' + esc(adding.choice.newPerson.name) + '</i> (not in the tree yet)' : '<b>' + esc(choiceName(adding.choice)) + '</b>') + ' as ' + (adding.relation === 'partner' ? 'the partner' : 'a ' + adding.relation) + ' of ' + esc(first()) + '.');
+  const addingLead = (): string => (!adding ? '' : 'Adding ' + ('newPerson' in adding.choice ? '<i>' + esc(adding.choice.newPerson.name) + '</i> (not in the tree yet)' : '<b>' + esc(choiceName(adding.choice)) + '</b>') + ' as ' + (adding.relation === 'partner' ? 'the partner' : adding.relation === 'sibling' ? 'a brother or sister' : 'a ' + adding.relation) + ' of ' + esc(first()) + '.');
   /* any administrator, their own page included: no reason is asked for, and a link shows at once */
   const boss = (): boolean => !!st.user && st.user.isAdmin;
   function connForm(): string {
     if (!P || !open) return '';
-    const c = connOf(open.item), rel: Relation = c ? c.relation : adding ? adding.relation : 'parent';
+    const c = connOf(open.item), rel: AddRelation = c ? c.relation : adding ? adding.relation : 'parent';
     if (open.remove && c && c.person) {
       return formOpen('<p class="pe-q">Remove the link between <b>' + esc(first()) + '</b> and <b>' + esc(c.person.name) + '</b> (' + esc(c.role) + ')? Both stay in the tree; only this link goes.' + (admin() ? '' : ' An administrator checks every removal.') + '</p>' + whyField() + actions('Remove the link', true));
     }
     const lead = c && c.person ? '<p class="pe-q">The link to <b>' + esc(c.person.name) + '</b>, ' + esc(c.role) + '.</p>'
       : adding ? '<p class="pe-q" id="pl-lead">' + addingLead() + '</p>' : '';
-    const kind = c ? c.kind : rel === 'partner' ? 'marriage' : 'birth';
-    const st0 = c && c.start ? c.start : { d: null, p: null }, en0 = c && c.end ? c.end : { d: null, reason: null };
-    return formOpen(lead + field({ id: 'pe-ck', label: rel === 'partner' ? 'They were' : 'What kind of ' + (rel === 'parent' ? 'parent' : 'child'), options: kindsOf(rel), value: kind }) +
-      (rel === 'partner' ? dateField('pe-cs', 'When they married or got together', false, st0.d || '', { sure: true }) + placeField('pe-cp', 'Where', { value: st0.p || '' }) +
-        dateField('pe-ce', 'When it ended', false, en0.d || '', { sure: true }) + field({ id: 'pe-cr', label: 'How it ended', options: END_REASONS, value: en0.reason || '' }) : '') +
-      src() + actions(c ? 'Save' : 'Add the link'));
+    const end = (body: string): string => formOpen(lead + body + src() + actions(c ? 'Save' : 'Add the link'));
+    if (!c && adding && adding.relation === 'sibling') return end(siblingQuestions());
+    const kind = c ? c.kind : (adding && adding.kind) || (rel === 'partner' ? 'marriage' : 'birth');
+    const kinds = field({ id: 'pe-ck', label: rel === 'partner' ? 'They were' : 'What kind of ' + (rel === 'parent' ? 'parent' : 'child'), options: kindsOf(rel as Relation), value: kind });
+    if (rel === 'partner') return end(kinds + partnerQuestions(c));
+    return end(kinds + (!c && rel === 'child' ? coParentQuestion() : ''));
   }
+  /* one choice among a few, each a line that is easy to tap */
+  const pick = (name: string, value: string, words: string, small: string, on: boolean): string => '<label class="srcf-opt"><input type="radio" name="' + name + '" value="' + esc(value) + '"' + (on ? ' checked' : '') + '><span><b>' + esc(words) + '</b>' + (small ? '<small>' + esc(small) + '</small>' : '') + '</span></label>';
+  const picked = (name: string): string => { const r = document.querySelector<HTMLInputElement>('#pe-form input[name="' + name + '"]:checked'); return r ? r.value : ''; };
+  const choices = (id: string, legend: string, inner: string, hidden?: boolean): string => '<fieldset class="group pl-choices" tabindex="-1" id="' + id + '"' + (hidden ? ' hidden' : '') + '><legend>' + esc(legend) + '</legend><div class="srcf-opts">' + inner + '</div><p class="field-err" id="' + id + '-err" hidden></p></fieldset>';
+  const otherId = (): string => (adding && 'personId' in adding.choice ? adding.choice.personId : '');
+  /* this person's partners, those of now first */
+  function partnerChoices(): { id: string; name: string; label: string }[] {
+    const ids = conns().filter((c) => c.relation === 'partner' && c.person && c.person.id !== otherId()).map((c) => c.person!.id);
+    return partnerLines(id, ids, st.P[id] && st.P[id].unions, (x) => st.P[x]).map((l) => {
+      const c = conns().find((x) => x.relation === 'partner' && x.person && x.person.id === l.id)!;
+      return { id: l.id, name: c.person!.name, label: l.label || cap(c.role) };
+    });
+  }
+  /* "Who is the other parent?": sent as `coParentId`, so that the child is linked to both in one change */
+  function coParentQuestion(): string {
+    const list = partnerChoices();
+    return choices('pe-co', 'Who is the other parent?', list.map((x) => pick('pe-co', x.id, x.name, x.label, false)).join('') +
+      pick('pe-co', '__else', 'Someone else', 'Find them in the tree', false) + pick('pe-co', '__none', 'Not known', 'Only ' + first() + ' is recorded for now', !list.length), adding!.kind === 'step') +
+      '<div class="field" id="pe-co-else" hidden></div>';
+  }
+  /* the birth parents on record: whom a brother or sister may share */
+  function birthParents(): string[] {
+    const other = conns().filter((c) => c.relation === 'parent' && c.person && c.kind !== 'birth').map((c) => c.person!.id);
+    return ((st.P[id] && st.P[id].parents) || []).filter((x) => !!st.P[x] && other.indexOf(x) < 0);
+  }
+  function siblingQuestions(): string {
+    const parents = birthParents(), names = parents.map((x) => st.P[x].name).join(' and ');
+    return choices('pe-sib', 'Which parents do they share?', pick('pe-sib', 'full', 'Full brother or sister', parents.length > 1 ? 'A child of ' + names : 'Shares ' + names, true) + pick('pe-sib', 'half', 'Half-brother or half-sister', 'Shares one parent', false)) +
+      choices('pe-half', 'The parent they share', parents.map((x) => pick('pe-half', x, st.P[x].name, '', parents.length === 1)).join(''), true) +
+      '<p class="note">For a step or adoptive brother or sister, add them on that parent’s page, as their child.</p>';
+  }
+  /* when and where it began, and whether and how it ended */
+  function partnerQuestions(c: ConnectionFact | null): string {
+    const st0 = c && c.start ? c.start : { d: null, p: null }, en0 = endOf(c), ended = !!(en0.d || en0.reason || en0.p);
+    const union = c && c.person ? ((st.P[id] && st.P[id].unions) || []).find((x) => x.id === c.person!.id) : undefined;
+    const byDeath = !ended && union && union.end && union.end.by === 'death' ? (union.end.who && st.P[union.end.who] ? st.P[union.end.who].name : '') : '';
+    return dateField('pe-cs', 'When they married or got together', false, st0.d || '', { sure: true }) + placeField('pe-cp', 'Where', { value: st0.p || '' }) +
+      '<fieldset class="group pe-sex"><legend>Did it end?</legend>' + (byDeath ? '<p class="hint">' + esc(byDeath) + ' has died, so it already shows as ended by that death. Answer No unless it ended before.</p>' : '') +
+      '<div class="pe-radios"><label class="pe-radio"><input type="radio" name="pe-ended" value="no"' + (ended ? '' : ' checked') + '> No</label><label class="pe-radio"><input type="radio" name="pe-ended" value="yes"' + (ended ? ' checked' : '') + '> Yes</label></div></fieldset>' +
+      '<div class="pl-end" id="pe-end"' + (ended ? '' : ' hidden') + '>' + field({ id: 'pe-cr', label: 'How it ended', options: ([['', 'Choose how']] as readonly (readonly [string, string])[]).concat(END_REASONS), value: en0.reason || '' }) +
+      dateField('pe-ce', 'When it ended', false, en0.d || '', { sure: true }) + placeField('pe-ep', 'Where it ended', { value: en0.p || '' }) + '</div>';
+  }
+  const endOf = (c: ConnectionFact | null): { d: string | null; reason: string | null; p: string | null } => ({ d: (c && c.end && c.end.d) || null, reason: (c && c.end && c.end.reason) || null, p: (c && c.end && c.end.p) || null });
 
   function form(k: SectionKey): string {
     if (!P || !open) return '';
@@ -426,15 +544,33 @@ export function mountProfileEdit(o: EditOptions): () => void {
     }
     if (k === 'header') {
       const pics = h.pictures.filter((x) => x.canBePortrait);
+      /* the small square is served only for a picture that is a portrait: the others show the whole picture */
+      const shown = (x: (typeof pics)[number]): string => (!x.chosen && String((factOf(P!, 'picture:' + x.mediaId)?.value as { url?: string } | null | undefined)?.url || '')) || x.url || pictureUrl(x.photo);
       const whose = own() ? 'your' : 'their', choose = !own() && !admin() ? '<p class="note">Only ' + esc(first()) + ' or an administrator chooses the profile picture.</p>' : pics.length
         ? '<fieldset class="group pe-pics"><legend>Profile picture</legend><p class="hint" id="pe-pic-hint">Choose one of ' + whose + ' pictures. The square cut from it shows beside ' + whose + ' name.</p><div class="pe-pic-row">' +
-          pics.map((x, i) => '<label class="pe-pic"><input type="radio" name="pe-pic" value="' + esc(x.mediaId) + '"' + (x.chosen ? ' checked' : '') + ' aria-describedby="pe-pic-hint"><img src="' + esc(x.url || pictureUrl(x.photo)) + '" alt=""><span>' + esc(x.caption || 'Picture ' + (i + 1)) + '</span></label>').join('') + '</div></fieldset>'
+          pics.map((x, i) => '<label class="pe-pic"><input type="radio" name="pe-pic" value="' + esc(x.mediaId) + '"' + (x.chosen ? ' checked' : '') + ' aria-describedby="pe-pic-hint"><img src="' + esc(shown(x)) + '" alt=""><span>' + esc(x.caption || 'Picture ' + (i + 1)) + '</span></label>').join('') + '</div></fieldset>'
         : own() ? '<p class="note">To choose a profile picture, first add a picture of yourself on <a href="#my-story-pictures">My story</a>.</p>'
         : '<p class="note">There is no picture of ' + esc(first()) + ' to choose yet. Pictures are added and tagged in <a href="#photos">Photos</a>.</p>';
-      return formOpen(field({ id: 'pe-name', label: 'Name on ' + yourPage(), value: h.name.value, required: true, hint: own() ? 'As the family knows you, for example “Kit Alder”.' : 'As the family knows them, for example “Kit Alder”.', attrs: ' maxlength="200" autocomplete="' + (own() ? 'name' : 'off') + '"' }) +
-        field({ id: 'pe-bs', label: 'Surname at birth', optional: true, value: h.birthSurname.value || '', hint: 'If it was different, for example before marriage.', attrs: ' maxlength="200" autocomplete="off"' }) +
+      const parts = nameShown(), auto = (v: string): string => ' autocomplete="' + (own() ? v : 'off') + '"';
+      /* one the server worked out is only shown, as the placeholder: the box stays empty unless the person types */
+      const worked = (!h.birthSurname.value && h.birthSurname.derived) || '';
+      const bsBox = field({ id: 'pe-bs', label: parts ? 'Last name at birth' : 'Surname at birth', optional: true, value: h.birthSurname.value || '',
+        hint: worked ? 'Worked out from a parent’s name: ' + esc(worked) + '. Type it here to record it, or leave it.' : 'If it was different, for example before marriage.',
+        attrs: (worked ? ' placeholder="' + esc(worked) + '"' : '') + ' maxlength="200" autocomplete="off"' });
+      /* ADD-A-PICTURE SLOT: adding a new picture from this dialog goes into `#pe-addpic`, under the chooser
+         (profile-life-edit.ts fills it, `headerPicture`) */
+      const picture = '<div class="pe-picture">' + choose + '<div id="pe-addpic" data-slot="add-picture"></div></div>';
+      const pictureFirst = ((own() || admin()) && pics.length > 0) || open.back === 'pe-pen-avatar';
+      /* the name in parts; one box for the whole name where the server knows no parts */
+      return formOpen((pictureFirst ? picture : '') + (parts
+        ? field({ id: 'pe-given', label: 'First and middle names', value: parts.given, attrs: ' maxlength="120"' + auto('given-name') }) +
+          field({ id: 'pe-surname', label: 'Last name', value: parts.surname, attrs: ' maxlength="100"' + auto('family-name') }) + bsBox +
+          '<div class="pe-years">' + field({ id: 'pe-suffix', label: 'Suffix', optional: true, hint: 'Jr., III', value: parts.suffix, attrs: ' maxlength="40" autocomplete="off"' }) +
+          field({ id: 'pe-nick', label: 'Known as', optional: true, hint: 'A nickname', value: parts.nickname, attrs: ' maxlength="80" autocomplete="off"' }) + '</div>' +
+          '<p class="pe-count" id="pe-shows" aria-live="polite">Shows as: ' + esc(h.name.value) + '</p>'
+        : field({ id: 'pe-name', label: 'Name on ' + yourPage(), value: h.name.value, required: true, hint: own() ? 'As the family knows you, for example “Kit Alder”.' : 'As the family knows them, for example “Kit Alder”.', attrs: ' maxlength="200" autocomplete="' + (own() ? 'name' : 'off') + '"' }) + bsBox) +
         '<fieldset class="group pe-sex"><legend>Sex</legend><div class="pe-radios">' + ([['F', 'Female'], ['M', 'Male'], ['U', 'Not recorded']] as const).map((x) => '<label class="pe-radio"><input type="radio" name="pe-sex" value="' + x[0] + '"' + (h.sex.value === x[0] ? ' checked' : '') + '> ' + x[1] + '</label>').join('') + '</div></fieldset>' +
-        choose + src() + actions('Save'));
+        (pictureFirst ? '' : picture) + src() + actions('Save'));
     }
     if (k === 'names') {
       /* the names there are, each with "Take away" where it may be, then a new one */
@@ -470,9 +606,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
       return formOpen(field({ id: 'pe-pv', label: pw ? 'Paragraph ' + (pw.index + 1) : 'A new paragraph', textarea: true, rows: 6, value: pw ? pw.text.replace(/<[^>]*>/g, '') : '', hint: 'Plain text, as it should read in the life story.', attrs: ' maxlength="' + TEXT_MAX + '"' }) + src() + actions(pw ? 'Save' : 'Add the paragraph'));
     }
     if (k === 'status') {
-      const opts: (readonly [string, string])[] = [['', 'No branch'] as const, ...(st.meta.branches || []).map((x): readonly [string, string] => [String(x.id), String(x.label)])];
-      return formOpen((may(P0, 'field:status', false) ? field({ id: 'pe-status', label: 'How sure the record is', options: GRADES, value: P0.status ? P0.status.value : 'unknown', hint: 'Your judgement as an administrator: it shows as the mark beside the name.' }) : '') +
-        (may(P0, 'field:group', false) ? field({ id: 'pe-group', label: 'Branch', options: opts, value: P0.group && P0.group.value ? P0.group.value : '' }) : '') + actions('Save'));
+      return formOpen(field({ id: 'pe-status', label: 'How sure the record is', options: GRADES, value: P0.status ? P0.status.value : 'unknown', hint: 'Your judgement as an administrator: it shows as the mark beside the name.' }) + actions('Save'));
     }
     if (k === 'about') {
       const t = P.about.value || '';
@@ -480,8 +614,9 @@ export function mountProfileEdit(o: EditOptions): () => void {
         '<p class="pe-count" id="pe-about-n">' + esc(countWords(t.length, ABOUT_MAX)) + '</p>' + actions('Save'));
     }
     if (k === 'born') {
-      const b = P.born.value || {};
-      return formOpen(dateField('pe-bd', 'Date of birth', false, dateIn(b.d || ''), { sure: true, hint: 'The year is enough. Add the month and the day if you like.' }) +
+      const b = P.born.value || {}, x = expecting();
+      return formOpen(dateField('pe-bd', 'Date of birth', false, dateIn(x.date), { sure: true, hint: 'The year is enough. Add the month and the day if you like.' }) +
+        (x.offer ? '<label class="pe-radio pe-expect"><input type="checkbox" id="pe-bx"' + (x.on ? ' checked' : '') + '> Not born yet: this is when the baby is expected</label>' : '') +
         placeField('pe-bp', 'Place of birth', { value: b.p || '', cc: b.cc, rg: b.rg, hint: 'The country, the state or region, then the town or city. Please do not enter a street address.' }) +
         src() + actions('Save'));
     }
@@ -510,6 +645,20 @@ export function mountProfileEdit(o: EditOptions): () => void {
       field({ id: 'pe-text', label: 'A sentence about it', optional: true, textarea: true, rows: 2, value: l ? l.text : '', attrs: ' maxlength="600"' }) +
       src() + actions(l ? 'Save' : 'Add the work'));
   }
+  /* the parts of the name as the page has them, or null where the answer carries none */
+  function nameShown(): NameParts | null {
+    const h = P && P.header;
+    if (!h || !h.given || !h.surname || !h.suffix || !h.nickname) return null;
+    return { given: h.given.value || '', surname: h.surname.value || '', suffix: h.suffix.value || '', nickname: h.nickname.value || '' };
+  }
+  const nameTyped = (): NameParts => ({ given: val('pe-given'), surname: val('pe-surname'), suffix: val('pe-suffix'), nickname: val('pe-nick') });
+  /* a baby not born yet: the record writes "Expected Jan 2027" (on the born field, else in the years under the name).
+     The date control shows the date itself, and a box says that it is only expected. */
+  function expecting(): { offer: boolean; on: boolean; date: string } {
+    const now = (P && P.born.value && P.born.value.d) || '';
+    const said = now ? expectedRest(now) : expectedRest((st.P[id] && st.P[id].years) || '');
+    return { offer: !!P && isLiving(P) && (!now || said !== null), on: said !== null, date: said === null ? now : said };
+  }
   function yearOfText(s: string): number | null { const m = /\b(\d{4})\b/.exec(s || ''); return m ? Number(m[1]) : null; }
 
   function wireForm(k: SectionKey): void {
@@ -519,9 +668,11 @@ export function mountProfileEdit(o: EditOptions): () => void {
     if (u.$('pe-cs-box')) dateWire('pe-cs');
     if (u.$('pe-ce-box')) dateWire('pe-ce');
     if (u.$('pe-cp-box')) places = placeWire('pe-cp');
+    endPlace = u.$('pe-ep-box') ? placeWire('pe-ep') : null;
     srcCtl = u.$('pe-src-box') ? sourceWire('pe-src') : null;
-    if (u.$('pe-bd-box')) { dateWire('pe-bd'); if (P && isLiving(P) && parseDate(dateIn((P.born.value || {}).d || '')).sure === 'exact') dateSureLock('pe-bd', true); }
+    if (u.$('pe-bd-box')) { dateWire('pe-bd'); if (P && isLiving(P) && parseDate(dateIn(expecting().date)).sure === 'exact') dateSureLock('pe-bd', true); }
     if (u.$('pe-date-box')) dateWire('pe-date');
+    if (k === 'events') wireMove();
     const about = u.$('pe-about', HTMLTextAreaElement);
     if (about) {
       const n = u.el('pe-about-n');
@@ -530,18 +681,66 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const nk = u.$('pe-nk', HTMLSelectElement);
     if (nk) { const yr = u.el('pe-ny').closest<HTMLElement>('.field'); const fit = (): void => { if (yr) yr.hidden = nk.value !== 'married'; }; nk.addEventListener('change', fit); fit(); }
     if (k === 'conn') wireLink(f);
+    if (k === 'header' && !open?.remove) lifeEd.headerPicture(f);
+    const shows = u.$('pe-shows'), parts = nameShown();
+    if (shows && P && parts) {
+      const shown = { name: P.header.name.value, birthSurname: P.header.birthSurname.value ?? P.header.birthSurname.derived ?? null, ...parts };
+      f.addEventListener('input', () => { const words = 'Shows as: ' + showsAs(shown, nameTyped()); if (shows.textContent !== words) shows.textContent = words; });
+    }
     u.el('pe-cancel').addEventListener('click', () => { tryClose(); });
     f.addEventListener('submit', (e) => { e.preventDefault(); save(k, f); });
     snapshot = formState(f);
+  }
+  /* "A move" asks where they moved to. An event keeps one place, so where from is said in "What happened". */
+  function wireMove(): void {
+    const kind = u.$('pe-kind', HTMLSelectElement), l = lineOf(open ? open.item : null);
+    const legend = u.$('pe-place-box')?.querySelector('legend')?.firstChild, hint = u.$('pe-title-hint');
+    if (!legend || !hint) return;
+    const where = legend.nodeValue, what = hint.textContent;
+    const fit = (): void => {
+      const move = (kind ? kind.value : l ? l.kind : '') === 'migration';
+      legend.nodeValue = move ? 'Where to ' : where;
+      hint.textContent = move ? 'Say where from and where to, for example “Moved from Ashby to Millbrook”.' : what;
+    };
+    if (kind) kind.addEventListener('change', fit);
+    fit();
   }
   /* a link's dialog says in its own words what saving does; "Remove this link" says that only the link goes */
   function wireLink(f: HTMLFormElement): void {
     if (!P || !open) return;
     const c = connOf(open.item), box = u.el('pe-dlg-b'), rel = c ? c.relation : adding ? adding.relation : 'parent';
     const other = c && c.person ? A.firstName(c.person) : adding ? A.firstName({ name: choiceName(adding.choice) }) : '';
-    const rule = P.lists && P.lists.connections ? P.lists.connections[rel] : null;
+    const rule = P.lists && P.lists.connections ? P.lists.connections[rel === 'sibling' ? 'child' : rel] : null;
     const what = box.querySelector('.pe-what');
-    if (what) what.textContent = linkWhat({ admin: boss(), own: own(), remove: open.remove, add: c || !adding ? null : 'newPerson' in adding.choice ? 'new' : 'person', onChange: c ? c.onChange : rule ? rule.onChange : 'admin', alsoAdmin: c ? !!c.alsoAdmin : false, first: first(), other });
+    const newOne = !c && !!adding && 'newPerson' in adding.choice;
+    /* who is asked: a brother or sister is the shared parents' to say; a child of two, both parents' */
+    const say = (): void => {
+      if (!what || !open) return;
+      const co = picked('pe-co'), coName = co === '__else' ? (coPick && coPick.get() ? A.firstName(coPick.get()!) : '') : co && co !== '__none' && st.P[co] ? A.firstName(st.P[co]) : '';
+      const coShown = !u.$('pe-co')?.hidden && coName;
+      what.textContent = !boss() && !open.remove && rel === 'sibling' && !newOne ? 'The parents they share, and ' + other + ', or whoever answers for them, are asked to agree. An administrator answers if nobody can.'
+        : !boss() && !open.remove && coShown ? (newOne ? 'An administrator checks someone new before they show. ' + coName + ' is asked to agree too.' : (own() ? coName + ' and ' + other : first() + ', ' + coName + ' and ' + other) + ', or whoever answers for them, are asked to agree. An administrator answers if nobody can.')
+          : linkWhat({ admin: boss(), own: own(), remove: open.remove, add: c || !adding ? null : newOne ? 'new' : 'person', onChange: c ? c.onChange : rule ? rule.onChange : 'admin', alsoAdmin: c ? !!c.alsoAdmin : false, first: first(), other });
+    };
+    coPick = null;
+    const elseBox = u.$('pe-co-else');
+    if (elseBox) coPick = personPicker(elseBox, { id: 'pe-co-who', label: 'The other parent', placeholder: 'Type a name', exclude: [id, otherId()].filter(Boolean), onChange: () => { say(); } });
+    /* the parts that belong to an answer are shown with it */
+    const fit = (): void => {
+      if (elseBox) elseBox.hidden = picked('pe-co') !== '__else' || !!u.$('pe-co')?.hidden;
+      const co = u.$('pe-co'); if (co) co.hidden = val('pe-ck') === 'step';
+      const half = u.$('pe-half'); if (half) half.hidden = picked('pe-sib') !== 'half';
+      const en = u.$('pe-end'); if (en) en.hidden = picked('pe-ended') !== 'yes';
+      say();
+    };
+    f.addEventListener('change', (e) => {
+      /* what was said to be missing is no longer, once it is chosen */
+      const t = e.target, key = t instanceof HTMLInputElement && t.type === 'radio' ? t.name : t instanceof HTMLSelectElement ? t.id : '';
+      const said = key ? u.$(key + '-err') : null;
+      if (said) { said.hidden = true; u.$(key)?.removeAttribute('aria-invalid'); }
+      fit();
+    });
+    if (!open.remove) fit(); else say();
     if (open.remove) {
       u.el('pe-dlg-t').textContent = 'Remove this link?';
       const label = f.querySelector('label[for="pe-why"]');
@@ -566,6 +765,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
   function onClick(e: Event): void {
     const b = u.hit<HTMLButtonElement>(e, 'button');
     if (!b || b.disabled) return;
+    if (lifeEd.click(b)) return;
     if (b.dataset.withdraw) { withdraw(b); return; }
     if (b.dataset.why) { const w = u.$('pe-why', HTMLInputElement); if (w) { w.value = b.dataset.why; w.focus(); } return; }
     if (b.dataset.rvwhy) {
@@ -575,7 +775,10 @@ export function mountProfileEdit(o: EditOptions): () => void {
       return;
     }
     if (b.dataset.rv || (b.dataset.ccExist && open && open.item === '__review')) { reviewClick(b); return; }
+    if (b.dataset.story || b.dataset.menu === 'story') { story.click(b); return; }
     if (b.dataset.menu) { fromMenu(b.dataset.menu); return; }
+    if (b.dataset.dates) { if (!open) whichDate(); return; }
+    if (b.dataset.when) { begin({ key: b.dataset.when as SectionKey, item: null, remove: false, back: 'pe-pen-dates', at: b.dataset.when }); return; }
     if (b.hasAttribute('data-pe-remove') && open) { begin({ ...open, remove: true }); return; }
     if (b.closest('.pe-actions')) return; /* Save and Cancel have their own */
     if (b.dataset.waits && !open) { waitingDialog(b.dataset.waits.split(' ')); return; }
@@ -594,6 +797,10 @@ export function mountProfileEdit(o: EditOptions): () => void {
   }
   /* ---------- the dialog: one, shared; every edit happens in it, so the page never moves ---------- */
   let D: HTMLDialogElement | null = null, pushed = false, backTo: HTMLElement | null = null;
+  /* while something is being sent (hold.ts): nothing in the dialog can be changed, and it cannot be left */
+  let release: (() => void) | null = null;
+  function lockDlg(btn: HTMLElement, words: string): void { unlockDlg(); release = hold(dlg(), btn, words); say(words); }
+  function unlockDlg(): void { const r = release; release = null; if (r) r(); }
   function dlg(): HTMLDialogElement {
     if (D && D.isConnected) return D;
     const old = u.$('pe-dlg'); if (old) old.remove();
@@ -604,7 +811,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     d.addEventListener('cancel', (e) => { e.preventDefault(); tryClose(); });
     d.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); tryClose(); } });
     /* the browser closed it by itself (a second Escape): the page follows */
-    d.addEventListener('close', () => { if (open && d === D && !d.open) close(); });
+    d.addEventListener('close', () => { if (open && !release && d === D && !d.open) close(); });
     d.addEventListener('click', onClick);
     /* a press that begins and ends on the dark around it leaves, as Cancel does */
     let out = false;
@@ -617,11 +824,15 @@ export function mountProfileEdit(o: EditOptions): () => void {
     /* still on this dialog's own step (the event was another dialog's Back, just before this one opened): nothing to do */
     const at: unknown = history.state;
     if (at && typeof at === 'object' && 'peDlg' in at) return;
-    if (pushed && D && D.open) { pushed = false; tryClose(true); }
+    if (!pushed || !D || !D.open) return;
+    /* Back while something is being sent: the step is put back and the dialog stays */
+    if (release) { nav.set('edit-' + id, { push: true, state: STEP }); return; }
+    pushed = false; tryClose(true);
   }
   /** Closes the dialog, asking first when something typed in it would be lost (`viaBack`: its step is gone already). */
   let asking = false;
   function tryClose(viaBack?: boolean): void {
+    if (release) return;
     if (!asking && !dirty()) { close(undefined, viaBack); return; }
     if (viaBack) { nav.set('edit-' + id, { push: true, state: STEP }); pushed = true; }
     if (asking) return;
@@ -634,6 +845,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     });
   }
   function showDialog(title: string, html: string): void {
+    unlockDlg();
     const d = dlg();
     u.el('pe-dlg-t').textContent = title;
     const body = u.el('pe-dlg-b'); body.innerHTML = html; body.scrollTop = 0;
@@ -656,6 +868,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     else d.style.height = d.style.maxHeight = d.style.top = '';
   }
   function hideDialog(viaBack?: boolean): void {
+    unlockDlg();
     const d = D;
     if (d && d.open) { if (typeof d.close === 'function') d.close(); else d.removeAttribute('open'); }
     document.documentElement.classList.remove('pd-lock');
@@ -698,7 +911,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
   }
   function titleOf(to: Open): string {
     if (to.key === 'about' && !own()) return 'In ' + first() + '’s own words';
-    const l = lineOf(to.item), what = to.key === 'text' ? cap(TEXT_WORDS[(to.item || 'summary') as TextField]) : to.key === 'conn' && !connOf(to.item) && adding ? addWords(adding.relation) + ' of ' + first() : TITLES[to.key];
+    const l = lineOf(to.item), what = to.key === 'text' ? cap(TEXT_WORDS[(to.item || 'summary') as TextField]) : to.key === 'conn' && !connOf(to.item) && adding ? addWords(adding.relation, adding.kind) + ' of ' + first() : TITLES[to.key];
     if (to.remove) return to.key === 'names' ? 'Remove this name?' : l || to.key === 'para' || to.key === 'conn' ? 'Remove this?' : 'Remove: ' + what.charAt(0).toLowerCase() + what.slice(1);
     return what;
   }
@@ -721,7 +934,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
   let stalePage = false;
   function close(said?: string, viaBack?: boolean): void {
     const back = open ? open.back : '', at = open ? open.at : '';
-    adding = null;
+    adding = null; unusualOk = false;
     if (stalePage) { stalePage = false; shut(viaBack); redrawThen(back, at, said || ''); return; }
     shut(viaBack);
     const b = (back && u.$(back)) || backTo;
@@ -767,24 +980,31 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const f = (k: string): FactDef | undefined => FACTS.find((x) => x.key === k);
     const can = (k: string): boolean => { const x = f(k); return !!x && !!x.form && x.editable(P0, w); };
     if (can('names')) items.push(['names', 'Another name: married, a nickname, another spelling']);
-    if (can('born') && !f('born')!.has(P0)) items.push(['born', 'The date and place of birth']);
-    if (can('died') && !f('died')!.has(P0)) items.push(['died', isLiving(P0) ? 'Report that ' + first() + ' has died' : 'The date and place of death']);
+    if (can('born') && !f('born')!.has(P0)) items.unshift(['born', 'Date and place of birth']);
+    if (can('died') && !f('died')!.has(P0)) items.push(['died', isLiving(P0) ? 'Report that ' + first() + ' has died' : 'Date and place of death']);
     if (can('buried') && !f('buried')!.has(P0)) items.push(['buried', 'Where they are buried']);
     if (can('about') && !f('about')!.has(P0)) items.push(['about', 'A few lines in your own words']);
     TEXT_FIELDS.forEach((k) => { if (w.admin && can('text:' + k) && !textOf(P0, k)) items.push(['text:' + k, cap(TEXT_WORDS[k])]); });
-    if (P0.lists && P0.lists.paragraphs && P0.lists.paragraphs.canAdd) items.push(['para:new', 'A paragraph of the life story']);
-    if (!P0.lists || P0.lists.life.canAdd) items.push(['add:homes', 'A home'], ['add:events', 'A life event: school, service, a move abroad, an award…'], ['add:work', 'Work']);
+    if (story.canAdd()) items.push(['story', 'The life story']);
+    if (!story.served() && P0.lists && P0.lists.paragraphs && P0.lists.paragraphs.canAdd) items.push(['para:new', 'A paragraph of the life story']);
+    if (!P0.lists || P0.lists.life.canAdd) items.push(['add:homes', 'A home'], ['add:events', 'A life event: school, service, a move, an award…'], ['add:work', 'Work']);
     const rules = P0.lists && P0.lists.connections;
-    if (rules) (['parent', 'partner', 'child'] as Relation[]).forEach((r) => { if (rules[r] && rules[r].canAdd) items.push(['conn:' + r, cap(addWords(r).replace(/^Add /, ''))]); });
+    if (rules) {
+      if (rules.parent && rules.parent.canAdd) items.push(['conn:parent', 'A parent'], ['conn:step', 'A step-parent']);
+      if (rules.partner && rules.partner.canAdd) items.push(['conn:partner', 'A husband, wife or partner']);
+      if (rules.child && rules.child.canAdd) items.push(['conn:child', 'A child'], ['conn:sibling', 'A brother or sister']);
+    }
+    if (lifeEd.canAddPicture()) items.push(['ple:picture', 'A picture']);
+    items.push(['ask:journey', 'A journey they made'], ['ask:record', 'A record that says something different']);
     const rest = unshown();
     /* links the Family panel does not draw (a foster or adoptive link the index leaves out): reached from here */
     const loose = conns().filter((c) => c.person && (c.editable || c.removable) && !anchorOf('conn:' + c.relation + ':' + c.person.id));
     showDialog('Add to this page', '<p class="pe-what">' + esc(admin() ? 'What you add shows straight away.' : own() ? 'New things you add show straight away.' : 'What you add is a suggestion: ' + approvalWords(P0.can, first()).toLowerCase()) + '</p>' +
       '<ul class="pe-menu">' + items.map(([k, words]) => '<li><button type="button" class="pe-menu-b" data-menu="' + esc(k) + '">' + esc(words) + '</button></li>').join('') +
-      '<li><button type="button" class="pe-menu-b pe-menu-else" data-menu="else">Something else… <small>a story, a photo, anything that has no place above</small></button></li></ul>' +
+      '<li><button type="button" class="pe-menu-b pe-menu-else" data-menu="else">Something else… <small>something wrong, a story, anything that has no place above</small></button></li></ul>' +
       (loose.length ? '<p class="pe-sub">Family links not drawn in the Family panel</p><ul class="pe-menu">' + loose.map((c) => '<li><button type="button" class="pe-menu-b" data-conn="' + esc(c.key) + '">' + esc((c.person ? c.person.name : '') + ' · ' + c.role) + '</button></li>').join('') + '</ul>' : '') +
       (rest.length ? '<p class="pe-sub">Other lines of ' + esc(yourPage()) + '</p><ul class="pe-menu">' + rest.map((l) => '<li><button type="button" class="pe-menu-b" data-line="' + esc(l.id) + '">' + esc(lineWords(l)) + '</button></li>').join('') + '</ul>' : '') +
-      ((P0.lists && P0.lists.connections) ? '<p class="note pl-note">Brothers and sisters appear because they share a parent: add them on a parent’s page, as that parent’s child. Grandparents are added and changed on a parent’s page.</p>' : ''));
+      ((P0.lists && P0.lists.connections) ? '<p class="note pl-note">Grandparents are added and changed on a parent’s page.</p>' : ''));
   }
   function lineWords(l: LifeItem): string {
     const years = l.type === 'home' ? [l.fromYear, l.toYear].filter((x) => x).join(' to ') : [l.date, l.end].filter(Boolean).join(' to ');
@@ -793,37 +1013,27 @@ export function mountProfileEdit(o: EditOptions): () => void {
   function fromMenu(k: string): void {
     if (k === 'else') { somethingElse(); return; }
     /* the person dialog is a dialog of its own: this one is closed first (its step in the history taken back), then it opens */
-    if (k.indexOf('conn:') === 0) { const r = k.slice(5) as Relation; hideDialog(); open = null; lock(); setTimeout(() => { if (alive()) addLink(r, u.$('pe-add') || document.body); }, 350); return; }
+    if (k.indexOf('conn:') === 0) {
+      const r = k.slice(5), btn = (): HTMLElement => u.$('pe-add') || document.body;
+      hideDialog(); open = null; lock();
+      setTimeout(() => { if (alive()) addLink(r === 'step' ? 'parent' : (r as AddRelation), btn(), r === 'step' ? 'step' : undefined); }, 350);
+      return;
+    }
+    /* a journey and a rival record go to an administrator from a dialog of their own (send-dialog.ts) */
+    if (k.indexOf('ask:') === 0) { after((o0) => { (k === 'ask:journey' ? journeyDialog : recordDialog)(o0); }); return; }
     if (k.indexOf('add:') === 0) { begin({ key: k.slice(4) as SectionKey, item: 'new', remove: false, back: 'pe-add', at: 'new' }); return; }
     if (k === 'para:new') { begin({ key: 'para', item: 'new', remove: false, back: 'pe-add', at: 'new' }); return; }
     const f = FACTS.find((x) => x.key === k);
     if (f && f.form) begin({ key: f.form, item: f.form === 'names' ? 'new' : f.form === 'text' ? k.slice(5) : null, remove: false, back: 'pe-add', at: k });
   }
-  /* "Something else…": what has no place on the page, sent as Suggest a change sends it, about this person */
+  /* "Something else…": what has no place on the page, in words, about this person (send-dialog.ts) */
   function somethingElse(): void {
-    open = { key: 'text', item: '__else', remove: false, back: 'pe-add', at: 'else' };
-    showDialog('Something else about ' + first(), '<p class="pe-what">' + esc(admin() ? 'It goes to the review queue with the other suggestions.' : 'An administrator looks at it.') + '</p>' +
-      '<form class="form pe-form" id="pe-form" novalidate>' + u.formTop() +
-      field({ id: 'pe-ek', label: 'What it is', options: [['story', 'A family story or memory'], ['correction', 'Something on the page that is wrong'], ['other', 'Something else']], value: 'story' }) +
-      field({ id: 'pe-es', label: 'In a few words', required: true, attrs: ' maxlength="200" autocomplete="off"' }) +
-      field({ id: 'pe-ed', label: 'Tell us more', textarea: true, rows: 5, required: true, attrs: ' maxlength="4000"' }) +
-      field({ id: 'pe-esrc', label: 'Where it comes from', required: !admin(), optional: admin(), hint: 'A book, a record, a web address, or who told you (“My mother told me” is fine).', attrs: ' maxlength="300" autocomplete="off"' }) +
-      '<p class="note">To add a picture, open it in <a href="#photos">Photos</a>.</p>' +
-      '<div class="pe-actions"><button type="submit" class="btn" id="pe-save">Send</button><button type="button" class="btn quiet" id="pe-cancel">Cancel</button></div></form>');
-    const f = u.el('pe-form', HTMLFormElement);
-    u.el('pe-cancel').addEventListener('click', () => { tryClose(); });
-    f.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const errs: FormError[] = [], sum = val('pe-es'), det = val('pe-ed'), s0 = val('pe-esrc');
-      if (sum.length < 3) errs.push({ id: 'pe-es', msg: 'Say in a few words what it is about.' });
-      if (det.length < 3) errs.push({ id: 'pe-ed', msg: 'Tell us a little more.' });
-      if (s0.length < 3 && !(admin() && !s0)) errs.push({ id: 'pe-esrc', msg: 'Say where it comes from: a book, a record, a web address, or who told you.' });
-      if (u.showErrors(f, errs)) return;
-      const btn = u.el('pe-save', HTMLButtonElement); u.busy(btn, true, 'Sending…');
-      const kind = val('pe-ek') as 'story' | 'correction' | 'other';
-      store.suggest({ personId: id, kind, summary: sum, details: det, sources: [!s0 ? { title: 'No source given', citation: 'An administrator sent this without a source.' } : /^https?:\/\//.test(s0) ? { title: s0, url: s0 } : { title: s0, citation: s0 }] }).then(() => { if (alive()) close('Sent. An administrator will look at it. It is listed in My suggestions.'); }, (e: StoreError) => { u.busy(btn, false); u.showErrors(f, [{ id: '', msg: e.message }]); });
-    });
-    snapshot = formState(f);
+    after((o0) => { freeDialog({ ...o0, title: 'Something else about ' + first(), note: 'A whole family story has its own page: <a href="#stories-write">Write a story</a>. To add a picture, choose “A picture” under “Add to this page”.' }); });
+  }
+  /* this dialog closes (its step in the history taken back), then the other one opens */
+  function after(go: (o0: { personId: string; opener: HTMLElement | null; done(words: string): void }) => void): void {
+    hideDialog(); open = null; lock();
+    setTimeout(() => { if (alive()) go({ personId: id, opener: u.$('pe-add'), done: (words) => { if (alive()) saidAt('else', words); } }); }, 350);
   }
 
   /* ---------- the waiting changes: what they are, take one back, or review them (an administrator, the person) ---------- */
@@ -963,18 +1173,18 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const item = reviewList[reviewAt];
     if (!item || !open) return;
     const act = b.dataset.rv, adm = isAdm(), box = u.$('pe-rv-box'), acts = u.$('pr-acts');
-    const buttons = (): HTMLButtonElement[] => Array.from(u.el('pe-dlg-b').querySelectorAll<HTMLButtonElement>('button'));
     if (act === 'skip') { reviewSaid = ''; advance(); drawReview(); return; }
     if (act === 'leave') { reviewGone.add(item.id); reviewSaid = 'Left as it is: it is still waiting.'; advance(); drawReview(); return; }
     const send = (items: ProfileChangeItem[], decision: 'approve' | 'reject', note: string, extra: Extra, doing: string): void => {
-      const html = b.innerHTML, fail = u.$('pe-rv-fail');
+      const fail = u.$('pe-rv-fail');
+      if (release) return;
       if (fail) fail.hidden = true;
-      u.busy(b, true, doing);
-      buttons().forEach((x) => { x.disabled = true; });
+      lockDlg(b, doing);
       /* a button that is disabled loses the focus: it is given back, so a refusal does not drop it on the page */
-      const back = (): void => { u.busy(b, false); b.innerHTML = html; buttons().forEach((x) => { x.disabled = false; }); b.focus({ preventScroll: true }); };
+      const back = (): void => { b.focus({ preventScroll: true }); };
       decide(items, decision, note, extra).then((results) => {
         if (!alive()) return;
+        unlockDlg();
         results.forEach((r) => {
           if (r.outcome === 'changed_since' || r.outcome === 'refused') return;
           reviewGone.add(r.id);
@@ -995,6 +1205,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
         problem(bad);
       }, (e: StoreError) => {
         if (!alive()) return;
+        unlockDlg();
         back();
         if (e.code === 'reason_required' && box) { box.hidden = false; const err = u.$('pe-rv-err'); if (err) { err.textContent = e.message; err.hidden = false; } return; }
         const f = u.$('pe-rv-fail'); if (f) { f.textContent = e.message || 'That could not be sent. Try again.'; f.hidden = false; f.scrollIntoView({ block: 'nearest' }); }
@@ -1087,24 +1298,32 @@ export function mountProfileEdit(o: EditOptions): () => void {
 
   /* "Add a parent / a partner / a child": who, in the shared dialog (someone in the tree, or not yet); then the kind
      of link and how they know, in place under the button */
-  function addLink(rel: Relation, btn: HTMLElement): void {
+  function addLink(rel: AddRelation, btn: HTMLElement, kind?: string): void {
     if (!P) return;
+    /* brothers and sisters are the people who share a parent: with none on record, the parent comes first */
+    if (rel === 'sibling' && !birthParents().length) { parentFirst(); return; }
     const linked = conns().map((c) => (c.person ? c.person.id : '')).filter(Boolean);
-    const rule = P.lists && P.lists.connections ? P.lists.connections[rel] : null;
-    const note = rule && rule.onNewPerson === 'at-once' ? 'The link shows straight away.' : rule && rule.onChange === 'admin' ? 'An administrator checks it before it shows.' : 'Someone already in the tree is asked to agree. Someone new is checked by an administrator first.';
+    const rule = P.lists && P.lists.connections ? P.lists.connections[rel === 'sibling' ? 'child' : rel] : null;
+    const note = boss() || (rule && rule.onNewPerson === 'at-once') ? 'The link shows straight away.' : rule && rule.onChange === 'admin' ? 'An administrator checks it before it shows.' : 'Someone already in the tree is asked to agree. Someone new is checked by an administrator first.';
     personDialog({
-      title: addWords(rel) + ' of ' + first(),
+      title: addWords(rel, kind) + ' of ' + first(),
       confirm: (n) => (n ? 'Next: ' + n : 'Next'),
-      relative: { relativeId: id, relation: rel === 'partner' ? 'spouse' : rel, fixed: true },
+      relative: { relativeId: id, relation: rel === 'partner' ? 'spouse' : rel, fixed: true, ...(kind === 'step' ? { words: 'a step-parent of' } : {}) },
       exclude: [id].concat(linked),
       note,
       noNote: true, /* "How do you know?" is asked with the kind of link */
       opener: btn,
     }).then((c) => {
       if (!c || !alive()) return;
-      adding = { relation: rel, choice: stripRelative(c) };
+      adding = { relation: rel, choice: stripRelative(c), ...(kind ? { kind } : {}) };
       begin({ key: 'conn', item: 'new:' + rel, remove: false, back: btn.id || 'pe-add', at: 'connadd:' + rel });
     });
+  }
+  function parentFirst(): void {
+    adding = null;
+    open = { key: 'text', item: '__noparents', remove: false, back: 'pe-add', at: 'new' };
+    showDialog('Add a parent first', '<p class="pe-q">Brothers and sisters are the people who share a parent, and no parent of <b>' + esc(first()) + '</b> is on record yet. Add one, then the brother or sister.</p><div class="pe-actions"><button type="button" class="btn" data-menu="conn:parent">Add a parent</button><button type="button" class="btn quiet" id="pe-cancel">Cancel</button></div>');
+    u.el('pe-cancel').addEventListener('click', () => { close(); });
   }
   /* the dialog's proposal carries who they are to whom; the link says that itself */
   function stripRelative(c: PersonChoice): PersonChoice {
@@ -1117,7 +1336,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
   const paraOf = (i: string | null): { index: number; text: string } | null => { const pv = P && P.paragraphs ? P.paragraphs.find((x) => String(x.index) === i) : undefined; return pv ? { index: pv.index, text: pv.text } : null; };
   /* ---------- saving ---------- */
   function save(k: SectionKey, f: HTMLFormElement): void {
-    if (!P || !open) return;
+    if (!P || !open || release) return;
     const errs: FormError[] = [];
     const sources = (): SourceRef[] => (srcCtl ? srcCtl.check(errs) : []);
     const ops: ProfileOp[] = [];
@@ -1145,20 +1364,38 @@ export function mountProfileEdit(o: EditOptions): () => void {
         if (boss()) open.back = 'pe-add';
       }
       else {
-        const rel: Relation = c ? c.relation : adding ? adding.relation : 'parent', kind = val('pe-ck');
-        const det: { kind?: string; start?: Record<string, unknown>; end?: Record<string, unknown> } = { kind };
+        const rel: AddRelation = c ? c.relation : adding ? adding.relation : 'parent';
+        const kind = rel === 'sibling' ? picked('pe-sib') || 'full' : val('pe-ck');
+        const det: LinkDetails & { coParentId?: string; sharedParentIds?: string[] } = { kind };
         if (rel === 'partner') {
           const sd = dateValueCheck('pe-cs', errs, { what: 'the date', maxLen: 80, original: c && c.start ? c.start.d || '' : '' });
           const sp = places ? places.check(errs, { what: 'the place', maxLen: 200, original: c && c.start ? c.start.p || '' : '' }) : { text: '', cc: '', rg: '' };
-          const ed = dateValueCheck('pe-ce', errs, { what: 'the date it ended', maxLen: 80, original: c && c.end ? c.end.d || '' : '' }), er = val('pe-cr');
           det.start = { d: sd || null, p: sp.text || null, ...(sp.text && sp.cc ? { cc: sp.cc, ...(sp.rg ? { rg: sp.rg } : {}) } : {}) };
-          det.end = { d: ed || null, reason: er || null };
+          const was = endOf(c), had = !!(was.d || was.reason || was.p);
+          if (picked('pe-ended') === 'yes') {
+            const ed = dateValueCheck('pe-ce', errs, { what: 'the date it ended', maxLen: 80, original: was.d || '' }), er = val('pe-cr');
+            const ep = endPlace ? endPlace.check(errs, { what: 'where it ended', maxLen: 200, original: was.p || '' }) : { text: '' };
+            const now = { d: ed || null, reason: er || null, p: ep.text || null };
+            if (!had || now.d !== was.d || now.reason !== was.reason || now.p !== was.p) {
+              if (!er) errs.push({ id: 'pe-cr', msg: 'Choose how it ended, or answer No.' });
+              det.end = now;
+            }
+          } else if (had) det.end = null; /* it did not end after all */
+        }
+        if (!c && rel === 'sibling' && kind === 'half') {
+          const shared = picked('pe-half');
+          if (!shared) errs.push({ id: 'pe-half', msg: 'Say which parent they share.' }); else det.sharedParentIds = [shared];
+        }
+        if (!c && rel === 'child' && kind !== 'step' && u.$('pe-co')) {
+          const co = picked('pe-co');
+          if (co === '__else') { const who0 = coPick && coPick.get(); if (who0) det.coParentId = who0.id; else errs.push({ id: 'pe-co-who', msg: 'Find the other parent by name, or choose “Not known”.' }); }
+          else if (!co) errs.push({ id: 'pe-co', msg: 'Say who the other parent is, or choose “Not known”.' });
+          else if (co !== '__none') det.coParentId = co;
         }
         srcs = sources();
         if (c && c.person) {
-          const now = JSON.stringify({ kind, ...(rel === 'partner' ? { start: { d: det.start?.d ?? null, p: det.start?.p ?? null }, end: det.end } : {}) });
-          const was = JSON.stringify({ kind: c.kind, ...(rel === 'partner' ? { start: c.start || { d: null, p: null }, end: c.end || { d: null, reason: null } } : {}) });
-          if (now !== was) ops.push({ op: 'connection-edit', relation: rel, otherId: c.person.id, was: c.value, ...det } as ProfileOp);
+          const startOf = (s0: { d?: string | null; p?: string | null } | null | undefined): string => JSON.stringify([(s0 && s0.d) || null, (s0 && s0.p) || null]);
+          if (kind !== c.kind || det.end !== undefined || (rel === 'partner' && startOf(det.start) !== startOf(c.start))) ops.push({ op: 'connection-edit', relation: rel as Relation, otherId: c.person.id, was: c.value, ...det, ...(unusualOk ? { allowUnusual: true } : {}) } as ProfileOp);
         } else if (adding) {
           /* how they know says something about someone new, too: it goes into their entry */
           const s0 = srcs[0], who = adding.choice;
@@ -1212,16 +1449,19 @@ export function mountProfileEdit(o: EditOptions): () => void {
       if (t && pw && pw.text.replace(/<[^>]*>/g, '') !== t) ops.push({ op: 'paragraph-edit', index: pw.index, text: t, was: pw.text });
       else if (t && !pw) ops.push({ op: 'paragraph-add', text: t });
     } else if (k === 'status') {
-      const v = u.$('pe-status') ? val('pe-status') : '', g = val('pe-group') || null, old = P.group ? P.group.value : null;
+      const v = val('pe-status');
       if (v && P.status && v !== P.status.value) ops.push({ op: 'fields', fields: { status: v }, was: { status: P.status.value } });
-      if (u.$('pe-group') && g !== old) ops.push({ op: 'fields', fields: { group: g }, was: { group: old } });
     } else if (k === 'header') {
-      const name = val('pe-name'), bs = val('pe-bs');
-      if (!name) errs.push({ id: 'pe-name', msg: own() ? 'Your name is needed.' : 'A name is needed.' });
-      [['pe-name', name, 'The name'], ['pe-bs', bs, 'The surname']].forEach(([fid, v, what]) => { if (/[<>]/.test(v)) errs.push({ id: fid, msg: what + ' must be plain text: leave out < and >.' }); });
+      const parts = nameShown(), typed = parts ? nameTyped() : null;
+      const name = typed ? P.header.name.value : val('pe-name'), bs = val('pe-bs');
+      if (typed ? !typed.given && !typed.surname : !name) errs.push({ id: typed ? 'pe-given' : 'pe-name', msg: own() ? 'Your name is needed.' : 'A name is needed.' });
+      [...(typed ? [['pe-given', typed.given, 'The name'], ['pe-surname', typed.surname, 'The last name'], ['pe-suffix', typed.suffix, 'The suffix'], ['pe-nick', typed.nickname, 'The nickname']] : [['pe-name', name, 'The name']]), ['pe-bs', bs, 'The surname']].forEach(([fid, v, what]) => { if (/[<>]/.test(v)) errs.push({ id: fid, msg: what + ' must be plain text: leave out < and >.' }); });
       const sexIn = f.querySelector<HTMLInputElement>('input[name="pe-sex"]:checked'), sex = (sexIn ? sexIn.value : P.header.sex.value) as Sex;
-      const fields = headerChange({ name: P.header.name.value, birthSurname: P.header.birthSurname.value, sex: P.header.sex.value }, { name, birthSurname: bs, sex });
+      /* with parts, the surname at birth goes with them: the header's own change is left the sex alone */
+      const named = parts && typed ? partsChange({ birthSurname: P.header.birthSurname.value, ...parts }, { birthSurname: bs, ...typed }) : null;
+      const fields = headerChange({ name: P.header.name.value, birthSurname: P.header.birthSurname.value, sex: P.header.sex.value }, { name, birthSurname: typed ? P.header.birthSurname.value || '' : bs, sex });
       srcs = sources();
+      if (named) ops.push(named);
       if (fields) splitFields(fields).forEach((x) => { ops.push(x); });
       const pic = f.querySelector<HTMLInputElement>('input[name="pe-pic"]:checked'), was = P.header.pictures.find((x) => x.chosen);
       if (pic && (!was || was.mediaId !== pic.value)) ops.push({ op: 'portrait', mediaId: pic.value });
@@ -1238,7 +1478,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
       const c = aboutChange(P.about.value, t);
       if (c) ops.push(c);
     } else if (k === 'born') {
-      const d = dateOut('pe-bd', errs, { what: 'the date of birth', maxLen: 120, original: P.born.value.d || '' });
+      const d = bornDate(errs);
       const p = places ? places.check(errs, { what: 'the place of birth', maxLen: 200, original: P.born.value.p || '' }) : { text: '', cc: '', rg: '' };
       srcs = sources();
       const c = bornChange(P.born.value || {}, d, p);
@@ -1259,9 +1499,21 @@ export function mountProfileEdit(o: EditOptions): () => void {
     }
     if (u.showErrors(f, errs)) return;
     if (!ops.length) { close('Nothing had changed.'); return; }
-    const btn = u.el('pe-save', HTMLButtonElement);
-    u.busy(btn, true, 'Saving…');
-    run(ops, srcs, k, f, btn, later, note);
+    lockDlg(u.el('pe-save', HTMLButtonElement), 'Saving…');
+    run(ops, srcs, k, f, later, note);
+  }
+  /* the date of birth as it is to be saved; an expected one may be next year, and is written "Expected Jan 2027" */
+  function bornDate(errs: FormError[]): string {
+    const now = (P && P.born.value && P.born.value.d) || '', box = u.$('pe-bx', HTMLInputElement);
+    const what = 'the date of birth', maxLen = 120;
+    if (box && box.checked) {
+      const x = expecting(), date = dateValueCheck('pe-bd', errs, { what, maxLen: maxLen - 9, max: THIS_YEAR + 1, original: dateIn(x.date) });
+      if (!date) return '';
+      return x.on && now && date === dateIn(x.date) ? now : expectedWords(date);
+    }
+    const n0 = errs.length, d = dateOut('pe-bd', errs, { what, maxLen, original: now });
+    if (box && errs.length > n0 && val('pe-bd') === String(THIS_YEAR + 1)) errs[errs.length - 1].msg += ' If the baby is not born yet, tick “Not born yet”.';
+    return d;
   }
   function yearIn(fid: string, what: string, errs: FormError[]): number | null {
     const s = val(fid);
@@ -1300,7 +1552,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
   /* A save may be several changes (each field of the header, the date and the place of birth, the picture): one
      request each, one after the other, so that one which waits for an administrator never holds up one that applies
      at once. It stops at the first refusal; what went before it stays done, and the line says so. */
-  function run(ops: ProfileOp[], sources: SourceRef[], k: SectionKey, f: HTMLFormElement, btn: HTMLButtonElement, later: (() => ProfileOp | null) | null, note = ''): void {
+  function run(ops: ProfileOp[], sources: SourceRef[], k: SectionKey, f: HTMLFormElement, later: (() => ProfileOp | null) | null, note = ''): void {
     const saved: string[] = [], sent: string[] = [];
     /* a link that waits: who for */
     let linkSent = null as ChangeView | null;
@@ -1328,14 +1580,13 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const links = ops.some((x) => x.op.indexOf('connection-') === 0);
     step(0).then(settle).then(() => {
       if (!alive()) return;
-      if (links) adding = null;
+      if (links) { adding = null; unusualOk = false; }
       const linked = !links || !saved.length ? '' : ops[0].op === 'connection-add' ? 'Added.' : ops[0].op === 'connection-remove' ? 'The link is removed. Both are still in the tree.' : 'Saved.';
             /* the index holds the names, portraits and links the rest of the page (and the site) shows */
-      const inIndex = links || ops.some((x) => x.op === 'portrait' || (x.op === 'fields' && ('name' in x.fields || 'sex' in x.fields || 'living' in x.fields)));
+      const inIndex = links || ops.some((x) => x.op === 'portrait' || (x.op === 'fields' && ('name' in x.fields || 'birthSurname' in x.fields || NAME_PARTS.some((n) => n in x.fields) || 'sex' in x.fields || 'living' in x.fields)));
       redrawThen(back, at, linkSent ? 'Sent. ' + waitingFor(linkSent) + '.' : linked || said(), undefined, inIndex && saved.length > 0);
     }, (e: StoreError) => {
       if (!alive()) return;
-      u.busy(btn, false);
       if (saved.length || sent.length) {
         /* part of the save went through: the form stays open for the rest, and the page is drawn again when it closes */
         stalePage = true;
@@ -1346,6 +1597,8 @@ export function mountProfileEdit(o: EditOptions): () => void {
     });
   }
   function refused(e: StoreError, k: SectionKey, f: HTMLFormElement, before?: string): void {
+    /* the form is given back as it was, except where the page is drawn again in its place */
+    if (e.code !== 'changed_since') unlockDlg();
     if (e.code === 'identity_required' || e.code === 'unlinked') { nav.go('setup'); return; }
     if (e.code === 'changed_since') {
       const back = open ? open.back : '', at = open ? open.at : '';
@@ -1353,14 +1606,14 @@ export function mountProfileEdit(o: EditOptions): () => void {
         if (!alive()) return;
         P = p;
         redrawThen(back, at, '', 'This was changed somewhere else while you had it open, so your change was not saved. The page now shows what is saved. Make your change again if it is still needed.');
-      }, () => { u.showErrors(f, [{ id: '', msg: e.message }]); });
+      }, () => { unlockDlg(); u.showErrors(f, [{ id: '', msg: e.message }]); });
       return;
     }
     if (k === 'conn' && adding) {
       const a = adding;
       if (e.code === 'namesake_exists' && 'newPerson' in a.choice) {
         const known = (candidateIds(e.body) || []).filter((x) => !!st.P[x]);
-        personDialog({ title: addWords(a.relation) + ' of ' + first(), confirm: (n) => (n ? 'Next: ' + n : 'Next'), relative: { relativeId: id, relation: a.relation === 'partner' ? 'spouse' : a.relation, fixed: true }, namesakes: { proposal: a.choice.newPerson, candidates: known }, noNote: true, opener: u.$('pe-save') }).then((c) => {
+        personDialog({ title: addWords(a.relation, a.kind) + ' of ' + first(), confirm: (n) => (n ? 'Next: ' + n : 'Next'), relative: { relativeId: id, relation: a.relation === 'partner' ? 'spouse' : a.relation, fixed: true }, namesakes: { proposal: a.choice.newPerson, candidates: known }, noNote: true, opener: u.$('pe-save') }).then((c) => {
           if (!c || !alive() || !adding) return;
           adding.choice = stripRelative(c);
           if ('allowDuplicate' in c && c.allowDuplicate) adding.allowDuplicate = true;
@@ -1369,12 +1622,28 @@ export function mountProfileEdit(o: EditOptions): () => void {
         });
         return;
       }
-      if (e.code === 'unusual_dates') {
-        const b = (e.body || {}) as Record<string, unknown>, other = A.firstName({ name: choiceName(a.choice) });
-        const words = a.relation === 'parent' ? unusualWords(other, first(), b.parentBorn, b.childBorn) : unusualWords(first(), other, b.parentBorn, b.childBorn);
-        u.ask({ title: 'Are the dates right?', body: '<p>' + esc(words) + '</p>', ok: 'Yes, that is right', cancel: 'No, let me look again' }).then((yes) => { if (yes && adding && alive()) { adding.allowUnusual = true; save(k, f); } });
-        return;
+      if (e.code === 'no_parents') { parentFirst(); return; }
+    }
+    /* a second marriage while one is open, or ages that are unusual: confirmed in plain words, then sent again */
+    if (k === 'conn' && open && (e.code === 'unusual_dates' || e.code === 'already_married')) {
+      const b = (e.body || {}) as { parentBorn?: unknown; childBorn?: unknown; parentId?: string; personId?: string; partners?: ({ name?: string } | null)[] };
+      const c = connOf(open.item), rel: AddRelation = c ? c.relation : adding ? adding.relation : 'parent';
+      const other = A.firstName({ name: c && c.person ? c.person.name : adding ? choiceName(adding.choice) : '' });
+      let title = 'Are the dates right?', ok = 'Yes, that is right', words: string;
+      if (e.code === 'already_married') {
+        title = 'Add this marriage anyway?'; ok = 'Add it anyway';
+        words = marriedAlreadyWords(b.personId && st.P[b.personId] ? st.P[b.personId].name : other, (b.partners || []).map((x) => (x && x.name) || ''));
+      } else {
+        /* the server names the parent where there are two to choose from */
+        const named = b.parentId && b.parentId !== id && st.P[b.parentId] ? A.firstName(st.P[b.parentId]) : '';
+        words = rel === 'parent' ? unusualWords(other, first(), b.parentBorn, b.childBorn) : unusualWords(named && named !== other ? named : first(), other, b.parentBorn, b.childBorn);
       }
+      u.ask({ title, body: '<p>' + esc(words) + '</p>', ok, cancel: 'No, let me look again' }).then((yes) => {
+        if (!yes || !alive() || !open) return;
+        if (adding) adding.allowUnusual = true; else unusualOk = true;
+        save(k, f);
+      });
+      return;
     }
     let at = '';
     if (k === 'conn' && (e.code === 'too_many_parents' || e.code === 'conflict' || e.code === 'implausible_dates')) at = u.$('pe-ck') ? 'pe-ck' : '';
@@ -1385,11 +1654,11 @@ export function mountProfileEdit(o: EditOptions): () => void {
     let two = '';
     if (k === 'conn' && e.code === 'too_many_parents') {
       const c = connOf(open ? open.item : null), rel = c ? c.relation : adding ? adding.relation : 'parent';
-      two = twoParentsWords(rel, rel === 'parent' ? first() : A.firstName({ name: c && c.person ? c.person.name : adding ? choiceName(adding.choice) : '' }));
+      two = twoParentsWords(rel === 'sibling' ? 'child' : rel, rel === 'parent' ? first() : A.firstName({ name: c && c.person ? c.person.name : adding ? choiceName(adding.choice) : '' }));
     }
     /* one new person at a time waits for each kind of relative: said by name, not as "a change to this link" */
     if (k === 'conn' && e.code === 'already_pending' && adding && 'newPerson' in adding.choice && P) {
-      const rel = adding.relation, was = P.pending.map((c) => c.op).find((op) => op.op === 'connection-add' && op.relation === rel && 'newPerson' in op.other);
+      const rel = adding.relation === 'sibling' ? 'brother or sister' : adding.relation, mine = adding.relation, was = P.pending.map((c) => c.op).find((op) => op.op === 'connection-add' && op.relation === mine && 'newPerson' in op.other);
       const name = was && was.op === 'connection-add' && 'newPerson' in was.other ? was.other.newPerson.name : '';
       two = 'You have a new ' + rel + (name ? ', ' + name + ',' : '') + ' waiting for an administrator already. Once that is decided you can add another (or take it back from “Waiting” and send again).';
     }
@@ -1403,13 +1672,14 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const k: SectionKey = c && P ? sectionOf(c.op, P.life) : 'header';
     const t = c ? targetOf(c.op) : null;
     const at = k === 'homes' || k === 'events' || k === 'work' ? (t ? 'life:' + t : 'add:') : k;
-    u.busy(b, true, 'Taking it back…');
+    if (release) return;
+    lockDlg(b, 'Taking it back…');
     profileApi.withdraw(cid).then(() => profileApi.get(id)).then((p) => {
       if (!alive()) return;
       P = p;
       redrawThen('pe-pen-' + at, at, 'Taken back. Nothing was changed.');
     }, (e: StoreError) => {
-      u.busy(b, false);
+      unlockDlg();
       b.insertAdjacentHTML('afterend', '<span class="field-err">' + esc(e.code === 'already_decided' ? 'An administrator has decided it already.' : e.message) + '</span>');
     });
   }

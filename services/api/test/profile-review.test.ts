@@ -59,7 +59,7 @@ describe('reviewing suggested changes', () => {
       await sent({ op: { op: 'fields', fields: { born: { d: '13 Mar 1975' } }, was: { born: bornWas } }, sources: register }),
       await sent(home('Harwell')),
       await sent({ op: { op: 'paragraph-add', text: 'Bea taught at the school.', index: 0 }, sources: register }),
-      await sent({ op: { op: 'connection-add', relation: 'partner', other: { personId: 'lee' } }, sources: register }),
+      await sent({ op: { op: 'connection-add', relation: 'partner', other: { personId: 'lee' }, allowUnusual: true }, sources: register }),
     ];
     t.advance(1000);
     const report = (await change(lee, 'bea', { op: { op: 'fields', fields: { living: false }, was: { living: true } }, sources: register })).body.change.id;
@@ -68,7 +68,7 @@ describe('reviewing suggested changes', () => {
     expect(forBea.map((i: { key: string; appearsIn?: string; position?: number }) => [i.key, i.appearsIn ?? null, i.position ?? null])).toEqual([
       ['field:born', null, null],
       ['life:new', 'life', null],
-      ['paragraph:new', 'paragraphs', 0],
+      ['field:narrative', 'paragraphs', 0],
       ['connection:partner:lee', 'connections', null],
     ]);
     expect(forBea[0]).toMatchObject({ summary: 'Born: 13 Mar 1975', before: { born: { d: '12 Mar 1975' } }, after: { born: { d: '13 Mar 1975' } }, proposedBy: { name: 'Lee Alder' }, needs: 'subject' });

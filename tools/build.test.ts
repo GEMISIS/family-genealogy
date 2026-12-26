@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { toolCommand } from './lib/run.ts';
+import { deriveParagraphs, deriveSummary } from '../services/api/src/core/narrative.ts';
 import type { HomeEntry, HomesData, JourneyPlace } from './lib/types.ts';
 
 const REPO = path.join(import.meta.dirname, '..');
@@ -63,6 +64,19 @@ function build(change: (dir: string) => void): { dir: string; printed: string } 
 }
 const read = <T>(dir: string, file: string): T => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) as T;
 const write = (dir: string, file: string, value: unknown): void => fs.writeFileSync(path.join(dir, file), JSON.stringify(value, null, 1));
+
+test('every person with a summary or a biography carries them as one document that gives them back', () => {
+  const { dir } = build(() => {});
+  try {
+    const people = read<{ id: string; summary?: string; bio?: string[]; narrative?: string }[]>(dir, 'site/data/people.json');
+    assert.ok(people.some((p) => p.narrative), 'the sample has written people');
+    for (const p of people) {
+      assert.equal(p.narrative !== undefined, !!(p.summary || p.bio), p.id);
+      assert.equal(deriveSummary(p.narrative), p.summary ?? null, p.id);
+      assert.deepEqual(deriveParagraphs(p.narrative), p.bio ?? [], p.id);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('the sample has no dated home: homes.json is empty, and the summary says so', () => {
   const { dir, printed } = build(() => {});

@@ -226,11 +226,11 @@ Person record (all optional except id/name/parents/spouses/src):
 `{id,name,sex:"M"|"F"|"U",side:"p"|"m"|"r",group,status:"confirmed"|"probable"|"lead"|"rejected"|"unknown",
 years,rel,gen:number|null,parents:[ids],leadParents?:[ids],possible?:number,spouses:[{id,m?}],
 src:[n],aka?:[..],prefix?,suffix?,living?:1,minor?:1,isNew?:1,born?:{d,p},died?:{d,p},buried?:{p,u,plot?},lived?,evidence?,
-summary?,bio?:[html paragraphs using only <b>/<i>/<em>],timeline?:[{d,t,s:[n]}],wall?,changes?,
+summary?,bio?:[html paragraphs using only <b>/<i>/<em>],narrative?:markdown (summary and bio as one document),timeline?:[{d,t,s:[n]}],wall?,changes?,
 relVia?,media?:[mediaIds],photo?:"p/a….jpg"}`
 
 **Light index** (what lists, search, fan chart and pedigree use): the same record without
-`bio,timeline,src,evidence,summary,wall,changes,media,buried,lived,aka` but with
+`narrative,bio,timeline,src,evidence,summary,wall,changes,media,buried,lived,aka` but with
 `aka` kept as a single lowercase search string `q` (name + aka + birth/death places) and
 `bp` (birth place) and `nsrc` (source count). Children are derived from `parents`.
 
@@ -1852,6 +1852,17 @@ birth year `years` stays as the record has it (usually `""`): nothing is made up
 not yet born keeps the text the record gives ("expected Jan 2027"). The stored column is untouched;
 the administrators' edit form (`GET /api/admin/people/{id}`) shows what is stored.
 
+**After a change on the site.** When a person's date of birth, date of death or living flag has been
+changed on the site (`born.d`, `died.d` or `living` marked in `site_fields`), `years` is composed when
+it is served from the current values, with the static build's wording (`core/lifespan.ts`, mirroring
+`tools/build.ts` `lifespan()`): "1934 – 1967", "b. 1934", "d. 1967", with "bef.", "aft.", "c." and "bp."
+kept; the living in the form above, a child included. A birth written "Expected …" is shown as written
+until a real date replaces it. A date of death entered on the site ends the living form even if the
+flag was not taken off. When neither date gives a year, the research's words stand only if the dates
+replaced on the site gave none either. A `years` set by hand on the site after the last such change
+stands. Because the line is derived from fields the import keeps, a later import cannot bring the old
+words back. Someone whose dates were never changed here has exactly the research's words.
+
 ### Start from any person
 
 - `GET /api/tree/relative?from={personId}` → `{etag, from: PersonBrief, count, people: {"<person id>":
@@ -2534,6 +2545,7 @@ interface ProfileEdit {
   can: { edit: boolean; why?: 'not_own_page' | 'link_unconfirmed'; outcome: 'at-once' | 'admin' };
   header: {
     name: Field<string>; birthSurname: Field<string | null>; sex: Field<'M' | 'F' | 'U'>;
+    given: Field<string | null>; surname: Field<string | null>; suffix: Field<string | null>; nickname: Field<string | null>;  // "Names in parts"
     names: { id: string; kind: string; full: string; fromYear: number | null; sources: number[]; origin: string; editable: boolean; onChange: 'at-once' | 'admin' }[];
     portrait: string | null;           // as Person.photo ("p/<file>.jpg")
     pictures: { mediaId: string; caption: string; photo: string | null; chosen: boolean; canBePortrait: boolean }[];
@@ -2786,6 +2798,10 @@ fields editable". So every fact the profile page draws has an op behind it, and 
 | Fact on the page | Key | Op | Notes |
 |---|---|---|---|
 | Name | `field:name` | `fields.name` | critical; cannot be emptied |
+| Given names | `field:given` | `fields.given` | part of the name: the rules of `name` (see "Names in parts") |
+| Surname | `field:surname` | `fields.surname` | as given names |
+| Suffix (Jr., III) | `field:suffix` | `fields.suffix` | as given names |
+| Nickname | `field:nickname` | `fields.nickname` | as given names |
 | Birth surname | `field:birthSurname` | `fields.birthSurname` | critical when set |
 | Sex | `field:sex` | `fields.sex` | critical when recorded (U is empty); cannot be emptied |
 | Other names ("Also recorded as") | `name:<id>` | `name-add`, `name-remove` | record names removed after an administrator's check; titles and the structured files' names read-only |
@@ -2795,11 +2811,10 @@ fields editable". So every fact the profile page draws has an op behind it, and 
 | Died (date, place) | `field:died` | `fields.died` `{d, p, cc?, rg?}` | for someone marked living: a death report (below); else critical when it has a value. `cc`/`rg` go to the place row |
 | Buried (place, memorial page) | `field:buried` | `fields.buried` `{p, u, cc?, rg?}` | each part critical when it has a value |
 | Living | `field:living` | `fields.living` (`true`/`false`) | `false` for someone marked living: a death report |
-| Summary | `field:summary` | `fields.summary` | the research's text: critical when it has a value |
-| Evidence ("The record") | `field:evidence` | `fields.evidence` | as summary |
-| Where the paper runs out | `field:wall` | `fields.wall` | as summary |
-| Research note | `field:changes` | `fields.changes` | as summary |
-| Narrative paragraphs | `paragraph:<i>` | `paragraph-add`, `paragraph-edit`, `paragraph-remove` | the research's `bio`: changing or removing a paragraph is critical; adding one is new |
+| Life story (summary line and paragraphs) | `field:narrative` | `fields.narrative` | one markdown document ("Life story in one document"): critical when it has a value |
+| Evidence ("The record") | `field:evidence` | `fields.evidence` | the research's text: critical when it has a value |
+| Where the paper runs out | `field:wall` | `fields.wall` | as evidence |
+| Research note | `field:changes` | `fields.changes` | as evidence |
 | Timeline lines | `life:<person>:t<i>` | `life-edit`, `life-remove`; new lines with `life-add` (`type: 'event'`) | the research's: critical. An edit or removal changes the record's `timeline` (marked) |
 | Homes ("Lived", homes in a life) | `life:<id>` | `life-add`, `life-edit`, `life-remove` | as before (a research home leaves `lived`) |
 | Life events (milestones), work | `life:<id>` | `life-add`, `life-edit`, `life-remove` | as before |
@@ -2808,7 +2823,8 @@ fields editable". So every fact the profile page draws has an op behind it, and 
 
 Read-only on the page, and why: the relation line, the Ahnentafel number and the line of descent are
 worked out from the family links (they change when the links do, in phase 3); `years` is the research's
-own wording of the dates, shown only when born and died say nothing; "Updated from a suggestion" is a
+own wording of the dates (composed from born and died once those are changed on the site, see
+"Lifespans"), shown only when born and died say nothing; "Updated from a suggestion" is a
 mark of history; family connections (parents, partners, children) are in "Family connections (phase 3)" below; the married lines are the partnerships; chapters,
 journeys, service records, places to visit, ends of line and tasks, records that disagree, ties to other
 people, the people a household enslaved, and the sources list have their own editors and proposals; the
@@ -2856,10 +2872,72 @@ the new fields as their values (parts as `{d, p}` / `{p, u}`).
   `factOrigin`, `removable`, `waiting`, `alsoAdmin?` (`pending` on a life line keeps its meaning: a "My story"
   line waiting for an administrator).
 
-**The import.** The new fields are marked like the others (`summary`, `evidence`, `wall`, `changes`, `bio`,
-`timeline`, `died.*`, `buried.*`, `living`, `status`, `group`), so the import keeps the site's value; a list the
+**The import.** The new fields are marked like the others (`evidence`, `wall`, `changes`,
+`timeline`, `died.*`, `buried.*`, `living`, `status`, `group`), so the import keeps the site's value (the summary and paragraphs: "Life story in one document"); a list the
 research changes again (paragraphs, timeline) is kept as one rival text (`alternate_fact`, origin
 `import-kept`, the lines as `date: text` joined by blank lines, at most 1,000 characters).
+
+### Life story in one document
+
+Owner (25 Dec 2026): the summary line and the paragraphs are one "nice text editor section", with "markdown
+under the hood for the whole section as one stored place", shown formatted and "editable as one section, not
+as pieces". The other texts (evidence, where the paper runs out, research note) and About are separate.
+Server: `core/narrative.ts` (the markdown, pure), `db/narrative.ts` (storage). Migration 010.
+
+**The document.** `narrative`: markdown, at most 20,000 characters, `null` (or absent) when there is none.
+This subset is what the page renders and edits; everything else is plain text:
+
+- Blocks: paragraph; `# ` large text (the old summary line); `## ` a heading; `- ` bullet list; `1. ` numbered
+  list; `> ` quote. A blank line parts blocks; a line that starts with a marker starts one (a number other than
+  `1.` does not break into a paragraph). An unmarked line continues the paragraph, item or quote above it.
+  An empty `>` line parts the paragraphs of one quote.
+- Inline: `**bold**`, `*italic*`, `[text](url)` with `http`/`https` addresses only, and `\` before any ASCII
+  punctuation (at the end of a line: a line break). No raw HTML (angle brackets are characters), images, tables
+  or code; `_` has no meaning.
+
+**The old form is derived.** `summary` is the first `# ` block as plain text. `bio` (the profile's
+`paragraphs`) is every other block in the safe inline form (`<b>`, `<i>`, `&amp;`, `&lt;`, `&gt;`): headings and
+further `# ` blocks as bold lines, list items as `• …` / `1. …`, a quote in “quotation marks”, a link as its text
+followed by the address in brackets. Both are stored beside the document (`fh.person.summary`, `biography`), so
+search, the static build, MCP tools and older pages read them as before. A story the research wrote keeps the
+research's own `summary` and `bio`. Composing goes the other way (`composeNarrative(summary, bio)`: markdown
+characters escaped, `<b>`/`<strong>` → `**`, `<i>`/`<em>` → `*`); deriving from the composed document gives the
+values back. Where styles cross in a way asterisks cannot say, an italic is given up, never a word.
+
+**Reading.** `GET /api/people/{id}` carries `person.narrative` (absent when there is none). While the column is
+empty it is composed from `summary` and `biography`. When an administrator has hidden `summary` or `bio`, the
+document served holds only the other, and the profile offers no document to edit.
+
+**The profile.** `texts.narrative` is a `Field<string | null>` with key `field:narrative`, listed in `facts` as
+"Life story" (`op: 'fields'`). `field:summary` and `paragraph:<i>` are no longer in `facts`; `texts.summary`
+and `paragraphs` are still served for older pages, with `lists.paragraphs.canAdd: false`.
+
+**Changing it.** `fields.narrative` (a string, or `null`) with `was.narrative`, the exact string served
+(otherwise `409 changed_since` with `now: {narrative}`). Checked: at most 20,000 characters, no control
+characters (tab and newline are white space) and no bidirectional controls; line endings become `\n` and
+trailing spaces go; nothing else is rewritten (`400 invalid_change`). Not with `fields.summary` in the same
+change. The rules are those of the research's texts: a member's change to an existing story waits for an
+administrator and needs a source; filling an empty one applies at once on one's own page (with a source); an
+administrator's applies at once, source and reason optional. The request may be up to 256 KB.
+
+**The old ops still work.** `fields.summary` and `paragraph-add|edit|remove` change the document: blocks
+that still say what they said are kept as written, only what differs is composed anew. Their `was` compares
+with the derived values. The record editor, approved suggestions and undo, which write `summary` and `bio`,
+go the same way.
+
+**Review.** A change of the document has `before`/`after` `{narrative: string | null}`, the summary "Life
+story: rewritten | added | removed (+120 / −40 characters)" and `key: 'field:narrative'`. A change of the old
+form keeps its own `before`/`after`, and its `keys` are `['field:narrative', 'field:summary' | 'paragraph:…']`,
+so it is found under the story (`key` is the first).
+
+**The import.** It composes the document from the research's summary and biography for every person whose
+story was not changed on the site. A story changed on the site is marked `narrative` in `site_fields` and kept
+whole; where the research's document then differs both from what the site replaced and from the site's, it is
+kept in `fh.person.narrative_research` (and the summary or paragraphs that moved as rival values in
+`alternate_fact`, as before, each at most 1,000 characters). Changes made before migration 010 are marked
+`summary` and `bio`: on the first run, what was changed on the site stays, what was not is taken from the
+research, the two make the document, and from then on it is the site's. The next change on the site folds the
+old marks into `narrative`. The same run fills the column for everyone else (`ImportReport.narrativesFilled`).
 
 ### Family connections (phase 3)
 
@@ -2880,15 +2958,16 @@ connection, always waits for an administrator; "admins can just edit". Server: `
 - `connection-remove {relation, otherId, reason}` (3 to 300 characters).
 - Anything else (`grandparent`, an in-law, a cousin): `400 invalid_change` ("open that person's page").
   **Brothers and sisters stay derived**: they are the people who share a parent; `relation: 'sibling'` is
-  refused with "added on a parent's page, as that parent's child".
+  only an add, planned as parent links ("Adding people, and ended marriages").
 
 **Clean links** (refused in plain words): nobody their own parent or partner (`400 invalid_change`); a
 circle of descent (`409 would_loop`); a third birth parent (`409 too_many_parents`, "choose adoptive, step
 or foster"); parent and partner of the same person (`409 conflict`); the same link twice (`409
-already_connected`); a removed or merged person (`404 unknown_person`). Dates: a parent born the same year
-as or after the child when both dates are exact: `400 implausible_dates`; a parent under 12 or over 75 at
-the birth (or born after the child where a date is uncertain): `409 unusual_dates {parentBorn,
-childBorn}`, which the caller confirms by sending again with `allowUnusual: true`. A new person: `409
+already_connected`); a removed or merged person (`404 unknown_person`). Dates: a birth parent born the same year
+as or after the child when both dates are exact: `400 implausible_dates`; a birth, adoptive or foster parent
+under 12 or over 75 at the birth (or a birth parent born after the child where a date is uncertain), or a
+step-parent not older than the child: `409 unusual_dates {parentBorn, childBorn, parentId?}`, which the caller
+confirms by sending again with `allowUnusual: true`. A new person: `409
 namesake_exists {candidates}` when someone of that name is in the record; a member's `allowDuplicate`
 sends it on to an administrator, whose approval checks again (`allowDuplicate`, or `existingPersonId` to
 link someone in the record instead); an administrator's own `allowDuplicate` makes the person at once.
@@ -2914,13 +2993,15 @@ link someone in the record instead); an administrator's own `allowDuplicate` mak
 change-log entries `parent_link` / `partnership`, undoable from the change log). A new person is made as an
 approved tag makes one (`planNewPerson`: graded `probable`, unattached, with its own change-log entry; its
 `evidence` says it was named on a page), then linked. Removing a link made on the site deletes it (its
-citations kept in the log entry); removing one the research made grades it `rejected` with `origin =
-'site'`, so it leaves the tree and the import never brings it back. A changed research link becomes the
+citations kept in the log entry); removing one the research made (changed here since or not: any link with no
+`create` entry of the site's in the change log) grades it `rejected` with `origin = 'site'`, so it leaves the
+tree and the import never brings it back. A changed research link becomes the
 site's (`origin = 'site'`) and the import leaves it alone. Every write moves the tree version, so every copy
 of the function reloads the people index (parents, partners, children of both ends) on its next read; the
 answer to the change carries the page again (`profile`), and `/api/index` has a new `etag`. The research's
 stored generation and relation labels are not recomputed (the page works relations out from the links).
-Step relations are not derived from a partnership made on the site.
+Step relations are not derived from a partnership made on the site; a step-parent is added as a parent link
+of kind `step` ("Adding people, and ended marriages").
 
 **Answers.** As for other changes: `200 {applied: true, change, profile, personId?, person?}` (an
 administrator's change, or a link both sides had agreed to already — e.g. a parent linking themselves to
@@ -2953,6 +3034,85 @@ administrator when nobody can answer for them"; `onNewPerson` is `admin` (an adm
 Reed, as a child of Bea Alder", "Change the link to Lee Alder: partnership", "Remove the link to Lee Alder:
 <reason>"; `before`/`after`: `{relation, person, kind, start?, end?}` (a new person as `newPerson`); `link:
 true`; for administrators, a new person's item carries `candidates` (namesakes first), as the tag queue does.
+
+### Adding people, and ended marriages
+
+Owner (25 Dec 2026): "we should make sure to have the ability to add people though, including on people's
+pages (no parents, step parents, children, etc.) don't forget to support divorces and such too". The
+"Suggest a change" page is retired: the free-form routes (`/api/suggestions`) stay, and nothing the server
+sends links to that page (emails link to the inbox, My suggestions and pictures). One migration,
+`011_partnership_end_place.sql` (`fh.partnership.end_place`); run it before the code that reads it.
+
+**Parents.** `connection-add {relation: 'parent', kind}` adds a first or second birth parent, or an
+`adoptive`, `step` or `foster` parent beside them (`child` with the same `kind` from the parent's side). A
+`step` link is stored as the research stores a step-parent who married in after the birth, so
+`person.steps` holds `{id, via?, kind: 'step'}`; `via` is the step-parent's marriage to a birth or adoptive
+parent, found when the record is read (the partner link is never entered again). Where the research derived
+a step relation for the same two from a marriage (not shown in `connections`), the add takes that row over:
+one relation, never two.
+
+**A child with both parents.** `connection-add {relation: 'child', other, coParentId}`: both parent links, of
+the same `kind`, in one change (the father's first for a new child). A link that exists already is left as it
+is and only the other is made (`409 already_connected` when neither is missing). Every check and the
+`unusual_dates` confirmation look at both parents (`coParentId` elsewhere: `400 invalid_change`).
+
+**A brother or sister.** `connection-add {relation: 'sibling', other, kind?: 'full' | 'half',
+sharedParentIds?}` on the person's own page adds `other` as a child, by birth, of their birth parents on
+record: all of them for `full` (the default), the one named for `half` (needed when there are two). The ids
+are settled when the change is sent and kept with it. `409 no_parents` when no parent is on record ("Add a
+parent first"). Summary: "Add a sister: Juno Reed (a child of Gus Alder and Ivy Alder)".
+
+**Who decides these.** As "Family connections": the two people of each link made are sides. So a child of two
+has three sides (both parents and, when in the tree, the child); a brother or sister's sides are the shared
+parents and, when in the tree, the brother or sister, never the person whose page it is unless they answer
+for one of those. The proposer's own side counts, one answer speaks for every side its giver answers for, a
+side nobody can answer for and a new person end with an administrator, and when every side agrees it applies
+(`decided_role: 'members'`). Each of those pages finds the change (`proposed.people`): pending, inbox,
+history and `attribution`.
+
+**Someone on their own: `POST /api/people`** `{name?, given?, surname?, suffix?, nickname?, birthSurname?,
+born?, died?, sex?, living?, note?, sources?, link?: {relation, personId, kind?, coParentId?,
+sharedParentIds?, start?, end?}, allowDuplicate?, allowUnusual?}`. `name` or `given`/`surname`; parts given
+are kept as parts ("Names in parts"), and `connection-add`'s `newPerson` takes them too. `born`, `died` are
+date text.
+- With `link` (`relation`: what the new person is to `personId`) it is `connection-add` of that new person on
+  `personId`'s page, with its rules (a member says how they know: `400 source_required`) and answers.
+- Without: an administrator's is made at once, `200 {applied: true, change, personId, person}`; a member whose
+  link an administrator confirmed (`403 link_unconfirmed` otherwise) gets `202 {applied: false, change}`, a
+  suggestion of kind `profile` with no person (`op: {op: 'person-add', person}`, `key: 'person:new'`), in My
+  suggestions and the administrators' queue (with `candidates`, namesakes first). `POST
+  /api/admin/suggestions/{id}/decision` approves it (optionally with a corrected `person`, or
+  `allowDuplicate`) or turns it down. `sources` are optional and cited for the person.
+- A namesake: `409 namesake_exists {candidates}` unless `allowDuplicate`, as for a link.
+
+**Ended marriages and partnerships.** `connection-edit {relation: 'partner', otherId, start?: {d?, p?} | null,
+end?: {d?, reason?, p?} | null, was}` sets, changes and clears them (`null` clears the whole part; `was.end`
+is compared on the keys sent). An ended link is still a link: a former partner, never removed.
+- **A second marriage.** Adding a `marriage` with no `end` while either of the two has a marriage that is not
+  ended (no end on the link, and neither of its people has a recorded death) is `409 already_married
+  {personId, partners}`, confirmed with `allowUnusual: true`. A partnership is not asked about. Met only when
+  a waiting change is decided, it is `409 changed_since` (`acceptCurrent` applies it).
+- **Served.** `GET /api/index` and `GET /api/people/{id}` give each person with partners `unions`, beside
+  `spouses` and in its order: `{id, kind, start: {d, year} | null, end: {reason, d, year, p?, by: 'link' |
+  'death', who?} | null}`. `by: 'death'`: no end is recorded and one of the two has died (`who`: the earlier
+  death): "Widow of …". `reason` `divorce`: "Former husband". Order partners by `start.year`.
+- **Role words.** `ConnectionFact.role`, a partner add's summary and `GET /api/relationship` between the two
+  read "former husband | wife | partner" for a link ended otherwise than by a death, and "late …" when a death
+  ended it and the one being named is the one who died (never said of someone living, or of the survivor,
+  who stays "wife"). Unended links are unchanged, and so are in-law labels and the tree's own labels
+  (`/api/tree/relative`, `rel`). A `step` link with no marriage to a parent reads "stepfather | stepmother |
+  step-parent" (and "stepson | stepdaughter | stepchild") in `GET /api/relationship` as in `connections`.
+- **The record's words.** For an end recorded on the link (not a death), `spouses[].m` ends with it: "1970,
+  Dunmere; divorced 1984" (words that say so already are left alone; a marriage with no words of its own
+  gets them from its date and place).
+- **The life.** `GET /api/people/{id}/life` has, on both pages, `{type: 'event', kind: 'marriage-end',
+  text: "Divorced from …" | "Separated from …" | "Marriage annulled" | "Marriage to … ended" | "Partnership
+  with … ended", marriage: {partnerId, kind, end}}`; none for `death`, which is its own fact. In `facts`:
+  `derived:marriage-end:<partnerId>`, `derivedFrom: connection:partner:<partnerId>`. Marriage and
+  marriage-end entries are never flagged as duplicates.
+- **Import.** An end recorded here makes the link the site's, which the import leaves alone. The research's
+  record has no field for a divorce (a spouse is `{id, married}`, free text), so none is read into `end`;
+  words like "divorced 1940" stay in `m` and the link counts as not ended.
 
 ### Reviewing suggested changes, and who made and kept each
 
@@ -3016,11 +3176,92 @@ gains `attribution?: {proposedBy: Who, decidedBy: Who | null, decidedRole, when,
 change made on the site that applied to it (a direct change: the same person proposed and decided it).
 Facts as the research wrote them, never changed on the site, have none.
 
+### Every entry of a life, changeable from the page
+
+Every type of entry "A life over time" can show is changed or removed through
+`POST /api/people/{id}/profile/changes`. Server: `core/profile-life.ts` (journeys, pictures, service and
+battles, derived entries), `core/profile-duplicates.ts`; homes, events, work, milestones and the research's
+timeline lines are the `life-…` ops. No migration.
+
+| Entry of the life | Key in `facts` | Change / remove |
+|---|---|---|
+| home, event, work, office and other milestone, census or residence line, timeline line | `life:<id>` | `life-edit`, `life-remove` |
+| journey | `journey:<id>` | `journey-edit`, `journey-leave`, `journey-remove` |
+| picture | `picture:<mediaId>` | `picture-edit`, `picture-untag`, `picture-remove` |
+| military service | `service:<id>` | `service-edit`, `service-remove` |
+| a battle of a service record | `battle:<serviceId>/<battleId>` | `battle-edit`, `battle-remove` |
+| birth, death, burial | `derived:birth`, `derived:death`, `derived:burial` | `derivedFrom: field:born|died|buried` |
+| marriage or partnership | `derived:marriage:<partnerId>` | `derivedFrom: connection:partner:<id>` |
+| its end (not a death) | `derived:marriage-end:<partnerId>` | `derivedFrom: connection:partner:<id>` |
+| a child's birth | `derived:child:<childId>` | `opens: {personId: <childId>, key: "field:born"}`; `derivedFrom: connection:child:<id>` |
+
+**Ops.** `was` is the entry's `value` as shown (the keys sent are compared: `409 changed_since`). Removals
+take `reason` (required from a member).
+
+- `journey-edit {id, journey: {title?, kind?, from?, to?, depart?, arrive?, means?, vessel?, route?, summary?, stops?, people?, grade?}, was}`.
+  `from`/`to`: text or `{place, cc?, rg?}`; `stops: [{place, date?, note?}]` and `people: [{id, role?, age?, note?}]`
+  replace the list (the page's person stays on it). The year of an entry is read from `depart`.
+- `journey-leave {id, reason}`: this person is taken off; it stays for the others (400 when nobody else is on it).
+- `journey-remove {id, reason}`: the whole journey is hidden. An administrator can show it again (`/api/admin/unhide`).
+- `picture-edit {mediaId, picture: {caption?, date?, place?}, was}`; `picture-untag {mediaId, reason}` (this person
+  is not in it: their tag, and their portrait if it is cut from it); `picture-remove {mediaId, reason}` (off the site).
+- `service-edit {id, service: {conflict?, side?, unit?, organization?, rank?, from?, to?, endedAs?, ended?, fate?, grade?}, was}`
+  (`conflict`, `side` are ids; `organization` a name); `service-remove {id, reason}`.
+- `battle-edit {id, battleId, battle: {presence?, outcome?, note?, grade?, name?, kind?, date?, place?}, was}` (`id`: the
+  service record). `name`, `kind`, `date`, `place` are the battle's own: they change for everyone who was in it.
+  `battle-remove {id, battleId, reason}`.
+- `life-edit` additions: `item.outcome`, `item.detail` (`{office, party, …}` or a sentence), `item.sector`; left out,
+  what is stored stays (`""`/`null` empties it). A line may keep any milestone kind (`census`, `residence`);
+  no other line is turned into one. A timeline line cites the sources sent with the edit.
+- `grade` in any of these is an administrator's.
+
+**Who decides.** As for every fact (`whoApproves`, rule 1). A member's change waits for an administrator when
+the entry was written by the research, rests on a document, or is about others too; on someone else's page the
+person is asked first. `picture-remove` always ends with an administrator. A picture the member added
+themselves they may re-caption or untag at once. `journey-edit` and `journey-remove` of a shared journey ask
+every other traveller with an account (and the page's person, when someone else proposes), then an
+administrator; the change shows in `review`, the inbox and the history of each of those pages
+(`proposed.shared`, `proposed.people`). `journey-edit`, `service-edit` and `battle-edit` by a member say how
+they know (`source_required`); a picture is its own evidence.
+
+**The description.** Each is a `FactView` in `facts`, with `removes: [{op, onChange, alsoAdmin?, others?}]`
+and `onRemove` (the first of them). A picture still waiting is shown to its sender (`editable: false`, `why`)
+and administrators only. Derived entries are `removable: false`; `also` names the life lines the entry carries
+(the research's words for the same event).
+
+**The life list follows.** `GET /api/people/{id}/life` now has a `marriage` entry (type `event`, `origin:
+record`, `marriage: {partnerId, kind, end}`) for every partner link with a date or a place, and the research's
+timeline line about that marriage is folded into it (as birth and death lines are). Its words are the research's
+unless the link was changed here and they say another year; how it ended is added in brackets. A birth or death
+date changed on the site folds the research's line whatever year it says, and leaves its words out. A
+partnership's `start.p` is the place kept only in the marriage's words when it has no place of its own; a change
+of its date or place rewrites those words, so the record's "Married" row says the same.
+
+**Kept through an import.** A journey or service record edited here (battles included) becomes `origin = 'site'`,
+which the import leaves alone from then on, later research about it included. Removed journeys, service records,
+pictures, offices and census lines are hidden, not deleted. A picture tag taken off stays as an unlisted row
+(`position -1`, `tagged_by`). A research picture re-captioned or re-dated here is `origin = 'site'` and keeps
+caption and year. An edited battle is `origin = 'site'`, so neither the import nor the conflicts seed writes it.
+
+**Likely duplicates.** `ProfileEdit.duplicates: [{keys, why}]`, worked out from the entries, nothing stored;
+`keys[0]` is the one the others already tell, and removing an entry resolves it. Flagged: the same home, work or
+event in equal or overlapping years; the same journey twice (same ends; same year or one undated); and a plain
+move (relocation, migration, other; no vessel, no stops) that a chain of dated moves covers, or, undated, that
+dated homes or moves tell at both ends in that order. When unsure, nothing is flagged.
+
+**A picture added from the page.** Upload as ever (`POST /api/uploads`, then the `PUT`), then
+`picture-add {uploadId, caption?, date?, place?, asPortrait?}`. The upload is checked and re-encoded as every
+picture is (JPEG, PNG or TIFF; all metadata dropped) and the person is tagged. An administrator's is on the site
+at once (`200`). Anyone else's waits for an administrator (`202`; nobody else is asked), opened by nobody but
+its sender and administrators; kept, it is tagged and, when asked, the portrait; turned down or withdrawn, its
+files are deleted. `asPortrait` is the person's own or an administrator's to ask (400 otherwise).
+`lists.pictures: {canAdd, onChange, asPortrait}`.
+
 ### `GET /api/people/{id}` adds
 
 `about: {text, by: PersonBrief | null, own: boolean} | null` (null when empty or hidden: About can be
 hidden as the field `about`) and `fieldSources: {born?: number[], name?: number[], sex?: number[], …}`.
-A field's citations are not in `person.src`.
+A field's citations are not in `person.src`. `person.narrative` is the life story ("Life story in one document").
 
 ### "My story"
 
@@ -3048,6 +3289,76 @@ research changes a person:
   it cites the same source.
 - **Report.** `ImportReport.siteKept = {people, fields, links, partnerships, citations, alternates}`,
   printed by `scripts/import-workspace.ts`, and an `admin-notice` of type `import-kept` with the counts.
+
+## Names in parts
+
+Every person has a name in parts, so it can be edited as given names and surname and so that surnames
+connect people. The display name stays the record's; the parts are read from it by one pure parser
+(`services/api/src/core/name-parts.ts`, used by the API, the import and the data build).
+
+**The parts.** `given`, `surname`, `suffix` (Jr., Sr., II–V, Esq.; an epithet such as "the younger" or
+"of Harwell"), `nickname` (quoted or bracketed). Surname particles stay with the surname ("van der
+Berg", "de la Cruz", "Mac Donald"). A title ("Capt.", "Mrs.") is no part and is kept when the name is put
+together again. A known birth surname is recognised inside the name ("Nora Jane Alder Hale", born
+Alder: given "Nora Jane", surname "Hale"); without one, everything before the surname is given names.
+A birth surname is only recorded by a person or an administrator. A single word is a given name (a surname after a title); a
+placeholder ("Unknown", "Not yet found", "Daughter of …") has no parts; "Sarah Unknown" has no surname.
+
+**Storage** (`009_name_parts.sql` adds `person.nickname`; `given_names`, `surname`, `name_suffix` and
+`birth_surname` are there since 001). A part is what the display name says unless it was set on the
+site: then `site_fields` holds the mark `part.given`, `part.surname`, `part.suffix` or `part.nickname`
+and the column counts. The API reads parts that way, so nothing has to be backfilled after the
+migration. The import writes the columns of everyone (`ImportReport.namePartsFilled` counts the rows it
+filled beside the people it created or updated) and never overwrites a marked part; given names and
+surname typed in the administrator's editor before the marks existed are found in the change log and
+marked. The parts are not fields of the person record, and the import ignores `surname` and
+`surnameAtBirth` in the built `people.json`.
+
+**A surname at birth read from a parent** (never stored). For someone with no recorded birth surname:
+where a birth parent's surname (father first, then mother; their recorded birth surname or their
+surname) stands as whole words inside the person's own name before the final surname ("First Maiden
+Married", a parent being "… Maiden"), it is their surname at birth. `surnameAtBirth` and `birthSurname`
+carry it with `birthSurnameDerived: true`, `given` leaves it out, `/api/surnames` counts it and search
+matches it. Nothing is read where the name does not hold the parent's surname. Nor: for a man (there it
+is a middle name); where the final surname is a parent's own (born with it); from step, adoptive, foster
+or possible parents, or a link graded lead, alternative or rejected; for or from a person who is a lead
+or rejected; where the parents are hidden; where the site has set the given names or surname to hold the
+word (the way to say the reading is wrong). A recorded birth surname always wins. In
+`GET /api/people/{id}/profile`, `header.birthSurname` stays `value: null`, editable, with
+`derived: "<surname>"`; saving a value records it. The data build derives the same into `people.json`.
+
+**Served.**
+- `GET /api/index` (and every light person record): `surname`, `suffix`, `birthSurname` (only where it
+  differs from the surname) and `surnameAtBirth` (the birth surname where recorded, otherwise the
+  surname; ready to show). Each is absent when empty: a person with no surname has no `surnameAtBirth`.
+- `GET /api/people/{id}`: `person` has those and `given`, `nickname`.
+- The built `people.json` (static site): `surname` and `surnameAtBirth`, read from the name (the build
+  knows no birth surnames).
+- `GET /api/surnames` (the index's access rule) → `[{surname, count}]`: current and birth surnames, each
+  person once per surname, spellings differing in case or accents together, most first.
+- Search (`/api/search`, and `q` of the light record) finds a person by either surname.
+
+**Editing** (`POST /api/people/{id}/profile/changes`, `op: 'fields'`): `given` (≤ 120), `surname`
+(≤ 100), `suffix` (≤ 40), `nickname` (≤ 80), plain text, `null` or `''` empties; `was.<part>` is the value
+the page showed. `name` and `birthSurname` are unchanged.
+- Parts without `name`: the display name is put together from the parts as they then are (title, given
+  names, "nickname", birth surname where the name held it, surname, suffix), at most 200 characters and
+  never empty (`400 invalid_change`). Where that reads the same as before, the name is left as written.
+- `name` alone: every part is read again from the new name (parts set on the site before are dropped).
+  Parts sent with a `name` are kept as sent.
+- The rules are those of `name`: a member's change to any part (an empty one too: it changes the name
+  shown) waits as a change of the name does, and the parts of one save, with its `birthSurname`, wait
+  together; an administrator's applies at once. A `birthSurname` sent alone follows its own rule and the
+  parts not set on the site are read with it. One waiting change per sender covers the name and its parts
+  (`409 already_pending`). A change of parts is a change of `field:name` too (`keys`, `waiting`,
+  `attribution`); sources are invited, as for the name, and cited on `name`.
+- Change log: the record's entry (table `person`) when the display name changes, and the parts as table
+  `person-names` (`{given_names, surname, name_suffix, nickname, part_marks}`), which an administrator can
+  undo.
+- `GET /api/people/{id}/profile`: `header.given`, `header.surname`, `header.suffix`, `header.nickname`
+  (`Field<string | null>`) and the facts "Given names", "Surname", "Suffix", "Nickname" after "Name".
+- `ProfileChangeItem`: the summary reads "Name: Abel James Alder (given names: Abel James; surname:
+  Alder)"; `before` and `after` hold the parts and, when `name` was not sent, the display name.
 
 ## Still planned
 

@@ -36,6 +36,12 @@ export type NewPersonRelation = (typeof NEW_PERSON_RELATIONS)[number];
 /** Someone who is not in the tree yet, as a tag request names them. Only `name` is required. */
 export interface NewPersonProposal {
   name: string;
+  /** The name in parts, when it was given so (docs/spec.md, "Names in parts"); `name` is then put together from them unless sent. */
+  given?: string;
+  surname?: string;
+  suffix?: string;
+  nickname?: string;
+  birthSurname?: string;
   /** Date text as the forms send it ("about 1920", "1924", "14 March 1924"). */
   born?: string;
   died?: string;

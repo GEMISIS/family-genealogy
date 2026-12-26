@@ -32,6 +32,8 @@ export interface HttpRes {
 
 /** Largest request body the API accepts (bytes of UTF-8 text). */
 export const MAX_BODY_BYTES = 64 * 1024;
+/** For the one route that carries a whole life story twice (as it was and as it is to be): profile changes. */
+export const MAX_LONG_BODY_BYTES = 256 * 1024;
 
 // ---------------------------------------------------------------------------------------------
 // response helpers
@@ -121,9 +123,9 @@ export class HttpError extends Error {
  * Parses the body as a JSON object. Throws HttpError 400 for anything else (missing body, an
  * array, a scalar, invalid JSON) and 413 when it is too large.
  */
-export function readJsonBody(req: HttpReq): Record<string, unknown> {
+export function readJsonBody(req: HttpReq, max: number = MAX_BODY_BYTES): Record<string, unknown> {
   if (req.body == null || req.body === '') throw new HttpError(400, 'bad_request', 'A JSON body is required.');
-  if (Buffer.byteLength(req.body, 'utf8') > MAX_BODY_BYTES) throw new HttpError(413, 'too_large');
+  if (Buffer.byteLength(req.body, 'utf8') > max) throw new HttpError(413, 'too_large');
   let parsed: unknown;
   try {
     parsed = JSON.parse(req.body);
@@ -272,7 +274,7 @@ export function fromNodeRequest(req: IncomingMessage): Promise<HttpReq> {
     req.on('data', (chunk: Buffer) => {
       if (failed) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > MAX_LONG_BODY_BYTES) {
         failed = true;
         reject(new HttpError(413, 'too_large'));
         return;

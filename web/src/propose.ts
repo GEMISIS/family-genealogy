@@ -1,4 +1,4 @@
-/* Proposing a journey or a structured fact (api mode only): what the two forms share, and how a proposal
+/* Proposing a journey or a structured fact (api mode only): what the forms share, and how a proposal
    reads once it is sent.
 
    A proposal is a suggestion like any other (`POST /api/suggestions`): it needs a source, it waits for an
@@ -11,7 +11,7 @@
 
    - story.ts uses this for a member's own "I moved" (the API's story routes take no journey, so a member's
      own journey is a `journey` suggestion about themselves, with their own account as its source);
-   - account.ts for "A journey" and "A fact about someone" on the Suggest a change page;
+   - send-dialog.ts for "A journey they made" and "A record that says something different" on a person's page;
    - "My suggestions" and the administrators' review card show a proposed journey or fact through
      `journeyDraftHtml` / `factDraftHtml` (A.suggestionBody), so it reads as a journey, not as raw fields;
      `v.journeyDraft(suggestion, box)` puts the same summary into a box of another module's page. */

@@ -25,6 +25,7 @@ const TABLE: Array<[string, string]> = [
   ['photos', '/photos'], ['photo-m12', '/photos/m12'], ['photos-of-abel', '/photos/of/abel-rowan-1915'],
   ['sources', '/sources'], ['walls', '/trail'], ['wall-abel', '/trail/abel'], ['help', '/help'], ['help-new', '/help/new'], ['help-act-order', '/help/act-order'],
   ['account', '/account'], ['account-signin', '/account/signin'], ['my-story', '/my-story'], ['my-story-moves', '/my-story/moves'],
+  /* old addresses of the former Suggest a change page: still routes, which the router sends on */
   ['suggest', '/suggest'], ['suggest-photo', '/suggest/photo'], ['suggest-abel', '/suggest/about/abel-rowan-1915'],
   ['mine', '/my-suggestions'], ['mine-approved', '/my-suggestions/approved'], ['approvals', '/changes-to-my-page'], ['approvals-agreed', '/changes-to-my-page/agreed'], ['setup', '/setup'],
   ['admin', '/admin'], ['admin-users', '/admin/users'], ['admin-identity', '/admin/identity'], ['admin-hidden', '/admin/hidden'], ['admin-people', '/admin/people'],
@@ -55,6 +56,15 @@ test('old addresses reach the page they always did', () => {
   /* trailing slashes and /index.html */
   assert.equal(pathToRoute('/photos/', '', names), 'photos');
   assert.equal(pathToRoute('/index.html', '', names), 'home');
+});
+
+test('nothing links to the former Suggest a change page', () => {
+  const dir = import.meta.dirname;
+  const files = readdirSync(dir).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts')).map((f) => join(dir, f)).concat(join(dir, '..', 'index.html'));
+  for (const f of files) assert.doesNotMatch(readFileSync(f, 'utf8'), /href="#suggest|go\('suggest|data-nav="suggest"/, f);
+  /* the old addresses still name routes, so that the router can send them on */
+  assert.equal(pathToRoute('/suggest/about/abel-rowan-1915', '', names), 'suggest-abel');
+  assert.equal(pathToRoute('/suggest/journey', '', names), 'suggest-journey');
 });
 
 test('routes are told from in-page anchors by the table', () => {

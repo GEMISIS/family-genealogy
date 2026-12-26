@@ -6,6 +6,22 @@ export interface Spouse {
   m?: string;
 }
 
+/**
+ * One partner of a person as the site serves it, beside `spouses` (in the same order): the kind of link,
+ * when it began and whether, when and how it has ended. Never part of a record that is written.
+ */
+export interface Union {
+  id: string;
+  /** marriage or partnership. */
+  kind: string;
+  start: { d: string | null; year: number | null } | null;
+  /**
+   * Null: not ended, as far as the record says. `by: 'link'`: the end recorded on the link. `by: 'death'`: no end is
+   * recorded and one of the two has a recorded death (`who`: whose, the earlier of the two).
+   */
+  end: { reason: string | null; d: string | null; year: number | null; p?: string; by: 'link' | 'death'; who?: string } | null;
+}
+
 export interface TimelineEntry {
   d: string;
   t: string;
@@ -27,8 +43,22 @@ export interface Person {
   leadParents?: string[];
   possible?: number;
   spouses: Spouse[];
+  /** Served only: how each partner link stands (docs/spec.md, "Adding people, and ended marriages"). */
+  unions?: Union[];
   src: number[];
   aka?: string[];
+  /**
+   * The name in parts and the surnames that connect people (docs/spec.md, "Names in parts"): served by
+   * the index and the profile and written by the build; not part of the record that is imported or written.
+   * `birthSurname` only where it differs from `surname`; `surnameAtBirth` is it, else the surname.
+   */
+  given?: string;
+  surname?: string;
+  nickname?: string;
+  birthSurname?: string;
+  /** `birthSurname` is read from a parent's surname inside this name, not recorded. */
+  birthSurnameDerived?: true;
+  surnameAtBirth?: string;
   living?: 1;
   minor?: 1;
   isNew?: 1;
@@ -45,6 +75,8 @@ export interface Person {
   summary?: string;
   /** HTML paragraphs using only <b>, <i>, <em>. */
   bio?: string[];
+  /** The life story as one markdown document (core/narrative.ts); `summary` and `bio` are its old form. */
+  narrative?: string;
   timeline?: TimelineEntry[];
   wall?: string;
   changes?: string;
@@ -67,7 +99,7 @@ export interface Person {
  */
 export type LightPerson = Omit<
   Person,
-  'bio' | 'timeline' | 'src' | 'evidence' | 'summary' | 'wall' | 'changes' | 'media' | 'buried' | 'lived' | 'aka'
+  'narrative' | 'bio' | 'timeline' | 'src' | 'evidence' | 'summary' | 'wall' | 'changes' | 'media' | 'buried' | 'lived' | 'aka'
 > & {
   q: string;
   bp: string;

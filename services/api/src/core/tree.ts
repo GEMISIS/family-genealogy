@@ -86,7 +86,7 @@ export function searchText(s: string): string {
 // index
 // ---------------------------------------------------------------------------------------------
 
-const HEAVY = new Set(['bio', 'timeline', 'src', 'evidence', 'summary', 'wall', 'changes', 'media', 'buried', 'lived', 'aka']);
+const HEAVY = new Set(['narrative', 'bio', 'timeline', 'src', 'evidence', 'summary', 'wall', 'changes', 'media', 'buried', 'lived', 'aka', 'given', 'nickname']);
 
 export function toLight(p: Person): LightPerson {
   const out: Record<string, unknown> = {};
@@ -96,6 +96,10 @@ export function toLight(p: Person): LightPerson {
   }
   const parts: string[] = [p.name];
   if (p.aka) for (const a of p.aka) if (typeof a === 'string') parts.push(a);
+  // either surname finds them. Added only where the name does not say its words already (one recorded or set on
+  // the site): a surname read from the name, or derived from a parent's inside it, leaves the text as the record has it
+  const named = fold(p.name);
+  for (const s of [p.birthSurname, p.surname]) if (s && !fold(s).split(' ').every((w) => named.includes(w))) parts.push(s);
   if (p.born?.p) parts.push(p.born.p);
   if (p.died?.p) parts.push(p.died.p);
   if (p.lived) parts.push(p.lived);
@@ -628,6 +632,23 @@ function spouseWord(sex: Sex): string {
 }
 
 /**
+ * The word put before a partner's role once the link has ended: "former ", or "late " when a death ended it.
+ * `of`: the partner being worded; `to`: the other. "late" is never said of someone living, nor of the one who
+ * survived: they stay "wife", "husband" or "partner".
+ */
+export function endedWord(end: { reason: string | null; by?: string } | null | undefined, of: { died?: unknown; living?: unknown }, to: { died?: unknown }): '' | 'former ' | 'late ' {
+  if (!end) return '';
+  if (end.by !== 'death' && end.reason !== 'death') return 'former ';
+  return of.living === 1 || (!of.died && to.died) ? '' : 'late ';
+}
+
+/** A step-parent link recorded with no marriage to a parent (one derived from a marriage names it in `via`). */
+function stepOnItsOwn(idx: TreeIndex, child: number, parent: number): boolean {
+  const steps = idx.people[child].steps;
+  return Array.isArray(steps) && steps.some((s) => s && s.id === idx.people[parent].id && !s.via);
+}
+
+/**
  * What kind of step relation `spouse` is to `child` (a child of the person `spouse` married), as
  * the build derived it: "step" (married the parent after the child was born), "earlier" (an earlier
  * marriage of the parent), "other" (order unknown). Undefined when the record does not say.
@@ -643,10 +664,16 @@ function stepKind(idx: TreeIndex, child: number, spouse: number): string | undef
 function describe(idx: TreeIndex, a: number, b: number): Described | null {
   const sa = sexOf(idx.people[a]);
   if (a === b) return { label: 'same person', path: [a] };
-  if (idx.spouses[a].includes(b)) return { label: spouseWord(sa), path: [a, b] };
+  if (idx.spouses[a].includes(b)) {
+    const union = idx.people[a].unions?.find((u) => u.id === idx.people[b].id);
+    const ended = endedWord(union?.end, idx.people[a], idx.people[b]);
+    return { label: `${ended}${ended && union?.kind === 'partnership' ? 'partner' : spouseWord(sa)}`, path: [a, b] };
+  }
 
   const direct = blood(idx, a, b);
   if (direct) return { label: bloodLabel(direct, sa), path: direct.path };
+  if (stepOnItsOwn(idx, b, a)) return { label: pick(sa, 'stepfather', 'stepmother', 'step-parent'), path: [a, b] };
+  if (stepOnItsOwn(idx, a, b)) return { label: pick(sa, 'stepson', 'stepdaughter', 'stepchild'), path: [a, b] };
 
   // a is married to a blood relative of b
   let found: Described | null = null;
@@ -1339,4 +1366,29 @@ export function birthEvents(idx: TreeIndex): BirthEvents {
     rows: [...rows.values()].sort((a, b) => a[0] - b[0] || (place(a) < place(b) ? -1 : place(a) > place(b) ? 1 : a[3] - b[3] || a[4] - b[4])),
     names,
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// surnames
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * How many people carry each surname, now or at birth (once each), most first. Spellings that differ
+ * only in case or accents are counted together, under the one written most often.
+ */
+export function surnameCounts(idx: TreeIndex): { surname: string; count: number }[] {
+  const found = new Map<string, { count: number; written: Map<string, number> }>();
+  for (const l of idx.light) {
+    const mine = new Map<string, string>();
+    for (const s of [l.surname, l.birthSurname]) if (s) mine.set(fold(s), s);
+    for (const [key, written] of mine) {
+      let e = found.get(key);
+      if (!e) found.set(key, (e = { count: 0, written: new Map() }));
+      e.count++;
+      e.written.set(written, (e.written.get(written) ?? 0) + 1);
+    }
+  }
+  return [...found]
+    .sort((a, b) => b[1].count - a[1].count || (a[0] < b[0] ? -1 : 1))
+    .map(([, e]) => ({ surname: [...e.written].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0][0], count: e.count }));
 }

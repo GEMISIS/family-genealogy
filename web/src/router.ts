@@ -12,6 +12,7 @@ import { A, FH, st, u, v, routes } from './core.ts';
 import type { RouteDef } from './core.ts';
 import { store } from './store.ts';
 import { MISSING, nav } from './nav.ts';
+import { SUGGEST_TABS } from './nav-core.ts';
 import { setupSkip } from './setup-api.ts'; /* and what `User` says about the setup (settled, setup, unlinked) */
 import type { StoreError, Story, User } from './types.ts';
 
@@ -177,8 +178,9 @@ function route(): void {
   else if (st.api && isPublic(hsh)) { v[hsh](n); mark = ''; }
   /* #account and its tabs (#account-signin …): a change of tab on the page already showing is not a new page */
   else if (st.api && (m = hsh.match(/^account(?:-([a-z]+))?$/))) { if (v.account(n, m[1] || '') === true) { setNav('account'); return; } mark = 'account'; }
-  /* #suggest, #suggest-<kind of suggestion> (its tab) or #suggest-<person>; #mine and its tabs (#mine-approved …): the same */
-  else if (st.api && (m = hsh.match(/^suggest(?:-(.+))?$/))) { if (v.suggest(m[1] || null) === true) { setNav('suggest'); return; } mark = 'suggest'; }
+  /* the old Suggest a change addresses: changes are made on each person's page */
+  else if (st.api && (m = hsh.match(/^suggest(?:-(.+))?$/))) { oldSuggest(m[1] || ''); return; }
+  /* #mine and its tabs (#mine-approved …): a change of tab on the page already showing is not a new page */
   else if (st.api && (m = hsh.match(/^mine(?:-([a-z]+))?$/))) { if (v.mine(n, m[1] || '') === true) { setNav('mine'); return; } mark = 'mine'; }
   else if (st.api && /^admin/.test(hsh) && !isAdmin) { u.problem('Admin', { message: 'The admin pages are only for administrators.' }); mark = ''; }
   else if (/^src-\d+$/.test(hsh)) { return; }
@@ -188,6 +190,13 @@ function route(): void {
   focusMain();
 }
 A.route = route;
+/* `/suggest`, `/suggest/<tab>`, `/suggest/about/<person>` and their `#suggest…` forms (bookmarks, old links): the
+   person's page in edit mode where one is named, else the People page with a note shown once (views.ts) */
+function oldSuggest(word: string): void {
+  if (word && SUGGEST_TABS.indexOf(word) < 0 && st.P[word]) { nav.go('edit-' + word, { replace: true }); return; }
+  st.peopleNote = 'Changes are now made on each person’s page: open a page and choose Edit.';
+  nav.go('people', { replace: true });
+}
 /* Marks the current page where it is listed: the bar of sections, the member's menu, the footer's research
    links. A page of the member's menu that names another entry as its own (`nav`) is marked by its address. */
 function setNav(mark: string): void {
@@ -223,8 +232,8 @@ function navMenu(): void {
     const a = u.hit(e, 'a, button');
     if (!a) return;
     closeMenu();
-    /* the entry of the page that is open already (after "Thank you" on the suggestion page, say) opens it afresh:
-       the address does not change, so nothing else would happen */
+    /* the entry of the page that is open already opens it afresh: the address does not change, so nothing else would
+       happen */
     if (a instanceof HTMLAnchorElement && nav.routeOf(a.getAttribute('href')) === nav.route()) route();
   });
   u.el('me-out').addEventListener('click', () => { A.signOut(); });

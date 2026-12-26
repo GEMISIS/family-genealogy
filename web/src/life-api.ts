@@ -159,6 +159,8 @@ export interface LifeEntry {
   service?: LifeService;
   milestone?: LifeMilestone;
   journey?: LifeJourney;
+  /** only on the entry of a marriage drawn from the partner link */
+  marriage?: { partnerId: string };
   origin: LifeOrigin;
   /** only on an entry no administrator has approved yet (its author and administrators receive it) */
   pending?: true;

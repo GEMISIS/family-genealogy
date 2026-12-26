@@ -13,14 +13,18 @@
  * module can serve them. The admin routes that list hidden things read the tables themselves.
  */
 import type { Journey, JourneyPlace } from '../core/journeys';
-import type { ActionsData, Media, Meta, Person, RawData, ServiceData, Source, Story, VisitData, WallsData } from '../core/types';
+import type { ActionsData, Media, Meta, Person, RawData, ServiceData, Source, Story, Union, VisitData, WallsData } from '../core/types';
 import type { HistoricalEvent, HistoricalEventRow } from './notebooks';
 import { HISTORICAL_EVENT_COLUMNS, PLACE_TO_VISIT_COLUMNS, SERVICE_RECORD_COLUMNS, historyOf, serviceEntryOf, visitEntryOf } from './notebooks';
 import type { EventRow, LinkRow, MediaPersonRow, MediaRow, PartnershipRow, PeopleRows, PersonNameRow, PersonRow, SourceFileRow, SourceRow, StoryRow } from './records';
-import { PERSON_COLUMNS, PERSON_HEAVY_COLUMNS, PERSON_NAME_COLUMNS, assemblePeople, copiesOf, mediaFileOf, mediaOf, sourceOf, storyOf } from './records';
+import { PERSON_COLUMNS, PERSON_HEAVY_COLUMNS, PERSON_NAME_COLUMNS, assemblePeople, copiesOf, mediaFileOf, mediaOf, partnershipIdOf, sourceOf, storyOf, yearIn } from './records';
 import { convertLegacyBody, storyRefs } from '../core/blocks';
 import { selectIn } from './sync';
+import { servedNarrative } from './narrative';
+import { addDerivedBirthSurnames, addNameParts } from './name-parts';
 import type { Db, Queryable, Row } from './types';
+import { siteYears } from '../core/lifespan';
+import { marksOf } from './site-fields';
 
 const HEAVY = new Set<string>(PERSON_HEAVY_COLUMNS);
 const LIGHT_COLUMNS = PERSON_COLUMNS.filter((c) => !HEAVY.has(c));
@@ -106,14 +110,55 @@ function hiddenFieldMap(rows: { person_id: string; field: string }[]): Map<strin
   return out;
 }
 
+const END_WORD: Record<string, string> = { divorce: 'divorced', separation: 'separated', annulment: 'annulled', other: 'ended' };
+
+/**
+ * What the index and the profile say of each partner: `unions` (kind, start, end; a recorded death ends a link that
+ * names no end of its own), and, for a divorce, separation, annulment or other end recorded on the link, the same in the record's words for the marriage
+ * ("1970, Dunmere; divorced 1984"). Only the served copy: a record that is written never carries either.
+ */
+function addUnions(people: Person[], partnerships: readonly PartnershipRow[]): void {
+  const rows = new Map(partnerships.filter((s) => s.grade !== 'rejected').map((s) => [partnershipIdOf(s.person_a_id, s.person_b_id), s]));
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+  const year = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+  for (const person of people) {
+    if (!person.spouses.length) continue;
+    person.unions = person.spouses.map((spouse) => {
+      const link = rows.get(partnershipIdOf(person.id, spouse.id));
+      if (!link) return { id: spouse.id, kind: 'marriage', start: null, end: null };
+      const startD = text(link.start_date);
+      const union: Union = { id: spouse.id, kind: link.kind, start: startD || year(link.start_year) !== null ? { d: startD, year: year(link.start_year) } : null, end: null };
+      const d = text(link.end_date);
+      const reason = text(link.end_reason);
+      const place = text(link.end_place);
+      if (d || reason || place) {
+        union.end = { reason, d, year: year(link.end_year) ?? yearIn(d), ...(place ? { p: place } : {}), by: 'link' };
+        const word = END_WORD[reason ?? 'other'] ?? 'ended';
+        // a death is its own fact; words that say the end already (the research's, or saved back from a page) are left as they are
+        if (reason !== 'death' && !/divorc|annul|separat|ended/i.test(spouse.m ?? '')) {
+          const began = spouse.m ?? (link.kind === 'marriage' ? [startD, text(link.start_place)].filter(Boolean).join(', ') : '');
+          const ended = [[word, d].filter(Boolean).join(' '), place].filter(Boolean).join(', ');
+          if (spouse.m || link.kind === 'marriage') spouse.m = [began, ended].filter(Boolean).join('; ');
+        }
+      } else {
+        const dead = [person, byId.get(spouse.id)].flatMap((p) => (p?.died ? [{ who: p.id, d: p.died.d ?? null, year: yearIn(p.died.d) }] : []));
+        const first = dead.sort((a, b) => (a.year ?? 99999) - (b.year ?? 99999))[0];
+        if (first) union.end = { reason: 'death', d: first.d, year: first.year, by: 'death', who: first.who };
+      }
+      return union;
+    });
+  }
+}
+
 export async function loadRecord(db: Db): Promise<LoadedRecord> {
   return db.tx(async (q) => {
     const version = await treeVersion(q);
-    const people = await q.query<PersonRow>(`SELECT ${LIGHT_COLUMNS.join(', ')} FROM fh.person WHERE hidden_at IS NULL ORDER BY position, id`);
+    const people = await q.query<PersonRow>(`SELECT ${LIGHT_COLUMNS.join(', ')}, site_fields FROM fh.person WHERE hidden_at IS NULL ORDER BY position, id`);
     const hiddenFields = await q.query<{ person_id: string; field: string }>('SELECT person_id, field FROM fh.hidden_field');
     const names = await q.query<PersonNameRow>(`SELECT ${PERSON_NAME_COLUMNS.join(', ')} FROM fh.person_name`);
-    const links = await q.query<LinkRow>('SELECT child_id, parent_id, kind, grade, is_possible, step_timing, via_parent_id, position, step_position FROM fh.parent_link');
-    const partnerships = await q.query<PartnershipRow>('SELECT id, person_a_id, person_b_id, text_a, text_b, position_a, position_b, grade FROM fh.partnership');
+    const links = await q.query<LinkRow>('SELECT child_id, parent_id, kind, grade, is_possible, step_timing, via_parent_id, position, step_position, origin FROM fh.parent_link');
+    const partnerships = await q.query<PartnershipRow>('SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, end_date, end_year, end_reason, end_place, text_a, text_b, position_a, position_b, grade FROM fh.partnership');
     const sourceRows = await q.query<SourceRow>('SELECT id, number, title, kind, url, says, quote, checked, origin, dead_link, wayback_url, copy_kept, held_by, reference FROM fh.source WHERE hidden_at IS NULL ORDER BY position, number');
     const personCites = await q.query<{ person_id: string; source_id: string }>('SELECT person_id, source_id FROM fh.citation WHERE person_id IS NOT NULL AND field IS NULL ORDER BY person_id, position');
     const eventCites = await q.query<{ person_id: string; source_id: string }>(
@@ -219,6 +264,16 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
       names,
     };
     const peopleOut = assemblePeople(rows, { heavy: false });
+    // the dates line follows a birth, a death or the living flag changed on the site (core/lifespan.ts)
+    peopleOut.forEach((p, i) => {
+      if (rows.hiddenFields?.get(p.id)?.has('years')) return;
+      const years = siteYears(p, marksOf(people[i].site_fields));
+      if (years !== undefined) p.years = years;
+    });
+    // the names in parts (same order as the rows): what the index and the profile say beside the record
+    peopleOut.forEach((p, i) => addNameParts(p, people[i]));
+    addDerivedBirthSurnames(peopleOut, people, links);
+    addUnions(peopleOut, partnerships as PartnershipRow[]);
     // every name a person goes by is searched: those recorded beside the record's own "also known as" too
     const namesOf = new Map<string, string[]>();
     for (const n of names) {
@@ -437,7 +492,7 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
 }
 
 /** What a profile adds to the light record: the long texts and the timeline. Null for an unknown or hidden person. */
-export async function loadPersonHeavy(q: Queryable, id: string): Promise<Pick<Person, 'evidence' | 'summary' | 'bio' | 'changes' | 'timeline'> | null> {
+export async function loadPersonHeavy(q: Queryable, id: string): Promise<Pick<Person, 'evidence' | 'summary' | 'bio' | 'narrative' | 'changes' | 'timeline'> | null> {
   const rows = await q.query<PersonRow>(`SELECT id, ${PERSON_HEAVY_COLUMNS.join(', ')} FROM fh.person WHERE id = $1 AND hidden_at IS NULL`, [id]);
   if (!rows.length) return null;
   const r = rows[0];
@@ -448,10 +503,12 @@ export async function loadPersonHeavy(q: Queryable, id: string): Promise<Pick<Pe
       WHERE e.person_id = $1 AND s.hidden_at IS NULL ORDER BY c.event_id, c.position`,
     [id],
   );
-  const out: Pick<Person, 'evidence' | 'summary' | 'bio' | 'changes' | 'timeline'> = {};
+  const out: Pick<Person, 'evidence' | 'summary' | 'bio' | 'narrative' | 'changes' | 'timeline'> = {};
   if (r.evidence !== null && !hidden.has('evidence')) out.evidence = r.evidence;
   if (r.summary !== null && !hidden.has('summary')) out.summary = r.summary;
   if (Array.isArray(r.biography) && !hidden.has('bio')) out.bio = r.biography;
+  const story = servedNarrative(r.narrative, r.summary, r.biography, hidden);
+  if (story !== undefined) out.narrative = story;
   if (r.change_note !== null && !hidden.has('changes')) out.changes = r.change_note;
   if (events.length && !hidden.has('timeline')) {
     out.timeline = events.map((e) => ({ d: e.date_text ?? '', t: e.text ?? '', s: cites.filter((c) => c.event_id === e.id).map((c) => numberOfSource(c.source_id)) }));

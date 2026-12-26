@@ -73,7 +73,7 @@ const DRAW: Record<IconName, string> = {
 /** Every kind the server can send (and the page's own `child`), to its picture. */
 export const KIND_ICON: Readonly<Record<string, IconName>> = {
   /* an event's kind */
-  birth: 'birth', baptism: 'baptism', christening: 'baptism', marriage: 'marriage', divorce: 'divorce', separation: 'divorce',
+  birth: 'birth', baptism: 'baptism', christening: 'baptism', marriage: 'marriage', divorce: 'divorce', 'marriage-end': 'divorce', separation: 'divorce',
   death: 'death', burial: 'burial', residence: 'residence', work: 'work', military: 'military', migration: 'move', other: 'other',
   /* a milestone's kind */
   education: 'education', election: 'election', office: 'office', religious: 'religious', legal: 'legal', property: 'property',

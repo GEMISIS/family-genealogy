@@ -8,7 +8,7 @@ import { hashToken } from '../src/core/tokens';
 import { TOOLS } from '../src/mcp/tools';
 import { routes } from '../src/router';
 import type { TestApp } from './fixtures';
-import { ADMIN_EMAIL, Client, ORIGIN, PASSWORD, claim, fixturePeople, fixtureRaw, goodSources, inviteFor, makeApp, reimport, secondFactor, signIn, signInAdmin, signUpRelative } from './fixtures';
+import { ADMIN_EMAIL, Client, ORIGIN, PASSWORD, claim, fixturePeople, fixtureRaw, goodSources, inviteFor, makeApp, reimport, secondFactor, signIn, signInAdmin, signUpRelative, withStory } from './fixtures';
 
 async function inviteFrom(admin: Client, body: Record<string, unknown> = {}): Promise<string> {
   const r = await admin.post('/api/admin/invites', { personId: 'bea', expiresDays: 7, ...body });
@@ -1034,12 +1034,12 @@ describe('reading the record', () => {
     const raw = new Map(fixturePeople().map((p) => [p.id, p]));
     // someone with only a name and links on record
     const lee = (await c.get('/api/people/lee')).body.person;
-    expect(Object.keys(lee).sort()).toEqual(['gen', 'group', 'id', 'living', 'name', 'parents', 'rel', 'sex', 'side', 'spouses', 'src', 'status', 'years'].sort());
+    expect(Object.keys(lee).sort()).toEqual(['gen', 'given', 'group', 'id', 'living', 'name', 'parents', 'rel', 'sex', 'side', 'spouses', 'src', 'status', 'surname', 'surnameAtBirth', 'unions', 'years'].sort());
     // a living adult and a child with details: the whole record, with its sources
     for (const id of ['bea', 'kit']) {
       const got = (await c.get(`/api/people/${id}`)).body;
-      // the one thing added: a living person with a birth year on record has a lifespan to show
-      expect(got.person, id).toEqual({ ...raw.get(id), years: got.person.years });
+      // what is added: a living person with a birth year on record has a lifespan to show, and the name in parts
+      expect(got.person, id).toEqual({ ...withStory(raw.get(id)!), years: got.person.years, given: got.person.name.split(' ')[0], surname: 'Alder', surnameAtBirth: 'Alder' });
       expect(got.person.years, id).toMatch(/^\d{4} – now$/);
     }
     const bea = (await c.get('/api/people/bea')).body;

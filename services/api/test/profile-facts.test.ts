@@ -53,7 +53,7 @@ describe('every fact of a page has a change behind it', () => {
     for (const r of [summary, edited, line]) { const d = await decide(admin, r.body.change.id); expect(d.status, JSON.stringify(d.body)).toBe(200); }
     const page = (await admin.get('/api/people/bea')).body.person;
     expect(page).toMatchObject({ summary: 'Keeps the papers and the bees.', bio: ['Bea keeps bees in Harwell.', 'She moved to Harwell in 1996.'], timeline: [{ d: '1975', t: 'Born at home in Leeds' }], wall: 'Nothing before 1975.', buried: { p: 'Harwell, Ohio' } });
-    expect(Object.keys((await rows(t, "SELECT site_fields FROM fh.person WHERE id = 'bea'"))[0].site_fields as object).sort()).toEqual(['bio', 'buried.p', 'summary', 'timeline', 'wall']);
+    expect(Object.keys((await rows(t, "SELECT site_fields FROM fh.person WHERE id = 'bea'"))[0].site_fields as object).sort()).toEqual(['buried.p', 'narrative', 'timeline', 'wall']);
   });
 
   it("on someone else's page the person agrees first; a critical change then waits for an administrator", async () => {
@@ -131,13 +131,15 @@ describe('every fact of a page has a change behind it', () => {
     t.app.deps.tree.invalidate();
     expect(report.siteKept.fields).toBeGreaterThanOrEqual(4);
     const gus = (await admin.get('/api/people/gus')).body.person;
-    expect(gus).toMatchObject({ summary: 'A beekeeper and a joiner.', bio: ['Gus kept bees for fifty years.'] });
+    // the story is one document: once any of it is changed on the site, all of it stays
+    expect(gus).toMatchObject({ summary: 'A beekeeper.', bio: ['Gus kept bees for fifty years.'], narrative: '# A beekeeper.\n\nGus kept bees for fifty years.' });
     expect(gus.timeline).toBeUndefined();
     const bea = (await admin.get('/api/people/bea')).body.person;
     expect(bea.bio).toBeUndefined();
     expect(bea.timeline).toEqual([{ d: '1975', t: 'Born in Leeds General', s: [1] }]);
     const rivals = await rows(t, "SELECT subject_id, field, value_text FROM fh.alternate_fact WHERE origin = 'import-kept' ORDER BY subject_id, field");
     expect(rivals).toEqual(expect.arrayContaining([
+      { subject_id: 'gus', field: 'summary', value_text: 'A beekeeper and a joiner.' },
       { subject_id: 'gus', field: 'bio', value_text: 'Gus kept bees, the research says.' },
       { subject_id: 'gus', field: 'timeline', value_text: '1950: Born in Leeds\n\n1970: Married' },
       { subject_id: 'bea', field: 'bio', value_text: 'Bea still keeps bees, says the research.' },
@@ -149,16 +151,18 @@ describe('every fact of a page has a change behind it', () => {
     const keys = (p: { facts: { key: string }[] }) => p.facts.map((f) => f.key);
     const of = (p: { facts: { key: string }[] }, key: string) => p.facts.find((f) => f.key === key) as Record<string, unknown>;
     const mine = (await bea.get('/api/people/bea/profile')).body;
-    expect(keys(mine)).toEqual(expect.arrayContaining(['field:name', 'field:birthSurname', 'field:sex', 'portrait', 'field:about', 'field:born', 'field:died', 'field:buried', 'field:living', 'field:summary', 'field:evidence', 'field:wall', 'field:changes', 'field:status', 'field:group', 'paragraph:0', 'life:bea:t0', 'life:bea:r0']));
+    expect(keys(mine)).toEqual(expect.arrayContaining(['field:name', 'field:birthSurname', 'field:sex', 'portrait', 'field:about', 'field:born', 'field:died', 'field:buried', 'field:living', 'field:narrative', 'field:evidence', 'field:wall', 'field:changes', 'field:status', 'field:group', 'life:bea:t0', 'life:bea:r0']));
+    expect(keys(mine).filter((k) => k === 'field:summary' || k.startsWith('paragraph:'))).toEqual([]);
     expect(of(mine, 'field:born')).toMatchObject({ onChange: 'admin', editable: true, removable: true, origin: 'research', op: 'fields', waiting: [] });
     expect(of(mine, 'field:wall')).toMatchObject({ onChange: 'at-once', removable: false });
     expect(of(mine, 'field:status')).toMatchObject({ editable: false, onChange: 'admin' });
     expect(of(mine, 'field:living')).toMatchObject({ value: true, onChange: 'admin' });
-    expect(of(mine, 'paragraph:0')).toMatchObject({ op: 'paragraph-edit', onChange: 'admin', origin: 'research' });
-    expect(mine.lists).toMatchObject({ names: { canAdd: true, onChange: 'at-once' }, life: { canAdd: true, onChange: 'at-once' }, paragraphs: { canAdd: true, onChange: 'at-once' } });
+    expect(of(mine, 'field:narrative')).toMatchObject({ op: 'fields', onChange: 'admin', origin: 'research', removable: true });
+    expect(mine.paragraphs[0]).toMatchObject({ key: 'paragraph:0', onChange: 'admin', origin: 'research' });
+    expect(mine.lists).toMatchObject({ names: { canAdd: true, onChange: 'at-once' }, life: { canAdd: true, onChange: 'at-once' }, paragraphs: { canAdd: false, onChange: 'at-once' } });
     // a waiting change is shown against the fact it is about
     const w = await change(bea, 'bea', { op: { op: 'fields', fields: { summary: 'Another summary.' }, was: { summary: 'Keeps the family papers.' } }, sources: self });
-    expect(of((await bea.get('/api/people/bea/profile')).body, 'field:summary').waiting).toEqual([w.body.change.id]);
+    expect(of((await bea.get('/api/people/bea/profile')).body, 'field:narrative').waiting).toEqual([w.body.change.id]);
     // another member: the person answers first, then an administrator for what is critical
     const lees = (await lee.get('/api/people/bea/profile')).body;
     expect(of(lees, 'field:born')).toMatchObject({ onChange: 'subject', alsoAdmin: true });
@@ -166,14 +170,14 @@ describe('every fact of a page has a change behind it', () => {
     expect(of(lees, 'field:wall').alsoAdmin).toBeUndefined();
     expect(of(lees, 'field:about')).toMatchObject({ editable: false });
     expect(of(lees, 'portrait')).toMatchObject({ editable: false });
-    expect(lees.lists.paragraphs).toEqual({ canAdd: true, onChange: 'subject' });
+    expect(lees.lists.paragraphs).toEqual({ canAdd: false, onChange: 'subject' });
     // a parent of an account-less child: rule 1 as on their own page
     const tom = await signUpRelative(t, await inviteFor(t, 'tom'), 'tom@family.test', 'Tom', 'Alder');
     const kit = (await tom.get('/api/people/kit/profile')).body;
     expect([of(kit, 'field:name').onChange, of(kit, 'field:wall').onChange, of(kit, 'field:living').onChange]).toEqual(['admin', 'at-once', 'admin']);
     // an administrator: everything at once, the grade and the branch included
     const a = (await admin.get('/api/people/bea/profile')).body;
-    for (const key of ['field:born', 'field:status', 'field:group', 'field:living', 'paragraph:0', 'life:bea:t0']) expect(of(a, key), key).toMatchObject({ editable: true, onChange: 'at-once' });
+    for (const key of ['field:born', 'field:status', 'field:group', 'field:living', 'field:narrative', 'life:bea:t0']) expect(of(a, key), key).toMatchObject({ editable: true, onChange: 'at-once' });
   });
 
   it('an administrator removes without a reason (kept when given); a member still says why', async () => {

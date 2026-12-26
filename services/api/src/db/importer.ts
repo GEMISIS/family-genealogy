@@ -18,6 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { convertLegacyBody } from '../core/blocks';
+import { composeNarrative } from '../core/narrative';
 import type { JourneyContext } from '../core/journeys';
 import { JourneyError, validateJourney } from '../core/journeys';
 import { JOURNEY_VISIT_SPEC, loadJourneyRecords, planJourney } from './journey-writer';
@@ -25,6 +26,8 @@ import type { ActionsData, Media, Meta, Person, RawData, Source, SourceCopies, S
 import { PLACE_TO_VISIT_COLUMNS, PLACE_TO_VISIT_PERSON_SPEC, PLACE_TO_VISIT_SPEC, regionGroupParts, sourceAccess, visitPlaceNames, visitRows } from './notebooks';
 import type { StructuredReport } from './structured';
 import { planStructured } from './structured';
+import { importedStory, isTextMark, planNarrativeSweep, storyEdited } from './narrative';
+import { isPartMark, planPartsSweep } from './name-parts';
 import { BRANCH_SPEC, PLACE_SPEC, comparable, planPeople } from './people-writer';
 import { planFact, readFact } from './facts';
 import type { SiteMarks } from './site-fields';
@@ -106,6 +109,10 @@ export interface ImportReport {
   duplicateMedia: number;
   /** Place rows the database held whose name was put right by the place-name rule (`tidyPlaceName`). */
   placesTidied: number;
+  /** Rows whose name parts were filled or put right, beside the people created or updated. */
+  namePartsFilled: number;
+  /** Rows whose narrative column was filled, beside the people created or updated (the first run after migration 010). */
+  narrativesFilled: number;
   /** People the database has and this workspace does not (left alone). */
   notInWorkspace: string[];
   /** References the workspace makes to things it does not have (left out). */
@@ -229,7 +236,11 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     if (dropped) skipped.push(`person ${p.id}: ${dropped} reference(s) to people or sources the workspace does not have`);
     return out;
   };
-  const personHash = (p: Person) => hashOf(comparable(p));
+  // the document is composed from the research's summary and biography, so it says nothing the hash does not
+  const personHash = (p: Person) => {
+    const { narrative: _composed, ...rest } = comparable(p);
+    return hashOf(rest);
+  };
   const position = new Map(people.map((p, i) => [p.id, i]));
   // the hash is of the record as the workspace has it, whatever the site keeps of the database's
   const hashes = new Map<string, string>();
@@ -241,23 +252,40 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   // What was changed on the site stays: each field marked on the row is taken from the database.
   // Where the research now says something else again, that is kept beside it as a rival value.
   const siteKept = { people: 0, fields: 0, links: 0, partnerships: 0, citations: 0, alternates: 0 };
-  const marked = changedPeople.length ? await selectIn<{ id: string; site_fields: unknown }>(db, 'SELECT id, site_fields FROM fh.person', 'id', changedPeople.map((p) => p.id), 'AND site_fields IS NOT NULL') : [];
+  const marked = changedPeople.length ? await selectIn<{ id: string; site_fields: unknown; narrative: unknown; narrative_research: unknown }>(db, 'SELECT id, site_fields, narrative, narrative_research FROM fh.person', 'id', changedPeople.map((p) => p.id), 'AND site_fields IS NOT NULL') : [];
   const marksById = new Map(marked.map((r) => [r.id, marksOf(r.site_fields)]).filter(([, m]) => Object.keys(m as SiteMarks).length) as [string, SiteMarks][]);
   const stored = marksById.size ? (await loadPeopleFull(db, [...marksById.keys()])).people : new Map<string, Person>();
   const alternates: { personId: string; key: string; research: unknown; site: unknown }[] = [];
-  const candidates = changedPeople.map((p) => {
+  const storyRows = new Map(marked.map((r) => [r.id, r]));
+  const candidates = changedPeople.map((given) => {
+    const narrative = composeNarrative(given.summary, given.bio);
+    const p: Person = { ...given };
+    if (narrative) p.narrative = narrative;
+    else delete p.narrative;
     const marks = marksById.get(p.id);
     const current = stored.get(p.id);
     if (!marks || !current) return p;
     const merged = structuredClone(p);
     let kept = 0;
     for (const [key, mark] of Object.entries(marks)) {
+      // name parts are columns beside the record: its writer keeps them
+      if (isPartMark(key) || isTextMark(key)) continue;
       const research = fieldValue(p, key);
       const site = fieldValue(current, key);
       if (!sameValue(research, site)) kept++;
       setFieldValue(merged, key, site);
       // the research has moved on from what the site replaced, and differs from the site's value
       if ('was' in mark && research !== undefined && !sameValue(research, mark.was) && !sameValue(research, site)) alternates.push({ personId: p.id, key, research, site });
+    }
+    // the story is one document: the site's stays, and the research's new one is kept beside it
+    if (storyEdited(marks)) {
+      const row = storyRows.get(p.id);
+      const story = importedStory(p, current, marks, row?.narrative);
+      for (const k of ['summary', 'bio', 'narrative'] as const) delete merged[k];
+      Object.assign(merged, story.texts);
+      kept += story.kept;
+      for (const a of story.alternates) alternates.push({ personId: p.id, ...a });
+      if (story.rival !== (row?.narrative_research ?? null)) plan.statement('UPDATE fh.person SET narrative_research = $2 WHERE id = $1', [p.id, story.rival], 1);
     }
     if (kept) {
       siteKept.people++;
@@ -272,6 +300,9 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   siteKept.links = written.kept.links;
   siteKept.partnerships = written.kept.partnerships;
   siteKept.citations = written.kept.citations;
+  // the name parts of everyone the writer above did not write (the first run after migration 009 fills them all)
+  const namePartsFilled = await planPartsSweep(db, plan, new Set([...written.created, ...written.updated]), new Date(opts.nowMs).toISOString());
+  const narrativesFilled = await planNarrativeSweep(db, plan, new Set([...written.created, ...written.updated]), new Date(opts.nowMs).toISOString());
   for (const a of alternates) {
     // one rival value per person and field from the import, under a fixed id: a later import replaces it
     // a list the research wrote (the narrative's paragraphs, the timeline's lines) is kept as one text
@@ -320,13 +351,15 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   });
   if (changedMedia.length) {
     const ids = changedMedia.map((c) => c.rows.media.id);
-    const oldRows = new Map((await selectIn<Row>(db, `SELECT ${MEDIA_COLUMNS.join(', ')} FROM fh.media`, 'id', ids)).map((r) => [String(r.id), r]));
+    const oldRows = new Map((await selectIn<Row>(db, `SELECT ${MEDIA_COLUMNS.join(', ')}, origin FROM fh.media`, 'id', ids)).map((r) => [String(r.id), r]));
     // tags made on the site (tagged_by) are not the import's to move or remove
     const oldPeople = await selectIn<MediaPersonRow>(db, `SELECT ${MEDIA_PERSON_COLUMNS.join(', ')}, tagged_by FROM fh.media_person`, 'media_id', ids);
     for (const c of changedMedia) {
       const old = oldRows.get(c.rows.media.id);
       // what the site may have added to a picture (a date, a place, how sure the identification is) stays
-      plan.update(MEDIA_SPEC, { ...c.rows.media, taken_date: old?.taken_date ?? null, taken_year: c.rows.media.taken_year ?? old?.taken_year ?? null, identity_confidence: old?.identity_confidence ?? null, place_id: old?.place_id ?? null }, { import_hash: c.hash });
+      // words changed on a person's page (origin 'site') are the site's: the caption and the year stay
+      const words = old?.origin === 'site' ? { caption: old.caption, year: old.year, taken_year: old.taken_year } : {};
+      plan.update(MEDIA_SPEC, { ...c.rows.media, taken_date: old?.taken_date ?? null, taken_year: c.rows.media.taken_year ?? old?.taken_year ?? null, identity_confidence: old?.identity_confidence ?? null, place_id: old?.place_id ?? null, ...words }, { import_hash: c.hash });
       const mine = oldPeople.filter((x) => x.media_id === c.rows.media.id);
       const siteTagged = new Set(mine.filter((x) => x.tagged_by !== null && x.tagged_by !== undefined).map((x) => x.person_id));
       plan.diff(MEDIA_PERSON_SPEC, mine.filter((x) => !siteTagged.has(x.person_id)), c.rows.people.filter((x) => !siteTagged.has(x.person_id)));
@@ -658,6 +691,8 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     tables: plan.summary(),
     duplicateMedia,
     placesTidied,
+    namePartsFilled,
+    narrativesFilled,
     notInWorkspace: [...havePeople.keys()].filter((id) => !personIds.has(id)).sort(),
     skipped,
     siteKept,

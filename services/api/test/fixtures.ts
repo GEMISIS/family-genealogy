@@ -14,6 +14,7 @@ import { createInvite, findInvite } from '../src/core/invites';
 import { insertAccount } from '../src/core/profile';
 import { localImageProcessor } from '../src/core/images';
 import { importWorkspace } from '../src/db/importer';
+import { composeNarrative } from '../src/core/narrative';
 import { migrate } from '../src/db/migrate';
 import { PgliteDb } from '../src/db/pglite';
 import { hashOf } from '../src/db/records';
@@ -242,6 +243,12 @@ export function fixtureWalls(): WallsData {
     counts: { total: 99, open: 99, stale: 99, verdict: {}, branch: {} },
     walls: [w('abe', 'open-good', { gen: 5, stale: 1 }), w('hal', 'cold-silent', { group: 'fenn', area: 'England', where: { place: 'York, England', placed: true }, recheck: [{ what: 'Search again', url: '', news_would_be: 'x' }] }), w('mia', 'made-up-verdict', { group: 'brezina', area: 'Not placed', where: { place: '', placed: false }, searched: [], recheck: [] }), w('gone', 'unplaced'), w('abe', 'cold-lost')],
   } as WallsData;
+}
+
+/** A record as it is served: with its life story as one document (core/narrative.ts). */
+export function withStory<T extends { summary?: string; bio?: string[] }>(p: T): T & { narrative?: string } {
+  const narrative = composeNarrative(p.summary, p.bio);
+  return narrative ? { ...p, narrative } : p;
 }
 
 export function fixtureRaw(): RawData {

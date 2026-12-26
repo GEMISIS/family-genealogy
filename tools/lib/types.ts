@@ -360,6 +360,12 @@ export interface PersonRecord {
   spouses: PersonSpouse[];
   src: number[];
   aka?: string[];
+  /** read from the name (services/api/src/core/name-parts.ts); the import works out its own */
+  surname?: string;
+  /** only ever derived from a parent's surname here: the research records none */
+  birthSurname?: string;
+  birthSurnameDerived?: true;
+  surnameAtBirth?: string;
   living?: 1;
   minor?: 1;
   isNew?: 1;
@@ -373,6 +379,8 @@ export interface PersonRecord {
   wall?: string;
   changes?: string;
   bio?: string[];
+  /** The summary line and the paragraphs as one markdown document (services/api/src/core/narrative.ts). */
+  narrative?: string;
   relVia?: string;
   media?: string[];
   photo?: string;
