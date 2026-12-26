@@ -172,6 +172,8 @@ export interface Field<T> {
   waiting: string[];
   /** died, living: for this caller a change is a report that someone living has died, for administrators only. */
   report?: true;
+  /** Who suggested and who kept its latest change made on the site (research facts have none). */
+  attribution?: Attribution;
 }
 
 /**
@@ -194,6 +196,7 @@ export interface ParagraphView {
   alsoAdmin?: true;
   origin: FactOrigin;
   waiting: string[];
+  attribution?: Attribution;
 }
 
 /** Every fact a profile page shows, in one shape. `op`: the change that edits it (`fields`, `name-remove`, `life-edit`, `paragraph-edit`, `portrait`). */
@@ -210,6 +213,7 @@ export interface FactView {
   origin: FactOrigin;
   waiting: string[];
   hidden?: true;
+  attribution?: Attribution;
 }
 
 export interface LifeItem {
@@ -236,6 +240,7 @@ export interface LifeItem {
   factOrigin?: FactOrigin;
   /** Ids of the waiting changes about this line that the caller may see. */
   waiting?: string[];
+  attribution?: Attribution;
   /** Added from "My story" and waiting for an administrator (shown to its author and administrators). */
   pending?: true;
 }
@@ -275,7 +280,7 @@ export interface ProfileEdit {
     name: Field<string>;
     birthSurname: Field<string | null>;
     sex: Field<'M' | 'F' | 'U'>;
-    names: { id: string; key: string; kind: string; full: string; fromYear: number | null; sources: number[]; origin: string; factOrigin: FactOrigin; editable: boolean; removable: boolean; onChange: Outcome; alsoAdmin?: true; waiting: string[] }[];
+    names: { id: string; key: string; kind: string; full: string; fromYear: number | null; sources: number[]; origin: string; factOrigin: FactOrigin; editable: boolean; removable: boolean; onChange: Outcome; alsoAdmin?: true; waiting: string[]; attribution?: Attribution }[];
     portrait: string | null;
     pictures: { mediaId: string; caption: string; photo: string | null; url: string | null; chosen: boolean; canBePortrait: boolean }[];
   };
@@ -297,6 +302,8 @@ export interface ProfileEdit {
   connections: ConnectionFact[];
   /** Every fact above in one uniform list. */
   facts: FactView[];
+  /** The waiting changes the caller may review (administrators: all; the person or an answering parent: all but death reports; a sender: their own), each tied to its fact `key`. */
+  review: ProfileChangeItem[];
   sources: Record<string, { n: number; title: string; kind?: string; url?: string; checked?: string }>;
   /** Changes to this page that are waiting: the caller's own (an administrator sees all). */
   pending: ChangeView[];
@@ -326,6 +333,18 @@ export interface ConnectionFact {
   sources: number[];
   origin: FactOrigin;
   waiting: string[];
+  attribution?: Attribution;
+}
+
+/** Who suggested and who kept the latest change made on the site to a fact ("Suggested by Clara Linden, kept by an administrator on 25 Dec 2026"). */
+export interface Attribution {
+  proposedBy: Who;
+  decidedBy: Who | null;
+  /** self: the person changed their own page; admin: an administrator kept it (or made it); subject, parent: they agreed; members: both people of a link agreed. */
+  decidedRole: string;
+  when: string;
+  /** The change it came from (in the page's history). */
+  changeId: string;
 }
 
 /** Whether the caller may add to a list, and what adding does. */
@@ -688,6 +707,15 @@ export function namesFor(snap: Snapshot, personId: string): Names {
   return { page: who(personId)?.name ?? 'this person', who };
 }
 
+/** A refusal of one decision of a bulk request, as its outcome. */
+export function outcomeOfError(id: string, e: unknown): DecisionOutcome {
+  const err = e as { status?: number; code?: string; message?: string; extra?: Record<string, unknown> };
+  if (typeof err?.code !== 'string' || typeof err?.status !== 'number') throw e;
+  if (err.code === 'changed_since') return { id, outcome: 'changed_since', code: err.code, message: err.message, ...(err.extra?.now !== undefined ? { now: err.extra.now } : {}) };
+  if (err.code === 'already_decided') return { id, outcome: 'already_decided', code: err.code, message: err.message };
+  return { id, outcome: 'refused', code: err.code, message: err.message };
+}
+
 /** What `fh.suggestion.sources` keeps of the refs: titles, links and citations, as every suggestion's sources read. */
 function sourceProjection(refs: SourceRef[], authorName: string, snap?: Snapshot): { title: string; n?: number; url?: string; citation?: string; quote?: string }[] {
   return refs.map((r) => {
@@ -939,6 +967,8 @@ export interface Applied {
   sources: number[];
   /** Ids of rows the change made (a life line, a name). */
   made: string[];
+  /** The part of the page it changes, as it was just before and as the change leaves it (kept with the change, for its history). */
+  shown?: { before: unknown; after: unknown };
 }
 
 const CITE_FIELD_SPEC: TableSpec = { table: 'fh.citation', key: ['id'], columns: ['id', 'source_id', 'person_id', 'field', 'note', 'position'] };
@@ -961,7 +991,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   if (!current) return refuse(404, 'unknown_person', 'That person is not in the record.');
   refuseStreetAddresses(op);
   const hidden = new Set((await q.query<{ field: string }>('SELECT field FROM fh.hidden_field WHERE person_id = $1', [id])).map((r) => r.field));
-  const result: Applied = { noop: false, fields: [], sources: [], made: [] };
+  const result: Applied = { noop: false, fields: [], sources: [], made: [], shown: await beforeAfter(q, snap, id, op) };
   const statement = summaryOf(op, namesFor(snap, id));
   if (!ctx.sourceOptional && !change.sources.length && needsSource(op, current)) refuse(400, 'source_required', 'Say how you know: a link, a book or record, a source in the record, or "I know this myself".');
 
@@ -1385,6 +1415,20 @@ export interface ProfileChangeItem {
   link?: true;
   /** Administrators only, for a link that makes a new person: entries already in the record it may be (namesakes first). */
   candidates?: LikelyPerson[];
+  /** The fact it is about (`keys[0]`), and every fact (a `fields` change may touch several). */
+  key: string;
+  keys: string[];
+  /** Something new: the list it would appear in, and where among the paragraphs. */
+  appearsIn?: 'names' | 'life' | 'paragraphs' | 'connections';
+  position?: number;
+  /** Who proposed it, who agreed (and for which side), who kept or declined it. Names are the people's, never addresses. */
+  proposedBy: Who;
+  agreedBy: (Who & { role: 'subject' | 'parent'; side: PersonBrief | null; at: string | null })[];
+  decidedBy: Who | null;
+  /** How it ended, in words ("Kept by an administrator", "Not kept by an administrator: <reason>"). */
+  outcome: string;
+  /** When it was decided (or sent, while it waits). */
+  when: string;
   note?: string;
   decidedRole?: string;
   decidedAt?: string;
@@ -1443,10 +1487,66 @@ async function beforeAfter(q: Queryable, snap: Snapshot, personId: string, op: P
 }
 
 /** Profile suggestions (rows of fh.suggestion) as the people who decide them read them. `viewer`: the account asking. */
-export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows: readonly Row[], viewer?: string, opts: { candidates?: boolean } = {}): Promise<ProfileChangeItem[]> {
+/** Someone who proposed, agreed to or decided a change: their entry in the tree by its display name (never an address). */
+export interface Who {
+  person: PersonBrief | null;
+  /** The person's display name, else the account's names, else "A member" / "An administrator". */
+  name: string;
+  /** Administrators only. */
+  accountId?: string;
+}
+
+/** Reads accounts as people (cached per call). */
+function whoReader(q: Queryable, snap: Snapshot, admin: boolean) {
+  const cache = new Map<string, { personId: string | null; names: string }>();
+  return async (accountId: string | null | undefined, fallback = 'A member'): Promise<Who | null> => {
+    if (!accountId) return null;
+    if (!cache.has(accountId)) {
+      const a = (await q.query<Row>('SELECT person_id, given_name, family_name FROM fh.account WHERE id = $1', [accountId]))[0];
+      cache.set(accountId, { personId: a?.person_id ? String(a.person_id) : null, names: a ? `${a.given_name ?? ''} ${a.family_name ?? ''}`.trim() : '' });
+    }
+    const c = cache.get(accountId) as { personId: string | null; names: string };
+    const person = c.personId ? briefById(snap, c.personId) : null;
+    return { person, name: person?.name || c.names || fallback, ...(admin ? { accountId } : {}) };
+  };
+}
+
+/**
+ * The fact keys a change is about (`field:born`, `life:<id>`, `connection:parent:gus`), and for something new,
+ * where it would appear: `name:new`, `life:new`, `paragraph:new` (at `position`), `connection:<relation>:new`
+ * (someone new) or the key the link will have. `made`: rows an applied change made (their keys once made).
+ */
+export function keysOf(op: ProfileOp, made: readonly string[] = []): { keys: string[]; appearsIn?: 'names' | 'life' | 'paragraphs' | 'connections'; position?: number } {
+  switch (op.op) {
+    case 'fields':
+      return { keys: Object.keys(op.fields).map((k) => `field:${k}`) };
+    case 'name-add':
+      return { keys: [made[0] ? `name:${made[0]}` : 'name:new'], appearsIn: 'names' };
+    case 'life-add':
+      return { keys: [made[0] ? `life:${made[0]}` : 'life:new'], appearsIn: 'life' };
+    case 'paragraph-add':
+      return { keys: ['paragraph:new'], appearsIn: 'paragraphs', ...(op.index !== undefined ? { position: op.index } : {}) };
+    case 'connection-add':
+      return { keys: [connectionKey(op.relation, otherOf(op) ?? made[0] ?? 'new')], appearsIn: 'connections' };
+    default:
+      return { keys: targetsOf(op) };
+  }
+}
+
+/** The words for how a change ended, for the sender and the page ("Kept by an administrator", "Not kept by an administrator"). */
+function outcomeText(state: ProfileChangeItem['state'], role: unknown, note: string | null): string {
+  const by = role === 'admin' ? 'an administrator' : role === 'subject' ? 'the person' : role === 'parent' ? 'a parent' : role === 'members' ? 'both people of the link' : role === 'self' ? 'the person themselves' : 'an administrator';
+  if (state === 'waiting') return 'Waiting';
+  if (state === 'withdrawn') return 'Withdrawn by its sender';
+  if (state === 'applied') return role === 'self' ? 'Changed by the person themselves' : `Kept by ${by}`;
+  return note ? `Not kept by ${by}: ${note}` : `Not kept by ${by}`;
+}
+
+export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows: readonly Row[], viewer?: string, opts: { candidates?: boolean; admin?: boolean } = {}): Promise<ProfileChangeItem[]> {
   let accounts: Set<string> | null = null;
   const out: ProfileChangeItem[] = [];
   const persons = new Map<string, string | null>();
+  const who = whoReader(q, snap, opts.admin === true);
   for (const r of rows) {
     if (r.kind !== 'profile') continue;
     const proposed = isPlainObject(r.proposed) ? r.proposed : {};
@@ -1458,8 +1558,22 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
     if (!persons.has(author)) persons.set(author, (await q.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [author]))[0]?.person_id ?? null);
     const authorPerson = persons.get(author) ?? null;
     const state: ProfileChangeItem['state'] = r.status === 'pending' ? 'waiting' : r.status === 'approved' ? 'applied' : r.decided_role === 'sender' || r.decided_by === r.author_id ? 'withdrawn' : 'declined';
-    const { before, after } = await beforeAfter(q, snap, personId, change.op);
+    // a decided change shows what it changed then (kept with it); a waiting one, the page as it is now
+    const kept = isPlainObject(proposed.applied) && isPlainObject((proposed.applied as Record<string, unknown>).shown) ? ((proposed.applied as Record<string, unknown>).shown as { before: unknown; after: unknown }) : null;
+    const { before, after } = kept && r.status !== 'pending' ? kept : await beforeAfter(q, snap, personId, change.op);
+    const made = isPlainObject(proposed.applied) && Array.isArray((proposed.applied as Record<string, unknown>).made) ? ((proposed.applied as Record<string, unknown>).made as string[]) : [];
+    const where = keysOf(change.op as ProfileOp, made);
+    const decidedBy = r.status === 'pending' ? null : await who(r.decided_by as string | null, r.decided_role === 'admin' ? 'An administrator' : 'A member');
     const item: ProfileChangeItem = {
+      key: where.keys[0] ?? '',
+      keys: where.keys,
+      ...(where.appearsIn ? { appearsIn: where.appearsIn } : {}),
+      ...(where.position !== undefined ? { position: where.position } : {}),
+      proposedBy: (await who(author)) as Who,
+      agreedBy: await Promise.all(approvers.filter((a) => a.by).map(async (a) => ({ ...((await who(a.by)) as Who), role: a.role, side: briefById(snap, sideOf(a, personId)), at: a.at ?? null }))),
+      decidedBy,
+      outcome: outcomeText(state, r.decided_role, typeof r.note === 'string' && r.note ? r.note : null),
+      when: iso((r.decided_at ?? r.created_at) as Date) ?? '',
       id: String(r.id),
       personId,
       person: personId ? briefById(snap, personId) : null,
@@ -1516,7 +1630,41 @@ export interface ProfileEditService {
   answer(user: SessionUser, id: string, body: unknown): Promise<ProfileChangeItem>;
   /** Tells an account about a change (skipped for an account that is not active). Never throws. */
   tell(sub: string, message: ProfileMessage): Promise<void>;
+  /** `GET /api/people/{id}/profile/history`: the page's decided changes, newest first, as far as the caller may see them. Null: no such person. */
+  history(user: SessionUser, personId: string, cursor?: string): Promise<{ changes: ProfileChangeItem[]; next: string | null } | null>;
+  /** `GET /api/admin/profile-changes/pages`: the pages with changes waiting, for review page by page. */
+  pagesWaiting(): Promise<PageWaiting[]>;
+  /** `POST /api/me/approvals/decisions`: several answers at once, each on its own. */
+  answerMany(user: SessionUser, body: unknown): Promise<DecisionOutcome[]>;
 }
+
+/** A page with changes waiting, for the administrators' review by page. */
+export interface PageWaiting {
+  person: PersonBrief | null;
+  personId: string;
+  waiting: number;
+  /** Who sent them (each once). */
+  from: Who[];
+  /** When the oldest was sent. */
+  oldest: string;
+  deathReport: boolean;
+  newPerson: boolean;
+  /** How many wait for an administrator now (the rest wait for the people first). */
+  forAdmin: number;
+}
+
+/** What became of one decision of a bulk request. */
+export interface DecisionOutcome {
+  id: string;
+  outcome: 'applied' | 'declined' | 'waiting' | 'changed_since' | 'already_decided' | 'refused';
+  /** The error's code and message, when it was not decided. */
+  code?: string;
+  message?: string;
+  now?: unknown;
+}
+
+export const HISTORY_PAGE = 50;
+export const MAX_BULK = 100;
 
 export interface ProfileEditDeps {
   db: Db;
@@ -1715,6 +1863,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         connections: Object.fromEntries(CONNECTION_RELATIONS.map((r) => [r, { canAdd: editable, onChange: (!editable ? 'admin' : user.isAdmin ? 'at-once' : user.linkStatus !== 'confirmed' ? 'admin' : 'subject') as Outcome, onNewPerson: (editable && user.isAdmin ? 'at-once' : 'admin') as Outcome, ...(editable && !user.isAdmin ? { alsoAdmin: true as const } : {}) }])) as ProfileEdit['lists']['connections'],
       },
       connections: [],
+      review: [],
       facts: [],
       sources,
       pending,
@@ -1765,7 +1914,51 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       ...profile.connections.map((c) => ({ key: c.key, label: c.relation === 'partner' ? 'Partner' : c.relation === 'parent' ? 'Parent' : 'Child', op: 'connection-edit', value: { person: c.person, ...c.value }, editable: c.editable, removable: c.removable, onChange: c.onChange, ...(c.alsoAdmin ? { alsoAdmin: true as const } : {}), sources: c.sources, origin: c.origin, waiting: c.waiting })),
       ...paragraphs.map((p) => ({ key: p.key, label: 'Paragraph', op: 'paragraph-edit', value: p.text, editable: p.editable, removable: p.removable, onChange: p.onChange, ...(p.alsoAdmin ? { alsoAdmin: true as const } : {}), sources: p.sources, origin: p.origin, waiting: p.waiting })),
     ];
+    // the waiting changes the caller may review, each a full item tied to the fact it is about (or where it would appear)
+    profile.review = await describeProfileChanges(db, snap, await visiblePending(user, personId), user.sub, { admin: user.isAdmin, candidates: user.isAdmin });
+    // who suggested and who kept the latest change made on the site to each fact
+    const attribution = await attributionsOf(personId, snap, user.isAdmin);
+    const tag = (x: { key?: string; attribution?: Attribution }) => {
+      const a = x.key ? attribution.get(x.key) : undefined;
+      if (a) x.attribution = a;
+    };
+    [header.name, header.birthSurname, header.sex, about, profile.born, profile.died, profile.buried, profile.living, texts.summary, texts.evidence, texts.wall, texts.changes, profile.status, profile.group].forEach(tag);
+    [...names, ...shownLife, ...paragraphs, ...profile.connections, ...profile.facts].forEach(tag);
     return profile;
+  }
+
+  /** Waiting changes to a page that the caller may see: administrators all; the person (or an answering parent) all but death reports; a sender their own. */
+  async function visiblePending(user: SessionUser, personId: string): Promise<Row[]> {
+    const all = user.isAdmin || (await pagesInMyCare(user)).includes(personId);
+    const rows = await db.query<Row>(
+      "SELECT * FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL AND (person_id = $1 OR other_person_id = $1) AND (author_id = $2 OR $3) ORDER BY created_at, id LIMIT 200",
+      [personId, user.sub, all],
+    );
+    return rows.filter((r) => user.isAdmin || r.author_id === user.sub || !(isPlainObject(r.proposed) && r.proposed.deathReport === true));
+  }
+
+  /** For each fact key of a page: who proposed and who kept its latest change made on the site. */
+  async function attributionsOf(personId: string, snap: Snapshot, admin: boolean): Promise<Map<string, Attribution>> {
+    const who = whoReader(db, snap, admin);
+    const out = new Map<string, Attribution>();
+    const rows = await db.query<Row>("SELECT * FROM fh.suggestion WHERE kind = 'profile' AND status = 'approved' AND (person_id = $1 OR other_person_id = $1) ORDER BY decided_at, id", [personId]);
+    for (const r of rows) {
+      const proposed = isPlainObject(r.proposed) ? r.proposed : {};
+      const change = isPlainObject(proposed.change) ? (proposed.change as unknown as ProfileChange) : null;
+      if (!change || !isPlainObject(change.op)) continue;
+      if ((proposed.applied as { noop?: boolean } | undefined)?.noop === true) continue;
+      const made = Array.isArray((proposed.applied as { made?: unknown } | undefined)?.made) ? ((proposed.applied as { made: string[] }).made) : [];
+      let keys = keysOf(change.op as ProfileOp, made).keys;
+      // a link seen from its other end: the relation turned round
+      const cop = change.op as ProfileOp;
+      if (r.person_id !== personId && (cop.op === 'connection-add' || cop.op === 'connection-edit' || cop.op === 'connection-remove')) {
+        const turned: Record<string, ConnectionRelation> = { parent: 'child', child: 'parent', partner: 'partner' };
+        keys = [connectionKey(turned[cop.relation], String(r.person_id))];
+      }
+      const a: Attribution = { proposedBy: (await who(String(r.author_id))) as Who, decidedBy: await who(r.decided_by as string | null, r.decided_role === 'admin' ? 'An administrator' : 'A member'), decidedRole: typeof r.decided_role === 'string' ? r.decided_role : 'admin', when: iso(r.decided_at as Date) ?? '', changeId: String(r.id) };
+      for (const k of keys) out.set(k, a);
+    }
+    return out;
   }
 
   /**
@@ -1918,7 +2111,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                     const out = await planProfileChange(q, plan, snap, piece.change, ctxFor(suggestionId));
                     plan.reasonForAll(`Proposed and agreed by a parent (account ${user.sub}).`);
                     await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
-                    return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop };
+                    return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown };
                   },
                 }
               : {}),
@@ -2015,7 +2208,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         const out = await planProfileChange(q, plan, snap, change, { personId: String(row.person_id), role: 'admin', authorPersonId: author, accountId: String(row.author_id), authorName: String(row.author_name ?? ''), at, suggestionId: id, sourceOptional: false, acceptCurrent: body.acceptCurrent === true });
         plan.reasonForAll(role === 'members' ? `Proposed by account ${String(row.author_id)}; agreed by both people of the link (last: account ${user.sub}).` : `Proposed by account ${String(row.author_id)}; agreed by the ${me.role === 'parent' ? 'parent' : 'person'} (account ${user.sub}).`);
         await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
-        await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...proposed, applied: { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop } }]);
+        await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...proposed, applied: { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown } }]);
       });
       tree.invalidate();
       await tell(String(row.author_id), { kind: 'approved', line });
@@ -2112,7 +2305,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                   const out = await planProfileChange(q, plan, snap, change, ctxFor(suggestionId));
                   plan.reasonForAll(`Proposed by account ${user.sub}, for both people of the link.`);
                   await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
-                  return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop };
+                  return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown };
                 },
               }
             : {}),
@@ -2156,6 +2349,66 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       return (await answerable(user)).open.length;
     },
     answer: decideAsApprover,
+
+    async answerMany(user, body) {
+      const list = isPlainObject(body) && Array.isArray(body.decisions) ? body.decisions : refuse(400, 'invalid_decision', 'Send {decisions: [{id, decision, note?, acceptCurrent?}]}.');
+      if (!list.length || list.length > MAX_BULK) return refuse(400, 'invalid_decision', `Send between 1 and ${MAX_BULK} decisions.`);
+      const out: DecisionOutcome[] = [];
+      for (const d of list) {
+        const id = isPlainObject(d) && typeof d.id === 'string' ? d.id : '';
+        try {
+          const item = await decideAsApprover(user, id, d);
+          out.push({ id, outcome: item.state === 'applied' ? 'applied' : item.state === 'declined' ? 'declined' : 'waiting' });
+        } catch (e) {
+          out.push(outcomeOfError(id, e));
+        }
+      }
+      return out;
+    },
+
+    async history(user, personId, cursor) {
+      if (!isId(personId)) return null;
+      const snap = await tree.get();
+      if (!snap.index.pos.has(personId)) return null;
+      const care = user.isAdmin || (await pagesInMyCare(user)).includes(personId);
+      const params: unknown[] = [personId, HISTORY_PAGE + 1];
+      let where = "kind = 'profile' AND status <> 'pending' AND hidden_at IS NULL AND (person_id = $1 OR other_person_id = $1)";
+      if (cursor && /^[0-9a-z]{9,40}$/.test(cursor)) {
+        params.push(cursor);
+        where += ` AND id < $${params.length}`;
+      }
+      // other members: what was applied only, without what was turned down or why
+      if (!care) where += " AND status = 'approved'";
+      const rows = (await db.query<Row>(`SELECT * FROM fh.suggestion WHERE ${where} ORDER BY id DESC LIMIT $2`, params))
+        // a report that someone has died: administrators (and its sender) only
+        .filter((r) => user.isAdmin || r.author_id === user.sub || !(isPlainObject(r.proposed) && r.proposed.deathReport === true));
+      const page = rows.slice(0, HISTORY_PAGE);
+      const items = await describeProfileChanges(db, snap, page, user.sub, { admin: user.isAdmin });
+      if (!care) for (const i of items) delete i.note;
+      return { changes: items, next: rows.length > HISTORY_PAGE ? String(page[page.length - 1].id) : null };
+    },
+
+    async pagesWaiting() {
+      const snap = await tree.get();
+      const rows = await db.query<Row>("SELECT * FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL ORDER BY created_at, id LIMIT 2000");
+      const who = whoReader(db, snap, true);
+      const pages = new Map<string, PageWaiting>();
+      for (const r of rows) {
+        const personId = String(r.person_id ?? '');
+        if (!personId) continue;
+        const proposed = isPlainObject(r.proposed) ? r.proposed : {};
+        const change = isPlainObject(proposed.change) ? (proposed.change as unknown as ProfileChange) : null;
+        const page = pages.get(personId) ?? { person: briefById(snap, personId), personId, waiting: 0, from: [], oldest: iso(r.created_at as Date) ?? '', deathReport: false, newPerson: false, forAdmin: 0 };
+        page.waiting++;
+        const sender = (await who(String(r.author_id))) as Who;
+        if (!page.from.some((f) => f.accountId === sender.accountId)) page.from.push(sender);
+        if (proposed.deathReport === true) page.deathReport = true;
+        if (change && (change.op as ProfileOp).op === 'connection-add' && 'newPerson' in (change.op as Extract<ProfileOp, { op: 'connection-add' }>).other) page.newPerson = true;
+        if (needsNow(approversOf(r.approvals), personId) === 'admin') page.forAdmin++;
+        pages.set(personId, page);
+      }
+      return [...pages.values()].sort((a, b) => a.oldest.localeCompare(b.oldest));
+    },
 
     async submit(user, personId, body, opts) {
       if (!isId(personId)) return refuse(404, 'unknown_person', 'That person is not in the record.');
@@ -2236,7 +2489,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                       if (user.isAdmin && c.note) plan.reasonForAll(c.note);
                       const actor: Actor = { accountId: user.sub, kind: 'account', label: user.sub };
                       await plan.applyIn(q, { actor, nowMs });
-                      return { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop };
+                      return { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop, shown: applied.shown };
                     },
                   }
                 : {}),

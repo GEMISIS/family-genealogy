@@ -257,7 +257,9 @@ export function renderProfileMessage(site: NoticeSite, m: ProfileMessage): { sub
       ? `${oneLine(m.who).slice(0, 120)} suggested a change on ${title}. It shows once you agree to it (or an administrator does).`
       : m.kind === 'approved'
         ? `The change you suggested on ${title} was approved and shows on the page now.`
-        : `The change you suggested on ${title} was looked at and not accepted. The page is as it was.`;
+        : m.reason.trim()
+          ? `The change you suggested on ${title} was looked at and not accepted. The page is as it was.`
+          : `Not kept by an administrator: the change you suggested on ${title} was looked at and not kept. The page is as it was.`;
   const reason = m.kind === 'declined' ? m.reason.trim() : '';
   const rows: [string, string][] = [['What', escapeHtml(line)]];
   if (reason) rows.push(['Why', escapeHtml(reason).replace(/\n/g, '<br>')]);

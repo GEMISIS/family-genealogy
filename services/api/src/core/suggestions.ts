@@ -872,8 +872,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (item.kind === 'tag' && input.decision === 'reject' && (!input.note || input.note.length < TAG_REASON_MIN || input.note.length > TAG_REASON_MAX)) {
         throw new SuggestionError(400, 'reason_required', `Say in a few words why it is turned down (${TAG_REASON_MIN} to ${TAG_REASON_MAX} characters, in note). The member is told.`);
       }
-      if (item.kind === 'profile' && input.decision === 'reject' && (!input.note || input.note.length < TAG_REASON_MIN || input.note.length > TAG_REASON_MAX)) {
-        throw new SuggestionError(400, 'reason_required', `Say in a few words why it is turned down (${TAG_REASON_MIN} to ${TAG_REASON_MAX} characters, in note). The sender is told.`);
+      // an administrator's "don't keep" of a change to a page needs no reason (the owner's rule); one given is logged and shown to the sender
+      if (item.kind === 'profile' && input.decision === 'reject' && input.note && input.note.length > TAG_REASON_MAX) {
+        throw new SuggestionError(400, 'invalid_decision', `The reason can be at most ${TAG_REASON_MAX} characters.`);
       }
       const naming = asked && !asked.personId ? (asked.newPerson ?? null) : null;
       // a family link that makes a new person: the administrator may link someone in the record instead, or make them
@@ -935,6 +936,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           const locked = await q.execute("UPDATE fh.suggestion SET status = $2, decided_at = $3, decided_by = $4, note = $5, patch = $6, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, status, decidedAt, admin.sub, input.note ?? null, patch ?? null]);
           if (!locked) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
           if (item.kind === 'profile') await q.execute("UPDATE fh.suggestion SET decided_role = 'admin' WHERE id = $1", [id]);
+          // who turned it down, and why if they said, go to the audit trail with the decision
+          if (item.kind === 'profile' && status === 'rejected') await writeAudit(q, nowMs, admin, { action: 'profile-change-declined', kind: 'suggestion', target: id, reason: input.note ?? '', detail: { role: 'admin' } });
           if (profileChange && profileSnap && item.person_id) {
             const plan = new Plan();
             const applied = await planProfileChange(q, plan, profileSnap, profileChange, {
@@ -950,7 +953,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
             });
             plan.reasonForAll(`Proposed by account ${item.author_id}; approved by an administrator (account ${admin.sub}).`);
             await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
-            await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), applied: { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop } }]);
+            await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), applied: { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop, shown: applied.shown } }]);
           }
           // a turned-down picture tag: who, when and why go to the audit trail (the change log), with the decision
           if (asked && status === 'rejected') await writeAudit(q, nowMs, admin, { action: 'tag-request-declined', kind: 'suggestion', target: id, reason: input.note ?? '', detail: { op: asked.op, newPerson: !!naming } });

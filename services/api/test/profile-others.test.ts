@@ -163,10 +163,11 @@ describe("someone else's page", () => {
     expect(mails(t, 'A relative suggested a change')).toEqual([]);
     const queue = (await admin.get('/api/admin/suggestions?status=pending')).body.suggestions.filter((s: { kind: string }) => s.kind === 'profile');
     expect(queue.map((s: { profile: { needs: string } }) => s.profile.needs)).toEqual(['admin', 'admin']);
-    // an administrator turning one down gives a reason, which the sender is emailed
-    expect((await admin.post(`/api/admin/suggestions/${queue[0].id}/decision`, { decision: 'reject' })).body.error).toBe('reason_required');
-    await admin.post(`/api/admin/suggestions/${queue[0].id}/decision`, { decision: 'reject', note: 'Not this town.' });
-    expect(mails(t, 'Your suggested change was not accepted')).toHaveLength(1);
+    // an administrator's "don't keep" needs no reason: the sender reads "Not kept by an administrator"; a reason given is emailed
+    expect((await admin.post(`/api/admin/suggestions/${queue[0].id}/decision`, { decision: 'reject' })).status).toBe(200);
+    expect(mails(t, 'Your suggested change was not accepted')[0].text).toContain('Not kept by an administrator');
+    await admin.post(`/api/admin/suggestions/${queue[1].id}/decision`, { decision: 'reject', note: 'Not this town.' });
+    expect(mails(t, 'Your suggested change was not accepted')[1].text).toContain('Why: Not this town.');
   });
 
   it('a disabled account neither answers nor is emailed', async () => {

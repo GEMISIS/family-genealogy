@@ -17,7 +17,7 @@ export const AUDIT_ACTIONS = [
   'suggestion-removed', 'attachment-removed', 'two-factor-reset', 'hidden', 'unhidden', 'removed',
   'account-removed', 'account-disabled', 'account-enabled', 'role-changed', 'invite-created', 'invite-revoked',
   'identity-confirmed', 'identity-declined', 'identity-self-confirmed', 'identity-claimed', 'identity-request-approved', 'identity-request-declined', 'link-confirmed', 'link-removed',
-  'contribution-approved', 'contribution-declined', 'tag-request-declined',
+  'contribution-approved', 'contribution-declined', 'tag-request-declined', 'profile-change-declined',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -57,7 +57,7 @@ function kindOf(action: AuditAction): string {
   if (action === 'attachment-removed') return 'attachment';
   if (action.startsWith('invite')) return 'invite';
   if (action.startsWith('contribution')) return 'contribution';
-  if (action === 'tag-request-declined') return 'suggestion';
+  if (action === 'tag-request-declined' || action === 'profile-change-declined') return 'suggestion';
   return action === 'hidden' || action === 'unhidden' || action === 'removed' ? 'record' : 'account';
 }
 

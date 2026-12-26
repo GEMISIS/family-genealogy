@@ -2756,7 +2756,7 @@ interface ProfileChangeItem {
 **Administrators.** Every suggestion of kind `profile` in `GET /api/admin/suggestions` (and in `GET
 /api/suggestions`, the sender's own) carries `profile: ProfileChangeItem`, the tidy form for the page.
 `POST /api/admin/suggestions/{id}/decision` settles it whoever else was asked; turning down a profile
-change now needs a `note` (3 to 300 characters, `400 reason_required`).
+change takes an optional `note` (see "Reviewing suggested changes").
 
 **Applying.** Through `planProfileChange`, as on one's own page: the site-field marks and the import's
 protection apply, lines made are of origin `site` with the proposer as `contributed_by`, the change log's
@@ -2953,6 +2953,63 @@ administrator when nobody can answer for them"; `onNewPerson` is `admin` (an adm
 Reed, as a child of Bea Alder", "Change the link to Lee Alder: partnership", "Remove the link to Lee Alder:
 <reason>"; `before`/`after`: `{relation, person, kind, start?, end?}` (a new person as `newPerson`); `link:
 true`; for administrators, a new person's item carries `candidates` (namesakes first), as the tag queue does.
+
+### Reviewing suggested changes, and who made and kept each
+
+Owner: "non admins making these suggested changes and admins approving … an admin go through the page and
+keep or deny changes (giving reasons for deny if they want that can be logged). we should track who made
+the suggestions and who accepted them too". No migration: `fh.suggestion` already holds the proposer
+(`author_id`), each agreement (`approvals[].by/at`, with its `side`), the decider (`decided_by`,
+`decided_at`, `decided_role`: `self`, `admin`, `subject`, `parent`, `members`, `sender` for a withdrawal)
+and the reason (`note`); a change made directly (an administrator's, or the person's own at-once change)
+has the same account as proposer and decider. What was missing and is now kept: what a change changed, as
+it was then (`proposed.applied.shown = {before, after}`, written when it applies), and an audit entry
+`profile-change-declined` (with the reason, when given) for an administrator's turn-down.
+
+**An administrator's "don't keep" needs no reason.** `POST /api/admin/suggestions/{id}/decision` with
+`reject` on a `profile` suggestion takes an optional `note` (at most 300 characters); the sender reads "Not
+kept by an administrator" (or "…: <reason>"), in My suggestions (`profile.outcome`) and by email. The
+person's own turn-down in their inbox still needs a reason (3 to 300 characters): it goes to a relative,
+who should learn why their suggestion about that person was refused. Tag requests keep their required reason.
+
+**Review by page.**
+- `GET /api/admin/profile-changes/pages` (administrators) → `{pages: [{personId, person, waiting, from: Who[],
+  oldest, deathReport, newPerson, forAdmin}]}`, oldest first: the pages with changes waiting, how many,
+  from whom, since when, whether one is a death report or makes a new person, and how many wait for an
+  administrator now (the rest wait for the people first).
+- `GET /api/people/{id}/profile` gains `review: ProfileChangeItem[]`: the waiting changes the caller may
+  review (administrators: all; the person or an answering parent: all but death reports; a sender: their
+  own), oldest first, each tied to its fact: `key` (the first of `keys`); something new carries where it
+  would appear: `name:new`, `life:new`, `paragraph:new` (with `position`), `connection:<relation>:<id>` or
+  `connection:<relation>:new`, and `appearsIn: 'names' | 'life' | 'paragraphs' | 'connections'`. (`pending`
+  stays as it was.)
+- `POST /api/admin/profile-changes/decisions` `{decisions: [{id, decision: 'keep' | 'decline', note?,
+  acceptCurrent?}]}` (1 to 100) → `{results: [{id, outcome, code?, message?, now?}]}`: each decided on its
+  own, all or nothing, in order; `outcome`: `applied`, `declined`, `changed_since` (with `now`),
+  `already_decided`, or `refused` (`code`/`message`: not a change to a page, not valid, …).
+- `POST /api/me/approvals/decisions` (the person's inbox) takes the same `{decisions: [{id, decision:
+  'approve' | 'reject', note?, acceptCurrent?}]}`; `outcome` may also be `waiting` (agreed; an
+  administrator or the other side still decides).
+
+**Who suggested, who agreed, who kept.** `ProfileChangeItem` gains `proposedBy: Who`, `agreedBy: (Who &
+{role: 'subject' | 'parent', side: PersonBrief | null, at})[]`, `decidedBy: Who | null`, `outcome` (in
+words: "Kept by an administrator", "Not kept by an administrator: …", "Changed by the person themselves",
+"Withdrawn by its sender", "Waiting"), `when` (decided, or sent while it waits), and `key`, `keys`,
+`appearsIn?`, `position?`. A decided item's `before`/`after` are what it changed then. `Who = {person:
+PersonBrief | null, name, accountId?}`: `name` is the person's display name where the account is linked
+(else the account's names; never an address); `accountId` for administrators only.
+
+**History.** `GET /api/people/{id}/profile/history?cursor=` → `{changes: ProfileChangeItem[], next: string
+| null}`: the page's decided changes (applied, declined, withdrawn; links seen from either end), newest sent
+first, 50 a page (`next` is the next `cursor`). Administrators see everything; the person and a parent who
+answers for them everything but death reports about them; anyone else only what was applied, without
+declined changes or reasons (`note` left out); a death report is shown to administrators and its sender only.
+`404 not_found` for a person not in the record.
+
+**Attribution beside each fact.** Every `Field`, name, life line, paragraph, connection and `facts` entry
+gains `attribution?: {proposedBy: Who, decidedBy: Who | null, decidedRole, when, changeId}` for the latest
+change made on the site that applied to it (a direct change: the same person proposed and decided it).
+Facts as the research wrote them, never changed on the site, have none.
 
 ### `GET /api/people/{id}` adds
 
