@@ -39,6 +39,12 @@ interface TokenItem extends KVItem {
   grantId?: string;
   /** When the authorization the token belongs to was first given (carried across refreshes; absent on tokens made before it was kept). */
   grantCreated?: string;
+  /** What the app of an authorization called itself when it was allowed (unverified; carried across refreshes). */
+  clientName?: string;
+  /** The site that identifies the app of an authorization (a metadata document's host; carried across refreshes). */
+  clientHost?: string;
+  /** On an access token: the storage key of the refresh token issued with it, so that use is recorded on the one that lasts. */
+  pair?: string;
   created: string;
   lastUsed?: string;
   /** Seconds since the epoch. */
@@ -61,6 +67,11 @@ export interface OAuthGrant {
   grantId?: string;
   /** When the authorization was first given: carried when rotating. */
   grantCreated?: string;
+  /** What the app calls itself (unverified) and the site that identifies it: kept with the authorization so the list of connections can name it later. */
+  clientName?: string;
+  clientHost?: string;
+  /** When the authorization was last used: carried when rotating. */
+  lastUsed?: string;
 }
 
 /** The RFC 6749 token response. */
@@ -80,8 +91,12 @@ export interface OAuthGrantInfo {
   connected: string;
   /** ISO time of the newest token of the authorization (its last refresh). */
   refreshed: string;
-  /** ISO time an access token of the authorization was last used, if recorded. */
+  /** ISO time the authorization was last used, if recorded. */
   lastUsed: string | null;
+  /** What the app called itself when it was allowed, if kept with the authorization. */
+  clientName: string | null;
+  /** The site that identifies the app, if kept with the authorization. */
+  clientHost: string | null;
   /** ISO time the authorization lapses if it is not used again. */
   expires: string;
 }
@@ -142,6 +157,8 @@ export interface TokenService {
   revokeOAuthGrant(sub: string, grantId: string): Promise<number>;
   /** The user's live OAuth authorizations (one per app they allowed), newest first. No token text. */
   listOAuthGrants(sub: string): Promise<OAuthGrantInfo[]>;
+  /** Writes the app's name and site onto an authorization made before they were kept. Returns how many tokens carry it now. */
+  labelOAuthGrant(sub: string, grantId: string, label: { clientName?: string; clientHost?: string }): Promise<number>;
 
   /** What a personal or access token stands for, without loading the user. Null if not valid. */
   inspect(token: string): Promise<TokenPrincipal | null>;
@@ -170,7 +187,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
 
   async function store(
     token: string,
-    fields: { kind: TokenKind; sub: string; label?: string; clientId?: string; scope?: string; grantId?: string; grantCreated?: string },
+    fields: { kind: TokenKind; sub: string; label?: string; clientId?: string; scope?: string; grantId?: string; grantCreated?: string; clientName?: string; clientHost?: string; pair?: string; lastUsed?: string },
     ttlSec: number,
   ): Promise<TokenItem> {
     const created = new Date(now()).toISOString();
@@ -215,9 +232,19 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
     const grantId = grant.grantId ?? randomBytes(12).toString('base64url');
     const access = newToken(ACCESS_TOKEN_PREFIX);
     const refresh = newToken(REFRESH_TOKEN_PREFIX);
-    const common = { sub: grant.sub, clientId: grant.clientId, scope: grant.scope, grantId, grantCreated: grant.grantCreated ?? new Date(now()).toISOString() };
-    await store(access, { kind: 'access', ...common }, ACCESS_TOKEN_TTL);
-    await store(refresh, { kind: 'refresh', ...common }, REFRESH_TOKEN_TTL);
+    const common: { sub: string; clientId: string; scope?: string; grantId: string; grantCreated: string; clientName?: string; clientHost?: string } = {
+      sub: grant.sub,
+      clientId: grant.clientId,
+      scope: grant.scope,
+      grantId,
+      grantCreated: grant.grantCreated ?? new Date(now()).toISOString(),
+    };
+    if (grant.clientName) common.clientName = grant.clientName;
+    if (grant.clientHost) common.clientHost = grant.clientHost;
+    // The refresh token outlives every access token of the authorization, so "last used" is kept on it:
+    // the access token names it (`pair`), and a rotation carries the time to the next one.
+    const kept = await store(refresh, { kind: 'refresh', ...common, ...(grant.lastUsed ? { lastUsed: grant.lastUsed } : {}) }, REFRESH_TOKEN_TTL);
+    await store(access, { kind: 'access', ...common, pair: kept.pk }, ACCESS_TOKEN_TTL);
     const out: OAuthTokenResponse = { access_token: access, token_type: 'Bearer', expires_in: ACCESS_TOKEN_TTL, refresh_token: refresh };
     if (grant.scope) out.scope = grant.scope;
     return out;
@@ -285,7 +312,8 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       const siblings = (await ofUser(item.sub)).filter((i) => i.grantId === item.grantId && i.kind === 'access');
       await Promise.all(siblings.map((i) => kv.delete(i.pk, i.sk)));
       if (!(await deps.loadUser(item.sub))) return null;
-      return issue({ sub: item.sub, clientId, scope: item.scope, grantId: item.grantId, grantCreated: item.grantCreated ?? item.created });
+      const lastUsed = [item.lastUsed, ...siblings.map((i) => i.lastUsed)].filter((t): t is string => typeof t === 'string').sort().pop();
+      return issue({ sub: item.sub, clientId, scope: item.scope, grantId: item.grantId, grantCreated: item.grantCreated ?? item.created, clientName: item.clientName, clientHost: item.clientHost, lastUsed });
     },
 
     async revokeOAuthToken(token, clientId) {
@@ -307,7 +335,9 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       const grants = new Map<string, OAuthGrantInfo & { until: number }>();
       for (const i of await ofUser(sub)) {
         if (i.kind === 'pat' || !i.grantId || !i.clientId) continue;
-        const g = grants.get(i.grantId) ?? { id: i.grantId, clientId: i.clientId, connected: i.grantCreated ?? i.created, refreshed: i.created, lastUsed: null, expires: iso(i.expiresAt), until: i.expiresAt };
+        const g = grants.get(i.grantId) ?? { id: i.grantId, clientId: i.clientId, connected: i.grantCreated ?? i.created, refreshed: i.created, lastUsed: null, clientName: null, clientHost: null, expires: iso(i.expiresAt), until: i.expiresAt };
+        if (i.clientName && !g.clientName) g.clientName = i.clientName;
+        if (i.clientHost && !g.clientHost) g.clientHost = i.clientHost;
         if (i.created > g.refreshed) g.refreshed = i.created;
         if ((i.grantCreated ?? i.created) < g.connected) g.connected = i.grantCreated ?? i.created;
         if (i.lastUsed && (g.lastUsed === null || i.lastUsed > g.lastUsed)) g.lastUsed = i.lastUsed;
@@ -318,6 +348,17 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
         grants.set(i.grantId, g);
       }
       return [...grants.values()].sort((a, b) => (a.refreshed < b.refreshed ? 1 : -1)).map(({ until: _until, ...g }) => g);
+    },
+
+    async labelOAuthGrant(sub, grantId, label) {
+      const attrs: Record<string, unknown> = {};
+      if (label.clientName) attrs.clientName = label.clientName;
+      if (label.clientHost) attrs.clientHost = label.clientHost;
+      if (typeof sub !== 'string' || !sub || typeof grantId !== 'string' || !grantId || Object.keys(attrs).length === 0) return 0;
+      const items = (await ofUser(sub)).filter((i) => i.grantId === grantId);
+      // update-if-exists: a token rotated away a moment ago is not brought back
+      const done = await Promise.all(items.map((i) => kv.update(i.pk, i.sk, attrs).catch(() => false)));
+      return done.filter(Boolean).length;
     },
 
     async inspect(token) {
@@ -337,6 +378,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       if (t - last >= LAST_USED_EVERY) {
         // update-if-exists: a token revoked a moment ago is not brought back
         await kv.update(item.pk, item.sk, { lastUsed: iso(t) }).catch(() => undefined);
+        if (item.kind === 'access' && item.pair) await kv.update(item.pair, 'META', { lastUsed: iso(t) }).catch(() => undefined);
       }
       return { ...user, isAdmin: false };
     },

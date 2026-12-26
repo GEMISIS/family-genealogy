@@ -16,6 +16,7 @@
  *    the redirect URI, the PKCE challenge, the resource and the person.
  */
 import { buildCookie } from '../core/session';
+import { ACCESS_TOKEN_TTL } from '../core/tokens';
 import type { SessionResult } from '../core/session';
 import type { SessionUser } from '../core/types';
 import { isId } from '../core/validate';
@@ -26,6 +27,7 @@ import type { KVItem } from '../ports';
 import type { Route } from '../routes/types';
 import { open } from '../routes/types';
 import type { OAuthClient } from './clients';
+import { parseMetadataClientId } from './cimd';
 import { lookupClient, touchClient } from './clients';
 import {
   CODE_PREFIX,
@@ -69,6 +71,9 @@ export interface CodeItem extends KVItem {
   scope: string;
   sub: string;
   expiresAt: number;
+  /** What the app called itself on the consent page, and the site that identifies it: kept with the connection. */
+  clientName?: string;
+  clientHost?: string;
 }
 
 interface ConsentItem extends KVItem {
@@ -403,6 +408,8 @@ export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRe
     expiresAt: now + CODE_TTL,
     ttl: now + CODE_TTL,
   };
+  if (checked.client.name) item.clientName = checked.client.name;
+  if (checked.client.kind === 'metadata' && checked.client.host) item.clientHost = checked.client.host;
   await deps.kv.put(item);
   await touchClient(deps, checked.client.clientId);
   deps.log('oauth_consent', { decision: 'allow', client: kind });
@@ -428,15 +435,111 @@ export interface Connection {
   lastUsedAt: string | null;
 }
 
-export async function listConnections(deps: AppDeps, sub: string): Promise<Connection[]> {
-  const grants = (await deps.tokens.listOAuthGrants(sub)).slice(0, MAX_CONNECTIONS_SHOWN);
-  const out: Connection[] = [];
-  for (const g of grants) {
-    const found = await lookupClient(deps, g.clientId, { fetch: false });
-    const client = found.status === 'ok' ? found.client : null;
-    out.push({ id: g.id, name: client?.name || null, host: client?.kind === 'metadata' && client.host ? client.host : null, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed });
+/** A connection is "never used" when its first access token (an hour) ran out with no use and no renewal. */
+const UNUSED_AFTER_MS = ACCESS_TOKEN_TTL * 1000;
+/** Tokens of one authorization are written a moment apart: a later token within this is not a renewal. */
+const SAME_MOMENT_MS = 60_000;
+
+/** What decides whether a connection is a leftover: see `staleConnections`. */
+export interface ConnectionAge {
+  id: string;
+  /** The app it belongs to: the same value for two connections of one app. */
+  app: string;
+  connectedAt: string;
+  refreshedAt: string;
+  lastUsedAt: string | null;
+}
+
+/**
+ * The ids of connections that are leftovers of a failed or repeated "Connect": never used, never
+ * renewed, older than an access token lasts, and followed by a newer connection from the same app.
+ * A connection that was ever used or renewed is never a leftover, however old; nor is the newest
+ * one of an app.
+ */
+export function staleConnections(list: readonly ConnectionAge[], nowMs: number): string[] {
+  const out: string[] = [];
+  for (const c of list) {
+    if (c.lastUsedAt) continue;
+    const connected = Date.parse(c.connectedAt);
+    if (!(nowMs - connected > UNUSED_AFTER_MS)) continue;
+    if (Date.parse(c.refreshedAt) - connected > SAME_MOMENT_MS) continue;
+    if (list.some((o) => o.id !== c.id && o.app === c.app && Date.parse(o.connectedAt) > connected)) out.push(c.id);
   }
   return out;
+}
+
+interface Described extends Connection {
+  app: string;
+}
+
+/**
+ * The account's connections with the app each belongs to. An app is named by what was kept with the
+ * connection when it was allowed, else by its client record. `fetch` (only ever for the signed-in owner
+ * of the connections) lets a missing name be read again from the app's own metadata document, and
+ * writes what is found onto the connection so it is not asked for twice.
+ */
+async function describeConnections(deps: AppDeps, sub: string, opts: { fetch: boolean }): Promise<Described[]> {
+  const grants = await deps.tokens.listOAuthGrants(sub);
+  const clients = new Map<string, Promise<OAuthClient | null>>();
+  const clientOf = (clientId: string, fetch: boolean): Promise<OAuthClient | null> => {
+    const key = `${fetch ? 'f' : 'c'}:${clientId}`;
+    let p = clients.get(key);
+    if (!p) {
+      p = lookupClient(deps, clientId, { fetch }).then((r) => (r.status === 'ok' ? r.client : null), () => null);
+      clients.set(key, p);
+    }
+    return p;
+  };
+  return Promise.all(
+    grants.map(async (g): Promise<Described> => {
+      const url = parseMetadataClientId(g.clientId);
+      // a metadata client is its address: the host is known without asking anyone
+      const host = url ? url.host : null;
+      let name = g.clientName;
+      let app = g.clientId;
+      if (url) {
+        if (!name) {
+          const client = (await clientOf(g.clientId, false)) ?? (opts.fetch ? await clientOf(g.clientId, true) : null);
+          name = client?.name || null;
+          if (name) await deps.tokens.labelOAuthGrant(sub, g.id, { clientName: name, clientHost: url.host }).catch(() => 0);
+        }
+      } else {
+        // an app that registers itself gets a new client id every time it connects: what it calls itself
+        // and where it sends people back say that two registrations are the same app
+        const client = await clientOf(g.clientId, false);
+        name = name || client?.name || null;
+        if (client && name) app = JSON.stringify([name, [...new Set(client.redirectUris)].sort()]);
+      }
+      return { id: g.id, name, host, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed, app };
+    }),
+  );
+}
+
+/**
+ * Ends the account's leftover connections (`staleConnections`) and returns the ids removed. Never
+ * throws: tidying must not fail the request it rides on.
+ */
+export async function pruneStaleConnections(deps: AppDeps, sub: string, known?: readonly Described[]): Promise<string[]> {
+  try {
+    const all = known ?? (await describeConnections(deps, sub, { fetch: false }));
+    const stale = staleConnections(all, deps.now());
+    if (stale.length === 0) return [];
+    let tokens = 0;
+    for (const id of stale) tokens += await deps.tokens.revokeOAuthGrant(sub, id);
+    deps.log('oauth_connection_stale', { removed: stale.length, tokens });
+    return stale;
+  } catch {
+    return [];
+  }
+}
+
+export async function listConnections(deps: AppDeps, sub: string): Promise<Connection[]> {
+  const all = await describeConnections(deps, sub, { fetch: true });
+  const gone = new Set(await pruneStaleConnections(deps, sub, all));
+  return all
+    .filter((c) => !gone.has(c.id))
+    .slice(0, MAX_CONNECTIONS_SHOWN)
+    .map(({ app: _app, ...c }) => c);
 }
 
 /** Ends one of the account's own authorizations (its tokens go at once). False when the account has none of that id. */

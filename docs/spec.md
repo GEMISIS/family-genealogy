@@ -286,7 +286,15 @@ Auth
   itself (unverified; `null` without one); `host` the site that identifies it (an app known by a client
   metadata document), `null` for one that registered itself; `connectedAt` when the account allowed it
   (an authorization given before this was kept reads as the time of its oldest live token);
-  `lastUsedAt` the last use of one of its access tokens, `null` if none was recorded. Never a token, a
+  `lastUsedAt` the last use of the authorization, `null` if none was recorded: it is kept on the refresh
+  token and carried when the app renews its access, so it outlives the access token that was used. The
+  name and site are kept with the authorization when it is allowed, so an app known by a metadata document
+  is still named after the cached copy of its document has lapsed (one made before this was kept is named
+  by reading the document again, once, for its signed-in owner). Leftovers are ended, not listed: an
+  authorization that was never used and never renewed, is older than an access token lasts (an hour), and
+  was followed by a newer one from the same app (the same client id; for an app that registers itself anew
+  each time, the same name and redirect URIs). This is checked when the list is read and when an app
+  completes a new connection. One that was ever used or renewed is never removed this way. Never a token, a
   client id or a client secret. `DELETE /api/me/connections/{id}` → `{ok: true}` disconnects it as the
   page's Remove does: every token of that authorization stops working at once. An id that is not one of
   the caller's own authorizations is `404 not_found`. The usual CSRF rule of `/api` writes applies.

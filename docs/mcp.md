@@ -199,7 +199,9 @@ are not sure where a token ended up.
 
 - **An app connected by sign-in.** Open `https://<your-site>/oauth/connections` while signed in
   (the consent page links to it as **Connected apps**). Each app you have allowed is listed with a
-  **Remove access** button. It stops working immediately.
+  **Remove access** button. It stops working immediately. The same list is on your **Account** page
+  under *AI assistant*. An attempt to connect that never finished (never used, and followed by a newer
+  connection from the same app) is removed by itself after an hour.
   Disconnecting on the client side is good practice too (in Claude: remove or disconnect the
   connector; in Claude Code: `claude mcp logout family-history`, then
   `claude mcp remove family-history`), but only the Connected apps page guarantees the access is

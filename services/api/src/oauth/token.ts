@@ -16,7 +16,7 @@ import type { AppDeps } from '../deps';
 import type { HttpReq, HttpRes } from '../http';
 import type { KVItem } from '../ports';
 import type { CodeItem } from './authorize';
-import { isOurResource } from './authorize';
+import { isOurResource, pruneStaleConnections } from './authorize';
 import { clientKnownForToken, touchClient } from './clients';
 import { CODE_RE, CODE_USED_TTL, MAX_CLIENT_ID_CHARS, OAuthError, SCOPE, blank, fieldNames, noStoreJson, nowSeconds, readForm, safeEqual, sha256Base64Url, sha256Hex } from './common';
 
@@ -99,7 +99,7 @@ async function authorizationCode(form: Map<string, string>, deps: AppDeps): Prom
   const grantId = randomBytes(12).toString('base64url');
   const marker: CodeUsedItem = { pk: `OAUTHCODEUSED#${hash}`, sk: 'META', type: 'oauth-code-used', sub: item.sub, grantId, ttl: now + CODE_USED_TTL };
   await deps.kv.put(marker);
-  const tokens = await deps.tokens.issueOAuthTokens({ sub: item.sub, clientId: client, scope: SCOPE, grantId });
+  const tokens = await deps.tokens.issueOAuthTokens({ sub: item.sub, clientId: client, scope: SCOPE, grantId, clientName: item.clientName, clientHost: item.clientHost });
   // a replay that arrived while the tokens were being written
   const after = await deps.kv.get<CodeUsedItem>(marker.pk, marker.sk);
   if (after?.replayed === true) {
@@ -107,6 +107,8 @@ async function authorizationCode(form: Map<string, string>, deps: AppDeps): Prom
     return invalidGrant();
   }
   await touchClient(deps, client);
+  // a new connection is the moment an earlier failed attempt by the same app shows itself as a leftover
+  await pruneStaleConnections(deps, item.sub);
   deps.log('oauth_token', { grant: 'authorization_code', ok: true, sent: fieldNames(form.keys()) });
   return noStoreJson(200, tokens);
 }

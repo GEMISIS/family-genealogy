@@ -7,6 +7,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { FetchedDocument } from '../src/oauth/cimd';
 import { cacheSeconds, checkMetadataDocument, isPublicAddress, parseMetadataClientId, validateMetadataDocument } from '../src/oauth/cimd';
+import type { ConnectionAge } from '../src/oauth/authorize';
+import { staleConnections } from '../src/oauth/authorize';
 import { MAX_CLIENTS } from '../src/oauth/common';
 import { isValidRedirectUri, redirectUriMatches } from '../src/oauth/redirects';
 import type { Reply, TestApp } from './fixtures';
@@ -1128,6 +1130,151 @@ describe('connected apps', () => {
     expect(r.headers['location']).toBe('/login');
     expect((await anon.get('/api/auth/next')).body).toEqual({ next: '/oauth/connections' });
     expect((await browserForm(anon, '/oauth/connections', { csrf: 'x', grant: 'y' })).status).toBe(401);
+  });
+});
+
+describe('connections that name themselves, remember their use and tidy their leftovers', () => {
+  const APP_URL = 'https://desk.example.com/oauth/client.json';
+  const appDoc = (): FetchedDocument => ({
+    status: 200,
+    contentType: 'application/json',
+    cacheControl: 'max-age=300',
+    body: JSON.stringify({ client_id: APP_URL, client_name: 'Desk Assistant', redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none' }),
+  });
+  const HOUR = 3600_000;
+  type Listed = { id: string; name: string | null; host: string | null; connectedAt: string; lastUsedAt: string | null };
+  /** The list as the account page gets it; signs in again first when the test clock has outrun the session. */
+  const list = async (f: Flow): Promise<Listed[]> => {
+    let r = await f.user.get('/api/me/connections');
+    if (r.status === 401) {
+      f.user = new Client(f.t.app);
+      expect((await signIn(f.t, f.user, 'admin@family.test')).status).toBe(200);
+      r = await f.user.get('/api/me/connections');
+    }
+    expect(r.status).toBe(200);
+    return r.body as Listed[];
+  };
+
+  it('still names an app known by its address after the copy of its document has lapsed, without asking again', async () => {
+    const t = makeApp();
+    const user = await signInAdmin(t);
+    let calls = 0;
+    t.app.deps.fetchClientMetadata = async () => {
+      calls += 1;
+      return appDoc();
+    };
+    const f: Flow = { t, user, clientId: APP_URL, verifier: newVerifier() };
+    await tokensFor(f);
+    expect(calls).toBe(1);
+    // days later the cached document is long gone, and the app's site does not answer
+    t.advance(3 * 24 * HOUR);
+    t.app.deps.fetchClientMetadata = async () => {
+      calls += 1;
+      throw new Error('timeout');
+    };
+    expect(await list(f)).toEqual([{ id: expect.any(String), name: 'Desk Assistant', host: 'desk.example.com', connectedAt: expect.any(String), lastUsedAt: null }]);
+    expect(calls).toBe(1);
+    expect((await f.user.get('/oauth/connections')).body as string).toContain('<b>Desk Assistant</b>');
+  });
+
+  it('names a connection made before names were kept by reading the document once, and shows the site when that fails', async () => {
+    const t = makeApp();
+    const user = await signInAdmin(t);
+    const sub = ((await user.get('/api/me')).body as { user: { sub: string } }).user.sub;
+    // as the token service issued it before this was kept: no name, no site
+    await t.app.deps.tokens.issueOAuthTokens({ sub, clientId: APP_URL, scope: 'mcp' });
+    const f: Flow = { t, user, clientId: APP_URL, verifier: newVerifier() };
+    let calls = 0;
+    t.app.deps.fetchClientMetadata = async () => {
+      calls += 1;
+      throw new Error('timeout');
+    };
+    expect(await list(f)).toMatchObject([{ name: null, host: 'desk.example.com' }]);
+    t.app.deps.fetchClientMetadata = async () => {
+      calls += 1;
+      return appDoc();
+    };
+    expect(await list(f)).toMatchObject([{ name: 'Desk Assistant', host: 'desk.example.com' }]);
+    const asked = calls;
+    // written onto the connection: no further fetch once the cached document has lapsed
+    t.advance(2 * HOUR);
+    expect(await list(f)).toMatchObject([{ name: 'Desk Assistant', host: 'desk.example.com' }]);
+    expect(calls).toBe(asked);
+  });
+
+  it('keeps "last used" when the app renews its access, long after the access token that was used is gone', async () => {
+    const f = await setup();
+    const a = await tokensFor(f);
+    expect((await list(f))[0].lastUsedAt).toBeNull();
+    f.t.advance(10 * 60_000);
+    const usedAt = new Date(f.t.now()).toISOString();
+    expect(await bearerWorks(f.t, a.access_token)).toBe(true);
+    expect((await list(f))[0].lastUsedAt).toBe(usedAt);
+    // the access token runs out; only the refresh token is left
+    f.t.advance(5 * HOUR);
+    expect((await list(f))[0].lastUsedAt).toBe(usedAt);
+    const again = await postForm(new Client(f.t.app), '/oauth/token', { grant_type: 'refresh_token', refresh_token: a.refresh_token, client_id: f.clientId });
+    expect(again.status).toBe(200);
+    expect((await list(f))[0].lastUsedAt).toBe(usedAt);
+    f.t.advance(2 * HOUR);
+    const twice = await postForm(new Client(f.t.app), '/oauth/token', { grant_type: 'refresh_token', refresh_token: again.body.refresh_token, client_id: f.clientId });
+    expect(twice.status).toBe(200);
+    expect((await list(f))[0].lastUsedAt).toBe(usedAt);
+  });
+
+  it('says which connections are leftovers: never used, never renewed, over an hour old, and followed by the same app', () => {
+    const at = (min: number) => new Date(Date.UTC(2031, 0, 1, 0, min)).toISOString();
+    const now = Date.UTC(2031, 0, 1, 10, 0);
+    const c = (id: string, app: string, min: number, over: Partial<ConnectionAge> = {}): ConnectionAge => ({ id, app, connectedAt: at(min), refreshedAt: at(min), lastUsedAt: null, ...over });
+    expect(staleConnections([c('a', 'x', 0), c('b', 'x', 5), c('c', 'x', 9)], now)).toEqual(['a', 'b']);
+    // used, or renewed, or the only one of its app, or another app's: kept
+    expect(staleConnections([c('a', 'x', 0, { lastUsedAt: at(1) }), c('b', 'x', 5)], now)).toEqual([]);
+    expect(staleConnections([c('a', 'x', 0, { refreshedAt: at(90) }), c('b', 'x', 5)], now)).toEqual([]);
+    expect(staleConnections([c('a', 'x', 0), c('b', 'y', 5)], now)).toEqual([]);
+    expect(staleConnections([c('a', 'x', 0)], now)).toEqual([]);
+    // tokens of one connection written a moment apart are not a renewal
+    expect(staleConnections([c('a', 'x', 0, { refreshedAt: new Date(Date.parse(at(0)) + 800).toISOString() }), c('b', 'x', 5)], now)).toEqual(['a']);
+    // within the hour its first access token lasts, a second device may still be on its way
+    expect(staleConnections([c('a', 'x', 0), c('b', 'x', 5)], Date.UTC(2031, 0, 1, 0, 50))).toEqual([]);
+  });
+
+  it('removes the leftovers of failed attempts by an app that registers itself anew each time, and nothing else', async () => {
+    const f = await setup();
+    // two attempts that never came back, each under its own registration, as some assistants do
+    const dead: { clientId: string; refresh_token: string }[] = [];
+    for (let i = 0; i < 2; i++) {
+      const clientId = (await register(f.t)).body.client_id as string;
+      dead.push({ clientId, refresh_token: (await tokensFor({ ...f, clientId, verifier: newVerifier() })).refresh_token });
+      f.t.advance(60_000);
+    }
+    // another app, also unused: not the same app, so never a leftover
+    const otherReg = await register(f.t, { client_name: 'Another Helper', redirect_uris: ['https://another.example/cb'] });
+    expect(otherReg.status).toBe(201);
+    const otherPage = await f.user.get(authorizeUrl(otherReg.body.client_id as string, s256(f.verifier), { redirect_uri: 'https://another.example/cb' }));
+    expect(otherPage.status).toBe(200);
+    const otherCode = location(await browserForm(f.user, '/oauth/authorize', { ...hiddenFields(otherPage.body as string), decision: 'allow' })).searchParams.get('code') as string;
+    expect((await postForm(new Client(f.t.app), '/oauth/token', { grant_type: 'authorization_code', code: otherCode, code_verifier: f.verifier, client_id: otherReg.body.client_id as string })).status).toBe(200);
+
+    expect(await list(f)).toHaveLength(3);
+    f.t.advance(2 * HOUR);
+    // the first attempt was followed by a second from the same app, so it goes; the second, the newest, stays
+    expect((await list(f)).filter((c) => c.name === 'Research Helper')).toHaveLength(1);
+    expect(await list(f)).toHaveLength(2);
+
+    // the attempt that works
+    const reg = await register(f.t);
+    const live = await tokensFor({ ...f, clientId: reg.body.client_id as string, verifier: newVerifier() });
+    expect(await bearerWorks(f.t, live.access_token)).toBe(true);
+    const after = await list(f);
+    expect(after.map((c) => c.name).sort()).toEqual(['Another Helper', 'Research Helper']);
+    expect(after.find((c) => c.name === 'Research Helper')?.lastUsedAt).not.toBeNull();
+    // the leftovers are ended, not hidden: their refresh tokens no longer work
+    for (const d of dead) {
+      const r = await postForm(new Client(f.t.app), '/oauth/token', { grant_type: 'refresh_token', refresh_token: d.refresh_token, client_id: d.clientId });
+      invalidGrant(r);
+    }
+    expect(f.t.log.filter((l) => l.event === 'oauth_connection_stale').map((l) => l.fields?.removed)).toEqual([1, 1]);
+    expect(JSON.stringify(f.t.log)).not.toContain('Research Helper');
   });
 });
 
