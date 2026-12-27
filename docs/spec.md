@@ -663,7 +663,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   a time" (the static build answers them from its files, `src/local-people.ts`), and `everyone(rev)`: the index and
   the pictures together. A request the gateway turned away (`429` with no `error` word: the throttle is one for the
   whole site) is sent again up to five times, 0.3 s later and then twice as long each time (`src/retry.ts`); the
-  API's own `429` is shown at once. `rev=<newest seen>` goes with `/api/meta`, `/api/search`, `/api/relationship`, a
+  API's own `429` is shown at once. So is the web firewall's (`X-FH-Blocked`), as "wait a few minutes": asking again
+  within seconds cannot help. `rev=<newest seen>` goes with `/api/meta`, `/api/search`, `/api/relationship`, a
   profile and the routes about people.
 - **What is loaded, and when** (api mode). Opening the site asks for `/api/me`, `/api/meta` and `/api/stories` and no
   more. `meta` brings the member's own person and the roots (`you`, `roots`), whose ids are `st.ROOTS`. Everyone else

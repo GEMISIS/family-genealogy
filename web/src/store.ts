@@ -7,7 +7,7 @@ import { A, FH } from './core.ts';
 import { knownYears } from './year.ts';
 import { readPages, readParts } from './parts.ts';
 import type { PartRead, ReadPart } from './parts.ts';
-import { patiently } from './retry.ts';
+import { BLOCKED_WORDS, isBlocked, patiently } from './retry.ts';
 import { localPeople } from './local-people.ts';
 import type { LocalPeople } from './local-people.ts';
 import { nav } from './nav.ts';
@@ -478,6 +478,8 @@ function friendly(status: number): string {
   if (status >= 500) return 'The server ran into a problem. Try again in a moment.';
   return 'The request could not be completed (' + status + ').';
 }
+/* turned away for the number of requests, by the firewall or by the API's throttle */
+function tooMany(r: Response): StoreError { return isBlocked(r) ? fail(429, 'blocked', BLOCKED_WORDS) : fail(429, 'http_429', friendly(429)); }
 /* the words of an error answer: {error, message} */
 function word(j: unknown, key: string): string { const v = isRecord(j) ? j[key] : ''; return typeof v === 'string' ? v : v ? String(v) : ''; }
 
@@ -497,11 +499,13 @@ export function teach(l: Learner): void { learner = l; }
 function rev(): number | '' { return (learner && learner.rev()) || ''; }
 
 let refreshing: Promise<boolean> | null = null;
+/* whether there is a new session; a renewal that was turned away for the number of requests says nothing of the session, and fails with that */
 function refresh(): Promise<boolean> {
   if (!refreshing) {
-    const p = raw('POST', '/api/auth/refresh').then((r) => r.ok, () => false);
+    const p = raw('POST', '/api/auth/refresh').then((r) => { if (r.status === 429) throw tooMany(r); return r.ok; }, () => false);
     refreshing = p;
-    p.then(() => { setTimeout(() => { refreshing = null; }, 0); });
+    const over = (): void => { setTimeout(() => { refreshing = null; }, 0); };
+    p.then(over, over);
   }
   return refreshing;
 }
@@ -516,6 +520,7 @@ function send(method: string, path: string, body?: unknown, options?: CallOpts):
       return refresh().then((ok) => (ok ? send(method, path, body, { retried: true, headers: opts.headers, tagged: opts.tagged }) : signedOut()));
     }
     if (r.status === 304) return { notModified: true };
+    if (isBlocked(r)) throw tooMany(r);
     return parse(r).then((j) => {
       if (!r.ok) throw fail(r.status, word(j, 'error') || 'http_' + r.status, word(j, 'message') || friendly(r.status), isRecord(j) ? j : undefined);
       lastOk = Date.now();

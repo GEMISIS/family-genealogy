@@ -46,6 +46,7 @@ test('refusals in plain words, and whether to offer another try', () => {
   for (const status of [400, 403, 404, 409, 422]) assert.deepEqual(makeRefusal({ status }), { words: 'This page cannot be shared.', retry: false });
   assert.equal(makeRefusal({ status: 503 }).retry, true);
   assert.deepEqual(makeRefusal({ status: 0, code: 'network' }), { words: OFFLINE, retry: true });
+  assert.deepEqual(makeRefusal({ status: 429, code: 'blocked', message: 'Wait a few minutes.' }), { words: 'Wait a few minutes.', retry: true });
   assert.deepEqual(makeRefusal(undefined), { words: OFFLINE, retry: true });
   assert.match(stopRefusal({ status: 0 }), /^The preview is still on: the server could not be reached\./);
   assert.match(stopRefusal({ status: 500 }), /^The preview is still on: the server ran into a problem\./);

@@ -9,9 +9,10 @@ import { after, test } from 'node:test';
 import { App, Validations } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { fromApiGatewayV2 } from '../../services/api/src/http';
+import { BLOCKED_HEADER } from '../../web/src/retry';
 import type { DeployConfig } from './config';
 import { FamilyHistoryStack } from './family-history-stack';
-import { ANONYMOUS_LIMIT, ANONYMOUS_PATHS, ANONYMOUS_RULE, FIREWALL_NAME, GENERAL_LIMIT, GENERAL_RULE, RATE_WINDOW_SEC } from './firewall';
+import { ANONYMOUS_LIMIT, ANONYMOUS_PATHS, ANONYMOUS_RULE, BLOCK_HEADER, FIREWALL_NAME, GENERAL_LIMIT, GENERAL_RULE, RATE_WINDOW_SEC } from './firewall';
 
 const webDir = mkdtempSync(join(tmpdir(), 'fh-web-'));
 after(() => rmSync(webDir, { recursive: true, force: true }));
@@ -134,6 +135,7 @@ test('a blocked request gets 429 with plain words and when to come back', () => 
   for (const r of rules) {
     assert.deepEqual(r.Action, { Block: { CustomResponse: { ResponseCode: 429, CustomResponseBodyKey: 'slow-down', ResponseHeaders: [{ Name: 'Retry-After', Value: '300' }, { Name: 'X-FH-Blocked', Value: '1' }] } } }, r.Name);
   }
+  assert.equal(BLOCK_HEADER, BLOCKED_HEADER, 'the header the app looks for');
   const body = acl.Properties.CustomResponseBodies['slow-down'];
   assert.equal(body.ContentType, 'TEXT_PLAIN');
   assert.match(body.Content, /wait a few minutes and try again/);

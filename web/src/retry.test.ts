@@ -1,7 +1,7 @@
 /* npx tsx --test web/src/retry.test.ts   (a request the gateway turned away is sent again: web/src/retry.ts) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { patiently, pause } from './retry.ts';
+import { BLOCKED_HEADER, BLOCKED_WORDS, isBlocked, patiently, pause } from './retry.ts';
 
 const gateway = (headers = {}): Response => new Response('{"message":"Too Many Requests"}', { status: 429, headers });
 const ok = (): Response => new Response('{"rev":1}');
@@ -38,6 +38,14 @@ test('the API’s own 429 is an answer, not a refusal: it is said at once', asyn
   assert.equal(s.asked, 1);
   const odd = server(() => new Response('Rate exceeded', { status: 429 }), ok);
   assert.equal((await odd.go()).status, 200);
+});
+
+test('the firewall’s refusal lasts minutes: it is not asked again, and it is told apart from the gateway’s', async () => {
+  const s = server(() => new Response('Too many requests from your connection.\n', { status: 429, headers: { 'Retry-After': '300', [BLOCKED_HEADER]: '1' } }), ok), r = await s.go();
+  assert.deepEqual([r.status, s.asked, s.waits], [429, 1, []]);
+  assert.ok(isBlocked(r));
+  assert.ok(!isBlocked(gateway()) && !isBlocked(ok()));
+  assert.match(BLOCKED_WORDS, /a few minutes/);
 });
 
 test('the pause is spread, keeps to what the answer asks for, and has an end', () => {
