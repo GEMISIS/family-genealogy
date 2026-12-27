@@ -1020,6 +1020,34 @@ describe('reading the record', () => {
     expect((await c.get('/api/search?country=GB&region=WLS')).body.people.map((p: { id: string }) => p.id)).toEqual(['ada']);
   });
 
+  it('search counts sides, direct ancestors and nearness from the signed-in member', async () => {
+    const t = makeApp();
+    const admin = await signInAdmin(t);
+    const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test');
+    const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test');
+    const found = async (c: Client, query: string): Promise<string[]> => (await c.get(`/api/search?limit=200&${query}`)).body.people.map((p: { id: string }) => p.id);
+
+    // the same call, each member's own mother's and father's side
+    expect((await found(bea, 'side=m')).sort()).toEqual(['ivy', 'otto', 'rex']);
+    expect((await found(lee, 'side=m')).sort()).toEqual(['fay', 'hal']);
+    expect(await found(lee, 'side=p')).toContain('gus');
+    expect((await found(bea, 'ancestorsOnly=1')).slice(0, 2)).toEqual(['gus', 'ivy']);
+    // Lee's parents, then on up, the other grandfather among them
+    expect((await found(lee, 'ancestorsOnly=1')).slice(0, 2).sort()).toEqual(['fay', 'ray']);
+    expect(await found(lee, 'ancestorsOnly=1')).toContain('hal');
+    expect(await found(lee, 'ancestorsOnly=1')).not.toContain('gus');
+    expect((await found(bea, 'q=alder')).slice(0, 3)).toEqual(['bea', 'gus', 'ivy']);
+    expect((await found(lee, 'q=alder'))[0]).toBe('lee');
+    // asking inside one person's tree is as it was, and the other orders are nobody's in particular
+    expect((await found(lee, 'within=tom&relation=ancestors&q=alder&order=name'))).toEqual((await found(bea, 'within=tom&relation=ancestors&q=alder&order=name')));
+    expect(await found(lee, 'order=born')).toEqual(await found(bea, 'order=born'));
+
+    // a member whose person has left the record: the root children's side and generations, as before
+    expect((await admin.post('/api/admin/hide', { kind: 'person', id: 'lee', reason: 'Asked by the family' })).status).toBe(200);
+    expect((await found(lee, 'side=m')).sort()).toEqual(['ana', 'jan', 'mia']);
+    expect((await found(lee, 'q=alder')).slice(0, 2).sort()).toEqual(['kit', 'wren']);
+  });
+
   it('validates search input and caps limits', async () => {
     const { c } = await reader();
     expect((await c.get('/api/search?limit=100000')).body.people).toHaveLength(27);

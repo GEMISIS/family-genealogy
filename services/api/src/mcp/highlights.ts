@@ -6,6 +6,8 @@
 import { visible } from '../core/facts';
 import { journeyYear } from '../core/journeys';
 import type { Journey } from '../core/journeys';
+import { viewerOf } from '../core/relative';
+import type { Viewer } from '../core/relative';
 import type { Snapshot } from '../core/snapshot';
 import { birthplaces, subtreeMask, surnameCounts } from '../core/tree';
 import type { TreeIndex } from '../core/tree';
@@ -34,6 +36,8 @@ interface Scope {
   /** True for the people the question is about (everyone, or one person and their ancestors). */
   has(id: string): boolean;
   within?: string;
+  /** The member asking: "direct ancestor" and "nearest" mean theirs. Null: the root children's. */
+  me: Viewer | null;
 }
 
 const personAt = (idx: TreeIndex, id: string) => idx.people[idx.pos.get(id) as number]!;
@@ -59,11 +63,19 @@ const names = (s: Scope, ids: readonly string[], max = 3): string => {
 
 const people = (s: Scope, ids: readonly string[]) => ids.slice(0, PEOPLE_SHOWN).map((id) => who(s, id));
 const person = (tool: string, id: string, more: Record<string, unknown> = {}) => ({ tool, arguments: { id, ...more } });
+/** A direct ancestor of the member (else of the root children). `proven`: not through a possible parent. */
+function isAncestor(s: Scope, i: number, proven = false): boolean {
+  if (s.me) return s.me.generationUp(i, proven) !== undefined;
+  const g = s.snap.index.people[i]!.gen;
+  return typeof g === 'number' && g > 0;
+}
 /** Direct ancestors come first. */
-const nearness = (idx: TreeIndex, id: string): number => {
-  const g = personAt(idx, id).gen;
-  return typeof g === 'number' && g > 0 ? 0 : 1;
-};
+const nearness = (s: Scope, id: string): number => (isAncestor(s, s.snap.index.pos.get(id) as number) ? 0 : 1);
+/** How many generations up, for "nearest first": 99 for anyone not in the direct line. */
+function generationsUp(s: Scope, id: string): number {
+  if (!s.me) return personAt(s.snap.index, id).gen ?? 99;
+  return id === s.me.id ? 0 : (s.me.generationUp(s.snap.index.pos.get(id) as number) ?? 99);
+}
 
 const distance = (j: Journey): number => {
   const a = j.from;
@@ -122,7 +134,7 @@ function earliestAncestors(s: Scope): Highlight[] {
   for (let i = 0; i < idx.people.length; i++) {
     const p = idx.people[i]!;
     const year = idx.bornYear[i]!;
-    if (!year || !(typeof p.gen === 'number' && p.gen > 0) || p.possible || p.status === 'lead' || p.status === 'rejected' || !s.has(p.id)) continue;
+    if (!year || !isAncestor(s, i, true) || p.possible || p.status === 'lead' || p.status === 'rejected' || !s.has(p.id)) continue;
     const line = p.group ?? '';
     const had = best.get(line);
     if (had === undefined || year < idx.bornYear[had]!) best.set(line, i);
@@ -152,7 +164,7 @@ async function milestones(s: Scope, kind: 'office' | 'court' | 'honour'): Promis
   const what = { office: 'office or election', court: 'court or legal matter', honour: 'honour' }[kind];
   const plural = { office: 'offices or elections', court: 'court or legal matters', honour: 'honours' }[kind];
   return [...by]
-    .sort((a, b) => nearness(s.snap.index, a[0]) - nearness(s.snap.index, b[0]) || b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1))
+    .sort((a, b) => nearness(s, a[0]) - nearness(s, b[0]) || b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1))
     .map(([id, list]) => {
       const first = list[0]!;
       return { kind, why: `${personAt(s.snap.index, id).name} has ${list.length === 1 ? `an entry` : `${list.length} entries`} for ${list.length === 1 ? what : plural} on record${list.length === 1 ? ': ' : ', among them '}"${shorten(first.title, 120)}"${first.year ? ` (${first.year})` : ''}.${graded(first.grade)}`, people: [who(s, id)], next: person('get_person_records', id, { sections: ['milestones'] }) } satisfies Highlight;
@@ -171,7 +183,7 @@ function longLives(s: Scope): Highlight[] {
     found.push({ id: p.id, age, born, died });
   }
   return found
-    .sort((a, b) => b.age - a.age || nearness(idx, a.id) - nearness(idx, b.id))
+    .sort((a, b) => b.age - a.age || nearness(s, a.id) - nearness(s, b.id))
     .map((f) => ({ kind: 'long-life', why: `${personAt(idx, f.id).name} lived to about ${f.age} (${f.born} to ${f.died}, by the years on record).${f.age >= 100 ? ' An age of 100 or more is worth checking against its sources before repeating it.' : ''}`, people: [who(s, f.id)], next: person('get_person', f.id) }));
 }
 
@@ -211,10 +223,9 @@ function bestDocumented(s: Scope): Highlight[] {
 }
 
 function openTrails(s: Scope): Highlight[] {
-  const idx = s.snap.index;
   return (s.snap.walls?.walls ?? [])
     .filter((w) => w.verdict === 'open-good' && s.has(w.id))
-    .sort((a, b) => (personAt(idx, a.id).gen ?? 99) - (personAt(idx, b.id).gen ?? 99))
+    .sort((a, b) => generationsUp(s, a.id) - generationsUp(s, b.id))
     .map((w) => ({ kind: 'open-trail', why: `${w.name}'s parents are not known, but records that could name them exist, have not been searched and can be reached.`, people: [who(s, w.id)], next: person('get_wall', w.id) }));
 }
 
@@ -239,7 +250,7 @@ function surnames(s: Scope): Highlight[] {
 function places(s: Scope): Highlight[] {
   const idx = s.snap.index;
   const mine = s.within ? ({ ...idx, people: idx.people.filter((p) => s.has(p.id)), light: idx.light.filter((l) => s.has(l.id)) } as TreeIndex) : idx;
-  const summary = birthplaces(mine, { scope: 'direct' });
+  const summary = birthplaces(mine, { scope: 'direct', ancestors: s.me?.provenAncestors() });
   if (!summary.countries.length) return [];
   const top = summary.countries.slice(0, 8);
   return [{ kind: 'birthplaces', why: `Direct ancestors with a known birthplace were born in ${summary.countries.length} modern ${summary.countries.length === 1 ? 'country' : 'countries'}: ${top.map((c) => `${c.name} (${c.count})`).join(', ')}; ${summary.unknown} have no known birthplace.`, next: { tool: 'birthplaces', arguments: {} } }];
@@ -280,7 +291,7 @@ async function ofKind(s: Scope, kind: HighlightKind): Promise<Highlight[]> {
 
 export async function listHighlights(ctx: ToolContext, snap: Snapshot, opts: { kind?: HighlightKind; within?: string; limit: number; offset: number }): Promise<Record<string, unknown>> {
   const mask = opts.within ? subtreeMask(snap.index, opts.within, 'ancestors') : null;
-  const scope: Scope = { ctx, snap, within: opts.within, has: (id) => !mask || mask[snap.index.pos.get(id) ?? -1] === 1 };
+  const scope: Scope = { ctx, snap, within: opts.within, me: viewerOf(snap, ctx.user.personId), has: (id) => !mask || mask[snap.index.pos.get(id) ?? -1] === 1 };
   const out: Record<string, unknown> = {};
   if (opts.within) out.about = `${personAt(snap.index, opts.within).name} and their ancestors`;
 

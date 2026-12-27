@@ -12,9 +12,10 @@ import { lifeOf, linkEvidence } from '../core/life';
 import type { Life, LifeEntry, LinkEvidence } from '../core/life';
 import type { PersonPage } from '../core/person-page';
 import { personPage } from '../core/person-page';
+import { viewerOf } from '../core/relative';
 import { BRANCH_CLOSED_MESSAGE } from '../core/research';
 import type { Snapshot } from '../core/snapshot';
-import { lean, plain, profileUrl, ref, shorten, sourceView } from './shared';
+import { asSeenBy, lean, plain, profileUrl, ref, shorten, sourceView } from './shared';
 import type { ToolContext } from './shared';
 import { ToolError } from './shared';
 
@@ -278,6 +279,12 @@ export async function personAnswer(ctx: ToolContext, id: string, full: boolean):
 
   const person: Record<string, unknown> = { id, name: p.name, url: profileUrl(ctx.deps, id), names: namesOfPerson(p, page.names) };
   for (const [k, v] of Object.entries(p)) if (k !== 'id' && k !== 'name' && !ELSEWHERE.has(k)) person[k] = k === 'wall' ? plain(v) : v;
+  // the record's own words and generations count from the root children: for a member with a person, theirs instead
+  const me = viewerOf(snap, ctx.user.personId);
+  if (me) {
+    for (const k of ['rel', 'gen', 'side', 'stepGen', 'possible', 'relVia']) delete person[k];
+    Object.assign(person, asSeenBy(me, id, p));
+  }
   if (Object.keys(page.fieldSources).length) person.fieldSources = page.fieldSources;
 
   const out: Record<string, unknown> = { person, family: familyOf(ctx, r, id) };

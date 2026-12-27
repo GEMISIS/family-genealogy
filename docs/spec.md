@@ -316,6 +316,10 @@ Tree
 - `GET /api/search?q=&within=<personId>&relation=ancestors|descendants|both&group=&status=&side=&photo=1&ancestorsOnly=1&order=gen|name|born&limit=&offset=`
   → `{total, people:[light…]}`. `q` matches every word against name, also-known-as names
   (birth and married surnames) and places, accent-insensitive. `within`+`relation` restricts to a sub-tree.
+  `side`, `ancestorsOnly` and the `gen` order count from the signed-in member: their father's or mother's side
+  (as `/api/tree/relative` gives it), their direct ancestors (possible parents counted), and their direct line
+  nearest first, then everyone else by birth year and name. For a member whose person is not in the record they
+  count from the root children (the stored `side` and `gen`). The people returned keep their stored fields.
 - `GET /api/tree?root=<id>&up=<n≤12>&down=<n≤6>` → `{root, people:[light… each with depth], truncated}`: `up` generations of ancestors and `down` of descendants; `depth` is signed generations from the root (ancestors positive, descendants negative). Lead-only parents are included when `leads=1`.
 - `GET /api/relationship?a=<id>&b=<id>` → `{label, inverse, path:[ids]}` (what a is to b, and b to a) or `{label:null}`
 - `GET /api/sources?q=&kind=&opened=1&limit=&offset=` → `{total, sources:[… each with citedBy:[{id,name}] (max 8) and citedCount], saved, linkOnly}`
@@ -1993,13 +1997,13 @@ words back. Someone whose dates were never changed here has exactly the research
   **connected** to the starting person, the starting person included: a blood relative, the husband or
   wife of a blood relative, or a blood relative of the starting person's own husband or wife. Anyone
   further off (an in-law's own family, someone with no link on record) is not in `people`.
-  - `gen`: generations above the starting person. Parents 1, grandparents 2, children −1,
+  - `gen`: generations above the starting person, for everyone listed (not only the direct line). Parents 1, grandparents 2, children −1,
     grandchildren −2; brothers, sisters, cousins and spouses 0; a first cousin once removed is 1 or −1.
     A person married in has the generation of the relative they married.
   - `label`: what the person is to the starting person, first letter capital, in the words of
     `GET /api/relationship`: "Great-grandmother", "2nd cousin once removed", "Wife of great-uncle",
-    "Earlier husband of grandmother", "Step-3rd great-grandmother", "Half-brother". The starting person
-    is "Starting person" (show "You" when `from` is the member).
+    "Earlier husband of grandmother", "Step-3rd great-grandmother", "Half-brother", "Former husband". The
+    starting person is "Starting person" (show "You" when `from` is the member).
   - `side`: `"p"` the father's side, `"m"` the mother's side, `"b"` both (full brothers and sisters and
     their families), `"r"` the starting person and their descendants, `"s"` the family of the starting
     person's husband or wife, `null` when the starting person's parents do not say. A person married in
@@ -2010,8 +2014,10 @@ words back. Someone whose dates were never changed here has exactly the research
   record changes (the 60 most recently used starting persons per record). It carries an `ETag`
   (`"<record etag>-rel-<person id>"`); send `If-None-Match` and expect `304`. About 150 kB for the
   whole tree from a root child, a few milliseconds to work out (one pass over the tree, not a walk per person).
+  A step link recorded with no marriage to a parent connects them too, with no `side`.
   The stored root-relative values (`gen`, `rel`, `side` on each person) are unchanged and are what the
-  static build uses. For the configured root this route gives the same generation numbers; the words
+  static build uses. What the server itself says to a member about people (the assistants' tools) is read
+  from this view (`core/relative.ts` `viewerOf`), except that `gen` is then given on their direct line only. For the configured root this route gives the same generation numbers; the words
   can differ where the stored text names a spouse ("Wife of <name>").
 - **Side colours in the app.** The colour of a person (oak the father's side, autumn the mother's, gold the
   own line) is the starting person's, worked out in the browser (`A.side`, `web/src/kinship.ts`
@@ -3514,9 +3520,10 @@ is compared on the keys sent). An ended link is still a link: a former partner, 
 - **Role words.** `ConnectionFact.role`, a partner add's summary and `GET /api/relationship` between the two
   read "former husband | wife | partner" for a link ended otherwise than by a death, and "late …" when a death
   ended it and the one being named is the one who died (never said of someone living, or of the survivor,
-  who stays "wife"). Unended links are unchanged, and so are in-law labels and the tree's own labels
-  (`/api/tree/relative`, `rel`). A `step` link with no marriage to a parent reads "stepfather | stepmother |
-  step-parent" (and "stepson | stepdaughter | stepchild") in `GET /api/relationship` as in `connections`.
+  who stays "wife"). Unended links are unchanged, and so are in-law labels and the stored `rel`.
+  `/api/tree/relative` words these as `GET /api/relationship` does. A `step` link with no marriage to a parent
+  reads "stepfather | stepmother | step-parent" (and "stepson | stepdaughter | stepchild") in both, as in
+  `connections`.
 - **The record's words.** For an end recorded on the link (not a death), `spouses[].m` ends with it: "1970,
   Dunmere; divorced 1984" (words that say so already are left alone; a marriage with no words of its own
   gets them from its date and place).

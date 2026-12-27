@@ -12,6 +12,7 @@ import { buildIndex, relationship, relativesOf } from '../src/core/tree';
 import { readWorkspace } from '../src/db/importer';
 import { historyRow, serviceYears } from '../src/db/notebooks';
 import { parseHistorySeed, seedHistory } from '../src/db/seed';
+import type { Person } from '../src/core/types';
 import type { TestApp } from './fixtures';
 import { Client, fixtureActions, fixtureCopies, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, goodSources, inviteFor, makeApp, reimport, signInAdmin, signUpRelative } from './fixtures';
 
@@ -98,7 +99,7 @@ describe('the family from any starting person', () => {
 
   it('says, for every pair of the fixture and of the sample family, what the pairwise route says', () => {
     const sample = readWorkspace(join(import.meta.dirname, '..', '..', '..', 'sample')).people;
-    for (const people of [fixtureRaw().people, sample]) {
+    for (const people of [fixtureRaw().people, sample, ended()]) {
       const idx = buildIndex(people);
       let compared = 0;
       for (const start of people) {
@@ -157,6 +158,35 @@ describe('the family from any starting person', () => {
     expect(family.person).toMatchObject({ id: 'lee', living: true });
     expect(family.children).toEqual([{ id: 'pip', name: 'Pip Alder', years: '', sex: 'F', living: true, children: [{ id: 'roo', name: 'Roo Alder', years: '', sex: 'M', living: true }] }]);
     expect((await bea.get('/api/me/family')).body).toMatchObject({ person: { id: 'bea', years: '1975 – now' }, children: [] });
+  });
+});
+
+/** The fixture family with a divorce, a death, an ended partnership and step links recorded with no marriage. */
+function ended(): Person[] {
+  const people = fixtureRaw().people;
+  const of = (id: string) => people.find((p) => p.id === id)!;
+  const union = (a: string, b: string, kind: 'marriage' | 'partnership', reason: 'divorce' | 'death', by: 'link' | 'death') => {
+    for (const [x, y] of [[a, b], [b, a]] as const) (of(x).unions ??= []).push({ id: y, kind, start: null, end: { reason, d: null, year: null, by } });
+  };
+  union('ivy', 'rex', 'marriage', 'divorce', 'link');
+  union('gus', 'ivy', 'marriage', 'death', 'death');
+  union('lee', 'uma', 'partnership', 'divorce', 'link');
+  of('nil').steps = [{ id: 'hal' }];
+  of('kit').steps = [{ id: 'nil' }];
+  return people;
+}
+
+describe('the words of an ended marriage and of a step link', () => {
+  it('are the same from a starting person as between two', () => {
+    const idx = buildIndex(ended());
+    const word = (from: string, id: string) => relativesOf(idx, from)!.get(id);
+    expect(word('ivy', 'rex')).toMatchObject({ label: 'Former husband', gen: 0, side: 's' });
+    expect(word('ivy', 'gus')).toMatchObject({ label: 'Late husband' });
+    expect(word('lee', 'uma')).toMatchObject({ label: 'Former partner' });
+    // a step link on its own connects, and says no side
+    expect(word('nil', 'hal')).toEqual({ gen: 1, label: 'Stepfather', side: null, proven: true });
+    expect(word('hal', 'nil')).toEqual({ gen: -1, label: 'Stepson', side: null, proven: true });
+    expect(relationship(idx, 'hal', 'nil').label).toBe('stepfather');
   });
 });
 
