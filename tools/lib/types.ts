@@ -292,6 +292,8 @@ export interface StoryBlock {
 }
 export interface Story {
   slug?: string;
+  /** the addresses the chapter had before its `slug` changed: they keep working, and lead to it */
+  was?: string[];
   order?: number;
   branch?: string;
   side?: string;

@@ -271,6 +271,8 @@ export interface Media {
 
 export interface Story {
   slug: string;
+  /** The addresses it had before (db/story-moves.ts). */
+  was?: string[];
   order?: number;
   branch?: string;
   side?: string;

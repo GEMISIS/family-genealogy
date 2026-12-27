@@ -270,14 +270,15 @@ describe('a new version of a story', () => {
     expect(await diffOf(w, second.id)).toMatchObject({ slug, replaces: true, baseVersion: version, currentVersion: version, stale: false, researchWaiting: false });
     expect((await decide(w, first.id)).status).toBe(200);
 
-    // publishing the second now would put the first's title back: the difference says so
+    // the second said nothing of the title, so the first's stands, at the address it made
     const review = await diffOf(w, second.id);
-    expect(review).toMatchObject({ stale: true, baseVersion: version, diff: { fields: [{ name: 'title', before: 'The first name', after: 'The swarm' }, { name: 'dek', before: 'A summer of bees.', after: 'Another line.' }] } });
+    expect(review).toMatchObject({ stale: true, baseVersion: version, slug: 'the-first-name', diff: { fields: [{ name: 'dek', before: 'A summer of bees.', after: 'Another line.' }] } });
     expect(review.currentVersion).not.toBe(version);
     const refused = await decide(w, second.id);
     expect(refused.status).toBe(409);
     expect(refused.body).toMatchObject({ error: 'changed_since', currentVersion: review.currentVersion });
     expect((await decide(w, second.id, { decision: 'approve', acceptCurrent: true })).status).toBe(200);
+    expect(await read(w, 'the-first-name')).toMatchObject({ title: 'The first name', dek: 'Another line.' });
   });
 
   it('shows an administrator a new story as all added, and nobody else anything', async () => {

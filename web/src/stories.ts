@@ -348,6 +348,8 @@ v.story = (slug, seq) => {
   sweep();
   u.whileLoading(u.main, 'Opening the story…', storiesApi.story(slug).then((doc) => gather(doc, false))).then((ctx) => {
     if (!A.current(seq)) return;
+    /* an address the story had before its title changed: the current one takes its place, without a step in the history */
+    if (ctx.doc.slug && ctx.doc.slug !== slug) nav.set('s-' + ctx.doc.slug);
     const said = st.flash; st.flash = null;
     show((said ? '<p class="flash sto-said" role="status">' + esc(said) + '</p>' : '') + articleHtml(ctx));
     const art = u.main.querySelector<HTMLElement>('.sto-art');

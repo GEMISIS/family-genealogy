@@ -220,7 +220,7 @@ as they are. On AWS nothing reads them at run time: `scripts/import-workspace.ts
   `{ "<source n>": {file?, text?, pdf?, wayback?} }`, each an object key in the archive bucket:
   `sources/<file>`, or `cache/<branch>/<file>.txt` for page text a researcher saved by hand
 - `data/media.json` — `[{id,file:"p/abc.jpg",w,h,people:[ids],kind,caption,year?,credit?,page_url?,rights?,hidden?,avatarFor?,avatar?}]`
-- `data/stories.json` — `[{slug,order,branch,side,kicker,title,dek,hero,people:[ids],body:[blocks]}]` (the build's
+- `data/stories.json` — `[{slug,was?:[slugs],order,branch,side,kicker,title,dek,hero,people:[ids],body:[blocks]}]` (the build's
   blocks are `{t:"h"|"p"|"fig"|"q"|"people"}`; the import converts them to typed blocks and to one markdown document: "Chapters as one markdown document";
   a citation is `[^n]` in a block's words or `src: [n]` on the block, `n` the source's number)
 - `media/<name>.jpg` in the data bucket — the files named by `media[].file` / `avatar` (key = `media/` + basename),
@@ -555,7 +555,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     namesake's pair (and the rare person whose slug is the new person's id). Built from the people index in
     memory, again whenever it is loaded. `/people/<id>` and the old `#p-<id>` always resolve and are replaced by the
     slug form; a slug that matches nobody (a name corrected since, or a pair of namesakes that split) shows "Not in
-    the record" with a search box filled with the slug's words. Stories, journeys and photos keep their ids/slugs.
+    the record" with a search box filled with the slug's words. Journeys and photos keep their ids; a story's
+    slug follows its title, and a former one is replaced by the current ("The address of a story").
   - **Old addresses**: loading any old hash form (`/#photos`, `/#p-<id>`, `/#account-signin`) shows the page and
     replaces the address with the clean one (no extra history step), so links already sent keep working. Server
     links use the clean paths too (`/login`, `/forgot-password`, the OAuth sign-in redirect), and so do the URLs
@@ -2082,6 +2083,24 @@ a chapter's older map stay while the text still names them); `body` is emptied. 
 stale, researchWaiting, newSources, diff: {fields: [{name, before, after}] (`generalSources` among them, as numbers), blocks: [{op: "same"|"added"|"removed"|
 "changed", before?, after?}], words: {before, after}}}`, against the chapter as it stands.
 
+**The address of a story** (`db/story-moves.ts`). `/stories/<slug>` is made from the title, as `slugOf`
+makes it, with `-2`, `-3` … when another story has or had that address. When a title changes on the site (an
+administrator's save, or the approval of a change that changes it) the address follows in the same
+transaction, logged as `move` before the change itself (`before: {slug}`, `after: {slug}`). A title that makes
+the same address, or none, moves nothing, and neither does a save that leaves the title alone.
+
+- Every former address keeps working, straight to the current one however often the story has moved. It is
+  never given to another story; the story itself may come back to it.
+- `GET /api/stories/<former>` answers `200` with the story, whose `slug` is the current one; the app puts that
+  in the address bar in place of the former (no step in the history), on the story's page and in its editor.
+  The read-only build does the same from `was` in `stories.json`. `PUT /api/stories/<former>`, `get_story` and
+  `update_story` take a former address too and answer with the current one.
+- Lists and links give the current address only. A suggestion that names a story by an address it had
+  (`story.slug`, a pitch's `relatedStory` and `writtenAs`) is given, and decided, with the current one. A
+  draft that waits and still carries the title the story had at that address leaves the new title alone; it is
+  held to its `base` as ever, and a changed title is a new version.
+- `currentStorySlug(q, slug)` gives the current address for any address (null: no story has or had it).
+
 **Pitches.** `{kind: "story-pitch", pitch: {pitch, why, people?, drawsOn?, opening?, relatedStory?}}`:
 an idea, no source. Stored as `proposed.pitch`; approving it only marks it wanted. A draft may carry
 `pitchId`; publishing it sets `proposed.pitch.writtenAs` (the slug) and `writtenBy`.
@@ -2094,6 +2113,13 @@ A chapter the research wrote and the workspace no longer has is taken off the si
 (`hidden_at`, `hidden_by = 'import'`; the row, its address and its text are kept) and counts it
 (`stories.removed`). It is shown again when the workspace has it again. A chapter that was changed on the
 site stays and is reported instead, and a workspace with no chapter at all retires nothing.
+
+A chapter whose file has another `slug` and names the one it had in `was` ("A chapter that moved") is moved,
+not hidden and made anew (`stories.moved`): its text and links go with it, a text changed on the site
+included (the research's waits beside it, when more than the address is new). Moves are made before the rest
+of the import is worked out, one transaction each; importing again moves nothing. An address changed on the
+site stands, whatever the file's `slug`, until `was` names that address itself; the file's `slug` then leads to
+the story too. A chapter whose `slug` is another chapter's former address is left out and reported.
 
 `GET /api/people/{id}` gains `stories: [{slug, title, kicker}]`: the chapters the person is listed in,
 shown on a card in, or named in the text of.
@@ -2505,6 +2531,22 @@ The build (`tools/cite.ts`) writes the record's numbers into `site/data/stories.
 citation that names no source is left out of the chapter, never failing the build, with a line in
 `research/_merge-report.txt`: `stories/01-the-mill-town.json: [^R9] left out: unknown source`.
 `\[^R1]` stays as written.
+
+#### A chapter that moved
+
+A chapter's `slug` is its address (`/stories/<slug>`), made from its title. When the title changes, change
+the `slug` with it and list every slug the chapter had in `was`:
+
+```json
+{ "slug": "the-mill-street-years", "was": ["the-mill-town"], "title": "The Mill Street years", … }
+```
+
+Leave `was` in the file for good: it is what the read-only build follows, and what tells the import that this
+is the same chapter. (Without it the old address is taken off the site and a new chapter made; adding `was`
+later puts that right, unless the old one was changed on the site: then both stay, and the import says so.)
+The file's own name may change or not. The build carries `was` into `site/data/stories.json` and follows it in
+the `stories` of a journey. It leaves out, with a line in `research/_merge-report.txt`, what is not a slug, a
+slug some chapter has now, and one that an earlier chapter names too.
 
 ### Routes (signed in, identity settled)
 

@@ -27,6 +27,7 @@ export const JOURNEY_CITATION_SPEC: TableSpec = { table: 'fh.citation', key: ['i
 export const MEDIA_JOURNEY_SPEC: TableSpec = { table: 'fh.media_journey', key: ['media_id', 'journey_id'], columns: ['media_id', 'journey_id', 'position'] };
 export const JOURNEY_VISIT_SPEC: TableSpec = { table: 'fh.journey_place_to_visit', key: ['journey_id', 'place_to_visit_id'], columns: ['journey_id', 'place_to_visit_id', 'position'] };
 import { STORY_JOURNEY_SPEC } from './story-writer';
+import { storyMoves } from './story-moves';
 export { STORY_JOURNEY_SPEC };
 
 const orNull = (s: string): string | null => (s === '' ? null : s);
@@ -115,7 +116,10 @@ export interface PlanJourneyOptions {
 const storedYear = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 
 /** Plans writing one journey. Returns whether it is new, and the journey as it was. */
-export async function planJourney(q: Queryable, plan: Plan, record: JourneyRecord, opts: PlanJourneyOptions = {}): Promise<{ created: boolean; before: JourneyRecord | null }> {
+export async function planJourney(q: Queryable, plan: Plan, given: JourneyRecord, opts: PlanJourneyOptions = {}): Promise<{ created: boolean; before: JourneyRecord | null }> {
+  // a chapter named by an address it had before is tied where it is now
+  const moves = given.stories.length ? await storyMoves(q) : null;
+  const record: JourneyRecord = moves?.size ? { ...given, stories: [...new Set(given.stories.map((s) => moves.get(s)?.slug ?? s))] } : given;
   const id = record.id;
   const stored = opts.before !== undefined ? opts.before : ((await loadJourneyRecords(q, [id])).get(id) ?? null);
   // the year the input gave itself wins (null: the date is not placed); else it is read from the date as written

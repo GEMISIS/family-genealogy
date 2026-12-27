@@ -323,6 +323,8 @@ export interface StoryBlock {
 /** A chapter. In the list of chapters `body` is left out. */
 export interface Story {
   slug: string;
+  /** The addresses it had before (the read-only build's; the API answers a former address with the story). */
+  was?: string[];
   order?: number;
   branch?: string;
   side?: Side;

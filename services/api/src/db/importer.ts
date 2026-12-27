@@ -9,7 +9,9 @@
  *  - a record the workspace has changed is updated in place and logged in `change_log` as an
  *    import, with the record before and after;
  *  - nothing is deleted because the workspace no longer has it, except notebook pages (tasks, ends
- *    of line), which belong to the research. People missing from the workspace are only reported.
+ *    of line), which belong to the research. People missing from the workspace are only reported;
+ *  - a chapter whose file has another `slug` now and says where it was (`was`) is the same story at
+ *    another address: it is moved before anything else is looked at (db/story-moves.ts).
  *
  * Rows go in under Aurora DSQL's limits: db/sync.ts cuts the plan into transactions of at most
  * `TX_MAX_ROWS` rows. Places are de-duplicated by normalised name and get no coordinates here.
@@ -36,6 +38,7 @@ import { ALTERNATE_FIELD, fieldValue, marksOf, sameValue, setFieldValue } from '
 import { loadPeopleFull } from './tree-store';
 import type { MediaPersonRow, PlaceResolver, SourceFileRow } from './records';
 import { MEDIA_COLUMNS, MEDIA_PERSON_COLUMNS, SOURCE_COLUMNS, SOURCE_FILE_COLUMNS, STORY_COLUMNS, canonical, copyRows, hashOf, mediaRows, placeIdOf, sourceIdOf, sourceRow, storyRow, tidyPlaceName } from './records';
+import { RETIRED_BY, editedOnSite, placeStories } from './story-moves';
 import { STORY_PERSON_SPEC, STORY_PLACE_SPEC, STORY_SPEC, placeRowOf, storedMarkdown, storyLinkRows } from './story-writer';
 import type { Actor, ApplyResult, TableSpec } from './sync';
 import { Plan, selectIn } from './sync';
@@ -52,8 +55,6 @@ export const DOCUMENT_SPEC: TableSpec = { table: 'fh.document', key: ['kind', 'i
 export const JOURNEY_SOURCE_BASE = 100_000;
 
 export const IMPORT_ACTOR: Actor = { accountId: null, kind: 'import', label: 'import' };
-/** `fh.story.hidden_by` of a chapter the import took off the site, because the research no longer has it. */
-const RETIRED_BY = 'import';
 
 /** Reads the built data of a workspace. Throws when the five required files are not there. */
 export function readWorkspace(dir: string, dataDir?: string): RawData {
@@ -97,8 +98,8 @@ export interface ImportReport {
   people: { created: number; updated: number; unchanged: number; total: number };
   sources: { created: number; updated: number; unchanged: number; total: number };
   media: { created: number; updated: number; unchanged: number; total: number };
-  /** `removed`: chapters the research no longer has, taken off the site (hidden, not deleted). */
-  stories: { created: number; updated: number; unchanged: number; total: number; removed: number };
+  /** `removed`: chapters the research no longer has, taken off the site (hidden, not deleted). `moved`: chapters given the new address their file has (counted as changed or unchanged too). */
+  stories: { created: number; updated: number; unchanged: number; total: number; removed: number; moved: number };
   /** Service records and places to visit: rows of their own; `removed` are those the research no longer lists. */
   service: { created: number; updated: number; unchanged: number; total: number; removed: number };
   /** The structured file: its sections, and the battles, conflicts and sides the family's own research adds to the seed's. */
@@ -162,7 +163,9 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
       skipped.push(`picture ${m.id}: the workspace lists this id ${n} times; record ${n} is stored as ${m.id}--${n}`);
       return { ...m, id: `${m.id}--${n}` };
     });
-  const stories = (Array.isArray(ws.stories) ? ws.stories : []).filter((s) => s && typeof s.slug === 'string');
+  // the chapters under the addresses they have on the site: those that move are moved here, before anything else is read
+  const placed = await placeStories(db, (Array.isArray(ws.stories) ? ws.stories : []).filter((s) => s && typeof s.slug === 'string'), { nowMs: opts.nowMs, actor: opts.actor ?? IMPORT_ACTOR, dryRun: opts.dryRun === true, skipped });
+  const stories = placed.stories;
   const copies: SourceCopies = ws.copies && typeof ws.copies === 'object' ? ws.copies : {};
   const personIds = new Set(people.map((p) => p.id));
   const sourceNumbers = new Set(sources.map((s) => s.n));
@@ -452,13 +455,10 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   }
 
   // --- chapters: the build's blocks become typed blocks; the link tables follow the blocks ---------------
-  const storyTally = { ...tally(stories.length), removed: 0 };
-  const haveStories = new Map(
-    (await db.query<{ slug: string; import_hash: string | null; contributed_by: string | null; site_edited_at: unknown; hidden_at: unknown; hidden_by: string | null }>('SELECT slug, import_hash, contributed_by, site_edited_at, hidden_at, hidden_by FROM fh.story')).map((r) => [r.slug, r]),
-  );
+  const storyTally = { ...tally(stories.length), removed: 0, moved: placed.moved };
+  const haveStories = placed.rows;
   const converted = (s: Story): Story => ({ ...s, body: convertLegacyBody(s.body) });
-  // the format is part of the hash, so a change to the conversion re-imports every chapter
-  const storyHash = (s: Story) => hashOf({ format: 2, s });
+  const storyHash = (s: Story) => placed.hashes.get(s.slug) as string;
   const linksOf = (s: Story) => {
     const listed = [...new Set((Array.isArray(s.people) ? s.people : []).filter((id) => typeof id === 'string'))];
     // from the research's blocks, not the document made of them: a map's places are linked, which the document only names
@@ -505,15 +505,24 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     else storyTally.unchanged++;
   }
   if (changedStories.length) {
-    const slugs = changedStories.map((s) => s.slug);
-    const old = new Map((await selectIn<Row>(db, `SELECT ${STORY_COLUMNS.join(', ')}, body_md FROM fh.story`, 'slug', slugs)).map((r) => [String(r.slug), r]));
-    const oldPeople = await selectIn<Row>(db, 'SELECT story_slug, person_id, position, in_list FROM fh.story_person', 'story_slug', slugs);
-    const oldPlaces = await selectIn<Row>(db, 'SELECT story_slug, target, place_to_visit_id, place_id, position FROM fh.story_place', 'story_slug', slugs);
+    // (in a dry run a chapter that would move is still stored under its old address)
+    const at = new Map(changedStories.map((s) => [placed.stored(s.slug), s.slug]));
+    const slugs = [...at.keys()];
+    const here = (key: string) => (r: Row): Row => ({ ...r, [key]: at.get(String(r[key])) });
+    const old = new Map((await selectIn<Row>(db, `SELECT ${STORY_COLUMNS.join(', ')}, body_md FROM fh.story`, 'slug', slugs)).map(here('slug')).map((r) => [String(r.slug), r]));
+    const oldPeople = (await selectIn<Row>(db, 'SELECT story_slug, person_id, position, in_list FROM fh.story_person', 'story_slug', slugs)).map(here('story_slug'));
+    const oldPlaces = (await selectIn<Row>(db, 'SELECT story_slug, target, place_to_visit_id, place_id, position FROM fh.story_place', 'story_slug', slugs)).map(here('story_slug'));
     for (const s of changedStories) {
       const row = storyRow(converted(s));
       const have = haveStories.get(s.slug);
       // changed on the site: the site's text and links stay, and the research's text waits beside them
-      if (have && (have.contributed_by !== null || have.site_edited_at !== null)) {
+      if (have && editedOnSite(have)) {
+        // the research has only given it another address: nothing new is waiting
+        if (placed.onlyMoved.has(s.slug)) {
+          plan.statement('UPDATE fh.story SET import_hash = $2 WHERE slug = $1', [s.slug, storyHash(s)], 1);
+          storyTally.unchanged++;
+          continue;
+        }
         const site = old.get(s.slug) as Row;
         const listed = oldPeople.filter((x) => x.story_slug === s.slug && x.in_list !== false).sort((x, y) => Number(x.position) - Number(y.position)).map((x) => String(x.person_id));
         const theirs = documentOf(s);
@@ -544,7 +553,7 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     const listedSlugs = new Set(stories.map((s) => s.slug));
     for (const [slug, have] of haveStories) {
       if (listedSlugs.has(slug) || have.import_hash === null || have.hidden_at != null) continue;
-      if (have.contributed_by !== null || have.site_edited_at != null) {
+      if (editedOnSite(have)) {
         skipped.push(`chapter ${slug}: the workspace no longer has it, but it was changed on the site, so it stays`);
         continue;
       }

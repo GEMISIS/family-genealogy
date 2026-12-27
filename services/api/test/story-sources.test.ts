@@ -343,7 +343,7 @@ describe('what stands beside it', () => {
       await db.execute("INSERT INTO fh.story (slug, title, body_md) VALUES ('the-mill', 'The mill', 'Sold.[^1]')");
       const before = await db.query('SELECT * FROM fh.story');
       expect((await migrate(db)).applied[0]).toBe('014_story_sources');
-      expect(await db.query('SELECT * FROM fh.story')).toEqual(before.map((r) => ({ ...r, general_sources: null })));
+      expect(await db.query('SELECT * FROM fh.story')).toEqual(before.map((r) => ({ ...r, general_sources: null, moved_to: null })));
       expect((await migrate(db)).applied).toEqual([]);
       // one statement, that can be sent again
       expect(readMigrations().find((m) => m.version === '014')!.statements).toEqual(['ALTER TABLE fh.story ADD COLUMN IF NOT EXISTS general_sources jsonb']);

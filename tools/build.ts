@@ -517,6 +517,7 @@ if (fs.existsSync(path.join(ROOT, 'photos/p'))) { fs.mkdirSync(path.join(ROOT, '
 
 /* ---------- stories ---------- */
 let stories: Story[] = [];
+const storyMoved = new Map<string, string>(); /* an address a chapter had before ("was") -> its slug now */
 const storySrc: number[] = []; /* source numbers the chapters cite: kept in sources.json like any cited source */
 if (fs.existsSync(path.join(ROOT, 'stories'))) {
   const files = fs.readdirSync(path.join(ROOT, 'stories')).filter(f => f.endsWith('.json')).sort().map(f => ({ f, st: rd('stories/' + f) as Story }));
@@ -527,6 +528,19 @@ if (fs.existsSync(path.join(ROOT, 'stories'))) {
   /* chapters may link a person by an id that was later merged into another: follow the alias */
   for (const st of stories) { st.people = (st.people || []).map(canon);
     for (const b of st.body || []) { if (b.html) b.html = b.html.replace(/\[\[([a-z0-9-]+)\|/g, (_m: string, id: string) => '[[' + canon(id) + '|'); if (b.ids) b.ids = b.ids.map(canon); } }
+  /* where a chapter used to be: only addresses no chapter has now, each of one chapter */
+  const slugs = new Set(stories.map(s => s.slug));
+  for (const { f, st } of files) {
+    if (st.was === undefined) continue;
+    const was: string[] = [];
+    if (!Array.isArray(st.was)) log(`stories/${f}: "was" left out: it must be a list of slugs, as in "was": ["old-slug"]`);
+    else for (const w of st.was as unknown[]) {
+      const why = typeof w !== 'string' || !/^[a-z0-9][a-z0-9-]{1,59}$/.test(w) ? 'it is not a slug' : slugs.has(w) ? (w === st.slug ? 'it is the slug the chapter has' : 'another chapter has this slug') : storyMoved.has(w) && storyMoved.get(w) !== st.slug ? `the chapter ${storyMoved.get(w)} names it too` : '';
+      if (why || typeof w !== 'string') log(`stories/${f}: "was" ${JSON.stringify(w)} left out: ${why}`);
+      else if (st.slug && !was.includes(w)) { was.push(w); storyMoved.set(w, st.slug); }
+    }
+    if (was.length) st.was = was; else delete st.was;
+  }
 }
 
 /* ---------- checks ---------- */
@@ -1160,7 +1174,7 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
         }
         return into;
       };
-      const mediaIds = ids(entry.media, 'media', mediaKnown), visitIds = ids(entry.places_to_visit, 'places_to_visit', visitKnown), storySlugs = ids(entry.stories, 'stories', storyKnown);
+      const mediaIds = ids(entry.media, 'media', mediaKnown), visitIds = ids(entry.places_to_visit, 'places_to_visit', visitKnown), storySlugs = ids(Array.isArray(entry.stories) ? entry.stories.map((x: unknown) => storyMoved.get(String(x)) ?? x) : entry.stories, 'stories', storyKnown);
       for (const remark of remarks) if (!evidence.includes(remark)) evidence = `${evidence}${evidence ? ' ' : ''}${remark}`.slice(0, 3000);
       /* the places it names: a row that was there before this run gets the coordinates the journey gives when it
          has none; a row this run has made is left as it is; a new one takes the country and region the file gives,

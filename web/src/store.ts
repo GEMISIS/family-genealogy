@@ -376,7 +376,7 @@ const local: Reading = {
   stories: () => load().then((d) => d.stories.map((s) => { const c = Object.assign({}, s); delete c.body; return c; })),
   story: (slug) =>
     load().then((d) => {
-      const s = d.stories.find((x) => x.slug === slug);
+      const s = d.stories.find((x) => x.slug === slug) || d.stories.find((x) => Array.isArray(x.was) && x.was.includes(slug));
       if (!s) throw fail(404, 'not_found', 'That chapter is not in the record.');
       return s;
     }),
