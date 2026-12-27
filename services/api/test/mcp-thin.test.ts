@@ -156,7 +156,7 @@ describe('list_under_researched', () => {
     expect(ids(mine)).not.toContain('gus');
 
     // such an account is given no family data over MCP today, so the tool is asked directly
-    const user = { sub: 'x', email: 'x@family.test', givenName: 'X', familyName: 'Y', birthSurname: '', personId: null, linkStatus: 'none' as const, isAdmin: false, researchConsent: false, researchConsentAt: null };
+    const user = { sub: 'x', email: 'x@family.test', givenName: 'X', familyName: 'Y', birthSurname: '', personId: null, linkStatus: 'none' as const, isAdmin: false, assistantAdmin: false, researchConsent: false, researchConsentAt: null };
     const data = (await TOOL_BY_NAME.get('list_under_researched')!.run({ limit: 50 }, { deps: w.t.app.deps, user })) as any;
     expect(data).not.toHaveProperty('anchor');
     expect(data.argumentNotes.join(' ')).toContain('whole record');
