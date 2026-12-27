@@ -26,7 +26,7 @@ import { addDerivedBirthSurnames, addNameParts } from './name-parts';
 import type { Db, Queryable, Row } from './types';
 import { lifespanOf, siteYears } from '../core/lifespan';
 import type { HiddenFields } from './hidden';
-import { hiddenFields, hiddenFieldsOf, hiddenOf, hides, partnershipShown } from './hidden';
+import { PARENT_FIELDS, forgetPlace, hiddenFields, hiddenFieldsOf, hiddenOf, hides, joinedTo, linkShown, partnershipShown, partnershipsShown } from './hidden';
 import { marksOf } from './site-fields';
 
 const HEAVY = new Set<string>(PERSON_HEAVY_COLUMNS);
@@ -154,7 +154,7 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
     const names = await q.query<PersonNameRow>(`SELECT ${PERSON_NAME_COLUMNS.join(', ')} FROM fh.person_name`);
     const links = await q.query<LinkRow>('SELECT child_id, parent_id, kind, grade, is_possible, step_timing, via_parent_id, position, step_position, origin FROM fh.parent_link');
     const allPartnerships = await q.query<PartnershipRow>('SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, end_date, end_year, end_reason, end_place, text_a, text_b, position_a, position_b, grade FROM fh.partnership');
-    const partnerships = allPartnerships.filter((s) => partnershipShown(hidden, s));
+    const partnerships = partnershipsShown(hidden, allPartnerships);
     const sourceRows = await q.query<SourceRow>('SELECT id, number, title, kind, url, says, quote, checked, origin, dead_link, wayback_url, copy_kept, held_by, reference FROM fh.source WHERE hidden_at IS NULL ORDER BY position, number');
     const personCites = await q.query<{ person_id: string; source_id: string }>('SELECT person_id, source_id FROM fh.citation WHERE person_id IS NOT NULL AND field IS NULL ORDER BY person_id, position');
     const eventCites = await q.query<{ person_id: string; source_id: string }>(
@@ -288,6 +288,13 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
         else delete p.steps;
       }
       if (p.relVia && (!isKnown(p.relVia) || hiddenPairs.has(partnershipIdOf(p.id, p.relVia)))) delete p.relVia;
+    }
+    // what someone is to the root children, where only a hidden link says so
+    if ([...hidden.values()].some((f) => f.has('spouses') || PARENT_FIELDS.some((k) => f.has(k)))) {
+      const roots = peopleOut.filter((p) => p.gen === 0).map((p) => p.id);
+      const before = joinedTo(roots, links, allPartnerships);
+      const now = joinedTo(roots, links.filter((l) => linkShown(hidden, l)), partnerships);
+      for (const p of peopleOut) if (before.has(p.id) && !now.has(p.id)) forgetPlace(p);
     }
     // a home hidden on its own is not in the line of homes either
     const hiddenHomes = new Set((await q.query<{ id: string }>("SELECT id FROM fh.event WHERE origin = 'lived' AND hidden_at IS NOT NULL")).map((r) => r.id));

@@ -31,6 +31,7 @@ function family(later = false): RawData {
     ivy: { spouses: [{ id: 'gus' }, { id: 'rex' }] },
     otto: { media: ['m-zan'], steps: [{ id: 'gus', via: 'ivy', kind: 'step' }, { id: 'nil', via: 'zed', kind: 'step' }] },
     ike: { relVia: 'zed' },
+    nil: { possible: 3 },
     val: { relVia: 'abe' },
     zed: { name: 'Zandra Zanperson', evidence: 'Zanabout her.', summary: 'Zanlife of hers.', aka: ['Zanother'], timeline: [{ d: '1851', t: 'Zanevent of hers', s: [2] }], lived: 'Zanplace' },
   };
@@ -100,6 +101,9 @@ const row = async (w: World, sql: string) => (await w.t.db.query<Record<string, 
 // everything a member can read
 // ---------------------------------------------------------------------------------------------
 
+/** Every id of the family, asked for at once: someone hidden is then `missing`, as an id nobody has. */
+const EVERYONE = fixturePeople().map((p) => p.id).join(',');
+
 /** What to put for each `:name` of a route, and what to ask of those that take a query. Null: about the caller's own account alone. */
 const READS: Record<string, ((people: string[]) => string[]) | null> = {
   '/api/me/tokens': null, '/api/me/connections': null, '/api/shares/:token': null,
@@ -107,12 +111,12 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
   // (what an uploaded or a waiting picture's file says is not text: whether they open is asked in their own cases)
   '/api/story/pictures/:id/file': null, '/api/uploads/:id/file': null, '/api/media/file/:name': null, '/api/sources/:n/files/:fileId': null, '/api/sources/:n/copy': null,
   '/api/me/story': () => [''], '/api/me/approvals': () => [''], '/api/suggestions': () => [''], '/api/shares': () => [''], '/api/review/sets/:id': () => [],
-  '/api/meta': () => [''], '/api/index': () => ['', '?part=0', '?part=1'], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': () => [''], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
+  '/api/meta': () => [''], '/api/home': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/people': (p) => ['', ...p.map((x) => `&as=${x}`)].map((as) => `?ids=${EVERYONE}${as}`), '/api/index': () => ['', '?part=0', '?part=1'], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': () => [''], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
   '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': () => [''], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
   '/api/places': () => ['?scope=all'], '/api/places/births': () => [''], '/api/places/homes': () => [''], '/api/places/alive': () => [''],
-  '/api/people/:id': (p) => p, '/api/people/:id/life': (p) => p, '/api/people/:id/names': (p) => p, '/api/people/:id/links': (p) => p, '/api/people/:id/profile': (p) => p, '/api/people/:id/profile/history': (p) => p, '/api/walls/:id': (p) => p,
-  '/api/research/scope': (p) => p.map((x) => `?personId=${x}`), '/api/tree': (p) => p.map((x) => `?root=${x}&up=3&down=2&leads=1`), '/api/tree/relative': (p) => p.map((x) => `?from=${x}`), '/api/relationship': (p) => p.slice(1).map((x) => `?a=${p[0]}&b=${x}`),
-  '/api/search': () => ['?q=zan&limit=200', '?q=7%20Jul', '?limit=200'], '/api/sources': () => ['?limit=200'], '/api/sources/:n': () => ['1', '2', '5', '100001'], '/api/sources/:n/files': () => ['1', '2'],
+  '/api/people/:id': (p) => [...p, ...p.slice(1).map((x) => `${p[0]}?as=${x}`)], '/api/people/:id/ancestors': (p) => p.flatMap((x) => [x, `${x}?leads=1&as=${p[0]}`]), '/api/people/:id/life': (p) => p, '/api/people/:id/names': (p) => p, '/api/people/:id/links': (p) => p, '/api/people/:id/profile': (p) => p, '/api/people/:id/profile/history': (p) => p, '/api/walls/:id': (p) => p,
+  '/api/research/scope': (p) => p.map((x) => `?personId=${x}`), '/api/tree': (p) => p.map((x) => `?root=${x}&up=3&down=2&leads=1`), '/api/tree/relative': (p) => p.map((x) => `?from=${x}`), '/api/relationship': (p) => p.slice(1).flatMap((x) => [`?a=${p[0]}&b=${x}`, `?a=${x}&b=${p[0]}&as=${x}`]),
+  '/api/search': () => ['?q=zan&limit=200', '?q=7%20Jul', '?limit=200', '?limit=200&as=kit'], '/api/sources': () => ['?limit=200'], '/api/sources/:n': () => ['1', '2', '5', '100001'], '/api/sources/:n/files': () => ['1', '2'],
   '/api/media/:id': () => ['m-gus', 'm-zan'], '/api/stories/:slug': () => ['the-alders'], '/api/journeys/:id': () => ['zan-voyage'], '/api/actions/:id': () => ['act-order-cert'],
   '/api/conflicts/:id': () => ['civil-war', 'world-war-2'], '/api/battles/:id': () => ['civil-war:shiloh'], '/api/enslaved/:id': () => ['none'], '/api/times': () => ['?year=1945', '?year=1965', '?year=1980', '?year=1864'],
 };
@@ -130,8 +134,12 @@ async function readAll(w: World, people: string[]): Promise<Map<string, string>>
   for (const [who, c] of [['Lee', w.lee], ['Bea', w.bea]] as const) {
     for (const [path, asked] of Object.entries(READS)) {
       for (const x of asked?.(people) ?? []) {
-        const url = path.includes('/:') ? path.replace(/:[a-z]+/i, x) : path + x;
-        out.set(`${who} ${url}`, JSON.stringify((await c.get(url)).body));
+        const [word, query] = x.split(/(?=\?)/);
+        const url = path.includes('/:') ? path.replace(/:[a-z]+/i, word) + (query ?? '') : path + x;
+        const { body } = await c.get(url);
+        // (what was asked for in vain is said back as it was asked)
+        if (path === '/api/people') delete body.missing;
+        out.set(`${who} ${url}`, JSON.stringify(body));
       }
     }
   }
@@ -160,7 +168,8 @@ async function storage(w: World): Promise<Map<string, string>> {
 }
 
 /** (a year alone is looked for as a word: a random id or a hash may hold any four digits) */
-const holds = (text: string, s: string): boolean => (/^\d{4}$/.test(s) ? new RegExp(`(?<![\\w-])${s}(?![\\w-])`).test(text) : text.includes(s));
+// (but at the end of an address, `gus-alder-1907`, it is the year of birth)
+const holds = (text: string, s: string): boolean => (/^\d{4}$/.test(s) ? new RegExp(`(?<![\\w-])${s}(?![\\w-])|[a-z]-${s}(?![\\w-])`).test(text) : text.includes(s));
 const found = (texts: Map<string, string>, secrets: readonly string[]): string[] => [...texts].flatMap(([where, text]) => secrets.filter((s) => holds(text, s)).map((s) => `${where}: ${s}`));
 
 // ---------------------------------------------------------------------------------------------
@@ -184,6 +193,24 @@ interface Case {
   hideOnly?: true;
 }
 
+/** The lists of a person as the pages read them (`PersonView`) that tell each link. */
+const VIEW_LISTS: Record<string, string[]> = { parents: ['parents', 'children'], leadParents: ['leadParents', 'leadChildren'], adoptive: ['adoptive'], steps: ['steps', 'stepChildren'], spouses: ['spouses'], unions: ['unions'] };
+/** What the answers about a few people at a time still tell of a link: `y` in the lists of `x`, and what `y` is when looked at from `x`. */
+async function seenFrom(w: World, x: string, y: string, words: string[]): Promise<string[]> {
+  const out: string[] = [];
+  const [me] = (await w.lee.get(`/api/people?ids=${x}`)).body.people as Record<string, unknown>[];
+  for (const list of words.flatMap((f) => VIEW_LISTS[f] ?? [])) if (JSON.stringify(me[list] ?? null).includes(`"${y}"`)) out.push(`view ${x}.${list}`);
+  if (!words.length) return out;
+  const [them] = (await w.lee.get(`/api/people?ids=${y}&as=${x}`)).body.people as Record<string, unknown>[];
+  for (const f of ['rel', 'gen', 'ahn', 'side', 'proven']) if (them[f] !== undefined && them[f] !== null && them[f] !== '') out.push(`${y}.${f} from ${x}: ${String(them[f])}`);
+  const between = (await w.lee.get(`/api/relationship?a=${x}&b=${y}`)).body;
+  if (between.label || between.possible || between.tie || between.path) out.push(`relationship ${x} ${y}`);
+  if ((await w.lee.get(`/api/people/${y}?as=${x}`)).body.tie) out.push(`tie ${x} ${y}`);
+  const above = (await w.lee.get(`/api/people/${x}/ancestors?leads=1`)).body;
+  if (above.ancestors.some((a: { id: string }) => a.id === y) || above.people.some((p: { id: string }) => p.id === y)) out.push(`ancestors ${x} ${y}`);
+  return out;
+}
+
 /** Where the link between these two is still told. */
 const linkTold = (a: string, b: string, words: string[]) => async (w: World): Promise<string[]> => {
   const out: string[] = [];
@@ -194,6 +221,7 @@ const linkTold = (a: string, b: string, words: string[]) => async (w: World): Pr
     const profile = (await w.lee.get(`/api/people/${x}/profile`)).body;
     if (JSON.stringify(profile.connections).includes(`"id":"${y}"`)) out.push(`${x} connections`);
     if (JSON.stringify(profile.facts).includes(`"id":"${y}"`)) out.push(`${x} facts`);
+    out.push(...(await seenFrom(w, x, y, words)));
   }
   return out;
 };
@@ -214,7 +242,13 @@ const FIELDS: Case[] = [
     },
   },
   { kind: 'field', field: 'born', people: ['gus', 'tom'], secrets: ['7 Jul 1907', '8 Aug 1908', '9 Sep 1909', '10 Oct 1910', 'Zanbirth Town', '1907'], make: twice('born', { d: '7 Jul 1907' }, { d: '9 Sep 1909' }, { d: '10 Oct 1910' }), stays: { place: 'a place is everybody’s' } },
-  { kind: 'field', field: 'died', people: ['gus', 'tom'], secrets: ['9 Nov 1989', '8 Dec 1988', '7 Oct 1987', 'Zandeath Town', '1989'], make: twice('died', { d: '9 Nov 1989' }, { d: '7 Oct 1987' }, { d: '6 Sep 1986' }), stays: { place: 'a place is everybody’s' } },
+  {
+    kind: 'field', field: 'died', people: ['gus', 'tom', 'ivy'], secrets: ['9 Nov 1989', '8 Dec 1988', '7 Oct 1987', '5 May 1985', 'Zandeath Town', '1989'],
+    make: async (w) => {
+      // a marriage that ended by the death says its date as well
+      ok(await change(w.admin, 'gus', { op: 'connection-edit', relation: 'partner', otherId: 'ivy', was: { kind: 'marriage' }, end: { d: '5 May 1985', reason: 'death' } }));
+      await twice('died', { d: '9 Nov 1989' }, { d: '7 Oct 1987' }, { d: '6 Sep 1986' })(w);
+    }, stays: { place: 'a place is everybody’s' } },
   { kind: 'field', field: 'buried', people: ['gus'], secrets: ['Zanburial Cemetery', 'Zanmemorial', 'Zanrival Cemetery', 'Zannew Cemetery'], make: twice('buried', { p: 'Zanburial Cemetery' }, { p: 'Zannew Cemetery' }, { p: 'Zanthird Cemetery' }), stays: { place: 'a place is everybody’s' } },
   {
     kind: 'field', field: 'lived', people: ['gus', 'bea'], secrets: ['Zanhome', 'Zantown', 'Zansite Town', 'Zanmoved'],
@@ -252,7 +286,10 @@ const FIELDS: Case[] = [
     },
     told: async (w) => [...(await linkTold('gus', 'ned', ['parents'])(w)), ...(await linkTold('gus', 'val', [])(w)), ...((await w.lee.get('/api/sources/2')).body.links as { childId: string }[]).filter((l) => l.childId === 'gus').map(() => 'source 2')],
   },
-  { kind: 'field', field: 'leadParents', people: ['gus', 'nil'], secrets: [], told: linkTold('gus', 'nil', ['leadParents']) },
+  {
+    kind: 'field', field: 'leadParents', people: ['gus', 'nil'], secrets: [],
+    told: async (w) => [...(await linkTold('gus', 'nil', ['leadParents'])(w)), ...((await w.lee.get('/api/people?ids=nil')).body.people[0].possible ? ['nil.possible'] : [])],
+  },
   { kind: 'field', field: 'adoptive', people: ['gus', 'hal'], secrets: [], told: linkTold('gus', 'hal', ['adoptive']) },
   { kind: 'field', field: 'steps', people: ['gus', 'rex'], secrets: [], told: async (w) => (((await w.lee.get('/api/people/gus')).body.person.steps ?? []) as unknown[]).map(() => 'gus.steps') },
   { kind: 'field', field: 'src', people: ['gus'], secrets: [], told: async (w) => ((await w.lee.get('/api/people/gus')).body.person.src as number[]).map((n) => `source ${n}`) },
@@ -633,5 +670,63 @@ describe('what is hidden is not told by a refusal', () => {
     expect(JSON.stringify((await marry()).body)).toContain('Ana Alder');
     ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'tom', field: 'spouses', reason: 'x' }));
     expect(JSON.stringify((await marry()).body)).not.toContain('Ana Alder');
+  });
+});
+
+describe('people a few at a time', () => {
+  type View = { id: string; rel: string; gen?: number; ahn?: number; side: string | null };
+  const from = async (c: Client, as: string, ids: string): Promise<Map<string, View>> => new Map(((await c.get(`/api/people?ids=${ids}&as=${as}`)).body.people as View[]).map((p) => [p.id, p]));
+
+  it('someone hidden is asked for, looked from and counted as someone who was never there', async () => {
+    const w = await world();
+    const slug = (await w.lee.get('/api/people?ids=wren')).body.people[0].slug as string;
+    const numbers = async (as: string) => (await w.lee.get(`/api/home?as=${as}`)).body.numbers;
+    const before = await numbers('kit');
+    expect((await w.lee.get('/api/meta')).body.roots.map((p: View) => p.id)).toContain('wren');
+    ok(await w.admin.post('/api/admin/hide', { kind: 'person', id: 'wren', reason: 'x' }));
+    ok(await w.admin.post('/api/admin/hide', { kind: 'media', id: 'm-gus', reason: 'x' }));
+    // by id and by address, exactly as a word that names nobody
+    expect((await w.lee.get(`/api/people?ids=wren,${slug},nobody`)).body).toMatchObject({ people: [], found: {}, missing: [...new Set(['wren', slug, 'nobody'])] });
+    for (const path of ['/api/people/X', '/api/people/X/ancestors', '/api/home?as=X', '/api/people?ids=gus&as=X', '/api/people/gus?as=X', '/api/search?as=X', '/api/relationship?a=gus&b=X', '/api/relationship?a=gus&b=kit&as=X']) {
+      const [hidden, none] = [await w.lee.get(path.replace('X', slug === 'wren' ? 'wren' : slug)), await w.lee.get(path.replace('X', 'nobody'))];
+      expect([hidden.status, hidden.body], path).toEqual([404, none.body]);
+      expect((await w.lee.get(path.replace('X', 'wren'))).body, path).toEqual(none.body);
+    }
+    expect((await w.lee.get('/api/meta')).body.roots.map((p: View) => p.id)).not.toContain('wren');
+    expect(await numbers('kit')).toEqual({ ...before, living: before.living - 1, pictures: before.pictures - 1 });
+  });
+
+  it('what everyone is to somebody, and the numbers, follow the links that may be seen', async () => {
+    const w = await world();
+    const above = 'ned,ada,sam,eve,abe';
+    const before = await from(w.lee, 'kit', above);
+    expect(before.get('ned')).toMatchObject({ rel: 'Great-grandfather', gen: 3, ahn: 8, side: 'p' });
+    const stored = async () => ((await w.lee.get('/api/index')).body.people as (View & { possible?: number })[]).filter((p) => above.split(',').includes(p.id));
+    expect((await stored()).some((p) => p.gen)).toBe(true);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'gus', field: 'parents', reason: 'x' }));
+    for (const p of (await from(w.lee, 'kit', above)).values()) expect([p.id, p.rel, p.gen, p.ahn, p.side]).toEqual([p.id, '', undefined, undefined, null]);
+    // the words, generation and side the research wrote from the root children go with the link they rest on
+    for (const p of await stored()) expect([p.id, p.rel ?? '', p.gen ?? null, p.side ?? null]).toEqual([p.id, '', null, null]);
+    const home = (await w.lee.get('/api/home?as=gus')).body;
+    expect(home.numbers).toMatchObject({ ancestors: 0, generations: 0, earliest: 0 });
+    expect(home.line).toEqual([]);
+    expect((await w.lee.get('/api/people/kit/ancestors')).body.people.map((p: View) => p.id).sort()).toEqual(['ana', 'gus', 'ivy', 'jan', 'mia', 'tom']);
+    // the rest of the family is as it was
+    expect((await from(w.lee, 'kit', 'gus')).get('gus')).toMatchObject({ rel: 'Grandfather', gen: 2, ahn: 4 });
+    ok(await w.admin.post('/api/admin/unhide', { kind: 'field', id: 'gus', field: 'parents' }));
+    expect(await from(w.lee, 'kit', above)).toEqual(before);
+    // removed, they are gone too, and more research does not say them again
+    ok(await w.admin.post('/api/admin/remove', { kind: 'field', id: 'gus', field: 'parents', reason: 'x' }));
+    for (let n = 0; n < 2; n++) {
+      for (const p of await stored()) expect([p.id, p.rel ?? '', p.gen ?? null, p.side ?? null]).toEqual([p.id, '', null, null]);
+      await reimport(w.t, family(true));
+    }
+  });
+
+  it('an address has no hidden year of birth in it, and the earlier one leads nowhere', async () => {
+    const w = await world();
+    expect((await w.lee.get('/api/people?ids=gus')).body.people[0].slug).toBe('gus-alder-1907');
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'gus', field: 'born', reason: 'x' }));
+    expect((await w.lee.get('/api/people?ids=gus,gus-alder-1907')).body).toMatchObject({ people: [{ id: 'gus', slug: 'gus-alder' }], missing: ['gus-alder-1907'] });
   });
 });
