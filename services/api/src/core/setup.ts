@@ -179,7 +179,8 @@ export interface SetupService {
   /** "Not now" to the research question: consent stays off and the answer's time is kept, so it is not asked again. ("Yes" is `saveAccount`.) */
   declineResearch(user: SessionUser): Promise<SetupStatus>;
   // administrators
-  identityQueue(): Promise<{ selfConfirmed: Record<string, unknown>[]; requests: Record<string, unknown>[] }>;
+  /** The oldest `IDENTITY_PAGE` requests after the one with the id `after`; `total` of them wait, and `more` is what to send as `after` for the next ones (null: that was all). */
+  identityQueue(after?: string): Promise<{ selfConfirmed: Record<string, unknown>[]; requests: Record<string, unknown>[]; total: number; more: string | null }>;
   decideRequest(admin: SessionUser, id: string, body: unknown): Promise<Record<string, unknown>>;
   notices(): Promise<AdminNotice[]>;
   dismissNotice(id: string): Promise<void>;
@@ -190,6 +191,10 @@ export interface SetupService {
 }
 
 export const FIND_ATTEMPTS_PER_DAY = 6;
+/** Requests and claims for the administrators one account may send in a day (one at a time: the next only once they have decided). */
+export const IDENTITY_REQUESTS_PER_DAY = 5;
+/** How many requests the administrators' queue shows at a time. */
+export const IDENTITY_PAGE = 50;
 export const MAX_CANDIDATES = 3;
 /** How many likely existing entries an administrator is shown for a request. */
 export const MAX_ADMIN_CANDIDATES = 10;
@@ -237,6 +242,39 @@ function parentFits(idx: Snapshot['index'], i: number, typed: string[]): boolean
   return typed.length > 0 && idx.parents[i].some((j) => typed.some((w) => words(idx.people[j].name).includes(w)));
 }
 
+/** Whether a typed first name fits a word of somebody's name: the same, a slip of the pen, or one the beginning of the other. */
+const firstNear = (x: string, first: string): boolean => near(x, first) || (first.length >= 3 && (x.startsWith(first) || first.startsWith(x)) && x.length >= 3);
+
+/**
+ * Who has each word in one of their names, by position in the record: made once for a loaded record, so that a
+ * request is held against the few thousand different words there are and the people who have one that fits, and
+ * never against everyone.
+ */
+const nameWordsOf = new WeakMap<object, Map<string, number[]>>();
+function peopleByWord(idx: Snapshot['index']): Map<string, number[]> {
+  let map = nameWordsOf.get(idx);
+  if (!map) {
+    map = new Map();
+    for (let i = 0; i < idx.people.length; i++) {
+      const { name, aka } = idx.people[i];
+      for (const w of new Set([name, ...(aka ?? [])].filter((n) => typeof n === 'string').flatMap(words))) {
+        const had = map.get(w);
+        if (had) had.push(i);
+        else map.set(w, [i]);
+      }
+    }
+    nameWordsOf.set(idx, map);
+  }
+  return map;
+}
+/** Everyone `nameScore` or `strictName` could say yes to: both want the first name, so whoever has no word like it is out. */
+function maybeNamed(idx: Snapshot['index'], name: string): number[] {
+  const first = words(name)[0], strictFirst = nameWords(name)[0];
+  const out = new Set<number>();
+  for (const [w, who] of peopleByWord(idx)) if (w === strictFirst || firstNear(w, first)) for (const i of who) out.add(i);
+  return [...out];
+}
+
 /**
  * For administrators: the entries already in the record that a request to be added may be about, closest
  * first, at most ten. Unlike the member's own search there is no privacy cap: living or not, children too,
@@ -249,7 +287,7 @@ export function likelyPeople(snap: Snapshot, typed: { name: string; birthSurname
   const parentWords = words(typed.parents ?? '');
   const whole = fullName(typed.name);
   const found: { i: number; tier: number; parent: boolean; same: boolean; score: number }[] = [];
-  for (let i = 0; i < idx.people.length; i++) {
+  for (const i of maybeNamed(idx, typed.name)) {
     const p = idx.people[i];
     const theirs = yearIn(p.born?.d);
     const score = nameScore(typed, p);
@@ -305,7 +343,7 @@ export function nameScore(typed: { name: string; birthSurname?: string }, person
   const theirs = [person.name, ...(person.aka ?? [])].map(words).filter((w) => w.length > 0);
   let best = 0;
   for (const w of theirs) {
-    const firstFits = w.some((x) => x === first) ? 2 : w.some((x) => near(x, first) || (first.length >= 3 && (x.startsWith(first) || first.startsWith(x)) && x.length >= 3)) ? 1 : 0;
+    const firstFits = w.some((x) => x === first) ? 2 : w.some((x) => firstNear(x, first)) ? 1 : 0;
     if (!firstFits) continue;
     // the surname may be on another of the person's names (a married name here, a birth name there)
     const all = theirs.flat();
@@ -408,19 +446,38 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
   };
 
   /**
+   * Runs `insert` when the account has nothing with the administrators, and counts it. Looking and inserting are two
+   * steps, so only one request of an account is between them at a time (a short-lived item only one can write): of
+   * many sent at once one gets through and the others find its request, or it on its way.
+   */
+  async function oneRequest(sub: string, insert: () => Promise<void>): Promise<void> {
+    const busy = { pk: `IDREQUEST#${sub}`, sk: 'META' };
+    const already = () => refuse(409, 'already_requested', 'Your request is with the administrators already.');
+    if (!(await kv.put({ ...busy, type: 'identity-request', ttl: Math.floor(now() / 1000) + 60 }, { ifNotExists: true }))) return already();
+    try {
+      if ((await db.query("SELECT 1 FROM fh.identity_request WHERE account_id = $1 AND status = 'pending'", [sub])).length) return already();
+      if (!(await allowToday(kv, sub, 'identity-request', IDENTITY_REQUESTS_PER_DAY, now()))) return refuse(429, 'too_many_attempts', 'That is enough requests for today. Ask an administrator to link your account, or try again tomorrow.');
+      await insert();
+    } finally {
+      await kv.delete(busy.pk, busy.sk);
+    }
+  }
+
+  /**
    * "Yes, this is me" from an account whose claims wait (`claimRule`): nothing is linked. The choice
    * becomes a pending identity request naming the person, for an administrator to approve or decline.
    * The account stays unlinked, and so limited to its own account and the setup, until then.
    */
   async function holdClaim(user: SessionUser, personId: string): Promise<SetupStatus> {
-    if ((await db.query("SELECT 1 FROM fh.identity_request WHERE account_id = $1 AND status = 'pending'", [user.sub])).length) return refuse(409, 'already_requested', 'Your request is with the administrators already.');
     if ((await db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [personId])).length) return refuse(409, 'person_taken', 'That person is already linked to an account. Ask an administrator.');
     const person = card(await tree.get(), personId);
     if (!person) return refuse(400, 'invalid_choice', 'That choice has run out. Search again.');
     const id = `${now().toString(36).padStart(9, '0')}${randomBytes(5).toString('hex')}`;
     // what the member is shown back: the name and year they picked (never the person id, which stays in its column)
     const details = { claim: true, name: person.name, born: person.birthYear === null ? '' : String(person.birthYear) };
-    await db.execute("INSERT INTO fh.identity_request (id, account_id, status, details, person_id, created_at, updated_at) VALUES ($1, $2, 'pending', $3, $4, $5, $5)", [id, user.sub, details, personId, nowIso()]);
+    await oneRequest(user.sub, async () => {
+      await db.execute("INSERT INTO fh.identity_request (id, account_id, status, details, person_id, created_at, updated_at) VALUES ($1, $2, 'pending', $3, $4, $5, $5)", [id, user.sub, details, personId, nowIso()]);
+    });
     await writeAudit(db, now(), user, { action: 'identity-claimed', kind: 'account', target: user.sub, reason: '', detail: { person: personId } });
     await notify({ type: 'identity-claim', accountId: user.sub, personId, refId: id });
     deps.log?.('identity_claim_held', { sub: user.sub, personId });
@@ -549,9 +606,10 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       if (Object.values(details).some((v) => v === null) || /[<>]/.test(`${details.name}${details.birthSurname}`)) {
         return refuse(400, 'invalid_input', 'Give your full name and say how you are related to the family (your parents\' or your husband\'s or wife\'s names).');
       }
-      if ((await db.query("SELECT 1 FROM fh.identity_request WHERE account_id = $1 AND status = 'pending'", [user.sub])).length) return refuse(409, 'already_requested', 'Your request is with the administrators already.');
       const id = `${now().toString(36).padStart(9, '0')}${randomBytes(5).toString('hex')}`;
-      await db.execute("INSERT INTO fh.identity_request (id, account_id, status, details, created_at, updated_at) VALUES ($1, $2, 'pending', $3, $4, $4)", [id, user.sub, details, nowIso()]);
+      await oneRequest(user.sub, async () => {
+        await db.execute("INSERT INTO fh.identity_request (id, account_id, status, details, created_at, updated_at) VALUES ($1, $2, 'pending', $3, $4, $4)", [id, user.sub, details, nowIso()]);
+      });
       await notify({ type: 'identity-request', accountId: user.sub, refId: id });
       deps.log?.('identity_requested', { sub: user.sub });
       return done(user);
@@ -585,10 +643,13 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       return done(user);
     },
 
-    async identityQueue() {
+    async identityQueue(after = '') {
       const snap = await tree.get();
-      const self = await db.query<Row>("SELECT id, email, given_name, family_name, person_id, identity_settled_at FROM fh.account WHERE link_state = 'self-confirmed' ORDER BY identity_settled_at DESC");
-      const requests = await db.query<Row>("SELECT r.id, r.account_id, r.details, r.person_id, r.created_at, a.email FROM fh.identity_request r JOIN fh.account a ON a.id = r.account_id WHERE r.status = 'pending' ORDER BY r.created_at");
+      const self = await db.query<Row>("SELECT id, email, given_name, family_name, person_id, identity_settled_at FROM fh.account WHERE link_state = 'self-confirmed' ORDER BY identity_settled_at DESC LIMIT 200");
+      // (an id begins with the time it was made at, so ids are in the order the requests came)
+      const found = await db.query<Row>("SELECT r.id, r.account_id, r.details, r.person_id, r.created_at, a.email FROM fh.identity_request r JOIN fh.account a ON a.id = r.account_id WHERE r.status = 'pending' AND r.id > $1 ORDER BY r.id LIMIT $2", [after, IDENTITY_PAGE + 1]);
+      const requests = found.slice(0, IDENTITY_PAGE);
+      const total = Number((await db.query<Row>("SELECT count(*) AS n FROM fh.identity_request r JOIN fh.account a ON a.id = r.account_id WHERE r.status = 'pending'"))[0].n);
       const linked = requests.length ? await linkedPeople() : new Set<string>();
       return {
         selfConfirmed: self.map((a) => ({ sub: a.id, email: a.email, name: `${a.given_name ?? ''} ${a.family_name ?? ''}`.trim(), personId: a.person_id, personName: card(snap, String(a.person_id))?.name ?? null, since: iso(a.identity_settled_at as Date | null) })),
@@ -608,6 +669,8 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
             candidates: likelyPeople(snap, typedIn(r.details), linked),
           };
         }),
+        total,
+        more: found.length > requests.length ? String(requests[requests.length - 1].id) : null,
       };
     },
 

@@ -823,7 +823,7 @@ database transaction (`UPDATE … WHERE used_at IS NULL AND revoked_at IS NULL A
 
 DynamoDB keys (only what expires by itself): `SIGNIN#<sha256(handle)>`/`META` (ttl 15 min: a sign-in between the
 password and the second factor: `{email, pending:{step, username, session, factors, sentTo?, via?}, wrong, secret?}`);
-`PENDINGREG#…` (a registration waiting for its emailed code); `IDFIND#…` (attempts at "find me in the tree");
+`PENDINGREG#…` (a registration waiting for its emailed code); `IDFIND#…` (attempts at "find me in the tree"); `IDREQUEST#…` (a request to the administrators being stored);
 `RATE#signin-<sha256(email)…>`/`code#<yyyy-mm-dd>` (the daily allowance of code attempts, and the other daily
 allowances); `TOKEN#<sha256>`/`META` (ttl; `gsi1pk=USERTOK#<sub>`); `OAUTHCLIENT#<id>`/`META`
 (ttl; `gsi1pk=OAUTHCLIENT`, `gsi1sk=<created>#<id>`); `OAUTHCODE#<sha256>`/`META` (ttl 60 s);
@@ -1964,7 +1964,7 @@ section is the detail. `docs/database.md` describes every table and query.
 - **S3**: pictures (`media/*`), uploads (`uploads/*`) and the nightly export (`exports/<date>/*.ndjson`,
   35 days) in the data bucket; saved copies and scans of sources (`sources/*`, `cache/*`, `web/*`) in the archive
   bucket. `data/*.json` is no longer read by anything.
-- **DynamoDB**: only what expires by itself (`TOKEN#`, `OAUTH…#`, `SIGNIN#`, `PENDINGREG#`, `IDFIND#`, `RATE#`).
+- **DynamoDB**: only what expires by itself (`TOKEN#`, `OAUTH…#`, `SIGNIN#`, `PENDINGREG#`, `IDFIND#`, `IDREQUEST#`, `RATE#`).
 - **Reading**: the api function loads the tree into memory on cold start and keeps it until the one-row
   `fh.tree_version` moves (checked at most every 10 s; every write to the tree bumps it in its own
   transaction). The long texts and timeline of one profile are read on demand. An approved suggestion is
@@ -2078,6 +2078,8 @@ section is the detail. `docs/database.md` describes every table and query.
   `GET /api/setup` says `identity.approvalFirst: true` for such an account while it is choosing.
   `400 invalid_choice` (unknown or used handle), `409 person_taken` ("That person is already linked to an
   account. Ask an administrator."), `409 already_linked`.
+- An account has one request or claim with the administrators at a time (`409 already_requested`, also of many sent
+  at once: a short-lived `IDREQUEST#<sub>`/`META` lets one through) and sends at most 5 a day (`429 too_many_attempts`).
 - `POST /api/setup/identity/request` `{name, birthSurname?, born?, parents?, spouse?, relation}` (free text;
   `name` and `relation` required) → the status with `identity.mode: "waiting"`. `409 already_requested`.
 - `POST /api/setup/step` `{step: "details"|"picture"|"life", action: "done"|"skip"}` → the status. Needs a
@@ -2184,7 +2186,8 @@ section is the detail. `docs/database.md` describes every table and query.
   `{ok, personId, linkStatus}`. `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
   `POST …/admin` `{isAdmin}` (`409 last_admin`), `…/disable` `{disabled}`, `…/mfa-reset`, `…/remove` `{reason}`.
 - Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since}],
-  requests: [{id, sub, email, details, created, candidates}]}`. `candidates` are the entries already in the
+  requests: [{id, sub, email, details, created, candidates}], total, more}`: the oldest 50 requests, `total` how many
+  wait, `more` what to send as `?after=` for the next 50 (null at the end). `candidates` are the entries already in the
   record the request may be about, at most 10, closest first: `[{personId, name, born, died, living, minor,
   parents: [names], hasAccount, match}]` (`born`/`died` years or null). There is no privacy cap here: living or
   not, children too. `match` is `name-and-year` (the name fits, same or close, and the birth year is the one

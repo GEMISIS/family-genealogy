@@ -132,7 +132,12 @@ export interface IdentityRequest {
 
 export interface IdentityQueue {
   selfConfirmed: SelfConfirmedLink[];
+  /** the oldest ones, fifty at a time */
   requests: IdentityRequest[];
+  /** how many requests wait in all */
+  total: number;
+  /** what asks for the next ones; null: these are the last */
+  more: string | null;
 }
 
 /** The person an approval creates: `name` and whatever else a patch may set on a new person. */
@@ -377,7 +382,7 @@ export const adminApi = {
   /** People by name, for an administrator whose own account is not linked yet (the ordinary search is closed to them). */
   people: (q: string, limit = 8): Promise<AdminPersonHit[]> => api<{ people: AdminPersonHit[] }>('GET', '/api/admin/people' + qs({ q, limit })).then((j) => j.people || []),
 
-  identity: (): Promise<IdentityQueue> => api<IdentityQueue>('GET', '/api/admin/identity').then((j) => ({ selfConfirmed: j.selfConfirmed || [], requests: j.requests || [] })),
+  identity: (after?: string): Promise<IdentityQueue> => api<IdentityQueue>('GET', '/api/admin/identity' + (after ? '?after=' + enc(after) : '')).then((j) => { const requests = j.requests || []; return { selfConfirmed: j.selfConfirmed || [], requests, total: j.total || requests.length, more: j.more || null }; }),
   decideRequest: (id: string, body: IdentityDecision): Promise<IdentityDecided> => api<IdentityDecided>('POST', '/api/admin/identity/requests/' + enc(id) + '/decision', body),
   notices: (): Promise<AdminNotice[]> => api<{ notices: AdminNotice[] }>('GET', '/api/admin/notices').then((j) => j.notices || []),
   dismissNotice: (id: string): Promise<OkAnswer> => api<OkAnswer>('POST', '/api/admin/notices/' + enc(id) + '/dismiss', {}),
