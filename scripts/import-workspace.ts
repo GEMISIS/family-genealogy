@@ -61,7 +61,9 @@ run(async () => {
     if (report.placesTidied) console.log(`  ${report.placesTidied} place name(s) put right (no space before a comma, initials with their full stop)`);
     if (report.namePartsFilled) console.log(`  ${report.namePartsFilled} person(s) had their name parts (given names, surname, suffix, nickname) filled`);
     if (report.narrativesFilled) console.log(`  ${report.narrativesFilled} person(s) had their life story filled in as one document`);
+    if (report.storiesFilled) console.log(`  ${report.storiesFilled} story(ies) had their text filled in as one document`);
     const kept = report.siteKept;
+    if (kept.chapters) console.log(`  ${kept.chapters} story(ies) kept as changed on the site; what the research now says waits beside each`);
     if (kept.fields || kept.links || kept.partnerships || kept.citations || kept.alternates) {
       console.log(`  kept as changed on the site: ${kept.fields} field(s) of ${kept.people} person(s), ${kept.links} parent link(s), ${kept.partnerships} partnership(s), ${kept.citations} citation(s)`);
       if (kept.alternates) console.log(`  ${kept.alternates} rival value(s) recorded where the research now says something else than the site`);
