@@ -21,7 +21,7 @@ import { photoHints } from './photo-hints.ts';
 import { megabytes, PICTURE_ACCEPT, PICTURE_MAX_BYTES, PICTURE_REFUSAL, pictureProblem, pictureSrc, sendPicture, storyApi, yearIn } from './story-api.ts';
 import type { CropControl } from './crop.ts';
 import type { SetupLaterStep, SetupStatus } from './setup-api.ts';
-import type { Story, StoryEvent, StoryEventInput, StoryEventKind, StoryPicture, StoryPicturePatch, StoryStatus } from './story-api.ts';
+import type { Story, StoryEvent, StoryEventInput, StoryEventKind, StoryPicture, StoryPicturePatch, StoryReview, StoryStatus } from './story-api.ts';
 import { MEANS_OPTIONS, endsOf, howOf, isWithdrawn, journeyDraftOf, journeyRecord, journeyRefusal, journeyTitle, peopleList, placeHintOf, plainIn, proposeApi } from './propose.ts';
 import type { PlaceControl } from './placefield.ts';
 import type { FormError } from './ui.ts';
@@ -128,9 +128,9 @@ function whenOf(e: StoryEvent): string {
   return e.endYear && String(e.endYear) !== from ? (from || 'until') + (from ? ' – ' : ' ') + e.endYear : from;
 }
 /* The review state of one entry: what became of the contribution it was sent with (`status`). A declined entry
-   stays with its author and the administrators. */
-function reviewChip(e: { status: StoryStatus }, story: Story): string {
-  if (e.status === 'approved') return '<span class="status approved">' + (story.mode === 'publish-then-review' ? 'Visible to the family' : 'Approved') + '</span>';
+   stays with its author and the administrators. An approved one stays as it is while a change of it waits. */
+function reviewChip(e: { status: StoryStatus; waiting?: true }, story: Story): string {
+  if (e.status === 'approved') return '<span class="status approved">' + (story.mode === 'publish-then-review' ? 'Visible to the family' : 'Approved') + '</span>' + (e.waiting ? ' <span class="status pending">Change waiting<span class="sr"> for an administrator</span></span>' : '');
   return e.status === 'declined' ? '<span class="status rejected">Declined</span>' : '<span class="status pending">Waiting for an administrator</span>';
 }
 /* What the administrator wrote, said at the declined entry itself. The note is the contribution's (an entry
@@ -144,6 +144,12 @@ function noteRow(note: string, cols: number, on: boolean): string { return note 
 function rowClass(on: boolean, note: string): string { const c = [on ? 'on' : '', note ? 'has-note' : ''].filter(Boolean).join(' '); return c ? ' class="' + c + '"' : ''; }
 /* a declined entry is sent again by changing it: its buttons and its form say so */
 const AGAIN = 'Change and send again';
+/* what the family sees is changed by the rules of the page: some of it an administrator agrees to first */
+const ASKED = 'Sent. It is waiting for an administrator, and stays as it was until then.';
+/* what deleting an entry does, for the question before it */
+function deleting(e: { review: StoryReview }): string {
+  return '<p>' + (e.review === 'approved' ? 'The entry goes from your story and from the family’s record. If it rests on a document, an administrator agrees to that first, and it stays until then.' : 'The entry is deleted from your story. This cannot be undone, but you can add it again.') + '</p>';
+}
 function sentAgain(form: HTMLElement): void { u.okMsg(form, 'Sent again. It is waiting for an administrator.'); }
 function set(id: string, value: string): void { const e = u.$(id); if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement || e instanceof HTMLSelectElement) e.value = value; }
 function heading(id: string, text: string): string { return '<h2 class="h3" id="' + id + '" tabindex="-1">' + esc(text) + '</h2>'; }
@@ -209,9 +215,9 @@ function homesBlock(box: HTMLElement, cx: Ctx): Block {
     const e = homes().find((x) => x.id === ((ed && ed.dataset.edit) || (del && del.dataset.del)));
     if (!e) return;
     if (ed) { mode(e); focusOn(where.focusId()); return; }
-    u.ask({ title: 'Delete ' + e.place + ' from where you have lived?', body: '<p>The entry is deleted from your story. This cannot be undone, but you can add it again.</p>', ok: 'Delete the entry', cancel: 'Keep it', danger: true }).then((yes) => {
+    u.ask({ title: 'Delete ' + e.place + ' from where you have lived?', body: deleting(e), ok: 'Delete the entry', cancel: 'Keep it', danger: true }).then((yes) => {
       if (!yes) return;
-      storyApi.removeEvent(e.id).then(() => { if (editing === e.id) mode(null); changed(cx, () => { focusOn('sh-h'); }); }, (err: StoreError) => { failed(form, err, {}); });
+      storyApi.removeEvent(e.id).then((r) => { if (editing === e.id) mode(null); changed(cx, () => { if (r.waiting) u.okMsg(form, ASKED); focusOn('sh-h'); }); }, (err: StoreError) => { failed(form, err, {}); });
     });
   });
   cancel.addEventListener('click', () => { mode(null); focusOn('sh-h'); });
@@ -224,9 +230,9 @@ function homesBlock(box: HTMLElement, cx: Ctx): Block {
     if (!was && from !== null) body.fromYear = from;
     if (!was && to !== null) body.toYear = to;
     u.busy(go, true, 'Saving…');
-    (was ? storyApi.updateEvent(was, body) : storyApi.addEvent(body)).then(() => {
+    (was ? storyApi.updateEvent(was, body).then((r) => r.waiting) : storyApi.addEvent(body).then(() => false)).then((waits) => {
       u.busy(go, false); mode(null);
-      changed(cx, () => { if (resent) sentAgain(form); else u.okMsg(form, was ? 'Changed.' : 'Added. Add another, or go on.'); focusOn(where.focusId()); });
+      changed(cx, () => { if (resent) sentAgain(form); else u.okMsg(form, waits ? ASKED : was ? 'Changed.' : 'Added. Add another, or go on.'); focusOn(where.focusId()); });
     }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: where.focusId() }); });
   });
   cx.draws.push(draw); draw();
@@ -405,9 +411,9 @@ function eventsBlock(box: HTMLElement, cx: Ctx): Block {
     const e = events().find((x) => x.id === ((ed && ed.dataset.edit) || (del && del.dataset.del)));
     if (!e) return;
     if (ed) { mode(e); kind.focus(); return; }
-    u.ask({ title: 'Delete this entry?', body: '<p>“' + esc([KIND_WORD[e.kind] || e.kind, whenOf(e), e.text || e.place].filter(Boolean).join(', ')) + '” is deleted from your story. This cannot be undone, but you can add it again.</p>', ok: 'Delete the entry', cancel: 'Keep it', danger: true }).then((yes) => {
+    u.ask({ title: 'Delete this entry?', body: '<p>“' + esc([KIND_WORD[e.kind] || e.kind, whenOf(e), e.text || e.place].filter(Boolean).join(', ')) + '”</p>' + deleting(e), ok: 'Delete the entry', cancel: 'Keep it', danger: true }).then((yes) => {
       if (!yes) return;
-      storyApi.removeEvent(e.id).then(() => { if (editing === e.id) mode(null); changed(cx, () => { focusOn('se-h'); }); }, (err: StoreError) => { failed(form, err, {}); });
+      storyApi.removeEvent(e.id).then((r) => { if (editing === e.id) mode(null); changed(cx, () => { if (r.waiting) u.okMsg(form, ASKED); focusOn('se-h'); }); }, (err: StoreError) => { failed(form, err, {}); });
     });
   });
   cancel.addEventListener('click', () => { mode(null); focusOn('se-h'); });
@@ -422,9 +428,9 @@ function eventsBlock(box: HTMLElement, cx: Ctx): Block {
     const was = editing, resent = again, body: StoryEventInput = was ? { kind: k[0], date: date || null, toYear: to, place: place || null, text: text || null } : { kind: k[0] };
     if (!was) { if (date) body.date = date; if (to !== null) body.toYear = to; if (place) body.place = place; if (text) body.text = text; }
     u.busy(go, true, 'Saving…');
-    (was ? storyApi.updateEvent(was, body) : storyApi.addEvent(body)).then(() => {
+    (was ? storyApi.updateEvent(was, body).then((r) => r.waiting) : storyApi.addEvent(body).then(() => false)).then((waits) => {
       u.busy(go, false); mode(null);
-      changed(cx, () => { if (resent) sentAgain(form); else u.okMsg(form, was ? 'Changed.' : 'Added. Add another, or go on.'); kind.focus(); });
+      changed(cx, () => { if (resent) sentAgain(form); else u.okMsg(form, waits ? ASKED : was ? 'Changed.' : 'Added. Add another, or go on.'); kind.focus(); });
     }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: where.focusId() }); });
   });
   lasts(); cx.draws.push(draw); draw();
@@ -586,7 +592,7 @@ function pictureForm(box: HTMLElement, cx: Ctx, o: PictureFormOptions): Block {
 }
 
 /* the square of a stored picture, moved afterwards (and, with `profile`, the picture made the profile picture) */
-function squareEditor(box: HTMLElement, cx: Ctx, pic: StoryPicture, o: { p: string; profile: boolean; done: () => void; cancel: () => void }): void {
+function squareEditor(box: HTMLElement, cx: Ctx, pic: StoryPicture, o: { p: string; profile: boolean; done: (id: string) => void; cancel: () => void }): void {
   const p = o.p;
   box.innerHTML = '<form class="form story-form" id="' + p + '-form" novalidate><h3 class="story-form-h">' + (o.profile ? 'Use this as your profile picture' : 'Adjust the square') + '</h3>' +
     (o.profile ? '<p class="note">Choose the square that is shown as your portrait. The picture you use now stays among your pictures.</p>' : '') + u.formTop() + '<div id="' + p + '-box"></div>' +
@@ -602,12 +608,12 @@ function squareEditor(box: HTMLElement, cx: Ctx, pic: StoryPicture, o: { p: stri
     const body: StoryPicturePatch = { crop: sq };
     if (o.profile) body.profile = true;
     u.busy(go, true, 'Saving…');
-    storyApi.updatePicture(pic.id, body).then(() => { changed(cx, o.done, true); }, (e: StoreError) => { u.busy(go, false); failed(form, e, {}); });
+    storyApi.updatePicture(pic.id, body).then((r) => { changed(cx, () => { o.done(r.picture.id); }, true); }, (e: StoreError) => { u.busy(go, false); failed(form, e, {}); });
   });
 }
 
 /* when, where (and who, and the caption) of a stored picture */
-function detailsEditor(box: HTMLElement, cx: Ctx, pic: StoryPicture, o: { p: string; more: boolean; done: () => void; cancel: () => void }): void {
+function detailsEditor(box: HTMLElement, cx: Ctx, pic: StoryPicture, o: { p: string; more: boolean; done: (id: string) => void; cancel: () => void }): void {
   const p = o.p;
   const again = pic.status === 'declined';
   box.innerHTML = '<form class="form story-form" id="' + p + '-form" novalidate><h3 class="story-form-h">' + (o.more ? 'Change the details of this picture' : 'Change when and where it was taken') + (again ? ', and send it again' : '') + '</h3>' + u.formTop() + metaHtml(p, pic, o.more) +
@@ -619,7 +625,7 @@ function detailsEditor(box: HTMLElement, cx: Ctx, pic: StoryPicture, o: { p: str
     const m = meta.read(false);
     if (u.showErrors(form, m.errs)) return;
     u.busy(go, true, 'Saving…');
-    storyApi.updatePicture(pic.id, m.body).then(() => { changed(cx, o.done, true); }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: meta.place.focusId(), people: p + '-person' }); });
+    storyApi.updatePicture(pic.id, m.body).then((r) => { changed(cx, () => { o.done(r.picture.id); }, true); }, (e: StoreError) => { u.busy(go, false); failed(form, e, { place: meta.place.focusId(), people: p + '-person' }); });
   });
   focusOn(dateControl(p + '-when').focusId());
 }
@@ -628,6 +634,8 @@ function takenLine(pic: StoryPicture): string {
   return [pic.takenDate ? written(pic.takenDate) : '', pic.place].filter(Boolean).join(' · ');
 }
 function askDelete(pic: StoryPicture, what: string): Promise<boolean> {
+  /* on the site: an administrator takes it off */
+  if (pic.review === 'approved') return u.ask({ title: 'Ask to take ' + what + ' off the site?', body: '<p>The family sees this picture, so an administrator agrees to it first. It stays where it is until then.</p>', ok: 'Ask an administrator', cancel: 'Keep it' });
   return u.ask({ title: 'Delete ' + what + ' for good?', body: '<p>The picture and the portrait cut from it are deleted from the site, for you and for everyone else. This cannot be undone.</p>', ok: 'Delete the picture', cancel: 'Keep it', danger: true });
 }
 
@@ -658,7 +666,7 @@ function profileBlock(box: HTMLElement, cx: Ctx, setup: SetupHooks | null): Bloc
     if (!box.isConnected) return;
     const pic = current(), c = cx.story.contribution;
     /* redrawn only when the picture itself changed: a half-filled form or a square being moved is left alone */
-    const now = pic ? [pic.id, pic.status, pic.takenDate, pic.place, cx.fresh, c ? c.status + c.note : ''].join('|') : 'none';
+    const now = pic ? [pic.id, pic.status, pic.waiting, pic.takenDate, pic.place, cx.fresh, c ? c.status + c.note : ''].join('|') : 'none';
     if (now === sig) return;
     sig = now; form = null;
     if (!pic) { box.innerHTML = head + '<div id="sp-new"></div>'; newForm(u.el('sp-new'), false); return; }
@@ -716,7 +724,7 @@ function picturesBlock(box: HTMLElement, cx: Ctx): Block {
     if (ed || face) {
       /* one form at a time: the form for a new picture steps aside while a stored one is changed */
       editing = true; fresh.hidden = true;
-      if (ed) detailsEditor(edit, cx, pic, { p: 'sd', more: true, done: () => { close(); back('edit', pic.id); }, cancel: () => { close(); back('edit', pic.id); } });
+      if (ed) detailsEditor(edit, cx, pic, { p: 'sd', more: true, done: (id) => { close(); back('edit', id); }, cancel: () => { close(); back('edit', pic.id); } });
       else squareEditor(edit, cx, pic, { p: 'sf', profile: true, done: () => { close(); focusOn('sp-h'); }, cancel: () => { close(); back('face', pic.id); } });
       edit.scrollIntoView({ block: 'nearest' });
       return;

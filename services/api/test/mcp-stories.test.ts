@@ -385,7 +385,7 @@ describe('story pitches', () => {
     const mine = await ok(w, 'list_story_pitches');
     expect(mine.yours.map((p: { state: string; note?: string }) => [p.state, p.note])).toEqual(expect.arrayContaining([['accepted', undefined], ['declined', 'Told already.']]));
     const theirs = await ok(w, 'list_story_pitches', {}, other);
-    expect(theirs.unwritten).toMatchObject([{ id: wanted.id, pitch: PITCH.pitch, why: PITCH.why, people: [{ id: 'gus' }, { id: 'ned' }], pitchedBy: 'Ada Admin' }]);
+    expect(theirs.unwritten).toMatchObject([{ id: wanted.id, pitch: PITCH.pitch, why: PITCH.why, people: [{ id: 'gus' }, { id: 'ned' }], pitchedBy: 'Mia Březina' }]);
     // approving the idea changed nothing in the record
     expect((await ok(w, 'get_story')).stories).toHaveLength(1);
 

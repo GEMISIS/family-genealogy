@@ -31,6 +31,7 @@ import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
 import type { DocStore } from '../db/documents';
 import type { BlobStore, Crop, ImageProcessor, KV } from '../ports';
+import { authorNameOf, typedName } from './author-name';
 import type { NoticeService, ProfileMessage } from './notices';
 import { organizationsById } from './facts';
 import type { NameNow } from './name-fields';
@@ -112,9 +113,9 @@ export interface LifeItemIn {
   date?: string;
   /** When it ended, as written (event, work). */
   end?: string;
-  /** home: the first and last year of the stay. */
+  /** home: the first and last year of the stay. `toYear` of an event added from My story: the last year of it; left out on an edit: kept. */
   fromYear?: number;
-  toYear?: number;
+  toYear?: number | null;
   /** A town (never a street address): text, or {name, cc, rg} from the place control. */
   place?: string | { name: string; cc?: string; rg?: string };
   /** A sentence in the person's own words. */
@@ -485,6 +486,9 @@ export const WAITING_PER_PERSON = 5;
 export const MAX_SET_CHANGES = 40;
 export const MAX_SETS_WAITING = 10;
 export const SETS_PER_DAY = 30;
+/** What the page showed, as a change says it back (`was`): the longest one text of it, and all of it as JSON. */
+const WAS_TEXT_MAX = 60_000;
+const WAS_MAX = 120_000;
 const REASON_MIN = 3;
 const REASON_MAX = 300;
 const SOURCE_KIND_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -546,6 +550,10 @@ function detailIn(v: unknown): LifeItemIn['detail'] {
   return Object.keys(out).length ? out : null;
 }
 
+const TITLE_NEEDED = 'Say what it was (item.title).';
+/** Kinds of event "My story" offers beside those of a page. */
+const STORY_ONLY_KINDS = ['birth', 'baptism', 'marriage'] as const;
+
 /** `editing`: a line that exists may be of any kind the record has (a census, a residence), and keeps its own when none is sent. */
 function lifeItemIn(v: unknown, nowMs: number, editing = false): LifeItemIn {
   if (!isPlainObject(v)) return invalid('item must be an object: {type: "home" | "event" | "work", …}.');
@@ -569,8 +577,9 @@ function lifeItemIn(v: unknown, nowMs: number, editing = false): LifeItemIn {
   const end = optText(v.end, 80, 'item.end');
   if (end) item.end = end;
   const title = optText(v.title, 200, 'item.title');
-  if (!title) return invalid(v.type === 'work' ? 'Say what the work was (item.title).' : 'Say what it was (item.title).');
-  item.title = title;
+  // (an event of My story may be a place alone: `planProfileChange` knows which line it is)
+  if (!title && !(editing && v.type === 'event' && place)) return invalid(v.type === 'work' ? 'Say what the work was (item.title).' : TITLE_NEEDED);
+  if (title) item.title = title;
   const organization = optText(v.organization, 200, 'item.organization');
   if (organization) item.organization = organization;
   if (v.type === 'work' && v.sector !== undefined) item.sector = optText(v.sector, 120, 'item.sector') ?? '';
@@ -578,7 +587,8 @@ function lifeItemIn(v: unknown, nowMs: number, editing = false): LifeItemIn {
     if (v.outcome !== undefined) item.outcome = optText(v.outcome, 200, 'item.outcome') ?? '';
     if (v.detail !== undefined) item.detail = detailIn(v.detail);
     const kind = v.kind ?? (editing ? undefined : 'other');
-    const kinds: readonly string[] = editing ? MILESTONE_KINDS : LIFE_EVENT_KINDS;
+    const kinds: readonly string[] = editing ? [...MILESTONE_KINDS, ...STORY_ONLY_KINDS] : LIFE_EVENT_KINDS;
+    if (editing && v.toYear !== undefined) item.toYear = year(v.toYear, 'item.toYear', nowMs) ?? null;
     if (kind !== undefined) item.kind = typeof kind === 'string' && kinds.includes(kind) ? kind : invalid(`item.kind must be one of ${kinds.join(', ')}.`);
   }
   return item;
@@ -697,6 +707,12 @@ function lifeStorySources(text: string, was: unknown, sent: readonly SourceRef[]
   return out;
 }
 
+/** Refuses what no page can have shown: `was` is the sender's word for it, and is held to a size like everything sent. */
+function boundedWas(was: unknown): void {
+  const long = (v: unknown): boolean => (typeof v === 'string' ? v.length > WAS_TEXT_MAX : v !== null && typeof v === 'object' && Object.values(v).some(long));
+  if (was !== undefined && (long(was) || JSON.stringify(was).length > WAS_MAX)) invalid('was is longer than anything a page shows: send the values as the page showed them.');
+}
+
 /** Checks the shape of a change. Throws ProfileError(400). What it points at is checked when it is planned. `shared`: the sources of the set it is in, used when it brings none. */
 export function validateProfileChange(body: unknown, nowMs: number, opts: { admin?: boolean; shared?: readonly SourceRef[] } = {}): ProfileChange {
   if (!isPlainObject(body) || !isPlainObject(body.op)) return invalid('Send {op: {op: "fields" | "name-add" | …, …}, sources: […]}.');
@@ -707,6 +723,8 @@ export function validateProfileChange(body: unknown, nowMs: number, opts: { admi
     return asText(v, { min: 1, max: REASON_MAX, multiline: true, noAngles: true }) ?? refuse(400, 'invalid_change', `The reason is plain text of at most ${REASON_MAX} characters.`);
   };
   const raw = body.op;
+  // before anything of it is read: it is compared, and a life story's is parsed
+  boundedWas(raw.was);
   let sources = sourceRefs(body.sources);
   const note = optText(body.note, 600, 'note', true);
   let op: ProfileOp;
@@ -908,7 +926,7 @@ export function summaryOf(op: ProfileOp, names?: Names): string {
     case 'life-add':
       return cut(op.item.type === 'home' ? `Added a home: ${placeText(op.item.place)}` : op.item.type === 'work' ? `Added work: ${op.item.title}` : `Added a life event: ${op.item.title}`);
     case 'life-edit':
-      return cut(op.item.type === 'home' ? `Changed a home: ${placeText(op.item.place)}` : `Changed ${op.item.type === 'work' ? 'work' : 'a life event'}: ${op.item.title}`);
+      return cut(op.item.type === 'home' ? `Changed a home: ${placeText(op.item.place)}` : `Changed ${op.item.type === 'work' ? 'work' : 'a life event'}: ${op.item.title ?? placeText(op.item.place)}`);
     case 'life-remove':
       return 'Removed a line of the life';
     case 'portrait':
@@ -1107,7 +1125,7 @@ export async function lifeRows(q: Queryable, personId: string, viewer: { sub: st
       const mine = origin !== 'lived';
       out.push({ store: 'life', item: { ...base, type: 'home', kind: 'residence', fromYear: num(e.year), toYear: num(e.end_year), origin: mine ? (origin as 'self' | 'site') : 'research', editable: true, ...(e.review === 'pending' ? { pending: true as const } : {}) } });
     } else if (origin === 'self' || origin === 'site') {
-      out.push({ store: 'life', item: { ...base, type: 'event', kind: String(e.kind), title: str(e.text), fromYear: num(e.year), origin: origin as 'self' | 'site', editable: true, ...(e.review === 'pending' ? { pending: true as const } : {}) } });
+      out.push({ store: 'life', item: { ...base, type: 'event', kind: String(e.kind), title: str(e.text), fromYear: num(e.year), toYear: num(e.end_year), origin: origin as 'self' | 'site', editable: true, ...(e.review === 'pending' ? { pending: true as const } : {}) } });
     } else if (origin === 'milestone') {
       const site = e.import_hash === null;
       out.push({ store: 'milestone', item: { ...base, type: 'event', kind: String(e.kind), title: str(e.title), end: str(e.end_date_text), fromYear: num(e.year), toYear: num(e.end_year), organization: str(orgs.get(String(e.organization_id))?.name), origin: site ? 'site' : 'research', editable: true, outcome: str(e.outcome), detail: e.detail ?? null } });
@@ -1509,6 +1527,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   if (op.op === 'life-edit') {
     const l = line as LifeRow;
     if (l.item.type !== item.type && !(l.item.type === 'event' && item.type === 'event')) refuse(400, 'invalid_change', 'A line keeps its type: a home stays a home, work stays work.');
+    if (item.type === 'event' && !item.title && !(l.store === 'life' && l.item.origin !== 'research')) invalid(TITLE_NEEDED);
     if ((item.kind === 'census' || item.kind === 'residence') && item.kind !== l.item.kind) refuse(400, 'invalid_change', 'A census entry or a home entry is the research\'s kind of line: an event is not turned into one.');
     if (op.was && !ctx.acceptCurrent) {
       const nowValue = lineValue(l.item);
@@ -1534,10 +1553,10 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   if (item.type === 'home' || existing?.store === 'life') {
     // homes, and the lines added from "My story", are life lines of their own (db/life-writer.ts)
     const fields: Row = {
-      kind: item.type === 'home' ? 'residence' : (existing?.item.kind ?? 'other'),
+      kind: item.type === 'home' ? 'residence' : (item.kind ?? existing?.item.kind ?? 'other'),
       date_text: item.date ?? null,
       year: item.type === 'home' ? (item.fromYear ?? yearIn(item.date) ?? null) : yearIn(item.date),
-      end_year: item.type === 'home' ? (item.toYear ?? null) : null,
+      end_year: item.type === 'home' ? (item.toYear ?? null) : item.toYear !== undefined ? item.toYear : (existing?.item.toYear ?? null),
       place_id: placeRef?.id ?? null,
       place_text: place?.text ?? null,
       text: item.type === 'home' ? (item.text ?? null) : (item.text ?? item.title ?? null),
@@ -1907,7 +1926,7 @@ function whoReader(q: Queryable, snap: Snapshot, admin: boolean) {
     }
     const c = cache.get(accountId) as { personId: string | null; names: string };
     const person = c.personId ? briefById(snap, c.personId) : null;
-    return { person, name: person?.name || c.names || fallback, ...(admin ? { accountId } : {}) };
+    return { person, name: person?.name || typedName(c.names) || fallback, ...(admin ? { accountId } : {}) };
   };
 }
 
@@ -2003,12 +2022,15 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
     const author = String(r.author_id);
     if (!persons.has(author)) persons.set(author, (await q.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [author]))[0]?.person_id ?? null);
     const authorPerson = persons.get(author) ?? null;
+    const authorName = (authorPerson && briefById(snap, authorPerson)?.name) || String(r.author_name ?? '');
     const state = stateOf(r);
     // a decided change shows what it changed then (kept with it); a waiting one, the page as it is now
     const kept = isPlainObject(proposed.applied) && isPlainObject((proposed.applied as Record<string, unknown>).shown) ? ((proposed.applied as Record<string, unknown>).shown as { before: unknown; after: unknown }) : null;
     const { before, after } = kept && r.status !== 'pending' ? kept : await beforeAfter(q, snap, personId, change.op);
     const made = isPlainObject(proposed.applied) && Array.isArray((proposed.applied as Record<string, unknown>).made) ? ((proposed.applied as Record<string, unknown>).made as string[]) : [];
     const where = keysOf(change.op as ProfileOp, made);
+    // what a decider wrote is for the sender, whoever decides with them (administrators) and the one who wrote it
+    const note = typeof r.note === 'string' && r.note && (viewer === undefined || opts.admin === true || viewer === author || viewer === r.decided_by) ? r.note : null;
     const decidedBy = r.status === 'pending' ? null : await who(r.decided_by as string | null, r.decided_role === 'admin' ? 'An administrator' : 'A member');
     const item: ProfileChangeItem = {
       key: where.keys[0] ?? '',
@@ -2018,7 +2040,7 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
       proposedBy: (await who(author)) as Who,
       agreedBy: await Promise.all(approvers.filter((a) => a.by).map(async (a) => ({ ...((await who(a.by)) as Who), role: a.role, side: briefById(snap, sideOf(a, personId)), at: a.at ?? null }))),
       decidedBy,
-      outcome: outcomeText(state, r.decided_role, typeof r.note === 'string' && r.note ? r.note : null, new Set(approvers.map((a) => sideOf(a, personId))).size),
+      outcome: outcomeText(state, r.decided_role, note, new Set(approvers.map((a) => sideOf(a, personId))).size),
       when: iso((r.decided_at ?? r.created_at) as Date) ?? '',
       id: String(r.id),
       personId,
@@ -2028,9 +2050,9 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
       after,
       sources: Array.isArray(change.sources) ? change.sources : [],
       // read again from the change: a source already in the record by its title and number (earlier rows stored only its number)
-      sourceLines: Array.isArray(change.sources) ? sourceProjection(change.sources, String(r.author_name ?? ''), snap) : Array.isArray(r.sources) ? (r.sources as ProfileChangeItem['sourceLines']) : [],
+      sourceLines: Array.isArray(change.sources) ? sourceProjection(change.sources, authorName, snap) : Array.isArray(r.sources) ? (r.sources as ProfileChangeItem['sourceLines']) : [],
       created: iso(r.created_at as Date) ?? '',
-      by: { name: String(r.author_name ?? ''), person: authorPerson ? briefById(snap, authorPerson) : null, mine: viewer !== undefined && viewer === author },
+      by: { name: authorName, person: authorPerson ? briefById(snap, authorPerson) : null, mine: viewer !== undefined && viewer === author },
       state,
       // own-page changes that wait (rule 1, or a self-confirmed link) have no people to ask: an administrator answers
       needs: needsNow(approvers, personId),
@@ -2055,7 +2077,7 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
     }
     const why = removalReason(change);
     if (why) item.reason = why;
-    if (typeof r.note === 'string' && r.note) item.note = r.note;
+    if (note) item.note = note;
     if (typeof r.decided_role === 'string') item.decidedRole = r.decided_role;
     if (r.decided_at) item.decidedAt = iso(r.decided_at as Date) ?? undefined;
     out.push(item);
@@ -2271,6 +2293,8 @@ interface Sending {
   inSet: boolean;
   toCome?: boolean;
   until?: number;
+  /** What is sent with it, or in the set whose sources it rests on, says that the person, whom the record has living, has died: it is not theirs to see (rule 7). */
+  death?: boolean;
 }
 /** What storing a prepared change is given. */
 interface Commit {
@@ -2298,6 +2322,17 @@ interface Prepared {
   commit: (c: Commit) => Promise<Sent>;
 }
 
+/** What the page showed, of these fields alone: a part of a change says nothing of what the other parts are about. */
+const wasFor = (fields: Record<string, unknown>, was: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, k in PART_FIELDS && isPlainObject(v) && isPlainObject(was[k]) ? Object.fromEntries(Object.entries(was[k]).filter(([part]) => part in v)) : was[k]]));
+
+/** Whether a change to someone's page says that they have died, though the record has them living: a burial says it as a death does. */
+function saysDied(op: unknown, living: boolean): boolean {
+  if (!living || !isPlainObject(op) || op.op !== 'fields' || !isPlainObject(op.fields)) return false;
+  const { died, buried, living: alive } = op.fields;
+  return alive === false || alive === null || [died, buried].some((x) => isPlainObject(x) && ['d', 'p', 'u'].some((k) => present(x[k])));
+}
+
 /**
  * A `fields` change of several facts as one change each, so that a reviewer can keep one and not another:
  * the name and its parts stay together (with the name at birth, which says how they are read), the dates and
@@ -2309,7 +2344,7 @@ export function splitPieces(change: ProfileChange, current: CurrentFields): Prof
   if (op.op !== 'fields') return [change];
   const sent = op.fields as Record<string, unknown>;
   const out: ProfileChange[] = [];
-  const piece = (fields: Record<string, unknown>) => out.push({ ...change, op: { op: 'fields', fields: fields as ProfileFields, was: Object.fromEntries(Object.keys(fields).map((k) => [k, op.was[k]])) } });
+  const piece = (fields: Record<string, unknown>) => out.push({ ...change, op: { op: 'fields', fields: fields as ProfileFields, was: wasFor(fields, op.was) } });
   const keys = Object.keys(sent);
   const named = keys.some(isNameKey);
   const naming = keys.filter((k) => (named && isNameKey(k)) || isBirthNameKey(k));
@@ -2329,6 +2364,9 @@ export function splitPieces(change: ProfileChange, current: CurrentFields): Prof
   }
   return out;
 }
+
+/** A change as it is served: who else it is about are the people the site shows (someone may have been hidden since it was sent). */
+const shownOp = (op: ProfileOp, snap?: Snapshot): ProfileOp => (isLifeOp(op) && op.others ? { ...op, others: op.others.filter((id) => snap?.index.pos.has(id)) } : op);
 
 /** The pieces of the page a change settles, finer than `targetsOf`: no two changes of one set may settle the same one. */
 function settles(op: ProfileOp): string[] {
@@ -2357,7 +2395,6 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const isAdmin = opts?.via === 'mcp' ? opts.asAdmin === true : user.isAdmin;
     return isAdmin === user.isAdmin ? user : { ...user, isAdmin };
   }
-  const authorNameOf = (user: SessionUser, snap: Snapshot): string => `${user.givenName} ${user.familyName}`.trim() || (briefById(snap, user.personId as string)?.name ?? '');
 
   /** Research by an assistant stays where the family has allowed it (docs/spec.md, "Research scope and consent"); one's own page needs nobody's consent. */
   async function refuseOutOfScope(user: SessionUser, personId: string): Promise<void> {
@@ -2398,7 +2435,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const proposed = isPlainObject(r.proposed) ? r.proposed : {};
     const change = (isPlainObject(proposed.change) ? proposed.change : { op: { op: 'fields', fields: {}, was: {} }, sources: [] }) as unknown as ProfileChange;
     const state = stateOf({ ...r, kind: 'profile' });
-    const view: ChangeView = { id: String(r.id), summary: String(r.summary), op: change.op, sources: change.sources ?? [], created: iso(r.created_at as Date) ?? '', by: { name: String(r.author_name ?? ''), mine: r.author_id === user.sub }, state, waitingOn: [], canWithdraw: state === 'waiting' && r.author_id === user.sub, ...sentOf(r, change.op), ...(change.pictures?.length ? { pictures: change.pictures } : {}) };
+    const view: ChangeView = { id: String(r.id), summary: String(r.summary), op: shownOp(change.op, snap), sources: change.sources ?? [], created: iso(r.created_at as Date) ?? '', by: { name: String(r.author_name ?? ''), mine: r.author_id === user.sub }, state, waitingOn: [], canWithdraw: state === 'waiting' && r.author_id === user.sub, ...sentOf(r, change.op), ...(change.pictures?.length ? { pictures: change.pictures } : {}) };
     const approvers = approversOf(r.approvals);
     if (state === 'waiting') {
       view.needs = needsNow(approvers, String(r.person_id ?? ''));
@@ -2406,7 +2443,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       if (snap) view.waitingOn = view.needs === 'admin' ? [] : [...new Set(approvers.filter((a) => !a.by && open.includes(sideOf(a, String(r.person_id ?? '')))).map((a) => a.personId))].map((p) => briefById(snap, p)).filter((b): b is PersonBrief => b !== null);
     }
     if (approvers.some((a) => a.by)) view.agreed = true;
-    if (typeof r.note === 'string' && r.note) view.note = r.note;
+    if (typeof r.note === 'string' && r.note && (user.isAdmin || r.author_id === user.sub)) view.note = r.note;
     if (typeof r.decided_role === 'string') view.decidedRole = r.decided_role;
     if (r.decided_at) view.decidedAt = iso(r.decided_at as Date) ?? undefined;
     return view;
@@ -2759,7 +2796,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         delete now[k];
       }
       const { pictures, ...rest } = change;
-      const half = (fields: Record<string, unknown>): ProfileChange | null => (Object.keys(fields).length ? { ...rest, op: { op: 'fields', fields: fields as ProfileFields, was: op.was }, ...(pictures && 'narrative' in fields ? { pictures } : {}) } : null);
+      const half = (fields: Record<string, unknown>): ProfileChange | null => (Object.keys(fields).length ? { ...rest, op: { op: 'fields', fields: fields as ProfileFields, was: wasFor(fields, op.was) }, ...(pictures && 'narrative' in fields ? { pictures } : {}) } : null);
       return { now: half(now), later: half(later), report: half(reported) };
     }
     if (op.op === 'name-remove') {
@@ -2832,12 +2869,14 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (!how.inSet && waitingHere >= WAITING_PER_PERSON) return refuse(429, 'too_many_pending', `You have ${WAITING_PER_PERSON} changes to this page waiting already. Wait for some to be decided.`);
     if (!how.inSet && !(await allowToday(deps.kv, user.sub, 'profile-others', OTHERS_CHANGES_PER_DAY, nowMs))) return refuse(429, 'too_many_changes', 'That is a great many changes to other pages for one day. Carry on tomorrow.');
     const parts = await splitByRule(personId, change, snap, user.sub);
+    // a report that someone living has died: administrators only, never the person (owner's rule 7), and so is all
+    // that comes with it, for its sources and its note tell of the death too
+    const death = how.death || saysDied(op, (await currentFields(db, personId))?.living === true);
     const pieces: { change: ProfileChange; critical: boolean; report?: true }[] = [
       ...(parts.now ? [{ change: parts.now, critical: false }] : []),
       ...(parts.later ? [{ change: parts.later, critical: true }] : []),
-      // a report that someone living has died: administrators only, never the person (owner's rule 7)
-      ...(parts.report ? [{ change: parts.report, critical: true, report: true as const }] : []),
-    ];
+      ...(parts.report ? [{ change: parts.report, critical: true }] : []),
+    ].map((p) => (death ? { ...p, critical: true, report: true as const } : p));
     const authorName = authorNameOf(user, snap);
     const at = new Date(nowMs).toISOString();
     const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: false, inSet: how.inSet, ...(suggestionId === 'check' ? { check: true as const } : {}) });
@@ -2944,6 +2983,22 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     return { open, agreed };
   }
 
+  /** Whether a change to a link already there is an administrator's in the end (rule 1). Null: there is no such link. */
+  async function linkEditCritical(personId: string, op: Extract<ConnectionOp, { op: 'connection-edit' }>, snap: Snapshot): Promise<boolean | null> {
+    const row = (await connectionsOf(db, personId)).find((c) => c.relation === op.relation && c.otherId === op.otherId);
+    return row ? changeNeedsAdmin({ research: row.origin === 'research', documented: documented(row.sources, (n) => snap.sourceByN.get(n)?.kind) }) : null;
+  }
+
+  /** Whether a waiting change needs an administrator, asked of the page as it is now. (A link added or removed says so once, as it is sent.) */
+  async function criticalNow(row: Row, change: ProfileChange, snap: Snapshot): Promise<boolean> {
+    const personId = String(row.person_id ?? '');
+    const { op } = change;
+    if (op.op === 'connection-edit') return (await linkEditCritical(personId, op, snap)) === true;
+    if (op.op === 'connection-add' || op.op === 'connection-remove' || op.op === 'person-add') return false;
+    const parts = await splitByRule(personId, change, snap, String(row.author_id));
+    return parts.later !== null || parts.report !== null;
+  }
+
   async function decideAsApprover(user: SessionUser, id: string, body: unknown, quiet = false): Promise<ProfileChangeItem> {
     if (!isPlainObject(body) || (body.decision !== 'approve' && body.decision !== 'reject')) return refuse(400, 'invalid_decision', 'decision must be "approve" or "reject".');
     const note = present(body.note) ? asText(body.note, { max: REASON_MAX, multiline: true, noAngles: true }) : null;
@@ -2968,13 +3023,15 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const snap = await tree.get();
     const sides = new Set(approvers.map((a) => sideOf(a, side0)));
     const role = sides.size > 1 ? 'members' : me.role;
+    // what was new information when it was sent may by now change what an administrator has recorded: the rule is asked of the page as it is
+    const critical = proposed.critical === true || (body.decision === 'approve' && isPlainObject(change?.op) && (await criticalNow(row, change, snap)));
     if (body.decision === 'reject') {
       const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, me.role, note, agreed]);
       if (!done) return refuse(409, 'already_decided', 'That has already been answered.');
       if (!quiet) await tell(String(row.author_id), { kind: 'declined', line, reason: note as string });
-    } else if (!allSettled(agreed, side0) || proposed.critical === true) {
+    } else if (!allSettled(agreed, side0) || critical) {
       // this side agrees; the other side still has to (a family link), or an administrator decides as well (rule 1, rule 3)
-      const done = await db.execute("UPDATE fh.suggestion SET approvals = $2, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, agreed, at]);
+      const done = await db.execute("UPDATE fh.suggestion SET approvals = $2, updated_at = $3, proposed = $4 WHERE id = $1 AND status = 'pending'", [id, agreed, at, critical ? { ...proposed, critical } : proposed]);
       if (!done) return refuse(409, 'already_decided', 'That has already been answered.');
     } else {
       const author = (await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [row.author_id]))[0]?.person_id ?? null;
@@ -2982,7 +3039,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         const locked = await q.execute("UPDATE fh.suggestion SET status = 'approved', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, role, note, agreed]);
         if (!locked) refuse(409, 'already_decided', 'That has already been answered.');
         const plan = new Plan();
-        const out = await planProfileChange(q, plan, snap, change, { personId: String(row.person_id), role: 'admin', authorPersonId: author, accountId: String(row.author_id), authorName: String(row.author_name ?? ''), at, suggestionId: id, sourceOptional: false, inSet: typeof row.batch_id === 'string', acceptCurrent: body.acceptCurrent === true });
+        const out = await planProfileChange(q, plan, snap, change, { personId: String(row.person_id), role: 'admin', authorPersonId: author, accountId: String(row.author_id), authorName: (author && briefById(snap, author)?.name) || String(row.author_name ?? ''), at, suggestionId: id, sourceOptional: false, inSet: typeof row.batch_id === 'string', acceptCurrent: body.acceptCurrent === true });
         plan.reasonForAll(role === 'members' ? `Proposed by account ${String(row.author_id)}; agreed by ${sides.size > 2 ? 'everyone it concerns' : 'both people of the link'} (last: account ${user.sub}).` : `Proposed by account ${String(row.author_id)}; agreed by the ${me.role === 'parent' ? 'parent' : 'person'} (account ${user.sub}).`);
         await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
         await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...proposed, applied: { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown } }]);
@@ -2992,7 +3049,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       // a link both people agreed to applies without an administrator, who hears of it afterwards (rule 3)
       if (role === 'members') await noticeLinkAgreed(String(row.author_id), String(row.person_id), id);
     }
-    deps.log?.('profile_answered', { decision: body.decision, role: me.role, critical: proposed.critical === true });
+    deps.log?.('profile_answered', { decision: body.decision, role: me.role, critical });
     const fresh = (await db.query<Row>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0];
     return (await describeProfileChanges(db, await tree.get(), [fresh], user.sub))[0];
   }
@@ -3033,9 +3090,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     }
     let critical = op.op === 'connection-remove' || (op.op === 'connection-add' && 'newPerson' in op.other);
     if (op.op === 'connection-edit') {
-      const row = (await connectionsOf(db, personId)).find((c) => c.relation === op.relation && c.otherId === op.otherId);
-      if (!row) return refuse(404, 'not_found', 'There is no such link on this page.');
-      critical = changeNeedsAdmin({ research: row.origin === 'research', documented: documented(row.sources, (n) => snap.sourceByN.get(n)?.kind) });
+      critical = (await linkEditCritical(personId, op, snap)) ?? refuse(404, 'not_found', 'There is no such link on this page.');
     }
     // a side that is neither the page's person nor the one other finds the change through `people`
     const wider = sides.some((id) => id !== personId && id !== otherId) || !sides.includes(personId);
@@ -3059,6 +3114,10 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       for (const a of w.approvers) approvers.push({ ...a, side, ...(a.personId === user.personId ? { by: user.sub, at } : {}) });
     }
     if (user.linkStatus !== 'confirmed') critical = true;
+    if (how.death) {
+      critical = true;
+      approvers.length = 0;
+    }
     const statementOnly = change.sources.length > 0 && change.sources.every((r) => r.kind === 'self' || (r.kind === 'existing' && snap.sourceByN.get(r.n)?.kind === FAMILY_STATEMENT_KIND));
     // "I know this myself" is enough from one of the two people when the other agrees; otherwise it is to be verified
     const otherAnswers = otherId !== null && approvers.some((a) => a.side === otherId && a.personId !== user.personId);
@@ -3094,7 +3153,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
             change: change as unknown as Record<string, unknown>,
             approvals: approvers,
             otherPersonId: otherId,
-            meta: { critical, unverified, ...o.meta },
+            meta: { critical, unverified, ...o.meta, ...(how.death ? { deathReport: true } : {}) },
             ...(applyNow
               ? {
                   decidedRole: 'members' as const,
@@ -3184,7 +3243,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                       return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown };
                     },
                   }
-                : { meta: { critical: true } }),
+                : { meta: { critical: true, ...(how.death ? { deathReport: true } : {}) } }),
             },
           },
         );
@@ -3320,7 +3379,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (change.op.op === 'picture-add') return addPicture(user, personId, change, snap, can.role, nowMs, how);
     // what an entry is and who else it is about, from the record (404 when it is not on this page)
     if (isLifeOp(change.op)) {
-      const op = await prepareLifeOp(db, personId, change.op, { sub: user.sub, isAdmin: user.isAdmin });
+      const op = await prepareLifeOp(db, snap, personId, change.op, { sub: user.sub, isAdmin: user.isAdmin });
       change = { ...change, op };
       const others = sharedWith(op);
       if (others.length && !user.isAdmin) {
@@ -3554,6 +3613,10 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     let snap = await pageFor(user, personId, how);
     if (!user.isAdmin && user.personId !== personId && user.linkStatus !== 'confirmed') return refuse(403, 'link_unconfirmed', 'Your place in the tree has not been confirmed by an administrator yet, so you cannot suggest changes to other pages for now.');
     const current = (await currentFields(db, personId)) ?? refuse(404, 'unknown_person', 'That person is not in the record.');
+    // a change that says the person has died, and any that rests on the sources of a set that says so, is not theirs to see
+    const says = (x: unknown): boolean => !user.isAdmin && user.personId !== personId && isPlainObject(x) && saysDied(x.op, current.living);
+    const reports = list.some(says);
+    const howFor = (x: unknown): Sending => (says(x) || (reports && shared.length > 0 && !(isPlainObject(x) && Array.isArray(x.sources) && x.sources.length)) ? { ...how, death: true } : how);
     // what this account has waiting on this page already, from another set or on its own
     const taken = new Set((await db.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2", [user.sub, personId])).flatMap((r) => (isPlainObject(r.proposed) && isPlainObject(r.proposed.change) ? targetsOf((r.proposed.change as unknown as ProfileChange).op) : [])).filter((t) => !t.endsWith(':new')));
     const seen = new Map<string, number>();
@@ -3577,7 +3640,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
             if (clash !== undefined) refuse(400, 'duplicate_in_set', `This changes the same part of the page as change ${clash} of the set (counted from 0). Send one of them.`);
             seen.set(t, index);
           }
-          ready.push({ index, op: piece.op, prepared: await prepare(user, personId, piece, snap, nowMs, how, isPlainObject(raw) && piece.op.op === 'fields' && piece.op.fields.narrative ? raw.pictures : undefined) });
+          ready.push({ index, op: piece.op, prepared: await prepare(user, personId, piece, snap, nowMs, howFor(raw), isPlainObject(raw) && piece.op.op === 'fields' && piece.op.fields.narrative ? raw.pictures : undefined) });
         } catch (e) {
           errors.push(setError(index, e));
         }

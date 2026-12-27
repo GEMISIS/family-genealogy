@@ -137,7 +137,7 @@ describe('sending a set', () => {
     expect(stored.map((r) => r.proposed.change.op.fields ?? r.proposed.change.op.op)).toEqual([
       { name: 'August Alder', given: 'August', surname: 'Alder' }, { born: { d: '4 May 1950' } }, { born: { p: 'Harwell, England', cc: 'GB', rg: 'ENG' } }, { died: { p: 'Leeds, England' } }, 'life-edit', 'connection-edit',
     ]);
-    expect(stored[1].proposed.change.op.was).toEqual({ born: { d: '3 May 1950', p: 'Leeds, England' } });
+    expect(stored[1].proposed.change.op.was).toEqual({ born: { d: '3 May 1950' } });
     expect(stored[4].proposed.change.op.was).toMatchObject({ title: 'Born in Leeds' });
     expect(stored[5].proposed.change.op.was).toMatchObject({ kind: 'marriage' });
     for (const r of stored) expect(r).toMatchObject({ batch_id: out.set.id, via: 'mcp', status: 'pending', proposed: { change: { sources: [{ kind: 'citation' }] } } });
@@ -332,19 +332,19 @@ describe('reviewing sets', () => {
     const { t, admin, bea, lee, edits, suggestions, consent } = await world();
     await consent(bea);
     const asLee = await bearer(t, lee);
-    const { set } = await edits.submitSet(asLee, 'bea', { summary: 'Bea has died, says the paper', sources: [register], changes: [home('Harwell'), fields({ born: { d: '13 Mar 1975' }, living: false })] }, mcp);
+    const { set } = await edits.submitSet(asLee, 'bea', { summary: 'Bea has died, says the paper', sources: [register], changes: [{ ...home('Harwell'), sources: [register] }, home('Tarrow'), fields({ born: { d: '13 Mar 1975' }, living: false })] }, mcp);
     await suggestions.create(asLee, { kind: 'fact', summary: 'A teacher', sources: goodSources, fact: { type: 'occupation', person: 'bea', title: 'Teacher' } }, { via: 'mcp', batchId: set.id });
     const whole = (await admin.get(`/api/review/sets/${set.id}`)).body;
-    expect(whole.set).toMatchObject({ id: set.id, summary: 'Bea has died, says the paper', counts: { waiting: 4 } });
+    expect(whole.set).toMatchObject({ id: set.id, summary: 'Bea has died, says the paper', counts: { waiting: 5 } });
     expect(whole.items.map((i: any) => [i.kind, i.key ?? null, i.state, i.setId, i.via, i.removal])).toEqual([
-      ['profile', 'field:born', 'waiting', set.id, 'mcp', false], ['profile', 'field:living', 'waiting', set.id, 'mcp', false], ['profile', 'life:new', 'waiting', set.id, 'mcp', false], ['fact', null, 'waiting', set.id, 'mcp', false],
+      ['profile', 'field:born', 'waiting', set.id, 'mcp', false], ['profile', 'field:living', 'waiting', set.id, 'mcp', false], ['profile', 'life:new', 'waiting', set.id, 'mcp', false], ['profile', 'life:new', 'waiting', set.id, 'mcp', false], ['fact', null, 'waiting', set.id, 'mcp', false],
     ]);
     expect(whole.items[0]).toMatchObject({ before: { born: { d: '12 Mar 1975' } }, after: { born: { d: '13 Mar 1975' } } });
-    expect(whole.items[3]).toMatchObject({ summary: 'A teacher', before: null, after: { fact: { type: 'occupation', title: 'Teacher' } }, sources: goodSources });
-    // never that she is said to have died: not the piece, not the words of the set, not the email
+    expect(whole.items[4]).toMatchObject({ summary: 'A teacher', before: null, after: { fact: { type: 'occupation', title: 'Teacher' } }, sources: goodSources });
+    // never that she is said to have died: not the change that says it or anything sent with it, not what rests on the set's own sources, not the words of the set, not the email
     const hers = (await bea.get(`/api/review/sets/${set.id}`)).body;
-    expect(hers.items.map((i: any) => i.key)).toEqual(['field:born', 'life:new']);
-    expect(hers.set).toMatchObject({ summary: '2 changes', counts: { waiting: 2 } });
+    expect(hers.items.map((i: any) => [i.key, i.after.place])).toEqual([['life:new', 'Harwell']]);
+    expect(hers.set).toMatchObject({ summary: 'Added a home: Harwell', counts: { waiting: 1 } });
     const mail = t.outbox.filter((m) => m.to === 'bea@family.test' && /suggested a change/.test(m.subject));
     expect(mail).toHaveLength(1);
     expect(JSON.stringify([hers, mail])).not.toMatch(/died|deathReport":true/i);
@@ -352,7 +352,17 @@ describe('reviewing sets', () => {
     expect((await lee.get(`/api/review/sets/${set.id}`)).status).toBe(404);
     expect((await bea.get('/api/review/sets/page:bea')).status).toBe(404);
 
-    // she answers one by name and the rest at once; the birth date then waits for an administrator as well
+    expect((await bea.post('/api/me/approvals/decisions', { decisions: [{ id: hers.items[0].id, decision: 'decline', note: 'Never there.' }] })).body.results).toEqual([{ id: hers.items[0].id, outcome: 'declined' }]);
+    expect((await bea.get(`/api/review/sets/${set.id}`)).status).toBe(404);
+  });
+
+  it('lets the person asked answer one piece by name and the rest of a set at once', async () => {
+    const { bea, lee, t, edits, consent } = await world();
+    await consent(bea);
+    const { set } = await edits.submitSet(await bearer(t, lee), 'bea', { summary: 'Her birthday', sources: [register], changes: [home('Harwell'), fields({ born: { d: '13 Mar 1975' } })] }, mcp);
+    const hers = (await bea.get(`/api/review/sets/${set.id}`)).body;
+    expect(hers.items.map((i: any) => i.key)).toEqual(['field:born', 'life:new']);
+    // the birth date then waits for an administrator as well
     const [born, lived] = hers.items.map((i: any) => i.id);
     const answer = await bea.post('/api/me/approvals/decisions', { decisions: [{ id: lived, decision: 'decline', note: 'Never there.' }], rest: { setId: set.id, decision: 'keep' } });
     expect(answer.body.results).toEqual([{ id: lived, outcome: 'declined' }, { id: born, outcome: 'waiting' }]);

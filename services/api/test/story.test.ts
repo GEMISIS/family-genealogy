@@ -97,9 +97,10 @@ describe("a member's own story", () => {
     // theirs to change and remove, and nobody else's
     expect((await other.patch(`/api/me/story/events/${job.id}`, { text: 'Hijacked' })).status).toBe(404);
     expect((await other.del(`/api/me/story/events/${job.id}`)).status).toBe(404);
-    expect((await bea.patch(`/api/me/story/events/${job.id}`, { text: 'Started at the bindery in Micklegate.' })).body.event.text).toContain('Micklegate');
+    const changed = (await bea.patch(`/api/me/story/events/${job.id}`, { text: 'Started at the bindery in Micklegate.' })).body.event;
+    expect(changed.text).toContain('Micklegate');
     expect((await bea.del(`/api/me/story/events/${home.id}`)).status).toBe(200);
-    expect((await bea.get('/api/me/story')).body).toMatchObject({ personId: 'bea', mode: 'approve-first', events: [expect.objectContaining({ id: job.id })], contribution: { status: 'pending' } });
+    expect((await bea.get('/api/me/story')).body).toMatchObject({ personId: 'bea', mode: 'approve-first', events: [expect.objectContaining({ id: changed.id })], contribution: { status: 'pending' } });
     // the research's own timeline of the person is untouched by any of it
     expect((await bea.get('/api/people/bea')).body.person.timeline).toEqual([{ d: '1975', t: 'Born in Leeds', s: [1] }]);
   });
@@ -132,7 +133,9 @@ describe("a member's own story", () => {
     expect((await other.get('/api/admin/contributions')).status).toBe(403);
     expect((await bea.post(`/api/admin/contributions/${queue[0].id}/decision`, { decision: 'approve' })).status).toBe(403);
     expect((await admin.post(`/api/admin/contributions/${queue[0].id}/decision`, { decision: 'maybe' })).status).toBe(400);
-    expect((await admin.post(`/api/admin/contributions/${queue[0].id}/decision`, { decision: 'approve' })).body).toMatchObject({ status: 'approved', events: 2, pictures: 1 });
+    // approving names what was looked at
+    expect((await admin.post(`/api/admin/contributions/${queue[0].id}/decision`, { decision: 'approve' })).body.error).toBe('entries_required');
+    expect((await admin.post(`/api/admin/contributions/${queue[0].id}/decision`, { decision: 'approve', events: queue[0].events.map((e: { id: string }) => e.id), pictures: [pictureId] })).body).toMatchObject({ status: 'approved', events: 2, pictures: 1 });
     expect((await admin.post(`/api/admin/contributions/${queue[0].id}/decision`, { decision: 'approve' })).body.error).toBe('already_decided');
 
     // after approval: part of the record for everyone, the portrait included
@@ -191,8 +194,8 @@ describe("a member's own story", () => {
     const moved = (await bea.patch(`/api/me/story/pictures/${picture.id}`, { crop: { x: 0, y: 0, size: 400 }, profile: true })).body.picture;
     expect(moved).toMatchObject({ crop: { x: 0, y: 0, size: 400 }, profile: true });
     // people in a picture come from the tree
-    expect((await bea.patch(`/api/me/story/pictures/${picture.id}`, { people: ['nobody'] })).body.error).toBe('invalid_person');
-    expect((await other.patch(`/api/me/story/pictures/${picture.id}`, { caption: 'x' })).status).toBe(404);
+    expect((await bea.patch(`/api/me/story/pictures/${moved.id}`, { people: ['nobody'] })).body.error).toBe('invalid_person');
+    expect((await other.patch(`/api/me/story/pictures/${moved.id}`, { caption: 'x' })).status).toBe(404);
 
     // not a picture: refused, and the upload does not stay
     const fake = await upload(t, bea, Buffer.from('<html>not a picture</html>'), 'image/jpeg', 'page.jpg');
@@ -210,8 +213,8 @@ describe("a member's own story", () => {
     const theirs = await upload(t, other, original);
     expect((await bea.post('/api/me/story/pictures', { uploadId: theirs })).body.error).toBe('invalid_upload');
     // removing a picture deletes its files for good
-    expect((await bea.del(`/api/me/story/pictures/${picture.id}`)).status).toBe(200);
-    expect(t.blobs.files.has(media.s3_key) || t.blobs.files.has(media.avatar_s3_key)).toBe(false);
+    expect((await bea.del(`/api/me/story/pictures/${moved.id}`)).status).toBe(200);
+    expect([...t.blobs.files.keys()].filter((k) => k === media.s3_key || /^media\/[a-f0-9]+a\.jpg$/.test(k))).toEqual([]);
   });
 
   it('is closed to an account whose identity is not settled, and entries about other people are not made here', async () => {

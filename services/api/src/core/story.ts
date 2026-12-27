@@ -12,8 +12,16 @@
  * member and the administrators see it at once, the rest of the family once an administrator has
  * approved it. Everything a member adds while their contribution is waiting is ONE item of the
  * administrators' queue, approved in one action. With `publish-then-review` an entry is shown to
- * everyone at once and the queue item is for looking at afterwards. Either way each entry can
- * still be hidden or removed later.
+ * everyone at once and the queue item is for looking at afterwards (not for an account whose link an
+ * administrator has not confirmed: what it adds always waits). Either way each entry can still be
+ * hidden or removed later.
+ *
+ * Changing one afterwards. An entry that waits, or was declined, is sent again: the changed one takes
+ * its place under a new id, so an administrator who has the earlier one on screen cannot approve words
+ * they have not seen (`decide` names the ids it approves). An entry the family sees already is part of
+ * the page, and is changed and removed as everything on the page is: through the profile editor
+ * (core/profile-changes.ts `submit`) and, for the people in a picture, the tag rules (core/tags.ts),
+ * so that what applies at once and what waits is decided in one place.
  *
  * Privacy: no street addresses. Places are towns; a place that reads like a street address is
  * refused. An uploaded picture is never served as it came: the image function re-encodes it and
@@ -25,11 +33,15 @@ import { planLifeEvent } from '../db/life-writer';
 import type { Actor } from '../db/sync';
 import { Plan, bumpTreeVersion } from '../db/sync';
 import type { Db, Queryable, Row } from '../db/types';
+import { insertRows } from '../db/types';
 import type { BlobStore, Crop, ImageProcessor } from '../ports';
 import { ImageError } from '../ports';
 import { writeAudit } from './audit';
+import { personOrTypedName } from './author-name';
 import { iso } from './profile';
+import type { ProfileEditService } from './profile-changes';
 import type { TreeService } from './snapshot';
+import type { TagService } from './tags';
 import type { SessionUser } from './types';
 import { asText, isId, isPlainObject } from './validate';
 
@@ -69,6 +81,8 @@ export interface StoryEvent {
   review: 'pending' | 'approved';
   /** What became of the contribution it was sent with: `pending` (waiting), `approved`, `declined` (change it to send it again). */
   status: 'pending' | 'approved' | 'declined';
+  /** Present (true) while a change the member asked for to an entry the family sees waits to be agreed to: until then it stays as it is. */
+  waiting?: true;
   /** Present (true) only in the administrators' queue, on an entry an administrator has hidden. */
   hidden?: boolean;
 }
@@ -90,6 +104,8 @@ export interface StoryPicture {
   crop: Crop | null;
   review: 'pending' | 'approved';
   status: 'pending' | 'approved' | 'declined';
+  /** Present (true) while a change the member asked for to an entry the family sees waits to be agreed to: until then it stays as it is. */
+  waiting?: true;
   /** Present (true) only in the administrators' queue, on an entry an administrator has hidden. */
   hidden?: boolean;
 }
@@ -106,12 +122,15 @@ export interface Story {
 export interface StoryService {
   get(user: SessionUser): Promise<Story>;
   addEvent(user: SessionUser, body: unknown): Promise<StoryEvent>;
-  updateEvent(user: SessionUser, id: string, body: unknown): Promise<StoryEvent>;
-  removeEvent(user: SessionUser, id: string): Promise<void>;
+  /** `waiting`: the change waits for an administrator. An entry that was not approved yet comes back under a new id. */
+  updateEvent(user: SessionUser, id: string, body: unknown): Promise<{ event: StoryEvent; waiting: boolean }>;
+  /** `waiting`: it stays until an administrator agrees. */
+  removeEvent(user: SessionUser, id: string): Promise<{ waiting: boolean }>;
   /** Body: `{uploadId, takenDate?, place?, caption?, people?, profile?, crop?}`. The upload is re-encoded, then deleted. */
   addPicture(user: SessionUser, body: unknown): Promise<StoryPicture>;
-  updatePicture(user: SessionUser, id: string, body: unknown): Promise<StoryPicture>;
-  removePicture(user: SessionUser, id: string): Promise<void>;
+  /** `waiting`: the change, or a part of it, waits for an administrator. A picture that was not approved yet comes back under a new id. */
+  updatePicture(user: SessionUser, id: string, body: unknown): Promise<{ picture: StoryPicture; waiting: boolean }>;
+  removePicture(user: SessionUser, id: string): Promise<{ waiting: boolean }>;
   /** A link to a self-contributed picture: for its contributor and administrators always, for everyone once approved. */
   pictureUrl(user: SessionUser, id: string, avatar: boolean): Promise<string | null | 'forbidden'>;
   // administrators
@@ -157,10 +176,12 @@ export async function preparePicture(deps: { db: Db; images: ImageProcessor }, u
   }
 }
 
-export function createStoryService(deps: { db: Db; tree: TreeService; blobs: BlobStore; images?: ImageProcessor; mode: 'approve-first' | 'publish-then-review'; notify?: (notice: { type: string; accountId: string; personId?: string; refId?: string }) => Promise<void>; resolved?: (refId: string) => Promise<void>; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): StoryService {
+export function createStoryService(deps: { db: Db; tree: TreeService; blobs: BlobStore; images?: ImageProcessor; edits: Pick<ProfileEditService, 'submit'>; tags: Pick<TagService, 'view' | 'change'>; mode: 'approve-first' | 'publish-then-review'; notify?: (notice: { type: string; accountId: string; personId?: string; refId?: string }) => Promise<void>; resolved?: (refId: string) => Promise<void>; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): StoryService {
   const { db, tree, blobs, now, mode } = deps;
   const nowIso = () => new Date(now()).toISOString();
-  const review = mode === 'approve-first' ? 'pending' : 'approved';
+  const confirmed = (user: SessionUser): boolean => user.isAdmin || user.linkStatus === 'confirmed';
+  /** Whether what this member adds is shown at once. */
+  const reviewFor = (user: SessionUser): 'pending' | 'approved' => (mode === 'approve-first' || !confirmed(user) ? 'pending' : 'approved');
 
   const actorOf = (user: SessionUser): Actor => ({ accountId: user.sub, kind: 'account', label: user.sub });
   const me = (user: SessionUser): string => (user.personId && user.settled !== false ? user.personId : refuse(403, 'identity_required', 'Settle who you are in the tree first.'));
@@ -182,8 +203,10 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
 
   /** The member's contribution that is waiting, made when this is the first entry since the last decision. */
   async function contributionFor(q: Queryable, user: SessionUser, personId: string): Promise<{ id: string; fresh: boolean }> {
-    const open = await q.query<{ id: string }>("SELECT id FROM fh.contribution WHERE account_id = $1 AND status = 'pending' ORDER BY created_at LIMIT 1", [user.sub]);
-    if (open.length) return { id: open[0].id, fresh: false };
+    // (an account since linked to someone else starts one about that person)
+    const open = await q.query<{ id: string }>("SELECT id FROM fh.contribution WHERE account_id = $1 AND person_id = $2 AND status = 'pending' ORDER BY created_at LIMIT 1", [user.sub, personId]);
+    // written to, so that an administrator deciding it at this moment and this entry do not pass each other
+    if (open.length && (await q.execute("UPDATE fh.contribution SET updated_at = $2 WHERE id = $1 AND status = 'pending'", [open[0].id, nowIso()]))) return { id: open[0].id, fresh: false };
     const id = newId(now(), 'k');
     await q.execute("INSERT INTO fh.contribution (id, account_id, person_id, status, created_at, updated_at) VALUES ($1, $2, $3, 'pending', $4, $4)", [id, user.sub, personId, nowIso()]);
     return { id, fresh: true };
@@ -239,14 +262,123 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
     status: statusOf(r),
     ...(r.hidden_at ? { hidden: true } : {}),
   });
-  const ownEvent = async (q: Queryable, user: SessionUser, id: string): Promise<Row> => (await q.query<Row>("SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.event x WHERE id = $1 AND origin = 'self' AND contributed_by = $2", [id, user.sub]))[0] ?? refuse(404, 'not_found', 'No such entry of yours.');
-  const ownPicture = async (q: Queryable, user: SessionUser, id: string): Promise<Row> => (await q.query<Row>("SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.media x WHERE id = $1 AND origin = 'self' AND contributed_by = $2", [id, user.sub]))[0] ?? refuse(404, 'not_found', 'No such picture of yours.');
+  // about the member's own person as they are linked now: an account linked to someone else since has nothing to say on the first person's page
+  const ownEvent = async (q: Queryable, user: SessionUser, id: string): Promise<Row> => (await q.query<Row>("SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.event x WHERE id = $1 AND origin = 'self' AND contributed_by = $2 AND person_id = $3 AND hidden_at IS NULL", [id, user.sub, me(user)]))[0] ?? refuse(404, 'not_found', 'No such entry of yours.');
+  /** A picture sent from My story. One added on a page or with a story is under review with that, or part of that page: it is not changed from here. */
+  const ownPicture = async (q: Queryable, user: SessionUser, id: string): Promise<Row> => {
+    const row = (await q.query<Row>("SELECT x.*, c.status AS contribution_status, c.person_id AS contribution_person FROM fh.media x LEFT JOIN fh.contribution c ON c.id = x.contribution_id WHERE x.id = $1 AND x.origin = 'self' AND x.contributed_by = $2 AND x.hidden_at IS NULL", [id, user.sub]))[0];
+    if (row && row.contribution_id === null) {
+      return row.review === 'pending' ? refuse(409, 'waiting', 'This picture is waiting for an administrator with what it was sent with. Withdraw that under “My suggestions”, then send it again.') : refuse(409, 'change_on_page', 'This picture was not added from My story. Change it on the page it was added to.');
+    }
+    return row && row.contribution_person === me(user) ? row : refuse(404, 'not_found', 'No such picture of yours.');
+  };
   // a row kept only to say someone was taken off a picture (position -1) is not someone in it
   const peopleOf = (q: Queryable, ids: string[]) => (ids.length ? q.query<Row>(`SELECT media_id, person_id, is_profile_picture, position FROM fh.media_person WHERE (position >= 0 OR is_profile_picture) AND media_id IN (${ids.map((_x, i) => `$${i + 1}`).join(', ')})`, ids) : Promise.resolve([]));
-  /** What is already public changes the shared tree at once. */
-  const publicNow = async (q: Queryable, row: { review?: unknown }) => {
-    if (row.review !== 'pending') await bumpTreeVersion(q, nowIso());
-  };
+
+  /** The entries a waiting change of the member's (to the page, or to who is in a picture) is about. */
+  async function waitingChanges(user: SessionUser): Promise<Set<string>> {
+    const rows = await db.query<{ proposed: unknown }>("SELECT proposed FROM fh.suggestion WHERE author_id = $1 AND status = 'pending' AND kind IN ('profile', 'tag') AND hidden_at IS NULL LIMIT 500", [user.sub]);
+    const about = rows.flatMap(({ proposed: p }) => {
+      const op = isPlainObject(p) ? (isPlainObject(p.change) && isPlainObject(p.change.op) ? p.change.op : isPlainObject(p.tag) ? p.tag : {}) : {};
+      return [op.id, op.mediaId];
+    });
+    return new Set(about.filter((x): x is string => typeof x === 'string'));
+  }
+  const waits = async (user: SessionUser, id: string) => ((await waitingChanges(user)).has(id) ? { waiting: true as const } : {});
+  const eventNow = async (user: SessionUser, id: string): Promise<StoryEvent> => ({ ...eventView(await ownEvent(db, user, id)), ...(await waits(user, id)) });
+  const pictureNow = async (user: SessionUser, id: string): Promise<StoryPicture> => ({ ...pictureView(await ownPicture(db, user, id), await peopleOf(db, [id])), ...(await waits(user, id)) });
+
+  /** One change to what the family sees, by the page's own rules. True: it waits. A refusal of the editor's is one of this service's. */
+  async function onPage(run: () => Promise<{ applied: boolean }>): Promise<boolean> {
+    try {
+      return !(await run()).applied;
+    } catch (e) {
+      const x = e as { status?: unknown; code?: unknown; message?: string };
+      if (!(e instanceof StoryError) && typeof x?.status === 'number' && typeof x.code === 'string') return refuse(x.status, x.code, x.message ?? '');
+      throw e;
+    }
+  }
+  const DECIDED_MEANWHILE = 'An administrator has just decided this. Look at it again before you change it.';
+  /** The editor asks why something is removed. */
+  const NOT_WANTED = 'Its sender asked for this from My story.';
+  const said = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+  /** An approved entry changed: the whole line of the page, as the page's editor sends it. */
+  async function changeEvent(user: SessionUser, old: Row, fields: Row): Promise<boolean> {
+    const next: Row = { ...old, ...fields };
+    if (!['kind', 'date_text', 'year', 'end_year', 'place_text', 'text'].some((k) => (next[k] ?? null) !== (old[k] ?? null))) return false;
+    const home = old.kind === 'residence';
+    if (home !== (next.kind === 'residence')) return refuse(400, 'invalid_input', 'A home stays a home, and an event an event. Delete this one and add the other.');
+    if (home && !next.place_text) return refuse(400, 'invalid_input', 'Say where: the town or village.');
+    if (!home && !next.text && !next.place_text) return refuse(400, 'invalid_input', 'Say what happened, in a sentence.');
+    const text = said(next.text);
+    const date = said(next.date_text) || (!home && next.year !== null ? String(next.year) : '');
+    const item = home
+      ? { type: 'home', place: next.place_text, fromYear: next.year, toYear: next.end_year, date, text }
+      : { type: 'event', kind: next.kind, title: text.slice(0, 200), ...(text.length > 200 ? { text } : {}), date, toYear: next.end_year, place: next.place_text };
+    const was = { kind: old.kind, date: said(old.date_text), fromYear: old.year, toYear: old.end_year, place: said(old.place_text), text: said(old.text) };
+    // what a member says here of their own life, they know themselves
+    return onPage(() => deps.edits.submit(user, me(user), { op: { op: 'life-edit', id: old.id, item, was }, ...(home || date ? { sources: [{ kind: 'self' }] } : {}) }));
+  }
+
+  /** The portrait cut again, into a file of its own: what is shown now stays as it is until the change is stored. */
+  async function recut(old: Row, crop: unknown): Promise<{ avatar_s3_key: string; avatar_crop: Crop }> {
+    if (!deps.images) return refuse(503, 'unavailable', 'Pictures cannot be changed at the moment.');
+    const avatarKey = `media/${randomBytes(12).toString('hex')}a.jpg`;
+    // from the processed picture; the upload is long gone
+    const cut = await deps.images.process({ sourceKey: String(old.s3_key), imageKey: String(old.s3_key), avatarKey, crop: isPlainObject(crop) ? (crop as unknown as Crop) : undefined, recrop: true });
+    return { avatar_s3_key: avatarKey, avatar_crop: cut.crop };
+  }
+
+  /** An approved picture changed: its words by the page's editor, who is in it by the tag rules, and the portrait by the page's choice of one. */
+  async function changePicture(user: SessionUser, old: Row, body: Record<string, unknown>, row: Row, people: string[] | undefined): Promise<boolean> {
+    const id = String(old.id);
+    const personId = me(user);
+    const inIt = await peopleOf(db, [id]);
+    const portrait = inIt.some((p) => p.person_id === personId && p.is_profile_picture === true);
+    if (body.profile === false && portrait) return refuse(400, 'invalid_input', 'Choose another picture as your profile picture, and this one stops being it.');
+    if (body.crop !== undefined) {
+      // the square is the member's own choice, as the portrait is; there is no change of it that could wait
+      if (!confirmed(user)) return refuse(403, 'link_unconfirmed', 'Your place in the tree has not been confirmed by an administrator yet, so the square of a picture the family sees stays as it is for now.');
+      if (inIt.some((p) => p.person_id !== personId && p.is_profile_picture === true)) return refuse(409, 'in_use', 'This picture is someone else’s portrait too, so its square stays as it is.');
+      const cut = await recut(old, body.crop);
+      await db.tx(async (q) => {
+        const plan = new Plan();
+        plan.statement('UPDATE fh.media SET avatar_s3_key = $2, avatar_crop = $3, updated_at = $4, updated_by = $5 WHERE id = $1', [id, cut.avatar_s3_key, cut.avatar_crop, nowIso(), user.sub], 1);
+        plan.log({ table: 'media', rowId: id, action: 'update', before: { square: old.avatar_crop ?? null }, after: { square: cut.avatar_crop } });
+        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: true });
+      });
+      if (old.avatar_s3_key) await blobs.remove(String(old.avatar_s3_key));
+    }
+    let waiting = false;
+    const was = { caption: said(old.caption) || null, date: said(old.taken_date) || said(old.year) || null, place: said(old.place_text) || null };
+    const sent: Record<string, unknown> = { caption: row.caption, date: row.taken_date, place: row.place_text };
+    const picture = Object.fromEntries((['caption', 'date', 'place'] as const).filter((k) => sent[k] !== undefined && sent[k] !== was[k]).map((k) => [k, sent[k]]));
+    if (Object.keys(picture).length) waiting = await onPage(() => deps.edits.submit(user, personId, { op: { op: 'picture-edit', mediaId: id, picture, was } }));
+    if (people) {
+      const { index } = await tree.get();
+      const have = inIt.filter((p) => Number(p.position) >= 0).map((p) => String(p.person_id));
+      const asked = ((await deps.tags.view(user, id))?.pending ?? []).filter((p) => p.mine).map((p) => p.person?.id);
+      const requests = [...people.filter((p) => !have.includes(p)).map((p) => ({ op: 'add' as const, personId: p })), ...have.filter((p) => !people.includes(p) && index.pos.has(p)).map((p) => ({ op: 'remove' as const, personId: p }))];
+      // one request about a person at a time: what is asked already goes on waiting
+      for (const r of requests) if (asked.includes(r.personId) || (await onPage(() => deps.tags.change(user, { ...r, mediaId: id })))) waiting = true;
+    }
+    if (body.profile === true && !portrait && (await onPage(() => deps.edits.submit(user, personId, { op: { op: 'portrait', mediaId: id } })))) waiting = true;
+    return waiting;
+  }
+
+  /** The rows of a picture: the picture itself, and who is in it in their order. */
+  async function writePicture(q: Queryable, row: Row, people: readonly string[], personId: string, profile: boolean): Promise<void> {
+    await insertRows(q, 'fh.media', Object.keys(row), [row]);
+    for (let i = 0; i < people.length; i++) {
+      await q.execute('INSERT INTO fh.media_person (media_id, person_id, is_profile_picture, position, person_position, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6)', [row.id, people[i], profile && people[i] === personId, i, 100000 + (now() % 100000), nowIso()]);
+    }
+  }
+  /** One profile picture among the member's own: the newest choice. The one the family sees stays it until a new one is approved (`decide`). */
+  const clearPortrait = (q: Queryable, user: SessionUser, personId: string, shown: boolean) => q.execute(`UPDATE fh.media_person SET is_profile_picture = false WHERE person_id = $1 AND media_id IN (SELECT id FROM fh.media WHERE origin = 'self' AND contributed_by = $2${shown ? '' : " AND review = 'pending'"})`, [personId, user.sub]);
+  const logPicture = (plan: Plan, row: Row, people: readonly string[]) => plan.log({ table: 'media', rowId: String(row.id), action: 'create', before: null, after: { id: row.id, caption: row.caption ?? null, date: row.taken_date ?? null, place: row.place_text ?? null, people } });
+  // it was never part of the record and goes for good: the log says that it was, not what it said
+  const logGone = (plan: Plan, id: string) => plan.log({ table: 'media', rowId: id, action: 'delete', before: null, after: null });
 
   async function peopleIn(personId: string, v: unknown): Promise<string[]> {
     const ids = [personId];
@@ -286,11 +418,17 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
   return {
     async get(user) {
       const personId = me(user);
+      const waiting = await waitingChanges(user);
+      const mark = (id: string) => (waiting.has(id) ? { waiting: true as const } : {});
       const events = await db.query<Row>("SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.event x WHERE person_id = $1 AND origin = 'self' AND contributed_by = $2 AND hidden_at IS NULL ORDER BY year NULLS LAST, position", [personId, user.sub]);
-      const pictures = await db.query<Row>("SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.media x WHERE origin = 'self' AND contributed_by = $1 AND hidden_at IS NULL ORDER BY taken_year NULLS LAST, created_at", [user.sub]);
-      const people = await peopleOf(db, pictures.map((p) => String(p.id)));
-      const c = (await db.query<Row>('SELECT id, status, note FROM fh.contribution WHERE account_id = $1 ORDER BY created_at DESC LIMIT 1', [user.sub]))[0];
-      return { personId, events: events.map(eventView), pictures: pictures.map((p) => pictureView(p, people)), contribution: c ? { id: String(c.id), status: String(c.status), note: typeof c.note === 'string' ? c.note : '' } : null, mode };
+      const pictures = await db.query<Row>("SELECT x.*, c.status AS contribution_status FROM fh.media x JOIN fh.contribution c ON c.id = x.contribution_id WHERE x.origin = 'self' AND x.contributed_by = $1 AND x.hidden_at IS NULL AND c.person_id = $2 ORDER BY x.taken_year NULLS LAST, x.created_at", [user.sub, personId]);
+      const { index } = await tree.get();
+      const people = (await peopleOf(db, pictures.map((p) => String(p.id)))).filter((p) => index.pos.has(String(p.person_id)));
+      const c = (await db.query<Row>('SELECT id, status, note FROM fh.contribution WHERE account_id = $1 AND person_id = $2 ORDER BY created_at DESC LIMIT 1', [user.sub, personId]))[0];
+      const mine = pictures.map((p) => ({ ...pictureView(p, people), ...mark(String(p.id)) }));
+      // a new choice of portrait that waits stands before the one the family sees until then
+      const chosen = mine.filter((p) => p.profile).sort((a, b) => Number(b.review === 'pending') - Number(a.review === 'pending'))[0];
+      return { personId, events: events.map((e) => ({ ...eventView(e), ...mark(String(e.id)) })), pictures: mine.map((p) => (p.profile && p !== chosen ? { ...p, profile: false } : p)), contribution: c ? { id: String(c.id), status: String(c.status), note: typeof c.note === 'string' ? c.note : '' } : null, mode };
     },
 
     async addEvent(user, body) {
@@ -301,6 +439,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       if (fields.kind === 'residence' && !place.text) return refuse(400, 'invalid_input', 'Say where: the town or village.');
       if (fields.kind !== 'residence' && !fields.text && !place.text) return refuse(400, 'invalid_input', 'Say what happened, in a sentence.');
       const id = newId(now(), 'self-');
+      const review = reviewFor(user);
       let made: { id: string; fresh: boolean } | undefined;
       await db.tx(async (q) => {
         if (Number((await q.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.event WHERE contributed_by = $1 AND origin = 'self'", [user.sub]))[0].n) >= MAX_STORY_EVENTS) return refuse(429, 'too_many', 'That is a great many entries. Remove some first.');
@@ -319,40 +458,46 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
     async updateEvent(user, id, body) {
       const personId = me(user);
       if (!isPlainObject(body)) return refuse(400, 'invalid_input', 'Send the changes as JSON.');
-      let again: { id: string; fresh: boolean } | undefined;
       const fields = eventFields(body, true);
       const place = body.place !== undefined ? placeOf(body.place) : undefined;
+      if (place) Object.assign(fields, { place_id: place.id, place_text: place.text });
+      const old = await ownEvent(db, user, id);
+      if (old.review !== 'pending') {
+        const waiting = await changeEvent(user, old, fields);
+        return { event: await eventNow(user, id), waiting };
+      }
+      // the family does not see it yet: the changed entry is sent in its place, with whatever else is waiting
+      const again = newId(now(), 'self-');
+      const review = reviewFor(user);
+      let made: { id: string; fresh: boolean } | undefined;
       await db.tx(async (q) => {
-        const old = await ownEvent(q, user, id);
-        if (place) {
-          fields.place_id = place.id;
-          fields.place_text = place.text;
-        }
-        // changing an entry that was declined sends it again, with whatever else is waiting
-        if (old.contribution_status === 'declined') {
-          again = await contributionFor(q, user, personId);
-          fields.contribution_id = again.id;
-          fields.review = review;
-        }
-        if (!Object.keys(fields).length) return;
+        const row = await ownEvent(q, user, id);
+        if (row.review !== 'pending') return refuse(409, 'already_decided', DECIDED_MEANWHILE);
+        made = await contributionFor(q, user, personId);
         const plan = new Plan();
-        await planLifeEvent(q, plan, { op: 'update', id, fields, place: place ?? null });
-        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: old.review !== 'pending' });
+        await planLifeEvent(q, plan, { op: 'delete', id });
+        await planLifeEvent(q, plan, { op: 'insert', place: place ?? null, row: { ...row, ...fields, id: again, contribution_id: made.id, review } });
+        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: review !== 'pending' });
       });
-      if (again) await told(user, personId, again);
+      if (made) await told(user, personId, made);
       tree.invalidate();
-      return eventView(await ownEvent(db, user, id));
+      return { event: await eventNow(user, again), waiting: false };
     },
 
     async removeEvent(user, id) {
-      me(user);
+      const personId = me(user);
+      if ((await ownEvent(db, user, id)).review !== 'pending') {
+        const waiting = await onPage(() => deps.edits.submit(user, personId, { op: { op: 'life-remove', id, reason: NOT_WANTED } }));
+        return { waiting };
+      }
       await db.tx(async (q) => {
-        const old = await ownEvent(q, user, id);
+        if ((await ownEvent(q, user, id)).review !== 'pending') return refuse(409, 'already_decided', DECIDED_MEANWHILE);
         const plan = new Plan();
         await planLifeEvent(q, plan, { op: 'delete', id });
-        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: old.review !== 'pending' });
+        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: false });
       });
       tree.invalidate();
+      return { waiting: false };
     },
 
     async addPicture(user, body) {
@@ -367,27 +512,28 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const { imageKey, avatarKey, ...result } = await preparePicture({ db, images: deps.images }, upload, isPlainObject(body.crop) ? (body.crop as unknown as Crop) : undefined, refuse);
       const id = newId(now(), 'self-');
       const profile = body.profile === true;
+      const review = reviewFor(user);
+      // shown at once, it shows the member: anyone else in it is asked for, as every tag is
+      const named = review === 'approved' ? [personId] : people;
       let made: { id: string; fresh: boolean } | undefined;
       await db.tx(async (q) => {
         made = await contributionFor(q, user, personId);
         if (place) await ensurePlace(q, place);
-        await q.execute(
-          `INSERT INTO fh.media (id, s3_key, avatar_s3_key, kind, caption, year, taken_date, taken_year, width, height, place_id, place_text, position, origin, contributed_by, contribution_id, review, avatar_crop, created_at, updated_at, updated_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'self', $14, $15, $16, $17, $18, $18, $14)`,
-          [id, imageKey, avatarKey, profile ? 'portrait' : 'photo', row.caption ?? null, row.year ?? null, row.taken_date ?? null, row.taken_year ?? null, result.width, result.height, row.place_id ?? null, row.place_text ?? null, 100000 + (now() % 100000), user.sub, made.id, review, result.crop, nowIso()],
-        );
-        // one profile picture among the member's own: the newest choice
-        if (profile) await q.execute("UPDATE fh.media_person SET is_profile_picture = false WHERE person_id = $1 AND media_id IN (SELECT id FROM fh.media WHERE origin = 'self' AND contributed_by = $2)", [personId, user.sub]);
-        for (let i = 0; i < people.length; i++) {
-          await q.execute('INSERT INTO fh.media_person (media_id, person_id, is_profile_picture, position, person_position, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6)', [id, people[i], profile && people[i] === personId, i, 100000 + (now() % 100000), nowIso()]);
-        }
+        if (profile) await clearPortrait(q, user, personId, review === 'approved');
+        const { crop, ...size } = result;
+        const at = nowIso();
+        const stored: Row = { id, s3_key: imageKey, avatar_s3_key: avatarKey, kind: profile ? 'portrait' : 'photo', ...row, ...size, position: 100000 + (now() % 100000), origin: 'self', contributed_by: user.sub, contribution_id: made.id, review, avatar_crop: crop, created_at: at, updated_at: at, updated_by: user.sub };
+        await writePicture(q, stored, named, personId, profile);
+        const plan = new Plan();
+        logPicture(plan, stored, named);
+        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: review !== 'pending' });
         await q.execute('DELETE FROM fh.attachment WHERE id = $1', [upload.id]);
-        await publicNow(q, { review });
       });
       if (made) await told(user, personId, made);
       if (review === 'approved') tree.invalidate();
+      for (const p of people) if (!named.includes(p)) await onPage(() => deps.tags.change(user, { op: 'add', mediaId: id, personId: p }));
       deps.log?.('story_picture_added', { review, profile, width: result.width, height: result.height });
-      return pictureView(await ownPicture(db, user, id), await peopleOf(db, [id]));
+      return pictureNow(user, id);
     },
 
     async updatePicture(user, id, body) {
@@ -396,53 +542,80 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const { row, place } = pictureFields(body);
       const people = body.people !== undefined ? await peopleIn(personId, body.people) : undefined;
       const old = await ownPicture(db, user, id);
-      if (body.crop !== undefined) {
-        if (!deps.images) return refuse(503, 'unavailable', 'Pictures cannot be changed at the moment.');
-        // the portrait is cut again from the processed picture; the upload is long gone
-        const cut = await deps.images.process({ sourceKey: String(old.s3_key), imageKey: String(old.s3_key), avatarKey: String(old.avatar_s3_key), crop: isPlainObject(body.crop) ? (body.crop as unknown as Crop) : undefined, recrop: true });
-        row.avatar_crop = cut.crop;
+      if (old.review !== 'pending') {
+        const waiting = await changePicture(user, old, body, row, people);
+        tree.invalidate();
+        return { picture: await pictureNow(user, id), waiting };
       }
-      let again: { id: string; fresh: boolean } | undefined;
-      await db.tx(async (q) => {
-        if (place) await ensurePlace(q, place);
-        if (old.contribution_status === 'declined') {
-          again = await contributionFor(q, user, personId);
-          row.contribution_id = again.id;
-          row.review = review;
-        }
-        if (body.profile !== undefined) row.kind = body.profile === true ? 'portrait' : 'photo';
-        const cols = Object.keys(row);
-        if (cols.length) await q.execute(`UPDATE fh.media SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, updated_at = $${cols.length + 2} WHERE id = $1`, [id, ...cols.map((c) => row[c]), nowIso()]);
-        if (people) {
-          const was = await q.query<Row>('SELECT person_id, is_profile_picture FROM fh.media_person WHERE media_id = $1', [id]);
+      // the family does not see it yet: the changed picture is sent in its place, with whatever else is waiting
+      const cut = body.crop !== undefined ? await recut(old, body.crop) : null;
+      const again = newId(now(), 'self-');
+      const review = reviewFor(user);
+      let made: { id: string; fresh: boolean } | undefined;
+      try {
+        await db.tx(async (q) => {
+          const { contribution_status: _status, contribution_person: _person, ...stored } = await ownPicture(q, user, id);
+          if (stored.review !== 'pending') return refuse(409, 'already_decided', DECIDED_MEANWHILE);
+          made = await contributionFor(q, user, personId);
+          if (place) await ensurePlace(q, place);
+          const inIt = (await peopleOf(q, [id])).sort((a, b) => Number(a.position) - Number(b.position));
+          const profile = body.profile !== undefined ? body.profile === true : inIt.some((p) => p.person_id === personId && p.is_profile_picture === true);
           await q.execute('DELETE FROM fh.media_person WHERE media_id = $1', [id]);
-          for (let i = 0; i < people.length; i++) {
-            await q.execute('INSERT INTO fh.media_person (media_id, person_id, is_profile_picture, position, person_position, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6)', [id, people[i], was.some((w) => w.person_id === people[i] && w.is_profile_picture === true), i, 100000 + (now() % 100000), nowIso()]);
-          }
-        }
-        if (body.profile !== undefined) {
-          if (body.profile === true) await q.execute("UPDATE fh.media_person SET is_profile_picture = false WHERE person_id = $1 AND media_id IN (SELECT id FROM fh.media WHERE origin = 'self' AND contributed_by = $2)", [personId, user.sub]);
-          await q.execute('UPDATE fh.media_person SET is_profile_picture = $3 WHERE media_id = $1 AND person_id = $2', [id, personId, body.profile === true]);
-        }
-        await publicNow(q, old);
-      });
+          await q.execute('DELETE FROM fh.media_journey WHERE media_id = $1', [id]);
+          await q.execute('DELETE FROM fh.media WHERE id = $1', [id]);
+          if (body.profile === true) await clearPortrait(q, user, personId, review === 'approved');
+          const next: Row = { ...stored, ...row, ...cut, id: again, contribution_id: made.id, review, updated_at: nowIso(), updated_by: user.sub, ...(body.profile !== undefined ? { kind: profile ? 'portrait' : 'photo' } : {}) };
+          const shown = people ?? inIt.map((p) => String(p.person_id));
+          await writePicture(q, next, shown, personId, profile);
+          const plan = new Plan();
+          logGone(plan, id);
+          logPicture(plan, next, shown);
+          await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: review !== 'pending' });
+        });
+      } catch (e) {
+        if (cut) await blobs.remove(cut.avatar_s3_key);
+        throw e;
+      }
+      if (cut && old.avatar_s3_key) await blobs.remove(String(old.avatar_s3_key));
+      if (made) await told(user, personId, made);
       tree.invalidate();
-      return pictureView(await ownPicture(db, user, id), await peopleOf(db, [id]));
+      return { picture: await pictureNow(user, again), waiting: false };
     },
 
     async removePicture(user, id) {
-      me(user);
+      const personId = me(user);
       const old = await ownPicture(db, user, id);
-      // the files first, every stored version: if the store refuses, the row still says where they are
-      await blobs.remove(String(old.s3_key));
-      if (old.avatar_s3_key) await blobs.remove(String(old.avatar_s3_key));
+      if (old.review !== 'pending') {
+        const waiting = await onPage(() => deps.edits.submit(user, personId, { op: { op: 'picture-remove', mediaId: id, reason: NOT_WANTED } }));
+        return { waiting };
+      }
+      let gone: { picture: Row; people: Row[] } | undefined;
       await db.tx(async (q) => {
+        const { contribution_status: _status, contribution_person: _person, ...picture } = await ownPicture(q, user, id);
+        if (picture.review !== 'pending') return refuse(409, 'already_decided', DECIDED_MEANWHILE);
+        gone = { picture, people: await q.query<Row>('SELECT * FROM fh.media_person WHERE media_id = $1', [id]) };
         await q.execute('DELETE FROM fh.media_person WHERE media_id = $1', [id]);
         await q.execute('DELETE FROM fh.media_journey WHERE media_id = $1', [id]);
         await q.execute('DELETE FROM fh.media WHERE id = $1', [id]);
-        await publicNow(q, old);
+        const plan = new Plan();
+        logGone(plan, id);
+        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: false });
       });
+      try {
+        // every stored version
+        await blobs.remove(String(old.s3_key));
+        if (old.avatar_s3_key) await blobs.remove(String(old.avatar_s3_key));
+      } catch (e) {
+        // the store refuses: the rows go back, for they say where the files are
+        const back = gone as unknown as { picture: Row; people: Row[] };
+        await db.tx(async (q) => {
+          await insertRows(q, 'fh.media', Object.keys(back.picture), [back.picture]);
+          if (back.people.length) await insertRows(q, 'fh.media_person', Object.keys(back.people[0]), back.people);
+        });
+        throw e;
+      }
       tree.invalidate();
+      return { waiting: false };
     },
 
     async pictureUrl(user, id, avatar) {
@@ -459,7 +632,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
     async queue(status) {
       const wanted = status === 'approved' || status === 'declined' ? status : 'pending';
       const snap = await tree.get();
-      const rows = await db.query<Row>('SELECT c.*, a.email, a.given_name, a.family_name FROM fh.contribution c JOIN fh.account a ON a.id = c.account_id WHERE c.status = $1 ORDER BY c.created_at LIMIT 200', [wanted]);
+      const rows = await db.query<Row>('SELECT c.*, a.email, a.given_name, a.family_name, a.person_id AS linked_to FROM fh.contribution c JOIN fh.account a ON a.id = c.account_id WHERE c.status = $1 ORDER BY c.created_at LIMIT 200', [wanted]);
       const out: Record<string, unknown>[] = [];
       for (const c of rows) {
         const events = await db.query<Row>('SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.event x WHERE contribution_id = $1 ORDER BY year NULLS LAST, position', [c.id]);
@@ -472,7 +645,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
           note: c.note ?? '',
           created: iso(c.created_at as Date),
           decidedAt: iso(c.decided_at as Date | null),
-          by: { sub: c.account_id, name: `${c.given_name ?? ''} ${c.family_name ?? ''}`.trim(), email: c.email },
+          by: { sub: c.account_id, name: personOrTypedName(snap, c.linked_to, `${c.given_name ?? ''} ${c.family_name ?? ''}`), email: c.email },
           personId: c.person_id,
           personName: i === undefined ? null : snap.index.people[i].name,
           events: events.map(eventView),
@@ -500,11 +673,14 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         const c = (await q.query<Row>('SELECT id, account_id, person_id, status FROM fh.contribution WHERE id = $1', [id]))[0];
         if (!c) return refuse(404, 'not_found', 'No such contribution.');
         if (c.status !== 'pending') return refuse(409, 'already_decided', 'That has already been decided.');
+        // what is published is what was on the administrator's screen, never what was added or changed since
+        if (status === 'approved' && !partial) return refuse(400, 'entries_required', 'Name the entries and pictures you have looked at ({events: [ids], pictures: [ids]}): those are approved, and anything added since goes on waiting.');
         // approved: part of the record for everyone. declined: back to being seen by its author and
         // the administrators only (each entry can still be changed and sent again, or removed).
         const to = status === 'approved' ? 'approved' : 'pending';
         let target = id;
         let remaining = 0;
+        let only: string[] = [];
         if (partial) {
           const mine = async (table: string, wanted: string[] | null): Promise<string[]> => {
             const have = (await q.query<{ id: string }>(`SELECT id FROM fh.${table} WHERE contribution_id = $1`, [id])).map((r) => r.id);
@@ -516,6 +692,9 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
           const events = await mine('event', someEvents);
           const pictures = await mine('media', somePictures);
           if (!events.length && !pictures.length) return refuse(400, 'invalid_input', 'Name at least one entry, or leave events and pictures out to decide the whole contribution.');
+          // a portrait approved becomes the one: the member's earlier choice stops being it
+          if (status === 'approved') for (const m of pictures) await q.execute("UPDATE fh.media_person SET is_profile_picture = false WHERE person_id = $1 AND media_id <> $2 AND media_id IN (SELECT id FROM fh.media WHERE origin = 'self' AND contributed_by = $3 AND review = 'approved') AND EXISTS (SELECT 1 FROM fh.media_person p WHERE p.media_id = $2 AND p.person_id = $1 AND p.is_profile_picture)", [c.person_id, m, c.account_id]);
+          only = [...events, ...pictures];
           if (remaining > 0) {
             // the entries decided now leave the waiting contribution for one of their own, which carries the decision
             target = newId(now(), 'k');
@@ -529,8 +708,9 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         }
         // one administrator decides: only a contribution that is still waiting
         if (!(await q.execute("UPDATE fh.contribution SET status = $2, note = $3, decided_at = $4, decided_by = $5, updated_at = $4 WHERE id = $1 AND status = 'pending'", [id, status, note, at, admin.sub]))) return refuse(409, 'already_decided', 'That has already been decided.');
-        const events = await q.execute('UPDATE fh.event SET review = $2, updated_at = $3 WHERE contribution_id = $1', [id, to, at]);
-        const pictures = await q.execute('UPDATE fh.media SET review = $2, updated_at = $3 WHERE contribution_id = $1', [id, to, at]);
+        const among = only.length ? ` AND id IN (${only.map((_x, i) => `$${i + 4}`).join(', ')})` : '';
+        const events = await q.execute(`UPDATE fh.event SET review = $2, updated_at = $3 WHERE contribution_id = $1${among}`, [id, to, at, ...only]);
+        const pictures = await q.execute(`UPDATE fh.media SET review = $2, updated_at = $3 WHERE contribution_id = $1${among}`, [id, to, at, ...only]);
         await bumpTreeVersion(q, at);
         await writeAudit(q, now(), admin, { action: status === 'approved' ? 'contribution-approved' : 'contribution-declined', kind: 'contribution', target: id, reason: '', detail: { events, pictures } });
         return { events, pictures, remaining: 0, decided: id };

@@ -18,6 +18,7 @@ import { isRemoval } from './removals';
 import type { PersonBrief, Snapshot, TreeService } from './snapshot';
 import { briefById } from './snapshot';
 import type { SuggestionService, SuggestionSource } from './suggestions';
+import { replacedBy } from './suggestions';
 import type { SessionUser } from './types';
 import { isId, isPlainObject } from './validate';
 
@@ -51,7 +52,8 @@ export interface OtherItem {
   kind: string;
   summary: string;
   details: string;
-  before: null;
+  /** A record or a journey that names one already there: that one as it is (once decided, as it was then). Null for anything else. */
+  before: Record<string, unknown> | null;
   /** `proposed` as `GET /api/admin/suggestions` shows it: `{fact}`, `{journey, places}`, `{story}`, `{tag}`, or the fields named. */
   after: Record<string, unknown> | null;
   sources: SuggestionSource[];
@@ -181,12 +183,15 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
     const rows = inSentOrder(await followStoryMoves(db, [...given]));
     const described = new Map((await describeProfileChanges(db, snap, rows, user.sub, { admin, candidates: admin })).map((i) => [i.id, i]));
     const persons = await personsOf(rows.map((r) => r.author_id));
+    // a record or a journey that names one already there: that one as it is, which keeping it would write over
+    const replaced = new Map<string, Record<string, unknown> | null>();
+    for (const r of rows) if (r.kind === 'fact' || r.kind === 'journey') replaced.set(String(r.id), await replacedBy(db, { kind: String(r.kind), status: String(r.status), proposed: r.proposed }));
     const items = rows.map((r, sent): { at: number; sent: number; item: ReviewItem } => {
       const change = described.get(String(r.id));
       if (change) return { at: placeOnPage(r, change.key), sent, item: { ...change, kind: 'profile' } };
       const author = authorOf(snap, persons, r.author_id, r.author_name);
       const item: OtherItem = {
-        id: String(r.id), kind: String(r.kind), summary: String(r.summary), details: typeof r.details === 'string' ? r.details : '', before: null, after: isPlainObject(r.proposed) ? r.proposed : null,
+        id: String(r.id), kind: String(r.kind), summary: String(r.summary), details: typeof r.details === 'string' ? r.details : '', before: replaced.get(String(r.id)) ?? null, after: isPlainObject(r.proposed) ? r.proposed : null,
         sources: Array.isArray(r.sources) ? (r.sources as SuggestionSource[]) : [], created: iso(r.created_at as Date) ?? '', by: { ...author, mine: r.author_id === user.sub }, state: stateOf(r),
         removal: isRemoval({ kind: String(r.kind), proposed: r.proposed }), setId: typeof r.batch_id === 'string' ? r.batch_id : null, via: viaOf(r.via),
         ...(typeof r.decided_via === 'string' ? { decidedVia: viaOf(r.decided_via) } : {}), ...(typeof r.note === 'string' && r.note ? { note: r.note } : {}),

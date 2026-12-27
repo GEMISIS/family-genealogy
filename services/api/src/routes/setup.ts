@@ -28,6 +28,8 @@ async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
   }
 }
 const ok = { ok: true };
+/** 202 when what was asked waits for an administrator, as the profile routes answer. */
+const sent = (r: { waiting: boolean }): HttpRes => json(r.waiting ? 202 : 200, r);
 
 export const setupRoutes: Route[] = [
   // --- the setup ------------------------------------------------------------------------------------
@@ -60,19 +62,19 @@ export const setupRoutes: Route[] = [
   // --- the member's own story (in the setup and later from the account page) ---------------------------
   signedIn('GET', '/api/me/story', ({ user, deps }) => answering(async () => json(200, await deps.story.get(user)))),
   signedIn('POST', '/api/me/story/events', ({ req, user, deps }) => answering(async () => json(200, { event: await deps.story.addEvent(user, readJsonBody(req)) }))),
-  signedIn('PATCH', '/api/me/story/events/:id', ({ req, params, user, deps }) => answering(async () => json(200, { event: await deps.story.updateEvent(user, params.id, readJsonBody(req)) }))),
+  signedIn('PATCH', '/api/me/story/events/:id', ({ req, params, user, deps }) => answering(async () => sent(await deps.story.updateEvent(user, params.id, readJsonBody(req))))),
   signedIn('DELETE', '/api/me/story/events/:id', ({ params, user, deps }) =>
     answering(async () => {
-      await deps.story.removeEvent(user, params.id);
-      return json(200, ok);
+      const { waiting } = await deps.story.removeEvent(user, params.id);
+      return sent({ ...ok, waiting });
     }),
   ),
   signedIn('POST', '/api/me/story/pictures', ({ req, user, deps }) => answering(async () => json(200, { picture: await deps.story.addPicture(user, readJsonBody(req)) }))),
-  signedIn('PATCH', '/api/me/story/pictures/:id', ({ req, params, user, deps }) => answering(async () => json(200, { picture: await deps.story.updatePicture(user, params.id, readJsonBody(req)) }))),
+  signedIn('PATCH', '/api/me/story/pictures/:id', ({ req, params, user, deps }) => answering(async () => sent(await deps.story.updatePicture(user, params.id, readJsonBody(req))))),
   signedIn('DELETE', '/api/me/story/pictures/:id', ({ params, user, deps }) =>
     answering(async () => {
-      await deps.story.removePicture(user, params.id);
-      return json(200, ok);
+      const { waiting } = await deps.story.removePicture(user, params.id);
+      return sent({ ...ok, waiting });
     }),
   ),
   // a picture a member added: to its contributor and administrators always, to everyone once approved

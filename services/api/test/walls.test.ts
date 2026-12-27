@@ -142,11 +142,11 @@ describe('POST /api/walls/{personId}/recheck', () => {
     const sid = (await cora.post('/api/walls/abe/recheck', recheck({ attachments: [file] }))).body.suggestion.id as string;
     expect((await cora.get('/api/walls/abe')).body.reports.map((x: { id: string; mine: boolean }) => [x.id, x.mine])).toEqual([[sid, true]]);
     expect((await dan.get('/api/walls/abe')).body.reports).toEqual([]);
-    expect((await admin.get('/api/walls/abe')).body.reports[0]).toMatchObject({ by: 'Cora Alder', attachments: [{ id: file, name: 'index page.png' }] });
+    expect((await admin.get('/api/walls/abe')).body.reports[0]).toMatchObject({ by: 'Bea Alder', attachments: [{ id: file, name: 'index page.png' }] });
     await admin.post(`/api/admin/suggestions/${sid}/decision`, { decision: 'approve' });
     const seen = (await dan.get('/api/walls/abe')).body.reports;
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({ status: 'approved', by: 'Cora Alder', mine: false, recheck: { outcome: 'nothing' } });
+    expect(seen[0]).toMatchObject({ status: 'approved', by: 'Bea Alder', mine: false, recheck: { outcome: 'nothing' } });
     expect(JSON.stringify(seen)).not.toContain('@family.test');
   });
 });
