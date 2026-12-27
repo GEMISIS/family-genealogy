@@ -181,13 +181,13 @@ describe('update_person', () => {
       { op: 'picture-add', uploadId: 'x' },
       { op: 'paragraph-add', text: 'x' },
       { op: 'life-add', item: { type: 'home', from: 1900 } },
-      { op: 'life-edit', id: 'no-such-line', item: { type: 'work', title: 'Cooper' } },
+      { op: 'life-edit', id: 'no-such-line', item: { type: 'work', title: 'Wheelwright' } },
       { op: 'connection-remove', relation: 'partner', otherId: 'ivy' },
       { op: 'connection-add', relation: 'child', other: { newPerson: { name: 'Bea Alder' } } },
       { op: 'fields', fields: { status: 'confirmed' } },
-      { op: 'life-add', item: { type: 'work', title: 'Cooper' }, sources: [{ n: 999 }] },
+      { op: 'life-add', item: { type: 'work', title: 'Wheelwright' }, sources: [{ n: 999 }] },
       { op: 'teleport' },
-    ], { records: [{ type: 'milestone', kind: 'office', title: 'Clerk', person: 'sam' }, { type: 'service', conflict: 'the-hill' }, { type: 'occupation', titel: 'Cooper' }, { type: 'occupation', id: 'occ-1', title: 'Cooper' }] }));
+    ], { records: [{ type: 'milestone', kind: 'office', title: 'Clerk', person: 'sam' }, { type: 'service', conflict: 'the-hill' }, { type: 'occupation', titel: 'Wheelwright' }, { type: 'occupation', id: 'occ-1', title: 'Wheelwright' }] }));
     expect(isError).toBe(true);
     expect(text).toContain('Refused (invalid_set): nothing was sent, because 15 entries');
     const line = (at: string) => text.split('\n').find((l) => l.startsWith(`- ${at} `)) ?? '';
@@ -284,8 +284,8 @@ describe('records in the set', () => {
 
   it('join the changes in one set, or make one of their own, and wait with them', async () => {
     const w = await world();
-    const both = (await tool(w, w.member, 'update_person', send([born('4 May 1950')], { records: [clerk, { type: 'occupation', title: 'Cooper', sources: [{ n: 1 }] }] }))).data;
-    expect(both).toMatchObject({ applied: 0, waiting: 3, records: [{ record: 0, what: 'A milestone: Parish clerk' }, { record: 1, what: 'Work: Cooper' }] });
+    const both = (await tool(w, w.member, 'update_person', send([born('4 May 1950')], { records: [clerk, { type: 'occupation', title: 'Wheelwright', sources: [{ n: 1 }] }] }))).data;
+    expect(both).toMatchObject({ applied: 0, waiting: 3, records: [{ record: 0, what: 'A milestone: Parish clerk' }, { record: 1, what: 'Work: Wheelwright' }] });
     const rows = await w.t.db.query<any>('SELECT kind, batch_id, via, person_id, sources, proposed FROM fh.suggestion ORDER BY batch_seq');
     expect(rows.map((r) => [r.kind, r.batch_id, r.via, r.person_id])).toEqual([['profile', both.set, 'mcp', 'gus'], ['fact', both.set, 'mcp', 'gus'], ['fact', both.set, 'mcp', 'gus']]);
     expect(rows[1].proposed.fact).toMatchObject({ type: 'milestone', person: 'gus' });

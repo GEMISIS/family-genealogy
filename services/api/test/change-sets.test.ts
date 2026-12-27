@@ -298,7 +298,7 @@ describe('reviewing sets', () => {
     const { set } = await edits.submitSet(user, 'gus', { summary: SUMMARY, sources: [register], changes: [home('Harwell'), home('Tarrow')] }, mcp);
     // a set that holds something else than a change to a page
     const facts = await edits.openSet(user, { targetKind: 'person', targetId: 'sam', summary: 'His trade', via: 'mcp' });
-    await suggestions.create(user, { kind: 'fact', summary: 'A cooper', sources: goodSources, fact: { type: 'occupation', person: 'sam', title: 'Cooper' } }, { via: 'mcp', batchId: facts });
+    await suggestions.create(user, { kind: 'fact', summary: 'A wheelwright', sources: goodSources, fact: { type: 'occupation', person: 'sam', title: 'Wheelwright' } }, { via: 'mcp', batchId: facts });
     await edits.openSet(user, { targetKind: 'person', targetId: 'ned', summary: 'Nothing in it', via: 'mcp' });
     t.advance(1000);
     await lee.post('/api/people/bea/profile/changes', { op: { op: 'connection-add', relation: 'partner', other: { personId: 'lee' }, allowUnusual: true }, sources: [register] });
@@ -374,7 +374,7 @@ describe('reviewing sets', () => {
 
     // the rest declined, by the older route's rules for a single change beside it: its own message
     const second = await send([home('Alderley'), home('Sedgeford')]);
-    const single = await edits.submit(asLee, 'gus', { ...home('Thornton'), sources: [register] }, mcp);
+    const single = await edits.submit(asLee, 'gus', { ...home('Fairholt'), sources: [register] }, mcp);
     t.outbox.length = 0;
     const rest = await admin.post('/api/admin/review/decisions', { decisions: [{ id: single.change.id, decision: 'keep' }], rest: { setId: second.set.id, decision: 'decline', note: 'Not him.' } });
     expect(rest.body.results.map((r: any) => r.outcome)).toEqual(['applied', 'declined', 'declined']);
