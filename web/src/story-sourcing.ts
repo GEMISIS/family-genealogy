@@ -8,7 +8,7 @@ import './ui.ts';
 import { st, u } from './core.ts';
 import { lifeApi } from './life-api.ts';
 import { store } from './store.ts';
-import { SOURCE_LIMITS, asSource, citedSources, newKey, onlyGeneral, sameSource, webAddress, whereOf } from './story-sources.ts';
+import { SOURCE_LIMITS, asSource, citedSources, lineOf, newKey, onlyGeneral, sameSource, webAddress } from './story-sources.ts';
 import type { CitedSource, DraftSource } from './story-sources.ts';
 import { parseStory } from './story-md.ts';
 import type { SourceMark } from './story-md.ts';
@@ -60,8 +60,6 @@ export function usedSources(md: string, fresh: readonly DraftSource[], general: 
 
 const plural = (n: number, one: string, many: string): string => n + ' ' + (n === 1 ? one : many);
 const toMark = (s: string | undefined): SourceMark => (/^\d+$/.test(s || '') ? Number(s) : s || '');
-/* where a source is from and what it says, in one line */
-const lineOf = (s: Source): string => [whereOf(s), s.says || ''].filter(Boolean).join(' · ');
 
 export function sourceBook(h: BookHost, start: { known: Record<number, Source>; fresh: readonly DraftSource[]; general: readonly SourceMark[] }): Book {
   const known: Record<number, Source> = { ...start.known }, fresh = new Map(start.fresh.map((d) => [d.ref, d])), half = new Map<string, Typed>();
@@ -130,14 +128,14 @@ export function sourceBook(h: BookHost, start: { known: Record<number, Source>; 
   const typed = (): Typed => ({ title: u.val('se-ns-title').replace(/\s+/g, ' '), url: u.val('se-ns-url'), citation: u.val('se-ns-where') });
   const some = (t: Typed | undefined): t is Typed => !!t && !!(t.title || t.url || t.citation);
   const fields = (t: Typed, back: boolean): string => (back ? '<p class="note">What you had typed is back.</p>' : '') +
-    u.field({ id: 'se-ns-title', label: 'What it is', required: true, value: t.title, hint: 'For example “Mill ledger” or “A letter from Greta”.', attrs: ' maxlength="' + SOURCE_LIMITS.title + '" autocomplete="off"' }) +
+    u.field({ id: 'se-ns-title', label: 'Title', required: true, value: t.title, hint: 'For example “Mill ledger” or “A letter from Greta”.', attrs: ' maxlength="' + SOURCE_LIMITS.title + '" autocomplete="off"' }) +
     u.field({ id: 'se-ns-url', label: 'Link', optional: true, value: t.url, hint: 'The address of the page, when it is on the web.', attrs: ' maxlength="' + SOURCE_LIMITS.url + '" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" placeholder="https://…"' }) +
     u.field({ id: 'se-ns-where', label: 'Where it is from', optional: true, textarea: true, rows: 2, value: t.citation, hint: 'A book and page, who has the letter, or who told you and when.', attrs: ' maxlength="' + SOURCE_LIMITS.citation + '"' });
   /** What the fields say, with what is wrong pushed onto `errs`. */
   function check(errs: FormError[]): Omit<DraftSource, 'ref'> {
     const t = typed(), url = webAddress(t.url);
-    if (!t.title) errs.push({ id: 'se-ns-title', msg: 'Say what the source is.' });
-    for (const [id, val, what] of [['se-ns-title', t.title, 'What it is'], ['se-ns-where', t.citation, 'Where it is from']] as const) if (/[<>]/.test(val)) errs.push({ id, msg: what + ' must be plain text: leave out < and >.' });
+    if (!t.title) errs.push({ id: 'se-ns-title', msg: 'Give the source a title.' });
+    for (const [id, val, what] of [['se-ns-title', t.title, 'The title'], ['se-ns-where', t.citation, 'Where it is from']] as const) if (/[<>]/.test(val)) errs.push({ id, msg: what + ' must be plain text: leave out < and >.' });
     if (t.url && !url) errs.push({ id: 'se-ns-url', msg: 'That does not look like a web address. It should look like https://example.org.' });
     /* the administrators who read a member's story need something to find it by */
     if (!isAdmin && !t.url && !t.citation) errs.push({ id: 'se-ns-where', msg: 'Say where it is from, or give its link.' });

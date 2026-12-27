@@ -9,7 +9,7 @@ import { draftOf, proposedOf, storiesApi, waitingPictures } from './stories-api.
 import { previewOf } from './stories.ts';
 import { parseStory, renderStory } from './story-md.ts';
 import type { SourceMark, StoryHooks } from './story-md.ts';
-import { asSource, citedSources, draftSources, onlyGeneral, whereOf, withoutTwins } from './story-sources.ts';
+import { asSource, citedSources, draftSources, lineOf, onlyGeneral, withoutTwins } from './story-sources.ts';
 import type { CitedSource } from './story-sources.ts';
 import type { Media, Source, Suggestion } from './types.ts';
 
@@ -89,7 +89,7 @@ export function storyDiffView(r: StoryReview, pictures?: unknown, known: Record<
   /* the sources that come and go, each with the number it has on its side */
   const all = (k: 'before' | 'after'): SourceMark[] => [...srcs[k].list.map((c) => c.mark), ...srcs[k].general], was = all('before'), will = all('after');
   const item = (m: SourceMark, k: 'before' | 'after'): string => {
-    const c = srcs[k].list.find((x) => x.mark === m), s = sourceOf(m), where = s ? whereOf(s) : '', url = s ? u.safeUrl(s.url) : '';
+    const c = srcs[k].list.find((x) => x.mark === m), s = sourceOf(m), where = s ? lineOf(s) : '', url = s ? u.safeUrl(s.url) : '';
     return '<li><span class="n">' + (c ? c.no : '') + '</span><span>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(titleOf(m)) + '</a>' : esc(titleOf(m))) + (typeof m === 'string' ? '<span class="badge">New to the record</span>' : '') + (where ? '<small>' + esc(where) + '</small>' : '') + (c ? '' : '<small>Also drawn on (no number in the text)</small>') + '</span></li>';
   };
   const come = will.filter((m) => !was.includes(m)), gone = was.filter((m) => !will.includes(m)), list = (l: SourceMark[], k: 'before' | 'after'): string => '<ul class="sd-srcs">' + l.map((m) => item(m, k)).join('') + '</ul>';
