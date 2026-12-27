@@ -189,7 +189,14 @@ export function registrationCode(): string {
 export interface CognitoAuthOptions {
   /** The pool can email sign-in codes (it sends through SES). Without it only the authenticator app is offered. */
   emailCodes?: boolean;
+  /** Names and codes only. */
+  log?: (event: string, fields?: Record<string, unknown>) => void;
+  /** Milliseconds since the epoch. Default `Date.now`. */
+  now?: () => number;
 }
+
+/** A refused hash has the client's secret read again at most this often: anybody can send a cookie whose hash is refused. */
+const SECRET_REREAD_MS = 60_000;
 
 export class CognitoAuthProvider implements AuthProvider {
   private readonly client: CognitoIdentityProviderClient;
@@ -209,18 +216,49 @@ export class CognitoAuthProvider implements AuthProvider {
   }
 
   private secret: Promise<string | null> | undefined;
+  private secretReadAt = 0;
 
-  /** The app client's secret; null for a client that has none. Asked for once, and again only after a failure. */
+  /** The app client's secret; null for a client that has none. Asked for once, and again only after a failure or a refusal (`withSecret`). */
   private clientSecret(): Promise<string | null> {
-    this.secret ??= this.client.send(new DescribeUserPoolClientCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId })).then(
-      (out) => out.UserPoolClient?.ClientSecret ?? null,
-      (e: unknown) => {
-        this.secret = undefined;
-        // an error of its own: read as an answer to the caller's sign-in it would say "wrong password"
-        throw new Error(`the app client could not be read (${errorName(e) || 'unknown'})`);
-      },
-    );
+    if (!this.secret) {
+      this.secretReadAt = this.now();
+      this.secret = this.client.send(new DescribeUserPoolClientCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId })).then(
+        (out) => out.UserPoolClient?.ClientSecret ?? null,
+        (e: unknown) => {
+          this.secret = undefined;
+          // an error of its own: read as an answer to the caller's sign-in it would say "wrong password"
+          throw new Error(`the app client could not be read (${errorName(e) || 'unknown'})`);
+        },
+      );
+    }
     return this.secret;
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
+  /**
+   * Makes a call that proves the secret (`call` builds the proof itself, from `clientSecret`). When Cognito refuses the
+   * proof the secret may have been changed since this function read it: it is read again, and only if it is another
+   * one is the call made once more. A refusal is also what a cookie naming somebody else gets, hence the minute between.
+   */
+  private async withSecret<T>(call: () => Promise<T>, isRefusal: (e: unknown) => boolean = secretRefused): Promise<T> {
+    const held = this.clientSecret();
+    const used = await held;
+    try {
+      return await call();
+    } catch (e) {
+      if (!isRefusal(e)) throw e;
+      if (this.secret === held && this.now() - this.secretReadAt >= SECRET_REREAD_MS) this.secret = undefined;
+      // (when it cannot be read the one held stays: it may be good, and the refusal the caller's doing)
+      const fresh = await this.clientSecret().catch(() => {
+        this.secret = held;
+        return used;
+      });
+      if (fresh === used) throw e;
+      return call();
+    }
   }
 
   /** The proof of the secret for a call that names `username` (exactly as that call sends it); undefined without a secret. */
@@ -331,9 +369,9 @@ export class CognitoAuthProvider implements AuthProvider {
     //    answers it with NEW_PASSWORD_REQUIRED; anything else is not a registration to finish.
     let out;
     try {
-      out = await this.client.send(
+      out = await this.withSecret(async () => this.client.send(
         new AdminInitiateAuthCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId, AuthFlow: 'ADMIN_USER_PASSWORD_AUTH', AuthParameters: await this.proved({ USERNAME: email, PASSWORD: code }) }),
-      );
+      ));
     } catch (e) {
       fail(e, 'code');
     }
@@ -372,14 +410,14 @@ export class CognitoAuthProvider implements AuthProvider {
   async login(email: string, password: string): Promise<PendingSignIn> {
     let out;
     try {
-      out = await this.client.send(
+      out = await this.withSecret(async () => this.client.send(
         new AdminInitiateAuthCommand({
           UserPoolId: this.userPoolId,
           ClientId: this.clientId,
           AuthFlow: 'ADMIN_USER_PASSWORD_AUTH',
           AuthParameters: await this.proved({ USERNAME: email, PASSWORD: password }),
         }),
-      );
+      ));
     } catch (e) {
       fail(e, 'invalid');
     }
@@ -400,7 +438,7 @@ export class CognitoAuthProvider implements AuthProvider {
   private async respond(pending: PendingSignIn, challenge: string, responses: Record<string, string>, session = pending.session): Promise<AuthTokens | PendingSignIn> {
     let out;
     try {
-      out = await this.client.send(
+      out = await this.withSecret(async () => this.client.send(
         new AdminRespondToAuthChallengeCommand({
           UserPoolId: this.userPoolId,
           ClientId: this.clientId,
@@ -408,7 +446,7 @@ export class CognitoAuthProvider implements AuthProvider {
           ChallengeResponses: await this.proved({ USERNAME: pending.username, ...responses }),
           Session: session,
         }),
-      );
+      ));
     } catch (e) {
       failStep(e);
     }
@@ -419,9 +457,9 @@ export class CognitoAuthProvider implements AuthProvider {
     if (pending.step !== 'password') throw new AuthError('expired');
     let out;
     try {
-      out = await this.client.send(
+      out = await this.withSecret(async () => this.client.send(
         new AdminRespondToAuthChallengeCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId, ChallengeName: 'NEW_PASSWORD_REQUIRED', Session: pending.session, ChallengeResponses: await this.proved({ USERNAME: pending.username, NEW_PASSWORD: password }) }),
-      );
+      ));
     } catch (e) {
       const name = errorName(e);
       // the same session can be answered again with a better password
@@ -551,14 +589,14 @@ export class CognitoAuthProvider implements AuthProvider {
     if (!held) throw new AuthError('invalid');
     let out;
     try {
-      out = await this.client.send(
+      out = await this.withSecret(async () => this.client.send(
         new AdminInitiateAuthCommand({
           UserPoolId: this.userPoolId,
           ClientId: this.clientId,
           AuthFlow: 'REFRESH_TOKEN_AUTH',
           AuthParameters: await this.proved({ REFRESH_TOKEN: held.token }, held.sub),
         }),
-      );
+      ));
     } catch (e) {
       // here a hash that does not fit is the caller's doing: the cookie names somebody else
       if (secretRefused(e)) throw new AuthError('invalid');
@@ -576,30 +614,39 @@ export class CognitoAuthProvider implements AuthProvider {
     if (held) await this.revokeToken(held.token);
   }
 
-  /** Revokes a refresh token as Cognito knows it. */
+  /** Revokes a refresh token as Cognito knows it. Whoever asked goes on either way (an unknown or already revoked token is fine), but the log says when it did not work. */
   private async revokeToken(token: string): Promise<void> {
     try {
-      const secret = await this.clientSecret();
-      await this.client.send(new RevokeTokenCommand({ ClientId: this.clientId, ...(secret === null ? {} : { ClientSecret: secret }), Token: token }));
-    } catch {
-      // an unknown or already revoked token is fine
+      // (this call sends the secret itself, and Cognito's words for a wrong one are not those for a wrong hash)
+      await this.withSecret(async () => {
+        const secret = await this.clientSecret();
+        return this.client.send(new RevokeTokenCommand({ ClientId: this.clientId, ...(secret === null ? {} : { ClientSecret: secret }), Token: token }));
+      }, (e) => errorName(e) === 'NotAuthorizedException' || errorName(e) === 'UnauthorizedException');
+    } catch (e) {
+      this.options.log?.('revoke_failed', { name: errorName(e) || 'unknown' });
     }
   }
 
+  /**
+   * The same calls whether the address has an account or not, so that neither the time nor a failure tells: the secret
+   * first, and Cognito is asked for a code for an unknown address too (it pretends to have sent one: the client's
+   * `PreventUserExistenceErrors`).
+   */
   async forgot(email: string): Promise<void> {
+    await this.clientSecret();
     // Not for a member whose mailbox is also their second factor (Cognito refuses these too).
     const user = await this.find(email);
-    if (!user || (user.UserMFASettingList ?? []).some(isEmailName)) return;
+    if ((user?.UserMFASettingList ?? []).some(isEmailName)) return;
     try {
-      await this.client.send(new ForgotPasswordCommand({ ClientId: this.clientId, SecretHash: await this.hash(email), Username: email }));
+      await this.withSecret(async () => this.client.send(new ForgotPasswordCommand({ ClientId: this.clientId, SecretHash: await this.hash(email), Username: email })));
     } catch (e) {
-      fail(e);
+      throw new AuthError(CODES[errorName(e)] ?? 'unknown');
     }
   }
 
   async reset(email: string, code: string, password: string): Promise<void> {
     try {
-      await this.client.send(new ConfirmForgotPasswordCommand({ ClientId: this.clientId, SecretHash: await this.hash(email), Username: email, ConfirmationCode: code, Password: password }));
+      await this.withSecret(async () => this.client.send(new ConfirmForgotPasswordCommand({ ClientId: this.clientId, SecretHash: await this.hash(email), Username: email, ConfirmationCode: code, Password: password })));
     } catch (e) {
       fail(e, 'code');
     }

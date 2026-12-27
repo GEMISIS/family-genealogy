@@ -48,7 +48,7 @@ export function awsBaseDeps(env: NodeJS.ProcessEnv = process.env): BaseDeps {
       selfContributions: env.SELF_CONTRIBUTIONS === 'publish-then-review' ? 'publish-then-review' : 'approve-first',
     },
     // EMAIL_CODES=1: the pool sends through SES, so emailed sign-in codes can be offered
-    auth: new CognitoAuthProvider(userPoolId, clientId, undefined, { emailCodes: env.EMAIL_CODES === '1' }),
+    auth: new CognitoAuthProvider(userPoolId, clientId, undefined, { emailCodes: env.EMAIL_CODES === '1', log: jsonLog }),
     verifier: new CognitoIdTokenVerifier(userPoolId, clientId),
     kv: new DynamoKV(requireEnv(env, 'TABLE_NAME')),
     db: dsqlFromEnv(env, 'fh_api'),

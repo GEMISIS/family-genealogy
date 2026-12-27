@@ -116,6 +116,8 @@ export interface BaseDeps {
   startCopies?: () => Promise<void>;
   /** How long a request waits for a notice to be handed to the mailer (default 3000 ms). */
   noticeTimeoutMs?: number;
+  /** Waits (an answer whose time must say nothing). Default: a timer. */
+  wait?: (ms: number) => Promise<void>;
 }
 
 export interface AppDeps {
@@ -134,6 +136,7 @@ export interface AppDeps {
   /** Saved source copies and scans; presigned links (with keys taken from the record), and removal for good by an admin. */
   archive?: BlobStore;
   now: () => number;
+  wait: (ms: number) => Promise<void>;
   log: Logger;
 
   /** Tree access: `await deps.tree.get()` is the current snapshot; use the pure functions of core/tree.ts and core/snapshot.ts on it. */
@@ -331,6 +334,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     images: base.images,
     archive: base.archive,
     now,
+    wait: base.wait ?? ((ms) => new Promise((go) => { setTimeout(go, ms); })),
     log,
     tree,
     profiles,

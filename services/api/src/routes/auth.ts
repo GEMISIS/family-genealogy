@@ -75,6 +75,12 @@ const WEEK_SEC = 7 * 24 * 3600;
 /** How long an emailed registration code works (the pool's temporary passwords: infra/lib/auth.ts). */
 const REGISTRATION_CODE_MS = 24 * 3600_000;
 
+/**
+ * "Forgot password" is answered after this long, or a whole number of times this long. Sending a code takes Cognito a
+ * few hundred milliseconds, up to about a second on a cold function: one step covers it, and holds the function for little.
+ */
+const FORGOT_STEP_MS = 1500;
+
 const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 const pendingKey = (email: string) => `PENDINGREG#${sha256(email)}`;
 
@@ -666,21 +672,26 @@ export const authRoutes: Route[] = [
     if (refreshToken && refreshToken.length <= 8192) {
       try {
         await deps.auth.revoke(refreshToken);
-      } catch {
-        // the cookies are cleared regardless
+      } catch (e) {
+        // the cookies are cleared regardless; the token stays good until it is revoked or runs out
+        deps.log('logout_revoke_failed', { name: e instanceof Error ? e.name : 'unknown' });
       }
     }
     return json(200, { ok: true }, { cookies: clearSessionCookies(deps.config.secureCookies) });
   }),
 
+  // One answer, and after one time: sending a code takes longer than finding that there is nobody to send one to.
   open('POST', '/api/auth/forgot', async ({ req, deps }) => {
     const email = asEmail(readJsonBody(req).email);
-    if (email) {
-      try {
-        await deps.auth.forgot(email);
-      } catch (e) {
-        if (!(e instanceof AuthError)) throw e;
-      }
+    const started = deps.now();
+    try {
+      if (email) await deps.auth.forgot(email);
+    } catch (e) {
+      if (!(e instanceof AuthError)) throw e;
+      deps.log('forgot_failed', { code: e.code });
+    } finally {
+      const took = deps.now() - started;
+      await deps.wait(Math.max(1, Math.ceil(took / FORGOT_STEP_MS)) * FORGOT_STEP_MS - took);
     }
     return json(200, { ok: true });
   }),
@@ -690,13 +701,13 @@ export const authRoutes: Route[] = [
     const email = asEmail(body.email);
     const code = typeof body.code === 'string' ? body.code.trim() : '';
     if (!passwordOk(body.password)) return error(400, 'weak_password', WEAK_PASSWORD);
-    const refuse = () => error(400, 'invalid_code', 'That code did not work. Ask for a new one and try again.');
+    const refuse = () => error(400, 'invalid_code', 'That code did not work. Ask for a new one and try again, or wait an hour if you have tried many times.');
     if (!email || !/^[0-9A-Za-z]{4,12}$/.test(code)) return refuse();
     try {
       await deps.auth.reset(email, code, body.password);
     } catch (e) {
       if (e instanceof AuthError) {
-        if (e.code === 'limit') return tooMany();
+        // (the limit on attempts too, which only an address with an account runs into)
         if (e.code === 'password') return error(400, 'weak_password', WEAK_PASSWORD);
         return refuse();
       }

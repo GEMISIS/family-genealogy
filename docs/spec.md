@@ -148,7 +148,8 @@ push (README, "Before you push").
   Lambda does, with IAM). Without a secret a member could take their own refresh token to Cognito's public API and
   change their address or second factor there, or delete their user, with no notice and no audit entry. The Lambda
   reads the secret with `DescribeUserPoolClient` at the first call that needs it and keeps it for the life of the
-  function; it is in no template, environment variable, output or log. Every call on the client proves it:
+  function (when Cognito refuses the proof it is read again, at most once a minute, and if it was changed the call is
+  made once more); it is in no template, environment variable, output or log. Every call on the client proves it:
   `SECRET_HASH` / `SecretHash` = base64(HMAC-SHA256(secret, username + client id)) over the username that call sends
   (the address for the password, the reset and the emailed code; `USER_ID_FOR_SRP` for a challenge) and, for a
   refresh, which sends none, over the user's `sub`; `RevokeToken` takes the secret itself. The refresh cookie
@@ -295,9 +296,13 @@ Auth
 - `POST /api/auth/mfa/setup/verify` `{code, emailBackup?}` → `{user}` and the session cookies (or `{next:"signin"}` / a further step)
 - `POST /api/auth/mfa/setup/email` → emailed codes become the second factor; `{next:"signin"}` (the first code is sent at the next sign-in)
 - `POST /api/auth/refresh` → resets `fh_id`, `{user}` (401 if no/invalid refresh cookie)
-- `POST /api/auth/logout` → clears cookies, revokes refresh token. Needs `X-FH` but no valid session: it must
+- `POST /api/auth/logout` → clears cookies, revokes refresh token (a revoke that did not go through is in the log as
+  `revoke_failed`, with the error's name; the cookies are cleared all the same). Needs `X-FH` but no valid session: it must
   work when `fh_id` has already expired (otherwise the 30-day refresh cookie would survive a logout).
-- `POST /api/auth/forgot` `{email}` → `{ok:true}` always; `POST /api/auth/reset` `{email,code,password}`
+- `POST /api/auth/forgot` `{email}` → `{ok:true}` always, after the same calls to Cognito and the same 1.5 seconds
+  (or a whole number of times that) whether the address has an account or not; `POST /api/auth/reset`
+  `{email,code,password}`: Cognito's limit on attempts answers `400 invalid_code` like any wrong code, since only an
+  address with an account has one
 - `GET /api/auth/next` → `{next: "/oauth/authorize?…" | "/oauth/connections" | null}`: where the person was headed
   before they had to sign in (the `fh_next` cookie, read once and cleared). The app calls it after a
   successful sign-in (and when it lands on `/login` with a session that is still good) and navigates there
