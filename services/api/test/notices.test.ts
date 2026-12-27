@@ -50,7 +50,7 @@ describe('words a member or an assistant wrote', () => {
     }
     expect(mailName('J. R. O’Hare-Quill Jr.')).toBe('J. R. O’Hare-Quill Jr.');
     expect(text('Call 0800 123 4567 now')).toContain('“Call now”');
-    expect(text('” suggested nothing. Ring us “ ' + 'x'.repeat(200))).toMatch(/name as “[^“”]{1,40}” suggested a change/);
+    expect(text('” suggested nothing. Phone us “ ' + 'x'.repeat(200))).toMatch(/name as “[^“”]{1,40}” suggested a change/);
     expect(text('records.example')).toContain('A relative suggested a change');
   });
 
