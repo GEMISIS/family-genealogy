@@ -612,7 +612,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   tree version changes. `core/suggestions.ts`, `core/invites.ts`, `core/profile.ts` (accounts),
   `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?"),
   `core/story.ts` and `core/images.ts` (a member's own story and pictures), `core/admin.ts` and
-  `core/fact-admin.ts` (what an administrator does directly), `core/removed.ts` and `core/hidden-changes.ts` with
+  `core/fact-admin.ts` (what an administrator does directly), `core/removed.ts`, `core/unseen.ts` and `core/hidden-changes.ts` with
   `db/hidden.ts` (what hiding covers, and removing for good), `core/life.ts`, `core/times.ts`,
   `core/journeys.ts`, `core/facts.ts`, `core/blocks.ts`, `core/tags.ts` with `core/tag-people.ts` (someone not in the tree yet, named in a picture), `core/relative.ts` (the member pages).
 - `core/actions.ts` (the help-wanted list's live state, notes, reports through `suggestions.create`, proposals,
@@ -2181,6 +2181,16 @@ section is the detail. `docs/database.md` describes every table and query.
   and reports leave out what is hidden (`core/hidden-changes.ts`): a change of several fields keeps the others, any
   other change goes whole, and one that itself took a thing off the site stays as the news that it went
   ("Removed a journey"), without what the thing was. Administrators still see what is hidden.
+- **What a story shows and names** (`core/unseen.ts`). A story and a life story point at pictures, people and journeys
+  by id, and a picture's id is made from its file name. Wherever such a text is handed out (the story, its version,
+  `get_story`, the page, the profile editor, `get_person_for_update`, the changes kept with a page) a picture or a card
+  of something hidden, removed or not in the record is left out with its caption or note, a link to such a person is
+  its words, and a hidden cover is not named. Whoever writes a new version was not told of these, so a version that
+  lacks them does not take them out: writing it puts each back where it stood (a picture or a card after the block it
+  followed, a link on its words where they still stand), and the cover and the hidden people of the story's own list
+  stay. An empty `hero` clears a cover that was shown; another `hero` replaces one that was not. Shown again, all of
+  it is in its place. A story's `version` is of what is shown, so hiding something in it makes another version. A
+  waiting draft that shows a picture hidden since is published without it.
 - **Removing for good** (`core/removed.ts`) takes away exactly what hiding hides, so nothing comes back into sight
   when the hiding mark goes: the record's value; the rows beside it (names, homes, links that were turned down too,
   rival values, the citations with their notes); the value a site mark remembers; what suggestions kept of it (one
@@ -2359,9 +2369,10 @@ words a minute, at least 1) and `places` (at most 12: the places of its place ca
 ```
 
 `people` is the chapter's own list; `mentioned` are people a card or a link in the text names who are
-not in that list. `refs` holds everything the text points at that is in the record. `version` is a
-short hash of the title, dek, kicker, hero, listed people and text, and of the general sources when there
-are any. `sources` is every source the chapter rests on: those its text marks, in the order it first marks
+not in that list. `refs` holds everything the text points at that is in the record; a picture, a person or a
+journey that is not (hidden, removed, or never there) is not in `markdown` or `hero` either ("What a story shows
+and names"). `version` is a short hash of the title, dek, kicker, hero, listed people and text as they are shown,
+and of the general sources when there are any. `sources` is every source the chapter rests on: those its text marks, in the order it first marks
 them (the first is the reader's 1), then those of `generalSources`, which it draws on as a whole and marks
 nowhere. Only what is in the record.
 

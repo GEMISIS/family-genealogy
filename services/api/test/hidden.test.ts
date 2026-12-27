@@ -662,6 +662,122 @@ describe('what follows from a hidden field', () => {
   });
 });
 
+describe('what a story and a life story show and name', () => {
+  const TEXT = ['# Bricks', '![Zanshown at the kiln](picture:m-zan)', 'It began with [Gus](person:gus) and [Zandra](person:zed), who made bricks.', '::person zed | Zancard', '::journey zan-voyage', 'The end.'].join('\n\n');
+  const READ = ['# Bricks', 'It began with [Gus](person:gus) and Zandra, who made bricks.', 'The end.'].join('\n\n');
+  const HIDE = [{ kind: 'media', id: 'm-zan' }, { kind: 'person', id: 'zed' }, { kind: 'journey', id: 'zan-voyage' }];
+  const IDS = ['m-zan', 'person:zed', '::person zed', 'zan-voyage', 'Zanshown', 'Zancard'];
+  const stored = async (w: World) => ({ story: await row(w, "SELECT body_md, hero FROM fh.story WHERE slug = 'the-alders'"), life: (await row(w, "SELECT narrative FROM fh.person WHERE id = 'gus'")).narrative });
+  const listed = async (w: World) => (await w.t.db.query<{ person_id: string }>("SELECT person_id FROM fh.story_person WHERE story_slug = 'the-alders' AND in_list ORDER BY position")).map((r) => r.person_id);
+  const story = async (c: Client) => (await c.get('/api/stories/the-alders')).body;
+  const life = async (c: Client) => (await c.get('/api/people/gus/profile')).body.texts.narrative.value as string;
+  const tool = async (w: World, name: string, args: unknown) => {
+    const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' } });
+    expect(r.body.result.isError, JSON.stringify(r.body).slice(0, 400)).toBeFalsy();
+    return r.body.result.structuredContent ?? JSON.parse(r.body.result.content[0].text);
+  };
+  /** Both texts written, and with `waiting` a new version of each sent by Lee. */
+  async function told(waiting = false): Promise<World> {
+    const w = await world();
+    ok(await w.admin.put('/api/stories/the-alders', { ...(await story(w.admin)), markdown: TEXT }));
+    await kept(w, 'gus', fieldChange('narrative', await life(w.lee), TEXT), register);
+    if (!waiting) return w;
+    ok(await w.lee.put('/api/stories/the-alders', { version: (await story(w.lee)).version, markdown: `${TEXT}\n\nMore.`, summary: 'More of it', sources: goodSources }));
+    ok(await change(w.lee, 'gus', fieldChange('narrative', TEXT, `${TEXT}\n\nMore.`), register));
+    return w;
+  }
+
+  it('nothing hidden in them is named by any answer, and all of it is back when it is shown again', async () => {
+    const w = await told(true);
+    const all = async () => found(await readAll(w, ['gus']), IDS);
+    const before = await all();
+    for (const s of IDS) for (const where of ['/api/stories/the-alders', '/api/people/gus/profile:', '/api/suggestions', '/history', 'tool get_story', 'tool get_person_for_update']) expect(before.some((x) => x.includes(where) && x.endsWith(`: ${s}`)), `${s} in ${where}`).toBe(true);
+    const was = await stored(w);
+    for (const x of HIDE) ok(await w.admin.post('/api/admin/hide', { ...x, reason: 'x' }));
+    expect(await all()).toEqual([]);
+    expect(await story(w.lee)).toMatchObject({ markdown: READ, people: ['gus'] });
+    expect((await story(w.lee)).hero).toBeUndefined();
+    expect(await life(w.lee)).toBe(READ);
+    expect((await tool(w, 'get_story', { slug: 'the-alders' })).problem).toBeUndefined();
+    for (const x of HIDE) ok(await w.admin.post('/api/admin/unhide', x));
+    expect(await stored(w)).toEqual(was);
+    expect((await all()).length).toBe(before.length);
+    for (const x of HIDE) ok(await w.admin.post('/api/admin/remove', { ...x, reason: 'x' }));
+    expect(await all()).toEqual([]);
+  });
+
+  it('a save written from what was handed out keeps the cover, and whatever else was not shown', async () => {
+    const w = await told();
+    const was = await stored(w);
+    for (const x of HIDE) ok(await w.admin.post('/api/admin/hide', { ...x, reason: 'x' }));
+    // as the site's editor sends it: a story without a cover has an empty one
+    const doc = await story(w.admin);
+    expect(await listed(w)).toEqual(['gus', 'zed']);
+    ok(await w.admin.put('/api/stories/the-alders', { version: doc.version, title: doc.title, markdown: doc.markdown.replace('The end.', 'The very end.'), hero: '', kicker: '', dek: '', people: ['ivy', 'gus'] }));
+    expect((await stored(w)).story).toEqual({ body_md: TEXT.replace('The end.', 'The very end.'), hero: 'm-zan' });
+    expect(await listed(w)).toEqual(['ivy', 'gus', 'zed']);
+    // a member's, kept by an administrator; and an assistant's
+    const next = await story(w.lee);
+    const { suggestion } = ok(await w.lee.put('/api/stories/the-alders', { version: next.version, markdown: next.markdown.replace('very end', 'whole end'), hero: null, summary: 'Another end' })).body;
+    ok(await w.admin.post(`/api/admin/suggestions/${suggestion.id}/decision`, { decision: 'approve' }));
+    expect((await stored(w)).story).toEqual({ body_md: TEXT.replace('The end.', 'The whole end.'), hero: 'm-zan' });
+    const read = await tool(w, 'get_story', { slug: 'the-alders' });
+    const made = await tool(w, 'update_story', { slug: 'the-alders', version: read.version, summary: 'The end again', edits: [{ old_text: 'The whole end.', new_text: 'The end.' }], sources: goodSources });
+    ok(await w.admin.post(`/api/admin/suggestions/${made.id}/decision`, { decision: 'approve' }));
+    expect((await stored(w)).story).toEqual({ body_md: TEXT, hero: 'm-zan' });
+    // the life story, by an administrator and by a member
+    w.t.advance(1000);
+    ok(await change(w.admin, 'gus', fieldChange('narrative', READ, READ.replace('The end.', 'The very end.')), register));
+    expect((await stored(w)).life).toBe(TEXT.replace('The end.', 'The very end.'));
+    await kept(w, 'gus', fieldChange('narrative', READ.replace('The end.', 'The very end.'), READ), register);
+    expect((await stored(w)).life).toBe(TEXT);
+    for (const x of HIDE) ok(await w.admin.post('/api/admin/unhide', x));
+    expect(await stored(w)).toEqual(was);
+    expect((await story(w.lee)).hero).toBe('m-zan');
+  });
+
+  it('another cover is a change of it; a version from before something was hidden is of another story', async () => {
+    const w = await told();
+    const before = await story(w.admin);
+    ok(await w.admin.post('/api/admin/hide', { ...HIDE[0], reason: 'x' }));
+    expect((await w.admin.put('/api/stories/the-alders', { version: before.version, markdown: before.markdown })).body.error).toBe('changed_since');
+    // naming the hidden one is naming a picture nobody has
+    const { version, markdown } = await story(w.lee);
+    const sent = async (hero: string) => (await w.lee.put('/api/stories/the-alders', { version, markdown, hero, summary: 'Another cover' })).body;
+    expect(await sent('m-zan')).toEqual(await sent('m-none'));
+    ok(await w.admin.put('/api/stories/the-alders', { version, markdown, hero: 'm-gus' }));
+    expect((await stored(w)).story).toEqual({ body_md: TEXT, hero: 'm-gus' });
+  });
+
+  it('a draft that shows a picture hidden since is published without it', async () => {
+    const w = await told();
+    const { suggestion } = ok(await w.lee.post('/api/stories', { title: 'Another tale', markdown: 'Words.\n\n![Zan](picture:m-zan)', hero: 'm-zan', summary: 'A new one', sources: goodSources })).body;
+    ok(await w.admin.post('/api/admin/hide', { ...HIDE[0], reason: 'x' }));
+    ok(await w.admin.post(`/api/admin/suggestions/${suggestion.id}/decision`, { decision: 'approve' }));
+    expect(await row(w, "SELECT body_md, hero FROM fh.story WHERE title = 'Another tale'")).toEqual({ body_md: 'Words.', hero: null });
+  });
+
+  it('a hidden portrait is not named by the change that chose another', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/admin/hide', { kind: 'media', id: 'm-zan', reason: 'x' }));
+    ok(await w.admin.post('/api/admin/unhide', { kind: 'media', id: 'm-zan' }));
+    ok(await change(w.admin, 'gus', { op: 'portrait', mediaId: 'm-zan' }, []));
+    w.t.advance(1000);
+    ok(await change(w.admin, 'gus', { op: 'portrait', mediaId: 'm-gus' }, []));
+    expect(found(await readAll(w, ['gus']), ['m-zan']).some((x) => x.includes('/history'))).toBe(true);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'media', id: 'm-zan', reason: 'x' }));
+    expect(found(await readAll(w, ['gus']), ['m-zan'])).toEqual([]);
+  });
+
+  it('someone hidden is not among the people of a story idea', async () => {
+    const w = await world();
+    ok(await w.lee.post('/api/suggestions', { kind: 'story-pitch', pitch: { pitch: 'Two of them miss the last boat home.', why: 'They have to walk through the night.', people: ['gus', 'zed'] } }));
+    expect(JSON.stringify(await tool(w, 'list_story_pitches', {}))).toContain('zed');
+    ok(await w.admin.post('/api/admin/hide', { kind: 'person', id: 'zed', reason: 'x' }));
+    expect(JSON.stringify(await tool(w, 'list_story_pitches', {}))).not.toContain('zed');
+  });
+});
+
 describe('what is hidden is not told by a refusal', () => {
   it('neither a birth year nor a marriage', async () => {
     const w = await world();

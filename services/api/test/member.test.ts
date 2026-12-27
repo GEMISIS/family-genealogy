@@ -456,6 +456,7 @@ describe('chapters as typed blocks', () => {
     expect(inlineMarkupOk('<b onclick="x">y</b>')).toBe(false);
   });
 
+  // (a card of someone the record does not have is left out as one of someone hidden or removed is: test/hidden.test.ts)
   it('serves an imported chapter as one markdown document with what it points at, and keeps the link tables in step', async () => {
     const raw = fixtureRaw();
     raw.stories = [{ ...raw.stories[0], body: [{ t: 'p', html: 'Once [[gus|Gus]] and [[ned|Ned]] kept bees.' }, { t: 'fig', media: 'm-gus', caption: 'Hives' }, { t: 'people', ids: ['ada', 'gone'] }] }];
@@ -463,7 +464,7 @@ describe('chapters as typed blocks', () => {
     const s = (await lee.get('/api/stories/the-alders')).body;
     expect(s).toMatchObject({ slug: 'the-alders', format: 3, title: 'The Alders', people: ['gus'], mentioned: ['ned', 'ada'], version: expect.stringMatching(/^[0-9a-f]{16}$/) });
     expect(s.body).toBeUndefined();
-    expect(s.markdown).toBe('Once [Gus](person:gus) and [Ned](person:ned) kept bees.\n\n![Hives](picture:m-gus)\n\n::person ada\n\n::person gone');
+    expect(s.markdown).toBe('Once [Gus](person:gus) and [Ned](person:ned) kept bees.\n\n![Hives](picture:m-gus)\n\n::person ada');
     expect(Object.keys(s.refs.people).sort()).toEqual(['ada', 'gus', 'ned']);
     expect(s.refs.people.gus).toMatchObject({ name: 'Gus Alder', years: '1950 – 2015' });
     expect(s.refs.media['m-gus'].file).toMatch(/^\/api\/media\/file\//);

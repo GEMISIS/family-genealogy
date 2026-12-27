@@ -43,7 +43,7 @@ import type { FactType, ReadFact } from '../db/facts';
 import { FACTS, FactError, PROPOSABLE_FACTS, attachSources, factOut, loadFact, newFactId, organizationIndex, planFact, readFact } from '../db/facts';
 import { loadJourneyRecords, planJourney } from '../db/journey-writer';
 import { followStoryMoves, freeSlug } from '../db/story-moves';
-import { loadChapter, planPublishStory } from '../db/story-writer';
+import { draftShown, loadChapter, planPublishStory } from '../db/story-writer';
 import type { NewPersonProposal, TagRequest } from '../db/tag-writer';
 import { TagError } from '../db/tag-writer';
 import { Plan, selectIn } from '../db/sync';
@@ -645,7 +645,8 @@ export interface ListedPitch extends StoryPitch {
 
 /** The viewer's own pitches, and every accepted one that nobody has written yet, newest first. */
 export async function listPitches(q: Queryable, viewer: string): Promise<ListedPitch[]> {
-  const rows = await followStoryMoves(q, await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'story-pitch' AND hidden_at IS NULL AND (author_id = $1 OR status = 'approved') ORDER BY created_at DESC, id DESC LIMIT 500", [viewer]));
+  // (someone hidden since is not among its people)
+  const rows = await shownChanges(q, await followStoryMoves(q, await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'story-pitch' AND hidden_at IS NULL AND (author_id = $1 OR status = 'approved') ORDER BY created_at DESC, id DESC LIMIT 500", [viewer])));
   return rows.flatMap((r) => {
     const pitch = r.proposed?.pitch as StoryPitch | undefined;
     if (!pitch) return [];
@@ -1123,12 +1124,11 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = 'sender', decided_via = $5, note = $4, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, WITHDRAWN_NOTE, opts?.via ?? 'web']);
       if (!done) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
       await discarded(item);
-      const withdrawn = (await this.get(id)) as Suggestion;
+      const row = (await one(db, id)) as SuggestionRow;
       // neither the page's value nor what was sent about it is told of something hidden meanwhile
-      if (!(await shownChanges(db, [item])).length) {
-        delete withdrawn.profile;
-        delete withdrawn.proposed;
-      }
+      const shown = await shownChanges(db, [row]);
+      const [withdrawn] = shown.length ? await withProfile(shown, await withAttachments(shown), user.sub) : await withAttachments([{ ...row, proposed: null }]);
+      if (!withdrawn) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
       if (uploads && withdrawn.attachments?.length) await uploads.decided(withdrawn.attachments, id, 'rejected');
       deps.log?.('suggestion_withdrawn', { id, kind: item.kind });
       return ownerView(withdrawn);
@@ -1211,7 +1211,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const base = item.kind === 'story' && typeof item.proposed?.base === 'string' ? item.proposed.base : null;
       if (input.decision === 'approve' && item.kind === 'story' && (input.story !== undefined || item.proposed?.story !== undefined)) {
         const snap = await tree.get();
-        draft = checkedDraft(input.story ?? item.proposed?.story, snap, pictures, Array.isArray(item.sources) ? item.sources : []);
+        // (a picture or a person hidden since it was sent is not published; what the chapter has of them stays)
+        draft = checkedDraft(input.story ?? (await draftShown(db, item.proposed?.story as StoryDraft)), snap, pictures, Array.isArray(item.sources) ? item.sources : []);
         slug = draft.slug ?? slugOf(draft.title);
         if (!slug) throw new SuggestionError(400, 'invalid_story', 'Give the chapter an address (slug): its title has no letters or digits to make one from.');
         // a new version of a chapter is of that chapter, whatever an edited version says

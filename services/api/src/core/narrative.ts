@@ -138,7 +138,7 @@ interface Delim {
 type Node = Ch | Delim;
 
 /** Where each `[` closes, found in one pass (a long text of brackets must not be read over and over). */
-function brackets(src: string): Map<number, number> {
+export function brackets(src: string): Map<number, number> {
   const open: number[] = [];
   const closes = new Map<number, number>();
   for (let k = 0; k < src.length; k++) {
@@ -450,7 +450,7 @@ export function deriveParagraphs(md: string | null | undefined): string[] {
 }
 
 /** The pairs of equal entries of the longest common subsequence: index in `b` → index in `a`. */
-function common(a: readonly string[], b: readonly string[]): Map<number, number> {
+export function common(a: readonly string[], b: readonly string[]): Map<number, number> {
   const w = b.length + 1;
   const best = new Uint32Array((a.length + 1) * w);
   for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) best[i * w + j] = a[i] === b[j] ? best[(i + 1) * w + j + 1] + 1 : Math.max(best[(i + 1) * w + j], best[i * w + j + 1]);

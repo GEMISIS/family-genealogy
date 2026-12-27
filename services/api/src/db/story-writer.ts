@@ -18,6 +18,7 @@ import { blocksToStoryMd, storyDiff, storyMdRefs, storyMdText, storyUnchanged, w
 import type { NewSource } from '../core/story-sources';
 import { newSourcesOf, planStorySources } from '../core/story-sources';
 import type { SuggestionSource } from '../core/suggestions';
+import { keepUnseen, shownIn, withoutUnseen } from '../core/unseen';
 import type { Story } from '../core/types';
 import { PLACE_SPEC } from './people-writer';
 import { STORY_COLUMNS, canonical, normalisePlace, placeIdOf, placeName, sha256, storyRow } from './records';
@@ -97,7 +98,8 @@ export const placeRowOf = (id: string, p: { name: string; country: string | null
  * The version of a chapter: a short hash of its title, dek, kicker, hero, listed people and body as
  * stored, and of its general sources when it has any (so the versions from before there were any
  * stand). A new version of a chapter is written against the one it was read at; when the chapter has
- * another by then, somebody else's text would be lost, and it is refused.
+ * another by then, somebody else's text would be lost, and it is refused. It is of the chapter as it is
+ * shown: hiding a picture in it, or showing one again, makes another version.
  */
 export function storyVersion(c: { title: string; dek?: string | null; kicker?: string | null; hero?: string | null; people: readonly string[]; markdown: string; generalSources?: readonly number[] }): string {
   return sha256(canonical({ title: c.title, dek: c.dek ?? null, kicker: c.kicker ?? null, hero: c.hero ?? null, people: c.people, markdown: c.markdown, ...(c.generalSources?.length ? { generalSources: c.generalSources } : {}) })).slice(0, 16);
@@ -121,7 +123,7 @@ export interface Chapter extends StoryDraft {
   researchWaiting: boolean;
 }
 
-/** The chapters shown on the site, in their order; with `slug`, that one only. */
+/** The chapters shown on the site, in their order, without what they show or name that is hidden (core/unseen.ts); with `slug`, that one only. */
 export async function loadChapters(q: Queryable, slug?: string): Promise<Chapter[]> {
   const one = slug === undefined ? [] : [slug];
   const rows = await q.query<Row>(`SELECT ${STORY_COLUMNS.join(', ')}, body_md, general_sources, contributed_by, import_hash, site_edited_at, body_md_research IS NOT NULL AS waiting FROM fh.story WHERE hidden_at IS NULL ${one.length ? 'AND slug = $1' : ''} ORDER BY position, slug`, one);
@@ -131,21 +133,23 @@ export async function loadChapters(q: Queryable, slug?: string): Promise<Chapter
      WHERE (sp.in_list IS NULL OR sp.in_list) ${one.length ? 'AND sp.story_slug = $1' : ''} ORDER BY sp.story_slug, sp.position, sp.person_id`,
     one,
   );
+  const shown = await shownIn(q, rows.map(storedMarkdown), { media: rows.map((r) => r.hero) });
   return rows.map((r) => {
     const people = listed.filter((x) => x.story_slug === r.slug).map((x) => x.person_id);
     const text = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
-    const markdown = storedMarkdown(r);
+    const markdown = withoutUnseen(storedMarkdown(r), shown);
+    const hero = typeof r.hero === 'string' && shown.media(r.hero) ? text(r.hero) : undefined;
     const generalSources = generalOf(r);
     const chapter: Chapter = {
       slug: String(r.slug),
       title: String(r.title),
       markdown,
-      version: storyVersion({ title: String(r.title), dek: text(r.dek), kicker: text(r.kicker), hero: text(r.hero), people, markdown, generalSources }),
+      version: storyVersion({ title: String(r.title), dek: text(r.dek), kicker: text(r.kicker), hero, people, markdown, generalSources }),
       origin: r.import_hash === null ? 'site' : 'research',
       editedOnSite: r.import_hash !== null && (r.contributed_by !== null || r.site_edited_at !== null),
       researchWaiting: r.waiting === true,
     };
-    for (const [key, value] of [['kicker', r.kicker], ['dek', r.dek], ['branch', r.branch_id], ['side', r.side], ['hero', r.hero]] as const) if (text(value)) chapter[key] = text(value);
+    for (const [key, value] of [['kicker', r.kicker], ['dek', r.dek], ['branch', r.branch_id], ['side', r.side], ['hero', hero]] as const) if (text(value)) chapter[key] = text(value);
     if (people.length) chapter.people = people;
     if (generalSources.length) chapter.generalSources = generalSources;
     return chapter;
@@ -177,8 +181,7 @@ export interface StoryReview {
 
 /** What publishing the draft in a suggestion's `proposed` would change, against the chapter as it stands now. */
 export async function reviewStory(q: Queryable, proposed: { story: StoryDraft & { body?: unknown }; base?: string; newStory?: boolean }, sources: readonly SuggestionSource[] = []): Promise<StoryReview> {
-  // a draft sent before the document carries blocks
-  const draft = withMarkdown(proposed.story);
+  const draft = await draftShown(q, proposed.story);
   const isNew = !draft.slug || proposed.newStory === true;
   const wanted = draft.slug ?? slugOf(draft.title);
   const current = isNew ? null : await loadChapter(q, wanted);
@@ -196,6 +199,13 @@ export async function reviewStory(q: Queryable, proposed: { story: StoryDraft & 
   };
 }
 
+/** A stored draft without what has been hidden since it was sent. (One sent before the document carries blocks.) */
+export async function draftShown<T extends StoryDraft & { body?: unknown }>(q: Queryable, story: T): Promise<StoryDraft> {
+  const { hero, ...draft } = withMarkdown(story);
+  const shown = await shownIn(q, [draft.markdown], { media: [hero] });
+  return { ...draft, markdown: withoutUnseen(draft.markdown, shown), ...(hero !== undefined && (!hero || shown.media(hero)) ? { hero } : {}) };
+}
+
 export interface PublishResult {
   slug: string;
   created: boolean;
@@ -209,7 +219,8 @@ export interface PublishResult {
  * text for the chapter at `sentTo` (or that was there once). When its title changes the chapter is moved
  * to the address the new one makes (db/story-moves.ts), written at once and not only planned: `slug` in
  * the answer is where it is. The link tables follow the document. `body`, the
- * older form, is emptied: it would say what the chapter no longer does. `sources`: what came with the
+ * older form, is emptied: it would say what the chapter no longer does. What the chapter shows or names
+ * that is hidden stays in it, whatever the draft, whose writer was not told of it, says (core/unseen.ts). `sources`: what came with the
  * draft, which joins the record here (core/story-sources.ts). `sent` is left as it is, so the
  * transaction can be run again.
  */
@@ -220,7 +231,12 @@ export async function planPublishStory(q: Queryable, plan: Plan, sent: StoryDraf
   const visits = new Set((await q.query<{ id: string }>('SELECT id FROM fh.place_to_visit')).map((r) => r.id));
   const branches = new Set((await q.query<{ id: string }>('SELECT id FROM fh.branch')).map((r) => r.id));
   const cited = await planStorySources(q, plan, sent.markdown, opts.sources, { slug, authorId: opts.authorId, suggestionId: opts.suggestionId });
-  const refs = storyMdRefs(cited.markdown);
+  // what is hidden in the chapter as it is stored: the draft does not say it, and does not ask for it to go
+  const stored = existing ? storedMarkdown(existing) : '';
+  const shown = await shownIn(q, [stored, cited.markdown], { media: [existing?.hero] });
+  const markdown = existing ? keepUnseen(stored, cited.markdown, shown) : cited.markdown;
+  const heroHidden = typeof existing?.hero === 'string' && existing.hero !== '' && !shown.media(existing.hero);
+  const refs = storyMdRefs(markdown);
   if (refs.keys.length) throw new Error('A story to be published marks a source that has no number.');
   // a source the text marks is not also one of the story as a whole
   const had = generalOf(existing);
@@ -233,13 +249,14 @@ export async function planPublishStory(q: Queryable, plan: Plan, sent: StoryDraf
   if (draft.branch && branches.has(draft.branch)) story.branch = draft.branch;
   if (draft.side) story.side = draft.side;
   if (draft.hero) story.hero = draft.hero;
-  const links = storyLinkRows(slug, draft.people ?? [], refs, { person: (id) => people.has(id), visit: (id) => visits.has(id) });
-  const text = { body_md: draft.markdown, general_sources: general.length ? general : null };
+  const oldPeople = existing ? await q.query<Row>('SELECT story_slug, person_id, position, in_list FROM fh.story_person WHERE story_slug = $1', [slug]) : [];
+  const links = storyLinkRows(slug, draft.people ? await withHiddenPeople(q, oldPeople, draft.people) : [], refs, { person: (id) => people.has(id), visit: (id) => visits.has(id) });
+  const text = { body_md: markdown, general_sources: general.length ? general : null };
   const written = { ...text, contributed_by: opts.authorId, suggestion_id: opts.suggestionId };
 
   if (existing) {
     // new text for a chapter that is there: its place in the list stays, and so does what the draft leaves unsaid
-    const kept = (k: ClearableField): string | undefined => story[k] ?? (draft.clear?.includes(k) ? undefined : ((existing[k] as string | null) ?? undefined));
+    const kept = (k: ClearableField): string | undefined => story[k] ?? (draft.clear?.includes(k) && !(k === 'hero' && heroHidden) ? undefined : ((existing[k] as string | null) ?? undefined));
     const row = storyRow({ ...story, order: Number(existing.position), branch: story.branch ?? (existing.branch_id as string | null) ?? undefined, side: story.side ?? (existing.side as string | null) ?? undefined, kicker: kept('kicker'), dek: kept('dek'), hero: kept('hero') });
     // `site_edited_at` keeps a later import of the research from writing over this text (db/importer.ts)
     plan.update(STORY_SPEC, row, { ...written, site_edited_at: opts.at });
@@ -256,12 +273,11 @@ export async function planPublishStory(q: Queryable, plan: Plan, sent: StoryDraf
     const have = new Set((await q.query<{ id: string }>(`SELECT id FROM fh.place WHERE id IN (${ids.map((_id, i) => `$${i + 1}`).join(', ')})`, ids)).map((r) => r.id));
     for (const [id, p] of links.mapPlaces) if (!have.has(id)) plan.insert(PLACE_SPEC, placeRowOf(id, p));
   }
-  const oldPeople = existing ? await q.query<Row>('SELECT story_slug, person_id, position, in_list FROM fh.story_person WHERE story_slug = $1', [slug]) : [];
   const oldPlaces = existing ? await q.query<Row>('SELECT story_slug, target, place_to_visit_id, place_id, position FROM fh.story_place WHERE story_slug = $1', [slug]) : [];
   // The document has no map: the places of the chapter's older map stay while its text still names them.
   const mapped = oldPlaces.filter((r) => r.place_id !== null && !links.mapPlaces.has(String(r.place_id)));
   if (mapped.length) {
-    const said = storyMdText(draft.markdown);
+    const said = storyMdText(markdown);
     const names = new Map((await q.query<{ id: string; name: string }>(`SELECT id, name FROM fh.place WHERE id IN (${mapped.map((_r, i) => `$${i + 1}`).join(', ')})`, mapped.map((r) => r.place_id))).map((p) => [p.id, p.name]));
     for (const r of mapped.sort((a, b) => Number(a.position) - Number(b.position))) {
       const name = names.get(String(r.place_id));
@@ -285,6 +301,17 @@ export async function planPublishStory(q: Queryable, plan: Plan, sent: StoryDraf
     }
   }
   return { slug, created: !existing, missing: links.missing, story: draft };
+}
+
+/** A new list of people, with those of the old one who are hidden, each after whom they followed: its writer was not shown them. */
+async function withHiddenPeople(q: Queryable, old: readonly Row[], people: readonly string[]): Promise<string[]> {
+  const listed = old.filter((r) => r.in_list !== false).sort((a, b) => Number(a.position) - Number(b.position)).map((r) => String(r.person_id));
+  const shown = await shownIn(q, [], { people: listed });
+  const out = [...people];
+  listed.forEach((id, i) => {
+    if (!shown.person(id) && !out.includes(id)) out.splice(i ? out.indexOf(listed[i - 1] as string) + 1 || out.length : 0, 0, id);
+  });
+  return out;
 }
 
 /** The old list of people stays the list; whoever the new text names besides them follows. */

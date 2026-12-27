@@ -16,6 +16,8 @@ import type { ProfileChange, ProfileOp } from './profile-changes';
 import { newPersonIn, summaryOf } from './profile-changes';
 import { isLifeOp } from './profile-life';
 import { otherOf } from './profile-links';
+import { blocksToStoryMd } from './story-md';
+import { shownIn, withoutUnseen } from './unseen';
 import { isPlainObject } from './validate';
 
 /** What each field of a `fields` change is hidden with (a field that is not here cannot be hidden). */
@@ -179,6 +181,42 @@ const REMOVED_AS: Record<string, string> = { person: 'person', field: 'field', m
 /** Every person a row names beside those it is about: the others in a picture or on a journey. */
 const idsIn = (v: unknown): string[] => (typeof v === 'string' ? [v] : Array.isArray(v) ? v.flatMap(idsIn) : isPlainObject(v) ? Object.values(v).flatMap(idsIn) : []);
 
+/** A life story, a story, and the portrait before another was chosen, wherever a change keeps them. `at` is given the object and the key. */
+function eachStory(proposed: unknown, at: (of: Record<string, unknown>, key: 'narrative' | 'markdown' | 'hero' | 'mediaId') => void): void {
+  const { story, change, applied } = obj(proposed);
+  const op = obj(obj(change).op);
+  const shown = obj(obj(applied).shown);
+  for (const of of [op.fields, op.was, shown.before, shown.after]) if (isPlainObject(of) && isText(of.narrative)) at(of, 'narrative');
+  if (op.op === 'portrait' && isPlainObject(shown.before) && isText(shown.before.mediaId)) at(shown.before, 'mediaId');
+  if (!isPlainObject(story)) return;
+  // (one sent before the document is blocks: read as the document they make)
+  if (!isText(story.markdown) && Array.isArray(story.body)) {
+    story.markdown = blocksToStoryMd(story.body);
+    delete story.body;
+  }
+  if (isText(story.markdown)) at(story, 'markdown');
+  if (isText(story.hero)) at(story, 'hero');
+}
+/** The rows with nothing in their stories that is hidden or removed (core/unseen.ts): the story itself stays. */
+async function storiesShown<T extends Row>(q: Queryable, rows: readonly T[]): Promise<T[]> {
+  const texts: unknown[] = [];
+  const media: unknown[] = [];
+  const copies = rows.map((r) => {
+    const proposed = isPlainObject(r.proposed) ? structuredClone(r.proposed) : r.proposed;
+    eachStory(proposed, (of, key) => void (key === 'narrative' || key === 'markdown' ? texts : media).push(of[key]));
+    return proposed;
+  });
+  if (!texts.length && !media.length) return [...rows];
+  const shown = await shownIn(q, texts, { media });
+  return rows.map((r, i) => {
+    eachStory(copies[i], (of, key) => {
+      if (key === 'narrative' || key === 'markdown') of[key] = withoutUnseen(String(of[key]), shown);
+      else if (!shown.media(String(of[key]))) delete of[key];
+    });
+    return { ...r, proposed: copies[i] };
+  });
+}
+
 /**
  * Stored suggestions as a member may read them: without anything hidden now, or removed for good since they were
  * sent (their stored words go with a removal; this also covers rows a removal of long ago left behind). An
@@ -203,7 +241,7 @@ export async function shownChanges<T extends Row>(q: Queryable, rows: readonly T
   for (const r of targets.length ? await selectIn<Row>(q, 'SELECT table_name, row_id, at FROM fh.change_log', 'row_id', targets, "AND action = 'removed'") : []) {
     for (const [kind, as] of Object.entries(REMOVED_AS)) if (as === r.table_name) removed.set(`${kind}:${String(r.row_id)}`, Math.max(removed.get(`${kind}:${String(r.row_id)}`) ?? 0, new Date(r.at as Date).getTime()));
   }
-  return rows.flatMap((r) => {
+  const left = rows.flatMap((r) => {
     const at = new Date((r.decided_at ?? r.created_at) as Date).getTime();
     const out = (key: string): boolean => gone.has(key) || (removed.get(key) ?? -1) >= at;
     const left = without(r, out) ?? tookOff(r, out);
@@ -211,4 +249,5 @@ export async function shownChanges<T extends Row>(q: Queryable, rows: readonly T
     if (!hiddenPeople.size || !idsIn(left.proposed).some((id) => hiddenPeople.has(id))) return [left];
     return [{ ...left, proposed: dropIds(left.proposed, hiddenPeople) }];
   });
+  return storiesShown(q, left);
 }
