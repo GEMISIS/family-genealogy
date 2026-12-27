@@ -369,7 +369,7 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
     };
 
     const perBranch = new Map<string, number>();
-    for (const p of people) if (p.branch_id) perBranch.set(p.branch_id, (perBranch.get(p.branch_id) ?? 0) + 1);
+    for (const p of people) if (p.branch_id && !hides(hidden, p.id, 'group')) perBranch.set(p.branch_id, (perBranch.get(p.branch_id) ?? 0) + 1);
     const meta: Meta = { ...((doc.get('meta/site') as Meta | undefined) ?? {}) };
     meta.branches = branches
       .filter((b) => b.listed !== false)

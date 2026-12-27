@@ -2268,6 +2268,11 @@ section is the detail. `docs/database.md` describes every table and query.
   `hiddenBy` and `reason` (the reason given when it was hidden); `media` entries have `people: [{id, name}]`,
   `events` are `{id, personId, name, kind, date, place, text, origin}`.
   A hidden person, field, picture, event or source file is in no answer to a member (HTTP or MCP).
+- **A number is of what may be seen.** Every count an answer or a tool gives (what rests on a source, the people of a
+  branch, the site's own numbers in `/api/meta`, totals of lists, the sets a member has sent) is the one of a record that
+  the hidden thing is gone from. The data build's numbers (`ancestors`, `generations`, `walls`, `earliestYear`,
+  `earliestLeadYear`, `kept`) are counted again from the record whenever it is read; its `added` is not served.
+  `test/hidden.test.ts` compares every number of every answer while a thing is hidden with those after it is removed.
 - **What a hidden field covers** (`db/hidden.ts`, which every read asks; the record in memory carries the hidden
   fields as `Snapshot.hidden`). It is the fact, wherever it is kept: `born`, `died` and `buried` with their rival
   values (`alternates`), and with `born` or `died` hidden the line of years says only what the other gives; `aka`
@@ -3161,7 +3166,7 @@ earlier are written in where those routes are described; the rest is here.
 - **One source.** `GET /api/sources/{n}` → `{source, citedBy: [{id, name}], citedCount, files: [{id, role, page,
   name, type, bytes}], links: [{childId, parentId}], partnerships: [{id, a, b}], journeys: [ids], occupations:
   [{id, personId, title}], service: [{id, personId}], names, alternates, associations, enslaved}` (the last four
-  are counts). `source` is the source as in the list plus `heldBy`, `reference`, `access`, `readAs`, `readOn`
+  are counts, of what a page would show). `source` is the source as in the list plus `heldBy`, `reference`, `access`, `readAs`, `readOn`
   and `repository: {id, name, kind, url} | null`. `404 not_found`. Sources in every answer now carry `heldBy`
   and `reference` when an administrator has recorded them.
 - **Links.** `GET /api/people/{id}/links` partners have `written`: the marriage as the record words it (date and

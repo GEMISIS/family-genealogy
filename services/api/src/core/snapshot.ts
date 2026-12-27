@@ -17,6 +17,7 @@ import type { Parts, PartSizes } from './parts';
 import { PART_SIZES, inParts } from './parts';
 import type { Home, MediaTag, SourceFileBrief } from '../db/tree-store';
 import { loadPersonHeavy, loadRecord, treeVersion } from '../db/tree-store';
+import { yearIn } from '../db/records';
 import type { Db } from '../db/types';
 import { readCopies } from './copies';
 import { applyOverlays } from './overlays';
@@ -259,8 +260,6 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
   });
   for (const s of stories) for (const w of asArray<string>(s.was)) if (!storyBySlug.has(w)) storyBySlug.set(w, s);
 
-  const meta: Meta = { ...(raw.meta && typeof raw.meta === 'object' ? raw.meta : {}), people: people.length, sources: sources.length };
-
   const service = joinService(raw.service, index, sourceByN);
   const serviceByPerson = new Map<string, ServiceEntry[]>();
   for (const e of service?.entries ?? []) {
@@ -276,6 +275,7 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
   const walls = joinWalls(raw.walls, index);
   const wallById = new Map<string, Wall>();
   for (const w of walls?.walls ?? []) wallById.set(w.id, w);
+  const meta = countedAgain(raw.meta, people, sources, walls);
   const visit = joinVisit(raw.visit, index, mediaById);
   const visitByPerson = new Map<string, VisitEntry[]>();
   const visitById = new Map<string, VisitEntry>();
@@ -437,6 +437,26 @@ function joinActions(raw: ActionsData | null | undefined, index: TreeIndex, sour
     resources: asArray<ActionsData['resources'][number]>(raw.resources).filter((r) => r && typeof r.id === 'string' && typeof r.name === 'string'),
     actions,
   };
+}
+
+/**
+ * The site's numbers, of what is in this record: the data build wrote them of everybody (tools/build.ts), and somebody
+ * hidden since, or their year of birth, would go on being counted. Only the numbers the build gave are given.
+ */
+function countedAgain(built: Meta | undefined, people: readonly Person[], sources: readonly Source[], walls: WallsData | null): Meta {
+  const { added: _added, ...meta } = built && typeof built === 'object' ? built : ({} as Meta);
+  const yearOf = (p: Person): number => yearIn(p.born?.d || p.died?.d || null) ?? 9999;
+  const earliest = (some: readonly Person[]): number => some.reduce((y, p) => Math.min(y, yearOf(p)), 9999);
+  const again: Record<string, () => unknown> = {
+    ancestors: () => people.filter((p) => (p.gen ?? 0) > 0).length,
+    generations: () => people.reduce((most, p) => Math.max(most, p.gen ?? 0), 0) + 1,
+    walls: () => ({ total: walls?.counts?.total ?? 0, open: walls?.counts?.open ?? 0 }),
+    // what is evidenced: neither leads, nor people reached only through one
+    earliestYear: () => earliest(people.filter((p) => !p.possible && p.status !== 'lead' && p.status !== 'rejected')),
+    earliestLeadYear: () => earliest(people.filter((p) => p.status !== 'rejected')),
+    kept: () => sources.filter((s) => s.kept).length,
+  };
+  return { ...meta, ...Object.fromEntries(Object.entries(again).filter(([k]) => k in meta).map(([k, count]) => [k, count()])), people: people.length, sources: sources.length };
 }
 
 /** "Where the trail stops" as the API serves it: one well-formed entry per person still in the record, named as the record names them now. */

@@ -724,8 +724,9 @@ export async function mySets(ctx: ToolContext): Promise<{ sets: Record<string, u
   const { db } = ctx.deps;
   const snap = await ctx.deps.tree.get();
   const mine = 'FROM fh.change_set c WHERE c.author_id = $1 AND EXISTS (SELECT 1 FROM fh.suggestion s WHERE s.batch_id = c.id AND s.hidden_at IS NULL)';
-  const total = Number((await db.query<{ n: number | string }>(`SELECT count(*) AS n ${mine}`, [ctx.user.sub]))[0]?.n ?? 0);
-  if (!total) return { sets: [], total };
+  const inRecord = (kind: unknown, id: unknown): boolean => kind !== 'person' || (typeof id === 'string' && snap.index.pos.has(id));
+  const all = (await db.query<Row>(`SELECT c.target_kind, c.target_id ${mine}`, [ctx.user.sub])).filter((r) => inRecord(r.target_kind, r.target_id)).length;
+  if (!all) return { sets: [], total: 0 };
   const heads = await db.query<Row>(`SELECT c.id, c.target_kind, c.target_id, c.target_name, c.summary, c.via, c.created_at ${mine} ORDER BY c.created_at DESC, c.id DESC LIMIT ${SETS_SHOWN}`, [ctx.user.sub]);
   const rows = await shownChanges(db, await selectIn<Row>(db, 'SELECT * FROM fh.suggestion', 'batch_id', heads.map((h) => String(h.id)), 'AND hidden_at IS NULL'));
   // (a set of which nothing may be shown any more says nothing itself either)
@@ -746,7 +747,8 @@ export async function mySets(ctx: ToolContext): Promise<{ sets: Record<string, u
       pieces,
     };
   });
-  return { sets, total };
+  // (of those looked at, one about somebody in the record of which nothing may be shown is not counted either)
+  return { sets, total: all - heads.filter((h) => inRecord(h.target_kind, h.target_id) && !sets.some((s) => s.set === h.id)).length };
 }
 
 // ---------------------------------------------------------------------------------------------
