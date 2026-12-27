@@ -49,6 +49,23 @@ export interface BasePerson {
 /** [title, what it says, url]; the list is numbered from 1, so entry 0 is null */
 export type BaseSource = [title: string, says?: string, url?: string] | null;
 
+/* ---------- research/_source-numbers.json: the number every research source has, for good (tools/ledger.ts) ---------- */
+/** what a number was given to; `says` is a short hash of what the source says */
+export interface LedgerEntry { n: number; title: string; url: string; says?: string }
+/** what an identity names now; `before`: what it named under other numbers, so that those come back to their sources */
+export interface LedgerIdentity extends LedgerEntry { before?: LedgerEntry[] }
+export interface LedgerFile {
+  v: 1;
+  /** the highest research number ever given */
+  highest: number;
+  /** the highest number ever given to a source only the journeys file has (from 100,001 up) */
+  highestJourney: number;
+  /** the numbers that had no source at the last build */
+  gone: number[];
+  /** by "<folder of research/>/<name without .json>:<key>"; the first tree's by "_baseline/sources:<position>" */
+  sources: Record<string, LedgerIdentity>;
+}
+
 /* ---------- research/<branch>/findings.json and every supplement of the same shape
    (leads.json, kin.json, passN.json, _family/findings.json, _supplements/*.json) ---------- */
 export interface FindingsSource {

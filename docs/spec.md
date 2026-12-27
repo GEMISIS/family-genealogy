@@ -27,7 +27,8 @@ family.config.example.json   the family config, as the sample's (committed). fam
 family-history/     the PRIVATE workspace: research, stories, photographs, archive, built output. Git-ignored entirely;
                     nothing in the repository depends on it being there. A workspace has this shape:
   research/         _baseline/{people,sources}.json (the first tree), <branch>/findings*.json, _supplements/ (hand-checked
-                    additions; and journeys.json and structured.json, which the database import reads), _walls/, _actions.json
+                    additions; and journeys.json and structured.json, which the database import reads), _walls/, _actions.json,
+                    _source-numbers.json (written by the build, and to be kept: "Source numbers")
   stories/          one JSON per chapter; it cites the research's sources by their keys ("Citing sources in a chapter")
   photos/           originals, and p/*.jpg + manifest.json once tools/photos.ts has run
   site/data/*.json  built data (people, sources, media, stories, meta, places, service, visit, actions, walls) — rebuilt;
@@ -208,7 +209,9 @@ as they are. On AWS nothing reads them at run time: `scripts/import-workspace.ts
 - `data/meta.json` — `{title, rootNames:[..], built, people, ancestors, generations, sources, media, branches:[{id,label,side,summary,open:[..],rejected:[{claim,why}],count}] }`
 - `data/people.json` — array of full person records (see below)
 - `data/sources.json` — `[{n,title,says,quote?,url,kind,checked,from,dead?,kept?,wb?}]`
-  (`kept: 1` = a copy of the page is kept; `wb` = the address of the Internet Archive's capture)
+  (`kept: 1` = a copy of the page is kept; `wb` = the address of the Internet Archive's capture). Only cited
+  sources are listed: `n` names a source ("Source numbers"), never its position in the list, and numbers are
+  missing between them
 - `data/service.json`, `data/visit.json` — military service by war, and places to see in person
   (optional: the API and the app work without them; shapes under "Service, places to see and saved copies")
 - `data/actions.json` — the help-wanted list (optional; "Help wanted")
@@ -2292,7 +2295,8 @@ administrator's create or edit, and the `before`/`after` of the change log.
 `src` may hold built source numbers, `"old:<number>"`, or keys of the file's own `sources`. A keyed
 source is the built source with the same link (without a link: the same title) when there is one;
 otherwise it is added to the record, numbered from 100,001 up, so that no later build can be given
-its number. (Every source made outside the build is numbered in that block: one an approved
+its number (in the static build the ledger of "Source numbers" holds these numbers; the import numbers them in the
+database, and knows them again by their link or title). (Every source made outside the build is numbered in that block: one an approved
 suggestion adds and one an administrator adds as well. Numbers below it belong to the build.) People, pictures, places to visit and chapters the workspace does not have are left out
 and counted in the import's notes. The import is idempotent (a hash for each journey); a changed
 entry updates its journey in place; a journey the file no longer lists, and a journey made on the
@@ -2398,6 +2402,50 @@ in the text), a qualifier, and a second year. `"c. 1435"` → about; `"bef. 1790
 `"1849–50"`, `"bet. 1849 and 1855"` → between, with the second year; `"14 Feb 1736/7"` (a double date)
 → exact, year 1736, second year 1737. Life entries carry them as `qualifier` and `yearTo`.
 
+### Source numbers
+
+The database keys a source by its number, and everything written on the site that cites a source (life stories,
+chapters, facts, journeys) stores that number. So a source's number is given once and is the source's for good.
+The build (`tools/ledger.ts`) keeps them in **`research/_source-numbers.json`**, the ledger: it reads it when it
+starts and writes it when something changed.
+
+- **A source** is known by the research file that lists it and its key there, `<folder>/<name>:<key>` (the ids a
+  chapter cites by); the first tree's by `_baseline/sources:<position>`; one that only the journeys file gives by
+  `_supplements/journeys:<key>` (or `_journeys:<key>`). One source listed by several files (the same link and the
+  same first 40 characters of the title) has one number, and each of those listings is recorded under it.
+- **It keeps its number** when its title or its link is corrected, when entries are added, removed or moved
+  around it, and when entries of its file are given other keys (they are then recognised by their link and title;
+  one without a link by the same title and the same `says`).
+- **A new source** takes the next number never used. Research numbers stay below 100,000; the sources made on the
+  site, and the ones only the journeys file gives, are numbered above it.
+- **A source that leaves the research** leaves its number empty. No other source ever gets it, and it has it
+  again if it returns (under any key of the same file, or with the same link and title).
+- **The first tree** is numbered by position, so its list is not reordered and does not grow once research
+  sources are numbered after it: the build stops when it was. Add new sources to a research file; correct wording
+  with `sourcePatch` in `_overrides.json`.
+- **Do not give a key to another source.** A key whose link and title are both different from what they were gets
+  a new number, with a line in the report (unless its `says`, thirty characters or more, is word for word the
+  same). With only one of the two different it is taken for a correction of the same source: so put a new source
+  under a new key, and never correct both the link and the title of a source in one build. A source without a
+  link that has its title rewritten and its `says` changed at once is likewise taken for a new one. A renamed research file keeps the numbers of its sources with links; those without one are numbered anew.
+- The merge report says when numbers are given, retired or come back (`source numbers: 3 new sources numbered
+  2156 to 2158`; `source numbers: source 412 is no longer in the research; its number is kept free`).
+
+The file is `{v: 1, highest, highestJourney, gone: [n], sources: {<identity>: {n, title, url, says?, before?}}}`,
+one line to a source (`says` is a short hash; `before`: what the identity named under other numbers).
+
+**Keep it with the research**: back it up, move it and put it under version control with the research files, and
+commit nothing that drops entries from it. **Deleting it is not safe once the site has data**: a build without it
+numbers the sources in the order it meets them, so research added in the middle of a file moves every later
+number, and what was written on the site then cites other sources. The build stops, and writes nothing, when the
+ledger is there and cannot be read.
+
+- **A new workspace** (and `sample/`) needs nothing: the first build writes the ledger. (It is not written while
+  a research file cannot be read, so that a half-written file is not numbered around.)
+- **A workspace that is already on a site and has no ledger**: the first build numbers as every build before it
+  did. Before importing it, check that its `site/data/sources.json` gives each number the title the site gives it,
+  and that `highest` is not below the highest research number the site has (raise it by hand if it is).
+
 ### The research's files
 
 - `db/seed/conflicts.json` (generic, in the repository): `{conflicts: [{id, name, kind, from_year,
@@ -2443,13 +2491,13 @@ research file. Its `branch` says whose keys a bare id means.
 | `linden-voss:L1` | another branch, looked up the same way; `linden-voss/pass4:L1` one file of it |
 | `_family:F1` | `research/_family/findings.json` |
 | `_supplements:V1` | a file of `research/_supplements/`; `_supplements/service-and-places:V1` one of them |
-| `old:7`, `7` | source 7 of the first tree (`_baseline/sources.json`), or number 7 of the record |
+| `old:7`, `7` | source 7 of the first tree (`_baseline/sources.json`), or number 7 of the record ("Source numbers") |
 
 `findings.json` goes first, so a later round that uses a key again takes no citation away from a
 chapter already written; a source of that round then needs its file (`pass4:R1`). A key that two files
 give to different sources, neither of them `findings.json`, is refused until the file is named. A key
 made of digits only needs its file too (`findings:12`). The sources of `journeys.json` cannot be cited.
-Numbers of the record can move between builds, keys do not: cite by key.
+A source keeps its number ("Source numbers"); in a research file, cite it by its key all the same.
 
 The build (`tools/cite.ts`) writes the record's numbers into `site/data/stories.json` (`[^n]`,
 `src: [n]`) and keeps every cited source in `sources.json`, whether or not a profile cites it. A

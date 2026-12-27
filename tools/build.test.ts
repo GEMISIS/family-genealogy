@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { toolCommand } from './lib/run.ts';
+import { LEDGER_FILE } from './ledger.ts';
 import { deriveParagraphs, deriveSummary } from '../services/api/src/core/narrative.ts';
 import type { HomeEntry, HomesData, JourneyPlace } from './lib/types.ts';
 
@@ -56,6 +57,8 @@ const unplaced = battles.find((b) => typeof b.place === 'string' && b.latitude =
 function build(change: (dir: string) => void): { dir: string; printed: string } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fh-build-'));
   fs.cpSync(path.join(REPO, 'sample'), dir, { recursive: true });
+  /* a sample that was built here has a ledger of source numbers: each case starts without one */
+  fs.rmSync(path.join(dir, LEDGER_FILE), { force: true });
   change(dir);
   const env = { ...process.env };
   for (const k of ['FH_WORKSPACE', 'FH_CONFIG', 'FH_WALLS']) delete env[k];

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { toolCommand } from './lib/run.ts';
 import { citeStory, findSource, type SourceFiles } from './cite.ts';
+import { LEDGER_FILE } from './ledger.ts';
 import type { SourceRecord, Story, StoryBlock } from './lib/types.ts';
 
 const files: SourceFiles = new Map(Object.entries({
@@ -131,12 +132,14 @@ function build(change: (dir: string) => void): { stories: string; sources: Sourc
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fh-cite-'));
   try {
     fs.cpSync(path.join(import.meta.dirname, '../sample'), dir, { recursive: true });
+    /* a sample that was built here has a ledger of source numbers: each case starts without one */
+    fs.rmSync(path.join(dir, LEDGER_FILE), { force: true });
     change(dir);
     const env = { ...process.env };
     for (const k of ['FH_WORKSPACE', 'FH_CONFIG', 'FH_WALLS', 'FH_SKIP', 'FH_SKIP_PASS']) delete env[k];
     execFileSync(...toolCommand(path.join(import.meta.dirname, 'build.ts'), ['--workspace', dir]), { env, stdio: 'ignore' });
     const read = (file: string): string => fs.readFileSync(path.join(dir, file), 'utf8');
-    return { stories: read('site/data/stories.json'), sources: JSON.parse(read('site/data/sources.json')) as SourceRecord[], report: read('research/_merge-report.txt') };
+    return { stories: read('site/data/stories.json'), sources: JSON.parse(read('site/data/sources.json')) as SourceRecord[], report: read('research/_merge-report.txt').split('\n').filter((l) => l && !l.startsWith('source numbers:')).map((l) => `${l}\n`).join('') };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 const write = (dir: string, file: string, value: unknown): void => fs.writeFileSync(path.join(dir, file), JSON.stringify(value, null, 1));
@@ -166,5 +169,5 @@ test('the build writes a chapter without citations byte for byte as it was writt
   const plain = { slug: 'plain', order: 2, branch: 'rowan-thorne', title: 'Plain', people: ['abel-rowan'], body: [{ t: 'p', html: 'When [[abel-rowan|Abel]] came home, in 1945 [they say].' }, { t: 'q', text: 'Home.', cite: 'Abel' }] };
   const { stories, report } = build((ws) => write(ws, 'stories/02-plain.json', plain));
   assert.ok(stories.includes(`\n${JSON.stringify(plain)}\n]`), stories);
-  assert.equal(report, '\n');
+  assert.equal(report, '');
 });
