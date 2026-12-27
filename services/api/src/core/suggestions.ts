@@ -63,7 +63,7 @@ import { PatchError, applyOps, peopleOfPatch } from './patch';
 import { iso } from './profile';
 import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
-import { needsPerson } from './removals';
+import { needsPerson, there } from './removals';
 import { planKeepPicture } from './profile-life';
 import type { DraftPicture } from './story-pictures';
 import { draftPictures, dropDraftPictures, shows } from './story-pictures';
@@ -74,7 +74,7 @@ import type { Snapshot, TreeService } from './snapshot';
 import { briefById } from './snapshot';
 import type { ProfileChange, ProfileChangeItem } from './profile-changes';
 import { shownChanges } from './hidden-changes';
-import { ProfileError, asOnRecord, describeProfileChanges, newPersonIn, planProfileChange } from './profile-changes';
+import { ProfileError, TAKES_OUT, describeProfileChanges, newPersonIn, planProfileChange, refuseTaking } from './profile-changes';
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
@@ -921,17 +921,6 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', [found ? null : briefById(snap, p)?.name, BRANCH_CLOSED_MESSAGE].filter(Boolean).join(': '));
     }
   }
-  /** A change to a page with what the record holds in the place of what its sender said it holds (core/removals.ts `needsPerson`). */
-  async function onRecord(item: SuggestionRow): Promise<SuggestionRow> {
-    const change = item.kind === 'profile' && isPlainObject(item.proposed?.change) ? (item.proposed.change as unknown as ProfileChange) : null;
-    if (!change || !item.person_id) return item;
-    try {
-      return { ...item, proposed: { ...item.proposed, change: { ...change, op: await asOnRecord(db, await tree.get(), item.person_id, change.op) } } };
-    } catch (e) {
-      if (e instanceof ProfileError) throw new SuggestionError(e.status, e.code, e.message, e.extra);
-      throw e;
-    }
-  }
   const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
 
   return {
@@ -1188,10 +1177,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (item.status !== 'pending') throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
       if (via === 'mcp' && input.decision === 'approve') {
         // a removal, a picture (or anything with a scan or photograph attached) is for a person to look at
-        const empties = (v: unknown) => v === null || v === '' || (Array.isArray(v) && !v.length);
-        const patched = (Array.isArray(input.patch) ? input.patch : [input.patch]).some((p) => isPlainObject(p) && isPlainObject(p.fields) && Object.values(p.fields).some(empties));
-        if (patched || needsPerson(await onRecord(item)) || (await replacedBy(db, item)) !== null || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
-          throw new SuggestionError(403, 'needs_person', 'Taking something out of the record, and every picture, is kept by a person on the site, not through an assistant. An assistant may turn it down.');
+        // (what keeping it would take out of the rows as they are is looked at once it is planned, `refuseTaking`)
+        const patched = (Array.isArray(input.patch) ? input.patch : [input.patch]).some((p) => isPlainObject(p) && isPlainObject(p.fields) && !Object.values(p.fields).every(there));
+        if (patched || needsPerson(item) || (await replacedBy(db, item)) !== null || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
+          throw new SuggestionError(403, 'needs_person', TAKES_OUT);
         }
       }
 
@@ -1358,6 +1347,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               acceptCurrent: input.acceptCurrent === true,
             });
             plan.reasonForAll(`Proposed by account ${item.author_id}; approved by an administrator (account ${admin.sub})${via === 'mcp' ? ' through an assistant' : ''}.`);
+            if (via === 'mcp') await refuseTaking(q, plan);
             await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
             await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), applied: { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop, shown: applied.shown } }]);
           }
@@ -1429,6 +1419,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               // the suggestion keeps who the tag went to: the person made, or the one linked instead
               if (naming) await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), outcome: { personId: made.personId, created: made.created, ...(made.attached !== undefined ? { attached: made.attached } : {}) } }]);
             }
+            if (via === 'mcp') await refuseTaking(q, plan);
             await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
           }
           if (!changes) return;
@@ -1444,6 +1435,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
             await planCopyNote(q, plan, s.url, { accountId: admin.sub, via });
           }
           await planPeople(q, plan, result.people, { suggestionId: id, siteEdit: { by: admin.sub, at: decidedAt } });
+          if (via === 'mcp') await refuseTaking(q, plan);
           await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
         });
       } catch (e) {

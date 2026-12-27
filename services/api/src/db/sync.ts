@@ -55,6 +55,16 @@ export interface Actor {
   label: string;
 }
 
+/** What a plan does to rows by their keys, for a reader that compares it with what is stored before it is carried out (core/removals.ts `takesAway`). */
+export interface Touched {
+  /** The columns each row named is to hold. */
+  changes: { table: string; key: Row; set: Row }[];
+  inserts: { table: string; row: Row }[];
+  deletes: { table: string; key: Row }[];
+  /** Statements that say neither which rows they change nor that they take nothing away. */
+  unread: string[];
+}
+
 interface Step {
   rows: number;
   bytes: number;
@@ -84,7 +94,7 @@ export class Plan {
   private readonly deletes = new Map<string, { spec: TableSpec; keys: Row[] }>();
   private readonly entries: ChangeEntry[] = [];
   /** Statements that are not row-for-row (e.g. "delete this person's citations"): run after the updates. */
-  private readonly statements: { sql: string; params: unknown[]; rows: number }[] = [];
+  private readonly statements: { sql: string; params: unknown[]; rows: number; keeps?: true; one?: { table: string; key: Row; set: Row } }[] = [];
 
   /** `extra`: columns outside the spec to set on this row as well (import_hash, position). */
   insert(spec: TableSpec, row: Row, extra: Row = {}): void {
@@ -107,8 +117,30 @@ export class Plan {
     else this.deletes.set(spec.table, { spec, keys: [key] });
   }
 
-  statement(sql: string, params: unknown[], rows: number): void {
-    this.statements.push({ sql, params, rows });
+  /** `keeps`: whoever wrote it says that it takes nothing out of a row. One that does not say so counts as taking something (`touched`). */
+  statement(sql: string, params: unknown[], rows: number, opts: { keeps?: true } = {}): void {
+    this.statements.push({ sql, params, rows, ...opts });
+  }
+
+  /** Sets some columns of one row, after the updates; unlike a `statement`, what it does can be read before it is done. */
+  set(table: string, key: Row, set: Row): void {
+    const cols = Object.keys(set);
+    const keys = Object.keys(key);
+    if (!cols.length) return;
+    this.statements.push({ sql: `UPDATE ${table} SET ${cols.map((c, i) => `${c} = $${i + 1}`).join(', ')} WHERE ${keys.map((k, i) => `${k} = $${cols.length + i + 1}`).join(' AND ')}`, params: [...cols.map((c) => set[c] ?? null), ...keys.map((k) => key[k])], rows: 1, one: { table, key, set } });
+  }
+
+  touched(): Touched {
+    const keyIn = (spec: TableSpec, row: Row): Row => Object.fromEntries(spec.key.map((k) => [k, row[k]]));
+    return {
+      changes: [
+        ...this.updates.map(({ spec, row, extra }) => ({ table: spec.table, key: keyIn(spec, row), set: { ...Object.fromEntries(spec.columns.map((c) => [c, row[c] ?? null])), ...extra } })),
+        ...this.statements.flatMap((s) => (s.one ? [s.one] : [])),
+      ],
+      inserts: [...this.inserts.values()].flatMap(({ spec, rows }) => rows.map((row) => ({ table: spec.table, row }))),
+      deletes: [...this.deletes.values()].flatMap(({ spec, keys }) => keys.map((key) => ({ table: spec.table, key }))),
+      unread: this.statements.filter((s) => !s.one && !s.keeps).map((s) => s.sql),
+    };
   }
 
   log(entry: ChangeEntry): void {

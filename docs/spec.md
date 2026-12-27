@@ -3340,7 +3340,8 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
   1 June 2026", made once per author per day; the citation's `note` holds what was stated and the "how
   you know" words. New sources are numbered above 100,000.
 - **Where sources are cited.** On `born`, `name` (also for its parts and the name at birth) and `sex` as field citations
-  (`citation.field`; a field's earlier citations are replaced); on a home as event citations; on a name,
+  (`citation.field`; the citations of a value go with it when it is replaced, and stay where something else they may be
+  cited for stays: the place beside a new date, the name beside a new nickname); on a home as event citations; on a name,
   milestone or work as that record's sources.
 - **Grade.** Everything a page writes is graded `probable` at most (a family statement never makes
   anything `confirmed`); an administrator confirms in their editors. The person's own `grade` is never
@@ -4039,9 +4040,17 @@ link, a shared journey, someone new, a picture):
 A removal is `name-`, `life-`, `paragraph-`, `connection-`, `journey-`, `picture-`, `service-` or
 `battle-remove`, `journey-leave`, `picture-untag`, a `fields` change that empties a value (sex to `U`
 included; `living: false` is a report, not a removal), and a `journey-edit` that leaves a traveller out. With
-`asAdmin`, an edit that empties a part of an entry or grades it `rejected` waits as a removal does (`emptiesPart`).
-What an edit empties is worked out from the record as it is (`asOnRecord`), never from the `was` that came with it;
-a journey's stops and travellers are compared one by one, part by part, and a date or place written "unknown" is empty.
+`asAdmin`, any other change that takes something away waits as a removal does. Whether it does is not read from its
+words, nor from the `was` that came with it: the change is planned, and every row as it would be written is compared
+with the row that is there, column by column (`core/removals.ts` `takesAway`). It takes something away when a stored
+value would be gone (a side effect counts: another unit of a service record drops the regiment that went with the old
+one, another war its side, a reworded line of the timeline the year it was given here), when a row would go (a stop, a
+traveller, a source of an entry), when a date that has a year would have none, or when a grade or a status would go
+down (`confirmed`, `probable`, `lead`, `unknown`, `rejected`). What is read from a value goes with it and does not
+count, nor does a value that is only replaced. "Nothing" is one notion everywhere (`there`): `null`, an empty text, a
+list or an object with nothing in it, and the words for having nothing, in any case, with or without a remark in
+brackets: "unknown", "not known", "not recorded", "none-recorded", "no date", "undated", "n/a", "?", a dash. The
+same comparison is made again as the change is applied, so one that has come to take something away waits then.
 A source is always needed (as for a member on someone else's page; About and the choice of portrait excepted),
 a removal always needs its reason, and a page outside research scope is refused (`403 branch_closed`, no
 exception for administrators; one's own page is one's own).
@@ -4084,8 +4093,8 @@ person asked to agree gets one email for the set.
   `reading` that came with those).
 - The sender gets one email per set and call (how many were kept and not, and the reasons an administrator typed); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
-- Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
-  grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
+- Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, a change that would take anything out of the
+  record as it is at that moment (`takesAway`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
   attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
 - `rest` covers only what was read, on the site's routes as through an assistant: `rest.reading` is the mark
   `GET /api/review/sets/{id}` and `get_review_set` give with a set (`readingOf`: a hash of the ids of the set's pieces, decided or not). Without it `400 reading_required`; when a

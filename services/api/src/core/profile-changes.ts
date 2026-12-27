@@ -56,7 +56,7 @@ import type { NewPersonProposal } from '../db/tag-writer';
 import type { ConnectionOp, ConnectionRelation } from './profile-links';
 import { shownChanges } from './hidden-changes';
 import type { LifeOp } from './profile-life';
-import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, isLifeOp, journeyOnRecord, lifeBeforeAfter, lifeFacts, lifeKeyOf, lifeNeedsAdmin, lifeNeedsSource, lifeSetsGrade, lifeSummary, lifeValueNow, picturePeople, planKeepPicture, planLifeRecord, prepareLifeOp, readLifeOp, sharedWith, storeWaitingPicture } from './profile-life';
+import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, isLifeOp, lifeBeforeAfter, lifeFacts, lifeKeyOf, lifeNeedsAdmin, lifeNeedsSource, lifeSetsGrade, lifeSummary, lifeValueNow, picturePeople, planKeepPicture, planLifeRecord, prepareLifeOp, readLifeOp, sharedWith, storeWaitingPicture } from './profile-life';
 import type { Duplicate } from './profile-duplicates';
 import { findDuplicates } from './profile-duplicates';
 import { MAX_STORY_PICTURES, findPictureUpload, preparePicture } from './story';
@@ -69,7 +69,7 @@ import { PatchError, applyOps } from './patch';
 import { iso } from './profile';
 import { allowToday } from './rate';
 import { inTime } from './web-files';
-import { emptiesPart, isPicture, isRemoval } from './removals';
+import { isPicture, isRemoval, takesAway, there } from './removals';
 import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
 import type { DocumentRefs, LifeStoryView, PersonBrief, Snapshot, TreeService } from './snapshot';
@@ -1285,6 +1285,12 @@ export const PAGE_GRADE = 'probable';
 
 const newId = (nowMs: number, prefix: string) => `${prefix}${nowMs.toString(36)}${randomBytes(4).toString('hex')}`;
 
+/** Whether a value that the sources of a field are cited for stays as it is through a change of others they are cited for. */
+function citedStill(current: CurrentFields, field: string, sent: ProfileFields): boolean {
+  if (field === 'born' || field === 'died' || field === 'buried') return PART_FIELDS[field].some((x) => there((current[field] as Record<string, unknown>)[x]) && (!(x in (sent[field] ?? {})) || same((sent[field] as Record<string, unknown>)[x], (current[field] as Record<string, unknown>)[x])));
+  return field === 'name' && (sent.name === undefined || same(sent.name, current.name)) && !NAME_PARTS.some((k) => k in sent && there(current.parts[k]) && !same(sent[k], current.parts[k]));
+}
+
 /** A change made through the old form may not take the document past its length (one already longer may still shrink). */
 function refuseLongStory(after: Person, current: CurrentFields): void {
   if ((after.narrative?.length ?? 0) > Math.max(NARRATIVE_MAX, current.narrative?.length ?? 0)) refuse(400, 'invalid_change', `The life story is at most ${NARRATIVE_MAX} characters.`);
@@ -1394,7 +1400,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
       if (todo.includes('summary')) refuseLongStory(out.people[0], current);
       for (const pl of placed) {
         const placeId = placeIdOf(placeName(pl.place));
-        if (placeId) plan.statement('UPDATE fh.place SET country = $2, region = $3 WHERE id = $1 AND country IS NULL', [placeId, pl.cc, pl.rg ?? null], 1);
+        if (placeId) plan.statement('UPDATE fh.place SET country = $2, region = $3 WHERE id = $1 AND country IS NULL', [placeId, pl.cc, pl.rg ?? null], 1, { keeps: true });
       }
       const before = people.get(id) as Person;
       // a value the person defines for themselves, replacing a different one, leaves the earlier one beside it
@@ -1421,8 +1427,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     if (todo.includes('birthSurname')) row.birth_surname = op.fields.birthSurname ?? null;
     if (Object.keys(row).length) {
       const before = { about: current.about, about_by: current.aboutBy, birth_surname: current.birthSurname };
-      const cols = Object.keys(row);
-      plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...cols.map((c) => row[c])], 1);
+      plan.set('fh.person', { id }, row);
       plan.log({ table: 'person-profile', rowId: id, action: 'update', before, after: { ...before, ...row }, suggestionId: ctx.suggestionId, ...(change.note ? { reason: change.note } : {}) });
     }
     if (naming) await planNameParts(q, plan, id, naming.parts, { name: naming.name ?? op.fields.name, written: saved, by: ctx.accountId, at: ctx.at, suggestionId: ctx.suggestionId, reason: change.note });
@@ -1445,7 +1450,10 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
         continue;
       }
       if (!src.numbers.length) continue;
-      plan.diff(CITE_FIELD_SPEC, old, src.numbers.map((n, i) => ({ id: `f:${id}:${field}:${n}`, source_id: sourceIdOf(n), person_id: id, field, note: src.notes.get(n) ?? null, position: i })));
+      const now = src.numbers.map((n) => ({ id: `f:${id}:${field}:${n}`, source_id: sourceIdOf(n), person_id: id, field, note: src.notes.get(n) ?? null }));
+      // the sources of a value go with it; where something they may be cited for stays (the place beside a new date, the name beside a new nickname) so do they
+      const stay = citedStill(current, field, op.fields) ? old.filter((r) => !now.some((x) => x.id === r.id)) : [];
+      plan.diff(CITE_FIELD_SPEC, old, [...now, ...stay].map((r, position) => ({ ...r, position })));
     }
     return result;
   }
@@ -1478,7 +1486,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     if (!chosen.avatar_s3_key) refuse(400, 'invalid_change', 'That picture has no portrait cut from it yet.');
     const was = pictures.filter((p) => p.is_profile_picture === true).map((p) => String(p.media_id));
     if (was.length === 1 && was[0] === op.mediaId) return { ...result, noop: true };
-    plan.statement('UPDATE fh.media_person SET is_profile_picture = (media_id = $2) WHERE person_id = $1', [id, op.mediaId], pictures.length);
+    plan.statement('UPDATE fh.media_person SET is_profile_picture = (media_id = $2) WHERE person_id = $1', [id, op.mediaId], pictures.length, { keeps: true });
     plan.log({ table: 'media_person', rowId: `${op.mediaId}|${id}`, action: 'portrait', before: { portrait: was }, after: { portrait: [op.mediaId] }, suggestionId: ctx.suggestionId });
     result.fields = ['portrait'];
     return result;
@@ -1557,6 +1565,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   const placeRef = place ? { id: placeIdOf(place.name), name: place.name, cc: place.cc ?? null, rg: place.rg ?? null } : null;
 
   let existing = op.op === 'life-edit' ? (line as LifeRow) : null;
+  const cited = existing?.item.sources ?? [];
   // a line of the research's timeline is changed in the record's own timeline (marked, so the import keeps it)
   if (existing && existing.store === 'life' && existing.item.origin === 'research' && /:t\d+$/.test(existing.item.id)) {
     await planTimelineLine(q, plan, id, existing.item.id, item, ctx, null, src.numbers);
@@ -1588,8 +1597,9 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
       await planLifeEvent(q, plan, { op: 'insert', row, place: placeRef }, { suggestionId: ctx.suggestionId });
       result.made.push(eventId);
     }
-    const have = existing ? existing.item.sources : [];
-    src.numbers.filter((n) => !have.includes(n)).forEach((n, i) => plan.insert(CITE_EVENT_SPEC, { id: `e:${eventId}:${n}`, source_id: sourceIdOf(n), event_id: eventId, note: src.notes.get(n) ?? null, position: have.length + i }));
+    // (what a home of the research's rested on, the line it has become rests on)
+    const have = existing ? cited : [];
+    [...(existing ? [] : cited), ...src.numbers.filter((n) => !cited.includes(n))].forEach((n, i) => plan.insert(CITE_EVENT_SPEC, { id: `e:${eventId}:${n}`, source_id: sourceIdOf(n), event_id: eventId, note: src.notes.get(n) ?? null, position: have.length + i }));
     return { ...result, fields: ['life'], sources: src.numbers };
   }
   // a life event or work: a structured record of the site, graded no higher than probable
@@ -1609,7 +1619,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   }
   await planFact(q, plan, fact, { origin: 'site', suggestionId: ctx.suggestionId, stored, contributedBy: ctx.accountId });
   // a line of the research's structured files, once changed here, is the site's: that import leaves it alone from now on
-  if (existing && existing.item.origin === 'research') plan.statement(type === 'milestone' ? 'UPDATE fh.event SET import_hash = NULL WHERE id = $1' : "UPDATE fh.occupation SET import_hash = NULL, origin = 'site' WHERE id = $1", [factId], 1);
+  if (existing && existing.item.origin === 'research') plan.set(`fh.${FACTS[type].table}`, { id: factId }, { import_hash: null, ...(type === 'milestone' ? {} : { origin: 'site' }) });
   if (!existing) result.made.push(factId);
   return { ...result, fields: ['life'], sources: src.numbers };
 }
@@ -1725,7 +1735,7 @@ async function fromTheFiles(q: Queryable, l: LifeRow): Promise<boolean> {
 /** A milestone or work of the research's structured files is hidden, not deleted (that import would bring it back). */
 function planHideResearchLine(plan: Plan, l: LifeRow, ctx: ApplyContext, why: string | null): void {
   const table = l.store === 'milestone' ? 'event' : 'occupation';
-  plan.statement(`UPDATE fh.${table} SET hidden_at = $2, hidden_by = $3 WHERE id = $1`, [l.item.id, ctx.at, ctx.accountId], 1);
+  plan.set(`fh.${table}`, { id: l.item.id }, { hidden_at: ctx.at, hidden_by: ctx.accountId });
   plan.log({ table, rowId: l.item.id, action: 'hidden', before: lineValue(l.item), after: null, reason: why, suggestionId: ctx.suggestionId, detail: { type: l.store } });
 }
 
@@ -1925,33 +1935,32 @@ async function beforeAfter(q: Queryable, snap: Snapshot, personId: string, op: P
 }
 
 /**
- * A change as the record has it: `was` is what the entry holds now, whatever the sender said the page showed (or did not
- * say). What an edit takes away is judged by this (core/removals.ts), never by the sender's word. Throws ProfileError.
+ * Whether a change takes something out of the record: by what it is, or by what the rows would lose if it were made
+ * now (core/removals.ts `takesAway`), whatever its sender says the page showed. One that cannot be made is not judged:
+ * it is refused where it is looked at.
  */
-export async function asOnRecord(q: Queryable, snap: Snapshot, personId: string, op: ProfileOp): Promise<ProfileOp> {
-  switch (op.op) {
-    case 'fields': {
-      const current = await currentFields(q, personId);
-      return { ...op, was: current ? Object.fromEntries(Object.keys(op.fields).map((k) => [k, fieldNow(current, k)])) : {} };
-    }
-    case 'life-edit': {
-      const line = (await lifeRows(q, personId, { sub: '', isAdmin: true })).find((l) => l.item.id === op.id);
-      return { ...op, was: line && lineValue(line.item) };
-    }
-    case 'connection-edit': {
-      const link = (await connectionsOf(q, personId)).find((c) => c.relation === op.relation && c.otherId === op.otherId);
-      return { ...op, was: link ? linkValue(link) : {} };
-    }
-    case 'journey-edit':
-      return (await journeyOnRecord(q, snap, personId, op)) ?? { ...op, was: {} };
-    case 'picture-edit':
-    case 'service-edit':
-    case 'battle-edit':
-      return { ...op, was: (await lifeValueNow(q, snap, personId, { ...op })) ?? {} };
-    default:
-      return op;
+async function takesOut(q: Queryable, snap: Snapshot, change: ProfileChange, ctx: ApplyContext): Promise<boolean> {
+  const { op } = change;
+  if (op.op === 'fields') {
+    const current = await currentFields(q, ctx.personId);
+    if (isRemoval({ ...op, was: current ? Object.fromEntries(Object.keys(op.fields).map((k) => [k, fieldNow(current, k)])) : {} })) return true;
+  } else if (op.op !== 'journey-edit' && isRemoval(op)) return true;
+  if (op.op === 'picture-add') return false;
+  const plan = new Plan();
+  try {
+    await planProfileChange(q, plan, snap, op.op === 'connection-add' ? { ...change, op: await prepareConnection(q, snap, ctx.personId, op) } : change, { ...ctx, suggestionId: 'check', check: true, acceptCurrent: true });
+  } catch (e) {
+    if (e instanceof ProfileError || e instanceof TagError) return false;
+    throw e;
   }
+  return (await takesAway(q, plan)).length > 0;
 }
+
+/** Refuses to carry out what an assistant sent or decides, when the record has moved and it takes something away by now. */
+export async function refuseTaking(q: Queryable, plan: Plan): Promise<void> {
+  if ((await takesAway(q, plan)).length) refuse(403, 'needs_person', TAKES_OUT);
+}
+export const TAKES_OUT = 'Taking something out of the record, and every picture, is kept by a person on the site, not through an assistant. An assistant may turn it down.';
 
 /** Profile suggestions (rows of fh.suggestion) as the people who decide them read them. `viewer`: the account asking. */
 /** Someone who proposed, agreed to or decided a change: their entry in the tree by its display name (never an address). */
@@ -2387,6 +2396,8 @@ interface Prepared {
   undo?: () => Promise<void>;
   /** What `commit` would do with it, in the parts it would be stored in. */
   would: { op: ProfileOp; outcome: 'applied' | 'waiting'; needs?: Needs }[];
+  /** It takes something out of the record. */
+  takes?: boolean;
   commit: (c: Commit) => Promise<Sent>;
 }
 
@@ -3462,6 +3473,11 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
    * with what stores it. `user` is who acts (`acting`), `given` a change that `validateProfileChange` has read.
    */
   async function look(user: SessionUser, personId: string, given: ProfileChange, snap: Snapshot, nowMs: number, how: Sending, pictured: Pictured): Promise<Prepared> {
+    const takes = (how.via === 'mcp' || how.inSet) && (await takesOut(db, snap, given, { personId, role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName: '', at: new Date(nowMs).toISOString(), suggestionId: null, sourceOptional: true, inSet: how.inSet }));
+    return { ...(await lookAt(user, personId, given, snap, nowMs, how, pictured, takes)), takes };
+  }
+
+  async function lookAt(user: SessionUser, personId: string, given: ProfileChange, snap: Snapshot, nowMs: number, how: Sending, pictured: Pictured, takes: boolean): Promise<Prepared> {
     let change = given;
     const approval = user.personId !== personId && !user.isAdmin ? await whoApproves(db, snap, personId) : null;
     const can = authority(user, personId, approval);
@@ -3470,8 +3486,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     refuseAdminOnly(change.op, user);
     if (how.via === 'mcp' && memberNeedsSource(change.op) && !change.sources.length) return refuse(400, 'source_required', SOURCE_REQUIRED);
     // an administrator's assistant asks for a removal (of an entry, or of a part of one), and an administrator on the site decides it
-    const real = how.via === 'mcp' && user.isAdmin ? await asOnRecord(db, snap, personId, change.op) : change.op;
-    const held = how.via === 'mcp' && user.isAdmin && (isRemoval(real) || emptiesPart(real) || isPicture(real) || !!change.pictures?.length);
+    const held = how.via === 'mcp' && user.isAdmin && (takes || isPicture(change.op) || !!change.pictures?.length);
     if (how.via === 'mcp') await refuseNamedOutOfScope(user, personId, change.op, snap);
     if (change.op.op === 'picture-add') return addPicture(user, personId, change, snap, can.role, nowMs, how);
     // what an entry is and who else it is about, from the record (404 when it is not on this page)
@@ -3566,6 +3581,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                       // an administrator's reason, when they gave one, is kept with every entry
                       if (user.isAdmin && how.via === 'mcp') plan.reasonForAll(`${c.note ? `${c.note} ` : ''}(Made through an assistant of account ${user.sub}.)`);
                       else if (user.isAdmin && c.note) plan.reasonForAll(c.note);
+                      if (how.via === 'mcp') await refuseTaking(q, plan);
                       const actor: Actor = { accountId: user.sub, kind: 'account', label: user.sub };
                       await plan.applyIn(q, { actor, nowMs });
                       return { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop, shown: applied.shown };
@@ -3751,11 +3767,10 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const refuseAll = (): never => refuse(400, 'invalid_set', `Nothing was sent: ${new Set(errors.map((x) => x.index)).size === 1 ? 'one of the changes cannot be taken as it is. Correct it' : 'some of the changes cannot be taken as they are. Correct them'} and send the set again.`, { errors });
     if (errors.length) return refuseAll();
     const target = { kind: 'person' as const, id: personId, name: briefById(snap, personId)?.name ?? null };
-    const takesOut = (op: ProfileOp) => isRemoval(op) || emptiesPart(op);
     await allowSet(user, nowMs, opts.dryRun);
     if (opts.dryRun) {
       const names = namesFor(snap, personId);
-      return { set: { id: '', target, summary }, results: ready.flatMap((r) => r.prepared.would.map((w) => ({ index: r.index, outcome: w.outcome, ...(w.needs ? { needs: w.needs } : {}), id: '', summary: summaryOf(w.op, names), takesOut: takesOut(w.op) }))) };
+      return { set: { id: '', target, summary }, results: ready.flatMap((r) => r.prepared.would.map((w) => ({ index: r.index, outcome: w.outcome, ...(w.needs ? { needs: w.needs } : {}), id: '', summary: summaryOf(w.op, names), takesOut: r.prepared.takes === true }))) };
     }
     // the pictures are read at the same time: each is its own run of the image function
     const failed = (await Promise.allSettled(ready.map((r) => r.prepared.ready?.()))).flatMap((r, i) => (r.status === 'rejected' ? [{ index: ready[i].index, reason: r.reason as unknown }] : []));
@@ -3779,15 +3794,18 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         moved = false;
       }
       let sent: Sent;
+      let takes = r.prepared.takes === true;
       try {
         sent = await r.prepared.commit({ batchId: id, asked, snap });
       } catch (e) {
         // each was checked against the page as it was: one that no longer goes with those applied before it waits to be looked at
         // (anything but a refusal is thrown on)
-        deps.log?.('change_set_piece_held', { op: r.op.op, code: setError(r.index, e).code });
+        const { code } = setError(r.index, e);
+        deps.log?.('change_set_piece_held', { op: r.op.op, code });
+        takes ||= code === 'needs_person';
         sent = await r.prepared.commit({ batchId: id, asked, hold: true });
       }
-      const say = (v: ChangeView) => ({ id: v.id, summary: v.summary, takesOut: takesOut(v.op) });
+      const say = (v: ChangeView) => ({ id: v.id, summary: v.summary, takesOut: takes });
       if (sent.applied) results.push({ index: r.index, outcome: 'applied', ...say(sent.change) });
       for (const w of sent.applied ? (sent.waiting ?? []) : [sent.change, ...(sent.waiting ?? [])]) results.push({ index: r.index, outcome: 'waiting', ...(w.needs ? { needs: w.needs } : {}), ...say(w) });
       if (sent.applied && r.op.op.startsWith('connection-')) moved = true;
