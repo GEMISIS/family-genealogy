@@ -168,7 +168,9 @@ v.storyWrite = (seq, again) => {
 v.storyEdit = (seq, slug) => {
   u.loading('Opening the story…');
   storiesApi.fresh(slug).then((doc) => {
-    if (A.current(seq)) open(seq, { kind: 'edit', slug, version: doc.version || '', doc, old: null, route: 'stories-edit-' + slug });
+    if (!A.current(seq)) return;
+    if (doc.slug && doc.slug !== slug) { slug = doc.slug; nav.set('stories-edit-' + slug); } /* the story has moved since: its address now */
+    open(seq, { kind: 'edit', slug, version: doc.version || '', doc, old: null, route: 'stories-edit-' + slug });
   }, (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'Story not found' : 'This story could not be opened', e.status === 404 ? { message: 'There is no story at this address. It may have been renamed.' } : e, e.status === 404 ? null : () => { A.route(); }); });
 };
 

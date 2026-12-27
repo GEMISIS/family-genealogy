@@ -111,7 +111,7 @@ const TABLE_WORD: Record<string, string> = {
   field: 'Part of a person’s page', 'source-file': 'File of a source (hidden or removed)', upload: 'Attached file', attachment: 'Attached file (removed)', suggestion: 'Suggestion', contribution: 'Contribution', account: 'Account', invite: 'Invite', record: 'Record',
 };
 const ACTION_WORD: Record<string, string> = {
-  create: 'Added', update: 'Changed', delete: 'Deleted', import: 'Imported', merge: 'Merged', undo: 'Undo', hidden: 'Hidden', unhidden: 'Shown again', removed: 'Removed for good',
+  create: 'Added', update: 'Changed', delete: 'Deleted', import: 'Imported', merge: 'Merged', undo: 'Undo', move: 'New address', hidden: 'Hidden', unhidden: 'Shown again', removed: 'Removed for good',
   'suggestion-removed': 'Removed for good', 'attachment-removed': 'Removed for good', 'two-factor-reset': 'Two-factor sign-in reset', 'account-removed': 'Removed for good', 'account-disabled': 'Disabled', 'account-enabled': 'Enabled',
   'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed whether their assistants may act as an administrator', 'invite-created': 'Created', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
   'identity-claimed': 'Picked themselves (joined with a group link; waits for approval)', 'identity-request-approved': 'Request approved', 'identity-request-declined': 'Request declined (or “not them”)', 'link-confirmed': 'Link confirmed', 'link-removed': 'Unlinked', 'contribution-approved': 'Approved', 'contribution-declined': 'Declined',
