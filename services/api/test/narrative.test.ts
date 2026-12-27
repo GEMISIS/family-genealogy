@@ -3,7 +3,11 @@
  * paragraphs, deriving those back, validating, merging a change made through the old form.
  */
 import { describe, expect, it } from 'vitest';
-import { NARRATIVE_MAX, composeNarrative, deriveParagraphs, deriveSummary, measureChange, mergeNarrative, validateNarrative } from '../src/core/narrative';
+import { NARRATIVE_MAX, composeNarrative, deriveParagraphs, deriveSummary, measureChange, mergeNarrative } from '../src/core/narrative';
+import { LIFE_STORY, tidyDocument, validateStoryMd } from '../src/core/story-md';
+
+/** A record with nothing in it to point at. */
+const NOTHING = { hasPerson: () => false, hasMedia: () => false, hasVisit: () => false, hasJourney: () => false, hasSource: () => false };
 
 /**
  * [what it is, the summary, the paragraphs, the markdown]. Each shape is in the form the record
@@ -41,6 +45,7 @@ const SHAPES: [string, string | null, string[], string][] = [
   ['backticks and pipes', null, ['`code` | a | b |'], '`code` | a | b |'],
   ['characters beyond the first plane', 'Bees 🐝', ['<b>🐝</b>🐝'], '# Bees 🐝\n\n**🐝**🐝'],
   ['accents', 'Zoë née Thørne', ['Café in Łódź.'], '# Zoë née Thørne\n\nCafé in Łódź.'],
+  ['what looks like a mark, a card or a picture', 'Sedge[^1]', ['Sold.[^12] [^deed]', '::person gus', '![a](picture:m-gus)'], '# Sedge\\[^1\\]\n\nSold.\\[^12\\] \\[^deed\\]\n\n\\::person gus\n\n!\\[a\\](picture:m-gus)'],
   ['a no-break space', null, ['10\u00a0km'], '10\u00a0km'],
 ];
 
@@ -71,7 +76,9 @@ describe('composing the life story and deriving its old form', () => {
     expect(deriveSummary(md)).toBe(summary);
     expect(deriveParagraphs(md)).toEqual(paragraphs);
     // what is composed is stored as it is
-    expect(validateNarrative(md)).toEqual({ ok: true, value: md || null });
+    expect(tidyDocument(md, LIFE_STORY)).toBe(md);
+    // (words that look like a mark, a card or a picture stay words)
+    expect(validateStoryMd(md, NOTHING, LIFE_STORY).markdown).toBe(md);
   });
 
   it.each(OTHERS)('%s', (_name, summary, paragraphs, wantSummary, wantParagraphs) => {
@@ -152,6 +159,10 @@ describe('what the editor writes, read as the old form', () => {
     ['a lone asterisk is a character', '2 * 3 and a*', ['2 * 3 and a*']],
     ['a number does not break a paragraph unless it is 1', 'in the year\n1872. He left.', ['in the year\n1872. He left.']],
     ['a list that starts further on keeps its numbers', '3. three\n4. four', ['3. three', '4. four']],
+    ['source marks go, and leave nothing behind', 'Sold it.[^12][^deed] He left [^3]. **Gone[^4]** \\[^5] *[^6]*', ['Sold it. He left. <b>Gone</b> [^5]']],
+    ['pictures and cards say nothing', 'One\n![The *hive*](picture:m-gus)\n![](upload:u1)\n\n::person gus | a note\n::journey ned-west\ntwo', ['One', 'two']],
+    ['a link to a person is its words', 'With [Ned *Alder*](person:ned) and [a page](https://example.org).', ['With Ned <i>Alder</i> and a page (https://example.org).']],
+    ['who said a quote follows it', '> Never.[^2]\n> — Ada Rowan, 1901 [^3]\n\n> One line\n\n> — alone', ['“Never.” — Ada Rowan, 1901', '“One line”', '“— alone”']],
     ['empty blocks say nothing', '# \n\n-\n\n>\n\n## ', []],
   ])('%s', (_name, text, paragraphs) => {
     expect(deriveParagraphs(text)).toEqual(paragraphs);
@@ -174,13 +185,24 @@ describe('what the editor writes, read as the old form', () => {
     expect(mergeNarrative('', null, [])).toBe('');
   });
 
+  it('keeps the pictures, the cards and the marks a change through the old form cannot see', () => {
+    const text = '![A hive](picture:m-gus)\n\n# Keeper.[^1]\n\nBorn here.[^2]\n\n::person ned | his son\n\nHe left.[^3]\n![Late](picture:m-2)\n\nHe died.';
+    expect(deriveSummary(text)).toBe('Keeper.');
+    expect(deriveParagraphs(text)).toEqual(['Born here.', 'He left.', 'He died.']);
+    expect(mergeNarrative(text, 'Keeper.', ['Born here.', 'He left.', 'He died.'])).toBe(text);
+    expect(mergeNarrative(text, 'Keeper.', ['Born here.', 'He went away.', 'He died.'])).toBe(text.replace('He left.[^3]\n', 'He went away.[^3]\n\n'));
+    expect(mergeNarrative(text, 'A keeper.', ['Born here.', 'He died.'])).toBe(text.replace('Keeper.', 'A keeper.').replace('He left.[^3]\n', ''));
+    expect(deriveParagraphs(mergeNarrative(text, null, []))).toEqual([]);
+  });
+
   it('is validated: its length, no control characters, line endings and trailing spaces', () => {
-    expect(validateNarrative('a  \r\nb\t\r\rc \u2028d')).toEqual({ ok: true, value: 'a\nb\n\nc\nd' });
-    expect(validateNarrative('  # not rewritten\n\n\n\n<b>&amp;')).toEqual({ ok: true, value: '  # not rewritten\n\n\n\n<b>&amp;' });
-    for (const empty of [null, undefined, '', ' \n\n ']) expect(validateNarrative(empty)).toEqual({ ok: true, value: null });
-    for (const bad of ['a\u0000', 'a\u001bb', 'a\u202eb', 7, ['a']]) expect(validateNarrative(bad).ok, JSON.stringify(bad)).toBe(false);
-    expect(validateNarrative('x'.repeat(NARRATIVE_MAX)).ok).toBe(true);
-    expect(validateNarrative('x'.repeat(NARRATIVE_MAX + 1)).ok).toBe(false);
+    const tidy = (v: unknown) => tidyDocument(v, LIFE_STORY);
+    expect(tidy('a  \r\nb\t\r\rc \u2028d')).toBe('a\nb\n\nc\nd');
+    expect(tidy('  # not rewritten\n\n\n\n<b>&amp;')).toBe('  # not rewritten\n\n\n\n<b>&amp;');
+    for (const empty of ['', ' \n\n ']) expect(tidy(empty)).toBe('');
+    for (const bad of ['a\u0000', 'a\u001bb', 'a\u202eb', 7, ['a'], null]) expect(() => tidy(bad), JSON.stringify(bad)).toThrow('The life story');
+    expect(tidy('x'.repeat(NARRATIVE_MAX))).toHaveLength(NARRATIVE_MAX);
+    expect(() => tidy('x'.repeat(NARRATIVE_MAX + 1))).toThrow('A life story is at most 20000 characters');
   });
 
   it('measures what a change adds and takes away', () => {

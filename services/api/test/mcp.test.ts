@@ -573,7 +573,7 @@ describe('tools', () => {
       stepChildren: [{ id: 'otto', name: 'Otto Marsh', url: url('otto') }],
     });
     expect(data.sources.map((s: { n: number }) => s.n)).toEqual([1, 2, 5]);
-    expect(data.sources[0]).toEqual({ n: 1, title: 'Parish register of Leeds', says: 'Baptism of Gus Alder', url: 'https://example.org/register', kind: 'church', checked: 'opened' });
+    expect(data.sources[0]).toEqual({ n: 1, cite: '[^1]', title: 'Parish register of Leeds', says: 'Baptism of Gus Alder', url: 'https://example.org/register', kind: 'church', checked: 'opened' });
     expect(data.research).toMatchObject({ open: true, reason: 'direct-line' });
     expect(data.media).toEqual([{ id: 'm-gus', kind: 'portrait', caption: 'Gus with his hives', portrait: true }]);
 

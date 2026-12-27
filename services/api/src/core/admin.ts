@@ -1177,6 +1177,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
               const told = await q.query<Row>('SELECT title, body_md, general_sources FROM fh.story WHERE body_md LIKE $1 OR general_sources IS NOT NULL', [`%[^${n}]%`]);
               const by = told.find((s) => (Array.isArray(s.general_sources) && s.general_sources.includes(n)) || (typeof s.body_md === 'string' && storyMdRefs(s.body_md).sources.includes(n)));
               if (by) return refuse(409, 'in_use', `The story “${String(by.title)}” rests on that source. Take it out of the story first.`);
+              const life = (await q.query<Row>('SELECT display_name, narrative FROM fh.person WHERE narrative LIKE $1', [`%[^${n}]%`])).find((p) => storyMdRefs(String(p.narrative)).sources.includes(n));
+              if (life) return refuse(409, 'in_use', `The life story of ${String(life.display_name)} marks that source. Take the mark out of the text first.`);
               plan.statement('DELETE FROM fh.citation WHERE source_id = $1', [rowId], 5);
               plan.statement('DELETE FROM fh.source_file WHERE source_id = $1', [rowId], 2);
               plan.statement('DELETE FROM fh.source WHERE id = $1', [rowId], 1);

@@ -5,7 +5,7 @@
  */
 import type { AppDeps } from '../deps';
 import { alternatesOf, associationsOf, namesOf } from './facts';
-import { briefById } from './snapshot';
+import { briefById, lifeStoryView } from './snapshot';
 import type { SessionUser } from './types';
 import { wallBrief } from './walls';
 
@@ -52,14 +52,16 @@ export async function personPage(deps: AppDeps, user: SessionUser, id: string) {
      UNION SELECT source_id FROM fh.person_name WHERE person_id = $1 AND origin <> 'record' AND source_id IS NOT NULL`,
     [id],
   );
+  // what the life story points at, for drawing it; the sources it marks are among the page's too
+  const lifeStory = detail.person.narrative ? lifeStoryView(snap, detail.person.narrative) : undefined;
   const have = new Set(detail.sources.map((x) => x.n));
   const sources = [...detail.sources];
-  for (const c of siteCited) {
-    const src = snap.sourceByN.get(Number(c.source_id.slice(1)));
+  for (const n of [...siteCited.map((c) => Number(c.source_id.slice(1))), ...(lifeStory?.sources ?? []).map((x) => x.n)]) {
+    const src = snap.sourceByN.get(n);
     if (src && !have.has(src.n)) {
       have.add(src.n);
       sources.push(src);
     }
   }
-  return { ...detail, sources, media, stories, names, alternates, associations, about, fieldSources, research: research ?? { open: false, reason: 'closed' as const }, actions: brief, wall };
+  return { ...detail, ...(lifeStory ? { lifeStory } : {}), sources, media, stories, names, alternates, associations, about, fieldSources, research: research ?? { open: false, reason: 'closed' as const }, actions: brief, wall };
 }

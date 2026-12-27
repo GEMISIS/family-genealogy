@@ -18,6 +18,7 @@ import { readCopies } from './copies';
 import { applyOverlays } from './overlays';
 import type { ResearchScope, TreeIndex } from './tree';
 import { buildIndex, queryWords, searchText, textMatches } from './tree';
+import type { StoryMdRefs } from './story-md';
 import { storyMdRefs } from './story-md';
 import type { Wall, WallsData } from './types';
 import { WALL_VERDICTS } from './types';
@@ -573,37 +574,45 @@ export interface StoryView extends Omit<Story, 'body'> {
 /** Minutes to read that many words, at about 220 a minute (never less than one). */
 const readingMinutes = (words: number): number => Math.max(1, Math.round(words / 220));
 
+/** What a document points at, by id: only what is in the record. */
+export type DocumentRefs = StoryView['refs'];
+
+/** What some documents point at. `also`: people and pictures beside those of the text. */
+export function documentRefs(snap: Snapshot, found: readonly StoryMdRefs[], also: { people?: readonly string[]; media?: readonly string[] } = {}): DocumentRefs {
+  const some = <T>(ids: readonly (string | number)[], get: (id: never) => T | null | undefined): Record<string, T> =>
+    Object.fromEntries([...new Set(ids)].flatMap((id) => {
+      const x = get(id as never);
+      return x ? [[String(id), x]] : [];
+    }));
+  return {
+    people: some([...(also.people ?? []), ...found.flatMap((f) => f.people)], (id: string) => briefById(snap, id)),
+    media: some([...(also.media ?? []), ...found.flatMap((f) => f.media)], (id: string) => snap.mediaById.get(id)),
+    visits: some(found.flatMap((f) => f.visits), (id: string) => snap.visitById.get(id)),
+    journeys: some(found.flatMap((f) => f.journeys), (id: string) => {
+      const j = snap.journeyById.get(id);
+      return j && journeyBrief(j);
+    }),
+    sources: some(found.flatMap((f) => f.sources), (n: number) => snap.sourceByN.get(n)),
+  };
+}
+
+/** What a page needs to draw a life story: everything its text points at, and the sources it marks in the order it first marks them (the first is the reader's 1). */
+export interface LifeStoryView {
+  refs: DocumentRefs;
+  sources: Source[];
+}
+export function lifeStoryView(snap: Snapshot, markdown: string): LifeStoryView {
+  const found = storyMdRefs(markdown);
+  return { refs: documentRefs(snap, [found]), sources: found.sources.flatMap((n) => snap.sourceByN.get(n) ?? []) };
+}
+
 export function storyView(snap: Snapshot, story: Omit<Story, 'body'> & { markdown: string; version: string; generalSources?: number[] }): StoryView {
   const found = storyMdRefs(story.markdown);
   const listed = asArray<string>(story.people);
-  const people: Record<string, PersonBrief> = {};
-  for (const id of [...listed, ...found.people]) {
-    const brief = briefById(snap, id);
-    if (brief) people[id] = brief;
-  }
-  const media: Record<string, Media> = {};
-  for (const id of story.hero ? [story.hero, ...found.media] : found.media) {
-    const m = snap.mediaById.get(id);
-    if (m) media[id] = m;
-  }
-  const visits: Record<string, VisitEntry> = {};
-  for (const id of found.visits) {
-    const v = snap.visitById.get(id);
-    if (v) visits[id] = v;
-  }
-  const journeys: Record<string, JourneyBrief> = {};
-  for (const id of found.journeys) {
-    const j = snap.journeyById.get(id);
-    if (j) journeys[id] = journeyBrief(j);
-  }
-  const sources: Record<string, Source> = {};
-  for (const n of found.sources) {
-    const src = snap.sourceByN.get(n);
-    if (src) sources[String(n)] = src;
-  }
+  const refs = documentRefs(snap, [found], { people: listed, ...(story.hero ? { media: [story.hero] } : {}) });
   const generalSources = (story.generalSources ?? []).filter((n) => snap.sourceByN.has(n) && !found.sources.includes(n));
   const { slug, order, title, kicker, dek, branch, side, hero, markdown, version } = story;
-  return { slug, order, title, kicker, dek, branch, side, hero, people: listed, format: 3, markdown, version, mentioned: found.people.filter((id) => people[id] !== undefined && !listed.includes(id)), refs: { people, media, visits, journeys, sources }, sources: [...found.sources, ...generalSources].flatMap((n) => snap.sourceByN.get(n) ?? []), generalSources, minutes: readingMinutes(found.words) };
+  return { slug, order, title, kicker, dek, branch, side, hero, people: listed, format: 3, markdown, version, mentioned: found.people.filter((id) => refs.people[id] !== undefined && !listed.includes(id)), refs, sources: [...found.sources, ...generalSources].flatMap((n) => snap.sourceByN.get(n) ?? []), generalSources, minutes: readingMinutes(found.words) };
 }
 
 /** A light person by id (for callers that only have ids). */

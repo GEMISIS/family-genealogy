@@ -48,13 +48,17 @@ interface Known {
   url: string;
   says?: string;
 }
+export interface KnownSources {
+  find(s: SuggestionSource): Promise<number | null>;
+  add(s: Known): void;
+}
 
 /**
  * Finds the record's source that a listed one is: the same address (of several, the one spelt the same,
  * then the one of the same title, then the first), else the same title and citation. Two that have no
  * citation are the same by title alone only when neither has an address.
  */
-async function finder(q: Queryable): Promise<{ find(s: SuggestionSource): Promise<number | null>; add(s: Known): void }> {
+export async function knownSources(q: Queryable): Promise<KnownSources> {
   const byUrl = new Map<string, Known[]>();
   const byTitle = new Map<string, Known[]>();
   const push = (map: Map<string, Known[]>, key: string, s: Known) => map.set(key, [...(map.get(key) ?? []), s]);
@@ -86,7 +90,7 @@ async function finder(q: Queryable): Promise<{ find(s: SuggestionSource): Promis
 export async function bringsSources(q: Queryable, sent: readonly SuggestionSource[], story: { markdown: string; generalSources?: number[] }): Promise<boolean> {
   if (!sent.length) return false;
   const has = new Set([...storyMdRefs(story.markdown).sources, ...(story.generalSources ?? [])]);
-  const { find } = await finder(q);
+  const { find } = await knownSources(q);
   for (const s of sent) {
     const n = await find(s);
     if (n === null || !has.has(n)) return true;
@@ -101,7 +105,7 @@ export async function bringsSources(q: Queryable, sent: readonly SuggestionSourc
  */
 export async function planStorySources(q: Queryable, plan: Plan, markdown: string, sent: readonly SuggestionSource[], about: { slug: string; authorId: string; suggestionId: string | null }): Promise<{ markdown: string; numbers: number[] }> {
   if (!sent.length) return { markdown, numbers: [] };
-  const known = await finder(q);
+  const known = await knownSources(q);
   const byRef = new Map<string, number>();
   const numbers: number[] = [];
   let last: number | null = null;

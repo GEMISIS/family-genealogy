@@ -15,7 +15,10 @@ import { JOURNEY_KINDS, JOURNEY_MEANS } from '../core/journeys';
 import { END_REASONS, PARENT_KINDS, PARTNER_KINDS, SIBLING_KINDS } from '../core/profile-links';
 import type { Snapshot } from '../core/snapshot';
 import type { SuggestionSource } from '../core/suggestions';
-import { MAX_SET_ROWS, SuggestionError } from '../core/suggestions';
+import { MAX_SET_ROWS, SuggestionError, storyContext } from '../core/suggestions';
+import { StoryDraftError } from '../core/blocks';
+import { NARRATIVE_MAX } from '../core/narrative';
+import { LIFE_STORY, SOURCE_KEY_RE, validateStoryMd } from '../core/story-md';
 import type { LikelyPerson } from '../core/setup';
 import { isId, isPlainObject } from '../core/validate';
 import type { FactType, ReadFact } from '../db/facts';
@@ -48,7 +51,7 @@ const AT_ONCE = 'applied at once';
 /** What to do about each refusal of one change. */
 const FIXES: Record<string, string> = {
   source_required: 'Give `sources`, on the call or on this change.',
-  invalid_source: 'A source is {title, url}, {title, citation} or {n: a source number of the record}, each with an optional quote.',
+  invalid_source: 'A source is {title, url}, {title, citation} or {n: a source number of the record}, each with an optional quote; one the life story marks as [^ref] has that `ref`.',
   reason_required: 'Add `reason`: 3 to 300 characters saying why it should go.',
   not_found: 'Read get_person_for_update again and use an id it gives.',
   nothing_changes: 'Leave this change out.',
@@ -104,7 +107,7 @@ function strictPerson(snap: Snapshot, v: unknown, key: string): string {
 // sources
 // ---------------------------------------------------------------------------------------------
 
-const UPDATE_SOURCES = (what: string): Record<string, unknown> => ({
+const UPDATE_SOURCES = (what: string, marked = false): Record<string, unknown> => ({
   type: 'array',
   minItems: 1,
   maxItems: MAX_SOURCE_REFS,
@@ -112,6 +115,7 @@ const UPDATE_SOURCES = (what: string): Record<string, unknown> => ({
   items: {
     type: 'object',
     properties: {
+      ...(marked ? { ref: { type: 'string', pattern: SOURCE_KEY_RE.source, description: 'What the life story marks it by: `[^ref]`.' } } : {}),
       title: { type: 'string', maxLength: 300, description: 'What the source is, for example "1850 US census, Tarrow County, household 212".' },
       url: { type: 'string', maxLength: 2000, description: 'An http(s) link to it.' },
       citation: { type: 'string', maxLength: 2000, description: 'A full reference when there is no link (book and page, certificate number, archive and call number).' },
@@ -132,8 +136,9 @@ function sourceRefs(v: unknown, where: string): SourceRef[] {
   if (!Array.isArray(v) || !v.length || v.length > MAX_SOURCE_REFS) return bad(`give 1 to ${MAX_SOURCE_REFS} sources.`);
   return v.map((raw, i): SourceRef => {
     if (!isPlainObject(raw)) return bad(`source ${i} must be an object.`);
-    for (const k of Object.keys(raw)) if (!['title', 'url', 'citation', 'n', 'quote'].includes(k)) bad(`source ${i} has an unknown field "${k.slice(0, 30)}".`);
-    const quote = isBlank(raw.quote) ? {} : { quote: raw.quote as string };
+    for (const k of Object.keys(raw)) if (!['ref', 'title', 'url', 'citation', 'n', 'quote'].includes(k)) bad(`source ${i} has an unknown field "${k.slice(0, 30)}".`);
+    const quote = { ...(isBlank(raw.quote) ? {} : { quote: raw.quote as string }), ...(isBlank(raw.ref) ? {} : { ref: raw.ref as string }) };
+    if (!isBlank(raw.n) && !isBlank(raw.ref)) return bad(`source ${i}: a source of the record is marked by its number, [^${String(raw.n).slice(0, 12)}], and has no ref.`);
     if (!isBlank(raw.n)) return { kind: 'existing', n: raw.n as number, ...(isBlank(raw.quote) ? {} : { note: shorten(String(raw.quote), 590) }) };
     if (!isBlank(raw.url) && !isBlank(raw.citation)) return bad(`source ${i}: give url or citation, not both (the wording that matters goes in quote).`);
     if (!isBlank(raw.url)) return { kind: 'link', title: raw.title as string, url: raw.url as string, ...quote };
@@ -180,7 +185,7 @@ const ITEM_KEYS: Record<string, readonly string[]> = {
 const OPS_HELP = [
   '| op | what it does | example |',
   '|---|---|---|',
-  '| fields | set header facts and texts: name, given, surname, suffix, nickname, birthSurname, sex (M, F, U), born and died {d, p}, buried {p, u: the grave\'s page}, living, narrative (the whole life story as one markdown document), evidence, wall (what is still missing), changes (the research note), about (only on the family member\'s own page); an administrator also status and group | {"op":"fields","fields":{"born":{"d":"3 May 1850","p":"Marlow, Tarrow County"}}} |',
+  '| fields | set header facts and texts: name, given, surname, suffix, nickname, birthSurname, sex (M, F, U), born and died {d, p}, buried {p, u: the grave\'s page}, living, narrative (the whole life story, see below), evidence, wall (what is still missing), changes (the research note), about (only on the family member\'s own page); an administrator also status and group | {"op":"fields","fields":{"born":{"d":"3 May 1850","p":"Marlow, Tarrow County"}}} |',
   `| name-add / name-remove | another name (${PROFILE_NAME_KINDS.join(', ')}) | {"op":"name-add","name":{"kind":"married","full":"Ada Voss"}} |`,
   `| life-add / life-edit / life-remove | a home, an event (kind: ${LIFE_EVENT_KINDS.join(', ')}) or work; an edit names only what changes | {"op":"life-add","item":{"type":"home","place":"Marlow","fromYear":1870,"toYear":1881}} |`,
   `| connection-add | a parent, child (${PARENT_KINDS.join(', ')}), partner (${PARTNER_KINDS.join(', ')}; start {d, p}, end {d, reason: ${END_REASONS.join(', ')}}) or sibling (${SIBLING_KINDS.join(', ')}); someone on record, or "other":{"newPerson":{"name","born","died","sex"}} | {"op":"connection-add","relation":"parent","kind":"birth","other":{"personId":"given-surname-1820"}} |`,
@@ -191,6 +196,10 @@ const OPS_HELP = [
   `| battle-edit / battle-remove | presence (${PRESENCE.join(', ')}), outcome, note; and for everyone who was there name, kind (${BATTLE_KINDS.join(', ')}), date, place | {"op":"battle-edit","id":"<service id>","battleId":"…","battle":{"outcome":"wounded"}} |`,
   '| portrait | which picture is the profile picture (own page, or an administrator) | {"op":"portrait","mediaId":"…"} |',
 ].join('\n');
+
+const STORY_HELP =
+  `\`narrative\` is one markdown document of at most ${NARRATIVE_MAX} characters, in the format propose_story describes: a \`# \` summary line, headings, lists, quotes, pictures of the record by id, cards, people linked by id, and a source mark after each sentence that needs one: \`[^12]\`, or \`[^mill-deed]\` for the source sent with \`"ref": "mill-deed"\`. ` +
+  'It replaces the whole text: send back every line, mark and picture that stays.';
 
 const RECORDS_HELP = [
   '`records` are structured records that are not lines of the page yet: {"type", …fields}, the person being this one unless said otherwise. Read get_person_records first.',
@@ -229,9 +238,9 @@ function readChange(raw: unknown, i: number, life: ReadonlyMap<string, LifeItem>
   };
   if (!isPlainObject(raw)) return bad('a change is an object with "op".');
   // the site's own wrapping, {op: {op, …}, sources}, says the same
-  const { sources, note, was: _was, op: named, ...flat } = isPlainObject(raw.op) ? { ...raw.op, sources: raw.sources, note: raw.note } : raw;
+  const { sources, note, was: _was, op: named, pictures, ...flat } = isPlainObject(raw.op) ? { ...raw.op, sources: raw.sources, note: raw.note } : raw;
   const name = typeof named === 'string' ? named : '';
-  if (name === 'picture-add') return bad('A picture cannot be sent through an assistant: the family member adds it on the person\'s page.');
+  if (name === 'picture-add' || pictures !== undefined) return bad('A picture cannot be sent through an assistant: the family member adds it on the person\'s page.');
   if (name.startsWith('paragraph-')) return bad('The life story is one text: send {"op":"fields","fields":{"narrative":"…"}} with all of it.');
   const keys = Object.prototype.hasOwnProperty.call(OPS, name) ? (OPS[name] as readonly string[]) : bad(`"op" must be one of ${Object.keys(OPS).join(', ')}.`);
   for (const k of Object.keys(flat)) if (!keys.includes(k)) bad(`"${name}" has no "${k.slice(0, 30)}". It takes: ${keys.join(', ')}.`);
@@ -597,6 +606,16 @@ function form(ctx: ToolContext, snap: Snapshot, edit: ProfileEdit, scope: { open
       cut = true;
       out.narrative = { beginsWith: shorten(whole, level.text), characters: whole.length, note: 'Not the whole text. A new `narrative` replaces all of it: read it with {"sections":["story"],"full":true} first.', ...about(s, false) };
     } else if (!s.hidden) out.narrative = whole ? { value: whole, ...about(s, false) } : null;
+    if (whole && isPlainObject(out.narrative)) {
+      const marked = edit.lifeStory?.sources ?? [];
+      if (marked.length) out.narrative.sources = some(marked, (x) => ({ n: x.n, cite: `[^${x.n}]`, title: text(x.title) }));
+      try {
+        validateStoryMd(whole, storyContext(snap), LIFE_STORY);
+      } catch (e) {
+        if (!(e instanceof StoryDraftError)) throw e;
+        out.narrative.problem = `A new text is refused until this is put right in it: ${e.message}`;
+      }
+    }
   }
   if (parts.includes('names')) out.names = some(edit.header.names, (n) => ({ id: n.id, kind: n.kind, full: n.full, ...lean({ fromYear: n.fromYear }), ...about(n) }));
   if (parts.includes('life')) {
@@ -691,7 +710,7 @@ const GET_FOR_UPDATE: ToolDefinition = {
   title: 'Get a person\'s page for updating',
   readOnly: true,
   description:
-    'The pieces of one person\'s page that update_person can change, each with the id to name and its value now: `fields` (name, dates, places, texts), `empty` (fields with nothing in them), `narrative` (the life story), `names`, `life` (homes, events, work), `family` (parents, partners, children), `journeys`, `pictures`, and `service` with its battles. `src` are the sources a piece cites (`uncited: true`: none); `whatHappens` says what a change, an addition and a removal do for this family member (applied at once, or who it waits for), and `ifChanged`/`ifRemoved` where a piece differs. `canUpdate: false` says `why` the page takes no changes. ' +
+    'The pieces of one person\'s page that update_person can change, each with the id to name and its value now: `fields` (name, dates, places, texts), `empty` (fields with nothing in them), `narrative` (the life story, with the `sources` its text marks: `cite` is the mark to keep or use again), `names`, `life` (homes, events, work), `family` (parents, partners, children), `journeys`, `pictures`, and `service` with its battles. `src` are the sources a piece cites (`uncited: true`: none); `whatHappens` says what a change, an addition and a removal do for this family member (applied at once, or who it waits for), and `ifChanged`/`ifRemoved` where a piece differs. `canUpdate: false` says `why` the page takes no changes. ' +
     '`waitingChanges` are the changes to the page already waiting that this family member may see: do not send the same again. Read this right before update_person; use get_person to understand someone and get_person_records for what is behind the page. Long texts and lists are shortened to keep the answer near 15,000 characters, and said so: ask for `sections` with `full: true`.',
   inputSchema: object(
     {
@@ -720,13 +739,13 @@ const UPDATE_PERSON: ToolDefinition = {
     `${RULES}\n` +
     `\`changes\` (up to ${MAX_SET_CHANGES}) are objects with \`op\` and that op\'s fields; each may carry its own \`sources\` (instead of the call\'s) and a \`note\` for the reviewer:\n${OPS_HELP}\n` +
     'Dates are given as the documents give them ("about 1850", "1736/7"). In an edit send only what changes; null empties a value, which counts as a removal. `-remove`, `-leave` and `-untag` ops need a `reason`. Pictures cannot be added here: the family member does that on the page.\n' +
-    `${RECORDS_HELP}\n` +
+    `${STORY_HELP}\n${RECORDS_HELP}\n` +
     'All or nothing: if any entry cannot be taken, nothing is sent and the answer lists each fault by its index and how to fix it. `dry_run: true` checks everything and says what would happen, without sending. Returns the set id, what became of each change, and `reviewAt`, the page where a person reviews it.',
   inputSchema: object(
     {
       personId: PERSON_ID('Whose page.'),
       summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One or two sentences for the reviewer: what was found, and why it changes the page.' },
-      sources: UPDATE_SOURCES('Where it comes from: used for every change and record that brings none of its own.'),
+      sources: UPDATE_SOURCES('Where it comes from: used for every change and record that brings none of its own.', true),
       changes: { type: 'array', maxItems: MAX_SET_CHANGES, items: { type: 'object', properties: { op: { type: 'string', enum: Object.keys(OPS) } }, required: ['op'] }, description: 'The changes, in the order they should be made (see the table above).' },
       records: { type: 'array', maxItems: MAX_RECORDS, items: { type: 'object', properties: { type: { type: 'string', enum: [...PROPOSABLE_FACTS] } }, required: ['type'] }, description: 'Structured records about the person, reviewed in the same set (see above).' },
       dry_run: { type: 'boolean', description: 'true: check everything and say what would happen; nothing is sent.' },

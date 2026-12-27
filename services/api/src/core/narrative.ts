@@ -1,15 +1,12 @@
 /**
  * The life story of a person as one markdown document (docs/spec.md, "Life story in one document").
  * Pure, and with no dependencies: the API, the import and the static build (tools/build.ts) use it.
- * A story's document (core/story-md.ts) is this subset with a little more, and is read with the same parser.
- *
- * The subset of markdown (anything else is plain text):
- *  - blocks: paragraph; `# ` large text (the summary line); `## ` a heading; `- ` and `1. ` lists; `> ` a quote;
- *  - inline: `**bold**`, `*italic*`, `[text](url)` with http and https addresses only, backslash escapes.
- *    There is no raw HTML: angle brackets are characters like any other.
+ * It is a story's document: the grammar, what is refused and the help text are core/story-md.ts, which
+ * reads both with the parser here. The first `# ` line is the life story's summary line.
  *
  * The record's older form, a plain summary line and paragraphs that may hold `<b>`, `<i>` and `<em>`
- * (with `&amp;`, `&lt;`, `&gt;`), is composed into the document and derived back from it.
+ * (with `&amp;`, `&lt;`, `&gt;`), is composed into the document and derived back from it. It is words
+ * alone: pictures, cards and source marks are not in it, and a link to a person is its words.
  */
 
 export const NARRATIVE_MAX = 20_000;
@@ -19,18 +16,16 @@ export const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2
 const CONTROLS = new RegExp(CONTROL.source, 'g');
 export const lines = (s: string): string => s.replace(/\r\n?|[\u2028\u2029]/g, '\n');
 
-/** Checks a document sent to be stored: line endings become `\n` and trailing spaces go; nothing else is rewritten. */
-export function validateNarrative(v: unknown): { ok: true; value: string | null } | { ok: false; message: string } {
-  const long = { ok: false as const, message: `The life story is at most ${NARRATIVE_MAX} characters.` };
-  if (v === null || v === undefined) return { ok: true, value: null };
-  if (typeof v !== 'string') return { ok: false, message: 'narrative must be text (markdown), or null.' };
-  if (v.length > NARRATIVE_MAX * 2) return long;
-  const s = lines(v);
-  if (CONTROL.test(s)) return { ok: false, message: 'The life story holds a control character. Type it again, or paste it as plain text.' };
-  const out = s.split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n');
-  if (!out.trim()) return { ok: true, value: null };
-  return out.length > NARRATIVE_MAX ? long : { ok: true, value: out };
-}
+// --- what a document holds besides words (core/story-md.ts has the grammar in full) ---------------
+
+/** A picture, and a card, each on a line of its own. */
+export const PICTURE_RE = /^ {0,3}!\[(.*)\]\(picture:([^()\s]+)\)[ \t]*$/;
+export const CARD_RE = /^ {0,3}::(person|place|journey)[ \t]+([^|\s]+)[ \t]*(?:\|(.*))?$/;
+/** A picture sent with a draft (`upload:`) is one as well. */
+const isShown = (line: string): boolean => CARD_RE.test(line) || PICTURE_RE.test(line.replace(/\]\(upload:(?=[^()\s]+\)[ \t]*$)/, '](picture:'));
+/** A source mark (of a number, of a key, or of neither), or a backslash and what it takes (so that `\[^1]` is read as words). */
+export const NOTE_RE = /\\.|\[\^(?:(\d{1,9})|([a-z][a-z0-9-]{0,31}))\]|\[\^[^\]\n]*\](?!\()/gs;
+export const PERSON_HREF = 'person:';
 
 // ---------------------------------------------------------------------------------------------
 // inline text: a list of characters, each with its style
@@ -145,11 +140,11 @@ function brackets(src: string): Map<number, number> {
 
 const ADDRESS_MAX = 2000;
 
-/** What a link may point at in a life story; a story takes people of the record as well. */
-const isWeb = (href: string): boolean => /^https?:\/\/[^/]/i.test(href);
+/** What a link may point at: a web address, or a person of the record. */
+const linkable = (href: string): boolean => href.startsWith(PERSON_HREF) || /^https?:\/\/[^/]/i.test(href);
 
 /** `[text](address)` starting at `from`, whose `]` is at `k`, or null. */
-function linkAt(src: string, from: number, k: number | undefined, accept: (href: string) => boolean): { label: string; href: string; end: number } | null {
+function linkAt(src: string, from: number, k: number | undefined): { label: string; href: string; end: number } | null {
   if (k === undefined || src[k + 1] !== '(') return null;
   let href = '';
   let open = 0;
@@ -158,13 +153,13 @@ function linkAt(src: string, from: number, k: number | undefined, accept: (href:
     if (c === '\\' && PUNCT.test(src[j + 1] ?? '')) c = src[++j];
     else if (/\s/.test(c)) return null;
     else if (c === '(') open++;
-    else if (c === ')' && open-- === 0) return accept(href) ? { label: src.slice(from + 1, k), href, end: j + 1 } : null;
+    else if (c === ')' && open-- === 0) return linkable(href) ? { label: src.slice(from + 1, k), href, end: j + 1 } : null;
     href += c;
   }
   return null;
 }
 
-export function parseInline(src: string, accept: (href: string) => boolean = isWeb, depth = 0): Ch[] {
+export function parseInline(src: string, depth = 0): Ch[] {
   const nodes: Node[] = [];
   const closes = brackets(src);
   for (let k = 0; k < src.length; ) {
@@ -184,9 +179,9 @@ export function parseInline(src: string, accept: (href: string) => boolean = isW
       continue;
     }
     if (c === '[' && depth < 3) {
-      const link = linkAt(src, k, closes.get(k), accept);
+      const link = linkAt(src, k, closes.get(k));
       if (link) {
-        const label = parseInline(link.label || link.href, accept, depth + 1);
+        const label = parseInline(link.label || link.href, depth + 1);
         for (const x of label) nodes.push({ ...x, href: link.href });
         k = link.end;
         continue;
@@ -219,7 +214,7 @@ export function parseInline(src: string, accept: (href: string) => boolean = isW
   return nodes.flatMap((n) => ('len' in n ? chars('*'.repeat(n.rem), n.b, n.i) : [n]));
 }
 
-/** A link reads as its words and then the address in brackets (only the address when the words are it). */
+/** A link reads as its words and then the address in brackets (only the address when the words are it); one to a person, as its words. */
 function spellLinks(list: readonly Ch[]): Ch[] {
   const out: Ch[] = [];
   let words = '';
@@ -229,7 +224,7 @@ function spellLinks(list: readonly Ch[]): Ch[] {
     words += x.c;
     const next = list[k + 1];
     if (next?.href === x.href) return;
-    if (words !== x.href) out.push(...chars(` (${x.href})`, x.b && !!next?.b, x.i && !!next?.i));
+    if (words !== x.href && !x.href.startsWith(PERSON_HREF)) out.push(...chars(` (${x.href})`, x.b && !!next?.b, x.i && !!next?.i));
     words = '';
   });
   return out;
@@ -274,7 +269,7 @@ function parseOld(s: string): Ch[] {
 
 export const escapeInline = (s: string): string => s.replace(/[\\*[\]]/g, '\\$&');
 /** A line of plain text that would read as a block of another kind. */
-const escapeStart = (l: string): string => (/^[#>]/.test(l) || /^-(?=[\s-]|$)/.test(l) ? `\\${l}` : l.replace(/^(\d{1,9})\.(?=\s|$)/, '$1\\.'));
+const escapeStart = (l: string): string => (/^(?:[#>]|::)/.test(l) || /^-(?=[\s-]|$)/.test(l) ? `\\${l}` : l.replace(/^(\d{1,9})\.(?=\s|$)/, '$1\\.'));
 
 /** The same words, styled alike (the style of a space does not show). */
 const sameStyles = (a: readonly Ch[], b: readonly Ch[]): boolean => a.length === b.length && a.every((x, k) => x.c === b[k].c && (isSpace(x.c) || (x.b === b[k].b && x.i === b[k].i)));
@@ -308,7 +303,8 @@ export function composeNarrative(summary: string | null | undefined, paragraphs:
 // ---------------------------------------------------------------------------------------------
 
 export interface Block {
-  kind: 'h1' | 'h2' | 'p' | 'ul' | 'ol' | 'quote';
+  /** `shown`: a picture or a card, which has no words of its own. */
+  kind: 'h1' | 'h2' | 'p' | 'ul' | 'ol' | 'quote' | 'shown';
   /** As written. */
   lines: string[];
   /** The inline markdown of it. */
@@ -335,6 +331,9 @@ export function blocksOf(md: string): Block[] {
     if (!line.trim()) {
       open = null;
       gap = '\n\n';
+    } else if (isShown(line)) {
+      start('shown', line, '');
+      open = null;
     } else if ((m = /^ {0,3}(#{1,2})(?:[ \t]+(.*))?$/.exec(line))) {
       start(m[1] === '#' ? 'h1' : 'h2', line, m[2] ?? '');
       open = null;
@@ -359,22 +358,51 @@ export function blocksOf(md: string): Block[] {
   return out;
 }
 
-const inline = (b: Block): Ch[] => parseInline(b.text.join('\n'));
+/** Stands for a source mark while a text is read, so that a mark inside bold or italic leaves nothing behind. */
+const MARK = '\uE002';
+
+/** Inline markdown as characters, without its source marks (nor the space before one that a stop, a space or the end follows). */
+function wordsOf(src: string): Ch[] {
+  const list = parseInline(src.replaceAll(MARK, '').replace(NOTE_RE, (all: string, n?: string, key?: string) => (n === undefined && key === undefined ? all : MARK)));
+  const out: Ch[] = [];
+  list.forEach((x, k) => {
+    if (x.c !== MARK) {
+      out.push(x);
+      return;
+    }
+    let z = k;
+    while (list[z]?.c === MARK) z++;
+    const next = list[z]?.c;
+    if (next === undefined || isSpace(next) || /[.,;:!?)]/.test(next)) while (out[out.length - 1]?.c === ' ') out.pop();
+  });
+  return out;
+}
+const inline = (b: Block): Ch[] => wordsOf(b.text.join('\n'));
+const marksIn = (b: Block): string => [...b.text.join('\n').matchAll(NOTE_RE)].filter((m) => m[1] !== undefined || m[2] !== undefined).map((m) => m[0]).join('');
+
+/** Who said a quote: its last line, after an em dash and a space (a quote of one line has none). */
+export const ATTRIBUTION_RE = /^—[ \t]+(.*)$/;
 
 /** Each block as a paragraph of the old form ('' for one that says nothing). */
 function asParagraphs(blocks: readonly Block[]): string[] {
   let n = 0;
   let last: Block['kind'] | undefined;
   return blocks.map((b) => {
-    const list = inline(b);
+    if (b.kind === 'shown') {
+      last = undefined;
+      return '';
+    }
+    const said = b.kind === 'quote' && (b.text.length > 1 || b.gap === '\n>\n') && ATTRIBUTION_RE.test(b.text[b.text.length - 1]);
+    const list = said ? wordsOf(b.text.slice(0, -1).join('\n')) : inline(b);
+    const by = said ? html(wordsOf(b.text[b.text.length - 1])) : '';
     const out = html(b.kind === 'h1' || b.kind === 'h2' ? list.map((x) => ({ ...x, b: true })) : list);
-    if (!out) return '';
+    if (!out) return by;
     // a list is numbered on from its first item (an empty item is not one)
     if (b.kind === 'ol') n = last === 'ol' ? n + 1 : (b.n ?? 1);
     last = b.kind;
     if (b.kind === 'ul') return `• ${out}`;
     if (b.kind === 'ol') return `${n}. ${out}`;
-    if (b.kind === 'quote') return /^(<\/?[bi]>)*["“‘«]/.test(out) ? out : `“${out}”`;
+    if (b.kind === 'quote') return (/^(<\/?[bi]>)*["“‘«]/.test(out) ? out : `“${out}”`) + (by ? ` ${by}` : '');
     return out;
   });
 }
@@ -413,9 +441,12 @@ function common(a: readonly string[], b: readonly string[]): Map<number, number>
 /**
  * A document after a writer of the old form changed its summary line or its paragraphs: the blocks
  * that still say what they said are kept as they were written; only what differs is composed anew.
+ * Pictures and cards, which the old form does not have, stay where they stood, and a paragraph written
+ * in the place of another keeps the other's source marks.
  */
 export function mergeNarrative(md: string | null | undefined, summary: string | null | undefined, paragraphs: readonly string[] | null | undefined): string {
   const blocks = blocksOf(md ?? '');
+  const placeOf = new Map(blocks.map((b, k) => [b, k]));
   const at = summaryAt(blocks);
   const said = asParagraphs(blocks);
   // compared in one spelling: what a paragraph reads as once it has been through the old form
@@ -423,19 +454,39 @@ export function mergeNarrative(md: string | null | undefined, summary: string | 
   const others = blocks.map((b, k) => ({ b, k, p: said[k] && k !== at ? spelt(said[k]) : '' })).filter((x) => x.p !== '');
   const want = (paragraphs ?? []).map((source) => ({ source, p: spelt(source) })).filter((x) => x.p !== '');
   const kept = common(others.map((x) => x.p), want.map((x) => x.p));
+  // of a stretch where as many paragraphs went as came, each takes the place of one
+  const replaces = new Map<number, Block>();
+  for (let j = 0, i = 0; j < want.length; ) {
+    let z = j;
+    while (z < want.length && !kept.has(z)) z++;
+    const end = kept.get(z) ?? others.length;
+    if (end - i === z - j) for (let k = j; k < z; k++) replaces.set(k, others[i + k - j].b);
+    i = end + 1;
+    j = z + 1;
+  }
   const out: Block[] = want.flatMap((x, j) => {
     const have = kept.get(j);
-    return have === undefined ? blocksOf(paragraphToMarkdown(x.source)).map((b) => ({ ...b, prev: undefined })) : [others[have].b];
+    if (have !== undefined) return [others[have].b];
+    const was = replaces.get(j);
+    return blocksOf(paragraphToMarkdown(x.source) + (was ? marksIn(was) : '')).map((b) => ({ ...b, prev: undefined }));
+  });
+  const from = (k: number) => out.findIndex((b) => (placeOf.get(b) ?? -1) > k);
+  blocks.forEach((b, k) => {
+    if (b.kind !== 'shown') return;
+    // after the block it followed, else before the next that is still there
+    const after = k ? out.indexOf(blocks[k - 1]) : -1;
+    const before = from(k);
+    out.splice(after >= 0 ? after + 1 : before >= 0 ? before : out.length, 0, b);
   });
 
   const line = summaryToMarkdown(summary);
   if (line) {
     const unchanged = at >= 0 && plain(inline(blocks[at])) === deriveSummary(line);
     // where it stood: before the first block kept from after it, else after as many as it followed
-    const followed = others.filter((x) => x.k < at).length;
-    const next = out.findIndex((b) => blocks.indexOf(b) > at);
+    const followed = blocks.filter((b, k) => k < at && (b.kind === 'shown' || others.some((x) => x.k === k))).length;
+    const next = from(at);
     const place = followed === 0 ? 0 : next >= 0 ? next : Math.min(followed, out.length);
-    out.splice(place, 0, unchanged ? blocks[at] : blocksOf(line)[0]);
+    out.splice(place, 0, unchanged ? blocks[at] : blocksOf(line + (at >= 0 ? marksIn(blocks[at]) : ''))[0]);
   } else {
     // no summary line: another `# ` block must not become one
     out.forEach((b, k) => {

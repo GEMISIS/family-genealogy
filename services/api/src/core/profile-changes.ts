@@ -37,14 +37,21 @@ import type { NameNow } from './name-fields';
 import { NAME_MAX, isNameKey, nameChange, namePartsSummary, nameWith, readNameFields } from './name-fields';
 import type { NameParts } from './name-parts';
 import { NAME_PARTS } from './name-parts';
-import { NARRATIVE_MAX, composeNarrative, measureChange, validateNarrative } from './narrative';
+import { NARRATIVE_MAX, composeNarrative, measureChange } from './narrative';
+import { StoryDraftError } from './blocks';
+import type { StoryDiff } from './story-md';
+import { LIFE_STORY, SOURCE_KEY_RE, documentDiff, numberKeys, storyMdRefs, tidyDocument, validateStoryMd } from './story-md';
+import type { DraftPicture, SentPictures } from './story-pictures';
+import { readStoryPictures } from './story-pictures';
+import type { NewSource } from './story-sources';
+import { knownSources, newSourcesOf } from './story-sources';
 import { candidatesFor, linkedPeople, planNewPerson, refuseNamesake, validateNewPerson } from './tag-people';
 import type { LikelyPerson } from './setup';
 import { TagError } from '../db/tag-writer';
 import type { NewPersonProposal } from '../db/tag-writer';
 import type { ConnectionOp, ConnectionRelation } from './profile-links';
 import type { LifeOp } from './profile-life';
-import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, isLifeOp, lifeBeforeAfter, lifeFacts, lifeKeyOf, lifeNeedsAdmin, lifeNeedsSource, lifeSetsGrade, lifeSummary, lifeValueNow, planLifeRecord, prepareLifeOp, readLifeOp, sharedWith, storeWaitingPicture } from './profile-life';
+import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, isLifeOp, lifeBeforeAfter, lifeFacts, lifeKeyOf, lifeNeedsAdmin, lifeNeedsSource, lifeSetsGrade, lifeSummary, lifeValueNow, planKeepPicture, planLifeRecord, prepareLifeOp, readLifeOp, sharedWith, storeWaitingPicture } from './profile-life';
 import type { Duplicate } from './profile-duplicates';
 import { findDuplicates } from './profile-duplicates';
 import { MAX_STORY_PICTURES, findPictureUpload, preparePicture } from './story';
@@ -59,11 +66,11 @@ import { allowToday } from './rate';
 import { emptiesPart, isPicture, isRemoval } from './removals';
 import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
-import type { PersonBrief, Snapshot, TreeService } from './snapshot';
-import { briefById } from './snapshot';
+import type { DocumentRefs, LifeStoryView, PersonBrief, Snapshot, TreeService } from './snapshot';
+import { briefById, documentRefs, lifeStoryView } from './snapshot';
 import { looksLikeStreetAddress } from './story';
-import type { SuggestionService } from './suggestions';
-import { MAX_SET_ROWS, WITHDRAWN_NOTE } from './suggestions';
+import type { SuggestionService, SuggestionSource } from './suggestions';
+import { MAX_SET_ROWS, WITHDRAWN_NOTE, storyContext } from './suggestions';
 import type { Person, SessionUser, Source } from './types';
 import { asHttpUrl, asText, isId, isPlainObject } from './validate';
 
@@ -71,10 +78,13 @@ import { asHttpUrl, asText, isId, isPlainObject } from './validate';
 // shapes
 // ---------------------------------------------------------------------------------------------
 
-/** How the sender knows. Phase 2 adds `upload` and `picture`. */
+/**
+ * How the sender knows. Phase 2 adds `upload` and `picture`. `ref`: what the life story sent with it marks
+ * the source by, `[^ref]` (core/story-sources.ts); one it does not mark is for the whole of the text.
+ */
 export type SourceRef =
-  | { kind: 'link'; url: string; title: string; quote?: string }
-  | { kind: 'citation'; title: string; citation: string; quote?: string; sourceKind?: string }
+  | { kind: 'link'; url: string; title: string; citation?: string; quote?: string; ref?: string }
+  | { kind: 'citation'; title: string; citation: string; quote?: string; sourceKind?: string; ref?: string }
   | { kind: 'existing'; n: number; note?: string }
   | { kind: 'self'; note?: string };
 
@@ -159,7 +169,7 @@ export interface ProfileFields {
   buried?: { p?: string | null; u?: string | null; cc?: string; rg?: string };
   /** false (or null): no longer marked as living. A member's report that someone living has died goes to administrators only. */
   living?: boolean | null;
-  /** The life story as one markdown document (core/narrative.ts); `summary` is the old form of its first line. */
+  /** The life story, one markdown document (core/story-md.ts); in a change it may mark sources by `ref`. `summary` is the old form of its first line. */
   narrative?: string | null;
   /** The research's texts: the summary line, the evidence, "where the paper runs out", the research note. */
   summary?: string | null;
@@ -184,6 +194,8 @@ export interface ProfileChange {
   sources: SourceRef[];
   /** A few words for whoever looks at it (at most 600 characters). */
   note?: string;
+  /** The new pictures its life story shows, stored waiting (core/story-pictures.ts); they join the gallery with it. */
+  pictures?: DraftPicture[];
 }
 
 export interface Field<T> {
@@ -328,6 +340,21 @@ export interface ChangeView {
   decidedVia?: 'web' | 'mcp';
   /** It takes something out of the record (core/removals.ts): always for an administrator, on the site. */
   removal: boolean;
+  /** The new pictures of a life story that came with it. */
+  pictures?: DraftPicture[];
+}
+
+/** A change of the life story as it is reviewed: what differs, block by block, and what both sides need to be drawn. */
+export interface LifeStoryReview extends Pick<StoryDiff, 'blocks' | 'words'> {
+  /** What either side points at that is in the record. */
+  refs: DocumentRefs;
+  /** The sources that come with it, until it is kept (`[^ref]` in the text; one the text does not mark is for the whole of it). */
+  newSources: NewSource[];
+  /** The pictures that come with it, until it is kept. `url` is null for who may not open them yet. */
+  newPictures: (DraftPicture & { url: string | null })[];
+  /** Numbers of the record's sources whose marks come in and go out, and ids of its pictures. */
+  sources: { added: number[]; removed: number[] };
+  pictures: { added: string[]; removed: string[] };
 }
 
 export interface ProfileEdit {
@@ -360,6 +387,8 @@ export interface ProfileEdit {
   living: Field<boolean>;
   /** The research's texts. */
   texts: { narrative: Field<string | null>; summary: Field<string | null>; evidence: Field<string | null>; wall: Field<string | null>; changes: Field<string | null> };
+  /** What `texts.narrative` points at, for drawing it (absent when there is none). */
+  lifeStory?: LifeStoryView;
   /** The narrative, paragraph by paragraph (derived from `texts.narrative`; for older pages). */
   paragraphs: ParagraphView[];
   /** An administrator's judgement: how sure the record is (the grade), and the branch. */
@@ -434,7 +463,7 @@ const refuse = (status: number, code: string, message: string, extra?: Record<st
 const invalid = (message: string): never => refuse(400, 'invalid_change', message);
 
 export const ABOUT_MAX = 1200;
-export const MAX_SOURCE_REFS = 10;
+export const MAX_SOURCE_REFS = 20;
 /** Changes a day one member may make to their own page. */
 export const OWN_CHANGES_PER_DAY = 100;
 /** Changes a day one member may send about other people's pages. */
@@ -569,26 +598,39 @@ function sourceRefs(v: unknown): SourceRef[] {
   if (v === undefined || v === null) return [];
   if (!Array.isArray(v) || v.length > MAX_SOURCE_REFS) return refuse(400, 'invalid_source', `sources must be a list of at most ${MAX_SOURCE_REFS}.`);
   const out: SourceRef[] = [];
-  for (const raw of v) {
-    if (!isPlainObject(raw)) return refuse(400, 'invalid_source', 'Each source must be an object with a kind.');
-    const bad = (m: string): never => refuse(400, 'invalid_source', m);
+  const refs = new Set<string>();
+  for (const [i, raw] of v.entries()) {
+    // (which of them is only said where there is more than one, or an assistant or an editor has named it)
+    const bad = (m: string): never => refuse(400, 'invalid_source', v.length > 1 || (isPlainObject(raw) && present(raw.ref)) ? `sources[${i}]: ${m}` : m);
+    if (!isPlainObject(raw)) return bad('Each source must be an object with a kind.');
+    // as a story's are written, {ref?, title, url?, citation?, quote?}, a source says its kind by what it has
+    const kind = raw.kind ?? (present(raw.url) ? 'link' : present(raw.title) ? 'citation' : undefined);
+    if (present(raw.ref)) {
+      if (typeof raw.ref !== 'string' || !SOURCE_KEY_RE.test(raw.ref)) bad(`the ref "${String(raw.ref).slice(0, 40)}" is not valid. A ref is small letters, digits and hyphens, a letter first, at most 32 (for example "mill-deed").`);
+      if (refs.has(raw.ref as string)) bad(`the ref "${raw.ref as string}" is given to another source too. Each source has a ref of its own.`);
+      if (kind === 'existing') bad(`a source of the record is marked by its number, [^${String(raw.n).slice(0, 12)}], and has no ref.`);
+      if (kind === 'self') bad('"I know this myself" is said of the whole text: it has no ref.');
+      refs.add(raw.ref as string);
+    }
+    const ref = present(raw.ref) ? { ref: raw.ref as string } : {};
     const quote = present(raw.quote) ? (asText(raw.quote, { max: 3000, multiline: true }) ?? bad('A quote can be at most 3000 characters.')) : undefined;
-    switch (raw.kind) {
+    switch (kind) {
       case 'link': {
         const url = asHttpUrl(raw.url) ?? bad('A link must be an http(s) address.');
         const title = asText(raw.title, { min: 1, max: 300, noAngles: true }) ?? bad('Give the link a title (at most 300 characters).');
-        out.push({ kind: 'link', url, title, ...(quote ? { quote } : {}) });
+        const citation = present(raw.citation) ? (asText(raw.citation, { max: 2000, multiline: true, noAngles: true }) ?? bad('A citation can be at most 2000 characters.')) : undefined;
+        out.push({ kind: 'link', url, title, ...(citation ? { citation } : {}), ...(quote ? { quote } : {}), ...ref });
         break;
       }
       case 'citation': {
         const title = asText(raw.title, { min: 1, max: 300, noAngles: true }) ?? bad('Give the source a title (at most 300 characters).');
         const citation = asText(raw.citation, { min: 1, max: 2000, multiline: true, noAngles: true }) ?? bad('Say where it can be found: the book and page, the certificate, the record office reference (at most 2000 characters).');
-        const ref: SourceRef = { kind: 'citation', title, citation, ...(quote ? { quote } : {}) };
+        const cited: SourceRef = { kind: 'citation', title, citation, ...(quote ? { quote } : {}), ...ref };
         if (present(raw.sourceKind)) {
           if (typeof raw.sourceKind !== 'string' || !SOURCE_KIND_RE.test(raw.sourceKind) || raw.sourceKind === FAMILY_STATEMENT_KIND) bad('sourceKind must be a kind of source (certificate, book, census…).');
-          ref.sourceKind = raw.sourceKind as string;
+          cited.sourceKind = raw.sourceKind as string;
         }
-        out.push(ref);
+        out.push(cited);
         break;
       }
       case 'existing': {
@@ -612,8 +654,40 @@ function sourceRefs(v: unknown): SourceRef[] {
   return out;
 }
 
-/** Checks the shape of a change. Throws ProfileError(400). What it points at is checked when it is planned. */
-export function validateProfileChange(body: unknown, nowMs: number, opts: { admin?: boolean } = {}): ProfileChange {
+/** Runs a check of a document, whose refusal is one of the change. */
+function lifeStory<T>(check: () => T): T {
+  try {
+    return check();
+  } catch (e) {
+    if (e instanceof StoryDraftError) return invalid(e.message);
+    throw e;
+  }
+}
+
+/** Checks a life story against the record as it is now: it is a story's document (core/story-md.ts), and may show the pictures and mark the sources that come with it. */
+const checkLifeStory = (markdown: string, snap: Snapshot, { sources, pictures }: Pick<ProfileChange, 'sources' | 'pictures'>): string =>
+  lifeStory(() => validateStoryMd(markdown, storyContext(snap, new Set(pictures?.map((p) => p.id)), newRefs(sources)), LIFE_STORY)).markdown;
+
+/** The sources a change brings that the record may not have yet, in the shape stories have them. */
+const newRefs = (sources: readonly SourceRef[]): SuggestionSource[] =>
+  sources.flatMap((r) => (r.kind === 'link' || r.kind === 'citation' ? [{ ...(r.ref ? { ref: r.ref } : {}), title: r.title, ...(r.kind === 'link' ? { url: r.url } : {}), ...(r.citation ? { citation: r.citation } : {}), ...(r.quote ? { quote: r.quote } : {}) }] : []));
+
+/**
+ * The sources of a life story: those sent, those of the set (`shared`) that its text marks, and those of
+ * the record it marks that the text before did not, for marking a source says how the sender knows.
+ */
+function lifeStorySources(text: string, was: unknown, sent: readonly SourceRef[], shared: readonly SourceRef[]): SourceRef[] {
+  const { keys, sources: marked } = storyMdRefs(text);
+  const before = typeof was === 'string' ? storyMdRefs(was).sources : [];
+  const out = [...sent];
+  const named = new Set(out.flatMap((r) => ('ref' in r && r.ref ? [r.ref] : [])));
+  for (const r of shared) if ('ref' in r && r.ref && keys.includes(r.ref) && !named.has(r.ref)) out.push(r);
+  for (const n of marked) if (!before.includes(n) && !out.some((r) => r.kind === 'existing' && r.n === n)) out.push({ kind: 'existing', n });
+  return out;
+}
+
+/** Checks the shape of a change. Throws ProfileError(400). What it points at is checked when it is planned. `shared`: the sources of the set it is in, used when it brings none. */
+export function validateProfileChange(body: unknown, nowMs: number, opts: { admin?: boolean; shared?: readonly SourceRef[] } = {}): ProfileChange {
   if (!isPlainObject(body) || !isPlainObject(body.op)) return invalid('Send {op: {op: "fields" | "name-add" | …, …}, sources: […]}.');
   // a removal says why; an administrator "can just edit": their reason is optional (kept in the change log when given)
   const why = (v: unknown): string => {
@@ -622,7 +696,7 @@ export function validateProfileChange(body: unknown, nowMs: number, opts: { admi
     return asText(v, { min: 1, max: REASON_MAX, multiline: true, noAngles: true }) ?? refuse(400, 'invalid_change', `The reason is plain text of at most ${REASON_MAX} characters.`);
   };
   const raw = body.op;
-  const sources = sourceRefs(body.sources);
+  let sources = sourceRefs(body.sources);
   const note = optText(body.note, 600, 'note', true);
   let op: ProfileOp;
   switch (raw.op) {
@@ -644,8 +718,8 @@ export function validateProfileChange(body: unknown, nowMs: number, opts: { admi
       if ('living' in f) fields.living = f.living === true ? true : f.living === false || f.living === null ? false : invalid('living must be true or false.');
       if ('narrative' in f) {
         if ('summary' in f) return invalid('Send the life story (narrative) or the summary line, not both.');
-        const story = validateNarrative(f.narrative);
-        fields.narrative = story.ok ? story.value : invalid(story.message);
+        const text = f.narrative;
+        fields.narrative = text === null || text === undefined ? null : lifeStory(() => tidyDocument(text, LIFE_STORY)) || null;
       }
       for (const k of TEXT_FIELDS) if (k in f) fields[k] = present(f[k]) ? (asText(f[k], { min: 1, max: 6000, multiline: true, noAngles: true }) ?? invalid(`${k} is plain text of at most 6000 characters, without < or >.`)) : null;
       if ('status' in f) fields.status = (GRADES as readonly unknown[]).includes(f.status) ? (f.status as ProfileFields['status']) : invalid(`status must be one of ${GRADES.join(', ')}.`);
@@ -710,6 +784,9 @@ export function validateProfileChange(body: unknown, nowMs: number, opts: { admi
     default:
       return invalid('op must be fields, name-add, name-remove, life-add, life-edit, life-remove, portrait, paragraph-add, paragraph-edit, paragraph-remove, connection-add, connection-edit, connection-remove, journey-edit, journey-leave, journey-remove, picture-add, picture-edit, picture-untag, picture-remove, service-edit, service-remove, battle-edit or battle-remove.');
   }
+  // the set's sources are for what a source can support, not for About or the choice of a picture
+  if (opts.shared && !sources.length && (memberNeedsSource(op) || isRemoval(op))) sources = [...opts.shared];
+  if (op.op === 'fields' && op.fields.narrative) sources = lifeStorySources(op.fields.narrative, op.was.narrative, sources, opts.shared ?? []);
   return { op, sources, ...(note ? { note } : {}) };
 }
 
@@ -864,10 +941,10 @@ export function outcomeOfError(id: string, e: unknown): DecisionOutcome {
 }
 
 /** What `fh.suggestion.sources` keeps of the refs: titles, links and citations, as every suggestion's sources read. */
-function sourceProjection(refs: SourceRef[], authorName: string, snap?: Snapshot): { title: string; n?: number; url?: string; citation?: string; quote?: string }[] {
+function sourceProjection(refs: SourceRef[], authorName: string, snap?: Snapshot): ProfileChangeItem['sourceLines'] {
   return refs.map((r) => {
-    if (r.kind === 'link') return { title: r.title, url: r.url, ...(r.quote ? { quote: r.quote } : {}) };
-    if (r.kind === 'citation') return { title: r.title, citation: r.citation, ...(r.quote ? { quote: r.quote } : {}) };
+    if (r.kind === 'link') return { ...(r.ref ? { ref: r.ref } : {}), title: r.title, url: r.url, ...(r.citation ? { citation: r.citation } : {}), ...(r.quote ? { quote: r.quote } : {}) };
+    if (r.kind === 'citation') return { ...(r.ref ? { ref: r.ref } : {}), title: r.title, citation: r.citation, ...(r.quote ? { quote: r.quote } : {}) };
     if (r.kind === 'existing') {
       // a source already in the record, by its own title and number
       const s = snap?.sourceByN.get(r.n);
@@ -1051,6 +1128,8 @@ export interface SourceContext {
 
 export interface PlannedSources {
   numbers: number[];
+  /** The number each source with a `ref` got. */
+  byRef: Map<string, number>;
   /** The note each citation carries (what was stated, and how the sender knows). */
   notes: Map<number, string>;
   /** No source but family statements: the fact is at most `probable`, and a replaced value is kept as a rival. */
@@ -1064,9 +1143,12 @@ const LONG_DATE = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'lon
  * when there is one, an existing source by number, a new source for a written citation, and for "I
  * know this myself" the sender's family statement of the day (made the first time). New sources are
  * numbered above every other, from the site's range (above 100,000).
+ * `asStory`: the change is one of a life story, whose sources are found again as a story's are
+ * (core/story-sources.ts), a written citation too, so that sending the same ones again adds nothing.
  */
-export async function planSources(q: Queryable, plan: Plan, refs: readonly SourceRef[], ctx: SourceContext, statementText: string): Promise<PlannedSources> {
-  const out: PlannedSources = { numbers: [], notes: new Map(), statementOnly: refs.length > 0 };
+export async function planSources(q: Queryable, plan: Plan, refs: readonly SourceRef[], ctx: SourceContext, statementText: string, asStory = false): Promise<PlannedSources> {
+  const out: PlannedSources = { numbers: [], byRef: new Map(), notes: new Map(), statementOnly: refs.length > 0 };
+  const known = asStory ? await knownSources(q) : null;
   let next: number | null = null;
   const nextNumber = async () => {
     if (next === null) next = Math.max(SITE_SOURCE_BASE, Number((await q.query<{ n: number | string | null }>('SELECT max(number) AS n FROM fh.source'))[0]?.n ?? 0));
@@ -1084,10 +1166,20 @@ export async function planSources(q: Queryable, plan: Plan, refs: readonly Sourc
     return n;
   };
   for (const r of refs) {
-    if (r.kind === 'link') {
+    if (known && (r.kind === 'link' || r.kind === 'citation')) {
+      out.statementOnly = false;
+      const [s] = newRefs([r]);
+      let n = await known.find(s);
+      if (n === null) {
+        n = await create({ title: r.title, url: s.url ?? '', kind: (r.kind === 'citation' && r.sourceKind) || 'other', checked: 'suggested', from: 'profile', ...(r.citation ? { says: r.citation } : {}), ...(r.quote ? { quote: r.quote } : {}) });
+        known.add({ number: n, title: r.title, url: s.url ?? '', says: r.citation ?? '' });
+      }
+      if (r.ref) out.byRef.set(r.ref, n);
+      add(n);
+    } else if (r.kind === 'link') {
       out.statementOnly = false;
       const same = (await q.query<{ number: number }>('SELECT number FROM fh.source WHERE url = $1 AND hidden_at IS NULL ORDER BY number LIMIT 1', [r.url]))[0];
-      add(same ? Number(same.number) : await create({ title: r.title, url: r.url, kind: 'other', checked: 'suggested', from: 'profile', ...(r.quote ? { quote: r.quote } : {}) }));
+      add(same ? Number(same.number) : await create({ title: r.title, url: r.url, kind: 'other', checked: 'suggested', from: 'profile', ...(r.citation ? { says: r.citation } : {}), ...(r.quote ? { quote: r.quote } : {}) }));
     } else if (r.kind === 'citation') {
       out.statementOnly = false;
       const made = ctx.inSet ? (await q.query<{ number: number; quote: string | null }>("SELECT number, quote FROM fh.source WHERE origin = 'profile' AND title = $1 AND says = $2 AND hidden_at IS NULL ORDER BY number", [r.title, r.citation])).find((x) => (x.quote ?? '') === (r.quote ?? '')) : undefined;
@@ -1122,6 +1214,8 @@ export interface ApplyContext extends SourceContext {
   acceptCurrent?: boolean;
   /** Whether the change may go without a source (an administrator's). */
   sourceOptional: boolean;
+  /** The change is only looked at, before anything is stored: its new pictures are still uploads. */
+  check?: true;
 }
 
 export interface Applied {
@@ -1197,8 +1291,16 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     if (Object.keys(moved).length) refuse(409, 'changed_since', 'This part of the page has changed since you opened it. Look at it again.', { now: moved });
     if (!todo.length) return { ...result, noop: true };
     result.fields = todo;
-    const src = await planSources(q, plan, change.sources, ctx, statement);
+    const story = todo.includes('narrative');
+    // the text as the record is now, then with its new sources by number; its new pictures join the gallery
+    const sent = story && op.fields.narrative ? checkLifeStory(op.fields.narrative, snap, change) : '';
+    const src = await planSources(q, plan, change.sources, ctx, statement, story);
     result.sources = src.numbers;
+    const narrative = numberKeys(sent, src.byRef);
+    if (story) {
+      (result.shown as { after: Record<string, unknown> }).after.narrative = narrative || null;
+      if (!ctx.check) for (const p of change.pictures ?? []) await planKeepPicture(q, plan, p.id, { at: ctx.at, suggestionId: ctx.suggestionId, reason: change.note, about: { personId: id } });
+    }
 
     // the name in parts: beside the record, and making the display name when none is sent
     const naming = nameChange(current, op.fields, todo);
@@ -1220,7 +1322,6 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
       else if ((TEXT_FIELDS as readonly string[]).includes(k) || k === 'group') set[k] = fields[k] ?? null;
     }
     // the life story is not a field of a suggestion's patch: it is put on the record itself
-    const story = todo.includes('narrative');
     if (Object.keys(set).length || story) {
       const check = Object.keys(set).length ? validatePatch({ op: 'set', personId: id, fields: set }, patchContext(snap)) : null;
       if (check && !check.ok) refuse(400, 'invalid_change', check.message);
@@ -1233,7 +1334,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
         throw e;
       }
       if (!out.people.length) out.people.push(structuredClone(people.get(id) as Person));
-      if (story) out.people[0].narrative = op.fields.narrative ?? '';
+      if (story) out.people[0].narrative = narrative;
       const saved = await planPeople(q, plan, out.people, { suggestionId: ctx.suggestionId, siteEdit: { by: ctx.accountId, at: ctx.at }, ...(naming ? { nameParts: new Map([[id, naming.parts]]) } : {}) });
       written = saved.updated.includes(id);
       if (todo.includes('summary')) refuseLongStory(out.people[0], current);
@@ -1275,10 +1376,21 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     const CITED_AS: Record<string, string> = { born: 'born', died: 'died', living: 'died', buried: 'buried', name: 'name', given: 'name', surname: 'name', suffix: 'name', nickname: 'name', birthSurname: 'name', sex: 'sex', summary: 'summary', evidence: 'evidence', wall: 'wall', changes: 'changes', narrative: 'narrative' };
     const cited = todo.map((k) => CITED_AS[k]).filter((x): x is string => !!x);
     for (const field of [...new Set(cited)]) {
-      if (!src.numbers.length) continue;
       const old: Row[] = [];
       // the sources of the story's earlier parts go with the document's
       for (const f of field === 'narrative' ? ['narrative', 'summary', 'bio'] : [field]) old.push(...(await q.query<Row>('SELECT id, source_id, person_id, field, note, position FROM fh.citation WHERE person_id = $1 AND field = $2', [id, f])));
+      if (field === 'narrative') {
+        // what the text marks, then what is said of the whole of it: those given now, else those it had
+        const marked = storyMdRefs(narrative).sources;
+        const whole = src.numbers.filter((n) => !marked.includes(n));
+        const had = storyMdRefs(current.narrative ?? '').sources;
+        const numberOf = (r: Row) => Number(String(r.source_id).slice(1));
+        const stay = whole.length ? [] : old.filter((r) => !marked.includes(numberOf(r)) && !had.includes(numberOf(r)));
+        const rows = [...marked, ...whole].map((n) => ({ id: `f:${id}:${field}:${n}`, source_id: sourceIdOf(n), person_id: id, field, note: src.notes.get(n) ?? old.find((r) => numberOf(r) === n)?.note ?? null }));
+        plan.diff(CITE_FIELD_SPEC, old, [...rows, ...stay].map((r, position) => ({ ...r, position })));
+        continue;
+      }
+      if (!src.numbers.length) continue;
       plan.diff(CITE_FIELD_SPEC, old, src.numbers.map((n, i) => ({ id: `f:${id}:${field}:${n}`, source_id: sourceIdOf(n), person_id: id, field, note: src.notes.get(n) ?? null, position: i })));
     }
     return result;
@@ -1622,7 +1734,7 @@ export interface ProfileChangeItem {
   after: unknown;
   sources: SourceRef[];
   /** The sources as titles, links and citations (as every suggestion's `sources` read). */
-  sourceLines: { title: string; n?: number; url?: string; citation?: string; quote?: string }[];
+  sourceLines: { ref?: string; title: string; n?: number; url?: string; citation?: string; quote?: string }[];
   created: string;
   by: { name: string; person: PersonBrief | null; mine: boolean };
   state: 'waiting' | 'applied' | 'declined' | 'withdrawn';
@@ -1670,6 +1782,23 @@ export interface ProfileChangeItem {
   decidedVia?: 'web' | 'mcp';
   /** It takes something out of the record (core/removals.ts): always for an administrator, on the site. */
   removal: boolean;
+  /** A change of the life story: `before.narrative` and `after.narrative` compared, with what is needed to draw them. */
+  lifeStory?: LifeStoryReview;
+}
+
+function lifeStoryReview(snap: Snapshot, before: string, after: string, change: ProfileChange, state: ProfileChangeItem['state'], opens: boolean): LifeStoryReview {
+  const [was, now] = [storyMdRefs(before), storyMdRefs(after)];
+  const differ = <T>(a: readonly T[], b: readonly T[]) => ({ added: b.filter((x) => !a.includes(x)), removed: a.filter((x) => !b.includes(x)) });
+  // once it is kept, its sources and its pictures are the record's
+  const kept = state === 'applied';
+  return {
+    ...documentDiff(before, after),
+    refs: documentRefs(snap, [was, now]),
+    newSources: kept ? [] : newSourcesOf(newRefs(change.sources)),
+    newPictures: kept ? [] : (change.pictures ?? []).map((p) => ({ ...p, url: opens && state === 'waiting' ? `/api/story/pictures/${p.id}/file` : null })),
+    sources: differ(was.sources, now.sources),
+    pictures: differ(was.media, now.media),
+  };
 }
 
 /** The page's part a change touches, now, and as the change would leave it. */
@@ -1888,6 +2017,10 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
       ...(proposed.link === true ? { link: true as const } : {}),
       ...sentOf(r, change.op as ProfileOp),
     };
+    if (change.op.op === 'fields' && 'narrative' in change.op.fields) {
+      const text = (v: unknown) => (isPlainObject(v) && typeof v.narrative === 'string' ? v.narrative : '');
+      item.lifeStory = lifeStoryReview(snap, text(before), text(after), change, state, opts.admin === true || opts.candidates === true || viewer === author);
+    }
     // a new person: the administrator sees who in the record it may be, as for a picture tag
     const cop = change.op as ProfileOp;
     const proposedPerson = newPersonIn(cop);
@@ -2116,10 +2249,17 @@ interface Commit {
   /** The record as it is by now, when changes of the same set have moved it since this one was checked. */
   snap?: Snapshot;
 }
+/** The new pictures of a change's life story: `final` puts them in it once they are stored; `used` when a stored change holds them. */
+interface Pictured {
+  final: (c: ProfileChange) => ProfileChange;
+  used: () => void;
+}
 /** A change that has been looked at and can be taken: nothing is written until `commit`. */
 interface Prepared {
   /** What has to be done before anything is written, and may still fail (a picture is read). */
   ready?: () => Promise<void>;
+  /** Takes back what `ready` stored, when the change is then not kept. */
+  undo?: () => Promise<void>;
   /** What `commit` would do with it, in the parts it would be stored in. */
   would: { op: ProfileOp; outcome: 'applied' | 'waiting'; needs?: Needs }[];
   commit: (c: Commit) => Promise<Sent>;
@@ -2222,7 +2362,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const proposed = isPlainObject(r.proposed) ? r.proposed : {};
     const change = (isPlainObject(proposed.change) ? proposed.change : { op: { op: 'fields', fields: {}, was: {} }, sources: [] }) as unknown as ProfileChange;
     const state = stateOf({ ...r, kind: 'profile' });
-    const view: ChangeView = { id: String(r.id), summary: String(r.summary), op: change.op, sources: change.sources ?? [], created: iso(r.created_at as Date) ?? '', by: { name: String(r.author_name ?? ''), mine: r.author_id === user.sub }, state, waitingOn: [], canWithdraw: state === 'waiting' && r.author_id === user.sub, ...sentOf(r, change.op) };
+    const view: ChangeView = { id: String(r.id), summary: String(r.summary), op: change.op, sources: change.sources ?? [], created: iso(r.created_at as Date) ?? '', by: { name: String(r.author_name ?? ''), mine: r.author_id === user.sub }, state, waitingOn: [], canWithdraw: state === 'waiting' && r.author_id === user.sub, ...sentOf(r, change.op), ...(change.pictures?.length ? { pictures: change.pictures } : {}) };
     const approvers = approversOf(r.approvals);
     if (state === 'waiting') {
       view.needs = needsNow(approvers, String(r.person_id ?? ''));
@@ -2367,6 +2507,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       buried: { ...field('buried', current.buried, citesOf('buried'), 'buried', ['buried.p', 'buried.u'], { outcome: buried.outcome }), ...(hidden.has('buried') ? {} : { parts: buried.parts }) },
       living: { ...field('living', current.living, citesOf('died'), null, ['living'], { outcome: fieldOutcome('living', reportsDeath) }), ...(reportsDeath ? { report: true as const } : {}) },
       texts,
+      ...(texts.narrative.value ? { lifeStory: lifeStoryView(snap, texts.narrative.value) } : {}),
       paragraphs,
       status: field('status', current.status, [], null, ['status'], { ...adminOnly, removable: false }),
       group: field('group', current.group, [], 'group', ['group'], adminOnly),
@@ -2569,7 +2710,13 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
           delete now[k];
         }
       }
-      const half = (fields: Record<string, unknown>): ProfileChange | null => (Object.keys(fields).length ? { ...change, op: { op: 'fields', fields: fields as ProfileFields, was: op.was } } : null);
+      // a new picture is for an administrator to look at, and what came with it waits as one piece
+      if (change.pictures?.length) for (const k of Object.keys(now)) {
+        put(later, k, now[k]);
+        delete now[k];
+      }
+      const { pictures, ...rest } = change;
+      const half = (fields: Record<string, unknown>): ProfileChange | null => (Object.keys(fields).length ? { ...rest, op: { op: 'fields', fields: fields as ProfileFields, was: op.was }, ...(pictures && 'narrative' in fields ? { pictures } : {}) } : null);
       return { now: half(now), later: half(later), report: half(reported) };
     }
     if (op.op === 'name-remove') {
@@ -2630,7 +2777,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
    * for an administrator as well, after that agreement. A parent's change to their own account-less
    * child's page counts as that parent's agreement: new information applies at once.
    */
-  async function propose(user: SessionUser, personId: string, change: ProfileChange, snap: Snapshot, approval: WhoApproves, parent: boolean, nowMs: number, how: Sending): Promise<Prepared> {
+  async function propose(user: SessionUser, personId: string, change: ProfileChange, snap: Snapshot, approval: WhoApproves, parent: boolean, nowMs: number, how: Sending, pictured: Pictured): Promise<Prepared> {
     const { op } = change;
     if (op.op === 'fields' && 'about' in op.fields) return refuse(400, 'invalid_change', 'About is only ever written by the person themselves.');
     if (op.op === 'portrait') return refuse(400, 'invalid_change', 'The profile picture is chosen by the person themselves or an administrator.');
@@ -2650,7 +2797,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     ];
     const authorName = authorNameOf(user, snap);
     const at = new Date(nowMs).toISOString();
-    const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: false, inSet: how.inSet });
+    const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: false, inSet: how.inSet, ...(suggestionId === 'check' ? { check: true as const } : {}) });
     // each part is checked now against the page as it is (it is checked again when it is decided)
     await db.tx(async (q) => {
       const mine = await q.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2", [user.sub, personId]);
@@ -2672,7 +2819,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     return { would, commit: async (c) => {
       let applied: ChangeView | null = null;
       const waiting: ChangeView[] = [];
-      for (const piece of pieces) {
+      for (const looked of pieces) {
+        const piece = { ...looked, change: pictured.final(looked.change) };
         // nothing sent through an assistant applies at once, a parent's own agreement included
         const now = parent && !piece.critical && how.via === 'web' && !c.hold;
         const asked = piece.report ? [] : approvers;
@@ -2701,6 +2849,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
             },
           },
         );
+        if (piece.change.pictures) pictured.used();
         const view = viewOf((await db.query<Row>('SELECT * FROM fh.suggestion WHERE id = $1', [stored.id]))[0], user, snap);
         if (now) applied = view;
         else {
@@ -3078,11 +3227,35 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
   }
 
   /**
+   * `look`, for a change whose life story is checked first and may bring new pictures (`sentPictures`,
+   * core/story-pictures.ts). They are stored waiting by `ready`; until then the text names each upload.
+   */
+  async function prepare(user: SessionUser, personId: string, change: ProfileChange, snap: Snapshot, nowMs: number, how: Sending, sentPictures?: unknown): Promise<Prepared> {
+    const text = change.op.op === 'fields' ? change.op.fields.narrative : undefined;
+    if (!text) {
+      if (Array.isArray(sentPictures) && sentPictures.length) return invalid('pictures go with a change of the life story (fields.narrative) that shows them.');
+      return look(user, personId, change, snap, nowMs, how, { final: (c) => c, used: () => {} });
+    }
+    // an assistant sends no picture: `upload:` is refused in its text as it is in any stored one
+    let pictures: SentPictures | null = how.via === 'web' && deps.blobs ? await readStoryPictures({ db, blobs: deps.blobs, images: deps.images, now: () => nowMs }, user, snap, { markdown: text, pictures: sentPictures }, personId) : null;
+    if (!pictures?.ids.size) pictures = null;
+    const withStory = (c: ProfileChange, narrative: string, made?: DraftPicture[]): ProfileChange => (c.op.op === 'fields' && c.op.fields.narrative ? { ...c, op: { ...c.op, fields: { ...c.op.fields, narrative } }, ...(made ? { pictures: made } : {}) } : c);
+    const looked = withStory(change, pictures?.markdown ?? text, pictures ? [...pictures.ids].map((id) => ({ id })) : undefined);
+    checkLifeStory((looked.op as { fields: ProfileFields }).fields.narrative as string, snap, looked);
+    let stored: Awaited<ReturnType<SentPictures['store']>> | null = null;
+    let used = false;
+    const prepared = await look(user, personId, looked, snap, nowMs, how, { final: (c) => (stored ? withStory(c, stored.markdown, stored.pictures) : c), used: () => { used = true; } });
+    if (!pictures) return prepared;
+    const { store, drop } = pictures;
+    return { ...prepared, ready: async () => { stored = await store(); }, undo: async () => { if (!used) await drop(); } };
+  }
+
+  /**
    * Looks at one change to `personId`'s page and says how it can be taken: who may, who is asked, what
    * applies at once, whether it can be planned against the page as it is. Refuses (ProfileError) or answers
    * with what stores it. `user` is who acts (`acting`), `given` a change that `validateProfileChange` has read.
    */
-  async function prepare(user: SessionUser, personId: string, given: ProfileChange, snap: Snapshot, nowMs: number, how: Sending): Promise<Prepared> {
+  async function look(user: SessionUser, personId: string, given: ProfileChange, snap: Snapshot, nowMs: number, how: Sending, pictured: Pictured): Promise<Prepared> {
     let change = given;
     const approval = user.personId !== personId && !user.isAdmin ? await whoApproves(db, snap, personId) : null;
     const can = authority(user, personId, approval);
@@ -3118,7 +3291,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         throw e;
       }
     }
-    if (can.role === 'other' && approval) return propose(user, personId, change, snap, approval, can.parent === true, nowMs, how);
+    if (can.role === 'other' && approval) return propose(user, personId, change, snap, approval, can.parent === true, nowMs, how, pictured);
     // an administrator just edits; About stays the person's own words: an administrator may empty it, for a reason, but not write it
     if (user.isAdmin && user.personId !== personId && change.op.op === 'fields' && 'about' in change.op.fields) {
       if (change.op.fields.about !== null) return refuse(400, 'invalid_change', 'About is only ever the person\'s own words. An administrator may empty it (with a reason in note), not write it.');
@@ -3135,7 +3308,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     }
     const authorName = authorNameOf(user, snap);
     const at = new Date(nowMs).toISOString();
-    const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: can.role as 'self' | 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: user.isAdmin && how.via === 'web', inSet: how.inSet });
+    const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: can.role as 'self' | 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: user.isAdmin && how.via === 'web', inSet: how.inSet, ...(suggestionId === 'check' ? { check: true as const } : {}) });
     const later = parts.later;
     const report = parts.report;
     const unverified = change.sources.length > 0 && change.sources.every((r) => r.kind === 'self' || (r.kind === 'existing' && snap.sourceByN.get(r.n)?.kind === FAMILY_STATEMENT_KIND));
@@ -3160,7 +3333,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     }
     const would: Prepared['would'] = [...(parts.now ? [{ op: parts.now.op, outcome: 'applied' as const }] : []), ...[later, report].flatMap((c) => (c ? [{ op: c.op, outcome: 'waiting' as const, needs: 'admin' as const }] : []))];
     return { would, commit: async (o) => {
-      const store = async (c: ProfileChange, apply: boolean, meta?: Record<string, unknown>, otherPersonId?: string | null): Promise<ChangeView> => {
+      const store = async (sent: ProfileChange, apply: boolean, meta?: Record<string, unknown>, otherPersonId?: string | null): Promise<ChangeView> => {
+        const c = pictured.final(sent);
         const stored = await deps.suggestions.create(
           user,
           { personId, kind: 'profile', summary: summaryOf(c.op, namesFor(snap, personId)), details: c.note ?? '', sources: sourceProjection(c.sources, authorName, snap) },
@@ -3189,6 +3363,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
             },
           },
         );
+        if (c.pictures) pictured.used();
         return viewOf((await db.query<Row>('SELECT * FROM fh.suggestion WHERE id = $1', [stored.id]))[0], user, snap);
       };
       // a shared change an administrator makes is on the other pages' history too
@@ -3239,9 +3414,14 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     settled(user, personId);
     // through an assistant a removal always says why: someone on the site decides it
     const change = validateProfileChange(body, nowMs, { admin: user.isAdmin && how.via === 'web' });
-    const prepared = await prepare(user, personId, change, await pageFor(user, personId, how), nowMs, how);
-    await prepared.ready?.();
-    return prepared.commit(setId ? { batchId: setId } : {});
+    const prepared = await prepare(user, personId, change, await pageFor(user, personId, how), nowMs, how, isPlainObject(body) ? body.pictures : undefined);
+    try {
+      await prepared.ready?.();
+      return await prepared.commit(setId ? { batchId: setId } : {});
+    } catch (e) {
+      await prepared.undo?.();
+      throw e;
+    }
   }
 
   // -------------------------------------------------------------------------------------------
@@ -3330,9 +3510,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     for (const [index, raw] of list.entries()) {
       let pieces: ProfileChange[] = [];
       try {
-        const change = validateProfileChange(await withWas(snap, personId, raw, current), nowMs, { admin: user.isAdmin && how.via === 'web' });
-        // the set's sources are for what a source can support, not for About or the choice of a picture
-        if (!change.sources.length && (memberNeedsSource(change.op) || isRemoval(change.op))) change.sources = shared;
+        const change = validateProfileChange(await withWas(snap, personId, raw, current), nowMs, { admin: user.isAdmin && how.via === 'web', shared });
         pieces = splitPieces(change, current);
         if (!pieces.length) refuse(400, 'nothing_changes', NOTHING_CHANGES);
       } catch (e) {
@@ -3347,7 +3525,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
             if (clash !== undefined) refuse(400, 'duplicate_in_set', `This changes the same part of the page as change ${clash} of the set (counted from 0). Send one of them.`);
             seen.set(t, index);
           }
-          ready.push({ index, op: piece.op, prepared: await prepare(user, personId, piece, snap, nowMs, how) });
+          ready.push({ index, op: piece.op, prepared: await prepare(user, personId, piece, snap, nowMs, how, isPlainObject(raw) && piece.op.op === 'fields' && piece.op.fields.narrative ? raw.pictures : undefined) });
         } catch (e) {
           errors.push(setError(index, e));
         }
@@ -3370,7 +3548,10 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         errors.push(setError(r.index, e));
       }
     }
-    if (errors.length) return refuseAll();
+    if (errors.length) {
+      for (const r of ready) await r.prepared.undo?.();
+      return refuseAll();
+    }
 
     const authorName = authorNameOf(user, snap);
     const id = await writeSet(user, { targetKind: 'person', targetId: personId, targetName: target.name, summary, via: how.via }, authorName, nowMs);
