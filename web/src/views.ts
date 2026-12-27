@@ -4,6 +4,7 @@
    photos.ts). */
 import './ui.ts';
 import { reloadIfUpdated } from './fresh.ts';
+import { bioParagraphs, wallNote } from './inline.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { nav, slugSearch } from './nav.ts';
@@ -531,7 +532,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '') +
     (st.api && !ownPage && !canSuggest && !canAdmin && (!research || research.open) ? '<button type="button" class="btn quiet" id="p-suggest">Suggest a change</button>' : '') + shareButton('person', p.id, p.name);
   const story = v.lifeStory.html(p, S, (p.summary ? '<p class="p-summary" data-fact="summary">' + esc(p.summary) + '</p>' : '') +
-    (p.bio ? '<div class="prose" data-fact="bio">' + p.bio.map((x, i) => '<p data-para="' + i + '">' + x + '</p>').join('') + '</div>' : '<p class="note" data-fact="bio-none">No narrative has been written for this person yet.</p>'));
+    (p.bio ? bioParagraphs(p.bio) : '<p class="note" data-fact="bio-none">No narrative has been written for this person yet.</p>'));
   const head = '<div class="wrap"><article class="person ' + sideClass(p) + '">' +
     (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page.') + '</p>' : '') +
     '<header class="p-head" id="ps-head">' + (portrait ? '<button type="button" class="avatar-btn" aria-label="Enlarge the portrait of ' + esc(p.name) + '">' + avatar(who, 'zoom') + '</button>' : avatar(who)) + '<div class="p-meta"><div class="p-tags">' + (relLine ? '<span class="rel">' + esc(relLine) + '</span>' : '') + '</div>' +
@@ -552,7 +553,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     /* the stories this person is in (stories.ts): both modes */
     stories: typeof v.storiesOf === 'function' ? v.storiesOf(p.id) : '',
     record: facts(p) ? '<section id="ps-record"><h2 class="h3">The record</h2>' + facts(p, fieldCites) + '</section>' : '',
-    wall: p.wall ? '<div class="wallbox" data-fact="wall"><b>Where the paper runs out</b><span>' + p.wall + '</span></div>' : '',
+    wall: p.wall ? wallNote(p.wall) : '',
     help: wall && v.wallBlock ? v.wallBlock(wall, actions) : actions.length && v.actionsBlock ? v.actionsBlock(actions) : '',
     service: service.length && v.serviceBlock ? v.serviceBlock(service, cites) : '',
     life: withLinks ? '<section class="life" id="p-life"><h2 class="h3">A life over time</h2><div class="life-years"></div></section>' : (timeline ? '<section>' + timeline + '</section>' : '') + journeys,
