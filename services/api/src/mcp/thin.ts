@@ -25,8 +25,9 @@
  */
 import { AGENT_KINDS } from '../core/actions';
 import type { Snapshot } from '../core/snapshot';
+import { viewerOf } from '../core/relative';
 import type { ConsentLink, TreeIndex } from '../core/tree';
-import { fold, queryWords, relationship, researchScope, searchText, squash, textMatches } from '../core/tree';
+import { fold, queryWords, researchScope, searchText, squash, textMatches } from '../core/tree';
 import { servedNarrative } from '../db/narrative';
 import { note, resolvePerson } from './args';
 import { PERSON_ID, ToolError, object, profileUrl } from './shared';
@@ -379,10 +380,14 @@ async function run(sent: Record<string, unknown>, ctx: ToolContext): Promise<Rec
   for (const f of found) for (const r of f.reasons) summary[r.code] = (summary[r.code] ?? 0) + 1;
 
   const shown = found.slice(offset, offset + limit);
+  // to the anchor, in the words the other lists use (lower case here), or nothing; with no anchor, the record's own (to the root children)
+  const from = viewerOf(snap, anchorId);
   const relations = shown.map((f) => {
     const id = idx.people[f.i]!.id;
-    const label = anchorId === undefined ? null : relationship(idx, id, anchorId).label;
-    return label ?? idx.people[f.i]!.rel ?? '';
+    if (!from) return idx.people[f.i]!.rel ?? '';
+    const words = from.relative(id)?.label ?? '';
+    if (id !== anchorId) return words.charAt(0).toLowerCase() + words.slice(1);
+    return id === ctx.user.personId ? 'This family member' : 'same person';
   });
 
   /** `full`: how many reasons of a row are spelled out; the rest are named by code only. */
@@ -437,7 +442,7 @@ export const UNDER_RESEARCHED_TOOL: ToolDefinition = {
   description:
     'Who to research next. "Under-researched" means the record on a person is thin for how much they matter: missing parents, dates or places, few or no sources, family links with no source, no life story or records, unproven or disputed facts, open help-wanted steps. People are ranked so that direct ancestors with findable records come first; an end of line already searched hard ranks lower. ' +
     'By default it looks at the relatives of the family member you act for, skips the living, and lists only people you may send suggestions about. ' +
-    'Each row says why the person is listed (`reasons`, `alsoMissing`), what the record does have (`known`) and what to call next (`next`). A status of "lead" or "probable" is not proven: say so. ' +
+    'Each row says why the person is listed (`reasons`, `alsoMissing`), what they are to the person ranked from (`relation`, left out when not connected), what the record does have (`known`) and what to call next (`next`). A status of "lead" or "probable" is not proven: say so. ' +
     'After choosing someone, call get_person (its `gaps` list everything missing) and get_person_records before searching anywhere else.',
   inputSchema: object({
     of: PERSON_ID('Rank within this person\'s family (a full name is read too). Default: the person linked to this account, else the whole record.'),

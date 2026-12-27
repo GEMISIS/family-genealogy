@@ -6,7 +6,7 @@ import { personPage } from '../core/person-page';
 import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_KINDS, journeyArcs, journeyDetail, journeysIn, listJourneys } from '../core/journeys';
 import { lifeOf, linkEvidence } from '../core/life';
-import { relativeView } from '../core/relative';
+import { relativeView, viewerOf } from '../core/relative';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, briefById, searchSources, storyView } from '../core/snapshot';
 import type { StoryView } from '../core/snapshot';
@@ -231,7 +231,9 @@ export const treeRoutes: Route[] = [
     return json(200, await linkEvidence(deps.db, snap, params.id));
   }),
 
-  signedIn('GET', '/api/search', async ({ req, deps }) => {
+  // `side`, `ancestorsOnly` and the nearest-generation order count from the signed-in member's own person,
+  // as the pages do; with no person of theirs in the record, from the root children.
+  signedIn('GET', '/api/search', async ({ req, user, deps }) => {
     const q = req.query;
     if ((q.q ?? '').length > MAX_QUERY_CHARS) return badRequest('The search text is too long.');
     const group = filter(q.group);
@@ -257,6 +259,7 @@ export const treeRoutes: Route[] = [
       photo: flag(q.photo),
       ancestorsOnly: flag(q.ancestorsOnly),
       order: (q.order || 'gen') as SearchParams['order'],
+      from: viewerOf(snap, user.personId) ?? undefined,
       limit: intParam(q.limit, SEARCH_DEFAULT_LIMIT, 1, SEARCH_MAX_LIMIT),
       offset: intParam(q.offset, 0, 0, 10_000_000),
     };

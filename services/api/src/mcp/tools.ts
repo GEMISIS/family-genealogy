@@ -21,6 +21,7 @@ import type { ActionView } from '../core/actions';
 import { AGENT_KINDS } from '../core/actions';
 import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_FORMAT_HELP, JOURNEY_KINDS, journeyDetail, listJourneys } from '../core/journeys';
+import { viewerOf } from '../core/relative';
 import type { Snapshot } from '../core/snapshot';
 import { searchSources } from '../core/snapshot';
 import { SuggestionError } from '../core/suggestions';
@@ -39,7 +40,7 @@ import { PERSON_BUDGET, SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer
 import type { Section } from './person';
 import { getStory, listStoryPitches, pitchStory, proposeStory, updateStory } from './stories';
 import { SCANS, SCANS_HELP, withScans } from './web-files';
-import { PERSON_ID, ToolError, brief, object, only, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
+import { PERSON_ID, ToolError, WHOSE_WORDS, asSeenBy, brief, object, only, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 import { UNDER_RESEARCHED_TOOL } from './thin';
 import { UPDATE_TOOLS, mySets } from './update';
@@ -166,8 +167,8 @@ function refs(ctx: ToolContext, snap: Snapshot, ids: readonly string[], max = RE
   return ids.slice(0, max).map((id) => ref(ctx, snap, id));
 }
 
-function kinView(ctx: ToolContext, p: TreePerson): Record<string, unknown> {
-  const out = brief(ctx, p);
+function kinView(ctx: ToolContext, snap: Snapshot, p: TreePerson): Record<string, unknown> {
+  const out = brief(ctx, snap, p);
   out.generation = Math.abs(p.depth);
   if (p.lead) out.possibleLine = true;
   return out;
@@ -241,7 +242,9 @@ const DEFINED: readonly ToolDefinition[] = [
       'Find people in the family record by name or place, and by filters. Every word of `query` must match the person\'s name, another name they were known by (birth and married surnames both work) or a place they were born, died or lived; matching ignores case, accents and punctuation. ' +
       'Filters (alone or together): `surname`, `place`, `bornFrom`/`bornTo`, `diedFrom`/`diedTo`, `hasStory`, `hasPictures`, `war` ("any" or a war id) and `travelled`. ' +
       'Use `within` with a person id to search only that person\'s tree: their `ancestors`, `descendants` or `both` (the default). With `within` and nothing else you get that whole sub-tree. ' +
-      'Returns `{total, people, truncated}`: each person has id, name, url (their profile on the family site), years, status, rel (relationship to the children at the root of the tree), birth and death, parents and spouses (ids). Results come nearest generation first; use `offset` for the next page. Follow with get_person for the full profile.',
+      'Returns `{total, people, truncated}`: each person has id, name, url (their profile on the family site), years, status, rel, gen, birth and death, parents and spouses (ids). ' +
+      `${WHOSE_WORDS} ` +
+      'Results come nearest generation first as that member counts it: their direct line (they, then ancestors and descendants by distance), then everyone else, oldest first. Use `offset` for the next page. Follow with get_person for the full profile.',
     inputSchema: object({
       query: { type: 'string', description: 'Name and/or place words, for example "mary rowan" or "rowan ohio". At most 8 words are used. Years go in bornFrom/bornTo, not here.', maxLength: QUERY_MAX_CHARS },
       within: PERSON_ID('Restrict the search to the tree of this person.'),
@@ -284,6 +287,7 @@ const DEFINED: readonly ToolDefinition[] = [
     readOnly: true,
     description:
       'Everything on one person\'s profile: `person` (names in parts, dates and places, timeline, research notes), `family` (parents, possible parents that are only leads, step-parents, spouses, children, brothers and sisters, each with id, name and url; a marriage that ended says how and when in `ended`), `gaps` (a plain list of what is missing, unsourced, disputed or due for another look, with the call that goes into each: start research here), `story` (the life story, one markdown document in the format of propose_story, `[^12]` marking source 12), `about` (their own words), journeys, service, chapters, pictures, every source the profile cites (`sources`, numbered; `cite` is the mark that cites one in the life story), whether research on them is open (`research`), and `moreOnRecord`: what get_person_records holds for them (work, milestones, names, records that disagree, ties, and more). ' +
+      `In \`person\`: ${WHOSE_WORDS} \`side\` is "p" (their father's side), "m" (their mother's), "b" (both: full brothers and sisters and their families), "r" (the member and their descendants) or "s" (through their husband or wife), and is left out when the member's parents do not say (counted from the root children, "r" means both sides). ` +
       'Cite source numbers when you repeat facts. `status` tells you how firm the person\'s place in the tree is; never present a `lead` or `probable` link as proven. ' +
       `A very long profile is shortened to about ${Math.round(PERSON_BUDGET / 1000)},000 characters and says what was cut; \`full: true\` returns all of it.`,
     inputSchema: object({ id: PERSON_ID('The person to read.'), full: { type: 'boolean', description: 'true: nothing shortened, even for a very long profile.' } }, ['id']),
@@ -329,6 +333,7 @@ const DEFINED: readonly ToolDefinition[] = [
     description:
       `The ancestors of a person, nearest generation first: parents (generation 1), grandparents (2) and so on, up to \`generations\` (default ${ANCESTOR_DEFAULT_GENERATIONS}, at most ${TREE_MAX_UP}). ` +
       'Ancestors reached only through a possible, unproven parent are included and marked `possibleLine: true`: describe those as leads, not as established ancestors. ' +
+      `\`generation\` counts from the person asked about. ${WHOSE_WORDS} ` +
       `At most ${KIN_MAX} people are returned; \`truncated: true\` means there are more (ask for fewer generations, or start from an ancestor further up).`,
     inputSchema: object(
       {
@@ -345,7 +350,7 @@ const DEFINED: readonly ToolDefinition[] = [
       const tree = subtree(snap.index, id, generations, 0, { leads: true, maxPeople: KIN_MAX + 1 });
       if (!tree) throw new ToolError('No person with that id. Use search_people to find ids.');
       const people = tree.people.filter((p) => p.depth !== 0);
-      const out: Record<string, unknown> = { person: ref(ctx, snap, id), generations, returned: people.length, truncated: tree.truncated, ancestors: people.map((p) => kinView(ctx, p)) };
+      const out: Record<string, unknown> = { person: ref(ctx, snap, id), generations, returned: people.length, truncated: tree.truncated, ancestors: people.map((p) => kinView(ctx, snap, p)) };
       if (tree.truncated) out.note = `Only the nearest ${people.length} ancestors are shown. Ask for fewer generations, or call get_ancestors on one of these ancestors to go further up.`;
       return out;
     },
@@ -357,6 +362,7 @@ const DEFINED: readonly ToolDefinition[] = [
     readOnly: true,
     description:
       `The descendants of a person, nearest generation first: children (generation 1), grandchildren (2) and so on, down to \`generations\` (default ${DESCENDANT_DEFAULT_GENERATIONS}, at most ${TREE_MAX_DOWN}). Only proven parent links are followed. ` +
+      `\`generation\` counts from the person asked about. ${WHOSE_WORDS} ` +
       `At most ${KIN_MAX} people are returned; \`truncated: true\` means there are more (ask for fewer generations, or start from a descendant).`,
     inputSchema: object(
       {
@@ -373,7 +379,7 @@ const DEFINED: readonly ToolDefinition[] = [
       const tree = subtree(snap.index, id, 0, generations, { maxPeople: KIN_MAX + 1 });
       if (!tree) throw new ToolError('No person with that id. Use search_people to find ids.');
       const people = tree.people.filter((p) => p.depth !== 0);
-      const out: Record<string, unknown> = { person: ref(ctx, snap, id), generations, returned: people.length, truncated: tree.truncated, descendants: people.map((p) => kinView(ctx, p)) };
+      const out: Record<string, unknown> = { person: ref(ctx, snap, id), generations, returned: people.length, truncated: tree.truncated, descendants: people.map((p) => kinView(ctx, snap, p)) };
       if (tree.truncated) out.note = `Only the nearest ${people.length} descendants are shown. Ask for fewer generations, or call get_descendants on one of them.`;
       return out;
     },
@@ -386,6 +392,7 @@ const DEFINED: readonly ToolDefinition[] = [
     description:
       'Threads worth pulling, worked out from the record: emigrations, soldiers by war, the earliest known ancestor of each branch, offices, court cases and honours, long journeys, long lives, large families, written chapters, the best documented people, trails that can still be followed, places to visit, surnames and birthplaces. Start here for "show me something interesting about my family". ' +
       'Returns `highlights`, each with its `kind`, one plain sentence (`why`), the people (with urls, and their `status` when not confirmed) and `next` (the tool and arguments that open it). Without `kind` you get a mix and the count of each kind; with `kind` you get that kind in full, ranked (use `offset` for more). `within` a person id keeps to that person and their ancestors, for "my" family. ' +
+      '"Direct ancestor" and nearest first mean those of the family member you act for (of the children at the root of the tree for an account with no person in the record). ' +
       'Every sentence is computed from the record; do not add to it, and say so when it calls something a lead or probable.',
     inputSchema: object({
       kind: { type: 'string', enum: [...HIGHLIGHT_KINDS], description: 'Only highlights of this kind.' },
@@ -410,7 +417,7 @@ const DEFINED: readonly ToolDefinition[] = [
     readOnly: true,
     description:
       'How two people in the record are related. `label` is what person `a` is to person `b` (for example "great-grandmother", "2nd cousin once removed", "wife of great-uncle", "step-great-grandmother"); `inverse` is what `b` is to `a`; `path` lists the people linking them, from a to b. ' +
-      'Blood relationships follow proven parent links only; relationships by marriage and step relationships are named as such. `label: null` means the record holds no link between them.',
+      'Blood relationships follow proven parent links only; relationships by marriage and step relationships are named as such. A link that holds only through a possible, unproven parent reads "possible …" (a lead, with no `path`), as it does in the lists. `label: null` means the record holds no link between them.',
     inputSchema: object({ a: PERSON_ID('The first person.'), b: PERSON_ID('The second person.') }, ['a', 'b']),
     async run(args, ctx) {
       only(args, ['a', 'b']);
@@ -418,9 +425,15 @@ const DEFINED: readonly ToolDefinition[] = [
       const a = personId(ctx, snap, args, 'a', true);
       const b = personId(ctx, snap, args, 'b', true);
       const r = relationship(snap.index, a, b);
-      const out: Record<string, unknown> = { a: ref(ctx, snap, a), b: ref(ctx, snap, b), label: r.label, inverse: r.inverse ?? null };
+      // the lists word a link through a possible parent "Possible …": the same pair says the same here
+      const possible = (x: string, y: string): string | null => {
+        const found = viewerOf(snap, y)?.relative(x);
+        return found && !found.proven ? found.label.charAt(0).toLowerCase() + found.label.slice(1) : null;
+      };
+      const label = r.label ?? possible(a, b);
+      const out: Record<string, unknown> = { a: ref(ctx, snap, a), b: ref(ctx, snap, b), label, inverse: r.inverse ?? possible(b, a) };
       if (r.path) out.path = r.path.map((id) => ref(ctx, snap, id));
-      if (r.label === null) out.note = 'The record holds no blood or marriage link between these two people.';
+      if (label === null) out.note = 'The record holds no blood or marriage link between these two people.';
       return out;
     },
   },
@@ -430,7 +443,7 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List the branches of the family',
     readOnly: true,
     description:
-      'An overview of the record: its title, when it was built, how many people, direct ancestors, generations and sources it holds, and the branches of the family it is organised into. Each branch has an id, a label (usually the surnames), which side of the family it is on, a summary, how many people it has and how many open questions. ' +
+      'An overview of the record: its title, when it was built, how many people, direct ancestors, generations and sources it holds, and the branches of the family it is organised into. Each branch has an id, a label (usually the surnames), which side it is on ("p" father\'s or "m" mother\'s, of the children at the root of the tree, not of the member you act for), a summary, how many people it has and how many open questions. ' +
       `Without arguments the summaries are shortened to about ${SUMMARY_SHORT} characters (\`summaryShortened: true\`); pass \`branch\` (a branch id) to get one branch with its full summary. ` +
       'A good first call. Follow with list_open_questions for a branch, get_story for its written chapter, or search_people.',
     inputSchema: object({ branch: { type: 'string', description: 'A branch id from this tool\'s own list, to get that branch with its full summary. Omit for the overview.', maxLength: 80 } }),
@@ -592,9 +605,9 @@ const DEFINED: readonly ToolDefinition[] = [
     readOnly: true,
     description:
       'Where the family came from: how many people were born in each modern country and region (US state, UK nation, German state and so on), and what those places were called politically at the time (`then`, with the years it covers, for example a colony, kingdom or empire), so modern borders are not read back into the past. ' +
-      '`scope: "direct"` (the default) counts only direct ancestors; `"all"` counts everyone. `from` and `to` limit by birth year. `guess` counts the birthplaces that are hedged in the record ("probably…"); `unknown` is how many people in scope have no resolved birthplace.',
+      '`scope: "direct"` (the default) counts only the direct ancestors of the family member you act for, through proven parents (those of the children at the root of the tree for an account with no person in the record); `"all"` counts everyone. `from` and `to` limit by birth year. `guess` counts the birthplaces that are hedged in the record ("probably…"); `unknown` is how many people in scope have no resolved birthplace.',
     inputSchema: object({
-      scope: { type: 'string', enum: ['direct', 'all'], description: 'direct = direct ancestors only (default); all = everyone in the record.' },
+      scope: { type: 'string', enum: ['direct', 'all'], description: 'direct = the member\'s direct ancestors only (default); all = everyone in the record.' },
       from: { type: 'integer', minimum: 0, maximum: 9999, description: 'Only people born in or after this year.' },
       to: { type: 'integer', minimum: 0, maximum: 9999, description: 'Only people born in or before this year.' },
     }),
@@ -603,7 +616,8 @@ const DEFINED: readonly ToolDefinition[] = [
       const scope = choice(args, 'scope', ['direct', 'all'] as const) ?? 'direct';
       const from = args.from === undefined || args.from === null ? undefined : integer(args, 'from', 0, 0, 9999);
       const to = args.to === undefined || args.to === null ? undefined : integer(args, 'to', 9999, 0, 9999);
-      const summary = await ctx.deps.places({ scope, from, to });
+      const me = viewerOf(await ctx.deps.tree.get(), ctx.user.personId);
+      const summary = await ctx.deps.places({ scope, from, to, ancestors: me?.provenAncestors() });
       const countries = summary.countries.slice(0, COUNTRIES_MAX);
       const out: Record<string, unknown> = { scope, total: summary.total, unknown: summary.unknown, countries, truncated: summary.countries.length > countries.length };
       if (from !== undefined) out.from = from;
@@ -866,6 +880,7 @@ const DEFINED: readonly ToolDefinition[] = [
     readOnly: true,
     description:
       'Who in the family served, war by war (the "In uniform" page of the site). Each entry has the war, the side where the family stood on more than one (the Civil War: Union, Confederate, or both in turn), the person (id, name, url; or, for a relative without a profile, the name and the profile it is shown on), unit, rank, dates, engagements, fate, the record files still unread (`files`: good next steps), the sources (`src`, source numbers) and `grade`: how sure it is that the man in the military record is the man in this family ("confirmed", "probable" or "lead"). Never present a "lead" or a "probable" identification as proven. ' +
+      'A person\'s `rel` is what they are to the family member you act for, and left out when not connected to them (from the children at the root of the tree for an account with no person in the record); for a relative without a profile it is what the record says beside the person they are shown on. `side` here is the side of the war, not of the family. ' +
       `Without arguments you get the wars with their counts and the first ${SERVICE_DEFAULT} entries; filter with \`war\` (a war id from the \`wars\` list), \`person\` (a person id) or \`grade\`. \`truncated: true\` means there are more (use \`offset\`). \`checked\` is the number of men of military age who were looked for and not found in any service record.`,
     inputSchema: object({
       war: { type: 'string', maxLength: 40, description: 'A war id from the `wars` list, for example "civil-war" or "world-war-2".' },
@@ -887,6 +902,7 @@ const DEFINED: readonly ToolDefinition[] = [
       const offset = integer(args, 'offset', 0, 0, 100_000);
       const all = snap.service.entries.filter((e) => (!war || e.war === war || (e.also ?? []).includes(war)) && (!person || e.person === person || (!e.person && e.via === person)) && (!grade || e.grade === grade));
       const shown = all.slice(offset, offset + limit);
+      const me = viewerOf(snap, ctx.user.personId);
       return {
         wars: snap.service.wars.map((w) => ({ id: w.id, label: w.label, from: w.from, to: w.to, entries: w.count, ...(w.sides ? { sides: w.sides.map((x) => ({ side: x.label, entries: x.count })) } : {}) })),
         people: snap.service.people,
@@ -899,8 +915,10 @@ const DEFINED: readonly ToolDefinition[] = [
           const v: Record<string, unknown> = { war: e.label ?? e.war, warId: e.war, grade: e.grade };
           if (e.detail) v.detail = e.detail;
           if (e.side) v.side = e.side;
-          if (e.person) v.person = { ...ref(ctx, snap, e.person), ...(e.years ? { years: e.years } : {}), ...(e.rel ? { rel: e.rel } : {}) };
-          else v.person = { name: e.name, ...(e.years ? { years: e.years } : {}), ...(e.rel ? { rel: e.rel } : {}), noProfile: true, shownOn: e.via ? ref(ctx, snap, e.via) : undefined };
+          // without a profile, `rel` is what the record says of them beside the person they are shown on ("son of …")
+          const rel = e.person ? asSeenBy(me, e.person, e).rel : e.rel;
+          if (e.person) v.person = { ...ref(ctx, snap, e.person), ...(e.years ? { years: e.years } : {}), ...(rel ? { rel } : {}) };
+          else v.person = { name: e.name, ...(e.years ? { years: e.years } : {}), ...(rel ? { rel } : {}), noProfile: true, shownOn: e.via ? ref(ctx, snap, e.via) : undefined };
           if (e.unproven) v.personIsOnlyALead = true;
           for (const k of ['branch', 'unit', 'rank', 'from', 'to', 'fate', 'ties'] as const) if (e[k]) v[k] = e[k];
           if (e.engagements?.length) v.engagements = e.engagements;
@@ -1134,7 +1152,7 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List where the trail stops',
     readOnly: true,
     description:
-      'The ends of line: every person at the top of a line, whose parents are not known, each with a file of what is known, what records exist, exactly what has been searched and with what result, a verdict and a short re-check list (the "Where the trail stops" page). This tool lists them briefly: id, name, url, years, relationship, branch, the place and its modern region, the `verdict`, when the file was last checked (`lastChecked`; `stale: true` means more than six months ago), how many searches are logged and how many of those found nothing, and how many re-check items there are. ' +
+      'The ends of line: every person at the top of a line, whose parents are not known, each with a file of what is known, what records exist, exactly what has been searched and with what result, a verdict and a short re-check list (the "Where the trail stops" page). This tool lists them briefly: id, name, url, years, relationship (`rel`: what they are to the family member you act for, left out when not connected to them; from the children at the root of the tree for an account with no person in the record), branch, the place and its modern region, the `verdict`, when the file was last checked (`lastChecked`; `stale: true` means more than six months ago), how many searches are logged and how many of those found nothing, and how many re-check items there are. ' +
       VERDICT_GUIDE +
       ` Filter with \`verdict\`, \`branch\` (a branch id from list_branches), \`openOnly\`, \`stale\` or \`query\` (words in the name or place). \`counts\` describe every wall, whatever the filter. At most ${WALL_LIST_MAX} per call; \`truncated: true\` means more (use \`offset\`). ` +
       'A good use of an assistant: take the walls that are stale, run their re-check items again (get_wall gives them) and report each result with report_recheck. "Still nothing" is a useful and expected answer: it is how the family knows a cold trail was looked at again.',
@@ -1156,6 +1174,7 @@ const DEFINED: readonly ToolDefinition[] = [
       const limit = integer(args, 'limit', WALL_LIST_DEFAULT, 1, WALL_LIST_MAX);
       const offset = integer(args, 'offset', 0, 0, 100_000);
       const found = listWalls(snap, { verdict, branch, open: args.openOnly === true, stale: args.stale === true, q: text(args, 'query', QUERY_MAX_CHARS), limit, offset });
+      const me = viewerOf(snap, ctx.user.personId);
       const out: Record<string, unknown> = {
         counts: found.counts,
         total: found.total,
@@ -1165,7 +1184,8 @@ const DEFINED: readonly ToolDefinition[] = [
         walls: found.walls.map((w) => {
           const v: Record<string, unknown> = { id: w.id, name: w.name, url: wallUrl(ctx.deps, w.id), profile: profileUrl(ctx.deps, w.id), verdict: w.verdict, searches: w.searched, foundNothing: w.nothing, recheckItems: w.recheck };
           if (w.years) v.years = w.years;
-          if (w.rel) v.rel = w.rel;
+          const { rel } = asSeenBy(me, w.id, w);
+          if (rel) v.rel = rel;
           if (w.status) v.status = w.status;
           if (w.group) v.branch = w.group;
           if (w.place) v.place = w.place;
@@ -1185,7 +1205,7 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Get one end-of-line file',
     readOnly: true,
     description:
-      'The whole file for one person at the top of a line: what is known and how (`known`); where and when they lived, with the jurisdictions then and now (`where`; `placed: false` means they cannot be placed yet); the records that exist for that place and time, who holds them and how they can be reached (`records`: free online, sign-in, subscription, film or archive only, lost, unknown); the search log (`searched`: date, where, how, link, and the result, where "nothing" means the search was made and found nothing, which is information and must not be repeated as if untried); what has not been searched yet (`notYetSearched`); `candidates` (possible parents: every one is only a lead, never state them as parents); the `verdict` and why; and the re-check list (`recheck`, numbered: the exact searches worth repeating when new material goes online, with what would count as news). Also the children through whom the family descends, the help-wanted actions that name the same person, whether research on this person is open (`scope`), and the re-check reports already made. ' +
+      'The whole file for one person at the top of a line: what they are to the family member you act for (`rel`, left out when not connected to them; from the children at the root of the tree for an account with no person in the record), what is known and how (`known`); where and when they lived, with the jurisdictions then and now (`where`; `placed: false` means they cannot be placed yet); the records that exist for that place and time, who holds them and how they can be reached (`records`: free online, sign-in, subscription, film or archive only, lost, unknown); the search log (`searched`: date, where, how, link, and the result, where "nothing" means the search was made and found nothing, which is information and must not be repeated as if untried); what has not been searched yet (`notYetSearched`); `candidates` (possible parents: every one is only a lead, never state them as parents); the `verdict` and why; and the re-check list (`recheck`, numbered: the exact searches worth repeating when new material goes online, with what would count as news). Also the children through whom the family descends, the help-wanted actions that name the same person, whether research on this person is open (`scope`), and the re-check reports already made. ' +
       VERDICT_GUIDE +
       ' Read this before researching the person, so you do not repeat a logged search without saying so; then run the `recheck` items and send each result with report_recheck.',
     inputSchema: object({ id: PERSON_ID('The person whose line stops (a wall\'s id is the person\'s id).') }, ['id']),
@@ -1201,7 +1221,8 @@ const DEFINED: readonly ToolDefinition[] = [
       const out: Record<string, unknown> = { id: w.id, name: w.name, url: wallUrl(ctx.deps, w.id), profile: profileUrl(ctx.deps, w.id), verdict: w.verdict };
       if (w.verdict_why) out.verdictWhy = w.verdict_why;
       if (w.years) out.years = w.years;
-      if (w.rel) out.rel = w.rel;
+      const { rel } = asSeenBy(viewerOf(snap, ctx.user.personId), w.id, w);
+      if (rel) out.rel = rel;
       if (w.status) out.status = w.status;
       if (w.group) out.branch = w.group;
       if (w.known) out.known = w.known;

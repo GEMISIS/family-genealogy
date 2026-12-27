@@ -97,7 +97,7 @@ export const INSTRUCTIONS = [
   '- Sources are numbered. When you state a fact from the record, cite the source numbers that support it (`src` on a person, `s` on a timeline entry, `n` on a source), for example "born 1850 [12]".',
   '- `status` says how firm a person or link is: `confirmed`, `probable`, `lead`, `unknown` or `rejected`. Never present a lead or a probable link as proven. Ancestors reached only through a possible parent are marked `possibleLine: true`; say so when you mention them.',
   '- `parents` are biological (or legally recorded) parents only. Step-parents (`steps`) and adoptive parents (`adoptive`) are listed separately and are not ancestors.',
-  '- `rel` is the person\'s relationship to the children at the root of the tree (for example "2nd great-grandmother"); `gen` is the generation counted up from them.',
+  '- `rel` is what the person is to the family member who connected you (for example "2nd great-grandmother", "1st cousin"; "This family member" is them); `gen` is the generation on their direct line only (parents 1, grandparents 2, they 0, children -1) and is left out for everyone else; `side` is "p" their father\'s side, "m" their mother\'s, "b" both, "r" their own line down, "s" through their husband or wife. Someone not connected to them has no `rel`, `gen` or `side`. When the account has no person in the record, they are counted from the children at the root of the tree instead. Whether research is open does not depend on who asks.',
   '- List tools return a limited number of items and say `truncated: true` when there is more.',
   '',
   'Stories',

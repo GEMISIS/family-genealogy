@@ -3,6 +3,7 @@
  * birth, a place, years of birth and death, a life story, pictures, military service, journeys).
  */
 import { servedNarrative } from '../db/narrative';
+import { viewerOf } from '../core/relative';
 import type { Snapshot } from '../core/snapshot';
 import type { Relation, SearchParams } from '../core/tree';
 import { fold, queryWords, search, searchText, squash, textMatches } from '../core/tree';
@@ -106,7 +107,7 @@ export async function searchFiltered(ctx: ToolContext, snap: Snapshot, f: FindRe
 
   const run = (q: string | undefined, extra?: (p: Person, i: number) => boolean) => {
     const all = extra ? [...tests, extra] : tests;
-    const params: SearchParams = { q, within: f.within, relation: f.within ? (f.relation ?? 'both') : undefined, limit: f.limit, offset: f.offset, order: 'gen' };
+    const params: SearchParams = { q, within: f.within, relation: f.within ? (f.relation ?? 'both') : undefined, limit: f.limit, offset: f.offset, order: 'gen', from: viewerOf(snap, ctx.user.personId) ?? undefined };
     if (all.length) params.keep = (i) => all.every((t) => t(idx.people[i]!, i));
     return search(idx, params);
   };
@@ -128,7 +129,7 @@ export async function searchFiltered(ctx: ToolContext, snap: Snapshot, f: FindRe
   }
 
   const people = found.people.map((l) => {
-    const out = brief(ctx, l);
+    const out = brief(ctx, snap, l);
     if (f.war) out.service = serviceOfPerson(l.id).map((e) => ({ war: e.label ?? snap.service?.wars.find((w) => w.id === e.war)?.label ?? e.war, grade: e.grade }));
     if (f.travelled) out.journeys = (snap.journeysOf.get(l.id) ?? []).slice(0, 6).map((j) => ({ id: j.id, kind: j.kind, grade: j.grade }));
     return out;
