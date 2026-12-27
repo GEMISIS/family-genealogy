@@ -9,7 +9,7 @@ import type { LifeStoryReview } from './profile-core.ts';
 import { waitingPictures } from './stories-api.ts';
 import { parseStory } from './story-md.ts';
 import type { SourceMark } from './story-md.ts';
-import { part, picture, sideHooks, sourceChanges } from './story-review.ts';
+import { originOf, part, picture, sideHooks, sourceChanges } from './story-review.ts';
 import { asSource, citedSources, draftSources } from './story-sources.ts';
 import type { Media, Source } from './types.ts';
 
@@ -52,7 +52,7 @@ export function storyRows(item: { before: unknown; after: unknown; lifeStory?: L
         : b.op === 'added' ? part('add', 'Added', stretch(text('after'), 'after')) : part('del', 'Taken out', stretch(text('before'), 'before'));
     }
   }
-  const small = (ids: readonly string[]): string => '<div class="sd-pics">' + ids.map((id) => { const m = media(id), n = come.find((p) => p.id === id), words = (n ? '<span class="badge">New picture</span> ' : '') + esc((m && m.caption) || (n && n.caption) || ''); return unseen(id, esc((n && n.caption) || '')) || picture(m, words); }).join('') + '</div>';
+  const small = (ids: readonly string[]): string => '<div class="sd-pics">' + ids.map((id) => { const m = media(id), n = come.find((p) => p.id === id), words = (n ? '<span class="badge">New picture</span> ' : '') + esc((m && m.caption) || (n && n.caption) || '') + (n ? originOf(m) : ''); return unseen(id, esc((n && n.caption) || '')) || picture(m, words); }).join('') + '</div>';
   const pictures = r && r.pictures.added.length + r.pictures.removed.length ? '<section class="sd-field"><h4>Pictures</h4>' + (r.pictures.added.length ? part('add', 'Added', small(r.pictures.added)) : '') + (r.pictures.removed.length ? part('del', 'Taken out', small(r.pictures.removed)) : '') + '</section>' : '';
   requestAnimationFrame(fit);
   return '<div class="sd rt-cmp">' + html + pictures + sourceChanges(side.before, side.after, sourceOf, titleOf) + '</div>';

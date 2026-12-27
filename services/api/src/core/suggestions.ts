@@ -594,10 +594,13 @@ export interface SuggestionService {
    *
    * `pictures`: new pictures of a story, stored waiting already (core/story-pictures.ts).
    *
+   * `files`: gives the upload ids to attach, instead of `attachments` in the body. Asked only once everything
+   * else that may be refused has been looked at (an assistant's scans are fetched from the web then).
+   *
    * `batchId`: the change set (made by the same account: core/profile-changes.ts `openSet`, `submitSet`) it
    * belongs to. Rows of a set do not count against `MAX_PENDING_PER_USER`. 400 unknown_set, 429 set_full.
    */
-  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore; batchId?: string; pictures?: DraftPicture[] }): Promise<Suggestion>;
+  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore; batchId?: string; pictures?: DraftPicture[]; files?: () => Promise<unknown[]> }): Promise<Suggestion>;
   /**
    * The sender takes back a suggestion that is still waiting: it is closed as `rejected` with the note
    * "Withdrawn by its sender", and nothing of it joins the record. To revise one, withdraw it and send it again.
@@ -904,7 +907,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         throw new SuggestionError(429, 'too_many_pending', 'You have many suggestions waiting for review. Please wait for some to be decided.');
       }
       // last, so a refusal above leaves the uploads free to be attached to a corrected suggestion
-      const raw = isPlainObject(body) ? body.attachments : undefined;
+      const raw = opts?.files ? await opts.files() : isPlainObject(body) ? body.attachments : undefined;
       const wanted = Array.isArray(raw) ? raw.length : raw === undefined || raw === null ? 0 : 1;
       if (wanted && !uploads) throw new SuggestionError(400, 'invalid_attachment', 'Files cannot be attached here.');
       const attachments = wanted && uploads ? await uploads.claim(user, raw) : [];

@@ -314,6 +314,8 @@ export function waitingPictures(list: unknown): Record<string, Media> {
     const id = str(p.id), url = pictureSrc(id), m: Media = { id, file: url, url, people: ids(p.people) }, caption = opt(p.caption), year = opt(p.date);
     if (caption) m.caption = caption;
     if (year) m.year = year;
+    if (opt(p.credit)) m.credit = opt(p.credit);
+    if (opt(p.page)) m.page_url = opt(p.page);
     if (typeof p.w === 'number' && typeof p.h === 'number') { m.w = p.w; m.h = p.h; }
     out[id] = m;
   });

@@ -417,15 +417,16 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
 - `list_service {war?, person?, grade?, limit?, offset?}` / `list_places_to_see {region?, kind?, relevance?, nearHome?, person?, limit?, offset?}`
   — the In uniform and Places to see pages (grades and relevance marks included; `region` adds that region's graves)
 - `list_actions {kind?, value?, status?, branch?, person?, assistantCanDoIt?, limit?, offset?}` / `get_action {id}` /
-  `take_action {id, release?}` / `report_action {id, personId?, answers?, details?, sources, attachments?}` — see "Help wanted"
+  `take_action {id, release?}` / `report_action {id, personId?, answers?, details?, sources, attachments?, scans?}` — see "Help wanted"
 - `list_walls {verdict?, branch?, openOnly?, stale?, query?, limit?, offset?}` / `get_wall {id}` /
-  `report_recheck {id, item?, outcome?, result, details?, sources}` — see "Where the trail stops"
+  `report_recheck {id, item?, outcome?, result, details?, sources, scans?}` — see "Where the trail stops"
 - `get_research_scope {personId}` / `list_open_branches {}` — see "Research scope and consent"
 - `get_person_for_update {id, sections?, full?}` — the pieces of a page as `ProfileEditService.get` gives them, with their
   ids, sources, what a change does for this caller, and the changes waiting; about 15 kB, shortened when longer
 - `update_person {personId, summary, sources, changes?, records?, dry_run?}` — a set of `ProfileOp`s without `was`
   (`submitSet(…, {via: "mcp", asAdmin?, dryRun?})`), and structured records (`fact` suggestions) in the same set. A
-  `life-edit` names only what changes. Not offered: `picture-add`, the `paragraph-…` ops. A refusal is a tool result with
+  `life-edit` names only what changes. `picture-add` names the file by its web address, and a record may have
+  `scans` ("Files an assistant names by their web address"). Not offered: the `paragraph-…` ops. A refusal is a tool result with
   `isError: true` carrying the service's code and message (`branch_closed` with the full explanation; `invalid_set` with
   each fault by its index and how to correct it)
 - `add_person {name | given, middle, surname, …, relation: {personId, relation, …}, sources, allowDuplicate?}` — `addPerson`; a
@@ -435,9 +436,9 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   assistant may do"
 - `pitch_story {pitch, why, people?, draws_on?, opening?, related_story?}` / `list_story_pitches {}` /
   `propose_story {title, markdown, summary, sources, pitchId?, …}` / `update_story {slug, version, summary,
-  markdown | edits:[{old_text, new_text}], title?, sources?: [{ref?, title, url?, citation?, quote?}], …}` — story ideas and stories as one markdown document; each write
+  markdown | edits:[{old_text, new_text}], title?, sources?: [{ref?, title, url?, citation?, quote?}], pictures?: [{ref, url, caption, page, credit, …}], …}` — story ideas and stories as one markdown document; each write
   waits for an administrator
-- `list_journeys {…}` / `get_journey {id}` / `propose_journey {journey, summary, sources, set_id?}` — journeys; each
+- `list_journeys {…}` / `get_journey {id}` / `propose_journey {journey, summary, sources, set_id?, scans?}` — journeys; each
   proposal is a suggestion an administrator decides
 - `list_my_suggestions {}` — sets with what became of each piece, and single suggestions
   Server `instructions` tell the client: this is a private family record; cite source numbers; never
@@ -480,7 +481,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   `core/journeys.ts`, `core/facts.ts`, `core/blocks.ts`, `core/tags.ts` with `core/tag-people.ts` (someone not in the tree yet, named in a picture), `core/relative.ts` (the member pages).
 - `core/actions.ts` (the help-wanted list's live state, notes, reports through `suggestions.create`, proposals,
   the admin's controls), `core/walls.ts` (the list of ends of line, one wall with its re-check reports, filing a
-  re-check through `suggestions.create`), `core/uploads.ts` (attachments), `core/shares.ts` with `core/share-tags.ts` (share links; the tags are written by the same code at deploy), `core/rate.ts` (per-person daily allowances).
+  re-check through `suggestions.create`), `core/uploads.ts` (attachments) with `core/web-files.ts` and `core/public-address.ts` (files fetched for an assistant), `core/shares.ts` with `core/share-tags.ts` (share links; the tags are written by the same code at deploy), `core/rate.ts` (per-person daily allowances).
 - `routes/*.ts` — the HTTP routes above. `mcp/` — MCP JSON-RPC + tools. `oauth/` — OAuth server + token service.
 - `handler.ts` — the api Lambda's entry (routes by path); `imageHandler.ts` — the image function;
   `exportHandler.ts` — the nightly export. There are no Cognito triggers.
@@ -1314,6 +1315,37 @@ when a member proposed it. **Names only: no email address or account id of anoth
   member's next upload or by the 3-day quarantine rule, whichever comes first. A story picture whose adding
   failed leaves its original in quarantine for those 3 days at most (a picture that could not be decoded is
   deleted at once).
+- **Files an assistant names by their web address.** It has no browser to upload with, so `uploads.fetch` puts
+  what is at an address into quarantine as an upload of the member it works for, and everything above holds
+  from there: the same types, the same 15 MB, the same 30 a day, the same rewriting, the same waiting. There is
+  no other way in.
+  - *Where.* `update_person`: the op `picture-add {url, caption, page, credit, date?, place?, people?,
+    asPortrait?}`, `pictures` beside a `fields` op whose `narrative` shows them, and `scans: [{url,
+    description}]` on a record. `propose_story` and `update_story`: `pictures`. `propose_journey`,
+    `report_action`, `report_recheck`: `scans`. `caption`, `page` and `credit` are required of an assistant;
+    the site's own routes take `page` and `credit` too (`picture-add`, and `pictures` of a story), optional.
+    They are `page_url` and `credit` of the `fh.media` row. A new picture of a text is `pictures: [{ref, …}]`,
+    shown as `![caption](upload:<ref>)`; the ref becomes the upload's id before the text goes on.
+  - *When.* Everything else in the call is checked first (`dry_run` stops there and fetches nothing), then all
+    the files are fetched at the same time, at most 4 a call, then the set or the suggestion is written. All or
+    nothing: one address that gives no file is a fault with its place in the call, and the other files are
+    deleted (`uploads.forget`).
+  - *What it is* is read from the first bytes (`fileTypeOf`: JPEG, PNG, TIFF, PDF), never from the
+    `Content-Type` or the address. HTML, SVG, WebP and everything else are refused, with what to give instead.
+  - *How* (the port `WebFetcher`; `aws/web-fetch.ts`, and `memory/web.ts` for tests and the local server): https
+    on port 443, no user name or password, no address written as a number, no private name; the name is resolved
+    once, by the connection, and every address it resolves to must be public (`core/public-address.ts`, the
+    guard the client metadata documents share), so nothing can answer differently between the check and the
+    connection; a redirect is looked at like a first address, at most 3; no cookies, credentials or Referer, and
+    a client name that names nobody; it stops at 15 MB and at 8 seconds, redirects included.
+  - *Time.* A file has 8 s to arrive; all of them have to be fetched and rewritten within 20 s of the start
+    (`FILES_MS`; a picture the image function has not finished by then is refused as too large). The function has
+    29 s and the gateway 30.
+  - *Who decides.* Always a person on the site: an administrator's assistant cannot put a picture up at once,
+    a record with a scan waits where one without would apply, and `decide_review` answers `needs_person` for
+    both. Everyone named in `people` must be in research scope.
+  - *Log.* `web_file_fetched {type, size, scan}`, `web_file_refused {code, scan}`: never an address or a word of
+    what was sent.
 - Attachments stored before this (none on the live site): `scripts/strip-attachment-metadata.ts` (`--dry-run`
   first) rewrites the pictures under `uploads/approved/`, `uploads/attached/` and `sources/scan-*` that still
   carry metadata in the same way, deletes their older versions, and leaves clean ones alone (see `docs/deploy.md`).
@@ -1575,7 +1607,9 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
 - **Locally and in tests** the in-memory provider (`memory/auth.ts`) asks for the same steps and checks real TOTP
   codes (`core/totp.ts`). The dev server prints emailed codes (`[local] sign-in code for …`); its seeded admin
   uses emailed codes, or starts without a factor with `FH_DEV_MFA=setup`. `FH_DEV_INVITE_FOR=<person id>` chooses
-  who the seeded invite is for.
+  who the seeded invite is for. A file named by its web address is not fetched there:
+  `https://files.example.org/<file>` answers with that file of the workspace's pictures, and `FH_DEV_WEB=1`
+  fetches from the real internet.
 - **CDK.** Everything is the L2 construct (`mfa`, `mfaSecondFactor {otp, email}`, `UserPoolEmail.withSES`,
   `accountRecovery`, `authSessionValidity`, `ses.EmailIdentity`); CloudFormation applies `EnabledMfas` with
   `SetUserPoolMfaConfig` semantics, so there is no custom resource. One L1 property is set directly: the wording of
@@ -2071,7 +2105,7 @@ back the change that made a source is refused while a story rests on it (`409 in
 **New pictures of a story** (`core/story-pictures.ts`). Both routes also take pictures that are not in the
 gallery yet: uploaded as any picture is (`POST /api/uploads`), written `![caption](upload:<upload id>)` in
 the text (or `hero: "upload:<upload id>"`), with what is known of each in `pictures: [{uploadId, caption?,
-date?, place?: "town"|{name, cc, rg?}, people?: [ids]}]` (all optional; at most 10 new ones at a time).
+date?, place?: "town"|{name, cc, rg?}, people?: [ids], page?, credit?}]` (all optional; at most 10 new ones at a time).
 `upload:` exists only in the request. Before anything is stored each upload is made a picture as one added
 on a person's page is: re-encoded without metadata, a row of `fh.media` with `review = 'pending'`, and the
 reference rewritten to `picture:<its id>`. An administrator's save keeps them in the transaction that
@@ -3218,7 +3252,8 @@ up to 256 KB. What is new comes beside `op`, in the shapes stories use:
   administrator's applies at once, source and reason optional. **A change that brings a new picture waits for an
   administrator whoever sends it, unless an administrator does**, and as one piece with everything sent with it;
   on someone else's page the person is still asked first. Turned down, withdrawn or removed, its pictures are
-  deleted and no source of it is made. An assistant cannot send a new picture, nor keep a change that brings one
+  deleted and no source of it is made. An assistant names a new picture by its web address ("Files an assistant
+  names by their web address"), its change waits whoever's it is, and it cannot keep one that brings a picture
   (`needs_person`); taking a picture's line or a mark out of the text is an edit of the text.
 - **Refusals**, with nothing written: `400 invalid_change` for the text, naming the line (`line 3: the mark
   [^deed] has no source. …`, `line 1: source 99 is not in the record.`), its length and control characters;
@@ -3656,8 +3691,11 @@ move (relocation, migration, other; no vessel, no stops) that a chain of dated m
 dated homes or moves tell at both ends in that order. When unsure, nothing is flagged.
 
 **A picture added from the page.** Upload as ever (`POST /api/uploads`, then the `PUT`), then
-`picture-add {uploadId, caption?, date?, place?, asPortrait?}`. The upload is checked and re-encoded as every
-picture is (JPEG, PNG or TIFF; all metadata dropped) and the person is tagged. An administrator's is on the site
+`picture-add {uploadId, caption?, date?, place?, people?, page?, credit?, asPortrait?}` (`people`: who else is
+in it; `page`, `credit`: where it was found and whose it is). The upload is checked and re-encoded as every
+picture is (JPEG, PNG or TIFF; all metadata dropped) and the person is tagged. An assistant names the file by its
+web address instead ("Files an assistant names by their web address"). A waiting one in a review has `after: {mediaId,
+url, w, h, caption, date, place, people?: PersonBrief[], credit?, page?, asPortrait?}`. An administrator's is on the site
 at once (`200`). Anyone else's waits for an administrator (`202`; nobody else is asked), opened by nobody but
 its sender and administrators; kept, it is tagged and, when asked, the portrait; turned down or withdrawn, its
 files are deleted. `asPortrait` is the person's own or an administrator's to ask (400 otherwise).

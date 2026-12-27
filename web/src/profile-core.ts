@@ -487,7 +487,7 @@ export interface LifeStoryReview {
   refs: LifeStoryRefs;
   /** what comes with it while it waits (none once it is kept); `url` is null for a reader who may not open the picture yet */
   newSources: { ref?: string; title: string; url?: string; citation?: string }[];
-  newPictures: { id: string; caption?: string; people?: string[]; w?: number; h?: number; url: string | null }[];
+  newPictures: { id: string; caption?: string; people?: string[]; page?: string; credit?: string; w?: number; h?: number; url: string | null }[];
   sources: { added: number[]; removed: number[] };
   pictures: { added: string[]; removed: string[] };
 }
@@ -838,7 +838,8 @@ export function sentWords(can: ProfileEdit['can'], n = 1): string {
 /* ---------- a change, before and after, in plain words ---------- */
 
 /** One line of a change: what part, how it is now, how it would be ('' for nothing). */
-export interface ChangeRow { label: string; before: string; after: string }
+/** `url`: what `after` is the address of (where a new picture was found). */
+export interface ChangeRow { label: string; before: string; after: string; url?: string }
 const sv = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
 function rec(v: unknown): Record<string, unknown> { return isRecord(v) ? v : {}; }
 function placeName(v: unknown): string { return typeof v === 'string' ? v : isRecord(v) ? sv(v.name) || sv(v.place) : ''; }

@@ -23,16 +23,21 @@
  * been rewritten: one still in quarantine (attached before this rewriting existed) is rewritten at
  * approval, and if that fails it is not copied and stays visible to its uploader and admins only.
  *
+ * An assistant has no browser to upload with: it names a file by its web address, and `fetch` puts what is
+ * there into the same quarantine, as an upload of the member it works for. From then on it is one, and
+ * everything above holds for it. What it is is read from the bytes; what fetches it is ports.ts `WebFetcher`.
+ *
  * Rows of `fh.attachment`. An upload attached to nothing is forgotten after two days (`expires_at`).
  */
 import { randomBytes } from 'node:crypto';
 import type { Db, Queryable, Row } from '../db/types';
-import type { BlobStore, ImageProcessor, KV } from '../ports';
-import { ImageError } from '../ports';
+import type { BlobStore, ImageProcessor, KV, WebFetcher } from '../ports';
+import { ImageError, WebFetchError } from '../ports';
 import { allowToday } from './rate';
 import { SuggestionError } from './suggestions';
 import type { Attachment, SessionUser } from './types';
 import { asText, isId, isPlainObject } from './validate';
+import { FETCH_MS, fetchRefusal, fileTypeOf, inTime, notAFile } from './web-files';
 
 /** What may be attached: photographs, and the formats archives hand out for scans (TIFF, PDF). */
 export const UPLOAD_TYPES: Readonly<Record<string, string>> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/tiff': 'tif', 'application/pdf': 'pdf' };
@@ -90,6 +95,19 @@ export interface UploadTicket {
   expiresIn: number;
 }
 
+/** A file to be fetched. `name`: what a scan is, in a few words (it becomes its file name). `scan`: it goes with a suggestion, as an attachment (a PDF is welcome); otherwise it is to be a picture of the gallery. */
+export interface WebFileAsked {
+  url: string;
+  name: string;
+  scan: boolean;
+}
+/** Why one of them cannot be taken: its place in the list, and words that say how to put it right. */
+export interface WebFileFault {
+  index: number;
+  code: string;
+  message: string;
+}
+
 export interface UploadService {
   /** Throws SuggestionError: 400 invalid_upload, 413 too_large, 429 too_many_uploads. */
   create(user: SessionUser, body: unknown): Promise<UploadTicket>;
@@ -98,6 +116,16 @@ export interface UploadService {
    * really uploaded at the agreed size. Throws SuggestionError(400 invalid_attachment).
    */
   claim(user: SessionUser, ids: unknown): Promise<Attachment[]>;
+  /**
+   * Fetches files from the open web as uploads of `user`, all of them or none: `ids` in the order asked, or what
+   * is wrong with which. Each counts as one of the day's uploads, whatever comes of it. A scan has left
+   * quarantine already (`claim` finds it done), so that one that cannot be read is known before anything is
+   * sent. `until` (`Date.now`): when the last of them has to be ready. Throws SuggestionError: 429
+   * too_many_uploads, 503 unavailable.
+   */
+  fetch(user: SessionUser, files: readonly WebFileAsked[], until: number): Promise<{ ids: string[] } | { faults: WebFileFault[] }>;
+  /** Deletes uploads of `user` that were attached to nothing after all, and their files. Never throws. */
+  forget(user: SessionUser, ids: readonly string[]): Promise<void>;
   /** Ties the claimed uploads to a suggestion, inside the transaction that stores it. */
   attach(q: Queryable, user: SessionUser, list: Attachment[], suggestionId: string): Promise<void>;
   /** After an admin's decision: an approved attachment is copied out of quarantine. Never throws. */
@@ -130,7 +158,7 @@ export function safeFileName(name: unknown, ext: string): string {
   return `${base || 'scan'}.${ext}`;
 }
 
-export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; images?: ImageProcessor; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): UploadService {
+export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; images?: ImageProcessor; web?: WebFetcher; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): UploadService {
   const { db, kv, blobs, now } = deps;
   const view = (u: UploadRow): Attachment => ({ id: u.id, name: u.name, type: u.content_type, size: Number(u.bytes) });
   const read = async (id: string): Promise<UploadRow | null> => {
@@ -148,7 +176,7 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
    * is now. Throws ImageError when the picture cannot be rewritten (its original is gone then too),
    * anything else when the move could not be done (nothing changed that a retry cannot finish).
    */
-  const prepare = async (item: UploadRow): Promise<UploadRow> => {
+  const prepare = async (item: UploadRow, images: ImageProcessor | undefined = deps.images): Promise<UploadRow> => {
     if (item.s3_key.startsWith(ATTACHED_PREFIX)) return item;
     const ext = UPLOAD_TYPES[item.content_type];
     if (!ext || !item.s3_key.startsWith(QUARANTINE_PREFIX)) throw new Error('UnexpectedUploadKey');
@@ -160,8 +188,8 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
     const [source, done] = await Promise.all([blobs.head(item.s3_key), blobs.head(target)]);
     if (!source && done) return update(done.size);
     if (ATTACHMENT_IMAGE_TYPES.has(item.content_type)) {
-      if (!deps.images) throw new Error('NoImageProcessor');
-      const result = await deps.images.strip({ kind: 'strip', sourceKey: item.s3_key, targetKey: target, contentType: item.content_type });
+      if (!images) throw new Error('NoImageProcessor');
+      const result = await images.strip({ kind: 'strip', sourceKey: item.s3_key, targetKey: target, contentType: item.content_type });
       deps.log?.('attachment_stripped', { type: item.content_type, width: result.width, height: result.height });
       return update(result.bytes);
     }
@@ -170,6 +198,49 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
     const moved = await update(Number(item.bytes));
     await blobs.remove(item.s3_key);
     return moved;
+  };
+
+  const spend = async (user: SessionUser): Promise<void> => {
+    if (await allowToday(kv, user.sub, 'upload', UPLOADS_PER_DAY, now())) return;
+    throw new SuggestionError(429, 'too_many_uploads', `You have attached ${UPLOADS_PER_DAY} files today, which is the daily limit. Try again tomorrow.`);
+  };
+
+  /** The row of a new upload in quarantine. Its file is still to come. */
+  const announce = async (user: SessionUser, type: string, size: number, given: unknown): Promise<{ id: string; key: string; name: string }> => {
+    const ext = UPLOAD_TYPES[type];
+    const nowMs = now();
+    const id = `u${nowMs.toString(36).padStart(9, '0')}${randomBytes(8).toString('hex')}`;
+    const key = `${QUARANTINE_PREFIX}${id}.${ext}`;
+    const name = safeFileName(given, ext);
+    const at = new Date(nowMs).toISOString();
+    // rows of uploads that were abandoned go as new ones arrive, and their files with them (the
+    // quarantine lifecycle rule would take those within days anyway; a clean copy left under
+    // attached/ by a suggestion that then failed is taken only here)
+    const abandoned = await db.query<UploadRow>("SELECT * FROM fh.attachment WHERE uploaded_by = $1 AND status = 'new' AND expires_at < $2", [user.sub, at]);
+    for (const old of abandoned) {
+      try {
+        await blobs.remove(old.s3_key);
+        await db.execute("DELETE FROM fh.attachment WHERE id = $1 AND status = 'new'", [old.id]);
+      } catch {
+        // the row stays and names the file: tried again with the next upload
+      }
+    }
+    await db.execute("INSERT INTO fh.attachment (id, s3_key, name, content_type, bytes, uploaded_by, status, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, 'new', $7, $8, $8)", [id, key, name, type, size, user.sub, new Date(nowMs + UNATTACHED_DAYS * 86400_000).toISOString(), at]);
+    return { id, key, name };
+  };
+
+  const forget = async (user: SessionUser, ids: readonly string[]): Promise<void> => {
+    for (const id of ids) {
+      try {
+        const row = (await db.query<UploadRow>("SELECT * FROM fh.attachment WHERE id = $1 AND uploaded_by = $2 AND status = 'new'", [id, user.sub]))[0];
+        if (!row) continue;
+        await blobs.remove(row.s3_key);
+        await db.execute("DELETE FROM fh.attachment WHERE id = $1 AND status = 'new'", [id]);
+      } catch (e) {
+        // it expires by itself, like any upload nobody has used
+        deps.log?.('upload_forget_failed', { name: e instanceof Error ? e.name : 'unknown' });
+      }
+    }
   };
 
   return {
@@ -181,31 +252,61 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
       const size = body.size;
       if (typeof size !== 'number' || !Number.isInteger(size) || size < 1) return bad('The file is empty.');
       if (size > MAX_UPLOAD_BYTES) throw new SuggestionError(413, 'too_large', `A file can be at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`);
-      if (!(await allowToday(kv, user.sub, 'upload', UPLOADS_PER_DAY, now()))) {
-        throw new SuggestionError(429, 'too_many_uploads', `You have attached ${UPLOADS_PER_DAY} files today, which is the daily limit. Try again tomorrow.`);
-      }
-      const nowMs = now();
-      const id = `u${nowMs.toString(36).padStart(9, '0')}${randomBytes(8).toString('hex')}`;
-      const key = `uploads/quarantine/${id}.${ext}`;
-      const name = safeFileName(body.name, ext);
-      const at = new Date(nowMs).toISOString();
-      // rows of uploads that were abandoned go as new ones arrive, and their files with them (the
-      // quarantine lifecycle rule would take those within days anyway; a clean copy left under
-      // attached/ by a suggestion that then failed is taken only here)
-      const abandoned = await db.query<UploadRow>("SELECT * FROM fh.attachment WHERE uploaded_by = $1 AND status = 'new' AND expires_at < $2", [user.sub, at]);
-      for (const old of abandoned) {
-        try {
-          await blobs.remove(old.s3_key);
-          await db.execute("DELETE FROM fh.attachment WHERE id = $1 AND status = 'new'", [old.id]);
-        } catch {
-          // the row stays and names the file: tried again with the next upload
-        }
-      }
-      await db.execute("INSERT INTO fh.attachment (id, s3_key, name, content_type, bytes, uploaded_by, status, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, 'new', $7, $8, $8)", [id, key, name, type, size, user.sub, new Date(nowMs + UNATTACHED_DAYS * 86400_000).toISOString(), at]);
+      await spend(user);
+      const { id, key, name } = await announce(user, type, size, body.name);
       const url = await blobs.presignUpload(key, { expiresIn: UPLOAD_URL_SECONDS, contentType: type, contentLength: size });
       deps.log?.('upload_created', { type, size });
       return { id, url, method: 'PUT', headers: { 'Content-Type': type }, name, type, size, expiresIn: UPLOAD_URL_SECONDS };
     },
+
+    async fetch(user, files, until) {
+      const { web } = deps;
+      const images = deps.images && inTime(deps.images, until);
+      if (!web || !images) throw new SuggestionError(503, 'unavailable', 'Files cannot be fetched from the web at the moment: the family member can add them on the site.');
+      // counted before anything is asked for: what is limited is how often this server fetches for somebody
+      for (let i = 0; i < files.length; i++) await spend(user);
+      const faults: WebFileFault[] = [];
+      const ids: string[] = [];
+      const all = await Promise.allSettled(
+        files.map(async ({ url, name, scan }, index) => {
+          const fault = (code: string, message: string): void => {
+            // which rule it broke, never the address or the words
+            deps.log?.('web_file_refused', { code, scan });
+            faults.push({ index, code, message });
+          };
+          let bytes: Uint8Array;
+          try {
+            bytes = (await web.get(url, { maxBytes: MAX_UPLOAD_BYTES, timeoutMs: FETCH_MS, accept: scan ? 'image/jpeg, image/png, image/tiff, application/pdf' : 'image/jpeg, image/png, image/tiff' })).bytes;
+          } catch (e) {
+            if (!(e instanceof WebFetchError)) throw e;
+            return fault(`fetch_${e.code}`, fetchRefusal(e, MAX_UPLOAD_BYTES));
+          }
+          const type = fileTypeOf(bytes);
+          if (!type) return fault('wrong_file_type', notAFile(bytes, scan));
+          if (!scan && !ATTACHMENT_IMAGE_TYPES.has(type)) return fault('wrong_file_type', 'the address answered with a PDF, not a picture: give the address of the image file itself, or send the PDF as a scan with a finding (`scans`).');
+          const row = await announce(user, type, bytes.length, name);
+          ids[index] = row.id;
+          try {
+            await blobs.putBytes(row.key, bytes, type);
+            if (scan) await prepare((await read(row.id)) as UploadRow, images);
+          } catch (e) {
+            if (!(e instanceof ImageError)) {
+              deps.log?.('web_file_failed', { type, name: e instanceof Error ? e.name : 'unknown' });
+              return fault('unavailable', 'the file could not be stored just now: send the same call again in a minute.');
+            }
+            return fault(e.code, e.code === 'too_large' ? 'the picture is too large to prepare: give the address of a smaller copy.' : 'the file could not be read as a picture (it may be damaged): give the address of another copy.');
+          }
+          deps.log?.('web_file_fetched', { type, size: bytes.length, scan });
+        }),
+      );
+      const broken = all.find((r) => r.status === 'rejected');
+      if (!faults.length && !broken) return { ids };
+      await forget(user, ids.filter(Boolean));
+      if (broken) throw broken.reason;
+      return { faults: faults.sort((a, b) => a.index - b.index) };
+    },
+
+    forget,
 
     async claim(user, ids) {
       const refuse = (message: string): never => {

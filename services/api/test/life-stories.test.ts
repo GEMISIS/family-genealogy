@@ -255,9 +255,9 @@ describe('through an assistant', () => {
     expect((await decide(admin, r.data.changes[0].id)).status).toBe(200);
     expect((await page(admin, 'gus')).person.narrative).toBe(`${FULL}\n\nNobody wrote.[^100001]`);
 
-    for (const [text, why] of [['Sold.[^deed]', 'changes[0] (invalid_change): line 1: the mark [^deed] has no source'], ['![x](upload:abc)', 'only pictures of the record can be shown'], ['![x](picture:nope)', '"nope" is not a picture']] as const) expect((await send(text)).error, text).toContain(why);
+    for (const [text, why] of [['Sold.[^deed]', 'changes[0] (invalid_change): line 1: the mark [^deed] has no source'], ['![x](upload:abc)', '"upload:abc", which is not in `pictures`'], ['![x](picture:nope)', '"nope" is not a picture']] as const) expect((await send(text)).error, text).toContain(why);
     expect((await send('One.', { sources: [{ ref: 'x', n: 1 }] })).error).toContain('source 0: a source of the record is marked by its number, [^1]');
-    expect((await send('One.', { changes: [{ op: 'fields', fields: { narrative: 'One.' }, pictures: [] }] })).error).toContain('A picture cannot be sent through an assistant');
+    expect((await send('One.', { changes: [{ op: 'fields', fields: { narrative: 'One.' }, pictures: [{ ref: 'mill', url: 'https://files.example.org/mill.jpg', caption: 'The mill', page: 'https://example.org/mill', credit: 'Public domain' }] }] })).error).toContain('pictures[0]: the text does not show it');
   });
 
   it("an administrator's keeps words, marks and lines taken out, never a removal of it all nor a change with a new picture", async () => {

@@ -34,12 +34,17 @@ import type { DuplicateEntry, DuplicateJourney } from './profile-duplicates';
 import type { PersonBrief, Snapshot } from './snapshot';
 import { briefById } from './snapshot';
 import { looksLikeStreetAddress } from './story';
-import { asText, isId, isPlainObject } from './validate';
+import { asHttpUrl, asText, isId, isPlainObject } from './validate';
 
 export interface PictureWords {
   caption?: string | null;
   date?: string | null;
   place?: string | { name: string; cc?: string; rg?: string } | null;
+}
+/** Where a picture that came from the web was found, and who made or holds it (required of an assistant: mcp/web-files.ts). */
+export interface PictureOrigin {
+  page?: string;
+  credit?: string;
 }
 /** Everything a service entry shows. `conflict` and `side` are ids of the record; `organization` is a name; `grade` is an administrator's. */
 export interface ServiceWords {
@@ -81,7 +86,8 @@ export type LifeOp = Named &
     | { op: 'picture-edit'; mediaId: string; picture: PictureWords; was: Record<string, unknown> }
     | { op: 'picture-remove'; mediaId: string; reason: string }
     /** `uploadId` as sent; `mediaId` once the picture has been prepared (it is stored waiting until the change is applied). */
-    | ({ op: 'picture-add'; uploadId: string; mediaId?: string; asPortrait?: boolean } & PictureWords)
+    /** `people`: who else is in it, besides the person whose page it is. */
+    | ({ op: 'picture-add'; uploadId: string; mediaId?: string; asPortrait?: boolean; people?: string[] } & PictureWords & PictureOrigin)
     | { op: 'service-edit'; id: string; service: ServiceWords; was: Record<string, unknown> }
     | { op: 'service-remove'; id: string; reason: string }
     /** `id` is the service record, `battleId` the battle. */
@@ -145,13 +151,29 @@ export function pictureWords(raw: Record<string, unknown>): PictureWords {
   return out;
 }
 
+/** The page a picture was found on and its credit, as sent. Throws ProfileError. */
+export function pictureOrigin(raw: Record<string, unknown>): PictureOrigin {
+  const page = raw.page === undefined || raw.page === null || raw.page === '' ? undefined : (asHttpUrl(raw.page) ?? invalid('page must be the http(s) address of the web page the picture is on.'));
+  const credit = words(raw.credit, 300, 'credit');
+  return { ...(page ? { page } : {}), ...(credit ? { credit } : {}) };
+}
+
+/** The people in a new picture, as sent: ids of the tree. Throws ProfileError. */
+export function picturePeople(v: unknown, known: (id: string) => boolean): string[] {
+  if (!Array.isArray(v) || v.length > 30) return refuse(400, 'invalid_input', 'people must be a list of at most 30 people from the tree.');
+  for (const p of v) if (!isId(p) || !known(p)) return refuse(400, 'invalid_person', 'Someone named in the picture is not in the tree.');
+  return [...new Set(v as string[])];
+}
+
 /** Reads one of these ops. What it points at is checked when it is planned. */
 export function readLifeOp(raw: Record<string, unknown>, why: (v: unknown) => string): LifeOp {
   const op = raw.op as LifeOp['op'];
   if (op === 'picture-add') {
-    if (!isId(raw.uploadId)) return invalid('Upload the picture first, then send {uploadId, caption?, date?, place?, asPortrait?}.');
+    if (!isId(raw.uploadId)) return invalid('Upload the picture first, then send {uploadId, caption?, date?, place?, people?, page?, credit?, asPortrait?}.');
     const w = pictureWords(raw);
-    return { op, uploadId: raw.uploadId, ...w, ...(raw.asPortrait === true ? { asPortrait: true } : {}) };
+    // (who they are is checked against the tree as the picture is looked at)
+    const people = raw.people === undefined || raw.people === null ? [] : picturePeople(raw.people, () => true);
+    return { op, uploadId: raw.uploadId, ...w, ...pictureOrigin(raw), ...(people.length ? { people } : {}), ...(raw.asPortrait === true ? { asPortrait: true } : {}) };
   }
   if (op === 'picture-untag' || op === 'picture-edit' || op === 'picture-remove') {
     const mediaId = typeof raw.mediaId === 'string' && ID_RE.test(raw.mediaId) ? raw.mediaId : invalid('mediaId must be one of the pictures of the page.');
@@ -278,7 +300,7 @@ interface PictureOn {
   tag: Row;
   others: string[];
 }
-const MEDIA_READ = 'SELECT id, s3_key, avatar_s3_key, caption, year, taken_date, taken_year, place_id, place_text, origin, review, contributed_by, hidden_at FROM fh.media';
+const MEDIA_READ = 'SELECT id, s3_key, avatar_s3_key, caption, year, taken_date, taken_year, place_id, place_text, credit, page_url, width, height, origin, review, contributed_by, hidden_at FROM fh.media';
 async function pictureOn(q: Queryable, personId: string, mediaId: string): Promise<PictureOn | null> {
   const media = (await q.query<Row>(`${MEDIA_READ} WHERE id = $1 AND hidden_at IS NULL`, [mediaId]))[0];
   if (!media) return null;
@@ -290,6 +312,8 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : nul
 /** A battle of a record as `value` and `was` have it: this person's part, and the battle itself. */
 const battleValue = (part: Row, battle: Row): Record<string, unknown> => ({ presence: str(part.presence), outcome: str(part.outcome), note: str(part.note), grade: str(part.grade), name: str(battle.name), kind: str(battle.kind), date: str(battle.from_date_text), place: str(battle.place_text) });
 const pictureValue = (m: Row): Record<string, unknown> => ({ caption: str(m.caption), date: str(m.taken_date) ?? str(m.year), place: str(m.place_text) });
+/** Its size, so that the place it takes is known before it is there. */
+const pictureSizeOf = (m: Row): Record<string, unknown> => (m.width && m.height ? { w: Number(m.width), h: Number(m.height) } : {});
 /** Where a page may show it: a member's own picture by the story route (waiting ones too), any other once it is on the site. */
 export const pictureUrlOf = (m: Row): string => (m.origin === 'self' ? `/api/story/pictures/${String(m.id)}/file` : `/api/media/file/${String(m.s3_key).slice(String(m.s3_key).lastIndexOf('/') + 1)}`);
 
@@ -420,7 +444,7 @@ export async function lifeBeforeAfter(q: Queryable, snap: Snapshot, personId: st
   const briefs = (ids: string[]) => ids.map((id) => briefById(snap, id)).filter((b): b is PersonBrief => b !== null);
   if (op.op === 'picture-add') {
     const m = op.mediaId ? (await q.query<Row>(`${MEDIA_READ} WHERE id = $1`, [op.mediaId]))[0] : undefined;
-    return { before: null, after: { ...(op.mediaId ? { mediaId: op.mediaId } : {}), ...(m ? { url: pictureUrlOf(m) } : {}), caption: op.caption ?? null, date: op.date ?? null, place: isPlainObject(op.place) ? op.place.name : (op.place ?? null), ...(op.asPortrait ? { asPortrait: true } : {}) } };
+    return { before: null, after: { ...(op.mediaId ? { mediaId: op.mediaId } : {}), ...(m ? { url: pictureUrlOf(m), ...pictureSizeOf(m) } : {}), caption: op.caption ?? null, date: op.date ?? null, place: isPlainObject(op.place) ? op.place.name : (op.place ?? null), ...(op.people?.length ? { people: briefs(op.people) } : {}), ...(op.credit ? { credit: op.credit } : {}), ...(op.page ? { page: op.page } : {}), ...(op.asPortrait ? { asPortrait: true } : {}) } };
   }
   if (op.op === 'journey-edit' || op.op === 'journey-leave' || op.op === 'journey-remove') {
     const j = (await loadJourneyRecords(q, [op.id])).get(op.id);
@@ -533,7 +557,7 @@ export async function planKeepPicture(q: Queryable, plan: Plan, mediaId: string,
   const media = (await q.query<Row>(`${MEDIA_READ} WHERE id = $1 AND hidden_at IS NULL`, [mediaId]))[0];
   if (!media) return refuse(404, 'not_found', PICTURE_GONE);
   plan.statement("UPDATE fh.media SET review = 'approved', updated_at = $2 WHERE id = $1", [mediaId, how.at], 1);
-  plan.log({ table: 'media', rowId: mediaId, action: 'create', before: null, after: { id: mediaId, ...how.about, ...pictureValue(media) }, suggestionId: how.suggestionId, reason: how.reason });
+  plan.log({ table: 'media', rowId: mediaId, action: 'create', before: null, after: { id: mediaId, ...how.about, ...pictureValue(media), ...(media.credit ? { credit: media.credit } : {}), ...(media.page_url ? { page: media.page_url } : {}) }, suggestionId: how.suggestionId, reason: how.reason });
 }
 
 /**
@@ -731,7 +755,7 @@ export interface PreparedPicture {
  * Stores a prepared picture as waiting (`review = 'pending'`: the family cannot open it) and tags the
  * people in it. The change that was asked for approves it. Returns its id.
  */
-export async function storeWaitingPicture(db: Db, people: readonly string[], picture: PreparedPicture, words: PictureWords, by: { accountId: string; origin: 'self' | 'admin'; nowMs: number; portrait: boolean }): Promise<string> {
+export async function storeWaitingPicture(db: Db, people: readonly string[], picture: PreparedPicture, words: PictureWords & PictureOrigin, by: { accountId: string; origin: 'self' | 'admin'; nowMs: number; portrait: boolean }): Promise<string> {
   const id = `${by.origin === 'self' ? 'self' : 'site'}-${by.nowMs.toString(36)}${randomBytes(5).toString('hex')}`;
   const at = new Date(by.nowMs).toISOString();
   const place = words.place ? (typeof words.place === 'string' ? { name: words.place } : words.place) : null;
@@ -741,9 +765,9 @@ export async function storeWaitingPicture(db: Db, people: readonly string[], pic
       await q.execute('INSERT INTO fh.place (id, name, normalised_name, country, region, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6)', [placeId, placeName(place.name), normalisePlace(placeName(place.name)), place.cc ?? null, place.cc ? (place.rg ?? null) : null, at]);
     }
     await q.execute(
-      `INSERT INTO fh.media (id, s3_key, avatar_s3_key, kind, caption, year, taken_date, taken_year, width, height, place_id, place_text, position, origin, contributed_by, review, avatar_crop, created_at, updated_at, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'pending', $15, $16, $16, $14)`,
-      [id, picture.imageKey, picture.avatarKey, by.portrait ? 'portrait' : 'photo', words.caption ?? null, words.date ?? null, yearIn(words.date ?? undefined), picture.width, picture.height, placeId, place?.name ?? null, 100000 + (by.nowMs % 100000), by.origin, by.accountId, picture.crop, at],
+      `INSERT INTO fh.media (id, s3_key, avatar_s3_key, kind, caption, year, taken_date, taken_year, width, height, place_id, place_text, position, origin, contributed_by, review, avatar_crop, created_at, updated_at, updated_by, credit, page_url)
+       VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'pending', $15, $16, $16, $14, $17, $18)`,
+      [id, picture.imageKey, picture.avatarKey, by.portrait ? 'portrait' : 'photo', words.caption ?? null, words.date ?? null, yearIn(words.date ?? undefined), picture.width, picture.height, placeId, place?.name ?? null, 100000 + (by.nowMs % 100000), by.origin, by.accountId, picture.crop, at, words.credit ?? null, words.page ?? null],
     );
     for (let i = 0; i < people.length; i++) await q.execute('INSERT INTO fh.media_person (media_id, person_id, is_profile_picture, position, person_position, created_at, updated_at) VALUES ($1, $2, false, $3, $4, $5, $5)', [id, people[i], i, 100000 + (by.nowMs % 100000), at]);
     await q.execute('DELETE FROM fh.attachment WHERE id = $1', [picture.uploadId]);

@@ -28,6 +28,8 @@ import type { Row } from '../db/types';
 import { iso } from '../core/profile';
 import { noPerson, resolvePerson } from './args';
 import { SCOPE_EXPLANATION } from './person';
+import type { WebFile } from './web-files';
+import { FILES_MS, MAX_WEB_FILES, PICTURE_HELP, PICTURE_KEYS, SCANS_HELP, STORY_PICTURES_HELP, fetchFiles, notTooMany, peopleOpen, pictureOp, readScans, storyPictures } from './web-files';
 import { PERSON_ID, ToolError, lean, object, only, profileUrl, ref, shorten, siteUrl } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 
@@ -42,6 +44,7 @@ export const sending = (ctx: ToolContext): SendOptions & { via: 'mcp' } => (ctx.
 
 const WAITS: Record<string, string> = { admin: 'waits for an administrator', subject: 'waits for the person it is about', parent: 'waits for a parent of the child it is about' };
 const ON_SITE = 'waits for an administrator on the site';
+const WITH_SCANS = `${ON_SITE}, because a scan came with it`;
 const AT_ONCE = 'applied at once';
 
 // ---------------------------------------------------------------------------------------------
@@ -153,7 +156,7 @@ function sourceRefs(v: unknown, where: string): SourceRef[] {
 
 const FIELDS = ['name', 'given', 'middle', 'surname', 'suffix', 'nickname', 'birthMiddle', 'birthSurname', 'sex', 'born', 'died', 'buried', 'living', 'about', 'narrative', 'evidence', 'wall', 'changes'];
 const ADMIN_FIELDS = ['status', 'group'];
-/** The changes an assistant may send, with what each names. `picture-add` needs an upload, and the life story is one text. */
+/** The changes an assistant may send, with what each names. The life story is one text, so its paragraphs are not here. */
 const OPS: Record<string, readonly string[]> = {
   fields: ['fields'],
   'name-add': ['name'],
@@ -167,6 +170,7 @@ const OPS: Record<string, readonly string[]> = {
   'journey-edit': ['id', 'journey'],
   'journey-leave': ['id', 'reason'],
   'journey-remove': ['id', 'reason'],
+  'picture-add': [...PICTURE_KEYS, 'asPortrait'],
   'picture-edit': ['mediaId', 'picture'],
   'picture-untag': ['mediaId', 'reason'],
   'picture-remove': ['mediaId', 'reason'],
@@ -191,6 +195,7 @@ const OPS_HELP = [
   `| connection-add | a parent, child (${PARENT_KINDS.join(', ')}), partner (${PARTNER_KINDS.join(', ')}; start {d, p}, end {d, reason: ${END_REASONS.join(', ')}}) or sibling (${SIBLING_KINDS.join(', ')}); someone on record, or "other":{"newPerson":{"name","born","died","sex"}} | {"op":"connection-add","relation":"parent","kind":"birth","other":{"personId":"given-surname-1820"}} |`,
   '| connection-edit / connection-remove | the kind or dates of a parent, partner or child link; or the link itself | {"op":"connection-edit","relation":"partner","otherId":"given-surname-1852","start":{"d":"1872"}} |',
   `| journey-edit / journey-leave / journey-remove | title, kind (${JOURNEY_KINDS.join(', ')}), from, to, depart, arrive, means (${JOURNEY_MEANS.join(', ')}), vessel, route, summary, and stops or people as whole lists; take this person off it; remove it for everyone | {"op":"journey-edit","id":"…","journey":{"vessel":"SS Marlow"}} |`,
+  '| picture-add | a new picture of the person, by its web address (see "New pictures" below); `asPortrait`: true asks for it as the profile picture (own page, or an administrator) | {"op":"picture-add","url":"https://files.example.org/ada-rowan.jpg","caption":"Ada Rowan at the mill","page":"https://example.org/marlow-mill","credit":"Tarrow County Archive, public domain: taken about 1890","date":"about 1890","place":"Marlow","people":["given-surname-1852"]} |',
   '| picture-edit / picture-untag / picture-remove | caption, date, place; not in this picture; remove it from the site | {"op":"picture-edit","mediaId":"…","picture":{"date":"about 1890"}} |',
   `| service-edit / service-remove | conflict, side, unit, organization, rank, from, to, endedAs (${ENDED_AS.join(', ')}), ended, fate | {"op":"service-edit","id":"…","service":{"rank":"Corporal"}} |`,
   `| battle-edit / battle-remove | presence (${PRESENCE.join(', ')}), outcome, note; and for everyone who was there name, kind (${BATTLE_KINDS.join(', ')}), date, place | {"op":"battle-edit","id":"<service id>","battleId":"…","battle":{"outcome":"wounded"}} |`,
@@ -201,7 +206,7 @@ const OPS_HELP = [
 
 const STORY_HELP =
   `\`narrative\` is one markdown document of at most ${NARRATIVE_MAX} characters, in the format propose_story describes: a \`# \` summary line, headings, lists, quotes, pictures of the record by id, cards, people linked by id, and a source mark after each sentence that needs one: \`[^12]\`, or \`[^mill-deed]\` for the source sent with \`"ref": "mill-deed"\`. ` +
-  'It replaces the whole text: send back every line, mark and picture that stays.';
+  `It replaces the whole text: send back every line, mark and picture that stays. ${STORY_PICTURES_HELP} There \`pictures\` stands beside the op: {"op":"fields","fields":{"narrative":"…"},"pictures":[{"ref":"old-mill","url":…,"caption":…,"page":…,"credit":…}]}.`;
 
 const RECORDS_HELP = [
   '`records` are structured records that are not lines of the page yet: {"type", …fields}, the person being this one unless said otherwise. Read get_person_records first.',
@@ -213,7 +218,7 @@ const RECORDS_HELP = [
   `- enslaved: name (as written) and/or description, sex, age, est_birth_year, held_by (a person id), record, date, place, valuation, disposition (${DISPOSITIONS.join(' | ')}), disposition_text, received_by or received_by_name, linked_person, note. Say what the record says, in its words; do not infer.`,
   '- alternate: a rival value: field (birth_date, birth_place, death_date, parents, name, …), value, preferred (what the record holds), note.',
   `- association: a tie to someone who is not close family: other (a person id) or other_name, kind (${ASSOCIATION_KINDS.join(' | ')}: what the other was to the person), date, note.`,
-  'Each may carry its own `sources`, a `summary` line and `details` for the reviewer, and `grade` (confirmed, probable, lead).',
+  `Each may carry its own \`sources\`, a \`summary\` line and \`details\` for the reviewer, \`grade\` (confirmed, probable, lead), and \`scans\`. ${SCANS_HELP} When the record is kept and cites one source, they become pages of that source.`,
 ].join('\n');
 
 /** One line of a life as an edit sends it: what is not named stays as it is; null empties it. */
@@ -231,22 +236,36 @@ interface ReadChange {
   op: Record<string, unknown>;
   sources?: SourceRef[];
   note?: unknown;
+  /** The new pictures of a life story (core/story-pictures.ts). */
+  pictures?: Record<string, unknown>[];
 }
 
-/** One change as sent → as the page's own service takes it. Throws ProfileError. */
-function readChange(raw: unknown, i: number, life: ReadonlyMap<string, LifeItem>, asAdmin: boolean): ReadChange {
+/** One change as sent → as the page's own service takes it. The files it names by web address go to `files`. Throws ProfileError. */
+function readChange(raw: unknown, i: number, life: ReadonlyMap<string, LifeItem>, asAdmin: boolean, files: WebFile[]): ReadChange {
   const bad = (m: string): never => {
     throw new ProfileError(400, 'invalid_change', m);
   };
   if (!isPlainObject(raw)) return bad('a change is an object with "op".');
   // the site's own wrapping, {op: {op, …}, sources}, says the same
-  const { sources, note, was: _was, op: named, pictures, ...flat } = isPlainObject(raw.op) ? { ...raw.op, sources: raw.sources, note: raw.note } : raw;
+  const { sources, note, was: _was, op: named, pictures, ...flat } = isPlainObject(raw.op) ? { ...raw.op, sources: raw.sources, note: raw.note, pictures: raw.pictures } : raw;
   const name = typeof named === 'string' ? named : '';
-  if (name === 'picture-add' || pictures !== undefined) return bad('A picture cannot be sent through an assistant: the family member adds it on the person\'s page.');
   if (name.startsWith('paragraph-')) return bad('The life story is one text: send {"op":"fields","fields":{"narrative":"…"}} with all of it.');
   const keys = Object.prototype.hasOwnProperty.call(OPS, name) ? (OPS[name] as readonly string[]) : bad(`"op" must be one of ${Object.keys(OPS).join(', ')}.`);
   for (const k of Object.keys(flat)) if (!keys.includes(k)) bad(`"${name}" has no "${k.slice(0, 30)}". It takes: ${keys.join(', ')}.`);
-  const op: Record<string, unknown> = { ...flat, op: name };
+  let op: Record<string, unknown> = { ...flat, op: name };
+  if (name === 'picture-add') {
+    const picture = pictureOp(flat, `changes[${i}]`);
+    op = picture.op;
+    files.push(picture.file);
+  }
+  const story = name === 'fields' && isPlainObject(op.fields) ? op.fields : {};
+  if (!isBlank(pictures) && !(Array.isArray(pictures) && !pictures.length) && typeof story.narrative !== 'string') bad('`pictures` go with a life story (fields.narrative) that shows them. To add a picture to the page, send {"op":"picture-add", …}.');
+  const shown = storyPictures(pictures, [story.narrative], `changes[${i}]`);
+  if (shown.files.length) {
+    const fields: Record<string, unknown> = { ...story };
+    op.fields = fields;
+    files.push(...shown.files.map((f) => ({ ...f, put: (id: string) => { f.put(id); fields.narrative = shown.told(String(fields.narrative)); } })));
+  }
   if (name === 'fields' && isPlainObject(op.fields)) {
     for (const k of Object.keys(op.fields)) {
       if (k === 'summary') bad('The summary line is the first line ("# …") of the life story: change `narrative`.');
@@ -260,7 +279,7 @@ function readChange(raw: unknown, i: number, life: ReadonlyMap<string, LifeItem>
     if (takes) for (const k of Object.keys(op.item)) if (!takes.includes(k)) bad(`item: ${type === 'event' ? 'an event' : type === 'work' ? 'work' : 'a home'} has no "${k.slice(0, 30)}". It takes: ${takes.join(', ')}.`);
     if (now) op.item = wholeLine(now, op.item);
   }
-  return { op, ...(sources === undefined || sources === null ? {} : { sources: sourceRefs(sources, `changes[${i}]`) }), ...(note === undefined || note === null ? {} : { note }) };
+  return { op, ...(shown.list.length ? { pictures: shown.list } : {}), ...(sources === undefined || sources === null ? {} : { sources: sourceRefs(sources, `changes[${i}]`) }), ...(note === undefined || note === null ? {} : { note }) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -273,6 +292,10 @@ interface ReadRecord {
   details: string;
   fact: Record<string, unknown>;
   sources: SuggestionSource[];
+  /** The uploads of its scans, once they are fetched. */
+  scans: string[];
+  /** How many scans it was sent with. */
+  scanned: number;
 }
 
 /** What a record calls the person it is about, by type. */
@@ -283,7 +306,7 @@ const RECORD_WORD: Record<string, string> = { occupation: 'Work', milestone: 'A 
  * One structured record, checked before anything is sent, so that a set and its records go together or not at all.
  * (The suggestion service checks it again as it stores it.) Throws ProfileError.
  */
-async function readRecord(ctx: ToolContext, snap: Snapshot, personId: string, raw: unknown, i: number, shared: readonly SourceRef[], orgId: (name: string) => string | undefined): Promise<ReadRecord> {
+async function readRecord(ctx: ToolContext, snap: Snapshot, personId: string, raw: unknown, i: number, shared: readonly SourceRef[], orgId: (name: string) => string | undefined, files: WebFile[]): Promise<ReadRecord> {
   const bad = (m: string, code = 'invalid_fact', status = 400): never => {
     throw new ProfileError(status, code, m);
   };
@@ -291,7 +314,8 @@ async function readRecord(ctx: ToolContext, snap: Snapshot, personId: string, ra
   if (!isPlainObject(raw) || !(PROPOSABLE_FACTS as readonly unknown[]).includes(raw.type)) return bad(`a record is an object whose "type" is one of ${PROPOSABLE_FACTS.join(', ')}.`);
   const type = raw.type as FactType;
   const spec = FACTS[type];
-  const { type: _type, sources: own, summary, details, ...given } = raw;
+  const { type: _type, sources: own, summary, details, scans: sentScans, ...given } = raw;
+  const asked = readScans(sentScans);
   if ('id' in given) return bad('a record adds something new, so it has no "id". To correct what is on the page, use life-edit, service-edit or battle-edit in `changes`.');
   const known = new Set(['src', 'source', 'cc', 'rg']);
   for (const c of spec.cols) for (const k of [c.f, c.c, ...(c.also ?? []), ...(c.t === 'date' ? [c.year, `${c.f}_year`] : [])]) known.add(k);
@@ -345,6 +369,8 @@ async function readRecord(ctx: ToolContext, snap: Snapshot, personId: string, ra
     const scope = await ctx.deps.research.scope(p, { fresh: true });
     if (!scope?.open) return bad(`${snap.index.people[snap.index.pos.get(p) as number]!.name}: ${SCOPE_EXPLANATION.closed}`, 'branch_closed', 403);
   }
+  const scans: string[] = [];
+  files.push(...asked.map((one, n) => ({ at: `records[${i}]`, which: `scans[${n}]: `, asked: one, put: (id: string) => { scans[n] = id; } })));
   const about = [given.title, given.full, given.full_text, given.name, given.value, given.other_name, given.unit, given.description].find((v): v is string => typeof v === 'string' && v.trim() !== '');
   return {
     type,
@@ -352,6 +378,8 @@ async function readRecord(ctx: ToolContext, snap: Snapshot, personId: string, ra
     details: typeof details === 'string' ? details : '',
     fact: { ...given, type },
     sources,
+    scans,
+    scanned: asked.length,
   };
 }
 
@@ -389,6 +417,7 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
   const sentChanges = listOf('changes', MAX_SET_CHANGES);
   const sentRecords = listOf('records', MAX_RECORDS);
   if (!sentChanges.length && !sentRecords.length) throw new ToolError('Send `changes` (what changes on the page), `records` (structured records), or both. get_person_for_update shows what can be changed.');
+  const summary = args.summary;
   let shared: SourceRef[];
   try {
     if (args.sources === undefined || args.sources === null) throw new ProfileError(400, 'source_required', '`sources` is required: where this comes from.');
@@ -407,28 +436,32 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
   const life = new Map(((editsLife ? await deps.profileEdits.get(viewer(ctx), id) : null)?.life ?? []).map((l) => [l.id, l]));
   const changes: ReadChange[] = [];
   const places: number[] = [];
-  sentChanges.forEach((raw, i) => {
+  const files: WebFile[] = [];
+  for (const [i, raw] of sentChanges.entries()) {
     try {
-      changes.push(readChange(raw, i, life, asAdmin));
+      const change = readChange(raw, i, life, asAdmin, files);
+      for (const people of [change.op.op === 'picture-add' ? change.op.people : [], ...(change.pictures ?? []).map((p) => p.people)]) await peopleOpen(ctx, snap, people);
+      changes.push(change);
       places.push(i);
     } catch (e) {
       fault(`changes[${i}]`, e);
     }
-  });
+  }
   const records: ReadRecord[] = [];
   const orgId = sentRecords.length ? await organizationIndex(deps.db) : () => undefined;
   for (const [i, raw] of sentRecords.entries()) {
     try {
-      records.push(await readRecord(ctx, snap, id, raw, i, shared, orgId));
+      records.push(await readRecord(ctx, snap, id, raw, i, shared, orgId, files));
     } catch (e) {
       fault(`records[${i}]`, e);
     }
   }
+  notTooMany(files.length);
   const at = (index: number) => `changes[${places[index] ?? index}]`;
   const how = sending(ctx);
   const body = { summary: args.summary, changes, sources: shared };
   let planned: SetResult | null = null;
-  if (changes.length && (dry || faults.length || records.length)) {
+  if (changes.length && (dry || faults.length || records.length || files.length)) {
     try {
       planned = await deps.profileEdits.submitSet(user, id, body, { ...how, dryRun: true });
     } catch (e) {
@@ -438,45 +471,66 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
   if (faults.length) return refusedSet(faults);
   if ((planned?.results.length ?? 0) + records.length > MAX_SET_ROWS) throw new ToolError(`These come to more than ${MAX_SET_ROWS} separate changes. Send them in two calls. Nothing was submitted.`);
 
-  let sent: SetResult | null = planned;
-  let setId = '';
-  if (!dry) {
+  // the files last, when all the rest can be taken: every one of them, or nothing is sent
+  const until = Date.now() + FILES_MS;
+  let fetched: string[] = [];
+  if (!dry && files.length) {
     try {
-      if (changes.length) {
-        sent = await deps.profileEdits.submitSet(user, id, body, how);
-        setId = sent.set.id;
-      } else setId = await deps.profileEdits.openSet(user, { targetKind: 'person', targetId: id, summary: args.summary, via: 'mcp' });
+      const got = await fetchFiles(ctx, files, until);
+      if (got.faults.length) return refusedSet(got.faults);
+      fetched = got.ids;
     } catch (e) {
-      const more = faultsOf(e, at);
-      return refusedSet(more);
+      return refusal(e);
     }
   }
-  const pieces = (sent?.results ?? []).map((r) => ({ change: places[r.index] ?? r.index, what: r.summary, ...inWords(r, asAdmin), ...(dry ? {} : { id: r.id }) }));
-  const stored: (Said & { record: number; what: string; id?: string; why?: string })[] = [];
-  for (const [i, r] of records.entries()) {
-    if (dry) stored.push({ record: i, what: r.summary, ...inWords({ outcome: asAdmin ? 'applied' : 'waiting', takesOut: false }, asAdmin) });
-    else stored.push({ record: i, what: r.summary, ...(await sendRecord(ctx, id, setId, r)) });
+  try {
+    return await sendSet();
+  } finally {
+    // what the set did not take after all (an upload that is attached, or a picture by now, is not touched)
+    if (fetched.length) await deps.uploads.forget(user, fetched);
   }
-  const all = [...pieces, ...stored];
-  const applied = all.filter((x) => !x.waits).length;
-  const bare = <T extends Said>({ waits: _waits, ...rest }: T) => rest;
-  return {
-    ...(dry ? { dryRun: true } : { set: setId }),
-    person: ref(ctx, snap, id),
-    ...(asAdmin ? { actingAs: 'administrator' } : {}),
-    applied,
-    waiting: all.length - applied,
-    ...(pieces.length ? { changes: pieces.map(bare) } : {}),
-    ...(stored.length ? { records: stored.map(bare) } : {}),
-    ...(dry ? {} : { reviewAt: profileUrl(deps, id) }),
-    message: dry
-      ? 'Nothing was sent or changed: this is what would happen. Send the same call without dry_run to do it.'
-      : applied === 0
-        ? 'Sent as one set, to be reviewed together on the person\'s page. Nothing on the page has changed yet: tell the family member that it waits for the people named here. list_my_suggestions shows what becomes of it.'
-        : applied === all.length
-          ? 'Applied at once with the administrator\'s rights, and kept in the change log. Say what was changed.'
-          : `${applied} applied at once with the administrator's rights; ${all.length - applied} wait. A removal or a picture is never applied through an assistant: a person keeps or declines it on the site. Say which is which.`,
-  };
+
+  async function sendSet(): Promise<Record<string, unknown>> {
+    let sent: SetResult | null = planned;
+    let setId = '';
+    if (!dry) {
+      try {
+        if (changes.length) {
+          sent = await deps.profileEdits.submitSet(user, id, body, { ...how, until });
+          setId = sent.set.id;
+        } else setId = await deps.profileEdits.openSet(user, { targetKind: 'person', targetId: id, summary, via: 'mcp' });
+      } catch (e) {
+        const more = faultsOf(e, at);
+        return refusedSet(more);
+      }
+    }
+    const pieces = (sent?.results ?? []).map((r) => ({ change: places[r.index] ?? r.index, what: r.summary, ...inWords(r, asAdmin), ...(dry ? {} : { id: r.id }) }));
+    const stored: (Said & { record: number; what: string; id?: string; why?: string })[] = [];
+    for (const [i, r] of records.entries()) {
+      if (dry) stored.push({ record: i, what: r.summary, ...(asAdmin && r.scanned ? { outcome: WITH_SCANS, waits: true } : inWords({ outcome: asAdmin ? 'applied' : 'waiting', takesOut: false }, asAdmin)) });
+      else stored.push({ record: i, what: r.summary, ...(await sendRecord(ctx, id, setId, r)) });
+    }
+    const all = [...pieces, ...stored];
+    const applied = all.filter((x) => !x.waits).length;
+    const bare = <T extends Said>({ waits: _waits, ...rest }: T) => rest;
+    return {
+      ...(dry ? { dryRun: true } : { set: setId }),
+      person: ref(ctx, snap, id),
+      ...(asAdmin ? { actingAs: 'administrator' } : {}),
+      applied,
+      waiting: all.length - applied,
+      ...(pieces.length ? { changes: pieces.map(bare) } : {}),
+      ...(stored.length ? { records: stored.map(bare) } : {}),
+      ...(dry ? {} : { reviewAt: profileUrl(deps, id) }),
+      message: dry
+        ? 'Nothing was sent or changed: this is what would happen. Send the same call without dry_run to do it.'
+        : applied === 0
+          ? 'Sent as one set, to be reviewed together on the person\'s page. Nothing on the page has changed yet: tell the family member that it waits for the people named here. list_my_suggestions shows what becomes of it.'
+          : applied === all.length
+            ? 'Applied at once with the administrator\'s rights, and kept in the change log. Say what was changed.'
+            : `${applied} applied at once with the administrator's rights; ${all.length - applied} wait. A removal or a picture is never applied through an assistant, nor is what a scan came with: a person keeps or declines it on the site. Say which is which.`,
+    };
+  }
 }
 
 /** Puts a record in the set, and for an administrator's assistant keeps it at once, as the changes beside it are. */
@@ -485,13 +539,15 @@ async function sendRecord(ctx: ToolContext, personId: string, setId: string, r: 
   const asAdmin = ctx.user.assistantAdmin === true;
   let id: string;
   try {
-    id = (await suggestions.create(ctx.user, { personId, kind: 'fact', summary: r.summary, details: r.details, sources: r.sources, fact: r.fact }, { via: 'mcp', batchId: setId })).id;
+    id = (await suggestions.create(ctx.user, { personId, kind: 'fact', summary: r.summary, details: r.details, sources: r.sources, fact: r.fact, ...(r.scans.length ? { attachments: r.scans } : {}) }, { via: 'mcp', batchId: setId })).id;
   } catch (e) {
     // it was checked before anything was sent: only the record or a branch moving in between comes here
     if (!(e instanceof SuggestionError)) throw e;
     return { outcome: 'not sent', waits: true, why: `${e.code}: ${e.message}` };
   }
   if (!asAdmin) return { outcome: WAITS.admin!, waits: true, id };
+  // a file is for a person to open before anybody else can (core/suggestions.ts `decide` says the same)
+  if (r.scans.length) return { outcome: WITH_SCANS, waits: true, id };
   try {
     await suggestions.decide(ctx.user, id, { decision: 'approve' }, { via: 'mcp', quiet: true });
     return { outcome: AT_ONCE, waits: false, id };
@@ -585,6 +641,8 @@ function form(ctx: ToolContext, snap: Snapshot, edit: ProfileEdit, scope: { open
   out.whatHappens = {
     change: usual,
     add: change(edit.lists.life),
+    // never at once, whoever's assistant it is
+    addPicture: !edit.lists.pictures.canAdd ? 'cannot be added to this page' : !ctx.deps.web ? 'only on the site, by the family member' : `${asAdmin ? ON_SITE : WAITS.admin!}; until then only the family member and the administrators see it`,
     remove: usualRemoval,
     ...(asAdmin ? {} : { addFamily: 'waits for the other person where they have an account, otherwise for an administrator' }),
   };
@@ -706,14 +764,14 @@ const RULES =
   '1. `sources` are always required. No guesses, and no other online tree as proof; a lead is welcome when it is said to be one.\n' +
   '2. Research scope: a person outside the direct lines and the opened branches is refused (branch_closed), administrators included. (People not attached to the living family\'s tree, with nobody living connected to them, are in no branch, and open.) Check get_research_scope before researching.\n' +
   '3. Places are towns or villages, never street addresses. For living people and children, use published obituaries, public records and what the family supplies; nothing from people-search or social-media sites, and no telephone numbers.\n' +
-  '4. NOTHING CHANGES AT ONCE for a family member\'s assistant: the call waits, as one set, for whoever has to agree (an administrator, the person, or a parent of a child), who keeps or declines each piece. Say so when you send it. When the account is an administrator\'s who lets their assistants act with their rights, additions and changes apply at once; every removal (emptying a value is one) still waits for a person on the site, as every picture does. The answer says which is which.';
+  '4. NOTHING CHANGES AT ONCE for a family member\'s assistant: the call waits, as one set, for whoever has to agree (an administrator, the person, or a parent of a child), who keeps or declines each piece. Say so when you send it. When the account is an administrator\'s who lets their assistants act with their rights, additions and changes apply at once; every removal (emptying a value is one) still waits for a person on the site, as every picture and everything with a scan does. The answer says which is which.';
 
 const GET_FOR_UPDATE: ToolDefinition = {
   name: 'get_person_for_update',
   title: 'Get a person\'s page for updating',
   readOnly: true,
   description:
-    'The pieces of one person\'s page that update_person can change, each with the id to name and its value now: `fields` (name, dates, places, texts), `empty` (fields with nothing in them), `narrative` (the life story, with the `sources` its text marks: `cite` is the mark to keep or use again), `names`, `life` (homes, events, work), `family` (parents, partners, children), `journeys`, `pictures`, and `service` with its battles. `src` are the sources a piece cites (`uncited: true`: none); `whatHappens` says what a change, an addition and a removal do for this family member (applied at once, or who it waits for), and `ifChanged`/`ifRemoved` where a piece differs. `canUpdate: false` says `why` the page takes no changes. ' +
+    'The pieces of one person\'s page that update_person can change, each with the id to name and its value now: `fields` (name, dates, places, texts), `empty` (fields with nothing in them), `narrative` (the life story, with the `sources` its text marks: `cite` is the mark to keep or use again), `names`, `life` (homes, events, work), `family` (parents, partners, children), `journeys`, `pictures`, and `service` with its battles. `src` are the sources a piece cites (`uncited: true`: none); `whatHappens` says what a change, an addition, a new picture and a removal do for this family member (applied at once, or who it waits for), and `ifChanged`/`ifRemoved` where a piece differs. `canUpdate: false` says `why` the page takes no changes. ' +
     '`waitingChanges` are the changes to the page already waiting that this family member may see: do not send the same again. Read this right before update_person; use get_person to understand someone and get_person_records for what is behind the page. Long texts and lists are shortened to keep the answer near 15,000 characters, and said so: ask for `sections` with `full: true`.',
   inputSchema: object(
     {
@@ -741,9 +799,10 @@ const UPDATE_PERSON: ToolDefinition = {
     'Send what was found about one person as ONE set of changes to their page, reviewed together as a before-and-after comparison. Call get_person_for_update first: it gives the ids, the values now and what is waiting already.\n' +
     `${RULES}\n` +
     `\`changes\` (up to ${MAX_SET_CHANGES}) are objects with \`op\` and that op\'s fields; each may carry its own \`sources\` (instead of the call\'s) and a \`note\` for the reviewer:\n${OPS_HELP}\n` +
-    'Dates are given as the documents give them ("about 1850", "1736/7"). In an edit send only what changes; null empties a value, which counts as a removal. `-remove`, `-leave` and `-untag` ops need a `reason`. Pictures cannot be added here: the family member does that on the page.\n' +
+    'Dates are given as the documents give them ("about 1850", "1736/7"). In an edit send only what changes; null empties a value, which counts as a removal. `-remove`, `-leave` and `-untag` ops need a `reason`. \n' +
+    `New pictures: ${PICTURE_HELP} At most ${MAX_WEB_FILES} files a call, pictures and scans together.\n` +
     `${STORY_HELP}\n${RECORDS_HELP}\n` +
-    'All or nothing: if any entry cannot be taken, nothing is sent and the answer lists each fault by its index and how to fix it. `dry_run: true` checks everything and says what would happen, without sending. Returns the set id, what became of each change, and `reviewAt`, the page where a person reviews it.',
+    'All or nothing: if any entry cannot be taken, nothing is sent and the answer lists each fault by its index and how to fix it. `dry_run: true` checks everything but the files, which it does not fetch, and says what would happen, without sending. Returns the set id, what became of each change, and `reviewAt`, the page where a person reviews it.',
   inputSchema: object(
     {
       personId: PERSON_ID('Whose page.'),

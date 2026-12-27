@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { andList, changedFields, chosen, dateKept, dateShown, duplicateWords, lifeChangePicture, lifeChangeRows, lifeChangeWords, lifeChipKey, lifeWhat, moved, openDuplicates, sameValue } from './profile-life-core.ts';
+import { andList, changedFields, chosen, dateKept, dateShown, duplicateWords, drawnSize, lifeChangePicture, lifeChangePictureSize, lifeChangeRows, lifeChangeWords, lifeChipKey, lifeWhat, moved, openDuplicates, sameValue, shortAddress } from './profile-life-core.ts';
 import { changeRows, changeWords, waitingFor } from './profile-core.ts';
 
 test('the key of the entry a waiting change is about', () => {
@@ -81,4 +81,22 @@ test('likely repeats: those kept for the visit are not counted', () => {
   assert.equal(openDuplicates(all, new Set(['q journey:a|journey:b']), 'p').length, 2);
   assert.equal(duplicateWords(1), '1 entry looks like a repeat');
   assert.equal(duplicateWords(2), '2 entries look like repeats');
+});
+
+test('a new picture from the web says who else is in it, whose it is and where it was found; a member\'s own is one line', () => {
+  const item = (after: unknown) => ({ key: 'picture:m1', before: null, after }) as { before: unknown; after: unknown };
+  const own = { mediaId: 'm1', url: '/api/story/pictures/m1/file', w: 1200, h: 800, caption: 'The mill', date: 'about 1890', place: null };
+  assert.deepEqual(lifeChangeRows(item(own)), [{ label: 'New picture', before: '', after: 'The mill, about 1890' }]);
+  assert.deepEqual(lifeChangeRows(item({ ...own, people: [{ id: 'ned', name: 'Ned' }, { id: 'gus', name: 'Gus' }], credit: 'J. Sedge, CC BY-SA 4.0', page: 'https://www.example.org/mill/' })), [
+    { label: 'New picture', before: '', after: 'The mill, about 1890' },
+    { label: 'Also in it', before: '', after: 'Ned and Gus' },
+    { label: 'Credit', before: '', after: 'J. Sedge, CC BY-SA 4.0' },
+    { label: 'Found on', before: '', after: 'example.org/mill', url: 'https://www.example.org/mill/' },
+  ]);
+  /* its size is not a change of it, and keeps its place */
+  assert.deepEqual(lifeChangeRows({ key: 'picture:m1', before: { ...own }, after: { mediaId: 'm1', url: own.url, w: 1, h: 1, caption: 'The old mill' } } as { before: unknown; after: unknown }), [{ label: 'Caption', before: 'The mill', after: 'The old mill' }]);
+  assert.equal(lifeChangePictureSize(item(own)), ' width="330" height="220" style="width:330px"');
+  assert.equal(lifeChangePictureSize(item({ mediaId: 'm1' })), '');
+  assert.deepEqual([drawnSize(100, 50, 220), drawnSize(0, 50, 220)], [{ w: 100, h: 50 }, null]);
+  assert.equal(shortAddress('https://example.org/' + 'a'.repeat(90)).length, 70);
 });
