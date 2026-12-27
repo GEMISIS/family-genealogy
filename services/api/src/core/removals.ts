@@ -4,6 +4,9 @@
  * The owner's rule: a removal always waits for an administrator, and a picture always needs one to look at
  * it. Through an assistant that holds even with the administrator's own rights lent to it: an assistant may
  * ask for either and may turn one down, but never keeps one (`needs_person`).
+ *
+ * The words of a life story are text: taking a line that shows a picture, a card or a source mark out of it
+ * is an edit of the text, for the picture and the source stay in the record. Emptying it is a removal.
  */
 import { LIFE_REMOVALS } from './profile-life';
 import type { ProfileFields, ProfileOp } from './profile-changes';
@@ -109,8 +112,9 @@ export function isRemoval(x: ProfileOp | RowLike): boolean {
 /** Whether a change brings a picture onto the site. */
 export function isPicture(x: ProfileOp | RowLike): boolean {
   if ('op' in x) return x.op === 'picture-add';
-  // a story that brings new pictures with it (core/story-pictures.ts)
-  const pictures = x.kind === 'story' && isPlainObject(x.proposed) ? x.proposed.pictures : undefined;
+  // a story, or a change of a life story, that brings new pictures with it (core/story-pictures.ts)
+  const proposed = isPlainObject(x.proposed) ? x.proposed : {};
+  const pictures = x.kind === 'story' ? proposed.pictures : isPlainObject(proposed.change) ? proposed.change.pictures : undefined;
   return x.kind === 'photo' || read(x).op?.op === 'picture-add' || (Array.isArray(pictures) && pictures.length > 0);
 }
 

@@ -17,6 +17,7 @@ import { createReviewService } from './core/change-sets';
 import type { ProfileEditService } from './core/profile-changes';
 import { createProfileEditService } from './core/profile-changes';
 import { discardWaitingPicture } from './core/profile-life';
+import { waitingPicturesOf } from './core/story-pictures';
 import type { ProfileService } from './core/profile';
 import { createProfileService, identitySettled, insertAccount, linkStatusOf } from './core/profile';
 import type { ResearchService } from './core/research';
@@ -265,7 +266,7 @@ export function createDeps(base: BaseDeps): AppDeps {
   // an approved record's scans are filed under its source exactly as an administrator files one by hand
   // (`admin` is made below; this is only called once a decision is being made)
   // (`notices` is made below too; a turned-down picture tag is only told once a decision is being made)
-  const suggestions = createSuggestionService({ db, tree, research, uploads, now, log, pictureDiscarded: (mediaId) => discardWaitingPicture(db, base.blobs, mediaId), profileDiscarded: async (change) => { const op = change.op as { op?: string; mediaId?: string } | undefined; if (op?.op === 'picture-add' && op.mediaId) await discardWaitingPicture(db, base.blobs, op.mediaId); }, fileUnderSource: (user, n, uploadId) => admin.addSourceFile(user, n, { uploadId }), tagDeclined: (sub, what) => notices.tagDeclined(sub, what), profileDecided: (sub, what) => profileEdits.tell(sub, what.approved ? { kind: 'approved', line: what.line } : { kind: 'declined', line: what.line, reason: what.reason ?? '' }) });
+  const suggestions = createSuggestionService({ db, tree, research, uploads, now, log, pictureDiscarded: (mediaId) => discardWaitingPicture(db, base.blobs, mediaId), profileDiscarded: async (change) => { for (const id of waitingPicturesOf(change)) await discardWaitingPicture(db, base.blobs, id); }, fileUnderSource: (user, n, uploadId) => admin.addSourceFile(user, n, { uploadId }), tagDeclined: (sub, what) => notices.tagDeclined(sub, what), profileDecided: (sub, what) => profileEdits.tell(sub, what.approved ? { kind: 'approved', line: what.line } : { kind: 'declined', line: what.line, reason: what.reason ?? '' }) });
   const tags = createTagService({ db, tree, suggestions, research, now, log });
   const facts = createFactAdmin({ db, tree, now, log });
   const actions = createActionService({ kv, docs, tree, suggestions, now, log });

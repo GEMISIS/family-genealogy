@@ -285,7 +285,8 @@ export async function personAnswer(ctx: ToolContext, id: string, full: boolean):
   const journeys = entries(life).filter((e) => e.type === 'journey' && e.journey);
   if (journeys.length) out.journeys = journeys.slice(0, 20).map((e) => lean({ id: e.journey!.id, title: e.journey!.title, year: e.year ?? undefined, from: e.journey!.from?.name, to: e.journey!.to?.name, grade: e.journey!.grade }));
   if (page.service.length) out.service = page.service.map((e) => lean({ war: e.label ?? snap.service?.wars.find((w) => w.id === e.war)?.label ?? e.war, unit: e.unit, rank: e.rank, from: e.from, to: e.to, grade: e.grade }));
-  out.sources = page.sources.map(sourceView);
+  // `cite`: the mark that cites one again in the life story
+  out.sources = page.sources.map((s) => ({ ...sourceView(s), cite: `[^${s.n}]` }));
   if (page.media.length) {
     out.media = page.media.map((m) => lean({ id: m.id, kind: m.kind, caption: m.caption, year: m.year, credit: m.credit, page_url: m.page_url, portrait: m.avatarFor === id || undefined }));
     out.mediaNote = 'The images themselves are on the profile page (url), behind the site login.';
