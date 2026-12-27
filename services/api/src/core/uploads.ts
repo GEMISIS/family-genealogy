@@ -270,7 +270,7 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
       const faults: WebFileFault[] = [];
       const ids: string[] = [];
       /** Fetches one and makes it an upload. Answers with the code of its fault, if there is one. */
-      const fetchOne = async ({ url, name, scan }: WebFileAsked, index: number): Promise<string | undefined> => {
+      const fetchOne = async ({ url, name, scan }: WebFileAsked, index: number, cameFrom: (host: string) => void): Promise<string | undefined> => {
         const fault = (code: string, message: string): string => {
           // which rule it broke, never the address or the words
           deps.log?.('web_file_refused', { code, scan });
@@ -279,7 +279,9 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
         };
         let bytes: Uint8Array;
         try {
-          bytes = (await web.get(url, { maxBytes: MAX_UPLOAD_BYTES, timeoutMs: FETCH_MS, accept: scan ? 'image/jpeg, image/png, image/tiff, application/pdf' : 'image/jpeg, image/png, image/tiff' })).bytes;
+          const got = await web.get(url, { maxBytes: MAX_UPLOAD_BYTES, timeoutMs: FETCH_MS, accept: scan ? 'image/jpeg, image/png, image/tiff, application/pdf' : 'image/jpeg, image/png, image/tiff' });
+          bytes = got.bytes;
+          cameFrom(new URL(got.url).hostname);
         } catch (e) {
           if (!(e instanceof WebFetchError)) throw e;
           return fault(`fetch_${e.code}`, fetchRefusal(e, MAX_UPLOAD_BYTES));
@@ -306,10 +308,11 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
         files.map(async (file, index) => {
           const settle = await noteWebFetch(db, now(), user, new URL(file.url).hostname);
           let outcome = 'failed';
+          let from: string | undefined;
           try {
-            outcome = (await fetchOne(file, index)) ?? 'fetched';
+            outcome = (await fetchOne(file, index, (host) => { from = host; })) ?? 'fetched';
           } finally {
-            await settle(outcome);
+            await settle(outcome, from);
           }
         }),
       );

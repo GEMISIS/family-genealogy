@@ -62,20 +62,21 @@ export async function writeAudit(q: Queryable, nowMs: number, admin: Pick<Sessio
 /**
  * Notes that this server is about to fetch a file from the web for a member, before it is asked for, so that no
  * address is asked without a trace: who, when, and the host alone (an address can carry anything in its path).
- * What is returned notes how it went: 'fetched', or the code of the fault. The change log shows these entries
+ * What is returned notes how it went: 'fetched', or the code of the fault; and, where the address led on to another site,
+ * the host that the answer came from (the host alone, too). The change log shows these entries
  * (`GET /api/admin/changes`, the kind `web-file`); `listAudit` leaves them out, for there may be many in a day.
  */
-export async function noteWebFetch(q: Queryable, nowMs: number, member: Pick<SessionUser, 'sub'>, host: string): Promise<(outcome: string) => Promise<void>> {
+export async function noteWebFetch(q: Queryable, nowMs: number, member: Pick<SessionUser, 'sub'>, host: string): Promise<(outcome: string, from?: string) => Promise<void>> {
   const id = changeId(nowMs);
   const at = new Date(nowMs).toISOString();
-  const detail = (outcome: string) => ({ via: 'assistant', outcome });
+  const detail = (outcome: string, from?: string) => ({ via: 'assistant', outcome, ...(from && from !== host ? { from } : {}) });
   await q.execute(
     `INSERT INTO fh.change_log (id, at, account_id, actor, table_name, row_id, action, reason, detail, created_at, updated_at)
      VALUES ($1, $2, $3, 'account', 'web-file', $4, 'web-file-fetched', '', $5, $2, $2)`,
     [id, at, member.sub, host, detail('asked')],
   );
-  return async (outcome) => {
-    await q.execute('UPDATE fh.change_log SET detail = $2 WHERE id = $1', [id, detail(outcome)]);
+  return async (outcome, from) => {
+    await q.execute('UPDATE fh.change_log SET detail = $2 WHERE id = $1', [id, detail(outcome, from)]);
   };
 }
 

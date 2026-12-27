@@ -1673,7 +1673,8 @@ then with "(name typed by the account holder)" after it (`core/author-name.ts`).
     the site it names what is written in it, and may be one that a text made the assistant put together.
   - *A record of every fetch.* Every address the server asks is in the change log before it is asked, failures included: table
     `web-file`, action `web-file-fetched`, the member's account, `rowId` the host and never the path or query, and
-    `fetch: {outcome, via: 'assistant'}` in `GET /api/admin/changes`. `outcome` is `fetched`, or the code of the
+    `fetch: {outcome, via: 'assistant', from?}` in `GET /api/admin/changes`. `from` is there when the address led on to
+    another site and that one answered: its host, and nothing else of the address. `outcome` is `fetched`, or the code of the
     fault (`fetch_status`, `fetch_timeout`, `wrong_file_type`, …), or `asked` when the server was stopped before it
     knew. `GET /api/admin/audit` leaves them out. A page cited as a source is fetched later, for its copy, by a function
     that may not write there: the entry is made when the source is, action `web-copy-wanted`, the account that cited it,

@@ -268,7 +268,7 @@ not kept is deleted. A kept picture shows its credit and that link in the galler
 An address has at most 500 characters, that of a page cited as a source too (the site keeps a copy of every page it
 cites, so it asks for that one as well, a little later; at most 30 a day for one member, 300 for what an administrator
 adds or keeps: past that the source has its link, and an administrator can ask for the copy). The administrators see, in the site's change log, which sites
-were asked, for whom and whether a file came (the name of the site only, never the rest of the address): text that
+were asked, for whom, whether a file came and from which site it came in the end (the name of the site only, never the rest of the address): text that
 an assistant reads could try to make it put something about the family into an address. For the same reason every
 tool that takes an address is marked as reaching the open web, so that your app can ask you first.
 
