@@ -12,6 +12,8 @@ import { createNoticeService } from './core/notices';
 import { createAdminService } from './core/admin';
 import type { ActionService } from './core/actions';
 import { createActionService } from './core/actions';
+import type { ReviewService } from './core/change-sets';
+import { createReviewService } from './core/change-sets';
 import type { ProfileEditService } from './core/profile-changes';
 import { createProfileEditService } from './core/profile-changes';
 import { discardWaitingPicture } from './core/profile-life';
@@ -142,6 +144,8 @@ export interface AppDeps {
   story: StoryService;
   /** "Edit profile": a person's page and the changes to it (core/profile-changes.ts). */
   profileEdits: ProfileEditService;
+  /** What waits for a decision, set by set, and deciding it (core/change-sets.ts). */
+  review: ReviewService;
   /** Picture tags by selection: an administrator's applies at once, a member's waits as a suggestion. */
   tags: TagService;
   /** The structured records beside a person's own (work, milestones, service, names, …): an administrator's list, create, edit and delete. */
@@ -220,7 +224,9 @@ export function createDeps(base: BaseDeps): AppDeps {
   const research = createResearchService({ tree, profiles, now });
 
   // Accounts behind bearer tokens are re-read from the identity provider, briefly cached.
-  const accounts = new Map<string, { at: number; user: Omit<SessionUser, 'personId' | 'linkStatus' | 'researchConsent' | 'researchConsentAt'> | null }>();
+  // `admin`: the account is in the admins group. It is never the user's `isAdmin` here (a token carries no
+  // admin rights): it only lets `assistantAdmin` be true, together with the account's own switch.
+  const accounts = new Map<string, { at: number; admin: boolean; user: Omit<SessionUser, 'personId' | 'linkStatus' | 'assistantAdmin' | 'researchConsent' | 'researchConsentAt'> | null }>();
   const loadUser = async (sub: string): Promise<SessionUser | null> => {
     let hit = accounts.get(sub);
     if (!hit || now() - hit.at >= USER_CACHE_MS) {
@@ -228,6 +234,7 @@ export function createDeps(base: BaseDeps): AppDeps {
       const ok = u !== null && u.enabled && u.status === 'CONFIRMED';
       hit = {
         at: now(),
+        admin: ok && u.isAdmin,
         user: ok ? { sub: u.sub, email: u.email, givenName: u.givenName, familyName: u.familyName, birthSurname: u.birthSurname, isAdmin: false } : null,
       };
       if (accounts.size > 5000) accounts.clear();
@@ -245,6 +252,7 @@ export function createDeps(base: BaseDeps): AppDeps {
       personId: typeof profile.personId === 'string' && profile.personId ? profile.personId : null,
       linkStatus: linkStatusOf(profile),
       isAdmin: false,
+      assistantAdmin: hit.admin && profile.assistantAdmin === true,
       researchConsent: profile.researchConsent === true,
       researchConsentAt: profile.researchConsentAt ?? null,
     };
@@ -278,7 +286,8 @@ export function createDeps(base: BaseDeps): AppDeps {
 
   const mode = base.config.selfContributions ?? 'approve-first';
   const setup = createSetupService({ db, kv, docs, tree, profiles, admin, mode, now, log, forgetUser });
-  const profileEdits = createProfileEditService({ db, tree, suggestions, docs, kv, now, log, notices, blobs: base.blobs, images: base.images });
+  const profileEdits = createProfileEditService({ db, tree, research, suggestions, docs, kv, now, log, notices, blobs: base.blobs, images: base.images });
+  const review = createReviewService({ db, tree, suggestions, profileEdits, log });
   const story = createStoryService({ db, tree, blobs: base.blobs, images: base.images, mode, notify: (n) => setup.notify(n), resolved: (refId) => setup.resolved(refId), now, log });
 
   return {
@@ -305,6 +314,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     notices,
     story,
     profileEdits,
+    review,
     tags,
     facts,
     research,

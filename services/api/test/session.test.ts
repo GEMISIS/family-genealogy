@@ -101,7 +101,7 @@ describe('session → user', () => {
 
   it('maps claims and profile to the user, admin only through the admins group', () => {
     expect(userFromClaims(claims, {})).toEqual({
-      sub: 's1', email: 'rel@family.test', givenName: 'Rel', familyName: 'Ative', birthSurname: 'Born', personId: null, linkStatus: 'none', isAdmin: false, researchConsent: false, researchConsentAt: null,
+      sub: 's1', email: 'rel@family.test', givenName: 'Rel', familyName: 'Ative', birthSurname: 'Born', personId: null, linkStatus: 'none', isAdmin: false, assistantAdmin: false, researchConsent: false, researchConsentAt: null,
     });
     expect(userFromClaims({ ...claims, groups: ['admins'] }, {}).isAdmin).toBe(true);
     expect(userFromClaims({ ...claims, groups: ['Admins', 'admin', 'editors'] }, {}).isAdmin).toBe(false);

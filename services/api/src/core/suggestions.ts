@@ -59,6 +59,7 @@ import { PatchError, applyOps, peopleOfPatch } from './patch';
 import { iso } from './profile';
 import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
+import { needsPerson } from './removals';
 import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
 import type { ProfileChange, ProfileChangeItem } from './profile-changes';
@@ -90,6 +91,8 @@ const PARENT_KEYS = ['parent', 'parents', 'parentId'];
 export const MAX_SOURCES = 20;
 export const WITHDRAWN_NOTE = 'Withdrawn by its sender.';
 export const MAX_PENDING_PER_USER = 50;
+/** Rows one change set may hold: as many as one call may decide. (How many changes may be SENT in one: core/profile-changes.ts.) */
+export const MAX_SET_ROWS = 100;
 const MAX_PROPOSED_BYTES = 8 * 1024;
 const MAX_PROPOSED_DEPTH = 5;
 
@@ -165,6 +168,10 @@ export interface Suggestion extends SuggestionInput {
   hidden?: true;
   /** Admins only, on a waiting picture tag that names someone not in the tree yet: entries it may be (namesakes first). */
   candidates?: LikelyPerson[];
+  /** The change set it was sent in (absent: sent on its own). */
+  setId?: string;
+  /** Where it was decided: on the site, or through an assistant (absent: not decided, or before this was kept). */
+  decidedVia?: 'web' | 'mcp';
   /** Kind `profile`: the change as the people who decide it read it (summary, before and after, sources, who answers, who agreed). */
   profile?: ProfileChangeItem;
 }
@@ -452,14 +459,17 @@ export interface SuggestionService {
    * Validates, checks research scope and stores a pending suggestion.
    * Throws SuggestionError: 400 invalid_suggestion / anchor_required, 404 unknown_person,
    * 403 branch_closed, 429 too_many_pending.
+   *
+   * `batchId`: the change set (made by the same account: core/profile-changes.ts `openSet`, `submitSet`) it
+   * belongs to. Rows of a set do not count against `MAX_PENDING_PER_USER`. 400 unknown_set, 429 set_full.
    */
-  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore }): Promise<Suggestion>;
+  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore; batchId?: string }): Promise<Suggestion>;
   /**
    * The sender takes back a suggestion that is still waiting: it is closed as `rejected` with the note
    * "Withdrawn by its sender", and nothing of it joins the record. To revise one, withdraw it and send it again.
    * Throws SuggestionError: 404 not_found (not theirs, or no such suggestion), 409 already_decided.
    */
-  withdraw(user: SessionUser, id: string): Promise<Omit<Suggestion, 'patch' | 'decidedBy'>>;
+  withdraw(user: SessionUser, id: string, opts?: { via?: 'web' | 'mcp' }): Promise<Omit<Suggestion, 'patch' | 'decidedBy'>>;
   /** Pending picture tags: the caller's own, or everyone's (for an administrator). */
   pendingTags(mediaId: string, authorId: string | null): Promise<{ id: string; by: string; tag: TagRequest; created: string }[]>;
   /** One member's picture tags on one picture that an administrator turned down (not those they withdrew), newest first, with the reason. */
@@ -476,8 +486,12 @@ export interface SuggestionService {
    * in the same transaction. Throws SuggestionError: 400 invalid_decision / invalid_patch /
    * reason_required (a picture tag turned down without a reason) / invalid_person, 404 not_found,
    * 409 already_decided / conflict / namesake_exists.
+   *
+   * `via: 'mcp'`: the administrator's assistant decides. Needs `assistantAdmin` on the account (403 forbidden),
+   * and never keeps a removal or a picture (403 needs_person: a person on the site decides those); it may turn
+   * one down. `quiet`: the sender is told by the caller (one message for a whole set).
    */
-  decide(admin: SessionUser, id: string, body: unknown): Promise<Suggestion>;
+  decide(admin: SessionUser, id: string, body: unknown, opts?: { via?: 'web' | 'mcp'; quiet?: boolean }): Promise<Suggestion>;
   /**
    * Admin only (the caller checks): removes a suggestion for good — its attached files (every stored
    * version) and the suggestion itself — and writes an audit entry that keeps who, when and why but
@@ -569,6 +583,8 @@ interface SuggestionRow extends Row {
   wall_id: string | null;
   report: { actionTitle?: string; answers?: { item: string; answer: string }[]; reportNotes?: string; recheck?: Suggestion['recheck'] } | null;
   attachments_removed: number;
+  batch_id: string | null;
+  decided_via: string | null;
   hidden_at: Date | string | null;
   created_at: Date | string;
 }
@@ -604,6 +620,8 @@ function toSuggestion(r: SuggestionRow, attachments: Attachment[]): Suggestion {
     if (r.report?.recheck !== undefined) s.recheck = r.report.recheck;
   }
   if (r.report?.reportNotes !== undefined) s.reportNotes = r.report.reportNotes;
+  if (r.batch_id) s.setId = r.batch_id;
+  if (r.decided_via === 'web' || r.decided_via === 'mcp') s.decidedVia = r.decided_via;
   if (r.hidden_at !== null) s.hidden = true;
   return s;
 }
@@ -701,8 +719,16 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         // kept as the writer sent it (it has passed the check): the approval reads it again against the record as it is then
         input.proposed = { fact: cleanJson(body.fact, 0) as Record<string, unknown> };
       }
-      const pending = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending'", [user.sub]))[0]?.n ?? 0);
-      if (pending >= MAX_PENDING_PER_USER && !atOnce) {
+      const batchId = opts?.batchId ?? null;
+      if (batchId !== null) {
+        const set = (await db.query<{ author_id: string }>('SELECT author_id FROM fh.change_set WHERE id = $1', [batchId]))[0];
+        if (!set || set.author_id !== user.sub) throw new SuggestionError(400, 'unknown_set', 'There is no such set of changes of yours.');
+        const held = Number((await db.query<{ n: number | string }>('SELECT count(*) AS n FROM fh.suggestion WHERE batch_id = $1', [batchId]))[0]?.n ?? 0);
+        if (held >= MAX_SET_ROWS) throw new SuggestionError(429, 'set_full', `One set holds at most ${MAX_SET_ROWS} changes. Send the rest as another.`);
+      }
+      // (a set has limits of its own: how many an account may have waiting, and send in a day)
+      const pending = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending' AND batch_id IS NULL", [user.sub]))[0]?.n ?? 0);
+      if (pending >= MAX_PENDING_PER_USER && !atOnce && batchId === null) {
         throw new SuggestionError(429, 'too_many_pending', 'You have many suggestions waiting for review. Please wait for some to be decided.');
       }
       // last, so a refusal above leaves the uploads free to be attached to a corrected suggestion
@@ -722,6 +748,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         via: opts?.via ?? 'web',
         by: { sub: user.sub, name: `${user.givenName} ${user.familyName}`.trim(), email: user.email },
       };
+      if (batchId !== null) suggestion.setId = batchId;
       if (attachments.length) suggestion.attachments = attachments;
       const report: NonNullable<SuggestionRow['report']> = {};
       if (opts?.action) {
@@ -742,12 +769,15 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (atOnce) {
         suggestion.decidedAt = created;
         suggestion.decidedBy = user.sub;
+        suggestion.decidedVia = suggestion.via;
       }
       await db.tx(async (q) => {
+        // its place in the set: the order the set is decided in
+        const seq = batchId === null ? null : Number((await q.query<{ n: number | string }>('SELECT coalesce(max(batch_seq), -1) + 1 AS n FROM fh.suggestion WHERE batch_id = $1', [batchId]))[0]?.n ?? 0);
         await q.execute(
-          `INSERT INTO fh.suggestion (id, status, kind, person_id, person_name, summary, details, proposed, sources, via, author_id, author_name, author_email, action_id, wall_id, report, created_at, updated_at, decided_at, decided_by, decided_role, approvals, other_person_id)
-           VALUES ($1, $17, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $18, $19, $20, $21, $22)`,
-          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created, suggestion.status, atOnce ? created : null, atOnce ? user.sub : null, atOnce ? (opts?.profile?.decidedRole ?? 'self') : null, opts?.profile?.approvals?.length ? opts.profile.approvals : null, opts?.profile?.otherPersonId ?? null],
+          `INSERT INTO fh.suggestion (id, status, kind, person_id, person_name, summary, details, proposed, sources, via, author_id, author_name, author_email, action_id, wall_id, report, created_at, updated_at, decided_at, decided_by, decided_role, approvals, other_person_id, batch_id, batch_seq, decided_via)
+           VALUES ($1, $17, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $18, $19, $20, $21, $22, $23, $24, $25)`,
+          [suggestion.id, suggestion.kind, suggestion.personId, personName, suggestion.summary, suggestion.details, suggestion.proposed ?? null, suggestion.sources, suggestion.via, user.sub, suggestion.by.name, user.email, suggestion.actionId ?? null, suggestion.wallId ?? null, Object.keys(report).length ? report : null, created, suggestion.status, atOnce ? created : null, atOnce ? user.sub : null, atOnce ? (opts?.profile?.decidedRole ?? 'self') : null, opts?.profile?.approvals?.length ? opts.profile.approvals : null, opts?.profile?.otherPersonId ?? null, batchId, seq, atOnce ? suggestion.via : null],
         );
         if (attachments.length && uploads) await uploads.attach(q, user, attachments, suggestion.id);
         // a change applied at once: the record changes in this same transaction, and the suggestion keeps what it did
@@ -781,11 +811,11 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       return list;
     },
 
-    async withdraw(user, id) {
+    async withdraw(user, id, opts) {
       const item = isId(id) ? await one(db, id) : null;
       if (!item || item.author_id !== user.sub || item.hidden_at !== null) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
       const at = new Date(now()).toISOString();
-      const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, note = $4, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, WITHDRAWN_NOTE]);
+      const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = 'sender', decided_via = $5, note = $4, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, WITHDRAWN_NOTE, opts?.via ?? 'web']);
       if (!done) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
       await discarded(item);
       const withdrawn = (await this.get(id)) as Suggestion;
@@ -829,12 +859,22 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       return row ? (await withProfile([row], await withAttachments([row])))[0] : null;
     },
 
-    async decide(admin, id, body) {
+    async decide(admin, id, body, opts) {
+      const via = opts?.via ?? 'web';
+      if (via === 'mcp' && admin.assistantAdmin !== true) throw new SuggestionError(403, 'forbidden', 'Only an administrator who has allowed it on their account page may decide through an assistant.');
       const input = validateDecisionInput(body);
       if (!isId(id)) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
       const item = await one(db, id);
       if (!item) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
       if (item.status !== 'pending') throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
+      if (via === 'mcp' && input.decision === 'approve') {
+        // a removal, a picture (or anything with a scan or photograph attached) is for a person to look at
+        const empties = (v: unknown) => v === null || v === '' || (Array.isArray(v) && !v.length);
+        const patched = (Array.isArray(input.patch) ? input.patch : [input.patch]).some((p) => isPlainObject(p) && isPlainObject(p.fields) && Object.values(p.fields).some(empties));
+        if (patched || needsPerson(item) || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
+          throw new SuggestionError(403, 'needs_person', 'Taking something out of the record, and every picture, is kept by a person on the site, not through an assistant. An assistant may turn it down.');
+        }
+      }
 
       let ops: PatchOp[] | null = null;
       if (input.patch !== undefined) {
@@ -960,7 +1000,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       try {
         await db.tx(async (q) => {
           // One admin wins: only a suggestion that is still pending can be decided.
-          const locked = await q.execute("UPDATE fh.suggestion SET status = $2, decided_at = $3, decided_by = $4, note = $5, patch = $6, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, status, decidedAt, admin.sub, input.note ?? null, patch ?? null]);
+          const locked = await q.execute("UPDATE fh.suggestion SET status = $2, decided_at = $3, decided_by = $4, note = $5, patch = $6, decided_via = $7, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, status, decidedAt, admin.sub, input.note ?? null, patch ?? null, via]);
           if (!locked) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
           if (item.kind === 'profile') await q.execute("UPDATE fh.suggestion SET decided_role = 'admin' WHERE id = $1", [id]);
           // who turned it down, and why if they said, go to the audit trail with the decision
@@ -976,9 +1016,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               at: decidedAt,
               suggestionId: id,
               sourceOptional: false,
+              inSet: item.batch_id !== null,
               acceptCurrent: input.acceptCurrent === true,
             });
-            plan.reasonForAll(`Proposed by account ${item.author_id}; approved by an administrator (account ${admin.sub}).`);
+            plan.reasonForAll(`Proposed by account ${item.author_id}; approved by an administrator (account ${admin.sub})${via === 'mcp' ? ' through an assistant' : ''}.`);
             await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });
             await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), applied: { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop, shown: applied.shown } }]);
           }
@@ -1084,7 +1125,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       }
       if (status === 'rejected') await discarded(item);
       // the sender of a change to a page is told how it was decided (a change they applied themselves is not "decided")
-      if (item.kind === 'profile' && deps.profileDecided && item.author_id !== admin.sub) {
+      if (item.kind === 'profile' && deps.profileDecided && item.author_id !== admin.sub && !opts?.quiet) {
         try {
           await deps.profileDecided(item.author_id, { approved: status === 'approved', line: item.summary, ...(input.note ? { reason: input.note } : {}) });
         } catch (e) {
@@ -1099,7 +1140,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           deps.log?.('tag_declined_notice_failed', { id, reason: e instanceof Error ? e.name : 'unknown' });
         }
       }
-      deps.log?.('suggestion_decided', { id, status, patch: !!patch, story: !!draft, tag: !!tag, journey: !!journey, ...(filed ? { filed, source: scanSource } : {}) });
+      deps.log?.('suggestion_decided', { id, status, via, patch: !!patch, story: !!draft, tag: !!tag, journey: !!journey, ...(filed ? { filed, source: scanSource } : {}) });
       return decided ?? toSuggestion({ ...item, status }, []);
     },
 

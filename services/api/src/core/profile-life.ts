@@ -349,6 +349,19 @@ async function battleOn(q: Queryable, personId: string, serviceId: string, battl
   };
 }
 
+/** The entry as `was` compares it, for a change sent without one. Null: no such entry on this page. */
+export async function lifeValueNow(q: Queryable, snap: Snapshot, personId: string, raw: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  const id = typeof raw.id === 'string' ? raw.id : '';
+  if (raw.op === 'picture-edit') {
+    const p = await pictureOn(q, personId, typeof raw.mediaId === 'string' ? raw.mediaId : '');
+    return p ? pictureValue(p.media) : null;
+  }
+  if (raw.op === 'battle-edit') return (await battleOn(q, personId, id, typeof raw.battleId === 'string' ? raw.battleId : ''))?.value ?? null;
+  if (raw.op === 'service-edit') return (await serviceOn(q, personId, id))?.value ?? null;
+  const j = await journeyOn(q, personId, id);
+  return j ? journeyValue(j.record, (p) => snap.index.pos.has(p)) : null;
+}
+
 /** Says what the change is about and who else it is about. 404 when the entry is not on this page. */
 export async function prepareLifeOp(q: Queryable, personId: string, op: LifeOp, viewer: { sub: string; isAdmin: boolean }): Promise<LifeOp> {
   const { label: _label, others: _others, ...bare } = op;

@@ -273,11 +273,11 @@ Auth
   before they had to sign in (the `fh_next` cookie, read once and cleared). The app calls it after a
   successful sign-in (and when it lands on `/login` with a session that is still good) and navigates there
   only if it is a same-origin path that is exactly `/oauth/authorize` (plus query) or `/oauth/connections`.
-- `GET /api/me` → `{user:{sub,email,givenName,familyName,birthSurname,personId,linkStatus,settled,setup,unlinked?,isAdmin,researchConsent,researchConsentAt}}`
+- `GET /api/me` → `{user:{sub,email,givenName,familyName,birthSurname,personId,linkStatus,settled,setup,unlinked?,isAdmin,assistantAdmin,researchConsent,researchConsentAt}}`
   (`linkStatus`: `"none"` for an account no administrator has linked to a person, `"pending"` when the member
   found themselves and no administrator has confirmed it, `"confirmed"` otherwise; `settled`: the member has
   answered "Is this you?" with yes, and until then only `GET /api/me` and `/api/setup/*` answer)
-- `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean}` → `{user}` (`researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
+- `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean,assistantAdmin?:boolean}` → `{user}` (`assistantAdmin`: "Change sets, and what an assistant may do"; `researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
 - `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
 - `GET /api/me/tokens` → `[{id,label,created,lastUsed}]`; `POST /api/me/tokens` `{label}` → `{id,label,token}` (shown once); `DELETE /api/me/tokens/{id}`
 - `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt}]`: the assistants (OAuth apps) the
@@ -963,7 +963,8 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   earlier answer `401 expired`, so a changed admin flag reaches a signed-in user at their next refresh,
   within about 30 s). Disabling also signs the user out of Cognito and deletes all their bearer tokens.
   Admins cannot change their own admin flag or disable themselves (`400 cannot_change_self`).
-- Bearer tokens never carry admin rights (`isAdmin` is false for a bearer caller, whoever owns the token),
+- Bearer tokens never carry admin rights (`isAdmin` is false for a bearer caller, whoever owns the token;
+  `assistantAdmin` says the account lets its assistants ask for them, see "Change sets, and what an assistant may do"),
   and the account behind a token is re-read on use. Personal tokens: `fhp_…`, at most 10 per user, expire
   after one year; `GET /api/me/tokens` also returns `expires`. OAuth: `fha_…` (1 h) / `fhr_…` (60 d,
   rotating; replaying a used refresh token revokes the whole authorization; marker `TOKENUSED#<sha256>`/`META`).
@@ -2538,7 +2539,7 @@ confirmed account may approve changes to their child's page when the child has n
 
 The owner's decisions: facts and text about yourself apply at once whatever `selfContributions` says
 (that switch governs only newly uploaded pictures); nothing sent through an assistant applies at once
-(there is no MCP tool in this phase). A change about yourself needs no research consent; an
+(but see "Change sets, and what an assistant may do"). A change about yourself needs no research consent; an
 administrator is not held to consent.
 
 ### `GET /api/people/{id}/profile` → `ProfileEdit`
@@ -3183,6 +3184,71 @@ declined changes or reasons (`note` left out); a death report is shown to admini
 gains `attribution?: {proposedBy: Who, decidedBy: Who | null, decidedRole, when, changeId}` for the latest
 change made on the site that applied to it (a direct change: the same person proposed and decided it).
 Facts as the research wrote them, never changed on the site, have none.
+
+### Change sets, and what an assistant may do
+
+Several changes to one page are sent, checked and reviewed together. Server: `core/profile-changes.ts`
+(`submitSet`, `openSet`), `core/change-sets.ts` (the review), `core/removals.ts` (`isRemoval`, `needsPerson`).
+Migration `012_change_sets.sql`.
+
+**The switch.** An administrator may let their own assistants act with their rights: `PATCH /api/me
+{assistantAdmin: true}` (`403 forbidden` for anyone else; off by default; logged, in the audit trail as
+`assistant-admin-changed`, and emailed to the account when turned on). `assistantAdmin` on the user is true
+only while the account is in the `admins` group and the switch is on; losing the role clears it. A bearer
+caller's `isAdmin` stays false: the switch does nothing by itself, and code that acts as the administrator
+says so on each call (`{via: 'mcp', asAdmin: true}`).
+
+**What an assistant's change does** (`via: 'mcp'`), on every path (one's own page, someone else's, a family
+link, a shared journey, someone new, a picture):
+
+| | additions and changes | removals and pictures |
+|---|---|---|
+| without `asAdmin` | wait, for whoever the rules of the site name (the person, a parent, an administrator) | the same |
+| with `asAdmin` | apply at once, with the account as proposer and decider, `via` and `decidedVia` `mcp` | wait for an administrator on the site |
+
+A removal is `name-`, `life-`, `paragraph-`, `connection-`, `journey-`, `picture-`, `service-` or
+`battle-remove`, `journey-leave`, `picture-untag`, a `fields` change that empties a value (sex to `U`
+included; `living: false` is a report, not a removal), and a `journey-edit` that leaves a traveller out.
+A source is always needed (as for a member on someone else's page; About and the choice of portrait excepted),
+a removal always needs its reason, and a page outside research scope is refused (`403 branch_closed`, no
+exception for administrators; one's own page is one's own).
+
+**A set** is 1 to 40 changes to one page with a `summary` (3 to 300 characters) and `sources` used for any
+change that brings none. `was` may be left out. A `fields` change of several facts is stored in pieces: the
+name and its parts (with the birth surname) together, every other field and each date and place on its own,
+unchanged ones left out. All of it is checked against the page as it stands first; if anything cannot be
+taken nothing is written: `400 invalid_set` with `errors: [{index, code, message, …}]` (`nothing_changes`,
+`duplicate_in_set` for the same part of the page twice, `already_pending` for a part this account has a change
+waiting on already, and the codes of a single change). A change applied at once that no longer goes with those
+applied before it waits for an administrator instead. Rows of a set do not count against the limits of single
+changes; an account may have 10 sets with anything waiting and send 30 a day (`429 too_many_sets`). Each
+person asked to agree gets one email for the set.
+
+**Reviewing.**
+- `GET /api/admin/review/sets?state=waiting|done` (administrators) → `{sets: [{id, ref, summary, via, author:
+  {name, person}, target: {kind, id, name, url}, created, counts: {waiting, applied, declined, withdrawn}}]}`,
+  newest first (`done`: the last 100). `waiting` also has what waits outside any set, of every kind of
+  suggestion, with `id: null`: one entry per page it touches (a link is on both people's; a shared journey on
+  each traveller's), one per new person, one per anything without a page. `url` is a path on the site, or null.
+- `GET /api/review/sets/{ref}` → `{set, items}`: for an administrator the whole set (`ref` is the id, or for
+  an entry with `id: null` its `ref`, percent-encoded); for a member the pieces that wait for their own answer
+  and nothing of the rest, else `404`. `items` in the order of the page: a `ProfileChangeItem` with `kind:
+  'profile'`, or for another kind `{id, kind, summary, details, before: null, after: <proposed>, sources,
+  created, by, state, removal, setId, via, decidedVia?, note?}`. The summary of a set that reports a death is
+  not shown to the person.
+- `POST /api/admin/review/decisions` `{decisions?: [{id, decision: 'keep' | 'decline', note?, acceptCurrent?}],
+  rest?: {setId, decision, note?}}` → `{results: DecisionOutcome[], set: {id, counts} | null}`: the pieces named,
+  of any kind, then whatever of the set still waits; at most 100. Decided in the order they were sent, each on
+  its own, answered in the order asked. `set` is null when the decisions were about no set or several.
+- `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member.
+- The sender gets one email per set and call (how many were kept and not, and the reasons); a change outside a
+  set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
+- Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, a picture, or anything with a file
+  attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
+
+`ProfileChangeItem` and `ChangeView` gain `setId: string | null`, `via: 'web' | 'mcp'`, `decidedVia?`, `removal:
+boolean`; a `Suggestion` gains `setId?` and `decidedVia?`. `GET /api/admin/profile-changes/pages` counts a
+change on every page it touches.
 
 ### Every entry of a life, changeable from the page
 

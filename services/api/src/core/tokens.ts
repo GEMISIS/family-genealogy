@@ -5,7 +5,8 @@
  *
  * A token identifies an account and nothing more: `verifyBearer` re-reads the account every time
  * (through `loadUser`), so a disabled or deleted account's tokens stop working, and the user it
- * returns never has admin rights.
+ * returns never has admin rights (`isAdmin` is false; `assistantAdmin` only says that the account is an
+ * administrator's and lets its assistants ask for them, call by call).
  *
  * The OAuth module builds on `issueOAuthTokens`, `refreshOAuthTokens` and `revokeOAuthToken`.
  */

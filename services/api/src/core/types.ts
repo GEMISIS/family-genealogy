@@ -504,6 +504,12 @@ export interface SessionUser {
   setup?: string;
   /** Always false for bearer-token callers: tokens never carry admin rights. */
   isAdmin: boolean;
+  /**
+   * The account is an administrator's (at the identity provider) and its switch "my assistants may act with
+   * my administrator rights" is on. For a bearer caller this is the only sign of it, and it grants nothing by
+   * itself: code that acts as the administrator for an assistant says so on each call (`asAdmin`).
+   */
+  assistantAdmin: boolean;
   /** "You may research my branch of the family". False until the person switches it on. */
   researchConsent: boolean;
   /** ISO time the consent switch was last changed; null if it never was. */

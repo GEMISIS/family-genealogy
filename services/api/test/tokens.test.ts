@@ -10,7 +10,7 @@ function setup() {
   const kv = new MemoryKV(now);
   const users = new Map<string, SessionUser>();
   const add = (sub: string, isAdmin = false) =>
-    users.set(sub, { sub, email: `${sub}@family.test`, givenName: 'G', familyName: 'F', birthSurname: '', personId: null, linkStatus: 'none', isAdmin, researchConsent: false, researchConsentAt: null });
+    users.set(sub, { sub, email: `${sub}@family.test`, givenName: 'G', familyName: 'F', birthSurname: '', personId: null, linkStatus: 'none', isAdmin, assistantAdmin: false, researchConsent: false, researchConsentAt: null });
   add('user-1');
   add('user-2');
   add('admin-1', true);

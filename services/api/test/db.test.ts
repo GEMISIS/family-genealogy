@@ -110,7 +110,7 @@ describe('migrations', () => {
     }
   });
 
-  it('008 (profile edits), 009 (name parts), 010 (the life story) and 011 (where a marriage ended) apply on top of a database at 007 that holds people, links, partnerships, suggestions and citations, and leaves every row as it was', async () => {
+  it('008 (profile edits), 009 (name parts), 010 (the life story), 011 (where a marriage ended) and 012 (change sets) apply on top of a database at 007 that holds people, links, partnerships, suggestions and citations, and leaves every row as it was', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fh-mig-'));
     try {
       for (const f of readdirSync(SCHEMA_DIR)) if (/^00[1-7]_.*\.sql$/.test(f)) copyFileSync(join(SCHEMA_DIR, f), join(dir, f));
@@ -126,16 +126,16 @@ describe('migrations', () => {
       const tables = ['person', 'parent_link', 'partnership', 'source', 'citation', 'suggestion'];
       const before = Object.fromEntries(await Promise.all(tables.map(async (t) => [t, await db.query(`SELECT * FROM fh.${t} ORDER BY 1, 2`)])));
       // (later migrations follow them)
-      expect((await migrate(db)).applied.map((m) => m.slice(0, 3))).toEqual(expect.arrayContaining(['008', '009', '010', '011']));
+      expect((await migrate(db)).applied.map((m) => m.slice(0, 3))).toEqual(expect.arrayContaining(['008', '009', '010', '011', '012']));
       // every row is as it was, with the new columns empty
-      const added: Record<string, string[]> = { person: ['about', 'about_by', 'site_fields', 'nickname', 'narrative', 'narrative_research'], parent_link: ['origin'], partnership: ['origin', 'end_place'], source: ['media_id'], citation: ['field'], suggestion: ['other_person_id', 'approvals', 'decided_role'] };
+      const added: Record<string, string[]> = { person: ['about', 'about_by', 'site_fields', 'nickname', 'narrative', 'narrative_research'], parent_link: ['origin'], partnership: ['origin', 'end_place'], source: ['media_id'], citation: ['field'], suggestion: ['other_person_id', 'approvals', 'decided_role', 'batch_id', 'batch_seq', 'decided_via'] };
       for (const t of tables) {
         const after = await db.query<Row>(`SELECT * FROM fh.${t} ORDER BY 1, 2`);
         expect(after.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !added[t].includes(k)))), t).toEqual(before[t]);
         for (const r of after) for (const c of added[t]) expect(r[c], `${t}.${c}`).toBeNull();
       }
       const indexes = (await db.query<{ indexname: string }>("SELECT indexname FROM pg_indexes WHERE schemaname = 'fh' AND tablename = 'suggestion'")).map((r) => r.indexname);
-      expect(indexes).toEqual(expect.arrayContaining(['suggestion_person_idx', 'suggestion_other_person_idx']));
+      expect(indexes).toEqual(expect.arrayContaining(['suggestion_person_idx', 'suggestion_other_person_idx', 'suggestion_batch_idx']));
       expect((await migrate(db)).applied).toEqual([]);
       await db.close();
     } finally {

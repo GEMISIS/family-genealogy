@@ -3,9 +3,7 @@
  * Signed in with identity settled (the router sees to that). Phase 1: only the caller's own page can
  * be changed, and an administrator's change applies to anyone (docs/spec.md, "Edit profile").
  */
-import type { DecisionOutcome } from '../core/profile-changes';
-import { MAX_BULK, ProfileError, outcomeOfError } from '../core/profile-changes';
-import { isPlainObject } from '../core/validate';
+import { ProfileError } from '../core/profile-changes';
 import { SuggestionError } from '../core/suggestions';
 import type { HttpRes } from '../http';
 import { MAX_LONG_BODY_BYTES, error, json, readJsonBody } from '../http';
@@ -40,36 +38,28 @@ export const profileRoutes: Route[] = [
   ),
   // The pages with changes waiting, for the administrators' review page by page.
   adminOnly('GET', '/api/admin/profile-changes/pages', ({ deps }) => profiling(async () => json(200, { pages: await deps.profileEdits.pagesWaiting() }))),
-  // Several decisions at once ("Keep all"): each is decided on its own, all-or-nothing, and reported.
+  // Several decisions at once ("Keep all") about changes to pages: each is decided on its own, all-or-nothing, and reported.
   adminOnly('POST', '/api/admin/profile-changes/decisions', ({ req, user, deps }) =>
+    profiling(async () => json(200, { results: (await deps.review.decide(user, readJsonBody(req), { profileOnly: true })).results })),
+  ),
+
+  // Everything waiting (or the sets that are done), set by set, and what waits on its own by page: `?state=waiting|done`.
+  adminOnly('GET', '/api/admin/review/sets', ({ req, deps }) =>
     profiling(async () => {
-      const body = readJsonBody(req);
-      const list = isPlainObject(body) && Array.isArray(body.decisions) ? body.decisions : null;
-      if (!list || !list.length || list.length > MAX_BULK) return error(400, 'invalid_decision', `Send {decisions: [{id, decision: "keep" | "decline", note?, acceptCurrent?}]}, 1 to ${MAX_BULK} of them.`);
-      const results: DecisionOutcome[] = [];
-      for (const d of list) {
-        const id = isPlainObject(d) && typeof d.id === 'string' ? d.id : '';
-        try {
-          const item = await deps.suggestions.get(id);
-          if (!item || item.kind !== 'profile') {
-            results.push({ id, outcome: 'refused', code: 'not_found', message: 'No such change to a page.' });
-            continue;
-          }
-          const decision = isPlainObject(d) && (d.decision === 'keep' || d.decision === 'approve') ? 'approve' : isPlainObject(d) && (d.decision === 'decline' || d.decision === 'reject') ? 'reject' : null;
-          if (!decision) {
-            results.push({ id, outcome: 'refused', code: 'invalid_decision', message: 'decision must be "keep" or "decline".' });
-            continue;
-          }
-          const done = await deps.suggestions.decide(user, id, { decision, ...(isPlainObject(d) && typeof d.note === 'string' && d.note ? { note: d.note } : {}), ...(isPlainObject(d) && d.acceptCurrent === true ? { acceptCurrent: true } : {}) });
-          results.push({ id, outcome: done.status === 'approved' ? 'applied' : 'declined' });
-        } catch (e) {
-          results.push(outcomeOfError(id, e));
-        }
-      }
-      return json(200, { results });
+      const state = req.query.state || 'waiting';
+      return state === 'waiting' || state === 'done' ? json(200, { sets: await deps.review.list(state) }) : error(400, 'bad_request', 'state must be waiting or done.');
     }),
   ),
-  // The same for the changes waiting for the member's own answer.
+  // One set as a diff: all of it for an administrator, else the pieces that wait for the member's own answer.
+  signedIn('GET', '/api/review/sets/:id', ({ params, user, deps }) =>
+    profiling(async () => {
+      const out = await deps.review.one(user, params.id);
+      return out ? json(200, out) : error(404, 'not_found', 'There is no such set of changes.');
+    }),
+  ),
+  // Decisions about pieces of any kind, and `rest`: whatever of a set is left.
+  adminOnly('POST', '/api/admin/review/decisions', ({ req, user, deps }) => profiling(async () => json(200, await deps.review.decide(user, readJsonBody(req))))),
+  // The same for the changes waiting for the member's own answer (`rest`: what else of a set waits for them).
   signedIn('POST', '/api/me/approvals/decisions', ({ req, user, deps }) => profiling(async () => json(200, { results: await deps.profileEdits.answerMany(user, readJsonBody(req)) }))),
 
   // The changes to the member's page (and their account-less children's) waiting for their answer.
