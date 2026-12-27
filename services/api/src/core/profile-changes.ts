@@ -2410,7 +2410,9 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const proposed = isPlainObject(r.proposed) ? r.proposed : {};
     const change = (isPlainObject(proposed.change) ? proposed.change : { op: { op: 'fields', fields: {}, was: {} }, sources: [] }) as unknown as ProfileChange;
     const state = stateOf({ ...r, kind: 'profile' });
-    const view: ChangeView = { id: String(r.id), summary: String(r.summary), op: change.op, sources: change.sources ?? [], created: iso(r.created_at as Date) ?? '', by: { name: String(r.author_name ?? ''), mine: r.author_id === user.sub }, state, waitingOn: [], canWithdraw: state === 'waiting' && r.author_id === user.sub, ...sentOf(r, change.op), ...(change.pictures?.length ? { pictures: change.pictures } : {}) };
+    // (who else is on a journey or in a picture: not someone hidden)
+    const op = isLifeOp(change.op) && change.op.others && snap && !user.isAdmin ? { ...change.op, others: change.op.others.filter((id) => snap.index.pos.has(id)) } : change.op;
+    const view: ChangeView = { id: String(r.id), summary: String(r.summary), op, sources: change.sources ?? [], created: iso(r.created_at as Date) ?? '', by: { name: String(r.author_name ?? ''), mine: r.author_id === user.sub }, state, waitingOn: [], canWithdraw: state === 'waiting' && r.author_id === user.sub, ...sentOf(r, change.op), ...(change.pictures?.length ? { pictures: change.pictures } : {}) };
     const approvers = approversOf(r.approvals);
     if (state === 'waiting') {
       view.needs = needsNow(approvers, String(r.person_id ?? ''));

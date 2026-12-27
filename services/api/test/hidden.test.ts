@@ -525,6 +525,14 @@ describe('the changes kept with a page', () => {
 });
 
 describe('what follows from a hidden field', () => {
+  it('a hidden traveller is not named to someone who changes the journey', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/admin/hide', { kind: 'person', id: 'otto', reason: 'x' }));
+    const sent = await change(w.lee, 'gus', { op: 'journey-remove', id: 'zan-voyage', reason: 'Another man.' });
+    expect(sent.status).toBe(202);
+    expect(JSON.stringify([sent.body, (await w.lee.get('/api/people/gus/profile')).body, (await w.lee.get('/api/suggestions')).body])).not.toContain('"otto"');
+  });
+
   it('a member\'s own entries go with their timeline and their homes, from My story too, and come back with them', async () => {
     const w = await world();
     for (const [kind, extra] of [['other', { text: 'Zantold' }], ['residence', { place: 'Zanflat', fromYear: 1999 }]] as const) ok(await w.bea.post('/api/me/story/events', { kind, ...extra }));
