@@ -3062,6 +3062,14 @@ journeys, service records, places to visit, ends of line and tasks, records that
 people, the people a household enslaved, and the sources list have their own editors and proposals; the
 pictures are tagged in the photo viewer.
 
+**The order of the page.** A wide window has the main column with the family and the line of descent beside it.
+In one column (900 px and under) the page runs: heading, line of descent (folded: "Family tree: from … down to
+…"), family, About, life story and its sources, life over time, pictures, stories, the record, other names, service,
+places to visit, what would help, research note, and the sources (folded) last. The document is in the order of
+the screen in both (`web/src/person-parts.ts`); when the window changes from one to the other, the parts are moved
+as they stand (`web/src/person-layout.ts`). In one column a source number opens the list at its entry, and Back,
+or the entry's own link, returns to the number.
+
 **Death reports (owner's rule 7).** For anyone but an administrator, setting a died part on someone marked
 living, or `living: false`, is a report: it is split from the rest of the change, waits for administrators
 only (`approvals` empty, `needs: 'admin'`), is never in the person's inbox, `pending` or email (nor a
