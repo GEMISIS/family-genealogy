@@ -18,8 +18,7 @@ import { readCopies } from './copies';
 import { applyOverlays } from './overlays';
 import type { ResearchScope, TreeIndex } from './tree';
 import { buildIndex, queryWords, searchText, textMatches } from './tree';
-import type { StoryBlock } from './blocks';
-import { convertLegacyBody, storyRefs } from './blocks';
+import { storyMdRefs } from './story-md';
 import type { Wall, WallsData } from './types';
 import { WALL_VERDICTS } from './types';
 import type { Action, ActionsData, CopyKind, LightPerson, Media, Meta, Overlay, Person, RawData, ServiceData, ServiceEntry, Source, Story, VisitData, VisitEntry, VisitPerson } from './types';
@@ -550,14 +549,16 @@ export function briefById(snap: Snapshot, id: string): PersonBrief | null {
   return i === undefined ? null : personBrief(snap.index.light[i]);
 }
 
-/** `GET /api/stories/{slug}`: a chapter with its blocks and everything the blocks point at. */
+/** `GET /api/stories/{slug}`: a chapter with its text and everything the text points at. */
 export interface StoryView extends Omit<Story, 'body'> {
-  /** 2: `body` is a list of typed blocks (core/blocks.ts). */
-  format: 2;
-  body: StoryBlock[];
+  /** 3: the text is one markdown document (core/story-md.ts). */
+  format: 3;
+  markdown: string;
+  /** What a new version of the chapter is written against (db/story-writer.ts `storyVersion`). */
+  version: string;
   /** People a card or a link in the text names who are not in `people`. */
   mentioned: string[];
-  /** What the blocks point at, by id: only what is in the record (a block whose target is gone is still in `body`). */
+  /** What the text points at, by id: only what is in the record (a mark whose target is gone is still in `markdown`). */
   refs: { people: Record<string, PersonBrief>; media: Record<string, Media>; visits: Record<string, VisitEntry>; journeys: Record<string, JourneyBrief>; sources: Record<string, Source> };
   /** Minutes to read it, at about 220 words a minute (at least 1). */
   minutes: number;
@@ -566,9 +567,8 @@ export interface StoryView extends Omit<Story, 'body'> {
 /** Minutes to read that many words, at about 220 a minute (never less than one). */
 const readingMinutes = (words: number): number => Math.max(1, Math.round(words / 220));
 
-export function storyView(snap: Snapshot, story: Story): StoryView {
-  const body = convertLegacyBody(story.body);
-  const found = storyRefs(body);
+export function storyView(snap: Snapshot, story: Omit<Story, 'body'> & { markdown: string; version: string }): StoryView {
+  const found = storyMdRefs(story.markdown);
   const listed = asArray<string>(story.people);
   const people: Record<string, PersonBrief> = {};
   for (const id of [...listed, ...found.people]) {
@@ -595,7 +595,8 @@ export function storyView(snap: Snapshot, story: Story): StoryView {
     const src = snap.sourceByN.get(n);
     if (src) sources[String(n)] = src;
   }
-  return { ...story, format: 2, body, mentioned: found.people.filter((id) => people[id] !== undefined && !listed.includes(id)), refs: { people, media, visits, journeys, sources }, minutes: readingMinutes(found.words) };
+  const { slug, order, title, kicker, dek, branch, side, hero, markdown, version } = story;
+  return { slug, order, title, kicker, dek, branch, side, hero, people: listed, format: 3, markdown, version, mentioned: found.people.filter((id) => people[id] !== undefined && !listed.includes(id)), refs: { people, media, visits, journeys, sources }, minutes: readingMinutes(found.words) };
 }
 
 /** A light person by id (for callers that only have ids). */

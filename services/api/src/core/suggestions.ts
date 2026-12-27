@@ -10,7 +10,7 @@
  *  - attachments are upload ids of the caller's own, checked by core/uploads.ts before anything is stored.
  *
  * Two kinds carry something an approval publishes as it stands:
- *  - a chapter draft (`kind: "story"` with `story`, core/blocks.ts): approving it publishes the
+ *  - a chapter draft (`kind: "story"` with `story`, core/story-md.ts): approving it publishes the
  *    chapter, the administrator's edited version when the decision carries one;
  *  - a journey (`kind: "journey"` with `journey`, core/journeys.ts): approving it writes the journey
  *    with its travellers, stops and links. Every traveller must be in research scope when it is
@@ -42,7 +42,7 @@ import { sourceIdOf, sourceRow } from '../db/records';
 import type { FactType, ReadFact } from '../db/facts';
 import { FACTS, FactError, PROPOSABLE_FACTS, attachSources, loadFact, newFactId, organizationIndex, planFact, readFact } from '../db/facts';
 import { planJourney } from '../db/journey-writer';
-import { planPublishStory } from '../db/story-writer';
+import { freeSlug, loadChapter, planPublishStory } from '../db/story-writer';
 import type { NewPersonProposal, TagRequest } from '../db/tag-writer';
 import { TagError } from '../db/tag-writer';
 import { Plan, selectIn } from '../db/sync';
@@ -51,7 +51,8 @@ import type { Db, Queryable, Row } from '../db/types';
 import { sqlState } from '../db/types';
 import { auditReason, writeAudit } from './audit';
 import type { StoryContext, StoryDraft } from './blocks';
-import { StoryDraftError, slugOf, validateStoryDraft } from './blocks';
+import { StoryDraftError, slugOf } from './blocks';
+import { onlyRewords, storyDiff, storyUnchanged, validateStoryDraft } from './story-md';
 import type { PlaceHint, ValidatedJourney } from './journeys';
 import { JourneyError, journeyContext, validateJourney } from './journeys';
 import { patchContext, validatePatch } from './overlays';
@@ -71,13 +72,13 @@ import { asHttpUrl, asText, isId, isPlainObject } from './validate';
 /** Moved to core/overlays.ts (core/tag-people.ts uses it too); kept here for the modules that import it from here. */
 export { patchContext };
 
-export const SUGGESTION_KINDS = ['correction', 'addition', 'new-person', 'photo', 'story', 'journey', 'fact', 'other'] as const;
+export const SUGGESTION_KINDS = ['correction', 'addition', 'new-person', 'photo', 'story', 'journey', 'fact', 'story-pitch', 'other'] as const;
 /** `tag` is made by the picture tag routes only, `profile` by the profile routes only; neither can be sent as a suggestion. */
 export type SuggestionKind = (typeof SUGGESTION_KINDS)[number] | 'tag' | 'profile';
 export const SUGGESTION_STATUSES = ['pending', 'approved', 'rejected'] as const;
 export type SuggestionStatus = (typeof SUGGESTION_STATUSES)[number];
 /** Kinds that may be sent without an anchor person. */
-const UNANCHORED_KINDS: readonly SuggestionKind[] = ['story', 'journey', 'fact', 'other'];
+const UNANCHORED_KINDS: readonly SuggestionKind[] = ['story', 'journey', 'fact', 'story-pitch', 'other'];
 /** How long the reason for turning down a picture tag may be. */
 export const TAG_REASON_MIN = 3;
 export const TAG_REASON_MAX = 300;
@@ -281,6 +282,12 @@ export function validateSuggestionInput(body: unknown, opts: { tag?: boolean; pr
     if (!isId(body.personId)) return invalid('personId is not valid.');
     personId = body.personId;
   }
+  // a story pitch is its own summary and details, and needs no source: nothing of it joins the record
+  if (kind === 'story-pitch') {
+    if (personId !== null || (body.proposed !== undefined && body.proposed !== null)) return invalid('A story pitch names its people in pitch.people.');
+    const pitch = readPitch(body.pitch);
+    return { personId, kind, summary: pitch.pitch, details: pitch.why, sources: [], proposed: { pitch } };
+  }
   const summary = asText(body.summary, { min: 3, max: 300 });
   if (summary === null) return invalid('Give a short summary (3 to 300 characters).');
   const details = body.details === undefined || body.details === null ? '' : asText(body.details, { max: 10000, multiline: true });
@@ -295,7 +302,11 @@ export function validateSuggestionInput(body: unknown, opts: { tag?: boolean; pr
   }
   // the picture is a tag's evidence; a profile change's sources were read by core/profile-changes.ts
   // (a family statement has no link or citation), and only their plain projection is kept here
-  const sources = opts.tag ? [] : opts.profile ? profileSources(body.sources) : cleanSources(body.sources);
+  // a new version of a chapter may come without sources (an assistant's only when it just rewords: `create` checks)
+  const reworded = kind === 'story' && typeof body.base === 'string' && isPlainObject(body.story) && (body.sources === undefined || (Array.isArray(body.sources) && !body.sources.length));
+  const sources = opts.tag || reworded ? [] : opts.profile ? profileSources(body.sources) : cleanSources(body.sources);
+  // what `create` and `decide` write in a chapter draft's `proposed` is not the sender's to write
+  if (kind === 'story' && proposed) for (const k of ['base', 'newStory', 'pitchId']) delete proposed[k];
 
   // Adding a parent must say what kind of parent: only a biological/legal parent becomes a parent
   // link; step-parents are derived from marriages and adoptive parents are recorded separately.
@@ -441,6 +452,97 @@ function checkedFact(raw: unknown, snap: Snapshot, orgId: (name: string) => stri
 export function ownerView(s: Suggestion): Omit<Suggestion, 'patch' | 'decidedBy'> {
   const { patch: _patch, decidedBy: _decidedBy, candidates: _candidates, ...rest } = s;
   return rest;
+}
+
+// ---------------------------------------------------------------------------------------------
+// story pitches: ideas for a chapter (kind `story-pitch`, `proposed.pitch`)
+// ---------------------------------------------------------------------------------------------
+
+export interface StoryPitch {
+  /** The story in one sentence, with something happening. */
+  pitch: string;
+  /** What is at stake, and why it is a good read. */
+  why: string;
+  people: string[];
+  /** The records, journeys or source numbers it would use. */
+  drawsOn?: string[];
+  /** How it would open. */
+  opening?: string;
+  /** The chapter it would grow out of. */
+  relatedStory?: string;
+  /** Set when a draft written from it is published: the chapter's slug, and the draft's suggestion id. */
+  writtenAs?: string;
+  writtenBy?: string;
+}
+
+/** "The life of Ada Rowan": the whole sentence is one person's name, and nothing happens in it. */
+const LIFE_SUMMARY_RE = /^(?:the |a |an )?(?:life(?: story)?|story of the life|biography)(?: and times)? of(?: (?:\p{Lu}[\p{L}'’.-]*|de|van|von|der|den|la|le|du)){1,6},?(?: \(?\d{4} ?[-–] ?(?:\d{4})?\)?)?\.?$/iu;
+const NAMES_ONLY_RE = / of(?: (?:\p{Lu}[\p{L}'’.-]*|de|van|von|der|den|la|le|du)){1,6},?(?: \(?\d{4} ?[-–] ?(?:\d{4})?\)?)?\.?$/u;
+
+export const isLifeSummary = (sentence: string): boolean => LIFE_SUMMARY_RE.test(sentence) && NAMES_ONLY_RE.test(sentence);
+
+function readPitch(raw: unknown): StoryPitch {
+  if (!isPlainObject(raw)) return invalid('A story pitch is sent in `pitch`: {pitch, why, people}.');
+  const given = (v: unknown) => v !== undefined && v !== null && v !== '';
+  const pitch = asText(raw.pitch, { min: 20, max: 300, noAngles: true }) ?? invalid('pitch: the story in one sentence with something happening (20 to 300 characters).');
+  if (isLifeSummary(pitch)) return invalid('pitch: a life summary belongs on the person\'s page, not in a story. Say what happens, in one sentence.');
+  const why = asText(raw.why, { min: 20, max: 1500, multiline: true }) ?? invalid('why: what is at stake and why it is a good read (20 to 1500 characters).');
+  const list = (v: unknown, max: number, what: string, ok: (x: unknown) => boolean): string[] => {
+    if (!given(v)) return [];
+    if (!Array.isArray(v) || v.length > max || !v.every(ok)) return invalid(what);
+    return [...new Set((v as string[]).map((x) => x.trim()))];
+  };
+  const out: StoryPitch = { pitch, why, people: list(raw.people, 30, 'people: at most 30 person ids.', isId) };
+  const drawsOn = list(raw.drawsOn, 20, 'draws_on: at most 20 short lines (1 to 200 characters each).', (x) => asText(x, { min: 1, max: 200 }) !== null);
+  if (drawsOn.length) out.drawsOn = drawsOn;
+  if (given(raw.opening)) out.opening = asText(raw.opening, { min: 1, max: 600, multiline: true }) ?? invalid('opening: at most 600 characters.');
+  if (given(raw.relatedStory)) {
+    if (!isId(raw.relatedStory)) return invalid('related_story: the slug of a chapter.');
+    out.relatedStory = raw.relatedStory;
+  }
+  return out;
+}
+
+export interface ListedPitch extends StoryPitch {
+  id: string;
+  /** `waiting` for an administrator, `accepted` (wanted, not yet written), `declined`, `withdrawn` by its sender, or `written`. */
+  state: 'waiting' | 'accepted' | 'declined' | 'withdrawn' | 'written';
+  mine: boolean;
+  /** Name of the member who pitched it. */
+  by: string;
+  note?: string;
+  created: string;
+}
+
+/** The viewer's own pitches, and every accepted one that nobody has written yet, newest first. */
+export async function listPitches(q: Queryable, viewer: string): Promise<ListedPitch[]> {
+  const rows = await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'story-pitch' AND hidden_at IS NULL AND (author_id = $1 OR status = 'approved') ORDER BY created_at DESC, id DESC LIMIT 500", [viewer]);
+  return rows.flatMap((r) => {
+    const pitch = r.proposed?.pitch as StoryPitch | undefined;
+    if (!pitch) return [];
+    const mine = r.author_id === viewer;
+    const state: ListedPitch['state'] = pitch.writtenAs ? 'written' : r.status === 'approved' ? 'accepted' : r.status === 'pending' ? 'waiting' : r.decided_by === r.author_id && r.note === WITHDRAWN_NOTE ? 'withdrawn' : 'declined';
+    if (!mine && state !== 'accepted') return [];
+    const out: ListedPitch = { ...pitch, id: r.id, state, mine, by: r.author_name, created: iso(r.created_at) ?? '' };
+    if (mine && r.note !== null && state !== 'withdrawn') out.note = r.note;
+    return [out];
+  });
+}
+
+/** The pitch a new draft may be written from: any accepted one, or a waiting one of the writer's own; not yet written. */
+async function openPitch(q: Queryable, user: SessionUser, id: unknown): Promise<string> {
+  const row = isId(id) ? (await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE id = $1 AND kind = 'story-pitch' AND hidden_at IS NULL", [id]))[0] : undefined;
+  if (!row || !(row.status === 'approved' || (row.status === 'pending' && row.author_id === user.sub))) throw new SuggestionError(404, 'unknown_pitch', 'pitchId: that is not an accepted pitch, or a waiting one of yours.');
+  if ((row.proposed?.pitch as StoryPitch | undefined)?.writtenAs) throw new SuggestionError(409, 'pitch_written', 'That pitch has been written already.');
+  return row.id;
+}
+
+/** A draft written from a pitch has been published: the pitch says so (and, if it was still waiting, is thereby accepted). */
+async function markPitchWritten(q: Queryable, pitchId: string, what: { slug: string; suggestionId: string; adminId: string; at: string }): Promise<void> {
+  const row = (await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE id = $1 AND kind = 'story-pitch'", [pitchId]))[0];
+  if (!row || !isPlainObject(row.proposed?.pitch)) return;
+  await q.execute('UPDATE fh.suggestion SET proposed = $2, updated_at = $3 WHERE id = $1', [pitchId, { ...row.proposed, pitch: { ...row.proposed.pitch, writtenAs: what.slug, writtenBy: what.suggestionId } }, what.at]);
+  await q.execute("UPDATE fh.suggestion SET status = 'approved', decided_at = $2, decided_by = $3 WHERE id = $1 AND status = 'pending'", [pitchId, what.at, what.adminId]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -667,7 +769,29 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       // a chapter draft travels in `story`, checked block by block against the record as it is now
       if (isPlainObject(body) && body.story !== undefined && body.story !== null) {
         if (input.kind !== 'story') throw new SuggestionError(400, 'invalid_suggestion', 'Only a suggestion of kind "story" can carry a chapter.');
-        input.proposed = { story: checkedDraft(body.story, await tree.get()) };
+        const draft = checkedDraft(body.story, await tree.get());
+        input.proposed = { story: draft };
+        // `base`: the version of the chapter a new version of it was written against
+        if (body.base !== undefined && body.base !== null) {
+          const current = draft.slug ? await loadChapter(db, draft.slug) : null;
+          if (!current) throw new SuggestionError(404, 'unknown_story', 'There is no chapter with that address.');
+          if (body.base !== current.version) throw new SuggestionError(409, 'changed_since', 'The chapter has changed since you read it. Read it again and make the change to what it says now.');
+          const diff = storyDiff(current, { ...current, ...draft });
+          if (storyUnchanged(diff)) invalid('Nothing is changed: the chapter says this already.');
+          // a member editing on the site may leave them out (an administrator reads it); an assistant only when it adds nothing
+          if (opts?.via === 'mcp' && !input.sources.length && !onlyRewords(diff)) invalid('Add at least one source (a title with a link or a citation): this adds to the chapter, or changes what a paragraph rests on.');
+          input.proposed.base = current.version;
+        }
+        if (body.newStory === true) input.proposed.newStory = true;
+        if (body.pitchId !== undefined && body.pitchId !== null) input.proposed.pitchId = await openPitch(db, user, body.pitchId);
+      }
+      // a story pitch may only name people and a chapter that are there
+      if (input.kind === 'story-pitch') {
+        const snap = await tree.get();
+        const pitch = input.proposed?.pitch as StoryPitch;
+        const unknown = pitch.people.find((p) => !snap.index.pos.has(p));
+        if (unknown !== undefined) throw new SuggestionError(404, 'unknown_person', `people: "${unknown}" is not in the record.`);
+        if (pitch.relatedStory && !snap.storyBySlug.has(pitch.relatedStory)) throw new SuggestionError(404, 'unknown_story', 'related_story: there is no chapter with that address.');
       }
       // a proposed journey travels in `journey`; everyone it names must be open for research
       if (isPlainObject(body) && body.journey !== undefined && body.journey !== null) {
@@ -847,16 +971,23 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         }
       }
 
+      // approving a story pitch records that it is wanted, and changes nothing else
+      if (item.kind === 'story-pitch' && ops) throw new SuggestionError(400, 'invalid_decision', 'A story pitch is only accepted or declined.');
+
       // what an approval publishes as it stands: a chapter draft, or a picture tag
       let draft: StoryDraft | null = null;
       let slug = '';
+      // set for a new version of a chapter: the version it was written against
+      const base = item.kind === 'story' && typeof item.proposed?.base === 'string' ? item.proposed.base : null;
       if (input.decision === 'approve' && item.kind === 'story' && (input.story !== undefined || item.proposed?.story !== undefined)) {
         const snap = await tree.get();
         draft = checkedDraft(input.story ?? item.proposed?.story, snap);
         slug = draft.slug ?? slugOf(draft.title);
         if (!slug) throw new SuggestionError(400, 'invalid_story', 'Give the chapter an address (slug): its title has no letters or digits to make one from.');
-        // a draft without an address is a new chapter: it never lands on one that is there
-        if (!draft.slug) for (let n = 2; snap.storyBySlug.has(slug); n++) slug = `${slugOf(draft.title).slice(0, 56)}-${n}`;
+        // a new version of a chapter is of that chapter, whatever an edited version says
+        if (base !== null) slug = draft.slug = (item.proposed?.story as StoryDraft).slug as string;
+        // a draft without an address, or sent as a new chapter, never lands on one that is there
+        else if (!draft.slug || item.proposed?.newStory === true) slug = await freeSlug(db, slug);
       } else if (input.story !== undefined) throw new SuggestionError(400, 'invalid_decision', 'Only a chapter draft can be approved with a chapter.');
       let journey: ValidatedJourney | null = null;
       if (input.decision === 'approve' && item.kind === 'journey' && (input.journey !== undefined || item.proposed?.journey !== undefined)) {
@@ -930,7 +1061,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           }
         }
       }
-      if (input.acceptCurrent && item.kind !== 'profile') throw new SuggestionError(400, 'invalid_decision', 'Only a change to a page can be approved with acceptCurrent.');
+      if (input.acceptCurrent && item.kind !== 'profile' && base === null) throw new SuggestionError(400, 'invalid_decision', 'Only a change to a page or a chapter can be approved with acceptCurrent.');
       const profileSnap = profileChange ? await tree.get() : null;
       const profileAuthor = profileChange ? ((await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [item.author_id]))[0]?.person_id ?? null) : null;
       let tagSnap: Snapshot | null = null;
@@ -1021,7 +1152,13 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), journey: journey.record }]);
             }
             if (draft) {
-              await planPublishStory(q, plan, draft, slug, { authorId: item.author_id, suggestionId: id });
+              // the chapter as it is now, read inside this transaction: somebody else's text is not written over unseen
+              if (base !== null && input.acceptCurrent !== true) {
+                const now = await loadChapter(q, slug);
+                if (now?.version !== base) throw new SuggestionError(409, 'changed_since', 'The chapter has changed since this was written. Look at what publishing it would change, then send {acceptCurrent: true} to publish it anyway, or turn it down.', { currentVersion: now?.version ?? null });
+              }
+              await planPublishStory(q, plan, draft, slug, { authorId: item.author_id, suggestionId: id, at: decidedAt });
+              if (typeof item.proposed?.pitchId === 'string') await markPitchWritten(q, item.proposed.pitchId, { slug, suggestionId: id, adminId: admin.sub, at: decidedAt });
               // the suggestion keeps the chapter as it was published, under the address it got
               await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), story: { ...draft, slug } }]);
             }

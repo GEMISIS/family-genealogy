@@ -19,6 +19,8 @@ import { HISTORICAL_EVENT_COLUMNS, PLACE_TO_VISIT_COLUMNS, SERVICE_RECORD_COLUMN
 import type { EventRow, LinkRow, MediaPersonRow, MediaRow, PartnershipRow, PeopleRows, PersonNameRow, PersonRow, SourceFileRow, SourceRow, StoryRow } from './records';
 import { PERSON_COLUMNS, PERSON_HEAVY_COLUMNS, PERSON_NAME_COLUMNS, assemblePeople, copiesOf, mediaFileOf, mediaOf, partnershipIdOf, sourceOf, storyOf, yearIn } from './records';
 import { convertLegacyBody, storyRefs } from '../core/blocks';
+import { storedMarkdown } from './story-writer';
+import { storyMdRefs } from '../core/story-md';
 import { selectIn } from './sync';
 import { servedNarrative } from './narrative';
 import { addDerivedBirthSurnames, addNameParts } from './name-parts';
@@ -483,9 +485,10 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
     const timelineCitations: [number, string][] = eventCites.filter((c) => visibleSource.has(c.source_id) && isKnown(c.person_id)).map((c) => [numberOfSource(c.source_id), c.person_id]);
     // the chapters' texts are read once for what the list says of each, and not kept
     const storyStats = new Map<string, { words: number; places: string[] }>();
-    for (const r of await q.query<{ slug: string; body: unknown }>('SELECT slug, body FROM fh.story WHERE hidden_at IS NULL')) {
+    for (const r of await q.query<Row & { slug: string }>('SELECT slug, body, body_md FROM fh.story WHERE hidden_at IS NULL')) {
+      // the places of a map are only in the research's blocks; the words are the document's
       const found = storyRefs(convertLegacyBody(r.body as never));
-      storyStats.set(r.slug, { words: found.words, places: [...new Set(found.places.map((p) => p.name))].slice(0, 12) });
+      storyStats.set(r.slug, { words: storyMdRefs(storedMarkdown(r)).words, places: [...new Set(found.places.map((p) => p.name))].slice(0, 12) });
     }
     return { version, raw, timelineCitations, files, tags, homes, history: historyRows.map(historyOf), storiesOf, journeys, namesOf, storyStats };
   });

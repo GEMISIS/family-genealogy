@@ -9,14 +9,22 @@ import { lifeOf, linkEvidence } from '../core/life';
 import { relativeView } from '../core/relative';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, briefById, searchSources, storyView } from '../core/snapshot';
-import { SuggestionError } from '../core/suggestions';
+import type { StoryView } from '../core/snapshot';
+import { StoryDraftError, slugOf } from '../core/blocks';
+import { storyDiff, storyUnchanged, validateStoryDraft } from '../core/story-md';
+import { SuggestionError, storyContext } from '../core/suggestions';
 import { TagError, validateReplaceBody, validateTagBody } from '../core/tags';
 import { aliveByDecade, eras, timesAt } from '../core/times';
 import type { Relation, SearchParams } from '../core/tree';
 import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, TREE_MAX_DOWN, TREE_MAX_UP, birthEvents, birthplaces, relationship, search, subtree, surnameCounts } from '../core/tree';
 import { intParam, isId } from '../core/validate';
+import type { SessionUser } from '../core/types';
+import type { Chapter } from '../db/story-writer';
+import { loadChapter, publishStoryNow } from '../db/story-writer';
+import type { AppDeps } from '../deps';
 import type { HttpReq, HttpRes } from '../http';
-import { error, json, readJsonBody } from '../http';
+import { MAX_LONG_BODY_BYTES, error, json, readJsonBody } from '../http';
+import { answering } from './suggestions';
 import type { Route } from './types';
 import { signedIn } from './types';
 
@@ -48,6 +56,48 @@ const noSuchPicture = (): HttpRes => error(404, 'not_found', 'That picture is no
 const isMediaId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,200}$/.test(v);
 /** Ids of conflicts, sides, battles and records: letters, digits, hyphens, and colons or tildes in those the family's own research adds. */
 const isRecordId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_:~.-]{1,200}$/.test(v);
+
+/** A chapter as `GET /api/stories/:slug` answers it, read from its row. */
+async function chapterView(deps: AppDeps, slug: string): Promise<StoryView | null> {
+  const chapter = await loadChapter(deps.db, slug);
+  if (!chapter) return null;
+  const snap = await deps.tree.get();
+  return storyView(snap, { ...chapter, order: snap.storyBySlug.get(slug)?.order });
+}
+
+/**
+ * `POST /api/stories` (`current` null) and `PUT /api/stories/:slug`. An administrator's is written at
+ * once (with its change-log entry); a member's is the same waiting suggestion the assistant tools
+ * make. A new version names the `version` it was written against (409 `changed_since` when the
+ * chapter has another by now). A field left out or empty stays as it is.
+ */
+async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, unknown>, current: Chapter | null): Promise<HttpRes> {
+  const stale = (now: string | null) => json(409, { error: 'changed_since', message: 'The story has changed since you opened it. Read it again and make the change to what it says now.', currentVersion: now });
+  if (current && typeof body.version !== 'string') return badRequest('version: the version of the story you are changing.');
+  if (current && body.version !== current.version) return stale(current.version);
+  if (typeof body.markdown !== 'string') return badRequest('markdown: the text of the story.');
+  const fields = Object.fromEntries(['title', 'kicker', 'dek', 'hero', 'people'].filter((k) => body[k] !== undefined && body[k] !== null && body[k] !== '').map((k) => [k, body[k]]));
+  const story = { ...(current ? { title: current.title, slug: current.slug } : {}), ...fields, markdown: body.markdown };
+
+  if (!user.isAdmin) {
+    const suggestion = await deps.suggestions.create(user, { kind: 'story', summary: body.summary, sources: body.sources, story, ...(current ? { base: current.version } : { newStory: true }) }, { via: 'web' });
+    return json(200, { published: false, suggestion });
+  }
+  let draft;
+  try {
+    draft = validateStoryDraft(story, storyContext(await deps.tree.get()));
+  } catch (e) {
+    if (e instanceof StoryDraftError) return error(400, 'invalid_story', e.message);
+    throw e;
+  }
+  if (!draft.slug && !slugOf(draft.title)) return error(400, 'invalid_story', 'The title has no letters or digits to make an address from.');
+  if (current && storyUnchanged(storyDiff(current, { ...current, ...draft }))) return json(200, { published: true, story: await chapterView(deps, current.slug) });
+  const done = await publishStoryNow(deps.db, draft, { adminId: user.sub, nowMs: deps.now(), ...(current ? { base: current.version } : {}) });
+  if ('stale' in done) return stale(done.stale);
+  deps.tree.invalidate();
+  deps.log('story_saved', { created: !current });
+  return json(200, { published: true, story: await chapterView(deps, done.slug) });
+}
 
 /** Runs a tag request, turning its refusals into the API's error shape. */
 async function tagging(run: () => Promise<HttpRes>): Promise<HttpRes> {
@@ -389,10 +439,18 @@ export const treeRoutes: Route[] = [
   signedIn('GET', '/api/stories', async ({ deps }) => json(200, (await deps.tree.get()).storyList)),
 
   signedIn('GET', '/api/stories/:slug', async ({ params, deps }) => {
-    if (!isId(params.slug)) return error(404, 'not_found');
-    const story = await deps.tree.story(params.slug);
-    return story ? json(200, storyView(await deps.tree.get(), story)) : error(404, 'not_found');
+    const story = isId(params.slug) ? await chapterView(deps, params.slug) : null;
+    return story ? json(200, story) : error(404, 'not_found');
   }),
+
+  // The site's editor. An administrator's save is published at once; a member's waits for an administrator.
+  signedIn('POST', '/api/stories', ({ req, user, deps }) => answering(() => saveStory(deps, user, readJsonBody(req, MAX_LONG_BODY_BYTES), null))),
+  signedIn('PUT', '/api/stories/:slug', ({ req, params, user, deps }) =>
+    answering(async () => {
+      const current = isId(params.slug) ? await loadChapter(deps.db, params.slug) : null;
+      return current ? saveStory(deps, user, readJsonBody(req, MAX_LONG_BODY_BYTES), current) : error(404, 'not_found');
+    }),
+  ),
 
   signedIn('GET', '/api/places', async ({ req, deps }) => {
     const q = req.query;

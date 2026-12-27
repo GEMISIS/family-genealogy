@@ -1,0 +1,373 @@
+/**
+ * The story tools: read the chapters, pitch an idea for one, send a new one or a new version of one.
+ * A story's text is one markdown document (core/story-md.ts): what is read is what is sent back.
+ *
+ * Every write goes through `deps.suggestions.create`, so a pitch, a draft and an update are all
+ * suggestions that wait for an administrator, whoever the caller is; nothing here publishes.
+ * Chapters are read from the database (db/story-writer.ts `loadChapters`), the same rows the
+ * decision checks a new version against, so the `version` given out is the one it is held to.
+ */
+import type { StoryDraft } from '../core/blocks';
+import { StoryDraftError } from '../core/blocks';
+import { STORY_MD_HELP, STORY_MD_MAX, parseStoryMd, storyDiff, storyMdRefs, storyMdText, validateStoryMd } from '../core/story-md';
+import type { Snapshot } from '../core/snapshot';
+import type { ListedPitch, Suggestion } from '../core/suggestions';
+import { SuggestionError, listPitches, storyContext } from '../core/suggestions';
+import { isId, isPlainObject } from '../core/validate';
+import type { Chapter } from '../db/story-writer';
+import { loadChapter, loadChapters } from '../db/story-writer';
+import { note } from './args';
+import { STORY_GUIDE } from './protocol';
+import { ToolError, object, ref, siteUrl } from './shared';
+import type { ToolContext, ToolDefinition } from './shared';
+
+export { STORY_GUIDE };
+
+type Args = Record<string, unknown>;
+
+const PITCHES_MAX = 50;
+const EDITS_MAX = 100;
+
+const WAITS = 'NOTHING IS PUBLISHED by this tool: what you send waits for an administrator of the site to say yes or no, whoever you are. Say so to the user in plain words.';
+
+function only(args: Args, allowed: readonly string[]): void {
+  for (const k of Object.keys(args)) {
+    if (!allowed.includes(k)) throw new ToolError(`Unknown argument "${k.slice(0, 40)}". This tool takes: ${allowed.length ? allowed.join(', ') : 'no arguments'}. Send it again without "${k.slice(0, 40)}".`);
+  }
+}
+
+function text(args: Args, key: string, max: number): string | undefined {
+  const v = args[key];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw new ToolError(`"${key}" must be a string.`);
+  if (v.length > max) throw new ToolError(`"${key}" is too long (at most ${max} characters).`);
+  return v.trim() || undefined;
+}
+
+const given = (args: Args, keys: readonly string[]): Args => Object.fromEntries(keys.filter((k) => args[k] !== undefined && args[k] !== null && args[k] !== '').map((k) => [k, args[k]]));
+
+const storyUrl = (ctx: ToolContext, slug: string): string => siteUrl(ctx.deps, `s-${slug}`);
+
+async function send(ctx: ToolContext, body: Record<string, unknown>): Promise<Suggestion> {
+  try {
+    return await ctx.deps.suggestions.create(ctx.user, body, { via: 'mcp' });
+  } catch (e) {
+    if (!(e instanceof SuggestionError)) throw e;
+    throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was submitted.`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// reading
+// ---------------------------------------------------------------------------------------------
+
+function listed(ctx: ToolContext, snap: Snapshot, c: Chapter): Record<string, unknown> {
+  const out: Record<string, unknown> = { slug: c.slug, title: c.title };
+  for (const k of ['kicker', 'dek', 'branch', 'side'] as const) if (c[k]) out[k] = c[k];
+  out.words = storyMdRefs(c.markdown).words;
+  out.minutes = snap.storyList.find((s) => s.slug === c.slug)?.minutes ?? 1;
+  out.people = c.people?.length ?? 0;
+  out.origin = c.origin;
+  if (c.editedOnSite) out.editedOnSite = true;
+  out.version = c.version;
+  out.url = storyUrl(ctx, c.slug);
+  return out;
+}
+
+/** What the document refers to, resolved: names, captions and source titles. */
+function resolved(ctx: ToolContext, snap: Snapshot, c: Chapter): Record<string, unknown> {
+  const refs = storyMdRefs(c.markdown);
+  const out: Record<string, unknown> = {};
+  const some = (key: string, list: unknown[]) => {
+    if (list.length) out[key] = list;
+  };
+  const listedPeople = c.people ?? [];
+  some('people', listedPeople.map((id) => ref(ctx, snap, id)));
+  some('mentioned', refs.people.filter((id) => !listedPeople.includes(id)).map((id) => ref(ctx, snap, id)));
+  const captions = new Map(parseStoryMd(c.markdown).flatMap((b) => (b.picture ? [[b.picture.id, storyMdText(b.picture.caption)] as const] : [])));
+  some('pictures', refs.media.map((id) => ({ id, caption: captions.get(id) || snap.mediaById.get(id)?.caption || '' })));
+  some('places', refs.visits.map((id) => {
+    const v = snap.visitById.get(id);
+    return v ? { id, title: v.title, where: [v.institution, v.town, v.region, v.country].filter(Boolean).join(', ') } : { id };
+  }));
+  some('journeys', refs.journeys.map((id) => {
+    const j = snap.journeyById.get(id);
+    return j ? { id, title: j.title, url: siteUrl(ctx.deps, `journey-${id}`) } : { id };
+  }));
+  some('sources', refs.sources.flatMap((n) => {
+    const s = snap.sourceByN.get(n);
+    return s ? [{ n, title: s.title, ...(s.url ? { url: s.url } : {}) }] : [];
+  }));
+  return out;
+}
+
+export const getStory: ToolDefinition = {
+  name: 'get_story',
+  title: 'Read a story',
+  readOnly: true,
+  description:
+    'The stories of the family history (also called chapters): pieces told start to finish, not person pages. Without `slug`: the list (slug, title, summary line `dek`, words, minutes to read, how many people, `origin` "research" or "site", `version`). ' +
+    'With `slug`: the whole story as `markdown` with its `version`, which is exactly what update_story changes and takes back, and what its marks point at: the `people` it is about, others `mentioned`, `pictures` with captions, `places`, `journeys` and the `sources` it marks `[^n]`, with their titles. `problem` says when an update would be refused until something in it is fixed. ' +
+    'Stories are the family\'s own narrative; for the evidence behind a statement, open the person with get_person or the numbers with search_sources.',
+  inputSchema: object({ slug: { type: 'string', description: 'The story to read, from the list this tool returns when called without arguments.', maxLength: 80 } }),
+  async run(args, ctx) {
+    only(args, ['slug']);
+    const snap = await ctx.deps.tree.get();
+    let slug = text(args, 'slug', 80);
+    if (!slug) return { stories: (await loadChapters(ctx.deps.db)).map((c) => listed(ctx, snap, c)) };
+    // a title sent for the slug
+    if (!snap.storyBySlug.has(slug)) {
+      const fold = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+      const found = snap.storyList.filter((s) => fold(s.title) === fold(slug as string) || fold(s.slug) === fold(slug as string));
+      if (found.length === 1) {
+        note(ctx, `Read "slug": "${slug.slice(0, 60)}" as the id "${found[0]!.slug}".`);
+        slug = found[0]!.slug;
+      }
+    }
+    const c = isId(slug) ? await loadChapter(ctx.deps.db, slug) : null;
+    if (!c) throw new ToolError('No story with that slug. Call get_story without arguments to list the stories.');
+    const out: Record<string, unknown> = listed(ctx, snap, c);
+    delete out.people;
+    if (c.hero) out.hero = c.hero;
+    out.markdown = c.markdown;
+    Object.assign(out, resolved(ctx, snap, c));
+    try {
+      validateStoryMd(c.markdown, storyContext(snap));
+    } catch (e) {
+      if (!(e instanceof StoryDraftError)) throw e;
+      out.problem = `An update of this story is refused until this is fixed in it: ${e.message}`;
+    }
+    return out;
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// pitches
+// ---------------------------------------------------------------------------------------------
+
+function pitchView(ctx: ToolContext, snap: Snapshot, p: ListedPitch): Record<string, unknown> {
+  const out: Record<string, unknown> = { id: p.id, pitch: p.pitch, why: p.why, people: p.people.map((id) => ref(ctx, snap, id)), state: p.state, pitchedBy: p.mine ? 'you (this family member)' : p.by, pitched: p.created };
+  if (p.opening) out.opening = p.opening;
+  if (p.drawsOn) out.draws_on = p.drawsOn;
+  if (p.relatedStory) out.related_story = p.relatedStory;
+  if (p.note) out.note = p.note;
+  if (p.writtenAs) out.story = { slug: p.writtenAs, url: storyUrl(ctx, p.writtenAs) };
+  return out;
+}
+
+export const listStoryPitches: ToolDefinition = {
+  name: 'list_story_pitches',
+  title: 'Story ideas',
+  readOnly: true,
+  description:
+    'Ideas for stories and where each stands. `yours`: what this family member has pitched, with its `state` ("waiting" for an administrator, "accepted", "declined" with the note, "withdrawn", or "written"). ' +
+    '`unwritten`: every accepted idea that nobody has written yet, by anyone: pick one up and send the story with propose_story, giving its `id` as `pitchId`. ' +
+    'Each has the pitch sentence, why it would be a good read, the people, and who pitched it.',
+  inputSchema: object({}),
+  async run(args, ctx) {
+    only(args, []);
+    const snap = await ctx.deps.tree.get();
+    const all = await listPitches(ctx.deps.db, ctx.user.sub);
+    const yours = all.filter((p) => p.mine);
+    const unwritten = all.filter((p) => p.state === 'accepted');
+    return {
+      yours: yours.slice(0, PITCHES_MAX).map((p) => pitchView(ctx, snap, p)),
+      unwritten: unwritten.slice(0, PITCHES_MAX).map((p) => pitchView(ctx, snap, p)),
+      truncated: yours.length > PITCHES_MAX || unwritten.length > PITCHES_MAX,
+    };
+  },
+};
+
+export const pitchStory: ToolDefinition = {
+  name: 'pitch_story',
+  title: 'Pitch a story',
+  readOnly: false,
+  description:
+    'Send an idea for a story, not a draft, in the name of the signed-in family member. ' + WAITS + ' Saying yes only marks the idea as wanted; nothing in the record changes. No link or citation is needed. ' +
+    'Life summaries ("the life of …") are declined: pitch something that happens. Check get_story and list_story_pitches first, so an idea is not sent twice.\n' +
+    STORY_GUIDE,
+  inputSchema: object(
+    {
+      pitch: { type: 'string', minLength: 20, maxLength: 300, description: 'The story in one sentence with something happening.' },
+      why: { type: 'string', minLength: 20, maxLength: 1500, description: 'What is at stake, and why it is a good read.' },
+      people: { type: 'array', maxItems: 30, items: { type: 'string' }, description: 'The ids of the people in it (search_people finds them).' },
+      draws_on: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 200 }, description: 'The records, journeys or source numbers it would use, one short line each.' },
+      opening: { type: 'string', maxLength: 600, description: 'How it would open: the moment, object or question.' },
+      related_story: { type: 'string', maxLength: 60, description: 'The slug of an existing story it would grow out of.' },
+    },
+    ['pitch', 'why'],
+  ),
+  async run(args, ctx) {
+    only(args, ['pitch', 'why', 'people', 'draws_on', 'opening', 'related_story']);
+    const made = await send(ctx, { kind: 'story-pitch', pitch: { pitch: args.pitch, why: args.why, people: args.people, drawsOn: args.draws_on, opening: args.opening, relatedStory: args.related_story } });
+    return {
+      id: made.id,
+      status: made.status,
+      kind: made.kind,
+      message: 'The idea is saved. An administrator of the site will say yes or no; nothing has been published. The family member can follow it with list_story_pitches or under "My suggestions" on the site.',
+    };
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// drafts
+// ---------------------------------------------------------------------------------------------
+
+const SOURCES_PROPERTY = (description: string): Record<string, unknown> => ({
+  type: 'array',
+  maxItems: 20,
+  description,
+  items: {
+    type: 'object',
+    properties: {
+      title: { type: 'string', maxLength: 300 },
+      url: { type: 'string', maxLength: 2000 },
+      citation: { type: 'string', maxLength: 2000 },
+      quote: { type: 'string', maxLength: 3000 },
+    },
+    required: ['title'],
+    additionalProperties: false,
+  },
+});
+
+const STORY_PROPERTIES = {
+  title: { type: 'string', minLength: 3, maxLength: 160, description: 'The story\'s title.' },
+  kicker: { type: 'string', maxLength: 80, description: 'A short line above the title.' },
+  dek: { type: 'string', maxLength: 300, description: 'One sentence under the title.' },
+  hero: { type: 'string', maxLength: 80, description: 'The id of a picture in the record to show at the head of the story.' },
+  people: { type: 'array', maxItems: 60, items: { type: 'string' }, description: 'The ids of the people the story is about, most important first.' },
+};
+
+const CONTENT_RULES =
+  'Person ids, picture ids, place-to-visit ids, journey ids and source numbers must exist in the record (search_people, get_person, search_sources, list_places_to_see, list_journeys). ' +
+  'Places are towns or villages, never street addresses. For living people and children write only what the family has supplied or what is published.';
+
+export const proposeStory: ToolDefinition = {
+  name: 'propose_story',
+  title: 'Propose a story',
+  readOnly: false,
+  description:
+    'Send the full draft of a NEW story to the family site in the name of the signed-in family member. THIS DOES NOT PUBLISH ANYTHING: the draft waits for an administrator, who may edit it, publishes it or declines it, whoever you are. Say so to the user in plain words. ' +
+    'To change a story that exists, use update_story instead. When the draft comes from a pitch, give `pitchId` (list_story_pitches).\n' +
+    STORY_MD_HELP +
+    '\nRules the server enforces or the administrator checks:\n' +
+    'Sources are required for factual claims. `sources` holds at least one source with a `title` and a `url` or a `citation`: list every source the story rests on that the record does not have yet. In the text, mark the record\'s source numbers as `[^n]` after what they support, and say who wrote every quote.\n' +
+    CONTENT_RULES +
+    '\n' +
+    STORY_GUIDE,
+  inputSchema: object(
+    {
+      ...STORY_PROPERTIES,
+      markdown: { type: 'string', minLength: 1, maxLength: STORY_MD_MAX, description: 'The text of the story (see the format above).' },
+      slug: { type: 'string', maxLength: 60, description: 'The address wanted for the new story; made from the title when left out. A slug that is taken is refused.' },
+      branch: { type: 'string', maxLength: 80, description: 'A branch id from list_branches, when the story belongs to one.' },
+      side: { type: 'string', enum: ['p', 'm'], description: 'p = the father\'s side, m = the mother\'s side, when it belongs to one.' },
+      summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: what happens in the story.' },
+      details: { type: 'string', maxLength: 10000, description: 'Notes for the administrator: what is well sourced, what is family story, what you are unsure of.' },
+      sources: { ...SOURCES_PROPERTY('The evidence. At least one source must have a title and a url or a citation.'), minItems: 1 },
+      pitchId: { type: 'string', maxLength: 80, description: 'The id of the pitch this draft writes: an accepted one, or a waiting one of this family member\'s.' },
+    },
+    ['title', 'markdown', 'summary', 'sources'],
+  ),
+  async run(args, ctx) {
+    only(args, ['title', 'slug', 'kicker', 'dek', 'branch', 'side', 'hero', 'people', 'markdown', 'summary', 'details', 'sources', 'pitchId']);
+    const slug = text(args, 'slug', 60);
+    if (slug && isId(slug) && (await loadChapter(ctx.deps.db, slug))) throw new ToolError(`A story with the slug "${slug}" exists. To change it, read it with get_story {"slug": "${slug}"} and use update_story. Nothing was submitted.`);
+    const story = { title: args.title, markdown: args.markdown ?? '', ...given(args, ['slug', 'kicker', 'dek', 'branch', 'side', 'hero', 'people']) };
+    const pitchId = text(args, 'pitchId', 80);
+    const made = await send(ctx, { kind: 'story', summary: args.summary, details: args.details ?? '', sources: args.sources, story, newStory: true, ...(pitchId ? { pitchId } : {}) });
+    const draft = made.proposed?.story as StoryDraft;
+    return {
+      id: made.id,
+      status: made.status,
+      kind: made.kind,
+      words: storyMdRefs(draft.markdown).words,
+      replaces: null,
+      ...(pitchId ? { pitchId } : {}),
+      message: 'The draft is saved and is waiting for review. Nothing has been published: an administrator of the site must read it and publish it first. The family member can follow it under "My suggestions" on the site.',
+    };
+  },
+};
+
+/** The text with each `old_text` replaced in turn; each must stand exactly once in the text as it is by then. */
+function edited(markdown: string, edits: unknown): string {
+  if (!Array.isArray(edits) || !edits.length || edits.length > EDITS_MAX) throw new ToolError(`"edits" is a list of 1 to ${EDITS_MAX} replacements. Nothing was submitted.`);
+  return edits.reduce((out: string, raw: unknown, i: number) => {
+    const bad = (why: string): never => {
+      throw new ToolError(`edits[${i}]: ${why} Nothing was submitted.`);
+    };
+    if (!isPlainObject(raw) || typeof raw.old_text !== 'string' || !raw.old_text || typeof raw.new_text !== 'string' || Object.keys(raw).length !== 2) return bad('each edit is {"old_text": "…", "new_text": "…"}, and old_text is not empty.');
+    const old = raw.old_text.replace(/\r\n?/g, '\n');
+    let times = 0;
+    for (let at = out.indexOf(old); at >= 0; at = out.indexOf(old, at + 1)) times++;
+    if (!times) return bad('old_text does not occur in the story as it stands (after the edits before it). Copy it exactly from get_story.');
+    if (times > 1) return bad(`old_text occurs ${times} times in the story. Include more of the text around it, so that it occurs once.`);
+    const at = out.indexOf(old);
+    return out.slice(0, at) + raw.new_text + out.slice(at + old.length);
+  }, markdown);
+}
+
+export const updateStory: ToolDefinition = {
+  name: 'update_story',
+  title: 'Propose a new version of a story',
+  readOnly: false,
+  description:
+    'Send a new version of an existing story in the name of the signed-in family member. ' + WAITS + ' The story stays as it is until then.\n' +
+    'First read it: get_story {"slug": …}. Send its `slug`, its `version` (refused with changed_since when the story has changed meanwhile: read it again), a `summary` of what you changed and why, and either `markdown` (the whole new document) or `edits`: ' +
+    '[{"old_text": …, "new_text": …}], applied in order, each `old_text` occurring exactly once in the text as it then stands (an empty `new_text` takes it out). ' +
+    '`title`, `kicker`, `dek`, `hero` and `people` may be given too; what is left out or empty stays as it is.\n' +
+    'Sources: `sources` may be left out only when you add no paragraph, list, quote or opening line, every one of those you change was marked `[^n]` and keeps all its marks, and every quote you change keeps its `> —` line. Headings, pictures, cards and the title need none. Otherwise send at least one with a `title` and a `url` or a `citation`.\n' +
+    STORY_MD_HELP +
+    '\n' +
+    CONTENT_RULES +
+    '\n' +
+    STORY_GUIDE,
+  inputSchema: object(
+    {
+      slug: { type: 'string', maxLength: 60, description: 'The story to change.' },
+      version: { type: 'string', maxLength: 40, description: 'The `version` get_story returned for it.' },
+      summary: { type: 'string', minLength: 3, maxLength: 300, description: 'What you changed and why.' },
+      markdown: { type: 'string', minLength: 1, maxLength: STORY_MD_MAX, description: 'The whole new text. Not together with `edits`.' },
+      edits: {
+        type: 'array',
+        minItems: 1,
+        maxItems: EDITS_MAX,
+        items: { type: 'object', properties: { old_text: { type: 'string' }, new_text: { type: 'string' } }, required: ['old_text', 'new_text'], additionalProperties: false },
+        description: 'Replacements in the current text. Not together with `markdown`.',
+      },
+      ...STORY_PROPERTIES,
+      details: { type: 'string', maxLength: 10000, description: 'Notes for the administrator.' },
+      sources: SOURCES_PROPERTY('The evidence for what the new version adds (see the rule above).'),
+    },
+    ['slug', 'version', 'summary'],
+  ),
+  async run(args, ctx) {
+    only(args, ['slug', 'version', 'summary', 'markdown', 'edits', 'title', 'kicker', 'dek', 'hero', 'people', 'details', 'sources']);
+    const slug = text(args, 'slug', 60);
+    const current = slug && isId(slug) ? await loadChapter(ctx.deps.db, slug) : null;
+    if (!current) throw new ToolError('There is no story with that slug. get_story without arguments lists them; a new story is sent with propose_story. Nothing was submitted.');
+    if (text(args, 'version', 40) !== current.version) {
+      throw new ToolError(`Refused (changed_since): that is not the story's current version. Read it again with get_story {"slug": "${current.slug}"}, make the change to what it says now and send its new \`version\`. Nothing was submitted.`);
+    }
+    const has = (k: string) => args[k] !== undefined && args[k] !== null;
+    if (has('markdown') && has('edits')) throw new ToolError('Send `markdown` or `edits`, not both. Nothing was submitted.');
+    const fields = given(args, ['title', 'kicker', 'dek', 'hero', 'people']);
+    if (!has('markdown') && !has('edits') && !Object.keys(fields).length) throw new ToolError('Say what changes: `markdown`, `edits`, or a new title, kicker, dek, hero or people. Nothing was submitted.');
+    const markdown = has('markdown') ? args.markdown : has('edits') ? edited(current.markdown, args.edits) : current.markdown;
+    const story = { title: current.title, ...fields, slug: current.slug, markdown };
+    const made = await send(ctx, { kind: 'story', summary: args.summary, details: args.details ?? '', sources: args.sources, story, base: current.version });
+    const draft = made.proposed?.story as StoryDraft;
+    const diff = storyDiff(current, { ...current, ...draft });
+    const count = (op: string) => diff.blocks.filter((b) => b.op === op).length;
+    return {
+      id: made.id,
+      status: made.status,
+      kind: made.kind,
+      replaces: current.slug,
+      url: storyUrl(ctx, current.slug),
+      words: diff.words,
+      changes: { added: count('added'), removed: count('removed'), changed: count('changed'), fields: diff.fields.map((f) => f.name) },
+      message: 'The new version is saved and is waiting for review. The story on the site has not changed: an administrator must approve the new version first. The family member can follow it under "My suggestions" on the site.',
+    };
+  },
+};

@@ -929,7 +929,7 @@ describe('reading the record', () => {
     const stories = await c.get('/api/stories');
     expect(stories.body).toEqual([expect.objectContaining({ slug: 'the-alders', title: 'The Alders' })]);
     expect(stories.body[0]).not.toHaveProperty('body');
-    expect((await c.get('/api/stories/the-alders')).body.body).toHaveLength(1);
+    expect((await c.get('/api/stories/the-alders')).body.markdown).toBe('Once there were bees.');
     expect((await c.get('/api/stories/nope')).status).toBe(404);
 
     const sources = await c.get('/api/sources?q=cafe');
