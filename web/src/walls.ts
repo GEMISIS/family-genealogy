@@ -4,6 +4,7 @@
 import './ui.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
+import { suggestionPeople } from './suggestion-people.ts';
 import type { FormError } from './ui.ts';
 import type { ActionBrief, Branch, PersonWall, RecheckInput, StoreError, WallBrief, WallCounts, WallDetail, WallsData, WallWhere } from './types.ts';
 
@@ -29,8 +30,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^(?:walls|wall-.+)$/);
 const esc = u.esc, show = u.show, field = u.field, val = u.val;
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
 function out(url: string | undefined, text: string): string { const href = u.safeUrl(url); return href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener">' + text + '</a>' : ''; }
@@ -65,7 +64,9 @@ v.wallBlock = (w, actions) => {
 
 /* ---------- the list ---------- */
 v.walls = (seq) => {
-  u.pageWhile('Where the trail stops', 'Finding where each line stops…', store.walls(), { shape: 'rows', count: 8 }).then((d) => { if (A.current(seq)) drawList(d); }, (e: StoreError) => { if (A.current(seq)) u.problem('This page could not be opened', e, () => { A.route(); }); });
+  /* each row says who someone is to the reader, and a living person's years: they are asked for before the list is drawn */
+  const asked = store.walls().then((d) => A.need(d.walls.map((w) => w.id)).then(() => d));
+  u.pageWhile('Where the trail stops', 'Finding where each line stops…', asked, { shape: 'rows', count: 8 }).then((d) => { if (A.current(seq)) drawList(d); }, (e: StoreError) => { if (A.current(seq)) u.problem('This page could not be opened', e, () => { A.route(); }); });
 };
 function drawList(d: WallsData): void {
   const blank: WallFilter = { verdict: '', branch: '', open: false, stale: false }, f = st.wf = Object.assign(blank, st.wf || {}), all = d.walls, c: Partial<WallCounts> = d.counts || {};
@@ -106,7 +107,9 @@ function drawList(d: WallsData): void {
 
 /* ---------- one wall: the whole file ---------- */
 v.wall = (id, seq) => {
-  u.whileLoading(u.main, 'Opening the file…', store.wall(id), { shape: 'lines', count: 6 }).then((d) => { if (A.current(seq)) drawWall(d); },
+  /* whose file it is, the line down from them, and whoever the re-checks reported here name */
+  const asked = store.wall(id).then((d) => A.need([d.wall.id, ...(d.wall.via || []).map((q) => q.id), ...(d.reports || []).flatMap(suggestionPeople)]).then(() => d));
+  u.whileLoading(u.main, 'Opening the file…', asked, { shape: 'lines', count: 6 }).then((d) => { if (A.current(seq)) drawWall(d); },
     (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'No file for this person' : 'This file could not be opened', e.status === 404 ? { message: 'There is no end-of-line file for that person: either their parents are known, or the file has not been written yet.' } : e, e.status === 404 ? null : () => { A.route(); }); });
 };
 function cell(th: string, html: string): string { return '<td data-th="' + th + '">' + html + '</td>'; }

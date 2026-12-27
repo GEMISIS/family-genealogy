@@ -4,6 +4,7 @@
    mode it is in:
 
      journeysApi.list()          every journey in brief, dated ones in order of time, then the undated
+     journeysApi.page(ask)       online: one page of that list, narrowed, with its counts (the read-only build has no pages)
      journeysApi.get(id)         one journey in full (null when it is not in the record)
      journeysApi.ofPerson(id)    the journeys one person made, in the same order
      journeysApi.arcs()          the nameless arcs by decade, for playing through
@@ -12,7 +13,8 @@
    Nothing here makes a date, a place or a means up. */
 import './ui.ts';
 import { FH, st, u } from './core.ts';
-import { api, enc } from './store.ts';
+import { api, enc, qs } from './store.ts';
+import type { Decades, Listing } from './journey-list.ts';
 import { storiesApi } from './stories-api.ts';
 import { timesApi } from './times-api.ts';
 import { placeSaid } from './places.ts';
@@ -91,6 +93,18 @@ export interface JourneyBrief {
   /** the id of the shared-timeline event it was part of; "" for none */
   event: string;
 }
+
+/** One page of the list of journeys asked for (`GET /api/journeys`). */
+export interface JourneyQuestion {
+  /** the family of the reader's starting person only (everyone's when none is theirs) */
+  family: boolean;
+  /** the reader has possible parents switched on */
+  leads: boolean;
+  q: string;
+  offset: number;
+  limit: number;
+}
+export type JourneyListing = Listing<JourneyBrief>;
 
 /** A kept file of a source (opened through GET /api/sources/{n}/files/{fileId}). */
 export interface JourneyFile {
@@ -270,6 +284,13 @@ function eventOf(x: unknown): JourneyEvent | null {
   const from = typeof x.from === 'number' ? x.from : 0, to = typeof x.to === 'number' ? x.to : from;
   return { id: text(x.id), title: text(x.title), kind: text(x.kind) || 'other', from, to, summary: text(x.summary), url: text(x.url) };
 }
+/* a page of the list, with what it says about the whole of it */
+function listingFrom(j: Record<string, unknown>): JourneyListing {
+  const count = (x: unknown): number => (typeof x === 'number' && x > 0 ? x : 0), rows: JourneyBrief[] = [], decades: Decades = [];
+  list(j.journeys).forEach((x) => { const b = briefOf(x); if (b) rows.push(b); });
+  list(j.decades).forEach((d) => { if (Array.isArray(d)) decades.push([typeof d[0] === 'number' ? d[0] : null, count(d[1])]); });
+  return { total: count(j.total), all: count(j.all), inFamily: count(j.inFamily), everyone: j.everyone === true, decades, journeys: rows };
+}
 /* the travellers of a journey: the API names each (`person`); the build's file gives ids, named from the people index */
 function peopleOf(x: unknown): JourneyPerson[] {
   const out: JourneyPerson[] = [];
@@ -373,6 +394,10 @@ export const journeysApi = {
     briefs = p;
     p.then((l) => { known = l; }, () => { briefs = null; });
     return p;
+  },
+  /** One page of the list (online only). The answer brings the travellers on it (`cast`), and the store keeps them. */
+  page(ask: JourneyQuestion): Promise<JourneyListing> {
+    return api<Record<string, unknown>>('GET', '/api/journeys' + qs({ family: ask.family, leads: ask.leads, q: ask.q, offset: ask.offset, limit: ask.limit })).then(listingFrom);
   },
   /** The list when it has already arrived this visit (for a block that is drawn at once); null before. */
   listNow(): JourneyBrief[] | null { return known; },

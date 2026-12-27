@@ -134,8 +134,10 @@ function apply(n: number, s: SetupStatus, moved: boolean): void {
   /* an administrator linked the account (in answer to a request, or on their Accounts page) or took the link
      away while this page was open: what the app holds of the account is stale too */
   const linkMoved = !s.settled && (s.identity.mode === 'confirm' ? me.unlinked === true : s.identity.mode === 'find' && me.unlinked !== true);
-  /* the steps about the member's life suggest places from the record and name people of it: those steps, not this page, still need everyone */
-  const people = (): Promise<void> | null => (laterStep(s) && !over(s) && !A.gated() && !A.hasEveryone() ? u.whileLoading(u.main, 'One moment…', A.everyone()) : null);
+  /* the picture and life steps (story.ts) offer places from everyone's birthplaces (placefield.ts) and name people of
+     the record: those two, not this page, still need everyone. The details step asks for the member's name alone. */
+  const step = laterStep(s), records = step === 'picture' || step === 'life';
+  const people = (): Promise<void> | null => (records && !over(s) && !A.gated() && !A.hasEveryone() ? u.whileLoading(u.main, 'One moment…', A.everyone()) : null);
   const then = (p: Promise<void>): void => { p.then(() => { if (A.current(n)) draw(n, s, moved); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem(TITLE, e, () => { v.setup(n); }); }); };
   if (s.settled !== (me.settled !== false) || (s.settled && !st.loaded) || linkMoved) { then(A.settle().then(() => people() || undefined)); return; }
   const wait = people();
