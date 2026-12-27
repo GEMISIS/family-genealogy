@@ -20,6 +20,69 @@ async function world(o: Parameters<typeof makeApp>[0] = {}) {
   return { t, admin, bea, lee };
 }
 const decide = (admin: Client, id: string, body: Record<string, unknown> = {}) => admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve', ...body });
+describe('a proposal that names a record already there', () => {
+  it("does not take over someone else's record, and shows what a change of one's own would write over", async () => {
+    const { t, admin, bea, lee } = await world();
+    const make = async (person: string, title: string) => (await admin.post('/api/admin/facts/occupation', { fact: { person, title, note: 'In the directory.' } })).body.fact.id as string;
+    const [theirs, hers] = [await make('fay', 'Judge'), await make('bea', 'Baker')];
+    const send = (fact: Record<string, unknown>) => bea.post('/api/suggestions', { kind: 'fact', summary: 'My work', sources: goodSources, fact: { type: 'occupation', ...fact } });
+    expect((await send({ id: theirs, person: 'bea', title: 'Baker' })).body.error).toBe('invalid_fact');
+    // the person stays, and is in a branch nobody has opened
+    expect((await send({ id: theirs, person: 'fay', title: 'Spy' })).body.error).toBe('branch_closed');
+    expect((await send({ id: 'occ-nothing', person: 'bea', title: 'Baker' })).body.error).toBe('unknown_record');
+    const own = await send({ id: hers, person: 'bea', title: 'Master baker' });
+    expect(own.status).toBe(200);
+    expect(own.body.suggestion.replaces).toBeUndefined();
+    const { set } = (await admin.get('/api/admin/review/sets')).body.sets.map((s: any) => ({ set: s }))[0];
+    const item = async () => (await admin.get(`/api/review/sets/${encodeURIComponent(set.ref)}`)).body.items[0];
+    expect((await item()).before).toMatchObject({ type: 'occupation', id: hers, title: 'Baker', note: 'In the directory.' });
+    expect((await admin.get('/api/admin/suggestions')).body.suggestions[0].replaces).toMatchObject({ title: 'Baker' });
+    // one sent before this was checked, or whose record has moved since, does not go through either
+    await t.db.execute("UPDATE fh.occupation SET person_id = 'uma' WHERE id = $1", [hers]);
+    expect((await decide(admin, own.body.suggestion.id)).body.error).toBe('conflict');
+    await t.db.execute("UPDATE fh.occupation SET person_id = 'bea' WHERE id = $1", [hers]);
+    expect((await decide(admin, own.body.suggestion.id)).body.suggestion.proposed.replaced).toMatchObject({ title: 'Baker' });
+    expect((await lee.get('/api/people/fay/life')).body.undated.map((e: any) => e.text)).toEqual([expect.stringContaining('Judge')]);
+  });
+
+  it('asks about the person of a service record before a battle is put on it', async () => {
+    const { t, bea } = await world();
+    await t.db.execute("INSERT INTO fh.conflict (id, name, kind, created_at, updated_at) VALUES ('hill-war', 'The Hill War', 'war', now(), now()) ON CONFLICT DO NOTHING");
+    await t.db.execute("INSERT INTO fh.battle (id, conflict_id, name, kind, created_at, updated_at) VALUES ('hill-1', 'hill-war', 'First Hill', 'battle', now(), now())");
+    await t.db.execute("INSERT INTO fh.service_record (id, person_id, name, conflict_id, origin, grade, position, created_at, updated_at) VALUES ('svc-fay', 'fay', 'Fay Alder', 'hill-war', 'site', 'lead', 0, now(), now())");
+    const send = (service: string) => bea.post('/api/suggestions', { kind: 'fact', summary: 'A battle', sources: goodSources, fact: { type: 'service-battle', service, battle: 'hill-1' } });
+    expect((await send('svc-fay')).body.error).toBe('branch_closed');
+    expect((await send('svc-nothing')).body.error).toBe('unknown_record');
+  });
+
+  it('does not take over a journey of other people', async () => {
+    const { admin, bea } = await world();
+    const make = async (title: string, people: string[]) => (await admin.post('/api/admin/journeys', { journey: { title, kind: 'relocation', from: 'York', to: 'Harwell', people: people.map((id) => ({ id })) } })).body.journey.id as string;
+    const [theirs, shared, hers] = [await make('Fay moves', ['fay']), await make('Fay and Bea move', ['fay', 'bea']), await make('Bea moves', ['bea'])];
+    const send = (id: string) => bea.post('/api/suggestions', { kind: 'journey', summary: 'My journey', sources: goodSources, journey: { id, title: 'I moved', kind: 'relocation', from: 'York', to: 'Tarrow', people: [{ id: 'bea' }] } });
+    expect((await send(theirs)).body.error).toBe('invalid_journey');
+    expect((await send(shared)).body.error).toBe('branch_closed');
+    expect((await send('no-such-journey')).body.error).toBe('unknown_record');
+    expect((await send(hers)).status).toBe(200);
+    expect((await admin.get('/api/admin/suggestions')).body.suggestions[0].replaces).toMatchObject({ id: hers, title: 'Bea moves', to: 'Harwell' });
+  });
+
+  it('takes no record, journey or anything else of the server\'s in `proposed`', async () => {
+    const { admin, bea } = await world();
+    const send = (kind: string, proposed: Record<string, unknown>) => bea.post('/api/suggestions', { kind, personId: 'bea', summary: 'My work', sources: goodSources, proposed });
+    const fact = { type: 'occupation', person: 'fay', title: 'Spy' };
+    const journey = { title: 'Fay flees', kind: 'relocation', from: 'York', to: 'Tarrow', people: [{ id: 'fay' }] };
+    for (const [kind, proposed] of [['fact', { fact }], ['journey', { journey }], ['correction', { fact }], ['other', { tag: { op: 'remove', mediaId: 'm-gus', personId: 'gus' } }], ['addition', { change: { op: { op: 'portrait' } } }], ['correction', { name: 'Bea', applied: {} }], ['photo', { places: {} }], ['other', { outcome: {} }], ['other', { pitch: {} }]] as const) {
+      const r = await send(kind, proposed);
+      expect([r.status, r.body.error], JSON.stringify(proposed)).toEqual([400, 'invalid_suggestion']);
+    }
+    // a story's come back with it when it is sent again, and are left out
+    expect((await send('story', { base: 'x', pictures: [{ id: 'm-gus' }] })).body.suggestion.proposed).toBeUndefined();
+    expect((await send('correction', { 'born.d': '1976', lived: 'Leeds' })).body.suggestion.proposed).toEqual({ 'born.d': '1976', lived: 'Leeds' });
+    expect(JSON.stringify((await admin.get('/api/admin/suggestions')).body)).not.toContain('Spy');
+  });
+});
+
 describe('answering a change of one\'s own page', () => {
   it('leaves to an administrator what has come to change something they recorded since it was sent', async () => {
     const { t, admin, bea, lee } = await world();

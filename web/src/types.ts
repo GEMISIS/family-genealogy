@@ -1039,6 +1039,8 @@ export interface Suggestion {
   summary: string;
   details: string;
   proposed?: Record<string, unknown>;
+  /** Admins only, on a waiting record or journey that names one already there: that one as it is now, which approving would write over. */
+  replaces?: Record<string, unknown>;
   sources: SuggestionSource[];
   status: SuggestionStatus;
   /** ISO timestamp. */

@@ -70,15 +70,15 @@ describe('suggestion validation', () => {
     expect(validateSuggestionInput({ ...base, personId: null, kind: 'other', proposed: {}, sources: [src] }).proposed).toBeUndefined();
   });
 
-  it('keeps free-form proposed fields but bounds them', () => {
-    const proposed = { born: { d: '1924', p: 'Harwell' }, aka: ['Harold'], n: 3, ok: true, none: null };
+  it('keeps the values proposed for a person but bounds them', () => {
+    const proposed = { born: { d: '1924', p: 'Harwell' }, aka: ['Harold'], minor: 3, living: true, note: null };
     expect(validateSuggestionInput({ ...base, proposed, sources: [src] }).proposed).toEqual(proposed);
     refusal({ ...base, proposed: 'born 1924', sources: [src] });
-    refusal({ ...base, proposed: { big: 'x'.repeat(9000) }, sources: [src] });
-    refusal({ ...base, proposed: { a: { b: { c: { d: { e: { f: 1 } } } } } }, sources: [src] });
-    refusal({ ...base, proposed: { list: new Array(101).fill(1) }, sources: [src] });
-    const cleaned = validateSuggestionInput({ ...base, proposed: JSON.parse('{"__proto__": {"x": 1}, "fine": 1}'), sources: [src] }).proposed!;
-    expect(Object.keys(cleaned)).toEqual(['fine']);
+    refusal({ ...base, proposed: { note: 'x'.repeat(9000) }, sources: [src] });
+    refusal({ ...base, proposed: { born: { b: { c: { d: { e: { f: 1 } } } } } }, sources: [src] });
+    refusal({ ...base, proposed: { aka: new Array(101).fill(1) }, sources: [src] });
+    const cleaned = validateSuggestionInput({ ...base, proposed: JSON.parse('{"__proto__": {"x": 1}, "note": 1}'), sources: [src] }).proposed!;
+    expect(Object.keys(cleaned)).toEqual(['note']);
   });
 
   it('makes a suggestion that adds a parent say which kind of parent', () => {

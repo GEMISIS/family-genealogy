@@ -702,8 +702,11 @@ A.suggestionBody = (s) => {
   for (const k of ['base', 'newStory', 'pictures', 'pitchId', 'pitch']) delete (fields as Record<string, unknown>)[k];
   const idea = (s.kind as string) === 'story-pitch' ? storyPitchCard(s as Suggestion) : '';
   /* a proposed journey reads as a journey, a proposed fact as a fact: not as their raw fields */
-  const structured = journeyDraftHtml(s) || factDraftHtml(s);
-  if (structured) { delete fields.journey; delete fields.places; delete fields.fact; }
+  const drawn = journeyDraftHtml(s) || factDraftHtml(s);
+  /* one that names a record already there writes over it: that one is shown first, as it is now */
+  const now = s.replaces ? { kind: s.kind, proposed: { journey: s.replaces, fact: s.replaces } } : null;
+  const structured = drawn && now ? '<p class="fam-label">It changes this, as it is in the record now</p>' + (journeyDraftHtml(now) || factDraftHtml(now)) + '<p class="fam-label">As it would be</p>' + drawn : drawn;
+  if (structured) { delete fields.journey; delete fields.places; delete fields.fact; delete fields.replaced; }
   const prop = A.flat(fields);
   /* a report on a help-wanted action: the answers to what it asked for, instead of the same words run together */
   let report = s.actionId ? '<p class="note">Report on <a href="#help-' + esc(s.actionId) + '">' + esc(s.actionTitle || s.actionId) + '</a></p>' + ((s.answers || []).length ? '<dl class="facts small answers">' + (s.answers || []).map((x) => { return '<dt>' + esc(x.item) + '</dt><dd>' + esc(x.answer) + '</dd>'; }).join('') + '</dl>' : '') : '';

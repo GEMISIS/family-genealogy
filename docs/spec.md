@@ -337,7 +337,7 @@ Tree
   nameless event, for the Places globe (both under "Birthplaces and the map")
 
 Suggestions
-- `POST /api/suggestions` `{personId?, kind:"correction"|"addition"|"new-person"|"photo"|"story"|"story-pitch"|"journey"|"fact"|"other", summary, details, proposed?:{…free-form fields}, sources:[{title, url?, citation?, quote?}]}`
+- `POST /api/suggestions` `{personId?, kind:"correction"|"addition"|"new-person"|"photo"|"story"|"story-pitch"|"journey"|"fact"|"other", summary, details, proposed?:{…values for a person}, sources:[{title, url?, citation?, quote?}]}`
   (`story`, `journey` and `fact` may carry a draft: `story`, `journey`, `fact`; see their sections)
   — at least one source with a title and either a url or a citation is **required** (400 otherwise),
   except for a `story-pitch` and a new version of a chapter (see "Chapters as one markdown document").
@@ -1079,7 +1079,12 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
 
 **Suggestions and patches**
 - A suggestion with no `personId` (kinds `story`/`other` only) must not carry `proposed` at all
-  (`400 anchor_required`). An unknown `personId` is `404 unknown_person`. `proposed` containing
+  (`400 anchor_required`). An unknown `personId` is `404 unknown_person`. `proposed` holds values for a
+  person and nothing else: the fields of the record (`name`, `born`, `lived`, `born.d` for a part…) and the
+  words for a relative (`parent`, `spouse`, `relation`…); any other key is `400 invalid_suggestion`, and the
+  kinds `journey` and `fact` take none (what they propose goes in `journey` and `fact`, where everyone named is
+  checked). What the server keeps in there for itself (`fact`, `journey`, `story`, `tag`, `change`, `applied`…)
+  is never a sender's to write. `proposed` containing
   `parent`, `parents` or `parentId` needs `proposed.relation`; a `proposed.relation` of `step-parent` or
   `adoptive-parent` cannot be approved with a patch that sets `parents`. At most 50 pending
   suggestions per person (`429 too_many_pending`). Each listed source needs a title; links must be http(s).
@@ -2705,8 +2710,13 @@ longitude}` (coordinates null unless the place has them).
   with `type` one of occupation, milestone, service, service-battle, name, enslaved, alternate,
   association. Sources are required; the record is checked (`400 invalid_fact`); everyone it names
   must be in research scope (`403 branch_closed`), except the member's own person. Approving writes it (the administrator's edited
-  `fact` when the decision carries one; with `fact.id` naming an existing record the proposal changes
-  that record). MCP: the `records` of `update_person`.
+  `fact` when the decision carries one). With `fact.id` the proposal changes the record of that id, which has to be
+  there (`404 unknown_record`) and about the same person (`400 invalid_fact`); the people of the record as it is
+  are asked about too. A battle on a service record is about the person of that record. The same goes for
+  `journey.id`: everyone on the journey now is asked about, and at least one of them stays on it. Whoever decides
+  sees the one there as it is now (`replaces` in `GET /api/admin/suggestions`, `before` in a review set; kept as
+  `proposed.replaced` once approved). An assistant never keeps such a proposal (`needs_person`). MCP: the
+  `records` of `update_person`.
 - The scans of an approved record. When the proposal sent exactly **one** source, its attachments are
   filed under that source (the source the record now cites: the one with the same link, else the one the
   approval made) as `POST /api/admin/sources/{n}/files` files one: the clean copy (a picture without its
@@ -3652,7 +3662,7 @@ person asked to agree gets one email for the set.
 - `GET /api/review/sets/{ref}` → `{set, items}`: for an administrator the whole set (`ref` is the id, or for
   an entry with `id: null` its `ref`, percent-encoded); for a member the pieces that wait for their own answer
   and nothing of the rest, else `404`. `items` in the order of the page: a `ProfileChangeItem` with `kind:
-  'profile'`, or for another kind `{id, kind, summary, details, before: null, after: <proposed>, sources,
+  'profile'`, or for another kind `{id, kind, summary, details, before: <the record it changes>|null, after: <proposed>, sources,
   created, by, state, removal, setId, via, decidedVia?, note?}`. The summary of a set that reports a death is
   not shown to the person.
 - `POST /api/admin/review/decisions` `{decisions?: [{id, decision: 'keep' | 'decline', note?, acceptCurrent?,
