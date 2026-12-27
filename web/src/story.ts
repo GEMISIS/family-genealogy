@@ -165,7 +165,7 @@ function focusOn(id: string): void { const e = u.$(id); if (e) e.focus(); }
 
 function visibility(mode: string): string {
   return mode === 'publish-then-review'
-    ? 'What you add is visible to the family at once; an administrator reviews it afterwards.'
+    ? 'What you write is visible to the family at once, and an administrator reviews it afterwards. A picture is seen by the family once an administrator has approved it.'
     : 'What you add is visible to you and the administrators at once, and to the rest of the family after an administrator approves it.';
 }
 function contributionHtml(story: Story): string {
@@ -174,7 +174,7 @@ function contributionHtml(story: Story): string {
   const note = c.note ? '<p class="story-note"><b>The administrator’s note:</b> ' + esc(c.note) + '</p>' : '';
   if (c.status === 'approved') return '<div class="story-state"><p><span class="status approved">Approved</span> An administrator has approved what you added. It is part of the family record.</p>' + note + '</div>';
   if (c.status === 'declined') return '<div class="story-state"><p><span class="status rejected">Declined</span> An administrator declined your latest additions. They are still here, marked “Declined” and visible to you and the administrators only. To send one in again, use “' + AGAIN + '” beside it.</p>' + note + '</div>';
-  return '<div class="story-state"><p><span class="status pending">Waiting for an administrator</span> ' + (story.mode === 'publish-then-review' ? 'An administrator will look at what you have added.' : 'What you have added is with the administrators, who approve it in one go.') + '</p>' + note + '</div>';
+  return '<div class="story-state"><p><span class="status pending">Waiting for an administrator</span> ' + (story.mode === 'publish-then-review' ? 'An administrator will look at what you have added. The family sees what you wrote already, and your pictures once they are approved.' : 'What you have added is with the administrators, who approve it in one go.') + '</p>' + note + '</div>';
 }
 function topBlock(box: HTMLElement, cx: Ctx): void {
   function draw(): void { if (box.isConnected) box.innerHTML = '<p class="flash" id="st-vis">' + esc(visibility(cx.story.mode)) + '</p>' + contributionHtml(cx.story); }

@@ -82,7 +82,7 @@ function stepList(s: SetupStatus): string {
 }
 /* who sees what a member adds, and when */
 function visibility(s: SetupStatus): string {
-  return s.selfContributions === 'publish-then-review' ? 'What you add is visible to the family at once; an administrator reviews it afterwards.' :
+  return s.selfContributions === 'publish-then-review' ? 'What you write is visible to the family at once, and an administrator reviews it afterwards. A picture is seen by the family once an administrator has approved it.' :
     'What you add is visible to you and the administrators at once, and to the rest of the family after an administrator approves it.';
 }
 function shell(s: SetupStatus): HTMLElement {

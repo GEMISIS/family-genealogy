@@ -78,7 +78,7 @@ export interface AppConfig {
    * What a member adds about themselves (their own events, homes and pictures):
    * `approve-first` (default): shown to the member and to administrators at once, to the rest of
    * the family once an administrator has approved it. `publish-then-review`: shown to everyone at
-   * once, and an administrator reviews it afterwards.
+   * once, and an administrator reviews it afterwards; a picture waits for their approval all the same.
    */
   selfContributions?: 'approve-first' | 'publish-then-review';
 }

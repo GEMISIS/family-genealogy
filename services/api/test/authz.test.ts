@@ -128,7 +128,9 @@ describe('My story, once the family sees an entry', () => {
     const { t, admin, lee } = await world({ selfContributions: 'publish-then-review' });
     const old = (await lee.post('/api/me/story/events', { kind: 'other', text: 'Learned to sail' })).body.event;
     const picture = (await lee.post('/api/me/story/pictures', { uploadId: await uploadFile(t, lee), caption: 'Me' })).body.picture;
-    expect([old.review, picture.review]).toEqual(['approved', 'approved']);
+    expect([old.review, picture.review]).toEqual(['approved', 'pending']);
+    const [c] = (await admin.get('/api/admin/contributions')).body.contributions;
+    await admin.post(`/api/admin/contributions/${c.id}/decision`, { decision: 'approve', events: [old.id], pictures: [picture.id] });
     await unconfirm(t, lee);
     expect((await lee.post('/api/me/story/events', { kind: 'other', text: 'Learned to row' })).body.event.review).toBe('pending');
     const r = await lee.patch(`/api/me/story/events/${old.id}`, { text: 'Rewritten' });
@@ -139,12 +141,22 @@ describe('My story, once the family sees an entry', () => {
     expect((await admin.get(`/api/media/${picture.id}`)).body.media.caption).toBe('Me');
   });
 
-  it('shown at once, a picture still shows only the member until who else is in it is agreed to', async () => {
-    const { t, bea, lee } = await world({ selfContributions: 'publish-then-review' });
-    const { picture } = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), people: ['kit'] })).body;
-    expect(picture).toMatchObject({ review: 'approved', people: ['bea'], waiting: true });
-    expect((await lee.get(`/api/media/${picture.id}`)).body.tags.map((x: any) => x.person.id)).toEqual(['bea']);
-    expect((await bea.get(`/api/media/${picture.id}`)).body.pending).toMatchObject([{ op: 'add', person: { id: 'kit' } }]);
+  it.each(['approve-first', 'publish-then-review'] as const)('%s: a member’s picture waits for an administrator, changed while it waits too, and an event as the mode says', async (selfContributions) => {
+    const { t, admin, bea, lee } = await world({ selfContributions });
+    const event = (await bea.post('/api/me/story/events', { kind: 'other', text: 'Learned to sail' })).body.event;
+    expect(event.review).toBe(selfContributions === 'approve-first' ? 'pending' : 'approved');
+    const { picture } = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), people: ['kit'], profile: true })).body;
+    expect(picture).toMatchObject({ review: 'pending', status: 'pending', people: ['bea', 'kit'] });
+    const again = (await bea.patch(`/api/me/story/pictures/${picture.id}`, { caption: 'On the quay' })).body.picture;
+    expect(again).toMatchObject({ review: 'pending', caption: 'On the quay' });
+    const seen = async (c: Client) => [(await c.get(`/api/media/${again.id}`)).status, (await c.get(`/api/story/pictures/${again.id}/file`)).status, JSON.stringify((await c.get('/api/people/bea/life')).body).includes(again.id), !!(await c.get('/api/people/bea')).body.person.photo];
+    expect(await seen(lee)).toEqual([404, 403, false, false]);
+    const [c] = (await admin.get('/api/admin/contributions')).body.contributions;
+    expect((await admin.post(`/api/admin/contributions/${c.id}/decision`, { decision: 'approve', events: [event.id], pictures: [again.id] })).status).toBe(200);
+    expect(await seen(lee)).toEqual([200, 302, true, true]);
+    // what an administrator adds has an administrator's approval
+    const own = (await admin.post('/api/me/story/pictures', { uploadId: await uploadFile(t, admin) })).body.picture;
+    expect(own.review).toBe(event.review);
   });
 
   it('is about the person the account is linked to now', async () => {

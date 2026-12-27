@@ -170,7 +170,8 @@ push (README, "Before you push").
   pool's emails; `emailViaSes` switches the pool from Cognito's built-in sender to SES and turns emailed
   sign-in codes on (leave it `false` until SES has verified the domain and granted production access). The site is served at the apex of
   the hosted zone. `selfContributions` says whether what a member adds about themselves is shown to the family
-  at once (`publish-then-review`) or after an administrator's approval (`approve-first`). **There is no
+  at once (`publish-then-review`) or after an administrator's approval (`approve-first`); a picture waits for that
+  approval in either mode. **There is no
   `adminEmails` and no email address of a person anywhere in the configuration**: the first administrator is made
   in the user pool (docs/deploy.md, "Become the first admin"). `offline: true` (or env
   `CI=true`) skips the Route 53 lookup so CI can synthesize without AWS credentials; such a template
@@ -2054,7 +2055,8 @@ section is the detail. `docs/database.md` describes every table and query.
   (`/api/media`, `person.media`, `person.photo`).
 - Visibility: with `selfContributions: "approve-first"` (default) a new entry is `review: "pending"`, seen by
   its author and admins only until an admin approves the contribution; with `"publish-then-review"` it is
-  `approved` at once and the queue item is for review afterwards (anyone else in a picture is still a tag request).
+  `approved` at once and the queue item is for review afterwards. A picture is `pending` in either mode, unless an
+  administrator adds it: the family sees no member's picture before an administrator has approved it.
 - `GET /api/people/{id}/life` → `{person: {id, name, years}, entries: [LifeEntry], undated: [LifeEntry],
   places: [LifePlace]}`. `LifeEntry`: `{kind, year, endYear?, date, text, placeText, place: LifePlace|null,
   sources: [n], media?, origin: "record"|"research"|"self", pending?: true}` (`kind` is an event kind or
@@ -3143,7 +3145,7 @@ allowed for the subject's (or an administrator's) approval rather than refused, 
 confirmed account may approve changes to their child's page when the child has no account (both phase 2).
 
 The owner's decisions: facts and text about yourself apply at once whatever `selfContributions` says
-(that switch governs only newly uploaded pictures); nothing sent through an assistant applies at once
+(that switch governs the homes and events sent from My story; a new picture always waits for an administrator); nothing sent through an assistant applies at once
 (but see "Change sets, and what an assistant may do"). A change about yourself needs no research consent; an
 administrator is not held to consent.
 

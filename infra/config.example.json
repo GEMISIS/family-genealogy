@@ -22,7 +22,7 @@
   "budgetUsd": 10,
   "_alertEmail": "Optional. One address that is emailed when spending passes 80 % or 100 % of budgetUsd or is forecast to, and when the API or the nightly database export fails. Empty: the budget and the alarms are still created and nobody is emailed. Write it in infra/config.json only, never in this file.",
   "alertEmail": "",
-  "_selfContributions": "Optional, default \"approve-first\": what a member adds about themselves (their own homes, events and pictures) is seen by them and by administrators at once, and by the rest of the family once an administrator has approved it. \"publish-then-review\" shows it to everyone at once; an administrator looks at it afterwards.",
+  "_selfContributions": "Optional, default \"approve-first\": what a member adds about themselves (their own homes, events and pictures) is seen by them and by administrators at once, and by the rest of the family once an administrator has approved it. \"publish-then-review\" shows homes and events to everyone at once, and an administrator looks at them afterwards; a picture waits for an administrator's approval either way.",
   "selfContributions": "approve-first",
   "_offline": "true skips the Route 53 lookup so the stack synthesizes without AWS credentials (CI sets this implicitly with CI=true). Never deploy an offline synth.",
   "offline": false

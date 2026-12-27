@@ -11,9 +11,10 @@
  * of the record). With `approve-first` (the default) a new entry is `review = 'pending'`: the
  * member and the administrators see it at once, the rest of the family once an administrator has
  * approved it. Everything a member adds while their contribution is waiting is ONE item of the
- * administrators' queue, approved in one action. With `publish-then-review` an entry is shown to
- * everyone at once and the queue item is for looking at afterwards (not for an account whose link an
- * administrator has not confirmed: what it adds always waits). Either way each entry can still be
+ * administrators' queue, approved in one action. With `publish-then-review` a home or an event is shown
+ * to everyone at once and the queue item is for looking at afterwards (not for an account whose link an
+ * administrator has not confirmed: what it adds always waits). A picture waits for an administrator's
+ * approval in either mode. Either way each entry can still be
  * hidden or removed later.
  *
  * Changing one afterwards. An entry that waits, or was declined, is sent again: the changed one takes
@@ -181,8 +182,10 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
   const { db, tree, blobs, now, mode } = deps;
   const nowIso = () => new Date(now()).toISOString();
   const confirmed = (user: SessionUser): boolean => user.isAdmin || user.linkStatus === 'confirmed';
-  /** Whether what this member adds is shown at once. */
+  /** Whether what this member writes is shown at once. */
   const reviewFor = (user: SessionUser): 'pending' | 'approved' => (mode === 'approve-first' || !confirmed(user) ? 'pending' : 'approved');
+  /** A picture is looked at by an administrator before the family sees it, whatever the mode: at once is only what one of them adds. */
+  const pictureReviewFor = (user: SessionUser): 'pending' | 'approved' => (user.isAdmin ? reviewFor(user) : 'pending');
 
   const actorOf = (user: SessionUser): Actor => ({ accountId: user.sub, kind: 'account', label: user.sub });
   const me = (user: SessionUser): string => (user.personId && user.settled !== false ? user.personId : refuse(403, 'identity_required', 'Settle who you are in the tree first.'));
@@ -514,7 +517,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const { imageKey, avatarKey, ...result } = await preparePicture({ db, images: deps.images }, upload, isPlainObject(body.crop) ? (body.crop as unknown as Crop) : undefined, refuse);
       const id = newId(now(), 'self-');
       const profile = body.profile === true;
-      const review = reviewFor(user);
+      const review = pictureReviewFor(user);
       // shown at once, it shows the member: anyone else in it is asked for, as every tag is
       const named = review === 'approved' ? [personId] : people;
       let made: { id: string; fresh: boolean } | undefined;
@@ -552,7 +555,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       // the family does not see it yet: the changed picture is sent in its place, with whatever else is waiting
       const cut = body.crop !== undefined ? await recut(old, body.crop) : null;
       const again = newId(now(), 'self-');
-      const review = reviewFor(user);
+      const review = pictureReviewFor(user);
       let made: { id: string; fresh: boolean } | undefined;
       try {
         await db.tx(async (q) => {
