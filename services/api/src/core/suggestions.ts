@@ -52,7 +52,7 @@ import { sqlState } from '../db/types';
 import { auditReason, writeAudit } from './audit';
 import type { StoryContext, StoryDraft } from './blocks';
 import { StoryDraftError, slugOf } from './blocks';
-import { onlyRewords, storyDiff, storyUnchanged, validateStoryDraft } from './story-md';
+import { SOURCE_KEY_RE, onlyRewords, storyDiff, storyUnchanged, validateStoryDraft } from './story-md';
 import type { PlaceHint, ValidatedJourney } from './journeys';
 import { JourneyError, journeyContext, validateJourney } from './journeys';
 import { patchContext, validatePatch } from './overlays';
@@ -64,6 +64,8 @@ import { needsPerson } from './removals';
 import { planKeepPicture } from './profile-life';
 import type { DraftPicture } from './story-pictures';
 import { draftPictures, dropDraftPictures, shows } from './story-pictures';
+import type { NewSource } from './story-sources';
+import { bringsSources, newSourcesOf } from './story-sources';
 import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
 import type { ProfileChange, ProfileChangeItem } from './profile-changes';
@@ -101,6 +103,8 @@ const MAX_PROPOSED_BYTES = 8 * 1024;
 const MAX_PROPOSED_DEPTH = 5;
 
 export interface SuggestionSource {
+  /** Of a story's: what `[^ref]` in its text names it by (core/story-sources.ts). */
+  ref?: string;
   title: string;
   url?: string;
   citation?: string;
@@ -176,6 +180,8 @@ export interface Suggestion extends SuggestionInput {
   setId?: string;
   /** Where it was decided: on the site, or through an assistant (absent: not decided, or before this was kept). */
   decidedVia?: 'web' | 'mcp';
+  /** Kind `story`, until it is published: the sources that came with the draft, so that `[^ref]` in its text can be shown (one the text does not mark is for the story as a whole). */
+  newSources?: NewSource[];
   /** Kind `profile`: the change as the people who decide it read it (summary, before and after, sources, who answers, who agreed). */
   profile?: ProfileChangeItem;
 }
@@ -226,18 +232,24 @@ function cleanJson(v: unknown, depth: number): unknown {
   return invalid('The proposed fields must be plain JSON.');
 }
 
-function cleanSources(v: unknown): SuggestionSource[] {
-  if (!Array.isArray(v)) return invalid('Add at least one source: a title with a link or a citation.');
+/** The sources as they are kept. `story`: each may have a `ref` its text marks it by, and what is wrong with one says which (400 invalid_source). */
+function readSources(v: readonly unknown[], story: boolean): SuggestionSource[] {
   if (v.length > MAX_SOURCES) invalid(`At most ${MAX_SOURCES} sources.`);
   const out: SuggestionSource[] = [];
-  for (const raw of v) {
+  v.forEach((raw, i) => {
+    const invalid = (message: string): never => {
+      throw new SuggestionError(400, story ? 'invalid_source' : 'invalid_suggestion', story ? `sources[${i}]: ${message}` : message);
+    };
     if (!isPlainObject(raw)) invalid('Each source must have a title and a link or citation.');
     const s = raw as Record<string, unknown>;
     const blank = (x: unknown) => x === undefined || x === null || (typeof x === 'string' && x.trim() === '');
-    if (blank(s.title) && blank(s.url) && blank(s.citation) && blank(s.quote)) continue; // an empty row of the form
+    const ref = story && !blank(s.ref) ? s.ref : undefined;
+    if (ref === undefined && blank(s.title) && blank(s.url) && blank(s.citation) && blank(s.quote)) return; // an empty row of the form
+    if (ref !== undefined && (typeof ref !== 'string' || !SOURCE_KEY_RE.test(ref))) invalid(`the ref "${String(ref).slice(0, 40)}" is not valid. A ref is small letters, digits and hyphens, a letter first, at most 32 (for example "mill-deed").`);
+    if (ref !== undefined && out.some((x) => x.ref === ref)) invalid(`the ref "${ref as string}" is given to another source too. Each source has a ref of its own.`);
     const title = asText(s.title, { min: 1, max: 300 });
     if (title === null) invalid('Each source needs a title (at most 300 characters).');
-    const source: SuggestionSource = { title: title as string };
+    const source: SuggestionSource = { ...(ref !== undefined ? { ref: ref as string } : {}), title: title as string };
     if (!blank(s.url)) {
       const url = asHttpUrl(s.url);
       if (!url) invalid('Source links must be http(s) addresses.');
@@ -254,7 +266,20 @@ function cleanSources(v: unknown): SuggestionSource[] {
       source.quote = q as string;
     }
     out.push(source);
-  }
+  });
+  return out;
+}
+
+/** The sources sent with a story, as the site's editor reads them before anything else: none is needed here. */
+export function storySources(v: unknown): SuggestionSource[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new SuggestionError(400, 'invalid_source', 'sources must be a list of {ref?, title, url?, citation?}.');
+  return readSources(v, true);
+}
+
+function cleanSources(v: unknown, story: boolean): SuggestionSource[] {
+  if (!Array.isArray(v)) return invalid('Add at least one source: a title with a link or a citation.');
+  const out = readSources(v, story);
   if (!out.some((s) => s.url || s.citation)) invalid('Add at least one source: a title with a link or a citation.');
   return out;
 }
@@ -314,7 +339,7 @@ export function validateSuggestionInput(body: unknown, opts: { tag?: boolean; pr
   // (a family statement has no link or citation), and only their plain projection is kept here
   // a new version of a chapter may come without sources (an assistant's only when it just rewords: `create` checks)
   const reworded = kind === 'story' && typeof body.base === 'string' && isPlainObject(body.story) && (body.sources === undefined || (Array.isArray(body.sources) && !body.sources.length));
-  const sources = opts.tag || reworded ? [] : opts.profile ? profileSources(body.sources) : cleanSources(body.sources);
+  const sources = opts.tag || reworded ? [] : opts.profile ? profileSources(body.sources) : cleanSources(body.sources, kind === 'story');
   // what `create` and `decide` write in a chapter draft's `proposed` is not the sender's to write
   if (kind === 'story' && proposed) for (const k of ['base', 'newStory', 'pitchId', 'pictures']) delete proposed[k];
 
@@ -412,22 +437,23 @@ export function validateDecisionInput(body: unknown): DecisionInput {
   return out;
 }
 
-/** What a chapter draft may point at, given the current snapshot (and the pictures that wait with it). */
-export function storyContext(snap: Snapshot, waiting?: ReadonlySet<string>): StoryContext {
+/** What a chapter draft may point at, given the current snapshot (and the pictures and the sources that come with it). */
+export function storyContext(snap: Snapshot, waiting?: ReadonlySet<string>, sources: readonly SuggestionSource[] = []): StoryContext {
   const branches = new Set((snap.meta.branches ?? []).map((b) => b.id));
   return {
     hasPerson: (id) => snap.index.pos.has(id),
     hasMedia: (id) => snap.mediaById.has(id) || waiting?.has(id) === true,
     hasVisit: (id) => snap.visitById.has(id),
     hasSource: (n) => snap.sourceByN.has(n),
+    hasRef: (key) => sources.some((s) => s.ref === key),
     hasBranch: (id) => branches.has(id),
     hasJourney: (id) => snap.journeyById.has(id),
   };
 }
 
-function checkedDraft(raw: unknown, snap: Snapshot, pictures: readonly DraftPicture[] = []): StoryDraft {
+function checkedDraft(raw: unknown, snap: Snapshot, pictures: readonly DraftPicture[], sources: readonly SuggestionSource[]): StoryDraft {
   try {
-    return validateStoryDraft(raw, storyContext(snap, new Set(pictures.map((p) => p.id))));
+    return validateStoryDraft(raw, storyContext(snap, new Set(pictures.map((p) => p.id)), sources));
   } catch (e) {
     if (e instanceof StoryDraftError) throw new SuggestionError(400, 'invalid_story', e.message);
     throw e;
@@ -730,6 +756,7 @@ function toSuggestion(r: SuggestionRow, attachments: Attachment[]): Suggestion {
   }
   if (r.report?.reportNotes !== undefined) s.reportNotes = r.report.reportNotes;
   if (r.batch_id) s.setId = r.batch_id;
+  if (r.kind === 'story' && r.proposed?.story && r.status !== 'approved') s.newSources = newSourcesOf(s.sources);
   if (r.decided_via === 'web' || r.decided_via === 'mcp') s.decidedVia = r.decided_via;
   if (r.hidden_at !== null) s.hidden = true;
   return s;
@@ -803,7 +830,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       // a chapter draft travels in `story`, checked block by block against the record as it is now
       if (isPlainObject(body) && body.story !== undefined && body.story !== null) {
         if (input.kind !== 'story') throw new SuggestionError(400, 'invalid_suggestion', 'Only a suggestion of kind "story" can carry a chapter.');
-        const draft = checkedDraft(body.story, await tree.get(), opts?.pictures);
+        const draft = checkedDraft(body.story, await tree.get(), opts?.pictures ?? [], input.sources);
         input.proposed = { story: draft };
         if (opts?.pictures?.length) input.proposed.pictures = opts.pictures;
         // `base`: the version of the chapter a new version of it was written against
@@ -812,7 +839,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           if (!current) throw new SuggestionError(404, 'unknown_story', 'There is no chapter with that address.');
           if (body.base !== current.version) throw new SuggestionError(409, 'changed_since', 'The chapter has changed since you read it. Read it again and make the change to what it says now.');
           const diff = storyDiff(current, { ...current, ...draft });
-          if (storyUnchanged(diff)) invalid('Nothing is changed: the chapter says this already.');
+          if (storyUnchanged(diff) && !(await bringsSources(db, input.sources, current))) invalid('Nothing is changed: the chapter says this already.');
           // a member editing on the site may leave them out (an administrator reads it); an assistant only when it adds nothing
           if (opts?.via === 'mcp' && !input.sources.length && !onlyRewords(diff)) invalid('Add at least one source (a title with a link or a citation): this adds to the chapter, or changes what a paragraph rests on.');
           input.proposed.base = current.version;
@@ -890,6 +917,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         by: { sub: user.sub, name: `${user.givenName} ${user.familyName}`.trim(), email: user.email },
       };
       if (batchId !== null) suggestion.setId = batchId;
+      if (suggestion.proposed?.story) suggestion.newSources = newSourcesOf(suggestion.sources);
       if (attachments.length) suggestion.attachments = attachments;
       const report: NonNullable<SuggestionRow['report']> = {};
       if (opts?.action) {
@@ -1040,7 +1068,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const base = item.kind === 'story' && typeof item.proposed?.base === 'string' ? item.proposed.base : null;
       if (input.decision === 'approve' && item.kind === 'story' && (input.story !== undefined || item.proposed?.story !== undefined)) {
         const snap = await tree.get();
-        draft = checkedDraft(input.story ?? item.proposed?.story, snap, pictures);
+        draft = checkedDraft(input.story ?? item.proposed?.story, snap, pictures, Array.isArray(item.sources) ? item.sources : []);
         slug = draft.slug ?? slugOf(draft.title);
         if (!slug) throw new SuggestionError(400, 'invalid_story', 'Give the chapter an address (slug): its title has no letters or digits to make one from.');
         // a new version of a chapter is of that chapter, whatever an edited version says
@@ -1218,10 +1246,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
                 if (now?.version !== base) throw new SuggestionError(409, 'changed_since', 'The chapter has changed since this was written. Look at what publishing it would change, then send {acceptCurrent: true} to publish it anyway, or turn it down.', { currentVersion: now?.version ?? null });
               }
               for (const p of pictures.filter((x) => shows(draft as StoryDraft)(x.id))) await planKeepPicture(q, plan, p.id, { at: decidedAt, suggestionId: id, about: { story: slug } });
-              await planPublishStory(q, plan, draft, slug, { authorId: item.author_id, suggestionId: id, at: decidedAt });
+              const { story } = await planPublishStory(q, plan, draft, slug, { authorId: item.author_id, suggestionId: id, at: decidedAt, sources: Array.isArray(item.sources) ? item.sources : [] });
               if (typeof item.proposed?.pitchId === 'string') await markPitchWritten(q, item.proposed.pitchId, { slug, suggestionId: id, adminId: admin.sub, at: decidedAt });
               // the suggestion keeps the chapter as it was published, under the address it got
-              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), story: { ...draft, slug } }]);
+              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), story: { ...story, slug } }]);
             }
             if (tag && tagSnap) {
               const made = await planTagRequest(q, plan, tagSnap, tag, {

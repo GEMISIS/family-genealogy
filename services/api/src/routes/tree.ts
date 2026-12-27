@@ -12,7 +12,7 @@ import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, briefById, sea
 import type { StoryView } from '../core/snapshot';
 import { CLEARABLE, StoryDraftError, slugOf } from '../core/blocks';
 import { storyDiff, storyUnchanged, validateStoryDraft } from '../core/story-md';
-import { SuggestionError, storyContext, validateSuggestionInput } from '../core/suggestions';
+import { SuggestionError, storyContext, storySources, validateSuggestionInput } from '../core/suggestions';
 import { planKeepPicture } from '../core/profile-life';
 import { readStoryPictures } from '../core/story-pictures';
 import { TagError, validateReplaceBody, validateTagBody } from '../core/tags';
@@ -72,7 +72,9 @@ async function chapterView(deps: AppDeps, slug: string): Promise<StoryView | nul
  * once (with its change-log entry); a member's is the same waiting suggestion the assistant tools
  * make. A new version names the `version` it was written against (409 `changed_since` when the
  * chapter has another by now). A field left out stays as it is; an empty `kicker`, `dek` or `hero`
- * clears it. New pictures come with it as `upload:<upload id>` and `pictures` (core/story-pictures.ts).
+ * clears it. New pictures come with it as `upload:<upload id>` and `pictures` (core/story-pictures.ts),
+ * new sources as `sources`, marked `[^ref]` (core/story-sources.ts); `generalSources` is the whole list
+ * of the record's sources the story draws on without marking them.
  */
 async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, unknown>, current: Chapter | null): Promise<HttpRes> {
   const stale = (now: string | null) => json(409, { error: 'changed_since', message: 'The story has changed since you opened it. Read it again and make the change to what it says now.', currentVersion: now });
@@ -82,11 +84,12 @@ async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, 
   const fields = Object.fromEntries(['title', 'kicker', 'dek', 'hero', 'people'].filter((k) => body[k] !== undefined && body[k] !== null && body[k] !== '').map((k) => [k, body[k]]));
   const clear = current ? CLEARABLE.filter((k) => (body[k] === '' || body[k] === null) && current[k]) : [];
   const snap = await deps.tree.get();
+  const sources = storySources(body.sources);
   const pictures = await readStoryPictures(deps, user, snap, { markdown: body.markdown, hero: fields.hero, pictures: body.pictures });
-  const story = { ...(current ? { title: current.title, slug: current.slug } : {}), ...fields, ...(pictures.hero !== undefined ? { hero: pictures.hero } : {}), ...(clear.length ? { clear } : {}), markdown: pictures.markdown };
+  const story = { ...(current ? { title: current.title, slug: current.slug } : {}), ...fields, ...(pictures.hero !== undefined ? { hero: pictures.hero } : {}), ...(clear.length ? { clear } : {}), ...(body.generalSources !== undefined ? { generalSources: body.generalSources } : {}), markdown: pictures.markdown };
   let draft;
   try {
-    draft = validateStoryDraft(story, storyContext(snap, pictures.ids));
+    draft = validateStoryDraft(story, storyContext(snap, pictures.ids, sources));
   } catch (e) {
     if (e instanceof StoryDraftError) return error(400, 'invalid_story', e.message);
     throw e;
@@ -106,7 +109,7 @@ async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, 
     }
   }
   if (!draft.slug && !slugOf(draft.title)) return error(400, 'invalid_story', 'The title has no letters or digits to make an address from.');
-  if (current && storyUnchanged(storyDiff(current, { ...current, ...draft }))) return json(200, { published: true, story: await chapterView(deps, current.slug) });
+  if (current && !sources.length && storyUnchanged(storyDiff(current, { ...current, ...draft }))) return json(200, { published: true, story: await chapterView(deps, current.slug) });
   const kept = await pictures.store();
   draft.markdown = kept.markdown;
   if (typeof kept.hero === 'string') draft.hero = kept.hero;
@@ -117,6 +120,7 @@ async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, 
       adminId: user.sub,
       nowMs,
       ...(current ? { base: current.version } : {}),
+      sources,
       also: async (q, plan, slug) => {
         for (const p of kept.pictures) await planKeepPicture(q, plan, p.id, { at: new Date(nowMs).toISOString(), suggestionId: null, about: { story: slug } });
       },
@@ -126,7 +130,7 @@ async function saveStory(deps: AppDeps, user: SessionUser, body: Record<string, 
   }
   if ('stale' in done) return stale(done.stale);
   deps.tree.invalidate();
-  deps.log('story_saved', { created: !current, pictures: kept.pictures.length });
+  deps.log('story_saved', { created: !current, pictures: kept.pictures.length, sources: sources.length });
   return json(200, { published: true, story: await chapterView(deps, done.slug) });
 }
 

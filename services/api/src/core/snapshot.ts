@@ -560,6 +560,12 @@ export interface StoryView extends Omit<Story, 'body'> {
   mentioned: string[];
   /** What the text points at, by id: only what is in the record (a mark whose target is gone is still in `markdown`). */
   refs: { people: Record<string, PersonBrief>; media: Record<string, Media>; visits: Record<string, VisitEntry>; journeys: Record<string, JourneyBrief>; sources: Record<string, Source> };
+  /**
+   * Every source the story marks, in the order the text first marks them (the first is the reader's 1), then
+   * those it draws on as a whole, whose numbers are `generalSources`. Only what is in the record.
+   */
+  sources: Source[];
+  generalSources: number[];
   /** Minutes to read it, at about 220 words a minute (at least 1). */
   minutes: number;
 }
@@ -567,7 +573,7 @@ export interface StoryView extends Omit<Story, 'body'> {
 /** Minutes to read that many words, at about 220 a minute (never less than one). */
 const readingMinutes = (words: number): number => Math.max(1, Math.round(words / 220));
 
-export function storyView(snap: Snapshot, story: Omit<Story, 'body'> & { markdown: string; version: string }): StoryView {
+export function storyView(snap: Snapshot, story: Omit<Story, 'body'> & { markdown: string; version: string; generalSources?: number[] }): StoryView {
   const found = storyMdRefs(story.markdown);
   const listed = asArray<string>(story.people);
   const people: Record<string, PersonBrief> = {};
@@ -595,8 +601,9 @@ export function storyView(snap: Snapshot, story: Omit<Story, 'body'> & { markdow
     const src = snap.sourceByN.get(n);
     if (src) sources[String(n)] = src;
   }
+  const generalSources = (story.generalSources ?? []).filter((n) => snap.sourceByN.has(n) && !found.sources.includes(n));
   const { slug, order, title, kicker, dek, branch, side, hero, markdown, version } = story;
-  return { slug, order, title, kicker, dek, branch, side, hero, people: listed, format: 3, markdown, version, mentioned: found.people.filter((id) => people[id] !== undefined && !listed.includes(id)), refs: { people, media, visits, journeys, sources }, minutes: readingMinutes(found.words) };
+  return { slug, order, title, kicker, dek, branch, side, hero, people: listed, format: 3, markdown, version, mentioned: found.people.filter((id) => people[id] !== undefined && !listed.includes(id)), refs: { people, media, visits, journeys, sources }, sources: [...found.sources, ...generalSources].flatMap((n) => snap.sourceByN.get(n) ?? []), generalSources, minutes: readingMinutes(found.words) };
 }
 
 /** A light person by id (for callers that only have ids). */

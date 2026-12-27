@@ -23,6 +23,11 @@
  * supports), and a backslash before any ASCII punctuation. There is no raw HTML (angle brackets are
  * text), and there are no tables or code.
  *
+ * A draft may also hold `[^key]` (a letter, then letters, digits and hyphens, all small, at most 32): a
+ * source that comes with the draft, named by its `ref`. Publishing makes it a source of the record and
+ * the mark `[^n]` (core/story-sources.ts), so no published text holds one. What else stands in `[^…]`,
+ * and a source written out below the text (`[^key]: …`), is refused; `\[^` is words.
+ *
  * The site's editor sends a new picture as `![caption](upload:<upload id>)`; it is made a picture of
  * the record, and the reference rewritten, before a story is stored (core/story-pictures.ts), so no
  * stored story holds one, and a document that still does is refused.
@@ -40,6 +45,7 @@ import { CLEARABLE, bad, convertLegacyBody, optional, plain, validateStoryBlocks
 import { CONTROL, blocksOf, escapeInline, lines, paragraphToMarkdown, parseInline } from './narrative';
 
 export const STORY_MD_MAX = 60_000;
+const GENERAL_MAX = 200;
 export const CARD_TYPES = ['person', 'place', 'journey'] as const;
 export type CardType = (typeof CARD_TYPES)[number];
 
@@ -50,7 +56,8 @@ export const STORY_MD_HELP = [
   '- `> ` a quote; its last line may be `> — who said or wrote it, where and when`;',
   '- on a line of its own, a picture of the record: `![caption](picture:<picture id>)` (the caption may be empty);',
   '- on a line of its own, a card: `::person <person id> | optional note`, `::place <place-to-visit id> | optional note`, `::journey <journey id> | optional note`.',
-  'Inline: `**bold**`, `*italic*`, `[words](https://…)`, `[words](person:<person id>)` (link a person the first time the story names them), `[^12]` (source number 12 of the record, after the sentence it supports), and a backslash before punctuation. No HTML, tables or code.',
+  'Inline: `**bold**`, `*italic*`, `[words](https://…)`, `[words](person:<person id>)` (link a person the first time the story names them), source marks, and a backslash before punctuation. No HTML, tables or code.',
+  'A source mark goes right after the sentence it supports. `[^12]` is source number 12 of the record (search_sources finds the numbers). A source the record does not have yet is listed in `sources` with a `ref` and marked by it: "They sold the mill.[^mill-deed]" with `{"ref": "mill-deed", "title": "Deed of the mill", "citation": "Deed book 4, page 12"}`; publishing gives it a number. A source listed without a mark is shown as one the whole story draws on.',
   `At most ${STORY_MD_MAX} characters and at least one paragraph; every id and source number must exist in the record.`,
 ].join('\n');
 
@@ -142,22 +149,43 @@ export function parseStoryMd(md: string): StoryMdBlock[] {
 
 const PERSON_HREF = 'person:';
 const linkable = (href: string): boolean => href.startsWith(PERSON_HREF) || /^https?:\/\/[^/]/i.test(href);
-/** A source mark, or a backslash and what it takes (so that `\[^1]` is read as words). */
-const NOTE_RE = /\\.|\[\^(\d{1,9})\]/gs;
+/** What names a source that comes with a draft: it starts with a letter, so it is never read as a number. */
+export const SOURCE_KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
+/** A source mark (of a number, of a key, or of neither), or a backslash and what it takes (so that `\[^1]` is read as words). */
+const NOTE_RE = /\\.|\[\^(?:(\d{1,9})|([a-z][a-z0-9-]{0,31}))\]|\[\^[^\]\n]*\](?!\()/gs;
+/** A source written out under its mark, as markdown's footnotes are. */
+const FOOTNOTE_RE = /^\[\^[^\]\n]+\]:/m;
+
+interface Inline {
+  words: string;
+  people: string[];
+  /** Every mark of a source by its number, and by its key, in order. */
+  sources: number[];
+  keys: string[];
+  /** A `[^…]` that is neither. */
+  wrong?: string;
+  picture: boolean;
+}
 
 /** One piece of inline markdown: its words as read, the people it links, the sources it marks. */
-function inlineOf(src: string): { words: string; people: string[]; sources: number[]; picture: boolean } {
+function inlineOf(src: string): Inline {
   const sources: number[] = [];
-  const bare = src.replace(NOTE_RE, (all: string, n: string | undefined) => {
-    if (n === undefined) return all;
-    sources.push(Number(n));
+  const keys: string[] = [];
+  let wrong: string | undefined;
+  const bare = src.replace(NOTE_RE, (all: string, n: string | undefined, key: string | undefined) => {
+    if (n !== undefined) sources.push(Number(n));
+    else if (key !== undefined) keys.push(key);
+    else {
+      if (!all.startsWith('\\')) wrong ??= all;
+      return all;
+    }
     return '';
   });
   const read = parseInline(bare, linkable);
   const people: string[] = [];
   for (const x of read) if (x.href?.startsWith(PERSON_HREF) && !people.includes(x.href.slice(PERSON_HREF.length))) people.push(x.href.slice(PERSON_HREF.length));
   const picture = [...bare.matchAll(/\\.|!\[[^\]\n]*\]\((?:picture|upload):/g)].some((m) => m[0].startsWith('!'));
-  return { words: read.map((x) => x.c).join(''), people, sources, picture };
+  return { words: read.map((x) => x.c).join(''), people, sources, keys, ...(wrong !== undefined ? { wrong } : {}), picture };
 }
 
 /** Every piece of inline markdown of a block. */
@@ -171,9 +199,16 @@ export function storyMdText(md: string): string {
     .join('\n');
 }
 
+export interface StoryMdRefs extends StoryRefs {
+  /** Keys of the sources that come with a draft, each once, in order of first appearance. */
+  keys: string[];
+  /** How many marks each source number has. */
+  cited: Record<number, number>;
+}
+
 /** What a document refers to, in the shape the blocks' references have (there are no map places). */
-export function storyMdRefs(md: string): StoryRefs {
-  const refs: StoryRefs = { people: [], media: [], visits: [], places: [], journeys: [], sources: [], words: 0, counts: {}, inlineLinks: 0 };
+export function storyMdRefs(md: string): StoryMdRefs {
+  const refs: StoryMdRefs = { keys: [], cited: {}, people: [], media: [], visits: [], places: [], journeys: [], sources: [], words: 0, counts: {}, inlineLinks: 0 };
   const add = <T>(list: T[], v: T) => {
     if (!list.includes(v)) list.push(v);
   };
@@ -185,7 +220,11 @@ export function storyMdRefs(md: string): StoryRefs {
       const read = inlineOf(t);
       for (const id of read.people) add(refs.people, id);
       refs.inlineLinks += read.people.length;
-      for (const n of read.sources) add(refs.sources, n);
+      for (const n of read.sources) {
+        add(refs.sources, n);
+        refs.cited[n] = (refs.cited[n] ?? 0) + 1;
+      }
+      for (const key of read.keys) add(refs.keys, key);
       // the attribution is not part of the story's words
       if (t !== b.attribution) refs.words += read.words.split(/\s+/).filter(Boolean).length;
     }
@@ -193,8 +232,28 @@ export function storyMdRefs(md: string): StoryRefs {
   return refs;
 }
 
+/** The document with each `[^key]` as the mark of the number its source got. Two marks side by side that turn out to be of one source are one. */
+export function numberKeys(md: string, numbers: ReadonlyMap<string, number>): string {
+  return lines(md)
+    .split('\n')
+    .map((line) => {
+      // a card's note is plain text
+      if (CARD_RE.test(line)) return line;
+      let last = { end: -1, n: 0, made: false };
+      return line.replace(NOTE_RE, (all: string, n: string | undefined, key: string | undefined, at: number) => {
+        const number = n !== undefined ? Number(n) : key !== undefined ? numbers.get(key) : undefined;
+        if (number === undefined) return all;
+        // (two marks the writer made alike are the writer's)
+        const again = last.end === at && last.n === number && (last.made || key !== undefined);
+        last = { end: at + all.length, n: number, made: (again && last.made) || key !== undefined };
+        return again ? '' : key === undefined ? all : `[^${number}]`;
+      });
+    })
+    .join('\n');
+}
+
 /** Checks a document and returns it as it is stored, with what it refers to. Throws StoryDraftError naming the line. */
-export function validateStoryMd(input: unknown, ctx: StoryContext): { markdown: string; refs: StoryRefs } {
+export function validateStoryMd(input: unknown, ctx: StoryContext): { markdown: string; refs: StoryMdRefs } {
   const long = `A story is at most ${STORY_MD_MAX} characters.`;
   if (typeof input !== 'string') return bad('markdown must be the text of the story.');
   if (input.length > STORY_MD_MAX * 2) return bad(long);
@@ -216,7 +275,10 @@ export function validateStoryMd(input: unknown, ctx: StoryContext): { markdown: 
       const read = inlineOf(t);
       if (read.picture) return bad(`${at}: a picture stands on a line of its own.`);
       for (const id of read.people) if (!isId(id) || !ctx.hasPerson(id)) return bad(`${at}: [words](person:${id.slice(0, 40)}) does not name a person in the record.`);
+      if (FOOTNOTE_RE.test(t)) return bad(`${at}: a source is not written out in the text. List it in sources, with a ref, and leave only its mark, [^ref], after the sentence it supports.`);
+      if (read.wrong) return bad(`${at}: ${read.wrong.slice(0, 40)} is not a source mark. A mark is [^12], a source number of the record, or [^mill-deed], the ref of a source in sources (small letters, digits and hyphens, a letter first, at most 32). Write \\[^ for the characters themselves.`);
       for (const n of read.sources) if (!ctx.hasSource(n)) return bad(`${at}: source ${n} is not in the record.`);
+      for (const key of read.keys) if (!ctx.hasRef?.(key)) return bad(`${at}: the mark [^${key}] has no source. Add one with the ref "${key}" to sources, or mark a source of the record by its number.`);
       if (b.kind === 'paragraph' && read.words.trim()) paragraph = true;
     }
   }
@@ -231,16 +293,22 @@ export function validateStoryMd(input: unknown, ctx: StoryContext): { markdown: 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
-/** Old inline text (`<b>`, `<i>`, `<em>`, `[[id|words]]`, entities) as markdown, one paragraph. */
+/** Old inline text (`<b>`, `<i>`, `<em>`, `[[id|words]]`, entities, and the source marks `[^12]`) as markdown, one paragraph. */
 function inline(s: string): string {
   const links: string[] = [];
-  const held = s.replace(/[\uE000\uE001]/g, '').replace(/\[\[([^\]|]+)\|([^\]]*)\]\]/g, (_all: string, id: string, words: string) => {
+  // marks are held back so that they are not escaped as words (and a style round nothing but marks goes)
+  const marked = s
+    .replace(/[\uE000-\uE003]/g, '')
+    .replace(/\[\^(\d{1,9})\]/g, '\uE002$1\uE003')
+    .replace(/<(b|strong|i|em)>((?:\s|\uE002\d+\uE003)+)<\/\1>/gi, '$2');
+  const held = marked.replace(/\[\[([^\]|]+)\|([^\]]*)\]\]/g, (_all: string, id: string, words: string) => {
     links.push(`[${paragraphToMarkdown(words) || escapeInline(id.trim())}](${PERSON_HREF}${id.trim()})`);
     return `\uE000${links.length - 1}\uE001`;
   });
   return (
     paragraphToMarkdown(held)
       .replace(/\uE000(\d+)\uE001/g, (_all: string, n: string) => links[Number(n)] ?? '')
+      .replace(/\uE002(\d+)\uE003/g, '[^$1]')
       // words that would be read as a card or a picture
       .split('\n')
       .map((l) => l.replace(/^(::|!\[)/, '\\$1'))
@@ -251,7 +319,11 @@ function inline(s: string): string {
 const oneLine = (s: string): string => s.replace(/\s*\n\s*/g, ' ').trim();
 /** Text that may hold empty lines, as its paragraphs. */
 const paragraphs = (s: string): string[] => lines(s).split(/\n[ \t]*\n/).map(inline).filter(Boolean);
-const marks = (src: unknown): string => [...new Set(list(src).filter((n): n is number => Number.isInteger(n)))].map((n) => `[^${n}]`).join('');
+/** The marks of a block's source numbers, for the end of its text; one the text (`said`) marks itself is not marked again. */
+const marks = (src: unknown, said: readonly string[] = []): string => {
+  const own = said.flatMap((t) => inlineOf(t).sources);
+  return [...new Set(list(src).filter((n): n is number => Number.isInteger(n)))].filter((n) => !own.includes(n)).map((n) => `[^${n}]`).join('');
+};
 const note = (v: unknown): string => (str(v).trim() ? ` | ${oneLine(str(v))}` : '');
 const heading = (title: unknown): string[] => (str(title).trim() ? [`## ${oneLine(inline(str(title))).replace(/(\s)(#+)$/, '$1\\$2')}`] : []);
 
@@ -278,19 +350,25 @@ export function blocksToStoryMd(blocks: unknown): string {
         break;
       case 'text': {
         const said = paragraphs(str(b.text));
-        if (said.length) said[said.length - 1] += marks(b.src);
+        if (said.length) said[said.length - 1] += marks(b.src, said);
         out.push(...said);
         break;
       }
       case 'quote': {
-        const said = paragraphs(str(b.text)).map((p) => p.split('\n').map((l) => `> ${l}`).join('\n'));
-        if (!said.length) break;
-        const by = oneLine(inline(str(b.source))) + (typeof b.n === 'number' ? ` ${marks([b.n])}` : '');
+        const words = paragraphs(str(b.text));
+        if (!words.length) break;
+        const from = oneLine(inline(str(b.source)));
+        const own = marks([b.n], [from]);
+        const by = from + (own ? ` ${own}` : '');
+        // (one that stands with the attribution is not said after the words too)
+        words[words.length - 1] += marks(b.src, [...words, by]);
+        const said = words.map((p) => p.split('\n').map((l) => `> ${l}`).join('\n'));
         out.push(said.join('\n>\n') + (by.trim() ? `\n> — ${by.trim()}` : ''));
         break;
       }
       case 'figure': {
-        const caption = oneLine(inline(str(b.caption)));
+        const written = oneLine(inline(str(b.caption)));
+        const caption = written + marks(b.src, [written]);
         if (str(b.media)) out.push(`![${caption}](picture:${str(b.media)})`);
         else if (caption) out.push(caption);
         break;
@@ -307,7 +385,10 @@ export function blocksToStoryMd(blocks: unknown): string {
       case 'timeline': {
         const items = list(b.items).filter(isPlainObject);
         out.push(...heading(b.title));
-        const said = items.map((i) => `- ${[str(i.date).trim() ? `**${oneLine(escapeInline(str(i.date).trim()))}**` : '', oneLine(inline(str(i.text)))].filter(Boolean).join(' ')}${marks(i.src)}`);
+        const said = items.map((i) => {
+          const words = oneLine(inline(str(i.text)));
+          return `- ${[str(i.date).trim() ? `**${oneLine(escapeInline(str(i.date).trim()))}**` : '', words].filter(Boolean).join(' ')}${marks(i.src, [words])}`;
+        });
         if (said.length) out.push(said.join('\n'));
         for (const id of new Set(items.flatMap((i) => list(i.people).map(str)))) {
           if (!id || named.has(id)) continue;
@@ -369,6 +450,12 @@ export function validateStoryDraft(input: unknown, ctx: StoryContext): StoryDraf
     if (!isId(input.hero) || !ctx.hasMedia(input.hero)) return bad('hero must be the id of a picture in the record.');
     draft.hero = input.hero;
   }
+  // the sources the story draws on as a whole, by number: the whole list (one left out is taken off)
+  if (input.generalSources !== undefined && input.generalSources !== null) {
+    if (!Array.isArray(input.generalSources) || input.generalSources.length > GENERAL_MAX) return bad(`generalSources is a list of at most ${GENERAL_MAX} source numbers.`);
+    for (const n of input.generalSources) if (typeof n !== 'number' || !Number.isInteger(n) || !ctx.hasSource(n)) return bad(`generalSources: source ${String(n).slice(0, 20)} is not in the record.`);
+    draft.generalSources = [...new Set(input.generalSources as number[])];
+  }
   if (Array.isArray(input.clear)) {
     const asked = input.clear;
     const clear = CLEARABLE.filter((k) => asked.includes(k) && draft[k] === undefined);
@@ -398,8 +485,8 @@ export interface StoryDiffBlock {
 }
 
 export interface StoryDiff {
-  /** The parts beside the text that differ (`title`, `kicker`, `dek`, `hero`, `people`, `branch`, `side`). */
-  fields: { name: string; before: string | string[] | null; after: string | string[] | null }[];
+  /** The parts beside the text that differ (`title`, `kicker`, `dek`, `hero`, `people`, `branch`, `side`, and `generalSources`, as numbers). */
+  fields: { name: string; before: string | string[] | number[] | null; after: string | string[] | number[] | null }[];
   blocks: StoryDiffBlock[];
   words: { before: number; after: number };
 }
@@ -475,6 +562,10 @@ export function storyDiff(before: StoryDraft | null, after: StoryDraft): StoryDi
     if (!now?.length || JSON.stringify(now) === JSON.stringify(old)) continue;
     fields.push({ name, before: old ?? null, after: now });
   }
+  // (an empty list takes them all off)
+  const drew = before?.generalSources ?? [];
+  const draws = after.generalSources ?? drew;
+  if (JSON.stringify(drew) !== JSON.stringify(draws)) fields.push({ name: 'generalSources', before: drew.length ? drew : null, after: draws.length ? draws : null });
   return { fields, blocks, words: { before: before ? storyMdRefs(before.markdown).words : 0, after: storyMdRefs(after.markdown).words } };
 }
 
