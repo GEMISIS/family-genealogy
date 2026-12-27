@@ -181,6 +181,17 @@ describe('a copy of a source an administrator adds', () => {
     expect(JSON.stringify(w.t.log)).not.toMatch(/records\.example|Burials/);
   });
 
+  it('asks over https for an address that was cited as http, and leaves the source its address', async () => {
+    const w = await world();
+    const cited = AT.replace('https://', 'http://');
+    w.web.pages.set(AT, PAGE);
+    const n = await cite(w, cited);
+    expect(await w.copies.run()).toEqual({ kept: 1, failed: 0, skipped: 0 });
+    expect(w.web.asked).toEqual([AT]);
+    expect((await rows(w, 'SELECT url FROM fh.source WHERE id = $1', [`s${n}`]))[0]!.url).toBe(cited);
+    expect(await listed(w)).toEqual({ kept: 1, missing: [] });
+  });
+
   it('keeps a PDF as it is, whatever type its server gives it', async () => {
     const w = await world();
     w.web.pages.set(AT, pdf());

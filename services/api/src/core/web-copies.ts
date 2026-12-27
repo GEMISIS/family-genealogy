@@ -223,7 +223,8 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
   async function fetchCopy(web: WebFetcher, archive: BlobStore, url: string): Promise<Fetched> {
     let got;
     try {
-      got = await web.get(url, { maxBytes: MAX_FILE_BYTES, timeoutMs: FETCH_TIMEOUT_MS, accept: ACCEPT });
+      // an address cited as http:// is asked for over https, which is all the fetcher speaks and what nearly every site answers on by now
+      got = await web.get(url.replace(/^http:\/\//i, 'https://'), { maxBytes: MAX_FILE_BYTES, timeoutMs: FETCH_TIMEOUT_MS, accept: ACCEPT });
     } catch (e) {
       return e instanceof WebFetchError ? { ok: false, reason: REASON[e.code] ?? 'unreachable', status: e.status } : { ok: false, reason: 'unreachable' };
     }
