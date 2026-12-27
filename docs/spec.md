@@ -699,6 +699,12 @@ suggestion is accepted for review only if the anchor is **in scope**:
    of L, a descendant of L, or the spouse of any of those. Consent given by one member opens that branch to **every** signed-in
    relative and their agents; switching it off closes it again for new submissions (pending ones
    stay in the queue for the admin to decide).
+3. **An unattached person.** The anchor is **not living** (neither `living` nor `minor`) and has **no
+   family link of any kind**: no parent, child, possible (lead) parent or child, adoptive or step
+   relation, or spouse or partner, in either direction. They belong to nobody's branch, so there is
+   nobody to ask. (Typically a relative whose parents are not yet known, whom nothing in the data ties
+   to their family.) Once a link to them is on record, rules 1 and 2 alone decide. A living person or
+   child with no link stays closed unless rule 2 opens them.
 **A link counts only once an admin has confirmed it.** "This is me" is self-declared: any registered
 user can pick any living adult from the tree. So the link is *pending* until an admin, who knows who
 the account belongs to, confirms it on the Users page (`linkStatus: "none" | "pending" | "confirmed"`
@@ -732,8 +738,9 @@ Regardless of scope: nothing joins the record until an admin approves it, and so
 see "Living people and children" at the end.)
 
 API surface for scope:
-- `GET /api/people/{id}` adds `research: {open: boolean, reason: "direct-line"|"consented"|"closed", via?: {personId, name}}`
-  (`via` = the linked person whose consent opened it; never the account's email).
+- `GET /api/people/{id}` adds `research: {open: boolean, reason: "direct-line"|"consented"|"unattached"|"closed", via?: {personId, name}}`
+  (`via` = the linked person whose consent opened it; never the account's email). Where several rules
+  apply, the reason is the first of direct line, consent, unattached.
 - `GET /api/research/scope?personId=` → the same object; `GET /api/research/open` →
   `{directLine: true, branches:[{personId, name, since}]}` (the linked people whose branches are open).
 - MCP tools `get_research_scope {personId}` and `list_open_branches {}`; the `update_person`

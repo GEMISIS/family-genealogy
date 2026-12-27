@@ -260,6 +260,9 @@ Where research may go is decided by the family, not by whoever holds a token.
 - **The direct lines are always open.** Findings are accepted about any direct ancestor of the
   children at the root of the tree, the husband or wife of a direct ancestor, and a direct
   ancestor's deceased brothers and sisters.
+- **A person attached to no family is open.** Someone who is not living and has no family link of
+  any kind in the tree (no parent, child, husband or wife, not even a possible one) is in nobody's
+  branch, so there is nobody to ask. Once a link to them is on record, the other two rules decide.
 - **Any other branch is closed until someone in it opens it.** A relative in that branch registers
   on the site, links themselves to their own entry in the tree ("This is me"), an administrator
   confirms the link, and the relative switches on **research consent** on their account page. That
