@@ -88,7 +88,7 @@ export interface ReviewService {
 const DONE_SHOWN = 100;
 
 /** Where a fact stands on a page, top to bottom: the header, the life story and its texts, the names, the life, the family. */
-const FIELD_ORDER = ['name', 'given', 'surname', 'suffix', 'nickname', 'birthSurname', 'sex', 'about', 'born', 'died', 'living', 'buried', 'narrative', 'summary', 'evidence', 'wall', 'changes', 'status', 'group'];
+const FIELD_ORDER = ['name', 'given', 'middle', 'surname', 'suffix', 'nickname', 'birthMiddle', 'birthSurname', 'sex', 'about', 'born', 'died', 'living', 'buried', 'narrative', 'summary', 'evidence', 'wall', 'changes', 'status', 'group'];
 const KEY_ORDER = ['person', 'field', 'portrait', 'paragraph', 'name', 'life', 'journey', 'service', 'battle', 'picture', 'connection'];
 const KIND_ORDER = ['profile', 'fact', 'journey', 'photo', 'tag', 'story'];
 function placeOnPage(r: Row, key: string | undefined): number {
