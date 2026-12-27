@@ -236,6 +236,10 @@ src:[n],aka?:[..],prefix?,suffix?,living?:1,minor?:1,isNew?:1,born?:{d,p},died?:
 summary?,bio?:[html paragraphs using only <b>/<i>/<em>],narrative?:markdown (summary and bio as one document),timeline?:[{d,t,s:[n]}],wall?,changes?,
 relVia?,media?:[mediaIds],photo?:"p/a….jpg"}`
 
+The `bio` paragraphs and `wall` are cleaned before they are stored, and the browser does not rest on that:
+it lets `<b>`, `<i>`, `<em>` and `<strong>` through with nothing in them but their name, and shows anything
+else as text (`web/src/inline.ts`, which the blocks of a story use too).
+
 **Light index** (what lists, search, fan chart and pedigree use): the same record without
 `narrative,bio,timeline,src,evidence,summary,wall,changes,media,buried,lived,aka` but with
 `aka` kept as a single lowercase search string `q` (name + aka + birth/death places) and
@@ -3350,6 +3354,19 @@ lifeStory: {
 `after` has the numbers). A new picture's `url` is for its sender and administrators; `null` for the person
 asked, who cannot open it before an administrator has looked at it, and once it is gone. `ChangeView` has
 `pictures` (without `url`); its `op` stays as it was sent, marks by `ref` included.
+
+**Links under review** (`web/src/review-links.ts`). A link shows only its words, so wherever a text is read
+before it is approved, and never on the published page, each link to another site is followed by where it
+goes: the host, as a browser would go there (a name before `@` is not it, a letter of another alphabet shows
+as `xn--…`, a long host is never cut). In a change to a life story or a new version of a story, a link whose
+words led elsewhere in the text as it is reads "Goes somewhere else now: <address> (was <address>)", and one
+that is new, also in a paragraph that is all new, "New link: to <address>": words, not colour alone. Text
+that only moved, or other words for an address the text already had, is not marked. The line that sums the
+change up counts them ("1 link now goes somewhere else, 2 new links"): on the change card after the
+summary, in the review above the comparison. A part with a marked link is not folded away. A new story marks
+each of its links as new; the whole of a new version, as it would read, only says where they go. A source
+is shown with its address under the title its sender gave it (the review, the change card, "What you sent",
+a previewed story), and a picture's "Found on" shows the address the same way.
 
 **The import.** It composes the document from the research's summary and biography for every person whose
 story was not changed on the site. A story changed on the site is marked `narrative` in `site_fields` and kept

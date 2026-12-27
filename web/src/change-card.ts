@@ -13,7 +13,8 @@ import { u } from './core.ts';
 import { changeRows, outcomeOf, sentWhen } from './profile-core.ts';
 import { lifeChangePicture, lifeChangePictureSize } from './profile-life-core.ts';
 import type { ProfileChangeItem } from './profile-core.ts';
-import { storyRows } from './story-card.ts';
+import { linksChanged, storyRows } from './story-card.ts';
+import { addressLine } from './review-links.ts';
 
 const esc = u.esc;
 
@@ -62,7 +63,8 @@ export function sourcesHtml(item: ProfileChangeItem, folded?: boolean): string {
   if (!lines.length) return item.state === 'waiting' && !item.removal && !/remov|taken/i.test(item.summary) ? '<p class="note">No source was given.</p>' : '';
   const list = '<ul>' + lines.map((l) => {
     const url = u.safeUrl(l.url);
-    return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(l.title) + '</a>' : '<span>' + esc(l.title) + '</span>') + (l.citation && !/^Source \d+$/.test(l.citation) ? '<small>' + esc(l.citation) + '</small>' : '') + (l.quote ? '<q>' + esc(l.quote) + '</q>' : '') + '</li>';
+    /* the title is the sender's own label: the address says where it really goes */
+    return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(l.title) + '</a>' + addressLine(url) : '<span>' + esc(l.title) + '</span>') + (l.citation && !/^Source \d+$/.test(l.citation) ? '<small>' + esc(l.citation) + '</small>' : '') + (l.quote ? '<q>' + esc(l.quote) + '</q>' : '') + '</li>';
   }).join('') + '</ul>';
   return folded ? '<details class="cc-src cc-fold"><summary>How they know: ' + (lines.length === 1 ? '1 source' : lines.length + ' sources') + '</summary>' + list + '</details>' : '<div class="cc-src"><p class="cc-l">How they know</p>' + list + '</div>';
 }
@@ -89,9 +91,10 @@ export function changeCard(item: ProfileChangeItem, o: CardOptions): string {
   const iAgreed = o.mode === 'inbox' && item.agreed.some((a) => !!a.person && a.person.id === o.me);
   const from = item.by.mine ? 'You suggested this' : 'Suggested by <b>' + esc((item.by.person && item.by.person.name) || item.by.name || 'a member of the family') + '</b>';
   const state = o.mode === 'mine' ? outcomeOf(item) : waits ? (iAgreed ? 'Agreed, with an administrator' : o.mode === 'inbox' ? 'Waiting for you' : 'Waiting') : outcomeOf(item);
+  const links = linksChanged(item);
   return '<article class="card cc st-' + esc(item.state) + '" id="' + cardId(item.id) + '" data-cc="' + esc(item.id) + '" aria-labelledby="' + cardId(item.id) + '-h">' +
     '<header class="card-h"><span class="status ' + (waits ? 'pending' : item.state === 'applied' ? 'approved' : 'rejected') + '">' + esc(o.mode === 'mine' ? (waits ? 'Waiting' : item.state === 'applied' ? 'Applied' : item.state === 'withdrawn' ? 'Taken back' : 'Not accepted') : waits ? (iAgreed ? 'You agreed' : 'Waiting') : item.state === 'applied' ? 'Applied' : 'Not accepted') + '</span>' +
-    '<h3 id="' + cardId(item.id) + '-h">' + esc(item.summary) + '</h3>' +
+    '<h3 id="' + cardId(item.id) + '-h">' + esc(item.summary) + (links ? ' <span class="lk-sum">' + esc(links) + '.</span>' : '') + '</h3>' +
     '<p class="note">' + from + ' for ' + page + (item.created ? ' · ' + esc(sentWhen(item.created, Date.now())) : '') + '</p></header>' +
     changeBody(item, o) +
     (o.mode === 'mine' || !waits ? '<p class="cc-outcome">' + esc(state) + '</p>' : '') +

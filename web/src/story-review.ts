@@ -6,6 +6,7 @@ import './ui.ts';
 import { A, st, u } from './core.ts';
 import { api } from './store.ts';
 import { shortAddress, drawnSize, sizeAttrs } from './profile-life-core.ts';
+import { addressLine, linkReview } from './review-links.ts';
 import { draftOf, proposedOf, storiesApi, waitingPictures } from './stories-api.ts';
 import { previewOf } from './stories.ts';
 import { parseStory, renderStory } from './story-md.ts';
@@ -95,8 +96,10 @@ export interface SourceSide { list: CitedSource[]; general: SourceMark[] }
 export function sourceChanges(before: SourceSide, after: SourceSide, sourceOf: (m: SourceMark) => Source | null, titleOf: (m: SourceMark) => string): string {
   const all = (s: SourceSide): SourceMark[] => [...s.list.map((c) => c.mark), ...s.general], was = all(before), will = all(after);
   const item = (m: SourceMark, side: SourceSide): string => {
-    const c = side.list.find((x) => x.mark === m), s = sourceOf(m), where = s ? lineOf(s) : '', url = s ? u.safeUrl(s.url) : '';
-    return '<li><span class="n">' + (c ? c.no : '') + '</span><span>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(titleOf(m)) + '</a>' : esc(titleOf(m))) + (typeof m === 'string' ? '<span class="badge">New to the record</span>' : '') + (where ? '<small>' + esc(where) + '</small>' : '') + (c ? '' : '<small>Also drawn on (no number in the text)</small>') + '</span></li>';
+    const c = side.list.find((x) => x.mark === m), s = sourceOf(m), url = s ? u.safeUrl(s.url) : '';
+    /* the whole address stands above: the line under it does not say the site again */
+    const where = s ? lineOf(url ? { ...s, url: undefined } : s) : '';
+    return '<li><span class="n">' + (c ? c.no : '') + '</span><span>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(titleOf(m)) + '</a>' : esc(titleOf(m))) + (typeof m === 'string' ? '<span class="badge">New to the record</span>' : '') + (url ? addressLine(url) : '') + (where ? '<small>' + esc(where) + '</small>' : '') + (c ? '' : '<small>Also drawn on (no number in the text)</small>') + '</span></li>';
   };
   const come = will.filter((m) => !was.includes(m)), gone = was.filter((m) => !will.includes(m)), list = (l: SourceMark[], side: SourceSide): string => '<ul class="sd-srcs">' + l.map((m) => item(m, side)).join('') + '</ul>';
   return come.length || gone.length ? '<section class="sd-field"><h4>Sources</h4>' + (come.length ? part('add', 'Added', list(come, after)) : '') + (gone.length ? part('del', 'Taken out', list(gone, before)) : '') + '</section>' : '';
@@ -109,7 +112,10 @@ export function storyDiffView(r: StoryReview, pictures?: unknown, known: Record<
   const sourceOf = (m: SourceMark): Source | null => { if (typeof m === 'number') return known[m] || null; const d = fresh.find((x) => x.ref === m); return d ? asSource(d) : null; };
   const titleOf = (m: SourceMark): string => sourceOf(m)?.title || (typeof m === 'number' ? 'Source ' + m + ' of the family record' : 'A new source');
   const waiting = waitingPictures(pictures), media = (id: string): Media | undefined => st.M[id] || waiting[id];
-  const text = (md: string | undefined, side: 'before' | 'after'): string => '<div class="sd-text">' + renderStory(parseStory(md || ''), sideHooks(srcs[side].list, titleOf, media)) + '</div>';
+  /* the blocks of each side, together, are the whole of its text */
+  const whole = (side: 'before' | 'after'): string => r.diff.blocks.map((b) => b[side]).filter((x) => x !== undefined).join('\n\n');
+  const links = linkReview(whole('before'), whole('after'));
+  const text = (md: string | undefined, side: 'before' | 'after'): string => '<div class="sd-text">' + renderStory(parseStory(md || ''), { ...sideHooks(srcs[side].list, titleOf, media), link: links[side] }) + '</div>';
   const value = (name: string, val: string | string[] | null): string => {
     if (!val || !val.length) return '<p class="note">Nothing</p>';
     if (name === 'hero') return picture(media(String(val)), '');
@@ -124,6 +130,7 @@ export function storyDiffView(r: StoryReview, pictures?: unknown, known: Record<
   if (r.researchWaiting) html += '<p class="note">The family’s research also has newer text for this story, which the site does not show.</p>';
   const at = r.replaces ? st.stories.find((x) => x.slug === r.slug) : undefined;
   html += '<p class="note">' + (r.replaces ? 'A change to <a href="#s-' + esc(r.slug) + '">' + esc(at ? at.title : r.slug) + '</a>. The story has ' + words.before + ' words now and would have ' + words.after + '.' : 'A new story of ' + words.after + ' words.') + '</p>';
+  if (links.words) html += '<p class="lk-sum">' + esc(links.words) + '.</p>';
   fields.forEach((f) => { html += '<section class="sd-field"><h4>' + esc(FIELD[f.name] || f.name) + '</h4>' + (r.replaces || f.before ? part('old', 'Before', value(f.name, f.before)) : '') + part('new', r.replaces ? 'After' : 'New', value(f.name, f.after)) + '</section>'; });
   if (!fields.length && !sources && blocks.every((b) => b.op === 'same')) return html + '<p class="note">Nothing would change: the story reads like this already.</p></div>';
   for (let i = 0; i < blocks.length; i++) {
@@ -163,7 +170,9 @@ export function storyCardBody(s: Suggestion): string {
   if (s.kind !== 'story' || !draftOf(s)) return '';
   const changes = s.status === 'pending' && !!s.proposed && typeof s.proposed.base === 'string', from = s.status === 'pending' && s.proposed ? picturesFrom(s.proposed.pictures) : '';
   /* a new version is read by what it changes; the whole of it is a press away */
-  return from + (changes ? '<div class="sd-wait" data-story-diff="' + esc(s.id) + '"><p class="note" role="status">Looking at what it changes…</p></div><details class="sd-whole"><summary>The whole story as it would read</summary>' + A.suggestionBody(s) + '</details>' : A.suggestionBody(s));
+  /* a new story has no difference to read: what its links are is said here */
+  const fresh = s.status === 'pending' && !changes ? linkReview('', String((draftOf(s) as { markdown?: unknown }).markdown || '')).words : '';
+  return (fresh ? '<p class="lk-sum">' + esc(fresh) + '.</p>' : '') + from + (changes ? '<div class="sd-wait" data-story-diff="' + esc(s.id) + '"><p class="note" role="status">Looking at what it changes…</p></div><details class="sd-whole"><summary>The whole story as it would read</summary>' + A.suggestionBody(s) + '</details>' : A.suggestionBody(s));
 }
 /** Fills the places `storyCardBody` left under `root` with what each new version changes. */
 export function storyReviews(root: ParentNode, list: readonly Suggestion[]): void {
