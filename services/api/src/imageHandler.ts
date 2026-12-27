@@ -3,7 +3,7 @@
  * The API function invokes it directly (never the browser); the event is an `ImageJob` (a picture of
  * a member's own story) or a `StripJob` (`kind: 'strip'`: a picture attached to a suggestion,
  * rewritten without its metadata), or a `PreviewJob` (`kind: 'preview'`: a picture of the site, answered
- * small for a link preview; nothing is written).
+ * as the card of a link preview; nothing is written).
  *
  * Environment: DATA_BUCKET. Its role may read and delete under `uploads/quarantine/*`, write under
  * `media/*` and `uploads/attached/*` of that bucket, nothing else: no database, no user pool, no
@@ -31,9 +31,9 @@ export async function handler(event: Job): Promise<ImageResult | StripResult | P
       return stripped;
     }
     if (isPreview(event)) {
-      const small = await runPreviewJob(store, event);
-      console.log(JSON.stringify({ event: 'preview_made', width: small.width, height: small.height, bytes: small.bytes }));
-      return small;
+      const card = await runPreviewJob(store, event);
+      console.log(JSON.stringify({ event: 'preview_made', bytes: card.bytes }));
+      return card;
     }
     const result = await runImageJob(store, event);
     console.log(JSON.stringify({ event: 'image_processed', width: result.width, height: result.height, bytes: result.bytes, recrop: event?.recrop === true }));

@@ -22,11 +22,14 @@
 import sharp, { type Metadata } from 'sharp';
 import type { BlobStore, Crop, ImageJob, ImageProcessor, ImageResult, PreviewJob, PreviewResult, StripJob, StripResult } from '../ports';
 import { ImageError } from '../ports';
+import { CARD_HEIGHT, CARD_WIDTH } from './share-tags';
 
 export const IMAGE_MAX = 2400;
 export const AVATAR_SIZE = 400;
-/** The longest side of a picture in a link preview. A JPEG of this size is far below what a Lambda may answer (6 MB, base64 included). */
-export const PREVIEW_MAX = 1200;
+/** How far a small picture is enlarged on a preview card; past that it looks soft, and the blurred background fills the rest. */
+export const PREVIEW_UPSCALE = 1.5;
+/** What a preview card may weigh (messaging apps pass over heavy pictures); a busy picture is written at a lower quality to stay under it. */
+export const PREVIEW_MAX_BYTES = 300_000;
 /** A picture larger than this many pixels is refused before it is decoded in full (a decompression bomb). */
 export const MAX_INPUT_PIXELS = 80_000_000;
 const DECODABLE = new Set(['jpeg', 'png', 'webp', 'tiff', 'gif', 'heif']);
@@ -120,25 +123,44 @@ export async function runImageJob(store: BlobStore, job: ImageJob): Promise<Imag
 }
 
 /**
- * One of the site's pictures for a link preview (core/shares.ts): at most PREVIEW_MAX pixels a side, never
- * enlarged, and without any metadata (the research's own pictures are stored as they were found).
+ * One of the site's pictures as the card of a link preview (core/shares.ts): always CARD_WIDTH×CARD_HEIGHT,
+ * whatever its shape, so that every preview is drawn alike. The whole picture stands in the middle, as large
+ * as fits (enlarged at most PREVIEW_UPSCALE times), on itself filling the card, blurred and darkened. No
+ * words, and no metadata (the research's own pictures are stored as they were found).
  */
-export async function previewImage(input: Uint8Array): Promise<{ data: Buffer; width: number; height: number }> {
-  const { data, info } = await sharp(input, { failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS })
+export async function previewImage(input: Uint8Array): Promise<Buffer> {
+  const opts = { failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS } as const;
+  const meta = await sharp(input, opts).metadata();
+  // the size once turned upright: orientations 5 to 8 lie on their side
+  const [w, h] = (meta.orientation ?? 1) >= 5 ? [meta.height, meta.width] : [meta.width, meta.height];
+  // decoded in full once: the background is made from the fitted picture, which is large enough for a blur
+  const front = await sharp(input, opts)
     .rotate()
-    .resize({ width: PREVIEW_MAX, height: PREVIEW_MAX, fit: 'inside', withoutEnlargement: true })
+    .resize({ width: Math.min(CARD_WIDTH, Math.round(w * PREVIEW_UPSCALE)), height: Math.min(CARD_HEIGHT, Math.round(h * PREVIEW_UPSCALE)), fit: 'inside' })
     .flatten({ background: '#ffffff' })
     .toColourspace('srgb')
-    .jpeg({ quality: 82, mozjpeg: true })
+    .raw()
     .toBuffer({ resolveWithObject: true });
-  return { data, width: info.width, height: info.height };
+  const raw = { width: front.info.width, height: front.info.height, channels: front.info.channels };
+  // blurred at a quarter of the size and enlarged again: the same look for a fraction of the work
+  const back = await sharp(front.data, { raw }).resize(CARD_WIDTH / 4, Math.ceil(CARD_HEIGHT / 4), { fit: 'cover' }).blur(7).modulate({ brightness: 0.6 }).png().toBuffer();
+  const card = await sharp(back)
+    .resize(CARD_WIDTH, CARD_HEIGHT, { fit: 'fill' })
+    .composite([{ input: front.data, raw, gravity: 'centre' }])
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const encode = (quality: number) => sharp(card.data, { raw: { width: CARD_WIDTH, height: CARD_HEIGHT, channels: card.info.channels } }).jpeg({ quality, mozjpeg: true }).toBuffer();
+  let out = await encode(82);
+  for (const quality of [65, 45, 25]) if (out.length > PREVIEW_MAX_BYTES) out = await encode(quality);
+  return out;
 }
 
-/** Reads one picture under media/ and answers it small. The key is checked here as well. */
+/** Reads one picture under media/ and answers its card. The key is checked here as well. */
 export async function runPreviewJob(store: BlobStore, job: PreviewJob): Promise<PreviewResult> {
   if (!MEDIA_RE.test(job.sourceKey)) throw new Error('BadImageJob');
-  const { data, width, height } = await previewImage(await store.getBytes(job.sourceKey));
-  return { width, height, bytes: data.length, data: data.toString('base64') };
+  const card = await previewImage(await store.getBytes(job.sourceKey));
+  return { bytes: card.length, data: card.toString('base64') };
 }
 
 // --- attachments: the same picture, without its metadata ----------------------------------------

@@ -7,6 +7,9 @@
 
 /** Where the site's card is served (scripts/share-card.ts writes web/dist/share-card.png; dist/ is uploaded as it is). */
 export const SHARE_CARD_PATH = 'dist/share-card.png';
+/** The size of every preview picture: the site's cards (scripts/share-card.ts) and a share link's (core/images.ts `previewImage`). */
+export const CARD_WIDTH = 1200;
+export const CARD_HEIGHT = 630;
 export const SHARE_DESCRIPTION =
   'A private family record: the family tree, stories, photographs and the places they lived. Relatives join by invitation.';
 
@@ -18,11 +21,9 @@ export interface HeadTags {
   siteTitle: string;
   description: string;
   url: string;
-  /** The picture's full address. Null: no picture tags (a build without the card). */
+  /** The full address of a picture of CARD_WIDTH×CARD_HEIGHT. Null: no picture tags (a build without the card). */
   image: string | null;
   imageAlt: string;
-  /** The picture is not one of the site's 1200×630 cards: its size is not stated. */
-  ownPicture?: boolean;
 }
 
 /** `<title>` and the preview tags, one to a line. Every value is escaped here. */
@@ -43,7 +44,8 @@ export function headTags(opts: HeadTags): string {
     const img = escapeHtml(opts.image);
     tags.push(
       meta('property', 'og:image', img),
-      ...(opts.ownPicture ? [] : [meta('property', 'og:image:width', '1200'), meta('property', 'og:image:height', '630')]),
+      meta('property', 'og:image:width', String(CARD_WIDTH)),
+      meta('property', 'og:image:height', String(CARD_HEIGHT)),
       meta('property', 'og:image:alt', escapeHtml(opts.imageAlt)),
       meta('name', 'twitter:card', 'summary_large_image'),
       meta('name', 'twitter:title', t),
