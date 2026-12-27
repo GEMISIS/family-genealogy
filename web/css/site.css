@@ -2562,6 +2562,7 @@ main > .ld-panel { min-height: 50vh; }
   .ld-tile { height: var(--row, 112px); flex-basis: 100px; }
   .ld-big { width: 72px; height: 72px; }
   .ld-pbody { grid-template-columns: minmax(0, 1fr); }
+  .ld-rail { order: -1; }
   .ld-say { padding: 14px 4px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -3450,6 +3451,24 @@ li.pe-anchor > .pe-abs.ple-dup { inset: -9px 8px auto auto; margin: 0; z-index: 
 .ls-srcs > summary:hover { color: var(--ink); }
 .ls-srcs > ol { margin: 4px 0 0; }
 @media print { .ls-srcs::details-content { content-visibility: visible; block-size: auto; } }
+/* a phone's page: the line of descent, near the top, and the sources, at the very foot, each folded to one line as
+   wide as the column (person-parts.ts). The document is in this order; a wide window has neither fold. */
+.p-fold { border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); min-width: 0; }
+.p-fold > summary { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 14px; cursor: pointer; list-style: none; border-radius: 10px; }
+.p-fold > summary::-webkit-details-marker { display: none; }
+.p-fold > summary::before { content: ""; flex: none; width: 7px; height: 7px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); }
+.p-fold[open] > summary::before { transform: rotate(45deg) translate(-2px, -2px); }
+.p-fold > summary:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
+.p-fold > summary > .h3 { margin: 0; padding: 0; border: 0; font: 500 15.5px/1.35 var(--ui); letter-spacing: 0; text-transform: none; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.p-fold > .lineage { padding: 2px 14px 12px; }
+.p-fold > .srclist { padding: 6px 14px 16px; }
+.srclist li.sto-lit { background: var(--acorn-wash); box-shadow: 0 0 0 6px var(--acorn-wash); border-radius: 2px; }
+.srclist li:focus:not(:focus-visible) { outline: none; }
+.cite.sto-lit { background: var(--acorn-wash); border-color: var(--acorn); color: var(--ink); }
+.p-back button { display: inline-flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; font: inherit; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.p-back button:hover { color: var(--ink); }
+@media (max-width: 900px) { #person-pictures:empty { display: none; } }
+@media print { .p-fold::details-content { content-visibility: visible; block-size: auto; } .p-fold { border: 0; } .p-back { display: none; } }
 
 /* the pencil of the whole block, placed as a paragraph's is (the editor's styles above): on a wide page just past
    the block, beside its last line, the block being only as wide as its words (read or edited: the page is the same);

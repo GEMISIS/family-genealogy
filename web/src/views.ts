@@ -8,6 +8,10 @@ import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { nav, slugSearch } from './nav.ts';
 import { shareButton } from './share.ts';
+import { folded, pageBody, treeTitle } from './person-parts.ts';
+import type { Parts } from './person-parts.ts';
+import { followSource, onColumn, phone, placed, rearrange, sourceArrived } from './person-layout.ts';
+import type { Placed } from './person-layout.ts';
 import { extrasOf } from './life-api.ts';
 import { aboutHeading, ownOf, partnerLines, partnersHeading, promptWords, statementOnly, bornWords } from './profile-core.ts';
 import { freeDialog } from './send-dialog.ts';
@@ -360,6 +364,11 @@ function filesOn(): boolean { return st.api && typeof v.filesBox === 'function';
 u.main.addEventListener('click', (e) => {
   const a = e.target instanceof Element ? e.target.closest('a.cite[data-src]') : null;
   if (!(a instanceof HTMLAnchorElement)) return;
+  /* on a phone's page the list is folded away at the foot: the number opens it, and there is a way back */
+  if (phone() && a.closest('article.person')) {
+    if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault(); followSource(a, Number(a.dataset.src)); return;
+  }
   e.preventDefault();
   const t = u.$('src-' + a.dataset.src);
   const to = (x: HTMLElement): void => { x.scrollIntoView({ block: 'center', behavior: u.reduced() ? 'auto' : 'smooth' }); x.style.background = 'var(--acorn-wash)'; setTimeout(() => { x.style.background = ''; }, 1600); };
@@ -505,7 +514,9 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const acts = (editWord ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit" data-w="' + editWord + '">' + editWord + '</a>' : '') +
     (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '') +
     (st.api && !ownPage && !canSuggest && !canAdmin && (!research || research.open) ? '<button type="button" class="btn quiet" id="p-suggest">Suggest a change</button>' : '') + shareButton('person', p.id, p.name);
-  const html = '<div class="wrap"><article class="person ' + sideClass(p) + '">' +
+  const story = v.lifeStory.html(p, S, (p.summary ? '<p class="p-summary" data-fact="summary">' + esc(p.summary) + '</p>' : '') +
+    (p.bio ? '<div class="prose" data-fact="bio">' + p.bio.map((x, i) => '<p data-para="' + i + '">' + x + '</p>').join('') + '</div>' : '<p class="note" data-fact="bio-none">No narrative has been written for this person yet.</p>'));
+  const head = '<div class="wrap"><article class="person ' + sideClass(p) + '">' +
     (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page.') + '</p>' : '') +
     '<header class="p-head" id="ps-head">' + (portrait ? '<button type="button" class="avatar-btn" aria-label="Enlarge the portrait of ' + esc(p.name) + '">' + avatar(who, 'zoom') + '</button>' : avatar(who)) + '<div class="p-meta"><div class="p-tags">' + (relLine ? '<span class="rel">' + esc(relLine) + '</span>' : '') + '</div>' +
     '<h1 id="p-name" data-fact="header">' + esc(p.name) + '</h1>' + (born ? '<p class="p-born" data-fact="born-name">' + esc(born.charAt(0).toUpperCase() + born.slice(1)) + '</p>' : '') + '<p class="p-dates" data-fact="dates">' + (dates ? esc(dates) : editWord ? '<span class="p-nodates">Dates not recorded</span>' : '') + '</p>' + (!records && p.aka && p.aka.length ? '<p class="p-aka">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
@@ -514,37 +525,42 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     (acts ? '<div class="p-acts">' + acts + '</div>' : '') +
     /* the member's own page: what relatives suggested, waiting for their answer (approvals.ts); kept in both modes */
     (ownPage ? '<p class="pe-prompt" id="pe-prompt" role="status" hidden></p>' : '') +
-    (st.api ? v.researchLine(research) : '') + '</div></header>' +
-    '<div class="p-main" id="p-main">' +
+    (st.api ? v.researchLine(research) : '') + '</div></header>';
+  /* the parts of the page: a wide window and a phone have them in different orders, and a phone folds two of them
+     (person-parts.ts) */
+  const partsOf = (ph: boolean): Parts => ({
     /* About, in the person's (or the family's) own words, above the research's summary */
-    (own && own.about ? '<section class="p-own" id="ps-about" data-fact="about"><h2 class="h3">' + esc(aboutHeading(own.about, A.firstName(p), ownPage)) + '</h2>' + own.about.text.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/\n/g, '<br>') + '</p>').join('') + '</section>' : '') +
+    about: own && own.about ? '<section class="p-own" id="ps-about" data-fact="about"><h2 class="h3">' + esc(aboutHeading(own.about, A.firstName(p), ownPage)) + '</h2>' + own.about.text.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/\n/g, '<br>') + '</p>').join('') + '</section>' : '',
     /* the life story: one block where the answer has a `narrative` (life-story.ts), else the summary and paragraphs */
-    v.lifeStory.html(p, S, (p.summary ? '<p class="p-summary" data-fact="summary">' + esc(p.summary) + '</p>' : '') +
-    (p.bio ? '<div class="prose" data-fact="bio">' + p.bio.map((x, i) => '<p data-para="' + i + '">' + x + '</p>').join('') + '</div>' : '<p class="note" data-fact="bio-none">No narrative has been written for this person yet.</p>')) +
-    /* the stories this person is in (stories.ts), right under their own: both modes */
-    (typeof v.storiesOf === 'function' ? v.storiesOf(p.id) : '') +
-    (facts(p) ? '<section id="ps-record"><h2 class="h3">The record</h2>' + facts(p, fieldCites) + '</section>' : '') +
-    (p.wall ? '<div class="wallbox" data-fact="wall"><b>Where the paper runs out</b><span>' + p.wall + '</span></div>' : '') +
-    (wall && v.wallBlock ? v.wallBlock(wall, actions) : actions.length && v.actionsBlock ? v.actionsBlock(actions) : '') +
-    (service.length && v.serviceBlock ? v.serviceBlock(service, cites) : '') +
-    (withLinks ? '<section class="life" id="p-life"><h2 class="h3">A life over time</h2><div class="life-years"></div></section>' : (timeline ? '<section>' + timeline + '</section>' : '') + journeys) +
+    story,
+    /* the stories this person is in (stories.ts): both modes */
+    stories: typeof v.storiesOf === 'function' ? v.storiesOf(p.id) : '',
+    record: facts(p) ? '<section id="ps-record"><h2 class="h3">The record</h2>' + facts(p, fieldCites) + '</section>' : '',
+    wall: p.wall ? '<div class="wallbox" data-fact="wall"><b>Where the paper runs out</b><span>' + p.wall + '</span></div>' : '',
+    help: wall && v.wallBlock ? v.wallBlock(wall, actions) : actions.length && v.actionsBlock ? v.actionsBlock(actions) : '',
+    service: service.length && v.serviceBlock ? v.serviceBlock(service, cites) : '',
+    life: withLinks ? '<section class="life" id="p-life"><h2 class="h3">A life over time</h2><div class="life-years"></div></section>' : (timeline ? '<section>' + timeline + '</section>' : '') + journeys,
     /* other names, records that disagree, ties to other people, the people a household enslaved (records.ts) */
-    (records ? '<div class="p-records" id="p-records"></div>' : '') +
+    records: records ? '<div class="p-records" id="p-records"></div>' : '',
     /* the person's pictures: drawn by the photos module (`v.personPictures`) */
-    (pictures ? '<div id="person-pictures"></div>' : '') +
-    (visit.length && v.visitBlock ? v.visitBlock(visit) : '') +
-    (cited.length || st.api ? '<section id="ps-sources"' + (cited.length ? '' : ' hidden') + '><h2 class="h3">Sources (<span id="ps-src-n">' + cited.length + '</span>)</h2><ol class="srclist" id="ps-srclist">' + cited.map((s) => srcItem(s)).join('') + '</ol></section>' : '') +
-    (p.changes ? '<p class="changes" data-fact="changes"><b>Research note.</b> ' + esc(p.changes) + '</p>' : '') + '</div>' +
-    '<aside class="p-rail"><section class="fam"' + (withLinks ? ' id="p-fam"' : '') + '><h2 class="h3">Family</h2>' + fam('Parents', parents, ghostPar, 'parent') + fam('Possible parents, not proven', leads, undefined, 'parent') + more('parents') + (stepParents.length ? '<p class="fam-label">Step-parents and a parent’s other marriages</p>' + stepParents.map((sp) => stepCard('parent', sp.q, sp.sub)).join('') : '') + fam(partnersHeading(p.unions, (p.spouses || []).length), partners.map((x) => P(x.id)).filter(known), undefined, 'partner', partnerSubs) + fam('Children', kids, undefined, 'child') + more('children') + (stepKids.length ? '<p class="fam-label">Stepchildren</p>' + stepKids.map((q) => stepCard('child', q)).join('') : '') + fam('Brothers and sisters', sibs) + fam('Half-brothers and half-sisters', halfSibs) + fam('Step-brothers and step-sisters', stepSibs) + '</section>' +
-    (line.length > 2 ? '<section><h2 class="h3">Line of descent</h2><div class="lineage">' + line.map((q, i) => '<a href="#p-' + esc(q.id) + '" class="' + sideClass(q) + (i === 0 ? ' me' : '') + '"><span>' + esc(q.name) + '<small>' + esc(u.when(q) || u.relOf(q)) + '</small></span></a>').join('') + '</div></section>' : '') +
-    '</aside></article></div>';
+    pictures: pictures ? '<div id="person-pictures"></div>' : '',
+    visit: visit.length && v.visitBlock ? v.visitBlock(visit) : '',
+    sources: cited.length || st.api ? '<section id="ps-sources"' + (cited.length ? '' : ' hidden') + '>' + folded(ph, 'Sources (<span id="ps-src-n">' + cited.length + '</span>)', '<ol class="srclist" id="ps-srclist">' + cited.map((s) => srcItem(s)).join('') + '</ol>') + '</section>' : '',
+    note: p.changes ? '<p class="changes" data-fact="changes"><b>Research note.</b> ' + esc(p.changes) + '</p>' : '',
+  });
+  const family = '<section class="fam"' + (withLinks ? ' id="p-fam"' : '') + '><h2 class="h3">Family</h2>' + fam('Parents', parents, ghostPar, 'parent') + fam('Possible parents, not proven', leads, undefined, 'parent') + more('parents') + (stepParents.length ? '<p class="fam-label">Step-parents and a parent’s other marriages</p>' + stepParents.map((sp) => stepCard('parent', sp.q, sp.sub)).join('') : '') + fam(partnersHeading(p.unions, (p.spouses || []).length), partners.map((x) => P(x.id)).filter(known), undefined, 'partner', partnerSubs) + fam('Children', kids, undefined, 'child') + more('children') + (stepKids.length ? '<p class="fam-label">Stepchildren</p>' + stepKids.map((q) => stepCard('child', q)).join('') : '') + fam('Brothers and sisters', sibs) + fam('Half-brothers and half-sisters', halfSibs) + fam('Step-brothers and step-sisters', stepSibs) + '</section>';
+  const treeOf = (ph: boolean): string => (line.length > 2 ? '<section id="ps-line">' + folded(ph, ph ? treeTitle(A.firstName(p), A.startIsMe() || !startP ? null : A.firstName(startP)) : 'Line of descent', '<div class="lineage">' + line.map((q, i) => '<a href="#p-' + esc(q.id) + '" class="' + sideClass(q) + (i === 0 ? ' me' : '') + '"><span>' + esc(q.name) + '<small>' + esc(u.when(q) || u.relOf(q)) + '</small></span></a>').join('') + '</div>') + '</section>' : '');
+  const page = (ph: boolean): string => head + pageBody(ph, partsOf(ph), family, treeOf(ph)) + '</article></div>';
+  /* a page drawn again keeps the layout it has (the window's change of width moves it: below) */
+  const ph = again && drawn ? drawn.phone : phone(), html = page(ph);
   /* again (a change was saved while editing): only the parts that say something else are written anew */
   const had = { pics: u.$('person-pictures'), recs: u.$('p-records') };
   if (again && drawn) patchPage(drawn.html, html); else show(html);
   const names = extras ? JSON.stringify([extras, p.aka, p.born, p.died, p.buried]) : '';
   const sameNames = !!again && !!drawn && drawn.names === names && had.recs === u.$('p-records');
-  drawn = { id: p.id, seq: shown, html, names, editing: !!again };
+  drawn = { id: p.id, seq: shown, html, names, editing: !!again, phone: ph, page, at: placed(u.el('p-main'), partsOf(ph), ph) };
   v.lifeStory.wire(main(), !again, () => A.current(shown));
+  if (!again) sourceArrived();
   const av = once('.avatar-btn'); if (av && portrait) av.addEventListener('click', () => { v.lightbox(media, media.indexOf(portrait)); });
   /* what the number means: said on a tap, not only under a mouse */
   const ahnBtn = once('#p-ahn'), ahnNote = u.$('p-ahn-note');
@@ -617,7 +633,14 @@ function patchPage(was: string, now: string): void {
 /* ---------- editing: a state of the page as it stands ----------
    The address says it (`/people/<slug>/edit`); the button in the heading, the bar at the foot of the window and the
    pencils (profile-edit.ts) come and go, and nothing on the page is drawn again or moves. */
-let drawn: { id: string; seq: number; html: string; names: string; editing: boolean } | null = null;
+let drawn: { id: string; seq: number; html: string; names: string; editing: boolean; phone: boolean; page: (phone: boolean) => string; at: Placed } | null = null;
+/* the window went from one layout to the other (a tablet turned): the page as it stands goes with it */
+onColumn(() => {
+  const art = u.main.querySelector<HTMLElement>('article.person');
+  if (!drawn || !art || !A.current(drawn.seq) || drawn.phone === phone()) return;
+  drawn.phone = phone(); drawn.html = drawn.page(drawn.phone);
+  drawn.at = rearrange(art, drawn.html, drawn.at, drawn.phone);
+});
 let closeEditor: (() => void) | null = null;
 function setEditing(on: boolean): void {
   const art = u.main.querySelector<HTMLElement>('article.person'), head = u.$('ps-head');

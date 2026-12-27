@@ -59,7 +59,7 @@ export function marksHtml(c: Cites, marks: readonly SourceMark[]): string {
   }).join('<span class="sto-ref-c">, </span>') + '</sup>';
 }
 
-const UP = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+export const UP = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
 /* what an entry says of its source; the title leads to it, as everywhere on the site */
 function entry(c: Cites, mark: SourceMark): string {
   const s = sourceOf(c, mark), title = titleOf(c, mark), url = s ? u.safeUrl(s.url) : '', where = s ? whereOf(s) : '', kept = typeof mark === 'number';
@@ -103,7 +103,8 @@ const entryOf = (art: HTMLElement | null, no: number): HTMLElement | null => (ar
 const placeOf = (art: HTMLElement | null, at: number): HTMLElement | null => (art ? art.querySelector<HTMLElement>('[data-cite="' + at + '"]') : null);
 
 let unlit: (() => void) | null = null;
-function moveTo(el: HTMLElement | null, now?: boolean): void {
+/** Moves the page to an element (opening what it is folded in), marks it for a moment and takes the focus there. */
+export function moveTo(el: HTMLElement | null, now?: boolean): void {
   if (!el) return;
   const fold = el.closest('details');
   if (fold) fold.open = true;
