@@ -130,7 +130,7 @@ push (README, "Before you push").
   counters, personal and OAuth tokens, OAuth clients and codes. Nothing of the record, no accounts, no invites.
 - **Three Lambda functions** (Node 26, arm64): `api` (the site API, MCP and OAuth; 1024 MB, 29 s; keeps the tree
   in memory), `image` (re-encodes an uploaded picture with sharp, strips all metadata, and rewrites an attached
-  picture without its metadata, and makes the small picture of a share link's preview; 1536 MB, 60 s; invoked by
+  picture without its metadata, and makes the picture card of a share link's preview; 1536 MB, 60 s; invoked by
   `api` only) and `export` (the nightly export; 512 MB, 120 s; an EventBridge rule at 08:15 UTC).
 - **Cognito user pool**: email sign-in, **two-factor sign-in required** (MFA `ON`:
   authenticator app, and emailed codes once the pool sends through SES; see "Two-factor sign-in and
@@ -3647,12 +3647,14 @@ Server: `core/shares.ts` (the rules; `PREVIEW_HOURS` is the one place the time i
 
 | Kind | Title | Line | Picture |
 |---|---|---|---|
-| `person` | name (years as the page shows them), `Abel Rowan (1915 – 1955)`, `Clara Linden (1984 – now)` | the summary line of the life story | the portrait |
+| `person` | name (years as the page shows them), `Abel Rowan (1915 – 1955)`, `Clara Linden (1984 – now)` | the summary line of the life story | the whole picture the portrait was cut from, else the portrait |
 | `story` | title | the line beneath the title (`dek`) | the cover (`hero`) |
 | `place` | name | where it is, as on its card, and the first sentence of `what` | its picture |
 
 - With no line of its own, any kind says "On the <short name> family site" (the record's `shortName`, else the
   deployment's; with neither, "On the family site"). With no picture of its own, any kind has the site's card.
+- Every picture is a card of 1200×630, the size of the site's own: the whole picture in the middle, as large as
+  fits (a small one enlarged at most 1.5 times), on itself blurred and darkened (`previewImage` in `core/images.ts`).
 - The words are plain: no tags, no marks (emphasis, links, people, source marks), no web addresses, one line, cut
   at a word. They are escaped where they are written into the page (`headTags`).
 - Everything is read from the record as the family sees it at that moment, so nothing hidden, nothing that waits
@@ -3663,8 +3665,8 @@ Server: `core/shares.ts` (the rules; `PREVIEW_HOURS` is the one place the time i
 
 - `GET /s/<token>` → always `200`, a small HTML page: `<title>` and the Open Graph and Twitter tags, a meta refresh
   and a link to `/shared/<token>` (a page of the app, which asks for a sign-in). No script, no style.
-- `GET /s/<token>/image` → while the preview is open and the target has a picture: `200 image/jpeg`, at most 1200
-  pixels on its longer side, never enlarged, without metadata. Otherwise `302` to the site's card,
+- `GET /s/<token>/image` → while the preview is open and the target has a picture: `200 image/jpeg`, 1200×630, at
+  most 300 kB, without metadata. Otherwise `302` to the site's card,
   `/dist/share-card.png` (`404` in a deployment without a card).
 - Headers on both: `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer`,
   `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none';

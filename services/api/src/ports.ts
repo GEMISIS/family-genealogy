@@ -397,7 +397,7 @@ export interface StripResult {
   bytes: number;
 }
 
-/** A picture of the site at the size a link preview wants (core/images.ts `previewImage`); the answer is the bytes, nothing is stored. */
+/** A picture of the site as the card of a link preview (core/images.ts `previewImage`); the answer is the bytes, nothing is stored. */
 export interface PreviewJob {
   kind: 'preview';
   /** `media/<name>.jpg`. */
@@ -406,8 +406,6 @@ export interface PreviewJob {
 
 /** What the image function answers a PreviewJob: JSON is all an invocation can carry, so the bytes are base64. */
 export interface PreviewResult {
-  width: number;
-  height: number;
   bytes: number;
   data: string;
 }
@@ -425,7 +423,7 @@ export interface PreviewResult {
 export interface ImageProcessor {
   process(job: ImageJob): Promise<ImageResult>;
   strip(job: StripJob): Promise<StripResult>;
-  /** A stored picture made small for a link preview (JPEG, no metadata). Nothing is written. */
+  /** A stored picture as the card of a link preview (JPEG, 1200×630, no metadata). Nothing is written. */
   preview(job: PreviewJob): Promise<Uint8Array>;
 }
 

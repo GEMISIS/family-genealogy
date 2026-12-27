@@ -76,7 +76,7 @@ export interface ShareService {
   resolve(token: string): Promise<{ kind: ShareKind; id: string; path: string } | null>;
   /** For anyone. Null for every link that shows nothing, whatever the reason. */
   preview(token: string): Promise<Preview | null>;
-  /** For anyone: the target's picture as a JPEG. Null: the site's card, for every reason alike. */
+  /** For anyone: the target's picture as a JPEG card of 1200×630. Null: the site's card, for every reason alike. */
   picture(token: string): Promise<Uint8Array | null>;
 }
 
@@ -142,10 +142,17 @@ function targetOf(snap: Snapshot, kind: ShareKind, id: string): { title: string;
   return e ? { title: e.title, path: '/stories/places' } : null;
 }
 
-/** The file of the target's picture. Every name is one the site serves to the family (`mediaFiles`: approved and not hidden). */
+/**
+ * The file the target's card is made from. A person's is the whole picture their portrait was cut from, else the
+ * cut-out itself. Every name is one the site serves to the family (`mediaFiles`: approved and not hidden).
+ */
 function pictureOf(snap: Snapshot, kind: ShareKind, id: string): string | null {
   const ofMedia = (mediaId: string | undefined): string | undefined => (mediaId === undefined ? undefined : snap.mediaById.get(mediaId)?.file);
-  const file = kind === 'person' ? snap.index.people[snap.index.pos.get(id) ?? -1]?.photo : kind === 'story' ? ofMedia(snap.storyBySlug.get(id)?.hero) : ofMedia(snap.visitById.get(id)?.media);
+  let file: string | undefined;
+  if (kind === 'person') {
+    const portrait = snap.index.people[snap.index.pos.get(id) ?? -1]?.photo;
+    file = portrait && (snap.media.find((m) => m.avatar === portrait)?.file ?? portrait);
+  } else file = kind === 'story' ? ofMedia(snap.storyBySlug.get(id)?.hero) : ofMedia(snap.visitById.get(id)?.media);
   const name = mediaName(file);
   return name && snap.mediaFiles.has(name) ? name : null;
 }

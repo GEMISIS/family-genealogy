@@ -7,7 +7,7 @@ import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import type { ApiGatewayV2Event } from '../src/http';
 import { fromApiGatewayV2, gzipResult, toApiGatewayV2 } from '../src/http';
-import { PREVIEW_MAX } from '../src/core/images';
+import { PREVIEW_MAX_BYTES, previewImage } from '../src/core/images';
 import { DESCRIPTION_MAX, PREVIEW_HOURS, SHARES_PER_DAY, cutAtWord, firstSentence, plainWords } from '../src/core/shares';
 import { SHARE_DESCRIPTION, headTags, siteTags } from '../src/core/share-tags';
 import { hashToken } from '../src/core/tokens';
@@ -90,7 +90,7 @@ describe('what a preview says', () => {
     for (const k of ['og:title', 'twitter:title']) expect(tag(html, k)).toBe('Gus Alder (1950 – 2015)');
     for (const k of ['og:description', 'twitter:description', 'description']) expect(tag(html, k)).toBe('A beekeeper.');
     for (const k of ['og:image', 'twitter:image']) expect(tag(html, k)).toBe(`${s.url}/image`);
-    expect([tag(html, 'og:site_name'), tag(html, 'og:url'), tag(html, 'og:image:width')]).toEqual(['Test family', s.url, undefined]);
+    expect([tag(html, 'og:site_name'), tag(html, 'og:url'), tag(html, 'og:image:width'), tag(html, 'og:image:height')]).toEqual(['Test family', s.url, '1200', '630']);
     expect(html).toContain(`<meta http-equiv="refresh" content="0; url=/shared/${s.token}">`);
     expect(html).toContain(`<a href="/shared/${s.token}">`);
     expect(html).not.toMatch(/<script|<style|style=|\bon[a-z]+=/i);
@@ -116,7 +116,7 @@ describe('what a preview says', () => {
     expect(plain.preview).toEqual({ title: 'Tom & "Ann" Alder', description: 'On the Alder family site', image: false });
     const html = String((await anon.get(plain.path)).raw.body);
     expect(tag(html, 'og:title')).toBe('Tom &amp; &quot;Ann&quot; Alder');
-    // the site's own card, by the address and with the size the site's own pages give it
+    // the site's own card, by the address the site's own pages give it; every picture is stated at one size
     expect([tag(html, 'og:image'), tag(html, 'og:image:width'), tag(html, 'og:image:height')]).toEqual([CARD, '1200', '630']);
     // and its picture address is no dead end either
     expect((await anon.get(`${plain.path}/image`)).headers.location).toBe(CARD);
@@ -148,16 +148,15 @@ describe('what a preview says', () => {
     expect(headTags({ ...siteTags({ title: 'T', origin: ORIGIN, withImage: false }), pageTitle: '"><script>x</script>', description: "a'b" })).not.toMatch(/<script|a'b/);
   });
 
-  it('the picture is a JPEG of at most 1200 pixels a side with no metadata, and survives API Gateway', async () => {
+  it('the picture is a 1200×630 JPEG card with no metadata, for every kind, and survives API Gateway', async () => {
     const { t, member, anon } = await world();
     const s = await make(member, 'story', 'the-alders');
     const r = await anon.get(`${s.path}/image`);
     expect([r.status, r.headers]).toEqual([200, { 'content-type': 'image/jpeg', ...HEADERS }]);
-    const meta = await sharp(r.raw.bytes).metadata();
-    expect([meta.format, meta.width, meta.height, meta.exif]).toEqual(['jpeg', PREVIEW_MAX, PREVIEW_MAX / 2, undefined]);
-    // a smaller one is not enlarged
-    const small = await sharp((await anon.get(`${(await make(member, 'person', 'gus')).path}/image`)).raw.bytes).metadata();
-    expect([small.width, small.height]).toEqual([400, 400]);
+    for (const link of [s, await make(member, 'person', 'gus'), await make(member, 'person', 'kit'), await make(member, 'place', 'v1')]) {
+      const meta = await sharp((await anon.get(`${link.path}/image`)).raw.bytes).metadata();
+      expect([meta.format, meta.width, meta.height, meta.exif, meta.icc]).toEqual(['jpeg', 1200, 630, undefined, undefined]);
+    }
 
     const event: ApiGatewayV2Event = { rawPath: `${s.path}/image`, headers: { 'accept-encoding': 'gzip' }, requestContext: { http: { method: 'GET' } } };
     const out = gzipResult(event, toApiGatewayV2(await t.app.handle(fromApiGatewayV2(event))));
@@ -166,6 +165,56 @@ describe('what a preview says', () => {
     // HEAD: the same headers and no body
     const head = await anon.send('HEAD', `${s.path}/image`);
     expect([head.status, head.headers, head.raw.bytes, head.raw.body]).toEqual([200, r.headers, undefined, undefined]);
+  });
+});
+
+describe('the card a picture is made into', () => {
+  /** A plain orange picture; the card's background is the same colour, darker, so the picture's edges can be found. */
+  const plain = (width: number, height: number) => sharp({ create: { width, height, channels: 3, background: '#f08020' } }).jpeg({ quality: 95 });
+  /** The box of the bright picture on its darker background, read along the middle row and the middle column. */
+  async function box(card: Buffer): Promise<{ left: number; top: number; width: number; height: number }> {
+    const { data, info } = await sharp(card).raw().toBuffer({ resolveWithObject: true });
+    expect([info.width, info.height]).toEqual([1200, 630]);
+    const bright = (x: number, y: number) => data[(y * info.width + x) * info.channels] > 200;
+    const xs = [...Array(1200).keys()].filter((x) => bright(x, 315));
+    const ys = [...Array(630).keys()].filter((y) => bright(600, y));
+    return { left: xs[0], top: ys[0], width: xs.length, height: ys.length };
+  }
+  const near = (got: Record<string, number>, want: Record<string, number>) => {
+    for (const k of Object.keys(want)) expect(Math.abs(got[k] - want[k]), `${k}: ${got[k]}, not ${want[k]}`).toBeLessThanOrEqual(3);
+  };
+
+  it('holds the whole picture in the middle, whatever its shape: small and square, wide, tall, or lying on its side', async () => {
+    // a small square portrait: enlarged one and a half times, no more
+    near(await box(await previewImage(await plain(200, 200).toBuffer())), { left: 450, top: 165, width: 300, height: 300 });
+    // one that would need less than that to fit fills the height
+    near(await box(await previewImage(await plain(500, 500).toBuffer())), { left: 285, top: 0, width: 630, height: 630 });
+    // a wide cover, a tall picture
+    near(await box(await previewImage(await plain(2000, 500).toBuffer())), { left: 0, top: 165, width: 1200, height: 300 });
+    near(await box(await previewImage(await plain(600, 1800).toBuffer())), { left: 495, top: 0, width: 210, height: 630 });
+    // stored on its side with a tag that turns it upright: tall again, and enlarged by its upright size
+    near(await box(await previewImage(await plain(300, 100).withMetadata({ orientation: 6 }).toBuffer())), { left: 525, top: 90, width: 150, height: 450 });
+  });
+
+  it('takes grey pictures and see-through ones, and stays under 300 kB even for the busiest', async () => {
+    const grey = await sharp({ create: { width: 90, height: 60, channels: 3, background: '#808080' } }).greyscale().jpeg().toBuffer();
+    const clear = await sharp({ create: { width: 90, height: 60, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
+    for (const input of [grey, clear]) expect((await sharp(await previewImage(input)).metadata()).width).toBe(1200);
+    const noise = await sharp({ create: { width: 1200, height: 630, channels: 3, background: '#000', noise: { type: 'gaussian', mean: 128, sigma: 60 } } }).jpeg({ quality: 95 }).toBuffer();
+    expect((await previewImage(noise)).length).toBeLessThanOrEqual(PREVIEW_MAX_BYTES);
+  });
+
+  it('of a person is made from the whole picture the portrait was cut from, else from the portrait', async () => {
+    const { t, member, anon } = await world();
+    await t.blobs.putBytes('media/abc123.jpg', await plain(600, 1800).toBuffer(), 'image/jpeg');
+    await t.blobs.putBytes('media/a0b1c2.jpg', await plain(200, 200).toBuffer(), 'image/jpeg');
+    const s = await make(member, 'person', 'gus');
+    const card = async () => box(Buffer.from((await anon.get(`${s.path}/image`)).raw.bytes as Uint8Array));
+    near(await card(), { width: 210, height: 630 });
+    // the whole picture is not one the site can serve
+    await t.db.execute("UPDATE fh.media SET s3_key = 'media/not servable.png' WHERE id = 'm-gus'");
+    await t.db.execute('UPDATE fh.tree_version SET version = version + 1');
+    near(await card(), { width: 300, height: 300 });
   });
 });
 
@@ -250,7 +299,7 @@ describe('a link that shows nothing', () => {
   it('a picture that cannot be read is the card, and the failure is logged by name alone', async () => {
     const { t, member, anon } = await world();
     const s = await make(member, 'person', 'gus');
-    await t.blobs.remove('media/a0b1c2.jpg');
+    await t.blobs.remove('media/abc123.jpg');
     const r = await anon.get(`${s.path}/image`);
     expect([r.status, r.headers.location]).toEqual([302, CARD]);
     expect(t.log.filter((l) => l.event === 'share_preview_failed')).toEqual([{ event: 'share_preview_failed', fields: { name: 'Error' } }]);
@@ -395,7 +444,7 @@ describe('what is kept', () => {
     expect(entries).toEqual([{ ...entry, by: await sub(admin), action: 'share-stopped' }, { ...entry, by: await sub(member), action: 'share-created' }]);
 
     const lines = JSON.stringify(t.log);
-    for (const secret of [s.token, hashToken(s.token), 'Gus', 'beekeeper', 'a0b1c2']) expect(lines).not.toContain(secret);
+    for (const secret of [s.token, hashToken(s.token), 'Gus', 'beekeeper', 'a0b1c2', 'abc123']) expect(lines).not.toContain(secret);
     expect(t.log.filter((l) => l.event.startsWith('share')).map((l) => [l.event, l.fields])).toEqual([['share_created', { kind: 'person' }], ['share_stopped', { kind: 'person' }]]);
     expect(t.log.filter((l) => String(l.fields?.route).startsWith('/s')).map((l) => l.fields?.route)).toEqual(['/s/:token', '/s/:token/image', '/s/:token']);
   });
