@@ -892,7 +892,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const waits = to.key === 'header' ? headerWaits() : to.key === 'born' ? bornWaits() : to.key === 'conn' ? !!(connOf(to.item) && connOf(to.item)!.onChange !== 'at-once') : (to.item && lineOf(to.item) ? changeWaits(lineOf(to.item), true, P.can) : false);
     return waits ? 'An administrator checks this change before it shows.' : 'Shows straight away.';
   }
-  /** "Suggested by Clara Linden, kept by Gerald Rowan on 25 Dec 2026" for the fact this dialog changes (when it came from the site). */
+  /** "Suggested by Clara Linden, kept by Owen Rowan on 25 Dec 2026" for the fact this dialog changes (when it came from the site). */
   function attributionOf(to: Open): string {
     if (!P || !P.facts || to.remove) return '';
     const key = to.key === 'header' ? 'field:name' : to.key === 'born' || to.key === 'died' || to.key === 'buried' || to.key === 'about' || to.key === 'status' ? 'field:' + to.key

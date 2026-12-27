@@ -276,7 +276,7 @@ export type OnChange = 'at-once' | 'admin' | 'subject' | 'parent';
 export interface Who { person: PersonBrief | null; name: string; accountId?: string }
 /** The latest change made on the site that applied to a fact. */
 export interface Attribution { proposedBy: Who; decidedBy: Who | null; decidedRole?: string; when?: string; changeId?: string }
-/** "Suggested by Clara Linden, kept by Gerald Rowan on 25 Dec 2026", "Changed by Clara Linden on …". */
+/** "Suggested by Clara Linden, kept by Owen Rowan on 25 Dec 2026", "Changed by Clara Linden on …". */
 export function attributionWords(a: Attribution | null | undefined, day: (iso: string) => string): string {
   if (!a || !a.proposedBy) return '';
   const p = a.proposedBy.name || 'someone', d = a.decidedBy ? a.decidedBy.name : '', when = a.when ? ' on ' + day(a.when) : '';
