@@ -7,6 +7,7 @@ import { reloadIfUpdated } from './fresh.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { nav, slugSearch } from './nav.ts';
+import { shareButton } from './share.ts';
 import { narrativeBlock } from './md.ts';
 import { extrasOf } from './life-api.ts';
 import { aboutHeading, ownOf, partnerLines, partnersHeading, promptWords, statementOnly } from './profile-core.ts';
@@ -499,7 +500,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
      and for a member who cannot change the page (their link not confirmed yet), "Suggest a change", which opens its dialog here */
   const acts = (editWord ? '<a class="btn" href="#edit-' + esc(p.id) + '" id="p-edit" data-w="' + editWord + '">' + editWord + '</a>' : '') +
     (isStart ? '<a class="btn" href="#tree">See the tree</a>' : '') +
-    (st.api && !ownPage && !canSuggest && !canAdmin && (!research || research.open) ? '<button type="button" class="btn quiet" id="p-suggest">Suggest a change</button>' : '');
+    (st.api && !ownPage && !canSuggest && !canAdmin && (!research || research.open) ? '<button type="button" class="btn quiet" id="p-suggest">Suggest a change</button>' : '') + shareButton('person', p.id, p.name);
   const html = '<div class="wrap"><article class="person ' + sideClass(p) + '">' +
     (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page.') + '</p>' : '') +
     '<header class="p-head" id="ps-head">' + (portrait ? '<button type="button" class="avatar-btn" aria-label="Enlarge the portrait of ' + esc(p.name) + '">' + avatar(who, 'zoom') + '</button>' : avatar(who)) + '<div class="p-meta"><div class="p-tags">' + (relLine ? '<span class="rel">' + esc(relLine) + '</span>' : '') + '</div>' +
