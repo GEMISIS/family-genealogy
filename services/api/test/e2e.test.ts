@@ -506,7 +506,7 @@ describe('only administrators invite', () => {
     const made = (await admin.post('/api/admin/invites', { personId: 'lee', expiresDays: 7 })).body.invite;
 
     const inviteRoutes = routes.filter((r) => /invite/i.test(r.path));
-    expect(inviteRoutes.map((r) => `${r.method} ${r.path} ${r.access}`).sort()).toEqual(['DELETE /api/admin/invites/:id admin', 'GET /api/admin/invites admin', 'POST /api/admin/invites admin']);
+    expect(inviteRoutes.map((r) => `${r.method} ${r.path} ${r.access}`).sort()).toEqual(['DELETE /api/admin/invites/:id admin', 'GET /api/admin/invites admin', 'POST /api/admin/invites admin', 'POST /api/admin/invites/:id/link admin']);
     // no tool a relative's assistant is offered makes, lists or revokes one; an administrator's may, for one person,
     // once they have allowed it (test/mcp-admin.test.ts)
     expect(TOOLS.filter((x) => !x.adminOnly && /invite/i.test(x.name + JSON.stringify(x.inputSchema)))).toEqual([]);
@@ -516,6 +516,7 @@ describe('only administrators invite', () => {
       ['GET', '/api/admin/invites', undefined],
       ['POST', '/api/admin/invites', { personId: 'lee', expiresDays: 7 }],
       ['POST', '/api/admin/invites', { personId: 'lee', expiresDays: 365 }],
+      ['POST', `/api/admin/invites/${made.id}/link`, {}],
       ['DELETE', `/api/admin/invites/${made.id}`, undefined],
       ['PATCH', `/api/admin/invites/${made.id}`, { expiresDays: 365 }],
       ['PUT', `/api/admin/invites/${made.id}`, { expiresDays: 365 }],

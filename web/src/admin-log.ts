@@ -108,15 +108,22 @@ function drawHidden(seq: number, said?: string): void {
 /* the kinds of record the log names (its `table`), in words */
 const TABLE_WORD: Record<string, string> = {
   person: 'Person', 'person-names': 'Names of a person', parent_link: 'Parent link', partnership: 'Partnership', source: 'Source', source_file: 'File of a source', citation: 'Citation', media: 'Picture', media_person: 'Who is in a picture', story: 'Chapter', event: 'Life entry', occupation: 'Work', journey: 'Journey', organization: 'Organisation', service_record: 'Service record', place_to_visit: 'Place to visit',
-  field: 'Part of a person’s page', 'source-file': 'File of a source (hidden or removed)', upload: 'Attached file', attachment: 'Attached file (removed)', suggestion: 'Suggestion', contribution: 'Contribution', account: 'Account', invite: 'Invite', share: 'Share link', record: 'Record',
+  field: 'Part of a person’s page', 'source-file': 'File of a source (hidden or removed)', upload: 'Attached file', attachment: 'Attached file (removed)', suggestion: 'Suggestion', contribution: 'Contribution', account: 'Account', invite: 'Invite', share: 'Share link', 'web-file': 'File from the web', record: 'Record',
 };
 const ACTION_WORD: Record<string, string> = {
   create: 'Added', update: 'Changed', delete: 'Deleted', import: 'Imported', merge: 'Merged', undo: 'Undo', move: 'New address', hidden: 'Hidden', unhidden: 'Shown again', removed: 'Removed for good',
   'suggestion-removed': 'Removed for good', 'attachment-removed': 'Removed for good', 'two-factor-reset': 'Two-factor sign-in reset', 'account-removed': 'Removed for good', 'account-disabled': 'Disabled', 'account-enabled': 'Enabled',
-  'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed whether their assistants may act as an administrator', 'invite-created': 'Created', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
+  'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed whether their assistants may act as an administrator', 'invite-created': 'Created', 'invite-link-made': 'Link made', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
   'identity-claimed': 'Picked themselves (joined with a group link; waits for approval)', 'identity-request-approved': 'Request approved', 'identity-request-declined': 'Request declined (or “not them”)', 'link-confirmed': 'Link confirmed', 'link-removed': 'Unlinked', 'contribution-approved': 'Approved', 'contribution-declined': 'Declined',
   'share-created': 'Shared a link', 'share-stopped': 'Stopped a link’s preview',
+  'web-file-fetched': 'Asked for',
 };
+/* how a file that was asked for from the web went (`fetch.outcome`), in words */
+const FETCH_WORD: Record<string, string> = {
+  fetched: 'The file came.', asked: 'It is not known how it went.', wrong_file_type: 'What came was not a picture or a scan.', too_large: 'The picture was too large.', not_an_image: 'The picture could not be read.', unavailable: 'The file could not be stored.',
+  fetch_not_public: 'The address was not on the public internet.', fetch_unreachable: 'The site could not be reached.', fetch_timeout: 'The site did not answer in time.', fetch_too_large: 'The file was too large.', fetch_status: 'The site had no such file, or refused it.', fetch_redirects: 'The address led on too many times.',
+};
+const fetchSaid = (f: { outcome: string; via: string }): string => '<p class="note">' + (f.via === 'assistant' ? 'The site asked for a file there because this member’s assistant named its address. ' : '') + (FETCH_WORD[f.outcome] || 'It could not be had.') + ' Only the name of the site is kept here.</p>';
 /* changes to the record keep the row before and after; every other action is an audit entry, which never has content */
 const WITH_CONTENT = new Set(['create', 'update', 'delete', 'import', 'merge', 'undo']);
 /* what the API takes as a filter value */
@@ -222,7 +229,7 @@ v.adminChanges = (seq, query) => {
   /* a kind the list does not know (from a link) is still shown as what is being filtered on */
   if (table && !TABLE_WORD[table]) kinds.push([table, table]);
   u.show('<div class="wrap">' + A.adminTabs('admin-changes') +
-    '<p class="note adm-lede">Every change to the record, newest first: who, when, what, and the reason given. A change an administrator or an approved suggestion made to a person, a source, a parent link, a partnership, a journey or a structured record can be undone here, with a reason. What the import of the research files wrote cannot: it is changed in the files, or hidden. Removals for good, and what was hidden, disabled or invited, are listed without their content.</p>' +
+    '<p class="note adm-lede">Every change to the record, newest first: who, when, what, and the reason given. A change an administrator or an approved suggestion made to a person, a source, a parent link, a partnership, a journey or a structured record can be undone here, with a reason. What the import of the research files wrote cannot: it is changed in the files, or hidden. Removals for good, and what was hidden, disabled or invited, are listed without their content, and so is every file the site asked another site for because a member’s assistant named it.</p>' +
     '<form class="form log-filter" id="log-f" novalidate>' + u.formTop() + '<div class="log-filter-row">' +
     u.field({ id: 'log-table', label: 'Kind of record', options: kinds, value: table }) +
     u.field({ id: 'log-row', label: 'Row', optional: true, value: row, hint: 'An id, as the log shows it: a person’s id, <code>s12</code> for source 12.', attrs: ' spellcheck="false" autocomplete="off" maxlength="200"' }) +
@@ -319,7 +326,7 @@ function entryCard(c: Change, accounts: Accounts, filtered: boolean, undo: (c: C
   el.innerHTML = '<header class="card-h"><p class="note"><time datetime="' + esc(c.at) + '">' + esc(stamp(c.at)) + '</time> · by ' + esc(byWhom(c, accounts)) + '</p>' +
     '<h2>' + esc(ACTION_WORD[c.action] || c.action) + ' <span class="log-kind">· ' + esc((TABLE_WORD[c.table] || c.table).toLowerCase()) + '</span> ' + name.html + '</h2>' +
     (c.undoneAt || c.suggestionId || c.undoes ? '<p class="log-tags">' + (c.undoneAt ? '<span class="status rejected">Undone ' + esc(u.date(c.undoneAt)) + '</span>' : '') + (c.suggestionId ? '<span class="status approved">From a suggestion</span>' : '') + (c.undoes ? '<span class="status">Takes back an earlier change</span>' : '') + '</p>' : '') + '</header>' +
-    (c.reason ? '<p class="admin-note"><b>Reason:</b> ' + esc(c.reason) + '</p>' : '') + content(c) +
+    (c.reason ? '<p class="admin-note"><b>Reason:</b> ' + esc(c.reason) + '</p>' : '') + (c.fetch ? fetchSaid(c.fetch) : '') + content(c) +
     /* the button is there for the entries the API says can be taken back (never what the import wrote) */
     '<div class="actions">' + (c.canUndo ? '<button type="button" class="btn quiet small" data-undo>Undo this change<span class="sr"> of ' + esc(stamp(c.at)) + ' to ' + esc(name.text) + '</span></button>' : '') +
     (filtered ? '' : '<a class="log-row" href="' + esc(logHref(c.table, c.rowId)) + '">Only this row<span class="sr">: ' + esc(name.text) + '</span></a>') + '</div><div class="log-undo" hidden></div>';

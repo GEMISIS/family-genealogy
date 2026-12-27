@@ -16,7 +16,7 @@
  */
 import { AdminError } from '../core/admin';
 import { FactAdminError, isFactType } from '../core/fact-admin';
-import { AccessError, inviteGroup, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, withdrawInvite } from '../core/accounts';
+import { AccessError, inviteGroup, inviteLink, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, withdrawInvite } from '../core/accounts';
 import { writeAudit } from '../core/audit';
 import { GROUP_MAX_USES } from '../core/invites';
 import { search } from '../core/tree';
@@ -84,6 +84,14 @@ export const adminRoutes: Route[] = [
         if (!['personId', 'label', 'expiresDays', 'livingConfirmed'].includes(k)) return error(400, 'invalid_input', 'An invite takes a person, a note and a number of days. It works once.');
       }
       return answer(await invitePerson(deps, user, { personId: body.personId, label: body.label, expiresDays: body.expiresDays, livingConfirmed: body.livingConfirmed }));
+    }),
+  ),
+
+  // The link of an invite an assistant made: it was given to nobody. Each time a new one, and the one before stops working.
+  adminOnly('POST', '/api/admin/invites/:id/link', ({ params, user, deps }) =>
+    answering(async () => {
+      const invite = await inviteLink(deps, user, params.id);
+      return json(200, { invite: { ...inviteView(invite, await deps.tree.get(), deps.now()), code: invite.code } });
     }),
   ),
 

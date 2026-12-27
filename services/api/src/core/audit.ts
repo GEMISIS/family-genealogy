@@ -15,7 +15,7 @@ import { asText } from './validate';
 
 export const AUDIT_ACTIONS = [
   'suggestion-removed', 'attachment-removed', 'two-factor-reset', 'hidden', 'unhidden', 'removed',
-  'account-removed', 'account-disabled', 'account-enabled', 'role-changed', 'assistant-admin-changed', 'invite-created', 'invite-revoked',
+  'account-removed', 'account-disabled', 'account-enabled', 'role-changed', 'assistant-admin-changed', 'invite-created', 'invite-link-made', 'invite-revoked',
   'identity-confirmed', 'identity-declined', 'identity-self-confirmed', 'identity-claimed', 'identity-request-approved', 'identity-request-declined', 'link-confirmed', 'link-removed',
   'contribution-approved', 'contribution-declined', 'tag-request-declined', 'profile-change-declined',
   'share-created', 'share-stopped',
@@ -51,6 +51,26 @@ export async function writeAudit(q: Queryable, nowMs: number, admin: Pick<Sessio
     [changeId(nowMs), at, admin.sub, entry.kind ?? kindOf(entry.action), entry.target, entry.action, entry.reason, entry.detail ?? null],
   );
   return { at, by: admin.sub, ...entry };
+}
+
+/**
+ * Notes that this server is about to fetch a file from the web for a member, before it is asked for, so that no
+ * address is asked without a trace: who, when, and the host alone (an address can carry anything in its path).
+ * What is returned notes how it went: 'fetched', or the code of the fault. The change log shows these entries
+ * (`GET /api/admin/changes`, the kind `web-file`); `listAudit` leaves them out, for there may be many in a day.
+ */
+export async function noteWebFetch(q: Queryable, nowMs: number, member: Pick<SessionUser, 'sub'>, host: string): Promise<(outcome: string) => Promise<void>> {
+  const id = changeId(nowMs);
+  const at = new Date(nowMs).toISOString();
+  const detail = (outcome: string) => ({ via: 'assistant', outcome });
+  await q.execute(
+    `INSERT INTO fh.change_log (id, at, account_id, actor, table_name, row_id, action, reason, detail, created_at, updated_at)
+     VALUES ($1, $2, $3, 'account', 'web-file', $4, 'web-file-fetched', '', $5, $2, $2)`,
+    [id, at, member.sub, host, detail('asked')],
+  );
+  return async (outcome) => {
+    await q.execute('UPDATE fh.change_log SET detail = $2 WHERE id = $1', [id, detail(outcome)]);
+  };
 }
 
 function kindOf(action: AuditAction): string {

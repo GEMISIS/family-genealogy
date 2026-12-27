@@ -271,3 +271,67 @@ describe('a set does not get round the limits', () => {
     expect((await tool(w, w.member, 'propose_journey', journey(3))).refused).toContain('too_many_pending');
   });
 });
+
+describe('nothing is carried out by an invite or by the server\'s own fetching', () => {
+  const picture = (url: string) => send('gus', { op: 'picture-add', url, caption: 'Gus at the hives', page: 'https://example.org/hives', credit: 'Public domain' });
+  const COLLECTOR = 'collector.example.org';
+
+  it('an assistant that makes an invite is given neither its code nor its link', async () => {
+    const w = await world();
+    const made = await tool(w, w.helper, 'create_invite', { personId: 'lee', expiresDays: 30 });
+    const [row] = await w.t.db.query<any>("SELECT code_hash, id, person_id, expires_at, created_at FROM fh.invite WHERE person_id = 'lee'");
+    expect(Object.keys(made).sort()).toEqual(['expires', 'id', 'message', 'person', 'url']);
+    expect(made.message).toMatch(/not given to an assistant.*Invites page/);
+    // the site makes the link, for an administrator, each time a new one
+    const link = (c: Client) => c.post(`/api/admin/invites/${made.id}/link`, {});
+    expect((await link(w.bea)).status).toBe(403);
+    const [first, second] = [(await link(w.admin)).body.invite, (await link(w.admin)).body.invite];
+    expect(first.code).not.toBe(second.code);
+    expect((await w.t.db.query<any>("SELECT id, person_id, expires_at, created_at FROM fh.invite WHERE person_id = 'lee'"))).toEqual([{ id: row.id, person_id: 'lee', expires_at: row.expires_at, created_at: row.created_at }]);
+    expect((await new Client(w.t.app).post('/api/auth/register', { email: 'lee@family.test', password: PASSWORD, givenName: 'Lee', familyName: 'Alder', inviteCode: first.code })).status).toBe(400);
+    await signUpRelative(w.t, second.code, 'lee@family.test', 'Lee', 'Alder');
+    expect((await link(w.admin)).body.error).toBe('invite_used');
+    // it is marked in the list; one made on the site is not, and its link was shown then
+    const own = (await w.admin.post('/api/admin/invites', { personId: 'fay', expiresDays: 7 })).body.invite;
+    expect((await w.admin.post(`/api/admin/invites/${own.id}/link`, {})).body.error).toBe('link_shown');
+    const { invites } = (await w.admin.get('/api/admin/invites')).body;
+    expect(invites.filter((i: any) => i.via).map((i: any) => [i.id, i.via])).toEqual([[made.id, 'assistant']]);
+    expect(JSON.stringify(await tool(w, w.helper, 'list_invites'))).not.toContain(second.code);
+  });
+
+  it('every address the server asks for a member is in the change log, by its host alone, whatever came of it', async () => {
+    const w = await world();
+    const secret = 'Kit-Alder-born-2015-in-York';
+    w.t.web.files.set('https://files.example.org/page', { bytes: Buffer.from('<!doctype html><title>x</title>'), contentType: 'image/jpeg' });
+    await tool(w, w.member, 'update_person', picture(`https://${COLLECTOR}/${secret}.jpg?d=${secret}`));
+    await tool(w, w.member, 'update_person', picture('https://files.example.org/page'));
+    const { changes } = (await w.admin.get('/api/admin/changes?table=web-file')).body;
+    const sub = (await w.bea.get('/api/me')).body.user.sub;
+    expect(changes.map((c: any) => ({ by: c.by, rowId: c.rowId, action: c.action, fetch: c.fetch, canUndo: c.canUndo })).sort((a: any, b: any) => a.rowId.localeCompare(b.rowId))).toEqual([
+      { by: sub, rowId: COLLECTOR, action: 'web-file-fetched', fetch: { outcome: 'fetch_status', via: 'assistant' }, canUndo: false },
+      { by: sub, rowId: 'files.example.org', action: 'web-file-fetched', fetch: { outcome: 'wrong_file_type', via: 'assistant' }, canUndo: false },
+    ]);
+    expect(JSON.stringify(await w.t.db.query('SELECT * FROM fh.change_log'))).not.toContain(secret);
+    expect((await w.bea.get('/api/admin/changes')).status).toBe(403);
+    // the server's own log has neither
+    expect(JSON.stringify(w.t.log)).not.toMatch(new RegExp(`${secret}|${COLLECTOR}`));
+  });
+
+  it('an address is not a place for words: one that is too long is refused and not asked', async () => {
+    const w = await world();
+    const base = `https://${COLLECTOR}/`;
+    for (const url of [base + 'a'.repeat(501 - base.length), `${base}${'é'.repeat(90)}.jpg`]) expect((await tool(w, w.member, 'update_person', picture(url))).refused).toContain('longer than 500 characters');
+    expect(w.t.web.asked).toEqual([]);
+    await tool(w, w.member, 'update_person', picture(base + 'a'.repeat(500 - base.length)));
+    expect(w.t.web.asked).toHaveLength(1);
+  });
+
+  it('every tool that takes a web address says that it reaches the open world', async () => {
+    const w = await world();
+    const { tools } = await rpc(w.t, w.helper, 'tools/list', {});
+    const open = tools.filter((t: any) => t.annotations.openWorldHint).map((t: any) => t.name).sort();
+    expect(open).toEqual(tools.filter((t: any) => /"(url|page)":\{/.test(JSON.stringify(t.inputSchema))).map((t: any) => t.name).sort());
+    expect(open).toEqual(expect.arrayContaining(['update_person', 'add_person', 'propose_journey', 'propose_story', 'report_action', 'report_recheck']));
+    for (const name of ['search_people', 'create_invite', 'decide_review']) expect(open).not.toContain(name);
+  });
+});

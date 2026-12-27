@@ -1394,8 +1394,18 @@ when a member proposed it. **Names only: no email address or account id of anoth
   - *Who decides.* Always a person on the site: an administrator's assistant cannot put a picture up at once,
     a record with a scan waits where one without would apply, and `decide_review` answers `needs_person` for
     both. Everyone named in `people` must be in research scope.
-  - *Log.* `web_file_fetched {type, size, scan}`, `web_file_refused {code, scan}`: never an address or a word of
-    what was sent.
+  - *How long an address may be.* 500 characters (`MAX_ADDRESS`; `400 invalid_file`): an address tells whoever runs
+    the site it names what is written in it, and may be one that a text made the assistant put together.
+  - *Trace.* Every address the server asks is in the change log before it is asked, failures included: table
+    `web-file`, action `web-file-fetched`, the member's account, `rowId` the host and never the path or query, and
+    `fetch: {outcome, via: 'assistant'}` in `GET /api/admin/changes`. `outcome` is `fetched`, or the code of the
+    fault (`fetch_status`, `fetch_timeout`, `wrong_file_type`, …), or `asked` when the server was stopped before it
+    knew. `GET /api/admin/audit` leaves them out. (A page cited as a source is fetched later, for its copy: the source
+    and its whole address are in the record, and `GET /api/admin/source-copies` says how that went.)
+  - *Log.* `web_file_fetched {type, size, scan}`, `web_file_refused {code, scan}`: never an address, a host or a word
+    of what was sent.
+  - *Hints.* Every tool that takes a web address anywhere (a source, a picture, a scan, a picture's page) is listed
+    with `openWorldHint: true`, so that a client can ask before it is called.
 - Attachments stored before this (none on the live site): `scripts/strip-attachment-metadata.ts` (`--dry-run`
   first) rewrites the pictures under `uploads/approved/`, `uploads/attached/` and `sources/scan-*` that still
   carry metadata in the same way, deletes their older versions, and leaves clean ones alone (see `docs/deploy.md`).
@@ -1866,7 +1876,10 @@ section is the detail. `docs/database.md` describes every table and query.
 - Invites: `GET /api/admin/invites`; `POST /api/admin/invites` `{personId, label?, expiresDays}` (**required**,
   1–30; `400 invalid_input`, `400 invalid_person`, `409 has_account`, and `409 not_marked_living` for someone the record
   has no death for but does not mark as living, until the page has asked and sends `livingConfirmed: true`; linking an
-  account asks the same, and an assistant can do neither); `DELETE /api/admin/invites/{id}`.
+  account asks the same, and an assistant can do neither); `POST /api/admin/invites/{id}/link` → `{invite}` with its
+  `code`, for an invite made through an assistant (`via: 'assistant'` in the list; read from the audit trail), whose
+  code nobody has been told: a new code each time, and the one before stops working (`409 link_shown` for an invite
+  made on the site, `409 invite_used`; audited as `invite-link-made`); `DELETE /api/admin/invites/{id}`.
 - Accounts: `GET /api/admin/users` → one row per account: the earlier fields plus `personName`, `unlinked`,
   `lastSeenAt`, `invitedBy`, `settled` (the member has answered "Is this you?" with yes), `setup` (the step
   their first sign-in is at), `mfa` (`totp`, `email`, `totp+email` or null: as recorded when it was set up
@@ -3608,7 +3621,8 @@ says so on each call (`{via: 'mcp', asAdmin: true}`).
 **The administrator's tools** (`mcp/admin.ts`) are in `tools/list`, and answered, only while `assistantAdmin`
 is true: the review queue, invites for one person, and accounts (list, link, confirm, unlink, disable, enable).
 Invites and accounts go through `core/accounts.ts`, as the admin routes do; through an assistant the audit entry
-has `detail.via: 'assistant'`, at most 10 invites a day are made, and no administrator's account is changed
+has `detail.via: 'assistant'`, at most 10 invites a day are made, an invite's code and link are not told to the
+assistant (an administrator gets the link with `POST /api/admin/invites/{id}/link`), and no administrator's account is changed
 (`cannot_change_self`, `needs_person`). Nor does an assistant link or confirm an account that joined with a group
 invite, or that has an identity request waiting (`needs_person`; `list_accounts` marks both `notVerified`: the
 name is what the person typed). Not offered: group invites, the administrator role, removing accounts,

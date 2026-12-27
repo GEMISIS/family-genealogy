@@ -13,7 +13,7 @@ import { AuthError } from '../ports';
 import type { AuditEntry } from './audit';
 import { writeAudit } from './audit';
 import type { Invite } from './invites';
-import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteStatus, joinedByGroup, listInvites, revokeInvite } from './invites';
+import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteStatus, joinedByGroup, listInvites, renewCode, revokeInvite } from './invites';
 import type { Profile } from './profile';
 import { AccountError, identitySettled, linkStatusOf } from './profile';
 import { allowToday } from './rate';
@@ -135,12 +135,32 @@ export function inviteView(invite: Invite, snap: Snapshot, nowMs: number): Recor
     usedBy: invite.usedBy,
     usedAt: invite.usedAt,
     revokedAt: invite.revokedAt,
+    ...(invite.via ? { via: invite.via } : {}),
   };
 }
 
+/** The invites that were made through an assistant, by the audit trail. */
+async function assistantInvites(deps: AppDeps, only?: string): Promise<Set<string>> {
+  const rows = await deps.db.query<{ row_id: string }>(`SELECT row_id FROM fh.change_log WHERE table_name = 'invite'${only === undefined ? '' : ' AND row_id = $1'} AND action = 'invite-created' AND (detail ->> 'via') = 'assistant'`, only === undefined ? [] : [only]);
+  return new Set(rows.map((r) => r.row_id));
+}
+
 export async function invites(deps: AppDeps): Promise<{ list: Invite[]; snap: Snapshot }> {
-  const [list, snap] = await Promise.all([listInvites(deps.db), deps.tree.get()]);
-  return { list, snap };
+  const [list, snap, assistants] = await Promise.all([listInvites(deps.db), deps.tree.get(), assistantInvites(deps)]);
+  return { list: list.map((i) => (assistants.has(i.id) ? { ...i, via: 'assistant' as const } : i)), snap };
+}
+
+/**
+ * The link of an invite that was made through an assistant, for an administrator on the site: nobody has been given
+ * its code (what an assistant is told can be got out of it), so a new one is made here, each time it is asked for.
+ */
+export async function inviteLink(deps: AppDeps, admin: By, id: unknown): Promise<Invite & { code: string }> {
+  if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) return refuse(404, 'not_found', 'There is no such invite.');
+  if (!(await assistantInvites(deps, id)).has(id)) return refuse(409, 'link_shown', 'The link of this invite was shown when it was made. If it is lost, revoke the invite and make another.');
+  const invite = (await renewCode(deps.db, id, deps.now())) ?? refuse(409, 'invite_used', 'That invite has been used, was revoked or has run out.');
+  await audit(deps, admin, {}, { action: 'invite-link-made', target: id, reason: '' });
+  deps.log('invite_link_made', { invite: id, by: admin.sub });
+  return { ...invite, via: 'assistant' };
 }
 
 async function creating<T>(run: () => Promise<T>): Promise<T> {

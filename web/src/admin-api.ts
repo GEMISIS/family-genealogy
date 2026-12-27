@@ -336,6 +336,8 @@ export interface Change {
   undoes: string | null;
   /** Whether `undo` can take it back (never what the import wrote: that is changed in the research files, or hidden). */
   canUndo: boolean;
+  /** Of a file fetched from the web for a member (`rowId` is the host): 'fetched', or why it gave nothing. */
+  fetch?: { outcome: string; via: string };
 }
 
 export interface ChangeQuery {

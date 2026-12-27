@@ -1237,11 +1237,13 @@ export interface Invite {
   usedBy: string | null;
   usedAt: string | null;
   revokedAt: string | null;
+  /** Made through an administrator's assistant, which is not given the link: `inviteLink` makes one. */
+  via?: 'assistant';
   /** Group invites: places, places taken, and who joined. */
   maxUses?: number;
   uses?: number;
   joined?: InviteJoin[];
-  /** Only in the answer that creates the invite: the code is shown once. */
+  /** Only in the answer that creates the invite, or makes its link: the code is shown once. */
   code?: string;
 }
 

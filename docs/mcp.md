@@ -238,6 +238,11 @@ administrator's own assistant included, and a record sent with a scan waits as w
 picture with its caption, its credit and a link to the page it came from, and keeps it or does not; one that is
 not kept is deleted. A kept picture shows its credit and that link in the gallery.
 
+An address has at most 500 characters. The administrators see, in the site's change log, which sites files were
+asked from, for whom and whether they came (the name of the site only, never the rest of the address): text that
+an assistant reads could try to make it put something about the family into an address. For the same reason every
+tool that takes an address is marked as reaching the open web, so that your app can ask you first.
+
 If an address gives something else (a web page around the picture, a WebP, a file over 15 MB, "not found",
 nothing within 8 seconds), nothing of the call is sent and the answer says which address and what to give
 instead. At most four files a call, counted with your 30 uploads a day. Only `https` addresses of the public
@@ -281,8 +286,8 @@ With the switch on:
 | `list_accounts` | Who has an account, whom it is linked to, its status and when it was last used. Never a password, second factor or token; an email address only for an account without a confirmed link. An account nobody has verified (it joined with a group link, or its request waits) is marked: its name is only what the person typed. |
 | `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. Refused for an account nobody has verified: who joined with a group link is decided on the site. |
 | `set_account_disabled` | Disable or re-enable an account, with a reason. |
-| `list_invites` | The invites and what became of each. Never their codes. |
-| `create_invite` | An invite for one named person, who is marked as living in the record, not a child and without an account; at most ten a day. Its link is shown once. |
+| `list_invites` | The invites and what became of each, and which were made through an assistant. Never their codes. |
+| `create_invite` | An invite for one named person, who is marked as living in the record, not a child and without an account; at most ten a day. The assistant is not given the link: the administrator opens the Invites page, chooses **Get the link** beside the invite, and sends it. |
 | `revoke_invite` | Withdraw an invite. |
 
 What an assistant does to invites, links and accounts goes through the same checks as the admin pages, and its

@@ -1284,7 +1284,18 @@ export const toolsFor = (user: SessionUser): readonly ToolDefinition[] => TOOLS.
 
 export const TOOL_BY_NAME: ReadonlyMap<string, ToolDefinition> = new Map(TOOLS.map((t) => [t.name, t]));
 
-/** The `tools/list` entry of a tool. */
+/** Whether a tool takes a web address anywhere in its arguments (a source, a picture, a scan, the page a picture is on). */
+function takesAddress(schema: unknown): boolean {
+  if (Array.isArray(schema)) return schema.some(takesAddress);
+  if (!schema || typeof schema !== 'object') return false;
+  const { properties } = schema as { properties?: Record<string, unknown> };
+  return (!!properties && ('url' in properties || 'page' in properties)) || Object.values(schema).some(takesAddress);
+}
+
+/**
+ * The `tools/list` entry of a tool. One that takes a web address reaches the open world: what it names is asked for by
+ * this server, or by whoever opens it, so a careful client asks first.
+ */
 export function describeTool(t: ToolDefinition): Record<string, unknown> {
   return {
     name: t.name,
@@ -1293,6 +1304,6 @@ export function describeTool(t: ToolDefinition): Record<string, unknown> {
     inputSchema: t.inputSchema,
     annotations: t.readOnly
       ? { title: t.title, readOnlyHint: true, openWorldHint: false }
-      : { title: t.title, readOnlyHint: false, destructiveHint: t.destructive === true, idempotentHint: false, openWorldHint: false },
+      : { title: t.title, readOnlyHint: false, destructiveHint: t.destructive === true, idempotentHint: false, openWorldHint: takesAddress(t.inputSchema) },
   };
 }

@@ -853,6 +853,20 @@ function inviteDate(v: number | string | null | undefined): string { return u.da
 /* The link to send: its own address, so that messages show the "You're invited" preview. The code is after the #,
    which browsers never send to a server, so it is in no server's logs. */
 function inviteLinkOf(code: string): string { return location.origin + '/invite#' + code; }
+/* the link and the code of an invite, the one time they are shown */
+function showInvite(inv: Invite, forWhom: string): void {
+  const code = inv.code || '', link = inviteLinkOf(code), group = inv.kind === 'group';
+  const name = group ? inv.label || forWhom : inv.personName || forWhom;
+  u.el('inv-new').innerHTML = '<div class="tokbox" role="status" tabindex="-1" id="inv-new-box"><p>' +
+    (group ? '<b>Group invite “' + esc(name) + '”.</b> This is the only time the link is shown: copy it now. Up to ' + esc(inv.maxUses || 0) + ' people can join with it until ' + esc(inviteDate(inv.expiresAt)) + '. You approve each of them on the Identity page once they have said who they are.' :
+      '<b>Invite for ' + esc(name) + '.</b> This is the only time the code is shown: send it to ' + esc(name) + ' now, and to nobody else. It works once and expires on ' + esc(inviteDate(inv.expiresAt)) + '.') + '</p>' +
+    '<div class="copyrow"><label for="inv-new-link">Link</label><input id="inv-new-link" type="text" readonly value="' + esc(link) + '"><button type="button" class="btn" id="inv-new-copy-link">Copy the link</button></div>' +
+    '<div class="copyrow"><label for="inv-new-code">Code</label><input id="inv-new-code" type="text" readonly value="' + esc(code) + '"><button type="button" class="btn quiet" id="inv-new-copy">Copy the code</button></div>' +
+    '<p class="note">The link opens the registration page with the code filled in, and shows a “You’re invited” preview in messages. The code alone is for typing in there.</p></div>';
+  u.el('inv-new-copy').addEventListener('click', () => { u.copy(u.el('inv-new-code', HTMLInputElement), u.el('inv-new-copy')); });
+  u.el('inv-new-copy-link').addEventListener('click', () => { u.copy(u.el('inv-new-link', HTMLInputElement), u.el('inv-new-copy-link')); });
+  u.el('inv-new-box').focus({ preventScroll: true });
+}
 type InviteKind = 'person' | 'group';
 v.adminInvites = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-invites') +
@@ -907,17 +921,7 @@ v.adminInvites = (seq) => {
     const btn = u.el('inv-go'); busy(btn, true, 'Creating…');
     askingIfLiving((living) => store.admin.createInvite(living && 'personId' in body ? { ...body, livingConfirmed: living } : body)).then((inv) => {
       busy(btn, false); u.el('inv-label', HTMLInputElement).value = ''; u.el('inv-glabel', HTMLInputElement).value = ''; who2.set(null);
-      const code = inv.code || '', link = inviteLinkOf(code), group = inv.kind === 'group';
-      const name = group ? inv.label || forWhom : inv.personName || forWhom;
-      u.el('inv-new').innerHTML = '<div class="tokbox" role="status" tabindex="-1" id="inv-new-box"><p>' +
-        (group ? '<b>Group invite “' + esc(name) + '”.</b> This is the only time the link is shown: copy it now. Up to ' + esc(inv.maxUses || 0) + ' people can join with it until ' + esc(inviteDate(inv.expiresAt)) + '. You approve each of them on the Identity page once they have said who they are.' :
-          '<b>Invite for ' + esc(name) + '.</b> This is the only time the code is shown: send it to ' + esc(name) + ' now, and to nobody else. It works once and expires on ' + esc(inviteDate(inv.expiresAt)) + '.') + '</p>' +
-        '<div class="copyrow"><label for="inv-new-link">Link</label><input id="inv-new-link" type="text" readonly value="' + esc(link) + '"><button type="button" class="btn" id="inv-new-copy-link">Copy the link</button></div>' +
-        '<div class="copyrow"><label for="inv-new-code">Code</label><input id="inv-new-code" type="text" readonly value="' + esc(code) + '"><button type="button" class="btn quiet" id="inv-new-copy">Copy the code</button></div>' +
-        '<p class="note">The link opens the registration page with the code filled in, and shows a “You’re invited” preview in messages. The code alone is for typing in there.</p></div>';
-      u.el('inv-new-copy').addEventListener('click', () => { u.copy(u.el('inv-new-code', HTMLInputElement), u.el('inv-new-copy')); });
-      u.el('inv-new-copy-link').addEventListener('click', () => { u.copy(u.el('inv-new-link', HTMLInputElement), u.el('inv-new-copy-link')); });
-      u.el('inv-new-box').focus({ preventScroll: true });
+      showInvite(inv, forWhom);
       drawInvites(seq);
     }, (e: StoreError) => { busy(btn, false); u.showErrors(form, [{ id: e.code === 'invalid_person' || e.code === 'invalid_person_chosen' || e.code === 'has_account' ? 'inv-who' : '', msg: say(e, INVITE_REFUSED) }]); });
   });
@@ -953,10 +957,17 @@ function drawInvites(seq: number, said?: string): void {
         const live = i.status === 'unused' || i.status === 'open';
         return '<tr><td data-th="For">' + forCell + '</td>' +
           '<td data-th="Status"><div><span class="status ' + tone + '">' + esc(state) + '</span>' + (detail ? '<br><span class="note">' + detail + '</span>' : '') + '</div></td>' +
-          '<td data-th="Expires">' + esc(inviteDate(i.expiresAt)) + '</td><td data-th="Created"><div>' + esc(u.date(i.created) || '—') + (by ? '<br><span class="note">by ' + esc(by) + '</span>' : '') + '</div></td><td data-th="Note">' + esc(group ? '—' : i.label || '—') + '</td>' +
-          '<td class="acts">' + (live ? '<button type="button" class="btn quiet small" data-revoke="' + esc(i.id) + '" data-name="' + esc(name) + '" data-kind="' + (group ? 'group' : 'person') + '">Revoke<span class="sr"> the invite ' + (group ? '“' + esc(name) + '”' : 'for ' + esc(name)) + '</span></button>' : '') + '</td></tr>';
+          '<td data-th="Expires">' + esc(inviteDate(i.expiresAt)) + '</td><td data-th="Created"><div>' + esc(u.date(i.created) || '—') + (by ? '<br><span class="note">by ' + esc(by) + (i.via === 'assistant' ? ', through an assistant' : '') + '</span>' : '') + '</div></td><td data-th="Note">' + esc(group ? '—' : i.label || '—') + '</td>' +
+          '<td class="acts">' + (live && i.via === 'assistant' ? '<button type="button" class="btn small" data-getlink="' + esc(i.id) + '" data-name="' + esc(name) + '">Get the link<span class="sr"> of the invite for ' + esc(name) + '</span></button>' : '') + (live ? '<button type="button" class="btn quiet small" data-revoke="' + esc(i.id) + '" data-name="' + esc(name) + '" data-kind="' + (group ? 'group' : 'person') + '">Revoke<span class="sr"> the invite ' + (group ? '“' + esc(name) + '”' : 'for ' + esc(name)) + '</span></button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table>' : '<p class="note">No invites yet.</p>';
     if (said) flashAt('inv-flash', said);
+    /* an assistant that makes an invite is not given its link: it is made here, and a second one replaces the first */
+    buttons(box, '[data-getlink]').forEach((b) => {
+      b.addEventListener('click', () => {
+        busy(b, true, 'Making the link…');
+        store.admin.inviteLink(b.dataset.getlink || '').then((inv) => { busy(b, false); showInvite(inv, b.dataset.name || ''); }, (e: StoreError) => { drawInvites(seq, say(e, INVITE_REFUSED)); });
+      });
+    });
     buttons(box, '[data-revoke]').forEach((b) => {
       b.addEventListener('click', () => {
         const name = b.dataset.name || '', group = b.dataset.kind === 'group';

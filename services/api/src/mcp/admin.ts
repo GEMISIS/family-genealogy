@@ -17,7 +17,7 @@ import { AdminError } from '../core/admin';
 import { INVITE_MAX_DAYS } from '../core/invites';
 import { MAX_BULK, ProfileError } from '../core/profile-changes';
 import { SuggestionError } from '../core/suggestions';
-import { PERSON_ID, ToolError, lean, object, only, profileUrl, shorten } from './shared';
+import { PERSON_ID, ToolError, lean, object, only, profileUrl, shorten, siteUrl } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 import { queueUrl } from './update';
 
@@ -342,7 +342,7 @@ const INVITES: readonly ToolDefinition[] = [
     readOnly: true,
     adminOnly: true,
     description:
-      'For an administrator\'s assistant. The invites that have been made, newest first: who each is for (or, for a group invite, its name and how many of its places are taken), its `status` (unused, used, expired, revoked; for a group open or full), and when it was made and expires. The codes are not shown: the site itself no longer has them.',
+      'For an administrator\'s assistant. The invites that have been made, newest first: who each is for (or, for a group invite, its name and how many of its places are taken), its `status` (unused, used, expired, revoked; for a group open or full), and when it was made and expires. `throughAssistant` marks one made by an assistant. The codes and links are never given to an assistant.',
     inputSchema: object({
       status: { type: 'string', enum: ['unused', 'used', 'expired', 'revoked', 'open', 'full'], description: 'Only invites in this state.' },
       limit: { type: 'integer', minimum: 1, maximum: LIST_MAX, description: `How many to return. Default ${LIST_DEFAULT}, at most ${LIST_MAX}.` },
@@ -361,7 +361,7 @@ const INVITES: readonly ToolDefinition[] = [
           id: i.id,
           kind: i.kind,
           status: i.status,
-          ...lean({ person: personOf(ctx, i.personId as string | null, i.personName as string | null), note: i.label, places: i.maxUses, taken: i.kind === 'group' ? i.uses : undefined, created: i.created, usedAt: i.usedAt }),
+          ...lean({ person: personOf(ctx, i.personId as string | null, i.personName as string | null), note: i.label, throughAssistant: i.via === 'assistant' || undefined, places: i.maxUses, taken: i.kind === 'group' ? i.uses : undefined, created: i.created, usedAt: i.usedAt }),
           expires: new Date(Number(i.expiresAt) * 1000).toISOString(),
         })),
       };
@@ -373,7 +373,7 @@ const INVITES: readonly ToolDefinition[] = [
     readOnly: false,
     adminOnly: true,
     description:
-      `For an administrator's assistant. Makes an invite for ONE named person in the tree: someone marked as living, not a child, who has no account. It works once and expires after \`expiresDays\` (1 to ${INVITE_MAX_DAYS}). Whoever opens the link becomes that person's account and can read the family's private record, so make one only for someone the administrator has named, and give the \`link\` to the administrator alone: it is shown this once, and it is theirs to pass on. ` +
+      `For an administrator's assistant. Makes an invite for ONE named person in the tree: someone marked as living, not a child, who has no account. It works once and expires after \`expiresDays\` (1 to ${INVITE_MAX_DAYS}). Whoever opens the link becomes that person's account and can read the family's private record, so make one only for someone the administrator has named, and say plainly whom you invited. You are NOT given the link or its code: the administrator gets it on the Invites page of the site (\`url\`), under this invite, and passes it on themselves. ` +
       `At most ${ASSISTANT_INVITES_PER_DAY} a day through assistants. Group invites are made on the site only.`,
     inputSchema: object(
       { personId: PERSON_ID('Who the invite is for.'), expiresDays: { type: 'integer', minimum: 1, maximum: INVITE_MAX_DAYS, description: 'How many days it lasts.' }, note: { type: 'string', maxLength: 80, description: 'A note for the administrators\' list.' } },
@@ -386,9 +386,9 @@ const INVITES: readonly ToolDefinition[] = [
       return {
         id: invite.id,
         person: personOf(ctx, invite.personId, v.personName as string | null),
-        link: `${ctx.deps.config.siteOrigin}/invite#${invite.code}`,
+        url: siteUrl(ctx.deps, 'admin-invites'),
         expires: new Date(invite.expiresAt * 1000).toISOString(),
-        message: 'Give the link to the administrator only. It cannot be shown again; revoke_invite withdraws it.',
+        message: 'The invite is made. Its link is not given to an assistant: tell the administrator to open the Invites page and choose "Get the link" beside this invite, and to send it to that person themselves. revoke_invite withdraws it.',
       };
     },
   },
