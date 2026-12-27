@@ -8,7 +8,11 @@ import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { nav, slugSearch } from './nav.ts';
 import { shareButton } from './share.ts';
-import { folded, pageBody, treeTitle } from './person-parts.ts';
+import { folded, pageBody, treeHeading, treeTitle } from './person-parts.ts';
+import { tieHtml } from './kin-draw.ts';
+import type { Look } from './kin-draw.ts';
+import { tiePeople } from './kinship.ts';
+import type { Tie } from './kinship.ts';
 import type { Parts } from './person-parts.ts';
 import { followSource, inPlace, onColumn, phone, placed, rearrange, sourceArrived } from './person-layout.ts';
 import type { Placed } from './person-layout.ts';
@@ -427,6 +431,20 @@ function notInRecord(word: string, e: StoreError): void {
 }
 /* api mode: is this person open for suggestions? (research-line.ts) */
 v.researchLine = (r) => researchLineHtml(r, esc);
+/* how each person of the small tree is shown: `here`, whose page it is; `start`, whom it counts from */
+function tieLook(tie: Tie, here: string, start: LightPerson): Look {
+  const own = A.startIsMe();
+  return {
+    face(id) {
+      /* everyone in the tie is in the people index */
+      const q = st.P[id], you = own && id === start.id;
+      /* in two narrow branches a starting person who is not the member goes by their first name */
+      const name = you ? 'You' : id === start.id && tie.arms.length > 1 ? A.firstName(q) : q.name;
+      return { name, first: you ? 'you' : A.firstName(q), sub: u.when(q) || (you ? '' : u.relOf(q)), side: sideClass(q), sex: q.sex, here: id === here };
+    },
+    wed: (a, b) => ((st.P[a].unions || []).some((x) => x.id === b && x.kind === 'partnership') ? 'partners' : 'married'),
+  };
+}
 /* a step-parent, or a parent's other husband or wife, as the profile lists them */
 interface StepLine {
   q: LightPerson;
@@ -468,8 +486,6 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   (p.spouses || []).forEach((sx) => { (st.KIDS[sx.id] || []).forEach((k) => { const q = P(k); if (!q || kidSeen[k]) return; kidSeen[k] = 1; const mark = (q.steps || []).filter((y) => y.id === p.id)[0]; if (!mark || mark.kind !== 'earlier') stepKids.push(q); }); });
   Object.keys(st.P).forEach((k) => { const q = st.P[k]; if (kidSeen[k] || !(q.steps || []).some((y) => y.id === p.id && !y.via)) return; kidSeen[k] = 1; ownStep[k] = 1; stepKids.push(q); });
   [sibs, halfSibs, stepSibs, stepKids].forEach((a) => { a.sort(byBirth); });
-  /* from this ancestor down to the starting person */
-  const line = A.lineTo(p.id).map(P).filter(known);
   const startP = A.start(), isStart = !!startP && startP.id === p.id;
   /* what this person is to the starting person: "Your great-grandfather", "Tess’s great-aunt" */
   const relWords = A.rel(p.id), relLine = isStart ? (A.startIsMe() ? 'This is you' : 'The tree starts here') : relWords ? relWords.charAt(0).toUpperCase() + relWords.slice(1) : '';
@@ -549,7 +565,10 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     note: p.changes ? '<p class="changes" data-fact="changes"><b>Research note.</b> ' + esc(p.changes) + '</p>' : '',
   });
   const family = '<section class="fam"' + (withLinks ? ' id="p-fam"' : '') + '><h2 class="h3">Family</h2>' + fam('Parents', parents, ghostPar, 'parent') + fam('Possible parents, not proven', leads, undefined, 'parent') + more('parents') + (stepParents.length ? '<p class="fam-label">Step-parents and a parent’s other marriages</p>' + stepParents.map((sp) => stepCard('parent', sp.q, sp.sub)).join('') : '') + fam(partnersHeading(p.unions, (p.spouses || []).length), partners.map((x) => P(x.id)).filter(known), undefined, 'partner', partnerSubs) + fam('Children', kids, undefined, 'child') + more('children') + (stepKids.length ? '<p class="fam-label">Stepchildren</p>' + stepKids.map((q) => stepCard('child', q)).join('') : '') + fam('Brothers and sisters', sibs) + fam('Half-brothers and half-sisters', halfSibs) + fam('Step-brothers and step-sisters', stepSibs) + '</section>';
-  const treeOf = (ph: boolean): string => (line.length > 2 ? '<section id="ps-line">' + folded(ph, ph ? treeTitle(A.firstName(p), A.startIsMe() || !startP ? null : A.firstName(startP)) : 'Line of descent', '<div class="lineage">' + line.map((q, i) => '<a href="#p-' + esc(q.id) + '" class="' + sideClass(q) + (i === 0 ? ' me' : '') + '"><span>' + esc(q.name) + '<small>' + esc(u.when(q) || u.relOf(q)) + '</small></span></a>').join('') + '</div>') + '</section>' : '');
+  /* how they are tied to the starting person, drawn from the people the words above were worked out through; a
+     parent, a child or a husband alone needs no drawing */
+  const tie = startP ? A.howRelated(p.id) : null;
+  const treeOf = (ph: boolean): string => (startP && tie && tiePeople(tie) > 2 ? '<section id="ps-line">' + folded(ph, (ph ? treeTitle : treeHeading)(A.firstName(p), A.startIsMe() ? null : A.firstName(startP), tie.of), tieHtml(tie, tieLook(tie, p.id, startP))) + '</section>' : '');
   const page = (ph: boolean): string => head + pageBody(ph, partsOf(ph), family, treeOf(ph)) + '</article></div>';
   /* a page drawn again keeps the layout it has (the window's change of width moves it: below) */
   const ph = again && drawn ? drawn.phone : phone(), html = page(ph);
