@@ -66,6 +66,8 @@ export interface PickerOptions {
   placeholder?: string;
   /** The person chosen to begin with. */
   value?: PersonLine | null;
+  /** Whose view the matches are worded and ordered in, on a page that looks from someone other than the member (the Tree). */
+  as?: string | null;
   /** Called when the person chooses someone, or clears the choice (not by `set`). */
   onChange?: (p: PersonLine | null) => void;
 }
@@ -459,7 +461,7 @@ u.picker = (box, o) => {
   const run = u.debounce(() => {
     const q = input.value.trim(), n = ++seq;
     if (!q) { close(); return; }
-    store.search({ q, limit: 8, order: 'gen' }).then((r) => {
+    store.search({ q, limit: 8, order: 'gen', as: o.as }).then((r) => {
       if (n !== seq) return;
       hits = r.people; cur = hits.length ? 0 : -1;
       list.innerHTML = hits.length ? hits.map((p, i) => '<div role="option" id="' + listId + '-' + i + '" class="opt-row ' + u.sideClass(p) + '" data-i="' + i + '">' + u.avatar(p) + '<span class="chip-t"><span class="chip-n">' + esc(p.name) + '</span><span class="chip-y">' + esc([u.when(p), u.relOf(p)].filter(Boolean).join(' · ')) + '</span></span></div>').join('') : '<div class="none">No one by that name in the record.</div>';

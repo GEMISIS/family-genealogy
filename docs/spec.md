@@ -682,6 +682,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   - The Tree pages (`src/tree.ts`; what they ask for and how the pages of a line are joined is `src/tree-line.ts`) ask
     for the people they draw and no one else, as the person whose tree it is sees them (`as=<that person>`):
     - The shortcuts at the top: the member's husbands and wives, parents and children, and the trees looked at before.
+      The search beside them words and orders its matches as the person whose tree it is sees them (`as`).
     - Canopy: `GET /api/people/{id}/ancestors` (`leads=1` while leads are shown). The chart is drawn from the first 400,
       with the rings of every generation there will be. When there are more, a line at the foot of the chart says how
       many of how many are shown and that the rest are being fetched; they are read 1,000 at a time and put in

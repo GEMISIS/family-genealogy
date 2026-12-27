@@ -135,7 +135,7 @@ function wireTop(cur: TreeView): void {
   const p = A.start(), box = u.$('tree-find-box');
   if (!p || !box) return;
   const go = (id: string): void => { if (id !== p.id) nav.go(treeHash(id, cur)); };
-  const pk = u.picker(box, { id: 'tree-find', label: 'Show someone else’s tree', placeholder: 'Type a name', onChange: (q) => { if (!q) return; if (q.id === p.id) pk.set(null); else go(q.id); } });
+  const pk = u.picker(box, { id: 'tree-find', label: 'Show someone else’s tree', placeholder: 'Type a name', as: p.id, onChange: (q) => { if (!q) return; if (q.id === p.id) pk.set(null); else go(q.id); } });
   u.main.querySelectorAll<HTMLElement>('.tree-chip[data-tree]').forEach((b) => { b.addEventListener('click', () => { go(b.dataset.tree || ''); }); });
   const kidsSel = u.$('tree-kids');
   if (kidsSel instanceof HTMLSelectElement) kidsSel.addEventListener('change', () => { if (kidsSel.value) go(kidsSel.value); });
