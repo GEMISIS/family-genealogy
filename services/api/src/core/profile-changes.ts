@@ -33,6 +33,7 @@ import type { Db, Queryable, Row } from '../db/types';
 import type { DocStore } from '../db/documents';
 import type { BlobStore, Crop, ImageProcessor, KV } from '../ports';
 import { authorNameOf, typedName } from './author-name';
+import { deathsReported, isLiving } from './deaths';
 import type { DecidedBy, NoticeService, ProfileMessage } from './notices';
 import { organizationsById } from './facts';
 import type { NameNow } from './name-fields';
@@ -231,7 +232,7 @@ export interface Field<T> {
   origin: FactOrigin;
   /** Ids of the waiting changes about it that the caller may see (in `pending`). */
   waiting: string[];
-  /** died, living: for this caller a change is a report that someone living has died, for administrators only. */
+  /** died, buried, living: for this caller a change is a report that someone living has died, for administrators only. */
   report?: true;
   /** Who suggested and who kept its latest change made on the site (research facts have none). */
   attribution?: Attribution;
@@ -2217,6 +2218,8 @@ export interface SendOptions {
   asAdmin?: boolean;
   /** When its new pictures have to have been read (`Date.now`): one that takes longer is refused as too large. */
   until?: number;
+  /** A set: something else that goes in it, on the same sources, says that the person has died (core/deaths.ts `recordSaysDied`). */
+  death?: boolean;
 }
 
 export interface Sent {
@@ -2405,13 +2408,6 @@ interface Prepared {
 const wasFor = (fields: Record<string, unknown>, was: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, k in PART_FIELDS && isPlainObject(v) && isPlainObject(was[k]) ? Object.fromEntries(Object.entries(was[k]).filter(([part]) => part in v)) : was[k]]));
 
-/** Whether a change to someone's page says that they have died, though the record has them living: a burial says it as a death does. */
-function saysDied(op: unknown, living: boolean): boolean {
-  if (!living || !isPlainObject(op) || op.op !== 'fields' || !isPlainObject(op.fields)) return false;
-  const { died, buried, living: alive } = op.fields;
-  return alive === false || alive === null || [died, buried].some((x) => isPlainObject(x) && ['d', 'p', 'u'].some((k) => present(x[k])));
-}
-
 /**
  * A `fields` change of several facts as one change each, so that a reviewer can keep one and not another:
  * the name and its parts stay together (with the name at birth, which says how they are read), the dates and
@@ -2531,7 +2527,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       [personId, user.sub, all, onPage(personId)],
     );
     // a report that someone has died is never shown to the person (nor to a parent answering for them): its sender and administrators only
-    return (user.isAdmin ? rows : await shownChanges(db, rows)).filter((r) => user.isAdmin || r.author_id === user.sub || !(isPlainObject(r.proposed) && r.proposed.deathReport === true)).map((r) => viewOf(r, user, snap));
+    return (user.isAdmin ? rows : await notReports(user, await shownChanges(db, rows))).map((r) => viewOf(r, user, snap));
   }
 
   function viewOf(r: Row, user: SessionUser, snap?: Snapshot): ChangeView {
@@ -2603,13 +2599,13 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       return { ...base, value, sources, ...marked(...marks), editable: ok, removable: ok && (o.removable ?? true) && has, ...(o.outcome ?? fieldOutcome(key)), origin: o.origin ?? originOf(...marks) };
     };
     const partsOf = (key: 'born' | 'died' | 'buried', report: boolean) => {
-      const parts = Object.fromEntries(PART_FIELDS[key].map((x) => [x, fieldOutcome(`${key}.${x}`, report && key === 'died').onChange])) as Record<string, Outcome>;
-      const all = PART_FIELDS[key].map((x) => fieldOutcome(`${key}.${x}`, report && key === 'died'));
+      const parts = Object.fromEntries(PART_FIELDS[key].map((x) => [x, fieldOutcome(`${key}.${x}`, report).onChange])) as Record<string, Outcome>;
+      const all = PART_FIELDS[key].map((x) => fieldOutcome(`${key}.${x}`, report));
       const worst = all.find((x) => x.onChange !== 'at-once') ?? all[0];
       return { parts, outcome: { onChange: worst.onChange, ...(all.some((x) => x.alsoAdmin) ? { alsoAdmin: true as const } : {}) } };
     };
     // marking someone living as dead is a report for administrators only (for anyone but an administrator)
-    const reportsDeath = current.living && !user.isAdmin;
+    const reportsDeath = !user.isAdmin && (current.living || (await isLiving(db, personId)));
     const names = hidden.has('aka') ? [] : (await db.query<Row>('SELECT id, kind, full_text, from_year, source_id, other_source_ids, origin FROM fh.person_name WHERE person_id = $1 ORDER BY position, id', [personId])).map((n) => {
       const sourcesN = [n.source_id, ...(Array.isArray(n.other_source_ids) ? n.other_source_ids : [])].filter((x): x is string => typeof x === 'string').map((x) => Number(x.slice(1)));
       const research = n.origin === 'record' || n.origin === 'import';
@@ -2645,7 +2641,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const aboutBy = current.aboutBy ? ((await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [current.aboutBy]))[0]?.person_id ?? null) : null;
     const born = partsOf('born', false);
     const died = partsOf('died', reportsDeath);
-    const buried = partsOf('buried', false);
+    // (one's own grave is a plan, not a report)
+    const buried = partsOf('buried', reportsDeath && !mine);
     const adminOnly = { editable: user.isAdmin, outcome: { onChange: (user.isAdmin ? 'at-once' : 'admin') as Outcome } };
     const part = (k: AnyNamePart): Field<string | null> => ({ ...field(k, current.parts[k], citesOf('name'), null, k === 'birthMiddle' ? [partMark(k)] : [partMark(k), 'name']), reading: partMark(k) in current.marks ? 'set' : 'derived' });
     const header = {
@@ -2682,7 +2679,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       about,
       born: { ...field('born', current.born, citesOf('born'), 'born', ['born.d', 'born.p'], { outcome: born.outcome }), ...(hidden.has('born') ? {} : { parts: born.parts }) },
       died: { ...field('died', current.died, citesOf('died'), 'died', ['died.d', 'died.p'], { outcome: died.outcome }), ...(hidden.has('died') ? {} : { parts: died.parts, ...(reportsDeath ? { report: true as const } : {}) }) },
-      buried: { ...field('buried', current.buried, citesOf('buried'), 'buried', ['buried.p', 'buried.u'], { outcome: buried.outcome }), ...(hidden.has('buried') ? {} : { parts: buried.parts }) },
+      buried: { ...field('buried', current.buried, citesOf('buried'), 'buried', ['buried.p', 'buried.u'], { outcome: buried.outcome }), ...(hidden.has('buried') ? {} : { parts: buried.parts, ...(reportsDeath && !mine ? { report: true as const } : {}) }) },
       living: { ...field('living', current.living, citesOf('died'), null, ['living'], { outcome: fieldOutcome('living', reportsDeath) }), ...(reportsDeath ? { report: true as const } : {}) },
       texts,
       ...(texts.narrative.value ? { lifeStory: lifeStoryView(snap, texts.narrative.value) } : {}),
@@ -2807,7 +2804,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       "SELECT * FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL AND (person_id = $1 OR other_person_id = $1 OR (proposed ->> 'people') LIKE $4) AND (author_id = $2 OR $3) ORDER BY created_at, id LIMIT 200",
       [personId, user.sub, all, onPage(personId)],
     );
-    return rows.filter((r) => user.isAdmin || r.author_id === user.sub || !(isPlainObject(r.proposed) && r.proposed.deathReport === true));
+    return user.isAdmin ? rows : notReports(user, rows);
   }
 
   /** For each fact key of a page: who proposed and who kept its latest change made on the site. */
@@ -2854,6 +2851,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (op.op === 'fields') {
       const current = await currentFields(db, personId);
       if (!current) return whole(false);
+      const living = await isLiving(db, personId);
       const now: Record<string, unknown> = {};
       const later: Record<string, unknown> = {};
       // a report that someone marked as living has died: administrators only, never the person (owner's rule 7)
@@ -2870,7 +2868,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
             if (!(part in v)) continue;
             const sent: Record<string, unknown> = { [part]: v[part], ...(part === 'p' && v.cc ? { cc: v.cc, ...(v.rg ? { rg: v.rg } : {}) } : {}) };
             const changes = !same(now0[part], v[part]);
-            const report = key === 'died' && current.living && changes && v[part] !== null && v[part] !== undefined;
+            const report = key === 'died' && living && changes && present(v[part]);
             const waits = changes && changeNeedsAdmin({ field: `${key}.${part}`, hasValue: hasValue(current, `${key}.${part}`) });
             put(report ? reported : waits ? later : now, key, sent);
           }
@@ -2952,6 +2950,9 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     }
   }
 
+  /** Whether a change reports the death of anyone but its sender (core/deaths.ts): then it is for administrators only. */
+  const tellsOfDeath = async (user: SessionUser, personId: string, op: unknown): Promise<boolean> => (await deathsReported(db, personId, op)).some((id) => id !== user.personId);
+
   /**
    * A confirmed member's change to someone else's page. It waits for the person (or, for an account-less
    * child, a parent; else an administrator); a part that changes a critical fact that has a value waits
@@ -2972,7 +2973,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const parts = await splitByRule(personId, change, snap, user.sub);
     // a report that someone living has died: administrators only, never the person (owner's rule 7), and so is all
     // that comes with it, for its sources and its note tell of the death too
-    const death = how.death || saysDied(op, (await currentFields(db, personId))?.living === true);
+    const death = how.death || (await tellsOfDeath(user, personId, op));
     const pieces: { change: ProfileChange; critical: boolean; report?: true }[] = [
       ...(parts.now ? [{ change: parts.now, critical: false }] : []),
       ...(parts.later ? [{ change: parts.later, critical: true }] : []),
@@ -3060,6 +3061,19 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     return [user.personId, ...children.map((c) => c.child_id)];
   }
 
+  /** Whether a waiting change says now that someone has died, marked so when it was sent or not. */
+  async function reportToo(r: Row): Promise<boolean> {
+    const proposed = isPlainObject(r.proposed) ? r.proposed : {};
+    return proposed.deathReport === true || (isPlainObject(proposed.change) && (await deathsReported(db, String(r.person_id ?? ''), proposed.change.op)).length > 0);
+  }
+
+  /** Waiting changes without the reports of a death that others sent. */
+  async function notReports(user: SessionUser, rows: readonly Row[]): Promise<Row[]> {
+    const out: Row[] = [];
+    for (const r of rows) if (r.author_id === user.sub || !(await reportToo(r))) out.push(r);
+    return out;
+  }
+
   /** Waiting changes this member may answer (not their own proposals): their side not answered yet, and answered and waiting for others or an administrator. */
   async function answerable(user: SessionUser): Promise<{ open: Row[]; agreed: Row[] }> {
     const pages = await pagesInMyCare(user);
@@ -3071,7 +3085,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     for (const r of [...(await selectIn<Row>(db, 'SELECT * FROM fh.suggestion', 'person_id', pages, tail)), ...(await selectIn<Row>(db, 'SELECT * FROM fh.suggestion', 'other_person_id', pages, tail)), ...shared]) byId.set(String(r.id), r);
     const open: Row[] = [];
     const agreed: Row[] = [];
-    for (const r of (await shownChanges(db, [...byId.values()])).sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
+    for (const r of (await notReports(user, await shownChanges(db, [...byId.values()]))).sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
       if (r.author_id === user.sub) continue;
       const approvers = approversOf(r.approvals);
       const side0 = String(r.person_id ?? '');
@@ -3113,7 +3127,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const unsettled = unsettledSides(approvers, side0);
     // nobody answers their own proposal, and only someone it is waiting for sees it at all; each side answers once
     const mineAll = approvers.filter((a) => a.personId === user.personId && pages.includes(sideOf(a, side0)));
-    if (!row || !mineAll.length || row.author_id === user.sub || !(await shownChanges(db, [row])).length) return refuse(404, 'not_found', 'No such change is waiting for you.');
+    if (!row || !mineAll.length || row.author_id === user.sub || (await reportToo(row)) || !(await shownChanges(db, [row])).length) return refuse(404, 'not_found', 'No such change is waiting for you.');
     const me = mineAll.find((a) => unsettled.includes(sideOf(a, side0)));
     if (row.status !== 'pending' || !me) return refuse(409, 'already_decided', 'That has already been answered.');
     const nowMs = now();
@@ -3211,6 +3225,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const { op } = change;
     const { sides, otherId } = o;
     let { critical } = o;
+    // (a marriage that ended by a death, for one)
+    const death = how.death || (await tellsOfDeath(user, personId, op));
     const at = new Date(nowMs).toISOString();
     const approvers: Approver[] = [];
     for (const side of sides) {
@@ -3220,7 +3236,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       for (const a of w.approvers) approvers.push({ ...a, side, ...(a.personId === user.personId ? { by: user.sub, at } : {}) });
     }
     if (user.linkStatus !== 'confirmed') critical = true;
-    if (how.death || o.quiet) {
+    if (death || o.quiet) {
       critical = true;
       approvers.length = 0;
     }
@@ -3259,7 +3275,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
             change: change as unknown as Record<string, unknown>,
             approvals: approvers,
             otherPersonId: otherId,
-            meta: { critical, unverified, ...o.meta, ...(how.death ? { deathReport: true } : {}) },
+            meta: { critical, unverified, ...o.meta, ...(death ? { deathReport: true } : {}) },
             ...(applyNow
               ? {
                   decidedRole: 'members' as const,
@@ -3731,9 +3747,10 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (!user.isAdmin && user.personId !== personId && user.linkStatus !== 'confirmed') return refuse(403, 'link_unconfirmed', 'Your place in the tree has not been confirmed by an administrator yet, so you cannot suggest changes to other pages for now.');
     const current = (await currentFields(db, personId)) ?? refuse(404, 'unknown_person', 'That person is not in the record.');
     // a change that says the person has died, and any that rests on the sources of a set that says so, is not theirs to see
-    const says = (x: unknown): boolean => !user.isAdmin && user.personId !== personId && isPlainObject(x) && saysDied(x.op, current.living);
-    const reports = list.some(says);
-    const howFor = (x: unknown): Sending => (says(x) || (reports && shared.length > 0 && !(isPlainObject(x) && Array.isArray(x.sources) && x.sources.length)) ? { ...how, death: true } : how);
+    const saying = new Set<unknown>();
+    if (!user.isAdmin) for (const x of list) if (isPlainObject(x) && (await tellsOfDeath(user, personId, x.op))) saying.add(x);
+    const reports = saying.size > 0 || (opts.death === true && !user.isAdmin && user.personId !== personId);
+    const howFor = (x: unknown): Sending => (saying.has(x) || (reports && shared.length > 0 && !(isPlainObject(x) && Array.isArray(x.sources) && x.sources.length)) ? { ...how, death: true } : how);
     // what this account has waiting on this page already, from another set or on its own
     const taken = new Set((await db.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2", [user.sub, personId])).flatMap((r) => (isPlainObject(r.proposed) && isPlainObject(r.proposed.change) ? targetsOf((r.proposed.change as unknown as ProfileChange).op) : [])).filter((t) => !t.endsWith(':new')));
     const seen = new Map<string, number>();

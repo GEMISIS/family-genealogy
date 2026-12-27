@@ -10,6 +10,7 @@
  * a refused set what is wrong with each change and how to put it right.
  */
 import type { SourceRef, ProfileEdit, SendOptions, SetResult, ChangeView, Outcome, LifeItem } from '../core/profile-changes';
+import { isLiving, recordSaysDied } from '../core/deaths';
 import { shownChanges } from '../core/hidden-changes';
 import { LIFE_EVENT_KINDS, MAX_SET_CHANGES, MAX_SOURCE_REFS, PROFILE_NAME_KINDS, ProfileError, stateOf } from '../core/profile-changes';
 import { JOURNEY_KINDS, JOURNEY_MEANS } from '../core/journeys';
@@ -460,7 +461,8 @@ async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string
   }
   notTooMany(files.length);
   const at = (index: number) => `changes[${places[index] ?? index}]`;
-  const how = sending(ctx);
+  // a record that says they have died tells it by the sources it shares with the changes, too
+  const how = { ...sending(ctx), ...(records.some((r) => recordSaysDied(r.fact)) && (await isLiving(deps.db, id)) ? { death: true } : {}) };
   const body = { summary: args.summary, changes, sources: shared };
   let planned: SetResult | null = null;
   if (changes.length && (dry || faults.length || records.length || files.length)) {

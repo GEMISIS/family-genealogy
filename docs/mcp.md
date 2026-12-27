@@ -220,6 +220,9 @@ The answer, for a relative who is not an administrator:
 
 A date and a place are separate pieces, so a reviewer can keep one and not the other. On the page of
 someone with an account of their own, the change waits for them first, as it would on the site.
+A change that says someone living has died is the exception: however it is told (a date, a grave, a marriage that ended
+by a death, a line about a funeral, a service record), it waits for an administrator alone, with everything sent on the
+same sources, and neither they nor whoever answers for them is asked or told.
 `list_my_suggestions` shows each set with what became of every piece. Limits: 40 changes and 20 records a
 set, 10 sources for each, 10 sets waiting at once, 30 sets a day.
 

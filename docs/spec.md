@@ -3557,11 +3557,18 @@ The starting person reads "You" when they are the member. Headings: "Line of des
 "Family tree: how … is related to you".
 
 **Death reports (owner's rule 7).** For anyone but an administrator, setting a died part on someone marked
-living, or `living: false`, is a report; about someone else, so is a burial. It waits for administrators
+living, or `living: false`, is a report; about someone else, so is any change that tells of it (`core/deaths.ts`
+`deathsReported`, one reading for every kind of change): a burial, a partner link that ended by a death (of either of
+the two, where neither is on record as dead), a line of the life that is a death, a burial, a funeral or an obituary
+by its title, its outcome or a sentence of its text, a service that ended so, a battle it happened in. Someone counts
+as living who is marked so, and besides anyone without a recorded death who has an account or is a child. Text written
+to be read (a life story, the evidence, a caption, a journey's or a picture's note, a change's own note) is not judged.
+A report waits for administrators
 only (`approvals` empty, `needs: 'admin'`), is never in the person's inbox, `pending` or email (nor a
 parent's), and neither is anything sent with it: every part of the same change, and every change of a set that
 rests on the set's own sources, goes to administrators the same way, for the sources and the note tell of the
-death too. (On the member's own page the report is split from the rest.) It needs a source (`400 source_required`; a link to a death record online, a written citation;
+death too. (Nor are the partner whose link it is, or the parent who answers for a child, asked or told. A structured
+record in the set that says it, a rival date of death for one, counts as well.) (On the member's own page the report is split from the rest.) It needs a source (`400 source_required`; a link to a death record online, a written citation;
 "I know this myself" alone is accepted and marked `unverified`), and its `ProfileChangeItem` carries
 `deathReport: true`. An administrator sets it directly. Setting died on someone already not living
 follows the ordinary rules.

@@ -11,6 +11,7 @@
 import { followStoryMoves } from '../db/story-moves';
 import { selectIn } from '../db/sync';
 import type { Db, Row } from '../db/types';
+import { recordSaysDied } from './deaths';
 import type { DecidedRow, DecisionOutcome, ProfileChangeItem, ProfileEditService, SetTargetKind } from './profile-changes';
 import { ProfileError, decideInOrder, describeProfileChanges, inSentOrder, pagesOf, checkReading, readDecisions, readingOf, stateOf } from './profile-changes';
 import { iso } from './profile';
@@ -248,7 +249,7 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
       const mine = (await profileEdits.waitingFor(user)).filter((r) => r.batch_id === ref);
       if (!mine.length) return null;
       // what is not theirs to answer is not theirs to know of: how much more there is, nor (in the set's own words) that someone is said to have died
-      const reported = rows.some((r) => isPlainObject(r.proposed) && r.proposed.deathReport === true);
+      const reported = rows.some((r) => isPlainObject(r.proposed) && (r.proposed.deathReport === true || recordSaysDied(r.proposed.fact)));
       return { set: { ...set, ...(reported ? { summary: mine.length === 1 ? String(mine[0].summary) : `${mine.length} changes` } : {}), counts: count(mine) }, items: await itemsOf(user, snap, mine, false), reading: readingOf(mine.map((r) => String(r.id))) };
     },
 
