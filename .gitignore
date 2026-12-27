@@ -28,6 +28,7 @@ cdk.context.json
 /sample/research/_merge-report.txt
 /sample/research/_places-report.txt
 /sample/research/_raw-photos.json
+/sample/research/_source-numbers.json
 /sample/research/*/lead-targets.json
 /sample/stories/_media-*.list
 

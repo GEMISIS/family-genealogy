@@ -97,6 +97,8 @@ A **workspace** is a folder of research files; `sample/` shows every part of the
   research/_supplements/*.json       cross-branch additions: military service, places to see, pictures
   research/_actions.json             things only a person can do (order a certificate, ask a relative)
   research/_walls/*.json             a file for every end of line: what was searched, what was not
+  research/_source-numbers.json      written by the build: the number each source has for good. Keep it with the
+                                     research (docs/spec.md "Source numbers")
   stories/*.json                     the chapters
   photos/                            original pictures (tools/photos.ts turns them into site images)
   archive/                           a saved copy of every cited source (tools/archive.ts)
