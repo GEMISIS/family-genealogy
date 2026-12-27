@@ -18,6 +18,9 @@ export async function allowWithin(kv: KV, key: string, what: string, max: number
   return (await kv.consume(pk, sk, { counter: 'n', max: 'max', expires: 'expires', now })) !== null;
 }
 
+/** Seconds until the window of `allowWithin` that is open now closes. */
+export const windowLeft = (seconds: number, nowMs: number): number => seconds - (Math.floor(nowMs / 1000) % seconds);
+
 /** True when this use is within today's allowance (and counts it); false when the allowance is spent. */
 export async function allowToday(kv: KV, sub: string, what: string, max: number, nowMs: number): Promise<boolean> {
   const day = new Date(nowMs).toISOString().slice(0, 10);

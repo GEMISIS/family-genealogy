@@ -264,6 +264,7 @@ export function fixtureRaw(): RawData {
 export const ORIGIN = 'https://family.test';
 export const ADMIN_EMAIL = 'admin@family.test';
 export const PASSWORD = 'Correct-Horse-9';
+export const EDGE_KEY = 'what-cloudfront-says';
 
 export interface TestApp {
   app: App;
@@ -379,7 +380,7 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
   const files = new Map<string, WebAnswer>();
   const web = new MemoryWebFetcher(files);
   const inner = createApp({
-    config: { siteOrigin: ORIGIN, extraOrigins: [], siteTitle: 'Test family', secureCookies: true, selfContributions: opts.selfContributions },
+    config: { siteOrigin: ORIGIN, extraOrigins: [], siteTitle: 'Test family', secureCookies: true, edgeKey: EDGE_KEY, selfContributions: opts.selfContributions },
     // the real image processing (sharp), run in this process against the in-memory bucket
     images: localImageProcessor(blobs),
     auth,

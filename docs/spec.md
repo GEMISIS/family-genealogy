@@ -71,7 +71,7 @@ push (README, "Before you push").
 
 ## AWS architecture (single region: us-east-1)
 
-- **CloudFront** distribution on the custom domain (ACM cert, Route 53 alias A/AAAA in the
+- **CloudFront** distribution on the custom domain (IPv4 only; ACM cert, Route 53 alias A in the
   existing `family.example.org` hosted zone, looked up by name).
   - default behaviour → **S3 site bucket** (private, OAC): the app shell only (`web/index.html`, `css/`, `img/`,
     `geo/` and the built bundle `dist/`; not `src/`, `build.ts` or `tsconfig.json`), which
@@ -209,8 +209,9 @@ push (README, "Before you push").
 - Admin = member of Cognito group `admins` (claim `cognito:groups`).
 - Rate limits: a web firewall on the distribution (AWS WAF, `infra/lib/firewall.ts`; config `webFirewall`, default
   `true`) limits each client address over 5 minutes: 150 requests to what needs no sign-in (`/api/auth/*`,
-  `/oauth/register`, `/oauth/token`, `/oauth/authorize`, `/s/*`) and 3,000 to everything the API answers. Over a limit
-  the answer is `429`, a line of plain text with `Retry-After`. Behind it API Gateway throttles the whole API (burst
+  `/oauth/register`, `/oauth/token`, `/oauth/authorize`, `/s/*`; however the path is written) and 3,500 to anything
+  at all, the site's own files included. Over a limit
+  the answer is `429`, a line of plain text with `Retry-After` and `X-FH-Blocked: 1`. Behind it API Gateway throttles the whole API (burst
   100, rate 50/s), one bucket for everyone. With `webFirewall: false` there are no per-address limits and the throttle
   is burst 50, rate 20/s: one anonymous client can use it up and hold the site at `429` for everyone. The API's own
   `execute-api` address is outside the firewall (docs/deploy.md, "The firewall"). Login/registration errors are generic; a sign-in
@@ -812,7 +813,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
 
 | Function | Entry file (export `handler`) | Environment |
 |---|---|---|
-| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `SITE_TAGLINE` (when set) and `SHARE_CARD` (`1` when the deployment has the link-preview card): what a share link says once its preview is over, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `COPY_FUNCTION` (the copy function's name; without it nothing is asked for and cited pages wait for the schedule), `SELF_CONTRIBUTIONS` (`approve-first` or `publish-then-review`) |
+| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `SITE_TAGLINE` (when set) and `SHARE_CARD` (`1` when the deployment has the link-preview card): what a share link says once its preview is over, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `COPY_FUNCTION` (the copy function's name; without it nothing is asked for and cited pages wait for the schedule), `SELF_CONTRIBUTIONS` (`approve-first` or `publish-then-review`), `EDGE_KEY` (what CloudFront sends in `x-fh-edge`: its word on a viewer's address is then believed; without it viewers count as the CloudFront address they came through) |
 | image | `services/api/src/imageHandler.ts` | `DATA_BUCKET` |
 | copy | `services/api/src/copyHandler.ts` | `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_copier`), `ARCHIVE_BUCKET` |
 | export | `services/api/src/exportHandler.ts` | `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_export`), `EXPORT_BUCKET`, `EXPORT_PREFIX` |
@@ -1379,9 +1380,14 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   `401 invalid_client`. Registered client ids are `mcp_…`; at most 500 exist; a registration nobody has approved
   on the consent page expires after 24 h, an approved one 90 days after its last use; when full, the oldest
   never-approved registrations make room, but never one younger than 15 minutes (someone may be connecting it
-  right now): a table full of younger or approved ones answers `429` with `Retry-After`. There is no limit per
-  caller, because no address in the request can be trusted (the API also answers at its own address, where a caller
-  writes `X-Forwarded-For` as they like). Registration documents over 8 kB are
+  right now) unless its address has more than 10 of them waiting: the youngest of the address with the most go first.
+  A table full of younger or approved ones answers `429` with `Retry-After`. One address registers at most 15 an hour
+  and 40 a day (`429` too). **Which address** (`core/caller.ts`): CloudFront sends the API a header, `x-fh-edge`, whose
+  value only the stack and the function know (`EDGE_KEY`, the random part of the stack's id; CloudFront writes over one a
+  viewer sends). With it, the address is the last entry of `X-Forwarded-For` that is not API Gateway's own peer: the one
+  CloudFront saw, whatever the viewer wrote before it. Without it, as at the API's own address, it is only what API
+  Gateway saw (`requestContext.http.sourceIp`), and no header is believed. An IPv6 address counts as its /64; kept is a
+  hash. Registration documents over 8 kB are
   refused. A `client_id` that is an `https://` URL is a Client ID Metadata Document: the Lambda fetches it
   **only on behalf of a signed-in person** (never from the token or registration endpoints), over https port
   443, to public addresses only (for IPv6, global unicast only), without following redirects, at most 10 kB in 4 s, and caches a valid one for

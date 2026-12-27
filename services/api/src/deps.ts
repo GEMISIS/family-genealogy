@@ -74,6 +74,8 @@ export interface AppConfig {
   shareCard?: boolean;
   /** False only for the local dev server on plain http. */
   secureCookies: boolean;
+  /** What CloudFront puts on each request it sends on, so that its word on the viewer's address is believed (core/caller.ts). */
+  edgeKey?: string;
   /**
    * What a member adds about themselves (their own events, homes and pictures):
    * `approve-first` (default): shown to the member and to administrators at once, to the rest of

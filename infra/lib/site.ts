@@ -11,6 +11,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import { Construct } from 'constructs';
 // the title and preview tags are written by one function here and in the API, whose share links (/s/*) fall back to them
+import { EDGE_HEADER } from '../../services/api/src/core/caller';
 import { SHARE_CARD_PATH, SHARE_DESCRIPTION, SHARE_PAGE_CSP, headTags, siteTags, type HeadTags } from '../../services/api/src/core/share-tags';
 
 export { SHARE_CARD_PATH, SHARE_DESCRIPTION };
@@ -124,6 +125,8 @@ export interface SiteProps {
   webDir: string;
   /** Domain of the HTTP API's execute-api endpoint. */
   apiOriginDomain: string;
+  /** Sent to the API with every request, and known to it: what CloudFront says of the viewer's address can then be believed. */
+  edgeKey: string;
   /** The data bucket: images are 302-redirected to presigned URLs on its S3 host. */
   dataBucket: s3.IBucket;
   /** The web firewall to put in front of the distribution (lib/firewall.ts); none when it is switched off. */
@@ -222,6 +225,8 @@ export class Site extends Construct {
       protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
       originSslProtocols: [cloudfront.OriginSslPolicy.TLS_V1_2],
       readTimeout: Duration.seconds(30),
+      // (CloudFront writes over a header of this name that a viewer sends)
+      customHeaders: { [EDGE_HEADER]: props.edgeKey },
     });
     const apiBehavior: cloudfront.BehaviorOptions = {
       origin: apiOrigin,
@@ -244,7 +249,10 @@ export class Site extends Construct {
       sslSupportMethod: cloudfront.SSLMethod.SNI,
       httpVersion: cloudfront.HttpVersion.HTTP2_AND_3,
       priceClass: cloudfront.PriceClass.PRICE_CLASS_100,
-      enableIpv6: true,
+      // The firewall's limits are per address, and AWS WAF counts each IPv6 address by itself: a home line has 2^64 of
+      // them or more, a fresh one for every request. A visitor whose network is IPv6 only comes through its translation
+      // to IPv4 (docs/deploy.md, "The firewall").
+      enableIpv6: false,
       defaultRootObject: 'index.html',
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(this.bucket),
@@ -261,7 +269,6 @@ export class Site extends Construct {
     // --- DNS ----------------------------------------------------------------------------------
     const target = route53.RecordTarget.fromAlias(new targets.CloudFrontTarget(this.distribution));
     new route53.ARecord(this, 'AliasA', { zone: props.hostedZone, recordName: props.domainName, target });
-    new route53.AaaaRecord(this, 'AliasAAAA', { zone: props.hostedZone, recordName: props.domainName, target });
 
     // --- app shell deployment -------------------------------------------------------------------
     const hasWeb = existsSync(props.webDir) && statSync(props.webDir).isDirectory();

@@ -30,6 +30,15 @@ export const CLIENT_TTL_USED = 90 * 24 * 3600;
 export const MAX_CLIENTS = 500;
 /** A registration younger than this is never dropped to make room: its person may be on the consent page (which lasts ten minutes) right now. */
 export const CLIENT_SAFE_SECONDS = 15 * 60;
+/**
+ * Registrations one address may make. An app registers once when it is connected, from the person's own device or
+ * from its maker's servers (then the address is shared by everyone who uses that app): a family setting itself up in
+ * one evening stays under this.
+ */
+export const REGISTRATIONS_PER_HOUR = 15;
+export const REGISTRATIONS_PER_DAY = 40;
+/** When the table is full, an address with more than this many registrations nobody has approved makes room first, whatever their age. */
+export const KEPT_PER_ADDRESS = 10;
 export const MAX_REDIRECT_URIS = 10;
 export const MAX_URI_CHARS = 400;
 export const MAX_CLIENT_ID_CHARS = 400;
