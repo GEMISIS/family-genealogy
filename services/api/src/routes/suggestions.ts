@@ -51,10 +51,11 @@ export const suggestionRoutes: Route[] = [
 
   // what publishing a chapter draft would change, against the chapter as it stands now
   adminOnly('GET', '/api/admin/suggestions/:id/story-diff', async ({ params, deps }) => {
-    const proposed = (await deps.suggestions.get(params.id))?.proposed as { story?: StoryDraft; base?: string; newStory?: boolean } | undefined;
+    const suggestion = await deps.suggestions.get(params.id);
+    const proposed = suggestion?.proposed as { story?: StoryDraft; base?: string; newStory?: boolean } | undefined;
     const story = proposed?.story;
     if (!story || typeof story.title !== 'string' || (typeof story.markdown !== 'string' && !Array.isArray((story as { body?: unknown }).body))) return error(404, 'not_found', 'That suggestion carries no chapter.');
-    return json(200, await reviewStory(deps.db, { ...proposed, story }));
+    return json(200, await reviewStory(deps.db, { ...proposed, story }, suggestion?.newSources));
   }),
 
   adminOnly('POST', '/api/admin/suggestions/:id/decision', ({ req, params, user, deps }) =>

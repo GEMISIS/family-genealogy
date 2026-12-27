@@ -28,7 +28,7 @@ family-history/     the PRIVATE workspace: research, stories, photographs, archi
                     nothing in the repository depends on it being there. A workspace has this shape:
   research/         _baseline/{people,sources}.json (the first tree), <branch>/findings*.json, _supplements/ (hand-checked
                     additions; and journeys.json and structured.json, which the database import reads), _walls/, _actions.json
-  stories/          one JSON per chapter
+  stories/          one JSON per chapter; it cites the research's sources by their keys ("Citing sources in a chapter")
   photos/           originals, and p/*.jpg + manifest.json once tools/photos.ts has run
   site/data/*.json  built data (people, sources, media, stories, meta, places, service, visit, actions, walls) — rebuilt;
                     the static site reads it, and it is what the database import loads
@@ -218,7 +218,8 @@ as they are. On AWS nothing reads them at run time: `scripts/import-workspace.ts
   `sources/<file>`, or `cache/<branch>/<file>.txt` for page text a researcher saved by hand
 - `data/media.json` — `[{id,file:"p/abc.jpg",w,h,people:[ids],kind,caption,year?,credit?,page_url?,rights?,hidden?,avatarFor?,avatar?}]`
 - `data/stories.json` — `[{slug,order,branch,side,kicker,title,dek,hero,people:[ids],body:[blocks]}]` (the build's
-  blocks are `{t:"h"|"p"|"fig"|"q"|"people"}`; the import converts them to typed blocks and to one markdown document: "Chapters as one markdown document")
+  blocks are `{t:"h"|"p"|"fig"|"q"|"people"}`; the import converts them to typed blocks and to one markdown document: "Chapters as one markdown document";
+  a citation is `[^n]` in a block's words or `src: [n]` on the block, `n` the source's number)
 - `media/<name>.jpg` in the data bucket — the files named by `media[].file` / `avatar` (key = `media/` + basename),
   uploaded by `scripts/publish-data.ts`
 
@@ -404,7 +405,8 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   `possibleLine: true`) / `get_descendants {id, generations?}` (default 3, max 6); 200 people at most
 - `find_relationship {a, b}`
 - `list_branches {branch?}` (summaries shortened in the overview) / `get_story {slug?}` (no slug: the list; with
-  one: `markdown`, `version` and what the text points at) / `search_sources {query, kind?, limit?, offset?}`
+  one: `markdown`, `version` and what the text points at; `sources: [{n, cite: "[^n]", title, url?, says?, cited}]`, `cited`
+  0 for those in `generalSources`) / `search_sources {query, kind?, limit?, offset?}`
 - `list_open_questions {branch?}` — brick walls and next records to pull (overview, or one branch in full)
 - `birthplaces {scope?, from?, to?}` — the counts of `GET /api/places`
 - `list_service {war?, person?, grade?, limit?, offset?}` / `list_places_to_see {region?, kind?, relevance?, nearHome?, person?, limit?, offset?}`
@@ -428,7 +430,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   assistant may do"
 - `pitch_story {pitch, why, people?, draws_on?, opening?, related_story?}` / `list_story_pitches {}` /
   `propose_story {title, markdown, summary, sources, pitchId?, …}` / `update_story {slug, version, summary,
-  markdown | edits:[{old_text, new_text}], title?, …}` — story ideas and stories as one markdown document; each write
+  markdown | edits:[{old_text, new_text}], title?, sources?: [{ref?, title, url?, citation?, quote?}], …}` — story ideas and stories as one markdown document; each write
   waits for an administrator
 - `list_journeys {…}` / `get_journey {id}` / `propose_journey {journey, summary, sources, set_id?}` — journeys; each
   proposal is a suggestion an administrator decides
@@ -1989,18 +1991,23 @@ words a minute, at least 1) and `places` (at most 12: the places of its place ca
   format: 3, markdown, version, mentioned: [ids],
   refs: { people: {"<id>": PersonBrief}, media: {"<id>": Media}, visits: {"<id>": VisitEntry},
           journeys: {"<id>": JourneyBrief}, sources: {"<n>": Source} },
-  minutes }
+  sources: [Source], generalSources: [n], minutes }
 ```
 
 `people` is the chapter's own list; `mentioned` are people a card or a link in the text names who are
 not in that list. `refs` holds everything the text points at that is in the record. `version` is a
-short hash of the title, dek, kicker, hero, listed people and text.
+short hash of the title, dek, kicker, hero, listed people and text, and of the general sources when there
+are any. `sources` is every source the chapter rests on: those its text marks, in the order it first marks
+them (the first is the reader's 1), then those of `generalSources`, which it draws on as a whole and marks
+nowhere. Only what is in the record.
 
 The research still writes typed blocks (`fh.story.body`: `heading`, `text`, `quote`, `figure`,
 `person`, `place`, `journey`, `timeline`, `map`; older `h`/`p`/`fig`/`q`/`people` are converted). A row
 without `body_md` reads as its blocks converted (`blocksToStoryMd`), the import fills the column, and
 drafts sent with `body` blocks are still taken for one release. A timeline becomes a heading and a list
-of dated lines, a map a heading and a list of places (country and region codes are not written).
+of dated lines, a map a heading and a list of places (country and region codes are not written). A
+`[^12]` in a block's words is a source mark, and a block's `src: [n]` is marked after its text (after the
+words of a quote, the caption of a picture), except one the text marks itself; `\[^12]` is words.
 
 **Drafts.** `POST /api/suggestions` `{kind: "story", summary, details?, sources, story, base?}` where
 `story` is `{title, markdown, slug?, kicker?, dek?, branch?, side?: "p"|"m", hero?, people?: [ids]}`.
@@ -2012,12 +2019,39 @@ only when the new version adds nothing). Without `base` a `slug` naming an exist
 text (drafts the site's older form sends).
 
 **The site's editor.** `POST /api/stories` `{title, markdown, kicker?, dek?, hero?, people?, summary,
-sources?}` and `PUT /api/stories/{slug}` `{version, markdown, title?, kicker?, dek?, hero?, people?,
-summary?, sources?}`. An administrator's is published at once (change log, `updated_by`) →
+sources?, generalSources?}` and `PUT /api/stories/{slug}` `{version, markdown, title?, kicker?, dek?, hero?, people?,
+summary?, sources?, generalSources?}`. An administrator's is published at once (change log, `updated_by`) →
 `{published: true, story}`; a member's becomes a waiting suggestion → `{published: false, suggestion}`
 (`summary` required; `sources` required for a new chapter). A field left out stays; an empty `kicker`,
 `dek` or `hero` clears it (kept in a draft as `story.clear: ["kicker", …]`). A stale `version` →
 `409 changed_since` with `currentVersion`.
+
+**Sources that come with a story** (`core/story-sources.ts`). Wherever a story is sent, `sources` is a list
+of `{ref?, title, url?, citation?, quote?}` (at most 20), and the text may mark one by its `ref`: `[^mill-deed]`,
+where a source of the record is `[^12]`. A `ref` matches `[a-z][a-z0-9-]{0,31}`. Every such mark needs a
+source with that `ref`, each `ref` is used once, and a source no sentence marks is a **general source**, one
+the story draws on as a whole. `POST` and `PUT /api/stories` and a draft's `story` also take `generalSources: [n]`,
+the whole new list of the record's sources (left out: as it is; `[]`: none).
+
+A mark by `ref` exists only in a draft. Publishing (an administrator's save, or an approval) makes each
+listed source a source of the record in the transaction that writes the story: the record's own when one has
+the same address (spelt as a browser spells it, without the fragment and slashes at the end; of several, the
+one spelt exactly so, then the one of the same title, then the lowest number), else the same title and
+citation (case and spacing aside; when neither has a citation, only if neither has an address), else a new
+one, numbered from the site's range, `from: "site"`, logged with `detail: {story, author}`. The marks become
+`[^n]`, and the unmarked sources join `generalSources` (one the text marks leaves it). So the same sources
+sent again add nothing. While a suggestion waits its marks and sources stay as sent, and declining it adds
+nothing to the record. A suggestion of kind `story` that is not published carries
+`newSources: [{ref?, title, url?, citation?}]` wherever it is given (its sender's `GET /api/suggestions` and
+the answer to sending it, the administrators' lists), and so does `story-diff`. An administrator's edited
+`story` may use the marks of the sources that came with the draft.
+
+Refusals, all `400` with nothing written: `invalid_story` for the text (`line 3: the mark [^deed] has no
+source. …`, `line 1: source 99 is not in the record.`, `line 1: [^Mill Deed] is not a source mark. …`, a
+source written out under its mark as `[^deed]: …`, `generalSources: source 99 is not in the record.`);
+`invalid_source` for a listed source, by its place (`sources[1]: the ref "mill-deed" is given to another
+source too. …`). None at all where one is needed is `invalid_suggestion`, as for every suggestion. Taking
+back the change that made a source is refused while a story rests on it (`409 in_use`).
 
 **New pictures of a story** (`core/story-pictures.ts`). Both routes also take pictures that are not in the
 gallery yet: uploaded as any picture is (`POST /api/uploads`), written `![caption](upload:<upload id>)` in
@@ -2041,7 +2075,7 @@ existing chapter replaces its text and keeps its place, and whatever the draft l
 version whose `base` is no longer current is refused (`409 changed_since`) unless `acceptCurrent`.
 `story_person`, `story_place` and `story_journey` follow the text, in the same transaction (the places of
 a chapter's older map stay while the text still names them); `body` is emptied. `GET /api/admin/suggestions/{id}/story-diff` → `{slug, replaces, baseVersion, currentVersion,
-stale, researchWaiting, diff: {fields: [{name, before, after}], blocks: [{op: "same"|"added"|"removed"|
+stale, researchWaiting, newSources, diff: {fields: [{name, before, after}] (`generalSources` among them, as numbers), blocks: [{op: "same"|"added"|"removed"|
 "changed", before?, after?}], words: {before, after}}}`, against the chapter as it stands.
 
 **Pitches.** `{kind: "story-pitch", pitch: {pitch, why, people?, drawsOn?, opening?, relatedStory?}}`:
@@ -2049,7 +2083,8 @@ an idea, no source. Stored as `proposed.pitch`; approving it only marks it wante
 `pitchId`; publishing it sets `proposed.pitch.writtenAs` (the slug) and `writtenBy`.
 
 **The import** never writes over a chapter whose text was changed on the site: the research's new text
-waits in `fh.story.body_md_research`, and the report counts it (`siteKept.chapters`).
+waits in `fh.story.body_md_research`, and the report counts it (`siteKept.chapters`). It never writes a
+chapter's general sources, and reports a chapter that marks a source number the record does not have.
 
 A chapter the research wrote and the workspace no longer has is taken off the site: the import hides it
 (`hidden_at`, `hidden_by = 'import'`; the row, its address and its text are kept) and counts it
@@ -2382,6 +2417,45 @@ in the text), a qualifier, and a second year. `"c. 1435"` → about; `"bef. 1790
   and `via_person_id`); what cannot be read is left out and counted in the import's notes. The import
   is idempotent, updates a changed entry in place, and removes an entry the file no longer has
   (records made on the site are never touched).
+
+#### Citing sources in a chapter
+
+A chapter (`stories/NN-slug.json`) cites the research's own sources, by the `key` each has in a
+research file. Its `branch` says whose keys a bare id means.
+
+```json
+{ "slug": "the-mill-town", "branch": "rowan-thorne", "title": "The mill town", "body": [
+  { "t": "p", "html": "Abel came home in 1945.[^R2]" },
+  { "t": "q", "text": "We came by the early train.", "cite": "A letter[^_supplements:V1]" },
+  { "t": "p", "html": "The family still has the shop ledger.", "src": ["R4", "linden-voss:L1"] }
+] }
+```
+
+- **One sentence**: `[^id]` straight after it, in a block's `html`, `text`, `caption` or `cite` (and a
+  dated line's `text`). One source to a mark; two sources are two marks, `[^R1][^R2]`.
+- **A whole block**: `"src": [ids]` on a `p`, `q` or `fig` block (or a dated line): the block rests on
+  these, and the marks are put after it. Not on `h` or `people` blocks, which show no sources.
+
+| Id | Means |
+|---|---|
+| `R1` | that key in the chapter's branch: `findings.json`'s, else the one in `leads.json`, `kin.json` or a `passN.json` |
+| `pass4:R1` | that file of the chapter's branch (`findings`, `leads`, `kin`, `pass4`, `pass5-dates`, …) |
+| `linden-voss:L1` | another branch, looked up the same way; `linden-voss/pass4:L1` one file of it |
+| `_family:F1` | `research/_family/findings.json` |
+| `_supplements:V1` | a file of `research/_supplements/`; `_supplements/service-and-places:V1` one of them |
+| `old:7`, `7` | source 7 of the first tree (`_baseline/sources.json`), or number 7 of the record |
+
+`findings.json` goes first, so a later round that uses a key again takes no citation away from a
+chapter already written; a source of that round then needs its file (`pass4:R1`). A key that two files
+give to different sources, neither of them `findings.json`, is refused until the file is named. A key
+made of digits only needs its file too (`findings:12`). The sources of `journeys.json` cannot be cited.
+Numbers of the record can move between builds, keys do not: cite by key.
+
+The build (`tools/cite.ts`) writes the record's numbers into `site/data/stories.json` (`[^n]`,
+`src: [n]`) and keeps every cited source in `sources.json`, whether or not a profile cites it. A
+citation that names no source is left out of the chapter, never failing the build, with a line in
+`research/_merge-report.txt`: `stories/01-the-mill-town.json: [^R9] left out: unknown source`.
+`\[^R1]` stays as written.
 
 ### Routes (signed in, identity settled)
 

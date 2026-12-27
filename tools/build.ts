@@ -2,7 +2,7 @@
    usage: npx tsx tools/build.ts [--workspace <dir>] [--config <family.config.json>]      (see tools/lib/workspace.ts)
    Reads (in the workspace): research/_baseline/{people,sources}.json, research/<branch>/findings.json,
            research/_overrides.json (optional), research/_actions.json (optional), research/_walls/<list>.json (optional),
-           photos/manifest.json (optional), stories/*.json (optional)
+           photos/manifest.json (optional), stories/*.json (optional; their citations: tools/cite.ts)
    Writes (in the workspace): site/data/{people,sources,media,stories,meta,places,service,visit,actions,walls}.json,
            api-data/copies.json (which saved copy of each source exists; for the API only, never for the static site)
            and research/_merge-report.txt
@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as AC from './actions.ts';
+import { citeStory } from './cite.ts';
 import * as PL from './places.ts';
 import * as SV from './service.ts';
 import * as WL from './walls.ts';
@@ -69,6 +70,8 @@ for (let i = 1; i < baseSources.length; i++) {
 }
 const urlIndex = new Map<string, number>();
 sources.forEach(s => { if (s && s.url) urlIndex.set(normUrl(s.url), s.n); });
+/* the keys of every research file that lists sources, by "<folder>/<name>": a chapter cites a source by them (tools/cite.ts) */
+const sourceFiles = new Map<string, Map<string, number>>();
 function normUrl(u: unknown): string { return String(u).trim().replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').toLowerCase(); }
 function addSource(branch: string, s: FindingsSource): number {
   const key = s.url ? normUrl(s.url) + '|' + (s.title || '').slice(0, 40).toLowerCase() : null;
@@ -163,6 +166,7 @@ for (const [branch] of BRANCHES) {
   rejected[branch] = F.rejected || [];
   const smap: Record<string, number> = {};
   for (const s of F.sources || []) smap[s.key] = addSource(branch, s);
+  sourceFiles.set(`${branch}/findings`, new Map(Object.entries(smap)));
   const mapSrc = (arr?: SourceKey[] | null): number[] => [...new Set((arr || []).map(k => {
     if (typeof k === 'number') return k;
     const m = String(k).match(/^old:(\d+)$/); if (m) return +m[1];
@@ -229,6 +233,7 @@ function applySupplement(file: string, label: string, photoBranch: string): Appl
   let F: Findings; try { F = rd(file) as Findings; } catch (e) { log(`[${label}] INVALID JSON in ${file}: ${why(e)}`); return; }
   const smap: Record<string, number> = {};
   for (const s of F.sources || []) smap[s.key] = addSource(label, s);
+  sourceFiles.set(file.replace(/^research\/|\.json$/g, ''), new Map(Object.entries(smap)));
   const ms = (arr?: SourceKey[] | null): number[] => [...new Set((arr || []).map(k => { const m = String(k).match(/^old:(\d+)$/); return m ? +m[1] : smap[k]; }).filter((n): n is number => !!(n && sources[n])))];
   for (const ph of F.photos || []) rawPhotos.push({ ...ph, branch: photoBranch, people: (ph.people || []).map(canon) });
   if (F.rejected && F.rejected.length) rejected[photoBranch] = [...(rejected[photoBranch] || []), ...F.rejected];
@@ -507,9 +512,13 @@ if (fs.existsSync(path.join(ROOT, 'photos/p'))) { fs.mkdirSync(path.join(ROOT, '
 
 /* ---------- stories ---------- */
 let stories: Story[] = [];
+const storySrc: number[] = []; /* source numbers the chapters cite: kept in sources.json like any cited source */
 if (fs.existsSync(path.join(ROOT, 'stories'))) {
-  stories = fs.readdirSync(path.join(ROOT, 'stories')).filter(f => f.endsWith('.json')).sort().map(f => rd('stories/' + f) as Story);
-  stories.sort((a, b) => (a.order || 99) - (b.order || 99));
+  const files = fs.readdirSync(path.join(ROOT, 'stories')).filter(f => f.endsWith('.json')).sort().map(f => ({ f, st: rd('stories/' + f) as Story }));
+  files.sort((a, b) => (a.st.order || 99) - (b.st.order || 99));
+  stories = files.map(x => x.st);
+  /* what a chapter cites by the research's own keys becomes the record's numbers (tools/cite.ts) */
+  for (const { f, st } of files) storySrc.push(...citeStory(st, f, { files: sourceFiles, has: n => !!sources[n], log }));
   /* chapters may link a person by an id that was later merged into another: follow the alias */
   for (const st of stories) { st.people = (st.people || []).map(canon);
     for (const b of st.body || []) { if (b.html) b.html = b.html.replace(/\[\[([a-z0-9-]+)\|/g, (_m: string, id: string) => '[[' + canon(id) + '|'); if (b.ids) b.ids = b.ids.map(canon); } }
@@ -603,7 +612,7 @@ for (const s of sources) if (s && s.url && arch[s.url]) { const a = arch[s.url];
    site/ on purpose: the static site is published without the archive and must not refer to its files. */
 const copies: Record<number, SavedCopy> = {};
 for (const s of sources) if (s && s.url && arch[s.url]) { const c = SV.copyOf(arch[s.url]); if (c) copies[s.n] = c; }
-const usedSrc = new Set([...out.flatMap(r => [...r.src, ...(r.timeline || []).flatMap(t => t.s)]), ...actionSrc]);
+const usedSrc = new Set([...out.flatMap(r => [...r.src, ...(r.timeline || []).flatMap(t => t.s)]), ...actionSrc, ...storySrc]);
 const srcOut = sources.filter((s): s is SourceRecord => !!(s && usedSrc.has(s.n)));
 const maxGen = Math.max(...out.map(r => r.gen || 0));
 const ancestors = out.filter(r => r.gen != null && r.gen > 0);

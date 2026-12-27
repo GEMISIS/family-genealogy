@@ -18,7 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { convertLegacyBody, storyRefs } from '../core/blocks';
-import { blocksToStoryMd } from '../core/story-md';
+import { blocksToStoryMd, storyMdRefs } from '../core/story-md';
 import { composeNarrative } from '../core/narrative';
 import type { JourneyContext } from '../core/journeys';
 import { JourneyError, validateJourney } from '../core/journeys';
@@ -463,6 +463,8 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     const listed = [...new Set((Array.isArray(s.people) ? s.people : []).filter((id) => typeof id === 'string'))];
     // from the research's blocks, not the document made of them: a map's places are linked, which the document only names
     const links = storyLinkRows(s.slug, listed, storyRefs(convertLegacyBody(s.body)), { person: knownPerson, visit: (id) => visitIds.has(id) });
+    const unknown = storyMdRefs(documentOf(s)).sources.filter((n) => !sourceNumbers.has(n) && !haveSources.has(sourceIdOf(n)));
+    if (unknown.length) skipped.push(`chapter ${s.slug}: marks ${unknown.length} source number(s) the record does not have`);
     if (links.missing.length) skipped.push(`chapter ${s.slug}: points at ${links.missing.length} thing(s) the workspace does not have`);
     return links;
   };
@@ -478,6 +480,7 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   const changedStories: Story[] = [];
   const writtenStories = new Set<string>();
   const documentOf = (s: Story) => blocksToStoryMd(s.body);
+  // (fh.story.general_sources is the site's alone: nothing below writes it)
   for (const s of stories) {
     const hash = storyHash(s);
     const have = haveStories.get(s.slug);

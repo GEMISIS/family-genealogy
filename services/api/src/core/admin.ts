@@ -28,6 +28,7 @@ import type { Db, Queryable, Row } from '../db/types';
 import { sqlState } from '../db/types';
 import type { AuthProvider, BlobStore } from '../ports';
 import { auditReason, writeAudit } from './audit';
+import { storyMdRefs } from './story-md';
 import { slugOf } from './blocks';
 import { FactAdminError, isFactType, planFactUndo } from './fact-admin';
 import { copyDelivery } from './copies';
@@ -1171,6 +1172,11 @@ export function createAdminService(deps: AdminDeps): AdminService {
             if (entry.before === null) {
               if (!current) return stale();
               if ((await q.query('SELECT 1 FROM fh.citation WHERE source_id = $1', [rowId])).length && !force) return refuse(409, 'changed_since', 'That source is cited by now. Send {force: true} to remove it and its citations.');
+              // a story's marks are its text, which is not changed from here; and the number would be given to another source
+              const n = current.number;
+              const told = await q.query<Row>('SELECT title, body_md, general_sources FROM fh.story WHERE body_md LIKE $1 OR general_sources IS NOT NULL', [`%[^${n}]%`]);
+              const by = told.find((s) => (Array.isArray(s.general_sources) && s.general_sources.includes(n)) || (typeof s.body_md === 'string' && storyMdRefs(s.body_md).sources.includes(n)));
+              if (by) return refuse(409, 'in_use', `The story “${String(by.title)}” rests on that source. Take it out of the story first.`);
               plan.statement('DELETE FROM fh.citation WHERE source_id = $1', [rowId], 5);
               plan.statement('DELETE FROM fh.source_file WHERE source_id = $1', [rowId], 2);
               plan.statement('DELETE FROM fh.source WHERE id = $1', [rowId], 1);
