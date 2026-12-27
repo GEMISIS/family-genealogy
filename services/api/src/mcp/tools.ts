@@ -7,7 +7,7 @@
  *  - `report_action` is `deps.actions.report(user, id, body, {via:'mcp'})`, which files the same kind of
  *    suggestion through the same service; `take_action` is `deps.actions.take`;
  *  - the caller is always the account behind the bearer token, an ordinary relative: `isAdmin` is never true
- *    here. Only for an administrator who lets their assistants act with their rights (`user.assistantAdmin`)
+ *    here. Only for a connection that an administrator lets act with their rights (`user.assistantAdmin`)
  *    does `update_person` say so on the call (`asAdmin`), and are the tools of mcp/admin.ts listed and answered.
  *
  * Results are returned as they are in the record; nothing is added and no one is filtered out.

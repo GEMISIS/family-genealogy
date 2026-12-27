@@ -5,12 +5,13 @@
  *
  * A token identifies an account and nothing more: `verifyBearer` re-reads the account every time
  * (through `loadUser`), so a disabled or deleted account's tokens stop working, and the user it
- * returns never has admin rights (`isAdmin` is false). `assistantAdmin` is true only when three things hold at
- * once: the account is an administrator's now, its switch "my assistants may act as an administrator" is on, and
- * THIS connection was given the right. The right belongs to one connection (an OAuth authorization, or a personal
+ * returns never has admin rights (`isAdmin` is false). `assistantAdmin` is true exactly when the account
+ * is an administrator's now and THIS connection was given the right. The right belongs to one connection (an OAuth authorization, or a personal
  * token) and is a record of its own, `TOKENADMIN#<sub>`/`grant#<grantId>` or `pat#<token id>`: there or not
  * there. It is not a field of the tokens, because those are replaced at every refresh and found through an index
- * that lags: switching the right off has to hold at once, also while the app is renewing its access.
+ * that lags: switching the right off has to hold at once, also while the app is renewing its access. When the
+ * administrator role is taken away the account's rights are all removed (`clearAdminRights`), so none of them is
+ * back by itself should the role return.
  *
  * Ending access works the same way. Before any token is looked for, a marker is written: `GRANTREVOKED#<sub>#<grantId>`
  * for one authorization, `TOKENSREVOKED#<sub>` with the time for everything an account holds. Every use of a token
@@ -87,7 +88,7 @@ const adminRightSk = (ref: ConnectionRef) => ('grant' in ref ? `grant#${ref.gran
 export interface PersonalToken {
   id: string;
   label: string;
-  /** Whether it was given the administrator right (which counts only while the account's own switch is on). */
+  /** Whether it was given the administrator right (which counts only while the account is an administrator's). */
   admin: boolean;
   created: string;
   lastUsed: string | null;
@@ -136,7 +137,7 @@ export interface OAuthGrantInfo {
   clientHost: string | null;
   /** ISO time the authorization lapses if it is not used again. */
   expires: string;
-  /** Whether it was given the administrator right (which counts only while the account's own switch is on). */
+  /** Whether it was given the administrator right (which counts only while the account is an administrator's). */
   admin: boolean;
 }
 
@@ -182,6 +183,8 @@ export interface TokenService {
    * null when the account has no such connection. Taking it away holds from the connection's next request.
    */
   setAdminRight(sub: string, ref: ConnectionRef, on: boolean): Promise<{ was: boolean } | null>;
+  /** Takes the administrator right from every connection of an account: the role was taken away. The connections stay. */
+  clearAdminRights(sub: string): Promise<void>;
 
   /** Issues an access token (1 h) and a refresh token (60 days) for an OAuth authorization. Throws GrantEndedError when it was ended meanwhile. */
   issueOAuthTokens(grant: OAuthGrant): Promise<OAuthTokenResponse>;
@@ -279,6 +282,10 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
   /** The connections of an account that have the administrator right, as `adminRightSk` names them. */
   const adminRights = async (sub: string): Promise<Set<string>> => new Set((await kv.query(adminRightKey(sub), { limit: 1000 })).map((i) => i.sk));
 
+  async function clearRights(sub: string): Promise<void> {
+    for (const i of await kv.query(adminRightKey(sub), { limit: 1000 })) await kv.delete(i.pk, i.sk);
+  }
+
   async function giveAdminRight(sub: string, ref: ConnectionRef, expiresAt: number): Promise<void> {
     await kv.put({ pk: adminRightKey(sub), sk: adminRightSk(ref), type: 'token-admin', given: new Date(now()).toISOString(), ttl: expiresAt });
   }
@@ -367,7 +374,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
     async revokeAllForUser(sub) {
       // the marker first, as for one authorization; a personal token is what lasts longest
       await kv.put({ pk: allRevokedKey(sub), sk: 'META', type: 'tokens-revoked', at: new Date(now()).toISOString(), ttl: nowSec() + PERSONAL_TOKEN_TTL + MARKER_SPARE });
-      for (const i of await kv.query(adminRightKey(sub), { limit: 1000 })) await kv.delete(i.pk, i.sk);
+      await clearRights(sub);
       const items = await kv.queryIndex<TokenItem>(`USERTOK#${sub}`, { limit: 1000 });
       const own = items.filter((i) => i.sub === sub);
       await Promise.all(own.map((i) => kv.delete(i.pk, i.sk)));
@@ -385,6 +392,8 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       if (on && !was) await giveAdminRight(sub, ref, 'grant' in ref ? nowSec() + REFRESH_TOKEN_TTL : item.expiresAt);
       return { was };
     },
+
+    clearAdminRights: clearRights,
 
     issueOAuthTokens: issue,
 
@@ -484,7 +493,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       const item = await lookup(token);
       if (!item || item.kind === 'refresh') return null;
       const right = (await kv.get(adminRightKey(item.sub), adminRightSk(item.kind === 'pat' ? { token: item.id } : { grant: item.grantId ?? '' }))) !== null;
-      // with the right, the account row is read again: its switch, or the role, may have gone a moment ago
+      // with the right, the account row is read again: the account may have been disabled a moment ago
       const user = await deps.loadUser(item.sub, { fresh: right });
       if (!user) return null;
       const t = nowSec();

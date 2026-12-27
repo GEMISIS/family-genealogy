@@ -113,7 +113,7 @@ const TABLE_WORD: Record<string, string> = {
 const ACTION_WORD: Record<string, string> = {
   create: 'Added', update: 'Changed', delete: 'Deleted', import: 'Imported', merge: 'Merged', undo: 'Undo', move: 'New address', hidden: 'Hidden', unhidden: 'Shown again', removed: 'Removed for good',
   'suggestion-removed': 'Removed for good', 'attachment-removed': 'Removed for good', 'two-factor-reset': 'Two-factor sign-in reset', 'account-removed': 'Removed for good', 'account-disabled': 'Disabled', 'account-enabled': 'Enabled', 'signed-out-everywhere': 'Signed out everywhere',
-  'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed whether their assistants may act as an administrator', 'invite-created': 'Created', 'invite-link-made': 'Link made', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
+  'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed what an assistant may do', 'invite-created': 'Created', 'invite-link-made': 'Link made', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
   'identity-claimed': 'Picked themselves (waits for approval)', 'identity-request-approved': 'Request approved', 'identity-request-declined': 'Request declined (or “not them”)', 'link-confirmed': 'Link confirmed', 'link-removed': 'Unlinked', 'contribution-approved': 'Approved', 'contribution-declined': 'Declined',
   'share-created': 'Shared a link', 'share-stopped': 'Stopped a link’s preview',
   'web-file-fetched': 'Asked for',
@@ -124,6 +124,11 @@ const FETCH_WORD: Record<string, string> = {
   fetch_not_public: 'The address was not on the public internet.', fetch_unreachable: 'The site could not be reached.', fetch_timeout: 'The site did not answer in time.', fetch_too_large: 'The file was too large.', fetch_status: 'The site had no such file, or refused it.', fetch_redirects: 'The address led on too many times.',
 };
 const fetchSaid = (f: { outcome: string; via: string }): string => '<p class="note">' + (f.via === 'assistant' ? 'The site asked for a file there because this member’s assistant named its address. ' : '') + (FETCH_WORD[f.outcome] || 'It could not be had.') + ' Only the name of the site is kept here.</p>';
+/* which of the account's assistants (or tokens) was let act as an administrator, or no longer */
+const rightSaid = (r: { on: boolean; one: boolean; name: string | null }): string => {
+  const who = r.name ? '<b>' + esc(r.name) + '</b>' : r.one ? 'One of their assistants' : 'Their assistants';
+  return '<p class="note">' + who + (r.on ? ' may act as an administrator from here on.' : ' may no longer act as an administrator.') + '</p>';
+};
 /* changes to the record keep the row before and after; every other action is an audit entry, which never has content */
 const WITH_CONTENT = new Set(['create', 'update', 'delete', 'import', 'merge', 'undo']);
 /* what the API takes as a filter value */
@@ -326,7 +331,7 @@ function entryCard(c: Change, accounts: Accounts, filtered: boolean, undo: (c: C
   el.innerHTML = '<header class="card-h"><p class="note"><time datetime="' + esc(c.at) + '">' + esc(stamp(c.at)) + '</time> · by ' + esc(byWhom(c, accounts)) + '</p>' +
     '<h2>' + esc(ACTION_WORD[c.action] || c.action) + ' <span class="log-kind">· ' + esc((TABLE_WORD[c.table] || c.table).toLowerCase()) + '</span> ' + name.html + '</h2>' +
     (c.undoneAt || c.suggestionId || c.undoes ? '<p class="log-tags">' + (c.undoneAt ? '<span class="status rejected">Undone ' + esc(u.date(c.undoneAt)) + '</span>' : '') + (c.suggestionId ? '<span class="status approved">From a suggestion</span>' : '') + (c.undoes ? '<span class="status">Takes back an earlier change</span>' : '') + '</p>' : '') + '</header>' +
-    (c.reason ? '<p class="admin-note"><b>Reason:</b> ' + esc(c.reason) + '</p>' : '') + (c.fetch ? fetchSaid(c.fetch) : '') + content(c) +
+    (c.reason ? '<p class="admin-note"><b>Reason:</b> ' + esc(c.reason) + '</p>' : '') + (c.fetch ? fetchSaid(c.fetch) : '') + (c.right ? rightSaid(c.right) : '') + content(c) +
     /* the button is there for the entries the API says can be taken back (never what the import wrote) */
     '<div class="actions">' + (c.canUndo ? '<button type="button" class="btn quiet small" data-undo>Undo this change<span class="sr"> of ' + esc(stamp(c.at)) + ' to ' + esc(name.text) + '</span></button>' : '') +
     (filtered ? '' : '<a class="log-row" href="' + esc(logHref(c.table, c.rowId)) + '">Only this row<span class="sr">: ' + esc(name.text) + '</span></a>') + '</div><div class="log-undo" hidden></div>';

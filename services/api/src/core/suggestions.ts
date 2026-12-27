@@ -54,6 +54,7 @@ import { auditReason, writeAudit } from './audit';
 import { authorNameOf } from './author-name';
 import type { StoryContext, StoryDraft } from './blocks';
 import { StoryDraftError, slugOf } from './blocks';
+import type { DecidedBy } from './notices';
 import { SOURCE_KEY_RE, onlyRewords, storyDiff, storyUnchanged, validateStoryDraft } from './story-md';
 import type { PlaceHint, ValidatedJourney } from './journeys';
 import { JourneyError, journeyContext, validateJourney } from './journeys';
@@ -720,7 +721,7 @@ export interface SuggestionService {
    * reason_required (a picture tag turned down without a reason) / invalid_person, 404 not_found,
    * 409 already_decided / conflict / namesake_exists.
    *
-   * `via: 'mcp'`: the administrator's assistant decides. Needs `assistantAdmin` on the account (403 forbidden),
+   * `via: 'mcp'`: the administrator's assistant decides. Needs `assistantAdmin` (403 forbidden),
    * and never keeps a removal or a picture (403 needs_person: a person on the site decides those); it may turn
    * one down. `quiet`: the sender is told by the caller (one message for a whole set).
    */
@@ -760,13 +761,13 @@ export interface SuggestionServiceDeps {
    * Tells a member their picture tag was turned down (core/notices.ts `tagDeclined`). Called after the
    * decision is stored; it must not throw (a failure is caught here as well) and the decision stands either way.
    */
-  tagDeclined?: (authorId: string, what: { mediaId: string; reason: string }) => Promise<void>;
+  tagDeclined?: (authorId: string, what: { mediaId: string; reason: string; by: DecidedBy }) => Promise<void>;
   /** A change to a page that will not be kept (turned down, withdrawn, removed): what was stored for it goes. */
   profileDiscarded?: (change: Record<string, unknown>) => Promise<void>;
   /** Drops one waiting picture of a story: its files and rows. */
   pictureDiscarded?: (mediaId: string) => Promise<void>;
   /** Tells the sender of a change to a page that an administrator approved it or turned it down (and why). Must not throw. */
-  profileDecided?: (authorId: string, what: { approved: boolean; line: string; reason?: string }) => Promise<void>;
+  profileDecided?: (authorId: string, what: { approved: boolean; line: string; reason?: string; by: DecidedBy }) => Promise<void>;
 }
 
 /**
@@ -1171,7 +1172,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
 
     async decide(admin, id, body, opts) {
       const via = opts?.via ?? 'web';
-      if (via === 'mcp' && admin.assistantAdmin !== true) throw new SuggestionError(403, 'forbidden', 'Only an administrator who has allowed it on their account page may decide through an assistant.');
+      if (via === 'mcp' && admin.assistantAdmin !== true) throw new SuggestionError(403, 'forbidden', 'Only an assistant that an administrator has let act as one may decide.');
       const input = validateDecisionInput(body);
       if (!isId(id)) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
       const sent = await one(db, id);
@@ -1468,7 +1469,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       // the sender of a change to a page is told how it was decided (a change they applied themselves is not "decided")
       if (item.kind === 'profile' && deps.profileDecided && item.author_id !== admin.sub && !opts?.quiet) {
         try {
-          await deps.profileDecided(item.author_id, { approved: status === 'approved', line: item.summary, ...(input.note ? { reason: input.note } : {}) });
+          await deps.profileDecided(item.author_id, { approved: status === 'approved', line: item.summary, ...(input.note ? { reason: input.note } : {}), by: { role: 'admin', via } });
         } catch (e) {
           deps.log?.('profile_decided_notice_failed', { id, reason: e instanceof Error ? e.name : 'unknown' });
         }
@@ -1476,7 +1477,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       // the member is told, by email, that their picture tag was turned down and why (never for an approval)
       if (asked && status === 'rejected' && deps.tagDeclined) {
         try {
-          await deps.tagDeclined(item.author_id, { mediaId: asked.mediaId, reason: input.note ?? '' });
+          await deps.tagDeclined(item.author_id, { mediaId: asked.mediaId, reason: input.note ?? '', by: { role: 'admin', via } });
         } catch (e) {
           deps.log?.('tag_declined_notice_failed', { id, reason: e instanceof Error ? e.name : 'unknown' });
         }

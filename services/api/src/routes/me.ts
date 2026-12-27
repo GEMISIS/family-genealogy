@@ -13,7 +13,6 @@ import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
 import { AccessError, recordAdminRight, requireLending, setConnectionAdmin, signOutEverywhere } from '../core/accounts';
 import { clearSessionCookies } from '../core/session';
-import { writeAudit } from '../core/audit';
 import { TokenLimitError } from '../core/tokens';
 import type { SessionUser } from '../core/types';
 import { asText, isId } from '../core/validate';
@@ -25,7 +24,7 @@ import type { Route } from './types';
 import { signedIn } from './types';
 
 /** The `user` object of the API. A person link that is no longer in the record reads as null. */
-export function userView(user: SessionUser, snap: Snapshot): SessionUser {
+export function userView(user: SessionUser, snap: Snapshot): Omit<SessionUser, 'assistantAdmin'> {
   const linked = user.personId !== null && snap.index.pos.has(user.personId);
   return {
     sub: user.sub,
@@ -41,8 +40,6 @@ export function userView(user: SessionUser, snap: Snapshot): SessionUser {
     // settled: "Is this you?" answered with yes (false: only the setup is open). setup: the step the first-sign-in setup is at.
     ...(user.settled !== undefined ? { settled: user.settled, setup: user.setup } : {}),
     isAdmin: user.isAdmin,
-    // the administrator's switch "my assistants may act with my administrator rights" (always false for a member)
-    assistantAdmin: user.assistantAdmin,
     researchConsent: linked && user.researchConsent,
     researchConsentAt: user.researchConsentAt,
   };
@@ -63,7 +60,7 @@ async function startOf(deps: { db: import('../db/types').Db }, user: SessionUser
   return { start: chosen ?? own, chosen: chosen !== null, own, recent };
 }
 
-const EDITABLE = new Set(['givenName', 'familyName', 'birthSurname', 'researchConsent', 'assistantAdmin']);
+const EDITABLE = new Set(['givenName', 'familyName', 'birthSurname', 'researchConsent']);
 
 /**
  * Saves a member's names and research consent: the one path both the account page (`PATCH /api/me`) and
@@ -113,17 +110,6 @@ export async function saveAccount(
   return { ok: true, user: updated, snap };
 }
 
-/** The administrator's master switch for their own assistants: off, none of them has the rights; on, those that were each given them (`setConnectionAdmin`). Bearer callers see it at their next request here, elsewhere within the user cache's minute. */
-async function setAssistantAdmin(deps: AppDeps, user: SessionUser, on: boolean): Promise<void> {
-  const was = (await deps.profiles.get(user.sub, { fresh: true })).assistantAdmin === true;
-  if (was === on) return;
-  await deps.profiles.patch(user.sub, { assistantAdmin: on, assistantAdminAt: new Date(deps.now()).toISOString() });
-  deps.forgetUser(user.sub);
-  await writeAudit(deps.db, deps.now(), user, { action: 'assistant-admin-changed', target: user.sub, reason: '', detail: { on } });
-  deps.log('assistant_admin', { on });
-  if (on) await deps.notices.toAccount(user.sub, { kind: 'assistant-admin-on' });
-}
-
 /** Runs what core/accounts.ts does, turning its refusals into the API's error shape. */
 async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
   try {
@@ -167,15 +153,10 @@ export const meRoutes: Route[] = [
     if (body.researchConsent !== undefined && typeof body.researchConsent !== 'boolean') {
       return error(400, 'invalid_input', 'researchConsent must be true or false.');
     }
-    if (body.assistantAdmin !== undefined) {
-      if (typeof body.assistantAdmin !== 'boolean') return error(400, 'invalid_input', 'assistantAdmin must be true or false.');
-      if (!user.isAdmin) return error(403, 'forbidden', 'Only an administrator has administrator rights to lend to an assistant.');
-    }
 
     const done = await saveAccount(deps, user, names, body.researchConsent as boolean | undefined);
     if (!done.ok) return done.res;
-    if (typeof body.assistantAdmin === 'boolean') await setAssistantAdmin(deps, user, body.assistantAdmin);
-    return json(200, { user: userView({ ...done.user, assistantAdmin: typeof body.assistantAdmin === 'boolean' ? body.assistantAdmin : done.user.assistantAdmin }, done.snap) });
+    return json(200, { user: userView(done.user, done.snap) });
   }),
 
   // The person the member sees the family from, and their recent choices.
@@ -207,9 +188,9 @@ export const meRoutes: Route[] = [
     return json(200, { person: personBrief(idx.light[me]), children });
   }),
 
-  signedIn('GET', '/api/me/tokens', async ({ user, deps }) => json(200, await deps.tokens.listPersonalTokens(user.sub))),
+  signedIn('GET', '/api/me/tokens', async ({ user, deps }) => json(200, (await deps.tokens.listPersonalTokens(user.sub)).map((t) => ({ ...t, admin: t.admin && user.isAdmin })))),
 
-  // {label, admin?: true}: `admin` gives this one token the administrator right (an administrator with the switch on)
+  // {label, admin?: true}: `admin` gives this one token the administrator right (an administrator only)
   signedIn('POST', '/api/me/tokens', ({ req, user, deps }) =>
     answering(async () => {
       const body = readJsonBody(req);
@@ -223,7 +204,7 @@ export const meRoutes: Route[] = [
         deps.log('token_created', { id: created.id });
         // a key to the family record was made in the holder's name: they hear of it, whoever made it
         await deps.notices.toAccount(user.sub, { kind: 'token-created' });
-        if (admin) await recordAdminRight(deps, user.sub, { token: created.id }, true);
+        if (admin) await recordAdminRight(deps, user.sub, { token: created.id }, true, created.label);
         return json(200, created);
       } catch (e) {
         if (e instanceof TokenLimitError) return error(409, 'token_limit', 'You have the maximum number of tokens. Delete one first.');
@@ -235,7 +216,7 @@ export const meRoutes: Route[] = [
   // {admin: true | false}: whether what uses this token may act as an administrator
   signedIn('PATCH', '/api/me/tokens/:id', ({ req, params, user, deps }) =>
     answering(async () => {
-      await setConnectionAdmin(deps, user, { token: params.id }, readJsonBody(req).admin);
+      await setConnectionAdmin(deps, user, { token: params.id }, readJsonBody(req).admin, async () => (await deps.tokens.listPersonalTokens(user.sub)).find((t) => t.id === params.id)?.label);
       return json(200, { ok: true });
     }),
   ),
@@ -260,14 +241,17 @@ export const meRoutes: Route[] = [
   signedIn('GET', '/api/me/connections', async ({ user, deps }) =>
     json(
       200,
-      (await listConnections(deps, user.sub)).map((c) => ({ id: c.id, name: c.name, host: c.host, connectedAt: c.connectedAt, lastUsedAt: c.lastUsedAt, admin: c.admin })),
+      (await listConnections(deps, user.sub)).map((c) => ({ id: c.id, name: c.name, host: c.host, connectedAt: c.connectedAt, lastUsedAt: c.lastUsedAt, admin: c.admin && user.isAdmin })),
     ),
   ),
 
   // {admin: true | false}: whether this one assistant may act as an administrator, without connecting it again
   signedIn('PATCH', '/api/me/connections/:id', ({ req, params, user, deps }) =>
     answering(async () => {
-      await setConnectionAdmin(deps, user, { grant: params.id }, readJsonBody(req).admin);
+      await setConnectionAdmin(deps, user, { grant: params.id }, readJsonBody(req).admin, async () => {
+        const c = (await listConnections(deps, user.sub)).find((x) => x.id === params.id);
+        return c?.name ?? c?.host;
+      });
       return json(200, { ok: true });
     }),
   ),

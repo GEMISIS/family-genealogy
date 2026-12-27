@@ -246,8 +246,8 @@ describe('every way a source with an address comes in', () => {
   it('a finding, a life story and a record sent by an assistant, when they are kept', async () => {
     const w = await world();
     const member = await signUpRelative(w.t, await inviteFor(w.t), 'rel@example.org');
-    const tool = async (c: Client, args: Record<string, unknown>) => {
-      const token = (await c.post('/api/me/tokens', { label: 'Agent', admin: (await c.get('/api/me')).body.user.assistantAdmin })).body.token as string;
+    const tool = async (c: Client, args: Record<string, unknown>, admin = false) => {
+      const token = (await c.post('/api/me/tokens', { label: 'Agent', admin })).body.token as string;
       const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
       const { result } = (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: args } }, { csrf: false, origin: null, cookies: false, headers })).body;
       expect(result.isError, JSON.stringify(result).slice(0, 400)).toBeFalsy();
@@ -259,8 +259,7 @@ describe('every way a source with an address comes in', () => {
     expect(await wants(w)).toEqual(['finding']);
 
     // an administrator's own assistant: kept at once
-    expect((await w.admin.patch('/api/me', { assistantAdmin: true })).status).toBe(200);
-    await tool(w.admin, { personId: 'gus', summary: 'His life', sources: [{ ref: 'a', ...ref('life') }], changes: [{ op: 'fields', fields: { narrative: '# A beekeeper.\n\nHe kept bees.[^a]' } }] });
+    await tool(w.admin, { personId: 'gus', summary: 'His life', sources: [{ ref: 'a', ...ref('life') }], changes: [{ op: 'fields', fields: { narrative: '# A beekeeper.\n\nHe kept bees.[^a]' } }] }, true);
     await tool(member, { personId: 'gus', summary: 'His office', sources: [ref('record')], records: [{ type: 'milestone', kind: 'office', title: 'Parish clerk', date: '1970' }] });
     expect(await wants(w)).toEqual(['life', 'finding']);
     await approveAll(w);

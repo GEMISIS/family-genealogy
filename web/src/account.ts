@@ -10,7 +10,7 @@ import { draw as drawQr } from './qr.ts';
 import { shortAddress } from './profile-life-core.ts';
 import { api, store } from './store.ts';
 import { draftOf } from './stories-api.ts'; /* a story sent for review is drawn as a story (stories.ts), not as fields */
-import { ACT_CAN, ACT_CANNOT, connectHtml, rightSwitch, rightsFollow, wireConnect, wireRight } from './account-connect.ts';
+import { connectHtml, rightSwitch, wireConnect, wireRight } from './account-connect.ts';
 import { changeCard, profileOf } from './change-card.ts';
 import './setup-api.ts'; /* what `User` says about the first-sign-in setup (settled, setup, unlinked) */
 import { factDraftHtml, isWithdrawn, journeyDraftHtml, proposeApi } from './propose.ts';
@@ -501,7 +501,7 @@ v.account = (n, tab) => {
       '<div class="ac-actions"><a class="btn quiet" href="#forgot">Change my password</a><button type="button" class="btn quiet" id="ac-out">Sign out</button></div>' +
       '<div class="ac-everywhere"><h3 class="ac-sub">On every device</h3><p>Lost a device, or think someone else is signed in as you? This signs you out in every browser. Changing your password does not do that by itself.</p><div class="ac-actions"><button type="button" class="btn quiet" id="ac-out-all">Sign out everywhere</button></div></div>' +
       more('Lost your phone, or forgot your password?', '<p>To change a forgotten password, choose <b>Change my password</b>: we email you a code to set a new one.</p><p>' + esc(LOST) + '</p><p><b>Sign out</b> ends your session on this browser only.</p>')) +
-    card('ac-ai', 'Connect an AI assistant', connectHtml(!!me.isAdmin) + (me.isAdmin ? '<section class="ac-act" aria-labelledby="ac-act-h"><h3 class="cx-h" id="ac-act-h">What your assistants may do</h3><div id="me-act-box"></div></section>' : '')) +
+    card('ac-ai', 'Connect an AI assistant', connectHtml(!!me.isAdmin)) +
     card('ac-res', 'What your assistant may research', '<div id="me-consent-box"></div>' +
       more('More about this', '<p id="me-consent-more"></p><h3 class="ac-sub" id="ac-open-h">Where research is welcome now</h3><p>Suggestions, from you or an assistant, can be sent about these parts of the family. Everything else stays closed until someone in that branch switches this on.</p><div id="open-branches" aria-labelledby="ac-open-h"></div>')) +
     card('ac-adv', 'Advanced',
@@ -509,7 +509,7 @@ v.account = (n, tab) => {
       /* the tab is its own place now, so the tokens are shown open rather than behind a disclosure */
       '<div class="ac-tokens" id="ac-tokens"><h3 class="ac-sub">Personal access tokens</h3><p>A token is a key that lets one tool reach the family record as you, without the sign-in step. It works for that alone, stops working after a year, and you can have up to ten. Give each a label so you know where it is used, and revoke any you no longer need.</p>' +
         '<form id="f-tok" class="form' + (me.isAdmin ? '' : ' inline') + '" novalidate>' + u.formTop() + field({ id: 'tok-label', label: 'Label for the new token', hint: 'For example “Claude on my laptop”.', required: true, attrs: ' maxlength="60"' }) +
-        (me.isAdmin ? '<div class="tok-right">' + rightSwitch('tok-admin', 'the new token', false) + '<p class="hint" id="tok-admin-hint">Leave it off unless what uses the token is to do an administrator’s work for you. It needs “Let my assistants act as an administrator” to be on, under AI assistant.</p></div>' : '') + '<div><button class="btn" type="submit" id="tok-go">Create token</button></div></form>' +
+        (me.isAdmin ? '<div class="tok-right">' + rightSwitch('tok-admin', 'the new token', false) + '<p class="hint" id="tok-admin-hint">Leave it off unless what uses the token is to do an administrator’s work for you. What that covers is under <b>AI assistant</b>. You can change it later, beside the token.</p></div>' : '') + '<div><button class="btn" type="submit" id="tok-go">Create token</button></div></form>' +
         '<div id="tok-new" hidden></div><div id="tok-list"></div></div>') +
     '</div></div>');
   const shown = tabsWire(AC, want || tabsLast(AC) || 'you', !want);
@@ -524,7 +524,6 @@ v.account = (n, tab) => {
     store.updateMe(f).then((user) => { u.busy(btn, false); if (user) st.user = user; A.drawHeader(); u.okMsg(form, 'Saved.'); }, (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
   });
   drawConsent();
-  drawActing();
   drawOpen();
   /* "Make a token" (an assistant that cannot do the sign-in step): over to Advanced, at the box for the label */
   wireConnect(mcp, () => { shown.show('advanced', 'push'); u.el('tok-label').focus(); });
@@ -542,9 +541,11 @@ v.account = (n, tab) => {
     e.preventDefault();
     const label = val('tok-label');
     if (u.showErrors(tf, label ? [] : [{ id: 'tok-label', msg: 'Give the token a label so you can tell it apart later.' }])) return;
-    const btn = u.el('tok-go'), right = u.$('tok-admin'), lend = right instanceof HTMLInputElement && right.checked && !right.disabled; u.busy(btn, true, 'Creating…');
+    const btn = u.el('tok-go'), right = u.$('tok-admin'), lend = right instanceof HTMLInputElement && right.checked; u.busy(btn, true, 'Creating…');
+    const lock = (on: boolean): void => { if (right instanceof HTMLInputElement) right.disabled = on; };
+    lock(true);
     store.createToken(label, lend).then((t) => {
-      u.busy(btn, false); u.el('tok-label', HTMLInputElement).value = ''; if (right instanceof HTMLInputElement) right.checked = false;
+      u.busy(btn, false); lock(false); u.el('tok-label', HTMLInputElement).value = ''; if (right instanceof HTMLInputElement) right.checked = false;
       const box = u.el('tok-new');
       box.innerHTML = '<div class="tokbox" role="status"><p><b>Your new token for “' + esc(t.label || label) + '”.</b> Copy it now: this is the only time it is shown.</p><div class="copyrow"><label class="sr" for="tok-value">New token</label><input id="tok-value" type="text" readonly value="' + esc(t.token) + '"><button type="button" class="btn" id="tok-copy">Copy the token</button></div><button type="button" class="btn quiet small" id="tok-done">I have copied it — hide the token</button></div>';
       box.hidden = false;
@@ -553,7 +554,7 @@ v.account = (n, tab) => {
       u.el('tok-done').addEventListener('click', () => { box.hidden = true; box.innerHTML = ''; u.el('tok-label').focus(); });
       shown.focus(); shown.select();
       drawTokens();
-    }, (e: StoreError) => { u.busy(btn, false); u.showErrors(tf, errorFor(e)); });
+    }, (e: StoreError) => { u.busy(btn, false); lock(false); u.showErrors(tf, errorFor(e)); });
   });
   u.title('Your account');
   return false;
@@ -579,35 +580,6 @@ function drawConsent(): void {
     }, (e: StoreError) => {
       cb.disabled = false; cb.checked = !on;
       u.showErrors(cf, [{ id: '', msg: e.code === 'link_required' ? 'Your account is not linked to anyone in the tree yet. Ask an administrator to link it, then switch this on.' : 'Your choice was not saved: ' + (e.message || 'try again.') }]);
-    });
-  });
-}
-/* an administrator's own choice: assistants may use their rights, those they choose one by one. Turning it on is asked twice */
-const ACT_WHICH = 'With this on, you choose which of your assistants may act as an administrator: each has its own switch in the list above, and you are asked when you connect a new one. Any other stays an ordinary relative’s assistant.';
-function drawActing(): void {
-  const box = u.$('me-act-box'); if (!box) return;
-  const on = !!(st.user && st.user.assistantAdmin);
-  box.innerHTML = '<form id="f-act" class="form" novalidate>' + u.formTop() +
-    '<label class="switch" for="me-act"><input type="checkbox" role="switch" id="me-act" aria-describedby="me-act-can me-act-state"' + (on ? ' checked' : '') + '><span>Let my assistants act as an administrator</span></label>' +
-    '<div class="ac-act-say" id="me-act-can"><p>' + ACT_WHICH + '</p><p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>It is off unless you turn it on, and you can turn it off at any time.</p></div>' +
-    '<p class="note" id="me-act-state" role="status">Currently <b>' + (on ? 'on' : 'off') + '</b>.</p></form>';
-  const f = u.el('f-act', HTMLFormElement), cb = u.el('me-act', HTMLInputElement);
-  const save = (to: boolean): void => {
-    cb.disabled = true; u.clearErrors(f);
-    store.updateMe({ assistantAdmin: to }).then((user) => {
-      st.user = user || (st.user && Object.assign({}, st.user, { assistantAdmin: to }));
-      drawActing(); rightsFollow();
-      u.el('me-act').focus({ preventScroll: true });
-      /* said in the line that is there already: nothing moves */
-      u.el('me-act-state').innerHTML = to ? 'Saved. Currently <b>on</b>: the assistants you choose above may act as an administrator.' : 'Saved. Currently <b>off</b>: none of your assistants can act as an administrator.';
-    }, (e: StoreError) => { cb.disabled = false; cb.checked = !to; u.showErrors(f, [{ id: '', msg: 'Your choice was not saved: ' + (e.message || 'try again.') }]); });
-  };
-  cb.addEventListener('change', () => {
-    if (!cb.checked) { save(false); return; }
-    /* it shows as on only once it is */
-    cb.checked = false;
-    u.ask({ title: 'Let your assistants act as an administrator?', body: '<p>' + ACT_WHICH + '</p><p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>You can turn it off at any time.</p>', ok: 'Turn it on', cancel: 'Leave it off' }).then((yes) => {
-      if (yes) { cb.checked = true; save(true); } else cb.focus({ preventScroll: true });
     });
   });
 }

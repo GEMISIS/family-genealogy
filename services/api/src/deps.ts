@@ -247,13 +247,13 @@ export function createDeps(base: BaseDeps): AppDeps {
     log('account_provisioned', { sub: claims.sub, linked: personId !== null, ...(personId === null ? { reason } : { personId }) });
     return true;
   };
-  const sessions = createSessionService({ verifier: base.verifier, profiles, provision, endedBefore: (sub) => idTokensEndedBefore(kv, sub) });
+  const sessions = createSessionService({ verifier: base.verifier, profiles, provision, endedBefore: (sub) => idTokensEndedBefore(kv, sub), adminRoleGone: (sub) => tokens.clearAdminRights(sub) });
   const research = createResearchService({ tree, profiles, now });
 
   // Accounts behind bearer tokens are re-read from the identity provider, briefly cached.
   // `admin`: the account is in the admins group. It is never the user's `isAdmin` here (a token carries no
-  // admin rights): it only lets `assistantAdmin` be true, together with the account's own switch. (Each of an
-  // administrator's connections still needs the right of its own: core/tokens.ts `verifyBearer`.)
+  // admin rights): it only lets `assistantAdmin` be true, for a connection that has the right of its own
+  // (core/tokens.ts `verifyBearer`, the one caller that hands this user on).
   const accounts = new Map<string, { at: number; admin: boolean; user: Omit<SessionUser, 'personId' | 'linkStatus' | 'assistantAdmin' | 'researchConsent' | 'researchConsentAt'> | null }>();
   const loadUser = async (sub: string, opts?: { fresh?: boolean }): Promise<SessionUser | null> => {
     let hit = accounts.get(sub);
@@ -280,7 +280,7 @@ export function createDeps(base: BaseDeps): AppDeps {
       personId: typeof profile.personId === 'string' && profile.personId ? profile.personId : null,
       linkStatus: linkStatusOf(profile),
       isAdmin: false,
-      assistantAdmin: hit.admin && profile.assistantAdmin === true,
+      assistantAdmin: hit.admin,
       researchConsent: profile.researchConsent === true,
       researchConsentAt: profile.researchConsentAt ?? null,
     };
@@ -291,7 +291,7 @@ export function createDeps(base: BaseDeps): AppDeps {
   // an approved record's scans are filed under its source exactly as an administrator files one by hand
   // (`admin` is made below; this is only called once a decision is being made)
   // (`notices` is made below too; a turned-down picture tag is only told once a decision is being made)
-  const suggestions = createSuggestionService({ db, tree, research, uploads, now, log, pictureDiscarded: (mediaId) => discardWaitingPicture(db, base.blobs, mediaId), profileDiscarded: async (change) => { for (const id of waitingPicturesOf(change)) await discardWaitingPicture(db, base.blobs, id); }, fileUnderSource: (user, n, uploadId) => admin.addSourceFile(user, n, { uploadId }), tagDeclined: (sub, what) => notices.tagDeclined(sub, what), profileDecided: (sub, what) => profileEdits.tell(sub, what.approved ? { kind: 'approved', line: what.line } : { kind: 'declined', line: what.line, reason: what.reason ?? '' }) });
+  const suggestions = createSuggestionService({ db, tree, research, uploads, now, log, pictureDiscarded: (mediaId) => discardWaitingPicture(db, base.blobs, mediaId), profileDiscarded: async (change) => { for (const id of waitingPicturesOf(change)) await discardWaitingPicture(db, base.blobs, id); }, fileUnderSource: (user, n, uploadId) => admin.addSourceFile(user, n, { uploadId }), tagDeclined: (sub, what) => notices.tagDeclined(sub, what), profileDecided: (sub, what) => profileEdits.tell(sub, what.approved ? { kind: 'approved', line: what.line } : { kind: 'declined', line: what.line, reason: what.reason ?? '', by: what.by }) });
   const tags = createTagService({ db, tree, suggestions, research, now, log });
   const facts = createFactAdmin({ db, tree, now, log });
   const actions = createActionService({ kv, docs, tree, suggestions, now, log });

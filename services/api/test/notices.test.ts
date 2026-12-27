@@ -29,8 +29,11 @@ describe('words a member or an assistant wrote', () => {
       { kind: 'proposed', who: PAYLOAD, line: PAYLOAD },
       { kind: 'proposed', who: 'Lee Alder', from: 'Lee Alder', count: 3, page: null, line: PAYLOAD },
       { kind: 'approved', line: PAYLOAD },
-      { kind: 'declined', line: PAYLOAD, reason: PAYLOAD },
-      { kind: 'set-decided', line: PAYLOAD, kept: 1, declined: 2, notes: [PAYLOAD] },
+      // someone answering a change about themselves, their assistant, and an administrator's assistant
+      ...([{ role: 'member', via: 'web' }, { role: 'member', via: 'mcp' }, { role: 'admin', via: 'mcp' }] as const).flatMap((by): ProfileMessage[] => [
+        { kind: 'declined', line: PAYLOAD, reason: PAYLOAD, by },
+        { kind: 'set-decided', line: PAYLOAD, kept: 1, declined: 2, notes: [{ note: PAYLOAD, about: 2 }], by },
+      ]),
     ];
     for (const m of messages) {
       const out = all(renderProfileMessage(SITE, m));
@@ -55,7 +58,26 @@ describe('words a member or an assistant wrote', () => {
   });
 
   it('an administrator\'s reason about a picture, typed on the site, is still sent', () => {
-    expect(renderTagDeclined(SITE, { mediaId: 'm1', reason: 'That is Gus.' }).text).toContain('Why: That is Gus.');
+    expect(renderTagDeclined(SITE, { mediaId: 'm1', reason: 'That is Gus.', by: { role: 'admin', via: 'web' } }).text).toContain('Why: That is Gus.');
+    expect(all(renderTagDeclined(SITE, { mediaId: 'm1', reason: PAYLOAD, by: { role: 'admin', via: 'mcp' } }))).not.toMatch(/records-example|Confirm it today|Why/);
+  });
+
+  it('what an administrator typed on the site for turning a change down is sent: escaped, one line, cut, and said to be theirs', () => {
+    const by = { role: 'admin', via: 'web' } as const;
+    const one = renderProfileMessage(SITE, { kind: 'declined', line: PAYLOAD, reason: '  Not <b>him</b> &\n\nnot\u202e her. ', by });
+    expect(one.text).toContain('\nThe administrator wrote: “Not <b>him</b> & not her.”\n');
+    expect(one.html).toContain('The administrator wrote: “Not &lt;b&gt;him&lt;/b&gt; &amp; not her.”</p>');
+    expect(one.text).not.toMatch(/reason given|records-example/);
+    expect(renderProfileMessage(SITE, { kind: 'declined', reason: 'x'.repeat(2000), by }).text).toMatch(/“x{299}…”/);
+    // no reason: nothing is said of one
+    expect(renderProfileMessage(SITE, { kind: 'declined', reason: ' ', by }).text).not.toMatch(/wrote|reason/);
+
+    const set = (notes: { note: string; about: number }[]) => renderProfileMessage(SITE, { kind: 'set-decided', line: PAYLOAD, kept: 1, declined: 3, notes, by }).text;
+    expect(set([{ note: 'Another man.', about: 2 }, { note: 'Wrong year.', about: 1 }])).toContain('\nThe administrator wrote, about 2 of them: “Another man.”\n\nThe administrator wrote, about 1 of them: “Wrong year.”\n');
+    expect(set([{ note: 'All of it.', about: 4 }])).toContain('The administrator wrote: “All of it.”');
+    const many = set(Array.from({ length: 9 }, (_, i) => ({ note: `Reason ${i}.`, about: 1 })));
+    expect(many.match(/administrator wrote/g)).toHaveLength(5);
+    expect(many).toContain('the reasons given, are under My suggestions.');
   });
 });
 
@@ -239,7 +261,6 @@ describe('what a notice looks like', () => {
     { kind: 'email-changed-new' },
     { kind: 'admin-granted' },
     { kind: 'admin-removed' },
-    { kind: 'assistant-admin-on' },
     { kind: 'assistant-admin-connection' },
     { kind: 'assistant-invite' },
     { kind: 'token-created' },

@@ -51,9 +51,6 @@ export interface Profile {
   researchConsent?: boolean;
   /** ISO time of the member's last decision about research consent: the switch changed, or "Not now" answered in the setup. */
   researchConsentAt?: string | null;
-  /** "My assistants may act with my administrator rights", and when the switch was last changed. Counts only for a real administrator (`SessionUser.assistantAdmin`). */
-  assistantAdmin?: boolean;
-  assistantAdminAt?: string | null;
   /** The admin whose invite this account registered with. */
   invitedBy?: string | null;
   /** Second factor the member set up, as the site recorded it at enrolment: authenticator app, emailed codes or both. */
@@ -83,8 +80,6 @@ export interface AccountRow extends Row {
   birth_surname: string | null;
   research_consent: boolean;
   research_consent_at: Date | string | null;
-  assistant_admin: boolean | null;
-  assistant_admin_at: Date | string | null;
   invited_by: string | null;
   link_state: string | null;
   identity_settled_at: Date | string | null;
@@ -119,8 +114,6 @@ export function profileOf(r: AccountRow): Profile {
     linkDecidedBy: r.link_decided_by,
     researchConsent: r.research_consent === true,
     researchConsentAt: iso(r.research_consent_at),
-    assistantAdmin: r.assistant_admin === true,
-    assistantAdminAt: iso(r.assistant_admin_at),
     invitedBy: r.invited_by,
     mfa: r.mfa === 'totp' || r.mfa === 'email' || r.mfa === 'totp+email' ? r.mfa : null,
     mfaSetAt: iso(r.mfa_set_at),
@@ -175,7 +168,7 @@ const CACHE_MAX = 5000;
 const SEEN_EVERY_MS = 15 * 60_000;
 
 /** What `patch` may set. A link is changed with `relink`, never here. */
-export type ProfilePatch = Partial<Pick<Profile, 'givenName' | 'familyName' | 'birthSurname' | 'researchConsent' | 'researchConsentAt' | 'assistantAdmin' | 'assistantAdminAt' | 'mfa' | 'mfaSetAt' | 'mfaResetAt' | 'mfaResetBy' | 'disabled' | 'validAfter' | 'role' | 'status' | 'linkDecidedAt' | 'linkDecidedBy'>>;
+export type ProfilePatch = Partial<Pick<Profile, 'givenName' | 'familyName' | 'birthSurname' | 'researchConsent' | 'researchConsentAt' | 'mfa' | 'mfaSetAt' | 'mfaResetAt' | 'mfaResetBy' | 'disabled' | 'validAfter' | 'role' | 'status' | 'linkDecidedAt' | 'linkDecidedBy'>>;
 
 const COLUMN: Record<keyof ProfilePatch, string> = {
   givenName: 'given_name',
@@ -183,8 +176,6 @@ const COLUMN: Record<keyof ProfilePatch, string> = {
   birthSurname: 'birth_surname',
   researchConsent: 'research_consent',
   researchConsentAt: 'research_consent_at',
-  assistantAdmin: 'assistant_admin',
-  assistantAdminAt: 'assistant_admin_at',
   mfa: 'mfa',
   mfaSetAt: 'mfa_set_at',
   mfaResetAt: 'mfa_reset_at',

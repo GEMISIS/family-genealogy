@@ -163,7 +163,8 @@ export function userFromClaims(claims: IdClaims, profile: Profile): SessionUser 
     ...(profile.exists === true ? { settled: identitySettled(profile), setup: setupShown(profile) } : {}),
     // the admins group of the identity provider is the one source of truth, read from the verified token
     isAdmin: claims.groups.includes(ADMINS_GROUP),
-    assistantAdmin: claims.groups.includes(ADMINS_GROUP) && profile.assistantAdmin === true,
+    // only ever true for a connection that was given the right (core/tokens.ts): a browser session is not one
+    assistantAdmin: false,
     researchConsent: profile.researchConsent === true,
     researchConsentAt: profile.researchConsentAt ?? null,
   };
@@ -195,6 +196,8 @@ export interface SessionDeps {
   provision?: (claims: IdClaims) => Promise<boolean>;
   /** `idTokensEndedBefore` over the app's store. */
   endedBefore?: (sub: string) => Promise<number>;
+  /** The account is no longer an administrator's: takes the administrator right from its assistants. */
+  adminRoleGone?: (sub: string) => Promise<void>;
 }
 
 export function createSessionService(deps: SessionDeps): SessionService {
@@ -215,9 +218,12 @@ export function createSessionService(deps: SessionDeps): SessionService {
     if ((profile.exists !== true || profile.status === 'pending') && opts?.justIssued && deps.provision && (await deps.provision(claims))) profile = await deps.profiles.get(claims.sub, { fresh: true });
     if (profile.exists !== true || profile.disabled === true || profile.status === 'pending') return { ok: false, reason: 'invalid' };
     // the admins group of the identity provider decides; the account row is kept in step with it (and the
-    // switch for the account's assistants goes with the role, so that it is not on again should the role come back)
+    // rights its assistants were given go with the role, before the row says so: they are not back should the role be)
     const role = claims.groups.includes(ADMINS_GROUP) ? 'admin' : 'member';
-    if (opts?.justIssued && profile.role !== role) profile = await deps.profiles.patch(claims.sub, { role, ...(role === 'member' && profile.assistantAdmin ? { assistantAdmin: false, assistantAdminAt: new Date(claims.iat * 1000).toISOString() } : {}) });
+    if (opts?.justIssued && profile.role !== role) {
+      if (role === 'member') await deps.adminRoleGone?.(claims.sub);
+      profile = await deps.profiles.patch(claims.sub, { role });
+    }
     // A role change stamps `validAfter`; older tokens must be refreshed to pick up the new groups.
     if (!opts?.justIssued && typeof profile.validAfter === 'number' && claims.iat < profile.validAfter) return { ok: false, reason: 'expired' };
     return { ok: true, user: userFromClaims(claims, profile), claims };

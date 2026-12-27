@@ -364,8 +364,20 @@ describe('the email when a request is turned down', () => {
     expect(declinedMail(t)).toEqual([]);
   });
 
+  it('turned down by an administrator\'s assistant: the member is told, without what the assistant wrote', async () => {
+    const { t, admin, bea } = await world();
+    await admin.patch('/api/media/m-gus/tags/gus', { region });
+    const asked = await bea.post('/api/media/m-gus/tags/gus/replace', { personId: 'ned' });
+    const { token } = (await admin.post('/api/me/tokens', { label: 'Agent', admin: true })).body;
+    const helper = (await t.app.deps.bearerUser({ method: 'POST', path: '/mcp', query: {}, headers: { authorization: `Bearer ${token}` }, cookies: {}, body: null }))!;
+    await t.app.deps.suggestions.decide(helper, asked.body.suggestionId, { decision: 'reject', note: 'Written by a machine.' }, { via: 'mcp' });
+    const [mail] = declinedMail(t);
+    expect(mail.text).toContain('The reason given is under My suggestions.');
+    for (const body of [mail.subject, mail.text, mail.html]) expect(body).not.toMatch(/Written by|Why/);
+  });
+
   it('renders the reason as text, never as markup', () => {
-    const out = renderTagDeclined({ siteTitle: 'The Alder Family', siteOrigin: 'https://family.example/' }, { mediaId: 'm 1', reason: 'Not <b>him</b> & not her' });
+    const out = renderTagDeclined({ siteTitle: 'The Alder Family', siteOrigin: 'https://family.example/' }, { mediaId: 'm 1', reason: 'Not <b>him</b> & not her', by: { role: 'admin', via: 'web' } });
     expect(out.subject).toBe('Your name suggestion for a photograph was not accepted · The Alder Family');
     expect(out.html).toContain('Not &lt;b&gt;him&lt;/b&gt; &amp; not her');
     expect(out.html).toContain('href="https://family.example/photos/m%201"');

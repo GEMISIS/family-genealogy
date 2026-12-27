@@ -120,42 +120,37 @@ function stepsHtml(p: Product, url: string): string {
   if (!p.steps.length) return head + '<p>' + esc(p.cannot || '') + '</p>' + (p.after ? '<p class="note">' + p.after + '</p>' : '');
   return head + '<ol class="cx-list">' + p.steps.map((s) => '<li><span>' + s.html + '</span>' + (s.message ? messageBox(s.message.replace('{url}', url)) : s.paste ? copyBox(url) : '') + '</li>').join('') + '</ol>' +
     (p.after ? '<p class="note">' + p.after + '</p>' : '') +
-    '<p class="cx-next"><b>What happens next:</b> your assistant opens this site and asks you to sign in. That is how it gets your permission. You can disconnect it at any time.</p>' +
+    '<p class="cx-next"><b>What happens next:</b> your assistant opens this site and asks you to sign in. That is how it gets your permission. You can remove its access at any time.</p>' +
     (p.id === 'other' ? '<details class="ac-more"><summary>My assistant cannot do the sign-in step</summary><div class="ac-more-body">' +
       '<p>Some assistants and tools only take a key instead. Make a personal access token under <b>Advanced</b>, the last tab of this page, and give it to your assistant as the header <code>Authorization: Bearer</code> followed by the token.</p>' +
       '<p>Treat a token like a password: anyone who has it can read the family record as you.</p>' +
       '<button type="button" class="btn quiet small" id="cx-to-tokens">Make a token</button></div></details>' : '');
 }
 
-/* What an assistant may do once an administrator has let it act as one, and what it never may (account.ts says the same). */
-export const ACT_CAN = 'Such an assistant can add to pages and change them at once, read what waits for review and decide it, see everyone’s accounts with their email addresses, link or disable them, and send invitations to named people.';
-export const ACT_CANNOT = 'Anything that takes something away, and any picture, still waits for a person on the site. An assistant can never make or remove administrators, or delete accounts.';
+/* What an assistant may do once an administrator has let it act as one, and what it never may. */
+const ACT_CAN = 'With it on, the assistant can add to pages and change them at once, read what waits for review and decide it, see everyone’s accounts with their email addresses, link or disable them, and send invitations to named people.';
+const ACT_CANNOT = 'Anything that takes something away, and any picture, still waits for a person on the site. An assistant can never make or remove administrators, or delete accounts.';
 
-/** The switch "May act as an administrator" of one connection. It can be used only while the account's own switch is on; its place is always there, so nothing moves when that one changes. */
+/** The switch "May act as an administrator" of one connection: drawn for an administrator only. */
 export function rightSwitch(id: string, name: string, on: boolean): string {
-  return '<label class="switch cx-right" for="' + esc(id) + '"><input type="checkbox" role="switch" id="' + esc(id) + '" data-admin-right' + (on ? ' checked' : '') + (st.user && st.user.assistantAdmin ? '' : ' disabled') + '><span>May act as an administrator<span class="sr">: ' + esc(name) + '</span></span></label>';
+  return '<label class="switch cx-right" for="' + esc(id) + '"><input type="checkbox" role="switch" id="' + esc(id) + '" data-admin-right' + (on ? ' checked' : '') + '><span>May act as an administrator<span class="sr">: ' + esc(name) + '</span></span></label>';
 }
-/** After the account's own switch has changed: the switches of the connections follow it. */
-export function rightsFollow(): void {
-  const on = !!(st.user && st.user.assistantAdmin);
-  document.querySelectorAll<HTMLInputElement>('[data-admin-right]').forEach((x) => { x.disabled = !on; });
-}
-/** Wires one such switch. Turning it on is asked twice, turning it off is not; `tell` says what came of it, in a line that is there already. */
+/** Wires one such switch. Turning it on is asked twice, turning it off is not; it is locked while it saves; `tell` says what came of it, in a line that is there already. */
 export function wireRight(box: HTMLInputElement, name: string, save: (on: boolean) => Promise<unknown>, tell: (said: string) => void): void {
   const put = (on: boolean): void => {
-    box.disabled = true; tell('');
-    save(on).then(() => { box.checked = on; tell(on ? 'Saved: it may act as an administrator.' : 'Saved: it cannot act as an administrator.'); },
-      (e: StoreError) => { box.checked = !on; tell('That was not saved: ' + (e.message || 'try again.')); }).then(() => { rightsFollow(); if (box.isConnected) box.focus({ preventScroll: true }); });
+    box.checked = on; box.disabled = true; tell('Saving…');
+    save(on).then(() => { tell('Saved: ' + name + (on ? ' may act as an administrator.' : ' cannot act as an administrator.')); },
+      (e: StoreError) => { box.checked = !on; tell('That was not saved: ' + (e.message || 'try again.')); }).then(() => { box.disabled = false; if (box.isConnected) box.focus({ preventScroll: true }); });
   };
   box.addEventListener('change', () => {
     if (!box.checked) { put(false); return; }
-    /* it shows as on only once it is */
+    /* it shows as on only once that is chosen */
     box.checked = false;
     u.ask({ title: 'Let ' + name + ' act as an administrator?', body: '<p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>You can turn it off at any time.</p>', ok: 'Turn it on', cancel: 'Leave it off' }).then((yes) => { if (yes) put(true); else box.focus({ preventScroll: true }); });
   });
 }
 
-/** The card's inner HTML, less the steps (drawn by `wireConnect`). `admin`: an administrator may allow more, further down (account.ts). */
+/** The card's inner HTML, less the steps (drawn by `wireConnect`). `admin`: an administrator, who may let an assistant do more, each by its own switch in the list. */
 export function connectHtml(admin: boolean): string {
   const now = chosen();
   return '<p>Let an AI assistant such as Claude or ChatGPT look things up in the family record for you.</p>' +
@@ -165,56 +160,49 @@ export function connectHtml(admin: boolean): string {
     '<div class="cx-can">' +
     '<div><h3 class="cx-h">What it can do</h3><ul><li>Search the family</li><li>Read profiles and their sources</li><li>Explain how two people are related</li><li>Send suggestions, which an administrator checks first</li></ul></div>' +
     '<div><h3 class="cx-h">What it cannot do</h3><ul><li>Change the record by itself' + (admin ? ', unless you allow it below' : '') + '</li><li>See anything you cannot see</li></ul></div></div>' +
-    '<section class="cx-conn" aria-labelledby="cx-conn-h"><h3 class="cx-h" id="cx-conn-h">Connected assistants</h3><div id="cx-conn-list"></div><p class="note" id="cx-conn-said" role="status"></p>' +
-    (admin ? '<p class="note">An assistant acts as an administrator only when its own switch here is on and “Let my assistants act as an administrator”, below, is on as well.</p>' : '') + '</section>';
+    '<section class="cx-conn" aria-labelledby="cx-conn-h"><h3 class="cx-h" id="cx-conn-h">Connected assistants</h3>' +
+    (admin ? '<div class="cx-act-say"><p>Each has a switch, <b>May act as an administrator</b>. It is off until you turn it on, for that assistant alone. ' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p></div>' : '') +
+    '<div id="cx-conn-list"></div><p class="note" id="cx-conn-said" role="status"></p></section>';
 }
 
-/* The assistants this account has connected, each with Disconnect (one more tap confirms it), from the API; the
-   server's own Connected apps page is the way there only if the list cannot be read. */
-function drawConnections(said?: string): void {
+/* The assistants this account has connected, each with its name, when it was last used, its switch (an
+   administrator's list only) and "Remove access" (asked once more), from the API; the server's own Connected apps page is the way there only if the list cannot be read. */
+function drawConnections(): void {
   const box = u.$('cx-conn-list'); if (!box) return;
   const tell = (s: string): void => { const t = u.$('cx-conn-said'); if (t) t.textContent = s; };
-  tell(said || '');
   u.whileLoading(box, 'Fetching your connected assistants…', store.connections(), { shape: 'rows', count: 1 }).then((list) => {
     if (!box.isConnected) return;
-    if (!list.length) { box.innerHTML = '<p class="note">No assistant is connected yet.</p>'; return; }
-    box.innerHTML = '<ul class="plain cx-conns">' + list.map((c, i) => {
-      const name = c.name || c.host || 'An assistant';
-      return '<li class="cx-conn-row" data-i="' + i + '"><span>Connected: <b>' + esc(name) + '</b>' + (c.host && c.name ? ' <span class="note">(' + esc(c.host) + ')</span>' : '') + ', since ' + esc(u.date(c.connectedAt)) + (c.lastUsedAt ? ' <span class="note">· last used ' + esc(u.date(c.lastUsedAt)) + '</span>' : '') + '</span>' +
-        '<span class="cx-conn-act"><button type="button" class="btn quiet small" data-cx-off="' + i + '">Disconnect<span class="sr"> ' + esc(name) + '</span></button>' +
-        '<span class="cx-conn-sure" hidden><button type="button" class="btn small danger" data-cx-yes="' + i + '">Disconnect ' + esc(name) + '</button><button type="button" class="btn quiet small" data-cx-no="' + i + '">Keep it</button></span></span>' +
-        (st.user && st.user.isAdmin ? rightSwitch('cx-right-' + i, name, c.admin === true) : '') + '</li>';
-    }).join('') + '</ul>';
+    const none = '<p class="note">No assistant is connected yet.</p>', admin = !!(st.user && st.user.isAdmin);
+    if (!list.length) { box.innerHTML = none; return; }
+    const called = list.map((c) => c.name || c.host || 'An assistant without a name');
+    box.innerHTML = '<ul class="plain cx-conns">' + list.map((c, i) =>
+      '<li class="cx-conn-row"><div class="cx-conn-who"><b>' + esc(called[i]) + '</b>' + (c.host && c.name ? ' <span class="note">(' + esc(c.host) + ')</span>' : '') +
+        '<span class="note cx-conn-when">' + (c.lastUsedAt ? 'Last used ' + esc(u.date(c.lastUsedAt)) : 'Not used yet') + ' · connected ' + esc(u.date(c.connectedAt)) + '</span></div>' +
+        (admin ? rightSwitch('cx-right-' + i, called[i], c.admin === true) : '') +
+        '<button type="button" class="btn quiet small" data-cx-off="' + i + '">Remove access<span class="sr"> of ' + esc(called[i]) + '</span></button></li>').join('') + '</ul>';
     list.forEach((c, i) => {
       const right = u.$('cx-right-' + i);
-      if (right instanceof HTMLInputElement) wireRight(right, c.name || c.host || 'This assistant', (on) => store.setConnectionAdmin(c.id, on), tell);
+      if (right instanceof HTMLInputElement) wireRight(right, called[i], (on) => store.setConnectionAdmin(c.id, on), tell);
     });
     box.querySelectorAll<HTMLButtonElement>('[data-cx-off]').forEach((b) => {
       b.addEventListener('click', () => {
-        const sure = b.nextElementSibling; if (!(sure instanceof HTMLElement)) return;
-        b.hidden = true; sure.hidden = false;
-        const yes = sure.querySelector<HTMLButtonElement>('[data-cx-yes]'); if (yes) yes.focus();
-      });
-    });
-    box.querySelectorAll<HTMLButtonElement>('[data-cx-no]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const sure = b.parentElement, off = sure && sure.previousElementSibling;
-        if (sure) sure.hidden = true;
-        if (off instanceof HTMLElement) { off.hidden = false; off.focus(); }
-      });
-    });
-    box.querySelectorAll<HTMLButtonElement>('[data-cx-yes]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const c = list[Number(b.dataset.cxYes)]; if (!c) return;
-        const name = c.name || c.host || 'The assistant';
-        u.busy(b, true, 'Disconnecting…');
-        store.deleteConnection(c.id).then(() => { drawConnections(name + ' is disconnected: it can no longer read the family record.'); },
-          (e: StoreError) => { u.busy(b, false); if (e.code === 'not_found') { drawConnections(name + ' was already disconnected.'); return; } tell('It could not be disconnected: ' + (e.message || 'try again.')); });
+        const i = Number(b.dataset.cxOff), c = list[i], name = called[i]; if (!c) return;
+        u.ask({ title: 'Remove the access of ' + name + '?', body: '<p>It can no longer read the family record for you, straight away. You can connect it again at any time.</p>', ok: 'Remove access', cancel: 'Keep it', danger: true }).then((yes) => {
+          if (!yes) return;
+          u.busy(b, true, 'Removing…');
+          const gone = (said: string): void => {
+            const row = b.closest('li'); if (row) row.remove();
+            if (!box.querySelector('li')) box.innerHTML = none;
+            tell(said);
+          };
+          store.deleteConnection(c.id).then(() => { gone(name + ' has no access any more.'); },
+            (e: StoreError) => { if (e.code === 'not_found') { gone(name + ' had no access any more already.'); return; } u.busy(b, false); tell('Its access could not be removed: ' + (e.message || 'try again.')); });
+        });
       });
     });
   }, () => {
     if (!box.isConnected) return;
-    box.innerHTML = '<p class="note">The list of connected assistants could not be read just now.</p><p><a class="btn quiet" href="/oauth/connections">See or disconnect your connected assistants</a></p>';
+    box.innerHTML = '<p class="note">The list of connected assistants could not be read just now.</p><p><a class="btn quiet" href="/oauth/connections">See your connected assistants, or remove their access</a></p>';
   });
 }
 

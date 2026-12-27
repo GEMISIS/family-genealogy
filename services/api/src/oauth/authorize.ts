@@ -367,8 +367,7 @@ export async function authorizeGet(req: HttpReq, deps: AppDeps): Promise<HttpRes
     userName: displayName(session.user),
     fields: [...fields(p), ['csrf', token]],
     formAction: PATHS.authorize,
-    // (`assistantAdmin`: an administrator now, with the account's own switch on)
-    offerAdmin: session.user.assistantAdmin,
+    offerAdmin: session.user.isAdmin,
   });
   // the remembered place has served its purpose
   res.cookies = [clearNextCookie(deps)];
@@ -427,7 +426,7 @@ export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRe
     ttl: now + CODE_TTL,
   };
   // only the tick gives it, and only to someone who was offered the tick
-  if (form.get('admin') === 'yes' && session.user.assistantAdmin) item.admin = true;
+  if (form.get('admin') === 'yes' && session.user.isAdmin) item.admin = true;
   if (checked.client.name) item.clientName = checked.client.name;
   if (checked.client.kind === 'metadata' && checked.client.host) item.clientHost = checked.client.host;
   await deps.kv.put(item);
@@ -453,7 +452,7 @@ export interface Connection {
   connectedAt: string;
   refreshedAt: string;
   lastUsedAt: string | null;
-  /** It was given the administrator right (which counts only while the account's own switch is on). */
+  /** It was given the administrator right (which counts only while the account is an administrator's). */
   admin: boolean;
 }
 
@@ -581,7 +580,7 @@ export async function connectionsGet(req: HttpReq, deps: AppDeps): Promise<HttpR
     detail: c.host ? `identified by ${c.host}` : 'registered itself with this site',
     refreshed: c.refreshedAt,
     lastUsed: c.lastUsedAt,
-    admin: c.admin && session.user.assistantAdmin,
+    admin: c.admin && session.user.isAdmin,
   }));
   const csrf = await newFormToken(deps, session.user.sub, CONNECTIONS_BINDING);
   const res = connectionsPage({ userName: displayName(session.user), csrf, connections, removed: req.query.removed === '1' });

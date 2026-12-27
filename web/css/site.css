@@ -2246,20 +2246,24 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .cx-can { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; }
 .cx-can ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
 .cx-conn { margin: 0; }
+.cx-act-say { display: grid; gap: 8px; margin: 8px 0 12px; }
+.cx-act-say p { margin: 0; font: 15px/1.5 var(--ui); }
 .cx-conns { margin: 6px 0 0; }
-.cx-conn-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 8px 0; border-top: 1px solid var(--rule, rgba(0,0,0,.12)); overflow-wrap: anywhere; }
+.cx-conn-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 14px; padding: 14px 0; border-top: 1px solid var(--rule, rgba(0,0,0,.12)); overflow-wrap: anywhere; }
+.cx-conn-row > * { grid-column: 1; justify-self: start; }
+.cx-conn-row > .btn { grid-column: 2; grid-row: 1 / span 2; }
+.cx-conn-row > .btn:nth-child(2) { grid-row: 1; }
+@media (max-width: 560px) { .cx-conn-row { grid-template-columns: minmax(0, 1fr); } .cx-conn-row > .btn, .cx-conn-row > .btn:nth-child(2) { grid-column: 1; grid-row: auto; } }
+.cx-conn-when { display: block; }
 .cx-conn-row:first-child { border-top: 0; }
 /* what was just done is said in a line whose place is kept: nothing below it moves */
 #cx-conn-said, #tok-said { min-height: 1.5em; }
-.cx-right { flex: 1 0 100%; }
 .acct .cx-right { font: 500 14px/1.45 var(--ui); align-items: center; }
 .cx-right:has(input:disabled) { cursor: default; color: var(--muted); }
 .acct .tok-right { display: grid; gap: 4px; }
 .acct .tok-right .hint { margin: 0; }
 .auth-card .switch + .note { display: grid; gap: 6px; margin: 0; }
 .auth-card .switch + .note p, .auth-card .switch + .note ul { margin: 0; }
-.cx-conn-act, .cx-conn-sure { display: inline-flex; flex-wrap: wrap; gap: 8px; }
-.cx-conn-sure[hidden] { display: none; }
 @media (max-width: 560px) { .cx-can { grid-template-columns: 1fr; } .cx-opt { flex: 1 1 auto; }   .cx-list > li { padding-left: 36px; } .cx-copy .copyrow input { flex-basis: 100%; font-size: 13px; padding: 10px 8px; } .cx-copy .copyrow .btn { flex: 1 1 100%; } }
 .acct #cx-to-tokens { justify-self: start; }
 
@@ -3728,9 +3732,6 @@ li.pe-anchor > .pe-abs.ple-dup { inset: -9px 8px auto auto; margin: 0; z-index: 
 .rv-queue .rv-qs { overflow-wrap: anywhere; }
 .rv-qsaid { margin: 0 0 14px; font: 15px/1.45 var(--ui); color: var(--muted); outline: none; }
 .rv-qsaid b { color: var(--oak); font-weight: 600; }
-.ac-act { display: grid; gap: 10px; margin: 0; padding-top: 18px; border-top: 1px solid var(--rule); }
-.ac-act-say { display: grid; gap: 8px; }
-.ac-act-say p { margin: 0; font: 15px/1.5 var(--ui); }
 @media (max-width: 700px) {
   .rv-body { gap: 22px; }
   .rv-p { padding: 10px 12px; }

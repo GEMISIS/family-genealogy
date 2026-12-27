@@ -183,10 +183,10 @@ with a new invite; let a connected assistant that has been idle for over an hour
 answers "Something went wrong", look for `"event":"error"` in the api function's log: `NotAuthorizedException` there
 means that Cognito refused the secret hash.
 
-**Assistants with administrator rights.** From the same deploy on, the rights are given to each assistant by itself.
-An administrator who had "Let my assistants act as an administrator" on switches on **May act as an administrator** once
-for each assistant that is to keep them, on the Account page under *AI assistant* (or beside a personal token, under
-*Advanced*). Until then they are ordinary assistants.
+**Assistants with administrator rights.** From the same deploy on, the rights are given to each assistant by itself,
+and by nothing else. An administrator switches on **May act as an administrator** once for each assistant that is to have
+them, on the Account page under *AI assistant* (or beside a personal token, under *Advanced*). Until then they are
+ordinary assistants. One that was given them already keeps them.
 
 Later deploys are the same command. Run step 5 again after any deploy that adds a migration. The
 site shell (`web/`) is uploaded by the stack and the CloudFront cache is invalidated on every deploy;

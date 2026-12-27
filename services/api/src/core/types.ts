@@ -515,10 +515,10 @@ export interface SessionUser {
   /** Always false for bearer-token callers: tokens never carry admin rights. */
   isAdmin: boolean;
   /**
-   * The account is an administrator's (at the identity provider) and its switch "my assistants may act with
-   * my administrator rights" is on. For a bearer caller, also that this very connection was given the right
-   * (core/tokens.ts `verifyBearer`); it is then the only sign of an administrator, and it grants nothing by
-   * itself: code that acts as the administrator for an assistant says so on each call (`asAdmin`).
+   * Of a bearer caller: the account is an administrator's now (at the identity provider) and this very
+   * connection was given the right to act as one (core/tokens.ts `verifyBearer`). It is then the only sign of an
+   * administrator, and it grants nothing by itself: code that acts as the administrator for an assistant says so
+   * on each call (`asAdmin`). Always false for a browser session.
    */
   assistantAdmin: boolean;
   /** "You may research my branch of the family". False until the person switches it on. */

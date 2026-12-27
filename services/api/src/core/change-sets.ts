@@ -295,7 +295,7 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
         return { id, outcome: kept ? 'applied' : 'declined' };
       });
       results.push(...left);
-      await profileEdits.tellSets(told, admin.sub);
+      await profileEdits.tellSets(told, admin.sub, { role: 'admin', via });
       deps.log?.('changes_decided', { via, applied: results.filter((r) => r.outcome === 'applied').length, declined: results.filter((r) => r.outcome === 'declined').length, others: results.filter((r) => r.outcome !== 'applied' && r.outcome !== 'declined').length, sets: touched.size });
       if (touched.size !== 1) return { results, set: null };
       const id = [...touched][0];

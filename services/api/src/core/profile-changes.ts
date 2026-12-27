@@ -33,7 +33,7 @@ import type { Db, Queryable, Row } from '../db/types';
 import type { DocStore } from '../db/documents';
 import type { BlobStore, Crop, ImageProcessor, KV } from '../ports';
 import { authorNameOf, typedName } from './author-name';
-import type { NoticeService, ProfileMessage } from './notices';
+import type { DecidedBy, NoticeService, ProfileMessage } from './notices';
 import { organizationsById } from './facts';
 import type { NameNow } from './name-fields';
 import { NAME_MAX, isBirthNameKey, isNameKey, nameChange, namePartsSummary, nameWith, readNameFields, readOldGiven } from './name-fields';
@@ -2161,7 +2161,7 @@ export interface ProfileEditService {
   /** The waiting changes this member is asked to answer, as rows (`approvals` describes them). */
   waitingFor(user: SessionUser): Promise<Row[]>;
   /** One message to the sender of each set some of whose changes were decided together. Never throws. */
-  tellSets(decided: readonly DecidedRow[], decider: string): Promise<void>;
+  tellSets(decided: readonly DecidedRow[], decider: string, by: DecidedBy): Promise<void>;
   /** Tells an account about a change (skipped for an account that is not active). Never throws. */
   tell(sub: string, message: ProfileMessage): Promise<void>;
   /** `GET /api/people/{id}/profile/history`: the page's decided changes, newest first, as far as the caller may see them. Null: no such person. */
@@ -2432,7 +2432,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
   /** The image function, for as long as this sending may wait for it. */
   const imagesFor = (how: Sending): ImageProcessor | undefined => (deps.images && how.until !== undefined ? inTime(deps.images, how.until) : deps.images);
   function acting(user: SessionUser, opts: SendOptions | undefined): SessionUser {
-    if (opts?.asAdmin && user.assistantAdmin !== true) return refuse(403, 'forbidden', 'Only an administrator who has allowed it on their account page may act as one through an assistant.');
+    if (opts?.asAdmin && user.assistantAdmin !== true) return refuse(403, 'forbidden', 'Only an assistant that an administrator has let act as one may do that.');
     const isAdmin = opts?.via === 'mcp' ? opts.asAdmin === true : user.isAdmin;
     return isAdmin === user.isAdmin ? user : { ...user, isAdmin };
   }
@@ -3091,7 +3091,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (body.decision === 'reject') {
       const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, me.role, note, agreed]);
       if (!done) return refuse(409, 'already_decided', 'That has already been answered.');
-      if (!quiet) await tell(String(row.author_id), { kind: 'declined', line, reason: note as string });
+      if (!quiet) await tell(String(row.author_id), { kind: 'declined', line, reason: note as string, by: { role: 'member', via: 'web' } });
     } else if (!allSettled(agreed, side0) || critical) {
       // this side agrees; the other side still has to (a family link), or an administrator decides as well (rule 1, rule 3)
       const done = await db.execute("UPDATE fh.suggestion SET approvals = $2, updated_at = $3, proposed = $4 WHERE id = $1 AND status = 'pending'", [id, agreed, at, critical ? { ...proposed, critical } : proposed]);
@@ -3771,15 +3771,15 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
   }
 
   /** One message to each sender for each set, whatever became of how many of its changes. */
-  async function tellSets(decided: readonly DecidedRow[], decider: string): Promise<void> {
+  async function tellSets(decided: readonly DecidedRow[], decider: string, by: DecidedBy): Promise<void> {
     const sets = new Map<string, DecidedRow[]>();
     for (const d of decided) if (d.authorId !== decider) sets.set(d.batchId, [...(sets.get(d.batchId) ?? []), d]);
     for (const [id, rows] of sets) {
       const set = (await db.query<{ summary: string }>('SELECT summary FROM fh.change_set WHERE id = $1', [id]))[0];
       // the same reason given for several is said once
-      const notes = new Map<string, string[]>();
-      for (const r of rows) if (r.note) notes.set(r.note, [...(notes.get(r.note) ?? []), r.summary]);
-      await tell(rows[0].authorId, { kind: 'set-decided', line: set?.summary ?? rows[0].summary, kept: rows.filter((r) => r.kept).length, declined: rows.filter((r) => !r.kept).length, notes: [...notes].map(([note, of]) => (of.length === 1 ? `${of[0]}: ${note}` : `${of.length} changes: ${note}`)) });
+      const notes = new Map<string, number>();
+      for (const r of rows) if (r.note) notes.set(r.note, (notes.get(r.note) ?? 0) + 1);
+      await tell(rows[0].authorId, { kind: 'set-decided', line: set?.summary ?? rows[0].summary, kept: rows.filter((r) => r.kept).length, declined: rows.filter((r) => !r.kept).length, notes: [...notes].map(([note, about]) => ({ note, about })), by });
     }
   }
 
@@ -3816,7 +3816,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         if (batchId !== null && item.state !== 'waiting') told.push({ batchId, authorId: String(row?.author_id), summary: item.summary, kept: item.state === 'applied', ...(item.note ? { note: item.note } : {}) });
         return { id, outcome: item.state === 'applied' ? 'applied' : item.state === 'declined' ? 'declined' : 'waiting' };
       });
-      await tellSets(told, user.sub);
+      await tellSets(told, user.sub, { role: 'member', via: 'web' });
       return results;
     },
 

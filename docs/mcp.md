@@ -281,20 +281,18 @@ section.
 
 ## For administrators
 
-An administrator's assistant is an ordinary relative's too, until the administrator switches on **Let my
-assistants act as an administrator** on their Account page. The switch is off by default, only an
-administrator has it, turning it on is written to the audit trail and emailed to them, and it goes off when
-they stop being an administrator. A connected app may keep its old list of tools for up to an hour;
+An administrator's assistant is an ordinary relative's too, until the administrator lets that one assistant act as an
+administrator. **Each assistant has a switch of its own**, off until you turn it on, in one of three places:
+**May act as an administrator** beside it in the list of connected assistants on the Account page (*AI assistant*);
+**Let this app act as an administrator** on the page that asks whether to allow it; or the same choice when a personal
+access token is made, or later beside the token (*Advanced*). Only an administrator sees these switches. You are emailed
+each time an assistant is given the rights, and the change log says which one, by its name.
+
+When somebody stops being an administrator, all their assistants lose the rights at once, and the choices are forgotten:
+should they become one again, every switch is off. A connected app may keep its old list of tools for up to an hour;
 reconnect it to see the new ones.
 
-The switch alone gives no assistant anything. **Each assistant is given the rights by itself**, in one of three ways:
-**May act as an administrator** beside it in the list of connected assistants on the Account page; **Let this app act
-as an administrator** on the page that asks whether to allow it; or the same choice when a personal access token is
-made, or later beside the token. All are off until you choose. An assistant connected before this choice existed is an
-ordinary one until you switch it on in the list. Turning the main switch off takes the rights from all of them at once;
-turning it on again gives them back to those you had chosen. You are emailed each time an assistant is given the rights.
-
-With the main switch on, for an assistant that was given the rights:
+For an assistant that was given the rights:
 
 - **Additions and changes sent with `update_person` and `add_person` apply at once**, in the
   administrator's name, and are in the change log, where they can be undone. Sources are still required,

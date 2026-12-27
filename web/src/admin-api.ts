@@ -338,6 +338,8 @@ export interface Change {
   canUndo: boolean;
   /** Of a file fetched from the web for a member (`rowId` is the host): 'fetched', or why it gave nothing. */
   fetch?: { outcome: string; via: string };
+  /** Of `assistant-admin-changed`: an assistant (by its name, where that was kept) may now act as an administrator, or no longer. `one` false: an entry from when the choice was one for the whole account. */
+  right?: { on: boolean; one: boolean; name: string | null };
 }
 
 export interface ChangeQuery {
