@@ -17,14 +17,17 @@
  * max-age`); failures are never cached.
  */
 import { lookup as dnsLookup } from 'node:dns';
-import type { LookupAddress } from 'node:dns';
 import { request } from 'node:https';
-import { BlockList, isIP } from 'node:net';
+import { isIP } from 'node:net';
+import type { Resolver } from '../core/public-address';
+import { ADDRESS_NOT_PUBLIC, PRIVATE_HOST_SUFFIXES, isPublicAddress, publicLookup } from '../core/public-address';
 import { asText } from '../core/validate';
 import type { AppDeps } from '../deps';
 import type { KVItem } from '../ports';
 import { MAX_CLIENT_ID_CHARS, MAX_REDIRECT_URIS, nowSeconds, sha256Hex } from './common';
 import { isValidRedirectUri } from './redirects';
+
+export { isPublicAddress };
 
 export const CIMD_MAX_BYTES = 10 * 1024;
 export const CIMD_TIMEOUT_MS = 4000;
@@ -58,8 +61,6 @@ export interface MetadataClient {
 // the client_id URL
 // ---------------------------------------------------------------------------------------------
 
-const BAD_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home', '.corp', '.invalid', '.test', '.example', '.onion'];
-
 /**
  * A client_id that is a client metadata document URL, or null. The string must already be in
  * normal form (what `new URL(x).href` gives), so the comparison with the document's `client_id`
@@ -79,7 +80,7 @@ export function parseMetadataClientId(clientId: unknown): URL | null {
   if (u.pathname === '' || u.pathname === '/') return null;
   const host = u.hostname;
   if (!host || isIP(host) !== 0 || host.startsWith('[') || !host.includes('.') || host.endsWith('.')) return null;
-  if (host === 'localhost' || BAD_HOST_SUFFIXES.some((s) => host.endsWith(s))) return null;
+  if (host === 'localhost' || PRIVATE_HOST_SUFFIXES.some((s) => host.endsWith(s))) return null;
   return u;
 }
 
@@ -229,69 +230,8 @@ export async function resolveMetadataClient(deps: AppDeps, clientId: string): Pr
 // the default fetcher
 // ---------------------------------------------------------------------------------------------
 
-const blocked = new BlockList();
-for (const [net, prefix] of [
-  ['0.0.0.0', 8],
-  ['10.0.0.0', 8],
-  ['100.64.0.0', 10],
-  ['127.0.0.0', 8],
-  ['169.254.0.0', 16],
-  ['172.16.0.0', 12],
-  ['192.0.0.0', 24],
-  ['192.0.2.0', 24],
-  ['192.88.99.0', 24],
-  ['192.168.0.0', 16],
-  ['198.18.0.0', 15],
-  ['198.51.100.0', 24],
-  ['203.0.113.0', 24],
-  ['224.0.0.0', 4],
-  ['240.0.0.0', 4],
-] as const) {
-  blocked.addSubnet(net, prefix, 'ipv4');
-}
-for (const [net, prefix] of [
-  ['::', 128],
-  ['::1', 128],
-  ['64:ff9b::', 96],
-  ['64:ff9b:1::', 48],
-  ['100::', 64],
-  ['2001::', 23],
-  ['2001:db8::', 32],
-  ['2002::', 16],
-  ['fc00::', 7],
-  ['fe80::', 10],
-  ['ff00::', 8],
-] as const) {
-  blocked.addSubnet(net, prefix, 'ipv6');
-}
-
-/** True for an address on the public internet. IPv4-mapped IPv6 is judged by the IPv4 address inside. */
-export function isPublicAddress(address: string): boolean {
-  const kind = isIP(address);
-  if (kind === 4) return !blocked.check(address, 'ipv4');
-  if (kind !== 6) return false;
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(address);
-  if (mapped) return !blocked.check(mapped[1], 'ipv4');
-  if (/^::ffff:/i.test(address)) return false;
-  return !blocked.check(address, 'ipv6');
-}
-
-type LookupCallback = (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void;
-
 /** `dns.lookup` that refuses a name unless every address it resolves to is public. */
-function guardedLookup(hostname: string, options: unknown, callback: LookupCallback): void {
-  const opts = typeof options === 'object' && options !== null ? (options as { all?: boolean; family?: number }) : {};
-  dnsLookup(hostname, { all: true, family: opts.family ?? 0 }, (err, addresses) => {
-    if (err) return callback(err, '', 0);
-    if (!addresses.length || !addresses.every((a) => isPublicAddress(a.address))) {
-      const refused: NodeJS.ErrnoException = new Error('address_not_public');
-      refused.code = 'ENOTFOUND';
-      return callback(refused, '', 0);
-    }
-    if (opts.all) return callback(null, addresses);
-    return callback(null, addresses[0].address, addresses[0].family);
-  });
-}
+const guardedLookup = publicLookup(dnsLookup as Resolver, isPublicAddress);
 
 /** The real fetcher: one GET, no redirects, no cookies or credentials, bounded in size and time. */
 export const fetchClientMetadata: ClientMetadataFetcher = (clientId) =>
@@ -349,6 +289,6 @@ export const fetchClientMetadata: ClientMetadataFetcher = (clientId) =>
       req.destroy();
       finish(new Error('timeout'));
     }, CIMD_TIMEOUT_MS);
-    req.on('error', (e: NodeJS.ErrnoException) => finish(new Error(e.message === 'address_not_public' ? 'address_not_public' : 'connect_failed')));
+    req.on('error', (e: NodeJS.ErrnoException) => finish(new Error(e.message === ADDRESS_NOT_PUBLIC ? ADDRESS_NOT_PUBLIC : 'connect_failed')));
     req.end();
   });

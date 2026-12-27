@@ -13,6 +13,9 @@
  *  - attachments are "uploaded" to a folder under the system temp directory: the presigned PUT of
  *    production becomes `PUT /local-upload/uploads/quarantine/<id>.<ext>`, which checks the type and
  *    the exact size the way the signed S3 link does, and downloads come back as attachments;
+ *  - a picture or a scan an assistant names by its web address is not fetched: `https://files.example.org/<file>`
+ *    answers with that file of the workspace's pictures, any other address with "not found". FH_DEV_WEB=1
+ *    fetches from the real internet, as in production (aws/web-fetch.ts, which needs nothing of AWS);
  *  - everything else is served from `web/` if it exists, otherwise a one-line placeholder. As the CloudFront
  *    function does, a path with no file extension outside the reserved folders (the app's clean addresses,
  *    /people/abel-rowan-1915) gets the app shell, with its own files by absolute address as the deployment
@@ -49,6 +52,8 @@ import { MemoryAuthProvider } from './memory/auth';
 import { FileArchiveStore, FileBlobStore } from './memory/blobs';
 import { MemoryKV } from './memory/kv';
 import { ConsoleMailer } from './memory/mail';
+import { MemoryWebFetcher } from './memory/web';
+import { createWebFetcher } from './aws/web-fetch';
 import { createApp } from './router';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -324,6 +329,10 @@ async function main(): Promise<void> {
     archive: new FileArchiveStore(LOCAL_ARCHIVE, scanDir),
     // security notices: one line each in this terminal, never sent
     mailer: new ConsoleMailer(),
+    web: process.env.FH_DEV_WEB === '1' ? createWebFetcher() : new MemoryWebFetcher(async (address) => {
+      const name = /^https:\/\/files\.example\.org\/([A-Za-z0-9_-]+\.[a-z]{3,4})$/.exec(address)?.[1];
+      return name && (await isFile(join(mediaDir, name))) ? readFile(join(mediaDir, name)) : undefined;
+    }),
     log: (event, fields) => {
       if (event === 'request' && !verbose) return;
       console.log(`[api] ${event}${fields ? ' ' + JSON.stringify(fields) : ''}`);
