@@ -7,8 +7,9 @@
 
    - Search: the people already in the tree, by name (`personPicker`, the app's picker with the parents' names
      on each line, so two people of the same name can be told apart).
-   - "They are not in the tree yet" opens, in the same place, a short form and nothing else: their first and
-     middle names and last name (one of them at least), sex (not recorded unless said), born and died with the shared date control and its "How sure"
+   - "They are not in the tree yet" opens, in the same place, a short form and nothing else: their first name,
+     middle names and last name (first or last at least), behind "Name at birth, if it changed" the middle names
+     and last name then, sex (not recorded unless said), born and died with the shared date control and its "How sure"
      (datefield.ts), "Still living" (which hides Died), and, optionally, how they are related to someone in the
      tree and how the person knows. While the name is typed, entries of the people index with the same first
      name and surname are offered ("Already in the tree? … Use this person"): choosing one is choosing them.
@@ -29,6 +30,7 @@ import { hold } from './hold.ts';
 import { store } from './store.ts';
 import { dateControl, dateField, dateWire } from './datefield.ts';
 import { RELATION_WORDS, childOf, proposalProblem, proposedYears, relationWords, sameName } from './person-match.ts';
+import { splitGiven } from '../../services/api/src/core/name-parts.ts';
 import type { NewPersonProposal, NewPersonRelation } from './person-match.ts';
 import type { FormError, Picker, PickerOptions } from './ui.ts';
 import type { LightPerson, PersonLine, StoreError } from './types.ts';
@@ -262,12 +264,15 @@ export function personDialog(o: PersonDialogOptions): Promise<PersonChoice | nul
   });
 }
 
-/* the two boxes of the name as one name */
-function typedName(): string { return ['pd-given', 'pd-surname'].map((id) => (u.$(id, HTMLInputElement) || { value: '' }).value.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' '); }
-/* one string of a name in two: the last word is the last name ("Ann Mary Lee" → "Ann Mary", "Lee") */
-function nameSplit(name: string): { given: string; surname: string } {
+/* the boxes of the name as one name */
+function typedName(): string { return ['pd-given', 'pd-middle', 'pd-surname'].map((id) => (u.$(id, HTMLInputElement) || { value: '' }).value.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' '); }
+/* one string of a name in parts: the last word is the last name, the words before it the first name and the middle
+   names as the server tells them apart ("Ann Mary Lee" → "Ann", "Mary", "Lee") */
+function nameSplit(name: string): { given: string; middle: string; surname: string } {
   const w = name.trim().split(/\s+/);
-  return w.length < 2 ? { given: w[0] || '', surname: '' } : { given: w.slice(0, -1).join(' '), surname: w[w.length - 1] };
+  if (w.length < 2) return { given: w[0] || '', middle: '', surname: '' };
+  const said = splitGiven(w.slice(0, -1).join(' '));
+  return { given: said.given || '', middle: said.middle || '', surname: w[w.length - 1] };
 }
 function label(f: string | ((n: string) => string) | undefined, name: string, fallback: string | ((n: string) => string)): string {
   const g = f || fallback;
@@ -310,8 +315,12 @@ function draw(): void {
     const r = o.relative, fixed = r && r.fixed && st.P[r.relativeId];
     body.innerHTML = top + '<div class="pd-form" id="pd-form">' +
       (o.newOnly ? '' : '<p class="pd-back"><button type="button" class="linkish" data-pd="find">‹ Search the tree instead</button></p>') +
-      u.field({ id: 'pd-given', label: 'First and middle names', autocomplete: 'off', attrs: ' maxlength="80" autocapitalize="words" spellcheck="false"' }) +
+      u.field({ id: 'pd-given', label: 'First name', autocomplete: 'off', attrs: ' maxlength="80" autocapitalize="words" spellcheck="false"' }) +
+      u.field({ id: 'pd-middle', label: 'Middle name or names', optional: true, autocomplete: 'off', attrs: ' maxlength="120" autocapitalize="words" spellcheck="false"' }) +
       u.field({ id: 'pd-surname', label: 'Last name', hint: 'As the family knew them; a woman’s maiden name if you know it.', autocomplete: 'off', attrs: ' maxlength="60" autocapitalize="words" spellcheck="false"' }) +
+      '<details class="pd-birth" id="pd-birth"><summary>Name at birth, if it changed</summary><div class="pd-birth-in">' +
+      u.field({ id: 'pd-bm', label: 'Middle name or names at birth', optional: true, autocomplete: 'off', attrs: ' maxlength="120" autocapitalize="words" spellcheck="false"' }) +
+      u.field({ id: 'pd-bs', label: 'Last name at birth', optional: true, autocomplete: 'off', attrs: ' maxlength="100" autocapitalize="words" spellcheck="false"' }) + '</div></details>' +
       '<div class="pd-same" id="pd-same" aria-live="polite"></div>' +
       u.field({ id: 'pd-sex', label: 'Sex', options: SEX, value: '' }) +
       dateField('pd-born', 'Born', false, '', { sure: true, hint: 'The year is enough; “About” is fine.' }) +
@@ -328,7 +337,7 @@ function draw(): void {
       W.rel = personPicker(u.el('pd-relp-box'), { id: 'pd-relp', label: 'Someone in the tree', placeholder: 'Type a name', value: r && st.P[r.relativeId] ? st.P[r.relativeId] : null, onChange: () => { clearErr(); } });
     }
     const given = u.el('pd-given', HTMLInputElement), surname = u.el('pd-surname', HTMLInputElement);
-    if (W.typed && !given.value && !surname.value) { const x = nameSplit(W.typed); given.value = x.given; surname.value = x.surname; }
+    if (W.typed && !given.value && !surname.value) { const x = nameSplit(W.typed); given.value = x.given; u.el('pd-middle', HTMLInputElement).value = x.middle; surname.value = x.surname; }
     namesakes();
     if (o.wire) o.wire();
   }
@@ -350,8 +359,9 @@ function namesakes(): void {
 const namesakesSoon = u.debounce(namesakes, 150);
 function fillForm(p: NewPersonProposal): void {
   const set = (id: string, v: string): void => { const e = u.$(id); if (e && 'value' in e) (e as HTMLInputElement).value = v; };
-  const x = p.given || p.surname ? { given: p.given || '', surname: p.surname || '' } : nameSplit(p.name || '');
-  set('pd-given', x.given); set('pd-surname', x.surname); set('pd-sex', p.sex && p.sex !== 'U' ? p.sex : ''); set('pd-note', p.note || '');
+  const x = p.given || p.surname ? { given: p.given || '', middle: p.middle || '', surname: p.surname || '' } : nameSplit(p.name || '');
+  set('pd-given', x.given); set('pd-middle', x.middle); set('pd-surname', x.surname); set('pd-bm', p.birthMiddle || ''); set('pd-bs', p.birthSurname || '');
+  const birth = u.$('pd-birth', HTMLDetailsElement); if (birth) birth.open = !!(p.birthMiddle || p.birthSurname); set('pd-sex', p.sex && p.sex !== 'U' ? p.sex : ''); set('pd-note', p.note || '');
   if (p.born) dateControl('pd-born').set(p.born);
   if (p.died) dateControl('pd-died').set(p.died);
   const living = u.$('pd-living', HTMLInputElement); if (living) living.checked = !!p.living;
@@ -381,10 +391,10 @@ function focusFirst(): void {
 /* the proposal the form says, with what is wrong with it */
 function readForm(): { p: NewPersonProposal | null; errs: FormError[] } {
   const errs: FormError[] = [], o = W ? W.o : null;
-  const given = u.val('pd-given').replace(/\s+/g, ' '), surname = u.val('pd-surname').replace(/\s+/g, ' '), name = typedName(), sex = u.val('pd-sex'), living = !!(u.$('pd-living', HTMLInputElement) || { checked: false }).checked, note = u.val('pd-note');
+  const given = u.val('pd-given').replace(/\s+/g, ' '), middle = u.val('pd-middle').replace(/\s+/g, ' '), surname = u.val('pd-surname').replace(/\s+/g, ' '), name = typedName(), birthMiddle = u.val('pd-bm').replace(/\s+/g, ' '), birthSurname = u.val('pd-bs').replace(/\s+/g, ' '), sex = u.val('pd-sex'), living = !!(u.$('pd-living', HTMLInputElement) || { checked: false }).checked, note = u.val('pd-note');
   const born = dateControl('pd-born').check(errs, { what: 'the date of birth', maxLen: 120 });
   const died = living ? '' : dateControl('pd-died').check(errs, { what: 'the date of death', maxLen: 120 });
-  const p: NewPersonProposal = { name, ...(given ? { given } : {}), ...(surname ? { surname } : {}) };
+  const p: NewPersonProposal = { name, ...(given ? { given } : {}), ...(middle ? { middle } : {}), ...(surname ? { surname } : {}), ...(birthMiddle ? { birthMiddle } : {}), ...(birthSurname ? { birthSurname } : {}) };
   if (sex === 'M' || sex === 'F') p.sex = sex;
   if (born) p.born = born;
   if (died) p.died = died;
@@ -399,7 +409,9 @@ function readForm(): { p: NewPersonProposal | null; errs: FormError[] } {
     else if (!rel && who) errs.push({ id: 'pd-rel', msg: 'Say how they are related to ' + who.name + '.' });
   }
   const bad = proposalProblem(p);
-  if (bad) errs.unshift({ id: bad.field === 'died' ? 'pd-died' : bad.field === 'relative' ? 'pd-rel' : bad.field === 'name' ? 'pd-given' : 'pd-' + bad.field, msg: bad.msg });
+  if (bad) errs.unshift({ id: bad.field === 'died' ? 'pd-died' : bad.field === 'relative' ? 'pd-rel' : bad.field === 'name' ? 'pd-given' : bad.field === 'birthMiddle' ? 'pd-bm' : bad.field === 'birthSurname' ? 'pd-bs' : 'pd-' + bad.field, msg: bad.msg });
+  /* what is wrong is shown where it can be seen */
+  const hidden = u.$('pd-birth', HTMLDetailsElement); if (hidden && errs.some((x) => x.id === 'pd-bm' || x.id === 'pd-bs')) hidden.open = true;
   return { p: errs.length ? null : p, errs };
 }
 
@@ -464,7 +476,7 @@ function onClick(e: MouseEvent): void {
 function onInput(e: Event): void {
   if (!W) return;
   const id = e.target instanceof HTMLElement ? e.target.id : '';
-  if (id === 'pd-given' || id === 'pd-surname') { namesakesSoon(); state(); }
+  if (id === 'pd-given' || id === 'pd-middle' || id === 'pd-surname') { namesakesSoon(); state(); }
   else if (id === 'pd-living') state();
 }
 

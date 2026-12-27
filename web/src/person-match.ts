@@ -15,10 +15,12 @@ export interface NewPersonProposal {
   name: string;
   /* the name in parts, as the short form collects it ("Names in parts") */
   given?: string;
+  middle?: string;
   surname?: string;
   suffix?: string;
   nickname?: string;
   birthSurname?: string;
+  birthMiddle?: string;
   /** date text as the forms write it: "about 1920", "1924", "14 March 1924" */
   born?: string;
   died?: string;
@@ -107,11 +109,13 @@ export function proposedYears(p: Pick<NewPersonProposal, 'born' | 'died' | 'livi
 export function proposedBirthYear(p: Pick<NewPersonProposal, 'born'>): string { return yearIn(p.born); }
 
 /** Why a proposal cannot be sent as it stands ('' when it can): the API's own bounds, said in plain words. */
-export function proposalProblem(p: NewPersonProposal): { field: 'name' | 'note' | 'died' | 'relative'; msg: string } | null {
+export function proposalProblem(p: NewPersonProposal): { field: 'name' | 'note' | 'died' | 'relative' | 'birthMiddle' | 'birthSurname'; msg: string } | null {
   const name = String(p.name || '').trim();
   if (name.length < 2) return { field: 'name', msg: 'Write their name: at least two letters.' };
   if (name.length > 120) return { field: 'name', msg: 'The name can be at most 120 characters.' };
   if (/[<>]/.test(name)) return { field: 'name', msg: 'The name cannot contain < or >.' };
+  const atBirth = (['birthMiddle', 'birthSurname'] as const).find((k) => /[<>]/.test(p[k] || ''));
+  if (atBirth) return { field: atBirth, msg: 'The name at birth cannot contain < or >.' };
   if (p.living && p.died) return { field: 'died', msg: 'Someone still living has no date of death.' };
   if (p.note && p.note.length > 300) return { field: 'note', msg: 'Say how you know in at most 300 characters (it has ' + p.note.length + ').' };
   if (p.note && /[<>]/.test(p.note)) return { field: 'note', msg: 'The note cannot contain < or >.' };

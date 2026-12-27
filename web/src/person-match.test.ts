@@ -63,6 +63,9 @@ test('a proposal is checked against the API’s bounds', () => {
   assert.equal(proposalProblem({ name: 'Ada <b>' })?.field, 'name');
   assert.equal(proposalProblem({ name: 'Ada Rowan', living: true, died: '1990' })?.field, 'died');
   assert.equal(proposalProblem({ name: 'Ada Rowan', note: 'x'.repeat(301) })?.field, 'note');
+  assert.equal(proposalProblem({ name: 'Ada Rowan', birthMiddle: 'May', birthSurname: 'Voss' }), null);
+  assert.equal(proposalProblem({ name: 'Ada Rowan', birthMiddle: '<May>' })?.field, 'birthMiddle');
+  assert.equal(proposalProblem({ name: 'Ada Rowan', birthSurname: 'V<' })?.field, 'birthSurname');
 });
 
 test('the server\'s candidates become ids; none means the caller guesses', () => {
