@@ -36,6 +36,7 @@ import type { Candidate, DeclinedTag, NewPersonProposal, PendingTag, PhotoTag, P
 import { parentsLine, personDialog, personDialogOpen, proposedYears, relationWords } from './personfield.ts';
 import type { PersonChoice, SendResult } from './personfield.ts';
 import { candidateIds, proposalProblem, sameName } from './person-match.ts';
+import { isPaper, profileOrder, shownPictures } from './photo-kinds.ts';
 import { placeCard, placeTabs, readingRows, toPicture, toScreen, whereWords } from './photo-geometry.ts';
 import type { TabPlace } from './photo-geometry.ts';
 import type { Media, PersonLine, StoreError } from './types.ts';
@@ -57,21 +58,11 @@ declare module './core.ts' {
 const esc = u.esc;
 function known<T>(x: T | null | undefined): x is T { return x != null; }
 function clamp(x: number, lo: number, hi: number): number { return Math.max(lo, Math.min(hi, x)); }
-function yearNum(m: Media): number { const y = /\b(1[0-9]\d\d|20\d\d)\b/.exec(String(m.year == null ? '' : m.year)); return y ? +y[1] : 0; }
 function namesOf(m: Media): string[] { return (m.people || []).map((id) => st.P[id]).filter(known).map((p) => p.name); }
 function listed(names: string[]): string { return names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]; }
 /* the words that stand for a picture where it cannot be seen: its caption, else who is in it */
 function altOf(m: Media): string { const n = namesOf(m); return m.caption || (n.length ? 'A picture of ' + listed(n) : 'A picture without a caption'); }
 function ratio(m: Media): number { return m.w && m.h ? m.w / m.h : 1; }
-/* headstones, documents, newspaper pages, objects: what is marked on them is a name, not a face */
-function isPaper(m: Media): boolean { const k = m.kind || ''; return k === 'headstone' || k === 'document' || k === 'newspaper' || k === 'object'; }
-type Bucket = 'portrait' | 'group' | 'paper' | 'other';
-function bucket(m: Media): Bucket {
-  if (isPaper(m)) return 'paper';
-  if (m.kind === 'group' || (m.kind === 'portrait' && (m.people || []).length > 1)) return 'group';
-  return m.kind === 'portrait' ? 'portrait' : 'other';
-}
-
 /* ================= the grid ================= */
 /* Justified rows without measuring: a tile grows and is sized in proportion to its picture's shape, so
    every tile of a row comes out the same height. Very wide and very tall pictures are cropped to a
@@ -110,12 +101,7 @@ function photosPage(of?: string | null): void {
   const grid = u.el('ph-grid'), note = u.el('ph-n');
   function draw(): void {
     const anc = F.anc && !who ? new Set(A.ancestors().map((a) => a.id)) : null;
-    const list = st.media.filter((m) => {
-      if (who) return (m.people || []).indexOf(who.id) >= 0 || m.avatarFor === who.id;
-      if (m.hidden) return false;
-      if (anc && !(m.people || []).some((id) => anc.has(id))) return false;
-      return true;
-    }).filter((m) => !F.kind || bucket(m) === F.kind);
+    const list = shownPictures(st.media, { who: who && who.id, anc, kind: F.kind });
     shownList = list;
     const part = list.slice(0, F.shown), n = list.length;
     const what = (n === 1 ? '1 picture' : n + ' pictures') + (who ? ' of ' + who.name : anc ? ' of ' + (A.startIsMe() ? 'your ancestors' : A.firstName(start || {}) + '’s ancestors') : F.kind ? '' : ' in the whole record');
@@ -146,12 +132,7 @@ v.photos = photosPage;
 
 /* ================= a person's pictures, on their profile ================= */
 const PROFILE_MAX = 12;
-/* their profile picture first, then by year (undated ones last, in the record's order) */
-function picturesOf(personId: string): Media[] {
-  const list = st.media.filter((m) => (m.people || []).indexOf(personId) >= 0 || m.avatarFor === personId);
-  const at = new Map(list.map((m, i) => [m.id, i]));
-  return list.sort((a, b) => Number(b.avatarFor === personId) - Number(a.avatarFor === personId) || (yearNum(a) || 9999) - (yearNum(b) || 9999) || (at.get(a.id) || 0) - (at.get(b.id) || 0));
-}
+function picturesOf(personId: string): Media[] { return profileOrder(shownPictures(st.media, { who: personId }), personId); }
 v.personPictures = (personId, box) => {
   const list = picturesOf(personId), who = st.P[personId];
   if (!list.length) { box.innerHTML = ''; return; }
@@ -1379,7 +1360,7 @@ addRoute({
     const id = hit ? decodeURIComponent(hit[1]) : '', m = st.M[id];
     photosPage();
     if (!m) { u.el('ph-n').textContent = 'That picture is not in the record. It may have been removed.'; nav.set('photos', { state: null }); return; }
-    const all = st.media.filter((x) => !x.hidden || x.id === id);
+    const all = shownPictures(st.media, { keep: id });
     openViewer(all, all.indexOf(m), true);
   },
 });

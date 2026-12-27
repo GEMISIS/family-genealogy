@@ -416,7 +416,46 @@ Tree
   In JSON responses every media record carries `url` = `/api/media/file/<basename>` and people
   carry `photo` rewritten the same way. `GET /api/media/{id}` and the tag routes are under
   "Picture tags by selection" in "The member pages".
-- `GET /api/stories` → list without `body`; `GET /api/stories/{slug}` → full story
+- **Pictures, namesakes and places** (`src/core/pictures.ts`, `src/core/lookup.ts`): what a page asks of the whole
+  record a little at a time. `as`, `rev` and `PersonView` are as under "People a few at a time", and so is the `ETag`
+  with its `304`. Nothing hidden or removed is in any of them, to anyone.
+  - `GET /api/pictures?person=&line=ancestors&leads=&kind=&q=&first=&all=&ids=&order=profile&around=&offset=&limit=`
+    → `{rev, as, total, offset, inRecord, pictures: [Media & {tags: [{personId, region, label, order}]}], cast:
+    [PersonView]}`. The pictures of `GET /api/media` (approved ones only: one that waits is in neither, for anyone),
+    chosen and ordered by the pages' own code (`web/src/photo-kinds.ts`), in the record's order unless said.
+    `tags` are those of `/api/media/tags`; `cast` is everyone named in the pictures sent. `total` counts the whole
+    list asked for, `inRecord` every picture there is.
+    - Which list: with no `person` the gallery, which leaves out the pictures marked `hidden`; with `person` (id or
+      address) those they are in or whose portrait was cut from them, the `hidden` ones too.
+    - `line=ancestors`: of the gallery, those naming a direct ancestor of `as` (`leads=1`: possible parents counted);
+      ignored with `person`. `kind=portrait|group|paper|other`: the page's kinds.
+    - `order=profile` (with `person`): their profile picture first, then by year, undated ones last.
+    - `q`: every word must be in the caption, the names of the people, the place or the year, accents aside (the
+      story editor's picture search). `first=<person ids>`: pictures naming more of them come first.
+    - `all=1`: the `hidden` ones are listed too, and `q` reads the id, the caption and the names (the admin pages'
+      search).
+    - `ids=`: these pictures only, in the order asked, `hidden` ones too; an id the list does not have is left out.
+      At most 200.
+    - `around=<picture id>`: with no `offset`, the page that holds it (pages of `limit` from the start; a page cut
+      short by its size starts at the picture instead). The picture is listed even when it is `hidden`, so send
+      `around` again with each further `offset`. `404 not_found` when the list does not have it.
+    - `limit` is 60 unless said, at most 200. A page may be shorter: pictures and their people stop at about
+      850 kB. The next page starts at `offset + pictures.length`.
+    - `400 bad_request` for a value that cannot be read; `404 not_found` for an unknown `person`.
+  - `GET /api/namesakes?name=&limit=&exclude=<ids>` → `{rev, as, people: [PersonView], whole: [id], cast:
+    [PersonView]}`: who is already in the record by that name, exactly as the pages' check finds them
+    (`web/src/person-match.ts`, `sameName`: the same first word and last word of the name; case, accents, titles
+    and nicknames aside). Whole names first, then in the index's order. `whole` are those whose whole name is the
+    one typed; `cast` the parents of those listed. `limit` is 5 unless said, at most 20; `exclude` at most 100 ids,
+    left out before the limit. A name of one word matches nobody.
+  - `GET /api/places/known?q=&cc=&rg=&limit=` → `{rev, countries: [[cc, n]], places: [{name, cc, rg}]}`: the places
+    the record uses (birthplaces, dated homes, the ends and stops of journeys), as the place field reads them
+    (`web/src/place-known.ts`). `countries` is every country of them, the most used first, whatever is asked.
+    `places` are those whose town holds `q` (accents aside), in the country `cc` and region `rg` when given: the
+    town typed first, then by town. `limit` is 20 unless said, at most 300.
+- `GET /api/stories` → list without `body`, each with `heroMedia` (the cover picture's media record, when it has
+  one); `GET /api/stories/{slug}` → full story, with `rev`, `as` and `cast: [PersonView]` (the people it lists and
+  its text links)
   (the text is one markdown document, `markdown`, with `format: 3`, `version` and `refs`; see "Chapters as one markdown document" under "The member pages")
 - `POST /api/stories`, `PUT /api/stories/{slug}` (the site's editor; same section)
 - `(admin) GET /api/admin/suggestions/{id}/story-diff` → what publishing a chapter draft would change (same section)
@@ -2260,7 +2299,8 @@ words a minute, at least 1) and `places` (at most 12: the places of its place ca
   format: 3, markdown, version, mentioned: [ids],
   refs: { people: {"<id>": PersonBrief}, media: {"<id>": Media}, visits: {"<id>": VisitEntry},
           journeys: {"<id>": JourneyBrief}, sources: {"<n>": Source} },
-  sources: [Source], generalSources: [n], minutes }
+  sources: [Source], generalSources: [n], minutes,
+  rev, as, cast: [PersonView] }
 ```
 
 `people` is the chapter's own list; `mentioned` are people a card or a link in the text names who are
@@ -2604,6 +2644,18 @@ grade, people: [person ids], event}`.
   `{total, journeys: [JourneyBrief]}`, dated ones in order of time (a journey is placed at the year it
   left, else the year it arrived), then the undated. A range of years takes every journey under way in
   it and none without a year. `400 bad_request` for a bad filter, `404 not_found` for an unknown person.
+  - **A page at a time.** With any of `family=1`, `q`, `limit`, `offset`, `leads` or `as` (without them the answer
+    is as above) → `{rev, as, total, offset, all, inFamily, everyone, decades: [[decade|null, count]], journeys:
+    [JourneyBrief], cast: [PersonView]}`, in the same order and with its `ETag`.
+    - `family=1`: those with a traveller in the family of `as`: that person, their direct ancestors through proven
+      links, everyone descended from any of those, and the husbands and wives of them all. When none is theirs,
+      everyone's are listed, as the page does, and `everyone` is `true` (as it is without `family`). `leads=1` says
+      the reader has possible parents switched on.
+    - `q`: the words, together, must be in the title, the ship, a place or a traveller's name, accents aside.
+    - `all` counts the journeys the other filters leave, `inFamily` how many of those are the family's, `total` what
+      the list holds; `decades` counts the whole list by decade, in its order (`null`: no year).
+    - `cast` is everyone who travelled on those sent. `limit` is 100 unless said, at most 200; a page may be
+      shorter (about 850 kB with its people).
 - `GET /api/journeys/{id}` → the journey in full: `{id, title, kind, from, to, depart, arrive, means,
   vessel, route, summary, grade, evidence, origin: "import"|"site", stops: [{place: JourneyPlace, date,
   year, note}], people: [{person: PersonBrief, role, age, note, grade}], event: HistoricalEvent|null,

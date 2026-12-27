@@ -346,14 +346,18 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
   };
 }
 
+export type MarkedTag = Pick<MediaTag, 'personId' | 'region' | 'label' | 'order'>;
+/** Of one picture's tags, those that say more than "is in it". */
+export const marksOf = (tags: readonly MediaTag[]): MarkedTag[] => tags.filter((t) => t.listed && (t.region || t.label || t.order !== null)).map((t) => ({ personId: t.personId, region: t.region, label: t.label, order: t.order }));
+
 /**
  * Every tag that says more than "is in it" (a region, the words written there, an order), by picture.
  * In the pictures' id order: the rows come from the database in no order, and the parts of
  * `/api/media/tags` must cut the same way on every instance.
  */
-export function markedTags(tags: Map<string, MediaTag[]>): [string, Pick<MediaTag, 'personId' | 'region' | 'label' | 'order'>[]][] {
-  return [...tags.keys()].sort().flatMap((id): [string, Pick<MediaTag, 'personId' | 'region' | 'label' | 'order'>[]][] => {
-    const marked = (tags.get(id) as MediaTag[]).filter((t) => t.listed && (t.region || t.label || t.order !== null)).map((t) => ({ personId: t.personId, region: t.region, label: t.label, order: t.order }));
+export function markedTags(tags: Map<string, MediaTag[]>): [string, MarkedTag[]][] {
+  return [...tags.keys()].sort().flatMap((id): [string, MarkedTag[]][] => {
+    const marked = marksOf(tags.get(id) as MediaTag[]);
     return marked.length ? [[id, marked]] : [];
   });
 }
