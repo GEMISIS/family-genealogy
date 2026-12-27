@@ -1,0 +1,13 @@
+/* The line on a page that says whether findings about this person are accepted (docs/spec.md, "Research scope and
+   consent"). Nothing here may touch `window` or `document`: research-line.test.ts reads it under node. */
+import type { ResearchScope } from './types.ts';
+
+/** A closed line needs no reason, so a refusal can be shown with `{ open: false }` alone. */
+export function researchLineHtml(r: (Pick<ResearchScope, 'open'> & Partial<ResearchScope>) | null | undefined, esc: (s: string) => string): string {
+  if (!r) return '';
+  if (!r.open) return '<p class="research closed"><b>Closed:</b> no one in this branch has approved research yet. A relative in this branch who has an account (an administrator invites them) can switch on research consent on their account page.</p>';
+  const why = r.reason === 'consented' && r.via ? ' — opened by <a href="#p-' + esc(r.via.personId) + '">' + esc(r.via.name || r.via.personId) + '</a>'
+    : r.reason === 'direct-line' ? ' — a direct line of the family'
+      : r.reason === 'unattached' ? ' — not attached to a family in the tree yet' : '';
+  return '<p class="research open"><b>Open for research</b>' + why + '</p>';
+}

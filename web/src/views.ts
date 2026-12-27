@@ -11,6 +11,7 @@ import { shareButton } from './share.ts';
 import { extrasOf } from './life-api.ts';
 import { aboutHeading, ownOf, partnerLines, partnersHeading, promptWords, statementOnly, bornWords } from './profile-core.ts';
 import { freeDialog } from './send-dialog.ts';
+import { researchLineHtml } from './research-line.ts';
 import { addPerson } from './add-person.ts';
 import { profileApi } from './profile-api.ts';
 import type { PersonOwn } from './profile-core.ts';
@@ -64,7 +65,7 @@ declare module './core.ts' {
     srcCopies(s: Source): string;
     /** edit: the member's own page in edit mode (`/people/<slug>/edit`, api mode; profile-edit.ts) */
     person(id: string, seq: number, edit?: boolean): void;
-    /** api mode: is this person's branch open for suggestions? (direct line, or a relative consented) */
+    /** api mode: is this person open for suggestions? (direct line, a relative consented, or in no branch) */
     researchLine(r: ScopeLine | null | undefined): string;
     people(): void;
     /** kinds of source, by id */
@@ -412,12 +413,8 @@ function notInRecord(word: string, e: StoreError): void {
     nav.go('people');
   });
 }
-/* api mode: is this person's branch open for suggestions? (direct line, or a relative consented) */
-v.researchLine = (r) => {
-  if (!r) return '';
-  if (r.open) return '<p class="research open"><b>Open for research</b>' + (r.reason === 'consented' && r.via ? ' — opened by <a href="#p-' + esc(r.via.personId) + '">' + esc(r.via.name || r.via.personId) + '</a>' : r.reason === 'direct-line' ? ' — a direct line of the family' : '') + '</p>';
-  return '<p class="research closed"><b>Closed:</b> no one in this branch has approved research yet. A relative in this branch who has an account (an administrator invites them) can switch on research consent on their account page.</p>';
-};
+/* api mode: is this person open for suggestions? (research-line.ts) */
+v.researchLine = (r) => researchLineHtml(r, esc);
 /* a step-parent, or a parent's other husband or wife, as the profile lists them */
 interface StepLine {
   q: LightPerson;
