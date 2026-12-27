@@ -156,6 +156,8 @@ export function createApp(base: BaseDeps): App {
           res = error(500, 'internal', 'Something went wrong. Please try again.');
         }
       }
+      // an answer that does not say whether it may be kept is not to be: a browser may keep an error that says nothing
+      if (res.headers?.['cache-control'] === undefined) res = { ...res, headers: { ...res.headers, 'cache-control': 'no-store' } };
       // a source with an address was added: its page is asked for now, once the write has gone through (it never fails the request)
       await deps.copies.start();
       // The path pattern, never the query string, body, cookies or headers.

@@ -233,6 +233,8 @@ export class Site extends Construct {
       viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
       allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
       cachedMethods: cloudfront.CachedMethods.CACHE_GET_HEAD,
+      // nothing of the API's is kept at the edge, its errors included (this managed policy switches off the ten seconds
+      // CloudFront otherwise keeps a 404 or a 500 for), so the distribution needs no error settings of its own
       cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
       // all cookies, query strings and headers except Host (API Gateway needs its own Host)
       originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,

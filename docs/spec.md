@@ -1242,6 +1242,9 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   everywhere `401 unauthorized | expired`, `403 forbidden` (also the CSRF refusal), `404 not_found`,
   `405 method_not_allowed`, `413 too_large` (bodies over 64 kB), `500 internal`. Unknown `/api` paths
   answer 401 to anonymous callers.
+- Every answer of the API says whether it may be kept: `Cache-Control: no-store`, unless a route sets its own (the
+  router adds it to one that says nothing). CloudFront keeps none of them, errors included: every behaviour that goes to
+  the API has the managed policy `CachingDisabled`.
 - CSRF additionally refuses a request the browser marks `Sec-Fetch-Site: cross-site`.
 - **Signing out everywhere** (`signOutEverywhere` in `core/accounts.ts`), in this order: the identity provider's
   global sign-out (no refresh token works again; when it cannot be reached nothing has changed and it can be tried
