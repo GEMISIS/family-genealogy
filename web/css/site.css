@@ -3913,6 +3913,9 @@ body.has-nav .se-bar { padding-bottom: 10px; }
 .sd-pics .sd-pic { max-width: 220px; }
 .sd-pics .sd-pic img { max-height: 130px; }
 .sd-pics .badge { margin-left: 0; }
+/* whose a new picture is and where it was found, a line each */
+.sd-from { display: block; overflow-wrap: anywhere; }
+.sd-pics .sd-pic:has(.sd-from) { max-width: min(100%, 340px); }
 .sd-card { font: 15px/1.5 var(--ui); }
 .sd-unseen { display: grid; gap: 2px; padding: 10px 12px; border: 1px dashed var(--rule); border-radius: 8px; background: var(--surface); font: 15px/1.5 var(--ui); }
 .sd-unseen small { font-size: 13.5px; color: var(--muted); }

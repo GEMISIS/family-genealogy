@@ -5,6 +5,7 @@
 import './ui.ts';
 import { A, st, u } from './core.ts';
 import { api } from './store.ts';
+import { shortAddress, drawnSize, sizeAttrs } from './profile-life-core.ts';
 import { draftOf, proposedOf, storiesApi, waitingPictures } from './stories-api.ts';
 import { previewOf } from './stories.ts';
 import { parseStory, renderStory } from './story-md.ts';
@@ -63,6 +64,17 @@ const FIELD: Record<string, string> = { title: 'Title', kicker: 'The line above 
 const CARD: Record<string, string> = { person: 'Card of a person', place: 'Card of a place to visit', journey: 'Card of a journey' };
 /** A picture as a change shows it, small. */
 export const picture = (m: Media | undefined, caption: string): string => (m ? '<figure class="sd-pic"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy">' + (caption ? '<figcaption>' + caption + '</figcaption>' : '') + '</figure>' : '<p class="note">A picture that is not there any more</p>');
+
+/** Whose a new picture is and where it was found, when it came from the web: what an administrator judges it by. */
+export const originOf = (m: Media | undefined): string => {
+  const page = m ? u.safeUrl(m.page_url) : '';
+  return (m && m.credit ? '<span class="sd-from">Credit: ' + esc(m.credit) + '</span>' : '') + (page ? '<span class="sd-from">Found on <a href="' + esc(page) + '" target="_blank" rel="noopener noreferrer">' + esc(shortAddress(page)) + '</a></span>' : '');
+};
+/** The new pictures of a story that say where they come from, each with it ('' when none does: a member's own photographs). */
+export function picturesFrom(list: unknown): string {
+  const from = Object.values(waitingPictures(list)).filter((m) => originOf(m));
+  return from.length ? '<div class="sd"><section class="sd-field"><h4>New pictures, and where they come from</h4><div class="sd-pics">' + from.map((m) => '<figure class="sd-pic"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '"' + sizeAttrs(drawnSize(m.w, m.h, 130)) + '><figcaption>' + esc(m.caption || '') + originOf(m) + '</figcaption></figure>').join('') + '</div></section></div>' : '';
+}
 
 /** How one side of a change is drawn, before or after: its pictures small, its cards as a line that names them, and the
     numbers its reader would see (`list`: the sources it cites). `unseen`: what stands for a picture this reader may not
@@ -149,9 +161,9 @@ export function storyPitchCard(s: { proposed?: Record<string, unknown> }): strin
 export function storyCardBody(s: Suggestion): string {
   if ((s.kind as string) === 'story-pitch') return storyPitchCard(s);
   if (s.kind !== 'story' || !draftOf(s)) return '';
-  const changes = s.status === 'pending' && !!s.proposed && typeof s.proposed.base === 'string';
+  const changes = s.status === 'pending' && !!s.proposed && typeof s.proposed.base === 'string', from = s.status === 'pending' && s.proposed ? picturesFrom(s.proposed.pictures) : '';
   /* a new version is read by what it changes; the whole of it is a press away */
-  return changes ? '<div class="sd-wait" data-story-diff="' + esc(s.id) + '"><p class="note" role="status">Looking at what it changes…</p></div><details class="sd-whole"><summary>The whole story as it would read</summary>' + A.suggestionBody(s) + '</details>' : A.suggestionBody(s);
+  return from + (changes ? '<div class="sd-wait" data-story-diff="' + esc(s.id) + '"><p class="note" role="status">Looking at what it changes…</p></div><details class="sd-whole"><summary>The whole story as it would read</summary>' + A.suggestionBody(s) + '</details>' : A.suggestionBody(s));
 }
 /** Fills the places `storyCardBody` left under `root` with what each new version changes. */
 export function storyReviews(root: ParentNode, list: readonly Suggestion[]): void {

@@ -159,12 +159,19 @@ export function lifeChangeRows(item: { before: unknown; after: unknown }): Chang
   const label = kind === 'journey' ? 'Journey' : kind === 'picture' ? 'Picture' : kind === 'service' ? 'Military service' : 'Battle';
   const name = (x: Record<string, unknown>): string => (kind === 'journey' ? ends(x) : kind === 'picture' ? sv(x.caption) || 'a picture' : kind === 'service' ? sv(x.label) || 'a service record' : sv(x.battle) || sv(x.name) || 'a battle');
   if (!item.after) return [{ label, before: name(b), after: '' }];
-  if (!item.before) return [{ label: kind === 'picture' ? 'New picture' : label, before: '', after: [name(one), sv(a.date), placeName(a.place), a.asPortrait ? 'as the profile picture' : ''].filter(Boolean).join(', ') }];
+  if (!item.before) {
+    const also = andList(list(a.people).map((p) => sv(rec(p).name)).filter(Boolean)), page = sv(a.page);
+    return [{ label: kind === 'picture' ? 'New picture' : label, before: '', after: [name(one), sv(a.date), placeName(a.place), a.asPortrait ? 'as the profile picture' : ''].filter(Boolean).join(', ') },
+      /* one that came from the web: who else is in it, whose it is and where it can be looked at */
+      ...(kind === 'picture' && also ? [{ label: 'Also in it', before: '', after: also }] : []),
+      ...(kind === 'picture' && sv(a.credit) ? [{ label: 'Credit', before: '', after: sv(a.credit) }] : []),
+      ...(kind === 'picture' && page ? [{ label: 'Found on', before: '', after: shortAddress(page), url: page }] : [])];
+  }
   if (kind === 'journey' && 'travellers' in a) {
     const names = (x: unknown): string => andList(list(x).map((p) => sv(rec(p).name)).filter(Boolean));
     return [{ label: 'On the journey ' + ends(b), before: names(b.travellers), after: names(a.travellers) }];
   }
-  return Object.keys(a).filter((k) => k !== 'mediaId' && k !== 'url').map((k) => ({ label: FIELD[k] || k, before: said(k, b[k], null), after: said(k, a[k], b[k]) }));
+  return Object.keys(a).filter((k) => ['mediaId', 'url', 'w', 'h'].indexOf(k) < 0).map((k) => ({ label: FIELD[k] || k, before: said(k, b[k], null), after: said(k, a[k], b[k]) }));
 }
 
 /** The picture a waiting change of a picture is about, to be seen before it is decided ('' for any other change). Only the API's own addresses. */
@@ -172,6 +179,25 @@ export function lifeChangePicture(item: { before: unknown; after: unknown }): st
   if (sv((item as { key?: unknown }).key).indexOf('picture:') !== 0) return '';
   const url = sv(rec(item.after).url) || sv(rec(item.before).url);
   return /^\/api\/(media\/file|story\/pictures)\//.test(url) ? url : '';
+}
+
+/** How large a picture is drawn that may be `tall` high, so that its place is there before it is (null: its size is not known). */
+export function drawnSize(w: unknown, h: unknown, tall: number): { w: number; h: number } | null {
+  if (!(Number(w) > 0 && Number(h) > 0)) return null;
+  const by = Math.min(1, tall / Number(h));
+  return { w: Math.round(Number(w) * by), h: Math.round(Number(h) * by) };
+}
+export const sizeAttrs = (d: { w: number; h: number } | null): string => (d ? ' width="' + d.w + '" height="' + d.h + '" style="width:' + d.w + 'px"' : '');
+/** The size of the picture `lifeChangePicture` gives, as attributes of its <img>. */
+export function lifeChangePictureSize(item: { before: unknown; after: unknown }): string {
+  const a = rec(item.after), b = rec(item.before);
+  return sizeAttrs(drawnSize(a.w || b.w, a.h || b.h, 220));
+}
+
+/** An address as it is read: no scheme, and not all of a long one. */
+export function shortAddress(url: string): string {
+  const s = url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
+  return s.length > 70 ? s.slice(0, 69) + '…' : s;
 }
 
 /* ---------- likely duplicates ---------- */

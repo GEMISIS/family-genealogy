@@ -39,7 +39,7 @@ assistant, none of them changes the record. (An administrator's assistant can be
 | `birthplaces` | Where people were born, by modern country and region and by what those places were called at the time. |
 | `get_research_scope` | Whether findings about a particular person, or up to 50 at once, are accepted (see the rule below). |
 | `list_open_branches` | Where research is welcome right now. |
-| `update_person` | Send what was found about one person as one set of changes to their page, with sources, reviewed together: names, dates, places, the life story, homes, events, work, family links, journeys, picture captions, military service, and structured records (offices, court cases, rival values, ties, records of the enslaved). |
+| `update_person` | Send what was found about one person as one set of changes to their page, with sources, reviewed together: names, dates, places, the life story, homes, events, work, family links, journeys, pictures (by their web address), military service, and structured records (offices, court cases, rival values, ties, records of the enslaved). |
 | `add_person` | Add someone who is not in the record, with how they are related to someone who is. |
 | `pitch_story` | Send an idea for a story (one sentence with something happening, why it is a good read, the people) to the review queue. No source is needed; saying yes only marks the idea as wanted. |
 | `propose_story` | Send the draft of a new story, as one markdown document, to the review queue (optionally written from a pitch). An administrator reads it and publishes it or declines it; once published it can be edited on the site. Sources are required for factual claims, and each can be marked where the text uses it (below). |
@@ -113,9 +113,9 @@ told never to report something as done that was not done.
 
 A report is a suggestion like any other: it needs a source (for a certificate that came by post:
 the office, the certificate number and the date), it is refused if the branch is closed for
-research, and it waits for an administrator. Scans and photographs are attached on the site, not
-through the assistant: the report form on the site shows a reference for each file you attach, and
-the assistant can name that reference in `report_action`.
+research, and it waits for an administrator. A scan that is on the web goes with it by its address (see
+"Pictures and scans" below). One that is on your own computer is attached on the site: the report form
+shows a reference for each file you attach, and the assistant can name that reference in `report_action`.
 
 ### Where the trail stops and your assistant
 
@@ -157,7 +157,8 @@ first line may be a `# ` summary line. `get_person_for_update` with `{"sections"
 gives all of it, with the `sources` it marks and the mark (`cite`) of each. A new text replaces the whole, so
 it must hold every line and mark that is to stay. A source that is new to the record gets a `ref` in `sources`
 and is marked `[^ref]`, as in a story; it becomes a source of the record, and the mark its number, when the
-change is kept. New pictures are added on the site, not through an assistant.
+change is kept. A new picture stands in the text as `![caption](upload:<ref>)`, with what it is in `pictures`
+(see "Pictures and scans").
 
 An invented example: a register gives Ada Rowan's day of birth and says that she kept a school.
 
@@ -195,8 +196,48 @@ The answer, for a relative who is not an administrator:
 A date and a place are separate pieces, so a reviewer can keep one and not the other. On the page of
 someone with an account of their own, the change waits for them first, as it would on the site.
 `list_my_suggestions` shows each set with what became of every piece. Limits: 40 changes and 20 records a
-set, 10 sources for each, 10 sets waiting at once, 30 sets a day. Pictures are added on the page, by a
-person; an assistant cannot send one.
+set, 10 sources for each, 10 sets waiting at once, 30 sets a day.
+
+### Pictures and scans
+
+An assistant cannot upload a file. It can name one that is on the open web, and the site fetches it:
+
+- **A picture for someone's page**, with `update_person`: `{"op": "picture-add"}` with `url` (the image file
+  itself: JPEG, PNG or TIFF), `caption`, `page` (the web page it was found on) and `credit` (who made or holds
+  it, and on what terms), all four required; and `date`, `place` (a town) and `people` (ids of who else is in
+  it) as far as they are known.
+- **A new picture in a story or a life story**, with `propose_story`, `update_story` or the `narrative` of
+  `update_person`: `pictures` holds the same fields and a `ref`, and the text shows it as
+  `![caption](upload:<ref>)`. A story's cover may be `upload:<ref>` too.
+- **A scan with a finding**: `scans`, a list of `{"url", "description"}` (JPEG, PNG, TIFF or PDF), on a record
+  of `update_person` and on `propose_journey`, `report_action` and `report_recheck`. It goes with the finding as
+  a file you attach on the site does. When a record that cites one source is kept, its scans become pages of
+  that source.
+
+```json
+{
+  "personId": "ada-rowan-1850",
+  "summary": "The county archive has a photograph of her at the mill.",
+  "sources": [{ "title": "Tarrow County Archive, photographs", "url": "https://example.org/archive/mill" }],
+  "changes": [
+    { "op": "picture-add", "url": "https://files.example.org/mill-1890.jpg", "caption": "Ada Rowan at the mill",
+      "page": "https://example.org/archive/mill", "credit": "Tarrow County Archive, public domain: taken about 1890",
+      "date": "about 1890", "place": "Marlow" }
+  ]
+}
+```
+
+What happens to it: the address is fetched once everything else in the call can be taken, and what comes back
+is treated like a file you upload: kept apart, rewritten without its metadata (a PDF is kept as it is), and
+shown to nobody but you and the administrators. **It always waits for an administrator on the site**, an
+administrator's own assistant included, and a record sent with a scan waits as well. The administrator sees the
+picture with its caption, its credit and a link to the page it came from, and keeps it or does not; one that is
+not kept is deleted. A kept picture shows its credit and that link in the gallery.
+
+If an address gives something else (a web page around the picture, a WebP, a file over 15 MB, "not found",
+nothing within 8 seconds), nothing of the call is sent and the answer says which address and what to give
+instead. At most four files a call, counted with your 30 uploads a day. Only `https` addresses of the public
+internet are fetched, without cookies or a password, and the site they are on is not told who asks.
 
 `add_person` adds someone who is not in the record, with how they are related to someone who is. If there is
 somebody of that name already, nothing is sent and the answer lists who it may be.
@@ -223,7 +264,7 @@ With the switch on:
   and a closed branch is still closed.
 - **Whatever takes something out of the record waits for a person on the site**: removing an entry or a
   link, emptying a value or a part of an entry, taking someone off a journey, grading someone "rejected".
-  So does every picture, and so does every story: a new story or a new version of one is published by a
+  So does every picture, everything sent with a scan, and every story: a new story or a new version of one is published by a
   person who has read it (an idea for a story may be accepted). An assistant cannot get round this by
   deciding its own suggestion.
 - These tools are listed, and answered, for that administrator's assistants only:

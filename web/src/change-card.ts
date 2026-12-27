@@ -11,7 +11,7 @@
 import './ui.ts';
 import { u } from './core.ts';
 import { changeRows, outcomeOf, sentWhen } from './profile-core.ts';
-import { lifeChangePicture } from './profile-life-core.ts';
+import { lifeChangePicture, lifeChangePictureSize } from './profile-life-core.ts';
 import type { ProfileChangeItem } from './profile-core.ts';
 import { storyRows } from './story-card.ts';
 
@@ -41,13 +41,14 @@ export function rowsHtml(item: ProfileChangeItem): string {
   const story = storyRows(item);
   if (story) return story;
   const rows = changeRows(item);
-  const row = (r: { label: string; before: string; after: string }): string => {
+  const row = (r: { label: string; before: string; after: string; url?: string }): string => {
+    const url = u.safeUrl(r.url), words = url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(r.after) + '</a>' : esc(r.after);
     const was = r.before ? '<s class="cc-was"><span class="sr">Before: </span>' + esc(r.before) + '</s>' : '';
-    const now = r.after ? '<b class="cc-now"><span class="sr">' + (r.before ? 'After: ' : 'Added: ') + '</span>' + esc(r.after) + '</b>' : '<span class="cc-gone">taken away</span>';
+    const now = r.after ? '<b class="cc-now"><span class="sr">' + (r.before ? 'After: ' : 'Added: ') + '</span>' + words + '</b>' : '<span class="cc-gone">taken away</span>';
     return '<div class="cc-row"><dt>' + esc(r.label) + '</dt><dd>' + (r.before && r.after ? was + '<span class="cc-arrow" aria-hidden="true">→</span>' + now : r.before ? was + ' ' + now : now + ' <span class="cc-new">new</span>') + '</dd></div>';
   };
   const pic = lifeChangePicture(item);
-  return (pic ? '<img class="ple-preview" src="' + esc(pic) + '" alt="The picture this is about">' : '') + (rows.length ? '<dl class="cc-rows">' + rows.map(row).join('') + '</dl>' : '');
+  return (pic ? '<img class="ple-preview" src="' + esc(pic) + '" alt="The picture this is about"' + lifeChangePictureSize(item) + '>' : '') + (rows.length ? '<dl class="cc-rows">' + rows.map(row).join('') + '</dl>' : '');
 }
 
 /** How they know: the sources as a list, or (`folded`) their count, which opens. */
@@ -56,6 +57,8 @@ export function sourcesHtml(item: ProfileChangeItem, folded?: boolean): string {
   /* those a life story cites are listed with it already, with their numbers (story-card.ts) */
   const lines = item.lifeStory ? all.filter((l) => !l.ref && !put.includes(l.title)) : all;
   if (all.length && !lines.length) return '';
+  /* a picture from the web says where it was found: that is its source */
+  if (!lines.length && lifeChangePicture(item) && !!item.after && typeof item.after === 'object' && 'page' in item.after) return '';
   if (!lines.length) return item.state === 'waiting' && !item.removal && !/remov|taken/i.test(item.summary) ? '<p class="note">No source was given.</p>' : '';
   const list = '<ul>' + lines.map((l) => {
     const url = u.safeUrl(l.url);
