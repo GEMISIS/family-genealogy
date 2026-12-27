@@ -6,10 +6,14 @@
  * which family links have a source, who has work, service or milestones, what is disputed, what help is
  * wanted). No query is made per person. The gap codes are those of `get_person` (mcp/person.ts).
  *
- *   score = gaps × relation × nearness × survival
+ *   score = gaps × depth × relation × nearness × survival
  *
- *   gaps      the sum of the weights of the person's reasons (see `reasonsOf`). Missing parents weigh most,
- *             and weigh less once their end of line has been searched hard (`WALL_FACTOR`).
+ *   gaps      the sum of the weights of the person's reasons (see `reasonsOf`). Few or no sources weigh
+ *             most: "under-researched" means little work has been done, which is not the same as a line
+ *             that ends (list_walls is for those). Missing parents count, and count less once their end
+ *             of line has been searched hard (`WALL_FACTOR`).
+ *   depth     how much has been done already: 1 with no source cited, 0.03 less for each source, never
+ *             below 0.4. A person with twenty sources and one gap is a hard question, not a thin page.
  *   relation  1 direct ancestor · 0.6 brother or sister of one, or a descendant · 0.4 other blood relative ·
  *             0.3 everyone else (in-laws)
  *   nearness  direct ancestors: 1 for parents, 0.03 less for each generation further, never below 0.7.
@@ -141,7 +145,7 @@ function reasonsOf(snap: Snapshot, sets: Sets, i: number, sources: number): Reas
   const known = idx.parents[i]!.length;
   if (known < 2) {
     const wall = snap.wallById.get(p.id);
-    const base = known === 0 ? 30 : 18;
+    const base = known === 0 ? 16 : 10;
     let text = known === 0 ? 'No parents on record.' : 'Only one parent on record.';
     if (wall) text += ` End of line "${wall.verdict}", ${(wall.searched ?? []).length} searches logged, ${(wall.not_yet ?? []).length} not yet searched.`;
     add('parents', base * (wall ? (WALL_FACTOR[wall.verdict] ?? 1) : 1), text);
@@ -157,8 +161,8 @@ function reasonsOf(snap: Snapshot, sets: Sets, i: number, sources: number): Reas
   if (!p.born?.p) add('birth-place', 8, 'No birthplace.');
   if (!living && !p.died?.d) add('death-date', 8, 'No death date.');
 
-  if (!sources) add('no-sources', 20, 'No source cited.');
-  else if (sources < 3) add('few-sources', sources === 1 ? 10 : 4, `Only ${sources} source${sources === 1 ? '' : 's'} cited.`);
+  if (!sources) add('no-sources', 30, 'No source cited.');
+  else if (sources < 8) add('few-sources', sources === 1 ? 22 : sources === 2 ? 16 : sources < 5 ? 10 : 4, `Only ${sources} source${sources === 1 ? '' : 's'} cited.`);
   const bare = sets.bare.get(p.id);
   if (bare) add('unsourced-link', 10, `${bare} parent or partner link${bare === 1 ? ' has' : 's have'} no source.`);
   if (p.status && p.status !== 'confirmed') add('grade', p.status === 'lead' ? 12 : p.status === 'probable' ? 8 : 6, p.status === 'lead' ? 'Only a lead, not proven.' : `Recorded as "${p.status}", not confirmed.`);
@@ -366,7 +370,8 @@ async function run(sent: Record<string, unknown>, ctx: ToolContext): Promise<Rec
     const gaps = reasons.reduce((sum, r) => sum + r.weight, 0);
     const f = rank.factor(i);
     const survival = survivalOf(eraOf(idx, i));
-    found.push({ i, score: Math.round(gaps * f.relation * f.nearness * survival * 10) / 10, reasons, parts: { gaps: round(gaps), relation: f.relation, nearness: round(f.nearness), survival }, generation: f.generation, inScope });
+    const depth = Math.max(0.4, 1 - 0.03 * sourceCount[i]!);
+    found.push({ i, score: Math.round(gaps * depth * f.relation * f.nearness * survival * 10) / 10, reasons, parts: { gaps: round(gaps), depth: round(depth), relation: f.relation, nearness: round(f.nearness), survival }, generation: f.generation, inScope });
   }
   found.sort((a, b) => b.score - a.score || a.generation - b.generation || (idx.people[a.i]!.id < idx.people[b.i]!.id ? -1 : 1));
 
@@ -415,7 +420,7 @@ async function run(sent: Record<string, unknown>, ctx: ToolContext): Promise<Rec
     offset,
     truncated: offset + shown.length < found.length,
     ...(anchorId === undefined ? {} : { anchor: { id: anchorId, name: idx.people[anchor!]!.name, relation, directOnly } }),
-    how: 'score = gaps (summed weights of the reasons) × relation (direct ancestors first) × nearness × survival (how likely records from that era survive). A high score is a place to look, not a promise.',
+    how: 'score = gaps (summed weights of the reasons; few or no sources weigh most) × depth (less for each source already cited) × relation (direct ancestors first) × nearness × survival (how likely records from that era survive). A high score is a thin page worth a look, not a promise. For lines that simply end, use list_walls.',
     summary,
     people: rows(4),
   };
