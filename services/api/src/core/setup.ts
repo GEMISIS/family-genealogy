@@ -154,12 +154,13 @@ export interface SetupStatus {
 export interface AdminNotice {
   id: string;
   at: string;
-  /** identity-declined | identity-self-confirmed | identity-request | identity-claim | contribution */
+  /** identity-declined | identity-self-confirmed | identity-request | identity-claim | contribution; import-held of the import (`held`: how many of each kind may be something removed for good, in other words; no account) */
   type: string;
   accountId: string;
   /** A person id where one is involved; never anything the member typed. */
   personId?: string;
   refId?: string;
+  held?: Record<string, number>;
 }
 
 export interface SetupService {

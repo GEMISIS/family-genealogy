@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { MODERATED, PERSON_FIELDS } from '../src/core/admin';
 import type { Person, RawData } from '../src/core/types';
+import { importWorkspace } from '../src/db/importer';
 import { TOOLS } from '../src/mcp/tools';
 import { routes } from '../src/router';
 import type { TestApp } from './fixtures';
@@ -468,6 +469,41 @@ describe('the kinds without a page', () => {
     expect(found(await storage(w), ['Zansuggested', 'zanscan'])).toEqual([]);
   });
 
+  it('the scans sent with a suggestion go with what it was about: their rows, every stored file, and nobody else’s', async () => {
+    const w = await world();
+    const send = async (c: Client, name: string, body: Record<string, unknown>) => {
+      const upload = await uploadFile(w.t, c, { name });
+      return { upload, id: ok(await c.post('/api/suggestions', { kind: 'correction', summary: 'Zansaid', details: 'Zansaid', sources: goodSources, attachments: [upload], ...body })).body.suggestion.id as string };
+    };
+    const waiting = await send(w.lee, 'zanwaiting.jpg', { personId: 'zed' });
+    const kept = await send(w.lee, 'zankept.pdf', { personId: 'zed' });
+    const work = await send(w.bea, 'zanwork.jpg', { personId: undefined, kind: 'fact', fact: { type: 'milestone', person: 'gus', kind: 'office', title: 'Zanmayor', date: '1951' } });
+    const other = await send(w.bea, 'other.jpg', { personId: 'gus' });
+    for (const x of [kept, work]) ok(await w.admin.post(`/api/admin/suggestions/${x.id}/decision`, { decision: 'approve' }));
+    const files = (upload: string) => [...w.t.blobs.files.keys()].filter((k) => k.includes(upload));
+    expect([waiting, kept, work, other].map((x) => files(x.upload).length)).toEqual([1, 2, 2, 1]);
+    expect((await w.bea.get(`/api/uploads/${kept.upload}/file`)).status).toBe(302);
+
+    // the store refuses at first: the file is closed to everyone but the administrators, and goes with the next removal
+    const { remove } = w.t.blobs;
+    w.t.blobs.remove = async (key: string) => { if (key.includes(kept.upload)) throw new Error('Refused'); return remove.call(w.t.blobs, key); };
+    const first = ok(await w.admin.post('/api/admin/remove', { kind: 'person', id: 'zed', reason: 'Asked by the family' })).body.removed;
+    expect(first.detail).toMatchObject({ attachments: 1, attachmentsLeft: 1 });
+    expect(files(waiting.upload)).toEqual([]);
+    for (const c of [w.bea, w.lee]) for (const x of [waiting, kept]) expect((await c.get(`/api/uploads/${x.upload}/file`)).status).toBe(404);
+    w.t.blobs.remove = remove;
+    const line = await eventId(w, "title = 'Zanmayor'");
+    expect(ok(await w.admin.post('/api/admin/remove', { kind: 'event', id: line, reason: 'x' })).body.removed).toMatchObject({ versions: 4, detail: { attachments: 2 } });
+    for (const x of [kept, work]) expect(files(x.upload)).toEqual([]);
+    // (the copy of an approved record's scan that was filed under its source is a file of that source, removed as one)
+    expect(found(await storage(w), ['zanwaiting', 'zankept', 'zanwork'])).toEqual(['source_file: zanwork']);
+    // each is in the audit, and the sender is told that a file went; what was sent about something else is as it was
+    expect(await row(w, "SELECT count(*) AS n FROM fh.change_log WHERE action = 'attachment-removed'")).toEqual({ n: 3 });
+    expect(await row(w, `SELECT attachments_removed AS n FROM fh.suggestion WHERE id = '${kept.id}'`)).toEqual({ n: 1 });
+    expect(files(other.upload)).toHaveLength(1);
+    expect((await w.bea.get(`/api/uploads/${other.upload}/file`)).status).toBe(302);
+  });
+
   it('the file of a hidden picture does not open, from the gallery or from where its sender sees it', async () => {
     const w = await world();
     const { mediaId } = ok(await change(w.lee, 'lee', { op: 'picture-add', uploadId: await uploadFile(w.t, w.lee), caption: 'Zancaption' })).body.change.op;
@@ -511,6 +547,72 @@ describe('the import keeps hidden what was hidden', () => {
     await reimport(w.t, raw);
     expect((await row(w, "SELECT text FROM fh.event WHERE title = 'Zanoffice'")).text).toBe('Zanoffice held three times.');
     expect(found(await readAll(w, ['gus']), ['Zanoffice'])).toEqual([]);
+  });
+});
+
+describe('the import knows again what was removed, in other words', () => {
+  type File = { milestones: Record<string, unknown>[]; occupations: Record<string, unknown>[] };
+  const reworded = (change: (file: File) => void): RawData => {
+    const raw = family();
+    change(raw.structured as File);
+    return raw;
+  };
+  const stored = async (w: World) => [...(await w.t.db.query<{ title: string }>("SELECT title FROM fh.event WHERE origin = 'milestone' AND person_id = 'gus' ORDER BY title")), ...(await w.t.db.query<{ title: string }>("SELECT title FROM fh.occupation WHERE person_id = 'gus' ORDER BY title"))].map((r) => r.title);
+  const notices = async (w: World) => (await w.admin.get('/api/admin/notices')).body.notices.filter((n: { type: string }) => n.type === 'import-held').map((n: { held: unknown }) => n.held);
+  const run = (w: World, raw: RawData) => {
+    w.t.advance(1000);
+    return importWorkspace(w.t.db, raw, { nowMs: w.t.now() });
+  };
+
+  it('an office removed for good and a line of work deleted do not come in under another id: they are held, counted and told', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/admin/remove', { kind: 'event', id: await eventId(w, "title = 'Zanoffice'"), reason: 'x' }));
+    const work = String((await row(w, "SELECT id FROM fh.occupation WHERE title = 'Zanwork'")).id);
+    ok(await w.admin.post(`/api/admin/facts/occupation/${work}/delete`, { reason: 'x' }));
+    // as they were: neither comes back, and there is nothing to tell
+    const same = await run(w, family());
+    expect([same.structured.held, await stored(w), await notices(w)]).toEqual([{}, [], []]);
+    // the note reworded; the title spelt otherwise and in another year; another title in the same year
+    const other = reworded((f) => {
+      f.milestones[0].note = 'Zanoffice held three times.';
+      f.occupations[1] = { ...f.occupations[1], title: 'ZANWORK!', from: '1944', from_year: 1944 };
+      f.milestones.push({ ...f.milestones[0], title: 'Zanoffice of the parish', note: undefined }, { ...f.milestones[0], title: 'Zanchurchwarden', date: '1951', year: 1951, note: undefined });
+    });
+    const report = await run(w, other);
+    expect(report.structured.held).toEqual({ occupations: [{ id: expect.any(String), entry: 2 }], milestones: [{ id: expect.any(String), entry: 1 }, { id: expect.any(String), entry: 3 }] });
+    expect(report.skipped.filter((x) => x.includes('Held for an administrator'))).toHaveLength(3);
+    expect(report.skipped.join(' ')).not.toMatch(/zan/i);
+    // what is like neither comes in as ever
+    expect(await stored(w)).toEqual(['Zanchurchwarden']);
+    expect(await notices(w)).toEqual([{ milestones: 2, occupations: 1 }]);
+    // once told, it is not told again until something else is held
+    const [{ id }] = (await w.admin.get('/api/admin/notices')).body.notices.filter((n: { type: string }) => n.type === 'import-held');
+    ok(await w.admin.post(`/api/admin/notices/${id}/dismiss`, {}));
+    const again = await run(w, other);
+    expect([Object.keys(again.structured.held).length, again.applied, await notices(w)]).toEqual([2, null, []]);
+    // someone else's office of the same name and year is another
+    await run(w, reworded((f) => void f.milestones.push({ ...f.milestones[0], person_id: 'ivy', note: undefined })));
+    expect(await row(w, "SELECT count(*) AS n FROM fh.event WHERE origin = 'milestone' AND person_id = 'ivy'")).toEqual({ n: 1 });
+  });
+
+  it('nothing of the removed words is kept to know it by, and no list gives out what is', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/admin/remove', { kind: 'event', id: await eventId(w, "title = 'Zanoffice'"), reason: 'x' }));
+    const [entry] = await w.t.db.query<{ detail: { like: string } }>("SELECT detail FROM fh.change_log WHERE action = 'removed'");
+    expect(entry.detail.like).toMatch(/^[0-9a-f]{12}(\.[0-9a-f]{24}){2}$/);
+    expect(found(await storage(w), ['Zanoffice'])).toEqual([]);
+    for (const path of ['/api/admin/audit', '/api/admin/changes', '/api/admin/changes?table=event']) expect(JSON.stringify((await w.admin.get(path)).body)).not.toContain(entry.detail.like.slice(0, 12));
+  });
+
+  it('a deletion that is taken back is forgotten, and the record is the research’s again', async () => {
+    const w = await world();
+    const work = String((await row(w, "SELECT id FROM fh.occupation WHERE title = 'Zanwork'")).id);
+    ok(await w.admin.post(`/api/admin/facts/occupation/${work}/delete`, { reason: 'x' }));
+    const [entry] = (await w.admin.get('/api/admin/changes?table=occupation')).body.changes;
+    ok(await w.admin.post(`/api/admin/changes/${entry.id}/undo`, { reason: 'x' }));
+    const report = await run(w, reworded((f) => { f.occupations[1] = { ...f.occupations[1], title: 'Zanwork' , note: 'Read again.' }; }));
+    expect(report.structured.held).toEqual({});
+    expect(await stored(w)).toContain('Zanwork');
   });
 });
 
@@ -662,6 +764,122 @@ describe('what follows from a hidden field', () => {
   });
 });
 
+describe('what a story and a life story show and name', () => {
+  const TEXT = ['# Bricks', '![Zanshown at the kiln](picture:m-zan)', 'It began with [Gus](person:gus) and [Zandra](person:zed), who made bricks.', '::person zed | Zancard', '::journey zan-voyage', 'The end.'].join('\n\n');
+  const READ = ['# Bricks', 'It began with [Gus](person:gus) and Zandra, who made bricks.', 'The end.'].join('\n\n');
+  const HIDE = [{ kind: 'media', id: 'm-zan' }, { kind: 'person', id: 'zed' }, { kind: 'journey', id: 'zan-voyage' }];
+  const IDS = ['m-zan', 'person:zed', '::person zed', 'zan-voyage', 'Zanshown', 'Zancard'];
+  const stored = async (w: World) => ({ story: await row(w, "SELECT body_md, hero FROM fh.story WHERE slug = 'the-alders'"), life: (await row(w, "SELECT narrative FROM fh.person WHERE id = 'gus'")).narrative });
+  const listed = async (w: World) => (await w.t.db.query<{ person_id: string }>("SELECT person_id FROM fh.story_person WHERE story_slug = 'the-alders' AND in_list ORDER BY position")).map((r) => r.person_id);
+  const story = async (c: Client) => (await c.get('/api/stories/the-alders')).body;
+  const life = async (c: Client) => (await c.get('/api/people/gus/profile')).body.texts.narrative.value as string;
+  const tool = async (w: World, name: string, args: unknown) => {
+    const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' } });
+    expect(r.body.result.isError, JSON.stringify(r.body).slice(0, 400)).toBeFalsy();
+    return r.body.result.structuredContent ?? JSON.parse(r.body.result.content[0].text);
+  };
+  /** Both texts written, and with `waiting` a new version of each sent by Lee. */
+  async function told(waiting = false): Promise<World> {
+    const w = await world();
+    ok(await w.admin.put('/api/stories/the-alders', { ...(await story(w.admin)), markdown: TEXT }));
+    await kept(w, 'gus', fieldChange('narrative', await life(w.lee), TEXT), register);
+    if (!waiting) return w;
+    ok(await w.lee.put('/api/stories/the-alders', { version: (await story(w.lee)).version, markdown: `${TEXT}\n\nMore.`, summary: 'More of it', sources: goodSources }));
+    ok(await change(w.lee, 'gus', fieldChange('narrative', TEXT, `${TEXT}\n\nMore.`), register));
+    return w;
+  }
+
+  it('nothing hidden in them is named by any answer, and all of it is back when it is shown again', async () => {
+    const w = await told(true);
+    const all = async () => found(await readAll(w, ['gus']), IDS);
+    const before = await all();
+    for (const s of IDS) for (const where of ['/api/stories/the-alders', '/api/people/gus/profile:', '/api/suggestions', '/history', 'tool get_story', 'tool get_person_for_update']) expect(before.some((x) => x.includes(where) && x.endsWith(`: ${s}`)), `${s} in ${where}`).toBe(true);
+    const was = await stored(w);
+    for (const x of HIDE) ok(await w.admin.post('/api/admin/hide', { ...x, reason: 'x' }));
+    expect(await all()).toEqual([]);
+    expect(await story(w.lee)).toMatchObject({ markdown: READ, people: ['gus'] });
+    expect((await story(w.lee)).hero).toBeUndefined();
+    expect(await life(w.lee)).toBe(READ);
+    expect((await tool(w, 'get_story', { slug: 'the-alders' })).problem).toBeUndefined();
+    for (const x of HIDE) ok(await w.admin.post('/api/admin/unhide', x));
+    expect(await stored(w)).toEqual(was);
+    expect((await all()).length).toBe(before.length);
+    for (const x of HIDE) ok(await w.admin.post('/api/admin/remove', { ...x, reason: 'x' }));
+    expect(await all()).toEqual([]);
+  });
+
+  it('a save written from what was handed out keeps the cover, and whatever else was not shown', async () => {
+    const w = await told();
+    const was = await stored(w);
+    for (const x of HIDE) ok(await w.admin.post('/api/admin/hide', { ...x, reason: 'x' }));
+    // as the site's editor sends it: a story without a cover has an empty one
+    const doc = await story(w.admin);
+    expect(await listed(w)).toEqual(['gus', 'zed']);
+    ok(await w.admin.put('/api/stories/the-alders', { version: doc.version, title: doc.title, markdown: doc.markdown.replace('The end.', 'The very end.'), hero: '', kicker: '', dek: '', people: ['ivy', 'gus'] }));
+    expect((await stored(w)).story).toEqual({ body_md: TEXT.replace('The end.', 'The very end.'), hero: 'm-zan' });
+    expect(await listed(w)).toEqual(['ivy', 'gus', 'zed']);
+    // a member's, kept by an administrator; and an assistant's
+    const next = await story(w.lee);
+    const { suggestion } = ok(await w.lee.put('/api/stories/the-alders', { version: next.version, markdown: next.markdown.replace('very end', 'whole end'), hero: null, summary: 'Another end' })).body;
+    ok(await w.admin.post(`/api/admin/suggestions/${suggestion.id}/decision`, { decision: 'approve' }));
+    expect((await stored(w)).story).toEqual({ body_md: TEXT.replace('The end.', 'The whole end.'), hero: 'm-zan' });
+    const read = await tool(w, 'get_story', { slug: 'the-alders' });
+    const made = await tool(w, 'update_story', { slug: 'the-alders', version: read.version, summary: 'The end again', edits: [{ old_text: 'The whole end.', new_text: 'The end.' }], sources: goodSources });
+    ok(await w.admin.post(`/api/admin/suggestions/${made.id}/decision`, { decision: 'approve' }));
+    expect((await stored(w)).story).toEqual({ body_md: TEXT, hero: 'm-zan' });
+    // the life story, by an administrator and by a member
+    w.t.advance(1000);
+    ok(await change(w.admin, 'gus', fieldChange('narrative', READ, READ.replace('The end.', 'The very end.')), register));
+    expect((await stored(w)).life).toBe(TEXT.replace('The end.', 'The very end.'));
+    await kept(w, 'gus', fieldChange('narrative', READ.replace('The end.', 'The very end.'), READ), register);
+    expect((await stored(w)).life).toBe(TEXT);
+    for (const x of HIDE) ok(await w.admin.post('/api/admin/unhide', x));
+    expect(await stored(w)).toEqual(was);
+    expect((await story(w.lee)).hero).toBe('m-zan');
+  });
+
+  it('another cover is a change of it; a version from before something was hidden is of another story', async () => {
+    const w = await told();
+    const before = await story(w.admin);
+    ok(await w.admin.post('/api/admin/hide', { ...HIDE[0], reason: 'x' }));
+    expect((await w.admin.put('/api/stories/the-alders', { version: before.version, markdown: before.markdown })).body.error).toBe('changed_since');
+    // naming the hidden one is naming a picture nobody has
+    const { version, markdown } = await story(w.lee);
+    const sent = async (hero: string) => (await w.lee.put('/api/stories/the-alders', { version, markdown, hero, summary: 'Another cover' })).body;
+    expect(await sent('m-zan')).toEqual(await sent('m-none'));
+    ok(await w.admin.put('/api/stories/the-alders', { version, markdown, hero: 'm-gus' }));
+    expect((await stored(w)).story).toEqual({ body_md: TEXT, hero: 'm-gus' });
+  });
+
+  it('a draft that shows a picture hidden since is published without it', async () => {
+    const w = await told();
+    const { suggestion } = ok(await w.lee.post('/api/stories', { title: 'Another tale', markdown: 'Words.\n\n![Zan](picture:m-zan)', hero: 'm-zan', summary: 'A new one', sources: goodSources })).body;
+    ok(await w.admin.post('/api/admin/hide', { ...HIDE[0], reason: 'x' }));
+    ok(await w.admin.post(`/api/admin/suggestions/${suggestion.id}/decision`, { decision: 'approve' }));
+    expect(await row(w, "SELECT body_md, hero FROM fh.story WHERE title = 'Another tale'")).toEqual({ body_md: 'Words.', hero: null });
+  });
+
+  it('a hidden portrait is not named by the change that chose another', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/admin/hide', { kind: 'media', id: 'm-zan', reason: 'x' }));
+    ok(await w.admin.post('/api/admin/unhide', { kind: 'media', id: 'm-zan' }));
+    ok(await change(w.admin, 'gus', { op: 'portrait', mediaId: 'm-zan' }, []));
+    w.t.advance(1000);
+    ok(await change(w.admin, 'gus', { op: 'portrait', mediaId: 'm-gus' }, []));
+    expect(found(await readAll(w, ['gus']), ['m-zan']).some((x) => x.includes('/history'))).toBe(true);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'media', id: 'm-zan', reason: 'x' }));
+    expect(found(await readAll(w, ['gus']), ['m-zan'])).toEqual([]);
+  });
+
+  it('someone hidden is not among the people of a story idea', async () => {
+    const w = await world();
+    ok(await w.lee.post('/api/suggestions', { kind: 'story-pitch', pitch: { pitch: 'Two of them miss the last boat home.', why: 'They have to walk through the night.', people: ['gus', 'zed'] } }));
+    expect(JSON.stringify(await tool(w, 'list_story_pitches', {}))).toContain('zed');
+    ok(await w.admin.post('/api/admin/hide', { kind: 'person', id: 'zed', reason: 'x' }));
+    expect(JSON.stringify(await tool(w, 'list_story_pitches', {}))).not.toContain('zed');
+  });
+});
+
 describe('what is hidden is not told by a refusal', () => {
   it('neither a birth year nor a marriage', async () => {
     const w = await world();
@@ -673,6 +891,48 @@ describe('what is hidden is not told by a refusal', () => {
     expect(JSON.stringify((await marry()).body)).toContain('Ana Alder');
     ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'tom', field: 'spouses', reason: 'x' }));
     expect(JSON.stringify((await marry()).body)).not.toContain('Ana Alder');
+  });
+});
+
+describe('a family link that is hidden is not told of to someone who proposes it', () => {
+  const add = (relation: string, personId: string, more: Record<string, unknown> = {}) => ({ op: 'connection-add', relation, other: { personId }, allowUnusual: true, ...more });
+  const partner = "DELETE FROM fh.partnership WHERE person_a_id = 'gus' AND person_b_id = 'ivy'";
+  const CASES: [string, Record<string, unknown>, Record<string, unknown>, string, RegExp][] = [
+    ['a partner', { kind: 'field', id: 'gus', field: 'spouses' }, add('partner', 'ivy'), partner, /Gus Alder and Ivy Alder are recorded as partners, and that link is hidden\./],
+    ['a partner, hidden on the other page', { kind: 'field', id: 'ivy', field: 'spouses' }, add('partner', 'ivy'), partner, /are recorded as partners, and that link is hidden\./],
+    ['a parent', { kind: 'field', id: 'gus', field: 'parents' }, add('parent', 'ned'), "DELETE FROM fh.parent_link WHERE child_id = 'gus' AND parent_id = 'ned'", /Ned Alder is recorded as a parent of Gus Alder, and that link is hidden\./],
+    ['a third parent, where the two are hidden', { kind: 'field', id: 'gus', field: 'parents' }, add('parent', 'val'), "DELETE FROM fh.parent_link WHERE child_id = 'gus'", /Gus Alder has 2 birth parents on record, not all of whom are shown\./],
+    ['a third parent, where one of the two is someone hidden', { kind: 'person', id: 'ada' }, add('parent', 'val'), "DELETE FROM fh.parent_link WHERE child_id = 'gus' AND parent_id = 'ada'", /Gus Alder has 2 birth parents on record, not all of whom are shown\./],
+    ['a parent who is a partner', { kind: 'field', id: 'gus', field: 'spouses' }, add('child', 'ivy', { kind: 'adoptive' }), partner, /are recorded as partners, and that link is hidden\./],
+  ];
+  /** An answer without what is of its own: ids and times. */
+  const plain = (r: { status: number; body: unknown }) => [r.status, JSON.stringify(r.body).replace(/"(id|setId|created|when|review|url|reading|set_id)":"[^"]*"/g, '"$1":""').replace(/\b(0m|set-)[0-9a-z]{15,}\b|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, '')];
+
+  it.each(CASES)('%s: the answer is the one of a record without it, and an administrator is told', async (_name, target, op, gone, words) => {
+    const send = async (without: boolean) => {
+      const w = await world();
+      ok(await w.admin.post('/api/admin/hide', { ...target, reason: 'x' }));
+      if (without) await w.t.db.execute(gone);
+      w.t.app.deps.tree.invalidate();
+      const headers = { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' };
+      const tool = async (dry: boolean) => plain(await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: { personId: 'gus', summary: 'What the register says', sources: goodSources, changes: [op], ...(dry ? { dry_run: true } : {}) } } }, { csrf: false, origin: null, cookies: false, headers }));
+      const asked = [await tool(true), await tool(false)];
+      const site = await change(w.bea, 'gus', op, register);
+      return { w, site, all: [...asked, plain(site), plain(await w.lee.get('/api/suggestions'))] };
+    };
+    const [hidden, none] = [await send(false), await send(true)];
+    expect(hidden.all).toEqual(none.all);
+    const { w, site } = hidden;
+    expect([site.status, site.body.applied, site.body.change.state, site.body.change.needs]).toEqual([202, false, 'waiting', 'admin']);
+    // the administrators see that it is there and hidden, and approving it says so and does nothing
+    const [entry] = (await w.admin.get('/api/admin/suggestions')).body.suggestions.filter((x: { id: string }) => x.id === site.body.change.id);
+    expect(entry.profile.hiddenLink.join(' ')).toMatch(words);
+    expect((await none.w.admin.get('/api/admin/suggestions')).body.suggestions[0].profile.hiddenLink).toBeUndefined();
+    const before = await row(w, 'SELECT (SELECT count(*) FROM fh.partnership) AS s, (SELECT count(*) FROM fh.parent_link) AS l');
+    const decided = await w.admin.post(`/api/admin/suggestions/${site.body.change.id}/decision`, { decision: 'approve' });
+    expect(decided.status, JSON.stringify(decided.body)).toBe(409);
+    expect(await row(w, 'SELECT (SELECT count(*) FROM fh.partnership) AS s, (SELECT count(*) FROM fh.parent_link) AS l')).toEqual(before);
+    ok(await w.admin.post(`/api/admin/suggestions/${site.body.change.id}/decision`, { decision: 'reject', note: 'Known already.' }));
   });
 });
 

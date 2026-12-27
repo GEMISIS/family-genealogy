@@ -40,7 +40,7 @@ import { PatchError, applyOps } from './patch';
 import { iso } from './profile';
 import type { NoticeService } from './notices';
 import type { RemovalContext } from './removed';
-import { forgetJourney, forgetPicture, removeEvent, removeField, removePerson, scrubLog } from './removed';
+import { blankedFiles, forgetJourney, forgetPicture, removeEvent, removeField, removePerson, scrubLog } from './removed';
 import type { TreeService } from './snapshot';
 import { patchContext } from './suggestions';
 import type { TokenService } from './tokens';
@@ -91,7 +91,7 @@ export interface ChangeView {
   undoes: string | null;
   /** Whether `POST /api/admin/changes/{id}/undo` can take it back. */
   canUndo: boolean;
-  /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, and that an assistant asked. */
+  /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, and that an assistant asked. Of a page they cited, which is to be fetched: 'to-copy', and 'assistant' or 'site'. */
   fetch?: { outcome: string; via: string };
   /** Of `assistant-admin-changed`: given or taken away; `one`: of one connection (entries from before that were about a whole account), by its name where that was kept. */
   right?: { on: boolean; one: boolean; name: string | null };
@@ -144,6 +144,8 @@ export interface AdminDeps {
   auth: AuthProvider;
   tokens: TokenService;
   uploads: UploadService;
+  /** Removes a file sent with a suggestion for good, as its own route does (core/suggestions.ts). */
+  removeAttachment: (admin: SessionUser, uploadId: string, body: unknown) => Promise<{ versions: number }>;
   /** The data bucket (pictures, uploads) and the archive bucket (saved copies, scans). */
   blobs: BlobStore;
   archive?: BlobStore;
@@ -980,9 +982,9 @@ export function createAdminService(deps: AdminDeps): AdminService {
         // one line of a life (a timeline entry, a home, something a member added about themselves)
         await write(() =>
           db.tx(async (q) => {
-            if (!(await removeEvent(q, id, ctx))) return notFound('entry');
+            const kept = (await removeEvent(q, id, ctx)) ?? notFound('entry');
             await bumpTreeVersion(q, at);
-            await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason });
+            await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason, ...(kept.like ? { detail: { like: kept.like } } : {}) });
           }),
         );
       } else if (kind === 'source-file') {
@@ -1023,7 +1025,20 @@ export function createAdminService(deps: AdminDeps): AdminService {
           }),
         );
       }
-      deps.log?.('admin_removed', { kind, versions, by: admin.sub });
+      // the scans sent with suggestions about it (core/removed.ts); one the store does not give up now stays hidden, listed
+      // for the administrators, and goes with the next removal
+      let [files, left] = [0, 0];
+      for (const upload of await blankedFiles(db)) {
+        try {
+          versions += (await deps.removeAttachment(admin, upload, { reason })).versions;
+          files++;
+        } catch (e) {
+          left++;
+          deps.log?.('removed_attachment_left', { name: e instanceof Error ? e.name : 'unknown' });
+        }
+      }
+      if (files || left) detail = { ...detail, attachments: files, ...(left ? { attachmentsLeft: left } : {}) };
+      deps.log?.('admin_removed', { kind, versions, attachments: files, by: admin.sub });
       return { kind, id, versions, detail };
     },
 

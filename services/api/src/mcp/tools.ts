@@ -31,6 +31,7 @@ import { ACTION_KINDS, ACTION_STATUSES, ACTION_VALUES, SEARCH_RESULTS, WALL_VERD
 import { listWalls } from '../core/walls';
 import type { SessionUser } from '../core/types';
 import { isId } from '../core/validate';
+import { MAX_ADDRESS } from '../core/web-files';
 import type { AppDeps } from '../deps';
 import { ADMIN_TOOLS } from './admin';
 import { forgiving, note, resolvePerson } from './args';
@@ -220,7 +221,7 @@ const SOURCES_SCHEMA: Record<string, unknown> = {
     type: 'object',
     properties: {
       title: { type: 'string', maxLength: 300, description: 'What the source is, for example "1850 US census, Tarrow County, household 212".' },
-      url: { type: 'string', maxLength: 2000, description: 'An http(s) link to the source.' },
+      url: { type: 'string', maxLength: MAX_ADDRESS, description: 'An http(s) link to the source.' },
       citation: { type: 'string', maxLength: 2000, description: 'A full reference when there is no link (book and page, certificate number, archive and call number).' },
       quote: { type: 'string', maxLength: 3000, description: 'The words in the source that support the claim.' },
     },
@@ -806,7 +807,7 @@ const DEFINED: readonly ToolDefinition[] = [
             type: 'object',
             properties: {
               title: { type: 'string', maxLength: 300 },
-              url: { type: 'string', maxLength: 2000 },
+              url: { type: 'string', maxLength: MAX_ADDRESS },
               citation: { type: 'string', maxLength: 2000 },
               quote: { type: 'string', maxLength: 3000 },
             },

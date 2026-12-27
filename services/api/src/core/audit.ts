@@ -7,6 +7,7 @@
  * and flags (and what an assistant calls itself, where an entry is about one). Changes to the tree that can be undone are in the same table with their content
  * (db/sync.ts); `listAudit` shows the content-free kind.
  */
+import type { Plan } from '../db/sync';
 import { changeId } from '../db/sync';
 import type { Queryable, Row } from '../db/types';
 import { iso } from './profile';
@@ -73,6 +74,18 @@ export async function noteWebFetch(q: Queryable, nowMs: number, member: Pick<Ses
   };
 }
 
+/**
+ * Plans the same for a page that a new source cites: the site will ask for a copy of it (core/web-copies.ts), once the
+ * plan is written. Who cited it, by their assistant or not, and the host alone. The copy is fetched later, by a function
+ * that may not write here: how it went is in fh.source_fetch, for the administrators' list of pages without a copy.
+ * With `suggestionId` the way it was sent is read from the suggestion.
+ */
+export async function planCopyNote(q: Queryable, plan: Plan, url: string | undefined, by: { accountId: string; suggestionId?: string | null; via?: 'web' | 'mcp' }): Promise<void> {
+  if (!url || !/^https?:/i.test(url) || !URL.canParse(url)) return;
+  const via = by.via ?? (by.suggestionId ? (await q.query<{ via: string }>('SELECT via FROM fh.suggestion WHERE id = $1', [by.suggestionId]))[0]?.via : undefined);
+  plan.log({ table: 'web-file', rowId: new URL(url).hostname, action: 'web-copy-wanted', by: by.accountId, detail: { via: via === 'mcp' ? 'assistant' : 'site', outcome: 'to-copy' } });
+}
+
 function kindOf(action: AuditAction): string {
   if (action === 'suggestion-removed') return 'suggestion';
   if (action === 'attachment-removed') return 'attachment';
@@ -93,7 +106,11 @@ export async function listAudit(q: Queryable, nowMs: number, month?: string): Pr
   const rows = await q.query<Row>(`SELECT at, account_id, table_name, row_id, action, reason, detail FROM fh.change_log WHERE at >= $1 AND at < $2 AND action IN (${marks}) ORDER BY at DESC, id DESC LIMIT 200`, [from, to, ...AUDIT_ACTIONS]);
   return rows.map((r) => {
     const entry: AuditEntry = { at: iso(r.at as Date) ?? '', by: String(r.account_id ?? ''), action: r.action as AuditAction, kind: String(r.table_name), target: String(r.row_id), reason: typeof r.reason === 'string' ? r.reason : '' };
-    if (r.detail && typeof r.detail === 'object') entry.detail = r.detail as AuditEntry['detail'];
+    if (r.detail && typeof r.detail === 'object') {
+      // (what the import knows a removed record by is for the import alone: db/likeness.ts)
+      const { like: _like, ...detail } = r.detail as NonNullable<AuditEntry['detail']>;
+      if (Object.keys(detail).length) entry.detail = detail;
+    }
     return entry;
   });
 }

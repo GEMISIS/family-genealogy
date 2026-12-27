@@ -698,14 +698,15 @@ describe('tools', () => {
       { t: 'q', text: 'Ned, head; Ada, wife', cite: 'Census return' },
       { t: 'fig', media: 'm-gus', caption: 'Gus with his hives' },
       { t: 'people', ids: ['gus', 'ghost'] },
+      { type: 'place', visit: 'v-ghost' },
     ];
     const w = await world(raw);
     const story = (await tool(w, 'get_story', { slug: 'the-alders' })).data;
-    expect(story.markdown).toBe('## Leeds, 1950\n\nWhen **[Gus](person:gus)** & [Ivy Marsh](person:ivy) met.\n\n> Ned, head; Ada, wife\n> — Census return\n\n![Gus with his hives](picture:m-gus)\n\n::person gus\n\n::person ghost');
-    expect(story.mentioned).toEqual([{ id: 'ivy', name: 'Ivy Alder', url: url('ivy') }, { id: 'ghost' }]);
+    expect(story.markdown).toBe('## Leeds, 1950\n\nWhen **[Gus](person:gus)** & [Ivy Marsh](person:ivy) met.\n\n> Ned, head; Ada, wife\n> — Census return\n\n![Gus with his hives](picture:m-gus)\n\n::person gus\n\n::place v-ghost');
+    expect(story.mentioned).toEqual([{ id: 'ivy', name: 'Ivy Alder', url: url('ivy') }]);
     expect(story.pictures).toEqual([{ id: 'm-gus', caption: 'Gus with his hives' }]);
-    // a card for someone the record does not have: an update would be refused until it goes
-    expect(story.problem).toContain('"ghost" is not a person in the record');
+    // a card for someone the record does not have (hidden, removed, or never there) is not told of and stays; one for a place it does not have: an update would be refused until it goes
+    expect(story.problem).toContain('"v-ghost" is not a place to visit in the record');
   });
 
   it('propose_story: a draft waits for an administrator, who publishes it', async () => {

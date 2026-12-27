@@ -10,6 +10,7 @@
  *
  * Everything here runs inside the caller's transaction.
  */
+import { likeOf } from '../db/likeness';
 import { NO_END, PARENT_FIELDS, alternateField, forgetPlace, joinedTo, lineField, parentField } from '../db/hidden';
 import { forgetStory } from '../db/narrative';
 import { planDeletePerson, planPeople } from '../db/people-writer';
@@ -44,7 +45,9 @@ export const REMOVED_WORDS = 'Removed for good by an administrator';
 /**
  * Blanks what suggestions kept of what `gone` names (keys of core/hidden-changes.ts). One that was about nothing
  * else keeps its sender, its dates and how it was decided; one still waiting is closed, for approving it would
- * bring the thing back. `near`: an id every such suggestion holds. `also`: others that hold it in another way.
+ * bring the thing back. The scans sent with it are of the same thing: nobody but an administrator opens them from
+ * here on, and they go once the change is written (`blankedFiles`).
+ * `near`: an id every such suggestion holds. `also`: others that hold it in another way.
  */
 async function blankChanges(q: Queryable, gone: ReadonlySet<string>, near: string, ctx: RemovalContext, opts: { also?: (r: Row) => boolean; drop?: ReadonlySet<string> } = {}): Promise<void> {
   const at = isoOf(ctx);
@@ -54,6 +57,7 @@ async function blankChanges(q: Queryable, gone: ReadonlySet<string>, near: strin
     const left = opts.also?.(r) ? null : without(r, (k) => gone.has(k));
     if (left === null) {
       await q.execute("UPDATE fh.suggestion SET summary = $2, details = '', proposed = NULL, sources = $3, patch = NULL, report = NULL, note = NULL, updated_at = $4 WHERE id = $1", [r.id, REMOVED_WORDS, [], at]);
+      await q.execute('UPDATE fh.attachment SET hidden_at = $2, hidden_by = $3, updated_at = $2 WHERE suggestion_id = $1 AND hidden_at IS NULL', [r.id, at, ctx.by]);
       if (r.status === 'pending') await q.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = 'admin', decided_via = 'web' WHERE id = $1", [r.id, at, ctx.by]);
       if (typeof r.batch_id === 'string') sets.add(r.batch_id);
       continue;
@@ -63,6 +67,13 @@ async function blankChanges(q: Queryable, gone: ReadonlySet<string>, near: strin
   }
   // a set says in a line of its own what its changes are about: when all of them are gone, so is that
   for (const id of sets) await q.execute('UPDATE fh.change_set SET summary = $2, target_name = NULL, updated_at = $3 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM fh.suggestion s WHERE s.batch_id = $1 AND s.proposed IS NOT NULL)', [id, REMOVED_WORDS, at]);
+}
+
+/** The files of every suggestion that was blanked: those just now, and any whose file the store would not give up then. */
+export async function blankedFiles(q: Queryable): Promise<string[]> {
+  const rows = await q.query<{ id: string; sources: unknown }>("SELECT a.id, s.sources FROM fh.attachment a JOIN fh.suggestion s ON s.id = a.suggestion_id WHERE s.summary = $1 AND s.details = '' AND s.proposed IS NULL AND s.patch IS NULL ORDER BY a.id", [REMOVED_WORDS]);
+  // (nothing is sent without a source, so a suggestion that merely says these words is none of them)
+  return rows.filter((r) => Array.isArray(r.sources) && !r.sources.length).map((r) => r.id);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -263,10 +274,10 @@ async function removeSteps(q: Queryable, where: string, id: string, ctx: Removal
 // one line of a life
 // ---------------------------------------------------------------------------------------------
 
-/** False when there is no such line. */
-export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext): Promise<boolean> {
-  const e = (await q.query<Row>('SELECT id, person_id, origin, kind, date_text, text, place_text FROM fh.event WHERE id = $1', [id]))[0];
-  if (!e) return false;
+/** Null when there is no such line. `like`: what the audit entry keeps of a milestone, so that the import knows it again in other words. */
+export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext): Promise<{ like?: string } | null> {
+  const e = (await q.query<Row>('SELECT id, person_id, origin, kind, title, year, date_text, text, place_text FROM fh.event WHERE id = $1', [id]))[0];
+  if (!e) return null;
   const personId = String(e.person_id);
   const line: Line = e.origin === 'lived' ? { said: String(e.place_text ?? '') } : { said: String(e.text ?? ''), date: String(e.date_text ?? '') };
   if ((e.origin === 'timeline' || e.origin === 'lived') && (await removeRecordLine(q, personId, e.origin, line, ctx))) {
@@ -280,7 +291,7 @@ export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext)
     for (const a of tells) await q.execute('DELETE FROM fh.alternate_fact WHERE id = $1', [a]);
     await scrubLog(q, 'alternate_fact', tells, ctx);
     await blankChanges(q, new Set(), personId, ctx, { also: (r) => r.person_id === personId && touchesOf(r).some((k) => k.startsWith('line:')) && words.some((said) => JSON.stringify(r.proposed).includes(JSON.stringify(said).slice(1, -1))) });
-    return true;
+    return {};
   }
   // a home of the research's that was changed on the site became this line: its earlier words are this one's too
   for (const r of await q.query<Row>("SELECT * FROM fh.suggestion WHERE person_id = $1 AND kind = 'profile' AND (proposed #>> '{}') LIKE $2", [personId, holding(id)])) {
@@ -292,7 +303,8 @@ export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext)
   await scrubLog(q, 'event', await earlierIds(q, id), ctx);
   await scrubRows(q, ['citation'], id, (v) => v.event_id === id, ctx);
   await blankChanges(q, new Set([`line:${id}`]), id, ctx);
-  return true;
+  const like = e.origin === 'milestone' ? likeOf('milestone', e) : undefined;
+  return like ? { like } : {};
 }
 
 /** A line of the record's own as it is written: a line of the timeline has a date, a home has none. */

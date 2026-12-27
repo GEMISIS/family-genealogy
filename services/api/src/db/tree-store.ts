@@ -22,6 +22,7 @@ import { storedMarkdown } from './story-writer';
 import { storyMdRefs } from '../core/story-md';
 import { selectIn } from './sync';
 import { servedNarrative } from './narrative';
+import { shownIn, withoutUnseen } from '../core/unseen';
 import { addDerivedBirthSurnames, addNameParts } from './name-parts';
 import type { Db, Queryable, Row } from './types';
 import { lifespanOf, siteYears } from '../core/lifespan';
@@ -559,7 +560,8 @@ export async function loadPersonHeavy(q: Queryable, id: string): Promise<Pick<Pe
   if (r.summary !== null && !hidden.has('summary')) out.summary = r.summary;
   if (Array.isArray(r.biography) && !hidden.has('bio')) out.bio = r.biography;
   const story = servedNarrative(r.narrative, r.summary, r.biography, hidden);
-  if (story !== undefined) out.narrative = story;
+  const shown = story === undefined ? '' : withoutUnseen(story, await shownIn(q, [story]));
+  if (shown) out.narrative = shown;
   if (r.change_note !== null && !hidden.has('changes')) out.changes = r.change_note;
   if (events.length && !hidden.has('timeline')) {
     out.timeline = events.map((e) => ({ d: e.date_text ?? '', t: e.text ?? '', s: cites.filter((c) => c.event_id === e.id).map((c) => numberOfSource(c.source_id)) }));

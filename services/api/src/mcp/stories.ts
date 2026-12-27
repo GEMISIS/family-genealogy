@@ -15,7 +15,7 @@ import type { ListedPitch, Suggestion } from '../core/suggestions';
 import { SuggestionError, listPitches, storyContext, storySources, validateSuggestionInput } from '../core/suggestions';
 import { ProfileError } from '../core/profile-changes';
 import { draftPictures, readStoryPictures } from '../core/story-pictures';
-import { inTime } from '../core/web-files';
+import { MAX_ADDRESS, inTime } from '../core/web-files';
 import { isId, isPlainObject } from '../core/validate';
 import type { Chapter } from '../db/story-writer';
 import { loadChapter, loadChapters } from '../db/story-writer';
@@ -270,7 +270,7 @@ const SOURCES_PROPERTY = (description: string): Record<string, unknown> => ({
     properties: {
       ref: { type: 'string', pattern: SOURCE_KEY_RE.source, description: 'What the text marks it by: `[^ref]`.' },
       title: { type: 'string', maxLength: 300 },
-      url: { type: 'string', maxLength: 2000 },
+      url: { type: 'string', maxLength: MAX_ADDRESS },
       citation: { type: 'string', maxLength: 2000 },
       quote: { type: 'string', maxLength: 3000 },
     },

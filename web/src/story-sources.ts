@@ -40,7 +40,9 @@ export const onlyGeneral = (general: readonly SourceMark[], cited: readonly Cite
 /** As it is sent and kept with a draft: `ref` is the key its marks have in the text. */
 export interface DraftSource { ref: string; title: string; url?: string; citation?: string }
 /** The longest title, link and "where it is from" the server takes. */
-export const SOURCE_LIMITS = { title: 300, url: 2000, citation: 2000 } as const;
+export const SOURCE_LIMITS = { title: 300, url: 500, citation: 2000 } as const;
+/** Said of a longer one (a field takes more, so that nothing pasted is cut off unseen). */
+export const LONG_LINK = 'That address is too long: at most ' + SOURCE_LIMITS.url + ' characters. Leave out what a search added to it (often everything after a “?”), or describe where the source can be found instead.';
 
 const KEY = /^[a-z][a-z0-9-]{0,31}$/;
 /** Whether some words are a key a mark may have. */

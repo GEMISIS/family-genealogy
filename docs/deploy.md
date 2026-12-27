@@ -271,7 +271,10 @@ npx tsx scripts/sync-archive.ts --dry-run     # saved copies: <workspace>/archiv
 npx tsx scripts/sync-archive.ts
 ```
 
-Both upload only what changed and list it. `--delete` also removes objects that no longer exist
+Both upload only what changed and list it. A picture or a saved copy that you removed for good on the site is still in
+the workspace, and is not uploaded again: both ask the database which those are and say how many they left out (a number,
+never which). When the database cannot be asked they upload nothing; with `--dry-run` they say so and list the files all
+the same. `--delete` also removes objects that no longer exist
 locally (both buckets are versioned, so a removed object can be restored for a while).
 
 `publish-data` publishes the pictures and nothing else, whatever its name says: it builds nothing,
@@ -447,9 +450,10 @@ it with a note.
 
 **What members add about themselves** (where they have lived, events of their life, pictures) is
 shown to them and to you at once and to the rest of the family once you approve it: everything one
-member adds arrives as one item under **Admin → Contributions**, approved in one action. To show it
-to everyone at once and look at it afterwards, set `"selfContributions": "publish-then-review"` in
-`infra/config.json` and deploy. Every picture is re-encoded by a small function before anyone sees
+member adds arrives as one item under **Admin → Contributions**, approved in one action. To show the
+homes and events to everyone at once and look at them afterwards, set `"selfContributions":
+"publish-then-review"` in `infra/config.json` and deploy. A picture is seen by the family only once an
+administrator has approved it, whatever the setting. Every picture is re-encoded by a small function before anyone sees
 it (metadata such as the GPS position is dropped and the upload is deleted); photos saved as HEIC
 cannot be read and the site asks for JPEG or PNG.
 

@@ -22,6 +22,7 @@ import { NARRATIVE_MAX } from '../core/narrative';
 import { LIFE_STORY, SOURCE_KEY_RE, validateStoryMd } from '../core/story-md';
 import type { LikelyPerson } from '../core/setup';
 import { isId, isPlainObject } from '../core/validate';
+import { MAX_ADDRESS } from '../core/web-files';
 import type { FactType, ReadFact } from '../db/facts';
 import { ASSOCIATION_KINDS, BATTLE_KINDS, DISPOSITIONS, ENDED_AS, FACTS, FactError, MILESTONE_KINDS, NAME_KINDS, OUTCOMES, PRESENCE, PROPOSABLE_FACTS, organizationIndex, readFact } from '../db/facts';
 import { selectIn } from '../db/sync';
@@ -121,7 +122,7 @@ const UPDATE_SOURCES = (what: string, marked = false): Record<string, unknown> =
     properties: {
       ...(marked ? { ref: { type: 'string', pattern: SOURCE_KEY_RE.source, description: 'What the life story marks it by: `[^ref]`.' } } : {}),
       title: { type: 'string', maxLength: 300, description: 'What the source is, for example "1850 US census, Tarrow County, household 212".' },
-      url: { type: 'string', maxLength: 2000, description: 'An http(s) link to it.' },
+      url: { type: 'string', maxLength: MAX_ADDRESS, description: 'An http(s) link to it.' },
       citation: { type: 'string', maxLength: 2000, description: 'A full reference when there is no link (book and page, certificate number, archive and call number).' },
       n: { type: 'integer', minimum: 1, description: 'Instead of the above: the number of a source the record has.' },
       quote: { type: 'string', maxLength: 3000, description: 'The words in the source that support the claim.' },

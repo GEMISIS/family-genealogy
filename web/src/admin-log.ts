@@ -116,14 +116,14 @@ const ACTION_WORD: Record<string, string> = {
   'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed what an assistant may do', 'invite-created': 'Created', 'invite-link-made': 'Link made', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
   'identity-claimed': 'Picked themselves (waits for approval)', 'identity-request-approved': 'Request approved', 'identity-request-declined': 'Request declined (or “not them”)', 'link-confirmed': 'Link confirmed', 'link-removed': 'Unlinked', 'contribution-approved': 'Approved', 'contribution-declined': 'Declined',
   'share-created': 'Shared a link', 'share-stopped': 'Stopped a link’s preview',
-  'web-file-fetched': 'Asked for',
+  'web-file-fetched': 'Asked for', 'web-copy-wanted': 'Cited, to be copied',
 };
 /* how a file that was asked for from the web went (`fetch.outcome`), in words */
 const FETCH_WORD: Record<string, string> = {
   fetched: 'The file came.', asked: 'It is not known how it went.', wrong_file_type: 'What came was not a picture or a scan.', too_large: 'The picture was too large.', not_an_image: 'The picture could not be read.', unavailable: 'The file could not be stored.',
   fetch_not_public: 'The address was not on the public internet.', fetch_unreachable: 'The site could not be reached.', fetch_timeout: 'The site did not answer in time.', fetch_too_large: 'The file was too large.', fetch_status: 'The site had no such file, or refused it.', fetch_redirects: 'The address led on too many times.',
 };
-const fetchSaid = (f: { outcome: string; via: string }): string => '<p class="note">' + (f.via === 'assistant' ? 'The site asked for a file there because this member’s assistant named its address. ' : '') + (FETCH_WORD[f.outcome] || 'It could not be had.') + ' Only the name of the site is kept here.</p>';
+const fetchSaid = (f: { outcome: string; via: string }): string => '<p class="note">' + (f.outcome === 'to-copy' ? 'A page there was cited as a source' + (f.via === 'assistant' ? ' by this member’s assistant' : '') + ', and the site asks for a copy of it. A copy that could not be had is listed under Sources, “Web pages without a saved copy”.' : (f.via === 'assistant' ? 'The site asked for a file there because this member’s assistant named its address. ' : '') + (FETCH_WORD[f.outcome] || 'It could not be had.')) + ' Only the name of the site is kept here.</p>';
 /* which of the account's assistants (or tokens) was let act as an administrator, or no longer */
 const rightSaid = (r: { on: boolean; one: boolean; name: string | null }): string => {
   const who = r.name ? '<b>' + esc(r.name) + '</b>' : r.one ? 'One of their assistants' : 'Their assistants';

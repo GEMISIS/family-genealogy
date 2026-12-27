@@ -7,6 +7,7 @@
  */
 import type { FactContext, FactSpec, FactType } from '../db/facts';
 import { FACTS, FACT_TYPES, FactError, factColumns, factOut, factRowId, loadFact, newFactId, organizationIndex, planDeleteFact, planFact, readFact } from '../db/facts';
+import { likeOf } from '../db/likeness';
 import type { Actor } from '../db/sync';
 import { Plan } from '../db/sync';
 import type { Db, Queryable, Row } from '../db/types';
@@ -178,7 +179,9 @@ export function createFactAdmin(deps: { db: Db; tree: TreeService; now: () => nu
           if (!stored) return refuse(404, 'not_found', 'No such record.');
           const plan = new Plan();
           planDeleteFact(plan, spec, stored.row);
-          plan.log({ table: spec.table, rowId: factRowId(spec, stored.row), action: 'delete', before: factOut(spec, stored.row, stored.src), after: null, reason: auditReason(body) ?? null, detail: { type } });
+          // (by its id and this, until the deletion is taken back, the import leaves it out: db/hidden.ts `removedForGood`)
+          const like = likeOf(type, stored.row);
+          plan.log({ table: spec.table, rowId: factRowId(spec, stored.row), action: 'delete', before: factOut(spec, stored.row, stored.src), after: null, reason: auditReason(body) ?? null, detail: { type, ...(like ? { like } : {}) } });
           await plan.applyIn(q, { actor: actorOf(admin), nowMs });
         }),
       );

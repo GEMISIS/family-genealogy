@@ -17,7 +17,7 @@
  * same whoever writes: the person record through `planPeople` (fields marked in `site_fields`),
  * names, milestones and work through `planFact`, homes through `planLifeEvent`.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { FactType, ReadFact } from '../db/facts';
 import { FACTS, FactError, MILESTONE_KINDS, attachSources, factOut, loadFact, newFactId, organizationIndex, planDeleteFact, planFact, readFact } from '../db/facts';
 import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_SPEC } from '../db/importer';
@@ -39,10 +39,12 @@ import type { NameNow } from './name-fields';
 import { NAME_MAX, isBirthNameKey, isNameKey, nameChange, namePartsSummary, nameWith, readNameFields, readOldGiven } from './name-fields';
 import type { AnyNamePart, NameParts } from './name-parts';
 import { ALL_NAME_PARTS, NAME_PARTS, nameAtBirth } from './name-parts';
+import { planCopyNote } from './audit';
 import { NARRATIVE_MAX, composeNarrative, measureChange } from './narrative';
 import { StoryDraftError } from './blocks';
 import type { StoryDiff } from './story-md';
 import { LIFE_STORY, SOURCE_KEY_RE, documentDiff, numberKeys, storyMdRefs, tidyDocument, validateStoryMd } from './story-md';
+import { keepUnseen, shownIn, withoutUnseen } from './unseen';
 import type { DraftPicture, SentPictures } from './story-pictures';
 import { readStoryPictures } from './story-pictures';
 import type { NewSource } from './story-sources';
@@ -58,7 +60,7 @@ import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, i
 import type { Duplicate } from './profile-duplicates';
 import { findDuplicates } from './profile-duplicates';
 import { MAX_STORY_PICTURES, findPictureUpload, preparePicture } from './story';
-import { CONNECTION_RELATIONS, connectionBeforeAfter, connectionKey, connectionSides, connectionSummary, connectionsOf, linkValue, otherOf, planConnection, prepareConnection, readConnectionOp, roleWord } from './profile-links';
+import { CONNECTION_RELATIONS, connectionBeforeAfter, connectionKey, connectionSides, connectionSummary, connectionsOf, hiddenInTheWay, linkValue, linksHiddenThere, otherOf, planConnection, prepareConnection, readConnectionOp, roleWord } from './profile-links';
 import type { Approver, Needs, WhoApproves } from './profile-approvals';
 import { ProfileError, agreedOf, allSettled, approversOf, needsNow, sideOf, unsettledSides, whoApproves } from './profile-approvals';
 import { patchContext, sanitizeBioHtml, validatePatch } from './overlays';
@@ -77,6 +79,7 @@ import type { SuggestionService, SuggestionSource } from './suggestions';
 import { MAX_SET_ROWS, WITHDRAWN_NOTE, storyContext } from './suggestions';
 import type { Person, SessionUser, Source } from './types';
 import { asHttpUrl, asText, isId, isPlainObject } from './validate';
+import { LONG_SOURCE, longSource } from './web-files';
 
 // ---------------------------------------------------------------------------------------------
 // shapes
@@ -639,6 +642,7 @@ function sourceRefs(v: unknown): SourceRef[] {
     const quote = present(raw.quote) ? (asText(raw.quote, { max: 3000, multiline: true }) ?? bad('A quote can be at most 3000 characters.')) : undefined;
     switch (kind) {
       case 'link': {
+        if (longSource(raw.url)) bad(LONG_SOURCE);
         const url = asHttpUrl(raw.url) ?? bad('A link must be an http(s) address.');
         const title = asText(raw.title, { min: 1, max: 300, noAngles: true }) ?? bad('Give the link a title (at most 300 characters).');
         const citation = present(raw.citation) ? (asText(raw.citation, { max: 2000, multiline: true, noAngles: true }) ?? bad('A citation can be at most 2000 characters.')) : undefined;
@@ -1004,8 +1008,10 @@ export interface CurrentFields {
   died: { d?: string; p?: string };
   buried: { p?: string; u?: string };
   living: boolean;
-  /** The life story: the column, else composed from the summary and the paragraphs. */
+  /** The life story: the column, else composed from the summary and the paragraphs. As it is shown: without what it shows or names that is hidden (core/unseen.ts). */
   narrative: string | null;
+  /** The same as it is stored. */
+  storedNarrative: string | null;
   summary: string | null;
   evidence: string | null;
   wall: string | null;
@@ -1022,6 +1028,7 @@ export async function currentFields(q: Queryable, personId: string): Promise<Cur
   if (!r) return null;
   const s = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
   const derivedBirth = await derivedBirthOf(q, personId, r);
+  const storedNarrative = s(r.narrative) || composeNarrative(s(r.summary), Array.isArray(r.biography) ? r.biography.filter((x): x is string => typeof x === 'string') : []) || null;
   const born: DatePlace = {};
   if (s(r.birth_date) !== undefined) born.d = s(r.birth_date);
   if (s(r.birth_place) !== undefined) born.p = s(r.birth_place);
@@ -1045,7 +1052,8 @@ export async function currentFields(q: Queryable, personId: string): Promise<Cur
     died,
     buried,
     living: r.is_living === true,
-    narrative: s(r.narrative) || composeNarrative(s(r.summary), Array.isArray(r.biography) ? r.biography.filter((x): x is string => typeof x === 'string') : []) || null,
+    narrative: (storedNarrative && withoutUnseen(storedNarrative, await shownIn(q, [storedNarrative]))) || null,
+    storedNarrative,
     summary: s(r.summary) ?? null,
     evidence: s(r.evidence) ?? null,
     wall: s(r.research_note) ?? null,
@@ -1200,6 +1208,7 @@ export async function planSources(q: Queryable, plan: Plan, refs: readonly Sourc
     const s: Source = { ...source, n } as Source;
     plan.insert(SOURCE_SPEC, sourceRow(s, () => false), { position: n, ...extra });
     plan.log({ table: 'source', rowId: sourceIdOf(n), action: 'create', before: null, after: s, suggestionId: ctx.suggestionId });
+    await planCopyNote(q, plan, s.url, ctx);
     return n;
   };
   for (const r of refs) {
@@ -1253,6 +1262,8 @@ export interface ApplyContext extends SourceContext {
   sourceOptional: boolean;
   /** The change is only looked at, before anything is stored: its new pictures are still uploads. */
   check?: true;
+  /** A family link a member proposes: what an administrator has hidden is not told by a refusal (core/profile-links.ts `hiddenInTheWay`). */
+  unsaid?: true;
 }
 
 export interface Applied {
@@ -1337,16 +1348,18 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     const sent = story && op.fields.narrative ? checkLifeStory(op.fields.narrative, snap, change) : '';
     const src = await planSources(q, plan, change.sources, ctx, statement, story);
     result.sources = src.numbers;
-    const narrative = numberKeys(sent, src.byRef);
+    const written = numberKeys(sent, src.byRef);
+    // what is hidden in the text as it is stored was not shown to the sender, and stays
+    const narrative = story && current.storedNarrative ? keepUnseen(current.storedNarrative, written, await shownIn(q, [current.storedNarrative, written])) : written;
     if (story) {
-      (result.shown as { after: Record<string, unknown> }).after.narrative = narrative || null;
+      (result.shown as { after: Record<string, unknown> }).after.narrative = written || null;
       if (!ctx.check) for (const p of change.pictures ?? []) await planKeepPicture(q, plan, p.id, { at: ctx.at, suggestionId: ctx.suggestionId, reason: change.note, about: { personId: id } });
     }
 
     // the name in parts: beside the record, and making the display name when none is sent
     const naming = nameChange(current, op.fields, todo);
     if (naming?.name !== undefined && (!naming.name || naming.name.length > NAME_MAX)) refuse(400, 'invalid_change', naming.name ? `A name is at most ${NAME_MAX} characters.` : 'A name cannot be left empty.');
-    let written = false;
+    let saved = false;
     // the fields of the person record: the record's writer marks them for the import
     const set: Record<string, unknown> = {};
     if (naming?.name !== undefined) set.name = naming.name;
@@ -1376,8 +1389,8 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
       }
       if (!out.people.length) out.people.push(structuredClone(people.get(id) as Person));
       if (story) out.people[0].narrative = narrative;
-      const saved = await planPeople(q, plan, out.people, { suggestionId: ctx.suggestionId, siteEdit: { by: ctx.accountId, at: ctx.at }, ...(naming ? { nameParts: new Map([[id, naming.parts]]) } : {}) });
-      written = saved.updated.includes(id);
+      const done = await planPeople(q, plan, out.people, { suggestionId: ctx.suggestionId, siteEdit: { by: ctx.accountId, at: ctx.at }, ...(naming ? { nameParts: new Map([[id, naming.parts]]) } : {}) });
+      saved = done.updated.includes(id);
       if (todo.includes('summary')) refuseLongStory(out.people[0], current);
       for (const pl of placed) {
         const placeId = placeIdOf(placeName(pl.place));
@@ -1412,7 +1425,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
       plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...cols.map((c) => row[c])], 1);
       plan.log({ table: 'person-profile', rowId: id, action: 'update', before, after: { ...before, ...row }, suggestionId: ctx.suggestionId, ...(change.note ? { reason: change.note } : {}) });
     }
-    if (naming) await planNameParts(q, plan, id, naming.parts, { name: naming.name ?? op.fields.name, written, by: ctx.accountId, at: ctx.at, suggestionId: ctx.suggestionId, reason: change.note });
+    if (naming) await planNameParts(q, plan, id, naming.parts, { name: naming.name ?? op.fields.name, written: saved, by: ctx.accountId, at: ctx.at, suggestionId: ctx.suggestionId, reason: change.note });
     // each field changed is cited by the sources given (those of its earlier value go with it)
     const CITED_AS: Record<string, string> = { born: 'born', died: 'died', living: 'died', buried: 'buried', name: 'name', given: 'name', middle: 'name', surname: 'name', suffix: 'name', nickname: 'name', birthSurname: 'name', birthMiddle: 'name', sex: 'sex', summary: 'summary', evidence: 'evidence', wall: 'wall', changes: 'changes', narrative: 'narrative' };
     const cited = todo.map((k) => CITED_AS[k]).filter((x): x is string => !!x);
@@ -1424,7 +1437,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
         // what the text marks, then what is said of the whole of it: those given now, else those it had
         const marked = storyMdRefs(narrative).sources;
         const whole = src.numbers.filter((n) => !marked.includes(n));
-        const had = storyMdRefs(current.narrative ?? '').sources;
+        const had = storyMdRefs(current.storedNarrative ?? '').sources;
         const numberOf = (r: Row) => Number(String(r.source_id).slice(1));
         const stay = whole.length ? [] : old.filter((r) => !marked.includes(numberOf(r)) && !had.includes(numberOf(r)));
         const rows = [...marked, ...whole].map((n) => ({ id: `f:${id}:${field}:${n}`, source_id: sourceIdOf(n), person_id: id, field, note: src.notes.get(n) ?? old.find((r) => numberOf(r) === n)?.note ?? null }));
@@ -1473,7 +1486,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
 
   if (op.op === 'connection-add' || op.op === 'connection-edit' || op.op === 'connection-remove') {
     const src = await planSources(q, plan, op.op === 'connection-remove' ? [] : change.sources, ctx, statement);
-    const out = await planConnection(q, plan, snap, id, op, { suggestionId: ctx.suggestionId, accountId: ctx.accountId, authorName: ctx.authorName, reason: op.op === 'connection-remove' ? op.reason || null : (change.note ?? null), sources: src, acceptCurrent: ctx.acceptCurrent });
+    const out = await planConnection(q, plan, snap, id, op, { suggestionId: ctx.suggestionId, accountId: ctx.accountId, authorName: ctx.authorName, reason: op.op === 'connection-remove' ? op.reason || null : (change.note ?? null), sources: src, acceptCurrent: ctx.acceptCurrent, unsaid: ctx.unsaid });
     return { ...result, fields: ['connections'], sources: src.numbers, made: out.made ? [out.made] : [] };
   }
 
@@ -1800,6 +1813,8 @@ export interface ProfileChangeItem {
   link?: true;
   /** Administrators only, for a link that makes a new person: entries already in the record it may be (namesakes first). */
   candidates?: LikelyPerson[];
+  /** Administrators only, for a waiting family link: what is in the record already and hidden, in a sentence each. Its sender was not told. */
+  hiddenLink?: string[];
   /** The fact it is about (`keys[0]`), and every fact (a `fields` change may touch several). */
   key: string;
   keys: string[];
@@ -1903,7 +1918,7 @@ async function beforeAfter(q: Queryable, snap: Snapshot, personId: string, op: P
       return { before: { index: op.index, text: now }, after: op.op === 'paragraph-edit' ? { index: op.index, text: op.text } : null };
     }
     case 'portrait': {
-      const chosen = (await q.query<{ media_id: string }>('SELECT media_id FROM fh.media_person WHERE person_id = $1 AND is_profile_picture = true', [personId]))[0];
+      const chosen = (await q.query<{ media_id: string }>('SELECT mp.media_id FROM fh.media_person mp JOIN fh.media m ON m.id = mp.media_id AND m.hidden_at IS NULL WHERE mp.person_id = $1 AND mp.is_profile_picture = true', [personId]))[0];
       return { before: chosen ? { mediaId: chosen.media_id } : null, after: { mediaId: op.mediaId } };
     }
   }
@@ -2116,6 +2131,10 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, given
       accounts ??= await linkedPeople(q);
       item.candidates = candidatesFor(snap, proposedPerson, accounts).candidates;
     }
+    if (opts.candidates && r.status === 'pending' && (cop.op === 'connection-add' || cop.op === 'connection-edit')) {
+      const hiddenLink = await hiddenInTheWay(q, snap, personId, cop);
+      if (hiddenLink.length) item.hiddenLink = hiddenLink;
+    }
     const why = removalReason(change);
     if (why) item.reason = why;
     if (note) item.note = note;
@@ -2309,17 +2328,25 @@ export async function decideInOrder(db: Db, entries: readonly DecisionEntry[], d
   return out;
 }
 
+/** A mark of exactly these pieces of a set, whatever has been decided of them since. One more, or one fewer, and it is another. */
+export const readingOf = (ids: readonly string[]): string => `read-${createHash('sha256').update([...ids].sort().join(' ')).digest('hex').slice(0, 20)}`;
+/** The rest of a set is decided by whoever has read it as it is: `ids`, its pieces now (null: it is changing at this moment). */
+export function checkReading(reading: unknown, ids: readonly string[] | null): void {
+  if (typeof reading !== 'string' || !reading) refuse(400, 'reading_required', 'The rest of a set is decided by whoever has read it: send the `reading` that came with the set.');
+  if (!ids || reading !== readingOf(ids)) refuse(409, 'set_changed', 'The set has changed since it was read: a piece was added to it, or taken away. Read it again before deciding the rest.');
+}
+
 /** Reads `{decisions?: [{id, decision, …}], rest?: {setId, decision, note?}}` (at least one of the two, at most `MAX_BULK` decisions). */
-export function readDecisions(body: unknown): { list: DecisionEntry[]; rest: { setId: string; raw: Record<string, unknown> } | null } {
-  const bad = (): never => refuse(400, 'invalid_decision', `Send {decisions: [{id, decision, note?, acceptCurrent?}], rest?: {setId, decision, note?}}, 1 to ${MAX_BULK} decisions.`);
+export function readDecisions(body: unknown): { list: DecisionEntry[]; rest: { setId: string; reading: unknown; raw: Record<string, unknown> } | null } {
+  const bad = (): never => refuse(400, 'invalid_decision', `Send {decisions: [{id, decision, note?, acceptCurrent?}], rest?: {setId, reading, decision, note?}}, 1 to ${MAX_BULK} decisions.`);
   if (!isPlainObject(body)) return bad();
   const given = body.decisions === undefined && body.rest !== undefined ? [] : body.decisions;
   if (!Array.isArray(given) || given.length > MAX_BULK || (!given.length && body.rest === undefined)) return bad();
-  let rest: { setId: string; raw: Record<string, unknown> } | null = null;
+  let rest: { setId: string; reading: unknown; raw: Record<string, unknown> } | null = null;
   if (body.rest !== undefined && body.rest !== null) {
-    if (!isPlainObject(body.rest) || !isId(body.rest.setId)) return refuse(400, 'invalid_decision', 'rest is {setId, decision, note?}: what else of that set is waiting.');
-    const { setId, decision, note } = body.rest;
-    rest = { setId, raw: { decision, ...(note !== undefined ? { note } : {}) } };
+    if (!isPlainObject(body.rest) || !isId(body.rest.setId)) return refuse(400, 'invalid_decision', 'rest is {setId, reading, decision, note?}: what else of that set is waiting.');
+    const { setId, reading, decision, note } = body.rest;
+    rest = { setId, reading, raw: { decision, ...(note !== undefined ? { note } : {}) } };
   }
   return { list: given.map((d) => (isPlainObject(d) ? { id: typeof d.id === 'string' ? d.id : '', raw: d } : { id: '', raw: {} })), rest };
 }
@@ -3056,6 +3083,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
   async function criticalNow(row: Row, change: ProfileChange, snap: Snapshot): Promise<boolean> {
     const personId = String(row.person_id ?? '');
     const { op } = change;
+    if ((op.op === 'connection-add' || op.op === 'connection-edit') && (await hiddenInTheWay(db, snap, personId, op)).length) return true;
     if (op.op === 'connection-edit') return (await linkEditCritical(personId, op, snap)) === true;
     if (op.op === 'connection-add' || op.op === 'connection-remove' || op.op === 'person-add') return false;
     const parts = await splitByRule(personId, change, snap, String(row.author_id));
@@ -3155,16 +3183,20 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (op.op === 'connection-edit') {
       critical = (await linkEditCritical(personId, op, snap)) ?? refuse(404, 'not_found', 'There is no such link on this page.');
     }
+    // what is hidden is looked at by an administrator, and not told of; where such links are hidden nobody else is asked
+    if ((await hiddenInTheWay(db, snap, personId, op)).length) critical = true;
+    const quiet = linksHiddenThere(snap.hidden, personId, op);
     // a side that is neither the page's person nor the one other finds the change through `people`
     const wider = sides.some((id) => id !== personId && id !== otherId) || !sides.includes(personId);
-    return proposeToSides(user, personId, change, snap, nowMs, how, { sides, critical, otherId, meta: { link: true, ...(wider ? { people: [...new Set([personId, ...sides])] } : {}) } });
+    return proposeToSides(user, personId, change, snap, nowMs, how, { sides, critical, quiet, otherId, meta: { link: true, ...(wider ? { people: [...new Set([personId, ...sides])] } : {}) } });
   }
 
   /**
    * Stores a change that is about more than one person (a family link, a journey several travelled), asking
-   * each side who can be asked. `meta.link`: a family link, which applies on everyone's agreement unless critical.
+   * each side who can be asked (with `quiet`, nobody but an administrator). `meta.link`: a family link, which applies on
+   * everyone's agreement unless critical.
    */
-  async function proposeToSides(user: SessionUser, personId: string, change: ProfileChange, snap: Snapshot, nowMs: number, how: Sending, o: { sides: string[]; critical: boolean; otherId: string | null; meta: Record<string, unknown> }): Promise<Prepared> {
+  async function proposeToSides(user: SessionUser, personId: string, change: ProfileChange, snap: Snapshot, nowMs: number, how: Sending, o: { sides: string[]; critical: boolean; quiet?: boolean; otherId: string | null; meta: Record<string, unknown> }): Promise<Prepared> {
     const { op } = change;
     const { sides, otherId } = o;
     let { critical } = o;
@@ -3177,7 +3209,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       for (const a of w.approvers) approvers.push({ ...a, side, ...(a.personId === user.personId ? { by: user.sub, at } : {}) });
     }
     if (user.linkStatus !== 'confirmed') critical = true;
-    if (how.death) {
+    if (how.death || o.quiet) {
       critical = true;
       approvers.length = 0;
     }
@@ -3189,7 +3221,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (!how.inSet && waitingHere >= WAITING_PER_PERSON) return refuse(429, 'too_many_pending', `You have ${WAITING_PER_PERSON} changes to this page waiting already. Wait for some to be decided.`);
     if (!how.inSet && !(await allowToday(deps.kv, user.sub, 'profile-others', OTHERS_CHANGES_PER_DAY, nowMs))) return refuse(429, 'too_many_changes', 'That is a great many changes to other pages for one day. Carry on tomorrow.');
     const authorName = authorNameOf(user, snap);
-    const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: false, inSet: how.inSet });
+    const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: false, inSet: how.inSet, unsaid: true });
     await db.tx(async (q) => {
       const checked = await planProfileChange(q, new Plan(), snap, change, ctxFor('check'));
       if (how.inSet) {
@@ -3804,8 +3836,10 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       const entries = [...list];
       if (rest) {
         const named = new Set(list.map((d) => d.id));
-        const more = (await answerable(user)).open.filter((r) => r.batch_id === rest.setId && !named.has(String(r.id)));
+        const all = (await answerable(user)).open.filter((r) => r.batch_id === rest.setId);
+        const more = all.filter((r) => !named.has(String(r.id)));
         if (!more.length && !list.length) return refuse(404, 'not_found', 'Nothing of that set is waiting for you.');
+        checkReading(rest.reading, all.map((r) => String(r.id)));
         entries.push(...inSentOrder(more).map((r) => ({ id: String(r.id), raw: rest.raw })));
       }
       const told: DecidedRow[] = [];

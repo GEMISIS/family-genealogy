@@ -43,14 +43,14 @@ import type { FactType, ReadFact } from '../db/facts';
 import { FACTS, FactError, PROPOSABLE_FACTS, attachSources, factOut, loadFact, newFactId, organizationIndex, planFact, readFact } from '../db/facts';
 import { loadJourneyRecords, planJourney } from '../db/journey-writer';
 import { followStoryMoves, freeSlug } from '../db/story-moves';
-import { loadChapter, planPublishStory } from '../db/story-writer';
+import { draftShown, loadChapter, planPublishStory } from '../db/story-writer';
 import type { NewPersonProposal, TagRequest } from '../db/tag-writer';
 import { TagError } from '../db/tag-writer';
 import { Plan, selectIn } from '../db/sync';
 import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
 import { sqlState } from '../db/types';
-import { auditReason, writeAudit } from './audit';
+import { auditReason, planCopyNote, writeAudit } from './audit';
 import { authorNameOf } from './author-name';
 import type { StoryContext, StoryDraft } from './blocks';
 import { StoryDraftError, slugOf } from './blocks';
@@ -78,6 +78,7 @@ import { ProfileError, asOnRecord, describeProfileChanges, newPersonIn, planProf
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
+import { LONG_SOURCE, longSource } from './web-files';
 import { asHttpUrl, asText, isId, isPlainObject } from './validate';
 
 /** Moved to core/overlays.ts (core/tag-people.ts uses it too); kept here for the modules that import it from here. */
@@ -276,6 +277,7 @@ function readSources(v: readonly unknown[], story: boolean): SuggestionSource[] 
     if (title === null) invalid('Each source needs a title (at most 300 characters).');
     const source: SuggestionSource = { ...(ref !== undefined ? { ref: ref as string } : {}), title: title as string };
     if (!blank(s.url)) {
+      if (longSource(s.url)) invalid(LONG_SOURCE);
       const url = asHttpUrl(s.url);
       if (!url) invalid('Source links must be http(s) addresses.');
       source.url = url as string;
@@ -646,7 +648,8 @@ export interface ListedPitch extends StoryPitch {
 
 /** The viewer's own pitches, and every accepted one that nobody has written yet, newest first. */
 export async function listPitches(q: Queryable, viewer: string): Promise<ListedPitch[]> {
-  const rows = await followStoryMoves(q, await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'story-pitch' AND hidden_at IS NULL AND (author_id = $1 OR status = 'approved') ORDER BY created_at DESC, id DESC LIMIT 500", [viewer]));
+  // (someone hidden since is not among its people)
+  const rows = await shownChanges(q, await followStoryMoves(q, await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'story-pitch' AND hidden_at IS NULL AND (author_id = $1 OR status = 'approved') ORDER BY created_at DESC, id DESC LIMIT 500", [viewer])));
   return rows.flatMap((r) => {
     const pitch = r.proposed?.pitch as StoryPitch | undefined;
     if (!pitch) return [];
@@ -969,6 +972,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           // a member editing on the site may leave them out (an administrator reads it); an assistant only when it adds nothing
           if (opts?.via === 'mcp' && !input.sources.length && !onlyRewords(diff)) invalid('Add at least one source (a title with a link or a citation): this adds to the chapter, or changes what a paragraph rests on.');
           input.proposed.base = current.version;
+        } else if (draft.slug && body.newStory !== true) {
+          // which text it was written against has to be known: another version may be there by the time it is approved
+          if (await loadChapter(db, draft.slug)) throw new SuggestionError(409, 'changed_since', 'There is a story at that address, and it may have changed since you read it. Read it again, make the change to what it says now, and send the version you read as `base`.');
+          input.proposed.newStory = true;
         }
         if (body.newStory === true) input.proposed.newStory = true;
         if (body.pitchId !== undefined && body.pitchId !== null) input.proposed.pitchId = await openPitch(db, user, body.pitchId);
@@ -1124,12 +1131,11 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = 'sender', decided_via = $5, note = $4, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, WITHDRAWN_NOTE, opts?.via ?? 'web']);
       if (!done) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
       await discarded(item);
-      const withdrawn = (await this.get(id)) as Suggestion;
+      const row = (await one(db, id)) as SuggestionRow;
       // neither the page's value nor what was sent about it is told of something hidden meanwhile
-      if (!(await shownChanges(db, [item])).length) {
-        delete withdrawn.profile;
-        delete withdrawn.proposed;
-      }
+      const shown = await shownChanges(db, [row]);
+      const [withdrawn] = shown.length ? await withProfile(shown, await withAttachments(shown), user.sub) : await withAttachments([{ ...row, proposed: null }]);
+      if (!withdrawn) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
       if (uploads && withdrawn.attachments?.length) await uploads.decided(withdrawn.attachments, id, 'rejected');
       deps.log?.('suggestion_withdrawn', { id, kind: item.kind });
       return ownerView(withdrawn);
@@ -1210,15 +1216,19 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const pictures = item.kind === 'story' ? draftPictures(item.proposed) : [];
       // set for a new version of a chapter: the version it was written against
       const base = item.kind === 'story' && typeof item.proposed?.base === 'string' ? item.proposed.base : null;
+      // one sent before it had to say: it names a story that is there, and not which version of it it was written against
+      let unread = false;
       if (input.decision === 'approve' && item.kind === 'story' && (input.story !== undefined || item.proposed?.story !== undefined)) {
         const snap = await tree.get();
-        draft = checkedDraft(input.story ?? item.proposed?.story, snap, pictures, Array.isArray(item.sources) ? item.sources : []);
+        // (a picture or a person hidden since it was sent is not published; what the chapter has of them stays)
+        draft = checkedDraft(input.story ?? (await draftShown(db, item.proposed?.story as StoryDraft)), snap, pictures, Array.isArray(item.sources) ? item.sources : []);
         slug = draft.slug ?? slugOf(draft.title);
         if (!slug) throw new SuggestionError(400, 'invalid_story', 'Give the chapter an address (slug): its title has no letters or digits to make one from.');
         // a new version of a chapter is of that chapter, whatever an edited version says
         if (base !== null) slug = draft.slug = (item.proposed?.story as StoryDraft).slug as string;
         // a draft without an address, or sent as a new chapter, never lands on one that is there
-        else if (!draft.slug || item.proposed?.newStory === true) slug = await freeSlug(db, slug);
+        else if (!draft.slug || item.proposed?.newStory === true || !(await loadChapter(db, slug))) slug = await freeSlug(db, slug);
+        else unread = true;
       } else if (input.story !== undefined) throw new SuggestionError(400, 'invalid_decision', 'Only a chapter draft can be approved with a chapter.');
       let journey: ValidatedJourney | null = null;
       // what is proposed names a journey or a record that is there, and changes it
@@ -1296,7 +1306,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           }
         }
       }
-      if (input.acceptCurrent && item.kind !== 'profile' && base === null) throw new SuggestionError(400, 'invalid_decision', 'Only a change to a page or a chapter can be approved with acceptCurrent.');
+      if (input.acceptCurrent && item.kind !== 'profile' && base === null && !unread) throw new SuggestionError(400, 'invalid_decision', 'Only a change to a page or a chapter can be approved with acceptCurrent.');
       const profileSnap = profileChange ? await tree.get() : null;
       const profileAuthor = profileChange ? ((await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [item.author_id]))[0]?.person_id ?? null) : null;
       let tagSnap: Snapshot | null = null;
@@ -1372,6 +1382,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
                 if (sent.quote) source.quote = sent.quote;
                 plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: source.n });
                 plan.log({ table: 'source', rowId: sourceIdOf(source.n), action: 'create', before: null, after: source, suggestionId: id });
+                await planCopyNote(q, plan, source.url, { accountId: item.author_id, suggestionId: id });
                 cited.push(source.n);
               }
               if (journey) for (const n of cited) if (!journey.record.src.includes(n)) journey.record.src.push(n);
@@ -1396,7 +1407,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
             }
             if (draft) {
               // the chapter as it is now, read inside this transaction: somebody else's text is not written over unseen
-              if (base !== null && input.acceptCurrent !== true) {
+              if ((base !== null || unread) && input.acceptCurrent !== true) {
                 const now = await loadChapter(q, slug);
                 if (now?.version !== base) throw new SuggestionError(409, 'changed_since', 'The chapter has changed since this was written. Look at what publishing it would change, then send {acceptCurrent: true} to publish it anyway, or turn it down.', { currentVersion: now?.version ?? null });
               }
@@ -1429,6 +1440,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           for (const s of result.sources) {
             plan.insert(SOURCE_SPEC, sourceRow(s, () => false), { position: s.n });
             plan.log({ table: 'source', rowId: sourceIdOf(s.n), action: 'create', before: null, after: s, suggestionId: id });
+            // (an administrator adds this one, in place of what was sent)
+            await planCopyNote(q, plan, s.url, { accountId: admin.sub, via });
           }
           await planPeople(q, plan, result.people, { suggestionId: id, siteEdit: { by: admin.sub, at: decidedAt } });
           await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });

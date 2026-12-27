@@ -57,7 +57,7 @@ export const profileRoutes: Route[] = [
       return out ? json(200, out) : error(404, 'not_found', 'There is no such set of changes.');
     }),
   ),
-  // Decisions about pieces of any kind, and `rest`: whatever of a set is left.
+  // Decisions about pieces of any kind, and `rest`: whatever of a set is left, for whoever sends back the `reading` it came with.
   adminOnly('POST', '/api/admin/review/decisions', ({ req, user, deps }) => profiling(async () => json(200, await deps.review.decide(user, readJsonBody(req))))),
   // The same for the changes waiting for the member's own answer (`rest`: what else of a set waits for them).
   signedIn('POST', '/api/me/approvals/decisions', ({ req, user, deps }) => profiling(async () => json(200, { results: await deps.profileEdits.answerMany(user, readJsonBody(req)) }))),

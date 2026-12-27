@@ -172,7 +172,8 @@ push (README, "Before you push").
   pool's emails; `emailViaSes` switches the pool from Cognito's built-in sender to SES and turns emailed
   sign-in codes on (leave it `false` until SES has verified the domain and granted production access). The site is served at the apex of
   the hosted zone. `selfContributions` says whether what a member adds about themselves is shown to the family
-  at once (`publish-then-review`) or after an administrator's approval (`approve-first`). **There is no
+  at once (`publish-then-review`) or after an administrator's approval (`approve-first`); a picture waits for that
+  approval in either mode. **There is no
   `adminEmails` and no email address of a person anywhere in the configuration**: the first administrator is made
   in the user pool (docs/deploy.md, "Become the first admin"). `offline: true` (or env
   `CI=true`) skips the Route 53 lookup so CI can synthesize without AWS credentials; such a template
@@ -619,7 +620,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   tree version changes. `core/suggestions.ts`, `core/invites.ts`, `core/profile.ts` (accounts),
   `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?"),
   `core/story.ts` and `core/images.ts` (a member's own story and pictures), `core/admin.ts` and
-  `core/fact-admin.ts` (what an administrator does directly), `core/removed.ts` and `core/hidden-changes.ts` with
+  `core/fact-admin.ts` (what an administrator does directly), `core/removed.ts`, `core/unseen.ts` and `core/hidden-changes.ts` with
   `db/hidden.ts` (what hiding covers, and removing for good), `core/life.ts`, `core/times.ts`,
   `core/journeys.ts`, `core/facts.ts`, `core/blocks.ts`, `core/tags.ts` with `core/tag-people.ts` (someone not in the tree yet, named in a picture), `core/relative.ts` (the member pages).
 - `core/actions.ts` (the help-wanted list's live state, notes, reports through `suggestions.create`, proposals,
@@ -744,7 +745,10 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   first. `scripts/db-verify-import.ts` — imports into a throw-away in-process database and checks that what
   comes back out of SQL is what went in.
 - `scripts/publish-data.ts` — uploads the pictures `<workspace>/site/p/*` → `s3://<data bucket>/media/`; prints
-  what changed. It publishes pictures only: the record goes into the database with the import.
+  what changed. It publishes pictures only: the record goes into the database with the import. It and `sync-archive`
+  leave out what was removed for good on the site (`scripts/lib/removed.ts`, `db/removed-files.ts`: the `removed`
+  audit entries the import reads), and say how many; without an answer from the database they upload nothing
+  (`--dry-run` goes on, with a warning).
 - `scripts/sync-archive.ts` — `aws s3 sync <workspace>/archive s3://<archive bucket>/` (so the object key of
   a saved copy is its path inside `archive/`: `sources/<file>`), then each `<workspace>/research/<branch>/cache/*.txt`
   → `cache/<branch>/` (page text saved by hand; the first sync leaves `cache/` and `web/` alone, also with `--delete`). Run it
@@ -1121,8 +1125,12 @@ kept" and the Internet Archive link.
   removed). `POST /api/admin/source-copies/{n}/retry` → `{ok, state}` starts its tries again (`409 has_copy`, `no_address`,
   `research_source`). On the page **Admin → Sources**: "Web pages without a saved copy", with **Try again**.
 - The only request that leaves the site is the `GET` of the cited address, through `deps.web` (`WebFetcher`, which refuses what is
-  not public). The log has counts and reasons (`source_copies`), never an address or a title. The copies are not
-  written to the change log: `fh.source_fetch` says when and what.
+  not public). The log has counts and reasons (`source_copies`), never an address or a title. That the site will ask a host
+  for a copy is in the change log from the moment a member's or an assistant's source is made (`web-copy-wanted`, the
+  host alone); the copies themselves are not: `fh.source_fetch` says when and what.
+- **How long an address may be.** A source cited by a member or an assistant has an address of at most 500 characters
+  (`MAX_ADDRESS`, as for a picture; `400 invalid_source` or `invalid_suggestion`), for the page is fetched. The research's
+  own come in through the import at any length, and an administrator's editor of sources takes 2,000.
 
 **In the app.** *In uniform* (`#service`): a scale from the first war to the present, a button per war, then
 the wars in order, each with the people who served (grouped by side where `sides` is present): name linked to
@@ -1577,8 +1585,10 @@ then with "(name typed by the account holder)" after it (`core/author-name.ts`).
     `web-file`, action `web-file-fetched`, the member's account, `rowId` the host and never the path or query, and
     `fetch: {outcome, via: 'assistant'}` in `GET /api/admin/changes`. `outcome` is `fetched`, or the code of the
     fault (`fetch_status`, `fetch_timeout`, `wrong_file_type`, …), or `asked` when the server was stopped before it
-    knew. `GET /api/admin/audit` leaves them out. (A page cited as a source is fetched later, for its copy: the source
-    and its whole address are in the record, and `GET /api/admin/source-copies` says how that went.)
+    knew. `GET /api/admin/audit` leaves them out. A page cited as a source is fetched later, for its copy, by a function
+    that may not write there: the entry is made when the source is, action `web-copy-wanted`, the account that cited it,
+    `rowId` the host, `fetch: {outcome: 'to-copy', via: 'assistant' | 'site'}`. `GET /api/admin/source-copies` says how
+    it went.
   - *Log.* `web_file_fetched {type, size, scan}`, `web_file_refused {code, scan}`: never an address, a host or a word
     of what was sent.
   - *Hints.* Every tool that takes a web address anywhere (a source, a picture, a scan, a picture's page) is listed
@@ -2061,7 +2071,8 @@ section is the detail. `docs/database.md` describes every table and query.
   (`/api/media`, `person.media`, `person.photo`).
 - Visibility: with `selfContributions: "approve-first"` (default) a new entry is `review: "pending"`, seen by
   its author and admins only until an admin approves the contribution; with `"publish-then-review"` it is
-  `approved` at once and the queue item is for review afterwards (anyone else in a picture is still a tag request).
+  `approved` at once and the queue item is for review afterwards. A picture is `pending` in either mode, unless an
+  administrator adds it: the family sees no member's picture before an administrator has approved it.
 - `GET /api/people/{id}/life` → `{person: {id, name, years}, entries: [LifeEntry], undated: [LifeEntry],
   places: [LifePlace]}`. `LifeEntry`: `{kind, year, endYear?, date, text, placeText, place: LifePlace|null,
   sources: [n], media?, origin: "record"|"research"|"self", pending?: true}` (`kind` is an event kind or
@@ -2121,7 +2132,7 @@ section is the detail. `docs/database.md` describes every table and query.
   administrators get an `identity-declined` notice; the person row stays for them to deal with.)
   A notice goes when the request or contribution it announced has been decided.
   `GET /api/admin/notices` → `{notices: [{id, at, type, accountId, personId?, refId?}]}` (`type`:
-  identity-declined, identity-self-confirmed, identity-request, contribution);
+  identity-declined, identity-self-confirmed, identity-request, contribution, and `import-held` with `held`);
   `POST /api/admin/notices/{id}/dismiss`. Notices are shown on the admin pages; nothing is emailed.
 - Contributions: `GET /api/admin/contributions?status=pending|approved|declined` → `{contributions: [{id, status,
   note, created, decidedAt, by: {sub, name, email}, personId, personName, events, pictures}]}`;
@@ -2188,18 +2199,37 @@ section is the detail. `docs/database.md` describes every table and query.
   and reports leave out what is hidden (`core/hidden-changes.ts`): a change of several fields keeps the others, any
   other change goes whole, and one that itself took a thing off the site stays as the news that it went
   ("Removed a journey"), without what the thing was. Administrators still see what is hidden.
+- **What a story shows and names** (`core/unseen.ts`). A story and a life story point at pictures, people and journeys
+  by id, and a picture's id is made from its file name. Wherever such a text is handed out (the story, its version,
+  `get_story`, the page, the profile editor, `get_person_for_update`, the changes kept with a page) a picture or a card
+  of something hidden, removed or not in the record is left out with its caption or note, a link to such a person is
+  its words, and a hidden cover is not named. Whoever writes a new version was not told of these, so a version that
+  lacks them does not take them out: writing it puts each back where it stood (a picture or a card after the block it
+  followed, a link on its words where they still stand), and the cover and the hidden people of the story's own list
+  stay. An empty `hero` clears a cover that was shown; another `hero` replaces one that was not. Shown again, all of
+  it is in its place. A story's `version` is of what is shown, so hiding something in it makes another version. A
+  waiting draft that shows a picture hidden since is published without it.
 - **Removing for good** (`core/removed.ts`) takes away exactly what hiding hides, so nothing comes back into sight
   when the hiding mark goes: the record's value; the rows beside it (names, homes, links that were turned down too,
   rival values, the citations with their notes); the value a site mark remembers; what suggestions kept of it (one
   about nothing else keeps its sender, dates and decision and reads "Removed for good by an administrator"; one still
-  waiting is closed); and what the change log kept, of every earlier wording. A person goes with their work, ties,
+  waiting is closed), with the scans sent with it, their stored files too, as `POST /api/admin/uploads/{id}/remove`
+  removes one (`detail.attachments` says how many; `attachmentsLeft` those the store did not give up, which stay hidden
+  and go with the next removal; a scan already filed under a source is a file of that source, and is removed as one); and what the change log kept, of every earlier wording. A person goes with their work, ties,
   rival values and end-of-line file, and from the lists of others. Kept: the audit entry, shared places
   and branches, and prose elsewhere. A value given to the field afterwards is new, and shown.
 - **The import** reads the audit entries of removals and leaves out what they name (each a line of its report), so
   the research's files may go on saying it; a removed partnership is left out of both people's records. A hidden
   line of the timeline or of the homes is followed by its words when the list changes (they are known by their
   place), or by its date when it is reworded; a hidden milestone, work or enslaved record the research rewords
-  stays hidden. One that was *removed* and is then reworded is a new record, and comes in.
+  stays hidden. One that was *removed* and is then reworded has a new id (it is made from the words), and is held: the
+  audit entry of the removal has a `like` (`db/likeness.ts`), salted hashes of the person with the title as it is
+  compared (lower case, no accents or punctuation) and of the person with the kind and the year, and an entry of the file that is new and like
+  one of them is not made. It is counted by kind in the import's report (`structured.held`, with its place in the file)
+  and in an admin notice, `import-held` `{held: {milestones: 1}}`, once for the same entries. An administrator who wants
+  it adds it on the person's page. The same holds for a record deleted with `/api/admin/facts/{type}/{id}/delete`
+  (work, for one), until that is taken back: it does not come back by its id either. One reworded in its title *and* its
+  year or kind is not known again.
 - Change log: `GET /api/admin/changes?table=&row=&before=&limit=` → `{changes: [{id, at, by, actor, table, rowId,
   action, before, after, suggestionId, reason, undoneAt, undoes, canUndo}]}`; `POST /api/admin/changes/{id}/undo`
   `{force?, reason?}` → `{undone, table, rowId}` (`409 already_undone | not_undoable | changed_since`); the
@@ -2366,9 +2396,10 @@ words a minute, at least 1) and `places` (at most 12: the places of its place ca
 ```
 
 `people` is the chapter's own list; `mentioned` are people a card or a link in the text names who are
-not in that list. `refs` holds everything the text points at that is in the record. `version` is a
-short hash of the title, dek, kicker, hero, listed people and text, and of the general sources when there
-are any. `sources` is every source the chapter rests on: those its text marks, in the order it first marks
+not in that list. `refs` holds everything the text points at that is in the record; a picture, a person or a
+journey that is not (hidden, removed, or never there) is not in `markdown` or `hero` either ("What a story shows
+and names"). `version` is a short hash of the title, dek, kicker, hero, listed people and text as they are shown,
+and of the general sources when there are any. `sources` is every source the chapter rests on: those its text marks, in the order it first marks
 them (the first is the reader's 1), then those of `generalSources`, which it draws on as a whole and marks
 nowhere. Only what is in the record.
 
@@ -2386,8 +2417,10 @@ The draft is checked: every person, picture, place to visit, journey, branch and
 in the record, at least one paragraph, at most 60,000 characters; `400 invalid_story` with a message
 that names the line. `base` (the `version` read) makes it a new version of the chapter `slug` names:
 `409 changed_since` when that is not the current one. `sources` may be left out then (by an assistant
-only when the new version adds nothing). Without `base` a `slug` naming an existing chapter replaces its
-text (drafts the site's older form sends).
+only when the new version adds nothing). Without `base` the draft is a new chapter, and a `slug` naming one
+that is there is refused (`409 changed_since`: read it, and send its `version` as `base`). A draft from before
+that rule which names a chapter and no `base` is `stale` in the review, and is published over the chapter only
+with `acceptCurrent`.
 
 **The site's editor.** `POST /api/stories` `{title, markdown, kicker?, dek?, hero?, people?, summary,
 sources?, generalSources?}` and `PUT /api/stories/{slug}` `{version, markdown, title?, kicker?, dek?, hero?, people?,
@@ -3137,7 +3170,7 @@ allowed for the subject's (or an administrator's) approval rather than refused, 
 confirmed account may approve changes to their child's page when the child has no account (both phase 2).
 
 The owner's decisions: facts and text about yourself apply at once whatever `selfContributions` says
-(that switch governs only newly uploaded pictures); nothing sent through an assistant applies at once
+(that switch governs the homes and events sent from My story; a new picture always waits for an administrator); nothing sent through an assistant applies at once
 (but see "Change sets, and what an assistant may do"). A change about yourself needs no research consent; an
 administrator is not held to consent.
 
@@ -3696,7 +3729,11 @@ connection, always waits for an administrator; "admins can just edit". Server: `
 **Clean links** (refused in plain words): nobody their own parent or partner (`400 invalid_change`); a
 circle of descent (`409 would_loop`); a third birth parent (`409 too_many_parents`, "choose adoptive, step
 or foster"); parent and partner of the same person (`409 conflict`); the same link twice (`409
-already_connected`); a removed or merged person (`404 unknown_person`). Dates: a birth parent born the same year
+already_connected`); a removed or merged person (`404 unknown_person`).
+None of these tells a member of a link that an administrator has hidden (or a parent who is): for them and their
+assistants it is as if it were not there, and the change waits, never applied without an administrator, with nobody
+else asked where such links are hidden on either page. An administrator's review has `hiddenLink: [sentences]` on it,
+and keeping it is refused (`409`, saying what is hidden) until the link is shown again. Dates: a birth parent born the same year
 as or after the child when both dates are exact: `400 implausible_dates`; a birth, adoptive or foster parent
 under 12 or over 75 at the birth (or a birth parent born after the child where a date is uncertain), or a
 step-parent not older than the child: `409 unusual_dates {parentBorn, childBorn, parentId?}`, which the caller
@@ -3992,26 +4029,27 @@ person asked to agree gets one email for the set.
   newest first (`done`: the last 100). `waiting` also has what waits outside any set, of every kind of
   suggestion, with `id: null`: one entry per page it touches (a link is on both people's; a shared journey on
   each traveller's), one per new person, one per anything without a page. `url` is a path on the site, or null.
-- `GET /api/review/sets/{ref}` → `{set, items}`: for an administrator the whole set (`ref` is the id, or for
+- `GET /api/review/sets/{ref}` → `{set, items, reading?}`: for an administrator the whole set (`ref` is the id, or for
   an entry with `id: null` its `ref`, percent-encoded); for a member the pieces that wait for their own answer
   and nothing of the rest, else `404`. `items` in the order of the page: a `ProfileChangeItem` with `kind:
   'profile'`, or for another kind `{id, kind, summary, details, before: <the record it changes>|null, after: <proposed>, sources,
   created, by, state, removal, setId, via, decidedVia?, note?}`. The summary of a set that reports a death is
   not shown to the person.
 - `POST /api/admin/review/decisions` `{decisions?: [{id, decision: 'keep' | 'decline', note?, acceptCurrent?,
-  allowDuplicate?, existingPersonId?}], rest?: {setId, decision, note?}}` → `{results: DecisionOutcome[], set: {id, counts} | null}`: the pieces named,
+  allowDuplicate?, existingPersonId?}], rest?: {setId, reading, decision, note?}}` → `{results: DecisionOutcome[], set: {id, counts} | null}`: the pieces named,
   of any kind, then whatever of the set still waits; at most 100. Decided in the order they were sent, each on
   its own, answered in the order asked. `set` is null when the decisions were about no set or several.
   `allowDuplicate` (someone else of the same name) and `existingPersonId` (this very person) are what the single
   decision takes for someone new; they are not read from an assistant.
-- `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member.
+- `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member (and the
+  `reading` that came with those).
 - The sender gets one email per set and call (how many were kept and not, and the reasons an administrator typed); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
 - Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
   grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
   attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
-- Through an assistant `rest` covers only what it has read: `rest.reading` is the mark `get_review_set` gave
-  (`readingOf`: a hash of the ids of the set's pieces, decided or not). Without it `400 reading_required`; when a
+- `rest` covers only what was read, on the site's routes as through an assistant: `rest.reading` is the mark
+  `GET /api/review/sets/{id}` and `get_review_set` give with a set (`readingOf`: a hash of the ids of the set's pieces, decided or not). Without it `400 reading_required`; when a
   piece has been added or taken away since, `409 set_changed` and nothing is decided. Keeping the rest leaves out what
   the site's review leaves out too, a report of a death (with whatever was sent beside it) and someone new who may be in the tree already (`refused`,
   `needs_own_answer`). The site's page never sends `rest`: it names the pieces that were on the screen.

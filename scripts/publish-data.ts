@@ -23,6 +23,10 @@
 // --prune-old-record  also remove the JSON record of earlier deploys, data/<name>.json, which nothing
 //                     reads any more. Never done without this flag; with --dry-run it lists them.
 //
+// A picture that an administrator removed for good on the site is not uploaded again, though the workspace still
+// has it: the database is asked which those are (scripts/lib/removed.ts). When it cannot be asked nothing is uploaded;
+// a dry run says so and goes on.
+//
 // Only pictures whose MD5 differs from the object's ETag are uploaded. The bucket is versioned: a
 // deleted object can be restored for 90 days, and is gone for good after that.
 //
@@ -32,9 +36,11 @@ import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { workspaceDir } from '../tools/lib/workspace.ts';
+import { deployedDb } from './db-lib.ts';
 import { aws, die, need, parseArgs, REPO_ROOT, setup } from './lib/common.ts';
 import { actionsOf, chooseWorkspace, describePlan, MEDIA_PREFIX, nextStep, planPublish, PublishRefusal, readPictures, remoteListing } from './lib/pictures.ts';
 import type { ListRemote, PublishChoices } from './lib/pictures.ts';
+import { askRemoved, removedHere, RemovedUnknown } from './lib/removed.ts';
 
 const USAGE = 'usage: npx tsx scripts/publish-data.ts [--workspace <dir>] [--dry-run] [--delete] [--prune-old-record]';
 
@@ -75,7 +81,14 @@ const { config, outputs } = setup(); // profile guard + account check before any
 const bucket = need(outputs, 'DataBucketName');
 
 const list: ListRemote = (prefix) => remoteListing(aws(config, ['s3api', 'list-objects-v2', '--bucket', bucket, '--prefix', prefix]), prefix);
-const plan = planPublish(MEDIA_DIR, list);
+let gone: ReadonlySet<string>;
+try {
+  gone = removedHere(WORKSPACE, await askRemoved(() => deployedDb(config, need(outputs, 'DbEndpoint')), choices.dryRun, console.warn), 'pictures').pictures;
+} catch (e) {
+  if (e instanceof RemovedUnknown) die(e.message);
+  throw e;
+}
+const plan = planPublish(MEDIA_DIR, list, gone);
 for (const line of describePlan(plan, choices)) console.log(line);
 
 const { upload, remove } = actionsOf(plan, choices);

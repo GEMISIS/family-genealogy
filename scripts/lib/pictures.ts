@@ -90,6 +90,8 @@ export interface PublishPlan {
   unchanged: string[];
   /** Local files the site cannot serve: skipped. */
   notServable: string[];
+  /** Local pictures that were removed for good on the site (scripts/lib/removed.ts): skipped. */
+  removed: string[];
   /** Pictures an earlier build put in the bucket that this build no longer has: removed only with --delete. */
   stale: string[];
   /** Everything else under media/ (pictures members added on the site, above all): never touched. */
@@ -103,9 +105,13 @@ export interface PublishPlan {
 /**
  * Compare the pictures in `dir` with the bucket as `list` shows it. Reads only: the folder, the
  * content of the pictures the bucket already has (to tell changed from unchanged), two listings.
+ * `gone`: names of pictures removed for good on the site. They are as if the workspace did not have them,
+ * so one that an earlier run put back is among the stale.
  */
-export function planPublish(dir: string, list: ListRemote, md5: (file: string) => string = md5File): PublishPlan {
-  const { pictures, notServable } = readPictures(dir);
+export function planPublish(dir: string, list: ListRemote, gone: ReadonlySet<string> = new Set(), md5: (file: string) => string = md5File): PublishPlan {
+  const all = readPictures(dir);
+  const { notServable } = all;
+  const pictures = all.pictures.filter((n) => !gone.has(n));
   const remote = list(MEDIA_PREFIX);
   const added: string[] = [], changed: string[] = [], unchanged: string[] = [];
   for (const n of pictures) {
@@ -123,6 +129,7 @@ export function planPublish(dir: string, list: ListRemote, md5: (file: string) =
     changed,
     unchanged,
     notServable,
+    removed: all.pictures.filter((n) => gone.has(n)),
     stale: onlyRemote.filter((k) => BUILT_NAME.test(k)),
     siteOwn: onlyRemote.filter((k) => !BUILT_NAME.test(k)),
     oldRecord: old.filter(recordFile),
@@ -158,6 +165,9 @@ export function actionsOf(plan: PublishPlan, choices: PublishChoices): PublishAc
   };
 }
 
+/** How many files were left out because they were removed for good, for the operator: a count and a kind, never which. */
+export const skippedLine = (n: number, one: string, many: string): string[] => (n ? [`${count(n, one, many)} removed for good on the site: skipped`] : []);
+
 const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /** The plan for the operator's screen: `+` new, `~` changed, `-` deleted by this run (or by the run this dry run stands for), `?` left where it is. */
@@ -165,6 +175,7 @@ export function describePlan(plan: PublishPlan, choices: PublishChoices): string
   const lines = [`pictures: ${plan.added.length} new, ${plan.changed.length} changed, ${plan.unchanged.length} unchanged`];
   for (const n of plan.added) lines.push(`  + ${MEDIA_PREFIX}${n}`);
   for (const n of plan.changed) lines.push(`  ~ ${MEDIA_PREFIX}${n}`);
+  for (const line of skippedLine(plan.removed.length, 'picture', 'pictures')) lines.push(`  ${line}`);
   if (plan.stale.length) {
     lines.push(`  ${count(plan.stale.length, 'picture', 'pictures')} of an earlier build ${plan.stale.length === 1 ? 'is' : 'are'} only in the bucket${choices.deleteStale ? (choices.dryRun ? ' (would be deleted)' : ' (deleting)') : ' (kept; removed only with --delete)'}`);
     for (const n of plan.stale) lines.push(`  ${choices.deleteStale ? '-' : '?'} ${MEDIA_PREFIX}${n}`);

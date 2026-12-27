@@ -78,7 +78,7 @@ export interface AppConfig {
    * What a member adds about themselves (their own events, homes and pictures):
    * `approve-first` (default): shown to the member and to administrators at once, to the rest of
    * the family once an administrator has approved it. `publish-then-review`: shown to everyone at
-   * once, and an administrator reviews it afterwards.
+   * once, and an administrator reviews it afterwards; a picture waits for their approval all the same.
    */
   selfContributions?: 'approve-first' | 'publish-then-review';
 }
@@ -310,7 +310,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     log,
     timeoutMs: base.noticeTimeoutMs,
   });
-  const admin = createAdminService({ db, tree, auth, tokens, uploads, blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
+  const admin = createAdminService({ db, tree, auth, tokens, uploads, removeAttachment: (user, id, body) => suggestions.removeAttachment(user, id, body), blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
 
   const mode = base.config.selfContributions ?? 'approve-first';
   const setup = createSetupService({ db, kv, docs, tree, profiles, admin, mode, now, log, forgetUser });

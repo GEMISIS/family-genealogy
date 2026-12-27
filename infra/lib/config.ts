@@ -52,7 +52,7 @@ export interface DeployConfig {
    * What members add about themselves (their own homes, events and pictures). `approve-first`
    * (default): the member and administrators see it at once, the rest of the family once an
    * administrator has approved it. `publish-then-review`: everyone sees it at once and an
-   * administrator looks at it afterwards.
+   * administrator looks at it afterwards. A picture waits for an administrator's approval in either.
    */
   selfContributions: 'approve-first' | 'publish-then-review';
   /** Skip every AWS lookup (CI, or synth without credentials). */

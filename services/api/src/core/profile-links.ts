@@ -15,7 +15,8 @@
  * them alone. A link the research made is never deleted from the site: removing it grades it `rejected`
  * (the record cannot express a rejected link, so no writer brings it back).
  */
-import { hiddenFields, hiddenFieldsOf, linkShown, partnershipShown, partnershipsShown } from '../db/hidden';
+import type { HiddenFields } from '../db/hidden';
+import { PARENT_FIELDS, hiddenFields, hiddenFieldsOf, hides, linkShown, partnershipShown, partnershipsShown } from '../db/hidden';
 import type { LinkRow, PartnershipRow } from '../db/records';
 import { LINK_COLUMNS, PARTNERSHIP_COLUMNS, parseDate, partnershipIdOf, sourceIdOf } from '../db/records';
 import type { Plan, TableSpec } from '../db/sync';
@@ -205,14 +206,72 @@ export function linksAsked(personId: string, op: ConnectionAdd): PlannedLink[] {
 /** A step relation the research derived from a marriage: not a link the page shows, and one the site may say otherwise about. */
 const derivedStep = (l: Row): boolean => l.kind === 'step' && l.origin !== 'site';
 
+/** The parent link between two people, if it stands. `unsaid`: one an administrator has hidden is as none. */
+async function standingLink(q: Queryable, childId: string | null, parentId: string | null, unsaid: boolean): Promise<Row | null> {
+  const had = childId && parentId ? (await q.query<Row>('SELECT child_id, parent_id, grade, kind, is_possible, origin FROM fh.parent_link WHERE child_id = $1 AND parent_id = $2', [childId, parentId]))[0] : undefined;
+  return !had || had.grade === 'rejected' || (unsaid && !linkShown(await hiddenFields(q), had)) ? null : had;
+}
+/** The same of a partnership. */
+async function standingPartnership(q: Queryable, a: string, b: string, unsaid: boolean): Promise<Row | null> {
+  const had = (await q.query<Row>('SELECT person_a_id, person_b_id, grade FROM fh.partnership WHERE id = $1', [partnershipIdOf(a, b)]))[0];
+  return !had || had.grade === 'rejected' || (unsaid && !partnershipShown(await hiddenFields(q), had)) ? null : had;
+}
+/** How many birth parents someone has on record. */
+async function birthParentCount(q: Queryable, childId: string, unsaid: boolean): Promise<number> {
+  return unsaid ? (await birthParentsOf(q, childId)).length : Number((await q.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.parent_link WHERE child_id = $1 AND kind = 'birth' AND is_possible = false AND grade <> 'rejected'", [childId]))[0]?.n ?? 0);
+}
+
 /** The links asked for that are not there yet. */
-async function missingLinks(q: Queryable, personId: string, op: ConnectionAdd): Promise<PlannedLink[]> {
+async function missingLinks(q: Queryable, personId: string, op: ConnectionAdd, unsaid: boolean): Promise<PlannedLink[]> {
   const out: PlannedLink[] = [];
   for (const l of linksAsked(personId, op)) {
-    const had = l.childId && l.parentId ? (await q.query<Row>('SELECT grade, kind, origin FROM fh.parent_link WHERE child_id = $1 AND parent_id = $2', [l.childId, l.parentId]))[0] : undefined;
-    if (!had || had.grade === 'rejected' || derivedStep(had)) out.push(l);
+    const had = await standingLink(q, l.childId, l.parentId, unsaid);
+    if (!had || derivedStep(had)) out.push(l);
   }
   return out;
+}
+
+/**
+ * What is hidden and stands in the way of a change to a family link, in words for an administrator: the link itself,
+ * another between the same two, or a birth parent that makes one too many. Whoever proposes the change is not told of
+ * it (their proposal is looked at as if it were not there, `unsaid`), and it is never applied without an administrator.
+ */
+export async function hiddenInTheWay(q: Queryable, snap: Snapshot, personId: string, op: ConnectionOp): Promise<string[]> {
+  if (op.op === 'connection-remove' || (op.op === 'connection-edit' && op.kind !== 'birth')) return [];
+  const names = new Map<string, string>();
+  const name = async (id: string): Promise<string> => names.get(id) ?? names.set(id, briefById(snap, id)?.name ?? String((await q.query<Row>('SELECT display_name FROM fh.person WHERE id = $1', [id]))[0]?.display_name ?? id)).get(id)!;
+  const out: string[] = [];
+  const parentOf = async (child: string | null, parent: string | null) => {
+    const had = await standingLink(q, child, parent, false);
+    if (had && !derivedStep(had) && !(await standingLink(q, child, parent, true))) out.push(`${await name(parent as string)} is recorded as a parent of ${await name(child as string)}, and that link is hidden.`);
+  };
+  const partners = async (a: string | null, b: string | null) => {
+    if (a && b && (await standingPartnership(q, a, b, false)) && !(await standingPartnership(q, a, b, true))) out.push(`${await name(a)} and ${await name(b)} are recorded as partners, and that link is hidden.`);
+  };
+  const other = otherOf(op);
+  if (op.relation === 'partner') {
+    await partners(personId, other);
+    await parentOf(personId, other);
+    await parentOf(other, personId);
+    return out;
+  }
+  const links: PlannedLink[] = op.op === 'connection-add' ? linksAsked(personId, op) : [op.relation === 'parent' ? { childId: personId, parentId: op.otherId, kind: 'birth' } : { childId: op.otherId, parentId: personId, kind: 'birth' }];
+  for (const l of links) {
+    if (op.op === 'connection-add') await parentOf(l.childId, l.parentId);
+    await partners(l.childId, l.parentId);
+  }
+  for (const child of new Set(links.flatMap((l) => (l.kind === 'birth' && l.childId ? [l.childId] : [])))) {
+    const all = await birthParentCount(q, child, false);
+    if (all >= 2 && (await birthParentCount(q, child, true)) < all) out.push(`${await name(child)} has ${all} birth parents on record, not all of whom are shown.`);
+  }
+  return out;
+}
+
+/** Whether a link is asked for where such links are hidden, on either page: then nobody but an administrator is asked, whether there is one or not. */
+export function linksHiddenThere(hidden: HiddenFields, personId: string, op: ConnectionOp): boolean {
+  if (op.op !== 'connection-add') return false;
+  if (op.relation === 'partner') return [personId, otherOf(op)].some((id) => hides(hidden, id, 'spouses'));
+  return linksAsked(personId, op).some((l) => PARENT_FIELDS.some((f) => hides(hidden, l.childId, f)));
 }
 
 /**
@@ -223,7 +282,7 @@ async function missingLinks(q: Queryable, personId: string, op: ConnectionAdd): 
 export async function connectionSides(q: Queryable, personId: string, op: ConnectionOp): Promise<string[]> {
   if (op.op !== 'connection-add') return [personId, op.otherId];
   if (op.relation === 'partner') return [personId, ...('personId' in op.other ? [op.other.personId] : [])];
-  const links = await missingLinks(q, personId, op);
+  const links = await missingLinks(q, personId, op, true);
   const ids = [...new Set([...links.map((l) => l.parentId), ...links.map((l) => l.childId)].filter((x): x is string => x !== null))];
   return op.relation !== 'sibling' && ids.includes(personId) ? [personId, ...ids.filter((x) => x !== personId)] : ids;
 }
@@ -372,16 +431,14 @@ async function birthOf(q: Queryable, id: string | null, proposed?: NewPersonProp
  * warning the caller confirms (`allowUnusual`), and so for adoptive and foster parents. A step-parent has
  * only to be confirmed when not older than the child.
  */
-async function checkParentLink(q: Queryable, snap: Snapshot, childId: string | null, parentId: string | null, kind: string, allowUnusual: boolean, proposed?: NewPersonProposal, births = 0, who = 'The parent'): Promise<void> {
+async function checkParentLink(q: Queryable, snap: Snapshot, childId: string | null, parentId: string | null, kind: string, allowUnusual: boolean, proposed?: NewPersonProposal, births = 0, who = 'The parent', unsaid = false): Promise<void> {
   if (childId && parentId && childId === parentId) invalid('Nobody is their own parent.');
   if (childId && parentId) {
     if (patchContext(snap).isDescendant?.(childId, parentId)) refuse(409, 'would_loop', 'That would make someone a parent of their own ancestor.');
-    const partners = await q.query('SELECT 1 FROM fh.partnership WHERE id = $1 AND grade <> \'rejected\'', [partnershipIdOf(childId, parentId)]);
-    if (partners.length) refuse(409, 'conflict', 'These two are recorded as partners: one cannot also be the other\'s parent.');
+    if (await standingPartnership(q, childId, parentId, unsaid)) refuse(409, 'conflict', 'These two are recorded as partners: one cannot also be the other\'s parent.');
   }
   if (kind === 'birth' && childId) {
-    const n = Number((await q.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.parent_link WHERE child_id = $1 AND kind = 'birth' AND is_possible = false AND grade <> 'rejected'", [childId]))[0]?.n ?? 0);
-    if (n + births >= 2) refuse(409, 'too_many_parents', 'This person has two birth parents on record already. Choose another kind: adoptive, step or foster.');
+    if ((await birthParentCount(q, childId, unsaid)) + births >= 2) refuse(409, 'too_many_parents', 'This person has two birth parents on record already. Choose another kind: adoptive, step or foster.');
   }
   const child = await birthOf(q, childId, childId ? undefined : proposed);
   const parent = await birthOf(q, parentId, parentId ? undefined : proposed);
@@ -424,6 +481,8 @@ export interface PlanConnectionContext {
   acceptCurrent?: boolean;
   /** Who proposed it, for the new person's evidence. */
   authorName: string;
+  /** It is only looked at, for a member: what is hidden is as if it were not there (`hiddenInTheWay` says it to an administrator). */
+  unsaid?: boolean;
 }
 
 /**
@@ -434,6 +493,13 @@ export async function planConnection(q: Queryable, plan: Plan, snap: Snapshot, p
   const exists = async (id: string) => (await q.query('SELECT 1 FROM fh.person WHERE id = $1 AND hidden_at IS NULL', [id])).length > 0;
   if (!(await exists(personId))) refuse(404, 'unknown_person', 'That person is not in the record.');
   const log = (table: string, rowId: string, action: string, before: unknown, after: unknown, detail?: Record<string, unknown>) => plan.log({ table, rowId, action, before, after, suggestionId: ctx.suggestionId, reason: ctx.reason ?? null, ...(detail ? { detail } : {}) });
+
+  const unsaid = ctx.unsaid === true;
+  // (only an administrator gets as far as being told of what is hidden)
+  const already = async (words: string): Promise<never> => {
+    const why = await hiddenInTheWay(q, snap, personId, op);
+    return refuse(409, 'already_connected', why.length ? `${why.join(' ')} Show it again (Admin, “Hidden”) or turn this down.` : words);
+  };
 
   if (op.op === 'connection-add') {
     let otherId: string | null = 'personId' in op.other ? op.other.personId : null;
@@ -459,20 +525,18 @@ export async function planConnection(q: Queryable, plan: Plan, snap: Snapshot, p
     if (op.relation === 'partner') {
       const kind = op.kind ?? 'marriage';
       if (otherId) {
-        const id = partnershipIdOf(personId, otherId);
-        const had = (await q.query<Row>('SELECT grade FROM fh.partnership WHERE id = $1', [id]))[0];
-        if (had && had.grade !== 'rejected') refuse(409, 'already_connected', 'These two are recorded as partners already. Change that link instead.');
-        if ((await q.query("SELECT 1 FROM fh.parent_link WHERE ((child_id = $1 AND parent_id = $2) OR (child_id = $2 AND parent_id = $1)) AND grade <> 'rejected'", [personId, otherId])).length) refuse(409, 'conflict', 'One of these two is recorded as the other\'s parent: they cannot also be partners.');
+        if (await standingPartnership(q, personId, otherId, unsaid)) await already('These two are recorded as partners already. Change that link instead.');
+        if ((await standingLink(q, personId, otherId, unsaid)) || (await standingLink(q, otherId, personId, unsaid))) refuse(409, 'conflict', 'One of these two is recorded as the other\'s parent: they cannot also be partners.');
       }
       // a marriage added with its end is over; an administrator applying a change over a page that has moved on has looked
       if (kind === 'marriage' && !op.end?.d && !op.end?.reason && op.allowUnusual !== true && !ctx.acceptCurrent) await checkOpenMarriage(q, snap, personId, otherId, ctx.acceptCurrent === false ? 'changed_since' : 'already_married');
     } else {
-      links.push(...(await missingLinks(q, personId, op)));
-      if (!links.length) refuse(409, 'already_connected', op.relation === 'sibling' ? 'These two are recorded as brother or sister already.' : 'These two are linked as parent and child already. Change that link instead.');
+      links.push(...(await missingLinks(q, personId, op, unsaid)));
+      if (!links.length) await already(op.relation === 'sibling' ? 'These two are recorded as brother or sister already.' : 'These two are linked as parent and child already. Change that link instead.');
       let births = 0;
       for (const l of links) {
         const named = links.length > 1 && l.parentId ? (briefById(snap, l.parentId)?.name ?? 'The parent') : 'The parent';
-        await checkParentLink(q, snap, l.childId, l.parentId, l.kind, op.allowUnusual === true, proposed, births, named);
+        await checkParentLink(q, snap, l.childId, l.parentId, l.kind, op.allowUnusual === true, proposed, births, named, unsaid);
         if (l.kind === 'birth') births++;
       }
     }
@@ -592,8 +656,7 @@ export async function planConnection(q: Queryable, plan: Plan, snap: Snapshot, p
     const before = (await q.query<LinkRow>(`SELECT ${LINK_COLUMNS.join(', ')} FROM fh.parent_link WHERE child_id = $1 AND parent_id = $2`, [ends.childId, ends.parentId]))[0];
     const kind = op.kind ?? before.kind;
     if (kind === 'birth' && before.kind !== 'birth') {
-      const n = Number((await q.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.parent_link WHERE child_id = $1 AND kind = 'birth' AND is_possible = false AND grade <> 'rejected'", [ends.childId]))[0]?.n ?? 0);
-      if (n >= 2) refuse(409, 'too_many_parents', 'This person has two birth parents on record already. Choose another kind: adoptive, step or foster.');
+      if ((await birthParentCount(q, ends.childId, unsaid)) >= 2) refuse(409, 'too_many_parents', 'This person has two birth parents on record already. Choose another kind: adoptive, step or foster.');
       if (patchContext(snap).isDescendant?.(ends.childId, ends.parentId)) refuse(409, 'would_loop', 'That would make someone a parent of their own ancestor.');
     }
     const next: LinkRow = { ...before, kind, step_timing: kind !== 'step' ? null : before.kind === 'step' ? before.step_timing : 'after-birth', step_position: kind === 'step' ? (before.step_position ?? 0) : null, via_parent_id: kind === 'step' ? before.via_parent_id : null };

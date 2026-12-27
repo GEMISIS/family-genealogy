@@ -32,6 +32,9 @@
     "scripts/db-*.ts",
     "scripts/import-*.ts",
     "scripts/strip-attachment-metadata.ts",
+    "scripts/publish-data.ts",
+    "scripts/sync-archive.ts",
+    "scripts/lib/removed*.ts",
     "node_modules"
   ]
 }

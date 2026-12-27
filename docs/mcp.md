@@ -259,8 +259,9 @@ administrator's own assistant included, and a record sent with a scan waits as w
 picture with its caption, its credit and a link to the page it came from, and keeps it or does not; one that is
 not kept is deleted. A kept picture shows its credit and that link in the gallery.
 
-An address has at most 500 characters. The administrators see, in the site's change log, which sites files were
-asked from, for whom and whether they came (the name of the site only, never the rest of the address): text that
+An address has at most 500 characters, that of a page cited as a source too (the site keeps a copy of every page it
+cites, so it asks for that one as well, a little later). The administrators see, in the site's change log, which sites
+were asked, for whom and whether a file came (the name of the site only, never the rest of the address): text that
 an assistant reads could try to make it put something about the family into an address. For the same reason every
 tool that takes an address is marked as reaching the open web, so that your app can ask you first.
 

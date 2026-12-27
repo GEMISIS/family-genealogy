@@ -5,6 +5,7 @@
  */
 import type { ImageProcessor, WebFetchError } from '../ports';
 import { ImageError } from '../ports';
+import { asHttpUrl } from './validate';
 
 /** Files one call may name, pictures and scans together. */
 export const MAX_WEB_FILES = 4;
@@ -70,6 +71,13 @@ export function fetchRefusal(e: WebFetchError, maxBytes: number): string {
 }
 
 export const LONG_ADDRESS = `the address is longer than ${MAX_ADDRESS} characters: give a shorter one of the same file (without what a search or a visit added to it), or ask the family member to save the file and add it on the site.`;
+/**
+ * The site fetches a copy of every page that is cited (core/web-copies.ts), so the address of a source is held to the
+ * same length wherever a member or an assistant gives one. (The research's own come in through the import, and an
+ * administrator's through their editor of sources.)
+ */
+export const longSource = (v: unknown): boolean => typeof v === 'string' && Math.max(v.trim().length, asHttpUrl(v)?.length ?? 0) > MAX_ADDRESS;
+export const LONG_SOURCE = `The address of a source can have at most ${MAX_ADDRESS} characters. Leave out what a search or a visit added to it, or say where the source can be found instead.`;
 export const BAD_ADDRESS = 'the address has to be a whole https address of the file itself, on the usual port and without a user name or password in it ("https://files.example.org/portrait.jpg").';
 
 /** The image function, waited for until `until` (`Date.now`) at the longest: a picture that takes longer is one too large to read. */

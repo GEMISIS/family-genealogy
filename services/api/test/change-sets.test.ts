@@ -46,6 +46,9 @@ const fields = (f: Record<string, unknown>, extra: Record<string, unknown> = {})
 const home = (place: string) => ({ op: { op: 'life-add', item: { type: 'home', place } } });
 const outcomes = (r: SetResult) => r.results.map((x) => [x.index, x.outcome, x.needs ?? null]);
 
+/** The mark a set comes with, which deciding the rest of it asks for. */
+const readingAt = async (c: Client, id: string): Promise<string> => (await c.get(`/api/review/sets/${id}`)).body.reading;
+
 describe('the administrator right of one assistant', () => {
   it('a bearer caller never has isAdmin, and assistantAdmin only for a connection an administrator gave it to; there is no switch for the whole account', async () => {
     const { t, admin, lee } = await world();
@@ -347,7 +350,7 @@ describe('reviewing sets', () => {
     expect((await admin.get('/api/admin/profile-changes/pages')).body.pages.map((p: any) => p.personId).sort()).toEqual(['bea', 'gus', 'lee']);
 
     expect((await admin.get('/api/admin/review/sets?state=done')).body.sets).toEqual([]);
-    await admin.post('/api/admin/review/decisions', { rest: { setId: facts, decision: 'keep' } });
+    await admin.post('/api/admin/review/decisions', { rest: { setId: facts, reading: await readingAt(admin, facts), decision: 'keep' } });
     expect((await admin.get('/api/admin/review/sets?state=done')).body.sets).toMatchObject([{ id: facts, counts: { waiting: 0, applied: 1 } }]);
     expect((await admin.get('/api/admin/review/sets?state=other')).status).toBe(400);
     expect((await bea.get('/api/admin/review/sets')).status).toBe(403);
@@ -381,6 +384,27 @@ describe('reviewing sets', () => {
     expect((await bea.get(`/api/review/sets/${set.id}`)).status).toBe(404);
   });
 
+  it('the rest of a set is decided on the site too only by whoever has read it as it is', async () => {
+    const { admin, bea, lee, t, edits, suggestions, consent } = await world();
+    await consent(bea);
+    const { set } = await edits.submitSet(await bearer(t, lee), 'bea', { summary: 'Her homes', sources: [register], changes: [home('Harwell'), home('Tarrow')] }, mcp);
+    const routes = [[admin, '/api/admin/review/decisions'], [admin, '/api/admin/profile-changes/decisions'], [bea, '/api/me/approvals/decisions']] as const;
+    const readings = new Map<Client, string>([[admin, await readingAt(admin, set.id)], [bea, await readingAt(bea, set.id)]]);
+    for (const [c, path] of routes) {
+      expect([path, (await c.post(path, { rest: { setId: set.id, decision: 'keep' } })).body.error]).toEqual([path, 'reading_required']);
+      expect([path, (await c.post(path, { rest: { setId: set.id, reading: 'read-another', decision: 'keep' } })).body.error]).toEqual([path, 'set_changed']);
+    }
+    // a piece added after the reading: nothing is decided until it has been read as well
+    await suggestions.create(await bearer(t, lee), { kind: 'fact', summary: 'Her work', sources: goodSources, fact: { type: 'occupation', person: 'bea', title: 'Weaver' } }, { via: 'mcp', batchId: set.id });
+    expect((await admin.post(routes[0][1], { rest: { setId: set.id, reading: readings.get(admin), decision: 'keep' } })).body.error).toBe('set_changed');
+    // (it is not one the member is asked about, so what they read is as it was; one they have since answered is not)
+    const [first] = (await bea.get(`/api/review/sets/${set.id}`)).body.items;
+    await bea.post(routes[2][1], { decisions: [{ id: first.id, decision: 'keep' }] });
+    expect((await bea.post(routes[2][1], { rest: { setId: set.id, reading: readings.get(bea), decision: 'keep' } })).body.error).toBe('set_changed');
+    expect((await bea.post(routes[2][1], { rest: { setId: set.id, reading: await readingAt(bea, set.id), decision: 'keep' } })).body.results).toHaveLength(1);
+    expect((await admin.post(routes[0][1], { rest: { setId: set.id, reading: await readingAt(admin, set.id), decision: 'keep' } })).body.results).toMatchObject([{ outcome: 'applied' }]);
+  });
+
   it('lets the person asked answer one piece by name and the rest of a set at once', async () => {
     const { bea, lee, t, edits, consent } = await world();
     await consent(bea);
@@ -389,7 +413,7 @@ describe('reviewing sets', () => {
     expect(hers.items.map((i: any) => i.key)).toEqual(['field:born', 'life:new']);
     // the birth date then waits for an administrator as well
     const [born, lived] = hers.items.map((i: any) => i.id);
-    const answer = await bea.post('/api/me/approvals/decisions', { decisions: [{ id: lived, decision: 'decline', note: 'Never there.' }], rest: { setId: set.id, decision: 'keep' } });
+    const answer = await bea.post('/api/me/approvals/decisions', { decisions: [{ id: lived, decision: 'decline', note: 'Never there.' }], rest: { setId: set.id, reading: hers.reading, decision: 'keep' } });
     expect(answer.body.results).toEqual([{ id: lived, outcome: 'declined' }, { id: born, outcome: 'waiting' }]);
     expect((await bea.get(`/api/review/sets/${set.id}`)).status).toBe(404);
     expect((await bea.post('/api/me/approvals/decisions', { rest: { setId: set.id, decision: 'keep' } })).status).toBe(404);
@@ -419,7 +443,7 @@ describe('reviewing sets', () => {
     const first = await send([home('Harwell'), home('Tarrow'), home('Millbrook'), fields({ evidence: 'The register.' })]);
     const [a, b, c, d] = first.results.map((r) => r.id);
     t.outbox.length = 0;
-    const done = await admin.post('/api/admin/review/decisions', { decisions: [{ id: c, decision: 'decline', note: 'Another Gus.' }, { id: a, decision: 'keep' }], rest: { setId: first.set.id, decision: 'keep' } });
+    const done = await admin.post('/api/admin/review/decisions', { decisions: [{ id: c, decision: 'decline', note: 'Another Gus.' }, { id: a, decision: 'keep' }], rest: { setId: first.set.id, reading: await readingAt(admin, first.set.id), decision: 'keep' } });
     expect(done.body).toEqual({ results: [{ id: c, outcome: 'declined' }, { id: a, outcome: 'applied' }, { id: b, outcome: 'applied' }, { id: d, outcome: 'applied' }], set: { id: first.set.id, counts: { waiting: 0, applied: 3, declined: 1, withdrawn: 0 } } });
     expect(await row(t, a)).toMatchObject({ decided_via: 'web', decided_role: 'admin' });
     expect(t.outbox).toHaveLength(1);
@@ -434,7 +458,7 @@ describe('reviewing sets', () => {
     const second = await send([home('Alderley'), home('Sedgeford')]);
     const single = await edits.submit(asLee, 'gus', { ...home('Fairholt'), sources: [register] }, mcp);
     t.outbox.length = 0;
-    const rest = await admin.post('/api/admin/review/decisions', { decisions: [{ id: single.change.id, decision: 'keep' }], rest: { setId: second.set.id, decision: 'decline', note: 'Not him.' } });
+    const rest = await admin.post('/api/admin/review/decisions', { decisions: [{ id: single.change.id, decision: 'keep' }], rest: { setId: second.set.id, reading: await readingAt(admin, second.set.id), decision: 'decline', note: 'Not him.' } });
     expect(rest.body.results.map((r: any) => r.outcome)).toEqual(['applied', 'declined', 'declined']);
     expect(rest.body.set.counts).toEqual({ waiting: 0, applied: 0, declined: 2, withdrawn: 0 });
     expect(t.outbox.map((m) => /set|together/.test(m.text))).toEqual([false, true]);
@@ -473,7 +497,7 @@ describe('reviewing sets', () => {
     await said(() => review.decide(act, { decisions: [{ id: single.change.id, decision: 'decline', note }] }, mcp));
     // the person it is about, answering a set
     const byBea = await send('bea', ['Harwell', 'Tarrow']);
-    await said(async () => expect((await bea.post('/api/me/approvals/decisions', { rest: { setId: byBea.set.id, decision: 'decline', note } })).status).toBe(200));
+    await said(async () => expect((await bea.post('/api/me/approvals/decisions', { rest: { setId: byBea.set.id, reading: await readingAt(bea, byBea.set.id), decision: 'decline', note } })).status).toBe(200));
   });
 
   it('someone new whose name is in the tree: someone else, or that very person, said with the decision; the sender still hears once', async () => {
@@ -528,7 +552,7 @@ describe('reviewing sets', () => {
     await consent(lee);
     const user = await helper();
     const mine = await edits.submitSet(user, 'gus', { summary: SUMMARY, sources: [register], changes: [home('Harwell')] }, mcp);
-    const done = await admin.post('/api/admin/review/decisions', { rest: { setId: mine.set.id, decision: 'decline' } });
+    const done = await admin.post('/api/admin/review/decisions', { rest: { setId: mine.set.id, reading: await readingAt(admin, mine.set.id), decision: 'decline' } });
     expect(done.body.set.counts).toEqual({ waiting: 0, applied: 0, declined: 1, withdrawn: 0 });
     const theirs = await edits.submitSet(await bearer(t, lee), 'gus', { summary: SUMMARY, sources: [register], changes: [home('Tarrow')] }, mcp);
     expect((await lee.post(`/api/suggestions/${theirs.results[0].id}/withdraw`)).status).toBe(200);
