@@ -518,7 +518,7 @@ v.journeys = (seq) => {
     box.innerHTML = (r.total > 30 && jumps.length > 2 ? '<nav class="jr-jump" aria-label="Go to a century">' + jumps.map((x) => '<button type="button" class="btn quiet small" data-jump="' + x.id + '">' + esc(x.label) + '</button>').join('') + '</nav>' : '') +
       groupsOf(r.decades, rows).map((g) => '<section class="jr-dec" aria-labelledby="jr-dec-' + g.id + '"><h2 id="jr-dec-' + g.id + '" tabindex="-1">' + esc(g.title) + ' <span class="jr-n">' + g.count + '</span></h2>' +
       (g.id === 'undated' ? '<p class="note">On record without a year, so they are not on the globe of Places and times.</p>' : '') + '<ul class="jr-rows">' + g.rows.map(row).join('') + '</ul></section>').join('') +
-      (rows.length < r.total ? '<p id="jr-more"><button type="button" class="btn quiet" id="jr-more-btn">Show the next ' + Math.min(PAGE, r.total - rows.length) + '</button></p>' : '');
+      (rows.length < r.total ? '<p id="jr-more" style="margin-top:14px"><button type="button" class="btn quiet" id="jr-more-btn">Show the next ' + Math.min(PAGE, r.total - rows.length) + '</button></p>' : '');
   }
   search.addEventListener('input', u.debounce(() => { f.q = search.value; read(); }, st.api ? 250 : 140));
   root.addEventListener('click', (e) => {

@@ -23,6 +23,10 @@ import { A, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { SETUP_STEP_BOX, setupApi, setupSkip } from './setup-api.ts';
 import { dateField, dateRead, dateText, dateWire } from './datefield.ts';
+import { placesReady } from './placefield.ts';
+import { store } from './store.ts';
+import { storyApi } from './story-api.ts';
+import { suggestionPeople } from './suggestion-people.ts';
 import { signOutSelf } from './sign-out-dialog.ts';
 import type { SetupCandidate, SetupIdentityRequest, SetupLaterStep, SetupPersonCard, SetupPersonRequest, SetupRequestDetails, SetupSearch, SetupStatus, SetupStepId, SetupStepStatus, SetupStepsView } from './setup-api.ts';
 import type { FormError } from './ui.ts';
@@ -127,6 +131,15 @@ v.setup = (n) => {
 function read(n: number, moved: boolean, wait: (p: Promise<SetupStatus>) => Promise<SetupStatus> = (p) => p): void {
   wait(setupApi.status()).then((s) => { if (A.current(n)) apply(n, s, moved); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem(TITLE, e, () => { v.setup(n); }); });
 }
+/* What a later step (story.ts) has to have before it is drawn. The picture and life steps open forms with a place
+   field, which starts at the record's first country; the life step also names whom the member's moves and pictures
+   name. null when nothing has to be waited for. What cannot be read is left to the step, which says so itself. */
+function stepNeeds(step: SetupLaterStep | null): Promise<unknown> | null {
+  if (step !== 'picture' && step !== 'life') return null;
+  const places = placesReady();
+  const named = step === 'life' ? Promise.all([storyApi.get(), store.mySuggestions()]).then(([story, sent]) => A.need([...story.pictures.flatMap((p) => p.people), ...sent.flatMap(suggestionPeople)])) : null;
+  return places || named ? Promise.all([places, named]).catch(() => undefined) : null;
+}
 /* `s` is the newest answer of the API. When it disagrees with what the app knows of the account (identity was
    settled just now, or by an administrator meanwhile, or is no longer), the account is read again first: that
    opens the record, or closes it. */
@@ -136,13 +149,11 @@ function apply(n: number, s: SetupStatus, moved: boolean): void {
   /* an administrator linked the account (in answer to a request, or on their Accounts page) or took the link
      away while this page was open: what the app holds of the account is stale too */
   const linkMoved = !s.settled && (s.identity.mode === 'confirm' ? me.unlinked === true : s.identity.mode === 'find' && me.unlinked !== true);
-  /* the picture and life steps (story.ts) offer places from everyone's birthplaces (placefield.ts) and name people of
-     the record: those two, not this page, still need everyone. The details step asks for the member's name alone. */
-  const step = laterStep(s), records = step === 'picture' || step === 'life';
-  const people = (): Promise<void> | null => (records && !over(s) && !A.gated() && !A.hasEveryone() ? u.whileLoading(u.main, 'One moment…', A.everyone()) : null);
-  const then = (p: Promise<void>): void => { p.then(() => { if (A.current(n)) draw(n, s, moved); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem(TITLE, e, () => { v.setup(n); }); }); };
-  if (s.settled !== (me.settled !== false) || (s.settled && !st.loaded) || linkMoved) { then(A.settle().then(() => people() || undefined)); return; }
-  const wait = people();
+  /* asked once the account is settled: nothing of the record may be asked for before */
+  const needs = (): Promise<unknown> | null => { const p = over(s) || A.gated() ? null : stepNeeds(laterStep(s)); return p ? u.whileLoading(u.main, 'One moment…', p) : null; };
+  const then = (p: Promise<unknown>): void => { p.then(() => { if (A.current(n)) draw(n, s, moved); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem(TITLE, e, () => { v.setup(n); }); }); };
+  if (s.settled !== (me.settled !== false) || (s.settled && !st.loaded) || linkMoved) { then(A.settle().then(() => needs() || undefined)); return; }
+  const wait = needs();
   if (wait) then(wait); else draw(n, s, moved);
 }
 function draw(n: number, s: SetupStatus, moved: boolean): void {

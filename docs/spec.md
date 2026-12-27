@@ -718,18 +718,18 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `A.leadKids` and `A.stepKids` give the ids of `leadChildren` and `stepChildren`.
   - `A.everyone()` reads the whole index and all pictures in parts, once for all who ask, into `st.index`, `st.P`,
     `st.media` and `st.M`. A page that still needs them says so in its own module, `A.wholePage(<route word or
-    pattern>)`, and the router reads everyone before it calls one. The account page, the sign-in pages, the setup up to
-    its details step, `/shared/…` and the redirects never do. A visit that opens at a whole page asks for everyone
-    beside `meta`.
+    pattern>)`, and the router reads everyone before it calls one. The account page, the sign-in pages, the setup,
+    `/shared/…` and the redirects never do. A visit that opens at a whole page asks for everyone beside `meta`.
   - The journeys, "Where the trail stops", "Help wanted" and My suggestions hold only who they draw: each asks with
     `A.need` for the people its own data names (travellers, ends of line, whom a step concerns, whom a suggestion
     names) before it draws. The list of journeys is narrowed, searched and paged by the API (`GET
     /api/journeys?family=1&q=&limit=&offset=`): 100 rows, then "Show the next …" under them; the headings by decade
     and the century buttons count the whole list, and pressing a century further down reads on to it. The read-only
     build works the same answer out from its files (`src/journey-list.ts`) and shows every row.
-  - Three things still read everyone, because they are drawn by code that looks names, places or pictures up among all
-    of the record's: the page of a journey that has pictures, My suggestions when a story draft is among them, and the
-    setup's picture and life steps.
+  - Before the setup's picture and life steps are drawn it asks for the record's places (`placesReady()`), and before
+    the life step for the people the member's moves and pictures name.
+  - Two things still read everyone, because they are drawn by code that looks pictures up among all of the record's:
+    the page of a journey that has pictures, and My suggestions when a story draft is among them.
   - The router waits before it calls a page: for everyone when the page is whole, else for the people its address
     names (which is how a slug is resolved: until its person is held a slug passes through as it is, and a link to
     someone not held is `/people/<id>`). A page opened meanwhile is the one that is drawn (`src/page-turn.ts`).
