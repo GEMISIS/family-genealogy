@@ -52,7 +52,10 @@ export function rowsHtml(item: ProfileChangeItem): string {
 
 /** How they know: the sources as a list, or (`folded`) their count, which opens. */
 export function sourcesHtml(item: ProfileChangeItem, folded?: boolean): string {
-  const lines = item.sourceLines || [];
+  const all = item.sourceLines || [], put = item.lifeStory ? item.lifeStory.sources.added.map((n) => item.lifeStory!.refs.sources[n]?.title) : [];
+  /* those a life story cites are listed with it already, with their numbers (story-card.ts) */
+  const lines = item.lifeStory ? all.filter((l) => !l.ref && !put.includes(l.title)) : all;
+  if (all.length && !lines.length) return '';
   if (!lines.length) return item.state === 'waiting' && !item.removal && !/remov|taken/i.test(item.summary) ? '<p class="note">No source was given.</p>' : '';
   const list = '<ul>' + lines.map((l) => {
     const url = u.safeUrl(l.url);

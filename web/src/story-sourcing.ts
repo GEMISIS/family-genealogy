@@ -1,4 +1,4 @@
-/* The sources of a story while it is being written (story-edit.ts): the dialog that cites one, what a number in the
+/* The sources of a story, or of a life story, while it is being written (story-desk.ts): the dialog that cites one, what a number in the
    text offers when it is chosen, and the list under the editor, which is the list the reader will see.
 
    A source is one of the record (cited by its number there) or a new one, which is kept with the draft under a key
@@ -13,6 +13,7 @@ import type { CitedSource, DraftSource } from './story-sources.ts';
 import { parseStory } from './story-md.ts';
 import type { SourceMark } from './story-md.ts';
 import { openSheet } from './story-sheet.ts';
+import type { Wording } from './story-wording.ts';
 import type { Sheet } from './story-sheet.ts';
 import type { EditorView } from 'prosemirror-view';
 import type { FormError } from './ui.ts';
@@ -23,6 +24,7 @@ type Text = typeof import('./story-text.ts');
 interface Typed { title: string; url: string; citation: string }
 
 export interface BookHost {
+  words: Wording;
   /** where the list is drawn */
   box: HTMLElement;
   /** the text as it stands */
@@ -85,9 +87,9 @@ export function sourceBook(h: BookHost, start: { known: Record<number, Source>; 
         '<div class="se-src-b">' + more + (typeof m === 'string' ? b('edit', m, 'Edit') : '') + b('remove', m, 'Remove') + '</div></li>';
     };
     const html = (list.length ? '<ol>' + list.map((c) => row(c.mark, c)).join('') + '</ol>' : '<p class="note">No numbers in the text yet. Put the cursor after what a source supports, then press Source.</p>') +
-      '<h3>Also drawn on</h3><p class="note">Sources that helped with the story as a whole. They have no number in the text.</p>' + (whole.length ? '<ul>' + whole.map((m) => row(m, null)).join('') + '</ul>' : '') +
-      '<p><button type="button" class="btn quiet small" data-act="add">Add one here</button></p>' +
-      (idle.length ? '<h3>Not used now</h3><p class="note">Nothing in the text cites these any more, so they are not saved with the story.</p><ul>' + idle.map((m) => row(m, null, b('whole', m, 'Put under “Also drawn on”'))).join('') + '</ul>' : '');
+      (h.words.whole ? '<h3>Also drawn on</h3><p class="note">Sources that helped with the story as a whole. They have no number in the text.</p>' + (whole.length ? '<ul>' + whole.map((m) => row(m, null)).join('') + '</ul>' : '') +
+      '<p><button type="button" class="btn quiet small" data-act="add">Add one here</button></p>' : '') +
+      (idle.length ? '<h3>Not used now</h3><p class="note">Nothing in the text cites these any more, so they are not saved with the ' + h.words.it + '.</p><ul>' + idle.map((m) => row(m, null, h.words.whole ? b('whole', m, 'Put under “Also drawn on”') : '')).join('') + '</ul>' : '');
     if (html === shown) return;
     /* the list is drawn while the writer types: what has the focus in it keeps it */
     const at = document.activeElement, from = at instanceof HTMLElement && h.box.contains(at) ? at.dataset : null;
@@ -184,10 +186,10 @@ export function sourceBook(h: BookHost, start: { known: Record<number, Source>; 
       title: aim.kind === 'whole' ? 'Add a source to “Also drawn on”' : aim.kind === 'change' ? 'Choose another source' : 'Add a source', ok: 'Add this source', wide: true, closed: back(aim),
       body: '<div class="sto-tabs se-tabs" role="tablist" aria-label="Which source"><button type="button" role="tab" id="se-t-have" aria-controls="se-p-have">Choose a source</button><button type="button" role="tab" id="se-t-fresh" aria-controls="se-p-fresh">A new source</button></div>' +
         '<div class="se-tab" id="se-p-have" role="tabpanel" aria-labelledby="se-t-have">' +
-        (here.length ? '<p class="se-l" id="se-here-l">' + (aim.kind === 'whole' ? 'Not used now' : 'In this story') + '</p><ul class="srcf-hits se-list se-here" aria-labelledby="se-here-l">' + here.map((x) => row(x.m, x.no, source(x.m))).join('') + '</ul>' : '') +
+        (here.length ? '<p class="se-l" id="se-here-l">' + (aim.kind === 'whole' ? 'Not used now' : 'In this ' + h.words.it) + '</p><ul class="srcf-hits se-list se-here" aria-labelledby="se-here-l">' + here.map((x) => row(x.m, x.no, source(x.m))).join('') + '</ul>' : '') +
         '<div class="field"><label for="se-src-q">Find a source in the family record</label><input type="search" id="se-src-q" autocomplete="off" spellcheck="false" placeholder="Words of its title"></div>' +
         '<p class="note" id="se-src-l" role="status">Looking…</p><ul class="srcf-hits se-list" id="se-src"></ul></div>' +
-        '<div class="se-tab" id="se-p-fresh" role="tabpanel" aria-labelledby="se-t-fresh"><p class="note">' + (isAdmin ? 'It joins the family record when you save the story.' : 'It goes to the administrators with your story, and joins the family record when the story is approved.') + '</p>' + fields(typedBefore || NONE, some(typedBefore)) + '</div>',
+        '<div class="se-tab" id="se-p-fresh" role="tabpanel" aria-labelledby="se-t-fresh"><p class="note">' + esc(h.words.newSource) + '</p>' + fields(typedBefore || NONE, some(typedBefore)) + '</div>',
       wire: (s) => {
         const q = u.el('se-src-q', HTMLInputElement), found = u.el('se-src'), label = u.el('se-src-l');
         const turn = (k: typeof tab): void => {
@@ -215,7 +217,7 @@ export function sourceBook(h: BookHost, start: { known: Record<number, Source>; 
             if (my !== mine || !s.dlg.isConnected) return;
             const near = new Map<number, Source>();
             all.flat().forEach((x) => { near.set(x.n, x); });
-            if (near.size) { show([...near.values()].slice(0, 60), 'From the pages of the people in this story', 'Type to find a source.'); return; }
+            if (near.size) { show([...near.values()].slice(0, 60), h.words.near, 'Type to find a source.'); return; }
             store.sources({ limit: 30, offset: 0 }).then((r) => { if (my === mine && s.dlg.isConnected) show(r.sources, 'Type to find others.', 'The record has no other sources yet.'); }, () => { if (my === mine) label.textContent = 'Type to find a source.'; });
           });
         };
@@ -225,7 +227,7 @@ export function sourceBook(h: BookHost, start: { known: Record<number, Source>; 
           Promise.all([n ? lifeApi.source(n).then((d) => (d ? [d.source as Source] : []), (): Source[] => []) : Promise.resolve<Source[]>([]), store.sources({ q: words, limit: 30, offset: 0 }).then((r) => r.sources)]).then(([one, many]) => {
             if (my !== mine || !s.dlg.isConnected) return;
             const all = one.concat(many.filter((x) => !one.some((y) => y.n === x.n)));
-            show(all, plural(all.length, 'source', 'sources'), all.length ? 'What matches is in the story already.' : 'Nothing in the record matches that. You can add it as a new source.');
+            show(all, plural(all.length, 'source', 'sources'), all.length ? 'What matches is in the ' + h.words.it + ' already.' : 'Nothing in the record matches that. You can add it as a new source.');
           }, (e: StoreError) => { if (my === mine) label.textContent = e.message; });
         }, 200);
         q.addEventListener('input', search);
@@ -261,7 +263,7 @@ export function sourceBook(h: BookHost, start: { known: Record<number, Source>; 
     openSheet({
       title: 'Source ' + (c ? c.no : ''), ok: '', cancel: 'Done', closed: () => { if (!view.isDestroyed) view.focus(); },
       body: '<div class="se-one"><p><b>' + esc(title(m)) + '</b>' + (typeof m === 'string' ? ' <span class="badge">New source</span>' : '') + '</p>' + (line ? '<p class="note">' + esc(line) + '</p>' : '') + (url ? '<p><a href="' + esc(url) + '" target="_blank" rel="noopener">Open its page <span aria-hidden="true">↗</span><span class="sr"> (opens in a new tab)</span></a></p>' : '') +
-        (c && c.at.length > 1 ? '<p class="note">The story cites it in ' + c.at.length + ' places.</p>' : '') + '</div>' +
+        (c && c.at.length > 1 ? '<p class="note">The ' + h.words.it + ' cites it in ' + c.at.length + ' places.</p>' : '') + '</div>' +
         '<div class="se-acts"><button type="button" class="btn quiet" data-one="change">Choose another source here</button>' + (typeof m === 'string' ? '<button type="button" class="btn quiet" data-one="edit">Edit this source</button>' : '') + '<button type="button" class="btn quiet" data-one="remove">Remove the number from here</button></div>',
       wire: (sh) => {
         sh.form.addEventListener('click', (ev) => {

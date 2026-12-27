@@ -1,11 +1,12 @@
-/* The sources of a story on its page (stories.ts): the small raised numbers in the text, the list at the end, and the
-   way from one to the other and back.
+/* The sources of a story on its page (stories.ts), and of a life story on a person's (life-story.ts): the small raised
+   numbers in the text, the list of them, and the way from one to the other and back.
 
    A number is a link to its entry, and an entry links back to every place that cites it. Following one moves the page
    there, marks what it leads to for a moment, and takes the focus along. Going to an entry is one step of the
    browser's history, so its Back button returns to the place in the text too; going back by the link on the page takes
    that same step back, so none are left behind. In a draft shown for review (several may stand on one page, or in a
-   dialog) nothing is written to the address. Both modes; nothing here asks the API for anything. */
+   dialog), and on a person's page while it is being edited, nothing is written to the address. Both modes; nothing here
+   asks the API for anything. */
 import './ui.ts';
 import { st, u, v } from './core.ts';
 import { asSource, letterOf, numbered, onlyGeneral, whereOf } from './story-sources.ts';
@@ -25,13 +26,14 @@ export interface Cites {
   fresh: readonly DraftSource[];
   /** a draft shown for review */
   preview: boolean;
-  slug: string;
+  /** the route of the page it is on ("s-the-mill-town", "p-kit-alder") */
+  route: string;
   /** which mark of the story is drawn next */
   next: number;
 }
-export function citesFrom(marks: readonly SourceMark[], o: { general?: readonly SourceMark[]; known: Record<number, Source>; fresh?: readonly DraftSource[]; preview: boolean; slug: string }): Cites {
+export function citesFrom(marks: readonly SourceMark[], o: { general?: readonly SourceMark[]; known: Record<number, Source>; fresh?: readonly DraftSource[]; preview: boolean; route: string }): Cites {
   const list = numbered(marks);
-  return { list, general: onlyGeneral(o.general || [], list), known: o.known, fresh: o.fresh || [], preview: o.preview, slug: o.slug, next: 0 };
+  return { list, general: onlyGeneral(o.general || [], list), known: o.known, fresh: o.fresh || [], preview: o.preview, route: o.route, next: 0 };
 }
 
 function sourceOf(c: Pick<Cites, 'known' | 'fresh'>, mark: SourceMark): Source | null {
@@ -45,8 +47,8 @@ function titleOf(c: Cites, mark: SourceMark): string {
   return s ? s.title : typeof mark === 'number' && c.preview ? 'Source ' + mark + ' of the family record' : 'A source that is no longer in the family record';
 }
 const entryId = (no: number): string => 'sto-source-' + no, markId = (at: number): string => 'sto-cite-' + at;
-/* the read-only build's address is the page's own word: a link opened in a new tab opens the story */
-const hrefOf = (c: Cites, id: string): string => '#' + (st.api || !c.slug ? id : 's-' + c.slug);
+/* the read-only build's address is the page's own word: a link opened in a new tab opens the page */
+const hrefOf = (c: Cites, id: string): string => '#' + (st.api || c.route === 's-' ? id : c.route);
 
 /** The numbers of marks that stand together: "1, 2", raised, kept on the line of the word before them. */
 export function marksHtml(c: Cites, marks: readonly SourceMark[]): string {
@@ -77,25 +79,34 @@ function backs(c: Cites, x: CitedSource, body: string): string {
   return '<p class="sto-src-b"><span>' + UP + 'Back to the text</span>' + at.map((k, i) => link(k, letterOf(i), 'Back to the text, place ' + letterOf(i))).join('') + '</p>';
 }
 
+/* the numbered list */
+const listHtml = (c: Cites, body: string): string => (c.list.length ? '<ol>' + c.list.map((x) => '<li class="sto-src" tabindex="-1" data-source="' + x.no + '"' + (c.preview ? '' : ' id="' + entryId(x.no) + '"') + '><span class="n" aria-hidden="true">' + x.no + '</span><div>' + entry(c, x.mark) + foot(backs(c, x, body) + files(c, x.mark)) + '</div></li>').join('') + '</ol>' : '');
+/** The sources of a life story, right after it: closed until one of its numbers, or its own line, is chosen. '' without
+    any. `body`: the text as drawn. */
+export const foldedSources = (c: Cites, body: string): string => (c.list.length ? '<details class="sto-srcs ls-srcs" data-fact="narrative-sources"><summary>Sources of this life story (' + c.list.length + ')</summary>' + listHtml(c, body) + '</details>' : '');
 /** The end of a story: the sources it cites, in the order of their numbers, then those of the story as a whole. '' for
     a story with none. `body`: the text as drawn. */
 export function sourcesHtml(c: Cites, body: string): string {
   if (!c.list.length && !c.general.length) return '';
-  return '<section data-part="sources" class="sto-srcs"><h2>Sources</h2>' +
-    (c.list.length ? '<ol>' + c.list.map((x) => '<li class="sto-src" tabindex="-1" data-source="' + x.no + '"' + (c.preview ? '' : ' id="' + entryId(x.no) + '"') + '><span class="n" aria-hidden="true">' + x.no + '</span><div>' + entry(c, x.mark) + foot(backs(c, x, body) + files(c, x.mark)) + '</div></li>').join('') + '</ol>' : '') +
+  return '<section data-part="sources" class="sto-srcs"><h2>Sources</h2>' + listHtml(c, body) +
     (c.general.length ? (c.list.length ? '<h3>Also drawn on</h3>' : '') + '<ul>' + c.general.map((m) => '<li class="sto-src"><div>' + entry(c, m) + foot(files(c, m)) + '</div></li>').join('') + '</ul>' : '') + '</section>';
 }
 
 /* ---------- there and back ---------- */
 
-const artOf = (e: Element): HTMLElement | null => e.closest<HTMLElement>('.sto-art');
-const page = (): HTMLElement | null => u.main.querySelector<HTMLElement>('.sto-art:not(.sto-preview)');
-const entryOf = (art: HTMLElement | null, no: number): HTMLElement | null => (art ? art.querySelector<HTMLElement>('[data-source="' + no + '"]') : null);
+/* what holds a text and its list: a story, or a person's page */
+const artOf = (e: Element): HTMLElement | null => e.closest<HTMLElement>('.sto-art, article.person');
+const page = (): HTMLElement | null => u.main.querySelector<HTMLElement>('.sto-art:not(.sto-preview), article.person');
+/* a page being edited keeps the history to its editor (profile-edit.ts) */
+const editing = (): boolean => document.body.classList.contains('pe-mode');
+const entryOf = (art: HTMLElement | null, no: number): HTMLElement | null => (art ? art.querySelector<HTMLElement>('.sto-src[data-source="' + no + '"]') : null);
 const placeOf = (art: HTMLElement | null, at: number): HTMLElement | null => (art ? art.querySelector<HTMLElement>('[data-cite="' + at + '"]') : null);
 
 let unlit: (() => void) | null = null;
 function moveTo(el: HTMLElement | null, now?: boolean): void {
   if (!el) return;
+  const fold = el.closest('details');
+  if (fold) fold.open = true;
   el.scrollIntoView({ block: 'center', behavior: now || u.reduced() ? 'instant' : 'smooth' });
   el.focus({ preventScroll: true });
   if (unlit) unlit();
@@ -117,7 +128,7 @@ document.addEventListener('click', (e) => {
   const a = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>('a[data-cite], a[data-back]') : null, art = a ? artOf(a) : null;
   if (!a || !art || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
-  const live = art === page();
+  const live = art === page() && !editing();
   if (a.dataset.back !== undefined) {
     const at = Number(a.dataset.back);
     if (live && there && state('stoTo') !== null) { wanted = at; history.back(); } else moveTo(placeOf(art, at));
@@ -145,7 +156,7 @@ window.addEventListener('popstate', () => {
     requestAnimationFrame(() => { requestAnimationFrame(() => { moveTo(entryOf(art, no)); }); });
   }
 });
-/** The story has just been drawn as a page: an address that names one of its sources is followed. */
+/** The text has just been drawn as a page: an address that names one of its sources is followed. */
 export function arrived(): void {
   const m = st.api ? /^#sto-source-(\d+)$/.exec(location.hash) : null;
   came = false; wanted = last = null;

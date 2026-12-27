@@ -1,5 +1,6 @@
-/* The one dialog of the story editor (story-edit.ts): what each tool of the editor asks for opens in it, and so does
-   the step before a story is sent. A real <dialog> in the look of the app's others (`pd-dlg`): the page under it
+/* The one dialog of the story editor (story-desk.ts): what each tool of the editor asks for opens in it, and so does
+   the step before a story is sent. Over the popup a life story is written in (profile-story.ts) it stands on top, and
+   leaves the page under both as still as the popup had it. A real <dialog> in the look of the app's others (`pd-dlg`): the page under it
    does not move or scroll, Escape and the dark around it close it, a phone shows it as a full-height sheet that
    follows the keyboard, and while something is being sent it is locked (hold.ts). */
 import './ui.ts';
@@ -32,8 +33,10 @@ export interface SheetOptions {
   closed?(): void;
 }
 
-let live: { s: Sheet; o: SheetOptions; back: HTMLElement | null; held: (() => void) | null } | null = null;
+let live: { s: Sheet; o: SheetOptions; back: HTMLElement | null; held: (() => void) | null; locked: boolean } | null = null;
 export const sheetOpen = (): boolean => !!live;
+/** Closes it as its Close button does (not while something is being sent): the phone's Back, over a popup. */
+export function leaveSheet(): void { if (live && !live.held) end(); }
 
 function fit(): void {
   const d = live && live.s.dlg, vp = window.visualViewport;
@@ -53,7 +56,7 @@ function end(): void {
   if (l.held) l.held();
   if (l.s.dlg.open) l.s.dlg.close();
   l.s.dlg.remove();
-  document.documentElement.classList.remove('pd-lock');
+  if (!l.locked) document.documentElement.classList.remove('pd-lock');
   if (l.o.closed) l.o.closed();
   /* whoever closed it may have put the focus where it belongs already */
   if (l.back && l.back.isConnected && (document.activeElement === document.body || !document.activeElement)) l.back.focus({ preventScroll: true });
@@ -77,7 +80,7 @@ export function openSheet(o: SheetOptions): Sheet {
       return done;
     },
   };
-  live = { s, o, back, held: null };
+  live = { s, o, back, held: null, locked: document.documentElement.classList.contains('pd-lock') };
   const leave = (): void => { if (live && live.s === s && !live.held) end(); };
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); leave(); });
   dlg.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); leave(); } });

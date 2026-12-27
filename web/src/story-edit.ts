@@ -1,5 +1,5 @@
-/* Writing a story, and editing one: one page for both, with the rich editor the life story has (richtext.ts), wider
-   by what a story may hold (story-text.ts). Online only.
+/* Writing a story, and editing one: one page for both, with the editor, the tools and the live list of sources a life
+   story is written with too (story-desk.ts). Online only.
 
      #stories-write          a new story
      #stories-write-<id>     a draft of the reader's own that waits, or was turned down, changed and sent again
@@ -12,35 +12,28 @@
    What is typed is kept in this tab (`sessionStorage`) until it is saved: a phone that drops the page and loads it
    again gives it back. Leaving with something unsaved asks first. */
 import './ui.ts';
-import { reloadIfUpdated } from './fresh.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { hold } from './hold.ts';
 import { nav } from './nav.ts';
-import { parentsLine, personPicker } from './personfield.ts';
 import { isWithdrawn, proposeApi } from './propose.ts';
 import { sourceField, sourceWire } from './sourcefield.ts';
 import type { SourceControl } from './sourcefield.ts';
 import { store } from './store.ts';
-import { journeyCard, journeyRoute, journeyWhen, journeysApi } from './journey.ts';
-import type { JourneyBrief } from './journey.ts';
 import { DRAFT_LIMITS, draftOf, marksOfDoc, proposedOf, storiesApi, textOf, toDoc } from './stories-api.ts';
+import type { NewPicture, StoryDoc, StorySave } from './stories-api.ts';
 import { citedSources, draftSources, onlyGeneral, sourceTrouble, withoutTwins } from './story-sources.ts';
 import type { DraftSource } from './story-sources.ts';
-import { sourceBook, usedSources, writtenOut } from './story-sourcing.ts';
-import type { NewPicture, StoryDoc, StorySave } from './stories-api.ts';
-import { personCard, placeCard } from './stories.ts';
-import { pictureSheet } from './story-pictures.ts';
-import type { ChosenPicture } from './story-pictures.ts';
-import { pictureSrc } from './story-api.ts';
+import { usedSources, writtenOut } from './story-sourcing.ts';
+import { refsIn, storyDesk } from './story-desk.ts';
+import { storyWording } from './story-wording.ts';
 import { STORY_MAX, canonicalStory, parseStory, plainRuns, serialiseStory, storyRefs } from './story-md.ts';
 import type { SourceMark } from './story-md.ts';
-import { openSheet, sheetOpen } from './story-sheet.ts';
+import { openSheet } from './story-sheet.ts';
 import type { Sheet } from './story-sheet.ts';
 import type { RichEditor } from './richtext.ts';
-import type { EditorView } from 'prosemirror-view';
 import type { SourceRef } from './profile-core.ts';
 import type { FormError } from './ui.ts';
-import type { LightPerson, Media, Source, StoreError, Suggestion, VisitEntry } from './types.ts';
+import type { Source, StoreError, Suggestion } from './types.ts';
 
 declare module './core.ts' {
   interface Views {
@@ -52,19 +45,6 @@ declare module './core.ts' {
 }
 
 const esc = u.esc;
-const P = (id: string): LightPerson | undefined => st.P[id];
-const known = <T>(x: T | null | undefined): x is T => x != null;
-
-type Lib = { rich: typeof import('./richtext.ts'); text: typeof import('./story-text.ts') };
-let lib: Promise<Lib> | null = null;
-function editor(): Promise<Lib> {
-  if (!lib) {
-    const p = Promise.all([import('./richtext.ts'), import('./story-text.ts')]).then(([rich, text]) => ({ rich, text }));
-    lib = p;
-    p.catch(() => { lib = null; reloadIfUpdated(); });
-  }
-  return lib;
-}
 
 /* ---------- what is kept in this tab until it is saved ---------- */
 
@@ -77,7 +57,7 @@ function kept(key: string): Kept | null {
     if (!x || typeof x !== 'object' || !('md' in x) || typeof x.md !== 'string') return null;
     const s = (k: string): string => { const val: unknown = Reflect.get(x, k); return typeof val === 'string' ? val : ''; };
     const pics: unknown = Reflect.get(x, 'pictures'), whole: unknown = Reflect.get(x, 'general');
-    return { title: s('title'), kicker: s('kicker'), dek: s('dek'), hero: s('hero'), md: x.md, version: s('version'), pictures: Array.isArray(pics) ? (pics as NewPicture[]) : [], fresh: draftSources(Reflect.get(x, 'fresh')), general: (Array.isArray(whole) ? whole : []).filter((m): m is SourceMark => typeof m === 'number' || typeof m === 'string') };
+    return { title: s('title'), kicker: s('kicker'), dek: s('dek'), hero: s('hero'), md: x.md, version: s('version'), pictures: (Array.isArray(pics) ? pics as NewPicture[] : []).filter((p) => p && typeof p.uploadId === 'string'), fresh: draftSources(Reflect.get(x, 'fresh')), general: (Array.isArray(whole) ? whole : []).filter((m): m is SourceMark => typeof m === 'number' || typeof m === 'string') };
   } catch { return null; }
 }
 
@@ -177,10 +157,7 @@ function open(seq: number, from: Start): void {
   const was = doc.markdown ?? serialiseStory(textOf(doc)), key = keyFor(old ? 'draft:' + old.id : from.slug || 'new');
   const first: Kept = { title: doc.title, kicker: doc.kicker || '', dek: doc.dek || '', hero: doc.hero ? 'picture:' + doc.hero : '', md: was, version: from.version, pictures: [], fresh: doc.fresh || [], general: onlyGeneral([...(doc.general || []), ...(doc.fresh || []).map((d) => d.ref)], citedSources(parseStory(was))) };
   const back = kept(key);
-  const added = new Map<string, NewPicture & { url: string }>();
-  (back ? back.pictures : []).forEach((p) => { if (p && typeof p.uploadId === 'string') added.set(p.uploadId, { ...p, url: store.uploadHref(p.uploadId) }); });
   let now: Kept = back || first, version = back && back.version ? back.version : from.version, ed: RichEditor | null = null, busy = false, ended = false;
-  const visits = new Map<string, VisitEntry>(), journeys = new Map<string, JourneyBrief>();
 
   const title = isNew ? (old ? 'Change your story' : 'Write a story') : admin ? 'Edit this story' : old ? 'Change your suggestion' : 'Suggest a change to this story';
   const lead = isNew
@@ -196,7 +173,7 @@ function open(seq: number, from: Start): void {
     u.field({ id: 'se-dek', label: 'One line about it', optional: true, value: now.dek, hint: 'Shown under the title and in the list of stories.', attrs: ' maxlength="' + DRAFT_LIMITS.dek + '" autocomplete="off"' }) +
     '<div class="se-cover" id="se-cover"></div>' +
     '<div class="field se-text"><span class="se-l" id="se-text-l">The story</span><div class="rt" id="se-text"><p class="rt-wait" role="status">Opening the editor…</p></div><p class="field-err" id="se-text-err" hidden></p></div>' +
-    '<section class="se-srcs" id="se-srcs" tabindex="-1" aria-labelledby="se-srcs-l"><h2 id="se-srcs-l">Sources</h2><p class="field-err" id="se-srcs-err" hidden></p><div id="se-srcs-b"></div></section></form>' +
+    '<section class="se-srcs" id="se-srcs" tabindex="-1" aria-labelledby="se-srcs-l"><h2 id="se-srcs-l">Sources</h2><p class="field-err" id="se-srcs-err" hidden></p><div class="se-srcs-b" id="se-srcs-b"></div></section></form>' +
     '<div class="se-bar"><span class="se-bar-s" id="se-state" role="status"></span><button type="button" class="btn quiet" id="se-no">Cancel</button><button type="submit" form="se-form" class="btn" id="se-save" disabled>' + (admin ? 'Save' : old ? 'Send it again…' : 'Send…') + '</button></div><p class="sr" id="se-live" role="status"></p></div>');
   u.title(title);
   const root = u.main.querySelector<HTMLElement>('.se-page') as HTMLElement, form = u.el('se-form', HTMLFormElement), save = u.el('se-save', HTMLButtonElement), box = u.el('se-text');
@@ -206,8 +183,8 @@ function open(seq: number, from: Start): void {
   /* ---- what is on the page now ---- */
   const oneLine = (id: string): string => u.val(id).replace(/\s+/g, ' ');
   function read(): Kept {
-    const md = ed ? ed.value() : now.md, used = new Set(refsIn(md).concat(now.hero));
-    return { title: oneLine('se-title'), kicker: oneLine('se-kicker'), dek: oneLine('se-dek'), hero: now.hero, md, version, pictures: [...added.values()].filter((p) => used.has('upload:' + p.uploadId)).map(({ url: _url, ...p }) => p), fresh: book.fresh(), general: book.general() };
+    const md = desk.markdown();
+    return { title: oneLine('se-title'), kicker: oneLine('se-kicker'), dek: oneLine('se-dek'), hero: now.hero, md, version, pictures: desk.pictures(md, now.hero), fresh: desk.book.fresh(), general: desk.book.general() };
   }
   const same = (a: Kept, b: Kept): boolean => a.title === b.title && a.kicker === b.kicker && a.dek === b.dek && a.hero === b.hero && JSON.stringify(usedSources(a.md, a.fresh, a.general)) === JSON.stringify(usedSources(b.md, b.fresh, b.general)) && (a.md === b.md || canonicalStory(a.md) === canonicalStory(b.md));
   const dirty = (): boolean => alive() && !same(read(), first);
@@ -219,23 +196,15 @@ function open(seq: number, from: Start): void {
   });
   u.el('se-no').addEventListener('click', () => { const to = isNew ? 'stories' : 's-' + from.slug; if (dirty()) askLeave(() => { nav.go(to); }); else { live = null; keep(key, null); nav.go(to); } });
 
-  /* ---- sources: the list under the editor, and what the Source button opens ---- */
-  const book = sourceBook({
-    box: u.el('se-srcs-b'), markdown: () => (ed ? ed.value() : now.md), people: () => people(), say, changed: () => { store_(); },
-    editor: () => (ed && L ? { view: ed.view, text: L.text } : null),
-  }, { known: doc.sources || {}, fresh: now.fresh, general: now.general });
-
-  /* ---- pictures ---- */
-  function mediaOf(ref: string): { src: string; alt: string } | null {
-    if (ref.startsWith('upload:')) { const p = added.get(ref.slice(7)); return p ? { src: p.url, alt: p.caption || 'The new picture' } : null; }
-    const id = ref.slice(8), m: Media | undefined = st.M[id];
-    if (m) return { src: u.full(m) || '', alt: m.caption || 'A picture' };
-    const w = (doc.waiting || {})[id];
-    return w ? { src: pictureSrc(id), alt: w.caption || 'The new picture' } : null;
-  }
+  /* ---- the text, its tools, its pictures and its sources (story-desk.ts) ---- */
   /* everyone in the story as it stands, for what is offered first */
-  const people = (): string[] => { const named = storyRefs(parseStory(ed ? ed.value() : now.md)).people; return doc.people.concat(named).filter((id, i, l) => l.indexOf(id) === i); };
-  const take = (p: ChosenPicture): void => { if (p.added) added.set(p.added.uploadId, p.added); };
+  const people = (): string[] => { const named = storyRefs(parseStory(desk.markdown())).people; return doc.people.concat(named).filter((id, i, l) => l.indexOf(id) === i); };
+  const desk = storyDesk({
+    words: storyWording(admin), max: STORY_MAX, label: 'The story', box, list: u.el('se-srcs-b'), was, now: now.md, known: doc.sources || {}, fresh: now.fresh, general: now.general, pictures: now.pictures, waiting: doc.waiting,
+    people, alive, say, changed: () => { store_(); },
+  }), { book } = desk, mediaOf = desk.picture;
+
+  /* ---- the cover ---- */
   function drawCover(): void {
     const m = now.hero ? mediaOf(now.hero) : null, at = u.el('se-cover');
     at.innerHTML = '<span class="se-l">Cover picture <span class="opt">(optional)</span></span>' + (m ? '<img src="' + esc(m.src) + '" alt="' + esc(m.alt) + '">' : '') +
@@ -246,121 +215,14 @@ function open(seq: number, from: Start): void {
     if (!b) return;
     const done = (): void => { drawCover(); store_(); const x = u.el('se-cover').querySelector<HTMLElement>('[data-cover="pick"]'); if (x) x.focus({ preventScroll: true }); };
     if (b.dataset.cover === 'off') { now = { ...now, hero: '' }; done(); return; }
-    pictureSheet({ title: 'The cover picture', ok: 'Use this picture', people: people(), admin, closed: () => undefined, chosen: (p) => { take(p); now = { ...now, hero: p.ref }; done(); } });
+    desk.choosePicture('The cover picture', 'Use this picture', (ref) => { now = { ...now, hero: ref }; done(); });
   });
   drawCover();
 
-  /* ---- the tools ---- */
-  let L: Lib | null = null;
-  /* back to the text, where the cursor was, when a dialog closes without adding anything */
-  const toText = (view: EditorView): (() => void) => () => { if (!view.isDestroyed) view.focus(); };
-  function press(tool: string, view: EditorView): void {
-    if (!L || sheetOpen()) return;
-    const t = L.text;
-    if (tool === 'picture') pictureSheet({ title: 'Add a picture', ok: 'Add it to the story', people: people(), admin, closed: toText(view), chosen: (p) => { take(p); t.insertBlock(view, t.pictureNode(p.ref, p.caption.replace(/\s+/g, ' ').trim())); say('Picture added. Its caption is under it.'); } });
-    else if (tool === 'person') personSheet(t, view);
-    else if (tool === 'source') book.cite(view);
-    else if (tool === 'place') {
-      const near = new Set(people()), list = [...visits.values()].map((e) => ({ e, n: (e.people || []).filter((q) => near.has(q.id)).length })).sort((a, b) => b.n - a.n).map((x) => x.e);
-      listSheet(t, view, 'place', 'Add a place to visit', 'Find a place', 'The record has no places to visit yet.', list.map((e) => ({ id: e.id, title: e.title, line: [e.institution, e.town, e.region].filter(Boolean).join(' · ') })), 'Why it matters to this story');
-    } else {
-      const near = new Set(people()), list = [...journeys.values()].map((j) => ({ j, n: j.people.filter((q) => near.has(q)).length })).sort((a, b) => b.n - a.n).map((x) => x.j);
-      listSheet(t, view, 'journey', 'Add a journey', 'Find a journey', 'The record has no journeys yet.', list.map((j) => ({ id: j.id, title: j.title, line: [journeyWhen(j), journeyRoute(j)].filter(Boolean).join(' · ') })), 'What it is to this story');
-    }
-  }
-  const NOTE_MAX = DRAFT_LIMITS.note;
-  const noteField = (label: string, value = ''): string => u.field({ id: 'se-note', label, optional: true, value, attrs: ' maxlength="' + NOTE_MAX + '" autocomplete="off"' });
-  /* a link to someone, or their card */
-  function personSheet(t: Lib['text'], view: EditorView): void {
-    const at = t.chosenWords(view.state), radio = (val: string, on: boolean, words: string, small: string): string => '<label class="srcf-opt"><input type="radio" name="se-how" value="' + val + '"' + (on ? ' checked' : '') + '><span><b>' + words + '</b><small>' + small + '</small></span></label>';
-    const some = people().map(P).filter(known).slice(0, 8);
-    let who: { id: string; name: string } | null = at && at.person ? P(at.person) || null : null;
-    const pk: { p: ReturnType<typeof personPicker> | null } = { p: null };
-    openSheet({
-      title: at && at.person ? 'This link' : 'Add a person', ok: at && at.person ? 'Save the link' : 'Add', closed: toText(view),
-      body: '<div class="srcf-opts" role="radiogroup" aria-label="How to show them">' +
-        radio('link', true, at ? 'Make “' + esc(at.words.length > 40 ? at.words.slice(0, 38) + '…' : at.words) + '” a link' : 'Write their name here, as a link', 'It opens their page.') + radio('card', false, 'Show their card', 'Their picture, name and years, after this paragraph.') + '</div>' +
-        (some.length && !(at && at.person) ? '<div class="se-quick" role="group" aria-label="In this story already"><span class="note">In this story already</span>' + some.map((p) => '<button type="button" class="pv-chip" data-who="' + esc(p.id) + '" title="' + esc([u.when(p), parentsLine(p)].filter(Boolean).join(' · ')) + '">' + esc(p.name) + '</button>').join('') + '</div>' : '') +
-        '<div class="field" id="se-person"></div><div id="se-card-note" hidden>' + noteField('A line about them in this story') + '</div>' + (at && at.person ? '<p><button type="button" class="btn quiet small" id="se-unlink">Take the link away</button></p>' : ''),
-      wire: (s) => {
-        pk.p = personPicker(u.el('se-person'), { id: 'se-who-i', label: 'Who', value: who ? P(who.id) || null : null, onChange: (p) => { who = p ? { id: p.id, name: p.name } : null; } });
-        s.form.addEventListener('change', (e) => { if (e.target instanceof HTMLInputElement && e.target.name === 'se-how') u.el('se-card-note').hidden = e.target.value !== 'card'; });
-        s.form.addEventListener('click', (e) => {
-          const b = u.hit<HTMLElement>(e, '[data-who]'), p = b ? P(b.dataset.who || '') : null;
-          if (p && pk.p) { who = { id: p.id, name: p.name }; pk.p.set(p); s.ok.focus({ preventScroll: true }); }
-          if (at && u.hit(e, '#se-unlink')) { s.close(); t.unlink(view, at); }
-        });
-        if (!who) pk.p.input.focus();
-      },
-      submit: (s) => {
-        const card = !!s.form.querySelector('input[name="se-how"][value="card"]:checked'), note = oneLine('se-note');
-        if (!who) { u.showErrors(s.form, [{ id: 'se-who-i', msg: 'Find the person: type their name and choose them from the list.' }]); return; }
-        const chosen = who;
-        s.close();
-        if (card) { t.insertBlock(view, t.cardNode('person', chosen.id, note)); say('Card added.'); } else t.linkPerson(view, at, chosen.id, chosen.name);
-      },
-    });
-  }
-  /* a place to visit or a journey, from the record's own */
-  function listSheet(t: Lib['text'], view: EditorView, kind: 'place' | 'journey', heading: string, find: string, none: string, items: { id: string; title: string; line: string }[], noteLabel: string): void {
-    let pick = '';
-    openSheet({
-      title: heading, ok: items.length ? 'Add it to the story' : '', cancel: items.length ? 'Cancel' : 'Close', wide: true, closed: toText(view),
-      body: items.length ? '<div class="field"><label for="se-q">' + find + '</label><input type="search" id="se-q" autocomplete="off" spellcheck="false" placeholder="Words of its name"></div><ul class="srcf-hits se-list" id="se-list"></ul><p class="note" id="se-none" role="status"></p>' + noteField(noteLabel) : '<p class="note">' + none + '</p>',
-      wire: (s) => {
-        if (!items.length) return;
-        const q = u.el('se-q', HTMLInputElement), list = u.el('se-list');
-        const draw = (): void => {
-          const want = q.value.toLowerCase().split(/\s+/).filter(Boolean), hits = items.filter((x) => want.every((w) => (x.title + ' ' + x.line).toLowerCase().includes(w)));
-          list.innerHTML = hits.slice(0, 40).map((x) => '<li><button type="button" class="srcf-hit" data-id="' + esc(x.id) + '" aria-pressed="' + (x.id === pick) + '"><span><b>' + esc(x.title) + '</b>' + (x.line ? '<small>' + esc(x.line) + '</small>' : '') + '</span></button></li>').join('');
-          u.el('se-none').textContent = hits.length ? (hits.length > 40 ? 'The first 40 of ' + hits.length + ': type to find others.' : '') : 'Nothing matches that.';
-        };
-        q.addEventListener('input', draw);
-        q.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
-        list.addEventListener('click', (e) => { const b = u.hit<HTMLElement>(e, '[data-id]'); if (!b) return; pick = b.dataset.id || ''; list.querySelectorAll('[data-id]').forEach((x) => { x.setAttribute('aria-pressed', String(x === b)); }); });
-        draw();
-        if (window.matchMedia('(pointer: fine)').matches) q.focus();
-        void s;
-      },
-      submit: (s) => {
-        if (!pick) { u.showErrors(s.form, [{ id: 'se-q', msg: 'Choose one first: press the one you want.' }]); return; }
-        const note = oneLine('se-note');
-        s.close();
-        t.insertBlock(view, t.cardNode(kind, pick, note));
-        say('Card added.');
-      },
-    });
-  }
-  function changeNote(view: EditorView, at: number): void {
-    const node = view.state.doc.nodeAt(at);
-    if (!node || sheetOpen()) return;
-    openSheet({
-      title: 'Words on this card', ok: 'Save the words', closed: toText(view), body: noteField(node.attrs.card === 'person' ? 'A line about them in this story' : node.attrs.card === 'place' ? 'Why it matters to this story' : 'What it is to this story', String(node.attrs.note)),
-      wire: () => { u.el('se-note').focus(); },
-      submit: (s) => { const note = oneLine('se-note'); s.close(); view.dispatch(view.state.tr.setNodeMarkup(at, null, { ...node.attrs, note })); },
-    });
-  }
-
   /* ---- the editor ---- */
-  const figs: Media[] = [];
-  const said = storyRefs(parseStory(now.md)).sources.concat(now.general.filter((m): m is number => typeof m === 'number'));
-  Promise.all([editor(), storiesApi.visit(), journeysApi.list().then((l) => l, (): JourneyBrief[] => []), storiesApi.sources(said.filter((n) => !book.source(n)))]).then(([m, vis, js, src]) => {
-    if (!alive()) return;
-    L = m;
-    (vis ? vis.entries : []).forEach((e) => { visits.set(e.id, e); });
-    js.forEach((j) => { journeys.set(j.id, j); });
-    book.learn(src);
-    ed = m.rich.mountRichText(box, {
-      value: was, label: 'The story', onChange: () => { store_(); if (ed) book.draw(); },
-      ext: m.text.storyText({
-        picture: mediaOf,
-        card: (kind, id, note) => { if (kind === 'person') return personCard(id, note); if (kind === 'place') { const e = visits.get(id); return e ? placeCard({ figs }, e, { note }) : ''; } const j = journeys.get(id); return j ? journeyCard(j, { note, noMap: true, noLink: true }) : ''; },
-        source: (m) => (book.source(m) ? book.title(m) : ''),
-        cite: (view, at) => { if (!sheetOpen()) book.chosen(view, at); },
-        note: changeNote, press, say,
-      }),
-    });
-    if (now.md !== was) ed.replace(now.md);
+  desk.open().then((opened) => {
+    if (!opened) return;
+    ed = opened;
     save.disabled = false;
     store_();
     book.draw();
@@ -506,9 +368,6 @@ function open(seq: number, from: Start): void {
     }, (e: StoreError) => { if (alive()) refused(e, form); });
   }
 }
-
-/* every picture a text shows, as it refers to it */
-function refsIn(md: string): string[] { return parseStory(md).flatMap((b) => (b.type === 'picture' ? [b.ref] : [])); }
 
 /* "How do you know?" as the source a suggestion is sent with */
 function plainSource(r: SourceRef, who: string, known: (m: SourceMark) => Source | null): { title: string; url?: string; citation?: string } {

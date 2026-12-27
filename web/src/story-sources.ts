@@ -1,6 +1,6 @@
 /* The sources of a story as a reader sees them: which come first, the number each is shown with, and what its line in
-   the list says. One counting for the reading page (stories.ts), the editor (story-edit.ts) and an administrator's
-   before and after (story-review.ts).
+   the list says. One counting for the reading pages (stories.ts, life-story.ts), the editor (story-desk.ts) and an
+   administrator's before and after (story-review.ts).
 
    The number on the page is not the record's: it is the place of the source among those the story cites, by where each
    is cited first (1, 2, 3 …), and a source cited again keeps it. A source of the story that no mark points at is a
@@ -120,7 +120,7 @@ export function sourceTrouble(code: string | undefined, message: string, sent: r
     const what = one ? sent[Number(one[1])] : undefined, why = one ? one[2] : message;
     return { at: 'list', msg: (what ? 'The source “' + what.title + '”: ' : '') + (what ? why.charAt(0).toLowerCase() + why.slice(1) : why) };
   }
-  if (code !== 'invalid_story') return null;
+  if (code !== 'invalid_story' && code !== 'invalid_change') return null;
   if (/^generalSources: /.test(message)) return { at: 'list', msg: 'A source under “Also drawn on” is not in the family record any more. Remove it, then save again.' };
   const gone = /^line \d+: (?:source (\d+) is not in the record|the mark \[\^([a-z0-9-]+)\] has no source)/.exec(message);
   if (!gone) return null;

@@ -1,7 +1,7 @@
 /* The narrative's markdown (md.ts): npx tsx --test web/src/md.test.ts */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NARRATIVE_MAX, canonical, compose, narrativeBlock, narrativeOf, normalise, parse, renderDoc, rewrite, safeHref, serialise } from './md.ts';
+import { NARRATIVE_MAX, canonical, compose, normalise, parse, renderDoc, rewrite, safeHref, serialise } from './md.ts';
 import type { Block, Doc, Run } from './md.ts';
 /* the server's own module: what it composes must come back as it is, and both must read a document alike */
 import { NARRATIVE_MAX as SERVER_MAX, composeNarrative, deriveParagraphs, deriveSummary } from '../../services/api/src/core/narrative.ts';
@@ -290,15 +290,4 @@ test('a block added or taken away leaves the others alone', () => {
   assert.equal(rewrite(doc, was), '# S\n\none\ntwo\n\n\\- dash');
   doc.splice(1, 0, { type: 'ul', items: [[{ text: 'new' }]] });
   assert.equal(rewrite(doc, was), '# S\n\n- new\n\none\ntwo\n\n\\- dash');
-});
-test('narrativeOf tells none from not said', () => {
-  assert.equal(narrativeOf({}), undefined); assert.equal(narrativeOf({ narrative: null }), null); assert.equal(narrativeOf({ narrative: 'x' }), 'x');
-});
-test('a page without the field is drawn as it was', () => { assert.equal(narrativeBlock({}, 'TODAY'), 'TODAY'); });
-test('a page with it has one block', () => {
-  assert.match(narrativeBlock({ narrative: '# S\n\nText.' }, 'TODAY'), /^<div class="p-story" data-fact="narrative" data-v="\w+"><p class="p-summary">S<\/p><p>Text\.<\/p><\/div>$/);
-});
-test('and says where there is none', () => {
-  assert.match(narrativeBlock({ narrative: null }, 'TODAY'), /^<p class="note" data-fact="bio-none">/);
-  assert.match(narrativeBlock({ narrative: '# Only this.' }, 'TODAY'), /p-summary.*bio-none/);
 });

@@ -7,7 +7,6 @@ import { reloadIfUpdated } from './fresh.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { nav, slugSearch } from './nav.ts';
-import { narrativeBlock } from './md.ts';
 import { extrasOf } from './life-api.ts';
 import { aboutHeading, ownOf, partnerLines, partnersHeading, promptWords, statementOnly } from './profile-core.ts';
 import { freeDialog } from './send-dialog.ts';
@@ -382,9 +381,11 @@ v.person = (id, seq, edit) => {
   /* the profile's own shape (portrait, name, text, family) waits in the page until the record is here */
   const words = lp ? 'Opening the record for ' + lp.name + '…' : 'Opening the record…';
   /* the names, rival values and other ties come with the answer in api mode (records.ts shows them) */
-  u.whileLoading(u.main, words, store.person(id), { shape: 'profile' }).then((r) => { if (A.current(seq)) { drawPerson(r, seq, !!edit); } },
+  u.whileLoading(u.main, words, record(id), { shape: 'profile' }).then((r) => { if (A.current(seq)) { drawPerson(r, seq, !!edit); } },
     (e: StoreError) => { if (!A.current(seq)) return; if (e.status === 404) notInRecord(id, e); else u.problem('This profile could not be opened', e, () => { A.route(); }); });
 };
+/* the record, and what its life story points at (life-story.ts) */
+function record(id: string): Promise<PersonDetail> { return store.person(id).then((r) => v.lifeStory.ready(r).then(() => r)); }
 type DrawAgain = Awaited<ReturnType<typeof v.lifeAgain>>;
 function drawPerson(r: PersonDetail, seq: number, edit: boolean, again?: DrawAgain): void {
   renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null, st.api ? ownOf(r) : null, edit, again);
@@ -392,7 +393,7 @@ function drawPerson(r: PersonDetail, seq: number, edit: boolean, again?: DrawAga
 /* in editing, after a save: the record, the life and the links read again, and what changed drawn where it stands, all
    at once (`before` runs just ahead of it: the editor takes its pencils off) */
 function redrawPerson(id: string, seq: number, before: () => void): Promise<void> {
-  return Promise.all([store.person(id), lifeOn() ? v.lifeAgain(id) : (): void => undefined]).then(([r, again]) => {
+  return Promise.all([record(id), lifeOn() ? v.lifeAgain(id) : (): void => undefined]).then(([r, again]) => {
     if (!A.current(seq)) return;
     before();
     drawPerson(r, seq, true, again);
@@ -513,8 +514,8 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     '<div class="p-main" id="p-main">' +
     /* About, in the person's (or the family's) own words, above the research's summary */
     (own && own.about ? '<section class="p-own" id="ps-about" data-fact="about"><h2 class="h3">' + esc(aboutHeading(own.about, A.firstName(p), ownPage)) + '</h2>' + own.about.text.split(/\n{2,}/).map((x) => '<p>' + esc(x).replace(/\n/g, '<br>') + '</p>').join('') + '</section>' : '') +
-    /* the life story: one block where the answer has a `narrative` (md.ts), else the summary and paragraphs */
-    narrativeBlock(p, (p.summary ? '<p class="p-summary" data-fact="summary">' + esc(p.summary) + '</p>' : '') +
+    /* the life story: one block where the answer has a `narrative` (life-story.ts), else the summary and paragraphs */
+    v.lifeStory.html(p, S, (p.summary ? '<p class="p-summary" data-fact="summary">' + esc(p.summary) + '</p>' : '') +
     (p.bio ? '<div class="prose" data-fact="bio">' + p.bio.map((x, i) => '<p data-para="' + i + '">' + x + '</p>').join('') + '</div>' : '<p class="note" data-fact="bio-none">No narrative has been written for this person yet.</p>')) +
     /* the stories this person is in (stories.ts), right under their own: both modes */
     (typeof v.storiesOf === 'function' ? v.storiesOf(p.id) : '') +
@@ -539,6 +540,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const names = extras ? JSON.stringify([extras, p.aka, p.born, p.died, p.buried]) : '';
   const sameNames = !!again && !!drawn && drawn.names === names && had.recs === u.$('p-records');
   drawn = { id: p.id, seq: shown, html, names, editing: !!again };
+  v.lifeStory.wire(main(), !again, () => A.current(shown));
   const av = once('.avatar-btn'); if (av && portrait) av.addEventListener('click', () => { v.lightbox(media, media.indexOf(portrait)); });
   /* what the number means: said on a tap, not only under a mouse */
   const ahnBtn = once('#p-ahn'), ahnNote = u.$('p-ahn-note');

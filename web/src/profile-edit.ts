@@ -31,6 +31,7 @@ import type { DecisionInput } from './types.ts';
 import { personDialog, personPicker } from './personfield.ts';
 import { freeDialog, journeyDialog, recordDialog } from './send-dialog.ts';
 import { storyEditing } from './profile-story.ts';
+import { leaveSheet, sheetOpen } from './story-sheet.ts';
 import { candidateIds } from './person-match.ts';
 import type { PersonChoice } from './personfield.ts';
 import { attributionWords, END_REASONS, addWords, kindWord, kindsOf, unusualWords, waitingFor, EVENT_KINDS, GRADES, NAME_KINDS, NAME_KIND_WORDS, TEXT_FIELDS, TEXT_MAX, TEXT_WORDS, aboutChange, approvalWords, bornChange, changeWaits, confirmer, countWords, eventWord, headerChange, NAME_PARTS, partsChange, showsAs, isEventKind, isStoryLine, itemKey, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sentWords, splitFields, targetOf, waitingWords, linkWaitWords, linkWhat, twoParentsWords, expectedRest, expectedWords, marriedAlreadyWords, partnerLines } from './profile-core.ts';
@@ -237,8 +238,8 @@ export function mountProfileEdit(o: EditOptions): () => void {
     show: (title, html) => { open = { key: 'text', item: '__story', remove: false, back: 'pe-pen-narrative', at: 'narrative' }; showDialog(title, html); },
     arm: (f) => { snapshot = formState(f); },
     source: () => src(), leave: () => { tryClose(); }, close: (said) => { close(said); },
-    redraw: (said) => { redrawThen('pe-pen-narrative', 'narrative', said); }, stale: () => { stalePage = true; },
-    lock: (btn, words) => { lockDlg(btn, words); }, unlock: () => { unlockDlg(); },
+    redraw: (said, pictures) => { redrawThen('pe-pen-narrative', 'narrative', said, undefined, pictures); }, stale: () => { stalePage = true; },
+    lock: (btn, words) => { lockDlg(btn, words); }, unlock: () => { unlockDlg(); }, say: (words) => { say(words); },
   });
   function decorate(): void {
     if (!P) return;
@@ -821,6 +822,8 @@ export function mountProfileEdit(o: EditOptions): () => void {
     if (!pushed || !D || !D.open) return;
     /* Back while something is being sent: the step is put back and the dialog stays */
     if (release) { nav.set('edit-' + id, { push: true, state: STEP }); return; }
+    /* a dialog of the life story's editor stands on top: Back closes that one */
+    if (sheetOpen()) { nav.set('edit-' + id, { push: true, state: STEP }); leaveSheet(); return; }
     pushed = false; tryClose(true);
   }
   /** Closes the dialog, asking first when something typed in it would be lost (`viaBack`: its step is gone already). */

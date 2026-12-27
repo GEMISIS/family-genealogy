@@ -37,9 +37,9 @@ export interface StoryReview {
   generalSources?: { before: number[]; after: number[] };
 }
 /** What a story cites and draws on, before and after, numbered as each would show them. */
-function sourcesOf(r: StoryReview, known: Record<number, Source> = {}): Record<'before' | 'after', { list: CitedSource[]; general: SourceMark[] }> {
+function sourcesOf(r: StoryReview, known: Record<number, Source> = {}): Record<'before' | 'after', SourceSide> {
   const g = r.diff.fields.find((f) => f.name === 'generalSources');
-  const side = (k: 'before' | 'after'): { list: CitedSource[]; general: SourceMark[] } => {
+  const side = (k: 'before' | 'after'): SourceSide => {
     /* the blocks of each side, together, are the whole of its text */
     const list = citedSources(parseStory(r.diff.blocks.map((b) => b[k]).filter((x) => x !== undefined).join('\n\n'))), told: unknown = r.generalSources ? r.generalSources[k] : g ? g[k] : [];
     const general: SourceMark[] = (Array.isArray(told) ? told : []).map(Number).filter((n) => n > 0);
@@ -61,7 +61,34 @@ export function storyDraftPreview(draft: unknown): string { return previewOf(dra
 
 const FIELD: Record<string, string> = { title: 'Title', kicker: 'The line above the title', dek: 'The line about it', hero: 'Cover picture', people: 'People in the story', branch: 'Part of the family', side: 'Side of the family' };
 const CARD: Record<string, string> = { person: 'Card of a person', place: 'Card of a place to visit', journey: 'Card of a journey' };
-const picture = (m: Media | undefined, caption: string): string => (m ? '<figure class="sd-pic"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy">' + (caption ? '<figcaption>' + caption + '</figcaption>' : '') + '</figure>' : '<p class="note">A picture that is not there any more</p>');
+/** A picture as a change shows it, small. */
+export const picture = (m: Media | undefined, caption: string): string => (m ? '<figure class="sd-pic"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy">' + (caption ? '<figcaption>' + caption + '</figcaption>' : '') + '</figure>' : '<p class="note">A picture that is not there any more</p>');
+
+/** How one side of a change is drawn, before or after: its pictures small, its cards as a line that names them, and the
+    numbers its reader would see (`list`: the sources it cites). `unseen`: what stands for a picture this reader may not
+    open yet. */
+export function sideHooks(list: readonly CitedSource[], titleOf: (m: SourceMark) => string, media: (id: string) => Media | undefined, unseen?: (id: string, caption: string) => string): StoryHooks {
+  return {
+    person: (id) => (st.P[id] ? '#p-' + id : ''),
+    sources: (marks) => '&#8288;<sup class="sto-refs">' + marks.map((m) => { const c = list.find((x) => x.mark === m); return '<span title="' + esc(titleOf(m)) + '"><span class="sr">source </span>' + (c ? c.no : '') + '</span>'; }).join(', ') + '</sup>',
+    picture: (ref, caption) => { const id = ref.replace(/^picture:/, ''); return (unseen && unseen(id, caption)) || picture(media(id), caption); },
+    card: (kind, id, note) => '<p class="sd-card"><b>' + CARD[kind] + '</b> ' + esc(kind === 'person' ? st.P[id]?.name || id : id.replace(/[-_]+/g, ' ')) + (note ? ': ' + esc(note) : '') + '</p>',
+  };
+}
+/** One part of a change, named. */
+export const part = (kind: 'add' | 'del' | 'old' | 'new', label: string, inner: string): string => '<div class="sd-part sd-' + kind + '"><p class="sd-l">' + label + '</p>' + inner + '</div>';
+/** One side of the sources a text cites (numbered) and draws on. */
+export interface SourceSide { list: CitedSource[]; general: SourceMark[] }
+/** The sources that come and go with a change, each with the number it has on its side; '' where none do. */
+export function sourceChanges(before: SourceSide, after: SourceSide, sourceOf: (m: SourceMark) => Source | null, titleOf: (m: SourceMark) => string): string {
+  const all = (s: SourceSide): SourceMark[] => [...s.list.map((c) => c.mark), ...s.general], was = all(before), will = all(after);
+  const item = (m: SourceMark, side: SourceSide): string => {
+    const c = side.list.find((x) => x.mark === m), s = sourceOf(m), where = s ? lineOf(s) : '', url = s ? u.safeUrl(s.url) : '';
+    return '<li><span class="n">' + (c ? c.no : '') + '</span><span>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(titleOf(m)) + '</a>' : esc(titleOf(m))) + (typeof m === 'string' ? '<span class="badge">New to the record</span>' : '') + (where ? '<small>' + esc(where) + '</small>' : '') + (c ? '' : '<small>Also drawn on (no number in the text)</small>') + '</span></li>';
+  };
+  const come = will.filter((m) => !was.includes(m)), gone = was.filter((m) => !will.includes(m)), list = (l: SourceMark[], side: SourceSide): string => '<ul class="sd-srcs">' + l.map((m) => item(m, side)).join('') + '</ul>';
+  return come.length || gone.length ? '<section class="sd-field"><h4>Sources</h4>' + (come.length ? part('add', 'Added', list(come, after)) : '') + (gone.length ? part('del', 'Taken out', list(gone, before)) : '') + '</section>' : '';
+}
 
 /** What a new version changes: the lines beside the text, then the text, before and after. `pictures`: the new
     pictures that wait with it (`proposed.pictures`); `known`: the sources of the record it names, by number. */
@@ -70,15 +97,7 @@ export function storyDiffView(r: StoryReview, pictures?: unknown, known: Record<
   const sourceOf = (m: SourceMark): Source | null => { if (typeof m === 'number') return known[m] || null; const d = fresh.find((x) => x.ref === m); return d ? asSource(d) : null; };
   const titleOf = (m: SourceMark): string => sourceOf(m)?.title || (typeof m === 'number' ? 'Source ' + m + ' of the family record' : 'A new source');
   const waiting = waitingPictures(pictures), media = (id: string): Media | undefined => st.M[id] || waiting[id];
-  const hooks = (side: 'before' | 'after'): StoryHooks => ({
-    person: (id) => (st.P[id] ? '#p-' + id : ''),
-    /* each side has its own numbers: those its reader would see */
-    sources: (marks) => '&#8288;<sup class="sto-refs">' + marks.map((m) => { const c = srcs[side].list.find((x) => x.mark === m); return '<span title="' + esc(titleOf(m)) + '"><span class="sr">source </span>' + (c ? c.no : '') + '</span>'; }).join(', ') + '</sup>',
-    picture: (ref, caption) => picture(media(ref.replace(/^picture:/, '')), caption),
-    card: (kind, id, note) => '<p class="sd-card"><b>' + CARD[kind] + '</b> ' + esc(kind === 'person' ? st.P[id]?.name || id : id.replace(/[-_]+/g, ' ')) + (note ? ': ' + esc(note) : '') + '</p>',
-  });
-  const text = (md: string | undefined, side: 'before' | 'after'): string => '<div class="sd-text">' + renderStory(parseStory(md || ''), hooks(side)) + '</div>';
-  const part = (kind: 'add' | 'del' | 'old' | 'new', label: string, inner: string): string => '<div class="sd-part sd-' + kind + '"><p class="sd-l">' + label + '</p>' + inner + '</div>';
+  const text = (md: string | undefined, side: 'before' | 'after'): string => '<div class="sd-text">' + renderStory(parseStory(md || ''), sideHooks(srcs[side].list, titleOf, media)) + '</div>';
   const value = (name: string, val: string | string[] | null): string => {
     if (!val || !val.length) return '<p class="note">Nothing</p>';
     if (name === 'hero') return picture(media(String(val)), '');
@@ -86,14 +105,7 @@ export function storyDiffView(r: StoryReview, pictures?: unknown, known: Record<
     if (name === 'side') return '<p>' + esc(u.sideNames()[String(val)] || String(val)) + '</p>';
     return '<p>' + esc(Array.isArray(val) ? val.map((id) => st.P[id]?.name || id).join(', ') : val) + '</p>';
   };
-  /* the sources that come and go, each with the number it has on its side */
-  const all = (k: 'before' | 'after'): SourceMark[] => [...srcs[k].list.map((c) => c.mark), ...srcs[k].general], was = all('before'), will = all('after');
-  const item = (m: SourceMark, k: 'before' | 'after'): string => {
-    const c = srcs[k].list.find((x) => x.mark === m), s = sourceOf(m), where = s ? lineOf(s) : '', url = s ? u.safeUrl(s.url) : '';
-    return '<li><span class="n">' + (c ? c.no : '') + '</span><span>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(titleOf(m)) + '</a>' : esc(titleOf(m))) + (typeof m === 'string' ? '<span class="badge">New to the record</span>' : '') + (where ? '<small>' + esc(where) + '</small>' : '') + (c ? '' : '<small>Also drawn on (no number in the text)</small>') + '</span></li>';
-  };
-  const come = will.filter((m) => !was.includes(m)), gone = was.filter((m) => !will.includes(m)), list = (l: SourceMark[], k: 'before' | 'after'): string => '<ul class="sd-srcs">' + l.map((m) => item(m, k)).join('') + '</ul>';
-  const sources = come.length || gone.length ? '<section class="sd-field"><h4>Sources</h4>' + (come.length ? part('add', 'Added', list(come, 'after')) : '') + (gone.length ? part('del', 'Taken out', list(gone, 'before')) : '') + '</section>' : '';
+  const sources = sourceChanges(srcs.before, srcs.after, sourceOf, titleOf);
   const { blocks, words } = r.diff, fields = r.diff.fields.filter((f) => f.name !== 'generalSources');
   let html = '<div class="sd">';
   if (r.stale) html += '<p class="sd-warn"><b>The story has changed since this was written.</b> What follows is this version against the story as it is now, so some of it may undo a later change.</p>';

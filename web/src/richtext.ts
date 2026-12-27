@@ -1,14 +1,14 @@
-/* The editor of a life story: the words as they will show, never their markdown. ProseMirror, with a schema that
-   is exactly md.ts's subset, so nothing else can be typed or pasted in. Loaded only when someone opens it
-   (profile-story.ts), as a chunk of its own.
+/* The rich editor: the words as they will show, never their markdown. ProseMirror, with a toolbar for how words look and
+   a schema that holds only what a text may, so nothing else can be typed or pasted in. Loaded only when someone opens
+   it (story-desk.ts), as a chunk of its own.
 
-   `mountRichText(box, …)` puts a toolbar, the small form for a link, the text and a count into `box`; what is
+   `mountRichText(box, …)` puts the toolbar, the small form for a link, the text and a count into `box`; what is
    there is read back as markdown (`value()`), every block nobody changed exactly as it was saved.
 
-   A story of the Stories section is written in the same editor with a wider schema and more tools: `ext`
-   (story-text.ts), which gives both. Without it everything here is the life story's. */
+   What is written in it, a story or a life story, is `ext` (story-text.ts): its schema, which is this one and more, the
+   tools that add to it, and how it is read and written. */
 import { Fragment, Schema } from 'prosemirror-model';
-import type { Mark, MarkType, Node as PNode, NodeType } from 'prosemirror-model';
+import type { MarkType, Node as PNode, NodeType } from 'prosemirror-model';
 import { EditorState, Plugin, TextSelection } from 'prosemirror-state';
 import type { Command, Transaction } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
@@ -18,8 +18,7 @@ import { history, redo, redoDepth, undo, undoDepth } from 'prosemirror-history';
 import { keymap } from 'prosemirror-keymap';
 import { inputRules, undoInputRule, wrappingInputRule } from 'prosemirror-inputrules';
 import { splitListItem } from 'prosemirror-schema-list';
-import { NARRATIVE_MAX, parse, rewrite, safeHref } from './md.ts';
-import type { Block, Doc, Run } from './md.ts';
+import { safeHref } from './md.ts';
 
 export const schema = new Schema({
   nodes: {
@@ -54,48 +53,6 @@ export const schema = new Schema({
     em: { parseDOM: [{ tag: 'em' }, { tag: 'i', getAttrs: (el) => el.style.fontStyle !== 'normal' && null }, { style: 'font-style=italic' }], toDOM: () => ['em', 0] },
   },
 });
-const N = schema.nodes, M = schema.marks;
-
-/* ---------- between md.ts's tree and the editor's ---------- */
-
-/* a line break kept in a saved paragraph shows as a space; a block left alone is saved with it still */
-const textsOf = (runs: readonly Run[]): PNode[] => runs.filter((r) => r.text).map((r) => {
-  const marks: Mark[] = [];
-  if (r.href) marks.push(M.link.create({ href: r.href }));
-  if (r.b) marks.push(M.strong.create());
-  if (r.i) marks.push(M.em.create());
-  return schema.text(r.text.replace(/\n/g, ' '), marks);
-});
-const NODE: Record<'p' | 'big' | 'h' | 'quote', string> = { p: 'paragraph', big: 'big', h: 'heading', quote: 'blockquote' };
-
-function toEditor(tree: Doc): PNode {
-  const blocks = tree.map((b: Block) => ('items' in b
-    ? N[b.type === 'ul' ? 'bullet_list' : 'ordered_list'].create(b.type === 'ol' && b.start !== undefined ? { order: b.start } : null, b.items.map((r) => N.list_item.create(null, N.paragraph.create(null, textsOf(r)))))
-    : N[NODE[b.type]].create(null, textsOf(b.runs))));
-  return N.doc.create(null, blocks.length ? blocks : [N.paragraph.create()]);
-}
-
-function runsOf(node: PNode): Run[] {
-  const out: Run[] = [];
-  node.forEach((c) => {
-    const link = c.marks.find((m) => m.type === M.link);
-    out.push({ text: c.text || '', ...(c.marks.some((m) => m.type === M.strong) ? { b: true as const } : {}), ...(c.marks.some((m) => m.type === M.em) ? { i: true as const } : {}), ...(link ? { href: String(link.attrs.href) } : {}) });
-  });
-  return out;
-}
-
-function fromEditor(doc: PNode): Doc {
-  const out: Doc = [];
-  doc.forEach((n) => {
-    if (n.type === N.bullet_list || n.type === N.ordered_list) {
-      const items: Run[][] = [];
-      n.forEach((li) => { items.push(runsOf(li.child(0))); });
-      out.push(n.type === N.bullet_list ? { type: 'ul', items } : { type: 'ol', items, start: Number(n.attrs.order) });
-    } else out.push({ type: n.type === N.big ? 'big' : n.type === N.heading ? 'h' : n.type === N.blockquote ? 'quote' : 'p', runs: runsOf(n) });
-  });
-  return out;
-}
-
 /* ---------- what kind each line is ---------- */
 
 export type Kind = 'paragraph' | 'big' | 'heading' | 'blockquote' | 'bullet_list' | 'ordered_list';
@@ -317,13 +274,15 @@ const tool = ([t, words, name, key]: (typeof TOOLS)[number]): string => {
     (t === 'undo' || t === 'redo' ? '' : ' aria-pressed="false"') + (t === 'link' ? ' aria-expanded="false" aria-controls="rt-link"' : '') + '><span class="rt-ic">' + ICON[t] + '</span><span class="rt-w">' + words + '</span></button>';
 };
 
-/** One more tool of a wider editor: a button in a second row, which asks for what it adds in a dialog. */
+/** A tool that adds something: a button in a second row, which asks for it in a dialog. */
 export interface ExtraTool { id: string; words: string; icon: string; name: string; key?: string }
 const extra = (t: ExtraTool): string => '<button type="button" class="rt-b" data-rt="' + t.id + '" aria-label="' + t.name + '" title="' + t.name + (t.key ? ' (' + (mac() ? '⌘' + t.key.replace('Alt+', '⌥') : 'Ctrl+' + t.key) + ')' : '') + '" aria-haspopup="dialog"><span class="rt-ic">' + svg(t.icon) + '</span><span class="rt-w">' + t.words + '</span></button>';
 
-/** What a wider editor adds (story-text.ts). */
+/** What is written in the editor (story-text.ts). */
 export interface RichExtension {
   schema: Schema;
+  /** what it is, in a word or two ("life story") */
+  it: string;
   /** the most characters that can be saved */
   max: number;
   read(md: string): PNode;
@@ -338,8 +297,8 @@ export interface RichExtension {
   nodeViews: Record<string, NodeViewConstructor>;
 }
 
-const boxHtml = (tools: readonly ExtraTool[]): string => '<div class="rt-bar"><div class="rt-tools" role="group" aria-label="Formatting">' + TOOLS.map(tool).join('') + '</div>' +
-  (tools.length ? '<div class="rt-tools rt-add" role="group" aria-label="Add to the story">' + tools.map(extra).join('') + '</div>' : '') +
+const boxHtml = (ext: RichExtension): string => '<div class="rt-bar"><div class="rt-tools" role="group" aria-label="Formatting">' + TOOLS.map(tool).join('') + '</div>' +
+  '<div class="rt-tools rt-add" role="group" aria-label="Add to the ' + ext.it + '">' + ext.tools.map(extra).join('') + '</div>' +
   '<div class="rt-link" id="rt-link" role="group" aria-label="Link" hidden>' +
   '<div class="field rt-words"><label for="rt-words">Words to show</label><input id="rt-words" type="text" autocomplete="off"></div>' +
   '<div class="field"><label for="rt-url">Web address</label><input id="rt-url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…" aria-describedby="rt-url-err"><p class="field-err" id="rt-url-err" role="alert" hidden></p></div>' +
@@ -385,11 +344,10 @@ export interface RichEditor {
   view: EditorView;
 }
 
-export function mountRichText(box: HTMLElement, o: { value: string; label: string; onChange(md: string): void; ext?: RichExtension }): RichEditor {
-  const ext = o.ext, S = ext ? ext.schema : schema, N = S.nodes, M = S.marks, MAX = ext ? ext.max : NARRATIVE_MAX;
-  const read = ext ? ext.read : (md: string): PNode => toEditor(parse(md)), write = ext ? ext.write : (doc: PNode, was: string): string => rewrite(fromEditor(doc), was);
-  box.innerHTML = boxHtml(ext ? ext.tools : []);
-  box.classList.toggle('rt-wide', !!ext);
+export function mountRichText(box: HTMLElement, o: { value: string; label: string; onChange(md: string): void; ext: RichExtension }): RichEditor {
+  const { ext } = o, S = ext.schema, N = S.nodes, M = S.marks, MAX = ext.max;
+  box.innerHTML = boxHtml(ext);
+  box.classList.add('rt-wide');
   const $ = <T extends HTMLElement = HTMLElement>(s: string): T => box.querySelector<T>(s) as T;
   const linkBox = $('.rt-link'), words = $<HTMLInputElement>('#rt-words'), url = $<HTMLInputElement>('#rt-url'), urlErr = $('#rt-url-err'), count = $('.rt-count');
   let editing: { from: number; to: number } | null = null, saved = o.value;
@@ -401,7 +359,7 @@ export function mountRichText(box: HTMLElement, o: { value: string; label: strin
   delete keys.Escape;
   const enter = chainCommands(splitListItem(N.list_item), emptyToText, baseKeymap.Enter);
   const plugins = [
-    ...(ext ? [keymap(ext.keys), ...ext.plugins] : []),
+    keymap(ext.keys), ...ext.plugins,
     inputRules({ rules: [listRule(/^\s*([-*•])\s$/, 'bullet_list'), listRule(/^\s*1[.)]\s$/, 'ordered_list')] }),
     keymap({ 'Mod-z': undo, 'Shift-Mod-z': redo, 'Mod-y': redo, 'Mod-b': toggleMark(M.strong), 'Mod-i': toggleMark(M.em), 'Mod-k': openLinkKey,
       Enter: enter, 'Shift-Enter': enter, Backspace: chainCommands(undoInputRule, plainAtStart, baseKeymap.Backspace) }),
@@ -411,11 +369,11 @@ export function mountRichText(box: HTMLElement, o: { value: string; label: strin
   ];
 
   const view = new EditorView($('.rt-area'), {
-    state: EditorState.create({ doc: read(o.value), plugins }),
-    ...(ext ? { nodeViews: ext.nodeViews } : {}),
+    state: EditorState.create({ doc: ext.read(o.value), plugins }),
+    nodeViews: ext.nodeViews,
     attributes: { class: 'rt-text p-story', role: 'textbox', 'aria-multiline': 'true', 'aria-label': o.label, spellcheck: 'true', autocapitalize: 'sentences' },
     /* what was copied in this editor is what it holds already */
-    transformPastedHTML: (html) => (ext && /data-pm-slice/.test(html) ? html : cleanPaste(html)),
+    transformPastedHTML: (html) => (/data-pm-slice/.test(html) ? html : cleanPaste(html)),
     /* the cursor is kept clear of the toolbar above and of Save below */
     scrollMargin: { top: 130, bottom: 90, left: 0, right: 0 },
     scrollThreshold: { top: 130, bottom: 90, left: 0, right: 0 },
@@ -432,7 +390,7 @@ export function mountRichText(box: HTMLElement, o: { value: string; label: strin
     },
   });
 
-  const value = (): string => write(view.state.doc, saved);
+  const value = (): string => ext.write(view.state.doc, saved);
   function changed(): void {
     const md = value();
     tell(md);
@@ -447,11 +405,11 @@ export function mountRichText(box: HTMLElement, o: { value: string; label: strin
     if (count.textContent !== say) count.textContent = say;
   }
   function pressed(): void {
-    const s = view.state, kind = kindAt(s), link = linkRange(s), own = ext && link ? ext.ownLink(link.href) : '';
+    const s = view.state, kind = kindAt(s), link = linkRange(s), own = link ? ext.ownLink(link.href) : '';
     box.querySelectorAll<HTMLButtonElement>('.rt-b').forEach((b) => {
       const t = b.dataset.rt as Tool;
       const on = t === 'bold' ? has(s, M.strong) : t === 'italic' ? has(s, M.em) : t === 'link' ? !!link && !own : KIND[t] === kind;
-      if (own && b.dataset.rt === own) b.setAttribute('aria-pressed', 'true'); else if (ext && !KIND[t] && b.hasAttribute('aria-haspopup')) b.removeAttribute('aria-pressed');
+      if (own && b.dataset.rt === own) b.setAttribute('aria-pressed', 'true'); else if (!KIND[t] && b.hasAttribute('aria-haspopup')) b.removeAttribute('aria-pressed');
       if (b.hasAttribute('aria-pressed')) b.setAttribute('aria-pressed', String(on));
       /* said, not switched off: a button that is switched off loses a keyboard's place */
       const off = (t === 'undo' && !undoDepth(s)) || (t === 'redo' && !redoDepth(s));
@@ -461,8 +419,8 @@ export function mountRichText(box: HTMLElement, o: { value: string; label: strin
 
   /* ---------- the link's small form ---------- */
   function openLink(): void {
-    const at = linkRange(view.state), { from, to } = view.state.selection, own = ext && at ? ext.ownLink(at.href) : '';
-    if (ext && own) { ext.press(own, view); return; }
+    const at = linkRange(view.state), { from, to } = view.state.selection, own = at ? ext.ownLink(at.href) : '';
+    if (own) { ext.press(own, view); return; }
     editing = at ? { from: at.from, to: at.to } : { from, to };
     linkBox.hidden = false;
     $('[data-rt="link"]').setAttribute('aria-expanded', 'true');
@@ -528,7 +486,7 @@ export function mountRichText(box: HTMLElement, o: { value: string; label: strin
     if (t === 'link-ok') { applyLink(); return; }
     if (t === 'link-remove') { removeLink(); return; }
     if (t === 'link-cancel') { closeLink(); view.focus(); return; }
-    if (ext && ext.tools.some((x) => x.id === t)) { closeLink(); ext.press(t, view); return; }
+    if (ext.tools.some((x) => x.id === t)) { closeLink(); ext.press(t, view); return; }
     if (t === 'link') { if (linkBox.hidden) openLink(); else { closeLink(); view.focus(); } return; }
     const kind = KIND[t as Tool];
     const run: Command = kind ? setKind(kind) : t === 'bold' ? toggleMark(M.strong) : t === 'italic' ? toggleMark(M.em) : t === 'undo' ? undo : redo;
@@ -549,7 +507,7 @@ export function mountRichText(box: HTMLElement, o: { value: string; label: strin
     value,
     base: (md) => { saved = md; },
     replace: (md) => {
-      const next = read(md);
+      const next = ext.read(md);
       view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, next.content));
     },
     settle: () => (linkBox.hidden || !url.value.trim() ? (closeLink(), true) : applyLink()),

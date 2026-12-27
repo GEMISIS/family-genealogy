@@ -9,10 +9,10 @@ import type { Command, Transaction } from 'prosemirror-state';
 import type { DecorationSet, EditorView } from 'prosemirror-view';
 import { baseKeymap, chainCommands } from 'prosemirror-commands';
 import { setKind } from './richtext.ts';
-import { marksOf, parseStory, rewriteStory, serialiseStory } from './story-md.ts';
+import { STORY_MAX, marksOf, parseStory, rewriteStory, serialiseStory } from './story-md.ts';
 import { chosenWords, fromEditor, insertSource, removeSource, removeSources, replaceSource, sourceMarks, storyText, toEditor } from './story-text.ts';
 
-const ext = storyText({ picture: () => null, card: () => '', source: () => '', cite: () => undefined, note: () => undefined, press: () => undefined, say: () => undefined });
+const ext = storyText({ it: 'story', max: STORY_MAX, picture: () => null, card: () => '', source: () => '', cite: () => undefined, note: () => undefined, press: () => undefined, say: () => undefined });
 const EVERYTHING = '# Big *line*\n\n## A heading\n\nWhen **bees** came, [Gus](person:gus) ran.[^1] See [this](https://example.org/a).\n\n- a\n- b [^2]\n\n3. c\n4. d\n\n> One.\n>\n> Two.\n> — Ada, 1950 [^2]\n\n![Cap *it*](picture:p-1)\n\n::person ned | He kept it\n\n::place v1\n\n::journey j-1\n\nThe end.';
 
 /* the state with the cursor after `words` (or, with `to`, those words chosen) */

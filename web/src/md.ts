@@ -1,4 +1,5 @@
-/* A person's life story (`narrative`): one markdown document in a small subset, and nothing else.
+/* The markdown the site's texts are written in: a person's life story as the research writes one, and the words of
+   every longer document (story-md.ts, which a story and a life story written on the site are read with).
 
      blocks   a paragraph; "# " large text (the italic line at the top of a page); "## " a heading;
               "- " a list; "1. " a numbered list; "> " a quote
@@ -10,10 +11,12 @@
 
    Pure (no page needed, so tested without one): `parse` to a small tree, `renderDoc` to HTML with everything
    escaped, `serialise` back to markdown, and `rewrite`, which keeps every block nobody changed exactly as it
-   was written. People never see the markdown: richtext.ts edits the tree, and the pages draw it.
+   was written.
 
-   A story of the Stories section is this and a little more (pictures, cards, links to people, source marks, who a
-   quote is from): story-md.ts, which reads and writes its words through the `Dialect` at the end of "reading". */
+   A story, and a life story since it takes the same format, is this and a little more (pictures, cards, links to
+   people, source marks, who a quote is from): story-md.ts, which reads and writes its words through the `Dialect` at
+   the end of "reading", and is what the pages and the editor use. How a life story is drawn with it is life-md.ts;
+   a document of this subset alone is drawn there exactly as `renderDoc` draws it here (life-md.test.ts). */
 /** The longest narrative that can be saved (the server's). A story the research wrote may be longer: it reads,
     and must be shortened to be saved. */
 export const NARRATIVE_MAX = 20000;
@@ -426,30 +429,6 @@ export function renderDoc(doc: Doc): string {
     const x = renderRuns(b.runs);
     return b.type === 'big' ? '<p class="p-summary">' + x + '</p>' : b.type === 'h' ? '<h2 class="p-story-h">' + x + '</h2>' : b.type === 'quote' ? '<blockquote>' + x + '</blockquote>' : '<p>' + x + '</p>';
   }).join('');
-}
-
-/* ---------- on a person's page ---------- */
-
-/** The narrative an answer carries: its markdown, null where the person has none, undefined where the answer says
-    nothing of one (an older server or build: the page is drawn from the summary and the paragraphs). */
-export function narrativeOf(person: object): string | null | undefined {
-  const v: unknown = Reflect.get(person, 'narrative');
-  return typeof v === 'string' ? v : v === null ? null : undefined;
-}
-
-const NONE = '<p class="note" data-fact="bio-none">No narrative has been written for this person yet.</p>';
-const mark = (s: string): string => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) >>> 0; return h.toString(36); };
-
-/** The part of a page between its header and the record: the narrative as one block where the answer has one, else
-    `today` (the summary and the paragraphs, as they were). */
-export function narrativeBlock(person: object, today: string): string {
-  const md = narrativeOf(person);
-  if (md === undefined) return today;
-  const doc = parse(md || '');
-  /* `data-v`: after a save the block is drawn anew as one when anything in it changed (views.ts `patch`) */
-  return (doc.length ? '<div class="p-story" data-fact="narrative" data-v="' + mark(md || '') + '">' + renderDoc(doc) + '</div>' : '') +
-    /* a page with no words under its large line says so, as it did */
-    (doc.some((b) => b.type !== 'big') ? '' : NONE);
 }
 
 /* ---------- from the older fields ---------- */
