@@ -3431,7 +3431,7 @@ person it is about, a parent who answers for them, and administrators.
   ProfileChangeItem}`. A turn-down needs `note`, 3 to 300 characters (`400 reason_required`).
   `404 not_found` for a change that is not waiting for the caller (their own proposals included),
   `409 already_decided`, `409 changed_since` (with `now`; send `acceptCurrent: true` to apply it anyway).
-  Whether an administrator has to agree as well is asked of the page as it is at that moment: a change sent while
+  Whether an administrator has to agree as well is asked of the page as it is at that moment, in the transaction that writes (`acceptCurrent` does not answer it): a change sent while
   the field was empty, and answered once an administrator has recorded a value, is agreed to and goes on waiting.
   The sender reads the outcome and the reason in My suggestions, and can withdraw while it waits.
 

@@ -2844,15 +2844,15 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
    * Rule 1 on a member's own page: what of a change applies at once and what waits for an administrator.
    * A `fields` change that holds both is split in two, by field (the date and the place of birth apart).
    */
-  async function splitByRule(personId: string, change: ProfileChange, snap: Snapshot, accountId: string): Promise<{ now: ProfileChange | null; later: ProfileChange | null; report: ProfileChange | null }> {
+  async function splitByRule(personId: string, change: ProfileChange, snap: Snapshot, accountId: string, q: Queryable = db): Promise<{ now: ProfileChange | null; later: ProfileChange | null; report: ProfileChange | null }> {
     const kindOf = (n: number) => snap.sourceByN.get(n)?.kind;
     const whole = (admin: boolean) => (admin ? { now: null, later: change, report: null } : { now: change, later: null, report: null });
     const { op } = change;
-    if (isLifeOp(op)) return whole(await lifeNeedsAdmin(db, personId, op, accountId, (ns) => documented(ns, kindOf)));
+    if (isLifeOp(op)) return whole(await lifeNeedsAdmin(q, personId, op, accountId, (ns) => documented(ns, kindOf)));
     if (op.op === 'fields') {
-      const current = await currentFields(db, personId);
+      const current = await currentFields(q, personId);
       if (!current) return whole(false);
-      const living = await isLiving(db, personId);
+      const living = await isLiving(q, personId);
       const now: Record<string, unknown> = {};
       const later: Record<string, unknown> = {};
       // a report that someone marked as living has died: administrators only, never the person (owner's rule 7)
@@ -2900,13 +2900,13 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       return { now: half(now), later: half(later), report: half(reported) };
     }
     if (op.op === 'name-remove') {
-      const row = (await db.query<Row>('SELECT origin, source_id, other_source_ids FROM fh.person_name WHERE id = $1 AND person_id = $2', [op.id, personId]))[0];
+      const row = (await q.query<Row>('SELECT origin, source_id, other_source_ids FROM fh.person_name WHERE id = $1 AND person_id = $2', [op.id, personId]))[0];
       if (!row) return whole(false);
       const sources = [row.source_id, ...(Array.isArray(row.other_source_ids) ? row.other_source_ids : [])].filter((x): x is string => typeof x === 'string').map((x) => Number(x.slice(1)));
       return whole(changeNeedsAdmin({ research: row.origin === 'record' || row.origin === 'import', documented: documented(sources, kindOf) }));
     }
     if (op.op === 'life-edit' || op.op === 'life-remove') {
-      const line = (await lifeRows(db, personId, { sub: '', isAdmin: true })).find((l) => l.item.id === op.id);
+      const line = (await lifeRows(q, personId, { sub: '', isAdmin: true })).find((l) => l.item.id === op.id);
       if (!line) return whole(false);
       return whole(changeNeedsAdmin({ research: line.item.origin === 'research', documented: documented(line.item.sources, kindOf) }));
     }
@@ -3100,19 +3100,19 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
   }
 
   /** Whether a change to a link already there is an administrator's in the end (rule 1). Null: there is no such link. */
-  async function linkEditCritical(personId: string, op: Extract<ConnectionOp, { op: 'connection-edit' }>, snap: Snapshot): Promise<boolean | null> {
-    const row = (await connectionsOf(db, personId)).find((c) => c.relation === op.relation && c.otherId === op.otherId);
+  async function linkEditCritical(personId: string, op: Extract<ConnectionOp, { op: 'connection-edit' }>, snap: Snapshot, q: Queryable = db): Promise<boolean | null> {
+    const row = (await connectionsOf(q, personId)).find((c) => c.relation === op.relation && c.otherId === op.otherId);
     return row ? changeNeedsAdmin({ research: row.origin === 'research', documented: documented(row.sources, (n) => snap.sourceByN.get(n)?.kind) }) : null;
   }
 
   /** Whether a waiting change needs an administrator, asked of the page as it is now. (A link added or removed says so once, as it is sent.) */
-  async function criticalNow(row: Row, change: ProfileChange, snap: Snapshot): Promise<boolean> {
+  async function criticalNow(q: Queryable, row: Row, change: ProfileChange, snap: Snapshot): Promise<boolean> {
     const personId = String(row.person_id ?? '');
     const { op } = change;
-    if ((op.op === 'connection-add' || op.op === 'connection-edit') && (await hiddenInTheWay(db, snap, personId, op)).length) return true;
-    if (op.op === 'connection-edit') return (await linkEditCritical(personId, op, snap)) === true;
+    if ((op.op === 'connection-add' || op.op === 'connection-edit') && (await hiddenInTheWay(q, snap, personId, op)).length) return true;
+    if (op.op === 'connection-edit') return (await linkEditCritical(personId, op, snap, q)) === true;
     if (op.op === 'connection-add' || op.op === 'connection-remove' || op.op === 'person-add') return false;
-    const parts = await splitByRule(personId, change, snap, String(row.author_id));
+    const parts = await splitByRule(personId, change, snap, String(row.author_id), q);
     return parts.later !== null || parts.report !== null;
   }
 
@@ -3133,38 +3133,51 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (row.status !== 'pending' || !me) return refuse(409, 'already_decided', 'That has already been answered.');
     const nowMs = now();
     const at = new Date(nowMs).toISOString();
-    const agreed = approvers.map((a) => (a.personId === me.personId && unsettled.includes(sideOf(a, side0)) && pages.includes(sideOf(a, side0)) ? { ...a, by: user.sub, at } : a));
-    const proposed = isPlainObject(row.proposed) ? row.proposed : {};
-    const change = proposed.change as unknown as ProfileChange;
+    /** Who has agreed once this member's sides have. */
+    const withMine = (all: readonly Approver[], open: readonly string[]): Approver[] => all.map((a) => (a.personId === me.personId && open.includes(sideOf(a, side0)) && pages.includes(sideOf(a, side0)) ? { ...a, by: user.sub, at } : a));
     const line = String(row.summary);
-    const snap = await tree.get();
     const sides = new Set(approvers.map((a) => sideOf(a, side0)));
     const role = sides.size > 1 ? 'members' : me.role;
-    // what was new information when it was sent may by now change what an administrator has recorded: the rule is asked of the page as it is
-    const critical = proposed.critical === true || (body.decision === 'approve' && isPlainObject(change?.op) && (await criticalNow(row, change, snap)));
+    let critical = false;
     if (body.decision === 'reject') {
-      const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, at, user.sub, me.role, note, agreed]);
+      const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, at, user.sub, me.role, note, withMine(approvers, unsettled)]);
       if (!done) return refuse(409, 'already_decided', 'That has already been answered.');
       if (!quiet) await tell(String(row.author_id), { kind: 'declined', line, reason: note as string, by: { role: 'member', via: 'web' } });
-    } else if (!allSettled(agreed, side0) || critical) {
-      // this side agrees; the other side still has to (a family link), or an administrator decides as well (rule 1, rule 3)
-      const done = await db.execute("UPDATE fh.suggestion SET approvals = $2, updated_at = $3, proposed = $4 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, agreed, at, critical ? { ...proposed, critical } : proposed]);
-      if (!done) return refuse(409, 'already_decided', 'That has already been answered.');
     } else {
+      const snap = await tree.get();
       const author = (await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [row.author_id]))[0]?.person_id ?? null;
-      await db.tx(async (q) => {
-        const locked = await q.execute("UPDATE fh.suggestion SET status = 'approved', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, at, user.sub, role, note, agreed]);
-        if (!locked) refuse(409, 'already_decided', 'That has already been answered.');
+      // whether it needs an administrator, and who has agreed, are asked of the record as it is in the transaction that writes: an
+      // administrator may have recorded something, or the other side answered, since the row was read
+      const applied = await db.tx(async (q) => {
+        // (writing the row first: two answers at once are one after the other)
+        if (!(await q.execute("UPDATE fh.suggestion SET updated_at = $2 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, at]))) refuse(409, 'already_decided', 'That has already been answered.');
+        const current = (await q.query<Row>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0];
+        const proposed = isPlainObject(current.proposed) ? current.proposed : {};
+        const change = proposed.change as unknown as ProfileChange;
+        const open = unsettledSides(approversOf(current.approvals), side0);
+        if (!mineAll.some((a) => open.includes(sideOf(a, side0)))) refuse(409, 'already_decided', 'That has already been answered.');
+        const agreed = withMine(approversOf(current.approvals), open);
+        // what was new information when it was sent may by now change what an administrator has recorded: the rule is asked of the page as it is
+        critical = proposed.critical === true || (isPlainObject(change?.op) && (await criticalNow(q, current, change, snap)));
+        if (!allSettled(agreed, side0) || critical) {
+          // this side agrees; the other side still has to (a family link), or an administrator decides as well (rule 1, rule 3)
+          await q.execute('UPDATE fh.suggestion SET approvals = $2, proposed = $3 WHERE id = $1', [id, agreed, critical ? { ...proposed, critical } : proposed]);
+          return false;
+        }
+        await q.execute("UPDATE fh.suggestion SET status = 'approved', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6 WHERE id = $1", [id, at, user.sub, role, note, agreed]);
         const plan = new Plan();
         const out = await planProfileChange(q, plan, snap, change, { personId: String(row.person_id), role: 'admin', authorPersonId: author, accountId: String(row.author_id), authorName: (author && briefById(snap, author)?.name) || String(row.author_name ?? ''), at, suggestionId: id, sourceOptional: false, inSet: typeof row.batch_id === 'string', acceptCurrent: body.acceptCurrent === true });
         plan.reasonForAll(role === 'members' ? `Proposed by account ${String(row.author_id)}; agreed by ${sides.size > 2 ? 'everyone it concerns' : 'both people of the link'} (last: account ${user.sub}).` : `Proposed by account ${String(row.author_id)}; agreed by the ${me.role === 'parent' ? 'parent' : 'person'} (account ${user.sub}).`);
         await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
         await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...proposed, applied: { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown } }]);
+        return true;
       });
-      tree.invalidate();
-      if (!quiet) await tell(String(row.author_id), { kind: 'approved', line });
-      // a link both people agreed to applies without an administrator, who hears of it afterwards (rule 3)
-      if (role === 'members') await noticeLinkAgreed(String(row.author_id), String(row.person_id), id);
+      if (applied) {
+        tree.invalidate();
+        if (!quiet) await tell(String(row.author_id), { kind: 'approved', line });
+        // a link both people agreed to applies without an administrator, who hears of it afterwards (rule 3)
+        if (role === 'members') await noticeLinkAgreed(String(row.author_id), String(row.person_id), id);
+      }
     }
     deps.log?.('profile_answered', { decision: body.decision, role: me.role, critical });
     const fresh = (await db.query<Row>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0];
