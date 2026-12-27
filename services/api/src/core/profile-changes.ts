@@ -2958,6 +2958,22 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     return { open, agreed };
   }
 
+  /** Whether a change to a link already there is an administrator's in the end (rule 1). Null: there is no such link. */
+  async function linkEditCritical(personId: string, op: Extract<ConnectionOp, { op: 'connection-edit' }>, snap: Snapshot): Promise<boolean | null> {
+    const row = (await connectionsOf(db, personId)).find((c) => c.relation === op.relation && c.otherId === op.otherId);
+    return row ? changeNeedsAdmin({ research: row.origin === 'research', documented: documented(row.sources, (n) => snap.sourceByN.get(n)?.kind) }) : null;
+  }
+
+  /** Whether a waiting change needs an administrator, asked of the page as it is now. (A link added or removed says so once, as it is sent.) */
+  async function criticalNow(row: Row, change: ProfileChange, snap: Snapshot): Promise<boolean> {
+    const personId = String(row.person_id ?? '');
+    const { op } = change;
+    if (op.op === 'connection-edit') return (await linkEditCritical(personId, op, snap)) === true;
+    if (op.op === 'connection-add' || op.op === 'connection-remove' || op.op === 'person-add') return false;
+    const parts = await splitByRule(personId, change, snap, String(row.author_id));
+    return parts.later !== null || parts.report !== null;
+  }
+
   async function decideAsApprover(user: SessionUser, id: string, body: unknown, quiet = false): Promise<ProfileChangeItem> {
     if (!isPlainObject(body) || (body.decision !== 'approve' && body.decision !== 'reject')) return refuse(400, 'invalid_decision', 'decision must be "approve" or "reject".');
     const note = present(body.note) ? asText(body.note, { max: REASON_MAX, multiline: true, noAngles: true }) : null;
@@ -2982,13 +2998,15 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const snap = await tree.get();
     const sides = new Set(approvers.map((a) => sideOf(a, side0)));
     const role = sides.size > 1 ? 'members' : me.role;
+    // what was new information when it was sent may by now change what an administrator has recorded: the rule is asked of the page as it is
+    const critical = proposed.critical === true || (body.decision === 'approve' && isPlainObject(change?.op) && (await criticalNow(row, change, snap)));
     if (body.decision === 'reject') {
       const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, me.role, note, agreed]);
       if (!done) return refuse(409, 'already_decided', 'That has already been answered.');
       if (!quiet) await tell(String(row.author_id), { kind: 'declined', line, reason: note as string });
-    } else if (!allSettled(agreed, side0) || proposed.critical === true) {
+    } else if (!allSettled(agreed, side0) || critical) {
       // this side agrees; the other side still has to (a family link), or an administrator decides as well (rule 1, rule 3)
-      const done = await db.execute("UPDATE fh.suggestion SET approvals = $2, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, agreed, at]);
+      const done = await db.execute("UPDATE fh.suggestion SET approvals = $2, updated_at = $3, proposed = $4 WHERE id = $1 AND status = 'pending'", [id, agreed, at, critical ? { ...proposed, critical } : proposed]);
       if (!done) return refuse(409, 'already_decided', 'That has already been answered.');
     } else {
       const author = (await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [row.author_id]))[0]?.person_id ?? null;
@@ -3006,7 +3024,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       // a link both people agreed to applies without an administrator, who hears of it afterwards (rule 3)
       if (role === 'members') await noticeLinkAgreed(String(row.author_id), String(row.person_id), id);
     }
-    deps.log?.('profile_answered', { decision: body.decision, role: me.role, critical: proposed.critical === true });
+    deps.log?.('profile_answered', { decision: body.decision, role: me.role, critical });
     const fresh = (await db.query<Row>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0];
     return (await describeProfileChanges(db, await tree.get(), [fresh], user.sub))[0];
   }
@@ -3047,9 +3065,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     }
     let critical = op.op === 'connection-remove' || (op.op === 'connection-add' && 'newPerson' in op.other);
     if (op.op === 'connection-edit') {
-      const row = (await connectionsOf(db, personId)).find((c) => c.relation === op.relation && c.otherId === op.otherId);
-      if (!row) return refuse(404, 'not_found', 'There is no such link on this page.');
-      critical = changeNeedsAdmin({ research: row.origin === 'research', documented: documented(row.sources, (n) => snap.sourceByN.get(n)?.kind) });
+      critical = (await linkEditCritical(personId, op, snap)) ?? refuse(404, 'not_found', 'There is no such link on this page.');
     }
     // a side that is neither the page's person nor the one other finds the change through `people`
     const wider = sides.some((id) => id !== personId && id !== otherId) || !sides.includes(personId);

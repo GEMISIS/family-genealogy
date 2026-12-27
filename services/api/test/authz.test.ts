@@ -20,6 +20,24 @@ async function world(o: Parameters<typeof makeApp>[0] = {}) {
   return { t, admin, bea, lee };
 }
 const decide = (admin: Client, id: string, body: Record<string, unknown> = {}) => admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve', ...body });
+describe('answering a change of one\'s own page', () => {
+  it('leaves to an administrator what has come to change something they recorded since it was sent', async () => {
+    const { t, admin, bea, lee } = await world();
+    await t.db.execute("UPDATE fh.person SET birth_place = NULL WHERE id = 'bea'");
+    await t.db.execute('UPDATE fh.tree_version SET version = version + 1 WHERE id = 1');
+    const sent = await change(lee, 'bea', fields({ born: { p: 'Tarrow' } }, { born: { p: null } }), { sources: self });
+    expect(sent.body.change.needs).toBe('subject');
+    expect((await change(admin, 'bea', fields({ born: { p: 'York' } }, { born: { p: null } }), { sources: doc })).status).toBe(200);
+    const answer = await bea.post(`/api/me/approvals/${sent.body.change.id}`, { decision: 'approve', acceptCurrent: true });
+    expect([answer.status, answer.body.change]).toEqual([200, expect.objectContaining({ state: 'waiting', needs: 'admin', critical: true, agreed: [expect.objectContaining({ role: 'subject' })] })]);
+    expect((await admin.get('/api/people/bea')).body.person.born.p).toBe('York');
+    // the administrator looks at it as it is now, and may keep it
+    expect((await decide(admin, sent.body.change.id)).body.error).toBe('changed_since');
+    expect((await decide(admin, sent.body.change.id, { acceptCurrent: true })).status).toBe(200);
+    expect((await admin.get('/api/people/bea')).body.person.born.p).toBe('Tarrow');
+  });
+});
+
 describe('who hears what', () => {
   it("keeps an administrator's note to the sender and the administrators", async () => {
     const { t, admin, bea, lee } = await world();
