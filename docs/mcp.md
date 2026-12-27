@@ -227,7 +227,7 @@ The answer, for a relative who is not an administrator:
 A date and a place are separate pieces, so a reviewer can keep one and not the other. On the page of
 someone with an account of their own, the change waits for them first, as it would on the site.
 `list_my_suggestions` shows each set with what became of every piece. Limits: 40 changes and 20 records a
-set, 10 sources for each, 10 sets waiting at once, 30 sets a day.
+set, 10 sources for each (20 for a life story, or for the whole set), 10 sets waiting at once, 30 sets a day.
 
 ### Pictures and scans
 
@@ -266,7 +266,8 @@ picture with its caption, its credit and a link to the page it came from, and ke
 not kept is deleted. A kept picture shows its credit and that link in the gallery.
 
 An address has at most 500 characters, that of a page cited as a source too (the site keeps a copy of every page it
-cites, so it asks for that one as well, a little later). The administrators see, in the site's change log, which sites
+cites, so it asks for that one as well, a little later; at most 30 a day for one member, 300 for what an administrator
+adds or keeps: past that the source has its link, and an administrator can ask for the copy). The administrators see, in the site's change log, which sites
 were asked, for whom and whether a file came (the name of the site only, never the rest of the address): text that
 an assistant reads could try to make it put something about the family into an address. For the same reason every
 tool that takes an address is marked as reaching the open web, so that your app can ask you first.

@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { copyDelivery, copyPath } from '../src/core/copies';
-import { MAX_ATTEMPTS, RETRY_AFTER_MS, createSourceCopyService, webCopyKey } from '../src/core/web-copies';
+import { ADMIN_COPIES_PER_DAY, COPIES_PER_DAY } from '../src/core/audit';
+import { MAX_SOURCE_REFS } from '../src/core/profile-changes';
+import { BYTES_PER_DAY, MAX_ATTEMPTS, RETRY_AFTER_MS, createSourceCopyService, webCopyKey } from '../src/core/web-copies';
 import { COPY_FAILURES, MAX_PAGE_BYTES, pageText, readWebFile } from '../src/core/web-page';
 import { FileArchiveStore } from '../src/memory/blobs';
 import type { WebFetcher } from '../src/ports';
@@ -544,5 +546,115 @@ describe('the copy function\'s database role', () => {
     }
     expect((await files(w, n)).length).toBe(2);
     expect(await state(w, down)).toMatchObject({ state: 'waiting' });
+  });
+});
+
+describe('how much is fetched and kept for one account', () => {
+  const links = (from: number, n: number, host = 'files.example.org') => Array.from({ length: n }, (_x, i) => ({ kind: 'link', title: `Page ${from + i}`, url: `https://${host}/${from + i}.pdf` }));
+  const event = (i: number) => ({ op: 'life-add', item: { type: 'event', kind: 'other', title: `Something ${i}`, date: '1990' } });
+  const version = async (w: World) => Number((await rows(w, 'SELECT version FROM fh.tree_version'))[0]!.version);
+  const wanted = async (w: World) => (await listed(w)).missing.filter((m: { state: string }) => m.state === 'wanted').length as number;
+
+  it('a member has thirty pages a day; the rest are recorded with their link and left to an administrator', async () => {
+    const w = await world();
+    const lee = await signUpRelative(w.t, await inviteFor(w.t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
+    const add = (i: number, sources: unknown[], who = lee, page = 'lee') => who.post(`/api/people/${page}/profile/changes`, { op: event(i), sources });
+    expect((await add(0, links(0, MAX_SOURCE_REFS + 1))).body).toMatchObject({ error: 'invalid_source', message: expect.stringContaining('at most 10') });
+    for (let i = 0; i < 4; i++) expect((await add(i, links(i * 10, 10))).body.applied, String(i)).toBe(true);
+    const { missing } = await listed(w);
+    expect(missing).toHaveLength(40);
+    expect(await wanted(w)).toBe(COPIES_PER_DAY);
+    const over = missing.filter((m: { state: string }) => m.state !== 'wanted');
+    expect(over).toHaveLength(10);
+    expect(over[0]).toMatchObject({ state: 'given-up', attempts: 0, reason: null, url: expect.stringMatching(/^https:\/\/files\.example\.org\/3\d\.pdf$/) });
+    // the log says which they were
+    expect((await w.admin.get('/api/admin/changes?table=web-file')).body.changes.filter((c: any) => c.fetch.outcome === 'over-allowance')).toHaveLength(10);
+    for (const m of missing) w.web.pages.set(m.url, pdf());
+    await w.copies.run();
+    expect(w.web.asked).toHaveLength(30);
+    // asked for by an administrator it is fetched; and the next day the member has thirty again
+    expect((await w.admin.post(`/api/admin/source-copies/${over[0].n}/retry`)).status).toBe(200);
+    w.t.advance(24 * HOUR);
+    await w.copies.run();
+    expect(w.web.asked).toHaveLength(31);
+    expect(w.web.asked.at(-1)).toBe(over[0].url);
+    const next = new Client(w.t.app);
+    await signIn(w.t, next, 'lee@family.test');
+    expect((await add(5, links(50, 5), next)).body.applied).toBe(true);
+    await w.copies.run();
+    expect(w.web.asked).toHaveLength(36);
+  });
+
+  it('what an administrator adds or lets in counts too, to a higher number', async () => {
+    const w = await world();
+    const lee = await signUpRelative(w.t, await inviteFor(w.t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
+    for (let i = 0; i < 4; i++) {
+      const sent = await lee.post('/api/people/gus/profile/changes', { op: event(i), sources: links(i * 10, 10) });
+      expect((await w.admin.post(`/api/admin/suggestions/${sent.body.change.id}/decision`, { decision: 'approve' })).status).toBe(200);
+    }
+    expect(await wanted(w)).toBe(40);
+    const sub = (await w.admin.get('/api/me')).body.user.sub;
+    await w.t.db.execute("INSERT INTO fh.change_log (id, at, account_id, actor, table_name, row_id, action, detail, created_at, updated_at) SELECT 'x' || i, $1, $2, 'account', 'web-file', 'a.example', 'web-copy-wanted', '{\"outcome\": \"to-copy\"}', $1, $1 FROM generate_series(1, $3::int) i", [new Date(w.t.now()).toISOString(), sub, ADMIN_COPIES_PER_DAY - 1]);
+    const [last, over] = [await cite(w, 'https://records.example/last'), await cite(w, 'https://records.example/over', 'One too many')];
+    expect(await state(w, last)).toBeUndefined();
+    expect(await state(w, over)).toMatchObject({ state: 'given-up', attempts: 0, reason: null });
+  });
+
+  it('past so many bytes a day its pages wait for the next', async () => {
+    const w = await world();
+    const big = new Uint8Array(Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(14 * 1024 * 1024, 7)]));
+    const n: number[] = [];
+    for (let i = 0; i < 16; i++) {
+      n.push(await cite(w, `https://records.example/${i}.pdf`, `Page ${i}`));
+      w.web.pages.set(`https://records.example/${i}.pdf`, big);
+    }
+    const fits = Math.ceil(BYTES_PER_DAY / big.length);
+    expect(await w.copies.run()).toEqual({ kept: fits, failed: 0, skipped: 16 - fits });
+    // (newest first)
+    expect(await state(w, n[0]!)).toMatchObject({ state: 'waiting', attempts: 0, reason: null });
+    // a second run the same day starts from what the first has kept
+    n.push(await cite(w, 'https://records.example/16.pdf', 'Page 16'));
+    w.web.pages.set('https://records.example/16.pdf', big);
+    expect(await w.copies.run()).toEqual({ kept: 0, failed: 0, skipped: 1 });
+    w.t.advance(24 * HOUR);
+    expect(await w.copies.run()).toEqual({ kept: 17 - fits, failed: 0, skipped: 0 });
+  });
+
+  it('a run moves the version of the record with its first copy and at most once a minute, and the next run announces what one left', async () => {
+    const w = await world();
+    for (let i = 0; i < 30; i++) {
+      await cite(w, `https://records.example/${i}.pdf`, `Page ${i}`);
+      w.web.pages.set(`https://records.example/${i}.pdf`, async () => void w.t.advance(5000));
+    }
+    let before = await version(w);
+    expect((await w.copies.run()).kept).toBe(30);
+    // 150 seconds: with the first, after one minute, after two, and at the end
+    expect((await version(w)) - before).toBe(4);
+    // killed in the middle of its second page: the first is announced already; killed in the third, the second is told of by the next run
+    await cite(w, 'https://records.example/never', 'A page that ends the run');
+    w.web.pages.set('https://records.example/never', () => new Promise<void>(() => {}));
+    for (const x of ['a', 'b']) {
+      await cite(w, `https://records.example/${x}.pdf`, `Page ${x}`);
+      w.web.pages.set(`https://records.example/${x}.pdf`, async () => void w.t.advance(1000));
+    }
+    before = await version(w);
+    void w.copies.run();
+    await expect.poll(() => w.web.asked.at(-1)).toBe('https://records.example/never');
+    expect((await version(w)) - before).toBe(1);
+    await w.copies.run();
+    expect((await version(w)) - before).toBe(2);
+    await w.copies.run();
+    expect((await version(w)) - before).toBe(2);
+  });
+
+  it('every change of a set that applies at once counts toward the changes to one\'s own page', async () => {
+    const w = await world();
+    const lee = await signUpRelative(w.t, await inviteFor(w.t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
+    const user = (await w.t.app.deps.sessions.fromRequest({ headers: {}, cookies: Object.fromEntries([...lee.jar].map(([k, v]) => [k, v.value])) } as never)) as any;
+    const set = (i: number, n: number, dryRun = false) => w.t.app.deps.profileEdits.submitSet(user.user, 'lee', { summary: 'My years', changes: Array.from({ length: n }, (_x, k) => ({ op: event(i * 100 + k), sources: [{ kind: 'self' }] })) }, { via: 'web', dryRun });
+    for (let i = 0; i < 2; i++) expect((await set(i, 40)).results.every((r) => r.outcome === 'applied')).toBe(true);
+    await set(2, 40, true);
+    await expect(set(3, 21)).rejects.toMatchObject({ code: 'too_many_changes' });
+    expect((await lee.post('/api/people/lee/profile/changes', { op: event(9), sources: [{ kind: 'self' }] })).body.error).toBe('too_many_changes');
   });
 });

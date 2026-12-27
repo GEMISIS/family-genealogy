@@ -13,6 +13,12 @@
  *    the schedule finds the source later.
  *  - `run` fetches what is due, one address at a time, once for all the sources that cite it. It is what the
  *    copy function does (copyHandler.ts, on a schedule and when asked), and what the local server does in this process.
+ *  - How much is asked for is bounded for each account: so many pages a day (core/audit.ts `planCopyNote`, where the
+ *    source is made: past it the row below is there from the start, given up without a try), and so many bytes a day
+ *    kept here (`BYTES_PER_DAY`: past it the page waits for the next day).
+ *  - The function's readers all read the record again when its version moves, so a run moves it with the first copy it
+ *    keeps and then at most once a minute, not with each. A run that is ended half-way may leave copies of its last
+ *    minute unannounced: the next run, whatever it is asked for, announces them first.
  *  - fh.source_fetch says how it went. A page that could not be had is tried again after six hours, a day,
  *    three days and a week, then given up; `list` and `retry` are the administrator's.
  *
@@ -48,6 +54,10 @@ export const RUN_ADDRESSES = 40;
 export const RUN_MS = 200_000;
 /** Between two pages of one site. */
 const PAUSE_MS = 1000;
+/** What one account's cited pages may add to the archive in a day (whoever let the source into the record): half of what its thirty pages could come to at the most. */
+export const BYTES_PER_DAY = 200 * 1024 * 1024;
+/** The least time between two moves of the record's version in one run. */
+const BUMP_MS = 60_000;
 const START_TIMEOUT_MS = 1500;
 const ACCEPT = 'text/html,application/xhtml+xml,application/pdf,image/*;q=0.9,text/plain;q=0.8,*/*;q=0.5';
 /** `added_by` of a file the site fetched itself. */
@@ -162,6 +172,8 @@ export function webCopyKey(url: string, hash: string, ext: string): string {
 
 interface Due {
   id: string;
+  /** The account that wrote the source as it is. */
+  by: string;
   url: string;
   tried: string | null;
   state: CopyState | null;
@@ -189,14 +201,14 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
   // a source a run ended on goes after all the others: whatever ended it does not hold the rest back again
   async function due(limit: number): Promise<Due[]> {
     const rows = await db.query<Row>(
-      `SELECT s.id, s.url, f.url AS tried, f.state, f.attempts
+      `SELECT s.id, s.url, s.updated_by, f.url AS tried, f.state, f.attempts
          FROM fh.source s LEFT JOIN fh.source_fetch f ON f.source_id = s.id
         WHERE ${OURS} AND s.hidden_at IS NULL
           AND ((f.source_id IS NULL AND NOT ${HAS_COPY}) OR (f.url <> s.url AND f.state <> 'trying') OR f.next_at <= $1)
         ORDER BY CASE WHEN f.state = 'trying' THEN 1 ELSE 0 END, f.next_at NULLS FIRST, s.number DESC LIMIT ${limit}`,
       [at()],
     );
-    return rows.map((r) => ({ id: String(r.id), url: String(r.url), tried: (r.tried as string | null) ?? null, state: (r.state as CopyState | null) ?? null, attempts: Number(r.attempts ?? 0) }));
+    return rows.map((r) => ({ id: String(r.id), by: String(r.updated_by ?? ''), url: String(r.url), tried: (r.tried as string | null) ?? null, state: (r.state as CopyState | null) ?? null, attempts: Number(r.attempts ?? 0) }));
   }
 
   /** Takes a source for this run, its try counted. Null: another run has it, or it was left half-way for the last time. */
@@ -219,6 +231,34 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
       [d.id, d.state, d.attempts, d.url, over ? 'given-up' : 'trying', over ? d.attempts : attempt, over ? 'interrupted' : null, stamp, over ? null : at(LEASE_MS)],
     );
     return mine && !over ? { id: d.id, url: d.url, attempt } : null;
+  }
+
+  /** Bytes kept today of the pages an account's sources cite. */
+  async function keptToday(by: string): Promise<number> {
+    const rows = await db.query<Row>('SELECT sum(f.bytes) AS n FROM fh.source_file f JOIN fh.source s ON s.id = f.source_id WHERE f.added_by = $1 AND f.updated_at >= $2 AND s.updated_by = $3', [COPIED_BY, `${at().slice(0, 10)}T00:00:00.000Z`, by]);
+    return Number(rows[0]?.n ?? 0);
+  }
+
+  /** Leaves a source for tomorrow, its tries as they were. */
+  async function postpone(d: Due): Promise<void> {
+    const stamp = at();
+    const next = new Date(Date.parse(`${stamp.slice(0, 10)}T00:00:00.000Z`) + 24 * HOUR).toISOString();
+    if (d.state === null) {
+      try {
+        await db.tx((q) => insertRows(q, 'fh.source_fetch', ['source_id', 'url', 'state', 'attempts', 'next_at', 'created_at', 'updated_at'], [{ source_id: d.id, url: d.url, state: 'waiting', attempts: 0, next_at: next, created_at: stamp, updated_at: stamp }]));
+      } catch (e) {
+        if (!isDuplicate(e)) throw e;
+      }
+      return;
+    }
+    // (only if the row is as it was read: another run may have the source by now)
+    await db.execute(`UPDATE fh.source_fetch SET url = $4, state = 'waiting', attempts = $5, reason = NULL, http_status = NULL, next_at = $6, updated_at = $7 WHERE source_id = $1 AND state = $2 AND attempts = $3`, [d.id, d.state, d.attempts, d.url, d.tried === d.url ? d.attempts : 0, next, stamp]);
+  }
+
+  /** Tells every running copy of the API of copies that a run kept and did not live to announce. */
+  async function announceLeftOvers(): Promise<void> {
+    const left = await db.query<Row>('SELECT 1 AS x FROM fh.source_file f, fh.tree_version v WHERE f.added_by = $1 AND f.updated_at > v.updated_at LIMIT 1', [COPIED_BY]);
+    if (left.length) await db.tx((q) => bumpTreeVersion(q, at()));
   }
 
   async function fetchCopy(web: WebFetcher, archive: BlobStore, url: string): Promise<Fetched> {
@@ -254,8 +294,8 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
     return { ok: true, files };
   }
 
-  /** Records what became of one source. False: it was no longer this run's, or is not what it was. */
-  async function settle(c: Claimed, got: Fetched): Promise<boolean> {
+  /** Records what became of one source; `announce` moves the record's version with a copy that is kept. False: it was no longer this run's, or is not what it was. */
+  async function settle(c: Claimed, got: Fetched, announce: boolean): Promise<boolean> {
     const stamp = at();
     return db.tx(async (q) => {
       const f = (await q.query<Row>('SELECT state, attempts FROM fh.source_fetch WHERE source_id = $1', [c.id]))[0];
@@ -291,8 +331,8 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
       await q.execute('UPDATE fh.source SET copy_kept = true WHERE id = $1', [c.id]);
       await note({ state: 'kept', reason: null, http_status: null, next_at: null });
       // every running copy of the API reads the tree again after it. Here, with the copy, and not at the end of the
-      // run: a later page can end the run without warning
-      await bumpTreeVersion(q, stamp);
+      // run alone: a later page can end the run without warning
+      if (announce) await bumpTreeVersion(q, stamp);
       return true;
     });
   }
@@ -321,12 +361,23 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
       const { archive, web } = deps;
       if (!archive || !web) return out;
       const started = now();
+      await announceLeftOvers();
+      let announced: number | null = null;
+      let unsaid = false;
+      const spent = new Map<string, number>();
       const groups = new Map<string, Due[]>();
       for (const d of await due(200)) groups.set(urlKey(d.url), [...(groups.get(urlKey(d.url)) ?? []), d]);
       const reasons: Partial<Record<CopyFailure, number>> = {};
       let lastHost = '';
       for (const group of [...groups.values()].slice(0, opts.addresses ?? RUN_ADDRESSES)) {
         if (now() - started >= (opts.ms ?? RUN_MS)) break;
+        const { by } = group[0] as Due;
+        if (!spent.has(by)) spent.set(by, await keptToday(by));
+        if ((spent.get(by) as number) >= BYTES_PER_DAY) {
+          for (const d of group) await postpone(d);
+          out.skipped += group.length;
+          continue;
+        }
         const mine: Claimed[] = [];
         for (const d of group) {
           const c = await claim(d);
@@ -340,14 +391,20 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
         lastHost = host;
         const got = await fetchCopy(web, archive, mine[0].url);
         for (const c of mine) {
-          if (!(await settle(c, got))) out.skipped++;
-          else if (got.ok) out.kept++;
-          else {
+          const announce = got.ok && (announced === null || now() - announced >= BUMP_MS);
+          if (!(await settle(c, got, announce))) out.skipped++;
+          else if (got.ok) {
+            out.kept++;
+            if (announce) announced = now();
+            unsaid = !announce;
+            spent.set(by, (spent.get(by) as number) + got.files.reduce((n, f) => n + f.bytes.length, 0));
+          } else {
             out.failed++;
             reasons[got.reason] = (reasons[got.reason] ?? 0) + 1;
           }
         }
       }
+      if (unsaid) await db.tx((q) => bumpTreeVersion(q, at()));
       if (out.kept || out.failed || out.skipped) deps.log?.('source_copies', { ...out, reasons, ms: now() - started });
       return out;
     },

@@ -115,6 +115,11 @@ export class Plan {
     this.entries.push(entry);
   }
 
+  /** How many of the entries planned so far are of a kind. */
+  logged(is: (e: ChangeEntry) => boolean): number {
+    return this.entries.filter(is).length;
+  }
+
   /** Gives every entry planned so far that has no reason of its own this one (why an administrator took a change back); not one about someone else (`by`). */
   reasonForAll(reason: string): void {
     for (const e of this.entries) if (!e.reason && e.by === undefined) e.reason = reason;

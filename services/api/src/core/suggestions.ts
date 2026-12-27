@@ -1353,6 +1353,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               authorName: (profileAuthor && briefById(profileSnap, profileAuthor)?.name) || item.author_name,
               at: decidedAt,
               suggestionId: id,
+              byAdmin: true,
               sourceOptional: false,
               inSet: item.batch_id !== null,
               acceptCurrent: input.acceptCurrent === true,
@@ -1382,7 +1383,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
                 if (sent.quote) source.quote = sent.quote;
                 plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: source.n });
                 plan.log({ table: 'source', rowId: sourceIdOf(source.n), action: 'create', before: null, after: source, suggestionId: id });
-                await planCopyNote(q, plan, source.url, { accountId: item.author_id, suggestionId: id });
+                await planCopyNote(q, plan, source, { accountId: item.author_id, at: decidedAt, byAdmin: true, suggestionId: id });
                 cited.push(source.n);
               }
               if (journey) for (const n of cited) if (!journey.record.src.includes(n)) journey.record.src.push(n);
@@ -1441,7 +1442,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
             plan.insert(SOURCE_SPEC, sourceRow(s, () => false), { position: s.n });
             plan.log({ table: 'source', rowId: sourceIdOf(s.n), action: 'create', before: null, after: s, suggestionId: id });
             // (an administrator adds this one, in place of what was sent)
-            await planCopyNote(q, plan, s.url, { accountId: admin.sub, via });
+            await planCopyNote(q, plan, s, { accountId: admin.sub, at: decidedAt, byAdmin: true, via });
           }
           await planPeople(q, plan, result.people, { suggestionId: id, siteEdit: { by: admin.sub, at: decidedAt } });
           await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });

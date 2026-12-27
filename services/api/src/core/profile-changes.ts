@@ -480,7 +480,9 @@ const refuse = (status: number, code: string, message: string, extra?: Record<st
 const invalid = (message: string): never => refuse(400, 'invalid_change', message);
 
 export const ABOUT_MAX = 1200;
-export const MAX_SOURCE_REFS = 20;
+/** Sources one change may bring; a life story, which marks each where its text rests on it, and a set, which shares them among its changes, may bring more. */
+export const MAX_SOURCE_REFS = 10;
+export const MAX_STORY_SOURCE_REFS = 20;
 /** Changes a day one member may make to their own page. */
 export const OWN_CHANGES_PER_DAY = 100;
 /** Changes a day one member may send about other people's pages. */
@@ -620,9 +622,9 @@ function datePlaceIn(v: unknown, what: 'born' | 'died' | 'buried' = 'born'): Dat
   return out;
 }
 
-function sourceRefs(v: unknown): SourceRef[] {
+function sourceRefs(v: unknown, max = MAX_SOURCE_REFS): SourceRef[] {
   if (v === undefined || v === null) return [];
-  if (!Array.isArray(v) || v.length > MAX_SOURCE_REFS) return refuse(400, 'invalid_source', `sources must be a list of at most ${MAX_SOURCE_REFS}.`);
+  if (!Array.isArray(v) || v.length > max) return refuse(400, 'invalid_source', `sources must be a list of at most ${max}.`);
   const out: SourceRef[] = [];
   const refs = new Set<string>();
   for (const [i, raw] of v.entries()) {
@@ -731,7 +733,7 @@ export function validateProfileChange(body: unknown, nowMs: number, opts: { admi
   const raw = body.op;
   // before anything of it is read: it is compared, and a life story's is parsed
   boundedWas(raw.was);
-  let sources = sourceRefs(body.sources);
+  let sources = sourceRefs(body.sources, raw.op === 'fields' && isPlainObject(raw.fields) && typeof raw.fields.narrative === 'string' ? MAX_STORY_SOURCE_REFS : undefined);
   const note = optText(body.note, 600, 'note', true);
   let op: ProfileOp;
   switch (raw.op) {
@@ -1167,6 +1169,8 @@ export interface SourceContext {
   /** ISO time of the change. */
   at: string;
   suggestionId: string | null;
+  /** An administrator sends it or lets it in: more of the pages it cites are copied in a day (core/audit.ts `planCopyNote`). */
+  byAdmin?: boolean;
   /** The change is part of a set: a written citation the set's other changes made already is the same source, not another. */
   inSet?: boolean;
 }
@@ -1208,7 +1212,7 @@ export async function planSources(q: Queryable, plan: Plan, refs: readonly Sourc
     const s: Source = { ...source, n } as Source;
     plan.insert(SOURCE_SPEC, sourceRow(s, () => false), { position: n, ...extra });
     plan.log({ table: 'source', rowId: sourceIdOf(n), action: 'create', before: null, after: s, suggestionId: ctx.suggestionId });
-    await planCopyNote(q, plan, s.url, ctx);
+    await planCopyNote(q, plan, s, { accountId: ctx.accountId, at: ctx.at, byAdmin: ctx.byAdmin === true, suggestionId: ctx.suggestionId });
     return n;
   };
   for (const r of refs) {
@@ -3333,7 +3337,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                     decidedRole,
                     apply: async (q: Queryable, suggestionId: string) => {
                       const plan = new Plan();
-                      const out = await planProfileChange(q, plan, snap, sent, { personId, role: role === 'self' ? 'self' : 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: true });
+                      const out = await planProfileChange(q, plan, snap, sent, { personId, role: role === 'self' ? 'self' : 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, byAdmin: user.isAdmin, sourceOptional: true });
                       await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
                       return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown };
                     },
@@ -3392,7 +3396,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     }
     const authorName = authorNameOf(user, snap);
     const at = new Date(nowMs).toISOString();
-    const ctxFor = (suggestionId: string): ApplyContext => ({ personId: '', role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: true, inSet: how.inSet });
+    const ctxFor = (suggestionId: string): ApplyContext => ({ personId: '', role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, byAdmin: user.isAdmin, sourceOptional: true, inSet: how.inSet });
     if (!user.isAdmin) {
       if (!how.inSet && !(await allowToday(deps.kv, user.sub, 'profile-others', OTHERS_CHANGES_PER_DAY, nowMs))) return refuse(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
       // what waits is checked now (and again when it is decided)
@@ -3520,7 +3524,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     }
     const authorName = authorNameOf(user, snap);
     const at = new Date(nowMs).toISOString();
-    const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: can.role as 'self' | 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: user.isAdmin && how.via === 'web', inSet: how.inSet, ...(suggestionId === 'check' ? { check: true as const } : {}) });
+    const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: can.role as 'self' | 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, byAdmin: user.isAdmin, sourceOptional: user.isAdmin && how.via === 'web', inSet: how.inSet, ...(suggestionId === 'check' ? { check: true as const } : {}) });
     const later = parts.later;
     const report = parts.report;
     const unverified = change.sources.length > 0 && change.sources.every((r) => r.kind === 'self' || (r.kind === 'existing' && snap.sourceByN.get(r.n)?.kind === FAMILY_STATEMENT_KIND));
@@ -3709,7 +3713,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const input = isPlainObject(body) ? body : refuse(400, 'invalid_set', 'Send {summary, changes: [{op, sources?, note?}], sources?}.', { errors: [] });
     const summary = setSummary(input.summary);
     const list = Array.isArray(input.changes) && input.changes.length && input.changes.length <= MAX_SET_CHANGES ? input.changes : refuse(400, 'invalid_set', `A set holds 1 to ${MAX_SET_CHANGES} changes.`, { errors: [] });
-    const shared = sourceRefs(input.sources);
+    const shared = sourceRefs(input.sources, MAX_STORY_SOURCE_REFS);
     settled(user, personId);
     let snap = await pageFor(user, personId, how);
     if (!user.isAdmin && user.personId !== personId && user.linkStatus !== 'confirmed') return refuse(403, 'link_unconfirmed', 'Your place in the tree has not been confirmed by an administrator yet, so you cannot suggest changes to other pages for now.');
@@ -3753,6 +3757,9 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const target = { kind: 'person' as const, id: personId, name: briefById(snap, personId)?.name ?? null };
     const takesOut = (op: ProfileOp) => isRemoval(op) || emptiesPart(op);
     await allowSet(user, nowMs, opts.dryRun);
+    // what applies at once is counted change by change, as it is when it is sent on its own
+    const atOnce = user.isAdmin ? 0 : ready.flatMap((r) => r.prepared.would).filter((w) => w.outcome === 'applied').length;
+    if (!opts.dryRun && atOnce && !(await allowToday(deps.kv, user.sub, 'profile-own', OWN_CHANGES_PER_DAY, nowMs, atOnce))) return refuse(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
     if (opts.dryRun) {
       const names = namesFor(snap, personId);
       return { set: { id: '', target, summary }, results: ready.flatMap((r) => r.prepared.would.map((w) => ({ index: r.index, outcome: w.outcome, ...(w.needs ? { needs: w.needs } : {}), id: '', summary: summaryOf(w.op, names), takesOut: takesOut(w.op) }))) };

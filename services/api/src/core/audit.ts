@@ -9,6 +9,7 @@
  */
 import type { Plan } from '../db/sync';
 import { changeId } from '../db/sync';
+import { sourceIdOf } from '../db/records';
 import type { Queryable, Row } from '../db/types';
 import { iso } from './profile';
 import type { SessionUser } from './types';
@@ -36,6 +37,10 @@ export interface AuditEntry {
 }
 
 export const REASON_MAX = 500;
+
+/** Cited pages a day the site asks for a copy of by itself: as many for one member as it takes files from them (core/uploads.ts `UPLOADS_PER_DAY`), and more for what an administrator adds or approves. */
+export const COPIES_PER_DAY = 30;
+export const ADMIN_COPIES_PER_DAY = 300;
 
 /** The reason an admin must give; undefined when it is missing or empty. */
 export function auditReason(body: unknown): string | undefined {
@@ -79,11 +84,24 @@ export async function noteWebFetch(q: Queryable, nowMs: number, member: Pick<Ses
  * plan is written. Who cited it, by their assistant or not, and the host alone. The copy is fetched later, by a function
  * that may not write here: how it went is in fh.source_fetch, for the administrators' list of pages without a copy.
  * With `suggestionId` the way it was sent is read from the suggestion.
+ *
+ * A member decides by it what this server asks for and keeps, so there is a number of pages a day for each account
+ * (`by.byAdmin`: an administrator sent it or let it in, which has the higher one). The source is recorded with its link
+ * all the same; past the number its page is given up before the first try, with no reason and no attempt: nothing else
+ * leaves such a row. The administrators find it among the pages without a copy, with "Try again".
  */
-export async function planCopyNote(q: Queryable, plan: Plan, url: string | undefined, by: { accountId: string; suggestionId?: string | null; via?: 'web' | 'mcp' }): Promise<void> {
+export async function planCopyNote(q: Queryable, plan: Plan, source: { n: number; url?: string }, by: { accountId: string; at: string; byAdmin: boolean; suggestionId?: string | null; via?: 'web' | 'mcp' }): Promise<void> {
+  const { url } = source;
   if (!url || !/^https?:/i.test(url) || !URL.canParse(url)) return;
   const via = by.via ?? (by.suggestionId ? (await q.query<{ via: string }>('SELECT via FROM fh.suggestion WHERE id = $1', [by.suggestionId]))[0]?.via : undefined);
-  plan.log({ table: 'web-file', rowId: new URL(url).hostname, action: 'web-copy-wanted', by: by.accountId, detail: { via: via === 'mcp' ? 'assistant' : 'site', outcome: 'to-copy' } });
+  const before = await q.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.change_log WHERE at >= $1 AND account_id = $2 AND action = 'web-copy-wanted' AND (detail ->> 'outcome') = 'to-copy'", [`${by.at.slice(0, 10)}T00:00:00.000Z`, by.accountId]);
+  const now = plan.logged((e) => e.action === 'web-copy-wanted' && e.by === by.accountId && e.detail?.outcome === 'to-copy');
+  const over = Number(before[0]?.n ?? 0) + now >= (by.byAdmin ? ADMIN_COPIES_PER_DAY : COPIES_PER_DAY);
+  if (over) {
+    plan.statement('DELETE FROM fh.source_fetch WHERE source_id = $1', [sourceIdOf(source.n)], 1);
+    plan.statement("INSERT INTO fh.source_fetch (source_id, url, state, attempts, created_at, updated_at) VALUES ($1, $2, 'given-up', 0, $3, $3)", [sourceIdOf(source.n), url, by.at], 1);
+  }
+  plan.log({ table: 'web-file', rowId: new URL(url).hostname, action: 'web-copy-wanted', by: by.accountId, detail: { via: via === 'mcp' ? 'assistant' : 'site', outcome: over ? 'over-allowance' : 'to-copy' } });
 }
 
 function kindOf(action: AuditAction): string {

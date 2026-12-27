@@ -1142,8 +1142,16 @@ kept" and the Internet Archive link.
   asynchronous invocation, given 1.5 s; a failure is logged as `source_copies_not_started` and nothing else
   happens), and the schedule takes whatever is still wanted. One run: at most 40 addresses, none begun after 200 s, 10 s for
   each, a second between two of one site, an address once for all the sources that cite it. A source that a run ended
-  on (left `trying`) is taken after all the others. The tree version moves with each copy kept, not at the end of the
-  run.
+  on (left `trying`) is taken after all the others. The tree version moves with the first copy a run keeps, then at most
+  once a minute, and at the end: every running copy of the API reads the whole record again each time. A run that is
+  killed leaves at most its last minute unannounced, and the next run announces that first.
+- **How much.** One account's cited pages are copied up to 30 a day (`COPIES_PER_DAY`), and up to 300
+  (`ADMIN_COPIES_PER_DAY`) where an administrator added the source or let it in, their own editor of sources included.
+  Past that the source is recorded with its link as ever, and its row of `fh.source_fetch` is there from the start as
+  `given-up` with no reason and no attempts: the administrators' list says that it was not fetched for that reason and
+  offers **Try again**, and the change log's entry has the outcome `over-allowance`. What one account's pages add to the
+  archive is at most 200 MB a day (`BYTES_PER_DAY`; the account that wrote the source last): past that a page is
+  `waiting` for the next day, its tries not counted.
 - **What is kept.** What a file is comes from its bytes. A page (up to 5 MB): as it was served (`file`) and its readable
   text (`text`: the page's title, address and day, then what a reader sees, without menus). A PDF or a picture (up to 15 MB): the file
   (`file`). A plain text: `text`. In the archive bucket under `web/`, stored and handed over by the rule above: a saved page
@@ -1165,7 +1173,7 @@ kept" and the Internet Archive link.
   `research_source`). On the page **Admin → Sources**: "Web pages without a saved copy", with **Try again**.
 - The only request that leaves the site is the `GET` of the cited address, through `deps.web` (`WebFetcher`, which refuses what is
   not public). The log has counts and reasons (`source_copies`), never an address or a title. That the site will ask a host
-  for a copy is in the change log from the moment a member's or an assistant's source is made (`web-copy-wanted`, the
+  for a copy is in the change log from the moment the source is made (`web-copy-wanted`, the
   host alone); the copies themselves are not: `fh.source_fetch` says when and what.
 - **How long an address may be.** A source cited by a member or an assistant has an address of at most 500 characters
   (`MAX_ADDRESS`, as for a picture; `400 invalid_source` or `invalid_suggestion`), for the page is fetched. The research's
@@ -1634,7 +1642,7 @@ then with "(name typed by the account holder)" after it (`core/author-name.ts`).
     fault (`fetch_status`, `fetch_timeout`, `wrong_file_type`, …), or `asked` when the server was stopped before it
     knew. `GET /api/admin/audit` leaves them out. A page cited as a source is fetched later, for its copy, by a function
     that may not write there: the entry is made when the source is, action `web-copy-wanted`, the account that cited it,
-    `rowId` the host, `fetch: {outcome: 'to-copy', via: 'assistant' | 'site'}`. `GET /api/admin/source-copies` says how
+    `rowId` the host, `fetch: {outcome: 'to-copy' | 'over-allowance', via: 'assistant' | 'site'}`. `GET /api/admin/source-copies` says how
     it went.
   - *Log.* `web_file_fetched {type, size, scan}`, `web_file_refused {code, scan}`: never an address, a host or a word
     of what was sent.
@@ -3359,7 +3367,7 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
 - **Places** go through `looksLikeStreetAddress`: `400 street_address`. A birthplace may carry `cc`/`rg`
   from the place control (`validatePatch` takes them on `born`); they are stored as the birth country and
   region, and a new place row gets them.
-- **Rate limits.** 100 at-once changes a day to one's own page (`429 too_many_changes`); the existing 50 waiting
+- **Rate limits.** 100 at-once changes a day to one's own page (`429 too_many_changes`), each change of a set counted; at most 10 sources a change (20 for a life story, or shared by a set); the existing 50 waiting
   suggestions per member (`429 too_many_pending`); one waiting change per sender and part of the page
   (`409 already_pending`).
 - **Storage and the change log.** Each change is a suggestion of kind `profile`. One that applies at once
@@ -3666,7 +3674,7 @@ up to 256 KB. What is new comes beside `op`, in the shapes stories use:
 ```
 { op: {op: 'fields', fields: {narrative}, was: {narrative}},
   sources?: [{ref?, kind?: 'link', title, url, citation?, quote?} | {ref?, kind?: 'citation', title, citation, quote?}
-             | {kind: 'existing', n, note?} | {kind: 'self', note?}],          // at most 20
+             | {kind: 'existing', n, note?} | {kind: 'self', note?}],          // at most 20 (any other change: 10)
   pictures?: [{uploadId, caption?, date?, place?: "town"|{name, cc, rg?}, people?: [ids]}],
   note? }
 ```

@@ -11,7 +11,7 @@
  */
 import type { SourceRef, ProfileEdit, SendOptions, SetResult, ChangeView, Outcome, LifeItem } from '../core/profile-changes';
 import { shownChanges } from '../core/hidden-changes';
-import { LIFE_EVENT_KINDS, MAX_SET_CHANGES, MAX_SOURCE_REFS, PROFILE_NAME_KINDS, ProfileError, stateOf } from '../core/profile-changes';
+import { LIFE_EVENT_KINDS, MAX_SET_CHANGES, MAX_SOURCE_REFS, MAX_STORY_SOURCE_REFS, PROFILE_NAME_KINDS, ProfileError, stateOf } from '../core/profile-changes';
 import { JOURNEY_KINDS, JOURNEY_MEANS } from '../core/journeys';
 import { END_REASONS, PARENT_KINDS, PARTNER_KINDS, SIBLING_KINDS } from '../core/profile-links';
 import type { Snapshot } from '../core/snapshot';
@@ -115,7 +115,7 @@ function strictPerson(snap: Snapshot, v: unknown, key: string): string {
 const UPDATE_SOURCES = (what: string, marked = false): Record<string, unknown> => ({
   type: 'array',
   minItems: 1,
-  maxItems: MAX_SOURCE_REFS,
+  maxItems: marked ? MAX_STORY_SOURCE_REFS : MAX_SOURCE_REFS,
   description: `${what} Each is {title, url} (a link), {title, citation} (a full written reference when there is no link) or {n} (a source already in the record, by its number), with the words that support the claim in \`quote\`.`,
   items: {
     type: 'object',
@@ -138,7 +138,7 @@ function sourceRefs(v: unknown, where: string): SourceRef[] {
   const bad = (m: string): never => {
     throw new ProfileError(400, 'invalid_source', `${where}: ${m}`);
   };
-  if (!Array.isArray(v) || !v.length || v.length > MAX_SOURCE_REFS) return bad(`give 1 to ${MAX_SOURCE_REFS} sources.`);
+  if (!Array.isArray(v) || !v.length || v.length > MAX_STORY_SOURCE_REFS) return bad(`give 1 to ${MAX_STORY_SOURCE_REFS} sources.`);
   return v.map((raw, i): SourceRef => {
     if (!isPlainObject(raw)) return bad(`source ${i} must be an object.`);
     for (const k of Object.keys(raw)) if (!['ref', 'title', 'url', 'citation', 'n', 'quote'].includes(k)) bad(`source ${i} has an unknown field "${k.slice(0, 30)}".`);
@@ -789,7 +789,7 @@ const UPDATE_PERSON: ToolDefinition = {
   description:
     'Send what was found about one person as ONE set of changes to their page, reviewed together as a before-and-after comparison. Call get_person_for_update first: it gives the ids, the values now and what is waiting already.\n' +
     `${RULES}\n` +
-    `\`changes\` (up to ${MAX_SET_CHANGES}) are objects with \`op\` and that op\'s fields; each may carry its own \`sources\` (instead of the call\'s) and a \`note\` for the reviewer:\n${OPS_HELP}\n` +
+    `\`changes\` (up to ${MAX_SET_CHANGES}) are objects with \`op\` and that op\'s fields; each may carry its own \`sources\` (instead of the call\'s; at most ${MAX_SOURCE_REFS}, for a life story ${MAX_STORY_SOURCE_REFS}) and a \`note\` for the reviewer:\n${OPS_HELP}\n` +
     'Dates are given as the documents give them ("about 1850", "1736/7"). In an edit send only what changes; null empties a value, which counts as a removal. `-remove`, `-leave` and `-untag` ops need a `reason`. \n' +
     `New pictures: ${PICTURE_HELP} At most ${MAX_WEB_FILES} files a call, pictures and scans together.\n` +
     `${STORY_HELP}\n${RECORDS_HELP}\n` +
