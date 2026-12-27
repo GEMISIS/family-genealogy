@@ -16,6 +16,7 @@ import { PICTURE_ACCEPT, pictureProblem, sendPicture } from './story-api.ts';
 import type { PictureSending } from './story-api.ts';
 import { openSheet } from './story-sheet.ts';
 import type { NewPicture } from './stories-api.ts';
+import type { Wording } from './story-wording.ts';
 import type { FormError } from './ui.ts';
 import type { LightPerson, Media, StoreError } from './types.ts';
 
@@ -37,13 +38,14 @@ export function findPictures(all: readonly Shown[], people: readonly string[], t
   return list.map((m, i) => ({ m, i, n: near(m) })).sort((a, b) => b.n - a.n || a.i - b.i).map((x) => x.m);
 }
 
-export function pictureSheet(o: { title: string; ok: string; people: readonly string[]; admin: boolean; chosen(p: ChosenPicture): void; closed(): void }): void {
-  const all: Shown[] = st.media, ours = new Set(o.people), who: LightPerson[] = [];
+/** `people`: those whose pictures come first; `tagged`: who is in a new one to begin with. */
+export function pictureSheet(o: { title: string; ok: string; people: readonly string[]; words: Wording; tagged?: readonly string[]; chosen(p: ChosenPicture): void; closed(): void }): void {
+  const all: Shown[] = st.media, ours = new Set(o.people), who: LightPerson[] = (o.tagged || []).flatMap((id) => st.P[id] || []);
   let tab: 'gallery' | 'new' = all.some((m) => !m.hidden) ? 'gallery' : 'new', pick: Shown | null = null, url = '', kept = false;
   let place: PlaceControl | null = null, sending: PictureSending | null = null, sent: { file: File; id: string } | null = null;
   const gallery = '<div class="se-tab" id="se-p-gallery" role="tabpanel" aria-labelledby="se-t-gallery"><div class="field"><label for="se-find">Find a picture</label><input type="search" id="se-find" autocomplete="off" spellcheck="false" placeholder="A name, a place, or words of its caption"></div>' +
     '<p class="note" id="se-pics-l" role="status"></p><div class="se-pics" id="se-pics" role="group" aria-label="Pictures to choose from"></div></div>';
-  const fresh = '<div class="se-tab" id="se-p-new" role="tabpanel" aria-labelledby="se-t-new"><p class="note">' + (o.admin ? 'It is added to the family’s photos when you save the story.' : 'It goes to the administrators with your story. The family sees it, here and among the photos, once the story is approved.') + '</p>' +
+  const fresh = '<div class="se-tab" id="se-p-new" role="tabpanel" aria-labelledby="se-t-new"><p class="note">' + esc(o.words.newPicture) + '</p>' +
     '<div class="field"><label for="se-file">The picture</label><p class="hint" id="se-file-hint">A JPEG or PNG, up to 15 MB. On a phone you can take one now.</p><input type="file" id="se-file" accept="' + PICTURE_ACCEPT + '" aria-describedby="se-file-hint se-file-err"><p class="field-err" id="se-file-err" role="alert" hidden></p></div>' +
     '<img class="ple-preview" id="se-shown" alt="The picture you chose" hidden>' +
     '<details class="se-more"><summary>Add details (optional)</summary><div class="se-more-b">' +
@@ -66,7 +68,7 @@ export function pictureSheet(o: { title: string; ok: string; people: readonly st
       };
       const draw = (): void => {
         const typed = find.value.trim(), hits = findPictures(all, o.people, typed), near = hits.filter((m) => (m.people || []).some((id) => ours.has(id))).length;
-        u.el('se-pics-l').textContent = !hits.length ? (typed ? 'No picture matches that.' : 'There are no pictures yet. Add a new one.') : (typed ? hits.length + (hits.length === 1 ? ' picture' : ' pictures') : near ? 'Pictures of the people in this story first' : 'All the family’s pictures') + (hits.length > SHOWN ? '. The first ' + SHOWN + ' are shown: type to find others.' : '.');
+        u.el('se-pics-l').textContent = !hits.length ? (typed ? 'No picture matches that.' : 'There are no pictures yet. Add a new one.') : (typed ? hits.length + (hits.length === 1 ? ' picture' : ' pictures') : near ? 'Pictures of the people in this ' + o.words.it + ' first' : 'All the family’s pictures') + (hits.length > SHOWN ? '. The first ' + SHOWN + ' are shown: type to find others.' : '.');
         box.innerHTML = hits.slice(0, SHOWN).map((m) => '<button type="button" class="se-pic" data-pic="' + esc(m.id) + '" aria-pressed="' + (pick === m) + '"><span class="se-pic-i"><img src="' + esc(u.img(m)) + '" alt="" loading="lazy"></span><span class="se-pic-c">' + esc(m.caption || (m.people || []).map((id) => st.P[id]?.name).filter(Boolean).join(', ') || 'No caption') + '</span></button>').join('');
       };
       s.dlg.querySelectorAll<HTMLElement>('[role="tab"]').forEach((t) => {
@@ -98,6 +100,7 @@ export function pictureSheet(o: { title: string; ok: string; people: readonly st
       const people = (): void => { list.innerHTML = who.map((p, i) => '<li>' + u.avatar(p) + '<span>' + esc(p.name) + '</span><button type="button" class="btn quiet small" data-rm="' + i + '">Remove<span class="sr"> ' + esc(p.name) + '</span></button></li>').join(''); };
       const pk = personPicker(u.el('se-who-p'), { id: 'se-who-i', label: 'Who is in it', optional: true, onChange: (p) => { const q = p ? st.P[p.id] : undefined; if (q && who.indexOf(q) < 0 && who.length < 30) { who.push(q); people(); } pk.set(null); pk.input.focus(); } });
       list.addEventListener('click', (e) => { const b = u.hit<HTMLElement>(e, '[data-rm]'); if (b) { who.splice(Number(b.dataset.rm), 1); people(); pk.input.focus(); } });
+      people();
       show(tab);
       draw();
       if (tab === 'gallery' && window.matchMedia('(pointer: fine)').matches) find.focus();
@@ -124,7 +127,7 @@ export function pictureSheet(o: { title: string; ok: string; people: readonly st
       const id = sent && sent.file === f ? Promise.resolve(sent.id) : (sending = sendPicture(f, (part) => { bar.value = Math.round(part * 100); })).done;
       id.then((uploadId) => {
         sending = null; sent = { file: f, id: uploadId }; kept = true;
-        const added: NewPicture & { url: string } = { uploadId, url, ...(caption ? { caption } : {}), ...(date ? { date } : {}), ...(at.text ? { place: at.cc ? { name: at.text, cc: at.cc, ...(at.rg ? { rg: at.rg } : {}) } : at.text } : {}), ...(who.length ? { people: who.map((p) => p.id) } : {}) };
+        const added: NewPicture & { url: string } = { uploadId, url, ...(caption ? { caption } : {}), ...(date ? { date } : {}), ...(at.text ? { place: at.cc ? { name: at.text, cc: at.cc, ...(at.rg ? { rg: at.rg } : {}) } : at.text } : {}), ...(who.length || o.tagged ? { people: who.map((p) => p.id) } : {}) };
         free();
         s.close();
         o.chosen({ ref: 'upload:' + uploadId, caption, added });

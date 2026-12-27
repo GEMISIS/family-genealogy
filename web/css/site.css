@@ -3394,7 +3394,7 @@ li.pe-anchor > .pe-abs.ple-dup { inset: -9px 8px auto auto; margin: 0; z-index: 
   html:has(#ple-dups:not([hidden])) { scroll-padding-bottom: 205px; }
 }
 
-/* ---------- the life story: one block of the person's page (md.ts draws it, `p-story`), its one pencil, its editor
+/* ---------- the life story: one block of the person's page (life-md.ts draws it, `p-story`), its one pencil, its editor
    (richtext.ts, profile-story.ts, `rt-`) and its before and after on a review card. The large line is `.p-summary`
    and paragraphs stand as far apart as they did; the editor shows the words the same way. ---------- */
 .p-story > * { max-width: 66ch; }
@@ -3416,6 +3416,28 @@ li.pe-anchor > .pe-abs.ple-dup { inset: -9px 8px auto auto; margin: 0; z-index: 
 .p-story > blockquote + blockquote { margin-top: 0; padding-top: .55em; }
 .p-story a { text-decoration-color: var(--muted); }
 .p-story a:hover { text-decoration-color: currentColor; }
+/* what a story has and a life story may have too: a quote's "who said it", pictures, cards of people, places and
+   journeys (drawn as in a story, `sto-`), standing in the measure of the words */
+.p-quote { margin: 0; }
+.p-story .p-quote blockquote { margin: 0; }
+.p-story .p-quote blockquote + blockquote { padding-top: .55em; }
+.p-quote figcaption { padding: 6px 0 1px 16px; border-left: 3px solid var(--acorn); font: 500 13.5px/1.5 var(--ui); color: var(--muted); overflow-wrap: anywhere; }
+.p-quote figcaption::before { content: "— "; }
+.p-pics { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+.p-pics .sto-fig img[style*="--ar"] { --cap: min(70vh, 520px); }
+.p-pics .sto-fig img { max-height: min(70vh, 520px); }
+.p-story > :is(.p-pics, .sto-people, .sto-place, .jr-card) { width: 66ch; max-width: 100%; }
+.p-story > * + :is(.p-pics, .sto-people, .sto-place, .jr-card), .p-story > :is(.p-pics, .sto-people, .sto-place, .jr-card) + * { margin-top: 24px; }
+.p-story .sto-people { grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); }
+/* its sources, folded away right after it (story-cites.ts) */
+.ls-srcs { margin-top: -10px; max-width: 760px; }
+.ls-srcs > summary { display: flex; align-items: center; gap: 9px; width: fit-content; min-height: 44px; font: 500 15px/1.35 var(--ui); color: var(--muted); cursor: pointer; }
+.ls-srcs > summary::-webkit-details-marker { display: none; }
+.ls-srcs > summary::before { content: ""; flex: none; width: 7px; height: 7px; margin-left: 2px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); }
+.ls-srcs[open] > summary::before { transform: rotate(45deg) translate(-2px, -2px); }
+.ls-srcs > summary:hover { color: var(--ink); }
+.ls-srcs > ol { margin: 4px 0 0; }
+@media print { .ls-srcs::details-content { content-visibility: visible; block-size: auto; } }
 
 /* the pencil of the whole block, placed as a paragraph's is (the editor's styles above): on a wide page just past
    the block, beside its last line, the block being only as wide as its words (read or edited: the page is the same);
@@ -3462,6 +3484,22 @@ li.pe-anchor > .pe-abs.ple-dup { inset: -9px 8px auto auto; margin: 0; z-index: 
 .rt-count { margin: 0; font: 13.5px/1.4 var(--ui); color: var(--muted); text-align: right; }
 .rt-count.over { color: var(--autumn); font-weight: 600; }
 .rt-wait { margin: 0; font: 15px/1.5 var(--ui); color: var(--muted); }
+/* the life story's popup: the editor's text looks as the page's does; then the sources the text cites, and how its
+   writer knows, which gives way to them */
+#pe-dlg .rt-text { min-height: 15em; padding: 16px 18px; font: inherit; }
+#pe-dlg .rt-text > * { margin-left: 0; margin-right: 0; width: auto; max-width: 66ch; }
+#pe-dlg .rt-text > .p-summary { max-width: 34em; }
+#pe-dlg .se-srcs { margin-top: 0; padding: 12px 14px; }
+#pe-dlg .se-srcs > h3 { margin: 0; font-size: 15px; }
+#pe-how { display: grid; gap: 8px; }
+#pe-how[hidden], .ls-told[hidden] { display: none; }
+.ls-how { margin: 0; }
+.ls-told { display: grid; gap: 2px; padding: 10px 14px; border: 1px solid var(--oak); border-radius: 10px; background: var(--oak-wash); font: 14.5px/1.5 var(--ui); overflow-wrap: anywhere; }
+.ls-told-l { font-weight: 600; }
+.ls-told b { font-weight: 600; }
+/* a member's new picture makes the change wait: said beside the button that sends it */
+.ls-waits { flex: 1 0 100%; margin: 0; font: 500 14px/1.4 var(--ui); color: var(--acorn); }
+.ls-waits[hidden] { display: none; }
 /* someone else changed it while it was open: what the page reads now, and the choice */
 .rt-moved { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px; border: 2px solid var(--autumn); border-radius: 10px; background: var(--autumn-wash); font: 14.5px/1.45 var(--ui); }
 .rt-moved:focus { outline: 2px solid var(--autumn); outline-offset: 2px; }
@@ -3725,7 +3763,7 @@ li.pe-anchor > .pe-abs.ple-dup { inset: -9px 8px auto auto; margin: 0; z-index: 
 .se-srcs { display: grid; gap: 8px; margin-top: 6px; padding: 16px 18px; border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); outline: none; scroll-margin: 120px 0; font: 15px/1.45 var(--ui); }
 .se-srcs h2 { font-size: 24px; }
 .se-srcs h3 { margin-top: 12px; font: 600 14.5px/1.4 var(--ui); }
-#se-srcs-b { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.se-srcs-b { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .se-srcs :is(ol, ul) { list-style: none; margin: 0; padding: 0; display: grid; }
 .se-srcs li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px 10px; padding: 8px 0; border-top: 1px solid var(--rule); }
 .se-srcs li:first-child { border-top: 0; }
@@ -3826,6 +3864,9 @@ body.has-nav .se-bar { padding-bottom: 10px; }
 .sd-pic { margin: 0; display: grid; gap: 6px; justify-items: start; }
 .sd-pic img { max-width: 100%; max-height: 220px; width: auto; height: auto; border-radius: 6px; }
 .sd-pic figcaption { font: 14px/1.5 var(--ui); color: var(--muted); }
+.sd-pics { display: flex; flex-wrap: wrap; gap: 10px 14px; }
+.sd-pics .sd-pic { max-width: 220px; }
+.sd-pics .sd-pic img { max-height: 130px; }
 .sd-card { font: 15px/1.5 var(--ui); }
 .sd-same { margin: 0; text-align: center; font: 14px/1.4 var(--ui); color: var(--muted); }
 .sd-warn { padding: 10px 12px; border: 2px solid var(--autumn); border-radius: 10px; font: 15px/1.5 var(--ui); }

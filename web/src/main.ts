@@ -25,6 +25,7 @@ import './records.ts';
 import './admin-record.ts';
 import './stories.ts';
 import './story-edit.ts';
+import './life-story.ts';
 import './photos.ts';
 import './tree.ts';
 import './times.ts';

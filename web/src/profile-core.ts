@@ -218,7 +218,7 @@ export interface FieldsIn {
   living?: boolean;
   /** the research's texts (plain, at most 6,000 characters; null empties) */
   summary?: string | null;
-  /** the life story as one markdown document (md.ts; null empties) */
+  /** the life story as one markdown document (story-md.ts; null empties) */
   narrative?: string | null;
   evidence?: string | null;
   wall?: string | null;
@@ -236,9 +236,13 @@ export const TEXT_MAX = 6000;
 export const GRADES: readonly (readonly [string, string])[] = [['confirmed', 'Confirmed'], ['probable', 'Probable'], ['lead', 'Lead only'], ['unknown', 'Name not yet found'], ['rejected', 'Rejected']];
 export type Sex = 'M' | 'F' | 'U';
 
+/** A new source that comes with a life story: its marks in the text have `ref` as their key (story-sources.ts `DraftSource`). */
+export interface TextSource { ref: string; title: string; url?: string; citation?: string }
 export interface ProfileChange {
   op: ProfileOp;
-  sources?: SourceRef[];
+  sources?: (SourceRef | TextSource)[];
+  /** what is known of the new pictures a life story places ("upload:<id>" in its text; stories-api.ts `NewPicture`) */
+  pictures?: { uploadId: string; caption?: string; date?: string; place?: string | { name: string; cc: string; rg?: string }; people?: string[] }[];
   note?: string;
 }
 

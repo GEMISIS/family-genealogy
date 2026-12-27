@@ -23,14 +23,15 @@ import { BLOCK_MARK, draftOf, marksOfDoc, placesOfStory, proposedOf, readMinutes
 import { withoutTwins } from './story-sources.ts';
 import { arrived, citesFrom, marksHtml, sourcesHtml } from './story-cites.ts';
 import type { Cites } from './story-cites.ts';
+import { REL, cap, drawHooks, drawJourneys, figureOf, globeLeft, journeysNamed, mediaOf, pairs, personCard, placeCard, relOf, storyHref, whereOf } from './story-draw.ts';
+import type { Drawing, Relevance } from './story-draw.ts';
 import { isWithdrawn } from './propose.ts';
 import { renderStory } from './story-md.ts';
-import type { SourceMark, StoryHooks } from './story-md.ts';
-import type { StoryBlock, StoryDoc, StoryMapPlace, StoryPlace, StoryTimelineItem } from './stories-api.ts';
+import type { SourceMark } from './story-md.ts';
+import type { StoryBlock, StoryDoc, StoryMapPlace, StoryTimelineItem } from './stories-api.ts';
 import type { Globe, GlobeFeature, GlobeTarget, GlobeTopology, LonLat } from './globe.ts';
 import type { Grave, LightPerson, Media, Source, StoreError, Story, VisitData, VisitEntry } from './types.ts';
-import { drawRoutes, journeyCard, journeyPlans, journeysApi } from './journey.ts';
-import type { JourneyBrief } from './journey.ts';
+import { journeyCard } from './journey.ts';
 
 type GlobeModule = typeof import('./globe.ts');
 
@@ -63,11 +64,6 @@ const esc = u.esc, show = u.show;
 function P(id: string): LightPerson | undefined { return st.P[id]; }
 function known<T>(x: T | null | undefined): x is T { return x != null; }
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
-function cap(s: string): string { return s.charAt(0).toUpperCase() + s.slice(1); }
-function out(url: string | undefined, text: string, cls?: string): string { const href = u.safeUrl(url); return href ? '<a' + (cls ? ' class="' + cls + '"' : '') + ' href="' + esc(href) + '" target="_blank" rel="noopener">' + text + '</a>' : ''; }
-/* what someone is to the starting person, as start.ts words it ('' when no link is on record) */
-function relOf(id: string, short?: boolean): string { return typeof A.rel === 'function' ? A.rel(id, short ? { short: true } : undefined) : ''; }
-function storyHref(slug: string): string { return '#s-' + esc(slug); }
 
 /* ---------- inline markup: <b>, <i>, <em> and [[person-id|words]], and nothing else ---------- */
 const LINK = /\[\[([A-Za-z0-9_-]+)\|([^\]]*)\]\]/g;
@@ -91,33 +87,14 @@ function inline(text: string): string {
 /* the same text with the markup taken out, for an alt text or a label */
 function plain(text: string | undefined): string { return String(text || '').replace(BLOCK_MARK, '').replace(LINK, '$2').replace(/<\/?(?:b|i|em)>/gi, ''); }
 
-/* ---------- words for the kinds of place and how closely they touch the family ---------- */
-const KIND: Record<string, string> = { 'museum object': 'Museum object', manuscript: 'Manuscript', monument: 'Monument', flag: 'Flag', battlefield: 'Battlefield', cemetery: 'Cemetery or grave', building: 'Building', marker: 'Marker' };
-type Relevance = 'names' | 'unit' | 'context';
-const REL: [Relevance, string, string][] = [['names', 'Names an ancestor', 'An ancestor is named here'], ['unit', 'Their community', 'Their unit or community'], ['context', 'Context', 'Sets the scene only']];
-const REL_LABEL: Record<string, string> = {};
-REL.forEach((r) => { REL_LABEL[r[0]] = r[1]; });
-function kindLabel(k: string): string { return KIND[k] || cap(k); }
-function whereOf(e: VisitEntry): string { return [e.town, e.region && e.region !== e.country ? e.region : '', e.country && e.country !== 'United States' ? e.country : ''].filter(Boolean).join(', '); }
-
 /* ---------- what one article is drawn from ---------- */
-interface Ctx {
+interface Ctx extends Drawing {
   doc: StoryDoc;
   visit: VisitData | null;
-  /** its sources: the numbers in the text and the list at the end (story-cites.ts) */
-  cites: Cites;
-  /** the places to visit that belong to the story (stories-api.ts has the rule) */
-  places: StoryPlace[];
-  /** every picture drawn, in order: what the lightbox pages through */
-  figs: Media[];
   /** the places of each map block, in order */
   maps: StoryMapPlace[][];
-  /** how many of the maps were given a globe */
-  globes: number;
   /** a draft shown for review, not a page of its own: no way to other stories */
   preview: boolean;
-  /** the journeys the body's journey blocks name, by id (those that are in the record) */
-  journeys: Record<string, JourneyBrief>;
 }
 
 /* the words of a block as HTML, with the marks in them (`[^12]`) and those of the whole block after them */
@@ -128,57 +105,6 @@ function cited(ctx: Ctx, html: string, src?: readonly number[]): string {
 
 /* ---------- figures ---------- */
 function figure(ctx: Ctx, m: Media, caption?: string, cls?: string, src?: number[]): string { return figureOf(ctx, m, caption || src ? cited(ctx, inline(caption || m.caption || ''), src) : esc(m.caption || ''), plain(caption || m.caption), cls); }
-/* `words`: the caption as HTML; `alt`: the same without looks */
-function figureOf(ctx: Ctx, m: Media, words: string, alt: string, cls?: string): string {
-  const i = ctx.figs.push(m) - 1;
-  return '<figure class="sto-fig' + (cls ? ' ' + cls : '') + '"><button type="button" class="sto-fig-btn" data-fig="' + i + '" aria-label="Enlarge' + (alt ? ': ' + esc(alt) : ' the picture') + '">' +
-    '<img src="' + esc(u.full(m)) + '" alt="' + esc(alt) + '"' + (m.w && m.h ? ' width="' + esc(m.w) + '" height="' + esc(m.h) + '" style="--nw:' + Number(m.w) + 'px;--ar:' + (Number(m.w) / Number(m.h)).toFixed(4) + '"' : '') + ' loading="lazy"></button>' +
-    (words || m.credit ? '<figcaption>' + words + (m.credit ? ' <span class="sto-credit">' + esc(m.credit) + '</span>' : '') + '</figcaption>' : '') + '</figure>';
-}
-/* a very wide picture keeps the whole measure to itself; two others in a row share it */
-function pairs(m: Media): boolean { return !(m.w && m.h && m.w / m.h > 1.7); }
-
-/** The picture of the gallery, or one that waits with this draft. */
-function mediaOf(doc: StoryDoc, id: string): Media | undefined { return st.M[id] || (doc.waiting || {})[id]; }
-
-/* ---------- person cards ---------- */
-export function personCard(id: string, note?: string): string {
-  const p = P(id); if (!p) return '';
-  const when = u.when(p), rel = relOf(id);
-  return '<a class="sto-person ' + u.sideClass(p) + '" href="#p-' + esc(p.id) + '">' + u.avatar(p) + '<span class="sto-person-t"><b>' + esc(p.name) + '</b>' +
-    (when ? '<span class="sto-person-y">' + esc(when) + '</span>' : '') + (rel ? '<span class="sto-person-r">' + esc(cap(rel)) + '</span>' : '') +
-    (note ? '<span class="sto-person-n">' + esc(note) + '</span>' : '') + '</span></a>';
-}
-
-/* ---------- place-to-visit cards (the article and the Places tab draw the same card) ---------- */
-interface PlaceCardOptions {
-  /** why it matters to the story it stands in */
-  note?: string;
-  /** the stories it belongs to, for the Places tab */
-  stories?: { slug: string; title: string }[];
-  /** the heading level inside the card */
-  h?: 'h3' | 'h4';
-}
-export function placeCard(ctx: { figs: Media[] }, e: VisitEntry, o: PlaceCardOptions = {}): string {
-  const m = e.media ? st.M[e.media] : undefined, rows: [string, string][] = [], h = o.h || 'h3';
-  if (e.visit_note) rows.push(['Visiting', esc(e.visit_note)]);
-  if (e.catalogue) rows.push(['Reference', esc(e.catalogue)]);
-  const who = (e.people || []).map((q) => (P(q.id) ? '<a href="#p-' + esc(q.id) + '">' + esc(q.name) + '</a>' : esc(q.name))).join(', ');
-  const link = out(e.url, 'Open its page <span aria-hidden="true">↗</span><span class="sr"> (opens in a new tab)</span>', 'btn quiet small');
-  let pic = '';
-  if (m) { const i = ctx.figs.push(m) - 1; pic = '<button type="button" class="sto-place-img" data-fig="' + i + '" aria-label="Enlarge: ' + esc(m.caption || e.title) + '"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy"></button>'; }
-  return '<article class="sto-place rel-' + esc(e.relevance) + (m ? ' has-img' : '') + '">' + pic +
-    '<div class="sto-place-b"><p class="eyebrow">' + esc(kindLabel(e.kind)) + (REL_LABEL[e.relevance] ? ' <span class="sto-place-rel">' + esc(REL_LABEL[e.relevance]) + '</span>' : '') + '</p>' +
-    '<' + h + '>' + esc(e.title) + '</' + h + '>' +
-    ([e.institution, whereOf(e)].some(Boolean) ? '<p class="sto-place-where">' + esc([e.institution, whereOf(e)].filter(Boolean).join(' · ')) + '</p>' : '') +
-    (e.what ? '<p class="sto-place-what">' + esc(e.what) + '</p>' : '') +
-    (o.note ? '<p class="sto-place-why"><b>Why it matters here.</b> ' + esc(o.note) + '</p>' : '') +
-    (who ? '<p class="sto-place-who"><span>Concerns</span> ' + who + '</p>' : '') +
-    (rows.length ? '<dl class="facts small">' + rows.map((r) => '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>').join('') + '</dl>' : '') +
-    (o.stories && o.stories.length ? '<p class="sto-place-in"><span>' + (o.stories.length === 1 ? 'In the story' : 'In the stories') + '</span> ' + o.stories.map((s) => '<a href="' + storyHref(s.slug) + '">' + esc(s.title) + '</a>').join(', ') + '</p>' : '') +
-    (link ? '<p class="sto-place-link">' + link + '</p>' : '') + '</div></article>';
-}
-
 v.placeCard = (entry, figs, o) => placeCard({ figs }, entry, o || {});
 
 /* ---------- the small timeline ---------- */
@@ -196,12 +122,10 @@ function timeline(ctx: Ctx, b: Extract<StoryBlock, { type: 'timeline' }>): strin
 
 /* ---------- the small map: a list of the places always, and a globe when it can be drawn ---------- */
 const TOOLS: [string, string, string, boolean][] = [['in', 'Zoom in', 'M6 1.5v9M1.5 6h9', false], ['out', 'Zoom out', 'M1.5 6h9', false], ['home', 'Show every place', 'M6 .6v2.2M6 9.2v2.2M.6 6h2.2M9.2 6h2.2', true]];
-function phone(): boolean { return !!window.matchMedia && window.matchMedia('(max-width: 600px)').matches; }
 function mapBlock(ctx: Ctx, b: Extract<StoryBlock, { type: 'map' }>): string {
   const k = ctx.maps.push(b.places) - 1;
   /* a globe needs the map geometry and at least one place with a country; a phone gets one per article */
-  const globe = FH.geo === true && b.places.some((p) => p.cc) && ctx.globes < (phone() ? 1 : 4);
-  if (globe) ctx.globes++;
+  const globe = FH.geo === true && b.places.some((p) => p.cc) && globeLeft(ctx);
   const label = 'A globe with ' + plural(b.places.length, 'place', 'places') + ': ' + b.places.map((p) => p.name).join('; ') + '. The same places are in the list beside it.';
   return '<section class="sto-map' + (globe ? ' has-globe' : '') + '" data-map="' + k + '">' + (b.title ? '<h3>' + esc(b.title) + '</h3>' : '<h3 class="sr">Places</h3>') +
     '<div class="sto-map-g">' +
@@ -215,38 +139,8 @@ function mapBlock(ctx: Ctx, b: Extract<StoryBlock, { type: 'map' }>): string {
 /* ---------- the body ---------- */
 /* the opening paragraph gets its large first letter when it is long enough to carry one */
 function firstClass(words: string): string { return words.length > 220 && /^[A-Za-zÀ-ÿ]/.test(words) ? 'first' : ''; }
-/* a globe while the article has globes to give (a phone gets one) */
-function globeLeft(ctx: Ctx): boolean { const yes = ctx.globes < (phone() ? 1 : 4); if (yes) ctx.globes++; return yes; }
-/* how the story's document is drawn here (story-md.ts has the walk through it) */
-function hooks(ctx: Ctx): StoryHooks {
-  return {
-    person: (id) => (P(id) ? '#p-' + id : ''),
-    sources: (marks) => marksHtml(ctx.cites, marks),
-    picture: (ref, caption, words) => {
-      const m = mediaOf(ctx.doc, ref.replace(/^picture:/, ''));
-      return m ? figureOf(ctx, m, caption, words || m.caption || '', pairs(m) ? 'pairs' : '') : '';
-    },
-    card: (kind, id, note) => {
-      if (kind === 'person') return personCard(id, note);
-      if (kind === 'place') { const sp = ctx.places.find((x) => x.entry.id === id); return sp ? placeCard(ctx, sp.entry, { note }) : ''; }
-      const j = ctx.journeys[id];
-      return j ? journeyCard(j, { note, noMap: !globeLeft(ctx) }) : '';
-    },
-    first: firstClass,
-    row: (kind, html) => {
-      if (kind === 'person') return '<div class="sto-people">' + html.join('') + '</div>';
-      /* two pictures that fit side by side share the measure (and stack on a phone) */
-      let out = '';
-      for (let i = 0; i < html.length; i++) {
-        const two = i + 1 < html.length && [html[i], html[i + 1]].every((x) => x.startsWith('<figure class="sto-fig pairs"'));
-        out += two ? '<div class="sto-pair">' + html[i] + html[++i] + '</div>' : html[i];
-      }
-      return out;
-    },
-  };
-}
 function bodyHtml(ctx: Ctx): string {
-  if (ctx.doc.text) return renderStory(ctx.doc.text, hooks(ctx));
+  if (ctx.doc.text) return renderStory(ctx.doc.text, { ...drawHooks(ctx), first: firstClass });
   const body = ctx.doc.body;
   let html = '', first = true;
   for (let i = 0; i < body.length; i++) {
@@ -307,7 +201,7 @@ function filedUnder(s: { branch?: string; side?: string; kicker?: string }): str
 }
 const FACES = 8;
 function articleHtml(ctx: Ctx): string {
-  const d = ctx.doc, m = d.hero ? mediaOf(d, d.hero) : undefined, mins = d.minutes || readMinutes(d), written = !!(d.text || d.body).length;
+  const d = ctx.doc, m = d.hero ? mediaOf(ctx, d.hero) : undefined, mins = d.minutes || readMinutes(d), written = !!(d.text || d.body).length;
   const tall = !!m && !!m.w && !!m.h && m.w / m.h < 1.25;
   const everyone = storyPeople(d).map(P).filter(known), listed = d.people.map(P).filter(known), faces = (listed.length ? listed : everyone).slice(0, FACES);
   const i = ctx.preview ? -1 : st.stories.findIndex((x) => x.slug === d.slug), prev = i > 0 ? st.stories[i - 1] : undefined, next = i >= 0 ? st.stories[i + 1] : undefined;
@@ -337,17 +231,12 @@ function navCard(s: Story, label: string, cls: string): string {
    of the API arrives with its sources; a draft, and the read-only build, have them looked up by number. */
 function citesOfDoc(doc: StoryDoc, known: Record<number, Source>, preview: boolean): Cites {
   const marks = marksOfDoc(doc), general = doc.general || [], fresh = withoutTwins(doc.fresh || [], [...marks, ...general], known);
-  return citesFrom(marks, { general: [...general, ...fresh.map((d) => d.ref)], known, fresh, preview, slug: doc.slug });
+  return citesFrom(marks, { general: [...general, ...fresh.map((d) => d.ref)], known, fresh, preview, route: 's-' + doc.slug });
 }
 function gather(doc: StoryDoc, preview: boolean): Promise<Ctx> {
   const refs = refsOf(doc);
-  /* the journeys are read only for a story that names one */
-  const journeys = refs.journeys.length ? journeysApi.list().then((l) => l, (): JourneyBrief[] => []) : Promise.resolve<JourneyBrief[]>([]);
-  return Promise.all([storiesApi.visit(), doc.sources ? Promise.resolve(doc.sources) : storiesApi.sources(refs.sources.concat(doc.general || [])), journeys]).then((r): Ctx => {
-    const J: Record<string, JourneyBrief> = {};
-    r[2].forEach((j) => { if (refs.journeys.indexOf(j.id) >= 0) J[j.id] = j; });
-    return { doc, visit: r[0], cites: citesOfDoc(doc, r[1], preview), places: placesOfStory(doc, r[0]), figs: [], maps: [], globes: 0, preview, journeys: J };
-  });
+  return Promise.all([storiesApi.visit(), doc.sources ? Promise.resolve(doc.sources) : storiesApi.sources(refs.sources.concat(doc.general || [])), journeysNamed(refs.journeys)]).then((r): Ctx =>
+    ({ doc, visit: r[0], cites: citesOfDoc(doc, r[1], preview), places: placesOfStory(doc, r[0]), waiting: doc.waiting, figs: [], maps: [], globes: 0, preview, journeys: r[2] }));
 }
 /* the clicks of an article: a picture opens the shared lightbox, "and N more" goes to the people at the end */
 function wire(root: HTMLElement, ctx: Ctx, alive: () => boolean): void {
@@ -358,7 +247,7 @@ function wire(root: HTMLElement, ctx: Ctx, alive: () => boolean): void {
     if (part) { part.scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' }); part.focus({ preventScroll: true }); }
   });
   startMaps(root, ctx, alive);
-  drawRoutes(root, journeyPlans(Object.keys(ctx.journeys).map((id) => ctx.journeys[id])), alive);
+  drawJourneys(root, ctx, alive);
 }
 
 /* ---------- the globes of the small maps ---------- */
@@ -471,7 +360,7 @@ v.story = (slug, seq) => {
 /* A draft, or any chapter, drawn into a box of another page (the review queue). Drawn at once from what
    is in memory; the places to visit and the sources it cites are added when they arrive. */
 let previews = 0;
-const atOnce = (doc: StoryDoc): Ctx => ({ doc, visit: null, cites: citesOfDoc(doc, doc.sources || {}, true), places: [], figs: [], maps: [], globes: 0, preview: true, journeys: {} });
+const atOnce = (doc: StoryDoc): Ctx => ({ doc, visit: null, cites: citesOfDoc(doc, doc.sources || {}, true), places: [], waiting: doc.waiting, figs: [], maps: [], globes: 0, preview: true, journeys: {} });
 /** The same as HTML, from what is in memory (story-review.ts `storyDraftPreview`). */
 export function previewOf(story: unknown): string {
   try { return articleHtml(atOnce(toDoc(story))); }

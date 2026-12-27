@@ -190,6 +190,10 @@ const plain = (runs: readonly Run[]): string => runs.map((r) => r.text.replace(/
 /** The words of some runs, without their looks. */
 export const plainRuns = plain;
 
+/** The words alone, a paragraph to each block, for copying: no marks, no pictures, no cards. */
+export const wordsOf = (doc: StoryDoc): string => doc.map((b) => ('items' in b ? b.items.map((r, i) => (b.type === 'ul' ? '• ' : (b.start ?? 1) + i + '. ') + plain(r)).join('\n')
+  : b.type === 'quote' ? [...b.paras.map(plain), ...(b.by ? ['— ' + plain(b.by)] : [])].join('\n') : b.type === 'picture' || b.type === 'card' ? '' : plain(b.runs))).filter(Boolean).join('\n\n');
+
 /** Every stretch of words in a block. */
 const stretches = (b: StoryBlock): Run[][] => ('items' in b ? b.items : b.type === 'quote' ? [...b.paras, ...(b.by ? [b.by] : [])] : b.type === 'picture' ? [b.caption] : b.type === 'card' ? [] : [b.runs]);
 
@@ -234,6 +238,9 @@ export interface StoryHooks {
   first?(words: string): string;
   /** pictures, or people, that stand one after another: drawn together */
   row?(kind: 'picture' | 'person', html: string[]): string;
+  /** a heading, and a quote with who it is from ('' where that is not said), where the page draws them its own way */
+  heading?(html: string): string;
+  quote?(paras: string[], by: string): string;
 }
 
 /** Words as HTML: everything escaped, a person's link and a source's mark as the page draws them. */
@@ -274,9 +281,13 @@ export function renderStory(doc: StoryDoc, h: StoryHooks): string {
     const b = doc[i];
     switch (b.type) {
       case 'big': out += '<p class="p-summary">' + words(b.runs) + '</p>'; break;
-      case 'h': out += '<h2>' + words(b.runs) + '</h2>'; break;
+      case 'h': out += h.heading ? h.heading(words(b.runs)) : '<h2>' + words(b.runs) + '</h2>'; break;
       case 'ul': case 'ol': out += '<' + b.type + (b.start !== undefined && b.start !== 1 ? ' start="' + Number(b.start) + '"' : '') + '>' + b.items.map((r) => '<li>' + words(r) + '</li>').join('') + '</' + b.type + '>'; break;
-      case 'quote': out += '<figure class="sto-quote"><blockquote>' + b.paras.map((r) => '<p>' + words(r) + '</p>').join('') + '</blockquote>' + (b.by ? '<figcaption>' + words(b.by) + '</figcaption>' : '') + '</figure>'; break;
+      case 'quote': {
+        const paras = b.paras.map(words), by = b.by ? words(b.by) : '';
+        out += h.quote ? h.quote(paras, by) : '<figure class="sto-quote"><blockquote>' + paras.map((x) => '<p>' + x + '</p>').join('') + '</blockquote>' + (by ? '<figcaption>' + by + '</figcaption>' : '') + '</figure>';
+        break;
+      }
       case 'picture': case 'card': {
         /* neighbours of one kind stand together where the page has a way of drawing them so */
         const kind = b.type === 'picture' ? 'picture' : b.card === 'person' ? 'person' : '', set: string[] = [];

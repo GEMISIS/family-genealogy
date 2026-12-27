@@ -1,9 +1,9 @@
-/* The text of a story in the rich editor: the life story's editor (richtext.ts) with a schema that is exactly the
-   story's grammar (story-md.ts). A picture shows as the picture with its caption under it, a card as the card, a
+/* The text of a story, or of a life story, in the rich editor (richtext.ts), with a schema that is exactly their
+   grammar (story-md.ts). A picture shows as the picture with its caption under it, a card as the card, a
    source as its small number, a link to a person as a link, a quote with a line for who it is from. Pictures, cards
    and source marks are whole things: they are chosen, moved and taken away, never typed into.
 
-   Loaded with the editor, as part of its chunk (story-edit.ts imports it when a page opens). */
+   Loaded with the editor, as part of its chunk (story-desk.ts imports it when one is opened). */
 import { Fragment, Schema, Slice } from 'prosemirror-model';
 import type { Mark, Node as PNode, NodeSpec } from 'prosemirror-model';
 import { NodeSelection, Plugin, TextSelection } from 'prosemirror-state';
@@ -13,14 +13,14 @@ import type { EditorView, NodeView } from 'prosemirror-view';
 import { joinBackward } from 'prosemirror-commands';
 import { isMark, safeHref } from './md.ts';
 import type { Run } from './md.ts';
-import { linkRange, schema as life, setKind } from './richtext.ts';
+import { linkRange, schema as base, setKind } from './richtext.ts';
 import type { ExtraTool, RichExtension } from './richtext.ts';
-import { STORY_MAX, parseStory, personOf, rewriteStory } from './story-md.ts';
+import { parseStory, personOf, rewriteStory, wordsOf } from './story-md.ts';
 import type { CardKind, SourceMark, StoryDoc } from './story-md.ts';
 import { isKey, numbered } from './story-sources.ts';
 
-const same = (name: string): NodeSpec => (life.spec.nodes as unknown as { get(k: string): NodeSpec }).get(name);
-const mark = (name: string): NonNullable<ConstructorParameters<typeof Schema>[0]['marks']> => (life.spec.marks as unknown as { get(k: string): never }).get(name);
+const same = (name: string): NodeSpec => (base.spec.nodes as unknown as { get(k: string): NodeSpec }).get(name);
+const mark = (name: string): NonNullable<ConstructorParameters<typeof Schema>[0]['marks']> => (base.spec.marks as unknown as { get(k: string): never }).get(name);
 const attr = (el: HTMLElement, name: string): string => el.getAttribute(name) || '';
 
 export const storySchema = new Schema({
@@ -166,6 +166,12 @@ export function sourceMarks(doc: PNode): { mark: SourceMark; at: number }[] {
   const out: { mark: SourceMark; at: number }[] = [];
   doc.descendants((n, at) => { if (n.type === N.source) out.push({ mark: n.attrs.mark as SourceMark, at }); });
   return out;
+}
+/** All of it as it would be copied, pictures, cards and numbers included: the HTML gives it back in this editor, and the
+    words anywhere else. */
+export function copyOf(view: EditorView): { html: string; text: string } {
+  const { dom } = view.serializeForClipboard(view.state.doc.slice(0, view.state.doc.content.size));
+  return { html: dom.innerHTML, text: wordsOf(fromEditor(view.state.doc)) };
 }
 /** Another source in place of the one marked at `at`. */
 export function replaceSource(view: EditorView, at: number, mark: SourceMark): void {
@@ -341,6 +347,9 @@ const plugins = [
 /* ---------- how they show ---------- */
 
 export interface StoryTextHost {
+  /** what is being written ("story", "life story"), and the most characters it can have */
+  it: string;
+  max: number;
   /** the picture behind a reference, or null when it is not there any more */
   picture(ref: string): { src: string; alt: string } | null;
   /** a card as HTML ('' when what it names is not there any more) */
@@ -421,7 +430,7 @@ const TOOLS: readonly ExtraTool[] = [
 
 export function storyText(host: StoryTextHost): RichExtension {
   return {
-    schema: storySchema, max: STORY_MAX,
+    schema: storySchema, it: host.it, max: host.max,
     read: (md) => toEditor(parseStory(md)),
     write: (doc, saved) => rewriteStory(fromEditor(doc), saved),
     tools: TOOLS,
