@@ -23,8 +23,11 @@ export const PICTURE_RE = /^ {0,3}!\[(.*)\]\(picture:([^()\s]+)\)[ \t]*$/;
 export const CARD_RE = /^ {0,3}::(person|place|journey)[ \t]+([^|\s]+)[ \t]*(?:\|(.*))?$/;
 /** A picture sent with a draft (`upload:`) is one as well. */
 const isShown = (line: string): boolean => CARD_RE.test(line) || PICTURE_RE.test(line.replace(/\]\(upload:(?=[^()\s]+\)[ \t]*$)/, '](picture:'));
-/** A source mark (of a number, of a key, or of neither), or a backslash and what it takes (so that `\[^1]` is read as words). */
-export const NOTE_RE = /\\.|\[\^(?:(\d{1,9})|([a-z][a-z0-9-]{0,31}))\]|\[\^[^\]\n]*\](?!\()/gs;
+/**
+ * A source mark (of a number, of a key, or of neither), or a backslash and what it takes (so that `\[^1]` is read as words).
+ * What is neither ends where the next `[^` begins, so that a text of thousands of them is still read once.
+ */
+export const NOTE_RE = /\\.|\[\^(?:(\d{1,9})|([a-z][a-z0-9-]{0,31}))\]|\[\^(?:[^\]\n[]|\[(?!\^))*\](?!\()/gs;
 export const PERSON_HREF = 'person:';
 
 // ---------------------------------------------------------------------------------------------
@@ -44,6 +47,14 @@ const chars = (s: string, b = false, i = false): Ch[] => Array.from(s, (c) => ch
 /** White space that may be collapsed (a no-break space is a character). */
 const isSpace = (c: string): boolean => c === ' ' || c === '\n' || c === '\t' || c === '\f' || c === '\v';
 const PUNCT = /[!-/:-@[-`{-~]/;
+/** The white space a text ends with. */
+function endSpace(s: string): string {
+  let k = s.length;
+  while (k && isSpace(s[k - 1] as string)) k--;
+  return s.slice(k);
+}
+/** Text on one line: a run of white space with a line break in it is one space. (A run is looked at from its start only, however long.) */
+export const oneLine = (s: string): string => s.replace(/(?<!\s)\s*\n\s*/g, ' ').trim();
 
 /** White space takes a style only when the words on both sides of it have it, so the same words always read alike. */
 function settleSpaces(list: Ch[]): Ch[] {
@@ -88,7 +99,7 @@ function marked(list: readonly Ch[], mark: (s: Style, closing: boolean) => strin
   let out = '';
   const closeTo = (n: number) => {
     if (stack.length <= n) return;
-    const space = /[ \t\n\f\v]*$/.exec(out)?.[0] ?? '';
+    const space = endSpace(out);
     out = out.slice(0, out.length - space.length);
     while (stack.length > n) out += mark(stack.pop() as Style, true);
     out += space;
@@ -139,6 +150,8 @@ function brackets(src: string): Map<number, number> {
 }
 
 const ADDRESS_MAX = 2000;
+/** How an address a link may point at begins, in its first eight characters. */
+const ADDRESS_START = /^(?:https?:\/\/|person:)/i;
 
 /** What a link may point at: a web address, or a person of the record. */
 const linkable = (href: string): boolean => href.startsWith(PERSON_HREF) || /^https?:\/\/[^/]/i.test(href);
@@ -155,8 +168,18 @@ function linkAt(src: string, from: number, k: number | undefined): { label: stri
     else if (c === '(') open++;
     else if (c === ')' && open-- === 0) return linkable(href) ? { label: src.slice(from + 1, k), href, end: j + 1 } : null;
     href += c;
+    if (href.length === 8 && !ADDRESS_START.test(href)) return null;
   }
   return null;
+}
+
+/** Sets a style on every node inside the pairs that were found (each pair as the nodes it is between), in one pass. */
+function styleBetween(nodes: Node[], pairs: readonly { from: number; to: number; s: Style }[]): void {
+  for (const s of ['b', 'i'] as const) {
+    const step = new Int32Array(nodes.length + 1);
+    for (const p of pairs) if (p.s === s) (step[p.from]!++, step[p.to]!--);
+    for (let k = 0, inside = 0; k < nodes.length; k++) if ((inside += step[k] as number)) nodes[k][s] = true;
+  }
 }
 
 export function parseInline(src: string, depth = 0): Ch[] {
@@ -193,6 +216,7 @@ export function parseInline(src: string, depth = 0): Ch[] {
 
   // emphasis, as CommonMark pairs the runs of asterisks (its "multiple of three" rule included)
   const openers: number[] = [];
+  const pairs: { from: number; to: number; s: Style }[] = [];
   nodes.forEach((d, at) => {
     if (!('len' in d)) return;
     while (d.close && d.rem > 0) {
@@ -204,13 +228,14 @@ export function parseInline(src: string, depth = 0): Ch[] {
       if (j < 0) break;
       const o = nodes[openers[j]] as Delim;
       const n = o.rem >= 2 && d.rem >= 2 ? 2 : 1;
-      for (let m = openers[j] + 1; m < at; m++) nodes[m][n === 2 ? 'b' : 'i'] = true;
+      pairs.push({ from: openers[j] + 1, to: at, s: n === 2 ? 'b' : 'i' });
       o.rem -= n;
       d.rem -= n;
       openers.length = j + (o.rem > 0 ? 1 : 0);
     }
     if (d.open && d.rem > 0) openers.push(at);
   });
+  styleBetween(nodes, pairs);
   return nodes.flatMap((n) => ('len' in n ? chars('*'.repeat(n.rem), n.b, n.i) : [n]));
 }
 
@@ -288,7 +313,7 @@ export function paragraphToMarkdown(paragraph: string): string {
 
 /** The summary line (plain text) as the large first block. */
 function summaryToMarkdown(summary: string | null | undefined): string {
-  const line = lines(summary ?? '').replace(CONTROLS, '').replace(/\s*\n\s*/g, ' ').trim();
+  const line = oneLine(lines(summary ?? '').replace(CONTROLS, ''));
   // a ` #` at the end would read as the closing mark of a heading
   return line ? `# ${escapeInline(line).replace(/(\s)(#+)$/, '$1\\$2')}` : '';
 }

@@ -177,10 +177,12 @@ describe('the administrator right belongs to one connection', () => {
     await lendRights(admin);
     await admin.post('/api/admin/invites', { personId: 'lee', expiresDays: 7 });
     const made = (await mcp(t, token, 'tools/call', { name: 'create_invite', arguments: { personId: 'bea', expiresDays: 7 } })).body.result;
-    const code = /invite#([A-Z0-9]+)/.exec(made.content[0].text)![1];
     expect(mails(t, /invite was made through your assistant/)).toBe(1);
-    const list = (await admin.get('/api/admin/invites')).body.invites as { personId: string; viaAssistant: boolean }[];
+    const list = (await admin.get('/api/admin/invites')).body.invites as { id: string; personId: string; viaAssistant: boolean }[];
     expect(Object.fromEntries(list.map((i) => [i.personId, i.viaAssistant]))).toEqual({ lee: false, bea: true });
+    // the link is the administrator's to get, on the site; neither the assistant nor the email has it
+    const { code } = (await admin.post(`/api/admin/invites/${list.find((i) => i.viaAssistant)!.id}/link`)).body.invite as { code: string };
+    for (const said of [made, t.outbox]) expect(JSON.stringify(said)).not.toMatch(new RegExp(`invite#|${code}`));
     await master(admin, false);
     const bea = await signUpRelative(t, code, 'bea@family.test', 'Bea', 'Alder');
     expect((await bea.get('/api/me')).body.user.personId).toBe('bea');

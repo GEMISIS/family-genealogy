@@ -46,7 +46,7 @@ assistant, none of them changes the record. (An administrator's assistant can be
 | `update_story` | Send a new version of a story: the whole text, or `{old_text, new_text}` replacements, against the `version` that was read (refused when the story has changed since). It waits for an administrator like a new one, and brings new sources the same way. |
 | `list_journeys` | The journeys on record (emigrations, moves, voyages, military movements): from where to where, when, by what means, and who travelled; by person, kind, years or country. |
 | `get_journey` | One journey in full: travellers with role and age, stops, route, evidence, sources, places to visit and chapters. |
-| `propose_journey` | Send a journey, with sources, to the review queue, alone or in a set sent with `update_person`. Every traveller must be in research scope. |
+| `propose_journey` | Send a journey, with sources, to the review queue, alone or in a set sent with `update_person` within the hour that still has something waiting. Every traveller must be in research scope. |
 | `list_my_suggestions` | What you have sent, sets and single suggestions, and what became of each piece. |
 | `list_service` | Who served in which war (the "In uniform" page): unit, rank, dates, engagements, the record files still unread, and how sure the identification is. |
 | `list_places_to_see` | Graves, monuments, battlefields, buildings and museum objects to visit, by region, with how closely each touches the family. |
@@ -259,6 +259,11 @@ administrator's own assistant included, and a record sent with a scan waits as w
 picture with its caption, its credit and a link to the page it came from, and keeps it or does not; one that is
 not kept is deleted. A kept picture shows its credit and that link in the gallery.
 
+An address has at most 500 characters. The administrators see, in the site's change log, which sites files were
+asked from, for whom and whether they came (the name of the site only, never the rest of the address): text that
+an assistant reads could try to make it put something about the family into an address. For the same reason every
+tool that takes an address is marked as reaching the open web, so that your app can ask you first.
+
 If an address gives something else (a web page around the picture, a WebP, a file over 15 MB, "not found",
 nothing within 8 seconds), nothing of the call is sent and the answer says which address and what to give
 instead. At most four files a call, counted with your 30 uploads a day. Only `https` addresses of the public
@@ -295,7 +300,7 @@ With the main switch on, for an assistant that was given the rights:
   administrator's name, and are in the change log, where they can be undone. Sources are still required,
   and a closed branch is still closed.
 - **Whatever takes something out of the record waits for a person on the site**: removing an entry or a
-  link, emptying a value or a part of an entry, taking someone off a journey, grading someone "rejected".
+  link, emptying a value or a part of an entry (the date of a journey's stop included), taking someone off a journey, grading someone "rejected".
   So does every picture, everything sent with a scan, and every story: a new story or a new version of one is published by a
   person who has read it (an idea for a story may be accepted). An assistant cannot get round this by
   deciding its own suggestion.
@@ -305,12 +310,12 @@ With the main switch on, for an assistant that was given the rights:
 |---|---|
 | `list_review_queue` | What waits for an administrator: sets and single suggestions, who sent them, and how many pieces are left. |
 | `get_review_set` | One of them, piece by piece: before, after, sources, and whether it is a removal. |
-| `decide_review` | Keep or decline pieces, or the rest of a set, with a note for the sender. A removal, a picture, a story, a record sent to replace one, and anything with a file attached can be declined but not kept: the answer gives the page where a person decides it. |
-| `list_accounts` | Who has an account, whom it is linked to, its status and when it was last used. Never a password, second factor or token; an email address only for an account without a confirmed link. |
-| `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. |
+| `decide_review` | Keep or decline pieces, or the rest of a set the assistant has read, with a note for the sender. For the rest it sends back the `reading` that came with the set: if a piece was added since, nothing is decided and it has to read the set again. A reported death, and a new person who may be on record already, are never kept with the rest: each is decided by its id. A removal, a picture, a story, a record sent to replace one, and anything with a file attached can be declined but not kept: the answer gives the page where a person decides it. |
+| `list_accounts` | Who has an account, whom it is linked to, its status and when it was last used. Never a password, second factor or token; an email address only for an account without a confirmed link. An account nobody has verified (it joined with a group link, or its request waits) is marked: its name is only what the person typed. |
+| `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. Refused for an account nobody has verified: who joined with a group link is decided on the site. |
 | `set_account_disabled` | Disable or re-enable an account, with a reason. |
-| `list_invites` | The invites and what became of each. Never their codes. |
-| `create_invite` | An invite for one named person, who is living, not a child and without an account; at most ten a day. Its link is shown once. You are emailed about each one, the Invites page says it was made through an assistant, and it keeps working when you switch the assistant's rights off: revoke it there if you do not want it. |
+| `list_invites` | The invites and what became of each, and which were made through an assistant. Never their codes. |
+| `create_invite` | An invite for one named person, who is marked as living in the record, not a child and without an account; at most ten a day. The assistant is not given the link: the administrator opens the Invites page, chooses **Get the link** beside the invite, and sends it. You are emailed about each one, the Invites page says it was made through an assistant, and it keeps working when you switch the assistant's rights off: revoke it there if you do not want it. |
 | `revoke_invite` | Withdraw an invite. |
 
 What an assistant does to invites, links and accounts goes through the same checks as the admin pages, and its
@@ -345,7 +350,9 @@ Where research may go is decided by the family, not by whoever holds a token.
   any of those) to every signed-in relative and their assistants. Switching consent off closes it
   again at once.
 - **Nobody can bypass this**, administrators and their assistants included. Anything sent about a closed branch is
-  refused with an explanation, and the assistant is told to stop researching that branch.
+  refused with an explanation, and the assistant is told to stop researching that branch. That holds for everyone
+  a change names, not only the person whose page it is: someone in a closed branch cannot be linked to an open
+  page, put on a journey, or named in a picture.
 
 The assistant is instructed to call `get_research_scope` before it starts researching a person, so
 it should not spend effort (or yours) on a branch that cannot accept the result.

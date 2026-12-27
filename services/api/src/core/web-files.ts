@@ -8,6 +8,13 @@ import { ImageError } from '../ports';
 
 /** Files one call may name, pictures and scans together. */
 export const MAX_WEB_FILES = 4;
+/**
+ * The longest address a file may be named by. An address says something to whoever runs the site it names, so it is
+ * not a place for words: this has room for the original of a picture at any archive or library (a long file name in
+ * another script, every letter written as six characters, comes to about 450). What is longer is nearly always signed
+ * for one visitor and an hour.
+ */
+export const MAX_ADDRESS = 500;
 /** For one file, its redirects included. They are fetched at the same time. */
 export const FETCH_MS = 8000;
 /**
@@ -62,6 +69,7 @@ export function fetchRefusal(e: WebFetchError, maxBytes: number): string {
   }
 }
 
+export const LONG_ADDRESS = `the address is longer than ${MAX_ADDRESS} characters: give a shorter one of the same file (without what a search or a visit added to it), or ask the family member to save the file and add it on the site.`;
 export const BAD_ADDRESS = 'the address has to be a whole https address of the file itself, on the usual port and without a user name or password in it ("https://files.example.org/portrait.jpg").';
 
 /** The image function, waited for until `until` (`Date.now`) at the longest: a picture that takes longer is one too large to read. */

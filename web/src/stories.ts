@@ -28,7 +28,7 @@ import { REL, cap, drawHooks, drawJourneys, figureOf, globeLeft, journeysNamed, 
 import type { Drawing, Relevance } from './story-draw.ts';
 import { isWithdrawn } from './propose.ts';
 import { renderStory } from './story-md.ts';
-import { allowInline } from './inline.ts';
+import { PERSON_LINK, allowInline } from './inline.ts';
 import { goesTo, newLink } from './review-links.ts';
 import type { SourceMark } from './story-md.ts';
 import type { StoryBlock, StoryDoc, StoryMapPlace, StoryTimelineItem } from './stories-api.ts';
@@ -69,13 +69,12 @@ function known<T>(x: T | null | undefined): x is T { return x != null; }
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
 
 /* ---------- inline markup: <b>, <i>, <em>, <strong> and [[person-id|words]], and nothing else ---------- */
-const LINK = /\[\[([A-Za-z0-9_-]+)\|([^\]]*)\]\]/g;
 /* the three tags and no other markup (inline.ts), then the links to people */
 function inline(text: string): string {
-  return allowInline(text).replace(LINK, (_m, id: string, words: string) => (P(id) ? '<a href="#p-' + id + '">' + words + '</a>' : words));
+  return allowInline(text).replace(PERSON_LINK, (_m, id: string, words: string) => (P(id) ? '<a href="#p-' + id + '">' + words + '</a>' : words));
 }
 /* the same text with the markup taken out, for an alt text or a label */
-function plain(text: string | undefined): string { return String(text || '').replace(BLOCK_MARK, '').replace(LINK, '$2').replace(/<\/?(?:b|i|em|strong)>/gi, ''); }
+function plain(text: string | undefined): string { return String(text || '').replace(BLOCK_MARK, '').replace(PERSON_LINK, '$2').replace(/<\/?(?:b|i|em|strong)>/gi, ''); }
 
 /* ---------- what one article is drawn from ---------- */
 interface Ctx extends Drawing {

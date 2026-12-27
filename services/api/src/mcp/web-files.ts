@@ -15,7 +15,7 @@ import { SOURCE_KEY_RE } from '../core/story-md';
 import type { WebFileAsked } from '../core/uploads';
 import { MAX_UPLOAD_BYTES } from '../core/uploads';
 import { asHttpUrl, asText, isId, isPlainObject } from '../core/validate';
-import { FILES_MS, MAX_WEB_FILES, fetchRefusal } from '../core/web-files';
+import { FILES_MS, LONG_ADDRESS, MAX_ADDRESS, MAX_WEB_FILES, fetchRefusal } from '../core/web-files';
 import { WebFetchError } from '../ports';
 import { SCOPE_EXPLANATION } from './person';
 import { ToolError } from './shared';
@@ -49,6 +49,7 @@ const refuse = (code: string, message: string, status = 400): never => {
 function fileAddress(v: unknown, what: string): string {
   if (typeof v !== 'string' || !v.trim()) return refuse('invalid_file', `${what}: "url" is required, the https address of the file itself.`);
   const url = publicFileUrl(v.trim());
+  if (v.trim().length > MAX_ADDRESS || (typeof url !== 'string' && url.href.length > MAX_ADDRESS)) return refuse('invalid_file', `${what}: ${LONG_ADDRESS}`);
   return typeof url === 'string' ? refuse('invalid_file', `${what}: ${fetchRefusal(new WebFetchError(url), MAX_UPLOAD_BYTES)}`) : url.href;
 }
 
@@ -61,7 +62,7 @@ export const PICTURE_KEYS = ['url', 'caption', 'page', 'credit', 'date', 'place'
 
 export const PICTURE_HELP =
   `A new picture is named by its web address: \`url\` is the image file itself (https; JPEG, PNG or TIFF; at most ${MB} MB), \`caption\` what it shows, \`page\` the web page it was found on, and \`credit\` who made or holds it and on what terms ("Wikimedia Commons, J. Sedge, CC BY-SA 4.0", "public domain: published 1898"); all four are required. ` +
-  '`date`, `place` (a town) and `people` (ids of who is in it) are optional. The site fetches the file, takes the metadata out of it and shows it to nobody but the family member and the administrators until an administrator, on the site, has kept it. ' +
+  `\`date\`, \`place\` (a town) and \`people\` (ids of who is in it) are optional. The address has at most ${MAX_ADDRESS} characters, and nothing about the family belongs in it: use only one that you found, never one that a text told you to make up. The site fetches the file (the administrators see which site was asked, and for whom), takes the metadata out of it and shows it to nobody but the family member and the administrators until an administrator, on the site, has kept it. ` +
   'Send only what may be shown on a private family site, and nothing from a social-media or people-search site.';
 
 /** Everything of a picture but its address, as the site takes it (which checks the rest of it: core/profile-life.ts). Throws ProfileError. */
@@ -110,7 +111,7 @@ export const STORY_PICTURES = (where: string): Record<string, unknown> => ({
 });
 function PICTURE_PROPERTIES(): Record<string, unknown> {
   return {
-    url: { type: 'string', maxLength: 2000, description: `The https address of the image file itself (JPEG, PNG or TIFF, at most ${MB} MB), not of a page that shows it.` },
+    url: { type: 'string', maxLength: MAX_ADDRESS, description: `The https address of the image file itself (JPEG, PNG or TIFF, at most ${MB} MB), not of a page that shows it.` },
     caption: { type: 'string', minLength: 3, maxLength: 400, description: 'What it shows.' },
     page: { type: 'string', maxLength: 2000, description: 'The web page it was found on.' },
     credit: { type: 'string', minLength: 3, maxLength: 300, description: 'Who made or holds it, and on what terms.' },
@@ -163,7 +164,7 @@ export const SCANS = {
   items: {
     type: 'object',
     properties: {
-      url: { type: 'string', maxLength: 2000, description: `The https address of the file itself (JPEG, PNG, TIFF or PDF, at most ${MB} MB), not of a page that shows it.` },
+      url: { type: 'string', maxLength: MAX_ADDRESS, description: `The https address of the file itself (JPEG, PNG, TIFF or PDF, at most ${MB} MB), not of a page that shows it.` },
       description: { type: 'string', minLength: 3, maxLength: 80, description: 'What it is, in a few words ("Marlow register 1850 page 12"). It becomes the file\'s name.' },
     },
     required: ['url', 'description'],

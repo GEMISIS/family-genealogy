@@ -74,7 +74,8 @@ export interface StoryDraft {
   markdown: string;
 }
 
-const PERSON_LINK_RE = /\[\[([^\]|]+)\|([^\]]*)\]\]/g;
+/** (Neither part reaches past the next `[[`, so that a text of thousands of them is still read once.) */
+export const PERSON_LINK_RE = /\[\[([^[\]|]+)\|((?:[^[\]]|\[(?!\[))*)\]\]/g;
 
 /** `[[id|words]]` links in a piece of text, in order. */
 export function inlinePeople(text: string): string[] {
@@ -175,7 +176,7 @@ export function storyRefs(body: readonly StoryBlock[]): StoryRefs {
   };
   const scan = (text: string | undefined) => {
     if (!text) return;
-    words += text.replace(/<[^>]*>/g, ' ').replace(/\[\[[^\]|]*\|/g, ' ').split(/\s+/).filter(Boolean).length;
+    words += text.replace(/<[^>]*>/g, ' ').replace(/\[\[[^[\]|]*\|/g, ' ').split(/\s+/).filter(Boolean).length;
     for (const id of inlinePeople(text)) {
       inlineLinks++;
       person(id);

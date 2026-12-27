@@ -12,12 +12,13 @@
  * administrator, removing an account, resetting a second factor, hiding or removing content, merging people.
  */
 import type { ReviewItem, ReviewSet } from '../core/change-sets';
-import { ASSISTANT_INVITES_PER_DAY, AccessError, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, withdrawInvite } from '../core/accounts';
+import { readingOf } from '../core/change-sets';
+import { ASSISTANT_INVITES_PER_DAY, AccessError, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, unverifiedAccounts, withdrawInvite } from '../core/accounts';
 import { AdminError } from '../core/admin';
 import { INVITE_MAX_DAYS } from '../core/invites';
 import { MAX_BULK, ProfileError } from '../core/profile-changes';
 import { SuggestionError } from '../core/suggestions';
-import { PERSON_ID, ToolError, lean, object, only, profileUrl, shorten } from './shared';
+import { PERSON_ID, ToolError, lean, object, only, profileUrl, shorten, siteUrl } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 import { queueUrl } from './update';
 
@@ -151,7 +152,7 @@ const REVIEW: readonly ToolDefinition[] = [
     readOnly: true,
     adminOnly: true,
     description:
-      'For an administrator\'s assistant. One entry of list_review_queue, piece by piece in the order of the page: its `id`, what it does (`what`), the page now (`before`) and as it would be (`after`), its sources, whether it is a `removal`, its state, and who else has to agree (`waitsFor`). `onlyTheirWord` marks what rests on someone\'s word alone, and `mayAlreadyBe` lists people on record a new person may be. ' +
+      'For an administrator\'s assistant. One entry of list_review_queue, piece by piece in the order of the page: its `id`, what it does (`what`), the page now (`before`) and as it would be (`after`), its sources, whether it is a `removal`, its state, and who else has to agree (`waitsFor`). `onlyTheirWord` marks what rests on someone\'s word alone, and `mayAlreadyBe` lists people on record a new person may be. `reading` (of a set) stands for exactly these pieces: decide_review asks for it with `rest`. ' +
       `Check the sources and the person's page (get_person, get_person_records) before deciding with decide_review. Texts over ${TEXT_SHOWN} characters are shortened unless \`full\`. ${OTHERS_WORDS}`,
     inputSchema: object(
       { ref: { type: 'string', maxLength: 200, description: 'The `ref` of an entry of list_review_queue (a set\'s id, or for example "page:<person id>").' }, full: { type: 'boolean', description: 'true: nothing shortened.' } },
@@ -163,7 +164,7 @@ const REVIEW: readonly ToolDefinition[] = [
       if (!found) throw new ToolError('Nothing waits under that ref. list_review_queue gives the refs.');
       const cut = { any: false };
       const items = found.items.map((i) => itemView(i, args.full === true, cut));
-      return { ...setView(ctx, found.set), items, ...(cut.any ? { note: 'Long texts are shortened. Ask again with full: true before judging a change to one.' } : {}) };
+      return { ...setView(ctx, found.set), ...(found.set.id ? { reading: readingOf(found.items.map((i) => i.id)) } : {}), items, ...(cut.any ? { note: 'Long texts are shortened. Ask again with full: true before judging a change to one.' } : {}) };
     },
   },
   {
@@ -173,7 +174,7 @@ const REVIEW: readonly ToolDefinition[] = [
     adminOnly: true,
     destructive: true,
     description:
-      'For an administrator\'s assistant. Decide pieces of the review queue in the administrator\'s name: `decisions` by piece id, and `rest` for whatever else of a set still waits. Keeping applies the piece to the record at once; declining closes it, and the sender is told, with the `note` when there is one. ' +
+      'For an administrator\'s assistant. Decide pieces of the review queue in the administrator\'s name: `decisions` by piece id, and `rest` for whatever else still waits of a set you have read, with the `reading` get_review_set gave you. If anything was added to the set since, the whole call is refused (set_changed): read it again. Keeping the rest leaves out a reported death and a new person who may be on record already: those are decided by id. Keeping applies the piece to the record at once; declining closes it, and the sender is told, with the `note` when there is one. ' +
       'Read the pieces with get_review_set first, and decide only what the administrator has asked you to decide. A removal, a picture, a story (a new one or a new version) and anything with a file attached can be declined here but NOT kept: those come back as "needs a person", with the page where the administrator decides them. ' +
       `At most ${MAX_BULK} pieces a call; each is decided on its own and reported. ${OTHERS_WORDS}`,
     inputSchema: object({
@@ -194,9 +195,9 @@ const REVIEW: readonly ToolDefinition[] = [
       },
       rest: {
         type: 'object',
-        description: 'Everything else of one set that still waits: {"setId", "decision", "note"?}. Only for a set (a ref that begins "set-").',
-        properties: { setId: { type: 'string', maxLength: 80 }, decision: { type: 'string', enum: ['keep', 'decline'] }, note: { type: 'string', maxLength: 300 } },
-        required: ['setId', 'decision'],
+        description: 'Everything else that still waits of one set you have read: {"setId", "reading", "decision", "note"?}. Only for a set (a ref that begins "set-").',
+        properties: { setId: { type: 'string', maxLength: 80 }, reading: { type: 'string', maxLength: 80, description: 'As get_review_set gave it with the set.' }, decision: { type: 'string', enum: ['keep', 'decline'] }, note: { type: 'string', maxLength: 300 } },
+        required: ['setId', 'reading', 'decision'],
         additionalProperties: false,
       },
     }),
@@ -206,7 +207,7 @@ const REVIEW: readonly ToolDefinition[] = [
       const decisions = (args.decisions ?? []) as unknown[];
       for (const d of [...decisions, ...(args.rest ? [args.rest] : [])]) {
         if (!d || typeof d !== 'object' || Array.isArray(d)) throw new ToolError('Each decision is {"id", "decision": "keep" or "decline", "note"?}.');
-        only(d as Args, d === args.rest ? ['setId', 'decision', 'note'] : ['id', 'decision', 'note']);
+        only(d as Args, d === args.rest ? ['setId', 'reading', 'decision', 'note'] : ['id', 'decision', 'note']);
         oneOf(d as Args, 'decision', ['keep', 'decline']);
       }
       if (!decisions.length && !args.rest) throw new ToolError('Send `decisions`, `rest`, or both.');
@@ -225,7 +226,7 @@ const REVIEW: readonly ToolDefinition[] = [
         notDecided: results.length - n('applied') - n('declined'),
         results: results.map((r) => ({
           id: r.id,
-          outcome: r.outcome === 'applied' ? 'kept' : r.code === 'needs_person' ? 'needs a person' : r.outcome,
+          outcome: r.outcome === 'applied' ? 'kept' : r.code === 'needs_person' ? 'needs a person' : r.code === 'needs_own_answer' ? 'left waiting' : r.outcome,
           ...(r.code === 'needs_person' ? { why: 'It takes something out of the record, replaces a record, publishes a story, or has a picture or file: a person decides it on the site.', url: pages.get(r.id) } : lean({ code: r.code, why: r.message, now: r.now })),
         })),
         ...(set ? { set: { id: set.id, counts: set.counts } } : {}),
@@ -238,6 +239,7 @@ const REVIEW: readonly ToolDefinition[] = [
 // accounts
 // ---------------------------------------------------------------------------------------------
 
+const NOT_VERIFIED = 'Name typed by the person, not verified. They joined with a group link, or wait for an administrator to say who they are: only a person on the site (the Identity page) can do that.';
 const ACCOUNT = { type: 'string', maxLength: 40, description: 'The account\'s id, from list_accounts.' };
 
 const ACCOUNTS: readonly ToolDefinition[] = [
@@ -247,18 +249,20 @@ const ACCOUNTS: readonly ToolDefinition[] = [
     readOnly: true,
     adminOnly: true,
     description:
-      'For an administrator\'s assistant. Everyone who has an account: its id, the holder\'s name, the person in the tree it is linked to and whether an administrator has confirmed that link (`link`: confirmed, pending or none), its `status` (active, disabled, pending = the emailed code was never entered, unlinked = tied to nobody yet), whether it is an administrator\'s, and when it was last used. The email address is given only for an account with no confirmed link, where it is needed to tell whose it is. Nothing about passwords, second factors or access tokens is ever returned.',
+      'For an administrator\'s assistant. Everyone who has an account: its id, the holder\'s name, the person in the tree it is linked to and whether an administrator has confirmed that link (`link`: confirmed, pending or none), its `status` (active, disabled, pending = the emailed code was never entered, unlinked = tied to nobody yet), whether it is an administrator\'s, and when it was last used. `notVerified` marks an account whose name is only what its holder typed: nobody has checked who they are, whatever the name says, and link_account does not take it. The email address is given only for an account with no confirmed link, where it is needed to tell whose it is. Nothing about passwords, second factors or access tokens is ever returned.',
     inputSchema: object({ status: { type: 'string', enum: ['active', 'disabled', 'pending', 'unlinked'], description: 'Only accounts in this state.' }, link: { type: 'string', enum: ['confirmed', 'pending', 'none'], description: 'Only accounts whose link is in this state.' } }),
     async run(args, ctx) {
       only(args, ['status', 'link']);
       const states = ['active', 'disabled', 'pending', 'unlinked'] as const;
       const status = args.status === undefined || args.status === null ? null : oneOf(args, 'status', states);
       const link = args.link === undefined || args.link === null ? null : oneOf(args, 'link', ['confirmed', 'pending', 'none']);
-      const all = (await listAccounts(ctx.deps)).map((a) => ({
+      const [accounts, unverified] = await Promise.all([listAccounts(ctx.deps), unverifiedAccounts(ctx.deps)]);
+      const all = accounts.map((a) => ({
         account: a.sub,
         name: a.name,
         status: a.status === 'DISABLED' ? 'disabled' : a.status === 'PENDING' ? 'pending' : a.status === 'UNLINKED' ? 'unlinked' : 'active',
         link: a.linkStatus,
+        ...(unverified.has(a.sub) ? { notVerified: NOT_VERIFIED } : {}),
         ...lean({
           person: personOf(ctx, a.personId, a.personName),
           email: a.linkStatus === 'confirmed' ? undefined : a.email,
@@ -280,8 +284,8 @@ const ACCOUNTS: readonly ToolDefinition[] = [
     adminOnly: true,
     destructive: true,
     description:
-      'For an administrator\'s assistant. Who an account is in the tree. `action: "confirm"` confirms the person a member chose themselves; "link" ties the account to `personId` (someone living, not a child, without an account), and its member is asked "Is this you?" at their next visit; "unlink" takes the person away: the account then sees no family data, its research consent is off and its tokens are revoked. ' +
-      'Who somebody is opens the family\'s private record to them and their branch to research: do this only when the administrator has said who the account belongs to, never from a name that merely matches. An administrator\'s account, your own included, cannot be changed here. The change is in the audit trail.',
+      'For an administrator\'s assistant. Who an account is in the tree. `action: "confirm"` confirms the person a member chose themselves; "link" ties the account to `personId` (someone marked as living, not a child, without an account), and its member is asked "Is this you?" at their next visit; "unlink" takes the person away: the account then sees no family data, its research consent is off and its tokens are revoked. ' +
+      'Who somebody is opens the family\'s private record to them and their branch to research: do this only when the administrator has said who the account belongs to, never from a name that merely matches. An account that joined with a group link, or whose request to be recognised still waits, is refused: a person decides who they are, on the site\'s Identity page. An administrator\'s account, your own included, cannot be changed here. The change is in the audit trail.',
     inputSchema: object(
       {
         account: ACCOUNT,
@@ -339,7 +343,7 @@ const INVITES: readonly ToolDefinition[] = [
     readOnly: true,
     adminOnly: true,
     description:
-      'For an administrator\'s assistant. The invites that have been made, newest first: who each is for (or, for a group invite, its name and how many of its places are taken), its `status` (unused, used, expired, revoked; for a group open or full), when it was made and expires, and `viaAssistant` when an assistant made it. The codes are not shown: the site itself no longer has them.',
+      'For an administrator\'s assistant. The invites that have been made, newest first: who each is for (or, for a group invite, its name and how many of its places are taken), its `status` (unused, used, expired, revoked; for a group open or full), and when it was made and expires. `throughAssistant` marks one made by an assistant. The codes and links are never given to an assistant.',
     inputSchema: object({
       status: { type: 'string', enum: ['unused', 'used', 'expired', 'revoked', 'open', 'full'], description: 'Only invites in this state.' },
       limit: { type: 'integer', minimum: 1, maximum: LIST_MAX, description: `How many to return. Default ${LIST_DEFAULT}, at most ${LIST_MAX}.` },
@@ -358,7 +362,7 @@ const INVITES: readonly ToolDefinition[] = [
           id: i.id,
           kind: i.kind,
           status: i.status,
-          ...lean({ person: personOf(ctx, i.personId as string | null, i.personName as string | null), note: i.label, viaAssistant: i.viaAssistant === true ? true : undefined, places: i.maxUses, taken: i.kind === 'group' ? i.uses : undefined, created: i.created, usedAt: i.usedAt }),
+          ...lean({ person: personOf(ctx, i.personId as string | null, i.personName as string | null), note: i.label, throughAssistant: i.viaAssistant === true || undefined, places: i.maxUses, taken: i.kind === 'group' ? i.uses : undefined, created: i.created, usedAt: i.usedAt }),
           expires: new Date(Number(i.expiresAt) * 1000).toISOString(),
         })),
       };
@@ -370,7 +374,7 @@ const INVITES: readonly ToolDefinition[] = [
     readOnly: false,
     adminOnly: true,
     description:
-      `For an administrator's assistant. Makes an invite for ONE named person in the tree: someone living, not a child, who has no account. It works once and expires after \`expiresDays\` (1 to ${INVITE_MAX_DAYS}). Whoever opens the link becomes that person's account and can read the family's private record, so make one only for someone the administrator has named, and give the \`link\` to the administrator alone: it is shown this once, and it is theirs to pass on. ` +
+      `For an administrator's assistant. Makes an invite for ONE named person in the tree: someone marked as living, not a child, who has no account. It works once and expires after \`expiresDays\` (1 to ${INVITE_MAX_DAYS}). Whoever opens the link becomes that person's account and can read the family's private record, so make one only for someone the administrator has named, and say plainly whom you invited. You are NOT given the link or its code: the administrator gets it on the Invites page of the site (\`url\`), under this invite, and passes it on themselves. ` +
       `At most ${ASSISTANT_INVITES_PER_DAY} a day through assistants. Group invites are made on the site only.`,
     inputSchema: object(
       { personId: PERSON_ID('Who the invite is for.'), expiresDays: { type: 'integer', minimum: 1, maximum: INVITE_MAX_DAYS, description: 'How many days it lasts.' }, note: { type: 'string', maxLength: 80, description: 'A note for the administrators\' list.' } },
@@ -383,9 +387,9 @@ const INVITES: readonly ToolDefinition[] = [
       return {
         id: invite.id,
         person: personOf(ctx, invite.personId, v.personName as string | null),
-        link: `${ctx.deps.config.siteOrigin}/invite#${invite.code}`,
+        url: siteUrl(ctx.deps, 'admin-invites'),
         expires: new Date(invite.expiresAt * 1000).toISOString(),
-        message: 'Give the link to the administrator only. It cannot be shown again; revoke_invite withdraws it.',
+        message: 'The invite is made. Its link is not given to an assistant: tell the administrator to open the Invites page and choose "Get the link" beside this invite, and to send it to that person themselves. revoke_invite withdraws it.',
       };
     },
   },

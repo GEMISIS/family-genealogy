@@ -19,6 +19,7 @@ import type { Db } from '../db/types';
 import type { ImageProcessor, KV } from '../ports';
 import { HttpError } from '../http';
 import { writeAudit } from './audit';
+import { PERSON_LINK_RE } from './blocks';
 import { CONTROL, deriveSummary, parseInline } from './narrative';
 import { allowToday } from './rate';
 import type { Snapshot, TreeService } from './snapshot';
@@ -85,15 +86,16 @@ export interface ShareService {
 // the words
 // ---------------------------------------------------------------------------------------------
 
-const TAGS = /<\/?(?:b|i|em|strong)\b[^>]*>/gi;
+// (none of these reaches past the next opening of its own kind: a text of thousands left open is still read once)
+const TAGS = /<\/?(?:b|i|em|strong)\b[^<>]*>/gi;
 const CONTROLS = new RegExp(CONTROL.source, 'g');
 
 /** One line of plain words: no tags, no marks (emphasis, links, people, notes), no addresses of links, no control characters. */
 export function plainWords(text: string): string {
   const s = text
     .replace(TAGS, '')
-    .replace(/\[\^[^\]]*\]/g, '') // a source mark
-    .replace(/\[\[[^\]|]*\|([^\]]*)\]\]/g, '$1') // a person: [[id|name]]
+    .replace(/\[\^(?:[^[\]]|\[(?!\^))*\]/g, '') // a source mark
+    .replace(PERSON_LINK_RE, '$2') // a person: [[id|name]]
     .replace(/ \(https?:\/\/[^\s)]*\)/gi, '') // how deriveSummary spells a link: its words, then its address
     .replace(/^\s*#+\s+/, '');
   return parseInline(s).map((x) => x.c).join('').replace(/\s+/g, ' ').replace(CONTROLS, '').trim();

@@ -45,6 +45,12 @@ export function safeHref(url: string): string {
 /** White space that runs together (a no-break space is a character). */
 const isSpace = (c: string): boolean => c === ' ' || c === '\n' || c === '\t' || c === '\f' || c === '\v';
 const PUNCT = /^[!-/:-@[-`{-~]$/;
+/* the white space a text ends with */
+function endSpace(s: string): string {
+  let k = s.length;
+  while (k && isSpace(s[k - 1])) k--;
+  return s.slice(k);
+}
 interface Ch { c: string; b: boolean; i: boolean; href?: string; note?: number; key?: string; at?: number }
 
 /** What a kind of document allows in its words besides bold and italic. */
@@ -72,6 +78,9 @@ function brackets(src: string): Map<number, number> {
   return closes;
 }
 
+/* how an address a link may have begins, in its first eight characters */
+const ADDRESS_START = /^(?:https?:\/\/|person:)/i;
+
 /* "[words](http://…)" from `from`, whose "]" is at `k`; null: these are only characters */
 function linkAt(src: string, from: number, k: number | undefined, d: Dialect): { words: string; href: string; end: number } | null {
   if (k === undefined || src[k + 1] !== '(') return null;
@@ -83,6 +92,7 @@ function linkAt(src: string, from: number, k: number | undefined, d: Dialect): {
     else if (c === '(') open++;
     else if (c === ')' && open-- === 0) return d.link(href) ? { words: src.slice(from + 1, k), href, end: j + 1 } : null;
     href += c;
+    if (href.length === 8 && !ADDRESS_START.test(href)) return null;
   }
   return null;
 }
@@ -136,7 +146,7 @@ function looks(src: string, dialect: Dialect, depth = 0, base = 0): Ch[] {
     nodes.push(ch(c, k));
     k += c.length;
   }
-  const openers: number[] = [];
+  const openers: number[] = [], pairs: { from: number; to: number; s: 'b' | 'i' }[] = [];
   nodes.forEach((d, at) => {
     if (!('len' in d)) return;
     while (d.close && d.rem > 0) {
@@ -147,13 +157,19 @@ function looks(src: string, dialect: Dialect, depth = 0, base = 0): Ch[] {
       }
       if (j < 0) break;
       const o = nodes[openers[j]] as Stars, n = o.rem >= 2 && d.rem >= 2 ? 2 : 1;
-      for (let m = openers[j] + 1; m < at; m++) nodes[m][n === 2 ? 'b' : 'i'] = true;
+      pairs.push({ from: openers[j] + 1, to: at, s: n === 2 ? 'b' : 'i' });
       o.rem -= n;
       d.rem -= n;
       openers.length = j + (o.rem > 0 ? 1 : 0);
     }
     if (d.open && d.rem > 0) openers.push(at);
   });
+  /* everything between a pair has its look: set in one pass, however many pairs are inside one another */
+  for (const s of ['b', 'i'] as const) {
+    const step = new Int32Array(nodes.length + 1);
+    for (const p of pairs) if (p.s === s) { step[p.from]++; step[p.to]--; }
+    for (let k = 0, inside = 0; k < nodes.length; k++) if ((inside += step[k])) nodes[k][s] = true;
+  }
   /* stars that paired with nothing are stars */
   return nodes.flatMap((n) => ('len' in n ? Array.from({ length: n.rem }, () => ({ c: '*', b: n.b, i: n.i, at: n.at })) : [n]));
 }
@@ -292,7 +308,7 @@ function marked(runs: readonly Run[]): string {
   const closer = (m: Open): string => (m.kind === 'b' ? '**' : m.kind === 'i' ? '*' : '](' + address(m.href) + ')');
   const closeTo = (n: number): void => {
     if (stack.length <= n) return;
-    const space = /[ \t\n\f\v]*$/.exec(out)![0];
+    const space = endSpace(out);
     out = out.slice(0, out.length - space.length);
     while (stack.length > n) out += closer(stack.pop()!);
     out += space;
@@ -467,6 +483,6 @@ function oldRuns(html: string): Run[] {
 /** The narrative that says what a summary and paragraphs say, as the server composes it (md.test.ts holds the
     two together). The pages do not need it: the server serves the narrative. */
 export function compose(summary: string | null | undefined, paragraphs: readonly string[] | null | undefined): string {
-  const line = (summary || '').replace(/\s*\n\s*/g, ' ').trim();
+  const line = (summary || '').replace(/(?<!\s)\s*\n\s*/g, ' ').trim();
   return serialise([...(line ? [{ type: 'big' as const, runs: [{ text: line }] }] : []), ...(paragraphs || []).map((p) => ({ type: 'p' as const, runs: oldRuns(p) }))]);
 }

@@ -43,8 +43,8 @@
  */
 import { isId, isPlainObject } from './validate';
 import type { StoryContext, StoryDraft, StoryRefs } from './blocks';
-import { CLEARABLE, bad, convertLegacyBody, optional, plain, validateStoryBlocks } from './blocks';
-import { ATTRIBUTION_RE, CARD_RE, CONTROL, NARRATIVE_MAX, NOTE_RE, PERSON_HREF, PICTURE_RE, blocksOf, escapeInline, lines, paragraphToMarkdown, parseInline } from './narrative';
+import { CLEARABLE, PERSON_LINK_RE, bad, convertLegacyBody, optional, plain, validateStoryBlocks } from './blocks';
+import { ATTRIBUTION_RE, CARD_RE, CONTROL, NARRATIVE_MAX, NOTE_RE, PERSON_HREF, PICTURE_RE, blocksOf, escapeInline, lines, oneLine, paragraphToMarkdown, parseInline } from './narrative';
 
 export const STORY_MD_MAX = 60_000;
 const GENERAL_MAX = 200;
@@ -162,6 +162,17 @@ interface Inline {
   picture: boolean;
 }
 
+/** Whether a picture stands inside a text. (Where a `![` ends is found once for all that end there.) */
+function showsPicture(src: string): boolean {
+  let end = -1;
+  for (const m of src.matchAll(/\\.|!\[/g)) {
+    if (m[0] !== '![') continue;
+    if (end < m.index + 2) for (end = m.index + 2; end < src.length && src[end] !== ']' && src[end] !== '\n'; ) end++;
+    if (/^\]\((?:picture|upload):/.test(src.slice(end, end + 10))) return true;
+  }
+  return false;
+}
+
 /** One piece of inline markdown: its words as read, the people it links, the sources it marks. */
 function inlineOf(src: string): Inline {
   const sources: number[] = [];
@@ -179,8 +190,7 @@ function inlineOf(src: string): Inline {
   const read = parseInline(bare);
   const people: string[] = [];
   for (const x of read) if (x.href?.startsWith(PERSON_HREF) && !people.includes(x.href.slice(PERSON_HREF.length))) people.push(x.href.slice(PERSON_HREF.length));
-  const picture = [...bare.matchAll(/\\.|!\[[^\]\n]*\]\((?:picture|upload):/g)].some((m) => m[0].startsWith('!'));
-  return { words: read.map((x) => x.c).join(''), people, sources, keys, ...(wrong !== undefined ? { wrong } : {}), picture };
+  return { words: read.map((x) => x.c).join(''), people, sources, keys, ...(wrong !== undefined ? { wrong } : {}), picture: showsPicture(bare) };
 }
 
 /** Every piece of inline markdown of a block. */
@@ -266,7 +276,8 @@ export function tidyDocument(input: unknown, rule: DocumentRule): string {
   if (input.length > rule.max * 2) return bad(long);
   const text = lines(input);
   if (CONTROL.test(text)) return bad(`${rule.the} holds a control character. Type it again, or paste it as plain text.`);
-  const markdown = text.split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n').replace(/^\n+|\n+$/g, '');
+  // (a run of spaces or of empty lines is looked at from its start only, however long)
+  const markdown = text.split('\n').map((l) => l.replace(/(?<![ \t])[ \t]+$/, '')).join('\n').replace(/^\n+|(?<!\n)\n+$/g, '');
   return markdown.length > rule.max ? bad(long) : markdown;
 }
 
@@ -313,7 +324,7 @@ function inline(s: string): string {
     .replace(/[\uE000-\uE003]/g, '')
     .replace(/\\\[\^|\[\^(\d{1,9})\]/g, (_all: string, n: string | undefined) => (n === undefined ? '[^' : `\uE002${n}\uE003`))
     .replace(/<(b|strong|i|em)>((?:\s|\uE002\d+\uE003)+)<\/\1>/gi, '$2');
-  const held = marked.replace(/\[\[([^\]|]+)\|([^\]]*)\]\]/g, (_all: string, id: string, words: string) => {
+  const held = marked.replace(PERSON_LINK_RE, (_all: string, id: string, words: string) => {
     links.push(`[${paragraphToMarkdown(words) || escapeInline(id.trim())}](${PERSON_HREF}${id.trim()})`);
     return `\uE000${links.length - 1}\uE001`;
   });
@@ -328,7 +339,6 @@ function inline(s: string): string {
   );
 }
 
-const oneLine = (s: string): string => s.replace(/\s*\n\s*/g, ' ').trim();
 /** Text that may hold empty lines, as its paragraphs. */
 const paragraphs = (s: string): string[] => lines(s).split(/\n[ \t]*\n/).map(inline).filter(Boolean);
 /** The marks of a block's source numbers, for the end of its text; one the text (`said`) marks itself is not marked again. */
@@ -353,7 +363,7 @@ export function blocksToStoryMd(blocks: unknown): string {
   for (const b of body) {
     if (b.type === 'person') named.add(str(b.id));
     const texts = [str(b.text), str(b.caption), ...list(b.items).map((i) => str((i as Record<string, unknown> | null)?.text))];
-    for (const t of texts) for (const m of t.matchAll(/\[\[([^\]|]+)\|/g)) named.add((m[1] as string).trim());
+    for (const t of texts) for (const m of t.matchAll(/\[\[([^[\]|]+)\|/g)) named.add((m[1] as string).trim());
   }
   for (const b of body) {
     switch (b.type) {

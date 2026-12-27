@@ -838,6 +838,12 @@ branch's switch says; everyone else the same suggestion names still has to be in
 every kind that goes through the suggestion service (facts, journeys, stories, "Help wanted" reports
 and re-checks); picture tags are outside the scope rule altogether.
 
+**Everyone a change names is checked as its own person is**, wherever that person is: the other end of a
+family link, a co-parent, shared parents, whoever is put on a journey or whose entry on it is changed, the
+people in a new picture, and for a record whoever's service a battle is put on and whoever the record it would
+replace is about. Otherwise joining someone of a closed branch to an open page would open them. A person the
+same change adds is in no branch yet, and a traveller sent back as the journey has them is not checked.
+
 Regardless of scope: nothing joins the record until an admin approves it, and sources are required.
 (Earlier limits on what may be recorded about living people and children were lifted on 24 Dec 2026:
 see "Living people and children" at the end.)
@@ -1519,8 +1525,18 @@ then with "(name typed by the account holder)" after it (`core/author-name.ts`).
   - *Who decides.* Always a person on the site: an administrator's assistant cannot put a picture up at once,
     a record with a scan waits where one without would apply, and `decide_review` answers `needs_person` for
     both. Everyone named in `people` must be in research scope.
-  - *Log.* `web_file_fetched {type, size, scan}`, `web_file_refused {code, scan}`: never an address or a word of
-    what was sent.
+  - *How long an address may be.* 500 characters (`MAX_ADDRESS`; `400 invalid_file`): an address tells whoever runs
+    the site it names what is written in it, and may be one that a text made the assistant put together.
+  - *A record of every fetch.* Every address the server asks is in the change log before it is asked, failures included: table
+    `web-file`, action `web-file-fetched`, the member's account, `rowId` the host and never the path or query, and
+    `fetch: {outcome, via: 'assistant'}` in `GET /api/admin/changes`. `outcome` is `fetched`, or the code of the
+    fault (`fetch_status`, `fetch_timeout`, `wrong_file_type`, …), or `asked` when the server was stopped before it
+    knew. `GET /api/admin/audit` leaves them out. (A page cited as a source is fetched later, for its copy: the source
+    and its whole address are in the record, and `GET /api/admin/source-copies` says how that went.)
+  - *Log.* `web_file_fetched {type, size, scan}`, `web_file_refused {code, scan}`: never an address, a host or a word
+    of what was sent.
+  - *Hints.* Every tool that takes a web address anywhere (a source, a picture, a scan, a picture's page) is listed
+    with `openWorldHint: true`, so that a client can ask before it is called.
 - Attachments stored before this (none on the live site): `scripts/strip-attachment-metadata.ts` (`--dry-run`
   first) rewrites the pictures under `uploads/approved/`, `uploads/attached/` and `sources/scan-*` that still
   carry metadata in the same way, deletes their older versions, and leaves clean ones alone (see `docs/deploy.md`).
@@ -2020,7 +2036,12 @@ section is the detail. `docs/database.md` describes every table and query.
 ### Routes: administrators (all `adminOnly`)
 
 - Invites: `GET /api/admin/invites`; `POST /api/admin/invites` `{personId, label?, expiresDays}` (**required**,
-  1–30; `400 invalid_input`, `400 invalid_person`, `409 has_account`); `DELETE /api/admin/invites/{id}`.
+  1–30; `400 invalid_input`, `400 invalid_person`, `409 has_account`, and `409 not_marked_living` for someone the record
+  has no death for but does not mark as living, until the page has asked and sends `livingConfirmed: true`; linking an
+  account asks the same, and an assistant can do neither); `POST /api/admin/invites/{id}/link` → `{invite}` with its
+  `code`, for an invite made through an assistant (`viaAssistant` in the list; read from the audit trail), whose
+  code nobody has been told: a new code each time, and the one before stops working (`409 link_shown` for an invite
+  made on the site, `409 invite_used`; audited as `invite-link-made`); `DELETE /api/admin/invites/{id}`.
 - Accounts: `GET /api/admin/users` → one row per account: the earlier fields plus `personName`, `unlinked`,
   `lastSeenAt`, `invitedBy`, `settled` (the member has answered "Is this you?" with yes), `setup` (the step
   their first sign-in is at), `mfa` (`totp`, `email`, `totp+email` or null: as recorded when it was set up
@@ -2905,7 +2926,7 @@ longitude}` (coordinates null unless the place has them).
   must be in research scope (`403 branch_closed`), except the member's own person. Approving writes it (the administrator's edited
   `fact` when the decision carries one). With `fact.id` the proposal changes the record of that id, which has to be
   there (`404 unknown_record`) and about the same person (`400 invalid_fact`); the people of the record as it is
-  are asked about too. A battle on a service record is about the person of that record. The same goes for
+  are asked about too, and a closed branch is the answer before any of this (without saying whose the record is). A battle on a service record is about the person of that record. The same goes for
   `journey.id`: everyone on the journey now is asked about, and at least one of them stays on it. Whoever decides
   sees the one there as it is now (`replaces` in `GET /api/admin/suggestions`, `before` in a review set; kept as
   `proposed.replaced` once approved). An assistant never keeps such a proposal (`needs_person`). MCP: the
@@ -3855,8 +3876,11 @@ is true: the review queue, invites for one person, and accounts (list, link, con
 Invites and accounts go through `core/accounts.ts`, as the admin routes do; through an assistant the audit entry
 has `detail.via: 'assistant'`, at most 10 invites a day are made (each emailed to the administrator it was made for,
 marked `viaAssistant` in the list, and good until it is used, revoked or expires, also when the assistant's right is
-taken away: it is that administrator's invite), and no administrator's account is changed
-(`cannot_change_self`, `needs_person`). Not offered: group invites, the administrator role, removing accounts,
+taken away: it is that administrator's invite), an invite's code and link are not told to the
+assistant (an administrator gets the link with `POST /api/admin/invites/{id}/link`), and no administrator's account is changed
+(`cannot_change_self`, `needs_person`). Nor does an assistant link or confirm an account that joined with a group
+invite, or that has an identity request waiting (`needs_person`; `list_accounts` marks both `notVerified`: the
+name is what the person typed). Not offered: group invites, the administrator role, removing accounts,
 second factors, hiding, removing, merging.
 
 **What an assistant's change does** (`via: 'mcp'`), on every path (one's own page, someone else's, a family
@@ -3871,6 +3895,8 @@ A removal is `name-`, `life-`, `paragraph-`, `connection-`, `journey-`, `picture
 `battle-remove`, `journey-leave`, `picture-untag`, a `fields` change that empties a value (sex to `U`
 included; `living: false` is a report, not a removal), and a `journey-edit` that leaves a traveller out. With
 `asAdmin`, an edit that empties a part of an entry or grades it `rejected` waits as a removal does (`emptiesPart`).
+What an edit empties is worked out from the record as it is (`asOnRecord`), never from the `was` that came with it;
+a journey's stops and travellers are compared one by one, part by part, and a date or place written "unknown" is empty.
 A source is always needed (as for a member on someone else's page; About and the choice of portrait excepted),
 a removal always needs its reason, and a page outside research scope is refused (`403 branch_closed`, no
 exception for administrators; one's own page is one's own).
@@ -3883,7 +3909,9 @@ taken nothing is written: `400 invalid_set` with `errors: [{index, code, message
 `duplicate_in_set` for the same part of the page twice, `already_pending` for a part this account has a change
 waiting on already, and the codes of a single change). A change applied at once that no longer goes with those
 applied before it waits for an administrator instead. Rows of a set do not count against the limits of single
-changes; an account may have 10 sets with anything waiting and send 30 a day (`429 too_many_sets`). Each
+changes; an account may have 10 sets with anything waiting and send 30 a day (`429 too_many_sets`). A journey
+sent with `set_id` (`propose_journey`) joins a set of the same account that was sent within the hour and still has
+something waiting (`409 set_closed`), and counts against the 50 waiting suggestions like one sent on its own. Each
 person asked to agree gets one email for the set.
 
 `submitSet(…, {dryRun: true})` checks a set and answers what would happen (ids empty), writing nothing. Each of
@@ -3911,8 +3939,13 @@ person asked to agree gets one email for the set.
 - The sender gets one email per set and call (how many were kept and not, and whether reasons were given); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
 - Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
-  grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record, a picture, or anything with a file
+  grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
   attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
+- Through an assistant `rest` covers only what it has read: `rest.reading` is the mark `get_review_set` gave
+  (`readingOf`: a hash of the ids of the set's pieces, decided or not). Without it `400 reading_required`; when a
+  piece has been added or taken away since, `409 set_changed` and nothing is decided. Keeping the rest leaves out what
+  the site's review leaves out too, a report of a death (with whatever was sent beside it) and someone new who may be in the tree already (`refused`,
+  `needs_own_answer`). The site's page never sends `rest`: it names the pieces that were on the screen.
 
 `ProfileChangeItem` and `ChangeView` gain `setId: string | null`, `via: 'web' | 'mcp'`, `decidedVia?`, `removal:
 boolean`; a `Suggestion` gains `setId?` and `decidedVia?`. `GET /api/admin/profile-changes/pages` counts a

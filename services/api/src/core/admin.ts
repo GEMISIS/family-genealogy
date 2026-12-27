@@ -91,6 +91,8 @@ export interface ChangeView {
   undoes: string | null;
   /** Whether `POST /api/admin/changes/{id}/undo` can take it back. */
   canUndo: boolean;
+  /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, and that an assistant asked. */
+  fetch?: { outcome: string; via: string };
 }
 
 export interface AdminService {
@@ -1078,6 +1080,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
         undoneAt: iso(r.undone_at as Date | null),
         undoes: (r.undoes as string | null) ?? null,
         canUndo: r.actor !== 'import' && (UNDOABLE.has(String(r.table_name)) || (isPlainObject(r.detail) && isFactType(r.detail.type))) && r.undone_at === null && r.action !== 'merge' && r.action !== 'undo' && (r.before !== null || r.after !== null),
+        ...(r.table_name === 'web-file' && isPlainObject(r.detail) ? { fetch: { outcome: String(r.detail.outcome), via: String(r.detail.via) } } : {}),
       }));
     },
 

@@ -33,6 +33,7 @@ import { randomBytes } from 'node:crypto';
 import type { Db, Queryable, Row } from '../db/types';
 import type { BlobStore, ImageProcessor, KV, WebFetcher } from '../ports';
 import { ImageError, WebFetchError } from '../ports';
+import { noteWebFetch } from './audit';
 import { allowToday } from './rate';
 import { SuggestionError } from './suggestions';
 import type { Attachment, SessionUser } from './types';
@@ -120,7 +121,8 @@ export interface UploadService {
    * Fetches files from the open web as uploads of `user`, all of them or none: `ids` in the order asked, or what
    * is wrong with which. Each counts as one of the day's uploads, whatever comes of it. A scan has left
    * quarantine already (`claim` finds it done), so that one that cannot be read is known before anything is
-   * sent. `until` (`Date.now`): when the last of them has to be ready. Throws SuggestionError: 429
+   * sent. Every address asked is in the change log, whatever comes of it: who for, the host alone, and the outcome
+   * ('fetched', or the code of the fault). `until` (`Date.now`): when the last of them has to be ready. Throws SuggestionError: 429
    * too_many_uploads, 503 unavailable.
    */
   fetch(user: SessionUser, files: readonly WebFileAsked[], until: number): Promise<{ ids: string[] } | { faults: WebFileFault[] }>;
@@ -267,36 +269,48 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
       for (let i = 0; i < files.length; i++) await spend(user);
       const faults: WebFileFault[] = [];
       const ids: string[] = [];
+      /** Fetches one and makes it an upload. Answers with the code of its fault, if there is one. */
+      const fetchOne = async ({ url, name, scan }: WebFileAsked, index: number): Promise<string | undefined> => {
+        const fault = (code: string, message: string): string => {
+          // which rule it broke, never the address or the words
+          deps.log?.('web_file_refused', { code, scan });
+          faults.push({ index, code, message });
+          return code;
+        };
+        let bytes: Uint8Array;
+        try {
+          bytes = (await web.get(url, { maxBytes: MAX_UPLOAD_BYTES, timeoutMs: FETCH_MS, accept: scan ? 'image/jpeg, image/png, image/tiff, application/pdf' : 'image/jpeg, image/png, image/tiff' })).bytes;
+        } catch (e) {
+          if (!(e instanceof WebFetchError)) throw e;
+          return fault(`fetch_${e.code}`, fetchRefusal(e, MAX_UPLOAD_BYTES));
+        }
+        const type = fileTypeOf(bytes);
+        if (!type) return fault('wrong_file_type', notAFile(bytes, scan));
+        if (!scan && !ATTACHMENT_IMAGE_TYPES.has(type)) return fault('wrong_file_type', 'the address answered with a PDF, not a picture: give the address of the image file itself, or send the PDF as a scan with a finding (`scans`).');
+        const row = await announce(user, type, bytes.length, name);
+        ids[index] = row.id;
+        try {
+          await blobs.putBytes(row.key, bytes, type);
+          if (scan) await prepare((await read(row.id)) as UploadRow, images);
+        } catch (e) {
+          if (!(e instanceof ImageError)) {
+            deps.log?.('web_file_failed', { type, name: e instanceof Error ? e.name : 'unknown' });
+            return fault('unavailable', 'the file could not be stored just now: send the same call again in a minute.');
+          }
+          return fault(e.code, e.code === 'too_large' ? 'the picture is too large to prepare: give the address of a smaller copy.' : 'the file could not be read as a picture (it may be damaged): give the address of another copy.');
+        }
+        deps.log?.('web_file_fetched', { type, size: bytes.length, scan });
+        return undefined;
+      };
       const all = await Promise.allSettled(
-        files.map(async ({ url, name, scan }, index) => {
-          const fault = (code: string, message: string): void => {
-            // which rule it broke, never the address or the words
-            deps.log?.('web_file_refused', { code, scan });
-            faults.push({ index, code, message });
-          };
-          let bytes: Uint8Array;
+        files.map(async (file, index) => {
+          const settle = await noteWebFetch(db, now(), user, new URL(file.url).hostname);
+          let outcome = 'failed';
           try {
-            bytes = (await web.get(url, { maxBytes: MAX_UPLOAD_BYTES, timeoutMs: FETCH_MS, accept: scan ? 'image/jpeg, image/png, image/tiff, application/pdf' : 'image/jpeg, image/png, image/tiff' })).bytes;
-          } catch (e) {
-            if (!(e instanceof WebFetchError)) throw e;
-            return fault(`fetch_${e.code}`, fetchRefusal(e, MAX_UPLOAD_BYTES));
+            outcome = (await fetchOne(file, index)) ?? 'fetched';
+          } finally {
+            await settle(outcome);
           }
-          const type = fileTypeOf(bytes);
-          if (!type) return fault('wrong_file_type', notAFile(bytes, scan));
-          if (!scan && !ATTACHMENT_IMAGE_TYPES.has(type)) return fault('wrong_file_type', 'the address answered with a PDF, not a picture: give the address of the image file itself, or send the PDF as a scan with a finding (`scans`).');
-          const row = await announce(user, type, bytes.length, name);
-          ids[index] = row.id;
-          try {
-            await blobs.putBytes(row.key, bytes, type);
-            if (scan) await prepare((await read(row.id)) as UploadRow, images);
-          } catch (e) {
-            if (!(e instanceof ImageError)) {
-              deps.log?.('web_file_failed', { type, name: e instanceof Error ? e.name : 'unknown' });
-              return fault('unavailable', 'the file could not be stored just now: send the same call again in a minute.');
-            }
-            return fault(e.code, e.code === 'too_large' ? 'the picture is too large to prepare: give the address of a smaller copy.' : 'the file could not be read as a picture (it may be damaged): give the address of another copy.');
-          }
-          deps.log?.('web_file_fetched', { type, size: bytes.length, scan });
         }),
       );
       const broken = all.find((r) => r.status === 'rejected');

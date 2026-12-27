@@ -47,15 +47,46 @@ function opRemoves(op: ProfileOp, whatever: boolean): boolean {
   return false;
 }
 
-const there = (v: unknown): boolean => !empty(v) && !(Array.isArray(v) && !v.length);
+/** Whether a value says something. "unknown" and "none-recorded" are how the record says that it has nothing (a date so written is kept as none). */
+const there = (v: unknown): boolean => (Array.isArray(v) ? v.length > 0 : isPlainObject(v) ? Object.values(v).some(there) : !empty(v) && !(typeof v === 'string' && /^\s*(?:unknown|none-recorded)?\s*$/i.test(v)));
 /** Whether a value sent as null or empty takes away one the page showed (`was` without the key: it counts as there). */
 const blanks = (sent: Record<string, unknown>, was: Record<string, unknown>): boolean => Object.entries(sent).some(([k, v]) => v !== undefined && !there(v) && (!(k in was) || there(was[k])));
+
+type Entry = Record<string, unknown>;
+const entries = (v: unknown): Entry[] => (Array.isArray(v) ? v.filter(isPlainObject) : []);
+const placeOf = (stop: Entry): string => String((isPlainObject(stop.place) ? (stop.place.place ?? stop.place.name) : stop.place) ?? '').trim().toLowerCase();
+
+/**
+ * Whether a journey's stops, sent whole, lack one there was or a part of one (its date, its note). The same stop is
+ * the one at the same place, else, for a place that is corrected, the one that stands where it stood.
+ */
+function stopsLose(was: unknown, sent: unknown): boolean {
+  if (!Array.isArray(was)) return true;
+  const now = entries(sent);
+  const free = new Set(now);
+  return entries(was).some((old, i) => {
+    const same = [...free].find((s) => placeOf(s) === placeOf(old)) ?? (free.has(now[i] as Entry) ? now[i] : undefined);
+    if (!same) return true;
+    free.delete(same);
+    return Object.keys(old).some((k) => there(old[k]) && !there(same[k]));
+  });
+}
+
+/** Whether a traveller's entry is sent with a part of it empty (what an entry does not name stays; a traveller left out is a removal). */
+function travellersLose(was: unknown, sent: unknown): boolean {
+  if (!Array.isArray(was)) return true;
+  const before = new Map(entries(was).map((p) => [p.id, p]));
+  return entries(sent).some((p) => Object.keys(p).some((k) => !there(p[k]) && there(before.get(p.id)?.[k])));
+}
 
 /**
  * Whether an edit of one entry (a line of the life, a link, a journey, a picture, a service record, a battle)
  * empties a part of it, or whether a change marks someone or something as rejected: the entry stays, so it is
  * not shown as a removal (`isRemoval`), but something goes from the record all the same, and through an
  * assistant that waits for a person.
+ *
+ * It goes by `was`, which the sender may have left out or made up: where the answer decides anything, `op` is the
+ * change as the record has it (core/profile-changes.ts `asOnRecord`). An edit without `was` counts as emptying.
  */
 export function emptiesPart(op: ProfileOp): boolean {
   switch (op.op) {
@@ -63,8 +94,8 @@ export function emptiesPart(op: ProfileOp): boolean {
       return op.fields.status === 'rejected';
     case 'life-edit': {
       // a line is sent whole: what is left out is emptied, but for what an edit keeps unless it is named
-      const was = isPlainObject(op.was) ? op.was : {};
-      const { item } = op;
+      if (!isPlainObject(op.was)) return true;
+      const { was, item } = op;
       if (blanks({ ...('outcome' in item ? { outcome: item.outcome } : {}), ...('detail' in item ? { detail: item.detail } : {}), ...('sector' in item ? { sector: item.sector } : {}) }, was)) return true;
       const home = item.type === 'home';
       const years = item.fromYear !== undefined || item.toYear !== undefined;
@@ -84,7 +115,7 @@ export function emptiesPart(op: ProfileOp): boolean {
     case 'battle-edit':
       return op.battle.grade === 'rejected' || blanks(op.battle as Record<string, unknown>, op.was);
     case 'journey-edit':
-      return op.journey.grade === 'rejected' || blanks(op.journey, op.was) || (Array.isArray(op.journey.stops) && (!Array.isArray(op.was.stops) || op.journey.stops.length < op.was.stops.length));
+      return op.journey.grade === 'rejected' || blanks(op.journey, op.was) || (Array.isArray(op.journey.stops) && stopsLose(op.was.stops, op.journey.stops)) || (Array.isArray(op.journey.people) && travellersLose(op.was.people, op.journey.people));
     default:
       return false;
   }
@@ -129,6 +160,9 @@ function replaces(row: RowLike): boolean {
  * Whether only a person on the site may keep a suggestion: a removal (emptying anything counts here), a record sent
  * to replace one, a picture, or a story (a new one or a new version: what the whole family reads is published by
  * a person who has read it; an idea for a story is not a story and may be accepted).
+ *
+ * `row` is the suggestion as the record has it: core/suggestions.ts `decide` puts what an entry really holds in the
+ * place of what the sender said it held, and looks whether a record of the same key is there.
  */
 export function needsPerson(row: RowLike): boolean {
   if (row.kind === 'story') return true;
