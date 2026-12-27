@@ -159,7 +159,8 @@ async function dropSignIn(deps: AppDeps, handle: string): Promise<void> {
  */
 async function signedIn(deps: AppDeps, handle: string, tokens: AuthTokens, enrolled?: 'totp' | 'totp+email', used?: 'totp' | 'email'): Promise<HttpRes> {
   await dropSignIn(deps, handle);
-  const session = await deps.sessions.fromIdToken(tokens.idToken, { justIssued: true });
+  const session = await deps.sessions.begin(tokens);
+  tokens = session.tokens;
   if (!session.ok) {
     if (tokens.refreshToken) await deps.auth.revoke(tokens.refreshToken);
     return error(401, 'invalid_credentials', 'Email or password is incorrect.', { cookies: [clearSignInCookie(deps.config.secureCookies)] });
@@ -589,18 +590,17 @@ export const authRoutes: Route[] = [
     const refuse = () => error(401, 'unauthorized', 'Please sign in.', { cookies: clearSessionCookies(secure) });
     const refreshToken = req.cookies[REFRESH_COOKIE];
     if (!refreshToken || refreshToken.length > 8192) return refuse();
-    let tokens;
+    let session;
     try {
-      tokens = await deps.auth.refresh(refreshToken);
+      session = await deps.sessions.begin(await deps.auth.refresh(refreshToken), refreshToken);
     } catch (e) {
       if (e instanceof AuthError) return e.code === 'limit' ? tooMany() : refuse();
       throw e;
     }
-    const session = await deps.sessions.fromIdToken(tokens.idToken, { justIssued: true });
     if (!session.ok) return refuse();
     await deps.profiles.seen(session.user.sub);
     const snap = await deps.tree.get();
-    return json(200, { user: userView(session.user, snap) }, { cookies: sessionCookies(tokens, secure) });
+    return json(200, { user: userView(session.user, snap) }, { cookies: sessionCookies(session.tokens, secure) });
   }),
 
   // Deliberately callable without a valid session: it only ever ends the caller's own session,

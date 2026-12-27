@@ -1231,18 +1231,25 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
 - CSRF additionally refuses a request the browser marks `Sec-Fetch-Site: cross-site`.
 - **Signing out everywhere** (`signOutEverywhere` in `core/accounts.ts`), in this order: the identity provider's
   global sign-out (no refresh token works again; when it cannot be reached nothing has changed and it can be tried
-  again); a mark `SIGNEDOUT#<sub>`/`META` `{before}` that refuses every ID token issued before it
-  (`401 expired`), read with a consistent read on every request, so it holds on every warm function at once; and,
+  again); the mark below, which refuses the ID tokens that are out; and,
   unless the caller said otherwise, `tokens.revokeAllForUser`. In the audit trail as `signed-out-everywhere`. **A
   password reset does not do this**: sessions, assistants and tokens that are open stay open, in Cognito and in the
   in-memory provider alike, and a two-factor reset ends browser sessions but no assistant or token. The security
   notices and the reset page therefore name "Sign out everywhere" as the way to end them.
 - Every request that is not a GET reads the account row afresh, so a change an administrator has just made is not
   half a minute old there.
-- The account row (`fh.account`) also carries two session controls set by admin actions: `status = 'disabled'`
-  (every session of the account is refused at once) and `valid_after` (epoch seconds; ID tokens issued
-  earlier answer `401 expired`, so a changed admin flag reaches a signed-in user at their next refresh,
-  within about 30 s). Disabling also signs the user out of Cognito and deletes all their bearer tokens.
+- **Ending the ID tokens that are out** (`endIdTokens` in `core/session.ts`): a mark `SIGNEDOUT#<sub>`/`META`
+  `{before, mark}`. A token issued before it answers `401 expired`. It is read with a consistent read on every
+  request, so it holds on every warm function at once. "Sign out everywhere", a changed administrator role, a
+  two-factor reset, taking an account off its person, disabling and removing an account all write it. `before` is
+  3 seconds ahead of now, because `iat` counts whole seconds by Cognito's clock, which may run ahead of ours. For
+  40 seconds after a mark the account row is read again at every request, so nothing is served from the row a
+  function holds. Whoever may still sign in is not kept out by the margin: when a sign-in or a refresh brings a
+  token inside it, the server asks Cognito once more (a refresh token that was ended is refused there) and lets
+  that one token in by its hash (`SIGNEDOUT#<sub>`/`LETIN#<sha256>`, good for that mark only).
+- `status = 'disabled'` on the account row (`fh.account`) refuses every session of the account. Disabling also
+  signs the user out of Cognito and deletes all their bearer tokens. (`valid_after`, on rows from before the mark
+  was used for all of this, is still honoured and no longer written.)
   Admins cannot change their own admin flag or disable themselves (`400 cannot_change_self`).
 - Bearer tokens never carry admin rights (`isAdmin` is false for a bearer caller, whoever owns the token;
   `assistantAdmin` says that this very connection was given them, see "Change sets, and what an assistant may do"),

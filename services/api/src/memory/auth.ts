@@ -255,6 +255,7 @@ export class MemoryAuthProvider implements AuthProvider {
       JSON.stringify({
         iss: 'memory',
         token_use: 'id',
+        jti: randomUUID(), // as in Cognito, two tokens of one second are not the same token
         sub: u.sub,
         email: u.email,
         given_name: u.givenName,

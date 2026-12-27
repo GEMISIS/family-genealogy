@@ -31,7 +31,7 @@ import type { ShareService } from './core/shares';
 import { createShareService } from './core/shares';
 import type { StoryService } from './core/story';
 import { createStoryService } from './core/story';
-import { ADMINS_GROUP, createSessionService, idTokensEndedBefore } from './core/session';
+import { ADMINS_GROUP, createSessionService, endIdTokens } from './core/session';
 import type { TreeService } from './core/snapshot';
 import { createTreeService } from './core/snapshot';
 import type { SuggestionService } from './core/suggestions';
@@ -247,7 +247,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     log('account_provisioned', { sub: claims.sub, linked: personId !== null, ...(personId === null ? { reason } : { personId }) });
     return true;
   };
-  const sessions = createSessionService({ verifier: base.verifier, profiles, provision, endedBefore: (sub) => idTokensEndedBefore(kv, sub), adminRoleGone: (sub) => tokens.clearAdminRights(sub) });
+  const sessions = createSessionService({ verifier: base.verifier, profiles, provision, kv, now, renew: (token) => auth.refresh(token), adminRoleGone: (sub) => tokens.clearAdminRights(sub) });
   const research = createResearchService({ tree, profiles, now });
 
   // Accounts behind bearer tokens are re-read from the identity provider, briefly cached.
@@ -310,7 +310,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     log,
     timeoutMs: base.noticeTimeoutMs,
   });
-  const admin = createAdminService({ db, tree, auth, tokens, uploads, removeAttachment: (user, id, body) => suggestions.removeAttachment(user, id, body), blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
+  const admin = createAdminService({ db, tree, auth, tokens, endSessions: (sub) => endIdTokens(kv, sub, now()), uploads, removeAttachment: (user, id, body) => suggestions.removeAttachment(user, id, body), blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
 
   const mode = base.config.selfContributions ?? 'approve-first';
   const setup = createSetupService({ db, kv, docs, tree, profiles, admin, mode, now, log, forgetUser });

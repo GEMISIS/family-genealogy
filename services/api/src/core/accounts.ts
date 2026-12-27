@@ -345,7 +345,9 @@ export async function linkAccount(deps: AppDeps, admin: By, account: unknown, ch
       return { personId: current.personId, linkStatus: 'confirmed' };
     }
     await deps.profiles.unlink(sub, admin.sub);
-    // what the account could reach by token goes with its access to the record
+    // no function goes on serving the record from the row it holds …
+    await endIdTokens(deps.kv, sub, deps.now());
+    // … and what the account could reach by token goes with its access to the record
     await deps.tokens.revokeAllForUser(sub);
     changed();
     await audit(deps, admin, how, { action: 'link-removed', kind: 'account', target: sub, reason: '' });
