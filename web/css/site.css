@@ -2239,6 +2239,15 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .cx-conns { margin: 6px 0 0; }
 .cx-conn-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 8px 0; border-top: 1px solid var(--rule, rgba(0,0,0,.12)); overflow-wrap: anywhere; }
 .cx-conn-row:first-child { border-top: 0; }
+/* what was just done is said in a line whose place is kept: nothing below it moves */
+#cx-conn-said, #tok-said { min-height: 1.5em; }
+.cx-right { flex: 1 0 100%; }
+.acct .cx-right { font: 500 14px/1.45 var(--ui); align-items: center; }
+.cx-right:has(input:disabled) { cursor: default; color: var(--muted); }
+.acct .tok-right { display: grid; gap: 4px; }
+.acct .tok-right .hint { margin: 0; }
+.auth-card .switch + .note { display: grid; gap: 6px; margin: 0; }
+.auth-card .switch + .note p, .auth-card .switch + .note ul { margin: 0; }
 .cx-conn-act, .cx-conn-sure { display: inline-flex; flex-wrap: wrap; gap: 8px; }
 .cx-conn-sure[hidden] { display: none; }
 @media (max-width: 560px) { .cx-can { grid-template-columns: 1fr; } .cx-opt { flex: 1 1 auto; }   .cx-list > li { padding-left: 36px; } .cx-copy .copyrow input { flex-basis: 100%; font-size: 13px; padding: 10px 8px; } .cx-copy .copyrow .btn { flex: 1 1 100%; } }

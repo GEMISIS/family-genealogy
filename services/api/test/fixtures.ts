@@ -593,6 +593,19 @@ export async function claim(who: Client, personId: string): Promise<void> {
   deps.forgetUser(sub);
 }
 
+/**
+ * Lets an administrator's assistants act as an administrator: the account's switch, and then each personal
+ * token they have made so far (a token made later needs `admin: true`, or this again).
+ */
+export async function lendRights(admin: Client): Promise<void> {
+  const on = await admin.patch('/api/me', { assistantAdmin: true });
+  if (on.status !== 200) throw new Error(`the switch is not on: ${on.status}`);
+  for (const { id } of (await admin.get('/api/me/tokens')).body as { id: string }[]) {
+    const r = await admin.patch(`/api/me/tokens/${id}`, { admin: true });
+    if (r.status !== 200) throw new Error(`the token has no rights: ${r.status}`);
+  }
+}
+
 export const goodSources = [{ title: 'Parish register', url: 'https://example.org/register/12' }];
 
 /** Where a test photograph says it was taken (a made-up spot): degrees, minutes, seconds as EXIF rationals. */

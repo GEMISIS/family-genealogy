@@ -2,7 +2,8 @@
  * What an administrator's assistant may do for them: the review queue, invites for one person, and accounts.
  *
  * Listed for and answered to `user.assistantAdmin` only (mcp/index.ts): a real administrator who has switched
- * on "Let my assistants act as an administrator" on their Account page. `isAdmin` is never true here. The
+ * on "Let my assistants act as an administrator" on their Account page and has given the right to this very
+ * connection (core/tokens.ts `verifyBearer`). `isAdmin` is never true here. The
  * rules are the site's own: decisions go through `deps.review.decide(…, {via: 'mcp'})`, which never keeps a
  * removal or a picture (`needs_person`), and invites and accounts through core/accounts.ts with `via:
  * 'assistant'`, which marks the audit trail, counts invites and leaves administrators' accounts alone.
@@ -22,7 +23,7 @@ import { queueUrl } from './update';
 
 type Args = Record<string, unknown>;
 
-export const ADMIN_REFUSED = 'This tool is for an administrator who has switched on "Let my assistants act as an administrator" on their Account page of the site. This account is not one, or the switch is off. Nothing was done.';
+export const ADMIN_REFUSED = 'This tool is for an administrator who has switched on "Let my assistants act as an administrator" on their Account page of the site and has let this assistant do so, in the list of connected assistants there. This account is not one, or the switch or this assistant\'s own is off. Nothing was done.';
 
 const LIST_DEFAULT = 25;
 const LIST_MAX = 100;
@@ -338,7 +339,7 @@ const INVITES: readonly ToolDefinition[] = [
     readOnly: true,
     adminOnly: true,
     description:
-      'For an administrator\'s assistant. The invites that have been made, newest first: who each is for (or, for a group invite, its name and how many of its places are taken), its `status` (unused, used, expired, revoked; for a group open or full), and when it was made and expires. The codes are not shown: the site itself no longer has them.',
+      'For an administrator\'s assistant. The invites that have been made, newest first: who each is for (or, for a group invite, its name and how many of its places are taken), its `status` (unused, used, expired, revoked; for a group open or full), when it was made and expires, and `viaAssistant` when an assistant made it. The codes are not shown: the site itself no longer has them.',
     inputSchema: object({
       status: { type: 'string', enum: ['unused', 'used', 'expired', 'revoked', 'open', 'full'], description: 'Only invites in this state.' },
       limit: { type: 'integer', minimum: 1, maximum: LIST_MAX, description: `How many to return. Default ${LIST_DEFAULT}, at most ${LIST_MAX}.` },
@@ -357,7 +358,7 @@ const INVITES: readonly ToolDefinition[] = [
           id: i.id,
           kind: i.kind,
           status: i.status,
-          ...lean({ person: personOf(ctx, i.personId as string | null, i.personName as string | null), note: i.label, places: i.maxUses, taken: i.kind === 'group' ? i.uses : undefined, created: i.created, usedAt: i.usedAt }),
+          ...lean({ person: personOf(ctx, i.personId as string | null, i.personName as string | null), note: i.label, viaAssistant: i.viaAssistant === true ? true : undefined, places: i.maxUses, taken: i.kind === 'group' ? i.uses : undefined, created: i.created, usedAt: i.usedAt }),
           expires: new Date(Number(i.expiresAt) * 1000).toISOString(),
         })),
       };

@@ -11,6 +11,7 @@ import type { ProfilePatch } from '../core/profile';
 import { linkStatusOf, openBranchOf, setupShown } from '../core/profile';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
+import { AccessError, recordAdminRight, requireLending, setConnectionAdmin } from '../core/accounts';
 import { writeAudit } from '../core/audit';
 import { TokenLimitError } from '../core/tokens';
 import type { SessionUser } from '../core/types';
@@ -111,7 +112,7 @@ export async function saveAccount(
   return { ok: true, user: updated, snap };
 }
 
-/** The administrator's switch for their own assistants. Bearer callers see it at their next request here, elsewhere within the user cache's minute. */
+/** The administrator's master switch for their own assistants: off, none of them has the rights; on, those that were each given them (`setConnectionAdmin`). Bearer callers see it at their next request here, elsewhere within the user cache's minute. */
 async function setAssistantAdmin(deps: AppDeps, user: SessionUser, on: boolean): Promise<void> {
   const was = (await deps.profiles.get(user.sub, { fresh: true })).assistantAdmin === true;
   if (was === on) return;
@@ -120,6 +121,16 @@ async function setAssistantAdmin(deps: AppDeps, user: SessionUser, on: boolean):
   await writeAudit(deps.db, deps.now(), user, { action: 'assistant-admin-changed', target: user.sub, reason: '', detail: { on } });
   deps.log('assistant_admin', { on });
   if (on) await deps.notices.toAccount(user.sub, { kind: 'assistant-admin-on' });
+}
+
+/** Runs what core/accounts.ts does, turning its refusals into the API's error shape. */
+async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof AccessError) return error(e.status, e.code, e.message);
+    throw e;
+  }
 }
 
 export const meRoutes: Route[] = [
@@ -197,18 +208,36 @@ export const meRoutes: Route[] = [
 
   signedIn('GET', '/api/me/tokens', async ({ user, deps }) => json(200, await deps.tokens.listPersonalTokens(user.sub))),
 
-  signedIn('POST', '/api/me/tokens', async ({ req, user, deps }) => {
-    const label = asText(readJsonBody(req).label, { min: 1, max: 60, noAngles: true });
-    if (label === null) return error(400, 'invalid_input', 'Give the token a name of 1 to 60 characters.');
-    try {
-      const created = await deps.tokens.createPersonalToken(user.sub, label);
-      deps.log('token_created', { id: created.id });
-      return json(200, created);
-    } catch (e) {
-      if (e instanceof TokenLimitError) return error(409, 'token_limit', 'You have the maximum number of tokens. Delete one first.');
-      throw e;
-    }
-  }),
+  // {label, admin?: true}: `admin` gives this one token the administrator right (an administrator with the switch on)
+  signedIn('POST', '/api/me/tokens', ({ req, user, deps }) =>
+    answering(async () => {
+      const body = readJsonBody(req);
+      const label = asText(body.label, { min: 1, max: 60, noAngles: true });
+      if (label === null) return error(400, 'invalid_input', 'Give the token a name of 1 to 60 characters.');
+      if (body.admin !== undefined && typeof body.admin !== 'boolean') return error(400, 'invalid_input', 'admin must be true or false.');
+      const admin = body.admin === true;
+      if (admin) requireLending(user);
+      try {
+        const created = await deps.tokens.createPersonalToken(user.sub, label, { admin });
+        deps.log('token_created', { id: created.id });
+        // a key to the family record was made in the holder's name: they hear of it, whoever made it
+        await deps.notices.toAccount(user.sub, { kind: 'token-created' });
+        if (admin) await recordAdminRight(deps, user.sub, { token: created.id }, true);
+        return json(200, created);
+      } catch (e) {
+        if (e instanceof TokenLimitError) return error(409, 'token_limit', 'You have the maximum number of tokens. Delete one first.');
+        throw e;
+      }
+    }),
+  ),
+
+  // {admin: true | false}: whether what uses this token may act as an administrator
+  signedIn('PATCH', '/api/me/tokens/:id', ({ req, params, user, deps }) =>
+    answering(async () => {
+      await setConnectionAdmin(deps, user, { token: params.id }, readJsonBody(req).admin);
+      return json(200, { ok: true });
+    }),
+  ),
 
   signedIn('DELETE', '/api/me/tokens/:id', async ({ params, user, deps }) => {
     if (!isId(params.id)) return error(404, 'not_found');
@@ -221,8 +250,16 @@ export const meRoutes: Route[] = [
   signedIn('GET', '/api/me/connections', async ({ user, deps }) =>
     json(
       200,
-      (await listConnections(deps, user.sub)).map((c) => ({ id: c.id, name: c.name, host: c.host, connectedAt: c.connectedAt, lastUsedAt: c.lastUsedAt })),
+      (await listConnections(deps, user.sub)).map((c) => ({ id: c.id, name: c.name, host: c.host, connectedAt: c.connectedAt, lastUsedAt: c.lastUsedAt, admin: c.admin })),
     ),
+  ),
+
+  // {admin: true | false}: whether this one assistant may act as an administrator, without connecting it again
+  signedIn('PATCH', '/api/me/connections/:id', ({ req, params, user, deps }) =>
+    answering(async () => {
+      await setConnectionAdmin(deps, user, { grant: params.id }, readJsonBody(req).admin);
+      return json(200, { ok: true });
+    }),
   ),
 
   signedIn('DELETE', '/api/me/connections/:id', async ({ params, user, deps }) => {

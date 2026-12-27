@@ -37,8 +37,13 @@ export type Notice =
   | { kind: 'email-changed-new' }
   | { kind: 'admin-granted' }
   | { kind: 'admin-removed' }
-  /** The account holder let their connected assistants act with their administrator rights. */
+  /** The account holder switched on that assistants of their choosing may act with their administrator rights. */
   | { kind: 'assistant-admin-on' }
+  /** One connected assistant, or one personal token, was given those rights. */
+  | { kind: 'assistant-admin-connection' }
+  /** An assistant used them to make an invite. */
+  | { kind: 'assistant-invite' }
+  | { kind: 'token-created' }
   | { kind: 'account-disabled' }
   | { kind: 'account-enabled' }
   | { kind: 'account-removed' };
@@ -208,7 +213,13 @@ function specOf(n: Notice): Spec {
     case 'admin-removed':
       return { subject: 'Your administrator rights were removed', heading: 'Your administrator rights were removed', what: 'Administrator rights removed', lead: 'A family administrator removed the administrator rights of your account on {site}. You can still sign in as a member.', who: 'admin' };
     case 'assistant-admin-on':
-      return { subject: 'Your assistants may now act as an administrator', heading: 'Your assistants may now act as an administrator', what: 'Assistants allowed your administrator rights', lead: 'On your account page on {site}, the AI assistants you have connected were allowed to act with your administrator rights.', more: ['They can now add to and change the family record, and keep what relatives suggest. Taking something out of the record, and every picture, still waits for a person on the site. You can switch this off on your account page at any time.'], who: 'own' };
+      return { subject: 'Your assistants may now act as an administrator', heading: 'Your assistants may now act as an administrator', what: 'Assistants allowed your administrator rights', lead: 'On your account page on {site}, the AI assistants you choose were allowed to act with your administrator rights.', more: ['It holds for each assistant you give the rights to, in the list of connected assistants or when it connects, and for no other. Those can add to and change the family record, and keep what relatives suggest. Taking something out of the record, and every picture, still waits for a person on the site. You can switch this off on your account page at any time.'], who: 'own' };
+    case 'assistant-admin-connection':
+      return { subject: 'An assistant may now act as an administrator', heading: 'An assistant may now act as an administrator', what: 'One assistant given your administrator rights', lead: 'One of the AI assistants or access tokens connected to your account on {site} was given your administrator rights.', more: ['It can change the family record at once, decide what relatives have sent, see and disable accounts, and make invites. Your account page shows which assistants have these rights, and you can switch each off there at any time.'], who: 'own' };
+    case 'assistant-invite':
+      return { subject: 'An invite was made through your assistant', heading: 'An invite was made through your assistant', what: 'Invite made by an assistant', lead: 'An AI assistant that acts with your administrator rights on {site} made an invite for one relative.', more: ['Whoever opens its link joins the site as that relative. The Invites page shows who it is for and that an assistant made it, and you can revoke it there. It keeps working when you switch the assistant’s rights off.'], who: 'own' };
+    case 'token-created':
+      return { subject: 'A personal access token was made', heading: 'A personal access token was made', what: 'Personal access token made', lead: 'A personal access token was made on your account page on {site}. Whoever has it can read the family record as you, without signing in.', more: ['Your account page lists your tokens, under Advanced, and you can revoke any of them there.'], who: 'own' };
     case 'account-disabled':
       return { subject: 'Your account was disabled', heading: 'Your account was disabled', what: 'Account disabled by an administrator', lead: 'A family administrator disabled your account on {site}. You were signed out everywhere and cannot sign in until it is enabled again.', who: 'final' };
     case 'account-enabled':

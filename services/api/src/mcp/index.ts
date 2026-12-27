@@ -10,7 +10,7 @@
  *   2. Only POST (405 with `Allow: POST`; there is no GET stream and no session to DELETE).
  *   3. `Authorization: Bearer <token>` through `deps.bearerUser` (401 with the RFC 9728 challenge).
  *      The session cookie is never read here, and a bearer caller is an ordinary relative: `isAdmin` is
- *      never true. Only an administrator who lets their assistants act with their rights has
+ *      never true. Only an administrator who lets this very connection act with their rights has
  *      `assistantAdmin`, which opens the tools of mcp/admin.ts and nothing under /api.
  *   4. One JSON-RPC message per request (batches were removed from MCP in 2025-06-18).
  *   5. Protocol version: the `MCP-Protocol-Version` header and, for the modern revision, the

@@ -247,7 +247,7 @@ describe('every way a source with an address comes in', () => {
     const w = await world();
     const member = await signUpRelative(w.t, await inviteFor(w.t), 'rel@example.org');
     const tool = async (c: Client, args: Record<string, unknown>) => {
-      const token = (await c.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
+      const token = (await c.post('/api/me/tokens', { label: 'Agent', admin: (await c.get('/api/me')).body.user.assistantAdmin })).body.token as string;
       const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
       const { result } = (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: args } }, { csrf: false, origin: null, cookies: false, headers })).body;
       expect(result.isError, JSON.stringify(result).slice(0, 400)).toBeFalsy();

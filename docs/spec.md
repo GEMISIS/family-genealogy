@@ -287,8 +287,8 @@ Auth
   answered "Is this you?" with yes, and until then only `GET /api/me` and `/api/setup/*` answer)
 - `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean,assistantAdmin?:boolean}` → `{user}` (`assistantAdmin`: "Change sets, and what an assistant may do"; `researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
 - `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
-- `GET /api/me/tokens` → `[{id,label,created,lastUsed}]`; `POST /api/me/tokens` `{label}` → `{id,label,token}` (shown once); `DELETE /api/me/tokens/{id}`
-- `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt}]`: the assistants (OAuth apps) the
+- `GET /api/me/tokens` → `[{id,label,admin,created,lastUsed,expires}]`; `POST /api/me/tokens` `{label, admin?}` → `{id,label,admin,token}` (shown once; the account is told by email); `PATCH /api/me/tokens/{id}` `{admin: boolean}`; `DELETE /api/me/tokens/{id}`. `admin`: the administrator right of this one token ("Change sets, and what an assistant may do")
+- `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt, admin}]`: the assistants (OAuth apps) the
   account has connected, newest first, exactly what the server-rendered Connected apps page
   (`/oauth/connections`) lists. `id` is the authorization's id (not a secret); `name` what the app calls
   itself (unverified; `null` without one); `host` the site that identifies it (an app known by a client
@@ -305,7 +305,8 @@ Auth
   completes a new connection. One that was ever used or renewed is never removed this way. Never a token, a
   client id or a client secret. `DELETE /api/me/connections/{id}` → `{ok: true}` disconnects it as the
   page's Remove does: every token of that authorization stops working at once. An id that is not one of
-  the caller's own authorizations is `404 not_found`. The usual CSRF rule of `/api` writes applies.
+  the caller's own authorizations is `404 not_found`. `PATCH /api/me/connections/{id}` `{admin: boolean}` gives this
+  one assistant the administrator right or takes it away, without connecting it again. The usual CSRF rule of `/api` writes applies.
 
 Tree
 - `GET /api/meta` → meta
@@ -348,7 +349,7 @@ Suggestions
   — approve with a `patch` changes the rows of the record in the same transaction (and writes the change log);
   approve without one just records the decision. A chapter draft, a journey, a structured record or a picture
   tag is published by its approval as it stands (`story?`, `journey?`, `fact?` carry an edited version).
-- `(admin) GET /api/admin/invites` → `{invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
+- `(admin) GET /api/admin/invites` → `{invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, viaAssistant, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
 - `(admin) GET /api/admin/users` → `[{sub,email,name,birthSurname,status,isAdmin,created,personId,linkStatus,researchConsent,researchConsentAt}]`; `POST /api/admin/users/{sub}/admin` `{isAdmin:boolean}`; `POST /api/admin/users/{sub}/disable` `{disabled:boolean}`; the list also carries `mfa` (`"totp"|"email"|"totp+email"|null`), `mfaSetAt`, `mfaResetAt`
 - `(admin) POST /api/admin/users/{sub}/mfa-reset` → `{ok:true}`: "Reset two-factor". Removes the account's second factors, signs it out everywhere and puts it back into enrolment at the next sign-in; logged as `mfa_reset {target, by}` and stamped on the profile (`mfaResetAt`, `mfaResetBy`). Not on one's own account (`400 cannot_change_self`).
 - `(admin) POST /api/admin/users/{sub}/link` `{set:"<personId>"}` → `{ok:true, personId, linkStatus:"confirmed"}`: says who the
@@ -1041,10 +1042,16 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   within about 30 s). Disabling also signs the user out of Cognito and deletes all their bearer tokens.
   Admins cannot change their own admin flag or disable themselves (`400 cannot_change_self`).
 - Bearer tokens never carry admin rights (`isAdmin` is false for a bearer caller, whoever owns the token;
-  `assistantAdmin` says the account lets its assistants ask for them, see "Change sets, and what an assistant may do"),
+  `assistantAdmin` says that this very connection was given them, see "Change sets, and what an assistant may do"),
   and the account behind a token is re-read on use. Personal tokens: `fhp_…`, at most 10 per user, expire
   after one year; `GET /api/me/tokens` also returns `expires`. OAuth: `fha_…` (1 h) / `fhr_…` (60 d,
   rotating; replaying a used refresh token revokes the whole authorization; marker `TOKENUSED#<sha256>`/`META`).
+- *Ending a connection.* The index that lists an account's tokens lags, and an app may be renewing its access at
+  that very moment, so a revocation first writes a marker: `GRANTREVOKED#<sub>#<grantId>`/`META` for one
+  authorization (kept as long as a refresh token lasts), `TOKENSREVOKED#<sub>`/`META` with the time (`at`) for
+  everything the account has (kept as long as a personal token lasts). Every use of a token reads both with
+  consistent reads, and issuing reads them again after storing a new pair and deletes it when one is set. A token
+  the revocation did not find is therefore worth nothing, and neither is a code allowed before `at`.
 - `PATCH /api/me`: `personId` must be a person in the record who has no death recorded and is not a
   minor (`400 invalid_person`: an account holder is an adult); `null` clears it, which also switches
   research consent off. `linkStatus` cannot be set here (`400 invalid_input`): only an admin confirms a link.
@@ -3620,10 +3627,24 @@ only while the account is in the `admins` group and the switch is on; losing the
 caller's `isAdmin` stays false: the switch does nothing by itself, and code that acts as the administrator
 says so on each call (`{via: 'mcp', asAdmin: true}`).
 
+**One connection at a time.** The switch is the master: off, no assistant has the rights. On, only a connection that
+was given the right has them: a bearer caller's `assistantAdmin` is true when the account is an administrator's now,
+the switch is on, and this authorization or personal token has the right (`verifyBearer`, which then reads the
+account row afresh). It is given by an explicit choice only: a switch on the consent page that is off and is shown to
+an administrator with the master switch on; `admin: true` when a personal token is made; or `PATCH
+/api/me/connections/{id}` / `/api/me/tokens/{id}` `{admin: true}` from the account page (`403 forbidden` for a member,
+`409 assistant_admin_off` while the master switch is off; taking it away always works). A connection made before this
+existed has no right until it is given. The right is a record of its own (`TOKENADMIN#<sub>`/`grant#<grantId>` or
+`pat#<token id>`), so a renewal keeps it, revoking the connection removes it, and taking it away holds from the next
+request. Each change is in the audit trail (`assistant-admin-changed` with `detail.connection` or `detail.token`),
+and giving it is emailed to the account.
+
 **The administrator's tools** (`mcp/admin.ts`) are in `tools/list`, and answered, only while `assistantAdmin`
 is true: the review queue, invites for one person, and accounts (list, link, confirm, unlink, disable, enable).
 Invites and accounts go through `core/accounts.ts`, as the admin routes do; through an assistant the audit entry
-has `detail.via: 'assistant'`, at most 10 invites a day are made, and no administrator's account is changed
+has `detail.via: 'assistant'`, at most 10 invites a day are made (each emailed to the administrator it was made for,
+marked `viaAssistant` in the list, and good until it is used, revoked or expires, also when the assistant's right is
+taken away: it is that administrator's invite), and no administrator's account is changed
 (`cannot_change_self`, `needs_person`). Not offered: group invites, the administrator role, removing accounts,
 second factors, hiding, removing, merging.
 

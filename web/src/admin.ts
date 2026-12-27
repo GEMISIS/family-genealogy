@@ -942,7 +942,7 @@ function drawInvites(seq: number, said?: string): void {
         const live = i.status === 'unused' || i.status === 'open';
         return '<tr><td data-th="For">' + forCell + '</td>' +
           '<td data-th="Status"><div><span class="status ' + tone + '">' + esc(state) + '</span>' + (detail ? '<br><span class="note">' + detail + '</span>' : '') + '</div></td>' +
-          '<td data-th="Expires">' + esc(inviteDate(i.expiresAt)) + '</td><td data-th="Created"><div>' + esc(u.date(i.created) || '—') + (by ? '<br><span class="note">by ' + esc(by) + '</span>' : '') + '</div></td><td data-th="Note">' + esc(group ? '—' : i.label || '—') + '</td>' +
+          '<td data-th="Expires">' + esc(inviteDate(i.expiresAt)) + '</td><td data-th="Created"><div>' + esc(u.date(i.created) || '—') + (by ? '<br><span class="note">by ' + esc(by) + (i.viaAssistant ? ', through an assistant' : '') + '</span>' : i.viaAssistant ? '<br><span class="note">through an assistant</span>' : '') + '</div></td><td data-th="Note">' + esc(group ? '—' : i.label || '—') + '</td>' +
           '<td class="acts">' + (live ? '<button type="button" class="btn quiet small" data-revoke="' + esc(i.id) + '" data-name="' + esc(name) + '" data-kind="' + (group ? 'group' : 'person') + '">Revoke<span class="sr"> the invite ' + (group ? '“' + esc(name) + '”' : 'for ' + esc(name)) + '</span></button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table>' : '<p class="note">No invites yet.</p>';
     if (said) flashAt('inv-flash', said);

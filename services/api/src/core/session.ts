@@ -145,14 +145,18 @@ export function userFromClaims(claims: IdClaims, profile: Profile): SessionUser 
 }
 
 export interface SessionService {
-  /** Looks at the `fh_id` cookie only. Bearer tokens are never accepted here. */
-  fromRequest(req: HttpReq): Promise<SessionResult>;
+  /**
+   * Looks at the `fh_id` cookie only. Bearer tokens are never accepted here. `fresh`: the account row is read
+   * again instead of trusted for half a minute, so that a session ended elsewhere (a password reset, say)
+   * cannot leave anything behind, such as a new personal token.
+   */
+  fromRequest(req: HttpReq, opts?: { fresh?: boolean }): Promise<SessionResult>;
   /**
    * Verifies an ID token and builds the user. Pass `justIssued` for a token that came straight
    * from a login or refresh: it already carries the current groups, so the "refresh after a role
    * change" rule does not apply to it (a disabled account is still refused).
    */
-  fromIdToken(idToken: string, opts?: { justIssued?: boolean }): Promise<SessionResult>;
+  fromIdToken(idToken: string, opts?: { justIssued?: boolean; fresh?: boolean }): Promise<SessionResult>;
 }
 
 export interface SessionDeps {
@@ -167,14 +171,14 @@ export interface SessionDeps {
 }
 
 export function createSessionService(deps: SessionDeps): SessionService {
-  const fromIdToken = async (idToken: string, opts?: { justIssued?: boolean }): Promise<SessionResult> => {
+  const fromIdToken = async (idToken: string, opts?: { justIssued?: boolean; fresh?: boolean }): Promise<SessionResult> => {
     let claims: IdClaims;
     try {
       claims = await deps.verifier.verify(idToken);
     } catch (e) {
       return { ok: false, reason: e instanceof TokenExpiredError ? 'expired' : 'invalid' };
     }
-    let profile = await deps.profiles.get(claims.sub);
+    let profile = await deps.profiles.get(claims.sub, { fresh: opts?.fresh });
     // An identity without an account row has no access. The row is made at registration; for a user
     // made directly in the user pool it is made here, once, when a sign-in has just completed.
     // (An invited person who came in through the sign-in page with their emailed code, instead of the
@@ -191,11 +195,11 @@ export function createSessionService(deps: SessionDeps): SessionService {
   };
   return {
     fromIdToken,
-    async fromRequest(req) {
+    async fromRequest(req, opts) {
       const token = req.cookies[ID_COOKIE];
       if (!token) return { ok: false, reason: 'none' };
       if (token.length > 8192) return { ok: false, reason: 'invalid' };
-      return fromIdToken(token);
+      return fromIdToken(token, opts);
     },
   };
 }

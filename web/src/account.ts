@@ -9,7 +9,7 @@ import { nav } from './nav.ts';
 import { draw as drawQr } from './qr.ts';
 import { api, store } from './store.ts';
 import { draftOf } from './stories-api.ts'; /* a story sent for review is drawn as a story (stories.ts), not as fields */
-import { connectHtml, wireConnect } from './account-connect.ts';
+import { ACT_CAN, ACT_CANNOT, connectHtml, rightSwitch, rightsFollow, wireConnect, wireRight } from './account-connect.ts';
 import { changeCard, profileOf } from './change-card.ts';
 import './setup-api.ts'; /* what `User` says about the first-sign-in setup (settled, setup, unlinked) */
 import { factDraftHtml, isWithdrawn, journeyDraftHtml, proposeApi } from './propose.ts';
@@ -420,7 +420,7 @@ v.confirm = () => {
   u.el('conf-resend').addEventListener('click', () => {
     const ee = emailErr(); if (ee) { u.showErrors(form, [ee]); return; }
     const btn = u.el('conf-resend'); u.busy(btn, true, 'Sending…');
-    store.resend(val('conf-email')).then(() => { u.busy(btn, false); u.clearErrors(form); u.okMsg(form, 'If a registration for ' + val('conf-email') + ' is waiting, a new code is on its way. Only the newest code works.'); },
+    store.resend(val('conf-email')).then(() => { u.busy(btn, false); u.clearErrors(form); u.okMsg(form, 'If you registered ' + val('conf-email') + ' in this browser, a new code is on its way (up to five a day). Only the newest code works.'); },
       (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
   });
   u.title('Finish registering');
@@ -505,7 +505,8 @@ v.account = (n, tab) => {
       '<p>For people who set up tools by hand. Most people never need this.</p>' +
       /* the tab is its own place now, so the tokens are shown open rather than behind a disclosure */
       '<div class="ac-tokens" id="ac-tokens"><h3 class="ac-sub">Personal access tokens</h3><p>A token is a key that lets one tool reach the family record as you, without the sign-in step. It works for that alone, stops working after a year, and you can have up to ten. Give each a label so you know where it is used, and revoke any you no longer need.</p>' +
-        '<form id="f-tok" class="form inline" novalidate>' + u.formTop() + field({ id: 'tok-label', label: 'Label for the new token', hint: 'For example “Claude on my laptop”.', required: true, attrs: ' maxlength="60"' }) + '<button class="btn" type="submit" id="tok-go">Create token</button></form>' +
+        '<form id="f-tok" class="form' + (me.isAdmin ? '' : ' inline') + '" novalidate>' + u.formTop() + field({ id: 'tok-label', label: 'Label for the new token', hint: 'For example “Claude on my laptop”.', required: true, attrs: ' maxlength="60"' }) +
+        (me.isAdmin ? '<div class="tok-right">' + rightSwitch('tok-admin', 'the new token', false) + '<p class="hint" id="tok-admin-hint">Leave it off unless what uses the token is to do an administrator’s work for you. It needs “Let my assistants act as an administrator” to be on, under AI assistant.</p></div>' : '') + '<div><button class="btn" type="submit" id="tok-go">Create token</button></div></form>' +
         '<div id="tok-new" hidden></div><div id="tok-list"></div></div>') +
     '</div></div>');
   const shown = tabsWire(AC, want || tabsLast(AC) || 'you', !want);
@@ -532,9 +533,9 @@ v.account = (n, tab) => {
     e.preventDefault();
     const label = val('tok-label');
     if (u.showErrors(tf, label ? [] : [{ id: 'tok-label', msg: 'Give the token a label so you can tell it apart later.' }])) return;
-    const btn = u.el('tok-go'); u.busy(btn, true, 'Creating…');
-    store.createToken(label).then((t) => {
-      u.busy(btn, false); u.el('tok-label', HTMLInputElement).value = '';
+    const btn = u.el('tok-go'), right = u.$('tok-admin'), lend = right instanceof HTMLInputElement && right.checked && !right.disabled; u.busy(btn, true, 'Creating…');
+    store.createToken(label, lend).then((t) => {
+      u.busy(btn, false); u.el('tok-label', HTMLInputElement).value = ''; if (right instanceof HTMLInputElement) right.checked = false;
       const box = u.el('tok-new');
       box.innerHTML = '<div class="tokbox" role="status"><p><b>Your new token for “' + esc(t.label || label) + '”.</b> Copy it now: this is the only time it is shown.</p><div class="copyrow"><label class="sr" for="tok-value">New token</label><input id="tok-value" type="text" readonly value="' + esc(t.token) + '"><button type="button" class="btn" id="tok-copy">Copy the token</button></div><button type="button" class="btn quiet small" id="tok-done">I have copied it — hide the token</button></div>';
       box.hidden = false;
@@ -572,32 +573,31 @@ function drawConsent(): void {
     });
   });
 }
-/* an administrator's own choice: the assistants they connect may use their rights. Turning it on is asked twice */
-const ACT_CAN = 'With this on, an assistant connected from this account can add to pages and change them at once, read what waits for review and decide it, send invitations to named people, and link or disable accounts.';
-const ACT_CANNOT = 'Anything that takes something away, and any picture, still waits for a person on the site. An assistant can never make or remove administrators, or delete accounts.';
+/* an administrator's own choice: assistants may use their rights, those they choose one by one. Turning it on is asked twice */
+const ACT_WHICH = 'With this on, you choose which of your assistants may act as an administrator: each has its own switch in the list above, and you are asked when you connect a new one. Any other stays an ordinary relative’s assistant.';
 function drawActing(): void {
   const box = u.$('me-act-box'); if (!box) return;
   const on = !!(st.user && st.user.assistantAdmin);
   box.innerHTML = '<form id="f-act" class="form" novalidate>' + u.formTop() +
     '<label class="switch" for="me-act"><input type="checkbox" role="switch" id="me-act" aria-describedby="me-act-can me-act-state"' + (on ? ' checked' : '') + '><span>Let my assistants act as an administrator</span></label>' +
-    '<div class="ac-act-say" id="me-act-can"><p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>It is off unless you turn it on, and you can turn it off at any time.</p></div>' +
+    '<div class="ac-act-say" id="me-act-can"><p>' + ACT_WHICH + '</p><p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>It is off unless you turn it on, and you can turn it off at any time.</p></div>' +
     '<p class="note" id="me-act-state" role="status">Currently <b>' + (on ? 'on' : 'off') + '</b>.</p></form>';
   const f = u.el('f-act', HTMLFormElement), cb = u.el('me-act', HTMLInputElement);
   const save = (to: boolean): void => {
     cb.disabled = true; u.clearErrors(f);
     store.updateMe({ assistantAdmin: to }).then((user) => {
       st.user = user || (st.user && Object.assign({}, st.user, { assistantAdmin: to }));
-      drawActing();
+      drawActing(); rightsFollow();
       u.el('me-act').focus({ preventScroll: true });
       /* said in the line that is there already: nothing moves */
-      u.el('me-act-state').innerHTML = to ? 'Saved. Currently <b>on</b>: your assistants may act as an administrator.' : 'Saved. Currently <b>off</b>: your assistants cannot act as an administrator.';
+      u.el('me-act-state').innerHTML = to ? 'Saved. Currently <b>on</b>: the assistants you choose above may act as an administrator.' : 'Saved. Currently <b>off</b>: none of your assistants can act as an administrator.';
     }, (e: StoreError) => { cb.disabled = false; cb.checked = !to; u.showErrors(f, [{ id: '', msg: 'Your choice was not saved: ' + (e.message || 'try again.') }]); });
   };
   cb.addEventListener('change', () => {
     if (!cb.checked) { save(false); return; }
     /* it shows as on only once it is */
     cb.checked = false;
-    u.ask({ title: 'Let your assistants act as an administrator?', body: '<p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>You can turn it off at any time.</p>', ok: 'Turn it on', cancel: 'Leave it off' }).then((yes) => {
+    u.ask({ title: 'Let your assistants act as an administrator?', body: '<p>' + ACT_WHICH + '</p><p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>You can turn it off at any time.</p>', ok: 'Turn it on', cancel: 'Leave it off' }).then((yes) => {
       if (yes) { cb.checked = true; save(true); } else cb.focus({ preventScroll: true });
     });
   });
@@ -653,10 +653,15 @@ function drawMe(): void {
 }
 function drawTokens(): void {
   const at = u.$('tok-list'); if (!at) return;
+  const mayLend = !!(st.user && st.user.isAdmin);
   u.whileLoading(at, 'Fetching your tokens…', store.tokens(), { shape: 'rows', count: 2 }).then((list) => {
     const box = u.$('tok-list'); if (!box) return;
-    box.innerHTML = list.length ? '<table class="tbl"><caption class="sr">Your personal access tokens</caption><thead><tr><th scope="col">Label</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Expires</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' +
-      list.map((t) => { return '<tr><td data-th="Label">' + esc(t.label || '(no label)') + '</td><td data-th="Created">' + esc(u.date(t.created)) + '</td><td data-th="Last used">' + esc(t.lastUsed ? u.date(t.lastUsed) : 'Never') + '</td><td data-th="Expires">' + esc(t.expires ? u.date(t.expires) : '—') + '</td><td><button type="button" class="btn quiet small" data-revoke="' + esc(t.id) + '" data-label="' + esc(t.label || '') + '">Revoke “' + esc(t.label || 'token') + '”</button></td></tr>'; }).join('') + '</tbody></table>' : '<p class="note">You have no personal access tokens.</p>';
+    box.innerHTML = list.length ? '<table class="tbl"><caption class="sr">Your personal access tokens</caption><thead><tr><th scope="col">Label</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Expires</th>' + (mayLend ? '<th scope="col">Rights</th>' : '') + '<th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' +
+      list.map((t, i) => { return '<tr><td data-th="Label">' + esc(t.label || '(no label)') + '</td><td data-th="Created">' + esc(u.date(t.created)) + '</td><td data-th="Last used">' + esc(t.lastUsed ? u.date(t.lastUsed) : 'Never') + '</td><td data-th="Expires">' + esc(t.expires ? u.date(t.expires) : '—') + '</td>' + (mayLend ? '<td data-th="Rights">' + rightSwitch('tok-right-' + i, t.label || 'this token', t.admin === true) + '</td>' : '') + '<td><button type="button" class="btn quiet small" data-revoke="' + esc(t.id) + '" data-label="' + esc(t.label || '') + '">Revoke “' + esc(t.label || 'token') + '”</button></td></tr>'; }).join('') + '</tbody></table><p class="note" id="tok-said" role="status"></p>' : '<p class="note">You have no personal access tokens.</p>';
+    list.forEach((t, i) => {
+      const right = u.$('tok-right-' + i);
+      if (right instanceof HTMLInputElement) wireRight(right, '“' + (t.label || 'This token') + '”', (on) => store.setTokenAdmin(t.id, on), (said) => { const p = u.$('tok-said'); if (p) p.textContent = said; });
+    });
     buttons(box, '[data-revoke]').forEach((b) => {
       b.addEventListener('click', () => {
         u.ask({ title: 'Revoke this token?', body: '<p>Anything using “' + esc(b.dataset.label || 'this token') + '” will stop working straight away. This cannot be undone.</p>', ok: 'Revoke the token', cancel: 'Keep it', danger: true }).then((yes) => {

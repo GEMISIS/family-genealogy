@@ -65,6 +65,8 @@ export interface Invite {
   usedBy: string | null;
   usedAt: string | null;
   revokedAt: string | null;
+  /** Person invites: an administrator's assistant made it (the audit trail says so). */
+  viaAssistant?: boolean;
   /** Group invites: how many may join, how many have, and who. */
   maxUses?: number;
   uses?: number;
@@ -289,7 +291,10 @@ export async function listInvites(db: Queryable): Promise<Invite[]> {
       joined.set(String(u.invite_id), list);
     }
   }
-  const all = [...rows.map(toInvite), ...groups.map((g) => toGroup(g, joined.get(g.id) ?? []))];
+  // which ones an assistant made: the entry each invite has in the audit trail (core/accounts.ts)
+  const made = rows.length ? await db.query<Row>("SELECT row_id, detail FROM fh.change_log WHERE table_name = 'invite' AND action = 'invite-created' AND detail IS NOT NULL") : [];
+  const assisted = new Set(made.filter((r) => (r.detail as { via?: unknown }).via === 'assistant').map((r) => String(r.row_id)));
+  const all = [...rows.map((r) => ({ ...toInvite(r), viaAssistant: assisted.has(r.id) })), ...groups.map((g) => toGroup(g, joined.get(g.id) ?? []))];
   return all.sort((a, b) => (a.created < b.created ? 1 : a.created > b.created ? -1 : a.id < b.id ? -1 : 1));
 }
 

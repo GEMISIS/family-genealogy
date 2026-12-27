@@ -79,6 +79,10 @@ export interface CodeItem extends KVItem {
   /** What the app called itself on the consent page, and the site that identifies it: kept with the connection. */
   clientName?: string;
   clientHost?: string;
+  /** ISO time the person pressed Allow: ending everything the account allowed ends a code not yet exchanged as well. */
+  approvedAt: string;
+  /** An administrator ticked "let this app act as an administrator": for this one connection. */
+  admin?: true;
 }
 
 interface ConsentItem extends KVItem {
@@ -103,7 +107,8 @@ interface RawParams {
  * identity is not settled has no access to family data, so it cannot hand any to an app either.
  */
 async function linkedSession(req: HttpReq, deps: AppDeps): Promise<SessionResult> {
-  const session = await deps.sessions.fromRequest(req);
+  // a form that is sent is checked against the account as it is now, not as it was half a minute ago
+  const session = await deps.sessions.fromRequest(req, { fresh: req.method === 'POST' });
   return session.ok && session.user.settled === false ? { ok: false, reason: 'invalid' } : session;
 }
 
@@ -362,6 +367,8 @@ export async function authorizeGet(req: HttpReq, deps: AppDeps): Promise<HttpRes
     userName: displayName(session.user),
     fields: [...fields(p), ['csrf', token]],
     formAction: PATHS.authorize,
+    // (`assistantAdmin`: an administrator now, with the account's own switch on)
+    offerAdmin: session.user.assistantAdmin,
   });
   // the remembered place has served its purpose
   res.cookies = [clearNextCookie(deps)];
@@ -415,9 +422,12 @@ export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRe
     resource: mcpResource(deps),
     scope: SCOPE,
     sub: session.user.sub,
+    approvedAt: new Date(deps.now()).toISOString(),
     expiresAt: now + CODE_TTL,
     ttl: now + CODE_TTL,
   };
+  // only the tick gives it, and only to someone who was offered the tick
+  if (form.get('admin') === 'yes' && session.user.assistantAdmin) item.admin = true;
   if (checked.client.name) item.clientName = checked.client.name;
   if (checked.client.kind === 'metadata' && checked.client.host) item.clientHost = checked.client.host;
   await deps.kv.put(item);
@@ -443,6 +453,8 @@ export interface Connection {
   connectedAt: string;
   refreshedAt: string;
   lastUsedAt: string | null;
+  /** It was given the administrator right (which counts only while the account's own switch is on). */
+  admin: boolean;
 }
 
 /** A connection is "never used" when its first access token (an hour) ran out with no use and no renewal. */
@@ -520,7 +532,7 @@ async function describeConnections(deps: AppDeps, sub: string, opts: { fetch: bo
         name = name || client?.name || null;
         if (client && name) app = JSON.stringify([name, [...new Set(client.redirectUris)].sort()]);
       }
-      return { id: g.id, name, host, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed, app };
+      return { id: g.id, name, host, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed, admin: g.admin, app };
     }),
   );
 }
@@ -569,6 +581,7 @@ export async function connectionsGet(req: HttpReq, deps: AppDeps): Promise<HttpR
     detail: c.host ? `identified by ${c.host}` : 'registered itself with this site',
     refreshed: c.refreshedAt,
     lastUsed: c.lastUsedAt,
+    admin: c.admin && session.user.assistantAdmin,
   }));
   const csrf = await newFormToken(deps, session.user.sub, CONNECTIONS_BINDING);
   const res = connectionsPage({ userName: displayName(session.user), csrf, connections, removed: req.query.removed === '1' });

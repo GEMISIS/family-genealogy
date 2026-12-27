@@ -1131,7 +1131,7 @@ describe('connected apps', () => {
 
     const listed = await f.user.get('/api/me/connections');
     expect(listed.status).toBe(200);
-    expect(listed.body).toEqual([{ id: expect.any(String), name: 'Research Helper', host: null, connectedAt, lastUsedAt: expect.any(String) }]);
+    expect(listed.body).toEqual([{ id: expect.any(String), name: 'Research Helper', host: null, connectedAt, lastUsedAt: expect.any(String), admin: false }]);
     // nothing secret: no token, no client id or secret
     const text = JSON.stringify(listed.body);
     for (const secret of [a.access_token, a.refresh_token, refreshed.body.access_token, refreshed.body.refresh_token, f.clientId]) expect(text).not.toContain(secret);
@@ -1209,7 +1209,7 @@ describe('connections that name themselves, remember their use and tidy their le
       calls += 1;
       throw new Error('timeout');
     };
-    expect(await list(f)).toEqual([{ id: expect.any(String), name: 'Desk Assistant', host: 'desk.example.com', connectedAt: expect.any(String), lastUsedAt: null }]);
+    expect(await list(f)).toEqual([{ id: expect.any(String), name: 'Desk Assistant', host: 'desk.example.com', connectedAt: expect.any(String), lastUsedAt: null, admin: false }]);
     expect(calls).toBe(1);
     expect((await f.user.get('/oauth/connections')).body as string).toContain('<b>Desk Assistant</b>');
   });
