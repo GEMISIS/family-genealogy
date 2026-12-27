@@ -111,7 +111,7 @@ function itemView(item: ReviewItem, full: boolean, cut: { any: boolean }): Recor
       throughAssistant: item.via === 'mcp' || undefined,
       details: other ? words(other.details) : undefined,
       sources: (profile ? profile.sourceLines : other!.sources).map((s) => lean({ ...s })),
-      newPictures: profile?.lifeStory?.newPictures.map((p) => lean({ id: p.id, caption: p.caption })),
+      newPictures: profile?.lifeStory?.newPictures.map((p) => lean({ id: p.id, caption: p.caption, page: p.page, credit: p.credit })),
       waitsFor: profile && item.state === 'waiting' && profile.needs !== 'admin' ? profile.needs : undefined,
       onlyTheirWord: profile?.unverified || undefined,
       reportsADeath: profile?.deathReport || undefined,

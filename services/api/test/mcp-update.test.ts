@@ -194,7 +194,7 @@ describe('update_person', () => {
     expect(line('changes[0]')).toContain('"shoeSize" is not a field of the page');
     expect(line('changes[1]')).toBe('');
     expect(line('changes[2]')).toMatch(/nothing_changes.*Fix: Leave this change out/);
-    expect(line('changes[3]')).toContain('cannot be sent through an assistant');
+    expect(line('changes[3]')).toContain('"picture-add" has no "uploadId". It takes: url, caption, page, credit');
     expect(line('changes[4]')).toContain('narrative');
     expect(line('changes[5]')).toContain('a home has no "from"');
     expect(line('changes[6]')).toMatch(/not_found.*get_person_for_update/);

@@ -19,6 +19,9 @@
  * removed for good, they go; turned down, they stay with the draft, which its writer may change and
  * send again (`picture:<id>` of a waiting picture is accepted from the member whose draft holds it).
  *
+ * An assistant's come the same way (mcp/web-files.ts): it names each by its web address, the file is fetched
+ * into an upload of the member it works for, and `page` and `credit` say where it was found and whose it is.
+ *
  * The life story on a person's page takes new pictures in the same way (core/profile-changes.ts): they
  * wait with the change (`change.pictures`), are kept with it, and go when it is turned down.
  */
@@ -26,8 +29,8 @@ import type { Crop, BlobStore, ImageProcessor } from '../ports';
 import type { Db, Row } from '../db/types';
 import { selectIn } from '../db/sync';
 import { ProfileError } from './profile-approvals';
-import type { PictureWords } from './profile-life';
-import { discardWaitingPicture, pictureWords, storeWaitingPicture } from './profile-life';
+import type { PictureOrigin, PictureWords } from './profile-life';
+import { discardWaitingPicture, pictureOrigin, picturePeople, pictureWords, storeWaitingPicture } from './profile-life';
 import type { Snapshot } from './snapshot';
 import { MAX_STORY_PICTURES, findPictureUpload, preparePicture } from './story';
 import { storyMdRefs } from './story-md';
@@ -44,6 +47,9 @@ export interface DraftPicture {
   date?: string;
   place?: string;
   people?: string[];
+  /** Where it was found and whose it is, when it came from the web. */
+  page?: string;
+  credit?: string;
   w?: number;
   h?: number;
 }
@@ -53,6 +59,8 @@ export interface PictureDeps {
   blobs: BlobStore;
   images?: ImageProcessor;
   now: () => number;
+  /** The story is only looked at: the uploads it names are not there yet, and `store` is not called. */
+  toCome?: boolean;
 }
 
 const refuse = (status: number, code: string, message: string): never => {
@@ -122,24 +130,23 @@ export async function readStoryPictures(deps: PictureDeps, user: SessionUser, sn
     if (!Array.isArray(sent.pictures) || sent.pictures.length > 50) return refuse(400, page === undefined ? 'invalid_story' : 'invalid_change', 'pictures must be a list of {uploadId, caption?, date?, place?, people?}.');
     for (const p of sent.pictures) if (isPlainObject(p) && typeof p.uploadId === 'string') told.set(p.uploadId, p);
   }
-  const fresh: { upload: Row; words: PictureWords; people: string[] }[] = [];
+  const fresh: { upload: Row; words: PictureWords & PictureOrigin; people: string[] }[] = [];
   if (uploads.length) {
     if (!deps.images) return refuse(503, 'unavailable', 'Pictures cannot be added at the moment.');
     if (!user.isAdmin && Number((await deps.db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.media WHERE contributed_by = $1 AND origin = 'self'", [user.sub]))[0]?.n ?? 0) + uploads.length > MAX_STORY_PICTURES) return refuse(429, 'too_many', 'That is a great many pictures. Remove some first.');
   }
   for (const id of uploads) {
     const raw = told.get(id) ?? {};
-    let words: PictureWords;
+    let words: PictureWords & PictureOrigin;
+    let people: string[];
     try {
-      words = pictureWords(raw);
+      words = { ...pictureWords(raw), ...pictureOrigin(raw) };
+      people = picturePeople(raw.people ?? (page === undefined ? [] : [page]), (p) => snap.index.pos.has(p));
     } catch (e) {
       if (e instanceof ProfileError) return refuse(e.status, e.code, e.message);
       throw e;
     }
-    const people = raw.people ?? (page === undefined ? [] : [page]);
-    if (!Array.isArray(people) || people.length > 30) return refuse(400, 'invalid_input', 'people must be a list of at most 30 people from the tree.');
-    for (const p of people) if (!isId(p) || !snap.index.pos.has(p)) return refuse(400, 'invalid_person', 'Someone named in the picture is not in the tree.');
-    fresh.push({ upload: await findPictureUpload(deps, user.sub, id, refuse), words, people: [...new Set(people as string[])] });
+    fresh.push({ upload: deps.toCome ? { id } : await findPictureUpload(deps, user.sub, id, refuse), words, people });
   }
 
   const made = new Map<string, DraftPicture>();
@@ -154,11 +161,18 @@ export async function readStoryPictures(deps: PictureDeps, user: SessionUser, sn
     drop,
     async store() {
       try {
-        for (const { upload, words, people } of fresh) {
-          const picture = await preparePicture({ db: deps.db, images: deps.images as ImageProcessor }, upload, undefined as Crop | undefined, refuse);
+        // read at the same time (each is its own run of the image function), stored one after the other
+        const read = await Promise.allSettled(fresh.map(({ upload }) => preparePicture({ db: deps.db, images: deps.images as ImageProcessor }, upload, undefined as Crop | undefined, refuse)));
+        const failed = read.find((r) => r.status === 'rejected');
+        if (failed) {
+          for (const r of read) if (r.status === 'fulfilled') for (const key of [r.value.imageKey, r.value.avatarKey]) await deps.blobs.remove(key);
+          throw failed.reason;
+        }
+        for (const [i, { upload, words, people }] of fresh.entries()) {
+          const picture = (read[i] as PromiseFulfilledResult<Awaited<ReturnType<typeof preparePicture>>>).value;
           const id = await storeWaitingPicture(deps.db, people, { ...picture, uploadId: String(upload.id) }, words, { accountId: user.sub, origin: user.isAdmin ? 'admin' : 'self', nowMs: deps.now(), portrait: false });
           const place = typeof words.place === 'string' ? words.place : words.place?.name;
-          made.set(String(upload.id), { id, ...(words.caption ? { caption: words.caption } : {}), ...(words.date ? { date: words.date } : {}), ...(place ? { place } : {}), ...(people.length ? { people } : {}), w: picture.width, h: picture.height });
+          made.set(String(upload.id), { id, ...(words.caption ? { caption: words.caption } : {}), ...(words.date ? { date: words.date } : {}), ...(place ? { place } : {}), ...(people.length ? { people } : {}), ...(words.page ? { page: words.page } : {}), ...(words.credit ? { credit: words.credit } : {}), w: picture.width, h: picture.height });
         }
       } catch (e) {
         await drop();

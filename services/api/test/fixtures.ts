@@ -27,6 +27,8 @@ import { MemoryAuthProvider } from '../src/memory/auth';
 import { MemoryBlobStore } from '../src/memory/blobs';
 import { MemoryKV } from '../src/memory/kv';
 import { MemoryMailer } from '../src/memory/mail';
+import type { WebAnswer } from '../src/memory/web';
+import { MemoryWebFetcher } from '../src/memory/web';
 import type { MailMessage, Mailer } from '../src/ports';
 import type { App } from '../src/router';
 import { createApp } from '../src/router';
@@ -279,6 +281,8 @@ export interface TestApp {
   log: { event: string; fields?: Record<string, unknown> }[];
   /** Every email the API itself sent (security notices), oldest first. Empty when `makeApp` was given its own mailer. */
   outbox: MailMessage[];
+  /** The open web, for what an assistant names by its address: put an answer in `files`; `asked` is what was fetched. */
+  web: { files: Map<string, WebAnswer>; asked: string[] };
 }
 
 /**
@@ -372,6 +376,8 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
   };
   const log: TestApp['log'] = [];
   const mailer = new MemoryMailer();
+  const files = new Map<string, WebAnswer>();
+  const web = new MemoryWebFetcher(files);
   const inner = createApp({
     config: { siteOrigin: ORIGIN, extraOrigins: [], siteTitle: 'Test family', secureCookies: true, selfContributions: opts.selfContributions },
     // the real image processing (sharp), run in this process against the in-memory bucket
@@ -385,6 +391,7 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
     now,
     log: (event, fields) => log.push({ event, fields }),
     mailer: opts.mailer ?? mailer,
+    web,
     noticeTimeoutMs: opts.noticeTimeoutMs,
     // tests look at what they just wrote: no trusting a loaded tree for a while
     treeRevalidateMs: 0,
@@ -396,7 +403,7 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
       return inner.handle(req);
     },
   };
-  return { app, kv, db, auth, blobs, archive, now, advance: (ms) => (clock += ms), log, outbox: mailer.sent };
+  return { app, kv, db, auth, blobs, archive, now, advance: (ms) => (clock += ms), log, outbox: mailer.sent, web: { files, asked: web.asked } };
 }
 
 /**

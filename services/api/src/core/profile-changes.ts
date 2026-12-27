@@ -51,7 +51,7 @@ import { TagError } from '../db/tag-writer';
 import type { NewPersonProposal } from '../db/tag-writer';
 import type { ConnectionOp, ConnectionRelation } from './profile-links';
 import type { LifeOp } from './profile-life';
-import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, isLifeOp, lifeBeforeAfter, lifeFacts, lifeKeyOf, lifeNeedsAdmin, lifeNeedsSource, lifeSetsGrade, lifeSummary, lifeValueNow, planKeepPicture, planLifeRecord, prepareLifeOp, readLifeOp, sharedWith, storeWaitingPicture } from './profile-life';
+import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, isLifeOp, lifeBeforeAfter, lifeFacts, lifeKeyOf, lifeNeedsAdmin, lifeNeedsSource, lifeSetsGrade, lifeSummary, lifeValueNow, picturePeople, planKeepPicture, planLifeRecord, prepareLifeOp, readLifeOp, sharedWith, storeWaitingPicture } from './profile-life';
 import type { Duplicate } from './profile-duplicates';
 import { findDuplicates } from './profile-duplicates';
 import { MAX_STORY_PICTURES, findPictureUpload, preparePicture } from './story';
@@ -63,6 +63,7 @@ import { endedWord } from './tree';
 import { PatchError, applyOps } from './patch';
 import { iso } from './profile';
 import { allowToday } from './rate';
+import { inTime } from './web-files';
 import { emptiesPart, isPicture, isRemoval } from './removals';
 import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
@@ -1817,7 +1818,7 @@ function lifeStoryReview(snap: Snapshot, before: string, after: string, change: 
     ...documentDiff(before, after),
     refs: documentRefs(snap, [was, now]),
     newSources: kept ? [] : newSourcesOf(newRefs(change.sources)),
-    newPictures: kept ? [] : (change.pictures ?? []).map((p) => ({ ...p, url: opens && state === 'waiting' ? `/api/story/pictures/${p.id}/file` : null })),
+    newPictures: kept ? [] : (change.pictures ?? []).map(({ page, credit, ...p }) => (opens && state === 'waiting' ? { ...p, ...(page ? { page } : {}), ...(credit ? { credit } : {}), url: `/api/story/pictures/${p.id}/file` } : { ...p, url: null })),
     sources: differ(was.sources, now.sources),
     pictures: differ(was.media, now.media),
   };
@@ -2083,7 +2084,7 @@ export interface ProfileEditService {
    * pieces, so `results` may hold an `index` more than once. Other refusals: 403 branch_closed (through an
    * assistant, outside research scope), 403 link_unconfirmed, 404 unknown_person, 429 too_many_sets.
    * `dryRun`: everything is checked and the answer says what would happen, but nothing is written: its ids are
-   * empty, and the day's allowance is not touched.
+   * empty, and the day's allowance is not touched. Through an assistant the uploads it names need not be there yet.
    */
   submitSet(user: SessionUser, personId: string, body: unknown, opts: SendOptions & { via: 'web' | 'mcp'; dryRun?: boolean }): Promise<SetResult>;
   /** Starts a set for rows added with `SuggestionService.create(…, {batchId})`. A set nothing is added to is never listed. */
@@ -2123,6 +2124,8 @@ export interface ProfileEditService {
 export interface SendOptions {
   via?: 'web' | 'mcp';
   asAdmin?: boolean;
+  /** When its new pictures have to have been read (`Date.now`): one that takes longer is refused as too large. */
+  until?: number;
 }
 
 export interface Sent {
@@ -2258,10 +2261,16 @@ export function readDecisions(body: unknown): { list: DecisionEntry[]; rest: { s
   return { list: given.map((d) => (isPlainObject(d) ? { id: typeof d.id === 'string' ? d.id : '', raw: d } : { id: '', raw: {} })), rest };
 }
 
-/** How a change is being sent, settled (`acting`). `inSet`: the set's own limits, checks and answer stand in for a single change's. */
+/**
+ * How a change is being sent, settled (`acting`). `inSet`: the set's own limits, checks and answer stand in for
+ * a single change's. `toCome`: an assistant's set is only looked at, and its new pictures have not been fetched:
+ * the ids it names them by are no uploads yet. `until`: see SendOptions.
+ */
 interface Sending {
   via: 'web' | 'mcp';
   inSet: boolean;
+  toCome?: boolean;
+  until?: number;
 }
 /** What storing a prepared change is given. */
 interface Commit {
@@ -2341,6 +2350,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
   const { db, tree, now } = deps;
 
   /** Who acts: on the site the caller as they are; through an assistant a member, or with `asAdmin` the administrator they are. */
+  /** The image function, for as long as this sending may wait for it. */
+  const imagesFor = (how: Sending): ImageProcessor | undefined => (deps.images && how.until !== undefined ? inTime(deps.images, how.until) : deps.images);
   function acting(user: SessionUser, opts: SendOptions | undefined): SessionUser {
     if (opts?.asAdmin && user.assistantAdmin !== true) return refuse(403, 'forbidden', 'Only an administrator who has allowed it on their account page may act as one through an assistant.');
     const isAdmin = opts?.via === 'mcp' ? opts.asAdmin === true : user.isAdmin;
@@ -3121,11 +3132,13 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
   async function addPicture(user: SessionUser, personId: string, change: ProfileChange, snap: Snapshot, role: 'self' | 'admin' | 'other', nowMs: number, how: Sending): Promise<Prepared> {
     const op = change.op as Extract<LifeOp, { op: 'picture-add' }>;
     const mine = user.personId === personId;
-    const { images, blobs } = deps;
+    const { blobs } = deps;
+    const images = imagesFor(how);
     if (!images || !blobs) return refuse(503, 'unavailable', 'Pictures cannot be added at the moment.');
     if (op.asPortrait && !user.isAdmin && !mine) return refuse(400, 'invalid_change', 'The profile picture is chosen by the person themselves or an administrator.');
     if ((await db.query("SELECT 1 FROM fh.hidden_field WHERE person_id = $1 AND field = 'media'", [personId])).length) return refuse(400, 'invalid_change', 'Pictures are not offered on this page.');
-    const upload = await findPictureUpload({ db, blobs }, user.sub, op.uploadId, refuse);
+    const people = [...new Set([personId, ...picturePeople(op.people ?? [], (id) => snap.index.pos.has(id))])];
+    const upload = how.toCome ? null : await findPictureUpload({ db, blobs }, user.sub, op.uploadId, refuse);
     if (!user.isAdmin) {
       if (!how.inSet && !mine && Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2 AND batch_id IS NULL", [user.sub, personId]))[0]?.n ?? 0) >= WAITING_PER_PERSON) return refuse(429, 'too_many_pending', `You have ${WAITING_PER_PERSON} changes to this page waiting already. Wait for some to be decided.`);
       if (!how.inSet && !(await allowToday(deps.kv, user.sub, mine ? 'profile-own' : 'profile-others', mine ? OWN_CHANGES_PER_DAY : OTHERS_CHANGES_PER_DAY, nowMs))) return refuse(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
@@ -3134,13 +3147,20 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     // a picture sent through an assistant waits, an administrator's too: it is stored as any waiting picture is
     const applies = user.isAdmin && how.via === 'web';
     let picture: Awaited<ReturnType<typeof preparePicture>>;
+    let made = false;
     // re-encoding uses the upload up: it is done once everything that may be refused has been looked at
     return { would: [applies ? { op, outcome: 'applied' } : { op, outcome: 'waiting', needs: 'admin' }], ready: async () => {
-        picture = await preparePicture({ db, images }, upload, undefined as Crop | undefined, refuse);
+        picture = await preparePicture({ db, images }, upload ?? refuse(400, 'invalid_upload', 'That upload could not be found. Choose the picture again.'), undefined as Crop | undefined, refuse);
+        made = true;
+    }, undo: async () => {
+        // read, and not stored after all: another change of its set was refused
+        if (made) for (const key of [picture.imageKey, picture.avatarKey]) await blobs.remove(key);
     }, commit: async (c) => {
-      const { uploadId, mediaId: _sent, asPortrait, op: _op, ...words } = op;
-      const mediaId = await storeWaitingPicture(db, [personId], { ...picture, uploadId }, words, { accountId: user.sub, origin: applies ? 'admin' : 'self', nowMs, portrait: asPortrait === true });
-      const made: ProfileChange = { ...change, op: { ...op, mediaId } };
+      const { uploadId, mediaId: _sent, asPortrait, op: _op, people: _people, ...words } = op;
+      const mediaId = await storeWaitingPicture(db, people, { ...picture, uploadId }, words, { accountId: user.sub, origin: applies ? 'admin' : 'self', nowMs, portrait: asPortrait === true });
+      made = false; // its files are the stored picture's now
+      const { people: _named, ...bare } = op;
+      const sent: ProfileChange = { ...change, op: { ...bare, mediaId, ...(people.length > 1 ? { people: people.slice(1) } : {}) } };
       const authorName = authorNameOf(user, snap);
       const at = new Date(nowMs).toISOString();
       const decidedRole = mine ? ('self' as const) : ('admin' as const);
@@ -3148,18 +3168,18 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       try {
         const stored = await deps.suggestions.create(
           user,
-          { personId, kind: 'profile', summary: summaryOf(made.op), details: change.note ?? '', sources: sourceProjection(change.sources, authorName, snap) },
+          { personId, kind: 'profile', summary: summaryOf(sent.op), details: change.note ?? '', sources: sourceProjection(change.sources, authorName, snap) },
           {
             via: how.via,
             ...(c.batchId ? { batchId: c.batchId } : {}),
             profile: {
-              change: made as unknown as Record<string, unknown>,
+              change: sent as unknown as Record<string, unknown>,
               ...(applies
                 ? {
                     decidedRole,
                     apply: async (q: Queryable, suggestionId: string) => {
                       const plan = new Plan();
-                      const out = await planProfileChange(q, plan, snap, made, { personId, role: role === 'self' ? 'self' : 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: true });
+                      const out = await planProfileChange(q, plan, snap, sent, { personId, role: role === 'self' ? 'self' : 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: true });
                       await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
                       return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown };
                     },
@@ -3268,8 +3288,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       if (Array.isArray(sentPictures) && sentPictures.length) return invalid('pictures go with a change of the life story (fields.narrative) that shows them.');
       return look(user, personId, change, snap, nowMs, how, { final: (c) => c, used: () => {} });
     }
-    // an assistant sends no picture: `upload:` is refused in its text as it is in any stored one
-    let pictures: SentPictures | null = how.via === 'web' && deps.blobs ? await readStoryPictures({ db, blobs: deps.blobs, images: deps.images, now: () => nowMs }, user, snap, { markdown: text, pictures: sentPictures }, personId) : null;
+    // (an administrator's that comes through an assistant is stored as a member's is, for it waits like one)
+    let pictures: SentPictures | null = deps.blobs ? await readStoryPictures({ db, blobs: deps.blobs, images: imagesFor(how), now: () => nowMs, toCome: how.toCome }, how.via === 'mcp' ? { ...user, isAdmin: false } : user, snap, { markdown: text, pictures: sentPictures }, personId) : null;
     if (!pictures?.ids.size) pictures = null;
     const withStory = (c: ProfileChange, narrative: string, made?: DraftPicture[]): ProfileChange => (c.op.op === 'fields' && c.op.fields.narrative ? { ...c, op: { ...c.op, fields: { ...c.op.fields, narrative } }, ...(made ? { pictures: made } : {}) } : c);
     const looked = withStory(change, pictures?.markdown ?? text, pictures ? [...pictures.ids].map((id) => ({ id })) : undefined);
@@ -3296,7 +3316,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     refuseAdminOnly(change.op, user);
     if (how.via === 'mcp' && memberNeedsSource(change.op) && !change.sources.length) return refuse(400, 'source_required', SOURCE_REQUIRED);
     // an administrator's assistant asks for a removal (of an entry, or of a part of one), and an administrator on the site decides it
-    const held = how.via === 'mcp' && user.isAdmin && (isRemoval(change.op) || emptiesPart(change.op) || isPicture(change.op));
+    const held = how.via === 'mcp' && user.isAdmin && (isRemoval(change.op) || emptiesPart(change.op) || isPicture(change.op) || !!change.pictures?.length);
     if (change.op.op === 'picture-add') return addPicture(user, personId, change, snap, can.role, nowMs, how);
     // what an entry is and who else it is about, from the record (404 when it is not on this page)
     if (isLifeOp(change.op)) {
@@ -3441,7 +3461,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
 
   async function submit(given: SessionUser, personId: string, body: unknown, opts?: SendOptions, setId?: string): Promise<Sent> {
     const user = acting(given, opts);
-    const how: Sending = { via: opts?.via ?? 'web', inSet: setId !== undefined };
+    const how: Sending = { via: opts?.via ?? 'web', inSet: setId !== undefined, until: opts?.until };
     const nowMs = now();
     settled(user, personId);
     // through an assistant a removal always says why: someone on the site decides it
@@ -3524,7 +3544,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
 
   async function submitSet(given: SessionUser, personId: string, body: unknown, opts: SendOptions & { via: 'web' | 'mcp'; dryRun?: boolean }): Promise<SetResult> {
     const user = acting(given, opts);
-    const how: Sending = { via: opts.via, inSet: true };
+    const how: Sending = { via: opts.via, inSet: true, until: opts.until, toCome: opts.dryRun === true && opts.via === 'mcp' };
     const nowMs = now();
     const input = isPlainObject(body) ? body : refuse(400, 'invalid_set', 'Send {summary, changes: [{op, sources?, note?}], sources?}.', { errors: [] });
     const summary = setSummary(input.summary);
@@ -3573,15 +3593,12 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       const names = namesFor(snap, personId);
       return { set: { id: '', target, summary }, results: ready.flatMap((r) => r.prepared.would.map((w) => ({ index: r.index, outcome: w.outcome, ...(w.needs ? { needs: w.needs } : {}), id: '', summary: summaryOf(w.op, names), takesOut: takesOut(w.op) }))) };
     }
-    for (const r of ready) {
-      try {
-        await r.prepared.ready?.();
-      } catch (e) {
-        errors.push(setError(r.index, e));
-      }
-    }
-    if (errors.length) {
+    // the pictures are read at the same time: each is its own run of the image function
+    const failed = (await Promise.allSettled(ready.map((r) => r.prepared.ready?.()))).flatMap((r, i) => (r.status === 'rejected' ? [{ index: ready[i].index, reason: r.reason as unknown }] : []));
+    if (failed.length) {
       for (const r of ready) await r.prepared.undo?.();
+      // (anything but a refusal is thrown on)
+      errors.push(...failed.map((f) => setError(f.index, f.reason)));
       return refuseAll();
     }
 
