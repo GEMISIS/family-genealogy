@@ -514,7 +514,8 @@ export const treeRoutes: Route[] = [
   // each chapter comes with its cover picture's record, so that the list needs no other picture
   signedIn('GET', '/api/stories', async ({ deps }) => {
     const snap = await deps.tree.get();
-    return json(200, snap.storyList.map((s) => (s.hero && snap.mediaById.has(s.hero) ? { ...s, heroMedia: snap.mediaById.get(s.hero) } : s)));
+    // (one that is not in the record, hidden or removed, is not named either)
+    return json(200, snap.storyList.map(({ hero, ...s }) => (hero && snap.mediaById.has(hero) ? { ...s, hero, heroMedia: snap.mediaById.get(hero) } : s)));
   }),
 
   // one chapter, with `cast`: the people it lists and its text links, as `as` sees them

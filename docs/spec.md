@@ -454,7 +454,7 @@ Tree
     `places` are those whose town holds `q` (accents aside), in the country `cc` and region `rg` when given: the
     town typed first, then by town. `limit` is 20 unless said, at most 300.
 - `GET /api/stories` → list without `body`, each with `heroMedia` (the cover picture's media record, when it has
-  one); `GET /api/stories/{slug}` → full story, with `rev`, `as` and `cast: [PersonView]` (the people it lists and
+  one; without it `hero` is left out of the row too); `GET /api/stories/{slug}` → full story, with `rev`, `as` and `cast: [PersonView]` (the people it lists and
   its text links)
   (the text is one markdown document, `markdown`, with `format: 3`, `version` and `refs`; see "Chapters as one markdown document" under "The member pages")
 - `POST /api/stories`, `PUT /api/stories/{slug}` (the site's editor; same section)

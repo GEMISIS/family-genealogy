@@ -23,9 +23,9 @@ function family(later = false): RawData {
   const extra: Record<string, Partial<Person>> = {
     gus: {
       years: '1907 – 1989', rel: 'Zanrelation', side: 'zanside', group: 'zangroup',
-      born: { d: '7 Jul 1907', p: 'Zanbirth Town', cc: 'GB', rg: 'ENG' }, died: { d: '9 Nov 1989', p: 'Zandeath Town' }, buried: { p: 'Zanburial Cemetery', u: 'https://example.org/Zanmemorial' },
+      born: { d: '7 Jul 1907', p: 'Zanbirth Town, England', cc: 'GB', rg: 'ENG' }, died: { d: '9 Nov 1989', p: 'Zandeath Town' }, buried: { p: 'Zanburial Cemetery', u: 'https://example.org/Zanmemorial' },
       aka: ['Zanalias Alder'], evidence: 'Zanevidence of his birth.', summary: 'Zansummary.', bio: ['Zanbiography.'], wall: 'Zanwall.', changes: 'Zanchanges.',
-      lived: 'Zanhome (1961 census) → Zantown', timeline: [{ d: '1950', t: 'Moved to Leeds', s: [5] }, { d: '2 Feb 1971', t: 'Zanline one', s: [5] }, { d: '1972', t: 'Zanline two', s: [] }],
+      lived: 'Zanhome, England (1961 census) → Zantown', timeline: [{ d: '1950', t: 'Moved to Leeds', s: [5] }, { d: '2 Feb 1971', t: 'Zanline one', s: [5] }, { d: '1972', t: 'Zanline two', s: [] }],
       spouses: [{ id: 'ivy', m: 'Zanwedding, 1931' }], leadParents: ['nil'], adoptive: ['hal'], steps: [{ id: 'rex', via: 'ivy', kind: 'step' }], media: ['m-gus', 'm-zan'],
     },
     ivy: { spouses: [{ id: 'gus' }, { id: 'rex' }] },
@@ -33,10 +33,10 @@ function family(later = false): RawData {
     ike: { relVia: 'zed' },
     nil: { possible: 3 },
     val: { relVia: 'abe' },
-    zed: { name: 'Zandra Zanperson', evidence: 'Zanabout her.', summary: 'Zanlife of hers.', aka: ['Zanother'], timeline: [{ d: '1851', t: 'Zanevent of hers', s: [2] }], lived: 'Zanplace' },
+    zed: { name: 'Zandra Zanperson', born: { d: 'c. 1830', p: 'Zancradle, Finland', cc: 'FI' }, media: ['m-zan'], evidence: 'Zanabout her.', summary: 'Zanlife of hers.', aka: ['Zanother'], timeline: [{ d: '1851', t: 'Zanevent of hers', s: [2] }], lived: 'Zanplace' },
   };
   raw.people = fixturePeople().map((p) => ({ ...p, ...extra[p.id], ...(later ? { prefix: 'Dr' } : {}) }));
-  raw.media = [...fixtureMedia(), { id: 'm-zan', file: 'p/zan111.jpg', w: 10, h: 12, people: ['gus', 'otto'], kind: 'photo', caption: 'Zanpicture', avatarFor: 'otto', avatar: 'p/zan222.jpg' }].map((m) => (later ? { ...m, credit: 'The family' } : m));
+  raw.media = [...fixtureMedia(), { id: 'm-zan', file: 'p/zan111.jpg', w: 10, h: 12, people: ['gus', 'otto', 'zed'], kind: 'photo', caption: 'Zanpicture', avatarFor: 'otto', avatar: 'p/zan222.jpg' }].map((m) => (later ? { ...m, credit: 'The family' } : m));
   raw.sources = raw.sources.map((s) => (later ? { ...s, says: `${s.says} (read again)` } : s));
   raw.service = fixtureService();
   raw.service.entries = raw.service.entries.map((e) => (e.id === 's2' ? { ...e, unit: 'Zanunit' } : e));
@@ -44,10 +44,11 @@ function family(later = false): RawData {
   raw.visit = fixtureVisit();
   raw.visit.entries[0].media = 'm-zan';
   raw.stories[0].hero = 'm-zan';
+  raw.stories[0].people = ['gus', 'zed'];
   raw.actions = fixtureActions();
   raw.walls = fixtureWalls();
   raw.walls.walls.push({ ...raw.walls.walls[0], id: 'zed', known: 'Zanknown of her.' });
-  raw.journeys = { journeys: [{ id: 'zan-voyage', title: 'Zanvoyage', kind: 'relocation', from: 'Zanport', to: 'York, England', depart: '1935', means: 'rail', grade: later ? 'confirmed' : 'probable', summary: 'Zanjourney told.', people: [{ id: 'gus' }, { id: 'otto', note: 'Zantraveller.' }], src: [2] }] };
+  raw.journeys = { journeys: [{ id: 'zan-voyage', title: 'Zanvoyage', kind: 'relocation', from: 'Zanport, England', to: 'York, England', depart: '1935', means: 'rail', grade: later ? 'confirmed' : 'probable', summary: 'Zanjourney told.', people: [{ id: 'gus' }, { id: 'otto', note: 'Zantraveller.' }, { id: 'zed' }], src: [2] }] };
   raw.structured = {
     milestones: [{ person_id: 'gus', kind: 'office', title: 'Zanoffice', date: '1940', year: 1940, note: 'Zanoffice held twice.', grade: 'confirmed', src: [1] }, { person_id: 'zed', kind: 'office', title: 'Zanpost of hers', date: '1852', year: 1852, grade: 'confirmed', src: [] }],
     occupations: [{ person_id: 'zed', title: 'Zantrade', from: '1850', from_year: 1850, grade: 'confirmed', src: [1] }, { person_id: 'gus', title: 'Zanwork', from: '1941', from_year: 1941, grade: 'confirmed', src: [1] }],
@@ -112,12 +113,14 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
   '/api/story/pictures/:id/file': null, '/api/uploads/:id/file': null, '/api/media/file/:name': null, '/api/sources/:n/files/:fileId': null, '/api/sources/:n/copy': null,
   '/api/me/story': () => [''], '/api/me/approvals': () => [''], '/api/suggestions': () => [''], '/api/shares': () => [''], '/api/review/sets/:id': () => [],
   '/api/meta': () => [''], '/api/home': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/people': (p) => ['', ...p.map((x) => `&as=${x}`)].map((as) => `?ids=${EVERYONE}${as}`), '/api/index': () => ['', '?part=0', '?part=1'], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': () => [''], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
-  '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': () => [''], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
+  '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': (p) => ['', '?limit=50', '?q=zan', '?q=1935', ...p.flatMap((x) => [`?family=1&as=${x}`, `?family=1&leads=1&as=${x}`])], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
+  '/api/pictures': (p) => ['', '?all=1', '?q=zan', '?all=1&q=zan', '?ids=m-gus,m-zan', ...p.flatMap((x) => [`?person=${x}`, `?person=${x}&order=profile`, `?line=ancestors&leads=1&as=${x}`, `?first=${x}`])],
+  '/api/namesakes': () => ['Gus Alder', 'Zandra Zanperson', 'Ivy Alder', 'Zanalias Alder', 'Zanfile Name', 'Zansite Name'].map((n) => `?name=${encodeURIComponent(n)}`), '/api/places/known': () => ['', '?limit=300', '?q=zan&limit=300'],
   '/api/places': () => ['?scope=all'], '/api/places/births': () => [''], '/api/places/homes': () => [''], '/api/places/alive': () => [''],
   '/api/people/:id': (p) => [...p, ...p.slice(1).map((x) => `${p[0]}?as=${x}`)], '/api/people/:id/ancestors': (p) => p.flatMap((x) => [x, `${x}?leads=1&as=${p[0]}`]), '/api/people/:id/life': (p) => p, '/api/people/:id/names': (p) => p, '/api/people/:id/links': (p) => p, '/api/people/:id/profile': (p) => p, '/api/people/:id/profile/history': (p) => p, '/api/walls/:id': (p) => p,
   '/api/research/scope': (p) => p.map((x) => `?personId=${x}`), '/api/tree': (p) => p.map((x) => `?root=${x}&up=3&down=2&leads=1`), '/api/tree/relative': (p) => p.map((x) => `?from=${x}`), '/api/relationship': (p) => p.slice(1).flatMap((x) => [`?a=${p[0]}&b=${x}`, `?a=${x}&b=${p[0]}&as=${x}`]),
   '/api/search': () => ['?q=zan&limit=200', '?q=7%20Jul', '?limit=200', '?limit=200&as=kit'], '/api/sources': () => ['?limit=200'], '/api/sources/:n': () => ['1', '2', '5', '100001'], '/api/sources/:n/files': () => ['1', '2'],
-  '/api/media/:id': () => ['m-gus', 'm-zan'], '/api/stories/:slug': () => ['the-alders'], '/api/journeys/:id': () => ['zan-voyage'], '/api/actions/:id': () => ['act-order-cert'],
+  '/api/media/:id': () => ['m-gus', 'm-zan'], '/api/stories/:slug': (p) => ['the-alders', `the-alders?as=${p[0]}`], '/api/journeys/:id': () => ['zan-voyage'], '/api/actions/:id': () => ['act-order-cert'],
   '/api/conflicts/:id': () => ['civil-war', 'world-war-2'], '/api/battles/:id': () => ['civil-war:shiloh'], '/api/enslaved/:id': () => ['none'], '/api/times': () => ['?year=1945', '?year=1965', '?year=1980', '?year=1864'],
 };
 /** The same for the tools that only read. */
@@ -307,7 +310,7 @@ const FIELDS: Case[] = [
 const eventId = async (w: World, where: string) => String((await row(w, `SELECT id FROM fh.event WHERE ${where}`)).id);
 const THINGS: Case[] = [
   {
-    kind: 'person', people: ['zed', 'abe', 'sam'], secrets: ['Zandra', 'Zanperson', 'Zanabout', 'Zanlife', 'Zanother', 'Zanevent', 'Zanplace', 'Zanknown', 'Zanpost of hers', 'Zantrade', 'Zantie', 'Zanrival of hers', 'Zantitle', 'Zansaid of her'],
+    kind: 'person', people: ['zed', 'abe', 'sam'], secrets: ['Zandra', 'Zanperson', 'Zancradle', 'Zanabout', 'Zanlife', 'Zanother', 'Zanevent', 'Zanplace', 'Zanknown', 'Zanpost of hers', 'Zantrade', 'Zantie', 'Zanrival of hers', 'Zantitle', 'Zansaid of her'],
     make: async (w) => {
       await kept(w, 'zed', { op: 'life-add', item: { type: 'home', place: 'Zansaid of her' } }, register);
       ok(await w.lee.post('/api/suggestions', { kind: 'correction', personId: 'zed', summary: 'Zansaid of her', details: 'Zansaid of her', sources: goodSources }));
@@ -728,5 +731,115 @@ describe('people a few at a time', () => {
     expect((await w.lee.get('/api/people?ids=gus')).body.people[0].slug).toBe('gus-alder-1907');
     ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'gus', field: 'born', reason: 'x' }));
     expect((await w.lee.get('/api/people?ids=gus,gus-alder-1907')).body).toMatchObject({ people: [{ id: 'gus', slug: 'gus-alder' }], missing: ['gus-alder-1907'] });
+  });
+});
+
+describe('pictures, namesakes, places and journeys a page at a time', () => {
+  const get = async (w: World, path: string) => (await w.lee.get(path)).body;
+  const hide = async (w: World, target: Record<string, unknown>) => ok(await w.admin.post('/api/admin/hide', { ...target, reason: 'x' }));
+  /** An answer without what changes with every version of the record. */
+  const plain = ({ rev: _rev, ...rest }: Record<string, unknown>) => rest;
+
+  it('a hidden picture is not listed, counted, found by its words, or known by its id', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/media/m-zan/tags', { personId: 'gus', label: 'Zanlabel', region: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } }));
+    const all = await get(w, '/api/pictures');
+    expect(all.pictures.find((m: { id: string }) => m.id === 'm-zan').tags).toMatchObject([{ personId: 'gus', label: 'Zanlabel' }]);
+    expect((await get(w, '/api/pictures?q=zanpicture')).total).toBe(1);
+    expect((await get(w, '/api/stories'))[0].heroMedia.id).toBe('m-zan');
+    await hide(w, { kind: 'media', id: 'm-zan' });
+    expect(await get(w, '/api/pictures')).toMatchObject({ total: all.total - 1, inRecord: all.inRecord - 1 });
+    for (const who of ['gus', 'otto', 'zed']) expect((await get(w, `/api/pictures?person=${who}`)).pictures.map((m: { id: string }) => m.id)).toEqual(who === 'gus' ? ['m-gus'] : []);
+    // a search for what it said, or for the people in it, is a search for nonsense
+    for (const more of ['', '&all=1', '&person=otto']) for (const q of ['zanpicture', 'zanlabel', 'm-zan', 'otto', 'zandra']) expect(plain(await get(w, `/api/pictures?q=${q}${more}`)), `${q}${more}`).toEqual(plain(await get(w, `/api/pictures?q=nonsense${more}`)));
+    for (const path of ['?around=X', '?around=X&person=gus', '?around=X&all=1', '?around=X&offset=0', '?ids=X']) {
+      const [hidden, none] = [await w.lee.get(`/api/pictures${path.replace('X', 'm-zan')}`), await w.lee.get(`/api/pictures${path.replace('X', 'm-none')}`)];
+      expect([hidden.status, hidden.body], path).toEqual([none.status, none.body]);
+    }
+    // the story it headed has no cover, and does not say it had one
+    const [story] = await get(w, '/api/stories');
+    expect([story.heroMedia, story.hero]).toEqual([undefined, undefined]);
+  });
+
+  it('someone whose pictures are hidden is in none, is found in none and is nobody’s region', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/media/m-zan/tags', { personId: 'gus', label: 'Zanlabel', region: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } }));
+    await hide(w, { kind: 'field', id: 'gus', field: 'media' });
+    expect(await get(w, '/api/pictures?person=gus')).toMatchObject({ total: 0, pictures: [], cast: [] });
+    expect((await get(w, '/api/pictures?line=ancestors&as=tom')).total).toBe(0);
+    expect((await get(w, '/api/pictures?q=zanpicture%20gus')).total).toBe(0);
+    const [zan] = (await get(w, '/api/pictures?ids=m-zan')).pictures;
+    expect([zan.people, zan.tags]).toEqual([['otto', 'zed'], []]);
+    expect((await get(w, '/api/pictures?ids=m-zan')).cast.map((p: { id: string }) => p.id).sort()).toEqual(['otto', 'zed']);
+    // asking for them first says nothing of where they are
+    expect(plain(await get(w, '/api/pictures?first=gus'))).toEqual(plain(await get(w, '/api/pictures?first=nobody')));
+    const photo = await world();
+    await hide(photo, { kind: 'field', id: 'otto', field: 'photo' });
+    for (const m of (await get(photo, '/api/pictures?person=otto&order=profile')).pictures) expect([m.avatar, m.avatarFor]).toEqual([undefined, undefined]);
+  });
+
+  it('someone hidden is nobody’s namesake, traveller, or name in a search, and is asked for as nobody', async () => {
+    const w = await world();
+    const name = encodeURIComponent('Zandra Zanperson');
+    expect((await get(w, `/api/namesakes?name=${name}`)).whole).toEqual(['zed']);
+    expect((await get(w, '/api/journeys?q=zandra')).total).toBe(1);
+    expect((await get(w, '/api/stories/the-alders')).cast.map((p: { id: string }) => p.id)).toContain('zed');
+    const before = await get(w, '/api/journeys?limit=50&family=1&as=nil');
+    await hide(w, { kind: 'person', id: 'zed' });
+    expect(plain(await get(w, `/api/namesakes?name=${name}`))).toEqual(plain(await get(w, '/api/namesakes?name=Nobody%20Nonsense')));
+    for (const list of ['journeys', 'pictures']) for (const q of ['zandra', 'zanperson', 'zed']) expect(plain(await get(w, `/api/${list}?q=${q}`)), q).toEqual(plain(await get(w, `/api/${list}?q=nonsense`)));
+    expect(plain(await get(w, '/api/pictures?first=zed'))).toEqual(plain(await get(w, '/api/pictures?first=nobody')));
+    expect((await get(w, '/api/stories/the-alders')).cast.map((p: { id: string }) => p.id)).not.toContain('zed');
+    expect((await get(w, '/api/journeys?limit=50')).cast.map((p: { id: string }) => p.id).sort()).toEqual(['gus', 'otto']);
+    expect(await get(w, '/api/journeys?limit=50&family=1&as=nil')).toMatchObject({ all: before.all });
+    for (const path of ['/api/pictures?person=X', '/api/pictures?as=X', '/api/namesakes?name=Gus%20Alder&as=X', '/api/journeys?limit=5&as=X', '/api/journeys?person=X', '/api/stories/the-alders?as=X']) {
+      const [hidden, none] = [await w.lee.get(path.replace('X', 'zed')), await w.lee.get(path.replace('X', 'nobody'))];
+      expect([hidden.status, hidden.body], path).toEqual([404, none.body]);
+    }
+  });
+
+  it('a name that is hidden matches nobody, and a namesake carries nothing hidden', async () => {
+    const w = await world();
+    await hide(w, { kind: 'field', id: 'gus', field: 'aka' });
+    for (const n of ['Zanalias Alder', 'Zanfile Name']) expect((await get(w, `/api/namesakes?name=${encodeURIComponent(n)}`)).whole).toEqual([]);
+    expect((await get(w, '/api/namesakes?name=Gus%20Alder')).cast.map((p: { id: string }) => p.id).sort()).toEqual(['ada', 'ned']);
+    for (const field of ['parents', 'born', 'spouses']) await hide(w, { kind: 'field', id: 'gus', field });
+    const { people, cast } = await get(w, '/api/namesakes?name=Gus%20Alder');
+    expect(people[0]).toMatchObject({ id: 'gus', slug: 'gus-alder', parents: [], spouses: [] });
+    expect([people[0].born, cast]).toEqual([undefined, []]);
+  });
+
+  it('a place known only from something hidden is not suggested, nor its country counted', async () => {
+    const w = await world();
+    const known = async () => await get(w, '/api/places/known?q=zan&limit=300') as { countries: [string, number][]; places: { name: string }[] };
+    const names = async () => (await known()).places.map((p) => p.name);
+    const before = await known();
+    expect(before.places.map((p) => p.name).sort()).toEqual(['Zanbirth Town, England', 'Zancradle, Finland', 'Zanhome, England', 'Zanport, England']);
+    expect(before.countries.map(([cc]) => cc)).toContain('FI');
+    await hide(w, { kind: 'person', id: 'zed' });
+    expect(await names()).not.toContain('Zancradle, Finland');
+    expect((await known()).countries.map(([cc]) => cc)).not.toContain('FI');
+    await hide(w, { kind: 'field', id: 'gus', field: 'born' });
+    expect(await names()).not.toContain('Zanbirth Town, England');
+    await hide(w, { kind: 'event', id: 'gus:r0' });
+    expect(await names()).toEqual(['Zanport, England']);
+    await hide(w, { kind: 'journey', id: 'zan-voyage' });
+    expect(await names()).toEqual([]);
+    const count = (list: [string, number][], cc: string) => list.find(([x]) => x === cc)?.[1] ?? 0;
+    // gus's birth, and the name of its place
+    expect(count(before.countries, 'GB') - count((await known()).countries, 'GB')).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a hidden journey is in no list, count or decade; the family of a list follows the links that may be seen', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/admin/journeys', { journey: { title: 'Trip', kind: 'relocation', from: 'York', to: 'Leeds', depart: '1948', people: [{ id: 'ned' }] } }));
+    const of = (as: string) => get(w, `/api/journeys?family=1&as=${as}`);
+    expect(await of('gus')).toMatchObject({ total: 2, all: 2, inFamily: 2, everyone: false, decades: [[1930, 1], [1940, 1]] });
+    await hide(w, { kind: 'field', id: 'gus', field: 'parents' });
+    expect(await of('gus')).toMatchObject({ total: 1, all: 2, inFamily: 1, decades: [[1930, 1]] });
+    await hide(w, { kind: 'journey', id: 'zan-voyage' });
+    expect(await of('ned')).toMatchObject({ total: 1, all: 1, inFamily: 1, decades: [[1940, 1]] });
+    expect(await get(w, '/api/journeys?limit=5')).toMatchObject({ total: 1, all: 1, decades: [[1940, 1]] });
+    for (const q of ['zanvoyage', 'zanport', 'otto']) expect(plain(await get(w, `/api/journeys?q=${q}`)), q).toEqual(plain(await get(w, '/api/journeys?q=nonsense')));
   });
 });
