@@ -52,6 +52,8 @@ export const DOCUMENT_SPEC: TableSpec = { table: 'fh.document', key: ['kind', 'i
 export const JOURNEY_SOURCE_BASE = 100_000;
 
 export const IMPORT_ACTOR: Actor = { accountId: null, kind: 'import', label: 'import' };
+/** `fh.story.hidden_by` of a chapter the import took off the site, because the research no longer has it. */
+const RETIRED_BY = 'import';
 
 /** Reads the built data of a workspace. Throws when the five required files are not there. */
 export function readWorkspace(dir: string, dataDir?: string): RawData {
@@ -95,7 +97,8 @@ export interface ImportReport {
   people: { created: number; updated: number; unchanged: number; total: number };
   sources: { created: number; updated: number; unchanged: number; total: number };
   media: { created: number; updated: number; unchanged: number; total: number };
-  stories: { created: number; updated: number; unchanged: number; total: number };
+  /** `removed`: chapters the research no longer has, taken off the site (hidden, not deleted). */
+  stories: { created: number; updated: number; unchanged: number; total: number; removed: number };
   /** Service records and places to visit: rows of their own; `removed` are those the research no longer lists. */
   service: { created: number; updated: number; unchanged: number; total: number; removed: number };
   /** The structured file: its sections, and the battles, conflicts and sides the family's own research adds to the seed's. */
@@ -449,8 +452,10 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   }
 
   // --- chapters: the build's blocks become typed blocks; the link tables follow the blocks ---------------
-  const storyTally = tally(stories.length);
-  const haveStories = new Map((await db.query<{ slug: string; import_hash: string | null; contributed_by: string | null; site_edited_at: unknown }>('SELECT slug, import_hash, contributed_by, site_edited_at FROM fh.story')).map((r) => [r.slug, r]));
+  const storyTally = { ...tally(stories.length), removed: 0 };
+  const haveStories = new Map(
+    (await db.query<{ slug: string; import_hash: string | null; contributed_by: string | null; site_edited_at: unknown; hidden_at: unknown; hidden_by: string | null }>('SELECT slug, import_hash, contributed_by, site_edited_at, hidden_at, hidden_by FROM fh.story')).map((r) => [r.slug, r]),
+  );
   const converted = (s: Story): Story => ({ ...s, body: convertLegacyBody(s.body) });
   // the format is part of the hash, so a change to the conversion re-imports every chapter
   const storyHash = (s: Story) => hashOf({ format: 2, s });
@@ -476,6 +481,11 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   for (const s of stories) {
     const hash = storyHash(s);
     const have = haveStories.get(s.slug);
+    // a chapter the import took off the site is in the workspace again: it is shown again
+    if (have && have.hidden_at != null && have.hidden_by === RETIRED_BY) {
+      plan.statement('UPDATE fh.story SET hidden_at = NULL, hidden_by = NULL WHERE slug = $1', [s.slug], 1);
+      plan.log({ table: 'story', rowId: s.slug, action: 'unhide', before: { hidden: true }, after: { hidden: false }, reason: 'the research has this chapter again' });
+    }
     if (!have) {
       const links = linksOf(s);
       await planMapPlaces(links);
@@ -521,6 +531,23 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
       plan.diff(STORY_PLACE_SPEC, oldPlaces.filter((x) => x.story_slug === s.slug), links.places);
       plan.log({ table: 'story', rowId: s.slug, action: 'import', before: old.get(s.slug) ?? null, after: row });
       storyTally.updated++;
+    }
+  }
+
+  // A chapter the research wrote and no longer has is taken off the site: hidden, so its address and its text
+  // are kept, and it comes back when the workspace has it again. One that was changed on the site stays. A
+  // workspace without a single chapter retires nothing (a partial workspace must not empty the site).
+  if (stories.length) {
+    const listedSlugs = new Set(stories.map((s) => s.slug));
+    for (const [slug, have] of haveStories) {
+      if (listedSlugs.has(slug) || have.import_hash === null || have.hidden_at != null) continue;
+      if (have.contributed_by !== null || have.site_edited_at != null) {
+        skipped.push(`chapter ${slug}: the workspace no longer has it, but it was changed on the site, so it stays`);
+        continue;
+      }
+      plan.statement('UPDATE fh.story SET hidden_at = $2, hidden_by = $3 WHERE slug = $1', [slug, new Date(opts.nowMs).toISOString(), RETIRED_BY], 1);
+      plan.log({ table: 'story', rowId: slug, action: 'hide', before: { hidden: false }, after: { hidden: true }, reason: 'the research no longer has this chapter' });
+      storyTally.removed++;
     }
   }
 

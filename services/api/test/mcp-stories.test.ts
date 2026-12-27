@@ -485,4 +485,47 @@ describe('the import and a chapter changed on the site', () => {
     expect(report).toMatchObject({ stories: { updated: 1 }, siteKept: { chapters: 0 }, storiesFilled: 0 });
     expect((await row(w)).body_md).toBe('New from the research.');
   });
+
+  it('takes a chapter the research no longer has off the site, keeps one changed on the site, and shows a chapter again when it is back', async () => {
+    const hidden = async (w: World, slug: string) => (await w.t.db.query<{ hidden_at: unknown; hidden_by: string | null }>('SELECT hidden_at, hidden_by FROM fh.story WHERE slug = $1', [slug]))[0]!;
+    const withHive = () => {
+      const raw = fullRaw();
+      raw.stories.push({ ...raw.stories[0], slug: 'the-hive', order: 2, title: 'The Hive' });
+      return raw;
+    };
+    const onlyHive = () => {
+      const raw = withHive();
+      raw.stories.shift();
+      return raw;
+    };
+    const w = await world();
+    expect((await importWorkspace(w.t.db, withHive(), { nowMs: w.t.now() })).stories).toMatchObject({ created: 1, removed: 0 });
+
+    // the research drops the second chapter: a dry run says so and writes nothing
+    expect((await importWorkspace(w.t.db, fullRaw(), { nowMs: w.t.now(), dryRun: true })).stories.removed).toBe(1);
+    expect((await hidden(w, 'the-hive')).hidden_at).toBeNull();
+    expect((await importWorkspace(w.t.db, fullRaw(), { nowMs: w.t.now() })).stories.removed).toBe(1);
+    expect(await hidden(w, 'the-hive')).toMatchObject({ hidden_by: 'import' });
+    expect((await hidden(w, 'the-hive')).hidden_at).not.toBeNull();
+    expect((await tool(w, 'get_story', { slug: 'the-hive' })).isError).toBe(true);
+    expect((await importWorkspace(w.t.db, fullRaw(), { nowMs: w.t.now() })).stories.removed).toBe(0);
+
+    // a workspace with no chapter at all retires nothing
+    expect((await importWorkspace(w.t.db, { ...fullRaw(), stories: [] }, { nowMs: w.t.now() })).stories.removed).toBe(0);
+    expect((await hidden(w, 'the-alders')).hidden_at).toBeNull();
+
+    // the chapter is in the workspace again: it is shown again
+    await importWorkspace(w.t.db, withHive(), { nowMs: w.t.now() });
+    expect(await hidden(w, 'the-hive')).toEqual({ hidden_at: null, hidden_by: null });
+    expect(await read(w, 'the-hive')).toMatchObject({ title: 'The Hive' });
+
+    // one that was changed on the site stays when the research drops it
+    const { version } = await read(w, 'the-alders');
+    const made = await ok(w, 'update_story', { slug: 'the-alders', version, summary: 'A better opening', markdown: 'The bees came first.', sources: goodSources });
+    expect((await decide(w, made.id)).status).toBe(200);
+    const report = await importWorkspace(w.t.db, onlyHive(), { nowMs: w.t.now() });
+    expect(report.stories.removed).toBe(0);
+    expect(report.skipped.some((x) => x.includes('the-alders') && x.includes('changed on the site'))).toBe(true);
+    expect((await hidden(w, 'the-alders')).hidden_at).toBeNull();
+  });
 });

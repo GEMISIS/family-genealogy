@@ -2051,6 +2051,11 @@ an idea, no source. Stored as `proposed.pitch`; approving it only marks it wante
 **The import** never writes over a chapter whose text was changed on the site: the research's new text
 waits in `fh.story.body_md_research`, and the report counts it (`siteKept.chapters`).
 
+A chapter the research wrote and the workspace no longer has is taken off the site: the import hides it
+(`hidden_at`, `hidden_by = 'import'`; the row, its address and its text are kept) and counts it
+(`stories.removed`). It is shown again when the workspace has it again. A chapter that was changed on the
+site stays and is reported instead, and a workspace with no chapter at all retires nothing.
+
 `GET /api/people/{id}` gains `stories: [{slug, title, kicker}]`: the chapters the person is listed in,
 shown on a card in, or named in the text of.
 
