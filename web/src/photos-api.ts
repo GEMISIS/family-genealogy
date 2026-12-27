@@ -30,7 +30,7 @@
      (`GET /api/suggestions`), everyone's for an administrator from the review queue.
    - The static build has no routes: a picture's tags come with it in `data/media.json`
      (`tags: [{person: "<person id>", region: {x, y, w, h} | null, label?, order?}]`), read by `tagsIn`. */
-import { api, enc, qs, store } from './store.ts';
+import { api, enc, everyPart, qs, store } from './store.ts';
 import type { NewPersonProposal, NewPersonRelation } from './person-match.ts';
 import type { Media, Suggestion } from './types.ts';
 
@@ -259,9 +259,9 @@ function waitingOf(s: Suggestion, mine: boolean): { mediaId: string; tag: Pendin
 export const photosApi = {
   /** → every tag that says more than "is in it" (a region, the words written there, a place in the row), by picture */
   tags: (): Promise<Record<string, PhotoTag[]>> =>
-    api<{ tags?: unknown }>('GET', '/api/media/tags').then((j) => {
-      const out: Record<string, PhotoTag[]> = {}, all = isRecord(j.tags) ? j.tags : {};
-      Object.keys(all).forEach((id) => { out[id] = tagList(all[id]); });
+    everyPart<{ tags?: unknown }>('/api/media/tags').then((parts) => {
+      const out: Record<string, PhotoTag[]> = {};
+      parts.forEach((j) => { const some = isRecord(j.tags) ? j.tags : {}; Object.keys(some).forEach((id) => { out[id] = tagList(some[id]); }); });
       return out;
     }),
   /** → the tags that wait for an administrator, by picture: the caller's own; for an administrator, everyone's */

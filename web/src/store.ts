@@ -4,6 +4,8 @@
 import type { Topology } from 'topojson-specification';
 import { A, FH } from './core.ts';
 import { knownYears } from './year.ts';
+import { readPages, readParts } from './parts.ts';
+import type { PartRead, ReadPart } from './parts.ts';
 import { nav } from './nav.ts';
 import type {
   Action, ActionBase, ActionBrief, ActionDetail, ActionEdit, ActionNote, ActionReportAnswer, ActionReportInput, ActionsData, ActionsFile,
@@ -414,6 +416,8 @@ interface CallOpts {
   /** second attempt after a refresh */
   retried?: boolean;
   headers?: Record<string, string>;
+  /** told the ETag the answer came with */
+  tagged?: (tag: string) => void;
 }
 /** What a 304 answers with instead of a body. */
 interface NotModified { notModified: true }
@@ -459,12 +463,13 @@ function send(method: string, path: string, body?: unknown, options?: CallOpts):
     if (r.status === 401 && !opts.auth) {
       if (opts.retried) return signedOut();
       /* an expired ID token says {error:"expired"}; a missing one (the cookie lapsed with it) gets the same one refresh */
-      return refresh().then((ok) => (ok ? send(method, path, body, { retried: true, headers: opts.headers }) : signedOut()));
+      return refresh().then((ok) => (ok ? send(method, path, body, { retried: true, headers: opts.headers, tagged: opts.tagged }) : signedOut()));
     }
     if (r.status === 304) return { notModified: true };
     return parse(r).then((j) => {
       if (!r.ok) throw fail(r.status, word(j, 'error') || 'http_' + r.status, word(j, 'message') || friendly(r.status), isRecord(j) ? j : undefined);
       lastOk = Date.now();
+      if (opts.tagged) opts.tagged(r.headers.get('etag') || '');
       return j;
     });
   }, (e: unknown) => {
@@ -479,6 +484,24 @@ function call<T>(method: string, path: string, body?: unknown, opts?: CallOpts):
 }
 function notFoundIsNull(e: StoreError): null { if (e.status === 404) return null; throw e; }
 
+/* one part of a long list (`?part=N`, parts.ts), asked for with the ETag held */
+function partOf<B>(route: string): ReadPart<B> {
+  return (n, rev, held) => {
+    let tag = '';
+    return send('GET', route + qs({ part: n, rev: rev || '' }), undefined, { headers: held ? { 'If-None-Match': held } : {}, tagged: (t) => { tag = t; } })
+      .then((j) => (isRecord(j) && j.notModified ? null : ({ body: j, tag } as PartRead<B>)));
+  };
+}
+/* the bodies of every part of a long list, in order */
+function everyPart<B>(route: string): Promise<B[]> { return readParts(partOf<B>(route)).then((r) => r.parts.map((p) => p.body)); }
+/* "Where the trail stops" is paged by offset: this many thousand at most, and the page says when it stops short */
+const WALL_PAGES = 20;
+function allWalls(): Promise<WallsData> {
+  let head: WallsData;
+  return readPages((offset) => call<WallsData>('GET', '/api/walls' + qs({ limit: 1000, offset: offset || '' })).then((d) => { head = head || d; return { total: d.total, rows: d.walls }; }), WALL_PAGES)
+    .then((r) => ({ ...head, total: r.total, walls: r.rows }));
+}
+
 interface Cache {
   meta?: Promise<Meta>;
   index?: Promise<LightPerson[]>;
@@ -489,8 +512,10 @@ interface Cache {
   visit?: Promise<VisitData | null>;
   walls?: Promise<WallsData>;
 }
-let cache: Cache = {}, etag: string | null = null, stale = false, lastOk = 0;
-function clearCache(): void { cache = {}; etag = null; stale = false; }
+type IndexPart = { people?: LightPerson[] };
+/* the index as last read: its parts with their ETags, and the people of all of them joined */
+let held: { parts: PartRead<IndexPart>[]; people: LightPerson[] } | null = null, cache: Cache = {}, stale = false, lastOk = 0;
+function clearCache(): void { cache = {}; held = null; stale = false; }
 function once<K extends keyof Cache>(key: K, fn: () => NonNullable<Cache[K]>): NonNullable<Cache[K]> {
   const had = cache[key];
   if (had) return had;
@@ -509,12 +534,12 @@ const remote: Store = {
   meta: () => once('meta', () => call<Meta>('GET', '/api/meta')),
   index: () => {
     if (cache.index && !stale) return cache.index;
-    const prev = cache.index;
+    const prev = cache.index ? held : null;
     stale = false;
-    const p = call<{ notModified?: boolean; etag?: string; people?: LightPerson[] }>('GET', '/api/index', undefined, { headers: etag && prev ? { 'If-None-Match': etag } : {} }).then((j) => {
-      if (j.notModified && prev) return prev;
-      etag = j.etag || null;
-      return j.people || [];
+    const p = readParts(partOf<IndexPart>('/api/index'), prev && prev.parts).then((r) => {
+      if (r.unchanged && prev) return prev.people;
+      held = { parts: r.parts, people: r.parts.flatMap((x) => x.body.people || []) };
+      return held.people;
     });
     cache.index = p;
     p.catch(() => { delete cache.index; });
@@ -547,7 +572,7 @@ const remote: Store = {
   visit: () => once('visit', () => call<VisitData | null>('GET', '/api/visit').then((j) => (j && Array.isArray(j.entries) ? j : null), notFoundIsNull)),
   /* "Where the trail stops": every end of line in brief (the views filter), one wall's whole file, and the report of a re-check
      (an ordinary suggestion: {item?, outcome, result, details?, sources, attachments?}) */
-  walls: () => once('walls', () => call<WallsData>('GET', '/api/walls?limit=1000')),
+  walls: () => once('walls', allWalls),
   wall: (id) => call<WallDetail>('GET', '/api/walls/' + enc(id)),
   reportRecheck: (id, body) => call<{ suggestion: Suggestion }>('POST', '/api/walls/' + enc(id) + '/recheck', body).then((j) => j.suggestion),
   /* "Help wanted" (the list changes as people take and report, so it is asked for each time) */
@@ -577,7 +602,7 @@ const remote: Store = {
   copyHref: (n, kind) => '/api/sources/' + enc(n) + '/copy?kind=' + enc(kind),
   /* milliseconds since the API last answered: a plain link (a saved copy) needs the hour-long session cookie to be fresh */
   idle: () => Date.now() - lastOk,
-  media: () => once('media', () => call<Listed<Media>>('GET', '/api/media').then((j) => list(j, 'media'))),
+  media: () => once('media', () => everyPart<Listed<Media>>('/api/media').then((parts) => parts.flatMap((j) => list(j, 'media')))),
 
   /* account */
   /* `approvalsWaiting` (changes waiting for the member's answer) comes beside the user: it is kept on it */
@@ -678,5 +703,5 @@ export const store: Store = MODE === 'api' ? remote : offline;
    pages): they keep their own typed calls beside their views and go through the same `call` as everything
    else (session cookies, X-FH on writes, refresh-and-retry on 401, errors as ApiError). Never used in
    static mode: those screens do not exist there. */
-export { call as api, enc, qs };
+export { call as api, enc, everyPart, qs };
 

@@ -42,6 +42,7 @@ import type { TagService } from './core/tags';
 import { createTagService } from './core/tags';
 import type { TokenService } from './core/tokens';
 import { bearerFromRequest, createTokenService } from './core/tokens';
+import type { PartSizes } from './core/parts';
 import type { PlacesOptions, PlacesSummary } from './core/tree';
 import { birthplaces } from './core/tree';
 import type { SessionUser } from './core/types';
@@ -100,6 +101,8 @@ export interface BaseDeps {
   images?: ImageProcessor;
   /** How long a loaded tree is trusted before the version row is read again (default 10 s). */
   treeRevalidateMs?: number;
+  /** How many entries a part of a long list holds, where not core/parts.ts's own (tests). */
+  treePartSizes?: Partial<PartSizes>;
   /** Milliseconds since the epoch. Default `Date.now`. */
   now?: () => number;
   log?: Logger;
@@ -195,7 +198,7 @@ export function createDeps(base: BaseDeps): AppDeps {
 
   const docs = createDocStore(db, now);
   const profiles = createProfileService({ db, now });
-  const tree = createTreeService({ db, now, log, revalidateMs: base.treeRevalidateMs });
+  const tree = createTreeService({ db, now, log, revalidateMs: base.treeRevalidateMs, partSizes: base.treePartSizes });
   /**
    * The account row of an identity that has just completed a sign-in and has none: a user an
    * administrator made directly in the user pool. `custom:person_id` (which only an administrator

@@ -6,9 +6,10 @@ import { personPage } from '../core/person-page';
 import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_KINDS, journeyArcs, journeyDetail, journeysIn, listJourneys } from '../core/journeys';
 import { lifeOf, linkEvidence } from '../core/life';
+import { SHAPE } from '../core/parts';
 import { relativeView, viewerOf } from '../core/relative';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
-import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, briefById, searchSources, storyView } from '../core/snapshot';
+import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, briefById, markedTags, searchSources, storyView } from '../core/snapshot';
 import type { StoryView } from '../core/snapshot';
 import { CLEARABLE, StoryDraftError, slugOf } from '../core/blocks';
 import { storyDiff, storyUnchanged, validateStoryDraft } from '../core/story-md';
@@ -20,7 +21,7 @@ import { aliveByDecade, eras, timesAt } from '../core/times';
 import type { Relation, SearchParams } from '../core/tree';
 import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, TREE_MAX_DOWN, TREE_MAX_UP, birthEvents, birthplaces, relationship, search, subtree, surnameCounts } from '../core/tree';
 import { intParam, isId } from '../core/validate';
-import type { SessionUser } from '../core/types';
+import type { Meta, SessionUser } from '../core/types';
 import type { Chapter } from '../db/story-writer';
 import { loadChapter, publishStoryNow } from '../db/story-writer';
 import type { AppDeps } from '../deps';
@@ -53,6 +54,29 @@ function etagMatches(req: HttpReq, etag: string): boolean {
 }
 
 const badRequest = (message: string): HttpRes => error(400, 'bad_request', message);
+
+/**
+ * One part of a long list (`?part=N`, core/parts.ts), with an ETag of its own. `rev` is the newest record
+ * the asker has seen: an instance still holding an older one reads again first, so that the parts of one
+ * reading agree although several instances answer them.
+ */
+async function onePart(req: HttpReq, deps: AppDeps, list: keyof Snapshot['parts']): Promise<HttpRes> {
+  const { part = '', rev = '0' } = req.query;
+  if (!/^\d{1,6}$/.test(part) || !/^\d{1,12}$/.test(rev)) return badRequest('part and rev are whole numbers, and parts are counted from 0.');
+  let snap = await deps.tree.get();
+  if (Number(rev) > snap.rev) {
+    deps.tree.invalidate();
+    snap = await deps.tree.get();
+  }
+  const n = Number(part);
+  const parts = snap.parts[list];
+  if (n >= parts.count) return error(404, 'not_found', `There is no part ${n}: this list has ${parts.count}, counted from 0.`);
+  const tag = `k${SHAPE}-${snap.etag}-${list}-${n}`;
+  const headers = { etag: `"${tag}"`, 'cache-control': 'private, no-cache' };
+  if (etagMatches(req, tag)) return { status: 304, headers };
+  return { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff', ...headers }, body: parts.body(n) as string };
+}
+
 const noSuchPicture = (): HttpRes => error(404, 'not_found', 'That picture is not in the record.');
 /** Picture ids are made from file names and can be longer than other ids. */
 const isMediaId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,200}$/.test(v);
@@ -154,12 +178,16 @@ const noSuchPerson = (): HttpRes => error(404, 'not_found', 'That person is not 
 export const treeRoutes: Route[] = [
   // what the site is called and how big the record is; shortName is the data's own, else the deployment's
   signedIn('GET', '/api/meta', async ({ deps }) => {
-    const { meta } = await deps.tree.get();
+    const { meta: whole } = await deps.tree.get();
+    // the branches' research notes (summary, open questions, claims set aside) are not sent: no page reads
+    // them, and they are most of the size. The assistant tools read them from the record itself.
+    const meta: Meta = { ...whole, branches: whole.branches?.map(({ summary: _summary, open: _open, rejected: _rejected, ...branch }) => branch) };
     const named = meta.shortName || !deps.config.siteShortName ? meta : { ...meta, shortName: deps.config.siteShortName };
     return json(200, deps.config.siteCredit ? { ...named, credit: deps.config.siteCredit } : named);
   }),
 
   signedIn('GET', '/api/index', async ({ req, deps }) => {
+    if (req.query.part !== undefined) return onePart(req, deps, 'index');
     const snap = await deps.tree.get();
     const headers = { etag: `"${snap.etag}"`, 'cache-control': 'private, no-cache' };
     if (etagMatches(req, snap.etag)) return { status: 304, headers };
@@ -401,18 +429,12 @@ export const treeRoutes: Route[] = [
     return { status: 302, headers: { location: url, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } };
   }),
 
-  signedIn('GET', '/api/media', async ({ deps }) => json(200, (await deps.tree.get()).media)),
+  signedIn('GET', '/api/media', async ({ req, deps }) => (req.query.part !== undefined ? onePart(req, deps, 'media') : json(200, (await deps.tree.get()).media))),
 
   // every tag of every picture that says more than "is in it" (a region, the words written there, an order), at once
-  signedIn('GET', '/api/media/tags', async ({ deps }) => {
-    const snap = await deps.tree.get();
-    const tags: Record<string, unknown[]> = {};
-    for (const [id, list] of snap.tags) {
-      const marked = list.filter((t) => t.listed && (t.region || t.label || t.order !== null)).map((t) => ({ personId: t.personId, region: t.region, label: t.label, order: t.order }));
-      if (marked.length) tags[id] = marked;
-    }
-    return json(200, { tags });
-  }),
+  signedIn('GET', '/api/media/tags', async ({ req, deps }) =>
+    req.query.part !== undefined ? onePart(req, deps, 'tags') : json(200, { tags: Object.fromEntries(markedTags((await deps.tree.get()).tags)) }),
+  ),
 
   // One picture with the people tagged in it (names, years, the region somebody marked) and the
   // tags still waiting for an administrator.

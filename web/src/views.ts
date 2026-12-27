@@ -79,7 +79,6 @@ declare module './core.ts' {
     /** kinds of source, by id */
     KIND_LABEL: Record<string, string>;
     sources(): void;
-    research(): void;
   }
 }
 
@@ -823,18 +822,4 @@ v.sources = () => {
   kind.addEventListener('change', () => { draw(); });
   opened.addEventListener('change', () => { draw(); });
   draw(); u.title('Sources');
-};
-
-/* ---------- open questions ---------- */
-v.research = () => {
-  const walls = st.index.filter((p) => (p.gen || 0) > 0 && !(p.parents || []).length).sort((a, b) => (a.gen || 0) - (b.gen || 0));
-  show('<div class="wrap"><div class="page-h"><h1>Open questions</h1><p>Where each line stops, what was tested and thrown out, and which records would move things forward. ' + walls.length + ' direct ancestors have no parents on record yet.</p></div>' + (v.unknownTabs ? v.unknownTabs('research') : '') +
-    (st.meta.branches || []).map((b) => {
-      const w = walls.filter((p) => p.group === b.id);
-      return '<section class="branch side-' + esc(b.side) + '"><h2>' + esc(b.label) + '</h2>' + (b.summary ? '<p>' + esc(b.summary) + '</p>' : '') +
-        (b.open && b.open.length ? '<h3>Next records to pull</h3><ul>' + b.open.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '') +
-        (b.rejected && b.rejected.length ? '<h3>Tested and set aside</h3><ul>' + b.rejected.map((x) => '<li><b>' + esc(x.claim) + '</b> ' + esc(x.why) + '</li>').join('') + '</ul>' : '') +
-        (w.length ? '<h3>Ends of the line (' + w.length + ')</h3><div class="cast">' + w.slice(0, 60).map((p) => chip(p, [u.when(p), u.relOf(p)].filter(Boolean).join(' · '))).join('') + '</div>' : '') + '</section>';
-    }).join('') + '</div>');
-  u.title('Open questions');
 };
