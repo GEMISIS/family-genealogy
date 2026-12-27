@@ -954,11 +954,15 @@ kept" and the Internet Archive link.
 - **When.** The write only writes the source. After it, the api asks the copy function for a run (an
   asynchronous invocation, given 1.5 s; a failure is logged as `source_copies_not_started` and nothing else
   happens), and the schedule takes whatever is still wanted. One run: at most 40 addresses, none begun after 200 s, 10 s for
-  each, a second between two of one site, an address once for all the sources that cite it.
+  each, a second between two of one site, an address once for all the sources that cite it. A source that a run ended
+  on (left `trying`) is taken after all the others. The tree version moves with each copy kept, not at the end of the
+  run.
 - **What is kept.** What a file is comes from its bytes. A page (up to 5 MB): as it was served (`file`) and its readable
   text (`text`: the page's title, address and day, then what a reader sees, without menus). A PDF or a picture (up to 15 MB): the file
   (`file`). A plain text: `text`. In the archive bucket under `web/`, stored and handed over by the rule above: a saved page
   never runs as a page. The rows are in `fh.source_file` with `added_by = 'web'`, and `copy_kept` is set.
+- **How long.** Reading a page takes a bounded time whatever it is made of: one of more than 600,000 tags and runs of
+  text is `too-large`, and one the reader fails on is `unsupported`.
 - **What is not.** An error status, a "prove you are human" wall, a consent page, a login page (or being
   sent to one), a "page not found" served as a page, a page with fewer than 200 characters to read. Nothing of it is stored, only
   the reason (`fh.source_fetch.reason`): `bad-address` (only `https` is fetched), `not-public`, `unreachable`, `timeout`,

@@ -186,13 +186,14 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
   const at = (ms = 0) => new Date(now() + ms).toISOString();
   let wanted = false;
 
+  // a source a run ended on goes after all the others: whatever ended it does not hold the rest back again
   async function due(limit: number): Promise<Due[]> {
     const rows = await db.query<Row>(
       `SELECT s.id, s.url, f.url AS tried, f.state, f.attempts
          FROM fh.source s LEFT JOIN fh.source_fetch f ON f.source_id = s.id
         WHERE ${OURS} AND s.hidden_at IS NULL
           AND ((f.source_id IS NULL AND NOT ${HAS_COPY}) OR (f.url <> s.url AND f.state <> 'trying') OR f.next_at <= $1)
-        ORDER BY f.next_at NULLS FIRST, s.number DESC LIMIT ${limit}`,
+        ORDER BY CASE WHEN f.state = 'trying' THEN 1 ELSE 0 END, f.next_at NULLS FIRST, s.number DESC LIMIT ${limit}`,
       [at()],
     );
     return rows.map((r) => ({ id: String(r.id), url: String(r.url), tried: (r.tried as string | null) ?? null, state: (r.state as CopyState | null) ?? null, attempts: Number(r.attempts ?? 0) }));
@@ -228,7 +229,13 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
     } catch (e) {
       return e instanceof WebFetchError ? { ok: false, reason: REASON[e.code] ?? 'unreachable', status: e.status } : { ok: false, reason: 'unreachable' };
     }
-    const read = readWebFile(got.bytes, url, got.url);
+    let read;
+    try {
+      read = readWebFile(got.bytes, url, got.url);
+    } catch {
+      // whatever a page does to the reading of it, the other pages of the run are still fetched
+      return { ok: false, reason: 'unsupported' };
+    }
     if (!read.ok) return read;
     const hash = createHash('sha256').update(got.bytes).digest('hex');
     const files: CopyFile[] = [];
@@ -283,6 +290,9 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
       }
       await q.execute('UPDATE fh.source SET copy_kept = true WHERE id = $1', [c.id]);
       await note({ state: 'kept', reason: null, http_status: null, next_at: null });
+      // every running copy of the API reads the tree again after it. Here, with the copy, and not at the end of the
+      // run: a later page can end the run without warning
+      await bumpTreeVersion(q, stamp);
       return true;
     });
   }
@@ -315,35 +325,30 @@ export function createSourceCopyService(deps: SourceCopyDeps): SourceCopyService
       for (const d of await due(200)) groups.set(urlKey(d.url), [...(groups.get(urlKey(d.url)) ?? []), d]);
       const reasons: Partial<Record<CopyFailure, number>> = {};
       let lastHost = '';
-      try {
-        for (const group of [...groups.values()].slice(0, opts.addresses ?? RUN_ADDRESSES)) {
-          if (now() - started >= (opts.ms ?? RUN_MS)) break;
-          const mine: Claimed[] = [];
-          for (const d of group) {
-            const c = await claim(d);
-            if (c) mine.push(c);
-            else out.skipped++;
-          }
-          if (!mine.length) continue;
-          const host = urlKey(mine[0].url).split('/')[2] ?? '';
-          const pause = deps.pauseMs ?? PAUSE_MS;
-          if (host === lastHost && pause) await new Promise((r) => setTimeout(r, pause));
-          lastHost = host;
-          const got = await fetchCopy(web, archive, mine[0].url);
-          for (const c of mine) {
-            if (!(await settle(c, got))) out.skipped++;
-            else if (got.ok) out.kept++;
-            else {
-              out.failed++;
-              reasons[got.reason] = (reasons[got.reason] ?? 0) + 1;
-            }
+      for (const group of [...groups.values()].slice(0, opts.addresses ?? RUN_ADDRESSES)) {
+        if (now() - started >= (opts.ms ?? RUN_MS)) break;
+        const mine: Claimed[] = [];
+        for (const d of group) {
+          const c = await claim(d);
+          if (c) mine.push(c);
+          else out.skipped++;
+        }
+        if (!mine.length) continue;
+        const host = urlKey(mine[0].url).split('/')[2] ?? '';
+        const pause = deps.pauseMs ?? PAUSE_MS;
+        if (host === lastHost && pause) await new Promise((r) => setTimeout(r, pause));
+        lastHost = host;
+        const got = await fetchCopy(web, archive, mine[0].url);
+        for (const c of mine) {
+          if (!(await settle(c, got))) out.skipped++;
+          else if (got.ok) out.kept++;
+          else {
+            out.failed++;
+            reasons[got.reason] = (reasons[got.reason] ?? 0) + 1;
           }
         }
-      } finally {
-        // once for the whole run: every running copy of the API reads the tree again after it
-        if (out.kept) await db.tx((q) => bumpTreeVersion(q, at()));
-        if (out.kept || out.failed || out.skipped) deps.log?.('source_copies', { ...out, reasons, ms: now() - started });
       }
+      if (out.kept || out.failed || out.skipped) deps.log?.('source_copies', { ...out, reasons, ms: now() - started });
       return out;
     },
 
