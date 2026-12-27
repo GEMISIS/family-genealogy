@@ -254,7 +254,7 @@ describe('nothing shifts for the people there are', () => {
       await migrate(db, { dir });
       await db.execute("INSERT INTO fh.person (id, display_name, given_names, surname) VALUES ('ivy', 'Ivy Ann Rowan', 'Ivy Ann', 'Rowan')");
       const before = await db.query('SELECT * FROM fh.person');
-      expect((await migrate(db)).applied).toEqual(['017_middle_names']);
+      expect((await migrate(db)).applied).toContain('017_middle_names');
       expect(await db.query('SELECT * FROM fh.person')).toEqual(before.map((r) => ({ ...r, middle_names: null, birth_middle_names: null })));
       const { statements } = readMigrations().find((m) => m.version === '017')!;
       expect(statements).toEqual(['ALTER TABLE fh.person ADD COLUMN IF NOT EXISTS middle_names text', 'ALTER TABLE fh.person ADD COLUMN IF NOT EXISTS birth_middle_names text']);

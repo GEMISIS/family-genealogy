@@ -13,6 +13,7 @@ export interface NagTargets {
   apiFn: lambda.IFunction;
   exportFn: lambda.IFunction;
   imageFn: lambda.IFunction;
+  copyFn: lambda.IFunction;
 }
 
 /**
@@ -50,12 +51,14 @@ export function addNagSuppressions(stack: Stack, t: NagTargets): void {
   const roleOf = (fn: lambda.IFunction): IConstruct => fn.role ?? fn;
   ack(roleOf(t.apiFn), `IAM5[Resource::${tableArn}/index/*]`, 'Added by Table.grant*(): access to the table\'s own indexes (gsi1).');
   ack(roleOf(t.apiFn), 'IAM5[Action::s3:GetBucket*]', 'Added by Bucket.grantRead() on the private data and archive buckets only.');
-  ack(roleOf(t.apiFn), 'IAM5[Action::s3:GetObject*]', 'Added by Bucket.grantRead(): GetObject/GetObjectVersion on media/* and uploads/* of the data bucket and sources/* and cache/* of the archive bucket only.');
+  ack(roleOf(t.apiFn), 'IAM5[Action::s3:GetObject*]', 'Added by Bucket.grantRead(): GetObject/GetObjectVersion on media/* and uploads/* of the data bucket and sources/*, cache/* and web/* of the archive bucket only.');
   ack(roleOf(t.apiFn), 'IAM5[Action::s3:List*]', 'Added by Bucket.grantRead() on the data and archive buckets only (lets a missing key return 404 instead of 403, and lists the versions of an object that is being removed for good).');
   ack(roleOf(t.apiFn), `IAM5[Resource::${dataArn}/media/*]`, 'Images: the Lambda presigns GetObject URLs for them, and DeleteObject/DeleteObjectVersion when an admin removes a picture for good. One prefix.');
   ack(roleOf(t.apiFn), `IAM5[Resource::${dataArn}/uploads/*]`, 'Attachments: presigned PutObject into uploads/quarantine/, presigned GetObject, a copy to uploads/approved/ on approval, and DeleteObject/DeleteObjectVersion when an admin removes a file for good. One prefix.');
   ack(roleOf(t.apiFn), `IAM5[Resource::${archiveArn}/sources/*]`, 'Saved copies of sources: presigned GetObject URLs, PutObject for an approved scan copied in from uploads/approved/, and DeleteObject/DeleteObjectVersion when an admin removes a source file for good. One prefix.');
   ack(roleOf(t.apiFn), `IAM5[Resource::${archiveArn}/cache/*]`, 'Page text of sources saved by hand: presigned GetObject URLs, and DeleteObject/DeleteObjectVersion when an admin removes a source file for good. One prefix.');
+  ack(roleOf(t.apiFn), `IAM5[Resource::${archiveArn}/web/*]`, 'Pages the site fetched itself: presigned GetObject URLs, and DeleteObject/DeleteObjectVersion when an admin removes a source file for good. One prefix.');
+  ack(roleOf(t.copyFn), `IAM5[Resource::${archiveArn}/web/*]`, 'The copy function writes the web pages it fetched under web/ with PutObject and has no other S3 permission: the object keys are named by what was fetched, not known in advance. One prefix.');
   ack(roleOf(t.imageFn), `IAM5[Resource::${dataArn}/uploads/quarantine/*]`, 'The image function reads one uploaded picture and deletes it (every version) once it is re-encoded: the object keys are upload ids, not known in advance. One prefix.');
   ack(roleOf(t.imageFn), `IAM5[Resource::${dataArn}/uploads/attached/*]`, 'The image function writes the copy of an attached picture rewritten without its metadata (PutObject only) under uploads/attached/: the object keys are upload ids, not known in advance. One prefix.');
   ack(roleOf(t.imageFn), `IAM5[Resource::${dataArn}/media/*]`, 'The image function writes the re-encoded picture and its portrait crop under media/ (and reads a processed picture back to cut a new portrait). One prefix.');

@@ -22,7 +22,7 @@ export interface DatabaseProps {
  *
  * Two layers decide what a caller may do. IAM decides whether a role may connect at all
  * (`dsql:DbConnect`, granted here to the Lambda roles). Inside the database, scripts/db-migrate.ts
- * maps each Lambda role to one database role (`AWS IAM GRANT fh_api|fh_export TO '<role arn>'`)
+ * maps each Lambda role to one database role (`AWS IAM GRANT fh_api|fh_export|fh_copier TO '<role arn>'`)
  * and gives that database role its table privileges. `dsql:DbConnectAdmin`, which is the `admin`
  * database role, is never granted by this stack: migrations run from the owner's machine.
  *

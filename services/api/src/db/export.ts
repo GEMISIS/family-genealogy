@@ -21,6 +21,7 @@ export const EXPORT_TABLES: readonly { table: string; key: readonly string[] }[]
   { table: 'event', key: ['id'] },
   { table: 'source', key: ['id'] },
   { table: 'source_file', key: ['id'] },
+  { table: 'source_fetch', key: ['source_id'] },
   { table: 'citation', key: ['id'] },
   { table: 'media', key: ['id'] },
   { table: 'media_person', key: ['media_id', 'person_id'] },

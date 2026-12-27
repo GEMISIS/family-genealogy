@@ -39,8 +39,8 @@ export class Storage extends Construct {
   readonly dataBucket: s3.Bucket;
   /**
    * Saved copies of sources: sources/* (synced from <workspace>/archive by scripts/sync-archive.ts,
-   * and approved scans copied in by the api Lambda) and cache/* (page text saved by hand). The api
-   * Lambda presigns short-lived GET links to them.
+   * and approved scans copied in by the api Lambda), cache/* (page text saved by hand) and web/*
+   * (pages cited on the site, fetched by the copy Lambda). The api Lambda presigns short-lived GET links to them.
    */
   readonly archiveBucket: s3.Bucket;
   /** Things that expire: tokens, OAuth codes, rate counters, sign-ins waiting for their second factor. */

@@ -11,6 +11,7 @@ const entries: Record<string, string> = {
   api: 'src/handler.ts',
   export: 'src/exportHandler.ts',
   image: 'src/imageHandler.ts',
+  copy: 'src/copyHandler.ts',
 };
 
 // The Node 26 Lambda runtime ships the AWS SDK v3 clients; these are the ones the code imports.

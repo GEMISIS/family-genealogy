@@ -1,6 +1,6 @@
 /**
- * Applies the schema migrations in db/schema/ to the database, and (on Aurora DSQL) lets the two
- * Lambda functions sign in as their database roles. Idempotent: run it after every deploy; a
+ * Applies the schema migrations in db/schema/ to the database, and (on Aurora DSQL) lets the
+ * Lambda functions that use it sign in as their database roles. Idempotent: run it after every deploy; a
  * migration that has been applied is skipped, and a mapping that exists is left alone.
  *
  *   npx tsx scripts/db-migrate.ts                 the deployed cluster (profile from infra/config.json)
@@ -12,6 +12,7 @@
  * each index build, and then maps the database roles to the IAM roles named in the stack outputs:
  *   fh_api    → ApiRoleArn     (the site's API function: rows, never the schema)
  *   fh_export → ExportRoleArn  (the nightly export: read only)
+ *   fh_copier → CopierRoleArn  (the function that fetches cited pages: sources and their files only)
  * The ARNs are read from the stack, not kept in the repository.
  *
  * After the migrations it loads the shared timeline from db/seed/historical-events.json when that
@@ -37,7 +38,12 @@ run(async () => {
       await seedConflictsFrom(db, CONFLICT_SEED_FILE, false);
     }
     if (outputs && flags['dry-run'] !== true) {
-      for (const [role, output] of [['fh_api', 'ApiRoleArn'], ['fh_export', 'ExportRoleArn']] as const) {
+      for (const [role, output] of [['fh_api', 'ApiRoleArn'], ['fh_export', 'ExportRoleArn'], ['fh_copier', 'CopierRoleArn']] as const) {
+        // a stack deployed before the function that fetches cited pages: the migrations may go in first
+        if (role === 'fh_copier' && !outputs[output]) {
+          console.log(`  database role ${role}: not mapped, the stack has no ${output} yet. Deploy, then run this again.`);
+          continue;
+        }
         const outcome = await mapIamRole(db, role, need(outputs, output));
         console.log(`  database role ${role}: ${outcome === 'mapped' ? 'mapped to' : 'already mapped to'} the IAM role in stack output ${output}`);
       }

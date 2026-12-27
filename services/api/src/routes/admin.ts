@@ -293,6 +293,17 @@ export const adminRoutes: Route[] = [
       return json(200, { ok: true });
     }),
   ),
+  // sources added on the site whose page has no saved copy, and why; and another try for one of them
+  adminOnly('GET', '/api/admin/source-copies', async ({ deps }) => json(200, await deps.copies.list())),
+  adminOnly('POST', '/api/admin/source-copies/:n/retry', async ({ params, user, deps }) => {
+    const answer = /^\d{1,7}$/.test(params.n) ? await deps.copies.retry(Number(params.n)) : 'unknown';
+    if (answer === 'unknown') return error(404, 'not_found', 'That source is not in the record.');
+    if (answer === 'has_copy') return error(409, 'has_copy', 'A copy of that page is kept already.');
+    if (answer === 'no_address') return error(409, 'no_address', 'That source has no web address.');
+    if (answer === 'research') return error(409, 'research_source', 'That source comes from the research, which keeps its own copies.');
+    deps.log('admin_source_copy_retry', { by: user.sub, state: answer });
+    return json(200, { ok: true, state: answer === 'trying' ? 'trying' : 'wanted' });
+  }),
   adminOnly('POST', '/api/admin/citations', ({ req, user, deps }) => answering(async () => json(200, { citation: await deps.admin.addCitation(user, readJsonBody(req)) }))),
   adminOnly('DELETE', '/api/admin/citations/:id', ({ req, params, user, deps }) =>
     answering(async () => {

@@ -109,7 +109,8 @@ push (README, "Before you push").
 - **Aurora DSQL** cluster (single Region, serverless, no VPC, deletion protection, point-in-time recovery for
   `dbRecoveryDays`): **the record**. People, links, sources, pictures' rows, chapters, journeys, the structured
   records, accounts, invites, suggestions and the change log (`docs/database.md`). The functions sign in with IAM
-  (`dsql:DbConnect`) as the database roles `fh_api` (rows, never the schema) and `fh_export` (read only).
+  (`dsql:DbConnect`) as the database roles `fh_api` (rows, never the schema), `fh_export` (read only) and `fh_copier` (sources and
+  their files only).
 - **S3 data bucket** (private, versioned, block public access, SSE): `media/*` images, `uploads/*`
   (attachments) and `exports/<date>/*.ndjson` (the nightly export of every table, kept 35 days). Never exposed
   through CloudFront; the Lambda hands out short-lived presigned URLs for images and attachments. Attachments
@@ -120,8 +121,9 @@ push (README, "Before you push").
   from there to `uploads/approved/<suggestion id>/`. Expired delete markers under `uploads/` are removed. No JSON of the record is kept here:
   `data/*.json` of earlier deploys is read by nothing (`scripts/publish-data.ts --prune-old-record` removes it).
 - **S3 archive bucket** (private, versioned): cached copies of sources (`<workspace>/archive`),
-  synced by a script, and scans an administrator attached to a source. Never exposed through CloudFront: for a
-  signed-in person the Lambda hands out a five-minute presigned link to one object under `sources/`
+  synced by a script, scans an administrator attached to a source, and the pages the site fetched itself
+  (`web/`: "Pages cited on the site", under "Saved copies"). Never exposed through CloudFront: for a
+  signed-in person the Lambda hands out a five-minute presigned link to one object under `sources/`, `cache/` or `web/`
   (`GET /api/sources/{n}/copy`, `GET /api/sources/{n}/files/{fileId}`). The Lambda writes there only to copy an
   approved scan into `sources/`, and deletes there only when an administrator removes a file for good.
 - **DynamoDB** table (on-demand, PITR on, deletion protection, `pk`/`sk` strings, TTL attribute `ttl`
@@ -451,8 +453,12 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
 - `http.ts` — `HttpReq {method, path, query, headers (lower-case keys), cookies, body}` /
   `HttpRes {status, headers?, cookies?: string[], body?, bytes?}` (`bytes`: a binary body); adapters for API Gateway v2 events and
   for a local Node server.
-- `core/copies.ts` — saved copies of sources: which archive paths are acceptable (`sources/<one file>`), and
+- `core/copies.ts` — saved copies of sources: which archive paths are acceptable (`sources/<one file>`,
+  `cache/<branch>/<one file>.txt`, `web/<one file>`), and
   how each is delivered (type and `Content-Disposition` from the stored file's extension). No AWS imports.
+- `core/web-copies.ts` — the site's own copies of the pages its sources cite: which sources want one, a run
+  that fetches what is due, the administrator's list and "try again". `core/web-page.ts` — what a fetched file
+  is, its readable text, and why it is not kept. `copyHandler.ts` is the function that runs it.
 - `ports.ts` — interfaces: `AuthProvider` (createUser, confirm, resend, deleteUser, login, newPassword, the
   second-factor steps, refresh, revoke, forgot, reset, getUser, updateUser, listUsers, setAdmin, setDisabled),
   `KV` (get, put with optional ttl and `ifNotExists`, delete, query by partition/prefix, queryIndex, atomic
@@ -593,8 +599,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
 
 - `scripts/deploy.ts` — builds the API bundles and the browser app, shows `cdk diff`, deploys after the word
   `deploy` is typed. Nothing in the configuration names an administrator: the first one is made afterwards.
-- `scripts/db-migrate.ts` — applies `db/schema/*.sql` (once each), maps the database roles `fh_api` and
-  `fh_export` to the two Lambda roles, then loads the generic seeds. `scripts/db-seed.ts` — the seeds alone
+- `scripts/db-migrate.ts` — applies `db/schema/*.sql` (once each), maps the database roles `fh_api`,
+  `fh_export` and `fh_copier` to the roles of their Lambdas, then loads the generic seeds. `scripts/db-seed.ts` — the seeds alone
   (`db/seed/historical-events.json`, `db/seed/conflicts.json`).
 - `scripts/import-workspace.ts` — loads a built workspace into the database (`<workspace>/site/data/*.json`,
   `api-data/copies.json`, and the research's `journeys.json` and `structured.json`): idempotent, `--dry-run`
@@ -604,7 +610,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   what changed. It publishes pictures only: the record goes into the database with the import.
 - `scripts/sync-archive.ts` — `aws s3 sync <workspace>/archive s3://<archive bucket>/` (so the object key of
   a saved copy is its path inside `archive/`: `sources/<file>`), then each `<workspace>/research/<branch>/cache/*.txt`
-  → `cache/<branch>/` (page text saved by hand; the first sync leaves `cache/` alone, also with `--delete`). Run it
+  → `cache/<branch>/` (page text saved by hand; the first sync leaves `cache/` and `web/` alone, also with `--delete`). Run it
   after a data build: the import records which copies exist, the archive bucket holds them.
 - `scripts/create-account.ts` — the operator's way to create an account in the user pool (optionally for a
   person, optionally an administrator): what the Cognito console does, with the deployment's guards.
@@ -621,8 +627,9 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
 
 | Function | Entry file (export `handler`) | Environment |
 |---|---|---|
-| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `SITE_TAGLINE` (when set) and `SHARE_CARD` (`1` when the deployment has the link-preview card): what a share link says once its preview is over, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `SELF_CONTRIBUTIONS` (`approve-first` or `publish-then-review`) |
+| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `SITE_TAGLINE` (when set) and `SHARE_CARD` (`1` when the deployment has the link-preview card): what a share link says once its preview is over, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `COPY_FUNCTION` (the copy function's name; without it nothing is asked for and cited pages wait for the schedule), `SELF_CONTRIBUTIONS` (`approve-first` or `publish-then-review`) |
 | image | `services/api/src/imageHandler.ts` | `DATA_BUCKET` |
+| copy | `services/api/src/copyHandler.ts` | `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_copier`), `ARCHIVE_BUCKET` |
 | export | `services/api/src/exportHandler.ts` | `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_export`), `EXPORT_BUCKET`, `EXPORT_PREFIX` |
 
 No environment variable holds an email address or names an administrator, and there are no Cognito triggers:
@@ -641,7 +648,7 @@ client metadata documents). Accounts, invites, suggestions, uploads, task state 
 of the database (`docs/database.md`), not items here. Stack outputs: `SiteUrl`, `DistributionId`,
 `SiteBucketName`, `DataBucketName`, `ArchiveBucketName`, `TableName`, `UserPoolId`, `UserPoolClientId`,
 `EmailIdentity`, `EmailFrom`, `DbEndpoint`, `DbClusterId`, `DbClusterArn`, `ApiRoleArn`, `ExportRoleArn`,
-`ExportFunctionName`, `ImageFunctionName`.
+`CopierRoleArn`, `ExportFunctionName`, `ImageFunctionName`, `CopyFunctionName`.
 
 An invite, as the database holds it (`fh.invite`): the code is never stored, only its SHA-256 (`code_hash`, the
 key); `id` is the first 16 hex digits of that hash, which is what the admin pages use, since the code is shown
@@ -656,10 +663,10 @@ What infra grants (least privilege; ask before relying on anything else):
 - api: DynamoDB read/write on the table and its indexes; `dsql:DbConnect` on the cluster (as `fh_api`; never
   `DbConnectAdmin`); on the data bucket S3 `GetObject*`/`List*` limited to `media/*` and `uploads/*` (presigned
   GETs, and the check that an upload arrived), `s3:PutObject` on `uploads/*` (the presigned upload, moving a PDF
-  to `uploads/attached/`, and the copy on approval); on the archive bucket `GetObject*`/`List*` limited to `sources/*` and `cache/*` (presigned GETs of
+  to `uploads/attached/`, and the copy on approval); on the archive bucket `GetObject*`/`List*` limited to `sources/*`, `cache/*` and `web/*` (presigned GETs of
   saved copies) and `s3:PutObject` on `sources/*` (an approved scan becomes a source file);
-  `s3:DeleteObject`/`DeleteObjectVersion` on `uploads/*`, `media/*`, `sources/*` and `cache/*` only (an
-  administrator's removal for good; never `exports/`); `lambda:InvokeFunction` on the image function;
+  `s3:DeleteObject`/`DeleteObjectVersion` on `uploads/*`, `media/*`, `sources/*`, `cache/*` and `web/*` only (an
+  administrator's removal for good; never `exports/`); `lambda:InvokeFunction` on the image and copy functions;
   Cognito `AdminCreateUser`, `AdminSetUserPassword`, `AdminInitiateAuth`, `AdminRespondToAuthChallenge`,
   `AdminSetUserMFAPreference`, `AdminDeleteSoftwareToken`, `AdminGetUser`, `AdminUpdateUserAttributes`,
   `AdminListGroupsForUser`, `AdminAddUserToGroup`, `AdminRemoveUserFromGroup`, `AdminDisableUser`,
@@ -671,6 +678,10 @@ What infra grants (least privilege; ask before relying on anything else):
   on the bucket for that prefix), `GetObject`, `PutObject` on `media/*`, and `PutObject` only on
   `uploads/attached/*` (the clean copy of an attached picture) in the data bucket. export: `dsql:DbConnect` (as `fh_export`, read only) and `s3:PutObject` on
   `exports/*`.
+- copy: `dsql:DbConnect` (as `fh_copier`: sources, their files, `fh.source_fetch` and the tree version; no people,
+  no accounts) and `s3:PutObject` on `web/*` of the archive bucket: it can read, list or delete nothing there. It has
+  Lambda's own way out to the internet, no VPC. 512 MB, 5 min timeout; four times a day (01:40, 07:40, 13:40 and
+  19:40 UTC) and whenever the api asks; a failed run is not repeated by Lambda.
 - Bundling: CDK `NodejsFunction` from the entry files above: esbuild, ESM (`index.mjs`), target node26,
   minified, `@aws-sdk/*` external (provided by the runtime), with a `createRequire` banner so CommonJS
   dependencies work — the same settings as `services/api/build.ts`; the image function carries the linux-arm64
@@ -919,7 +930,7 @@ kept" and the Internet Archive link.
 - The API reads the saved copies with the record (rows of `fh.source_file`), keeps the paths server-side
   (`snapshot.copies`) and gives every source it returns `copy: [kinds]`.
 - `GET /api/sources/{n}/copy?kind=` takes a source number and a kind and **never a path**: the object key
-  comes from the snapshot and must match `sources/<one file name>` or `cache/<branch>/<one file name>.txt`
+  comes from the snapshot and must match `sources/<one file name>`, `cache/<branch>/<one file name>.txt` or `web/<host>-<hash>.<html|txt|pdf|jpg|png|gif|webp|tif>`
   (`core/copies.ts`; anything else in the snapshot is ignored). The answer is a `302` to a presigned GET on the archive bucket, valid five minutes,
   `Cache-Control: private, no-store`. The signed link fixes the response type and `Content-Disposition` from
   the file's extension: `.txt`/`.json` → `text/plain`, inline; `.pdf` and images → their own type, inline;
@@ -931,6 +942,39 @@ kept" and the Internet Archive link.
   The Sources view says how many sources have a saved copy and how many are link only. Copy links are plain
   links (`target="_blank" rel="noopener"`); when the API has not answered for 45 minutes the app renews the
   session before opening one.
+
+**Pages cited on the site.** A source that enters the record on the site has its page fetched by the site itself
+(`core/web-copies.ts`), so that it has the same "Saved copy" links as one of the research.
+
+- **Which.** Every source with an address that no import made and that has no copy: read from `fh.source`
+  (`import_hash` null, numbered above 100,000), so it does not matter how it came in (an administrator's own, a published
+  story or life story, an approved suggestion, change, journey or record, an assistant's), and those from before this
+  existed are found too. A waiting suggestion is not a source yet and nothing of it is fetched. A source of
+  the research is never fetched here, the journeys file's included.
+- **When.** The write only writes the source. After it, the api asks the copy function for a run (an
+  asynchronous invocation, given 1.5 s; a failure is logged as `source_copies_not_started` and nothing else
+  happens), and the schedule takes whatever is still wanted. One run: at most 40 addresses, none begun after 200 s, 10 s for
+  each, a second between two of one site, an address once for all the sources that cite it.
+- **What is kept.** What a file is comes from its bytes. A page (up to 5 MB): as it was served (`file`) and its readable
+  text (`text`: the page's title, address and day, then what a reader sees, without menus). A PDF or a picture (up to 15 MB): the file
+  (`file`). A plain text: `text`. In the archive bucket under `web/`, stored and handed over by the rule above: a saved page
+  never runs as a page. The rows are in `fh.source_file` with `added_by = 'web'`, and `copy_kept` is set.
+- **What is not.** An error status, a "prove you are human" wall, a consent page, a login page (or being
+  sent to one), a "page not found" served as a page, a page with fewer than 200 characters to read. Nothing of it is stored, only
+  the reason (`fh.source_fetch.reason`): `bad-address` (only `https` is fetched), `not-public`, `unreachable`, `timeout`,
+  `redirects`, `too-large`, `status` (with the number), `not-found`, `blocked`, `consent`, `login`, `empty`, `unsupported`,
+  `storage`, `interrupted`.
+- **Again.** After 6 hours, 1, 3 and 7 days, five tries in all; then it is given up. `bad-address`, `not-public`,
+  `too-large` and `unsupported` are given up at once. When the source's address is changed the new one is fetched as if it
+  were a new source, and the copy of the old one is hidden once the new one is there. A copy an administrator hides or removes
+  is not fetched again unless they ask.
+- **For an administrator.** `GET /api/admin/source-copies` → `{kept, missing: [{n, title, url, state, reason, httpStatus,
+  attempts, lastAt, nextAt, olderCopy}]}`, `state`: `wanted`, `trying`, `waiting`, `given-up`, `removed` (its copy was hidden or
+  removed). `POST /api/admin/source-copies/{n}/retry` → `{ok, state}` starts its tries again (`409 has_copy`, `no_address`,
+  `research_source`). On the page **Admin → Sources**: "Web pages without a saved copy", with **Try again**.
+- The only request that leaves the site is the `GET` of the cited address, through `deps.web` (`WebFetcher`, which refuses what is
+  not public). The log has counts and reasons (`source_copies`), never an address or a title. The copies are not
+  written to the change log: `fh.source_fetch` says when and what.
 
 **In the app.** *In uniform* (`#service`): a scale from the first war to the present, a button per war, then
 the wars in order, each with the people who served (grouped by side where `sides` is present): name linked to
@@ -1646,7 +1690,7 @@ section is the detail. `docs/database.md` describes every table and query.
   sources and their files, citations, pictures, chapters, the notebooks (as documents), accounts,
   invites, suggestions, attachments, identity requests, contributions and the change log.
 - **S3**: pictures (`media/*`), uploads (`uploads/*`) and the nightly export (`exports/<date>/*.ndjson`,
-  35 days) in the data bucket; saved copies and scans of sources (`sources/*`, `cache/*`) in the archive
+  35 days) in the data bucket; saved copies and scans of sources (`sources/*`, `cache/*`, `web/*`) in the archive
   bucket. `data/*.json` is no longer read by anything.
 - **DynamoDB**: only what expires by itself (`TOKEN#`, `OAUTH…#`, `SIGNIN#`, `PENDINGREG#`, `IDFIND#`, `RATE#`).
 - **Reading**: the api function loads the tree into memory on cold start and keeps it until the one-row
@@ -1656,12 +1700,13 @@ section is the detail. `docs/database.md` describes every table and query.
   an approved suggestion changed still carry `overlay: true`).
 - **Functions**: `api` (`src/handler.ts`; env `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET`, `DSQL_ENDPOINT`,
   `DSQL_DB_ROLE=fh_api`, `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN`, `SITE_TITLE`, `SITE_SHORT_NAME` (only when the configuration gives one), `EMAIL_CODES`,
-  `SELF_CONTRIBUTIONS`, `IMAGE_FUNCTION`), `export` (`src/exportHandler.ts`; `DSQL_ENDPOINT`,
+  `SELF_CONTRIBUTIONS`, `IMAGE_FUNCTION`, `COPY_FUNCTION`), `export` (`src/exportHandler.ts`; `DSQL_ENDPOINT`,
   `DSQL_DB_ROLE=fh_export`, `EXPORT_BUCKET`, `EXPORT_PREFIX`; nightly by EventBridge), `image`
-  (`src/imageHandler.ts`; `DATA_BUCKET`; invoked by `api` only). IAM: `dsql:DbConnect` on the cluster for
-  `api` and `export` (never `DbConnectAdmin`); the S3 prefixes each needs; `lambda:InvokeFunction` on the
-  image function for `api`. Stack outputs add `DbEndpoint`, `DbClusterId`, `DbClusterArn`, `ApiRoleArn`,
-  `ExportRoleArn`, `ExportFunctionName`, `ImageFunctionName`.
+  (`src/imageHandler.ts`; `DATA_BUCKET`; invoked by `api` only), `copy` (`src/copyHandler.ts`; `DSQL_ENDPOINT`,
+  `DSQL_DB_ROLE=fh_copier`, `ARCHIVE_BUCKET`; invoked by `api` and four times a day). IAM: `dsql:DbConnect` on the cluster for
+  `api`, `export` and `copy` (never `DbConnectAdmin`); the S3 prefixes each needs; `lambda:InvokeFunction` on the
+  image and copy functions for `api`. Stack outputs add `DbEndpoint`, `DbClusterId`, `DbClusterArn`, `ApiRoleArn`,
+  `ExportRoleArn`, `CopierRoleArn`, `ExportFunctionName`, `ImageFunctionName`, `CopyFunctionName`.
 - **Scripts**: `scripts/db-migrate.ts` (schema, database roles, IAM mapping, then the shared-timeline seed),
   `scripts/db-seed.ts` (the seed alone), `scripts/import-workspace.ts`,
   `scripts/db-export.ts`, `scripts/db-bootstrap-admin.ts`, `scripts/create-account.ts`,
@@ -1880,7 +1925,8 @@ section is the detail. `docs/database.md` describes every table and query.
   `PATCH /api/admin/sources/{n}/files` `{order: [fileId, …]}` → `{ok, moved}` (the files named become pages
   1, 2, 3… in one request; `400 invalid_input` for a file of another source or one named twice);
   `POST /api/admin/citations` `{source, personId | eventId | partnershipId | childId + parentId, note?}`;
-  `DELETE /api/admin/citations/{id}`.
+  `DELETE /api/admin/citations/{id}`; `GET /api/admin/source-copies` and `POST /api/admin/source-copies/{n}/retry`
+  ("Pages cited on the site", under "Saved copies").
 - Hide and remove: `POST /api/admin/hide` / `unhide` `{kind, id, field?, reason}` (`reason` required to hide),
   `kind`: person, field, media, event, source-file, upload, suggestion, account (an account is disabled) →
   `{kind, id, hidden}`. `POST /api/admin/remove` `{kind, id, field?, reason}` for person, field, media, event,
@@ -2793,7 +2839,7 @@ On a member's own page (one function: `changeNeedsAdmin` in `core/profile-change
 Other owner's decisions recorded for later phases (they do not change phase 1): uploaded images and
 scans always wait for an administrator before the family can open them, on any page (phase 2, with scans
 as sources); the site saves a copy of a cited web link where it can, safely, after the change is applied
-(a later phase; until then a link source is "Link only"); in a closed branch, changes from others are
+(done: "Pages cited on the site", under "Saved copies"); in a closed branch, changes from others are
 allowed for the subject's (or an administrator's) approval rather than refused, and a recorded parent with a
 confirmed account may approve changes to their child's page when the child has no account (both phase 2).
 

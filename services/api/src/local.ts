@@ -191,9 +191,9 @@ async function serveArchive(key: string, res: ServerResponse): Promise<void> {
   if (!COPY_PATH_RE.test(key) || key.includes('..')) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');
   // sources/<file> is in the archive folder; cache/<branch>/<file> is research/<branch>/cache/<file> (as sync-archive uploads it)
   const byHand = /^cache\/([^/]+)\/([^/]+)$/.exec(key);
-  // a scan attached through the site is in this server's own folder; everything else is the workspace's archive
-  const attached = !byHand && /^sources\/scan-/.test(key) && (await isFile(resolve(scanDir, key)));
-  const root = byHand ? join(researchDir, byHand[1], 'cache') : join(attached ? scanDir : archiveDir, 'sources');
+  // a scan attached through the site and a page it fetched are in this server's own folder; everything else is the workspace's archive
+  const attached = !byHand && /^(sources\/scan-|web\/)/.test(key) && (await isFile(resolve(scanDir, key)));
+  const root = byHand ? join(researchDir, byHand[1], 'cache') : join(attached ? scanDir : archiveDir, key.startsWith('web/') ? 'web' : 'sources');
   const file = byHand ? resolve(root, byHand[2]) : resolve(attached ? scanDir : archiveDir, key);
   if (!file.startsWith(root + sep) || !(await isFile(file))) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');
   const { contentType, disposition } = copyDelivery(key);
@@ -327,6 +327,10 @@ async function main(): Promise<void> {
     blobs,
     images: localImageProcessor(blobs),
     archive: new FileArchiveStore(LOCAL_ARCHIVE, scanDir),
+    // cited pages are fetched in this process, after the request that added the source (production: the copy function)
+    startCopies: async () => {
+      setImmediate(() => void app.deps.copies.run().catch((e: unknown) => console.log(`[api] source_copies_failed ${e instanceof Error ? e.name : 'unknown'}`)));
+    },
     // security notices: one line each in this terminal, never sent
     mailer: new ConsoleMailer(),
     web: process.env.FH_DEV_WEB === '1' ? createWebFetcher() : new MemoryWebFetcher(async (address) => {

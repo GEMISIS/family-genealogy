@@ -2,6 +2,7 @@
 import type { BaseDeps, Logger } from '../deps';
 import { CognitoAuthProvider, CognitoIdTokenVerifier } from './cognito';
 import { DsqlDb } from '../db/pg';
+import { lambdaCopyStarter } from './copier';
 import { requireEnv } from './env';
 import { LambdaImageProcessor } from './images';
 import { SesMailer } from './mail';
@@ -61,6 +62,8 @@ export function awsBaseDeps(env: NodeJS.ProcessEnv = process.env): BaseDeps {
     mailer: env.EMAIL_FROM ? new SesMailer(env.EMAIL_FROM, { configurationSet: env.EMAIL_CONFIGURATION_SET || undefined }) : undefined,
     // pictures and scans an assistant names by their web address: straight out to the internet, no role and no bucket
     web: createWebFetcher(),
+    // without it (a stack deployed before the copy function existed) nothing is asked for
+    startCopies: env.COPY_FUNCTION ? lambdaCopyStarter(env.COPY_FUNCTION) : undefined,
     log: jsonLog,
   };
 }

@@ -248,6 +248,24 @@ export interface UnsourcedLinks {
 // sources and their files
 // ---------------------------------------------------------------------------------------------
 
+/** Why the site has no copy of a web page it was to save. */
+export type CopyFailure = 'bad-address' | 'not-public' | 'unreachable' | 'timeout' | 'redirects' | 'too-large' | 'status' | 'not-found' | 'blocked' | 'consent' | 'login' | 'empty' | 'unsupported' | 'storage' | 'interrupted';
+
+/** A source added on the site without a copy of the page it cites. `removed`: a copy was kept, and hidden or removed since. */
+export interface MissingCopy {
+  n: number;
+  title: string;
+  url: string;
+  state: 'wanted' | 'trying' | 'waiting' | 'given-up' | 'removed';
+  reason: CopyFailure | null;
+  httpStatus: number | null;
+  attempts: number;
+  lastAt: string | null;
+  nextAt: string | null;
+  /** a copy is shown, of the address the source had before */
+  olderCopy: boolean;
+}
+
 /** What `POST /api/admin/sources` and `PATCH /api/admin/sources/{n}` take ('' clears a text). */
 export interface SourceInput {
   title?: string;
@@ -356,6 +374,11 @@ export const recordApi = {
   attachFile: (n: number, uploadId: string, page?: number): Promise<SourceFile> => api<{ file: SourceFile }>('POST', '/api/admin/sources/' + enc(n) + '/files', page ? { uploadId, page } : { uploadId }).then((j) => j.file),
   /** The scans of a source become pages 1, 2, 3… in this order, in one request. → how many changed page. */
   orderFiles: (n: number, order: string[]): Promise<number> => api<{ ok: true; moved: number }>('PATCH', '/api/admin/sources/' + enc(n) + '/files', { order }).then((j) => j.moved),
+
+  /** `GET /api/admin/source-copies`: the sources added on the site whose page has no saved copy, the newest first. */
+  missingCopies: (): Promise<{ kept: number; missing: MissingCopy[] }> => api<{ kept: number; missing: MissingCopy[] }>('GET', '/api/admin/source-copies'),
+  /** Asks for the page to be fetched once more; it happens within a minute or so, not in this request. */
+  retryCopy: (n: number): Promise<unknown> => api<unknown>('POST', '/api/admin/source-copies/' + enc(n) + '/retry', {}),
 
   // --- hide (instant, reversible) and remove for good
   hide: (kind: ModeratedKind, id: string, reason: string, field?: string): Promise<HideAnswer> => api<HideAnswer>('POST', '/api/admin/hide', field ? { kind, id, field, reason } : { kind, id, reason }),

@@ -22,7 +22,7 @@ import type { DateControl } from './datefield.ts';
 import { placeField, placeWire } from './placefield.ts';
 import type { PlaceControl } from './placefield.ts';
 import { LINK_GRADES, LINK_KINDS, recordApi } from './admin-record-api.ts';
-import type { AdminLink, AdminPartnership, AdminPersonRecord, AdminPicture, CitationTarget, HeldSource, HiddenMarks, LinkCitation, LinkGrade, LinkInput, LinkKind, MergePreview, ModeratedKind, NewPerson, PartnershipInput, PersonFields, PersonPatch, RemovedAnswer, SourceFile, SourceInput } from './admin-record-api.ts';
+import type { AdminLink, AdminPartnership, AdminPersonRecord, AdminPicture, CitationTarget, CopyFailure, HeldSource, HiddenMarks, LinkCitation, LinkGrade, LinkInput, LinkKind, MergePreview, MissingCopy, ModeratedKind, NewPerson, PartnershipInput, PersonFields, PersonPatch, RemovedAnswer, SourceFile, SourceInput } from './admin-record-api.ts';
 
 const esc = u.esc, field = u.field, val = u.val;
 type Options = readonly (readonly [string, string])[];
@@ -61,6 +61,12 @@ const GRADE_WORD: Record<LinkGrade, string> = { confirmed: 'Confirmed', probable
 const PAIR_KINDS: Options = [['marriage', 'Marriage'], ['partnership', 'Partnership (not married)']];
 const CHECKED: Options = [['opened', 'Opened and read'], ['earlier', 'From an earlier tree, not read again'], ['suggested', 'Sent in with a suggestion']];
 const ROLE_WORD: Record<string, string> = { scan: 'Scan', 'saved-page': 'Saved copy of the page', 'page-text': 'Text of the page', pdf: 'Saved as PDF', wayback: 'Archived capture' };
+/* why the site could not save the page a source cites */
+const COPY_WHY: Record<CopyFailure, string> = {
+  'bad-address': 'the address is not one the site may fetch (it takes https only)', 'not-public': 'the address is not on the public web', unreachable: 'the site did not answer', timeout: 'the site took too long to answer', redirects: 'the address led from one page to another without end',
+  'too-large': 'the page or file is too large', status: 'the site answered with an error', 'not-found': 'the page is not there', blocked: 'the site refused an automatic visit', consent: 'the site asked for consent first', login: 'the page needs a sign-in',
+  empty: 'there was next to nothing to read on the page', unsupported: 'it is not a page, a PDF or a picture', storage: 'the copy could not be stored', interrupted: 'the visit was cut short',
+};
 /* the fields of a person that can be hidden or removed one at a time, by their API names */
 const FIELD_WORD: Options = [['born', 'Birth (date and place)'], ['died', 'Death (date and place)'], ['buried', 'Burial'], ['lived', 'Where they lived'], ['years', 'Years'], ['aka', 'Other names'], ['summary', 'Summary'], ['bio', 'Biography'], ['timeline', 'Timeline'], ['evidence', 'Evidence note'], ['wall', 'End-of-line note'], ['changes', 'Research notes'], ['src', 'Sources cited for the person'], ['media', 'Pictures'], ['photo', 'Profile picture'], ['parents', 'Parents'], ['leadParents', 'Possible parents (leads)'], ['adoptive', 'Adoptive parents'], ['steps', 'Step-parents'], ['spouses', 'Partners'], ['rel', 'Relation to the roots'], ['side', 'Side of the family'], ['group', 'Family line']];
 function fieldWord(f: string): string { const hit = FIELD_WORD.find((x) => x[0] === f); return hit ? hit[1] : f; }
@@ -922,6 +928,7 @@ function adminSources(seq: number, uploadId: string | null): void {
     '<section class="panel" aria-labelledby="as-h"><h2 id="as-h" class="h3">Find a source</h2><p class="note">By its number, or by words from its title or from what it says. Open one to edit it and to manage its files.</p>' +
     '<div class="filters"><label class="sr" for="as-q">Number or words</label><input id="as-q" type="search" placeholder="A number or a few words" autocomplete="off" spellcheck="false"></div><p class="note" id="as-n" aria-live="polite"></p><div id="as-list"></div></section>' +
     '<div id="as-one"></div>' +
+    '<section class="panel" aria-labelledby="ac-h"><h2 id="ac-h" class="h3" tabindex="-1">Web pages without a saved copy</h2><p class="note">The site saves a copy of each web page cited by a source that was added here. These are the pages it does not have.</p><div id="ac-body"></div></section>' +
     '<section class="panel" aria-labelledby="an-h"><h2 id="an-h" class="h3">Add a source</h2><details class="ar-more" id="an-box"><summary>A source the record does not have yet</summary>' +
     '<form id="f-an" class="form" novalidate>' + u.formTop() + sourceFields('an', null) + field({ id: 'an-why', label: 'Reason', optional: true, hint: 'Kept in the change log.', attrs: REASON_ATTRS }) + '<div class="actions"><button class="btn" type="submit" id="an-go">Add the source</button></div></form></details></section></div>');
   const q = u.el('as-q', HTMLInputElement), box = u.el('as-list'), count = u.el('as-n');
@@ -950,7 +957,30 @@ function adminSources(seq: number, uploadId: string | null): void {
     })), () => { });
   });
   if (chosen !== null) openSource(seq, chosen, uploadId);
+  missingCopies(seq, uploadId);
   u.title('Admin · sources and files');
+}
+
+/* the sources added on the site whose page could not be saved, why, and another try */
+function copyLine(c: MissingCopy): string {
+  const why = c.reason ? COPY_WHY[c.reason] + (c.reason === 'status' && c.httpStatus ? ' (' + c.httpStatus + ')' : '') : '';
+  const then = c.state === 'given-up' ? 'Given up after ' + plural(c.attempts, 'try', 'tries') : c.state === 'removed' ? 'Its copy was hidden or removed' : c.state === 'trying' ? 'Being fetched now' : c.state === 'waiting' ? 'Tried ' + plural(c.attempts, 'time', 'times') + ', again on ' + u.date(c.nextAt) : 'Will be fetched soon';
+  return then + (why ? ': ' + why : '') + '.' + (c.olderCopy ? ' The copy shown is of the address it had before.' : '');
+}
+function missingCopies(seq: number, uploadId: string | null): void {
+  const box = u.el('ac-body');
+  u.whileLoading(box, 'Reading what is missing…', recordApi.missingCopies(), { shape: 'lines', count: 3 }).then((r) => {
+    if (!A.current(seq)) return;
+    box.innerHTML = r.missing.length ? '<ul class="ar-list">' + r.missing.map((c) => '<li><div class="ar-row-h"><span class="ar-src"><b>' + c.n + '</b> ' + (u.safeUrl(c.url) ? '<a href="' + esc(u.safeUrl(c.url)) + '" target="_blank" rel="noopener">' + esc(c.title) + '</a>' : esc(c.title)) + '</span>' +
+      '<button type="button" class="btn quiet small" data-copy-open="' + c.n + '">Open<span class="sr"> source ' + c.n + '</span></button>' +
+      (c.state === 'given-up' || c.state === 'waiting' || c.state === 'removed' ? '<button type="button" class="btn quiet small" data-copy-retry="' + c.n + '">Try again<span class="sr">: source ' + c.n + '</span></button>' : '') + '</div><span class="note">' + esc(copyLine(c)) + '</span></li>').join('') + '</ul>'
+      : '<p class="note">' + (r.kept ? 'Every web page cited by a source added here has its copy.' : 'No source with a web address has been added here yet.') + '</p>';
+  }, (e: StoreError) => { if (A.current(seq)) box.innerHTML = '<p class="field-err" role="alert">The list could not be loaded: ' + esc(e.message) + '</p>'; });
+  box.onclick = (e) => {
+    const open = u.hit(e, '[data-copy-open]'), again = u.hit(e, '[data-copy-retry]');
+    if (open) openSource(seq, Number(open.dataset.copyOpen), uploadId, { focus: 'as-one-h' });
+    else if (again) act(again, 'Asking…', () => recordApi.retryCopy(Number(again.dataset.copyRetry)), () => { if (A.current(seq)) { missingCopies(seq, uploadId); u.el('ac-h').focus({ preventScroll: true }); } });
+  };
 }
 
 /* one source: its fields, its files in page order, attaching an approved scan */

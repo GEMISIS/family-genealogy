@@ -150,6 +150,8 @@ export function createApp(base: BaseDeps): App {
           res = error(500, 'internal', 'Something went wrong. Please try again.');
         }
       }
+      // a source with an address was added: its page is asked for now, once the write has gone through (it never fails the request)
+      await deps.copies.start();
       // The path pattern, never the query string, body, cookies or headers.
       deps.log('request', { method: req.method, route, status: res.status, ms: deps.now() - started });
       return res;
