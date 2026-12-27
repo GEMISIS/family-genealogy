@@ -1,0 +1,99 @@
+/* The sources of a story as a reader sees them: which come first, the number each is shown with, and what its line in
+   the list says. One counting for the reading page (stories.ts), the editor (story-edit.ts) and an administrator's
+   before and after (story-review.ts).
+
+   The number on the page is not the record's: it is the place of the source among those the story cites, by where each
+   is cited first (1, 2, 3 …), and a source cited again keeps it. A source of the story that no mark points at is a
+   general one ("Also drawn on"), and has none.
+
+   Pure (tested without a page). */
+import { safeHref } from './md.ts';
+import { marksOf } from './story-md.ts';
+import type { SourceMark, StoryDoc } from './story-md.ts';
+import type { Source } from './types.ts';
+
+export interface CitedSource {
+  mark: SourceMark;
+  /** the number it is shown with */
+  no: number;
+  /** the places that cite it: which marks of the story, counted from 0 in the order they are read */
+  at: number[];
+}
+
+/** The sources some marks point at, each once, numbered by first appearance. */
+export function numbered(marks: readonly SourceMark[]): CitedSource[] {
+  const out: CitedSource[] = [], found = new Map<SourceMark, CitedSource>();
+  marks.forEach((mark, i) => {
+    let c = found.get(mark);
+    if (!c) { c = { mark, no: out.length + 1, at: [] }; found.set(mark, c); out.push(c); }
+    c.at.push(i);
+  });
+  return out;
+}
+/** The sources a story cites, numbered. */
+export const citedSources = (doc: StoryDoc): CitedSource[] => numbered(marksOf(doc));
+/** The general sources that are shown as such: one the text cites is in the numbered list already. */
+export const onlyGeneral = (general: readonly SourceMark[], cited: readonly CitedSource[]): SourceMark[] => general.filter((m, i) => general.indexOf(m) === i && !cited.some((c) => c.mark === m));
+
+/* ---------- a source that comes with a draft ---------- */
+
+/** As it is sent and kept with a draft: `ref` is the key its marks have in the text. */
+export interface DraftSource { ref: string; title: string; url?: string; citation?: string }
+/** The longest title, link and "where it is from" the server takes. */
+export const SOURCE_LIMITS = { title: 300, url: 2000, citation: 2000 } as const;
+
+const KEY = /^[a-z][a-z0-9-]{0,31}$/;
+/** Whether some words are a key a mark may have. */
+export const isKey = (s: string): boolean => KEY.test(s);
+/** A key for a new source, from its title, that none of `taken` is. */
+export function newKey(title: string, taken: Iterable<string>): string {
+  const used = new Set(taken), words = title.normalize('NFKD').replace(/[\u0300-\u036f'’]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+/, '');
+  const stem = words.slice(0, 24).replace(/-+$/, '') || 'source';
+  let key = stem;
+  for (let n = 2; used.has(key); n++) key = stem + '-' + n;
+  return key;
+}
+/** What came with a draft, as it is kept here, whatever it arrived as: one without a key of its own is given one. */
+export function draftSources(list: unknown): DraftSource[] {
+  const out: DraftSource[] = [], rows = (Array.isArray(list) ? list : []).filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
+  const s = (x: Record<string, unknown>, k: string): string => { const v = x[k]; return typeof v === 'string' ? v.trim() : ''; };
+  const keys = rows.map((x) => s(x, 'ref')).filter(isKey);
+  rows.forEach((x) => {
+    const title = s(x, 'title'), url = s(x, 'url'), citation = s(x, 'citation');
+    if (!title) return;
+    const ref = isKey(s(x, 'ref')) ? s(x, 'ref') : newKey(title, keys.concat(out.map((d) => d.ref)));
+    if (!out.some((d) => d.ref === ref)) out.push({ ref, title, ...(url ? { url } : {}), ...(citation ? { citation } : {}) });
+  });
+  return out;
+}
+/** One of those in the shape every other source has (it has no number in the record yet). */
+export const asSource = (d: DraftSource): Source => ({ n: 0, title: d.title, ...(d.url ? { url: d.url } : {}), ...(d.citation ? { reference: d.citation } : {}) });
+
+/** A web address as typed ("www.example.org" too), or '' when it is not one. */
+export function webAddress(typed: string): string {
+  const t = typed.trim();
+  if (/^https?:\/\//i.test(t)) return safeHref(t);
+  return /^[^\s/:@]+\.[a-z]{2,}(?=$|[/?#:])/i.test(t) ? safeHref('https://' + t) : '';
+}
+/* two links to one page: the end slash and the part after # make no difference (the server's rule) */
+const page = (url: string | undefined): string => (url || '').trim().replace(/#.*$/, '').replace(/\/+$/, '');
+const words = (s: string | null | undefined): string => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+/** Whether two are the same source, as the server decides it when a story is published: the same page, else the same title and place. */
+export function sameSource(a: Source, b: Source): boolean {
+  if (page(a.url) && page(b.url)) return page(a.url) === page(b.url);
+  return !!words(a.reference) && words(a.title) === words(b.title) && words(a.reference) === words(b.reference);
+}
+
+/* ---------- what its line says ---------- */
+
+/** The site a link leads to, as people say it ("example.org"), or ''. */
+export function siteOf(url: string | undefined): string {
+  const href = safeHref(url || '');
+  if (!href) return '';
+  try { return new URL(href).hostname.replace(/^www\./, ''); } catch { return ''; }
+}
+/** Where a source is from, in one quiet line: what kind it is, who holds it and where in it, the site of its link.
+    `kind`: the word for its kind. */
+export const whereOf = (s: Source, kind = ''): string => [kind, s.heldBy || '', s.reference || '', siteOf(s.url)].filter((x, i, l) => x && l.indexOf(x) === i).join(' · ');
+/** a, b, c … for the places that cite one source (after z: aa, ab). */
+export const letterOf = (i: number): string => (i >= 26 ? letterOf(Math.floor(i / 26) - 1) : '') + String.fromCharCode(97 + (i % 26));
