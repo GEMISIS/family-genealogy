@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { folded, pageBody, partsIn, treeTitle } from './person-parts.ts';
+import { folded, pageBody, partsIn, treeHeading, treeTitle } from './person-parts.ts';
 import type { Part, Parts } from './person-parts.ts';
 
 const parts = (empty: Part[] = []): Parts => Object.fromEntries(partsIn(false).map((k) => [k, empty.includes(k) ? '' : '<i>' + k + '</i>'])) as Parts;
@@ -35,4 +35,15 @@ test('the tree says whom it leads from and to', () => {
   assert.equal(treeTitle('Abe', null), 'Family tree: from Abe down to you');
   assert.equal(treeTitle('Abe', 'Kit'), 'Family tree: from Abe down to Kit');
   assert.equal(treeTitle('<b>', 'Kit'), 'Family tree: from &lt;b&gt; down to Kit');
+});
+
+test('the tree of anyone off the direct line says how they are related', () => {
+  assert.equal(treeTitle('Sam', null, 'descendant'), 'Family tree: from you down to Sam');
+  assert.equal(treeTitle('Sam', 'Kit', 'descendant'), 'Family tree: from Kit down to Sam');
+  assert.equal(treeTitle('Val', null, 'other'), 'Family tree: how Val is related to you');
+  assert.equal(treeTitle('Val', '<i>', 'other'), 'Family tree: how Val is related to &lt;i&gt;');
+  assert.equal(treeHeading('Abe', null, 'ancestor'), 'Line of descent');
+  assert.equal(treeHeading('Sam', 'Kit', 'descendant'), 'Line of descent');
+  assert.equal(treeHeading('Val', null, 'other'), 'How you are related');
+  assert.equal(treeHeading('Val', 'Kit', 'other'), 'How Val is related to Kit');
 });

@@ -3070,13 +3070,28 @@ journeys, service records, places to visit, ends of line and tasks, records that
 people, the people a household enslaved, and the sources list have their own editors and proposals; the
 pictures are tagged in the photo viewer.
 
-**The order of the page.** A wide window has the main column with the family and the line of descent beside it.
-In one column (900 px and under) the page runs: heading, line of descent (folded: "Family tree: from … down to
-…"), family, About, life story and its sources, life over time, pictures, stories, the record, other names, service,
+**The order of the page.** A wide window has the main column with the family and the tree of the relationship
+beside it. In one column (900 px and under) the page runs: heading, that tree (folded and closed), family, About, life story and its sources, life over time, pictures, stories, the record, other names, service,
 places to visit, what would help, research note, and the sources (folded) last. The document is in the order of
 the screen in both (`web/src/person-parts.ts`); when the window changes from one to the other, the parts are moved
 as they stand (`web/src/person-layout.ts`). In one column a source number opens the list at its entry, and Back,
 or the entry's own link, returns to the number.
+
+**How they are related.** A page draws how the person is tied to the starting person wherever its heading says
+a relationship and the drawing has at least three people (a parent, child, husband or wife alone needs none).
+It is drawn from the very people the words were worked out through (`web/src/kinship.ts`), so the two agree.
+- A direct ancestor or descendant: one line, the elder on top.
+- Other blood relatives: the shared ancestor on top (both of the couple when both branches come down from both,
+  one for a half relationship), then two branches side by side, down to the person and down to the starting
+  person.
+- By marriage: the same, with the marriage a double line and the word "married" ("partners" for a partnership);
+  under a couple in one line, the child is said to be whose. A step tie (a step-brother) has two branches whose
+  heads are married.
+- Through a possible parent: drawn whether or not leads are switched on, that step broken and "not proven".
+
+The starting person reads "You" when they are the member. Headings: "Line of descent" for a direct line, else
+"How you are related" or "How … is related to …"; folded on a phone: "Family tree: from … down to …", or
+"Family tree: how … is related to you".
 
 **Death reports (owner's rule 7).** For anyone but an administrator, setting a died part on someone marked
 living, or `living: false`, is a report: it is split from the rest of the change, waits for administrators
