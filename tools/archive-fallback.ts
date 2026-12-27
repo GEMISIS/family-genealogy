@@ -16,7 +16,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { baseName, folderSize, readText, sizeOf, slug } from './lib/archive-lib.ts';
+import { baseName, browserArgs, fetchable, folderSize, readText, sizeOf, slug } from './lib/archive-lib.ts';
 import type { ArchiveIndex, ArchiveRecord, TodoItem } from './lib/archive-lib.ts';
 import { inOrder, mediaType, request, sleep, today, UA, urlHost } from './lib/download.ts';
 import { head, length, toText } from './lib/html-text.ts';
@@ -41,7 +41,7 @@ function which(name: string): string {
 const CHROME = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', which('google-chrome'), which('chromium')]
   .find((p) => p && fs.existsSync(p)) ?? null;
 const idx = readJson<ArchiveIndex>('archive/index.json');
-const todo = readJson<TodoItem[]>('archive/browser-todo.json');
+const todo: TodoItem[] = fetchable(readJson<TodoItem[]>('archive/browser-todo.json'));
 const limit = process.argv.includes('--limit') ? parseInt(arg('limit') ?? '', 10) : null;
 if (limit !== null && Number.isNaN(limit)) throw new Error('--limit needs a number');
 const useBrowser = !process.argv.includes('--no-browser') && CHROME !== null;
@@ -172,7 +172,7 @@ async function fromBrowser(s: Wanted, rec: ArchiveRecord, base: string): Promise
     '--disable-background-networking', '--disable-sync', '--mute-audio', '--hide-scrollbars', `--user-data-dir=${prof}`,
     `--user-agent=${UA}`, '--window-size=1280,1800', '--virtual-time-budget=12000', '--timeout=45000'];
   try {
-    const dom = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await run(CHROME, [...common, '--dump-dom', s.url], 75));
+    const dom = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await run(CHROME, browserArgs([...common, '--dump-dom'], s.url), 75));
     const txt = toText(dom, true);
     if (!usable(txt)) return false;
     fs.writeFileSync(base + '.rendered.html', dom);
@@ -182,7 +182,7 @@ async function fromBrowser(s: Wanted, rec: ArchiveRecord, base: string): Promise
     rec.browser_bytes = length(dom);
     try {
       const pdf = base + '.pdf';
-      await run(CHROME, [...common, '--no-pdf-header-footer', `--print-to-pdf=${pdf}`, s.url], 75);
+      await run(CHROME, browserArgs([...common, '--no-pdf-header-footer', `--print-to-pdf=${pdf}`], s.url), 75);
       if (sizeOf(pdf) > 3000) rec.browser_pdf = pdf;
       else fs.rmSync(pdf, { force: true });
     } catch {
