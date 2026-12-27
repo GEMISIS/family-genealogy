@@ -78,6 +78,16 @@ npx tsx tools/rebuild.ts sample          # builds sample/site (the data, then th
 npx http-server sample/site -p 8900      # or any static file server
 ```
 
+To try the site with a large record, make an invented family of any size (100 to 50,000 people) in the same
+workspace shape. The same `--seed` gives the same bytes; `--out` must be outside the repository or git-ignored
+(default: a folder under the system temp directory).
+
+```sh
+npx tsx scripts/invent-tree.ts --people 20000 --seed 1 --out /tmp/invented
+npx tsx tools/rebuild.ts /tmp/invented
+FH_WORKSPACE=/tmp/invented FH_DEV_ADMIN_IS=root-father FH_DEV_INVITE_FOR=root-grandmother npm run dev
+```
+
 Checks:
 
 ```sh
