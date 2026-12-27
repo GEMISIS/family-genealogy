@@ -397,16 +397,28 @@ export interface StripResult {
   bytes: number;
 }
 
-/** A picture of the site as the card of a link preview (core/images.ts `previewImage`); the answer is the bytes, nothing is stored. */
+/** The words on the card of a link preview, as the preview itself says them (core/shares.ts): plain, one line each. Never logged. */
+export interface CardWords {
+  /** The site's name, small above the title. */
+  site: string;
+  title: string;
+  description: string;
+}
+
+/** The card of a share link's preview: a picture of the site (null: the target has none) beside these words. Nothing is written. */
 export interface PreviewJob {
   kind: 'preview';
-  /** `media/<name>.jpg`. */
-  sourceKey: string;
+  /** `media/<name>.jpg`, or null for a card of words alone. */
+  sourceKey: string | null;
+  /** Left out: a card with the picture alone. */
+  words?: CardWords;
 }
 
 /** What the image function answers a PreviewJob: JSON is all an invocation can carry, so the bytes are base64. */
 export interface PreviewResult {
   bytes: number;
+  /** Lines of text on the card. 0 when words were sent: the fonts were not found (logged as a number; the words never are). */
+  lines: number;
   data: string;
 }
 
@@ -423,7 +435,7 @@ export interface PreviewResult {
 export interface ImageProcessor {
   process(job: ImageJob): Promise<ImageResult>;
   strip(job: StripJob): Promise<StripResult>;
-  /** A stored picture as the card of a link preview (JPEG, 1200×630, no metadata). Nothing is written. */
+  /** The card of a link preview (JPEG, 1200×630, no metadata). Nothing is written. */
   preview(job: PreviewJob): Promise<Uint8Array>;
 }
 

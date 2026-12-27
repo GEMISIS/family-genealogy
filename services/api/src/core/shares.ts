@@ -41,7 +41,7 @@ export type ShareKind = (typeof SHARE_KINDS)[number];
 /** A token as `newToken('')` makes one: 32 random bytes. It has no `fh?_` prefix, so it can never pass for a bearer token. */
 export const SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 
-/** What an outsider sees of the target. `picture`: a file under media/, or null when it has none of its own (the site's card is shown). */
+/** What an outsider sees of the target. `picture`: a file under media/, or null when it has none of its own (its card is words alone). */
 interface Preview {
   title: string;
   description: string;
@@ -53,7 +53,7 @@ export interface ShareMade {
   /** The only time the token is given. */
   url: string;
   previewUntil: string;
-  /** `image`: a picture of its own; false: the site's card. */
+  /** `image`: whether the card has a picture of the target's own beside the words. */
   preview: { title: string; description: string; image: boolean };
 }
 
@@ -77,7 +77,7 @@ export interface ShareService {
   resolve(token: string): Promise<{ kind: ShareKind; id: string; path: string } | null>;
   /** For anyone. Null for every link that shows nothing, whatever the reason. */
   preview(token: string): Promise<Preview | null>;
-  /** For anyone: the target's picture as a JPEG card of 1200×630. Null: the site's card, for every reason alike. */
+  /** For anyone: the target's card, a JPEG of 1200×630. Null: the site's card, for every reason alike. */
   picture(token: string): Promise<Uint8Array | null>;
 }
 
@@ -178,10 +178,12 @@ export function createShareService(deps: { db: Db; kv: KV; tree: TreeService; im
   /** The id a link points at now: a story that has moved since is followed to its current address. */
   const heldBy = async (kind: ShareKind, id: string): Promise<string> => (kind === 'story' ? ((await currentStorySlug(db, id)) ?? id) : id);
 
+  /** As the page header names the site: the record's own short name, else the deployment's ('' with neither). */
+  const shortName = (snap: Snapshot): string => ((typeof snap.meta.shortName === 'string' && snap.meta.shortName) || config.siteShortName || '').trim();
+
   /** What stands under a title that has no line of its own, for every kind alike. */
   const familyLine = (snap: Snapshot): string => {
-    // as the page header names the site: the record's own short name, else the deployment's
-    const short = ((typeof snap.meta.shortName === 'string' && snap.meta.shortName) || config.siteShortName || '').trim().replace(/^the\s+|\s+family$/gi, '');
+    const short = shortName(snap).replace(/^the\s+|\s+family$/gi, '');
     return short ? `On the ${short} family site` : 'On the family site';
   };
 
@@ -290,8 +292,10 @@ export function createShareService(deps: { db: Db; kv: KV; tree: TreeService; im
 
     picture: (token) =>
       shown(token, async (link) => {
-        const name = pictureOf(await freshRecord(), link.kind, await heldBy(link.kind, link.target_id));
-        return name && deps.images ? deps.images.preview({ kind: 'preview', sourceKey: `media/${name}` }) : null;
+        const snap = await freshRecord();
+        const p = await previewOf(snap, link.kind, await heldBy(link.kind, link.target_id));
+        if (!p || !deps.images) return null;
+        return deps.images.preview({ kind: 'preview', sourceKey: p.picture && `media/${p.picture}`, words: { site: shortName(snap) || config.siteTitle, title: p.title, description: p.description } });
       }),
   };
 }

@@ -70,8 +70,7 @@ export async function handleShareLink(req: HttpReq, deps: AppDeps): Promise<{ re
     const p = await deps.shares.preview(token);
     const site = siteCard(deps);
     const url = `${deps.config.siteOrigin}/s/${token}`;
-    // a target without a picture of its own has the site's card, by the address the site's own pages give it
-    res = p ? page(token, { ...site, pageTitle: p.title, description: p.description, url, imageAlt: p.title, ...(p.picture ? { image: `${url}/image` } : {}) }) : nothing.page(deps, token);
+    res = p ? page(token, { ...site, pageTitle: p.title, description: p.description, url, imageAlt: p.title, image: `${url}/image` }) : nothing.page(deps, token);
   } else {
     const bytes = await deps.shares.picture(token);
     res = bytes ? { status: 200, headers: { 'content-type': 'image/jpeg', ...HEADERS }, bytes } : nothing.image(deps);

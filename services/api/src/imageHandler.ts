@@ -2,8 +2,11 @@
  * Lambda entry for the image function: re-encodes one picture a member uploaded (core/images.ts).
  * The API function invokes it directly (never the browser); the event is an `ImageJob` (a picture of
  * a member's own story) or a `StripJob` (`kind: 'strip'`: a picture attached to a suggestion,
- * rewritten without its metadata), or a `PreviewJob` (`kind: 'preview'`: a picture of the site, answered
- * as the card of a link preview; nothing is written).
+ * rewritten without its metadata), or a `PreviewJob` (`kind: 'preview'`: the card of a link
+ * preview, answered and not written; its words are never logged).
+ *
+ * The photograph and the fonts of that card are files beside the bundle (core/card-art.ts). What was found of them is
+ * logged once, when an instance starts: `card_files`, with `words: false` when cards will have no words on them.
  *
  * Environment: DATA_BUCKET. Its role may read and delete under `uploads/quarantine/*`, write under
  * `media/*` and `uploads/attached/*` of that bucket, nothing else: no database, no user pool, no
@@ -12,9 +15,12 @@
  */
 import { requireEnv } from './aws/env';
 import { S3BlobStore } from './aws/s3';
+import { cardFiles } from './core/card-art';
 import { runImageJob, runPreviewJob, runStripJob } from './core/images';
 import type { ImageJob, ImageResult, PreviewJob, PreviewResult, StripJob, StripResult } from './ports';
 import { ImageError } from './ports';
+
+console.log(JSON.stringify({ event: 'card_files', ...cardFiles() }));
 
 let store: S3BlobStore | undefined;
 
@@ -32,7 +38,7 @@ export async function handler(event: Job): Promise<ImageResult | StripResult | P
     }
     if (isPreview(event)) {
       const card = await runPreviewJob(store, event);
-      console.log(JSON.stringify({ event: 'preview_made', bytes: card.bytes }));
+      console.log(JSON.stringify({ event: 'preview_made', bytes: card.bytes, picture: event.sourceKey !== null, lines: card.lines }));
       return card;
     }
     const result = await runImageJob(store, event);
