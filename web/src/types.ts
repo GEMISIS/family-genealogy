@@ -117,8 +117,15 @@ export interface Union {
 
 /** A full person record (a profile). */
 export interface Person extends PersonBase {
+  /** The first name alone; `middle` the middle names in use now (a surname at birth kept as one included). */
   given?: string;
+  middle?: string;
+  middleDerived?: true;
   nickname?: string;
+  birthMiddle?: string;
+  birthMiddleDerived?: true;
+  /** The whole name at birth, only where it is known and is not the name in use now. */
+  nameAtBirth?: string;
   src: number[];
   aka?: string[];
   buried?: Buried;
