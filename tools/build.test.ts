@@ -262,4 +262,7 @@ test('an unknown status or a malformed id stops the build before anything is wri
   assert.doesNotMatch(said, /Private words/);
   assert.match(refused((d) => { const m = read<{ id: string }[]>(d, 'photos/manifest.json'); m[0].id = evil; write(d, 'photos/manifest.json', m); }), /photos\/manifest\.json: malformed id of picture 1/);
   assert.match(refused((d) => { const s = read<{ slug: string }>(d, 'stories/01-the-mill-town.json'); s.slug = evil; write(d, 'stories/01-the-mill-town.json', s); }), /stories\/01-the-mill-town\.json: malformed id of the chapter/);
+  // a picture's id comes from its file's name: long, and with a dot, it is still an id (the API's own rule)
+  const long = 'rowan--' + 'a-long-name-of-a-scanned-page.'.repeat(4) + '1859';
+  assert.doesNotMatch(refused((d) => { const m = read<{ id: string }[]>(d, 'photos/manifest.json'); m[0].id = long; write(d, 'photos/manifest.json', m); const s = read<{ slug: string }>(d, 'stories/01-the-mill-town.json'); s.slug = evil; write(d, 'stories/01-the-mill-town.json', s); }), /malformed id of picture/);
 });

@@ -42,6 +42,8 @@ const STATUSES = new Set(['confirmed', 'probable', 'lead', 'rejected', 'unknown'
 const faults: string[] = [];
 const shown = (v: unknown): string => { const s = JSON.stringify(v) ?? 'nothing'; return s.length > 50 ? s.slice(0, 49) + '…' : s; };
 function checkId(file: string, what: string, id: unknown): void { if (!isId(id)) faults.push(`${file}: malformed id of ${what}: ${shown(id)} (letters, digits, "-" and "_" only, at most 80)`); }
+/* a picture's id is made from its file's name, so it is longer and may have a dot: the same rule as the API's (routes/pictures.ts) */
+function checkPictureId(file: string, what: string, id: unknown): void { if (typeof id !== 'string' || !/^[A-Za-z0-9_.-]{1,200}$/.test(id)) faults.push(`${file}: malformed id of ${what}: ${shown(id)} (letters, digits, "-", "_" and "." only, at most 200)`); }
 function checkStatus(file: string, what: string, status: unknown): void { if (!STATUSES.has(status as string)) faults.push(`${file}: unknown status of ${what}: ${shown(status)} (it is one of ${[...STATUSES].join(', ')})`); }
 /* (an entry without an id is passed over, and one without a status keeps the one it has) */
 function checkPeople(file: string, people: { id?: string; status?: string }[]): void {
@@ -525,7 +527,7 @@ if (exists('photos/manifest.json')) {
   media = (rd('photos/manifest.json') as MediaItem[]).filter(m => (m.people || []).every(id => P.has(canon(id)) || (log(`media ${m.id}: unknown person ${id}`), true)));
   /* tools/photos.ts gives every picture its own id; a manifest made otherwise (or before that) may not: the later
      of two gets `<id>--2` here, as the import would store it (tools/lib/media-ids.ts) */
-  media.forEach((m, i) => { checkId('photos/manifest.json', `picture ${i + 1}`, m.id); });
+  media.forEach((m, i) => { checkPictureId('photos/manifest.json', `picture ${i + 1}`, m.id); });
   stopAtFaults();
   const unique = uniqueMediaIds();
   for (const m of media) { const id = unique(m.id); if (id !== m.id) { log(`media ${m.id}: listed more than once; this one is ${id}`); m.id = id; } }
