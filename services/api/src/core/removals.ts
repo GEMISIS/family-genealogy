@@ -119,8 +119,13 @@ function replaces(row: RowLike): boolean {
   return isPlainObject(sent) && !empty(sent.id);
 }
 
-/** Whether only a person on the site may keep a suggestion: a removal (emptying anything counts here), a record sent to replace one, or a picture. */
+/**
+ * Whether only a person on the site may keep a suggestion: a removal (emptying anything counts here), a record sent
+ * to replace one, a picture, or a story (a new one or a new version: what the whole family reads is published by
+ * a person who has read it; an idea for a story is not a story and may be accepted).
+ */
 export function needsPerson(row: RowLike): boolean {
+  if (row.kind === 'story') return true;
   const { op } = read(row);
   return isRemoval(row) || isPicture(row) || replaces(row) || (op !== null && (opRemoves(op, true) || emptiesPart(op)));
 }

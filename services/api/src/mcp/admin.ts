@@ -172,7 +172,7 @@ const REVIEW: readonly ToolDefinition[] = [
     destructive: true,
     description:
       'For an administrator\'s assistant. Decide pieces of the review queue in the administrator\'s name: `decisions` by piece id, and `rest` for whatever else of a set still waits. Keeping applies the piece to the record at once; declining closes it, and the sender is told, with the `note` when there is one. ' +
-      'Read the pieces with get_review_set first, and decide only what the administrator has asked you to decide. A removal, a picture and anything with a file attached can be declined here but NOT kept: those come back as "needs a person", with the page where the administrator decides them. ' +
+      'Read the pieces with get_review_set first, and decide only what the administrator has asked you to decide. A removal, a picture, a story (a new one or a new version) and anything with a file attached can be declined here but NOT kept: those come back as "needs a person", with the page where the administrator decides them. ' +
       `At most ${MAX_BULK} pieces a call; each is decided on its own and reported. ${OTHERS_WORDS}`,
     inputSchema: object({
       decisions: {
@@ -224,7 +224,7 @@ const REVIEW: readonly ToolDefinition[] = [
         results: results.map((r) => ({
           id: r.id,
           outcome: r.outcome === 'applied' ? 'kept' : r.code === 'needs_person' ? 'needs a person' : r.outcome,
-          ...(r.code === 'needs_person' ? { why: 'It takes something out of the record, replaces a record, or has a picture or file: a person decides it on the site.', url: pages.get(r.id) } : lean({ code: r.code, why: r.message, now: r.now })),
+          ...(r.code === 'needs_person' ? { why: 'It takes something out of the record, replaces a record, publishes a story, or has a picture or file: a person decides it on the site.', url: pages.get(r.id) } : lean({ code: r.code, why: r.message, now: r.now })),
         })),
         ...(set ? { set: { id: set.id, counts: set.counts } } : {}),
       };
