@@ -9,7 +9,7 @@
  */
 import type { StoryDraft } from '../core/blocks';
 import { StoryDraftError } from '../core/blocks';
-import { STORY_MD_HELP, STORY_MD_MAX, parseStoryMd, storyDiff, storyMdRefs, storyMdText, validateStoryMd } from '../core/story-md';
+import { SOURCE_KEY_RE, STORY_MD_HELP, STORY_MD_MAX, parseStoryMd, storyDiff, storyMdRefs, storyMdText, validateStoryMd } from '../core/story-md';
 import type { Snapshot } from '../core/snapshot';
 import type { ListedPitch, Suggestion } from '../core/suggestions';
 import { SuggestionError, listPitches, storyContext } from '../core/suggestions';
@@ -18,7 +18,7 @@ import type { Chapter } from '../db/story-writer';
 import { loadChapter, loadChapters } from '../db/story-writer';
 import { note } from './args';
 import { STORY_GUIDE } from './protocol';
-import { ToolError, object, ref, siteUrl } from './shared';
+import { ToolError, object, ref, shorten, siteUrl } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 
 export { STORY_GUIDE };
@@ -27,6 +27,7 @@ type Args = Record<string, unknown>;
 
 const PITCHES_MAX = 50;
 const EDITS_MAX = 100;
+const SAYS_MAX = 300;
 
 const WAITS = 'NOTHING IS PUBLISHED by this tool: what you send waits for an administrator of the site to say yes or no, whoever you are. Say so to the user in plain words.';
 
@@ -94,10 +95,12 @@ function resolved(ctx: ToolContext, snap: Snapshot, c: Chapter): Record<string, 
     const j = snap.journeyById.get(id);
     return j ? { id, title: j.title, url: siteUrl(ctx.deps, `journey-${id}`) } : { id };
   }));
-  some('sources', refs.sources.flatMap((n) => {
+  const general = (c.generalSources ?? []).filter((n) => snap.sourceByN.has(n) && !refs.sources.includes(n));
+  some('sources', [...refs.sources, ...general].flatMap((n) => {
     const s = snap.sourceByN.get(n);
-    return s ? [{ n, title: s.title, ...(s.url ? { url: s.url } : {}) }] : [];
+    return s ? [{ n, cite: `[^${n}]`, title: s.title, ...(s.url ? { url: s.url } : {}), ...(s.says ? { says: shorten(s.says, SAYS_MAX) } : {}), cited: refs.cited[n] ?? 0 }] : [];
   }));
+  some('generalSources', general);
   return out;
 }
 
@@ -107,7 +110,7 @@ export const getStory: ToolDefinition = {
   readOnly: true,
   description:
     'The stories of the family history (also called chapters): pieces told start to finish, not person pages. Without `slug`: the list (slug, title, summary line `dek`, words, minutes to read, how many people, `origin` "research" or "site", `version`). ' +
-    'With `slug`: the whole story as `markdown` with its `version`, which is exactly what update_story changes and takes back, and what its marks point at: the `people` it is about, others `mentioned`, `pictures` with captions, `places`, `journeys` and the `sources` it marks `[^n]`, with their titles. `problem` says when an update would be refused until something in it is fixed. ' +
+    'With `slug`: the whole story as `markdown` with its `version`, which is exactly what update_story changes and takes back, and what its marks point at: the `people` it is about, others `mentioned`, `pictures` with captions, `places`, `journeys`, and the `sources` it rests on in the order it marks them: `cite` is the mark to write to cite one again, `cited` how often the text marks it (0: it is in `generalSources`, for the story as a whole). `problem` says when an update would be refused until something in it is fixed. ' +
     'Stories are the family\'s own narrative; for the evidence behind a statement, open the person with get_person or the numbers with search_sources.',
   inputSchema: object({ slug: { type: 'string', description: 'The story to read, from the list this tool returns when called without arguments.', maxLength: 80 } }),
   async run(args, ctx) {
@@ -220,6 +223,7 @@ const SOURCES_PROPERTY = (description: string): Record<string, unknown> => ({
   items: {
     type: 'object',
     properties: {
+      ref: { type: 'string', pattern: SOURCE_KEY_RE.source, description: 'What the text marks it by: `[^ref]`.' },
       title: { type: 'string', maxLength: 300 },
       url: { type: 'string', maxLength: 2000 },
       citation: { type: 'string', maxLength: 2000 },
@@ -251,7 +255,7 @@ export const proposeStory: ToolDefinition = {
     'To change a story that exists, use update_story instead. When the draft comes from a pitch, give `pitchId` (list_story_pitches).\n' +
     STORY_MD_HELP +
     '\nRules the server enforces or the administrator checks:\n' +
-    'Sources are required for factual claims. `sources` holds at least one source with a `title` and a `url` or a `citation`: list every source the story rests on that the record does not have yet. In the text, mark the record\'s source numbers as `[^n]` after what they support, and say who wrote every quote.\n' +
+    'Sources are required for factual claims. `sources` holds at least one source with a `title` and a `url` or a `citation`: list every source the story rests on that the record does not have yet, and mark each where the text uses it. Say who wrote every quote.\n' +
     CONTENT_RULES +
     '\n' +
     STORY_GUIDE,
@@ -264,7 +268,7 @@ export const proposeStory: ToolDefinition = {
       side: { type: 'string', enum: ['p', 'm'], description: 'p = the father\'s side, m = the mother\'s side, when it belongs to one.' },
       summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: what happens in the story.' },
       details: { type: 'string', maxLength: 10000, description: 'Notes for the administrator: what is well sourced, what is family story, what you are unsure of.' },
-      sources: { ...SOURCES_PROPERTY('The evidence. At least one source must have a title and a url or a citation.'), minItems: 1 },
+      sources: { ...SOURCES_PROPERTY('The evidence, each with a `ref` when the text marks it. At least one source must have a title and a url or a citation.'), minItems: 1 },
       pitchId: { type: 'string', maxLength: 80, description: 'The id of the pitch this draft writes: an accepted one, or a waiting one of this family member\'s.' },
     },
     ['title', 'markdown', 'summary', 'sources'],
@@ -316,8 +320,8 @@ export const updateStory: ToolDefinition = {
     'First read it: get_story {"slug": …}. Send its `slug`, its `version` (refused with changed_since when the story has changed meanwhile: read it again), a `summary` of what you changed and why, and either `markdown` (the whole new document) or `edits`: ' +
     '[{"old_text": …, "new_text": …}], applied in order, each `old_text` occurring exactly once in the text as it then stands (an empty `new_text` takes it out). ' +
     '`title`, `kicker`, `dek`, `hero` and `people` may be given too; what is left out or empty stays as it is.\n' +
-    'Sources: `sources` may be left out only when you add no paragraph, list, quote or opening line, every one of those you change was marked `[^n]` and keeps all its marks, and every quote you change keeps its `> —` line. Headings, pictures, cards and the title need none. Otherwise send at least one with a `title` and a `url` or a `citation`.\n' +
-    'The format of the document, the rules about people and places, and what makes a story are those of propose_story: read its description before writing. ' +
+    'Sources: `sources` may be left out only when you add no paragraph, list, quote or opening line, every one of those you change was marked `[^n]` and keeps all its marks, and every quote you change keeps its `> —` line. Headings, pictures, cards and the title need none. Otherwise send at least one with a `title` and a `url` or a `citation`, marked `[^ref]` in the new text; `[^n]` marks one the record has. `sources` alone adds sources to the story as a whole.\n' +
+    'The format of the document and of its source marks, the rules about people and places, and what makes a story are those of propose_story: read its description before writing. ' +
     'A new version should move the story towards that guide: one event told to its end, with profile facts, evidence grades and research to-do lists taken out.',
   inputSchema: object(
     {
@@ -334,7 +338,7 @@ export const updateStory: ToolDefinition = {
       },
       ...STORY_PROPERTIES,
       details: { type: 'string', maxLength: 10000, description: 'Notes for the administrator.' },
-      sources: SOURCES_PROPERTY('The evidence for what the new version adds (see the rule above).'),
+      sources: SOURCES_PROPERTY('The evidence for what the new version adds (see the rule above), each with a `ref` when the text marks it.'),
     },
     ['slug', 'version', 'summary'],
   ),
@@ -349,7 +353,7 @@ export const updateStory: ToolDefinition = {
     const has = (k: string) => args[k] !== undefined && args[k] !== null;
     if (has('markdown') && has('edits')) throw new ToolError('Send `markdown` or `edits`, not both. Nothing was submitted.');
     const fields = given(args, ['title', 'kicker', 'dek', 'hero', 'people']);
-    if (!has('markdown') && !has('edits') && !Object.keys(fields).length) throw new ToolError('Say what changes: `markdown`, `edits`, or a new title, kicker, dek, hero or people. Nothing was submitted.');
+    if (!has('markdown') && !has('edits') && !has('sources') && !Object.keys(fields).length) throw new ToolError('Say what changes: `markdown`, `edits`, `sources`, or a new title, kicker, dek, hero or people. Nothing was submitted.');
     const markdown = has('markdown') ? args.markdown : has('edits') ? edited(current.markdown, args.edits) : current.markdown;
     const story = { title: current.title, ...fields, slug: current.slug, markdown };
     const made = await send(ctx, { kind: 'story', summary: args.summary, details: args.details ?? '', sources: args.sources, story, base: current.version });
