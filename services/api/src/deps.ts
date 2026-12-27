@@ -53,7 +53,7 @@ import type { DocStore } from './db/documents';
 import { createDocStore } from './db/documents';
 import type { Db } from './db/types';
 import { isDuplicate } from './db/types';
-import type { AuthProvider, BlobStore, IdClaims, IdTokenVerifier, ImageProcessor, KV, Mailer } from './ports';
+import type { AuthProvider, BlobStore, IdClaims, IdTokenVerifier, ImageProcessor, KV, Mailer, WebFetcher } from './ports';
 
 export interface AppConfig {
   /** The one origin the site is served from, e.g. `https://family.example.org` (no trailing slash). */
@@ -105,6 +105,8 @@ export interface BaseDeps {
   fetchClientMetadata?: ClientMetadataFetcher;
   /** Sends the security notices (SES in AWS). Without one, notices are logged as not sent. */
   mailer?: Mailer;
+  /** Fetches a picture or a cited page from the open web (ports.ts). Without one, nothing is fetched: a picture by its address is refused and no copy of a cited page is saved. */
+  web?: WebFetcher;
   /** How long a request waits for a notice to be handed to the mailer (default 3000 ms). */
   noticeTimeoutMs?: number;
 }
@@ -171,6 +173,8 @@ export interface AppDeps {
   forgetUser(sub: string): void;
   /** How the OAuth server fetches a Client ID Metadata Document; undefined means the guarded HTTPS fetch in oauth/cimd.ts. */
   fetchClientMetadata?: ClientMetadataFetcher;
+  /** Fetches a picture or a cited page from the open web; undefined: nothing is fetched. */
+  web?: WebFetcher;
 }
 
 const USER_CACHE_MS = 60_000;
@@ -341,5 +345,6 @@ export function createDeps(base: BaseDeps): AppDeps {
     },
     forgetUser,
     fetchClientMetadata: base.fetchClientMetadata,
+    web: base.web,
   };
 }

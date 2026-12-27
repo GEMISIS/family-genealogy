@@ -459,3 +459,52 @@ export interface MailMessage {
 export interface Mailer {
   send(message: MailMessage): Promise<void>;
 }
+
+// ---------------------------------------------------------------------------------------------
+// files fetched from the open web (a picture or a cited page a family member names by its address)
+// ---------------------------------------------------------------------------------------------
+
+/** What came back from one address. */
+export interface WebFile {
+  /** The address the bytes came from (after any redirect that was followed). */
+  url: string;
+  /** The `Content-Type` the server gave, lower-case and without parameters, or null. Never trusted for what the file is. */
+  contentType: string | null;
+  bytes: Uint8Array;
+}
+
+export type WebFetchErrorCode = 'bad_url' | 'not_public' | 'unreachable' | 'timeout' | 'too_large' | 'status' | 'redirects';
+
+/** Why an address gave nothing. `status` is the HTTP status when the code is `status`. */
+export class WebFetchError extends Error {
+  readonly code: WebFetchErrorCode;
+  readonly status?: number;
+  constructor(code: WebFetchErrorCode, status?: number) {
+    super(code);
+    this.name = 'WebFetchError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export interface WebFetchOptions {
+  /** The answer is refused (`too_large`) once it passes this many bytes; nothing of it is kept. */
+  maxBytes: number;
+  /** For the whole exchange, redirects included. */
+  timeoutMs: number;
+  /** The `Accept` header to send. */
+  accept?: string;
+}
+
+/**
+ * One GET of an https address on the public internet, for a file a family member (or their
+ * assistant) named. The real one (`aws/`) refuses anything that is not https on the default port,
+ * refuses every name that resolves to an address that is not public (loopback, private, link-local,
+ * the metadata service, CGNAT, multicast, reserved: the same rule as oauth/cimd.ts), checks each
+ * redirect the same way and follows only a few, sends no cookies and no credentials, names itself
+ * with a generic client name, and stops at `maxBytes` and `timeoutMs`. Rejects with `WebFetchError`.
+ * `memory/` answers from a map of addresses (tests, the local server).
+ */
+export interface WebFetcher {
+  get(url: string, opts: WebFetchOptions): Promise<WebFile>;
+}
