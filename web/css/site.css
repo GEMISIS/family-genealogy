@@ -3859,9 +3859,15 @@ body.has-nav .se-bar { padding-bottom: 10px; }
 .sto-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .sto-acts:empty { display: none; }
 .sto-place-link { display: flex; flex-wrap: wrap; gap: 8px; }
-.sto-place-link:has(.sh-btn) .btn { min-height: 44px; }
+/* beside "Open its page" the two are one height: as it was with a mouse, a thumb's on a phone */
+.sto-place-link .sh-btn { min-height: 40px; }
+@media (max-width: 700px), (pointer: coarse) { .sto-place-link:has(.sh-btn) .btn { min-height: 44px; } }
 /* the place a shared link led to */
 .sto-place.sh-found { outline: 3px solid var(--acorn); outline-offset: 2px; scroll-margin-top: 130px; }
+/* the lock of the popups (pd-lock) also clips the body, which un-sticks the top bar behind: this one holds the page by
+   the root alone, and keeps a scrollbar's room */
+html.sh-open { scrollbar-gutter: stable; }
+html.pd-lock.sh-open body { overflow: visible; }
 /* a wider screen: the popup hangs from the top, so that its heading stays put when the preview arrives */
 @media (min-width: 701px) { .sh-dlg { width: min(480px, 94vw); margin-top: max(16px, 5vh); margin-bottom: auto; } }
 .sh-label { font: 600 13px/1.3 var(--ui); color: var(--muted); }

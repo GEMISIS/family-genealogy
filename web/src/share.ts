@@ -82,7 +82,7 @@ function openShare(kind: ShareKind, id: string, back: HTMLElement): void {
     if (held) held();
     if (dlg.open) dlg.close();
     dlg.remove();
-    document.documentElement.classList.remove('pd-lock');
+    document.documentElement.classList.remove('pd-lock', 'sh-open');
     /* `away`: the page is going elsewhere, so there is no step to take back and no focus to return */
     if (away) return;
     if (pushed) { stepping = true; setTimeout(() => { stepping = false; }, 600); nav.skipNext(600); history.back(); }
@@ -212,7 +212,7 @@ function openShare(kind: ShareKind, id: string, back: HTMLElement): void {
     else if (b.dataset.sh === 'retry') make();
   });
 
-  document.documentElement.classList.add('pd-lock');
+  document.documentElement.classList.add('pd-lock', 'sh-open');
   if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
   u.el('sh-t').focus({ preventScroll: true });
   step();
