@@ -126,6 +126,8 @@ export interface SiteProps {
   apiOriginDomain: string;
   /** The data bucket: images are 302-redirected to presigned URLs on its S3 host. */
   dataBucket: s3.IBucket;
+  /** The web firewall to put in front of the distribution (lib/firewall.ts); none when it is switched off. */
+  webAclArn?: string;
 }
 
 export class Site extends Construct {
@@ -235,6 +237,7 @@ export class Site extends Construct {
 
     this.distribution = new cloudfront.Distribution(this, 'Distribution', {
       comment: `Family history (${props.domainName})`,
+      webAclId: props.webAclArn,
       domainNames: [props.domainName],
       certificate,
       minimumProtocolVersion: cloudfront.SecurityPolicyProtocol.TLS_V1_2_2021,

@@ -14,6 +14,8 @@ export interface NagTargets {
   exportFn: lambda.IFunction;
   imageFn: lambda.IFunction;
   copyFn: lambda.IFunction;
+  /** Whether the web firewall is switched on (config `webFirewall`). */
+  webFirewall: boolean;
 }
 
 /**
@@ -37,7 +39,10 @@ export function addNagSuppressions(stack: Stack, t: NagTargets): void {
 
   // --- CloudFront ----------------------------------------------------------------------------------
   ack(t.distribution, 'CFR1', 'No geo restriction: relatives live in several countries; everything except the app shell requires a login.');
-  ack(t.distribution, 'CFR2', 'No WAF (fixed monthly cost). API Gateway throttling (burst 50 / 20 rps) caps the load, but it is one bucket for the whole API: one anonymous client can use it up and hold the site at 429 for everyone, and nothing here stops that. Sign-in is also guarded by Cognito; self sign-up is off, and the API creates an account only for an invite an administrator made.');
+  // with the web firewall on (lib/firewall.ts) there is nothing to acknowledge
+  if (!t.webFirewall) {
+    ack(t.distribution, 'CFR2', 'No WAF: switched off in the configuration (webFirewall: false) to avoid its monthly cost. API Gateway throttling (burst 50 / 20 rps) caps the load, but it is one bucket for the whole API: one anonymous client can use it up and hold the site at 429 for everyone, and nothing here stops that. Sign-in is also guarded by Cognito; self sign-up is off, and the API creates an account only for an invite an administrator made.');
+  }
   ack(t.distribution, 'CFR3', 'Standard access logs would need an ACL-enabled bucket; API requests are logged by API Gateway access logs instead.');
 
   // --- API Gateway -----------------------------------------------------------------------------------
