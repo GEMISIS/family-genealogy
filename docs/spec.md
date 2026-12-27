@@ -3193,9 +3193,11 @@ The starting person reads "You" when they are the member. Headings: "Line of des
 "Family tree: how … is related to you".
 
 **Death reports (owner's rule 7).** For anyone but an administrator, setting a died part on someone marked
-living, or `living: false`, is a report: it is split from the rest of the change, waits for administrators
+living, or `living: false`, is a report; about someone else, so is a burial. It waits for administrators
 only (`approvals` empty, `needs: 'admin'`), is never in the person's inbox, `pending` or email (nor a
-parent's), needs a source (`400 source_required`; a link to a death record online, a written citation;
+parent's), and neither is anything sent with it: every part of the same change, and every change of a set that
+rests on the set's own sources, goes to administrators the same way, for the sources and the note tell of the
+death too. (On the member's own page the report is split from the rest.) It needs a source (`400 source_required`; a link to a death record online, a written citation;
 "I know this myself" alone is accepted and marked `unverified`), and its `ProfileChangeItem` carries
 `deathReport: true`. An administrator sets it directly. Setting died on someone already not living
 follows the ordinary rules.
@@ -3727,7 +3729,8 @@ person is asked first. `picture-remove` always ends with an administrator. A pic
 themselves they may re-caption or untag at once. `journey-edit` and `journey-remove` of a shared journey ask
 every other traveller with an account (and the page's person, when someone else proposes), then an
 administrator; the change shows in `review`, the inbox and the history of each of those pages
-(`proposed.shared`, `proposed.people`). `journey-edit`, `service-edit` and `battle-edit` by a member say how
+(`proposed.shared`, `proposed.people`). Someone hidden is never named among them (`op.others`); with only someone
+hidden beside the person, an administrator decides. `journey-edit`, `service-edit` and `battle-edit` by a member say how
 they know (`source_required`); a picture is its own evidence.
 
 **The description.** Each is a `FactView` in `facts`, with `removes: [{op, onChange, alsoAdmin?, others?}]`

@@ -509,7 +509,17 @@ function checkedFact(raw: unknown, snap: Snapshot, orgId: (name: string) => stri
 
 /** What the author (not an admin) may see of a suggestion. */
 export function ownerView(s: Suggestion): Omit<Suggestion, 'patch' | 'decidedBy'> {
-  const { patch: _patch, decidedBy: _decidedBy, candidates: _candidates, ...rest } = s;
+  const { patch: _patch, decidedBy: _decidedBy, candidates: _candidates, replaces: _replaces, ...rest } = s;
+  if (s.kind === 'profile' && isPlainObject(rest.proposed)) {
+    // who else a change to a page is about is kept by id, for finding it: someone may be hidden by now
+    const { people: _people, ...proposed } = rest.proposed;
+    const change = isPlainObject(proposed.change) ? proposed.change : null;
+    if (change && isPlainObject(change.op) && 'others' in change.op) {
+      const { others: _others, ...op } = change.op;
+      proposed.change = { ...change, op };
+    }
+    rest.proposed = proposed;
+  }
   return rest;
 }
 

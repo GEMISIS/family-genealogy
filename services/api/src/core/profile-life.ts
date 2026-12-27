@@ -388,8 +388,10 @@ export async function lifeValueNow(q: Queryable, snap: Snapshot, personId: strin
 }
 
 /** Says what the change is about and who else it is about. 404 when the entry is not on this page. */
-export async function prepareLifeOp(q: Queryable, personId: string, op: LifeOp, viewer: { sub: string; isAdmin: boolean }): Promise<LifeOp> {
+export async function prepareLifeOp(q: Queryable, snap: Snapshot, personId: string, op: LifeOp, viewer: { sub: string; isAdmin: boolean }): Promise<LifeOp> {
   const { label: _label, others: _others, ...bare } = op;
+  // the change is served to those who answer it: someone hidden is not named in it, by id either
+  const seen = (ids: Iterable<string>): string[] => [...ids].filter((id) => snap.index.pos.has(id));
   const o = bare as LifeOp;
   if (o.op === 'picture-add') return o;
   if (o.op === 'journey-edit' || o.op === 'journey-leave' || o.op === 'journey-remove') {
@@ -399,7 +401,7 @@ export async function prepareLifeOp(q: Queryable, personId: string, op: LifeOp, 
     if (o.op === 'journey-edit' && Array.isArray(o.journey.people)) for (const p of o.journey.people) if (isPlainObject(p) && isId(p.id)) ids.add(p.id);
     ids.delete(personId);
     if (o.op === 'journey-leave' && !ids.size) invalid('Nobody else is on this journey: remove it (journey-remove).');
-    return { ...o, label: journeyLabel(j.record), others: [...ids] };
+    return { ...o, label: journeyLabel(j.record), others: seen(ids) };
   }
   if (o.op === 'picture-untag' || o.op === 'picture-edit' || o.op === 'picture-remove') {
     const p = (await pictureOn(q, personId, o.mediaId)) ?? gone('picture');
@@ -408,11 +410,11 @@ export async function prepareLifeOp(q: Queryable, personId: string, op: LifeOp, 
       if (p.media.contributed_by !== viewer.sub) gone('picture');
       refuse(409, 'waiting', 'This picture is waiting for an administrator. Withdraw it, or change it in My story.');
     }
-    return { ...o, label: str(p.media.caption) ?? str(p.media.year) ?? 'a picture without a caption', others: p.others };
+    return { ...o, label: str(p.media.caption) ?? str(p.media.year) ?? 'a picture without a caption', others: seen(p.others) };
   }
   if (o.op === 'battle-edit' || o.op === 'battle-remove') {
     const b = (await battleOn(q, personId, o.id, o.battleId)) ?? gone('battle');
-    return { ...o, label: b.label, others: b.others };
+    return { ...o, label: b.label, others: seen(b.others) };
   }
   const s = (await serviceOn(q, personId, o.id)) ?? gone('service record');
   return { ...o, label: s.label };
@@ -436,7 +438,9 @@ export async function lifeNeedsAdmin(q: Queryable, personId: string, op: LifeOp,
     return !s || s.research || documented(s.sources);
   }
   const j = await journeyOn(q, personId, op.id);
-  return !j || sharedWith(op).length > 0 || j.origin !== 'site' || documented(j.record.src);
+  // (someone hidden who travelled too is not named in the change, and is an administrator's to think of)
+  const shared = op.op !== 'journey-leave' && (sharedWith(op).length > 0 || !!j?.record.people.some((p) => p.id !== personId));
+  return !j || shared || j.origin !== 'site' || documented(j.record.src);
 }
 
 /** The part of the page a change touches, now and as it would be. */
@@ -831,7 +835,7 @@ export async function lifeFacts(q: Queryable, snap: Snapshot, ctx: LifeFactsCont
     const own = ctx.outcome(critical);
     const forAll = rest.length ? await ctx.shared(rest) : own;
     const value = { ...journeyValue(r, (id) => snap.index.pos.has(id)), travellers: r.people.map((p) => briefById(snap, p.id)).filter((b) => b !== null), companions: rest.filter((id) => snap.index.pos.has(id)).length };
-    fact(`journey:${j.id}`, 'Journey', 'journey-edit', value, r.src.filter((n) => snap.sourceByN.has(n)), stored.origin === 'site' ? 'site' : 'research', forAll, rest.length ? [removal('journey-leave', own), removal('journey-remove', forAll, rest.length)] : [removal('journey-remove', own)]);
+    fact(`journey:${j.id}`, 'Journey', 'journey-edit', value, r.src.filter((n) => snap.sourceByN.has(n)), stored.origin === 'site' ? 'site' : 'research', forAll, rest.length ? [removal('journey-leave', own), removal('journey-remove', forAll, value.companions)] : [removal('journey-remove', own)]);
     journeys.push({ key: `journey:${j.id}`, kind: j.kind, from: r.from, to: r.to, year: j.depart.year ?? j.arrive.year, arriveYear: j.arrive.year, means: j.means, vessel: j.vessel, stops: r.stops.length });
   }
 
@@ -850,7 +854,7 @@ export async function lifeFacts(q: Queryable, snap: Snapshot, ctx: LifeFactsCont
       if (!waiting && !snap.mediaById.has(String(m.id))) continue;
       const own = m.origin === 'self' && m.contributed_by === ctx.viewer.sub;
       const change = ctx.outcome(!own);
-      const inIt = company.filter((c) => c.media_id === m.id && c.person_id !== personId).length;
+      const inIt = company.filter((c) => c.media_id === m.id && c.person_id !== personId && snap.index.pos.has(String(c.person_id))).length;
       const value = { mediaId: String(m.id), url: pictureUrlOf(m), ...pictureValue(m), year: m.taken_year === null ? null : Number(m.taken_year), isPortrait: m.is_profile_picture === true, others: inIt, ...(waiting ? { pending: true } : {}) };
       const locked = waiting && !ctx.viewer.isAdmin;
       fact(`picture:${String(m.id)}`, 'Picture', 'picture-edit', value, [], m.origin === 'import' ? 'research' : own ? 'own' : 'site', change, [removal('picture-untag', change), removal('picture-remove', ctx.outcome(true), inIt)], locked ? { editable: false, why: 'It is waiting for an administrator. You can withdraw it, or change it in My story.' } : {});

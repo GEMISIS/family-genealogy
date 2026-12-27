@@ -139,6 +139,42 @@ describe('who hears what', () => {
     const kept = JSON.stringify([mail, (await t.db.query('SELECT author_name FROM fh.suggestion')), (await t.db.query('SELECT reason, after FROM fh.change_log')), (await bea.get('/api/actions')).body]);
     expect(kept).not.toContain('Voss');
   });
+
+  it('never hints to someone that they are said to have died: nothing sent with the report reaches them', async () => {
+    const { admin, bea, lee } = await world();
+    const obituary = [{ kind: 'link', url: 'https://example.org/obituary', title: 'Obituary' }];
+    const r = await change(lee, 'bea', fields({ born: { d: '13 Mar 1975' }, buried: { p: 'Hill Cemetery' }, died: { d: '2026' }, living: false }, { born: { d: '12 Mar 1975', p: 'Leeds, England' }, buried: { p: null }, died: { d: null, p: null }, living: true }), { sources: obituary, note: 'She has died' });
+    expect(r.status).toBe(202);
+    const all = [r.body.change, ...r.body.waiting];
+    expect(all.map((c: any) => c.needs)).toEqual(all.map(() => 'admin'));
+    // each part says only what the page showed of its own
+    for (const c of all) expect(Object.keys(c.op.was).sort()).toEqual(Object.keys(c.op.fields).sort());
+    expect(all.find((c: any) => c.op.fields.born).op.was).toEqual({ born: { d: '12 Mar 1975' } });
+    // a burial alone says it too
+    expect((await change(lee, 'tom', fields({ buried: { p: 'Hill Cemetery' } }, { buried: { p: null } }), { sources: obituary })).body.change?.needs).toBe('admin');
+    expect((await bea.get('/api/me/approvals')).body).toMatchObject({ waiting: [], count: 0 });
+    const page = (await bea.get('/api/people/bea/profile')).body;
+    expect([page.pending, page.review]).toEqual([[], []]);
+    expect((await admin.get('/api/people/bea/profile')).body.review.every((x: any) => x.deathReport)).toBe(true);
+  });
+
+  it('does not name someone hidden among those a change is about', async () => {
+    const { admin, bea, lee } = await world();
+    const id = (await admin.post('/api/admin/journeys', { journey: { title: 'Trip', kind: 'relocation', from: 'York', to: 'Harwell', people: [{ id: 'bea' }, { id: 'uma' }, { id: 'tom' }] } })).body.journey.id;
+    const early = await change(lee, 'bea', { op: 'journey-remove', id, reason: 'not so' });
+    expect(early.body.change.op.others.sort()).toEqual(['tom', 'uma']);
+    await admin.post('/api/admin/hide', { kind: 'person', id: 'uma', reason: 'x' });
+    expect(JSON.stringify((await lee.get('/api/people/bea/profile')).body.pending)).not.toContain('uma');
+    expect(JSON.stringify((await lee.get('/api/suggestions')).body)).not.toContain('"uma"');
+    await lee.post(`/api/suggestions/${early.body.change.id}/withdraw`);
+    const late = await change(lee, 'bea', { op: 'journey-remove', id, reason: 'not so' });
+    expect(late.body.change.op.others).toEqual(['tom']);
+    // with only someone hidden beside her it is still not hers alone to take away
+    const two = (await admin.post('/api/admin/journeys', { journey: { title: 'Short trip', kind: 'relocation', from: 'York', to: 'Tarrow', people: [{ id: 'bea' }, { id: 'tom' }] } })).body.journey.id;
+    await admin.post('/api/admin/hide', { kind: 'person', id: 'tom', reason: 'x' });
+    const own = await change(bea, 'bea', { op: 'journey-remove', id: two, reason: 'not so' });
+    expect([own.status, own.body.change.op.others]).toEqual([202, []]);
+  });
 });
 
 describe('long texts', () => {
