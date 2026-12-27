@@ -485,6 +485,8 @@ export const MAX_SOURCE_REFS = 10;
 export const MAX_STORY_SOURCE_REFS = 20;
 /** Changes a day one member may make to their own page. */
 export const OWN_CHANGES_PER_DAY = 100;
+/** Changes others sent that one member may agree to in a day, where that applies them. */
+export const ANSWERS_PER_DAY = 200;
 /** Changes a day one member may send about other people's pages. */
 export const OTHERS_CHANGES_PER_DAY = 20;
 /** Changes one member may have waiting about one other person's page (those of a change set are not counted). */
@@ -1426,7 +1428,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     if (Object.keys(row).length) {
       const before = { about: current.about, about_by: current.aboutBy, birth_surname: current.birthSurname };
       const cols = Object.keys(row);
-      plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...cols.map((c) => row[c])], 1);
+      plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...cols.map((c) => row[c])], 1, !('birth_surname' in row));
       plan.log({ table: 'person-profile', rowId: id, action: 'update', before, after: { ...before, ...row }, suggestionId: ctx.suggestionId, ...(change.note ? { reason: change.note } : {}) });
     }
     if (naming) await planNameParts(q, plan, id, naming.parts, { name: naming.name ?? op.fields.name, written: saved, by: ctx.accountId, at: ctx.at, suggestionId: ctx.suggestionId, reason: change.note });
@@ -3017,7 +3019,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                       const plan = new Plan();
                       const out = await planProfileChange(q, plan, snap, piece.change, ctxFor(suggestionId));
                       plan.reasonForAll(`Proposed and agreed by a parent (account ${user.sub}).`);
-                      await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
+                      await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs, bumpTree: 'if-moved' });
                       return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown };
                     },
                   }
@@ -3130,13 +3132,14 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       if (!done) return refuse(409, 'already_decided', 'That has already been answered.');
     } else {
       const author = (await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [row.author_id]))[0]?.person_id ?? null;
+      if (!(await allowToday(deps.kv, user.sub, 'answers', ANSWERS_PER_DAY, nowMs))) return refuse(429, 'too_many_changes', 'That is a great many changes to agree to in one day. Carry on tomorrow.');
       await db.tx(async (q) => {
         const locked = await q.execute("UPDATE fh.suggestion SET status = 'approved', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, role, note, agreed]);
         if (!locked) refuse(409, 'already_decided', 'That has already been answered.');
         const plan = new Plan();
         const out = await planProfileChange(q, plan, snap, change, { personId: String(row.person_id), role: 'admin', authorPersonId: author, accountId: String(row.author_id), authorName: (author && briefById(snap, author)?.name) || String(row.author_name ?? ''), at, suggestionId: id, sourceOptional: false, inSet: typeof row.batch_id === 'string', acceptCurrent: body.acceptCurrent === true });
         plan.reasonForAll(role === 'members' ? `Proposed by account ${String(row.author_id)}; agreed by ${sides.size > 2 ? 'everyone it concerns' : 'both people of the link'} (last: account ${user.sub}).` : `Proposed by account ${String(row.author_id)}; agreed by the ${me.role === 'parent' ? 'parent' : 'person'} (account ${user.sub}).`);
-        await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
+        await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs, bumpTree: 'if-moved' });
         await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...proposed, applied: { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown } }]);
       });
       tree.invalidate();
@@ -3260,7 +3263,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                     const plan = new Plan();
                     const out = await planProfileChange(q, plan, snap, change, ctxFor(suggestionId));
                     plan.reasonForAll(`Proposed by account ${user.sub}, for ${sides.length > 2 ? 'everyone it concerns' : 'both people of the link'}.`);
-                    await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
+                    await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs, bumpTree: 'if-moved' });
                     return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown };
                   },
                 }
@@ -3338,7 +3341,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                     apply: async (q: Queryable, suggestionId: string) => {
                       const plan = new Plan();
                       const out = await planProfileChange(q, plan, snap, sent, { personId, role: role === 'self' ? 'self' : 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, byAdmin: user.isAdmin, sourceOptional: true });
-                      await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
+                      await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs, bumpTree: 'if-moved' });
                       return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown };
                     },
                   }
@@ -3419,7 +3422,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                 apply: async (q: Queryable, suggestionId: string) => {
                   const plan = new Plan();
                   const out = await planProfileChange(q, plan, snap, change, ctxFor(suggestionId));
-                  await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
+                  await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs, bumpTree: 'if-moved' });
                   return { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown };
                 },
               }
@@ -3571,7 +3574,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
                       if (user.isAdmin && how.via === 'mcp') plan.reasonForAll(`${c.note ? `${c.note} ` : ''}(Made through an assistant of account ${user.sub}.)`);
                       else if (user.isAdmin && c.note) plan.reasonForAll(c.note);
                       const actor: Actor = { accountId: user.sub, kind: 'account', label: user.sub };
-                      await plan.applyIn(q, { actor, nowMs });
+                      await plan.applyIn(q, { actor, nowMs, bumpTree: 'if-moved' });
                       return { fields: applied.fields, sources: applied.sources, made: applied.made, noop: applied.noop, shown: applied.shown };
                     },
                   }

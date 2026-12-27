@@ -219,6 +219,38 @@ push (README, "Before you push").
   final section), within the research bounds. The data marks them `living: 1` / `minor: 1` only so the app
   can say "Living"; neither the API nor the app holds anything back because of those flags.
 
+### How much one member can do in a day
+
+Every daily number, by account (a day is a UTC day; past it the answer is `429`, and nothing is written). What an
+assistant sends counts as its member's own. An administrator's own changes to a page have no daily number.
+
+| What | A day | Beside that | Where |
+|---|---|---|---|
+| Changes to one's own page that apply at once, each change of a set by itself; the square of one's own picture; an entry of My story where the site shows them at once | 100 together | 10 sources a change (20 for a life story) | `OWN_CHANGES_PER_DAY` |
+| Changes sent about other people's pages, family links and new people included | 20 | 5 waiting about one person | `OTHERS_CHANGES_PER_DAY`, `WAITING_PER_PERSON` |
+| Agreeing to changes others sent (turning one down is not counted) | 200 | | `ANSWERS_PER_DAY` |
+| Sets of changes | 30 | 10 waiting; 40 changes and 20 records each | `SETS_PER_DAY`, `MAX_SETS_WAITING` |
+| Files: uploads, and pictures and scans an assistant names by address | 30 | 15 MB each; 4 a call by address; 10 with one suggestion | `UPLOADS_PER_DAY` |
+| Cited pages the site copies by itself | 30 (300 for what an administrator adds or lets in) | 200 MB kept a day for one account | `COPIES_PER_DAY`, `ADMIN_COPIES_PER_DAY`, `BYTES_PER_DAY` |
+| Share links | 30 | | `SHARES_PER_DAY` |
+| Help-wanted steps taken | 40 | | `TAKES_PER_DAY` |
+| Notes on help-wanted steps | 60 | 2,000 characters each | `NOTES_PER_DAY` |
+| Looking for oneself in the setup | 6 | three candidates | `FIND_ATTEMPTS_PER_DAY` |
+| Codes asked for again while registering (by address) | 5 | | `MAX_RESENDS_PER_DAY` |
+| Second-factor codes tried (by address) | 30 | 5 wrong ones end a sign-in | `MAX_CODES_PER_DAY` |
+| Invites an administrator's assistant makes | 10 | | `ASSISTANT_INVITES_PER_DAY` |
+
+Not by the day: 50 suggestions waiting (`MAX_PENDING_PER_USER`), 10 proposed help-wanted steps waiting, 10 personal
+access tokens, 200 entries and 100 pictures in My story.
+
+**What makes everyone read the record again.** Each running copy of the API keeps the record in memory and reads all of
+it again when `fh.tree_version` has moved, so whatever a member can repeat that moves it is among the numbers above:
+changes to one's own page and the square of a picture (100), changes to others' pages that apply at once, as a parent's
+do (20), agreeing to one (200), and copies of cited pages (once a run and at most once a minute, for at most 30 pages).
+What waits for somebody moves nothing. A change that applies at once moves it only when it changes something the copies
+keep: work, a milestone, About and the sources of a field are read with the page that shows them (`Plan.movesRecord`,
+`db/sync.ts`; `test/reloads.test.ts` holds it to what a load reads).
+
 ## Built data (what the data build writes; the input of the database import)
 
 Produced by `tools/build.ts` in `<workspace>/site/data/` (and `api-data/`). The static site reads these files

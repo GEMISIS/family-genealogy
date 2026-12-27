@@ -23,6 +23,9 @@ import sharp, { type Metadata } from 'sharp';
 import type { BlobStore, CardWords, Crop, ImageJob, ImageProcessor, ImageResult, PreviewJob, PreviewResult, StripJob, StripResult } from '../ports';
 import { ImageError } from '../ports';
 import { pictureSize, shareCard } from './share-card';
+import { squareIn } from './square';
+
+export { squareIn };
 
 export const IMAGE_MAX = 2400;
 export const AVATAR_SIZE = 400;
@@ -36,15 +39,6 @@ export interface Processed {
   width: number;
   height: number;
   crop: Crop;
-}
-
-/** The square a portrait is cut from: the one asked for, kept inside the picture; by default the middle. */
-export function squareIn(width: number, height: number, crop?: Crop): Crop {
-  const side = Math.min(width, height);
-  const whole = (n: unknown) => typeof n === 'number' && Number.isFinite(n);
-  if (!crop || !whole(crop.x) || !whole(crop.y) || !whole(crop.size)) return { x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), size: side };
-  const size = Math.max(16, Math.min(side, Math.round(crop.size)));
-  return { x: Math.max(0, Math.min(width - size, Math.round(crop.x))), y: Math.max(0, Math.min(height - size, Math.round(crop.y))), size };
 }
 
 /** Cuts the portrait square out of an already processed picture. */

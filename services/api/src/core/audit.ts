@@ -98,8 +98,8 @@ export async function planCopyNote(q: Queryable, plan: Plan, source: { n: number
   const now = plan.logged((e) => e.action === 'web-copy-wanted' && e.by === by.accountId && e.detail?.outcome === 'to-copy');
   const over = Number(before[0]?.n ?? 0) + now >= (by.byAdmin ? ADMIN_COPIES_PER_DAY : COPIES_PER_DAY);
   if (over) {
-    plan.statement('DELETE FROM fh.source_fetch WHERE source_id = $1', [sourceIdOf(source.n)], 1);
-    plan.statement("INSERT INTO fh.source_fetch (source_id, url, state, attempts, created_at, updated_at) VALUES ($1, $2, 'given-up', 0, $3, $3)", [sourceIdOf(source.n), url, by.at], 1);
+    plan.statement('DELETE FROM fh.source_fetch WHERE source_id = $1', [sourceIdOf(source.n)], 1, true);
+    plan.statement("INSERT INTO fh.source_fetch (source_id, url, state, attempts, created_at, updated_at) VALUES ($1, $2, 'given-up', 0, $3, $3)", [sourceIdOf(source.n), url, by.at], 1, true);
   }
   plan.log({ table: 'web-file', rowId: new URL(url).hostname, action: 'web-copy-wanted', by: by.accountId, detail: { via: via === 'mcp' ? 'assistant' : 'site', outcome: over ? 'over-allowance' : 'to-copy' } });
 }
