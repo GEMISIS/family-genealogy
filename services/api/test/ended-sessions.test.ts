@@ -131,3 +131,70 @@ describe('a clock that runs ahead, and signing in again', () => {
     expect((await thief.get('/api/me')).status).toBe(401);
   });
 });
+
+describe('what a session made while it was being ended is worth nothing', () => {
+  const machine = { csrf: false, origin: null, cookies: false } as const;
+  const mcp = async (t: TestApp, token: string) => (await new Client(t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'ping' }, { ...machine, headers: { authorization: `Bearer ${token}` } })).status;
+  /** Bea, and somebody with a copy of her cookies. `during(type, …)` runs once, just before an item of that type is stored. */
+  async function pair() {
+    const t = makeApp();
+    const own = await signUpRelative(t, await inviteFor(t, 'bea'), EMAIL);
+    const thief = sameCookies(own, new Client(t.app));
+    const put = t.kv.put.bind(t.kv);
+    const during = (type: string, run: () => Promise<unknown>): void => {
+      t.kv.put = async (item, opts) => {
+        if (item.type !== type) return put(item, opts);
+        t.kv.put = put;
+        await run();
+        return put(item, opts);
+      };
+    };
+    return { t, own, thief, during };
+  }
+
+  it('a personal token stamped just after everything was signed out', async () => {
+    const { t, own, thief } = await pair();
+    // the session was looked up, then everything is signed out, then the token is made
+    const make = t.app.deps.tokens.createPersonalToken;
+    t.app.deps.tokens.createPersonalToken = async (...a) => {
+      t.app.deps.tokens.createPersonalToken = make;
+      expect((await own.post('/api/me/sign-out-everywhere')).status).toBe(200);
+      t.advance(5);
+      return make(...a);
+    };
+    const r = await thief.post('/api/me/tokens', { label: 'Mine' });
+    expect([r.status, r.body.token]).toEqual([401, undefined]);
+    expect([...(await t.kv.queryIndex(`USERTOK#${(await t.auth.listUsers())[0].sub}`))]).toEqual([]);
+    expect(t.outbox.some((m) => /token/i.test(m.subject))).toBe(false);
+  });
+
+  it('a personal token stamped just before and stored just after', async () => {
+    const { t, own, thief, during } = await pair();
+    during('token', async () => { expect((await own.post('/api/me/sign-out-everywhere')).status).toBe(200); t.advance(5); });
+    expect((await thief.post('/api/me/tokens', { label: 'Mine' })).status).toBe(401);
+    expect(await t.app.deps.tokens.listPersonalTokens((await t.auth.listUsers())[0].sub)).toEqual([]);
+  });
+
+  it('with the assistants kept, a token from a session that ended is still refused, and one from a new session is made', async () => {
+    const { t, own, thief, during } = await pair();
+    during('token', async () => { expect((await own.post('/api/me/sign-out-everywhere', { assistants: false })).status).toBe(200); });
+    expect((await thief.post('/api/me/tokens', { label: 'Mine' })).status).toBe(401);
+    // signed in again within the same second
+    await signIn(t, own, EMAIL);
+    const mine = await own.post('/api/me/tokens', { label: 'Mine' });
+    expect(mine.status).toBe(200);
+    expect(await mcp(t, mine.body.token)).toBe(200);
+  });
+
+  it('an app allowed by such a session gets no code', async () => {
+    const { t, own, thief, during } = await pair();
+    const reg = await new Client(t.app).send('POST', '/oauth/register', { redirect_uris: ['http://localhost:4000/cb'], client_name: 'Desk' }, machine);
+    const q = { response_type: 'code', client_id: reg.body.client_id as string, redirect_uri: 'http://localhost:4000/cb', code_challenge: 'a'.repeat(43), code_challenge_method: 'S256' };
+    const page = await thief.get(`/oauth/authorize?${new URLSearchParams(q)}`);
+    const csrf = /name="csrf" value="([^"]+)"/.exec(page.raw.body ?? '')![1];
+    during('oauth-code', async () => { expect((await own.post('/api/me/sign-out-everywhere', { assistants: false })).status).toBe(200); });
+    const r = await thief.send('POST', '/oauth/authorize', new URLSearchParams({ ...q, csrf, decision: 'allow' }).toString(), { headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+    expect(r.status).toBe(401);
+    expect(r.raw.body).not.toContain('fhc_');
+  });
+});

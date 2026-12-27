@@ -1261,7 +1261,9 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   authorization (kept as long as a refresh token lasts), `TOKENSREVOKED#<sub>`/`META` with the time (`at`) for
   everything the account has (kept as long as a personal token lasts). Every use of a token reads both with
   consistent reads, and issuing reads them again after storing a new pair and deletes it when one is set. A token
-  the revocation did not find is therefore worth nothing, and neither is a code allowed before `at`.
+  the revocation did not find is therefore worth nothing, and neither is a code allowed before `at`. A personal token
+  and an authorization code are made by a browser session, so once one is stored the mark on that session is read
+  again too (`sessions.endedSince`): a session that was ended while it made one is left with nothing (`401`).
 - `PATCH /api/me`: `personId` must be a person in the record who has no death recorded and is not a
   minor (`400 invalid_person`: an account holder is an adult); `null` clears it, which also switches
   research consent off. `linkStatus` cannot be set here (`400 invalid_input`): only an admin confirms a link.
