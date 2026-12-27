@@ -1,9 +1,9 @@
 /* npx tsx --test web/src/profile-core.test.ts   ("Edit profile" without the page: web/src/profile-core.ts) */
-import { composeName as serverCompose, parseName } from '../../services/api/src/core/name-parts.ts';
+import { partsOfName } from '../../services/api/src/core/name-parts.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { entryKey, itemKey, approvalWords, changeRows, confirmer, lineWords, namesAnd, outcomeOf, promptWords, reasonProblem, sentWords, waitingFor, linkWaitWords, linkWhat, marriedWhen, twoParentsWords, unusualWords, aboutChange, aboutHeading, bornChange, changeWaits, changeWords, countWords, headerChange, lineChanged, lineWas, opNoun, outcomeWords, ownOf, pictureUrl, resultWords, sectionOf, sentWhen, sourceOf, sourceSaid, splitFields, statementOnly, waitingWords, partsChange, showsAs, EVENT_KINDS, eventWord, expectedRest, expectedWords, partnerLines, partnersHeading, endedAfter, marriedAlreadyWords, addWords, END_REASONS } from './profile-core.ts';
-import type { ChangeView, LifeItem, ProfileChangeItem, SourceDraft } from './profile-core.ts';
+import { entryKey, itemKey, approvalWords, changeRows, confirmer, lineWords, namesAnd, outcomeOf, promptWords, reasonProblem, sentWords, waitingFor, linkWaitWords, linkWhat, marriedWhen, twoParentsWords, unusualWords, aboutChange, aboutHeading, bornChange, changeWaits, changeWords, countWords, headerChange, lineChanged, lineWas, opNoun, outcomeWords, ownOf, pictureUrl, resultWords, sectionOf, sentWhen, sourceOf, sourceSaid, splitFields, statementOnly, waitingWords, partsChange, showsAs, liveName, bornWords, ALL_NAME_PARTS, EVENT_KINDS, eventWord, expectedRest, expectedWords, partnerLines, partnersHeading, endedAfter, marriedAlreadyWords, addWords, END_REASONS } from './profile-core.ts';
+import type { ChangeView, LifeItem, NameParts, ProfileChangeItem, SourceDraft } from './profile-core.ts';
 
 const home: LifeItem = { id: 'self-1', type: 'home', kind: 'residence', title: '', date: '', end: '', fromYear: 1980, toYear: 1990, place: 'Millbrook, Ohio', text: '', organization: '', sources: [], origin: 'self', editable: true };
 const job: LifeItem = { id: 'occ-1', type: 'work', kind: 'work', title: 'Teacher', date: '1990', end: '1995', fromYear: 1990, toYear: 1995, place: '', text: '', organization: 'Millbrook High', sources: [], origin: 'site', editable: true };
@@ -159,7 +159,7 @@ test('a change before and after, in words', () => {
   assert.deepEqual(changeRows({ before: { born: { d: '1984' } }, after: { born: { d: '3 May 1984' } } }), [{ label: 'Date of birth', before: '1984', after: '3 May 1984' }]);
   assert.deepEqual(changeRows({ before: { born: { d: '1984', p: 'Dunmere' } }, after: { born: { d: '1985', p: 'Leeds' } } }), [{ label: 'Born', before: '1984, Dunmere', after: '1985, Leeds' }]);
   assert.deepEqual(changeRows({ before: { sex: 'F' }, after: { sex: 'U' } }), [{ label: 'Sex', before: 'Female', after: 'Not recorded' }]);
-  assert.deepEqual(changeRows({ before: { birthSurname: null }, after: { birthSurname: 'Voss' } }), [{ label: 'Surname at birth', before: '', after: 'Voss' }]);
+  assert.deepEqual(changeRows({ before: { birthSurname: null }, after: { birthSurname: 'Voss' } }), [{ label: 'Last name at birth', before: '', after: 'Voss' }]);
   assert.deepEqual(changeRows({ before: null, after: { kind: 'married', full: 'Clara Rowan', fromYear: 2010 } }), [{ label: 'Married name', before: '', after: 'Clara Rowan, from 2010' }]);
   assert.deepEqual(changeRows({ before: { type: 'home', place: 'Leeds', fromYear: 1980, toYear: 1990 }, after: null }), [{ label: 'Home', before: 'Leeds, 1980 to 1990', after: '' }]);
   assert.deepEqual(changeRows({ before: null, after: { type: 'work', title: 'Teacher', organization: 'Millbrook High', date: '1990', place: { name: 'Millbrook', cc: 'US' } } }), [{ label: 'Work', before: '', after: 'Teacher, Millbrook High, Millbrook, 1990' }]);
@@ -235,41 +235,89 @@ test('a link: what saving does, the chip while it waits, and the marriage line',
   assert.equal(marriedWhen('12 June 1950', '', ''), '');
 });
 
-/* against the server's own reading and putting together of names (`nameWith` of core/name-fields.ts, restated: that
-   file cannot be loaded under this project's module settings) */
-type ServerParts = { given: string | null; surname: string | null; suffix: string | null; nickname: string | null };
-function nameWith(name: string, birthSurname: string | null, parts: ServerParts, sent: Partial<ServerParts>): string {
-  const said = parseName(name, birthSurname), base = { ...parts, prefix: said.prefix, inner: said.inner, maiden: said.maiden };
-  const next = serverCompose({ ...base, ...sent });
-  return next === serverCompose(base) ? name : next;
-}
+/* against the server's own reading and putting together of names, loaded by address: its files name one another
+   in a way this project's type settings do not take */
+type ServerFields = Record<string, string | null>;
+const { nameWith } = await import(new URL('../../services/api/src/core/name-fields.ts', import.meta.url).href) as {
+  nameWith(now: { name: string; birthSurname: string | null; parts: ServerFields }, sent: ServerFields): string;
+};
 const SHAPES: [string, string | null][] = [
   ['Abel James Rowan', null], ['Capt. Abel Rowan', null], ['Nora Jane Alder Hale', 'Alder'], ['Nora Hale (née Alder)', null],
   ['Nora Hale (née Alder)', 'Alder'], ['Christopher "Kit" Alder Jr.', null], ['Pieter van der Berg', null], ['Anna Alder', 'Alder'],
   ['Sarah', null], ['John Rowan, III', null], ['Mrs. Van Dyke', null], ['Mary Ann de la Cruz Santos', 'de la Cruz'],
   ['Kit (Kitty) Alder', null], ['Abel Rowan the younger', null], ['Ines Rowan (1801-1870)', null], ['Mary St. John', 'Mary'],
+  ['Mary Sedge Rowan', 'Sedge'], ['Mary Ann Sedge Rowan', 'Sedge'], ['Tom A. B. Thorne', null], ['Bea Voss', 'Linden'],
 ];
+const nothing = { given: '', middle: '', surname: '', suffix: '', nickname: '', birthMiddle: '' };
+const partsFrom = (name: string, birthSurname: string | null): NameParts => Object.fromEntries(ALL_NAME_PARTS.map((k) => [k, partsOfName(name, birthSurname)[k] ?? ''])) as NameParts;
 
 test('"Shows as" says what the server will put together', () => {
+  const CHANGES: Partial<NameParts>[] = [{}, { given: 'Abel James' }, { given: 'Mary Ann' }, { middle: 'James' }, { middle: 'Ann Sedge' }, { middle: '' }, { middle: 'Alder' },
+    { surname: 'Sedge' }, { surname: '' }, { middle: 'Sedge', surname: 'Rowan' }, { suffix: 'III' }, { nickname: '“Ned”' }, { suffix: '', nickname: '' }, { birthMiddle: 'Ann' }];
   for (const [name, birthSurname] of SHAPES) {
-    const p = parseName(name, birthSurname);
-    const parts = { given: p.given ?? '', surname: p.surname ?? '', suffix: p.suffix ?? '', nickname: p.nickname ?? '' };
-    const changes: Partial<typeof parts>[] = [{}, { given: 'Abel James' }, { surname: 'Sedge' }, { suffix: 'III' }, { nickname: '“Ned”' }, { suffix: '', nickname: '' }];
-    for (const c of changes) {
-      const sent = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v.replace(/[“”]/g, '') || null]));
-      const server = nameWith(name, birthSurname, { given: p.given, surname: p.surname, suffix: p.suffix, nickname: p.nickname }, sent);
-      assert.equal(showsAs({ name, birthSurname, ...parts }, { ...parts, ...c }), server, name + ' ' + JSON.stringify(c));
+    const parts = partsFrom(name, birthSurname);
+    for (const c of CHANGES) {
+      const now = { ...parts, ...c };
+      /* what the form sends: the parts that changed, the nickname's quotes left off */
+      const sent = Object.fromEntries(ALL_NAME_PARTS.filter((k) => now[k].replace(/[“”]/g, '') !== parts[k]).map((k) => [k, now[k].replace(/[“”]/g, '') || null]));
+      const server = nameWith({ name, birthSurname, parts: partsOfName(name, birthSurname) as ServerFields }, sent);
+      assert.equal(showsAs({ name, birthSurname, ...parts }, now), server, name + ' ' + JSON.stringify(c));
     }
   }
 });
 
+test('the live line: the name as it will read, and the name at birth where that differs', () => {
+  const held = (name: string, birthSurname: string | null, more: Partial<NameParts> & { derived?: string; birthMiddleSet?: boolean } = {}) => ({ name, birthSurname, birthMiddleSet: false, ...partsFrom(name, birthSurname), ...more });
+  const said = (h: ReturnType<typeof held>, c: Partial<NameParts> & { birthSurname?: string } = {}): string => liveName(h, { ...h, birthSurname: h.birthSurname ?? '', ...c });
+  /* nothing differs: the name alone */
+  assert.equal(said(held('Kit Alder', null)), 'Kit Alder');
+  assert.equal(said(held('Abel James Rowan', null)), 'Abel James Rowan');
+  /* a maiden name kept as a middle name: what was there before it is the middle name at birth */
+  assert.equal(said(held('Mary Ann Sedge Rowan', 'Sedge')), 'Mary Ann Sedge Rowan · born Mary Ann Sedge');
+  /* typed on the way to it: a married name, the maiden name as the middle name, the name at birth */
+  const mary = held('Mary Sedge', null);
+  assert.equal(said(mary, { surname: 'Rowan', birthSurname: 'Sedge' }), 'Mary Rowan · born Mary Sedge');
+  assert.equal(said(mary, { middle: 'Sedge', surname: 'Rowan', birthSurname: 'Sedge', birthMiddle: 'Ann' }), 'Mary Sedge Rowan · born Mary Ann Sedge');
+  /* a middle name kept: which names were hers at birth has not been said */
+  assert.equal(said(held('Nora Jane Voss', 'Linden')), 'Nora Jane Voss · born with the surname Linden');
+  assert.equal(said(held('Nora Jane Voss', 'Linden'), { birthMiddle: 'Jane' }), 'Nora Jane Voss · born Nora Jane Linden');
+  /* no middle name at birth, once somebody has said so */
+  assert.equal(said(held('Mary Ann Sedge Rowan', 'Sedge'), { birthMiddle: '' }), 'Mary Ann Sedge Rowan · born Mary Sedge');
+  assert.equal(said(held('Nora Jane Rowan', null, { birthMiddleSet: true, birthMiddle: '' })), 'Nora Jane Rowan · born Nora Rowan');
+  /* a surname read from a parent counts while the name holds it */
+  const bea = held('Bea Sedge Rowan', null, { derived: 'Sedge', middle: 'Sedge' });
+  assert.equal(said(bea), 'Bea Sedge Rowan · born Bea Sedge');
+  assert.equal(said(bea, { middle: '' }), 'Bea Rowan');
+});
+
+test('words for the name at birth', () => {
+  assert.equal(bornWords('Mary Ann Sedge', 'Sedge'), 'born Mary Ann Sedge');
+  assert.equal(bornWords(undefined, 'Sedge'), 'born with the surname Sedge');
+  assert.equal(bornWords(null, undefined), '');
+});
+
 test('the name in parts: one request, only what changed, each with the value shown', () => {
-  const shown = { given: 'Nora', surname: 'Hale', suffix: '', nickname: '', birthSurname: null };
+  const shown = { ...nothing, given: 'Nora', surname: 'Hale', birthSurname: null };
   assert.equal(partsChange(shown, { ...shown, given: ' Nora ', birthSurname: '' }), null);
   const op = partsChange(shown, { ...shown, surname: 'Rowan', nickname: '"Nell"', birthSurname: 'Alder' });
   assert.deepEqual(op, { op: 'fields', fields: { surname: 'Rowan', nickname: 'Nell', birthSurname: 'Alder' }, was: { surname: 'Hale', nickname: null, birthSurname: null } });
   assert.equal(opNoun(op!), 'your name');
   assert.equal(changeWords(op!), 'last name Rowan; nickname Nell; surname at birth Alder');
+  const middles = partsChange({ ...shown, middle: 'Ann Alder' }, { ...shown, middle: 'Alder', birthMiddle: 'Ann', birthSurname: '' });
+  assert.deepEqual(middles, { op: 'fields', fields: { middle: 'Alder', birthMiddle: 'Ann' }, was: { middle: 'Ann Alder', birthMiddle: null } });
+  assert.equal(changeWords(middles!), 'middle name Alder; middle name at birth Ann');
+  /* cleared */
+  const gone = partsChange({ ...shown, birthMiddle: 'Ann Jane' }, { ...shown, birthSurname: '' });
+  assert.deepEqual(gone, { op: 'fields', fields: { birthMiddle: null }, was: { birthMiddle: 'Ann Jane' } });
+  assert.equal(changeWords(gone!), 'no middle name at birth');
+  assert.equal(opNoun(gone!), 'your middle name at birth');
+  assert.equal(changeWords({ op: 'fields', fields: { middle: 'Ann Sedge' }, was: {} }), 'middle names Ann Sedge');
+  assert.deepEqual(changeRows({ before: { middle: 'Ann Sedge', birthMiddle: null, name: 'Mary Ann Sedge Rowan' }, after: { middle: 'Sedge', birthMiddle: 'Ann', name: 'Mary Sedge Rowan' } }), [
+    { label: 'Name', before: 'Mary Ann Sedge Rowan', after: 'Mary Sedge Rowan' },
+    { label: 'Middle name or names', before: 'Ann Sedge', after: 'Sedge' },
+    { label: 'Middle name or names at birth', before: '', after: 'Ann' },
+  ]);
+  assert.deepEqual(changeRows({ before: null, after: { newPerson: { name: 'Sam Lee Voss', birthMiddle: 'Ray', birthSurname: 'Alder' } } }).map((r) => r.label + ': ' + r.after), ['Name: Sam Lee Voss', 'Middle name or names at birth: Ray', 'Last name at birth: Alder']);
 });
 
 test('an expected date of birth: read back and written with a short month', () => {

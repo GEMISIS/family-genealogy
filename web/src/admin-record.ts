@@ -366,7 +366,7 @@ function timelineText(rec: AdminPersonRecord): string { return (rec.person.timel
 function valuesOf(rec: AdminPersonRecord): Values {
   const p = rec.person, born = p.born || {}, died = p.died || {}, buried = p.buried || {};
   return {
-    'ed-name': p.name, 'ed-given': rec.names.given, 'ed-surname': rec.names.surname, 'ed-birthname': rec.names.birthSurname, 'ed-aka': (p.aka || []).join('\n'),
+    'ed-name': p.name, 'ed-given': rec.names.given, 'ed-middle': rec.names.middle, 'ed-surname': rec.names.surname, 'ed-birthmiddle': rec.names.birthMiddle, 'ed-birthname': rec.names.birthSurname, 'ed-aka': (p.aka || []).join('\n'),
     'ed-sex': p.sex || '', 'ed-born-d': born.d || '', 'ed-born-p': born.p || '', 'ed-died-d': died.d || '', 'ed-died-p': died.p || '', 'ed-buried-p': buried.p || '', 'ed-buried-u': buried.u || '', 'ed-lived': p.lived || '',
     'ed-living': !!p.living, 'ed-minor': !!p.minor,
     'ed-side': p.side || '', 'ed-group': p.group || '', 'ed-status': p.status || '', 'ed-years': p.years || '', 'ed-rel': p.rel || '',
@@ -391,7 +391,8 @@ function editHtml(ctx: Ctx): string {
   return panel('ar-edit', 'Names and fields', '<form id="f-ed" class="form" novalidate>' + u.formTop() +
     '<p class="note">Only what you change is sent. Parents, children and partners are not fields here: they are the links further down.</p>' +
     '<fieldset class="group"><legend>Names</legend>' + text('ed-name', 'Name as shown', 'The name on every page. It cannot be empty.') +
-    '<div class="three">' + text('ed-given', 'Given names') + text('ed-surname', 'Surname') + text('ed-birthname', 'Birth surname', 'When it differs from the surname.') + '</div>' +
+    '<div class="three">' + text('ed-given', 'First name') + text('ed-middle', 'Middle name or names') + text('ed-surname', 'Last name') + '</div>' +
+    '<div class="two">' + text('ed-birthmiddle', 'Middle name or names at birth', 'When the name changed.') + text('ed-birthname', 'Last name at birth', 'When it differs from the last name.') + '</div>' +
     area('ed-aka', 'Other names', 2, 'One on each line: a nickname, another spelling, a married name.') + '</fieldset>' +
     '<fieldset class="group"><legend>Life</legend><div class="three">' + field({ id: 'ed-sex', label: 'Sex', options: SEX, value: s('ed-sex') }) + '</div>' +
     dateField('ed-born-d', 'Born', false, s('ed-born-d'), { sure: true }) + placeField('ed-born-p', 'Birthplace', { value: s('ed-born-p') }) +
@@ -418,7 +419,9 @@ function patchOf(init: Values, cur: Values): { patch: PersonPatch; errors: FormE
   const ch = (k: string): boolean => init[k] !== cur[k], s = (k: string): string => String(cur[k]);
   if (ch('ed-name')) { if (s('ed-name')) f.name = s('ed-name'); else errors.push({ id: 'ed-name', msg: 'The name cannot be empty.' }); }
   if (ch('ed-given')) names.given = s('ed-given');
+  if (ch('ed-middle')) names.middle = s('ed-middle');
   if (ch('ed-surname')) names.surname = s('ed-surname');
+  if (ch('ed-birthmiddle')) names.birthMiddle = s('ed-birthmiddle');
   if (ch('ed-birthname')) names.birthSurname = s('ed-birthname');
   const TEXT: readonly (readonly [string, 'lived' | 'years' | 'rel' | 'relVia' | 'evidence' | 'summary' | 'wall' | 'changes' | 'status' | 'group'])[] = [['ed-lived', 'lived'], ['ed-years', 'years'], ['ed-rel', 'rel'], ['ed-relvia', 'relVia'], ['ed-evidence', 'evidence'], ['ed-summary', 'summary'], ['ed-wall', 'wall'], ['ed-changes', 'changes'], ['ed-status', 'status'], ['ed-group', 'group']];
   TEXT.forEach(([k, key]) => { if (ch(k)) f[key] = s(k) || null; });

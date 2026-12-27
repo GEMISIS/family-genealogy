@@ -34,7 +34,7 @@ import { storyEditing } from './profile-story.ts';
 import { leaveSheet, sheetOpen } from './story-sheet.ts';
 import { candidateIds } from './person-match.ts';
 import type { PersonChoice } from './personfield.ts';
-import { attributionWords, END_REASONS, addWords, kindWord, kindsOf, unusualWords, waitingFor, EVENT_KINDS, GRADES, NAME_KINDS, NAME_KIND_WORDS, TEXT_FIELDS, TEXT_MAX, TEXT_WORDS, aboutChange, approvalWords, bornChange, changeWaits, confirmer, countWords, eventWord, headerChange, NAME_PARTS, partsChange, showsAs, isEventKind, isStoryLine, itemKey, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sentWords, splitFields, targetOf, waitingWords, linkWaitWords, linkWhat, twoParentsWords, expectedRest, expectedWords, marriedAlreadyWords, partnerLines } from './profile-core.ts';
+import { attributionWords, END_REASONS, addWords, kindWord, kindsOf, unusualWords, waitingFor, EVENT_KINDS, GRADES, NAME_KINDS, NAME_KIND_WORDS, TEXT_FIELDS, TEXT_MAX, TEXT_WORDS, aboutChange, approvalWords, bornChange, changeWaits, confirmer, countWords, eventWord, headerChange, ALL_NAME_PARTS, liveName, partsChange, isEventKind, isStoryLine, itemKey, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sentWords, splitFields, targetOf, waitingWords, linkWaitWords, linkWhat, twoParentsWords, expectedRest, expectedWords, marriedAlreadyWords, partnerLines } from './profile-core.ts';
 import type { AddRelation, ConnectionFact, LinkDetails, NewPersonIn, ProfileChangeItem, Relation, ChangeView, FactView, LifeItem, LifeItemIn, NameParts, ProfileChange, ProfileEdit, ProfileOp, SectionKey, Sex, SourceRef, TextField } from './profile-core.ts';
 import type { PlaceControl } from './placefield.ts';
 import type { SourceControl } from './sourcefield.ts';
@@ -422,7 +422,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
   /** The server's key of a fact (`field:born`, `life:<id>`, `connection:parent:<id>`…) → where it is on this page. */
   function keyAt(k: string): string {
     const [kind, rest] = [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)];
-    if (kind === 'field') return rest === 'name' || (NAME_PARTS as readonly string[]).includes(rest) || rest === 'birthSurname' || rest === 'sex' ? 'header' : rest === 'living' ? 'died' : rest === 'group' ? 'status' : TEXT_FIELDS.indexOf(rest as TextField) >= 0 ? 'text:' + rest : rest;
+    if (kind === 'field') return rest === 'name' || (ALL_NAME_PARTS as readonly string[]).includes(rest) || rest === 'birthSurname' || rest === 'sex' ? 'header' : rest === 'living' ? 'died' : rest === 'group' ? 'status' : TEXT_FIELDS.indexOf(rest as TextField) >= 0 ? 'text:' + rest : rest;
     if (k === 'portrait') return 'header';
     if (kind === 'name') return 'names';
     if (kind === 'life') return rest === 'new' ? 'new' : 'life:' + rest;
@@ -563,13 +563,20 @@ export function mountProfileEdit(o: EditOptions): () => void {
          (profile-life-edit.ts fills it, `headerPicture`) */
       const picture = '<div class="pe-picture">' + choose + '<div id="pe-addpic" data-slot="add-picture"></div></div>';
       const pictureFirst = ((own() || admin()) && pics.length > 0) || open.back === 'pe-pen-avatar';
+      /* the middle names and those at birth are worth a second look where nobody has said them: they were worked out from the name */
+      const read = (x: typeof h.middle): string => (x && x.value && x.reading === 'derived' ? '<span class="pe-read">Worked out from the name. Correct it if it is wrong.</span>' : '');
+      const married = h.sex.value === 'M' ? '' : 'If a maiden name became a middle name, put it here, and the middle name from birth below.';
+      const box = (id: string, label: string, value: string, max: number, o: { auto?: string; optional?: boolean; hint?: string } = {}): string => field({ id, label, value, optional: o.optional, hint: o.hint || undefined, attrs: ' maxlength="' + max + '"' + (o.auto ? auto(o.auto) : ' autocomplete="off"') + ' autocapitalize="words" spellcheck="false"' });
       /* the name in parts; one box for the whole name where the server knows no parts */
       return formOpen((pictureFirst ? picture : '') + (parts
-        ? field({ id: 'pe-given', label: 'First and middle names', value: parts.given, attrs: ' maxlength="120"' + auto('given-name') }) +
-          field({ id: 'pe-surname', label: 'Last name', value: parts.surname, attrs: ' maxlength="100"' + auto('family-name') }) + bsBox +
-          '<div class="pe-years">' + field({ id: 'pe-suffix', label: 'Suffix', optional: true, hint: 'Jr., III', value: parts.suffix, attrs: ' maxlength="40" autocomplete="off"' }) +
-          field({ id: 'pe-nick', label: 'Known as', optional: true, hint: 'A nickname', value: parts.nickname, attrs: ' maxlength="80" autocomplete="off"' }) + '</div>' +
-          '<p class="pe-count" id="pe-shows" aria-live="polite">Shows as: ' + esc(h.name.value) + '</p>'
+        ? box('pe-given', 'First name', parts.given, 120, { auto: 'given-name' }) +
+          box('pe-middle', 'Middle name or names', parts.middle, 120, { auto: 'additional-name', optional: true, hint: married + read(h.middle) }) +
+          box('pe-surname', 'Last name', parts.surname, 100, { auto: 'family-name' }) +
+          '<div class="pe-years">' + box('pe-suffix', 'Suffix', parts.suffix, 40, { optional: true, hint: 'Jr., III' }) +
+          box('pe-nick', 'Known as', parts.nickname, 80, { optional: true, hint: 'A nickname' }) + '</div>' +
+          '<fieldset class="group pe-birth"><legend>Name at birth, if it changed</legend>' +
+          box('pe-bm', 'Middle name or names at birth', parts.birthMiddle, 120, { optional: true, hint: read(h.birthMiddle) }) + bsBox + '</fieldset>' +
+          '<p class="pe-count pe-shows" id="pe-shows" aria-live="polite">Shows as: ' + esc(liveName(nameHeld(parts), { ...parts, birthSurname: h.birthSurname.value || '' })) + '</p>'
         : field({ id: 'pe-name', label: 'Name on ' + yourPage(), value: h.name.value, required: true, hint: own() ? 'As the family knows you, for example “Kit Alder”.' : 'As the family knows them, for example “Kit Alder”.', attrs: ' maxlength="200" autocomplete="' + (own() ? 'name' : 'off') + '"' }) + bsBox) +
         '<fieldset class="group pe-sex"><legend>Sex</legend><div class="pe-radios">' + ([['F', 'Female'], ['M', 'Male'], ['U', 'Not recorded']] as const).map((x) => '<label class="pe-radio"><input type="radio" name="pe-sex" value="' + x[0] + '"' + (h.sex.value === x[0] ? ' checked' : '') + '> ' + x[1] + '</label>').join('') + '</div></fieldset>' +
         (pictureFirst ? '' : picture) + src() + actions('Save'));
@@ -650,10 +657,12 @@ export function mountProfileEdit(o: EditOptions): () => void {
   /* the parts of the name as the page has them, or null where the answer carries none */
   function nameShown(): NameParts | null {
     const h = P && P.header;
-    if (!h || !h.given || !h.surname || !h.suffix || !h.nickname) return null;
-    return { given: h.given.value || '', surname: h.surname.value || '', suffix: h.suffix.value || '', nickname: h.nickname.value || '' };
+    if (!h || !h.given || !h.middle || !h.surname || !h.suffix || !h.nickname || !h.birthMiddle) return null;
+    return { given: h.given.value || '', middle: h.middle.value || '', surname: h.surname.value || '', suffix: h.suffix.value || '', nickname: h.nickname.value || '', birthMiddle: h.birthMiddle.value || '' };
   }
-  const nameTyped = (): NameParts => ({ given: val('pe-given'), surname: val('pe-surname'), suffix: val('pe-suffix'), nickname: val('pe-nick') });
+  const nameTyped = (): NameParts => ({ given: val('pe-given'), middle: val('pe-middle'), surname: val('pe-surname'), suffix: val('pe-suffix'), nickname: val('pe-nick'), birthMiddle: val('pe-bm') });
+  /* what the live line starts from */
+  const nameHeld = (parts: NameParts): Parameters<typeof liveName>[0] => ({ name: P!.header.name.value, birthSurname: P!.header.birthSurname.value, derived: P!.header.birthSurname.derived, birthMiddleSet: !!P!.header.birthMiddle && P!.header.birthMiddle.reading === 'set', ...parts });
   /* a baby not born yet: the record writes "Expected Jan 2027" (on the born field, else in the years under the name).
      The date control shows the date itself, and a box says that it is only expected. */
   function expecting(): { offer: boolean; on: boolean; date: string } {
@@ -686,8 +695,8 @@ export function mountProfileEdit(o: EditOptions): () => void {
     if (k === 'header' && !open?.remove) lifeEd.headerPicture(f);
     const shows = u.$('pe-shows'), parts = nameShown();
     if (shows && P && parts) {
-      const shown = { name: P.header.name.value, birthSurname: P.header.birthSurname.value ?? P.header.birthSurname.derived ?? null, ...parts };
-      f.addEventListener('input', () => { const words = 'Shows as: ' + showsAs(shown, nameTyped()); if (shows.textContent !== words) shows.textContent = words; });
+      const held = nameHeld(parts);
+      f.addEventListener('input', () => { const words = 'Shows as: ' + liveName(held, { ...nameTyped(), birthSurname: val('pe-bs') }); if (shows.textContent !== words) shows.textContent = words; });
     }
     u.el('pe-cancel').addEventListener('click', () => { tryClose(); });
     f.addEventListener('submit', (e) => { e.preventDefault(); save(k, f); });
@@ -1313,7 +1322,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
       const parts = nameShown(), typed = parts ? nameTyped() : null;
       const name = typed ? P.header.name.value : val('pe-name'), bs = val('pe-bs');
       if (typed ? !typed.given && !typed.surname : !name) errs.push({ id: typed ? 'pe-given' : 'pe-name', msg: own() ? 'Your name is needed.' : 'A name is needed.' });
-      [...(typed ? [['pe-given', typed.given, 'The name'], ['pe-surname', typed.surname, 'The last name'], ['pe-suffix', typed.suffix, 'The suffix'], ['pe-nick', typed.nickname, 'The nickname']] : [['pe-name', name, 'The name']]), ['pe-bs', bs, 'The surname']].forEach(([fid, v, what]) => { if (/[<>]/.test(v)) errs.push({ id: fid, msg: what + ' must be plain text: leave out < and >.' }); });
+      [...(typed ? [['pe-given', typed.given, 'The first name'], ['pe-middle', typed.middle, 'The middle name'], ['pe-surname', typed.surname, 'The last name'], ['pe-suffix', typed.suffix, 'The suffix'], ['pe-nick', typed.nickname, 'The nickname'], ['pe-bm', typed.birthMiddle, 'The middle name at birth']] : [['pe-name', name, 'The name']]), ['pe-bs', bs, parts ? 'The last name at birth' : 'The surname']].forEach(([fid, v, what]) => { if (/[<>]/.test(v)) errs.push({ id: fid, msg: what + ' must be plain text: leave out < and >.' }); });
       const sexIn = f.querySelector<HTMLInputElement>('input[name="pe-sex"]:checked'), sex = (sexIn ? sexIn.value : P.header.sex.value) as Sex;
       /* with parts, the surname at birth goes with them: the header's own change is left the sex alone */
       const named = parts && typed ? partsChange({ birthSurname: P.header.birthSurname.value, ...parts }, { birthSurname: bs, ...typed }) : null;
@@ -1441,7 +1450,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
       if (links) { adding = null; unusualOk = false; }
       const linked = !links || !saved.length ? '' : ops[0].op === 'connection-add' ? 'Added.' : ops[0].op === 'connection-remove' ? 'The link is removed. Both are still in the tree.' : 'Saved.';
             /* the index holds the names, portraits and links the rest of the page (and the site) shows */
-      const inIndex = links || ops.some((x) => x.op === 'portrait' || (x.op === 'fields' && ('name' in x.fields || 'birthSurname' in x.fields || NAME_PARTS.some((n) => n in x.fields) || 'sex' in x.fields || 'living' in x.fields)));
+      const inIndex = links || ops.some((x) => x.op === 'portrait' || (x.op === 'fields' && ('name' in x.fields || 'birthSurname' in x.fields || ALL_NAME_PARTS.some((n) => n in x.fields) || 'sex' in x.fields || 'living' in x.fields)));
       redrawThen(back, at, linkSent ? 'Sent. ' + waitingFor(linkSent) + '.' : linked || said(), undefined, inIndex && saved.length > 0);
     }, (e: StoreError) => {
       if (!alive()) return;

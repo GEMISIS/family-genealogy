@@ -9,7 +9,7 @@ import { store } from './store.ts';
 import { nav, slugSearch } from './nav.ts';
 import { shareButton } from './share.ts';
 import { extrasOf } from './life-api.ts';
-import { aboutHeading, ownOf, partnerLines, partnersHeading, promptWords, statementOnly } from './profile-core.ts';
+import { aboutHeading, ownOf, partnerLines, partnersHeading, promptWords, statementOnly, bornWords } from './profile-core.ts';
 import { freeDialog } from './send-dialog.ts';
 import { addPerson } from './add-person.ts';
 import { profileApi } from './profile-api.ts';
@@ -474,6 +474,9 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const due = !(p.born && p.born.d) && /^expected\b/i.test(p.years || '') ? [p.years!.charAt(0).toUpperCase() + p.years!.slice(1), bornText].filter(Boolean).join(', ') : '';
   const dates = [due || (bornText ? (expected ? bornText : 'Born ' + bornText) : (p.living ? lifeWords.charAt(0).toUpperCase() + lifeWords.slice(1) : '')), p.died && diedText ? 'Died ' + diedText : ''].filter(Boolean).join(' · ') || p.years;
   const cited = (p.src || []).map((n) => S[n]).filter(known);
+  /* who they were at birth, where that is another name: one quiet line under the name, which says the surname at
+     birth, so the tag for the surname is left off then */
+  const born = bornWords(p.nameAtBirth, p.birthSurname);
   srcs.forEach((s) => { if (cited.indexOf(s) < 0) cited.push(s); });
   /* link: the list is one side of a family link (life.ts writes the sources cited for each link under its chip) */
   const withLinks = lifeOn();
@@ -505,8 +508,8 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   const html = '<div class="wrap"><article class="person ' + sideClass(p) + '">' +
     (askedEdit && !edit ? '<p class="pe-refused" role="status">' + (st.api && st.user && !st.user.isAdmin && st.user.linkStatus !== 'confirmed' ? 'You can suggest changes to other pages once an administrator has confirmed your place in the tree.' : 'Only ' + esc(A.firstName(p)) + ' or an administrator can change this page.') + '</p>' : '') +
     '<header class="p-head" id="ps-head">' + (portrait ? '<button type="button" class="avatar-btn" aria-label="Enlarge the portrait of ' + esc(p.name) + '">' + avatar(who, 'zoom') + '</button>' : avatar(who)) + '<div class="p-meta"><div class="p-tags">' + (relLine ? '<span class="rel">' + esc(relLine) + '</span>' : '') + '</div>' +
-    '<h1 id="p-name" data-fact="header">' + esc(p.name) + '</h1><p class="p-dates" data-fact="dates">' + (dates ? esc(dates) : editWord ? '<span class="p-nodates">Dates not recorded</span>' : '') + '</p>' + (!records && p.aka && p.aka.length ? '<p class="p-aka">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
-    '<div class="p-tags" data-fact="tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (p.surnameAtBirth ? '<span class="ahn" data-fact="group"><span class="sr">' + (p.birthSurname ? 'Surname at birth: ' : 'Surname: ') + '</span>' + esc(p.surnameAtBirth) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated on the site</span>' : '') +
+    '<h1 id="p-name" data-fact="header">' + esc(p.name) + '</h1>' + (born ? '<p class="p-born" data-fact="born-name">' + esc(born.charAt(0).toUpperCase() + born.slice(1)) + '</p>' : '') + '<p class="p-dates" data-fact="dates">' + (dates ? esc(dates) : editWord ? '<span class="p-nodates">Dates not recorded</span>' : '') + '</p>' + (!records && p.aka && p.aka.length ? '<p class="p-aka">Also recorded as ' + esc(p.aka.join('; ')) + '</p>' : '') +
+    '<div class="p-tags" data-fact="tags">' + pill(p) + (ahn > 1 ? '<button type="button" class="ahn ahn-b" id="p-ahn" aria-expanded="false" aria-controls="p-ahn-note">Ahnentafel № ' + ahn.toLocaleString('en-US') + '</button>' : '') + (p.surnameAtBirth && !p.birthSurname ? '<span class="ahn" data-fact="group"><span class="sr">Surname: </span>' + esc(p.surnameAtBirth) + '</span>' : '') + (p.overlay ? '<span class="ahn">Updated on the site</span>' : '') +
     '</div>' + (ahn > 1 ? '<p class="note ahn-note" id="p-ahn-note" hidden>An Ahnentafel number says where an ancestor stands, counted from ' + (A.startIsMe() ? 'you' : esc(startP ? A.firstName(startP) : 'the starting person')) + ' as № 1: a person’s father has twice their number, and their mother twice their number plus one.</p>' : '') +
     (acts ? '<div class="p-acts">' + acts + '</div>' : '') +
     /* the member's own page: what relatives suggested, waiting for their answer (approvals.ts); kept in both modes */

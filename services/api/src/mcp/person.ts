@@ -252,9 +252,13 @@ function namesOfPerson(p: PersonPage['person'], names: PersonPage['names']): Rec
   const others = names.length ? names.map((n) => lean({ name: n.full, kind: n.kind, from: n.fromYear ?? undefined, src: n.src })) : (p.aka ?? []).map((a) => ({ name: a }));
   return lean({
     given: p.given,
+    middle: p.middle,
     surname: p.surname,
     surnameAtBirth: p.surnameAtBirth,
     surnameAtBirthDerived: p.birthSurnameDerived ? 'Read from a parent\'s surname inside the name, not recorded.' : undefined,
+    middleAtBirth: p.birthMiddle,
+    nameAtBirth: p.nameAtBirth,
+    readFromName: [p.middleDerived && 'middle', p.birthMiddleDerived && 'middleAtBirth'].filter(Boolean),
     knownAs: p.nickname,
     prefix: p.prefix,
     suffix: p.suffix,
@@ -264,7 +268,7 @@ function namesOfPerson(p: PersonPage['person'], names: PersonPage['names']): Rec
 }
 
 /** The record's own fields of a person that an answer does not repeat: said elsewhere in it, or only of use in a browser. */
-const ELSEWHERE = new Set(['photo', 'media', 'narrative', 'summary', 'bio', 'aka', 'given', 'surname', 'nickname', 'birthSurname', 'birthSurnameDerived', 'surnameAtBirth', 'prefix', 'suffix', 'unions', 'parents', 'leadParents', 'spouses', 'steps', 'adoptive', 'isNew', 'overlay']);
+const ELSEWHERE = new Set(['photo', 'media', 'narrative', 'summary', 'bio', 'aka', 'given', 'middle', 'middleDerived', 'surname', 'nickname', 'birthSurname', 'birthSurnameDerived', 'surnameAtBirth', 'birthMiddle', 'birthMiddleDerived', 'nameAtBirth', 'prefix', 'suffix', 'unions', 'parents', 'leadParents', 'spouses', 'steps', 'adoptive', 'isNew', 'overlay']);
 
 export async function personAnswer(ctx: ToolContext, id: string, full: boolean): Promise<Record<string, unknown>> {
   const r = await read(ctx, id);

@@ -31,7 +31,7 @@ export const BRANCH_SPEC: TableSpec = { table: 'fh.branch', key: ['id'], columns
 
 /** A record as it is compared and logged: without what belongs to the picture rows or to the reader, and the name parts (columns beside the record). */
 export function comparable(p: Person): Person {
-  const { media: _media, photo: _photo, overlay: _overlay, given: _given, surname: _surname, nickname: _nickname, birthSurname: _birth, birthSurnameDerived: _derived, surnameAtBirth: _atBirth, ...rest } = p;
+  const { media: _media, photo: _photo, overlay: _overlay, given: _given, surname: _surname, nickname: _nickname, birthSurname: _birth, birthSurnameDerived: _derived, surnameAtBirth: _atBirth, middle: _middle, middleDerived: _middleRead, birthMiddle: _birthMiddle, birthMiddleDerived: _birthMiddleRead, nameAtBirth: _nameAtBirth, ...rest } = p;
   return rest as Person;
 }
 

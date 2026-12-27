@@ -4,13 +4,25 @@
  *
  * Best effort on the research's many shapes. A birth surname is recognised inside a name when it is
  * given or the name itself says "née …"; otherwise only as `birthSurnameFromParents` allows.
+ *
+ * `parseName` takes the words before the surname together (`given`, and `inner` for a surname at birth
+ * among them); `partsOfName` tells the first name from the middle names.
  */
 
-export const NAME_PARTS = ['given', 'surname', 'suffix', 'nickname'] as const;
+/** The parts the display name is made of: `given` is the first name alone, `middle` the middle names in use now. */
+export const NAME_PARTS = ['given', 'middle', 'surname', 'suffix', 'nickname'] as const;
 export type NamePart = (typeof NAME_PARTS)[number];
-export type NameParts = Record<NamePart, string | null>;
+/** With the one part that is of the name at birth only (the surname at birth is a column of its own, not a part). */
+export const ALL_NAME_PARTS = [...NAME_PARTS, 'birthMiddle'] as const;
+export type AnyNamePart = (typeof ALL_NAME_PARTS)[number];
+export type NameParts = Record<AnyNamePart, string | null>;
 
-export interface ParsedName extends NameParts {
+export interface ParsedName {
+  /** All the given names together, first and middle, as the name says them. */
+  given: string | null;
+  surname: string | null;
+  suffix: string | null;
+  nickname: string | null;
   /** A title in front ("Capt.", "Mrs."), kept so that a name put together again keeps it. */
   prefix: string | null;
   /** What stands between the given names and the surname because the birth surname is known ("Alder" in "Nora Jane Alder Hale"). */
@@ -163,20 +175,118 @@ export function parseName(displayName: string, birthSurname?: string | null): Pa
   return done();
 }
 
+/** Particles that begin a first name of two words ("La Verne", "De Witt", "St. Clair"). "Van" and "Mac" are left out: they are first names themselves. */
+const BEFORE_FIRST = /^(de|la|le|du|di|del|des|dos|das|st\.?|saint|san|santa)$/i;
+/** A child nobody named: what follows describes it and is no middle name ("Infant Son", "Baby Girl"). */
+const NOT_NAMED = /^(infant|baby|stillborn|unnamed|unknown)$/i;
+const CHILD_WORD = /^(boy|girl|son|daughter|child|infant|baby|twin)$/i;
+/** Two readings of one name ("Ann or Anna"): neither is a middle name. */
+const EITHER = /^(or|\/|alias|aka)$/i;
+
+/**
+ * The first name and the middle names in given names written together: the first word is the first
+ * name and the rest are middle names, but for the shapes above. No word is lost or moved, so the two
+ * put together are always what was given. A first name of two words ("Mary Ann") cannot be told from
+ * a first and a middle name: whoever knows sets it on the site.
+ */
+export function splitGiven(given: string | null | undefined): { given: string | null; middle: string | null } {
+  const w = words(given ?? '');
+  if (!w.length) return { given: null, middle: null };
+  let n = 1;
+  while (n < w.length && BEFORE_FIRST.test(w[n - 1])) n++;
+  if (NOT_NAMED.test(w[0])) while (n < w.length && CHILD_WORD.test(w[n])) n++;
+  while (n + 1 < w.length && EITHER.test(w[n])) n += 2;
+  return { given: joined(w.slice(0, n)), middle: joined(w.slice(n)) };
+}
+
+/** The words of `text` before those it ends with (null: none before them); undefined when it does not end with them. */
+export function wordsBefore(text: string | null | undefined, end: string | null | undefined): string | null | undefined {
+  const [w, e] = [words(text ?? ''), words(end ?? '')];
+  if (!e.length || e.length > w.length || !sameName(w.slice(-e.length).join(' '), e.join(' '))) return undefined;
+  return joined(w.slice(0, -e.length));
+}
+
+/** Whether the words of `part` stand together, whole, in `text`. */
+export function holdsWords(text: string | null | undefined, part: string | null | undefined): boolean {
+  const [w, p] = [words(text ?? ''), words(part ?? '')];
+  return p.length > 0 && w.some((_x, i) => p.every((x, k) => sameName(x, w[i + k])));
+}
+
+const together = (...parts: (string | null | undefined)[]): string | null => joined(parts.flatMap((x) => words(x ?? '')));
+
+/**
+ * What stands before the surname, for a surname set on the site that is longer than the one the name
+ * was read with ("Sedge Rowan" for "Mary Sedge Rowan"): the words it takes are no middle names.
+ */
+export function beforeSurname(said: ParsedName, surname: string | null): Pick<ParsedName, 'given' | 'inner'> {
+  if (words(surname ?? '').length <= words(said.surname ?? '').length) return said;
+  const rest = wordsBefore(together(said.given, said.inner, said.surname), surname);
+  return rest ? { given: rest, inner: null } : said;
+}
+
+/** First and middle names as a parsed name says them: a surname at birth before the surname is one of the middle names in use now. */
+export function firstAndMiddle(said: Pick<ParsedName, 'given' | 'inner'>): { given: string | null; middle: string | null } {
+  const { given, middle } = splitGiven(said.given);
+  return { given, middle: together(middle, said.inner) };
+}
+
+/**
+ * The middle names that stay beside a first name given on its own ("Marie", for "Mary Ann Rowan": "Ann"):
+ * the words after it where the name begins with it, those after the first name where one word was
+ * replaced by another, else none: words typed are never doubled.
+ */
+export function middleBeside(first: string | null, said: Pick<ParsedName, 'given' | 'inner'>): string | null {
+  const [typed, whole] = [words(first ?? ''), words(together(said.given, said.inner) ?? '')];
+  if (typed.length && typed.every((x, i) => sameName(x, whole[i]))) return joined(whole.slice(typed.length));
+  return typed.length <= 1 ? firstAndMiddle(said).middle : null;
+}
+
+/**
+ * The middle names at birth, where the name says them plainly: the middle names in use now end with
+ * the surname at birth, so those before it are the ones the person was born with ("Mary Ann Sedge
+ * Rowan", born Sedge: "Ann"). Null otherwise: nothing is supposed.
+ */
+export function birthMiddleOf(middle: string | null, birthSurname: string | null | undefined, surname: string | null): string | null {
+  if (!birthSurname || sameName(birthSurname, surname)) return null;
+  return wordsBefore(middle, birthSurname) ?? null;
+}
+
 /** The parts of a name, without what is kept only to put it together again. */
 export function partsOfName(displayName: string, birthSurname?: string | null): NameParts {
   const p = parseName(displayName, birthSurname);
-  return { given: p.given, surname: p.surname, suffix: p.suffix, nickname: p.nickname };
+  const { given, middle } = firstAndMiddle(p);
+  return { given, middle, surname: p.surname, suffix: p.suffix, nickname: p.nickname, birthMiddle: birthMiddleOf(middle, birthSurname, p.surname) };
 }
 
-/** The display name of these parts: title, given names, "nickname", birth surname, surname, suffix, "(née …)". */
-export function composeName(parts: Partial<ParsedName>): string {
-  const given = words(parts.given ?? '');
-  // not twice: a surname at birth that the given names or the surname hold already
-  const held = (s: string) => sameName(s, parts.surname) || sameName(s, given.slice(-words(s).length).join(' '));
-  const inner = parts.inner && !held(parts.inner) ? parts.inner : null;
+/**
+ * The name at birth for display ("Mary Ann Sedge"), or null where it is the name in use now or is not
+ * known whole: with middle names in use now, those at birth must have been set (`middleSet`) or be said
+ * plainly by the name (`birthMiddleOf`). `birthSurname`: recorded, or derived from a parent.
+ */
+export function nameAtBirth(parts: Pick<NameParts, 'given' | 'middle' | 'surname' | 'birthMiddle'>, birthSurname: string | null | undefined, middleSet: boolean): string | null {
+  const surname = birthSurname || parts.surname;
+  if (!parts.given || !surname) return null;
+  const said = !sameName(surname, parts.surname) && (!parts.middle || wordsBefore(parts.middle, surname) !== undefined);
+  if (!middleSet && !said) return null;
+  // a first name of several words set on the site may hold the surname at birth already
+  const held = !parts.birthMiddle && !!wordsBefore(parts.given, surname);
+  const name = together(parts.given, parts.birthMiddle, held ? null : surname);
+  return sameName(name, together(parts.given, parts.middle, parts.surname)) ? null : name;
+}
+
+/** What a display name is put together from. `given` may hold all the given names, with no `middle`. */
+export type NameToCompose = Partial<ParsedName> & { middle?: string | null };
+
+/** The display name of these parts: title, first and middle names, "nickname", surname at birth, surname, suffix, "(née …)". */
+export function composeName(parts: NameToCompose): string {
+  // a nickname stands before the surname at birth, whether that is among the middle names or beside them
+  const before = parts.inner ? wordsBefore(parts.middle, parts.inner) : undefined;
+  const given = together(parts.given, before === undefined ? parts.middle : before);
+  // not twice: a surname at birth that the given names, the middle names or the surname hold already
+  const held = (s: string) => sameName(s, parts.surname) || wordsBefore(given, s) !== undefined || holdsWords(parts.middle, s);
+  const inner = parts.inner && (before !== undefined || !held(parts.inner)) ? parts.inner : null;
   const maiden = parts.maiden && !held(parts.maiden) ? `(née ${parts.maiden})` : null;
-  return [parts.prefix, parts.given, parts.nickname ? `"${parts.nickname}"` : null, inner, parts.surname, parts.suffix, maiden]
+  return [parts.prefix, given, parts.nickname ? `"${parts.nickname}"` : null, inner, parts.surname, parts.suffix, maiden]
     .map((x) => (x ?? '').trim())
     .filter(Boolean)
     .join(' ');

@@ -195,6 +195,9 @@ export interface PersonRow extends Row {
   given_names: string | null;
   surname: string | null;
   birth_surname: string | null;
+  /** Only where set on the site (db/name-parts.ts). */
+  middle_names: string | null;
+  birth_middle_names: string | null;
   also_known_as: string[] | null;
   sex: string;
   birth_date: string | null;
@@ -243,7 +246,7 @@ export interface PersonRow extends Row {
 
 /** Columns of fh.person that a person record decides (everything but the bookkeeping columns). */
 export const PERSON_COLUMNS = [
-  'id', 'display_name', 'given_names', 'surname', 'birth_surname', 'also_known_as', 'sex',
+  'id', 'display_name', 'given_names', 'middle_names', 'surname', 'birth_surname', 'birth_middle_names', 'also_known_as', 'sex',
   'birth_date', 'birth_year', 'birth_place', 'birth_place_id', 'birth_country', 'birth_region', 'birth_place_then', 'birth_place_quality',
   'death_date', 'death_year', 'death_place', 'death_place_id', 'burial_place', 'memorial_url', 'burial_place_id', 'burial_plot',
   'name_prefix', 'name_suffix', 'nickname', 'birth_qualifier', 'birth_year_to', 'death_qualifier', 'death_year_to',
@@ -419,6 +422,8 @@ export function personRows(p: Person, resolve?: PlaceResolver): PersonParts {
     nickname: name.nickname,
     surname: name.surname,
     birth_surname: null,
+    middle_names: null,
+    birth_middle_names: null,
     // other names are rows of fh.person_name now
     also_known_as: null,
     sex: p.sex === 'M' || p.sex === 'F' ? p.sex : 'U',

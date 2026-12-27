@@ -16,7 +16,7 @@ import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_FILE_SPEC, SOURCE_SPEC 
 import { loadJourneyRecords, planDeleteJourney, planJourney } from '../db/journey-writer';
 import { mergeNarrative } from './narrative';
 import { forgetStory, servedNarrative } from '../db/narrative';
-import { derivedBirthOf, isPartMark, planNameParts, storedParts } from '../db/name-parts';
+import { PART_COLUMNS, PART_ROW_COLUMNS, derivedBirthOf, isPartMark, partIsSet, partMark, planNameParts, storedColumns, storedParts } from '../db/name-parts';
 import { comparable, planDeletePerson, planPeople } from '../db/people-writer';
 import { marksOf } from '../db/site-fields';
 import type { LinkRow, PartnershipRow, SourceRow } from '../db/records';
@@ -95,8 +95,8 @@ export interface AdminService {
   getPerson(id: string): Promise<Record<string, unknown> | null>;
   createPerson(admin: SessionUser, body: unknown): Promise<Person>;
   editPerson(admin: SessionUser, id: string, body: unknown): Promise<Person>;
-  /** The parts of a person's name as stored (given names, surname, birth surname). */
-  personNames(id: string): Promise<{ given: string; surname: string; birthSurname: string }>;
+  /** The parts of a person's name as the site reads them (first and middle names, surname, those at birth). */
+  personNames(id: string): Promise<EditorNames>;
   /** `{into, reason}` merges; `{into, dryRun: true}` answers what the merge would move and the person it would leave, and changes nothing. */
   mergePeople(admin: SessionUser, fromId: string, body: unknown): Promise<{ into: string; removed: string; moved: Record<string, number>; dryRun?: true; person?: Person }>;
   // journeys
@@ -147,10 +147,19 @@ export interface AdminDeps {
   notices?: NoticeService;
 }
 
+export interface EditorNames {
+  /** The first name alone. */
+  given: string;
+  middle: string;
+  surname: string;
+  birthMiddle: string;
+  birthSurname: string;
+}
+
 /** The names the administrator's editor shows: the parts as the site reads them (db/name-parts.ts). */
-async function editorNames(q: Queryable, id: string, row: Row): Promise<{ given: string; surname: string; birthSurname: string }> {
+async function editorNames(q: Queryable, id: string, row: Row): Promise<EditorNames> {
   const parts = storedParts(row, await derivedBirthOf(q, id, row));
-  return { given: parts.given ?? '', surname: parts.surname ?? '', birthSurname: typeof row.birth_surname === 'string' ? row.birth_surname : '' };
+  return { given: parts.given ?? '', middle: parts.middle ?? '', surname: parts.surname ?? '', birthMiddle: parts.birthMiddle ?? '', birthSurname: typeof row.birth_surname === 'string' ? row.birth_surname : '' };
 }
 
 const UNDOABLE = new Set(['person', 'source', 'parent_link', 'partnership', 'journey', 'person-profile', 'person-names']);
@@ -383,8 +392,10 @@ export function createAdminService(deps: AdminDeps): AdminService {
       }
       if (body.names !== undefined) {
         if (!isPlainObject(body.names)) return refuse(400, 'invalid_input', 'names must be an object.');
-        const set: Partial<Record<'given' | 'surname', string | null>> = {};
-        if ('given' in body.names) set.given = text(body.names.given, 200, 'Given names') || null;
+        const set: Partial<Record<'given' | 'middle' | 'surname' | 'birthMiddle', string | null>> = {};
+        if ('given' in body.names) set.given = text(body.names.given, 200, 'First name') || null;
+        if ('middle' in body.names) set.middle = text(body.names.middle, 200, 'Middle names') || null;
+        if ('birthMiddle' in body.names) set.birthMiddle = text(body.names.birthMiddle, 200, 'Middle names at birth') || null;
         if ('surname' in body.names) set.surname = text(body.names.surname, 200, 'Surname') || null;
         const birth = 'birthSurname' in body.names ? text(body.names.birthSurname, 200, 'Birth surname') || null : undefined;
         if (Object.keys(set).length || birth !== undefined) {
@@ -409,8 +420,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
     },
 
     async personNames(id) {
-      const row = (await db.query<Row>('SELECT display_name, given_names, surname, name_suffix, nickname, birth_surname, site_fields FROM fh.person WHERE id = $1', [id]))[0];
-      return row ? editorNames(db, id, row) : { given: '', surname: '', birthSurname: '' };
+      const row = (await db.query<Row>(`SELECT ${PART_ROW_COLUMNS} FROM fh.person WHERE id = $1`, [id]))[0];
+      return row ? editorNames(db, id, row) : { given: '', middle: '', surname: '', birthMiddle: '', birthSurname: '' };
     },
 
     async mergePeople(admin, fromId, body) {
@@ -517,6 +528,11 @@ export function createAdminService(deps: AdminDeps): AdminService {
             const parts = splitName(x);
             await q.execute("INSERT INTO fh.person_name (id, person_id, kind, given, surname, full_text, position, origin, created_at, updated_at) VALUES ($1, $2, 'alias', $3, $4, $5, $6, 'record', $7, $7)", [`${into}:m${next}-${randomBytes(2).toString('hex')}`, into, parts.given, parts.surname, x, next, at]);
             next++;
+          }
+          // middle names at birth set on the other row are kept with their mark, without which the column says nothing
+          if (partIsSet(b, 'birthMiddle') && !partIsSet(a, 'birthMiddle')) {
+            values.birth_middle_names = b.birth_middle_names ?? null;
+            values.site_fields = { ...marksOf(a.site_fields), [partMark('birthMiddle')]: marksOf(b.site_fields)[partMark('birthMiddle')] };
           }
           values.updated_at = at;
           values.updated_by = admin.sub;
@@ -1140,13 +1156,19 @@ export function createAdminService(deps: AdminDeps): AdminService {
             }
           } else if (table === 'person-names') {
             const was = isPlainObject(entry.before) ? entry.before : {};
-            const cols = ['given_names', 'surname', 'name_suffix', 'nickname', 'birth_surname'].filter((c) => c in was);
-            const current = (await q.query<Row>('SELECT given_names, surname, name_suffix, nickname, birth_surname, site_fields FROM fh.person WHERE id = $1', [rowId]))[0];
+            const cols = [...Object.values(PART_COLUMNS), 'birth_surname'].filter((c) => c in was);
+            const current = (await q.query<Row>(`SELECT ${PART_ROW_COLUMNS} FROM fh.person WHERE id = $1`, [rowId]))[0];
             if (!current || !cols.length) return stale();
             const marks = Object.fromEntries(Object.entries(marksOf(current.site_fields)).filter(([k]) => !isPartMark(k)));
             if (isPlainObject(was.part_marks)) Object.assign(marks, was.part_marks);
-            plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${cols.length + 2} WHERE id = $1`, [rowId, ...cols.map((c) => was[c] ?? null), Object.keys(marks).length ? marks : null], 1);
-            const { site_fields: _marks, ...shown } = current;
+            // the log holds first and middle names as the page read them; where no mark says they were set, the columns hold a copy of what the name says
+            const back: Row = { ...current, ...Object.fromEntries(cols.map((c) => [c, was[c] ?? null])), site_fields: marks };
+            if (isPlainObject(was.part_marks)) {
+              const { given_names, middle_names, birth_middle_names } = storedColumns(back);
+              Object.assign(back, { given_names, middle_names, birth_middle_names });
+            }
+            plan.statement(`UPDATE fh.person SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${cols.length + 2} WHERE id = $1`, [rowId, ...cols.map((c) => back[c] ?? null), Object.keys(marks).length ? marks : null], 1);
+            const { site_fields: _marks, display_name: _name, ...shown } = current;
             plan.log({ table, rowId, action: 'undo', before: shown, after: was, undoes: changeId });
           } else if (table === 'person-profile') {
             // About and the birth surname as they were (the person's own row, beside the record)

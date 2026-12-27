@@ -53,12 +53,20 @@ export interface Person {
    * `birthSurname` only where it differs from `surname`; `surnameAtBirth` is it, else the surname.
    */
   given?: string;
+  /** The middle names in use now, a surname at birth kept as one included. `middleDerived`: read from the name, not set on the site. */
+  middle?: string;
+  middleDerived?: true;
   surname?: string;
   nickname?: string;
   birthSurname?: string;
   /** `birthSurname` is read from a parent's surname inside this name, not recorded. */
   birthSurnameDerived?: true;
   surnameAtBirth?: string;
+  /** The middle names at birth; `birthMiddleDerived`: read from the name ("Ann" in "Mary Ann Sedge Rowan", born Sedge). */
+  birthMiddle?: string;
+  birthMiddleDerived?: true;
+  /** The whole name at birth, only where it is known and is not the name in use now. */
+  nameAtBirth?: string;
   living?: 1;
   minor?: 1;
   isNew?: 1;

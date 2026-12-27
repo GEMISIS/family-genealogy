@@ -5,6 +5,8 @@
    Nothing here may touch `window` or `document`: profile-core.test.ts reads it under node. profile-api.ts makes
    the calls; profile-edit.ts and sourcefield.ts draw the page. */
 import { lifeChangeRows, lifeChangeWords } from './profile-life-core.ts';
+/* the server's own reading and putting together of names: pure, with no imports of its own */
+import { birthMiddleOf, composeName, holdsWords, nameAtBirth, parseName, sameName, wordsBefore } from '../../services/api/src/core/name-parts.ts';
 import type { LightPerson, Media, Source, VisitEntry } from './types.ts';
 
 /* ---------- the shapes ---------- */
@@ -84,7 +86,7 @@ export type AddRelation = Relation | 'sibling';
 /** A link's kind, its start and end (a partner's only; `end: null` clears it). */
 export interface LinkDetails { kind?: string; start?: { d?: string | null; p?: string | null; cc?: string; rg?: string }; end?: { d?: string | null; reason?: string | null; p?: string | null } | null }
 /** Someone not in the tree yet, as the API takes it (personfield.ts NewPersonProposal, without `relative`). */
-export interface NewPersonIn { name: string; given?: string; surname?: string; suffix?: string; nickname?: string; birthSurname?: string; born?: string; died?: string; sex?: 'M' | 'F' | 'U'; living?: true; note?: string }
+export interface NewPersonIn { name: string; given?: string; middle?: string; surname?: string; suffix?: string; nickname?: string; birthSurname?: string; birthMiddle?: string; born?: string; died?: string; sex?: 'M' | 'F' | 'U'; living?: true; note?: string }
 /** One link of the page's person, as `GET …/profile` lists them (`connections`). */
 export interface ConnectionFact {
   key: string;
@@ -207,11 +209,14 @@ export interface FieldsIn {
   name?: string;
   /** the name's parts, never sent with `name` (null empties) */
   given?: string | null;
+  middle?: string | null;
   surname?: string | null;
   suffix?: string | null;
   nickname?: string | null;
   sex?: Sex;
   birthSurname?: string | null;
+  /** the middle names at birth: no part of the name in use now */
+  birthMiddle?: string | null;
   about?: string | null;
   born?: DatePlace;
   died?: DatePlace;
@@ -424,6 +429,9 @@ export interface SourceBrief {
   checked?: string;
 }
 
+/** `derived`: only read from the display name, not set by anyone. */
+export type PartField = Field<string | null> & { reading?: 'set' | 'derived' };
+
 export interface ProfileEdit {
   person: PersonBrief;
   mine: boolean;
@@ -432,11 +440,15 @@ export interface ProfileEdit {
     name: Field<string>;
     /** `derived`: none is recorded, and the server read one from a parent's surname inside the name */
     birthSurname: Field<string | null> & { derived?: string };
-    /* the name's parts (absent on an older server) */
-    given?: Field<string | null>;
-    surname?: Field<string | null>;
-    suffix?: Field<string | null>;
-    nickname?: Field<string | null>;
+    /* the name's parts (absent on an older server): `given` is the first name alone */
+    given?: PartField;
+    middle?: PartField;
+    surname?: PartField;
+    suffix?: PartField;
+    nickname?: PartField;
+    birthMiddle?: PartField;
+    /** the whole name at birth, where it is known and is not the name in use now */
+    nameAtBirth?: string | null;
     sex: Field<Sex>;
     names: NameRow[];
     portrait: string | null;
@@ -558,61 +570,69 @@ export function headerChange(shown: { name: string; birthSurname: string | null;
 
 /* ---------- names in parts ---------- */
 
-export const NAME_PARTS = ['given', 'surname', 'suffix', 'nickname'] as const;
-export type NamePart = (typeof NAME_PARTS)[number];
+/** The parts the display name is made of: `given` is the first name alone. */
+export const NAME_PARTS = ['given', 'middle', 'surname', 'suffix', 'nickname'] as const;
+/** With the middle names at birth, which are no part of the display name. */
+export const ALL_NAME_PARTS = [...NAME_PARTS, 'birthMiddle'] as const;
+export type NamePart = (typeof ALL_NAME_PARTS)[number];
 export type NameParts = Record<NamePart, string>;
-const PART_LABEL: Record<NamePart, string> = { given: 'First and middle names', surname: 'Last name', suffix: 'Suffix', nickname: 'Known as' };
-const PART_WORDS: Record<NamePart, string> = { given: 'first and middle names', surname: 'last name', suffix: 'suffix', nickname: 'nickname' };
+const PART_LABEL: Record<NamePart, string> = { given: 'First name', middle: 'Middle name or names', surname: 'Last name', suffix: 'Suffix', nickname: 'Known as', birthMiddle: 'Middle name or names at birth' };
+const BIRTH_SURNAME_LABEL = 'Last name at birth';
+/** "middle name Ann", "middle names Ann Sedge", "no last name" (`v` null or empty). */
+function partWords(k: NamePart, v: string | null | undefined): string {
+  const many = !!v && v.trim().split(/\s+/).length > 1;
+  const word = k === 'middle' ? (many ? 'middle names' : 'middle name') : k === 'birthMiddle' ? (many ? 'middle names' : 'middle name') + ' at birth' : k === 'given' ? 'first name' : k === 'surname' ? 'last name' : k;
+  return v ? word + ' ' + v : 'no ' + word;
+}
 /** A nickname is kept without the quotes someone types around it, as the server keeps it. */
 const partValue = (k: NamePart, v: string): string => (k === 'nickname' ? v.trim().replace(/^["“]+|["”]+$/g, '') : v).trim();
 
-/** What a name holds beside its parts: a title in front, the birth surname between, a "(née …)". */
-interface Kept { prefix?: string | null; inner?: string | null; maiden?: string | null }
-const words = (s: string): string[] => s.split(/\s+/).filter(Boolean);
-const fold = (s: string): string => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/’/g, "'").trim();
+/** What the page holds of a name. `birthSurname`: recorded, else the one read from a parent. */
+export type NameShown = { name: string; birthSurname: string | null } & NameParts;
 
-/** The server's `composeName` (services/api/src/core/name-parts.ts). */
-export function composeName(parts: Partial<Record<NamePart, string | null>> & Kept): string {
-  const given = words(parts.given ?? '');
-  const held = (s: string): boolean => fold(s) === fold(parts.surname ?? '') || fold(s) === fold(given.slice(-words(s).length).join(' '));
-  const inner = parts.inner && !held(parts.inner) ? parts.inner : null;
-  const maiden = parts.maiden && !held(parts.maiden) ? `(née ${parts.maiden})` : null;
-  return [parts.prefix, parts.given, parts.nickname ? `"${parts.nickname}"` : null, inner, parts.surname, parts.suffix, maiden]
-    .map((x) => (x ?? '').trim())
-    .filter(Boolean)
-    .join(' ');
+/** The name the page will show once the parts are these: the name as written when they would not change it.
+    This is `nameWith` of the server (core/name-fields.ts), which the test compares it with. */
+export function showsAs(shown: NameShown, now: NameParts): string {
+  const said = parseName(shown.name, shown.birthSurname), birth = shown.birthSurname;
+  const base = { given: shown.given, middle: shown.middle, surname: shown.surname, suffix: shown.suffix, nickname: shown.nickname, prefix: said.prefix, inner: said.inner, maiden: said.maiden };
+  const parts = { ...base };
+  const changed = (k: (typeof NAME_PARTS)[number]): boolean => partValue(k, now[k]) !== partValue(k, shown[k]);
+  NAME_PARTS.forEach((k) => { if (changed(k)) parts[k] = partValue(k, now[k]); });
+  /* a first name that has taken the middle names over ("Mary" to "Mary Ann", beside "Ann") does not say them twice */
+  if (changed('given') && !changed('middle') && shown.middle && wordsBefore(parts.given, shown.middle)) parts.middle = '';
+  /* the surname at birth inside the name goes where the middle names that held it no longer do, and is known for one where they now do */
+  if (said.inner && holdsWords(shown.middle, said.inner) && !holdsWords(parts.middle, said.inner)) parts.inner = null;
+  else if (!said.inner && birth && wordsBefore(parts.middle, birth) !== undefined) parts.inner = birth;
+  const next = composeName(parts);
+  return next === composeName(base) ? shown.name : next;
 }
 
-const TITLE = /^(dr|rev|revd|reverend|capt|captain|judge|gov|governor|mrs|mr|miss|ms|sgt|cpl|col|colonel|maj|lt|lieut|gen|pvt|ensign|deacon|pastor|fr|sir|dame|hon)\.?$/i;
-/** A short reading of the server's `parseName`, for what a name put together again keeps. */
-function keptIn(name: string, birthSurname: string | null, surname: string): Kept {
-  const nee = /\((?:née|nee|born)\s+([^()\d]+)\)/i.exec(name)?.[1].trim() || null;
-  const w = words(name.replace(/\([^()]*\)|\[[^\]]*\]|"[^"]*"|“[^”]*”/g, ' ').split(',')[0]);
-  const titles: string[] = [];
-  while (w.length > 1 && TITLE.test(w[0])) titles.push(w.shift() as string);
-  const at = (part: string): number => {
-    const p = words(part);
-    for (let i = w.length - p.length; p.length && i >= 0; i--) if (p.every((x, k) => fold(x) === fold(w[i + k]))) return i;
-    return -1;
-  };
-  const birth = birthSurname?.trim() || nee || '';
-  const found = at(birth), last = at(surname), between = found > 0 && found + words(birth).length < w.length;
-  return { prefix: titles.join(' ') || null, inner: between ? w.slice(found, last > found ? last : w.length).join(' ') : null, maiden: found < 0 ? nee : null };
+/** The name at birth in words, where it is not the name in use now: "born Mary Ann Sedge", else, where only the
+    surname then is known, "born with the surname Sedge"; '' where neither differs. */
+export function bornWords(full: string | null | undefined, birthSurname: string | null | undefined): string {
+  return full ? 'born ' + full : birthSurname ? 'born with the surname ' + birthSurname : '';
 }
 
-/** The name the page will show once the parts are these: the name as written when they would not change it. */
-export function showsAs(shown: { name: string; birthSurname: string | null } & NameParts, now: NameParts): string {
-  const kept = keptIn(shown.name, shown.birthSurname, shown.surname);
-  const made = (p: NameParts): string => composeName({ ...kept, given: p.given, surname: p.surname, suffix: p.suffix, nickname: p.nickname });
-  const next = made({ given: now.given.trim(), surname: now.surname.trim(), suffix: now.suffix.trim(), nickname: partValue('nickname', now.nickname) });
-  return next === made(shown) ? shown.name : next;
+/** What the form's live line says: the name as it will read, and the name at birth where that differs.
+    `shown.birthSurname` is the recorded one, `derived` the one read from a parent; `birthMiddleSet`: somebody has
+    said the middle names at birth, so none means none. */
+export function liveName(shown: NameShown & { derived?: string | null; birthMiddleSet: boolean }, now: NameParts & { birthSurname: string }): string {
+  const name = showsAs({ ...shown, birthSurname: shown.birthSurname || shown.derived || null }, now);
+  const part = (k: NamePart): string => partValue(k, now[k]);
+  /* one read from a parent counts only while the name still holds it */
+  const birth = now.birthSurname.trim() || (!shown.birthSurname && shown.derived && holdsWords(name, shown.derived) ? shown.derived : '');
+  const typed = part('birthMiddle'), untouched = typed === partValue('birthMiddle', shown.birthMiddle);
+  const birthMiddle = typed || (untouched && !shown.birthMiddleSet ? birthMiddleOf(part('middle') || null, birth, part('surname') || null) : null);
+  const full = nameAtBirth({ given: part('given') || null, middle: part('middle') || null, surname: part('surname') || null, birthMiddle }, birth, shown.birthMiddleSet || !!typed || !untouched);
+  const born = bornWords(full, birth && !sameName(birth, part('surname')) ? birth : '');
+  return born ? name + ' · ' + born : name;
 }
 
-/** The `fields` op for the name in parts and the surname at birth, or null. Those of one save wait together, so they
+/** The `fields` op for the name in parts and the name at birth, or null. Those of one save wait together, so they
     go in one request. */
 export function partsChange(shown: { birthSurname: string | null } & NameParts, now: { birthSurname: string } & NameParts): Extract<ProfileOp, { op: 'fields' }> | null {
   const fields: FieldsIn = {}, was: Record<string, unknown> = {};
-  for (const k of [...NAME_PARTS, 'birthSurname'] as const) {
+  for (const k of [...ALL_NAME_PARTS, 'birthSurname'] as const) {
     const v = k === 'birthSurname' ? now[k].trim() : partValue(k, now[k]);
     if (!same(shown[k], v)) { fields[k] = v || null; was[k] = shown[k] || null; }
   }
@@ -717,7 +737,7 @@ export function changeWords(op: ProfileOp, life: readonly LifeItem[] = []): stri
     case 'fields': {
       const f = op.fields || {}, parts: string[] = [];
       if (f.name !== undefined) parts.push('name ' + f.name);
-      NAME_PARTS.forEach((k) => { const t = f[k]; if (t !== undefined) parts.push(t ? PART_WORDS[k] + ' ' + t : 'no ' + PART_WORDS[k]); });
+      ALL_NAME_PARTS.forEach((k) => { const t = f[k]; if (t !== undefined) parts.push(partWords(k, t)); });
       if (f.birthSurname !== undefined) parts.push(f.birthSurname ? 'surname at birth ' + f.birthSurname : 'no surname at birth');
       if (f.sex !== undefined) parts.push('sex ' + sexWord(f.sex));
       if (f.born) {
@@ -838,10 +858,10 @@ export function changeRows(item: { before: unknown; after: unknown }): ChangeRow
   const entry = lifeChangeRows(item); if (entry) return entry;
   const b = item.before, a = item.after, out: ChangeRow[] = [];
   const ra = rec(a), rb = rec(b);
-  const isFields = ['name', ...NAME_PARTS, 'birthSurname', 'sex', 'about', 'born', 'died', 'buried', 'living', 'summary', 'evidence', 'wall', 'changes', 'status', 'group'].some((k) => k in ra || k in rb);
+  const isFields = ['name', ...ALL_NAME_PARTS, 'birthSurname', 'sex', 'about', 'born', 'died', 'buried', 'living', 'summary', 'evidence', 'wall', 'changes', 'status', 'group'].some((k) => k in ra || k in rb);
   if (isFields) {
-    const LABEL: Record<string, string> = { name: 'Name', ...PART_LABEL, birthSurname: 'Surname at birth', sex: 'Sex', about: 'In their own words', summary: 'Summary', evidence: 'Evidence', wall: 'Where the paper runs out', changes: 'Research note', status: 'How sure the record is', group: 'Branch', living: 'Living' };
-    for (const k of ['name', ...NAME_PARTS, 'birthSurname', 'sex', 'about', 'summary', 'evidence', 'wall', 'changes', 'status', 'group', 'living']) {
+    const LABEL: Record<string, string> = { name: 'Name', ...PART_LABEL, birthSurname: BIRTH_SURNAME_LABEL, sex: 'Sex', about: 'In their own words', summary: 'Summary', evidence: 'Evidence', wall: 'Where the paper runs out', changes: 'Research note', status: 'How sure the record is', group: 'Branch', living: 'Living' };
+    for (const k of ['name', ...ALL_NAME_PARTS, 'birthSurname', 'sex', 'about', 'summary', 'evidence', 'wall', 'changes', 'status', 'group', 'living']) {
       if (!(k in ra) && !(k in rb)) continue;
       const f = (v: unknown): string => (k === 'sex' ? (sv(v) ? sexWord(sv(v)).replace(/^./, (c) => c.toUpperCase()) : '') : k === 'living' ? (v === true ? 'Yes' : v === false ? 'No: has died' : '') : k === 'status' ? (GRADES.find((g) => g[0] === v) || ['', sv(v)])[1] : sv(v));
       out.push({ label: LABEL[k], before: f(rb[k]), after: f(ra[k]) });
@@ -866,7 +886,7 @@ export function changeRows(item: { before: unknown; after: unknown }): ChangeRow
   if ('relation' in ra || 'relation' in rb) return [linkRow(rb, ra)];
   if ('newPerson' in ra) {
     const p = rec(ra.newPerson), sex = sv(p.sex);
-    const said: [string, string][] = [['Name', sv(p.name)], ['Surname at birth', sv(p.birthSurname)], ['Born', sv(p.born)], ['Died', sv(p.died)], ['Living', p.living === true ? 'Yes' : ''], ['Sex', sex && sex !== 'U' ? sexWord(sex).replace(/^./, (c) => c.toUpperCase()) : ''], ['Note', sv(p.note)]];
+    const said: [string, string][] = [['Name', sv(p.name)], [PART_LABEL.birthMiddle, sv(p.birthMiddle)], [BIRTH_SURNAME_LABEL, sv(p.birthSurname)], ['Born', sv(p.born)], ['Died', sv(p.died)], ['Living', p.living === true ? 'Yes' : ''], ['Sex', sex && sex !== 'U' ? sexWord(sex).replace(/^./, (c) => c.toUpperCase()) : ''], ['Note', sv(p.note)]];
     return said.filter((x) => x[1]).map(([label, after]) => ({ label, before: '', after }));
   }
   if (('index' in ra || 'index' in rb) && ('text' in ra || 'text' in rb) && !('type' in ra || 'type' in rb)) return [{ label: 'A paragraph of the life story', before: sv(rb.text), after: sv(ra.text) }];
@@ -948,11 +968,12 @@ export function opNoun(op: ProfileOp): string {
   switch (op.op) {
     case 'fields': {
       const f = op.fields || {}, k = Object.keys(f);
-      const one: Record<string, string> = { name: 'your name', birthSurname: 'your surname at birth', sex: 'your sex', about: 'your own words', narrative: 'the life story', living: 'the death', summary: 'the summary', evidence: 'the evidence', wall: 'where the paper runs out', changes: 'the research note', status: 'how sure the record is', group: 'the branch' };
+      const one: Record<string, string> = { name: 'your name', birthSurname: 'your surname at birth', birthMiddle: 'your middle name at birth', sex: 'your sex', about: 'your own words', narrative: 'the life story', living: 'the death', summary: 'the summary', evidence: 'the evidence', wall: 'where the paper runs out', changes: 'the research note', status: 'how sure the record is', group: 'the branch' };
       if (f.born) { const b = f.born; return 'd' in b && 'p' in b ? 'your date and place of birth' : 'd' in b ? 'your date of birth' : 'your place of birth'; }
       if (f.died) return 'the date and place of death';
       if (f.buried) return 'the burial';
       if (NAME_PARTS.some((x) => x in f)) return 'your name';
+      if ('birthMiddle' in f && 'birthSurname' in f) return 'your name at birth';
       return k.length === 1 ? one[k[0]] || 'the change' : 'your details';
     }
     case 'portrait': return 'your profile picture';

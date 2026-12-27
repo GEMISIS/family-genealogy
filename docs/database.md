@@ -40,7 +40,10 @@ Types: ids are `text`; `jsonb` only where a value is a list or free-form (`detai
 
 **`person`** — one row per human being. Key `id` (the readable id used in links).
 `display_name`, `given_names`, `surname` (read from the name, best effort, editable), `birth_surname`
-(recorded only, never written by a guess), `nickname` (migration 009), `name_prefix`,
+(recorded only, never written by a guess), `nickname` (migration 009), `middle_names` and
+`birth_middle_names` (migration 017: the middle names in use now and those at birth; null unless set on
+the site, marked `part.middle` and `part.birthMiddle` in `site_fields`; `given_names` is the first name
+where `part.given` is marked and otherwise a copy of all the given names in the display name), `name_prefix`,
 `name_suffix` (Capt., Rev.; Jr.), `sex` (M, F, U), `birth_date`,
 `birth_year`, `birth_qualifier`, `birth_year_to`, `birth_place`, `birth_place_id` → place,
 `birth_country`, `birth_region`, `birth_place_then`, `birth_place_quality` (exact, region, guess),

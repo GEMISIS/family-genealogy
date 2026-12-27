@@ -86,7 +86,7 @@ export function searchText(s: string): string {
 // index
 // ---------------------------------------------------------------------------------------------
 
-const HEAVY = new Set(['narrative', 'bio', 'timeline', 'src', 'evidence', 'summary', 'wall', 'changes', 'media', 'buried', 'lived', 'aka', 'given', 'nickname']);
+const HEAVY = new Set(['narrative', 'bio', 'timeline', 'src', 'evidence', 'summary', 'wall', 'changes', 'media', 'buried', 'lived', 'aka', 'given', 'middle', 'middleDerived', 'nickname', 'birthMiddle', 'birthMiddleDerived', 'nameAtBirth']);
 
 export function toLight(p: Person): LightPerson {
   const out: Record<string, unknown> = {};
@@ -96,10 +96,11 @@ export function toLight(p: Person): LightPerson {
   }
   const parts: string[] = [p.name];
   if (p.aka) for (const a of p.aka) if (typeof a === 'string') parts.push(a);
-  // either surname finds them. Added only where the name does not say its words already (one recorded or set on
-  // the site): a surname read from the name, or derived from a parent's inside it, leaves the text as the record has it
+  // either surname and the middle names, now and at birth, find them. Added only where the name does not say their
+  // words already (recorded or set on the site): one read from the name, or derived from a parent's surname inside
+  // it, leaves the text as the record has it
   const named = fold(p.name);
-  for (const s of [p.birthSurname, p.surname]) if (s && !fold(s).split(' ').every((w) => named.includes(w))) parts.push(s);
+  for (const s of [p.birthSurname, p.surname, p.middle, p.birthMiddle]) if (s && !fold(s).split(' ').every((w) => named.includes(w))) parts.push(s);
   if (p.born?.p) parts.push(p.born.p);
   if (p.died?.p) parts.push(p.died.p);
   if (p.lived) parts.push(p.lived);
