@@ -746,6 +746,12 @@ branch's switch says; everyone else the same suggestion names still has to be in
 every kind that goes through the suggestion service (facts, journeys, stories, "Help wanted" reports
 and re-checks); picture tags are outside the scope rule altogether.
 
+**Everyone a change names is checked as its own person is**, wherever that person is: the other end of a
+family link, a co-parent, shared parents, whoever is put on a journey or whose entry on it is changed, the
+people in a new picture, and for a record whoever's service a battle is put on and whoever the record it would
+replace is about. Otherwise joining someone of a closed branch to an open page would open them. A person the
+same change adds is in no branch yet, and a traveller sent back as the journey has them is not checked.
+
 Regardless of scope: nothing joins the record until an admin approves it, and sources are required.
 (Earlier limits on what may be recorded about living people and children were lifted on 24 Dec 2026:
 see "Living people and children" at the end.)

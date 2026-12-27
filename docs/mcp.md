@@ -317,7 +317,9 @@ Where research may go is decided by the family, not by whoever holds a token.
   any of those) to every signed-in relative and their assistants. Switching consent off closes it
   again at once.
 - **Nobody can bypass this**, administrators and their assistants included. Anything sent about a closed branch is
-  refused with an explanation, and the assistant is told to stop researching that branch.
+  refused with an explanation, and the assistant is told to stop researching that branch. That holds for everyone
+  a change names, not only the person whose page it is: someone in a closed branch cannot be linked to an open
+  page, put on a journey, or named in a picture.
 
 The assistant is instructed to call `get_research_scope` before it starts researching a person, so
 it should not spend effort (or yours) on a branch that cannot accept the result.

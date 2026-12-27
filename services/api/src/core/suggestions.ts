@@ -485,6 +485,17 @@ function checkedFact(raw: unknown, snap: Snapshot, orgId: (name: string) => stri
   }
 }
 
+/** Everyone a proposed record is about: those it names, whoever's service a battle is put on, and those of a record it would replace. */
+async function peopleOfFact(q: Queryable, fact: ReadFact): Promise<Set<string>> {
+  const people = new Set(fact.people);
+  const add = (v: unknown) => void (typeof v === 'string' && v && people.add(v));
+  if (fact.spec.type === 'service-battle') add((await q.query<Row>('SELECT person_id FROM fh.service_record WHERE id = $1', [fact.row.service_record_id]))[0]?.person_id);
+  const stored = (await loadFact(q, fact.spec, fact.row))?.row;
+  for (const col of fact.spec.cols) if (col.t === 'person') add(stored?.[col.c]);
+  if (fact.spec.type === 'alternate' && stored?.subject_table === 'person') add(stored.subject_id);
+  return people;
+}
+
 /** What the author (not an admin) may see of a suggestion. */
 export function ownerView(s: Suggestion): Omit<Suggestion, 'patch' | 'decidedBy'> {
   const { patch: _patch, decidedBy: _decidedBy, candidates: _candidates, ...rest } = s;
@@ -885,11 +896,12 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const fact = checkedFact(body.fact, snap, await organizationIndex(db));
         if (!fact.people.length && fact.spec.type !== 'service-battle') throw new SuggestionError(400, 'invalid_fact', 'The record must be about a person in the tree.');
         let fresh = true;
-        for (const p of new Set(fact.people)) {
+        for (const p of await peopleOfFact(db, fact)) {
           if (p === user.personId) continue;
           const scope = await research.scope(p, { fresh });
           fresh = false;
-          if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', `${snap.index.people[snap.index.pos.get(p) as number].name}: ${BRANCH_CLOSED_MESSAGE}`);
+          const at = snap.index.pos.get(p);
+          if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', `${at === undefined ? '' : `${snap.index.people[at].name}: `}${BRANCH_CLOSED_MESSAGE}`);
         }
         // kept as the writer sent it (it has passed the check): the approval reads it again against the record as it is then
         input.proposed = { fact: cleanJson(body.fact, 0) as Record<string, unknown> };
