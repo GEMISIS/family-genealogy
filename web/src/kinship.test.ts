@@ -3,7 +3,7 @@
    Every person here is invented. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { anchor, bare, buildGraph, relate, tieOf, tiePeople } from './kinship.ts';
+import { anchor, bare, buildGraph, relate, sidesFrom, tieOf, tiePeople } from './kinship.ts';
 import type { Tie, TieStep } from './kinship.ts';
 import type { LightPerson } from './types.ts';
 
@@ -123,4 +123,59 @@ test('every tree joins the two it is about, by links that are on record', () => 
     if (t.wed) assert.ok(married(t.arms[0][0].id, t.arms[1][0].id), at);
     if (t.arms.length === 2) assert.deepEqual([t.arms[0].at(-1)!.id, t.arms[1].at(-1)!.id].map((id) => id === a || id === b || married(id, a) || married(id, b)), [true, true], at);
   }
+});
+
+/* Sides, seen from `kit`: `hal` and `bea` had `kit` and `sam` (who had `ivy`); `kit` had `pip`. Above `hal`, `abe`
+   and `val`, and `abe`'s brother `gus`, who married `dot` (`gus` has a son `jon` by her); above `bea`, `ned` and
+   `mia`. `hal`'s brother `tom` had `max`; `bea`'s sister `una` had `joy`. `kit` married `lou`, daughter of `rex` and
+   `zia`. `oz` is perhaps `abe`'s father, and had `fay` too. `zed` is linked to no one. */
+const SIDED = buildGraph([
+  person('oz', 'M'),
+  person('fay', 'F', ['oz']),
+  person('old', 'M'),
+  person('abe', 'M', ['old'], ['val'], { leadParents: ['oz'] }),
+  person('val', 'F', [], ['abe']),
+  person('gus', 'M', ['old'], ['dot']),
+  person('dot', 'F', [], ['gus']),
+  person('jon', 'M', ['gus', 'dot']),
+  person('ned', 'M', [], ['mia']),
+  person('mia', 'F', [], ['ned']),
+  person('hal', 'M', ['abe', 'val'], ['bea']),
+  person('tom', 'M', ['abe', 'val']),
+  person('max', 'M', ['tom']),
+  person('bea', 'F', ['ned', 'mia'], ['hal']),
+  person('una', 'F', ['ned', 'mia']),
+  person('joy', 'F', ['una']),
+  person('kit', 'M', ['hal', 'bea'], ['lou']),
+  person('sam', 'F', ['hal', 'bea']),
+  person('ivy', 'F', ['sam']),
+  person('pip', 'M', ['kit', 'lou']),
+  person('lou', 'F', ['rex', 'zia'], ['kit']),
+  person('rex', 'M', [], ['zia']),
+  person('zia', 'F', [], ['rex']),
+  person('zed', 'M'),
+]);
+function sides(from: string, ids: string): string {
+  const all = sidesFrom(SIDED, SIDED.pos.get(from)!);
+  return ids.split(' ').map((id) => id + ':' + all[SIDED.pos.get(id)!]).join(' ');
+}
+
+test('sides: ancestors, uncles and cousins stand on the parent they come through', () => {
+  assert.equal(sides('kit', 'hal abe val old tom max'), 'hal:p abe:p val:p old:p tom:p max:p');
+  assert.equal(sides('kit', 'bea ned mia una joy'), 'bea:m ned:m mia:m una:m joy:m');
+});
+test('sides: brothers and sisters, their children, and the person and their own children are the own line', () => {
+  assert.equal(sides('kit', 'kit sam ivy pip'), 'kit:r sam:r ivy:r pip:r');
+});
+test('sides: whoever married in takes the side of the relative; the spouse\u2019s family and strangers have none', () => {
+  assert.equal(sides('kit', 'gus dot jon'), 'gus:p dot:p jon:p');
+  assert.equal(sides('kit', 'lou rex zia zed'), 'lou:n rex:n zia:n zed:n');
+});
+test('sides: a relative through a possible parent has one too', () => {
+  assert.equal(sides('kit', 'oz fay'), 'oz:p fay:p');
+});
+test('sides: seen from another person (the Tree page\u2019s lens), they are that person\u2019s', () => {
+  assert.equal(sides('max', 'tom abe hal kit bea'), 'tom:p abe:p hal:p kit:p bea:p');
+  assert.equal(sides('joy', 'una ned bea kit hal'), 'una:m ned:m bea:m kit:m hal:m');
+  assert.equal(sides('pip', 'kit hal lou rex sam'), 'kit:p hal:p lou:m rex:m sam:p');
 });

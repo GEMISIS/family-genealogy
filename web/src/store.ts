@@ -2,7 +2,7 @@
    static: reads data/*.json once and answers everything from memory.
    api:    calls /api/* with the session cookies, X-FH: 1 on writes, refresh-and-retry on 401. */
 import type { Topology } from 'topojson-specification';
-import { FH } from './core.ts';
+import { A, FH } from './core.ts';
 import { knownYears } from './year.ts';
 import { nav } from './nav.ts';
 import type {
@@ -351,7 +351,8 @@ const local: Reading = {
         if (set && !set[p.id]) return false;
         if (o.group && p.group !== o.group) return false;
         if (o.status && p.status !== o.status) return false;
-        if (o.side && p.side !== o.side) return false;
+        /* the starting person's sides, as the colours are (start.ts) */
+        if (o.side && ((typeof A.side === 'function' && A.side(p.id)) || p.side) !== o.side) return false;
         if (o.photo && !p.photo) return false;
         if (o.ancestorsOnly && !direct(p)) return false;
         if (o.country && p.bc !== o.country) return false;

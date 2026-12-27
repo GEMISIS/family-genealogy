@@ -93,6 +93,8 @@ main { flex: 1 0 auto; width: 100%; outline: none; }
 .side-p { --tone: var(--oak); --wash: var(--oak-wash); }
 .side-m { --tone: var(--autumn); --wash: var(--autumn-wash); }
 .side-r { --tone: var(--acorn); --wash: var(--acorn-wash); }
+/* neither side of the viewer's family: a husband's or wife's relations, someone with no link */
+.side-n { --tone: var(--muted); --wash: var(--surface); }
 .avatar { --sz: 44px; width: var(--sz); height: var(--sz); border-radius: 50%; flex: none; display: grid; place-items: center; overflow: hidden; background: var(--wash, var(--surface)); color: var(--tone, var(--muted)); font: 400 calc(var(--sz) * .4)/1 var(--caps); border: 1.5px solid var(--tone, var(--rule)); }
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 .pill { display: inline-flex; align-items: center; gap: 6px; font: 500 12px/1 var(--ui); padding: 5px 9px; border-radius: 999px; border: 1px solid var(--rule); color: var(--muted); white-space: nowrap; }

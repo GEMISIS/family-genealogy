@@ -2013,6 +2013,13 @@ words back. Someone whose dates were never changed here has exactly the research
   The stored root-relative values (`gen`, `rel`, `side` on each person) are unchanged and are what the
   static build uses. For the configured root this route gives the same generation numbers; the words
   can differ where the stored text names a spouse ("Wife of <name>").
+- **Side colours in the app.** The colour of a person (oak the father's side, autumn the mother's, gold the
+  own line) is the starting person's, worked out in the browser (`A.side`, `web/src/kinship.ts`
+  `sidesFrom`) by the definition of `side` above, so a cousin sees their own sides and the Tree page's person
+  sees theirs. `"b"` is coloured as the own line. A husband or wife takes the side of the relative the words
+  go through; the starting person's own husband or wife, that family, and anyone with no link are a neutral
+  grey (`side-n`). Someone who is not in the people index keeps the record's stored side. The static build's
+  "Side of the family" filter follows the same function. Family-line and story headings keep their stored side.
 - `GET /api/me/start` → `{start: PersonBrief|null, chosen: boolean, own: PersonBrief|null, recent:
   [PersonBrief]}`. `start` is the person the member chose, else their own person (`chosen` says
   which); `recent` their earlier choices, newest first, at most 8, their own person never among them.
