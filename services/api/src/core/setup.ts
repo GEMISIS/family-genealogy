@@ -35,9 +35,15 @@
  *      administrator approves ("<email> says they are <name>": approve / not them) on the same page as
  *      the requests of (c). Until then the account stays unlinked and gets no family data; approval
  *      links it (confirmed by the administrator, settled, since the member has said it is them), "not
- *      them" declines the request and the account stays unlinked. Accounts made for a named person (a
- *      person invite, or made by an administrator in the user pool, with or without a person) claim
- *      at once as described above.
+ *      them" declines the request and the account stays unlinked.
+ *      The same holds for an account that an administrator has already decided about (`claimRule`):
+ *      one that was invited or made as a particular person and answered "No, that is not me", and one
+ *      whose link an administrator took away or whose request one declined. Otherwise whoever was
+ *      just unlinked could link themselves again, as anybody living, with no one looking. The search
+ *      helps them less, too: the first kind is offered only people whose recorded birth year is the
+ *      one typed (a name alone would say who is living), and the second kind is not offered anybody:
+ *      it tells the administrators who it is (c). Only an account nobody has decided about (made in
+ *      the user pool without a person) claims at once as described above.
  *  (c) Nobody matches: the member says who they are and how they are related, which becomes a
  *      request for the administrators. The administrators are shown the likely existing entries for
  *      it (`likelyPeople`) and approve by linking one of them, or by making a person row (refused as
@@ -49,11 +55,11 @@ import type { DocStore } from '../db/documents';
 import { yearIn } from '../db/records';
 import type { Db, Row } from '../db/types';
 import { isDuplicate } from '../db/types';
-import { joinedByGroup } from './invites';
+import { invitedAsPerson, joinedByGroup } from './invites';
 import type { KV } from '../ports';
 import type { AdminService } from './admin';
 import { writeAudit } from './audit';
-import type { ProfileService, SetupState } from './profile';
+import type { Profile, ProfileService, SetupState } from './profile';
 import { SETUP_STATES, identitySettled, iso, researchOwed } from './profile';
 import { allowToday } from './rate';
 import type { Snapshot, TreeService } from './snapshot';
@@ -136,8 +142,10 @@ export interface SetupStatus {
     person?: PersonCard;
     request?: IdentityRequestView;
     lastRequest?: IdentityRequestView;
-    /** With `find`: picking yourself waits for an administrator (the account joined with a group invite). */
+    /** With `find`: picking yourself waits for an administrator (see `claimRule`). */
     approvalFirst?: boolean;
+    /** With `find`: there is no search for this account, only the request to the administrators. */
+    askOnly?: boolean;
   };
   /** How a member's own entries are published: see `selfContributions` in the site's settings. */
   selfContributions: 'approve-first' | 'publish-then-review';
@@ -161,7 +169,7 @@ export interface SetupService {
   /** (b) Candidates for an unlinked account: at most three, name, birth year and parents' names only. */
   findMe(user: SessionUser, body: unknown): Promise<{ candidates: Candidate[]; attemptsLeft: number }>;
   /** (b) "Yes, this is me": links the account as self-confirmed and settles identity; for an account that joined
-   *  with a group invite, a pending request for an administrator to approve instead. */
+   *  with a group invite, or that an administrator has decided about, a pending request for an administrator to approve instead. */
   claim(user: SessionUser, body: unknown): Promise<SetupStatus>;
   /** (c) Nobody matched: a request for the administrators. */
   requestPerson(user: SessionUser, body: unknown): Promise<SetupStatus>;
@@ -340,6 +348,23 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
     for (const d of await docs.list<AdminNotice>('admin-notice', { limit: 500 })) if (d.body.refId === refId) await docs.remove('admin-notice', d.body.id);
   }
 
+  /**
+   * What an unlinked account may do about who it is.
+   *  - `at-once`: a first claim by an account nobody has decided about: it is linked, and administrators are told.
+   *  - `group`: it joined with a link that can be forwarded: a claim waits for an administrator.
+   *  - `invited`: it was made as a particular person and said "No, that is not me": a claim waits.
+   *  - `removed`: an administrator took its link away, or declined its request: a claim waits, and there is no search.
+   * An account that is made without a person has no `link_decided_at`; the invite, an administrator's link and
+   * `unlink` each set it, with who decided (the member themselves for their "No").
+   */
+  async function claimRule(sub: string, profile: Profile): Promise<'at-once' | 'group' | 'invited' | 'removed'> {
+    if (profile.linkDecidedAt && profile.linkDecidedBy !== sub) return 'removed';
+    // (a group link's member may look again after "not them": every claim of theirs waits anyway)
+    if (await joinedByGroup(db, sub)) return 'group';
+    if ((await db.query("SELECT 1 FROM fh.identity_request WHERE account_id = $1 AND status = 'declined'", [sub])).length) return 'removed';
+    return profile.linkDecidedAt || (await invitedAsPerson(db, sub)) ? 'invited' : 'at-once';
+  }
+
   async function status(user: SessionUser): Promise<SetupStatus> {
     const profile = await profiles.get(user.sub, { fresh: true });
     const settled = identitySettled(profile);
@@ -368,7 +393,9 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       } else {
         identity.mode = 'find';
         if (last) identity.lastRequest = last;
-        if (await joinedByGroup(db, user.sub)) identity.approvalFirst = true;
+        const rule = await claimRule(user.sub, profile);
+        if (rule !== 'at-once') identity.approvalFirst = true;
+        if (rule === 'removed') identity.askOnly = true;
       }
     }
     return { state: owed ? 'research' : state, steps, settled, identity, selfContributions: deps.mode };
@@ -380,7 +407,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
   };
 
   /**
-   * "Yes, this is me" from an account that joined with a group invite: nothing is linked. The choice
+   * "Yes, this is me" from an account whose claims wait (`claimRule`): nothing is linked. The choice
    * becomes a pending identity request naming the person, for an administrator to approve or decline.
    * The account stays unlinked, and so limited to its own account and the setup, until then.
    */
@@ -438,6 +465,8 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       // both are needed, always: a name alone, or a year alone, is a way to browse the family
       if (name === null || birthSurname === null || parentName === null || words(name).length < 2) return refuse(400, 'invalid_input', 'Give your full name: a first name and a surname.');
       if (year === null) return refuse(400, 'invalid_input', 'Give your date of birth, or at least the year.');
+      const rule = await claimRule(user.sub, profile);
+      if (rule === 'removed') return refuse(403, 'ask_administrator', 'An administrator has to say who you are in the family tree. Tell them who you are, and they link your account.');
       if (!(await allowToday(kv, user.sub, 'find-me', FIND_ATTEMPTS_PER_DAY, now()))) return refuse(429, 'too_many_attempts', 'That is enough tries for today. Ask an administrator to link your account, or try again tomorrow.');
 
       const snap = await tree.get();
@@ -455,7 +484,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
           // born in that very year, and the name fits (close is enough: the year backs it up)
           if (!nameScore({ name, birthSurname }, p)) continue;
           tier = 0;
-        } else if (theirs === null && p.living === 1 && !linked.has(p.id) && strictName({ name, birthSurname }, p)) {
+        } else if (rule !== 'invited' && theirs === null && p.living === 1 && !linked.has(p.id) && strictName({ name, birthSurname }, p)) {
           // no birth year on record, so the year cannot contradict it: living, no account yet, and the name
           // matches strictly (the surname, and the first or a known name)
           tier = 1;
@@ -488,7 +517,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       const personId = found?.refs && Object.prototype.hasOwnProperty.call(found.refs, ref) ? found.refs[ref] : undefined;
       if (!personId) return refuse(400, 'invalid_choice', 'That choice has run out. Search again.');
       const at = nowIso();
-      if (await joinedByGroup(db, user.sub)) return holdClaim(user, personId);
+      if ((await claimRule(user.sub, profile)) !== 'at-once') return holdClaim(user, personId);
       try {
         await db.tx(async (q) => {
           if ((await q.query('SELECT 1 FROM fh.account WHERE person_id = $1', [personId])).length) return refuse(409, 'person_taken', 'That person is already linked to an account. Ask an administrator.');

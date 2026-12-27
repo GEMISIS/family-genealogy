@@ -31,7 +31,7 @@ import type { ShareService } from './core/shares';
 import { createShareService } from './core/shares';
 import type { StoryService } from './core/story';
 import { createStoryService } from './core/story';
-import { ADMINS_GROUP, createSessionService } from './core/session';
+import { ADMINS_GROUP, createSessionService, idTokensEndedBefore } from './core/session';
 import type { TreeService } from './core/snapshot';
 import { createTreeService } from './core/snapshot';
 import type { SuggestionService } from './core/suggestions';
@@ -247,14 +247,15 @@ export function createDeps(base: BaseDeps): AppDeps {
     log('account_provisioned', { sub: claims.sub, linked: personId !== null, ...(personId === null ? { reason } : { personId }) });
     return true;
   };
-  const sessions = createSessionService({ verifier: base.verifier, profiles, provision });
+  const sessions = createSessionService({ verifier: base.verifier, profiles, provision, endedBefore: (sub) => idTokensEndedBefore(kv, sub) });
   const research = createResearchService({ tree, profiles, now });
 
   // Accounts behind bearer tokens are re-read from the identity provider, briefly cached.
   // `admin`: the account is in the admins group. It is never the user's `isAdmin` here (a token carries no
-  // admin rights): it only lets `assistantAdmin` be true, together with the account's own switch.
+  // admin rights): it only lets `assistantAdmin` be true, together with the account's own switch. (Each of an
+  // administrator's connections still needs the right of its own: core/tokens.ts `verifyBearer`.)
   const accounts = new Map<string, { at: number; admin: boolean; user: Omit<SessionUser, 'personId' | 'linkStatus' | 'assistantAdmin' | 'researchConsent' | 'researchConsentAt'> | null }>();
-  const loadUser = async (sub: string): Promise<SessionUser | null> => {
+  const loadUser = async (sub: string, opts?: { fresh?: boolean }): Promise<SessionUser | null> => {
     let hit = accounts.get(sub);
     if (!hit || now() - hit.at >= USER_CACHE_MS) {
       const u = await auth.getUser(sub);
@@ -268,7 +269,7 @@ export function createDeps(base: BaseDeps): AppDeps {
       accounts.set(sub, hit);
     }
     if (!hit.user) return null;
-    const profile = await profiles.get(sub);
+    const profile = await profiles.get(sub, opts);
     // no access by token for an account that is disabled, still waiting, or whose identity is not settled
     if (profile.exists !== true || profile.disabled === true || profile.status === 'pending' || !identitySettled(profile)) return null;
     return {

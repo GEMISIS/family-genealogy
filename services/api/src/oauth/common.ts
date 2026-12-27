@@ -28,6 +28,8 @@ export const CLIENT_TTL_UNUSED = 24 * 3600;
 export const CLIENT_TTL_USED = 90 * 24 * 3600;
 /** At most this many dynamically registered clients exist at a time. */
 export const MAX_CLIENTS = 500;
+/** A registration younger than this is never dropped to make room: its person may be on the consent page (which lasts ten minutes) right now. */
+export const CLIENT_SAFE_SECONDS = 15 * 60;
 export const MAX_REDIRECT_URIS = 10;
 export const MAX_URI_CHARS = 400;
 export const MAX_CLIENT_ID_CHARS = 400;

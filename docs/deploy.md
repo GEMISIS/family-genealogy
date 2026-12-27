@@ -164,6 +164,30 @@ its two Lambda triggers are removed; nobody's account or password is touched, an
 signed in stay signed in until their session runs out (at most a year). The database is new and
 empty, so do steps 5 and 6 straight after this deploy: until then the site cannot show the tree.
 
+**The deploy that gives the app client a secret** (the first one after 27 December 2026). A client's secret can only
+be set when it is made, so CloudFormation replaces the app client: it makes a new one, points the api function at it
+(`USER_POOL_CLIENT_ID`) and deletes the old one at the end, all in the one deploy. There is nothing to configure and
+no migration, and the secret appears nowhere: the function reads it from Cognito itself. What changes for people:
+
+- **Everyone is signed out once** and signs in again as usual. Accounts, passwords, authenticator apps and links to
+  the tree stay: they belong to the user pool, not to the client.
+- **Connected assistants and personal tokens keep working.** They are this site's own tokens; renewing one looks the
+  account up in the pool and never uses the app client.
+- Somebody halfway through signing in starts again. A registration code that was already emailed still works.
+- `UserPoolClientId` in the stack outputs changes. No script uses it (`create-account.ts` and `make-admin.ts` work on the
+  pool), but a note of your own that holds it is out of date.
+
+Afterwards check on the live site: sign in with password and second step; come back after more than an hour (the
+session renews itself without asking); sign out and in again; "Forgot your password?" with a second browser; register
+with a new invite; let a connected assistant that has been idle for over an hour answer a question. If signing in
+answers "Something went wrong", look for `"event":"error"` in the api function's log: `NotAuthorizedException` there
+means that Cognito refused the secret hash.
+
+**Assistants with administrator rights.** From the same deploy on, the rights are given to each assistant by itself.
+An administrator who had "Let my assistants act as an administrator" on switches on **May act as an administrator** once
+for each assistant that is to keep them, on the Account page under *AI assistant* (or beside a personal token, under
+*Advanced*). Until then they are ordinary assistants.
+
 Later deploys are the same command. Run step 5 again after any deploy that adds a migration. The
 site shell (`web/`) is uploaded by the stack and the CloudFront cache is invalidated on every deploy;
 `web/data/`, `web/p/` and `web/js/config.js` are never uploaded (`js/config.js` is generated as

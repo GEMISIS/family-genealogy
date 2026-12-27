@@ -433,7 +433,7 @@ describe('auth answers give nothing away', () => {
 });
 
 describe('registration cannot be hijacked', () => {
-  it('a confirmation only counts in the browser that registered, and the newest registration wins', async () => {
+  it('a confirmation only counts in the browser that registered, and an address someone else typed is free again when its code has run out', async () => {
     const { t, code } = await world();
     const email = 'victim@family.test';
 
@@ -441,8 +441,13 @@ describe('registration cannot be hijacked', () => {
     const attacker = new Client(t.app);
     await attacker.post('/api/auth/register', { email, password: 'Attacker-Pass-1', givenName: 'Mal', familyName: 'Lory', inviteCode: code });
 
-    // the real owner registers later, from their own browser
+    // the real owner registers from their own browser: not over what waits (nobody can tell the two apart), but
+    // once its code has run out, unused because it went to the owner's mailbox
     const victim = new Client(t.app);
+    const typed = t.auth.lastCode(email);
+    await victim.post('/api/auth/register', { email, password: PASSWORD, givenName: 'Vic', familyName: 'Tim', inviteCode: await inviteFor(t, 'uma') });
+    expect(t.auth.lastCode(email)).toBe(typed);
+    t.advance(24 * 3600_000 + 1000);
     expect((await victim.post('/api/auth/register', { email, password: PASSWORD, givenName: 'Vic', familyName: 'Tim', inviteCode: await inviteFor(t, 'lee') })).status).toBe(200);
     const emailed = t.auth.lastCode(email)!;
 

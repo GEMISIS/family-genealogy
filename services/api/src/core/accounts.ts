@@ -17,8 +17,10 @@ import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteSt
 import type { Profile } from './profile';
 import { AccountError, identitySettled, linkStatusOf } from './profile';
 import { allowToday } from './rate';
+import { endIdTokens } from './session';
 import type { Snapshot } from './snapshot';
 import type { LinkStatus, SessionUser } from './types';
+import type { ConnectionRef } from './tokens';
 import { isId, isPlainObject, isSub } from './validate';
 
 export const ASSISTANT_INVITES_PER_DAY = 10;
@@ -87,6 +89,7 @@ export function inviteView(invite: Invite, snap: Snapshot, nowMs: number): Recor
       usedBy: null,
       usedAt: null,
       revokedAt: invite.revokedAt,
+      viaAssistant: false,
       maxUses: invite.maxUses,
       uses: invite.uses,
       joined: (invite.joined ?? []).map((j) => ({ ...j, personName: nameOf(snap, j.personId), claimPersonName: nameOf(snap, j.claimPersonId) })),
@@ -105,6 +108,7 @@ export function inviteView(invite: Invite, snap: Snapshot, nowMs: number): Recor
     usedBy: invite.usedBy,
     usedAt: invite.usedAt,
     revokedAt: invite.revokedAt,
+    viaAssistant: invite.viaAssistant === true,
   };
 }
 
@@ -132,7 +136,10 @@ export async function invitePerson(deps: AppDeps, admin: By, input: { personId?:
   const invite = await creating(() => createInvite(deps.db, { personId: person.id, label: input.label, expiresDays: days }, admin.sub, deps.now()));
   await audit(deps, admin, how, { action: 'invite-created', target: invite.id, reason: '', detail: { days } });
   log(deps, how, 'invite_created', { invite: invite.id, personId: person.id, by: admin.sub });
-  return invite;
+  // It is this administrator's invite and stays good when the assistant's right is taken away again (revoking it
+  // is the way to end it), so they hear of each one and see in the list which ones an assistant made.
+  if (how.via) await deps.notices.toAccount(admin.sub, { kind: 'assistant-invite' });
+  return how.via ? { ...invite, viaAssistant: true } : invite;
 }
 
 /** A group invite (the site only: no assistant makes one). */
@@ -153,6 +160,52 @@ export async function withdrawInvite(deps: AppDeps, admin: By, id: unknown, how:
   }
   await audit(deps, admin, how, { action: 'invite-revoked', target: id, reason: '' });
   log(deps, how, 'invite_revoked', { invite: id, by: admin.sub });
+}
+
+// ---------------------------------------------------------------------------------------------
+// an administrator's assistants
+// ---------------------------------------------------------------------------------------------
+
+/** One connection of an administrator was given the administrator right, or lost it: in the log, in the audit trail and, when given, emailed to them. */
+export async function recordAdminRight(deps: AppDeps, sub: string, ref: ConnectionRef, on: boolean): Promise<void> {
+  await writeAudit(deps.db, deps.now(), { sub }, { action: 'assistant-admin-changed', target: sub, reason: '', detail: { on, ...('grant' in ref ? { connection: ref.grant } : { token: ref.token }) } });
+  deps.log('assistant_admin_connection', { on, kind: 'grant' in ref ? 'app' : 'token' });
+  if (on) await deps.notices.toAccount(sub, { kind: 'assistant-admin-connection' });
+}
+
+/** Gives one of the administrator's own connections their rights, or takes them away. It counts only while the account's switch is on, so it is only given then. */
+export async function setConnectionAdmin(deps: AppDeps, user: SessionUser, ref: ConnectionRef, on: unknown): Promise<void> {
+  if (typeof on !== 'boolean') return refuse(400, 'invalid_input', 'admin must be true or false.');
+  if (on) requireLending(user);
+  const done = (await deps.tokens.setAdminRight(user.sub, ref, on)) ?? refuse(404, 'not_found', 'That connection is not there any more.');
+  if (done.was !== on) await recordAdminRight(deps, user.sub, ref, on);
+}
+
+/** Refuses anyone who has no administrator rights to lend to an assistant at the moment. */
+export function requireLending(user: SessionUser): void {
+  if (!user.isAdmin) refuse(403, 'forbidden', 'Only an administrator has administrator rights to lend to an assistant.');
+  if (!user.assistantAdmin) refuse(409, 'assistant_admin_off', 'Switch on “Let my assistants act as an administrator” first.');
+}
+
+// ---------------------------------------------------------------------------------------------
+// signing out everywhere
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Signs an account out of every browser on every device, the caller's own included, and (unless `assistants` is
+ * false) ends every app it connected and every personal token. By its holder, or by an administrator for a member.
+ * The identity provider comes first: if it cannot be reached nothing has changed yet and it can be tried again.
+ */
+export async function signOutEverywhere(deps: AppDeps, by: By, sub: string, assistants: boolean): Promise<void> {
+  // no refresh token works again, so nothing new can be had for an old session …
+  await deps.auth.signOutEverywhere(sub);
+  // … then the ID tokens that are out are refused, in every warm function at once …
+  await endIdTokens(deps.kv, sub, deps.now());
+  // … and last what the sessions could have made in the meantime
+  if (assistants) await deps.tokens.revokeAllForUser(sub);
+  deps.forgetUser(sub);
+  await writeAudit(deps.db, deps.now(), by, { action: 'signed-out-everywhere', target: sub, reason: '', detail: { assistants } });
+  deps.log('signed_out_everywhere', { target: sub, by: by.sub, assistants });
 }
 
 // ---------------------------------------------------------------------------------------------

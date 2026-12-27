@@ -128,9 +128,14 @@ export interface Store {
   forgot(email: string): Promise<OkAnswer>;
   reset(email: string, code: string, password: string): Promise<OkAnswer>;
   logout(): Promise<OkAnswer>;
+  /** Every browser of the account, this one included; `assistants`: every connected assistant and personal token as well. */
+  signOutEverywhere(assistants: boolean): Promise<OkAnswer>;
   tokens(): Promise<PersonalToken[]>;
-  createToken(label: string): Promise<CreatedToken>;
+  createToken(label: string, admin?: boolean): Promise<CreatedToken>;
   deleteToken(id: string): Promise<OkAnswer>;
+  /** Whether one token, or one connected assistant, may act as an administrator. */
+  setTokenAdmin(id: string, admin: boolean): Promise<OkAnswer>;
+  setConnectionAdmin(id: string, admin: boolean): Promise<OkAnswer>;
   /** the assistants connected to this account (OAuth), and disconnecting one */
   connections(): Promise<AssistantConnection[]>;
   deleteConnection(id: string): Promise<OkAnswer>;
@@ -636,8 +641,11 @@ const remote: Store = {
   forgot: (email) => call<OkAnswer>('POST', '/api/auth/forgot', { email }, { auth: true }),
   reset: (email, code, password) => call<OkAnswer>('POST', '/api/auth/reset', { email, code, password }, { auth: true }),
   logout: () => call<OkAnswer>('POST', '/api/auth/logout', {}, { auth: true }).then((j) => { clearCache(); return j; }, (e: unknown) => { clearCache(); throw e; }),
+  signOutEverywhere: (assistants) => call<OkAnswer>('POST', '/api/me/sign-out-everywhere', { assistants }).then((j) => { clearCache(); return j; }),
   tokens: () => call<Listed<PersonalToken>>('GET', '/api/me/tokens').then((j) => list(j, 'tokens')),
-  createToken: (label) => call<CreatedToken>('POST', '/api/me/tokens', { label }),
+  createToken: (label, admin) => call<CreatedToken>('POST', '/api/me/tokens', admin ? { label, admin: true } : { label }),
+  setTokenAdmin: (id, admin) => call<OkAnswer>('PATCH', '/api/me/tokens/' + enc(id), { admin }),
+  setConnectionAdmin: (id, admin) => call<OkAnswer>('PATCH', '/api/me/connections/' + enc(id), { admin }),
   deleteToken: (id) => call<OkAnswer>('DELETE', '/api/me/tokens/' + enc(id)),
   connections: () => call<Listed<AssistantConnection>>('GET', '/api/me/connections').then((j) => list(j, 'connections')),
   deleteConnection: (id) => call<OkAnswer>('DELETE', '/api/me/connections/' + enc(id)),
@@ -686,7 +694,7 @@ const offline: Store = {
   idle: () => 0,
   relationship: unsupported, researchScope: unsupported, researchOpen: unsupported,
   me: unsupported, updateMe: unsupported, login: unsupported, authNext: unsupported, register: unsupported, confirmEmail: unsupported, resend: unsupported,
-  forgot: unsupported, reset: unsupported, logout: unsupported, tokens: unsupported, createToken: unsupported, deleteToken: unsupported, connections: unsupported, deleteConnection: unsupported,
+  forgot: unsupported, reset: unsupported, logout: unsupported, signOutEverywhere: unsupported, tokens: unsupported, createToken: unsupported, deleteToken: unsupported, setTokenAdmin: unsupported, setConnectionAdmin: unsupported, connections: unsupported, deleteConnection: unsupported,
   suggest: unsupported, mySuggestions: unsupported,
   takeAction: unsupported, releaseAction: unsupported, noteAction: unsupported, reportAction: unsupported, proposeAction: unsupported, myProposals: unsupported,
   upload: unsupported, reportRecheck: unsupported,

@@ -1,0 +1,46 @@
+/* "Sign out everywhere": asked in one small dialog, on the account page for oneself and on the Accounts page by an
+   administrator for a member. It says plainly what happens; the tick (on unless it is taken off) ends the assistants
+   and personal tokens as well. While it works nothing in it can be changed or left (hold.ts), and a refusal is said
+   in the dialog, which stays as it was. */
+import './ui.ts';
+import { u } from './core.ts';
+import { hold } from './hold.ts';
+import type { StoreError } from './types.ts';
+
+export interface SignOutOptions {
+  title: string;
+  /** what will happen, as HTML */
+  body: string;
+  /** the words beside the tick */
+  tick: string;
+  /** where the focus goes back to when it is left */
+  opener: HTMLElement;
+  run(assistants: boolean): Promise<unknown>;
+  /** it has been done, and the dialog is closed */
+  done(assistants: boolean): void;
+}
+
+export function signOutDialog(o: SignOutOptions): void {
+  const old = u.$('so-dlg'); if (old) old.remove();
+  document.body.insertAdjacentHTML('beforeend', '<dialog class="dlg so-dlg" id="so-dlg" aria-labelledby="so-t" aria-describedby="so-b"><form id="so-form" novalidate><div class="pd-head"><h2 id="so-t" tabindex="-1">' + u.esc(o.title) + '</h2></div>' +
+    '<div id="so-b">' + o.body + '</div>' +
+    '<label class="so-check" for="so-all"><input type="checkbox" id="so-all" checked><span>' + u.esc(o.tick) + '</span></label>' +
+    '<p class="field-err" id="so-err" role="alert"></p>' +
+    '<div class="actions"><button type="button" class="btn quiet" id="so-no">Cancel</button><button type="submit" class="btn danger" id="so-ok">Sign out everywhere</button></div></form></dialog>');
+  const d = u.el('so-dlg') as HTMLDialogElement, all = u.el('so-all', HTMLInputElement), err = u.el('so-err');
+  let busy = false;
+  const close = (): void => { if (d.open) d.close(); d.remove(); };
+  const leave = (): void => { if (busy) return; close(); if (o.opener.isConnected) o.opener.focus({ preventScroll: true }); };
+  u.el('so-no').addEventListener('click', leave);
+  d.addEventListener('cancel', (e) => { e.preventDefault(); leave(); });
+  u.el('so-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (busy) return;
+    busy = true; err.textContent = '';
+    const assistants = all.checked, release = hold(d, u.el('so-ok'), 'Signing out…');
+    o.run(assistants).then(() => { release(); close(); o.done(assistants); },
+      (x: StoreError) => { busy = false; release(); err.textContent = 'That did not work: ' + (x.message || 'try again.'); u.el('so-ok').focus({ preventScroll: true }); });
+  });
+  d.showModal();
+  u.el('so-no').focus({ preventScroll: true });
+}

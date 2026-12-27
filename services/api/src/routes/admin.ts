@@ -16,7 +16,7 @@
  */
 import { AdminError } from '../core/admin';
 import { FactAdminError, isFactType } from '../core/fact-admin';
-import { AccessError, inviteGroup, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, withdrawInvite } from '../core/accounts';
+import { AccessError, inviteGroup, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, signOutEverywhere, withdrawInvite } from '../core/accounts';
 import { writeAudit } from '../core/audit';
 import { GROUP_MAX_USES } from '../core/invites';
 import { search } from '../core/tree';
@@ -187,6 +187,19 @@ export const adminRoutes: Route[] = [
     deps.log('mfa_reset', { target: params.sub, by: user.sub });
     // until they enrol again the password alone opens enrolment: the holder must know at once
     await deps.notices.send(target.email, { kind: 'second-step-reset' });
+    return json(200, { ok: true });
+  }),
+
+  // "Sign out everywhere" for a member (a lost laptop, say): every browser at once and, unless `assistants` is false,
+  // every assistant and personal token. The account itself stays as it is: they sign in again as usual.
+  adminOnly('POST', '/api/admin/users/:sub/sign-out', async ({ req, params, user, deps }) => {
+    const { assistants } = readJsonBody(req);
+    if (!isSub(params.sub)) return error(404, 'not_found');
+    if (assistants !== undefined && typeof assistants !== 'boolean') return error(400, 'invalid_input', 'assistants must be true or false.');
+    if (params.sub === user.sub) return error(400, 'cannot_change_self', 'Sign yourself out everywhere on your own account page.');
+    if ((await deps.profiles.get(params.sub, { fresh: true })).exists !== true) return error(404, 'not_found');
+    await signOutEverywhere(deps, user, params.sub, assistants !== false);
+    await deps.notices.toAccount(params.sub, { kind: 'signed-out-by-admin', assistants: assistants !== false });
     return json(200, { ok: true });
   }),
 

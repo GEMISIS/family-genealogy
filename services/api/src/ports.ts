@@ -185,7 +185,10 @@ export interface AuthProvider {
    * factor, so they ask an admin to reset their two-factor sign-in first.
    */
   forgot(email: string): Promise<void>;
+  /** Sets a new password with the emailed code. Nobody is signed out by it: a session that is open stays open (`signOutEverywhere` ends them). */
   reset(email: string, code: string, password: string): Promise<void>;
+  /** Ends every session of a user: no refresh token issued so far works again. ID tokens already issued run on until they expire; core/session.ts refuses those. An unknown user is fine. */
+  signOutEverywhere(sub: string): Promise<void>;
   getUser(sub: string): Promise<AuthUser | null>;
   updateUser(sub: string, attrs: { givenName?: string; familyName?: string; birthSurname?: string }): Promise<void>;
   listUsers(opts?: { limit?: number }): Promise<AuthUser[]>;

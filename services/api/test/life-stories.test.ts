@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureVisit, inviteFor, makeApp, reimport, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, fixtureRaw, fixtureVisit, inviteFor, lendRights, makeApp, reimport, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const DEED = { ref: 'mill-deed', kind: 'citation', title: 'Deed of the mill', citation: 'Deed book 4, page 12' };
@@ -263,8 +263,8 @@ describe('through an assistant', () => {
   it("an administrator's keeps words, marks and lines taken out, never a removal of it all nor a change with a new picture", async () => {
     const { t, admin, lee } = await world();
     await write(admin, 'gus', FULL, GUS);
-    expect((await admin.patch('/api/me', { assistantAdmin: true })).status).toBe(200);
     const call = await assistant(t, admin);
+    await lendRights(admin);
     const send = (narrative: string | null) => call('update_person', { personId: 'gus', summary: 'Tidied the text', sources: [{ title: LETTER.title, url: LETTER.url }], changes: [{ op: 'fields', fields: { narrative } }] });
     const r = await send('With Ned he sold the mill.[^2]');
     expect(r.data.changes[0].outcome).toBe('applied at once');

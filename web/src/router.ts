@@ -42,6 +42,8 @@ declare module './core.ts' {
     /** resolves true when the page is leaving for an OAuth request that was waiting for this sign-in */
     resumeOAuth(): Promise<boolean>;
     signOut(): void;
+    /** The session has been ended: shows the sign-in page, with `said` above the form. */
+    signedOut(said: string): void;
   }
 }
 
@@ -356,8 +358,10 @@ A.resumeOAuth = () => {
   });
 };
 A.signOut = () => {
-  store.logout().then(null, () => { }).then(() => { forget(); st.flash = 'You are signed out.'; if (nav.route() === 'login') route(); else nav.go('login', { replace: true }); });
+  store.logout().then(null, () => { }).then(() => { A.signedOut('You are signed out.'); });
 };
+/* the session is over: the sign-in page, saying why */
+A.signedOut = (said) => { forget(); st.flash = said; if (nav.route() === 'login') route(); else nav.go('login', { replace: true }); };
 
 function start(): void {
   if (!st.api) { loadRecord().then(route, failLoad); return; }

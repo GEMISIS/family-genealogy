@@ -7,6 +7,11 @@
  *  - The browser is only ever sent to (a) a redirect URI that matched the client's registration,
  *    or (b) this site's own `/#login`. Anything wrong with the client or the redirect URI ends on
  *    an error page, never in a redirect.
+ *  - Anyone may register an app, so a redirect URI that matches a registration proves nothing about who is
+ *    behind it. Until this person has approved something, an error ends on this site's own page as well:
+ *    otherwise a link to this site with a mistake in it would lead straight to a stranger's page. Only an app on
+ *    this device, or one this person has allowed before, is told of the error by a redirect. (Deny is the
+ *    person's own answer, on a page that names where they go next: it goes back to the app.)
  *  - PKCE with S256 is mandatory; there is no way to get a code without a challenge.
  *  - This is the only cookie-authenticated part of the OAuth server. The consent form is protected
  *    by a one-time token bound to the signed-in person and to the exact request shown, by the
@@ -74,6 +79,10 @@ export interface CodeItem extends KVItem {
   /** What the app called itself on the consent page, and the site that identifies it: kept with the connection. */
   clientName?: string;
   clientHost?: string;
+  /** ISO time the person pressed Allow: ending everything the account allowed ends a code not yet exchanged as well. */
+  approvedAt: string;
+  /** An administrator ticked "let this app act as an administrator": for this one connection. */
+  admin?: true;
 }
 
 interface ConsentItem extends KVItem {
@@ -98,7 +107,8 @@ interface RawParams {
  * identity is not settled has no access to family data, so it cannot hand any to an app either.
  */
 async function linkedSession(req: HttpReq, deps: AppDeps): Promise<SessionResult> {
-  const session = await deps.sessions.fromRequest(req);
+  // a form that is sent is checked against the account as it is now, not as it was half a minute ago
+  const session = await deps.sessions.fromRequest(req, { fresh: req.method === 'POST' });
   return session.ok && session.user.settled === false ? { ok: false, reason: 'invalid' } : session;
 }
 
@@ -207,6 +217,20 @@ function sendBack(url: string, afterForm: boolean): HttpRes {
 /** Reports an OAuth error to the client. */
 function errorRedirect(deps: AppDeps, redirectUri: string, error: string, description: string, state: string | undefined, afterForm: boolean): HttpRes {
   return sendBack(withParams(redirectUri, { error, error_description: description, state: stateOk(state) && !blank(state) ? state : undefined, iss: issuer(deps) }), afterForm);
+}
+
+/**
+ * An error found before the person has approved anything: told to the app only when it is on this device or this
+ * person has a connection with it, and otherwise shown here (our own words, never the request's).
+ */
+async function earlyError(deps: AppDeps, checked: { client: OAuthClient | null; redirectUri: string }, session: SessionResult, p: RawParams, problem: { error: string; description: string }): Promise<HttpRes> {
+  // which rule the request broke, in our own words: what makes a refusal diagnosable
+  deps.log('oauth_authorize_refused', { error: problem.error, why: problem.description });
+  const { client, redirectUri } = checked;
+  const known = async (): Promise<boolean> => session.ok && client !== null && (await deps.tokens.listOAuthGrants(session.user.sub)).some((g) => g.clientId === client.clientId);
+  // (without a client its redirect URI has not been checked against anything yet)
+  if (client !== null && (redirectTarget(redirectUri).loopback || (await known()))) return errorRedirect(deps, redirectUri, problem.error, problem.description, p.state, false);
+  return errorPage(400, 'This app cannot be connected', `${BAD_REQUEST} ${problem.description}`);
 }
 
 function displayName(user: SessionUser): string {
@@ -325,20 +349,11 @@ export async function authorizeGet(req: HttpReq, deps: AppDeps): Promise<HttpRes
   const checked = await checkClient(deps, p, session.ok);
   if (!checked.ok) return checked.page;
   const problem = requestProblem(deps, p);
-  if (problem) {
-    // an unverified redirect URI (client metadata not read yet) is never redirected to
-    // which rule the request broke (our own words, never the app's values): what makes a refusal diagnosable
-    deps.log('oauth_authorize_refused', { error: problem.error, why: problem.description });
-    if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_REQUEST);
-    return errorRedirect(deps, checked.redirectUri, problem.error, problem.description, p.state, false);
-  }
+  if (problem) return earlyError(deps, checked, session, p, problem);
 
   if (!session.ok) {
     const res = await toLogin(deps, `${PATHS.authorize}?${new URLSearchParams(fields(p)).toString()}`);
-    if (res) return res;
-    if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_REQUEST);
-    deps.log('oauth_authorize_refused', { error: 'invalid_request', why: 'The request is too long.' });
-    return errorRedirect(deps, checked.redirectUri, 'invalid_request', 'The request is too long.', p.state, false);
+    return res ?? earlyError(deps, checked, session, p, { error: 'invalid_request', description: 'The request is too long.' });
   }
   if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_METADATA); // not reachable: a signed-in lookup fetches
 
@@ -352,6 +367,8 @@ export async function authorizeGet(req: HttpReq, deps: AppDeps): Promise<HttpRes
     userName: displayName(session.user),
     fields: [...fields(p), ['csrf', token]],
     formAction: PATHS.authorize,
+    // (`assistantAdmin`: an administrator now, with the account's own switch on)
+    offerAdmin: session.user.assistantAdmin,
   });
   // the remembered place has served its purpose
   res.cookies = [clearNextCookie(deps)];
@@ -405,9 +422,12 @@ export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRe
     resource: mcpResource(deps),
     scope: SCOPE,
     sub: session.user.sub,
+    approvedAt: new Date(deps.now()).toISOString(),
     expiresAt: now + CODE_TTL,
     ttl: now + CODE_TTL,
   };
+  // only the tick gives it, and only to someone who was offered the tick
+  if (form.get('admin') === 'yes' && session.user.assistantAdmin) item.admin = true;
   if (checked.client.name) item.clientName = checked.client.name;
   if (checked.client.kind === 'metadata' && checked.client.host) item.clientHost = checked.client.host;
   await deps.kv.put(item);
@@ -433,6 +453,8 @@ export interface Connection {
   connectedAt: string;
   refreshedAt: string;
   lastUsedAt: string | null;
+  /** It was given the administrator right (which counts only while the account's own switch is on). */
+  admin: boolean;
 }
 
 /** A connection is "never used" when its first access token (an hour) ran out with no use and no renewal. */
@@ -510,7 +532,7 @@ async function describeConnections(deps: AppDeps, sub: string, opts: { fetch: bo
         name = name || client?.name || null;
         if (client && name) app = JSON.stringify([name, [...new Set(client.redirectUris)].sort()]);
       }
-      return { id: g.id, name, host, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed, app };
+      return { id: g.id, name, host, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed, admin: g.admin, app };
     }),
   );
 }
@@ -559,6 +581,7 @@ export async function connectionsGet(req: HttpReq, deps: AppDeps): Promise<HttpR
     detail: c.host ? `identified by ${c.host}` : 'registered itself with this site',
     refreshed: c.refreshedAt,
     lastUsed: c.lastUsedAt,
+    admin: c.admin && session.user.assistantAdmin,
   }));
   const csrf = await newFormToken(deps, session.user.sub, CONNECTIONS_BINDING);
   const res = connectionsPage({ userName: displayName(session.user), csrf, connections, removed: req.query.removed === '1' });

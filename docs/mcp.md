@@ -282,7 +282,14 @@ administrator has it, turning it on is written to the audit trail and emailed to
 they stop being an administrator. A connected app may keep its old list of tools for up to an hour;
 reconnect it to see the new ones.
 
-With the switch on:
+The switch alone gives no assistant anything. **Each assistant is given the rights by itself**, in one of three ways:
+**May act as an administrator** beside it in the list of connected assistants on the Account page; **Let this app act
+as an administrator** on the page that asks whether to allow it; or the same choice when a personal access token is
+made, or later beside the token. All are off until you choose. An assistant connected before this choice existed is an
+ordinary one until you switch it on in the list. Turning the main switch off takes the rights from all of them at once;
+turning it on again gives them back to those you had chosen. You are emailed each time an assistant is given the rights.
+
+With the main switch on, for an assistant that was given the rights:
 
 - **Additions and changes sent with `update_person` and `add_person` apply at once**, in the
   administrator's name, and are in the change log, where they can be undone. Sources are still required,
@@ -303,7 +310,7 @@ With the switch on:
 | `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. |
 | `set_account_disabled` | Disable or re-enable an account, with a reason. |
 | `list_invites` | The invites and what became of each. Never their codes. |
-| `create_invite` | An invite for one named person, who is living, not a child and without an account; at most ten a day. Its link is shown once. |
+| `create_invite` | An invite for one named person, who is living, not a child and without an account; at most ten a day. Its link is shown once. You are emailed about each one, the Invites page says it was made through an assistant, and it keeps working when you switch the assistant's rights off: revoke it there if you do not want it. |
 | `revoke_invite` | Withdraw an invite. |
 
 What an assistant does to invites, links and accounts goes through the same checks as the admin pages, and its
@@ -444,8 +451,11 @@ are not sure where a token ended up.
 - **A personal access token.** On your **Account** page, under *Personal access tokens*, choose
   **Revoke** beside the token. Give each token a label when you create it so you know which is
   which.
-- **Everything at once.** An administrator can disable an account, which ends every session,
-  token and connected app of that account immediately.
+- **Everything at once.** On your **Account** page, under *Signing in*, choose **Sign out everywhere**. It signs
+  you out of every browser and, with the tick left on, disconnects every app and revokes every token. (Changing your
+  password does not do that by itself.) An administrator can do the same for you on
+  the Accounts page, or disable an account, which ends every session, token and connected app of it immediately and
+  keeps it out.
 
 Access also ends by itself: an app that has not been used for 60 days has to be allowed again,
 and personal tokens expire after one year.

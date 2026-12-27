@@ -21,7 +21,9 @@
  *
  * These are the only routes without a session, so they are written to give nothing away:
  *  - login failures are one generic 401;
- *  - registering an email that already has an account answers exactly like a new registration;
+ *  - registering an email that already has an account answers exactly like a new registration, and so
+ *    does one that somebody else's registration (or a user an administrator made) is still waiting on:
+ *    knowing an address is not enough to withdraw what waits for it;
  *  - forgot/resend always answer `{ok:true}`;
  *  - a confirmation only counts in the browser that registered (the `fh_reg` cookie), so nobody can
  *    pre-register someone else's email and have the real owner confirm an account they control.
@@ -62,6 +64,11 @@ const BAD_INVITE = 'That invite code is not valid or has expired.';
 class InviteLost extends Error {}
 const TOO_MANY = 'Too many attempts. Wait a few minutes and try again.';
 
+/** Registration codes one address is sent in a day after the first: each one replaces the one before. */
+const MAX_RESENDS_PER_DAY = 5;
+/** How long an emailed registration code works (the pool's temporary passwords: infra/lib/auth.ts). */
+const REGISTRATION_CODE_MS = 24 * 3600_000;
+
 const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 const pendingKey = (email: string) => `PENDINGREG#${sha256(email)}`;
 
@@ -69,6 +76,25 @@ function sameHash(a: string, b: string): boolean {
   const x = Buffer.from(a, 'utf8');
   const y = Buffer.from(b, 'utf8');
   return x.length === y.length && timingSafeEqual(x, y);
+}
+
+/** Whether this browser is the one that made the registration waiting for `email` (the `fh_reg` cookie). */
+async function madeRegistration(req: HttpReq, deps: AppDeps, email: string): Promise<boolean> {
+  const nonce = req.cookies[REGISTRATION_COOKIE];
+  if (!nonce) return false;
+  const pending = await deps.kv.get<KVItem & { nonceHash?: string }>(pendingKey(email), 'META');
+  return typeof pending?.nonceHash === 'string' && sameHash(sha256(nonce), pending.nonceHash);
+}
+
+/** Emails a registration in waiting its next code, as often as a day allows; beyond that the newest one sent still works. */
+async function resendCode(deps: AppDeps, email: string): Promise<void> {
+  if (!(await allowToday(deps.kv, `register-${sha256(email).slice(0, 32)}`, 'resend', MAX_RESENDS_PER_DAY, deps.now()))) {
+    deps.log('register_resend_limit');
+    return;
+  }
+  await deps.auth.resend(email);
+  // the registration is as fresh as its code: see `lapsed` in the register route
+  await deps.db.execute("UPDATE fh.account SET updated_at = $2 WHERE email = $1 AND (status = 'pending' OR (status = 'unlinked' AND last_seen_at IS NULL))", [email, new Date(deps.now()).toISOString()]);
 }
 
 function tooMany(): HttpRes {
@@ -247,7 +273,7 @@ export const authRoutes: Route[] = [
       const account = sub ? await deps.profiles.get(sub, { fresh: true }) : null;
       if (!account || account.exists !== true || account.email !== email) return error(400, 'invite_invalid', BAD_INVITE);
       try {
-        await deps.auth.resend(email);
+        await resendCode(deps, email);
       } catch (e) {
         const res = failed(e);
         if (res) return res;
@@ -276,24 +302,35 @@ export const authRoutes: Route[] = [
       throw e;
     }
     if (created.outcome === 'pending') {
-      // This email has a registration waiting under another invite (someone else typed the address,
-      // or an earlier attempt was abandoned). The newest registration wins: the older one is
-      // withdrawn, its invite is free again for whoever holds it, and this one starts afresh.
+      // Somebody with this address has not entered their code yet. Whoever holds any valid invite can type
+      // any address, so the one that waits is withdrawn (its invite or place is free again, and this one
+      // starts afresh) only when it is the caller's own: made in this browser, or with this very group link;
+      // or when its code has run out, so that nobody can finish it any more.
       const stale = created.sub;
-      await deps.db.tx(async (q) => {
+      const own = await madeRegistration(req, deps, email);
+      const lapsed = new Date(nowMs - REGISTRATION_CODE_MS).toISOString();
+      const gone = await deps.db.tx(async (q) => {
         // a person invite's waiting account, or a group invite's that never got past its code (it is unlinked, as
         // every account made with a group invite is, and has not signed in): either gives its invite or place back
-        const gone = await q.execute(
-          "DELETE FROM fh.account WHERE id = $1 AND (status = 'pending' OR (status = 'unlinked' AND last_seen_at IS NULL AND id IN (SELECT account_id FROM fh.invite_use WHERE account_id = $1 AND confirmed_at IS NULL)))",
-          [stale],
+        const n = await q.execute(
+          `DELETE FROM fh.account WHERE id = $1 AND (
+             (status = 'pending' AND ($2 OR updated_at < $3))
+             OR (status = 'unlinked' AND last_seen_at IS NULL AND id IN (SELECT account_id FROM fh.invite_use WHERE account_id = $1 AND confirmed_at IS NULL AND ($2 OR updated_at < $3 OR invite_id = $4))))`,
+          [stale, own, lapsed, invite.id],
         );
-        if (gone) {
+        if (n) {
           await q.execute('UPDATE fh.invite SET used_at = NULL, used_by = NULL, updated_at = $2 WHERE used_by = $1', [stale, new Date(nowMs).toISOString()]);
           await releaseGroupUse(q, stale, nowMs);
         }
+        return n;
       });
-      // an account that is past its code is never touched: then this is an existing account after all
-      if ((await deps.profiles.get(stale, { fresh: true })).exists === true) return answer(false);
+      // Nothing was the caller's to withdraw: someone else's registration, an account past its code, or a user an
+      // administrator made in the pool who has not signed in yet (it has no row). It stays exactly as it is.
+      if (!gone) {
+        deps.log('register_address_waiting');
+        return answer(false);
+      }
+      deps.profiles.forget(stale);
       try {
         await deps.auth.deleteUser(stale);
         created = await deps.auth.createUser({ email, givenName, familyName, birthSurname });
@@ -334,11 +371,7 @@ export const authRoutes: Route[] = [
     if (!email || !/^\S{4,99}$/.test(code)) return error(400, 'invalid_code', BAD_CODE);
     if (!passwordOk(body.password)) return error(400, 'weak_password', WEAK_PASSWORD);
 
-    const pending = await deps.kv.get<KVItem & { nonceHash?: string }>(pendingKey(email), 'META');
-    const nonce = req.cookies[REGISTRATION_COOKIE];
-    if (!pending || typeof pending.nonceHash !== 'string' || !nonce || !sameHash(sha256(nonce), pending.nonceHash)) {
-      return error(400, 'invalid_code', BAD_CODE);
-    }
+    if (!(await madeRegistration(req, deps, email))) return error(400, 'invalid_code', BAD_CODE);
     try {
       await deps.auth.confirm(email, code, body.password);
     } catch (e) {
@@ -358,11 +391,13 @@ export const authRoutes: Route[] = [
     return json(200, { ok: true }, { cookies: [clearRegistrationCookie(deps.config.secureCookies)] });
   }),
 
+  // A new code replaces the one before, so only the browser that registered may ask for one (the same browser the
+  // code counts in), and only so often. The answer is the same whether anything was sent or not.
   open('POST', '/api/auth/resend', async ({ req, deps }) => {
     const email = asEmail(readJsonBody(req).email);
-    if (email) {
+    if (email && (await madeRegistration(req, deps, email))) {
       try {
-        await deps.auth.resend(email);
+        await resendCode(deps, email);
       } catch (e) {
         if (!(e instanceof AuthError)) throw e;
       }

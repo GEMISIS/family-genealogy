@@ -143,9 +143,17 @@ push (README, "Before you push").
   every request; putting a user in the group (console, `scripts/make-admin.ts`, or the Users page) makes them an
   administrator, and nothing in the stack's configuration or environment names anyone. Custom attributes
   `custom:birth_surname` and `custom:person_id` (who the account is in the tree, when an administrator sets it
-  at creation; the app client's tokens can neither read nor write it). One app client, **no secret**, with only
+  at creation; the app client's tokens can neither read nor write it). One app client, **with a secret**, and only
   `ALLOW_ADMIN_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH` (so the browser never talks to Cognito; the
-  Lambda does, with IAM).
+  Lambda does, with IAM). Without a secret a member could take their own refresh token to Cognito's public API and
+  change their address or second factor there, or delete their user, with no notice and no audit entry. The Lambda
+  reads the secret with `DescribeUserPoolClient` at the first call that needs it and keeps it for the life of the
+  function; it is in no template, environment variable, output or log. Every call on the client proves it:
+  `SECRET_HASH` / `SecretHash` = base64(HMAC-SHA256(secret, username + client id)) over the username that call sends
+  (the address for the password, the reset and the emailed code; `USER_ID_FOR_SRP` for a challenge) and, for a
+  refresh, which sends none, over the user's `sub`; `RevokeToken` takes the secret itself. The refresh cookie
+  therefore holds `<sub>.<refresh token>` (`aws/cognito.ts`). A hash Cognito refuses is a `500` and an `error` line,
+  not "wrong password"; on a refresh it means the cookie was changed, and is an ordinary `401`.
   Token revocation on; ID token 1 h (renewed silently); refresh token 365 days; a sign-in may wait 15 minutes between the
   password and the second factor (`AuthSessionValidity`). Password: min 10, mixed case + digit. Account
   recovery: email first, phone second (never "email only", which Cognito does not combine with emailed
@@ -291,9 +299,10 @@ Auth
   found themselves and no administrator has confirmed it, `"confirmed"` otherwise; `settled`: the member has
   answered "Is this you?" with yes, and until then only `GET /api/me` and `/api/setup/*` answer)
 - `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean,assistantAdmin?:boolean}` → `{user}` (`assistantAdmin`: "Change sets, and what an assistant may do"; `researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
+- `POST /api/me/sign-out-everywhere` `{assistants?: boolean}` → `{ok:true}` and the session cookies cleared: ends every browser session of the account on every device, this one included, and (unless `assistants` is `false`) every connected assistant and personal token. See "Signing out everywhere" below
 - `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
-- `GET /api/me/tokens` → `[{id,label,created,lastUsed}]`; `POST /api/me/tokens` `{label}` → `{id,label,token}` (shown once); `DELETE /api/me/tokens/{id}`
-- `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt}]`: the assistants (OAuth apps) the
+- `GET /api/me/tokens` → `[{id,label,admin,created,lastUsed,expires}]`; `POST /api/me/tokens` `{label, admin?}` → `{id,label,admin,token}` (shown once; the account is told by email); `PATCH /api/me/tokens/{id}` `{admin: boolean}`; `DELETE /api/me/tokens/{id}`. `admin`: the administrator right of this one token ("Change sets, and what an assistant may do")
+- `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt, admin}]`: the assistants (OAuth apps) the
   account has connected, newest first, exactly what the server-rendered Connected apps page
   (`/oauth/connections`) lists. `id` is the authorization's id (not a secret); `name` what the app calls
   itself (unverified; `null` without one); `host` the site that identifies it (an app known by a client
@@ -310,7 +319,8 @@ Auth
   completes a new connection. One that was ever used or renewed is never removed this way. Never a token, a
   client id or a client secret. `DELETE /api/me/connections/{id}` → `{ok: true}` disconnects it as the
   page's Remove does: every token of that authorization stops working at once. An id that is not one of
-  the caller's own authorizations is `404 not_found`. The usual CSRF rule of `/api` writes applies.
+  the caller's own authorizations is `404 not_found`. `PATCH /api/me/connections/{id}` `{admin: boolean}` gives this
+  one assistant the administrator right or takes it away, without connecting it again. The usual CSRF rule of `/api` writes applies.
 
 Tree
 - `GET /api/meta` → meta, its `branches` without `summary`, `open` and `rejected`: no page reads them and they are
@@ -373,9 +383,10 @@ Suggestions
   — approve with a `patch` changes the rows of the record in the same transaction (and writes the change log);
   approve without one just records the decision. A chapter draft, a journey, a structured record or a picture
   tag is published by its approval as it stands (`story?`, `journey?`, `fact?` carry an edited version).
-- `(admin) GET /api/admin/invites` → `{invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
+- `(admin) GET /api/admin/invites` → `{invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, viaAssistant, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
 - `(admin) GET /api/admin/users` → `[{sub,email,name,birthSurname,status,isAdmin,created,personId,linkStatus,researchConsent,researchConsentAt}]`; `POST /api/admin/users/{sub}/admin` `{isAdmin:boolean}`; `POST /api/admin/users/{sub}/disable` `{disabled:boolean}`; the list also carries `mfa` (`"totp"|"email"|"totp+email"|null`), `mfaSetAt`, `mfaResetAt`
 - `(admin) POST /api/admin/users/{sub}/mfa-reset` → `{ok:true}`: "Reset two-factor". Removes the account's second factors, signs it out everywhere and puts it back into enrolment at the next sign-in; logged as `mfa_reset {target, by}` and stamped on the profile (`mfaResetAt`, `mfaResetBy`). Not on one's own account (`400 cannot_change_self`).
+- `(admin) POST /api/admin/users/{sub}/sign-out` `{assistants?: boolean}` → `{ok:true}`: the same for a member, who is told by email. Not on one's own account (`400 cannot_change_self`: the account page does that).
 - `(admin) POST /api/admin/users/{sub}/link` `{set:"<personId>"}` → `{ok:true, personId, linkStatus:"confirmed"}`: says who the
   account is in the tree (any account, the admin's own included; `400 invalid_person` unless living and not a child,
   `409 person_taken` when that person has another account). `{unlink:true}` removes the link (the account becomes
@@ -423,7 +434,8 @@ MCP and OAuth (same Lambda, same domain; details under "API implementation notes
   remembered (`fh_next` cookie, read through `GET /api/auth/next`); with one, show a small consent page ("Allow
   <client> to read the family record and send suggestions as <name>?") served by the Lambda;
   `POST /oauth/authorize` (the consent form) redirects to the client with `code` (Allow) or `error=access_denied` (Deny).
-  PKCE with `S256` is mandatory. The browser is only ever redirected to a registered redirect URI or to `/login`.
+  PKCE with `S256` is mandatory. The browser is only ever redirected to a registered redirect URI or to `/login`,
+  and before the person has approved the app, not to the redirect URI either ("Authorization responses" below).
 - `POST /oauth/token` (authorization_code + PKCE S256, refresh_token; form-encoded), `POST /oauth/revoke` (RFC 7009)
 - `GET /oauth/connections` — a Lambda-served page listing the apps the signed-in person has allowed, each
   with a "Remove access" button (`POST /oauth/connections`). The account page should link to it.
@@ -696,9 +708,9 @@ What infra grants (least privilege; ask before relying on anything else):
   Cognito `AdminCreateUser`, `AdminSetUserPassword`, `AdminInitiateAuth`, `AdminRespondToAuthChallenge`,
   `AdminSetUserMFAPreference`, `AdminDeleteSoftwareToken`, `AdminGetUser`, `AdminUpdateUserAttributes`,
   `AdminListGroupsForUser`, `AdminAddUserToGroup`, `AdminRemoveUserFromGroup`, `AdminDisableUser`,
-  `AdminEnableUser`, `AdminUserGlobalSignOut` and the others `infra/lib/auth.ts` lists, on this pool
+  `AdminEnableUser`, `AdminUserGlobalSignOut`, `DescribeUserPoolClient` (the app client's secret) and the others `infra/lib/auth.ts` lists, on this pool
   (`ConfirmSignUp`, `ResendConfirmationCode`, `ForgotPassword`, `ConfirmForgotPassword`, `RevokeToken`, and
-  `InitiateAuth` refresh are unauthenticated client APIs and need no IAM; the public `SignUp` is refused by the
+  `InitiateAuth` refresh are unauthenticated client APIs that need no IAM but, on this client, its secret; the public `SignUp` is refused by the
   pool). 1024 MB, 29 s timeout.
 - image: `GetObject`, `DeleteObject`, `DeleteObjectVersion` on `uploads/quarantine/*` (and `ListBucketVersions`
   on the bucket for that prefix), `GetObject`, `PutObject` on `media/*`, and `PutObject` only on
@@ -1065,16 +1077,32 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   `405 method_not_allowed`, `413 too_large` (bodies over 64 kB), `500 internal`. Unknown `/api` paths
   answer 401 to anonymous callers.
 - CSRF additionally refuses a request the browser marks `Sec-Fetch-Site: cross-site`.
+- **Signing out everywhere** (`signOutEverywhere` in `core/accounts.ts`), in this order: the identity provider's
+  global sign-out (no refresh token works again; when it cannot be reached nothing has changed and it can be tried
+  again); a mark `SIGNEDOUT#<sub>`/`META` `{before}` that refuses every ID token issued before it
+  (`401 expired`), read with a consistent read on every request, so it holds on every warm function at once; and,
+  unless the caller said otherwise, `tokens.revokeAllForUser`. In the audit trail as `signed-out-everywhere`. **A
+  password reset does not do this**: sessions, assistants and tokens that are open stay open, in Cognito and in the
+  in-memory provider alike, and a two-factor reset ends browser sessions but no assistant or token. The security
+  notices and the reset page therefore name "Sign out everywhere" as the way to end them.
+- Every request that is not a GET reads the account row afresh, so a change an administrator has just made is not
+  half a minute old there.
 - The account row (`fh.account`) also carries two session controls set by admin actions: `status = 'disabled'`
   (every session of the account is refused at once) and `valid_after` (epoch seconds; ID tokens issued
   earlier answer `401 expired`, so a changed admin flag reaches a signed-in user at their next refresh,
   within about 30 s). Disabling also signs the user out of Cognito and deletes all their bearer tokens.
   Admins cannot change their own admin flag or disable themselves (`400 cannot_change_self`).
 - Bearer tokens never carry admin rights (`isAdmin` is false for a bearer caller, whoever owns the token;
-  `assistantAdmin` says the account lets its assistants ask for them, see "Change sets, and what an assistant may do"),
+  `assistantAdmin` says that this very connection was given them, see "Change sets, and what an assistant may do"),
   and the account behind a token is re-read on use. Personal tokens: `fhp_…`, at most 10 per user, expire
   after one year; `GET /api/me/tokens` also returns `expires`. OAuth: `fha_…` (1 h) / `fhr_…` (60 d,
   rotating; replaying a used refresh token revokes the whole authorization; marker `TOKENUSED#<sha256>`/`META`).
+- *Ending a connection.* The index that lists an account's tokens lags, and an app may be renewing its access at
+  that very moment, so a revocation first writes a marker: `GRANTREVOKED#<sub>#<grantId>`/`META` for one
+  authorization (kept as long as a refresh token lasts), `TOKENSREVOKED#<sub>`/`META` with the time (`at`) for
+  everything the account has (kept as long as a personal token lasts). Every use of a token reads both with
+  consistent reads, and issuing reads them again after storing a new pair and deletes it when one is set. A token
+  the revocation did not find is therefore worth nothing, and neither is a code allowed before `at`.
 - `PATCH /api/me`: `personId` must be a person in the record who has no death recorded and is not a
   minor (`400 invalid_person`: an account holder is an adult); `null` clears it, which also switches
   research consent off. `linkStatus` cannot be set here (`400 invalid_input`): only an admin confirms a link.
@@ -1172,7 +1200,10 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   else is registered as `none`, and a token request carrying a client secret or an `Authorization` header is
   `401 invalid_client`. Registered client ids are `mcp_…`; at most 500 exist; a registration nobody has approved
   on the consent page expires after 24 h, an approved one 90 days after its last use; when full, the oldest
-  never-approved registrations make room, and if there are none `429`. Registration documents over 8 kB are
+  never-approved registrations make room, but never one younger than 15 minutes (someone may be connecting it
+  right now): a table full of younger or approved ones answers `429` with `Retry-After`. There is no limit per
+  caller, because no address in the request can be trusted (the API also answers at its own address, where a caller
+  writes `X-Forwarded-For` as they like). Registration documents over 8 kB are
   refused. A `client_id` that is an `https://` URL is a Client ID Metadata Document: the Lambda fetches it
   **only on behalf of a signed-in person** (never from the token or registration endpoints), over https port
   443, to public addresses only (for IPv6, global unicast only), without following redirects, at most 10 kB in 4 s, and caches a valid one for
@@ -1184,7 +1215,12 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   section 4.1.1 requires this for native apps). `redirect_uri` is optional at the token endpoint (OAuth 2.1
   clients omit it) and must match when sent.
 - *Authorization responses* carry `iss` (RFC 9207) as well as `code`/`error` and `state`. Problems with the
-  client or the redirect URI end on an error page (400), never in a redirect. After the consent form the
+  client or the redirect URI end on an error page (400), never in a redirect. So does any other error found
+  before the person has approved anything (a bad `response_type`, no PKCE, a wrong `resource`, a request too
+  long to remember): anyone may register an app, so redirecting would let a stranger's link to this site lead
+  straight to the stranger's page. Two kinds of app are told by a redirect with `error`: one whose redirect URI
+  is on the person's own device (loopback), and one the signed-in person has a connection with already. Deny is
+  the person's own answer and goes back to the app (`access_denied`). After the consent form the
   answer is a `303` for an `https` redirect URI, but for an `http` loopback redirect URI it is a `200` page
   that moves on by itself (`<meta http-equiv="refresh">` plus a "Continue to the app" link): the site CSP's
   `upgrade-insecure-requests` makes browsers rewrite a form submission's redirects to `https`, which a native
@@ -1618,9 +1654,16 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   (`{decision:"approve"}`) links the account, confirmed by the administrator and settled (the member said it is
   them); an administrator may instead link someone else (`existingPersonId`), who is then put to the member as
   "Is this you?". "Not them" (`{decision:"decline"}`) leaves the account unlinked; the member may search again.
-  Accounts made for a named person (a person invite, or made by an administrator in the user pool, with or
-  without `custom:person_id`) keep the immediate self-claim described under "Accounts": an administrator made
-  each of them for one known address. Tests: `test/group-invites.test.ts`.
+  An account made in the user pool without a person keeps the immediate self-claim described under "Accounts":
+  an administrator made it for one known address. Tests: `test/group-invites.test.ts`.
+- **What an administrator decided about an account, its member cannot undo.** Two more kinds of account are held
+  the same way (`claimRule` in `core/setup.ts`). One that was invited or made as a particular person and answered
+  "No, that is not me": it may search, but is offered only people whose recorded birth year is the one typed, never
+  someone on the name alone (that would say who is living), and "Yes, this is me" waits for an administrator. One
+  whose link an administrator took away, or whose request one declined: it has no search at all
+  (`403 ask_administrator`; `identity.askOnly: true`) and tells the administrators who it is, and a choice it was
+  offered earlier waits like any other claim. (A group link's member may search again after "Not them": every claim
+  of theirs waits.)
 - **The invite link has its own preview card.** `/invite` serves the app shell (`invite.html`, made at synth from
   `web/index.html` by `infra/lib/site.ts` `renderInviteHtml`; the CloudFront viewer-request function maps
   `/invite` to it and redirects `/invite/` to `/invite`) with the title "You're invited · <site title>", a
@@ -1696,7 +1739,9 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   of a second step (an authenticator app set up, with or without emailed codes as a backup, or emailed codes
   turned on), the first one and each after a reset (`/api/auth/mfa/setup/*`); an admin's "Reset two-factor" (it
   says the member will be asked to set it up again); admin rights given or removed; the account disabled,
-  enabled again (`/api/admin/users/{sub}/disable`, or `hide`/`unhide` with `kind: account`) or removed. Each
+  enabled again (`/api/admin/users/{sub}/disable`, or `hide`/`unhide` with `kind: account`) or removed; a personal
+  token made; an assistant given the administrator right, or an invite made by one; an administrator's "Sign out
+  everywhere". Each
   says what changed and when (UTC), "if this was you, there is nothing to do", and what to do if not (reset the
   password from the sign-in page, tell a family administrator), with one button to `/login`; never a password,
   code, IP address or anyone else's name. The look matches the Cognito emails (`infra/lib/email-templates.ts`),
@@ -1773,12 +1818,17 @@ section is the detail. `docs/database.md` describes every table and query.
   `password`, when sent, is only checked against the policy (`400 weak_password`); it is not kept.
   `400 invite_invalid` for a missing, wrong, expired, revoked or used invite, and for a person who already
   has an account. The same email may register again with the same invite until its code is entered (a
-  new code is sent); a newer registration of the same email under another valid invite replaces the older
-  one.
+  new code is sent). Under another valid invite it replaces the registration that waits only when that one is
+  the caller's own (made in the same browser, the `fh_reg` cookie; or with the same group link) or when its code
+  has run out (24 h). Otherwise, and for a user an administrator made in the user pool who has not signed in yet,
+  nothing changes: the answer is the usual one, no invite is spent and no code is sent
+  (`register_address_waiting` in the log).
 - `POST /api/auth/confirm` `{email, code, password}` → `{ok: true}`. **`password` is required here**: the
   emailed code proves the mailbox and the password becomes the account's password. Only in the browser
   that registered (`fh_reg`). `400 invalid_code`, `400 weak_password`.
-- `POST /api/auth/resend` `{email}` → `{ok: true}` always; sends a new code to a registration in waiting.
+- `POST /api/auth/resend` `{email}` → `{ok: true}` always; sends a new code to a registration in waiting, for the
+  browser that made it only (`fh_reg`), and at most five times a day per address (starting over counts too):
+  each new code ends the one before.
 - `POST /api/auth/login` `{email, password}` → the next step, never a session:
   `{next: "password"}` (**new**: the password was a temporary one; choose a new one),
   `{next: "setup", factors}` or `{next: "code", factor, sentTo?, canEmail}`. An unconfirmed registration
@@ -1797,7 +1847,7 @@ section is the detail. `docs/database.md` describes every table and query.
 
 - `GET /api/setup` → `{state, steps: [{id, status: "todo"|"current"|"done"|"skipped"}], settled, identity,
   selfContributions}`. `identity` is one of `{mode: "confirm", person: {name, birthYear, parents: [names]}}`
-  (the account is tied to a person: ask), `{mode: "find", lastRequest?}` (unlinked: ask who they are),
+  (the account is tied to a person: ask), `{mode: "find", lastRequest?, approvalFirst?, askOnly?}` (unlinked: ask who they are),
   `{mode: "waiting", request: {id, status, note, created, decidedAt, details}}` (a request is with the admins;
   `details` is what the member sent, as they typed it, so any browser of theirs can show it), `{mode: "settled"}`.
 - `POST /api/setup/identity` `{confirm: true|false}` → the status. Yes settles identity (`state: "details"`).
@@ -1811,8 +1861,10 @@ section is the detail. `docs/database.md` describes every table and query.
   Quill" does not; no typos, case, accents and Jr/Sr aside). A parent's name, when given, ranks within each
   group (`birthYear: null` shows as "year of birth not on record"). `name` needs a first name and a surname and
   `born` a year (`400 invalid_input`); 6 searches a day per account (`429 too_many_attempts`); each is logged
-  as counts. `ref` is an opaque handle (15 minutes, this account, single use), never a person id.
-- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`. For an account that joined with a group invite: the status, not settled, `identity.mode: "waiting"` with
+  as counts. `ref` is an opaque handle (15 minutes, this account, single use), never a person id. An account that
+  said "No, that is not me" gets the first group only; one an administrator unlinked or declined gets
+  `403 ask_administrator`.
+- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`. For an account that joined with a group invite, or that an administrator has decided about: the status, not settled, `identity.mode: "waiting"` with
   `request.kind: "claim"` (nothing is linked until an administrator approves; `409 already_requested` while one waits).
   `GET /api/setup` says `identity.approvalFirst: true` for such an account while it is choosing.
   `400 invalid_choice` (unknown or used handle), `409 person_taken` ("That person is already linked to an
@@ -3662,10 +3714,24 @@ only while the account is in the `admins` group and the switch is on; losing the
 caller's `isAdmin` stays false: the switch does nothing by itself, and code that acts as the administrator
 says so on each call (`{via: 'mcp', asAdmin: true}`).
 
+**One connection at a time.** The switch is the master: off, no assistant has the rights. On, only a connection that
+was given the right has them: a bearer caller's `assistantAdmin` is true when the account is an administrator's now,
+the switch is on, and this authorization or personal token has the right (`verifyBearer`, which then reads the
+account row afresh). It is given by an explicit choice only: a switch on the consent page that is off and is shown to
+an administrator with the master switch on; `admin: true` when a personal token is made; or `PATCH
+/api/me/connections/{id}` / `/api/me/tokens/{id}` `{admin: true}` from the account page (`403 forbidden` for a member,
+`409 assistant_admin_off` while the master switch is off; taking it away always works). A connection made before this
+existed has no right until it is given. The right is a record of its own (`TOKENADMIN#<sub>`/`grant#<grantId>` or
+`pat#<token id>`), so a renewal keeps it, revoking the connection removes it, and taking it away holds from the next
+request. Each change is in the audit trail (`assistant-admin-changed` with `detail.connection` or `detail.token`),
+and giving it is emailed to the account.
+
 **The administrator's tools** (`mcp/admin.ts`) are in `tools/list`, and answered, only while `assistantAdmin`
 is true: the review queue, invites for one person, and accounts (list, link, confirm, unlink, disable, enable).
 Invites and accounts go through `core/accounts.ts`, as the admin routes do; through an assistant the audit entry
-has `detail.via: 'assistant'`, at most 10 invites a day are made, and no administrator's account is changed
+has `detail.via: 'assistant'`, at most 10 invites a day are made (each emailed to the administrator it was made for,
+marked `viaAssistant` in the list, and good until it is used, revoked or expires, also when the assistant's right is
+taken away: it is that administrator's invite), and no administrator's account is changed
 (`cannot_change_self`, `needs_person`). Not offered: group invites, the administrator role, removing accounts,
 second factors, hiding, removing, merging.
 

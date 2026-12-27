@@ -8,7 +8,7 @@ import { MAX_SETS_WAITING, MAX_SET_CHANGES, SETS_PER_DAY } from '../src/core/pro
 import { isRemoval, needsPerson } from '../src/core/removals';
 import type { SessionUser } from '../src/core/types';
 import type { Client, TestApp } from './fixtures';
-import { ADMIN_EMAIL, ORIGIN, goodSources, fixtureRaw, inviteFor, makeApp, seedAccount, signIn, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { ADMIN_EMAIL, ORIGIN, goodSources, fixtureRaw, inviteFor, lendRights, makeApp, seedAccount, signIn, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const register = { kind: 'link' as const, url: 'https://example.org/register-9', title: 'Register' };
@@ -31,8 +31,9 @@ async function world() {
   const { profileEdits: edits, suggestions, review } = t.app.deps;
   /** The administrator's assistant, with the switch on. */
   const helper = async () => {
-    expect((await admin.patch('/api/me', { assistantAdmin: true })).status).toBe(200);
-    return bearer(t, admin);
+    const { token } = (await admin.post('/api/me/tokens', { label: 'assistant' })).body;
+    await lendRights(admin);
+    return again(t, token);
   };
   const consent = async (c: Client) => expect((await c.patch('/api/me', { researchConsent: true })).status).toBe(200);
   return { t, admin, bea, lee, edits, suggestions, review, helper, consent };
@@ -55,13 +56,16 @@ describe('the switch: my assistants may act with my administrator rights', () =>
 
     expect((await admin.patch('/api/me', { assistantAdmin: true })).body.user).toMatchObject({ isAdmin: true, assistantAdmin: true });
     expect((await admin.get('/api/me')).body.user.assistantAdmin).toBe(true);
-    expect(await again(t, token)).toMatchObject({ isAdmin: false, assistantAdmin: true });
+    // the switch is the account's; a connection made before it, or without it, still has no rights
+    expect(await again(t, token)).toMatchObject({ isAdmin: false, assistantAdmin: false });
     // logged, audited, and told to the account once
     await admin.patch('/api/me', { assistantAdmin: true });
     expect(t.log.filter((l) => l.event === 'assistant_admin').map((l) => l.fields)).toEqual([{ on: true }]);
     expect(await t.db.query("SELECT detail FROM fh.change_log WHERE action = 'assistant-admin-changed'")).toEqual([{ detail: { on: true } }]);
     expect(t.outbox.filter((m) => /assistants may now act/i.test(m.subject)).map((m) => m.to)).toEqual([ADMIN_EMAIL]);
 
+    await lendRights(admin);
+    expect(await again(t, token)).toMatchObject({ isAdmin: false, assistantAdmin: true });
     // the mark on the row alone gives a member nothing
     await t.db.execute("UPDATE fh.account SET assistant_admin = true WHERE person_id = 'lee'");
     expect(await bearer(t, lee)).toMatchObject({ isAdmin: false, assistantAdmin: false });
@@ -75,8 +79,8 @@ describe('the switch: my assistants may act with my administrator rights', () =>
     const sub = await seedAccount(t, { email: 'fay@family.test', personId: 'fay', admin: true });
     const fay = new (admin.constructor as any)(t.app) as Client;
     await signIn(t, fay, 'fay@family.test');
-    await fay.patch('/api/me', { assistantAdmin: true });
     const { token } = (await fay.post('/api/me/tokens', { label: 'assistant' })).body;
+    await lendRights(fay);
     expect((await again(t, token)).assistantAdmin).toBe(true);
     expect((await admin.post(`/api/admin/users/${sub}/admin`, { isAdmin: false })).status).toBe(200);
     expect((await again(t, token)).assistantAdmin).toBe(false);

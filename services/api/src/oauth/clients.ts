@@ -9,8 +9,13 @@
  *
  * Registration is open to the internet by design (that is what dynamic registration is), so it is
  * bounded: small documents only, at most MAX_CLIENTS records, and when the table is full the
- * oldest registrations that were never approved make room. A client record grants nothing by
- * itself: tokens only ever come out of a signed-in family member pressing Allow.
+ * oldest registrations that were never approved make room, once they are a quarter of an hour old:
+ * a flood of registrations must not push out the app a relative is connecting at that moment. A
+ * table full of younger ones refuses new ones for a few minutes (429 with Retry-After) instead.
+ * There is no limit per caller, because no address in a request can be trusted: the API answers at
+ * its own address too, and whoever calls it there writes `X-Forwarded-For` as they like. A client
+ * record grants nothing by itself: tokens only ever come out of a signed-in family member pressing
+ * Allow.
  */
 import { randomBytes } from 'node:crypto';
 import { asText } from '../core/validate';
@@ -19,6 +24,7 @@ import type { HttpReq, HttpRes } from '../http';
 import type { KVItem } from '../ports';
 import { cachedMetadataClient, isMetadataClientId, parseMetadataClientId, resolveMetadataClient } from './cimd';
 import {
+  CLIENT_SAFE_SECONDS,
   CLIENT_TTL_UNUSED,
   CLIENT_TTL_USED,
   MAX_CLIENTS,
@@ -68,16 +74,19 @@ const invalidMetadata = (description: string): never => {
   throw new OAuthError(400, 'invalid_client_metadata', description);
 };
 
-/** Makes room when the table of registered clients is full. False when it could not. */
-async function makeRoom(deps: AppDeps): Promise<boolean> {
+/** Makes room when the table of registered clients is full. 0, or how many seconds to wait when there is none to be made. */
+async function makeRoom(deps: AppDeps): Promise<number> {
   const all = await deps.kv.queryIndex<ClientItem>(CLIENT_INDEX, { limit: 1000 });
-  if (all.length < MAX_CLIENTS) return true;
+  if (all.length < MAX_CLIENTS) return 0;
   // oldest first (the index is ordered by creation time); only ones no family member ever approved
   const unused = all.filter((c) => !c.usedAt);
   const excess = all.length - MAX_CLIENTS + 1;
-  if (unused.length < excess) return false;
+  if (unused.length < excess) return 3600;
+  // the youngest that would have to go says when there is room again
+  const safeFor = Math.ceil((Date.parse(unused[excess - 1].created) - deps.now()) / 1000) + CLIENT_SAFE_SECONDS;
+  if (safeFor > 0) return safeFor;
   await Promise.all(unused.slice(0, excess).map((c) => deps.kv.delete(c.pk, c.sk)));
-  return true;
+  return 0;
 }
 
 /** `POST /oauth/register` (RFC 7591). Public clients only. */
@@ -131,9 +140,10 @@ export async function registerClient(req: HttpReq, deps: AppDeps): Promise<HttpR
   if (typeof body.client_uri === 'string' && body.client_uri.length <= 300 && /^https:\/\/[^\s<>"]+$/.test(body.client_uri)) clientUri = body.client_uri;
   const applicationType = body.application_type === 'native' || body.application_type === 'web' ? body.application_type : undefined;
 
-  if (!(await makeRoom(deps))) {
+  const wait = await makeRoom(deps);
+  if (wait > 0) {
     deps.log('oauth_register', { ok: false, reason: 'full' });
-    throw new OAuthError(429, 'temporarily_unavailable', 'Too many clients are registered. Try again later.', { 'retry-after': '3600' });
+    throw new OAuthError(429, 'temporarily_unavailable', 'Too many clients are registered. Try again later.', { 'retry-after': String(wait) });
   }
 
   const clientId = 'mcp_' + randomBytes(16).toString('base64url');

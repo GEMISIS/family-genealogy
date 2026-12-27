@@ -338,7 +338,11 @@ export class MemoryAuthProvider implements AuthProvider {
     return false;
   }
 
-  private signOutEverywhere(sub: string): void {
+  async signOutEverywhere(sub: string): Promise<void> {
+    this.endSessions(sub);
+  }
+
+  private endSessions(sub: string): void {
     for (const [t, s] of this.refreshTokens) if (s === sub) this.refreshTokens.delete(t);
     for (const [id, s] of this.signIns) if (s.sub === sub) this.signIns.delete(id);
   }
@@ -374,7 +378,7 @@ export class MemoryAuthProvider implements AuthProvider {
   async deleteUser(sub: string): Promise<void> {
     const u = this.bySub(sub);
     if (!u) return;
-    this.signOutEverywhere(sub);
+    this.endSessions(sub);
     this.users.delete(u.email);
   }
 
@@ -459,7 +463,7 @@ export class MemoryAuthProvider implements AuthProvider {
     delete u.preferred;
     delete u.totpSecret;
     delete u.lastTotpStep;
-    this.signOutEverywhere(sub);
+    this.endSessions(sub);
   }
 
   async refresh(refreshToken: string): Promise<AuthTokens> {
@@ -486,7 +490,7 @@ export class MemoryAuthProvider implements AuthProvider {
     u.salt = randomBytes(16).toString('hex');
     u.passwordHash = this.hash(u.salt, password);
     delete u.resetCode;
-    this.signOutEverywhere(u.sub);
+    // as in Cognito, sessions that are open stay open
   }
 
   async getUser(sub: string): Promise<AuthUser | null> {
@@ -517,6 +521,6 @@ export class MemoryAuthProvider implements AuthProvider {
     const u = this.bySub(sub);
     if (!u) throw new AuthError('invalid');
     u.enabled = !disabled;
-    if (disabled) this.signOutEverywhere(sub);
+    if (disabled) this.endSessions(sub);
   }
 }

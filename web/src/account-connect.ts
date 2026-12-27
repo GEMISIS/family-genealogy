@@ -1,7 +1,7 @@
 /* "Connect an AI assistant" on the account page: a row of assistants to choose from, and the chosen one's steps.
    The steps are data (PRODUCTS below), one entry per assistant, so that a menu a vendor renames is a one-line fix.
    Each entry says where its steps come from and when they were checked: check them again before trusting them. */
-import { u } from './core.ts';
+import { st, u } from './core.ts';
 import { store } from './store.ts';
 import type { StoreError } from './types.ts';
 
@@ -127,6 +127,34 @@ function stepsHtml(p: Product, url: string): string {
       '<button type="button" class="btn quiet small" id="cx-to-tokens">Make a token</button></div></details>' : '');
 }
 
+/* What an assistant may do once an administrator has let it act as one, and what it never may (account.ts says the same). */
+export const ACT_CAN = 'Such an assistant can add to pages and change them at once, read what waits for review and decide it, see everyone’s accounts with their email addresses, link or disable them, and send invitations to named people.';
+export const ACT_CANNOT = 'Anything that takes something away, and any picture, still waits for a person on the site. An assistant can never make or remove administrators, or delete accounts.';
+
+/** The switch "May act as an administrator" of one connection. It can be used only while the account's own switch is on; its place is always there, so nothing moves when that one changes. */
+export function rightSwitch(id: string, name: string, on: boolean): string {
+  return '<label class="switch cx-right" for="' + esc(id) + '"><input type="checkbox" role="switch" id="' + esc(id) + '" data-admin-right' + (on ? ' checked' : '') + (st.user && st.user.assistantAdmin ? '' : ' disabled') + '><span>May act as an administrator<span class="sr">: ' + esc(name) + '</span></span></label>';
+}
+/** After the account's own switch has changed: the switches of the connections follow it. */
+export function rightsFollow(): void {
+  const on = !!(st.user && st.user.assistantAdmin);
+  document.querySelectorAll<HTMLInputElement>('[data-admin-right]').forEach((x) => { x.disabled = !on; });
+}
+/** Wires one such switch. Turning it on is asked twice, turning it off is not; `tell` says what came of it, in a line that is there already. */
+export function wireRight(box: HTMLInputElement, name: string, save: (on: boolean) => Promise<unknown>, tell: (said: string) => void): void {
+  const put = (on: boolean): void => {
+    box.disabled = true; tell('');
+    save(on).then(() => { box.checked = on; tell(on ? 'Saved: it may act as an administrator.' : 'Saved: it cannot act as an administrator.'); },
+      (e: StoreError) => { box.checked = !on; tell('That was not saved: ' + (e.message || 'try again.')); }).then(() => { rightsFollow(); if (box.isConnected) box.focus({ preventScroll: true }); });
+  };
+  box.addEventListener('change', () => {
+    if (!box.checked) { put(false); return; }
+    /* it shows as on only once it is */
+    box.checked = false;
+    u.ask({ title: 'Let ' + name + ' act as an administrator?', body: '<p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>You can turn it off at any time.</p>', ok: 'Turn it on', cancel: 'Leave it off' }).then((yes) => { if (yes) put(true); else box.focus({ preventScroll: true }); });
+  });
+}
+
 /** The card's inner HTML, less the steps (drawn by `wireConnect`). `admin`: an administrator may allow more, further down (account.ts). */
 export function connectHtml(admin: boolean): string {
   const now = chosen();
@@ -137,7 +165,8 @@ export function connectHtml(admin: boolean): string {
     '<div class="cx-can">' +
     '<div><h3 class="cx-h">What it can do</h3><ul><li>Search the family</li><li>Read profiles and their sources</li><li>Explain how two people are related</li><li>Send suggestions, which an administrator checks first</li></ul></div>' +
     '<div><h3 class="cx-h">What it cannot do</h3><ul><li>Change the record by itself' + (admin ? ', unless you allow it below' : '') + '</li><li>See anything you cannot see</li></ul></div></div>' +
-    '<section class="cx-conn" aria-labelledby="cx-conn-h"><h3 class="cx-h" id="cx-conn-h">Connected assistants</h3><div id="cx-conn-list"></div><p class="note" id="cx-conn-said" role="status"></p></section>';
+    '<section class="cx-conn" aria-labelledby="cx-conn-h"><h3 class="cx-h" id="cx-conn-h">Connected assistants</h3><div id="cx-conn-list"></div><p class="note" id="cx-conn-said" role="status"></p>' +
+    (admin ? '<p class="note">An assistant acts as an administrator only when its own switch here is on and “Let my assistants act as an administrator”, below, is on as well.</p>' : '') + '</section>';
 }
 
 /* The assistants this account has connected, each with Disconnect (one more tap confirms it), from the API; the
@@ -153,8 +182,13 @@ function drawConnections(said?: string): void {
       const name = c.name || c.host || 'An assistant';
       return '<li class="cx-conn-row" data-i="' + i + '"><span>Connected: <b>' + esc(name) + '</b>' + (c.host && c.name ? ' <span class="note">(' + esc(c.host) + ')</span>' : '') + ', since ' + esc(u.date(c.connectedAt)) + (c.lastUsedAt ? ' <span class="note">· last used ' + esc(u.date(c.lastUsedAt)) + '</span>' : '') + '</span>' +
         '<span class="cx-conn-act"><button type="button" class="btn quiet small" data-cx-off="' + i + '">Disconnect<span class="sr"> ' + esc(name) + '</span></button>' +
-        '<span class="cx-conn-sure" hidden><button type="button" class="btn small danger" data-cx-yes="' + i + '">Disconnect ' + esc(name) + '</button><button type="button" class="btn quiet small" data-cx-no="' + i + '">Keep it</button></span></span></li>';
+        '<span class="cx-conn-sure" hidden><button type="button" class="btn small danger" data-cx-yes="' + i + '">Disconnect ' + esc(name) + '</button><button type="button" class="btn quiet small" data-cx-no="' + i + '">Keep it</button></span></span>' +
+        (st.user && st.user.isAdmin ? rightSwitch('cx-right-' + i, name, c.admin === true) : '') + '</li>';
     }).join('') + '</ul>';
+    list.forEach((c, i) => {
+      const right = u.$('cx-right-' + i);
+      if (right instanceof HTMLInputElement) wireRight(right, c.name || c.host || 'This assistant', (on) => store.setConnectionAdmin(c.id, on), tell);
+    });
     box.querySelectorAll<HTMLButtonElement>('[data-cx-off]').forEach((b) => {
       b.addEventListener('click', () => {
         const sure = b.nextElementSibling; if (!(sure instanceof HTMLElement)) return;

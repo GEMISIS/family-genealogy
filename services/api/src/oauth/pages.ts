@@ -95,6 +95,8 @@ export interface ConsentView {
   /** Hidden fields of the form, in order. */
   fields: [name: string, value: string][];
   formAction: string;
+  /** An administrator whose assistants may act with their rights: offer that for this app (a tick, off). */
+  offerAdmin: boolean;
 }
 
 export function consentPage(v: ConsentView): HttpRes {
@@ -109,6 +111,16 @@ export function consentPage(v: ConsentView): HttpRes {
   const caution = v.redirectIsLoopback
     ? '<p class="flash"><b>Check before you allow.</b> Only continue if you started connecting an app yourself, on this device, a moment ago. If this page appeared unexpectedly, choose Deny.</p>'
     : '<p class="flash"><b>Check before you allow.</b> Only continue if you started connecting this app yourself and you recognise the address above. If this page appeared unexpectedly, choose Deny.</p>';
+  const unless = v.offerAdmin ? ', unless you switch that on below' : '';
+  const admin = v.offerAdmin
+    ? '<label class="switch" for="oa-admin"><input type="checkbox" id="oa-admin" name="admin" value="yes" aria-describedby="oa-admin-can"><span>Let this app act as an administrator</span></label>\n' +
+      '<div id="oa-admin-can" class="note"><p>Leave it off unless you want this app to do an administrator’s work for you. With it on, the app can, in your name:</p>\n<ul>\n' +
+      '<li>add to pages and change them at once, without a review;</li>\n' +
+      '<li>decide what relatives have sent for review;</li>\n' +
+      '<li>see everyone’s accounts, with their email addresses, link them to people in the tree, and disable them;</li>\n' +
+      '<li>make and withdraw invites.</li>\n</ul>\n' +
+      '<p>You can switch it on or off for this app later, on your account page.</p></div>\n'
+    : '';
   const body =
     '<h1>Connect an app</h1>\n' +
     `<p>Allow ${client} to read the family record and send suggestions as <b>${esc(v.userName)}</b>?</p>\n` +
@@ -116,11 +128,11 @@ export function consentPage(v: ConsentView): HttpRes {
     `${caution}\n` +
     '<h2 class="h3">If you allow it</h2>\n<ul>\n' +
     '<li>The app can read the family record as you see it when signed in: people, relationships, stories and sources, including what is recorded about living relatives.</li>\n' +
-    '<li>The app can send suggestions in your name. An administrator reviews every one before anything is added.</li>\n' +
-    '<li>The app cannot change the record, cannot see your password, and has no administrator rights.</li>\n' +
+    `<li>The app can send suggestions in your name. An administrator reviews every one before anything is added${unless}.</li>\n` +
+    `<li>The app cannot change the record and has no administrator rights${unless}. It can never see your password.</li>\n` +
     '<li>Access lasts until you remove it, or until the app has gone unused for 60 days. You can remove it at any time under <a href="/oauth/connections">Connected apps</a>.</li>\n' +
     '</ul>\n' +
-    `<form method="post" action="${esc(v.formAction)}" class="form">\n${hidden}\n` +
+    `<form method="post" action="${esc(v.formAction)}" class="form">\n${hidden}\n${admin}` +
     '<div class="actions">\n' +
     '<button class="btn" type="submit" name="decision" value="allow">Allow</button>\n' +
     '<button class="btn quiet" type="submit" name="decision" value="deny">Deny</button>\n' +
@@ -136,6 +148,8 @@ export interface ConnectionView {
   detail: string;
   refreshed: string;
   lastUsed: string | null;
+  /** It may act as an administrator at the moment. */
+  admin: boolean;
 }
 
 export function connectionsPage(v: { userName: string; csrf: string; connections: ConnectionView[]; removed?: boolean }): HttpRes {
@@ -144,7 +158,7 @@ export function connectionsPage(v: { userName: string; csrf: string; connections
     .map(
       (c) =>
         '<li>\n' +
-        `<p><b>${esc(c.client)}</b><br><span class="note">${esc(c.detail)} · last renewed ${esc(day(c.refreshed))} · last used ${esc(day(c.lastUsed))}</span></p>\n` +
+        `<p><b>${esc(c.client)}</b><br><span class="note">${esc(c.detail)} · last renewed ${esc(day(c.refreshed))} · last used ${esc(day(c.lastUsed))}${c.admin ? ' · may act as an administrator' : ''}</span></p>\n` +
         '<form method="post" action="/oauth/connections" class="form">\n' +
         `<input type="hidden" name="csrf" value="${esc(v.csrf)}">\n<input type="hidden" name="grant" value="${esc(c.id)}">\n` +
         '<button class="btn quiet small" type="submit">Remove access</button>\n</form>\n</li>',
@@ -157,6 +171,7 @@ export function connectionsPage(v: { userName: string; csrf: string; connections
     (rows
       ? `<ul>\n${rows}\n</ul>\n`
       : '<p class="note">No apps are connected by sign-in at the moment.</p>\n') +
+    (v.connections.some((c) => c.admin) ? '<p class="note">Which apps may act as an administrator is chosen on your account page, under AI assistant.</p>\n' : '') +
     '<p class="note">Personal access tokens are separate: create and revoke them on your account page.</p>\n' +
     '<p><a href="/account">Back to your account</a></p>';
   return page(200, 'Connected apps', body);
