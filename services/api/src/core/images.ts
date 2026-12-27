@@ -20,11 +20,16 @@
  * and the tests import it; the API function reaches it through the `ImageProcessor` port.
  */
 import sharp, { type Metadata } from 'sharp';
-import type { BlobStore, Crop, ImageJob, ImageProcessor, ImageResult, StripJob, StripResult } from '../ports';
+import type { BlobStore, Crop, ImageJob, ImageProcessor, ImageResult, PreviewJob, PreviewResult, StripJob, StripResult } from '../ports';
 import { ImageError } from '../ports';
+import { CARD_HEIGHT, CARD_WIDTH } from './share-tags';
 
 export const IMAGE_MAX = 2400;
 export const AVATAR_SIZE = 400;
+/** How far a small picture is enlarged on a preview card; past that it looks soft, and the blurred background fills the rest. */
+export const PREVIEW_UPSCALE = 1.5;
+/** What a preview card may weigh (messaging apps pass over heavy pictures); a busy picture is written at a lower quality to stay under it. */
+export const PREVIEW_MAX_BYTES = 300_000;
 /** A picture larger than this many pixels is refused before it is decoded in full (a decompression bomb). */
 export const MAX_INPUT_PIXELS = 80_000_000;
 const DECODABLE = new Set(['jpeg', 'png', 'webp', 'tiff', 'gif', 'heif']);
@@ -115,6 +120,47 @@ export async function runImageJob(store: BlobStore, job: ImageJob): Promise<Imag
   await store.putBytes(job.avatarKey, done.avatar, 'image/jpeg');
   await store.remove(job.sourceKey);
   return { width: done.width, height: done.height, bytes: done.image.length, crop: done.crop };
+}
+
+/**
+ * One of the site's pictures as the card of a link preview (core/shares.ts): always CARD_WIDTH×CARD_HEIGHT,
+ * whatever its shape, so that every preview is drawn alike. The whole picture stands in the middle, as large
+ * as fits (enlarged at most PREVIEW_UPSCALE times), on itself filling the card, blurred and darkened. No
+ * words, and no metadata (the research's own pictures are stored as they were found).
+ */
+export async function previewImage(input: Uint8Array): Promise<Buffer> {
+  const opts = { failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS } as const;
+  const meta = await sharp(input, opts).metadata();
+  // the size once turned upright: orientations 5 to 8 lie on their side
+  const [w, h] = (meta.orientation ?? 1) >= 5 ? [meta.height, meta.width] : [meta.width, meta.height];
+  // decoded in full once: the background is made from the fitted picture, which is large enough for a blur
+  const front = await sharp(input, opts)
+    .rotate()
+    .resize({ width: Math.min(CARD_WIDTH, Math.round(w * PREVIEW_UPSCALE)), height: Math.min(CARD_HEIGHT, Math.round(h * PREVIEW_UPSCALE)), fit: 'inside' })
+    .flatten({ background: '#ffffff' })
+    .toColourspace('srgb')
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const raw = { width: front.info.width, height: front.info.height, channels: front.info.channels };
+  // blurred at a quarter of the size and enlarged again: the same look for a fraction of the work
+  const back = await sharp(front.data, { raw }).resize(CARD_WIDTH / 4, Math.ceil(CARD_HEIGHT / 4), { fit: 'cover' }).blur(7).modulate({ brightness: 0.6 }).png().toBuffer();
+  const card = await sharp(back)
+    .resize(CARD_WIDTH, CARD_HEIGHT, { fit: 'fill' })
+    .composite([{ input: front.data, raw, gravity: 'centre' }])
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const encode = (quality: number) => sharp(card.data, { raw: { width: CARD_WIDTH, height: CARD_HEIGHT, channels: card.info.channels } }).jpeg({ quality, mozjpeg: true }).toBuffer();
+  let out = await encode(82);
+  for (const quality of [65, 45, 25]) if (out.length > PREVIEW_MAX_BYTES) out = await encode(quality);
+  return out;
+}
+
+/** Reads one picture under media/ and answers its card. The key is checked here as well. */
+export async function runPreviewJob(store: BlobStore, job: PreviewJob): Promise<PreviewResult> {
+  if (!MEDIA_RE.test(job.sourceKey)) throw new Error('BadImageJob');
+  const card = await previewImage(await store.getBytes(job.sourceKey));
+  return { bytes: card.length, data: card.toString('base64') };
 }
 
 // --- attachments: the same picture, without its metadata ----------------------------------------
@@ -270,5 +316,5 @@ export async function runStripJob(store: BlobStore, job: StripJob): Promise<Stri
 
 /** The processor run in this process (tests, the local dev server, and inside the image function itself). */
 export function localImageProcessor(store: BlobStore): ImageProcessor {
-  return { process: (job) => runImageJob(store, job), strip: (job) => runStripJob(store, job) };
+  return { process: (job) => runImageJob(store, job), strip: (job) => runStripJob(store, job), preview: async (job) => Buffer.from((await runPreviewJob(store, job)).data, 'base64') };
 }

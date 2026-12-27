@@ -108,13 +108,14 @@ function drawHidden(seq: number, said?: string): void {
 /* the kinds of record the log names (its `table`), in words */
 const TABLE_WORD: Record<string, string> = {
   person: 'Person', 'person-names': 'Names of a person', parent_link: 'Parent link', partnership: 'Partnership', source: 'Source', source_file: 'File of a source', citation: 'Citation', media: 'Picture', media_person: 'Who is in a picture', story: 'Chapter', event: 'Life entry', occupation: 'Work', journey: 'Journey', organization: 'Organisation', service_record: 'Service record', place_to_visit: 'Place to visit',
-  field: 'Part of a person’s page', 'source-file': 'File of a source (hidden or removed)', upload: 'Attached file', attachment: 'Attached file (removed)', suggestion: 'Suggestion', contribution: 'Contribution', account: 'Account', invite: 'Invite', record: 'Record',
+  field: 'Part of a person’s page', 'source-file': 'File of a source (hidden or removed)', upload: 'Attached file', attachment: 'Attached file (removed)', suggestion: 'Suggestion', contribution: 'Contribution', account: 'Account', invite: 'Invite', share: 'Share link', record: 'Record',
 };
 const ACTION_WORD: Record<string, string> = {
   create: 'Added', update: 'Changed', delete: 'Deleted', import: 'Imported', merge: 'Merged', undo: 'Undo', move: 'New address', hidden: 'Hidden', unhidden: 'Shown again', removed: 'Removed for good',
   'suggestion-removed': 'Removed for good', 'attachment-removed': 'Removed for good', 'two-factor-reset': 'Two-factor sign-in reset', 'account-removed': 'Removed for good', 'account-disabled': 'Disabled', 'account-enabled': 'Enabled',
   'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed whether their assistants may act as an administrator', 'invite-created': 'Created', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
   'identity-claimed': 'Picked themselves (joined with a group link; waits for approval)', 'identity-request-approved': 'Request approved', 'identity-request-declined': 'Request declined (or “not them”)', 'link-confirmed': 'Link confirmed', 'link-removed': 'Unlinked', 'contribution-approved': 'Approved', 'contribution-declined': 'Declined',
+  'share-created': 'Shared a link', 'share-stopped': 'Stopped a link’s preview',
 };
 /* changes to the record keep the row before and after; every other action is an audit entry, which never has content */
 const WITH_CONTENT = new Set(['create', 'update', 'delete', 'import', 'merge', 'undo']);

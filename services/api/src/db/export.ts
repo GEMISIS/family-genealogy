@@ -59,6 +59,7 @@ export const EXPORT_TABLES: readonly { table: string; key: readonly string[] }[]
   { table: 'attachment', key: ['id'] },
   { table: 'identity_request', key: ['id'] },
   { table: 'contribution', key: ['id'] },
+  { table: 'share_link', key: ['id'] },
   { table: 'change_log', key: ['id'] },
 ];
 

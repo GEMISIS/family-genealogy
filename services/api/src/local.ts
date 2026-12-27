@@ -41,6 +41,7 @@ import { migrate } from './db/migrate';
 import { PgliteDb } from './db/pglite';
 import { readConflictSeed, readHistorySeed, seedConflicts, seedHistory } from './db/seed';
 import { localImageProcessor } from './core/images';
+import { SHARE_CARD_PATH } from './core/share-tags';
 import { MAX_UPLOAD_BYTES, UPLOAD_TYPES } from './core/uploads';
 import { MEDIA_NAME_RE } from './core/snapshot';
 import { HttpError, error, fromNodeRequest, sendNodeResponse } from './http';
@@ -236,7 +237,7 @@ async function serveUpload(req: IncomingMessage, res: ServerResponse, store: Fil
 }
 
 /* first path segments that are never the app's pages (as infra/lib/site.ts RESERVED_PATH_PREFIXES) */
-const RESERVED_FOLDERS = ['api', 'oauth', 'mcp', '.well-known', 'dist', 'css', 'img', 'js', 'geo', 'data', 'p', 'invite'];
+const RESERVED_FOLDERS = ['api', 'oauth', 'mcp', '.well-known', 'dist', 'css', 'img', 'js', 'geo', 'data', 'p', 'invite', 's'];
 /* the shell's own files by absolute address (as infra/lib/site.ts absoluteAssets does at deploy) */
 function absoluteAssets(html: string): string {
   return html.replace(/(<(?:link|script|img)\b[^>]*?\s(?:href|src)=")(?![a-z][a-z0-9+.-]*:|\/|#)([^"]+")/gi, (_m, a: string, b: string) => `${a}/${b}`);
@@ -313,7 +314,7 @@ async function main(): Promise<void> {
   const origin = `http://localhost:${port}`;
   const verbose = process.env.FH_LOG === '1';
   const app = createApp({
-    config: { siteOrigin: origin, extraOrigins: [`http://127.0.0.1:${port}`], siteTitle, ...(shortName ? { siteShortName: shortName } : {}), secureCookies: false },
+    config: { siteOrigin: origin, extraOrigins: [`http://127.0.0.1:${port}`], siteTitle, ...(shortName ? { siteShortName: shortName } : {}), shareCard: existsSync(join(webDir, SHARE_CARD_PATH)), secureCookies: false },
     auth,
     verifier: auth.verifier(),
     kv,
@@ -346,7 +347,7 @@ async function main(): Promise<void> {
   const onRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = req.url ?? '/';
     const path = url.split('?')[0];
-    if (path.startsWith('/api/') || path === '/api' || path === '/mcp' || path === '/mcp/' || path === '/robots.txt' || path.startsWith('/oauth/') || path.startsWith('/.well-known/')) {
+    if (path.startsWith('/api/') || path === '/api' || path === '/mcp' || path === '/mcp/' || path === '/robots.txt' || path.startsWith('/oauth/') || path.startsWith('/.well-known/') || path.startsWith('/s/')) {
       try {
         const out = await app.handle(await fromNodeRequest(req));
         for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);

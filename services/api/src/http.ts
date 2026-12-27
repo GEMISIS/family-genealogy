@@ -28,6 +28,8 @@ export interface HttpRes {
   /** Complete `Set-Cookie` values, one per cookie. */
   cookies?: string[];
   body?: string;
+  /** A binary body (a picture), instead of `body`. */
+  bytes?: Uint8Array;
 }
 
 /** Largest request body the API accepts (bytes of UTF-8 text). */
@@ -229,7 +231,11 @@ export function fromApiGatewayV2(event: ApiGatewayV2Event): HttpReq {
 export function toApiGatewayV2(res: HttpRes): ApiGatewayV2Result {
   const out: ApiGatewayV2Result = { statusCode: res.status, headers: { ...(res.headers ?? {}) } };
   if (res.cookies && res.cookies.length) out.cookies = res.cookies;
-  if (res.body !== undefined) out.body = res.body;
+  if (res.bytes) {
+    // API Gateway decodes it again; base64 is a third larger, and a Lambda answers at most 6 MB
+    out.body = Buffer.from(res.bytes).toString('base64');
+    out.isBase64Encoded = true;
+  } else if (res.body !== undefined) out.body = res.body;
   return out;
 }
 
@@ -302,5 +308,5 @@ export function sendNodeResponse(out: ServerResponse, res: HttpRes): void {
   for (const [k, v] of Object.entries(res.headers ?? {})) out.setHeader(k, v);
   if (res.cookies && res.cookies.length) out.setHeader('set-cookie', res.cookies);
   out.statusCode = res.status;
-  out.end(res.body ?? '');
+  out.end(res.bytes ?? res.body ?? '');
 }

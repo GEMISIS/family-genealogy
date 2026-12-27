@@ -37,7 +37,7 @@ const ADMIN_WORDS = ['users', 'identity', 'hidden', 'people', 'unsourced', 'cont
 const STORY_WORDS = ['places', 'write', 'story'];
 
 /** First path segments that are never pages of the app (the API, the assets, the invite page). */
-export const RESERVED_PREFIXES: readonly string[] = ['api', 'oauth', 'mcp', '.well-known', 'dist', 'css', 'img', 'js', 'geo', 'data', 'p', 'invite', 'local-media', 'local-archive', 'local-upload'];
+export const RESERVED_PREFIXES: readonly string[] = ['api', 'oauth', 'mcp', '.well-known', 'dist', 'css', 'img', 'js', 'geo', 'data', 'p', 's', 'invite', 'local-media', 'local-archive', 'local-upload'];
 /** Words a person's slug may not be on its own: they are pages under the sections a slug appears in. */
 export const RESERVED_SLUGS: readonly string[] = ['pedigree', 'of', 'about', 'new', 'write', 'places', 'story', 'wars', 'index', 'edit'];
 
@@ -65,6 +65,8 @@ export function routeToPath(route: string, names: PeopleNames = RAW_NAMES): stri
   if ((m = /^photo-(.+)$/.exec(r))) return '/photos/' + seg(m[1]);
   if ((m = /^wall-(.+)$/.exec(r))) return '/trail/' + seg(m[1]);
   if ((m = /^help-(.+)$/.exec(r))) return '/help/' + seg(m[1]);
+  /* where a shared link lands once signed in (share.ts) */
+  if ((m = /^shared-([A-Za-z0-9_-]+)$/.exec(r))) return '/shared/' + m[1];
   if ((m = /^account-([a-z]+)$/.exec(r))) return '/account/' + m[1];
   if ((m = /^my-story-([a-z]+)$/.exec(r))) return '/my-story/' + m[1];
   if ((m = /^mine-([a-z]+)$/.exec(r))) return '/my-suggestions/' + m[1];
@@ -121,6 +123,7 @@ export function pathToRoute(pathname: string, search: string, names: PeopleNames
     case 'sources': return n === 1 ? 'sources' : MISSING;
     case 'trail': return n === 1 ? 'walls' : n === 2 ? 'wall-' + b : MISSING;
     case 'help': return n === 1 ? 'help' : n === 2 ? 'help-' + b : MISSING;
+    case 'shared': return n === 2 && /^[A-Za-z0-9_-]+$/.test(b) ? 'shared-' + b : MISSING;
     case 'account': return n === 1 ? 'account' : n === 2 && /^[a-z]+$/.test(b) ? 'account-' + b : MISSING;
     case 'my-story': return n === 1 ? 'my-story' : n === 2 && /^[a-z]+$/.test(b) ? 'my-story-' + b : MISSING;
     case 'changes-to-my-page': return n === 1 ? 'approvals' : n === 2 && b === 'agreed' ? 'approvals-agreed' : MISSING;

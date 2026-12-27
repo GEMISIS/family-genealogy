@@ -24,6 +24,7 @@ const TABLE: Array<[string, string]> = [
   ['stories-write', '/stories/write'], ['stories-write-the-crossing', '/stories/write/the-crossing'], ['stories-edit-the-crossing', '/stories/the-crossing/edit'], ['stories-edit-places', '/stories/story/places/edit'],
   ['photos', '/photos'], ['photo-m12', '/photos/m12'], ['photos-of-abel', '/photos/of/abel-rowan-1915'],
   ['sources', '/sources'], ['walls', '/trail'], ['wall-abel', '/trail/abel'], ['help', '/help'], ['help-new', '/help/new'], ['help-act-order', '/help/act-order'],
+  ['shared-Ab3_x-9Zk', '/shared/Ab3_x-9Zk'],
   ['account', '/account'], ['account-signin', '/account/signin'], ['my-story', '/my-story'], ['my-story-moves', '/my-story/moves'],
   /* old addresses of the former Suggest a change page: still routes, which the router sends on */
   ['suggest', '/suggest'], ['suggest-photo', '/suggest/photo'], ['suggest-abel', '/suggest/about/abel-rowan-1915'],
@@ -142,6 +143,13 @@ test('a slug that matches nobody: its words for the search box, and it passes th
   assert.equal(pathToRoute('/people/abel-rowan-1915', '', RAW_NAMES), 'p-abel-rowan-1915');
   assert.equal(routeToPath('p-abel-rowan-1915', names), '/people/abel-rowan-1915');
   assert.equal(pathToRoute('/people/abel-rowan-1915', '', names), 'p-abel');
+});
+
+test('a shared link: its page is the app\'s, the address a preview is read from is the API\'s', () => {
+  assert.equal(pathToRoute('/shared', ''), MISSING);
+  assert.equal(pathToRoute('/shared/a/b', ''), MISSING);
+  assert.equal(isAppPath('/shared/Ab3_x-9Zk'), true);
+  assert.equal(isAppPath('/s/Ab3_x-9Zk'), false);
 });
 
 test('clicks: plain left clicks on app links move in place; everything else is the browser\'s', () => {

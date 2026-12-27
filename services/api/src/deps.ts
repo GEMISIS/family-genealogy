@@ -25,6 +25,8 @@ import { createResearchService } from './core/research';
 import type { SessionService } from './core/session';
 import type { SetupService } from './core/setup';
 import { createSetupService } from './core/setup';
+import type { ShareService } from './core/shares';
+import { createShareService } from './core/shares';
 import type { StoryService } from './core/story';
 import { createStoryService } from './core/story';
 import { ADMINS_GROUP, createSessionService } from './core/session';
@@ -63,6 +65,10 @@ export interface AppConfig {
   siteShortName?: string;
   /** One line for the foot of the signed-in pages (the deployment's configuration). */
   siteCredit?: string;
+  /** The deployment's one line about itself, for link previews (infra's `siteTagline`). */
+  siteTagline?: string;
+  /** Whether the deployment serves the link-preview card (core/share-tags.ts SHARE_CARD_PATH). */
+  shareCard?: boolean;
   /** False only for the local dev server on plain http. */
   secureCookies: boolean;
   /**
@@ -145,6 +151,8 @@ export interface AppDeps {
   notices: NoticeService;
   /** A member's own story: their homes, events and pictures. */
   story: StoryService;
+  /** Share links and what their previews show an outsider (core/shares.ts). */
+  shares: ShareService;
   /** "Edit profile": a person's page and the changes to it (core/profile-changes.ts). */
   profileEdits: ProfileEditService;
   /** What waits for a decision, set by set, and deciding it (core/change-sets.ts). */
@@ -293,6 +301,8 @@ export function createDeps(base: BaseDeps): AppDeps {
   const review = createReviewService({ db, tree, suggestions, profileEdits, log });
   const story = createStoryService({ db, tree, blobs: base.blobs, images: base.images, mode, notify: (n) => setup.notify(n), resolved: (refId) => setup.resolved(refId), now, log });
 
+  const shares = createShareService({ db, kv, tree, images: base.images, config: base.config, now, log });
+
   return {
     config: base.config,
     auth,
@@ -317,6 +327,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     setup,
     notices,
     story,
+    shares,
     profileEdits,
     review,
     tags,

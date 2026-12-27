@@ -7,7 +7,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import { INVITE_CARD_PATH, SHARE_CARD_PATH, SPA_FALLBACK_CODE, absoluteAssets, inviteDescription, renderIndexHtml, renderInviteHtml } from './site';
+import { App, Stack } from 'aws-cdk-lib';
+import { Template } from 'aws-cdk-lib/assertions';
+import * as route53 from 'aws-cdk-lib/aws-route53';
+import * as s3 from 'aws-cdk-lib/aws-s3';
+import { headTags, siteTags } from '../../services/api/src/core/share-tags';
+import { API_PATH_PATTERNS, INVITE_CARD_PATH, RESERVED_PATH_PREFIXES, SHARE_CARD_PATH, SPA_FALLBACK_CODE, Site, absoluteAssets, inviteDescription, renderIndexHtml, renderInviteHtml } from './site';
 
 const TEMPLATE = readFileSync(join(import.meta.dirname, '..', '..', 'web', 'index.html'), 'utf8');
 const ORIGIN = 'https://family.example';
@@ -63,11 +68,11 @@ test('the CloudFront function: /invite is the invite page, /invite/ goes to /inv
 });
 
 test('the CloudFront function: clean addresses get the shell; the API, assets, the invite page and files do not', () => {
-  for (const uri of ['/photos', '/people/abel-rowan-1915', '/tree/pedigree/abel-rowan-1915/mabel-sedge-1882', '/account/signin', '/admin/changes', '/login', '/nothing-here', '/people/']) {
+  for (const uri of ['/photos', '/people/abel-rowan-1915', '/tree/pedigree/abel-rowan-1915/mabel-sedge-1882', '/account/signin', '/admin/changes', '/login', '/nothing-here', '/people/', '/shared/Zm9v-_x', '/stories/s', '/people/shared']) {
     assert.equal(run(uri, 'GET').uri, '/index.html', uri);
     assert.equal(run(uri, 'HEAD').uri, '/index.html', uri);
   }
-  for (const uri of ['/api', '/api/me', '/oauth/authorize', '/mcp', '/.well-known/oauth-authorization-server', '/dist/main.js', '/dist/chunks', '/css', '/img/x', '/js/config.js', '/geo/states', '/data/index', '/p/abc', '/invite/abc', '/robots.txt', '/people/abel.json']) {
+  for (const uri of ['/api', '/api/me', '/oauth/authorize', '/mcp', '/.well-known/oauth-authorization-server', '/dist/main.js', '/dist/chunks', '/css', '/img/x', '/js/config.js', '/geo/states', '/data/index', '/p/abc', '/invite/abc', '/robots.txt', '/people/abel.json', '/s', '/s/abc', '/s/abc/image']) {
     assert.equal(run(uri, 'GET').uri, uri, uri);
   }
   assert.equal(run('/photos', 'POST').uri, '/photos', 'only GET and HEAD');
@@ -82,4 +87,38 @@ test('absolute asset addresses: links, anchors and full URLs are left alone', ()
   assert.equal(absoluteAssets('<link rel="stylesheet" href="css/site.css"><script src="dist/main.js"></script><img src="img/a.png">'), '<link rel="stylesheet" href="/css/site.css"><script src="/dist/main.js"></script><img src="/img/a.png">');
   const keep = '<a class="skip" href="#main">Skip</a><a href="#home">Home</a><link href="https://fonts.example/x" rel="stylesheet"><script src="/js/a.js"></script>';
   assert.equal(absoluteAssets(keep), keep);
+});
+
+test('share links: /s/* goes to the API, uncached and with stricter headers; /shared is a page of the app', () => {
+  assert.ok(API_PATH_PATTERNS.includes('/s/*'));
+  assert.ok((RESERVED_PATH_PREFIXES as readonly string[]).includes('s') && !(RESERVED_PATH_PREFIXES as readonly string[]).includes('shared'));
+
+  const stack = new Stack(new App(), 'T', { env: { account: '111111111111', region: 'us-east-1' } });
+  new Site(stack, 'Site', {
+    domainName: 'family.example', siteTitle: 'Rowan family history', webDir: '/nowhere', apiOriginDomain: 'api.example',
+    hostedZone: route53.HostedZone.fromHostedZoneAttributes(stack, 'Zone', { hostedZoneId: 'Z1', zoneName: 'family.example' }),
+    dataBucket: new s3.Bucket(stack, 'Data'),
+  });
+  const template = Template.fromStack(stack);
+  const [distribution] = Object.values(template.findResources('AWS::CloudFront::Distribution'));
+  const behaviors = distribution.Properties.DistributionConfig.CacheBehaviors as Record<string, unknown>[];
+  assert.deepEqual(behaviors.map((b) => b.PathPattern), [...API_PATH_PATTERNS]);
+  const of = (path: string) => behaviors.find((b) => b.PathPattern === path)!;
+  const { PathPattern: _s, ResponseHeadersPolicyId: shareHeaders, ...share } = of('/s/*');
+  const { PathPattern: _a, ResponseHeadersPolicyId: apiHeaders, ...api } = of('/api/*');
+  assert.deepEqual(share, api, 'the same origin, methods and cache policy as the API');
+  assert.equal(share.CachePolicyId, '4135ea2d-6df8-44a3-9df3-4b5a84be39ad', 'the managed policy CachingDisabled');
+  assert.notDeepEqual(shareHeaders, apiHeaders);
+
+  const policies = Object.values(template.findResources('AWS::CloudFront::ResponseHeadersPolicy')).map((r) => r.Properties.ResponseHeadersPolicyConfig);
+  const strict = policies.filter((c) => c.SecurityHeadersConfig.ReferrerPolicy.ReferrerPolicy === 'no-referrer');
+  assert.deepEqual([policies.length, strict.length], [2, 1]);
+  assert.equal(strict[0].SecurityHeadersConfig.ContentSecurityPolicy.ContentSecurityPolicy, "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+  assert.ok(strict[0].CustomHeadersConfig.Items.some((h: { Header: string; Value: string }) => h.Header === 'X-Robots-Tag' && h.Value === 'noindex, nofollow'));
+});
+
+test('the sign-in page has the very tags the API answers a share link with once its preview is over', () => {
+  const card = { title: 'Rowan family history', origin: ORIGIN, withImage: true, tagline: 'Four families, one record.' };
+  assert.ok(renderIndexHtml(TEMPLATE, card).includes(headTags(siteTags(card))));
+  assert.ok(headTags(siteTags(card)).includes('content="Four families, one record. Relatives join by invitation."'));
 });

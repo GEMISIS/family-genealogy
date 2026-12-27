@@ -10,6 +10,7 @@
  *   5. an account whose identity is not settled (not linked to a person, or "Is this you?" not yet
  *      answered): nothing but `GET /api/me` and `/api/setup/*` (403 `unlinked` /
  *      `identity_required`), and for an admin the admin routes.
+ * `/s/*` (share links) is read without a sign-in and looks at no cookie or header (routes/shares.ts).
  * `/mcp`, `/oauth/*` and `/.well-known/*` go to their own modules, which do their own
  * authentication (bearer tokens, PKCE); the cookie CSRF rule does not apply to them.
  */
@@ -26,6 +27,7 @@ import { authRoutes } from './routes/auth';
 import { meRoutes } from './routes/me';
 import { profileRoutes } from './routes/profile';
 import { setupRoutes } from './routes/setup';
+import { handleShareLink, shareRoutes } from './routes/shares';
 import { suggestionRoutes } from './routes/suggestions';
 import { treeRoutes } from './routes/tree';
 import type { Route } from './routes/types';
@@ -34,7 +36,7 @@ import { open } from './routes/types';
 const healthRoutes: Route[] = [open('GET', '/api/health', async () => json(200, { ok: true }))];
 
 // `oauthSiteRoutes`: GET /api/auth/next (where to go after signing in; set by /oauth/authorize)
-export const routes: readonly Route[] = [...healthRoutes, ...authRoutes, ...oauthSiteRoutes, ...meRoutes, ...setupRoutes, ...treeRoutes, ...profileRoutes, ...suggestionRoutes, ...actionRoutes, ...adminRoutes];
+export const routes: readonly Route[] = [...healthRoutes, ...authRoutes, ...oauthSiteRoutes, ...meRoutes, ...setupRoutes, ...treeRoutes, ...profileRoutes, ...suggestionRoutes, ...actionRoutes, ...shareRoutes, ...adminRoutes];
 
 interface Compiled {
   route: Route;
@@ -111,11 +113,12 @@ export function createApp(base: BaseDeps): App {
   /**
    * The site is private, so nothing is to be crawled; the machine endpoints an assistant's own fetcher needs are
    * named as allowed, for fetchers that ask before they call. (Without this file the answer was the bucket's 403,
-   * which some fetchers read as "everything is refused".)
+   * which some fetchers read as "everything is refused".) So are share links, for the apps that ask before they draw
+   * a preview: those pages say noindex themselves, and one is only found by whoever was sent it.
    */
   function robots(req: HttpReq): HttpRes {
     if (req.method !== 'GET' && req.method !== 'HEAD') return error(405, 'method_not_allowed');
-    const body = 'User-agent: *\nAllow: /mcp\nAllow: /oauth/\nAllow: /.well-known/\nDisallow: /\n';
+    const body = 'User-agent: *\nAllow: /mcp\nAllow: /oauth/\nAllow: /.well-known/\nAllow: /s/\nDisallow: /\n';
     return { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff' }, body: req.method === 'HEAD' ? '' : body };
   }
 
@@ -125,6 +128,7 @@ export function createApp(base: BaseDeps): App {
     if (p === '/mcp' || p === '/mcp/') return { res: await handleMcp(req, deps), route: '/mcp' };
     if (p === '/robots.txt') return { res: robots(req), route: 'robots' };
     if (p.startsWith('/oauth/') || p.startsWith('/.well-known/')) return { res: await handleOAuth(req, deps), route: 'oauth' };
+    if (p.startsWith('/s/')) return handleShareLink(req, deps);
     if (p.startsWith('/api/')) return api(req);
     return { res: error(404, 'not_found'), route: 'unknown' };
   }

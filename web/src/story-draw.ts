@@ -6,6 +6,7 @@ import './ui.ts';
 import { A, st, u } from './core.ts';
 import { drawRoutes, journeyCard, journeyPlans, journeysApi } from './journey.ts';
 import type { JourneyBrief } from './journey.ts';
+import { shareButton } from './share.ts';
 import { marksHtml } from './story-cites.ts';
 import type { Cites } from './story-cites.ts';
 import type { StoryHooks } from './story-md.ts';
@@ -75,6 +76,8 @@ interface PlaceCardOptions {
   stories?: { slug: string; title: string }[];
   /** the heading level inside the card */
   h?: 'h3' | 'h4';
+  /** with a Share button: on the Places tab, where the card is the place's own page */
+  share?: boolean;
 }
 export function placeCard(ctx: { figs: Media[] }, e: VisitEntry, o: PlaceCardOptions = {}): string {
   const m = e.media ? st.M[e.media] : undefined, rows: [string, string][] = [], h = o.h || 'h3';
@@ -82,6 +85,7 @@ export function placeCard(ctx: { figs: Media[] }, e: VisitEntry, o: PlaceCardOpt
   if (e.catalogue) rows.push(['Reference', esc(e.catalogue)]);
   const who = (e.people || []).map((q) => (P(q.id) ? '<a href="#p-' + esc(q.id) + '">' + esc(q.name) + '</a>' : esc(q.name))).join(', ');
   const link = out(e.url, 'Open its page <span aria-hidden="true">↗</span><span class="sr"> (opens in a new tab)</span>', 'btn quiet small');
+  const share = o.share ? shareButton('place', e.id, e.title, 'small') : '';
   let pic = '';
   if (m) { const i = ctx.figs.push(m) - 1; pic = '<button type="button" class="sto-place-img" data-fig="' + i + '" aria-label="Enlarge: ' + esc(m.caption || e.title) + '"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy"></button>'; }
   return '<article class="sto-place rel-' + esc(e.relevance) + (m ? ' has-img' : '') + '">' + pic +
@@ -93,7 +97,7 @@ export function placeCard(ctx: { figs: Media[] }, e: VisitEntry, o: PlaceCardOpt
     (who ? '<p class="sto-place-who"><span>Concerns</span> ' + who + '</p>' : '') +
     (rows.length ? '<dl class="facts small">' + rows.map((r) => '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>').join('') + '</dl>' : '') +
     (o.stories && o.stories.length ? '<p class="sto-place-in"><span>' + (o.stories.length === 1 ? 'In the story' : 'In the stories') + '</span> ' + o.stories.map((s) => '<a href="' + storyHref(s.slug) + '">' + esc(s.title) + '</a>').join(', ') + '</p>' : '') +
-    (link ? '<p class="sto-place-link">' + link + '</p>' : '') + '</div></article>';
+    (link || share ? '<p class="sto-place-link">' + link + share + '</p>' : '') + '</div></article>';
 }
 
 /* ---------- the document ---------- */

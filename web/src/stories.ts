@@ -19,6 +19,7 @@ import { A, FH, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { townOf } from './places.ts';
+import { shareButton } from './share.ts';
 import { BLOCK_MARK, draftOf, marksOfDoc, placesOfStory, proposedOf, readMinutes, refsOf, storiesApi, storyPeople, toDoc } from './stories-api.ts';
 import { withoutTwins } from './story-sources.ts';
 import { arrived, citesFrom, marksHtml, sourcesHtml } from './story-cites.ts';
@@ -212,7 +213,7 @@ function articleHtml(ctx: Ctx): string {
   const body = bodyHtml(ctx);
   /* the cards the story names itself stand in its text; at the end, every place that belongs to it */
   return '<article class="sto-art side-' + esc(d.side || 'p') + (ctx.preview ? ' sto-preview' : '') + '">' +
-    (ctx.preview ? '' : '<p class="sto-back"><a href="#stories"><span aria-hidden="true">←</span> All stories</a>' + (st.api && st.user && d.version ? '<a class="btn quiet small sto-edit" href="#stories-edit-' + esc(d.slug) + '">' + (st.user.isAdmin ? 'Edit this story' : 'Suggest a change to this story') + '</a>' : '') + '</p>') +
+    (ctx.preview ? '' : '<p class="sto-back"><a href="#stories"><span aria-hidden="true">←</span> All stories</a><span class="sto-acts">' + (st.api && st.user && d.version ? '<a class="btn quiet small sto-edit" href="#stories-edit-' + esc(d.slug) + '">' + (st.user.isAdmin ? 'Edit this story' : 'Suggest a change to this story') + '</a>' : '') + shareButton('story', d.slug, d.title || 'this story', 'small') + '</span></p>') +
     '<header class="sto-hero' + (m ? (tall ? ' tall' : ' wide') : '') + '">' + head + (m ? figure(ctx, m, undefined, 'sto-hero-fig') : '') + '</header>' +
     '<div class="sto-body">' + (body || '<p class="note">This story has no text yet.</p>') + '</div>' +
     '<footer class="sto-end">' +
@@ -488,7 +489,7 @@ function drawPlaces(d: VisitData, docs: StoryDoc[]): void {
     return '<details class="sto-graves"><summary>' + (label === 'Elsewhere' ? 'Family graves not yet sorted into a state' : 'Family graves in ' + esc(label)) + ': ' + plural(n, 'person', 'people') + ' in ' + plural(list.length, 'burial ground', 'burial grounds') + '</summary><ul>' +
       list.map((g) => '<li><b>' + esc(g.place) + '</b><span>' + people(g) + '</span></li>').join('') + '</ul></details>';
   }
-  const card = (e: VisitEntry): string => placeCard({ figs }, e, { stories: inStories.get(e.id) });
+  const card = (e: VisitEntry): string => placeCard({ figs }, e, { stories: inStories.get(e.id), share: true });
   function draw(): void {
     figs.length = 0;
     const order: Record<string, number> = { names: 0, unit: 1, context: 2 };

@@ -407,6 +407,13 @@ an account that joined with a group invite and picked itself) it is the person t
 moment they chose it. **`contribution`** — what a member added about themselves, as one item of
 the administrators' queue.
 
+**`share_link`** (migration 015) — a link a member sent to a relative: `id` (`sh-…`, not a secret), `token_hash`
+(unique; the SHA-256 of the token, which is stored nowhere), `kind` (person, story, place), `target_id` (a
+person's id, a story's slug, a place to visit's id), `created_by`, `preview_until` (four hours after `created_at`;
+moved to the moment it is stopped), `stopped_at`, `stopped_by`. No foreign keys: a link outlives what it points at
+and who made it. Index (`created_by`, `preview_until`). Rows are never deleted: once the preview is over a row is
+only a pointer for members. A preview is one lookup by `token_hash` with the maker's `account.status`.
+
 **`change_log`** — `id` (time-ordered), `at`, `account_id`, `actor` (account, import, script),
 `table_name`, `row_id`, `action`, `before`, `after` (`jsonb`: the whole record before and after),
 `suggestion_id`, `reason`, `detail`, `undone_at`/`undone_by`, `undoes`. Every write to the tree by
