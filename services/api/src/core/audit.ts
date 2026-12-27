@@ -18,6 +18,7 @@ export const AUDIT_ACTIONS = [
   'account-removed', 'account-disabled', 'account-enabled', 'role-changed', 'assistant-admin-changed', 'invite-created', 'invite-revoked',
   'identity-confirmed', 'identity-declined', 'identity-self-confirmed', 'identity-claimed', 'identity-request-approved', 'identity-request-declined', 'link-confirmed', 'link-removed',
   'contribution-approved', 'contribution-declined', 'tag-request-declined', 'profile-change-declined',
+  'share-created', 'share-stopped',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -26,7 +27,7 @@ export interface AuditEntry {
   /** The administrator's account id. */
   by: string;
   action: AuditAction;
-  /** What kind of thing: person, field, media, source_file, attachment, suggestion, account, invite. */
+  /** What kind of thing: person, field, media, source_file, attachment, suggestion, account, invite, share. */
   kind?: string;
   target: string;
   reason: string;
@@ -57,6 +58,7 @@ function kindOf(action: AuditAction): string {
   if (action === 'attachment-removed') return 'attachment';
   if (action.startsWith('invite')) return 'invite';
   if (action.startsWith('contribution')) return 'contribution';
+  if (action.startsWith('share')) return 'share';
   if (action === 'tag-request-declined' || action === 'profile-change-declined') return 'suggestion';
   return action === 'hidden' || action === 'unhidden' || action === 'removed' ? 'record' : 'account';
 }
