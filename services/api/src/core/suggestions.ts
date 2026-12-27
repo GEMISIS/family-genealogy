@@ -51,6 +51,7 @@ import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
 import { sqlState } from '../db/types';
 import { auditReason, writeAudit } from './audit';
+import { authorNameOf } from './author-name';
 import type { StoryContext, StoryDraft } from './blocks';
 import { StoryDraftError, slugOf } from './blocks';
 import { SOURCE_KEY_RE, onlyRewords, storyDiff, storyUnchanged, validateStoryDraft } from './story-md';
@@ -69,6 +70,7 @@ import type { NewSource } from './story-sources';
 import { bringsSources, newSourcesOf } from './story-sources';
 import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
+import { briefById } from './snapshot';
 import type { ProfileChange, ProfileChangeItem } from './profile-changes';
 import { ProfileError, describeProfileChanges, newPersonIn, planProfileChange } from './profile-changes';
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
@@ -921,7 +923,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         status: atOnce ? 'approved' : 'pending',
         created,
         via: opts?.via ?? 'web',
-        by: { sub: user.sub, name: `${user.givenName} ${user.familyName}`.trim(), email: user.email },
+        by: { sub: user.sub, name: authorNameOf(user, await tree.get()), email: user.email },
       };
       if (batchId !== null) suggestion.setId = batchId;
       if (suggestion.proposed?.story) suggestion.newSources = newSourcesOf(suggestion.sources);
@@ -1161,7 +1163,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const profileSnap = profileChange ? await tree.get() : null;
       const profileAuthor = profileChange ? ((await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [item.author_id]))[0]?.person_id ?? null) : null;
       let tagSnap: Snapshot | null = null;
+      let tagAuthor: string | null = null;
       if (tag) {
+        tagAuthor = (await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [item.author_id]))[0]?.person_id ?? null;
         tagSnap = await tree.get();
         if (input.existingPersonId !== undefined) {
           if (!tagSnap.index.pos.has(input.existingPersonId)) throw new SuggestionError(400, 'invalid_person', 'Choose someone who is in the record.');
@@ -1199,7 +1203,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               role: profileAuthor === item.person_id ? 'self' : 'admin',
               authorPersonId: profileAuthor,
               accountId: item.author_id,
-              authorName: item.author_name,
+              authorName: (profileAuthor && briefById(profileSnap, profileAuthor)?.name) || item.author_name,
               at: decidedAt,
               suggestionId: id,
               sourceOptional: false,
@@ -1265,7 +1269,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
                 accountId: item.author_id,
                 suggestionId: id,
                 // who proposed the person is kept with every record the approval writes
-                personReason: `Named in a picture by ${item.author_name || 'a member'} (account ${item.author_id}); tag request ${id}`,
+                personReason: `Named in a picture by ${briefById(tagSnap, tagAuthor ?? '')?.name || item.author_name || 'a member'} (account ${item.author_id}); tag request ${id}`,
                 ...(input.existingPersonId !== undefined ? { personId: input.existingPersonId } : {}),
                 ...(input.person !== undefined ? { newPerson: input.person } : {}),
               });

@@ -1007,7 +1007,7 @@ describe('tools for the pages beyond the tree', () => {
     const taken = await tool(w, 'take_action', { id: 'act-read-register' });
     expect(taken.isError).toBe(true);
     expect(taken.text).toContain('already_taken');
-    expect(taken.text).toContain('Cora Alder');
+    expect(taken.text).toContain('Bea Alder');
     expect((await tool(w, 'take_action', { id: 'act-retry-page', release: true })).data.status).toBe('open');
     expect((await tool(w, 'take_action', { id: 'act-nope' })).isError).toBe(true);
   });

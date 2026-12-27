@@ -22,6 +22,7 @@
 import { randomBytes } from 'node:crypto';
 import type { DocStore } from '../db/documents';
 import type { KV } from '../ports';
+import { authorNameOf } from './author-name';
 import { allowToday } from './rate';
 import type { Snapshot, TreeService } from './snapshot';
 import type { Suggestion, SuggestionService } from './suggestions';
@@ -132,7 +133,7 @@ const refuse = (status: number, code: string, message: string): never => {
 };
 const invalid = (message: string): never => refuse(400, 'invalid_action', message);
 const notFound = (): never => refuse(404, 'not_found', 'That action is not on the list.');
-const nameOf = (u: SessionUser): string => `${u.givenName} ${u.familyName}`.trim() || 'A family member';
+const nameOf = (u: SessionUser, snap: Snapshot): string => authorNameOf(u, snap) || 'A family member';
 
 function lines(v: unknown, what: string, max = 20): string[] {
   if (v === undefined || v === null) return [];
@@ -325,13 +326,13 @@ export function createActionService(deps: {
     },
 
     async take(user, id) {
-      const { action } = await one(user, id, true);
+      const { snap, action } = await one(user, id, true);
       if (action.state.status === 'done' || action.state.status === 'set aside') refuse(409, 'action_closed', 'That action is no longer open.');
       if (action.state.takenBy && !action.state.takenBy.mine) refuse(409, 'already_taken', `${action.state.takenBy.name} has already taken this. Leave a note for them, or choose another.`);
       if (action.state.takenBy?.mine) return action;
       if (!(await allowToday(kv, user.sub, 'take', TAKES_PER_DAY, now()))) refuse(429, 'too_many', 'That is a lot of actions for one day. Try again tomorrow.');
       const at = new Date(now()).toISOString();
-      const mine = await docs.create('action-taken', id, { sub: user.sub, name: nameOf(user), at });
+      const mine = await docs.create('action-taken', id, { sub: user.sub, name: nameOf(user, snap), at });
       changed();
       if (!mine) {
         const lock = await docs.get<TakenItem>('action-taken', id);
@@ -352,17 +353,17 @@ export function createActionService(deps: {
     },
 
     async addNote(user, id, body) {
-      await one(user, id);
+      const { snap } = await one(user, id);
       const text = isPlainObject(body) ? asText(body.text, { min: 1, max: MAX_NOTE_CHARS, multiline: true }) : null;
       if (text === null) return invalid(`Write the note (at most ${MAX_NOTE_CHARS} characters).`);
       if (!(await allowToday(kv, user.sub, 'note', NOTES_PER_DAY, now()))) refuse(429, 'too_many', 'That is a lot of notes for one day. Try again tomorrow.');
       const created = new Date(now()).toISOString();
       const noteId = `${created}#${randomBytes(4).toString('hex')}`;
-      await docs.put('action-note', `${id}#${noteId}`, { text, by: { sub: user.sub, name: nameOf(user) }, created });
+      await docs.put('action-note', `${id}#${noteId}`, { text, by: { sub: user.sub, name: nameOf(user, snap) }, created });
       await setState(id, (s) => {
         s.notes = (s.notes ?? 0) + 1;
       });
-      return { id: noteId, text, by: nameOf(user), mine: true, created };
+      return { id: noteId, text, by: nameOf(user, snap), mine: true, created };
     },
 
     async report(user, id, body, opts) {
@@ -447,7 +448,7 @@ export function createActionService(deps: {
         checked_note: 'Proposed by a family member; not checked by research.',
         src: [],
       };
-      const proposal: Proposal = { id: pid, status: 'pending', action, why, by: { sub: user.sub, name: nameOf(user), email: user.email }, created };
+      const proposal: Proposal = { id: pid, status: 'pending', action, why, by: { sub: user.sub, name: nameOf(user, snap), email: user.email }, created };
       await docs.put('action-proposal', pid, proposal);
       deps.log?.('action_proposed', { kind: action.kind });
       return proposal;

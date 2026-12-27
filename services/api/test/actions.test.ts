@@ -102,16 +102,16 @@ describe('taking an action and leaving notes', () => {
     const { cora, dan, admin } = await world();
     const took = await cora.post('/api/actions/act-order-cert/take');
     expect(took.status).toBe(200);
-    expect(took.body.action.state).toMatchObject({ status: 'taken', takenBy: { name: 'Cora Alder', mine: true } });
+    expect(took.body.action.state).toMatchObject({ status: 'taken', takenBy: { name: 'Bea Alder', mine: true } });
     expect((await cora.post('/api/actions/act-order-cert/take')).status).toBe(200); // again: no harm
 
     const seen = byId((await dan.get('/api/actions')).body.actions, 'act-order-cert');
-    expect(seen.state.takenBy).toEqual({ name: 'Cora Alder', mine: false });
+    expect(seen.state.takenBy).toEqual({ name: 'Bea Alder', mine: false });
     expect(JSON.stringify(seen)).not.toContain('cora@family.test');
     const second = await dan.post('/api/actions/act-order-cert/take');
     expect(second.status).toBe(409);
     expect(second.body.error).toBe('already_taken');
-    expect(second.body.message).toContain('Cora Alder');
+    expect(second.body.message).toContain('Bea Alder');
     expect((await dan.post('/api/actions/act-order-cert/release')).status).toBe(403);
 
     expect((await cora.post('/api/actions/act-order-cert/release')).body.action.state.status).toBe('open');
@@ -126,11 +126,11 @@ describe('taking an action and leaving notes', () => {
     expect((await cora.post('/api/actions/act-order-cert/notes', { text: 'x'.repeat(2001) })).status).toBe(400);
     const made = await cora.post('/api/actions/act-order-cert/notes', { text: 'I wrote to the office today.\n\nNo reply yet.' });
     expect(made.status).toBe(200);
-    expect(made.body.note).toMatchObject({ text: 'I wrote to the office today.\n\nNo reply yet.', by: 'Cora Alder', mine: true });
+    expect(made.body.note).toMatchObject({ text: 'I wrote to the office today.\n\nNo reply yet.', by: 'Bea Alder', mine: true });
     t.advance(60_000);
     await dan.post('/api/actions/act-order-cert/notes', { text: 'They answer faster by telephone.' });
     const d = await dan.get('/api/actions/act-order-cert');
-    expect(d.body.notes.map((n: { by: string; mine: boolean }) => [n.by, n.mine])).toEqual([['Cora Alder', false], ['Dan Alder', true]]);
+    expect(d.body.notes.map((n: { by: string; mine: boolean }) => [n.by, n.mine])).toEqual([['Bea Alder', false], ['Fay Alder', true]]);
     expect(d.body.action.state.notes).toBe(2);
     expect(JSON.stringify(d.body)).not.toContain('@family.test');
   });
@@ -211,11 +211,11 @@ describe('reporting on an action', () => {
     expect((await dan.get('/api/actions/act-order-cert')).body.reports).toEqual([]);
     const forAdmin = (await admin.get('/api/actions/act-order-cert')).body.reports;
     expect(forAdmin).toHaveLength(1);
-    expect(forAdmin[0].by).toBe('Cora Alder');
+    expect(forAdmin[0].by).toBe('Bea Alder');
     expect((await admin.post(`/api/admin/suggestions/${sid}/decision`, { decision: 'approve', note: 'Thank you' })).status).toBe(200);
     const forDan = (await dan.get('/api/actions/act-order-cert')).body.reports;
     expect(forDan).toHaveLength(1);
-    expect(forDan[0]).toMatchObject({ status: 'approved', by: 'Cora Alder', mine: false });
+    expect(forDan[0]).toMatchObject({ status: 'approved', by: 'Bea Alder', mine: false });
     expect(JSON.stringify(forDan)).not.toContain('@family.test');
     // approving a report does not close the action: an admin says when it is done
     expect((await dan.get('/api/actions/act-order-cert')).body.action.state.status).toBe('reported');
@@ -637,7 +637,7 @@ describe('proposing an action', () => {
     // approved as "high", it sits with the other high-value actions, after the built ones
     expect(listed.map((a: { id: string }) => a.id)).toEqual(['act-order-cert', 'act-read-register', 'act-retry-page', `act-m-${pid}`, 'act-ask-hal', 'act-anyone']);
     const added = listed[3];
-    expect(added).toMatchObject({ id: `act-m-${pid}`, proposedBy: 'Cora Alder', value: 'high', state: { status: 'open' } });
+    expect(added).toMatchObject({ id: `act-m-${pid}`, proposedBy: 'Bea Alder', value: 'high', state: { status: 'open' } });
     expect(JSON.stringify(added)).not.toContain('@family.test');
     // and it behaves like any other action
     expect((await dan.post(`/api/actions/act-m-${pid}/take`)).body.action.state.status).toBe('taken');

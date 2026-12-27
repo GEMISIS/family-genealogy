@@ -1290,6 +1290,12 @@ re-read before every write. The **status** shown is `taken` when the stored stat
 it, otherwise the stored one. In API responses an action carries `state: {status, takenBy?:{name, mine}, takenAt?,
 notes, reports, statusNote?, updated?}`, `edited: true` when an admin has reworded it, and `proposedBy: <name>`
 when a member proposed it. **Names only: no email address or account id of another person is ever returned.**
+A report's or a re-check's decision `note` is returned to its sender and to administrators.
+
+**Whose name.** Wherever a sender is named in something kept or sent (a family statement, the change log, a
+suggestion, a set, a note, an email), it is the name the record has for the person their account is linked to: the
+names on an account are the holder's to change. Only an account linked to nobody the site shows goes by them, and
+then with "(name typed by the account holder)" after it (`core/author-name.ts`).
 
 **Rules.**
 - *Take*: allowed unless the action is done or set aside; one holder at a time (`409 already_taken` names the
@@ -3570,7 +3576,7 @@ change's `note`), absent when none was given. It is served to administrators, th
 them), the sender and anyone asked to decide the change; other members reading history do not get it. It is not `note`,
 which is the decider's reason. A decided item's `before`/`after` are what it changed then. `Who = {person:
 PersonBrief | null, name, accountId?}`: `name` is the person's display name where the account is linked
-(else the account's names; never an address); `accountId` for administrators only.
+(else the account's names, marked "(name typed by the account holder)"; never an address); `accountId` for administrators only.
 
 **History.** `GET /api/people/{id}/profile/history?cursor=` → `{changes: ProfileChangeItem[], next: string
 | null}`: the page's decided changes (applied, declined, withdrawn; links seen from either end), newest sent

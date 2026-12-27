@@ -129,7 +129,7 @@ describe('the whole journey', () => {
     // the admin sees it and approves it with a patch
     const queue = await admin.get('/api/admin/suggestions?status=pending');
     expect(queue.body.suggestions.map((s: { id: string }) => s.id)).toEqual([id]);
-    expect(queue.body.suggestions[0].by).toMatchObject({ name: 'Cora Alder', email });
+    expect(queue.body.suggestions[0].by).toMatchObject({ name: 'Bea Alder', email });
 
     const badPatch = await admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve', patch: { op: 'set', personId: 'gus', fields: { parents: ['tom'] } } });
     expect(badPatch.status).toBe(400);

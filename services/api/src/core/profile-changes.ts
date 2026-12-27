@@ -31,6 +31,7 @@ import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
 import type { DocStore } from '../db/documents';
 import type { BlobStore, Crop, ImageProcessor, KV } from '../ports';
+import { authorNameOf, typedName } from './author-name';
 import type { NoticeService, ProfileMessage } from './notices';
 import { organizationsById } from './facts';
 import type { NameNow } from './name-fields';
@@ -1918,7 +1919,7 @@ function whoReader(q: Queryable, snap: Snapshot, admin: boolean) {
     }
     const c = cache.get(accountId) as { personId: string | null; names: string };
     const person = c.personId ? briefById(snap, c.personId) : null;
-    return { person, name: person?.name || c.names || fallback, ...(admin ? { accountId } : {}) };
+    return { person, name: person?.name || typedName(c.names) || fallback, ...(admin ? { accountId } : {}) };
   };
 }
 
@@ -2014,6 +2015,7 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
     const author = String(r.author_id);
     if (!persons.has(author)) persons.set(author, (await q.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [author]))[0]?.person_id ?? null);
     const authorPerson = persons.get(author) ?? null;
+    const authorName = (authorPerson && briefById(snap, authorPerson)?.name) || String(r.author_name ?? '');
     const state = stateOf(r);
     // a decided change shows what it changed then (kept with it); a waiting one, the page as it is now
     const kept = isPlainObject(proposed.applied) && isPlainObject((proposed.applied as Record<string, unknown>).shown) ? ((proposed.applied as Record<string, unknown>).shown as { before: unknown; after: unknown }) : null;
@@ -2039,9 +2041,9 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
       after,
       sources: Array.isArray(change.sources) ? change.sources : [],
       // read again from the change: a source already in the record by its title and number (earlier rows stored only its number)
-      sourceLines: Array.isArray(change.sources) ? sourceProjection(change.sources, String(r.author_name ?? ''), snap) : Array.isArray(r.sources) ? (r.sources as ProfileChangeItem['sourceLines']) : [],
+      sourceLines: Array.isArray(change.sources) ? sourceProjection(change.sources, authorName, snap) : Array.isArray(r.sources) ? (r.sources as ProfileChangeItem['sourceLines']) : [],
       created: iso(r.created_at as Date) ?? '',
-      by: { name: String(r.author_name ?? ''), person: authorPerson ? briefById(snap, authorPerson) : null, mine: viewer !== undefined && viewer === author },
+      by: { name: authorName, person: authorPerson ? briefById(snap, authorPerson) : null, mine: viewer !== undefined && viewer === author },
       state,
       // own-page changes that wait (rule 1, or a self-confirmed link) have no people to ask: an administrator answers
       needs: needsNow(approvers, personId),
@@ -2368,7 +2370,6 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const isAdmin = opts?.via === 'mcp' ? opts.asAdmin === true : user.isAdmin;
     return isAdmin === user.isAdmin ? user : { ...user, isAdmin };
   }
-  const authorNameOf = (user: SessionUser, snap: Snapshot): string => `${user.givenName} ${user.familyName}`.trim() || (briefById(snap, user.personId as string)?.name ?? '');
 
   /** Research by an assistant stays where the family has allowed it (docs/spec.md, "Research scope and consent"); one's own page needs nobody's consent. */
   async function refuseOutOfScope(user: SessionUser, personId: string): Promise<void> {
@@ -2993,7 +2994,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         const locked = await q.execute("UPDATE fh.suggestion SET status = 'approved', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, role, note, agreed]);
         if (!locked) refuse(409, 'already_decided', 'That has already been answered.');
         const plan = new Plan();
-        const out = await planProfileChange(q, plan, snap, change, { personId: String(row.person_id), role: 'admin', authorPersonId: author, accountId: String(row.author_id), authorName: String(row.author_name ?? ''), at, suggestionId: id, sourceOptional: false, inSet: typeof row.batch_id === 'string', acceptCurrent: body.acceptCurrent === true });
+        const out = await planProfileChange(q, plan, snap, change, { personId: String(row.person_id), role: 'admin', authorPersonId: author, accountId: String(row.author_id), authorName: (author && briefById(snap, author)?.name) || String(row.author_name ?? ''), at, suggestionId: id, sourceOptional: false, inSet: typeof row.batch_id === 'string', acceptCurrent: body.acceptCurrent === true });
         plan.reasonForAll(role === 'members' ? `Proposed by account ${String(row.author_id)}; agreed by ${sides.size > 2 ? 'everyone it concerns' : 'both people of the link'} (last: account ${user.sub}).` : `Proposed by account ${String(row.author_id)}; agreed by the ${me.role === 'parent' ? 'parent' : 'person'} (account ${user.sub}).`);
         await plan.applyIn(q, { actor: { accountId: user.sub, kind: 'account', label: user.sub }, nowMs });
         await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...proposed, applied: { fields: out.fields, sources: out.sources, made: out.made, noop: out.noop, shown: out.shown } }]);

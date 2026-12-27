@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import type { Client } from './fixtures';
 import { goodSources, inviteFor, makeApp, signInAdmin, signUpRelative } from './fixtures';
 
+const self = [{ kind: 'self' }];
 const doc = [{ kind: 'link', url: 'https://example.org/register-7', title: 'A register' }];
 const change = (c: Client, person: string, op: Record<string, unknown>, extra: Record<string, unknown> = {}) => c.post(`/api/people/${person}/profile/changes`, { op, ...extra });
 const fields = (f: Record<string, unknown>, was: Record<string, unknown>) => ({ op: 'fields', fields: f, was });
@@ -18,6 +19,24 @@ async function world(o: Parameters<typeof makeApp>[0] = {}) {
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
   return { t, admin, bea, lee };
 }
+describe('who hears what', () => {
+  it("names the sender by the record, not by what they call their account", async () => {
+    const { t, bea, lee } = await world();
+    expect((await lee.patch('/api/me', { givenName: 'Mia', familyName: 'Voss' })).status).toBe(200);
+    const sent = await change(lee, 'bea', { op: 'life-add', item: { type: 'home', place: 'Harwell' } }, { sources: self });
+    const mail = t.outbox.find((m) => /suggested a change/.test(m.subject))!;
+    expect(`${mail.subject}\n${mail.text}`).toContain('Lee Alder');
+    expect((await bea.post(`/api/me/approvals/${sent.body.change.id}`, { decision: 'approve' })).status).toBe(200);
+    await change(lee, 'lee', { op: 'life-add', item: { type: 'home', place: 'Harwell' } }, { sources: self });
+    await lee.post('/api/me/story/events', { kind: 'other', text: 'Took up rowing' });
+    await lee.post('/api/actions/act-order-cert/take');
+    const titles = (await bea.get('/api/sources?q=statement')).body.sources.map((s: any) => s.title);
+    expect(titles).toEqual([expect.stringMatching(/^Family statement by Lee Alder, /)]);
+    const kept = JSON.stringify([mail, (await t.db.query('SELECT author_name FROM fh.suggestion')), (await t.db.query('SELECT reason, after FROM fh.change_log')), (await bea.get('/api/actions')).body]);
+    expect(kept).not.toContain('Voss');
+  });
+});
+
 describe('long texts', () => {
   it('are measured before anything is looked for in them', async () => {
     const { bea } = await world();
