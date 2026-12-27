@@ -34,8 +34,11 @@ export interface AdminPeopleResult {
 
 /** The parts of a name the record keeps beside the display name ('' when not set). */
 export interface AdminNames {
+  /** the first name alone */
   given: string;
+  middle: string;
   surname: string;
+  birthMiddle: string;
   birthSurname: string;
 }
 
