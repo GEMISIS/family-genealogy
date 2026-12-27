@@ -416,11 +416,21 @@ function grouped(runs: readonly Run[], key: (r: Run) => string, wrap: (k: string
   return out;
 }
 
-export function renderRuns(runs: readonly Run[]): string {
+/** `after`: what a review puts behind each link, given where it goes and its words (review-links.ts). */
+export function renderRuns(runs: readonly Run[], after?: (href: string, words: string) => string): string {
   const italic = (rs: readonly Run[]): string => grouped(rs, (r) => (r.i ? '1' : ''), (_, x) => '<em>' + x + '</em>', (r) => r.map((x) => esc(x.text)).join(''));
   const bold = (rs: readonly Run[]): string => grouped(rs, (r) => (r.b ? '1' : ''), (_, x) => '<strong>' + x + '</strong>', italic);
   /* an address that is not http(s) never becomes a link: its words stand as words */
-  return grouped(runs, (r) => (r.href ? safeHref(r.href) : ''), (href, x) => '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + x + '</a>', bold);
+  const whole = (rs: readonly Run[]): string => grouped(rs, (r) => (r.href ? safeHref(r.href) : ''), (href, x) => '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + x + '</a>', bold);
+  if (!after) return whole(runs);
+  let out = '';
+  for (let from = 0, to = 0; from < runs.length; from = to) {
+    const href = safeHref(runs[from].href || '');
+    for (to = from + 1; to < runs.length && safeHref(runs[to].href || '') === href;) to++;
+    const some = runs.slice(from, to);
+    out += whole(some) + (href ? after(href, some.map((r) => r.text).join('')) : '');
+  }
+  return out;
 }
 
 export function renderDoc(doc: Doc): string {

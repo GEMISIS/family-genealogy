@@ -7,6 +7,7 @@ import './ui.ts';
 import { A, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { draw as drawQr } from './qr.ts';
+import { shortAddress } from './profile-life-core.ts';
 import { api, store } from './store.ts';
 import { draftOf } from './stories-api.ts'; /* a story sent for review is drawn as a story (stories.ts), not as fields */
 import { connectHtml, wireConnect } from './account-connect.ts';
@@ -714,7 +715,7 @@ A.suggestionBody = (s) => {
     idea + (draft ? '<div class="sto-draft" data-story-draft="' + esc(s.id) + '"></div>' : '') + structured +
     (prop.length ? '<dl class="facts small">' + prop.map((p) => { return '<dt>' + esc(p[0]) + '</dt><dd>' + esc(p[1]) + '</dd>'; }).join('') + '</dl>' : '') +
     /* a story shows its sources under its text, with their numbers */
-    (!draft && (s.sources || []).length ? '<p class="fam-label">Sources</p><ol class="sg-srcs">' + s.sources.map((x) => { const url = u.safeUrl(x.url); return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(x.title || url) + '</a>' : esc(x.title || '')) + (x.citation ? '<span class="s">' + esc(x.citation) + '</span>' : '') + (url && x.title ? '<span class="s url">' + esc(url) + '</span>' : '') + (x.quote ? '<q>' + esc(x.quote) + '</q>' : '') + '</li>'; }).join('') + '</ol>' : '');
+    (!draft && (s.sources || []).length ? '<p class="fam-label">Sources</p><ol class="sg-srcs">' + s.sources.map((x) => { const url = u.safeUrl(x.url); return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(x.title || shortAddress(url, Infinity)) + '</a>' : esc(x.title || '')) + (x.citation ? '<span class="s">' + esc(x.citation) + '</span>' : '') + (url && x.title ? '<span class="s url">' + esc(shortAddress(url, Infinity)) + '</span>' : '') + (x.quote ? '<q>' + esc(x.quote) + '</q>' : '') + '</li>'; }).join('') + '</ol>' : '');
 };
 A.personLink = (s) => {
   if (!s.personId) return '<span class="note">Not about one person</span>';

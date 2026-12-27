@@ -240,13 +240,48 @@ export function renderTagDeclined(site: NoticeSite, what: { mediaId: string; rea
   return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, `Not accepted: ${oneLine(reason)}`.slice(0, 120), heading, inner), text };
 }
 
-/** What a message about a change to a page says: who and what in one line each, and nothing else of the record. */
+/**
+ * A message about a change to a page. No email carries words that a member or an assistant wrote: the change in
+ * words (`line`, a set's own summary), and the reason for turning one down (`reason`, `notes`: a relative's, or an
+ * assistant's acting for an administrator) may hold anything, an invented warning and a web address among it, and
+ * would arrive from the site's own address. A message says what happened and links to where the rest is read. The
+ * callers may still pass those words; they are only ever counted.
+ */
 export type ProfileMessage =
-  | { kind: 'proposed'; who: string; line: string }
-  | { kind: 'approved'; line: string }
-  | { kind: 'declined'; line: string; reason: string }
-  /** Several changes sent together, decided in one go: how many were kept and not, and the reasons given (one line each). */
-  | { kind: 'set-decided'; line: string; kept: number; declined: number; notes: string[] };
+  /** `from`: the sender's name in the record; without one, `who` is shown as a name they typed. `count`: how many
+      changes wait (1). `page`: whose, by their name in the record; null: the reader's own; left out: not known. */
+  | { kind: 'proposed'; who: string; from?: string; count?: number; page?: string | null; line?: string }
+  | { kind: 'approved'; line?: string }
+  | { kind: 'declined'; line?: string; reason: string }
+  /** Several changes sent together, decided in one go: how many were kept and not, and whether reasons were given. */
+  | { kind: 'set-decided'; line?: string; kept: number; declined: number; notes: string[] };
+
+/* anything a mail program could turn into a link or an address: with a scheme, "www.", an "@", a path, a name with
+   a dot before an ending ("example.org", also with the dots of other scripts), or numbers with dots */
+const ADDRESS = /\S*(?:[a-z]:(?=\S)|www\.|[@/\\]|[\p{L}\p{N}-][.\u3002][\p{L}-]{2}|\d+\.\d+\.\d+)\S*/giu;
+
+/** A name as it may stand in an email: one line, short, with nothing that reads as an address and no quotation marks
+    or unseen characters. '' when nothing is left. */
+export function mailName(name: string | null | undefined, max = 60): string {
+  const s = String(name ?? '')
+    .normalize('NFKC')
+    .slice(0, 200)
+    .replace(/\s+/g, ' ')
+    .replace(/[\p{C}<>"“”«»]/gu, '')
+    .replace(ADDRESS, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
+}
+
+/* who it is from: the record's name, else what the account holder typed, said to be that: cut shorter, and without
+   figures (a mail program makes a telephone number a link too) */
+function sender(m: { who: string; from?: string }): string {
+  const record = mailName(m.from);
+  if (record) return record;
+  const typed = mailName(m.who.replace(/\p{Nd}+/gu, ' '), 40);
+  return typed ? `A relative who gives their name as “${typed}”` : 'A relative';
+}
 
 /**
  * Not a security notice: a relative suggested a change to the reader's page (or to their child's), or the
@@ -255,12 +290,14 @@ export type ProfileMessage =
  */
 export function renderProfileMessage(site: NoticeSite, m: ProfileMessage): { subject: string; html: string; text: string } {
   const title = oneLine(site.siteTitle);
-  const line = oneLine(m.line).slice(0, 200);
   const heading = m.kind === 'proposed' ? 'A relative suggested a change to a page' : m.kind === 'approved' ? 'Your suggested change was approved' : m.kind === 'set-decided' ? 'Your suggested changes were looked at' : 'Your suggested change was not accepted';
   const href = `${origin(site)}${m.kind === 'proposed' ? '/changes-to-my-page' : '/my-suggestions'}`;
+  const count = m.kind === 'proposed' ? Math.max(1, Math.floor(m.count ?? 1)) : 1;
+  const changes = count === 1 ? 'a change' : `${count} changes`;
+  const page = m.kind !== 'proposed' || m.page === undefined ? 'a page you look after' : m.page === null ? 'your page' : mailName(m.page) ? `${mailName(m.page)}’s page` : 'a page you look after';
   const lead =
     m.kind === 'proposed'
-      ? `${oneLine(m.who).slice(0, 120)} suggested a change on ${title}. It shows once you agree to it (or an administrator does).`
+      ? `${sender(m)} suggested ${changes} to ${page} on ${title}. ${count === 1 ? 'It shows' : 'They show'} once you agree (or an administrator does). What ${count === 1 ? 'it says' : 'they say'} is on the site.`
       : m.kind === 'approved'
         ? `The change you suggested on ${title} was approved and shows on the page now.`
         : m.kind === 'set-decided'
@@ -268,14 +305,23 @@ export function renderProfileMessage(site: NoticeSite, m: ProfileMessage): { sub
           : m.reason.trim()
             ? `The change you suggested on ${title} was looked at and not accepted. The page is as it was.`
             : `Not kept by an administrator: the change you suggested on ${title} was looked at and not kept. The page is as it was.`;
-  const reason = m.kind === 'declined' ? m.reason.trim() : m.kind === 'set-decided' ? m.notes.map((n) => n.trim()).filter(Boolean).join('\n') : '';
-  const rows: [string, string][] = [['What', escapeHtml(line)]];
-  if (reason) rows.push(['Why', escapeHtml(reason).replace(/\n/g, '<br>')]);
+  const more =
+    m.kind === 'approved'
+      ? 'Which change it was is under My suggestions.'
+      : m.kind === 'declined'
+        ? m.reason.trim()
+          ? 'The reason given, and which change it was, are under My suggestions.'
+          : 'Which change it was is under My suggestions.'
+        : m.kind === 'set-decided'
+          ? m.notes.some((n) => n.trim())
+            ? 'Which changes, and the reasons given, are under My suggestions.'
+            : 'Which changes they were is under My suggestions.'
+          : '';
   const action = m.kind === 'proposed' ? 'Look at it' : 'Open My suggestions';
   const foot = m.kind === 'proposed' ? 'This is an automatic message about a change suggested to a page you look after. Replies to it are not read.' : 'This is an automatic message about a change you suggested. Replies to it are not read.';
-  const inner = [p(escapeHtml(lead)), facts(rows), button(href, action), p(foot, `font-size:14px;color:${MUTED};margin:8px 0 0;`)].join('\n');
-  const text = [title, '', heading, '', lead, '', `What: ${line}`, ...(reason ? [`Why: ${reason}`] : []), '', `${action}: ${href}`, '', foot, '', `${title} · ${plainAddress(site)}`].join('\n');
-  return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, line.slice(0, 120), heading, inner), text };
+  const inner = [p(escapeHtml(lead)), ...(more ? [p(escapeHtml(more))] : []), button(href, action), p(foot, `font-size:14px;color:${MUTED};margin:8px 0 0;`)].join('\n');
+  const text = [title, '', heading, '', lead, '', ...(more ? [more, ''] : []), `${action}: ${href}`, '', foot, '', `${title} · ${plainAddress(site)}`].join('\n');
+  return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, lead.slice(0, 120), heading, inner), text };
 }
 
 /** The subject, HTML and plain text of one notice. Pure. */

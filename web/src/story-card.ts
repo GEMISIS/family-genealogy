@@ -6,6 +6,7 @@ import './ui.ts';
 import { st, u } from './core.ts';
 import { renderLife } from './life-md.ts';
 import type { LifeStoryReview } from './profile-core.ts';
+import { linkReview } from './review-links.ts';
 import { waitingPictures } from './stories-api.ts';
 import { parseStory } from './story-md.ts';
 import type { SourceMark } from './story-md.ts';
@@ -19,6 +20,9 @@ type Side = 'before' | 'after';
 const isLife = (v: unknown): boolean => !!v && typeof v === 'object' && 'narrative' in v;
 const textOf = (v: unknown): string => { const x: unknown = v && typeof v === 'object' ? Reflect.get(v, 'narrative') : ''; return typeof x === 'string' ? x : ''; };
 
+/** What a change to a life story does to its links, for the line that sums it up ('' for none, or any other change). */
+export const linksChanged = (item: { before: unknown; after: unknown }): string => (isLife(item.before) || isLife(item.after) ? linkReview(textOf(item.before), textOf(item.after)).words : '');
+
 /** The rows of a change to a life story (`before` and `after` are `{narrative}`), or '' for any other change. */
 export function storyRows(item: { before: unknown; after: unknown; lifeStory?: LifeStoryReview }): string {
   if (!isLife(item.before) && !isLife(item.after)) return '';
@@ -30,11 +34,14 @@ export function storyRows(item: { before: unknown; after: unknown; lifeStory?: L
   /* the person asked about the words may not open a new picture before an administrator has: it is said, not shown */
   const unseen = (id: string, caption: string): string => (come.some((p) => p.id === id && !p.url) ? '<p class="sd-unseen"><b>A new picture</b>' + (caption ? '<span>' + caption + '</span>' : '') + '<small>An administrator looks at it before the family can see it.</small></p>' : '');
   const side = { before: { list: citedSources(parseStory(was)), general: [] }, after: { list: citedSources(parseStory(will)), general: [] } };
+  const links = linkReview(was, will);
 
   /* the words of one stretch, on their side */
   const stretch = (md: string, k: Side): string => {
-    const doc = parseStory(md), cut = md.length > 480 || doc.length > 4;
-    return '<div class="rt-clamp p-story' + (cut ? ' rt-cut' : '') + '">' + renderLife(doc, sideHooks(side[k].list, titleOf, media, unseen)) + '</div>' +
+    const doc = parseStory(md), drawn = renderLife(doc, { ...sideHooks(side[k].list, titleOf, media, unseen), link: links[k] });
+    /* a link that is marked is never folded away */
+    const marked = drawn.includes(' lk-mark"'), cut = !marked && (md.length > 480 || doc.length > 4);
+    return '<div class="rt-clamp p-story' + (cut ? ' rt-cut' : marked ? ' rt-open' : '') + '">' + drawn + '</div>' +
       '<button type="button" class="rt-all" aria-expanded="false"' + (cut ? '' : ' hidden') + '>Show all<span class="sr"> of this part of the life story, ' + k + ' the change</span></button>';
   };
   let html = '';

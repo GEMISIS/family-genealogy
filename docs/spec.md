@@ -237,6 +237,10 @@ src:[n],aka?:[..],prefix?,suffix?,living?:1,minor?:1,isNew?:1,born?:{d,p},died?:
 summary?,bio?:[html paragraphs using only <b>/<i>/<em>],narrative?:markdown (summary and bio as one document),timeline?:[{d,t,s:[n]}],wall?,changes?,
 relVia?,media?:[mediaIds],photo?:"p/a….jpg"}`
 
+The `bio` paragraphs and `wall` are cleaned before they are stored, and the browser does not rest on that:
+it lets `<b>`, `<i>`, `<em>` and `<strong>` through with nothing in them but their name, and shows anything
+else as text (`web/src/inline.ts`, which the blocks of a story use too).
+
 **Light index** (what lists, search, fan chart and pedigree use): the same record without
 `narrative,bio,timeline,src,evidence,summary,wall,changes,media,buried,lived,aka` but with
 `aka` kept as a single lowercase search string `q` (name + aka + birth/death places) and
@@ -3131,9 +3135,19 @@ entries carry the approver's account and the reason "Proposed by account …; ag
 
 **Emails** (core/notices.ts `profileMessage`; not security notices; never failing the request; nothing
 sent to an account that is not active, nor to anyone without an account): to each person who may agree,
-once per change, "A relative suggested a change to a page" with who and the one-line summary and a link to
-`/me/approvals`; to the sender when the person, a parent or an administrator decides: approved, or not
-accepted with the reason, with a link to `/suggestions`. No email when only administrators answer.
+once per change, "A relative suggested a change to a page" with who, how many changes wait and, for a set,
+on whose page, and a link to `/changes-to-my-page`; to the sender when the person, a parent or an
+administrator decides: approved, or not accepted (saying whether a reason was given), with a link to
+`/my-suggestions`. No email when only administrators answer.
+
+**No email carries words a member or an assistant wrote**: not the change in words, not a set's summary, not
+a reason for turning one down (a relative's, or an assistant's for an administrator). Any of them could be a
+warning of the sender's own invention with a web address, arriving from the site's address. They are read on
+the site. A name is the record's for a linked person; where only what the account holder typed is to hand, it
+reads "A relative who gives their name as “…”", cut to 40 characters. Every name in such an email loses
+anything that reads as an address (a scheme, `www.`, `@`, a path, a domain, numbers with dots), and a typed
+one its figures too. The one exception is the reason an administrator types on the site for turning down a
+tag on a picture, which no assistant can decide.
 
 **Contract fixes.** `GET /api/people/{id}`: `sources` also holds the sources that `fieldSources`, and the
 names and lines added on the site, cite. `header.pictures[].url` in `ProfileEdit`: an address the page
@@ -3374,6 +3388,19 @@ lifeStory: {
 asked, who cannot open it before an administrator has looked at it, and once it is gone. `ChangeView` has
 `pictures` (without `url`); its `op` stays as it was sent, marks by `ref` included.
 
+**Links under review** (`web/src/review-links.ts`). A link shows only its words, so wherever a text is read
+before it is approved, and never on the published page, each link to another site is followed by where it
+goes: the host, as a browser would go there (a name before `@` is not it, a letter of another alphabet shows
+as `xn--…`, a long host is never cut). In a change to a life story or a new version of a story, a link whose
+words led elsewhere in the text as it is reads "Goes somewhere else now: <address> (was <address>)", and one
+that is new, also in a paragraph that is all new, "New link: to <address>": words, not colour alone. Text
+that only moved, or other words for an address the text already had, is not marked. The line that sums the
+change up counts them ("1 link now goes somewhere else, 2 new links"): on the change card after the
+summary, in the review above the comparison. A part with a marked link is not folded away. A new story marks
+each of its links as new; the whole of a new version, as it would read, only says where they go. A source
+is shown with its address under the title its sender gave it (the review, the change card, "What you sent",
+a previewed story), and a picture's "Found on" shows the address the same way.
+
 **The import.** It composes the document from the research's summary and biography for every person whose
 story was not changed on the site. A story changed on the site is marked `narrative` in `site_fields` and kept
 whole; where the research's document then differs both from what the site replaced and from the site's, it is
@@ -3573,7 +3600,8 @@ it was then (`proposed.applied.shown = {before, after}`, written when it applies
 
 **An administrator's "don't keep" needs no reason.** `POST /api/admin/suggestions/{id}/decision` with
 `reject` on a `profile` suggestion takes an optional `note` (at most 300 characters); the sender reads "Not
-kept by an administrator" (or "…: <reason>"), in My suggestions (`profile.outcome`) and by email. The
+kept by an administrator" (or "…: <reason>"), in My suggestions (`profile.outcome`); the email says only that
+it was not kept, and whether a reason was given. The
 person's own turn-down in their inbox still needs a reason (3 to 300 characters): it goes to a relative,
 who should learn why their suggestion about that person was refused. Tag requests keep their required reason.
 
@@ -3690,7 +3718,7 @@ person asked to agree gets one email for the set.
   `allowDuplicate` (someone else of the same name) and `existingPersonId` (this very person) are what the single
   decision takes for someone new; they are not read from an assistant.
 - `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member.
-- The sender gets one email per set and call (how many were kept and not, and the reasons); a change outside a
+- The sender gets one email per set and call (how many were kept and not, and whether reasons were given); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
 - Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
   grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record, a picture, or anything with a file

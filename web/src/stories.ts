@@ -28,6 +28,8 @@ import { REL, cap, drawHooks, drawJourneys, figureOf, globeLeft, journeysNamed, 
 import type { Drawing, Relevance } from './story-draw.ts';
 import { isWithdrawn } from './propose.ts';
 import { renderStory } from './story-md.ts';
+import { allowInline } from './inline.ts';
+import { goesTo, newLink } from './review-links.ts';
 import type { SourceMark } from './story-md.ts';
 import type { StoryBlock, StoryDoc, StoryMapPlace, StoryTimelineItem } from './stories-api.ts';
 import type { Globe, GlobeFeature, GlobeTarget, GlobeTopology, LonLat } from './globe.ts';
@@ -47,7 +49,7 @@ declare module './core.ts' {
     /** Draws a chapter, or a draft of one, into `box` exactly as the story page would: `story` is a whole
         chapter or draft, or what a suggestion proposes (`{story, pictures}`). Never throws; what it cannot
         read is left out. Safe for text nobody has checked yet: everything is escaped. */
-    storyPreview(story: unknown, box: HTMLElement): void;
+    storyPreview(story: unknown, box: HTMLElement, newStory?: boolean): void;
     /** Draws the story each suggestion of `list` carries as a draft into its placeholder under `root`
         (`[data-story-draft="<suggestion id>"]`, which `A.suggestionBody` writes): the review queue and "My suggestions".
         Under a draft of the reader's own that was turned down stands the way to change it and send it again. */
@@ -66,27 +68,14 @@ function P(id: string): LightPerson | undefined { return st.P[id]; }
 function known<T>(x: T | null | undefined): x is T { return x != null; }
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
 
-/* ---------- inline markup: <b>, <i>, <em> and [[person-id|words]], and nothing else ---------- */
+/* ---------- inline markup: <b>, <i>, <em>, <strong> and [[person-id|words]], and nothing else ---------- */
 const LINK = /\[\[([A-Za-z0-9_-]+)\|([^\]]*)\]\]/g;
-/* Everything is escaped first (entities the text already carries are kept), then the three tags are let
-   back in, balanced: a tag left open would run on into the rest of the page. */
+/* the three tags and no other markup (inline.ts), then the links to people */
 function inline(text: string): string {
-  const open: string[] = [];
-  let h = text.replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9]{1,30}|#\d{1,7}|#x[0-9a-fA-F]{1,6});)/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  h = h.replace(/&lt;(\/?)(b|i|em)&gt;/gi, (_m, slash: string, tag: string) => {
-    const t = tag.toLowerCase();
-    if (!slash) { open.push(t); return '<' + t + '>'; }
-    const at = open.lastIndexOf(t);
-    if (at < 0) return '';
-    let closing = '';
-    while (open.length > at) closing += '</' + open.pop() + '>';
-    return closing;
-  });
-  while (open.length) h += '</' + open.pop() + '>';
-  return h.replace(LINK, (_m, id: string, words: string) => (P(id) ? '<a href="#p-' + id + '">' + words + '</a>' : words));
+  return allowInline(text).replace(LINK, (_m, id: string, words: string) => (P(id) ? '<a href="#p-' + id + '">' + words + '</a>' : words));
 }
 /* the same text with the markup taken out, for an alt text or a label */
-function plain(text: string | undefined): string { return String(text || '').replace(BLOCK_MARK, '').replace(LINK, '$2').replace(/<\/?(?:b|i|em)>/gi, ''); }
+function plain(text: string | undefined): string { return String(text || '').replace(BLOCK_MARK, '').replace(LINK, '$2').replace(/<\/?(?:b|i|em|strong)>/gi, ''); }
 
 /* ---------- what one article is drawn from ---------- */
 interface Ctx extends Drawing {
@@ -96,6 +85,8 @@ interface Ctx extends Drawing {
   maps: StoryMapPlace[][];
   /** a draft shown for review, not a page of its own: no way to other stories */
   preview: boolean;
+  /** a new story under review: each of its links is new */
+  newLinks?: boolean;
 }
 
 /* the words of a block as HTML, with the marks in them (`[^12]`) and those of the whole block after them */
@@ -141,7 +132,8 @@ function mapBlock(ctx: Ctx, b: Extract<StoryBlock, { type: 'map' }>): string {
 /* the opening paragraph gets its large first letter when it is long enough to carry one */
 function firstClass(words: string): string { return words.length > 220 && /^[A-Za-zÀ-ÿ]/.test(words) ? 'first' : ''; }
 function bodyHtml(ctx: Ctx): string {
-  if (ctx.doc.text) return renderStory(ctx.doc.text, { ...drawHooks(ctx), first: firstClass });
+  /* under review a link says where it goes (review-links.ts) */
+  if (ctx.doc.text) return renderStory(ctx.doc.text, { ...drawHooks(ctx), first: firstClass, ...(ctx.preview ? { link: ctx.newLinks ? newLink : goesTo } : {}) });
   const body = ctx.doc.body;
   let html = '', first = true;
   for (let i = 0; i < body.length; i++) {
@@ -369,14 +361,14 @@ export function previewOf(story: unknown): string {
   try { return articleHtml(atOnce(toDoc(story))); }
   catch { return '<p class="note">This draft could not be drawn as a story.</p>'; }
 }
-v.storyPreview = (story, box) => {
+v.storyPreview = (story, box, newStory) => {
   const doc = toDoc(story), n = String(++previews);
   box.dataset.stoPreview = n;
   const alive = (): boolean => box.isConnected && box.dataset.stoPreview === n;
   const draw = (ctx: Ctx): void => {
     if (!alive()) return;
     try {
-      box.innerHTML = articleHtml(ctx);
+      box.innerHTML = articleHtml({ ...ctx, newLinks: newStory });
       const art = box.querySelector<HTMLElement>('.sto-art');
       if (art) wire(art, ctx, alive);
     } catch { box.innerHTML = '<p class="note">This draft could not be drawn as a story.</p>'; }
@@ -389,7 +381,7 @@ v.storyDrafts = (root, list) => {
   root.querySelectorAll<HTMLElement>('[data-story-draft]').forEach((box) => {
     const s = list.find((x) => x.id === box.dataset.storyDraft), draft = draftOf(s);
     if (!s || !draft) return;
-    v.storyPreview(proposedOf(s), box);
+    v.storyPreview(proposedOf(s), box, s.status === 'pending' && typeof s.proposed?.base !== 'string');
     /* what the draft was kept with (the version it is of, its waiting pictures) is not for reading: the page that
        drew the card listed it under the story as it came */
     const raw = draft && typeof draft === 'object' && 'markdown' in draft ? box.nextElementSibling : null;

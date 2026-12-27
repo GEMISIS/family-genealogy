@@ -16,6 +16,7 @@ import { profileApi } from './profile-api.ts';
 import type { DecisionResult } from './profile-api.ts';
 import { store } from './store.ts';
 import { changeDetails, nowWords, rowsHtml, sourcesHtml } from './change-card.ts';
+import { linksChanged } from './story-card.ts';
 import { DECLINE_REASONS, reasonProblem, sentWhen } from './profile-core.ts';
 import type { ProfileChangeItem } from './profile-core.ts';
 import { decisionOf, decisionsOf, footOf, groupsOf, isPageItem, namesakesOf, needsOwnAnswer, pieceTitle, savedWords, sectionsOf, standsAlone } from './review-core.ts';
@@ -150,8 +151,8 @@ function show(o: ReviewOptions, groups: ReviewGroup[], known: Map<string, Sugges
     const id = idOf(i.id), t = pieceTitle(i);
     const head = '<div class="rv-ph"><h5 class="rv-t" id="' + id + '-t">' + esc(t) + '</h5>' + (i.removal ? '<span class="pr-mark pr-death">Takes this away</span>' : '') + '</div>';
     if (isPageItem(i)) {
-      const rows = rowsHtml(i);
-      return head + '<div class="rv-rows' + (rows.split('<dt>').length === 2 ? ' rv-one' : '') + (i.removal ? ' rv-off' : i.before === null && !!rows ? ' rv-add' : '') + '">' + (rows || (t === i.summary ? '' : '<p>' + esc(i.summary) + '</p>')) + '</div>' + whoHtml(i) + changeDetails(i, adm ? 'admin' : 'inbox') + sourcesHtml(i, true);
+      const rows = rowsHtml(i), links = linksChanged(i);
+      return head + (links ? '<p class="lk-sum">' + esc(links) + '.</p>' : '') + '<div class="rv-rows' + (rows.split('<dt>').length === 2 ? ' rv-one' : '') + (i.removal ? ' rv-off' : i.before === null && !!rows ? ' rv-add' : '') + '">' + (rows || (t === i.summary ? '' : '<p>' + esc(i.summary) + '</p>')) + '</div>' + whoHtml(i) + changeDetails(i, adm ? 'admin' : 'inbox') + sourcesHtml(i, true);
     }
     const s = suggestionOf(i, known.get(i.id));
     return head + '<p class="note rv-kind">' + esc(A.kindWord(i.kind)) + (s.personId ? ' · about ' + A.personLink(s) : '') + '</p><div class="rv-other">' + otherBody(i, s) + '</div>' +
