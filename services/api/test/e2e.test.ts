@@ -1114,7 +1114,7 @@ describe('robustness', () => {
     expect((await send('POST', '/mcp/')).status).toBe(401);
     const robots = await send('GET', '/robots.txt');
     expect(robots.status).toBe(200);
-    expect(String(robots.raw.body)).toBe('User-agent: *\nAllow: /mcp\nAllow: /oauth/\nAllow: /.well-known/\nDisallow: /\n');
+    expect(String(robots.raw.body)).toBe('User-agent: *\nAllow: /mcp\nAllow: /oauth/\nAllow: /.well-known/\nAllow: /s/\nDisallow: /\n');
     expect((await send('POST', '/oauth/token')).status).toBe(400);
     expect((await send('GET', '/oauth/authorize')).status).toBe(400);
     expect((await send('GET', '/.well-known/oauth-authorization-server')).status).toBe(200);

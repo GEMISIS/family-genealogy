@@ -20,11 +20,13 @@
  * and the tests import it; the API function reaches it through the `ImageProcessor` port.
  */
 import sharp, { type Metadata } from 'sharp';
-import type { BlobStore, Crop, ImageJob, ImageProcessor, ImageResult, StripJob, StripResult } from '../ports';
+import type { BlobStore, Crop, ImageJob, ImageProcessor, ImageResult, PreviewJob, PreviewResult, StripJob, StripResult } from '../ports';
 import { ImageError } from '../ports';
 
 export const IMAGE_MAX = 2400;
 export const AVATAR_SIZE = 400;
+/** The longest side of a picture in a link preview. A JPEG of this size is far below what a Lambda may answer (6 MB, base64 included). */
+export const PREVIEW_MAX = 1200;
 /** A picture larger than this many pixels is refused before it is decoded in full (a decompression bomb). */
 export const MAX_INPUT_PIXELS = 80_000_000;
 const DECODABLE = new Set(['jpeg', 'png', 'webp', 'tiff', 'gif', 'heif']);
@@ -115,6 +117,28 @@ export async function runImageJob(store: BlobStore, job: ImageJob): Promise<Imag
   await store.putBytes(job.avatarKey, done.avatar, 'image/jpeg');
   await store.remove(job.sourceKey);
   return { width: done.width, height: done.height, bytes: done.image.length, crop: done.crop };
+}
+
+/**
+ * One of the site's pictures for a link preview (core/shares.ts): at most PREVIEW_MAX pixels a side, never
+ * enlarged, and without any metadata (the research's own pictures are stored as they were found).
+ */
+export async function previewImage(input: Uint8Array): Promise<{ data: Buffer; width: number; height: number }> {
+  const { data, info } = await sharp(input, { failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS })
+    .rotate()
+    .resize({ width: PREVIEW_MAX, height: PREVIEW_MAX, fit: 'inside', withoutEnlargement: true })
+    .flatten({ background: '#ffffff' })
+    .toColourspace('srgb')
+    .jpeg({ quality: 82, mozjpeg: true })
+    .toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
+
+/** Reads one picture under media/ and answers it small. The key is checked here as well. */
+export async function runPreviewJob(store: BlobStore, job: PreviewJob): Promise<PreviewResult> {
+  if (!MEDIA_RE.test(job.sourceKey)) throw new Error('BadImageJob');
+  const { data, width, height } = await previewImage(await store.getBytes(job.sourceKey));
+  return { width, height, bytes: data.length, data: data.toString('base64') };
 }
 
 // --- attachments: the same picture, without its metadata ----------------------------------------
@@ -270,5 +294,5 @@ export async function runStripJob(store: BlobStore, job: StripJob): Promise<Stri
 
 /** The processor run in this process (tests, the local dev server, and inside the image function itself). */
 export function localImageProcessor(store: BlobStore): ImageProcessor {
-  return { process: (job) => runImageJob(store, job), strip: (job) => runStripJob(store, job) };
+  return { process: (job) => runImageJob(store, job), strip: (job) => runStripJob(store, job), preview: async (job) => Buffer.from((await runPreviewJob(store, job)).data, 'base64') };
 }

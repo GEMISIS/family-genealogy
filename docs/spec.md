@@ -84,9 +84,10 @@ push (README, "Before you push").
     The deployment never uploads `web/data/**`, `web/p/**` or `web/js/config.js`; it writes
     `js/config.js` as `window.FH = {"mode":"api","title":<siteTitle>,"shortName":<siteShortName, when set>,"geo":<boolean>}` (`geo` = the map
     geometry files `web/geo/*.json` are in the shell; the app never asks for them otherwise).
-  - `/api/*`, `/mcp`, `/oauth/*`, `/.well-known/*` → **API Gateway HTTP API** → one Lambda
+  - `/api/*`, `/mcp`, `/oauth/*`, `/.well-known/*`, `/robots.txt`, `/s/*` (share links) → **API Gateway HTTP API** → one Lambda
     (`services/api`), caching disabled, all cookies/query strings/headers except Host forwarded.
-  - security headers policy (applied to every response, API included, overriding the origin's):
+  - security headers policy (applied to every response, API included, overriding the origin's; `/s/*` has a
+    stricter one, see "Share links"):
     HSTS, nosniff, `X-Frame-Options: DENY`, referrer-policy same-origin,
     `Permissions-Policy` (camera/mic/geolocation/payment off), `X-Robots-Tag: noindex, nofollow`, and
     CSP: `default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com;
@@ -129,7 +130,7 @@ push (README, "Before you push").
   counters, personal and OAuth tokens, OAuth clients and codes. Nothing of the record, no accounts, no invites.
 - **Three Lambda functions** (Node 26, arm64): `api` (the site API, MCP and OAuth; 1024 MB, 29 s; keeps the tree
   in memory), `image` (re-encodes an uploaded picture with sharp, strips all metadata, and rewrites an attached
-  picture without its metadata; 1536 MB, 60 s; invoked by
+  picture without its metadata, and makes the small picture of a share link's preview; 1536 MB, 60 s; invoked by
   `api` only) and `export` (the nightly export; 512 MB, 120 s; an EventBridge rule at 08:15 UTC).
 - **Cognito user pool**: email sign-in, **two-factor sign-in required** (MFA `ON`:
   authenticator app, and emailed codes once the pool sends through SES; see "Two-factor sign-in and
@@ -249,7 +250,8 @@ changes it. To bring what was approved back to the research, export the tables
 
 ## HTTP API (JSON; errors are `{error:"code", message:"…"}`)
 
-Public (no session): everything under `/api/auth/*` except logout, and `GET /api/health`.
+Public (no session): everything under `/api/auth/*` except logout, `GET /api/health`, and outside `/api` the share
+links `GET /s/<token>` and `/s/<token>/image` ("Share links").
 Everything else requires a session. `(admin)` requires the admins group.
 
 Auth
@@ -446,7 +448,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
 ## Module boundaries inside `services/api/src`
 
 - `http.ts` — `HttpReq {method, path, query, headers (lower-case keys), cookies, body}` /
-  `HttpRes {status, headers?, cookies?: string[], body?}`; adapters for API Gateway v2 events and
+  `HttpRes {status, headers?, cookies?: string[], body?, bytes?}` (`bytes`: a binary body); adapters for API Gateway v2 events and
   for a local Node server.
 - `core/copies.ts` — saved copies of sources: which archive paths are acceptable (`sources/<one file>`), and
   how each is delivered (type and `Content-Disposition` from the stored file's extension). No AWS imports.
@@ -478,7 +480,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   `core/journeys.ts`, `core/facts.ts`, `core/blocks.ts`, `core/tags.ts` with `core/tag-people.ts` (someone not in the tree yet, named in a picture), `core/relative.ts` (the member pages).
 - `core/actions.ts` (the help-wanted list's live state, notes, reports through `suggestions.create`, proposals,
   the admin's controls), `core/walls.ts` (the list of ends of line, one wall with its re-check reports, filing a
-  re-check through `suggestions.create`), `core/uploads.ts` (attachments), `core/rate.ts` (per-person daily allowances).
+  re-check through `suggestions.create`), `core/uploads.ts` (attachments), `core/shares.ts` with `core/share-tags.ts` (share links; the tags are written by the same code at deploy), `core/rate.ts` (per-person daily allowances).
 - `routes/*.ts` — the HTTP routes above. `mcp/` — MCP JSON-RPC + tools. `oauth/` — OAuth server + token service.
 - `handler.ts` — the api Lambda's entry (routes by path); `imageHandler.ts` — the image function;
   `exportHandler.ts` — the nightly export. There are no Cognito triggers.
@@ -544,7 +546,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `signin-code` `/login/code`, `signin-setup` `/login/setup`, `signin-password` `/login/password`. The old
     words (`places`, `gallery`, `visit`, `story-<slug>`, `research`) map to the page they always reached.
   - Reserved first segments, never app routes: `api`, `oauth`, `mcp`, `.well-known`, `dist`, `css`, `img`, `js`,
-    `geo`, `data`, `p`, `invite`, and any last segment with a file extension. Invite links stay `/invite#<code>`
+    `geo`, `data`, `p`, `invite`, `s` (share links; `/shared/<token>` is a page), and any last segment with a file extension. Invite links stay `/invite#<code>`
     (the code in the fragment, never sent to a server); `#register-<code>` keeps working.
   - **People's slugs**: the name and the year of birth, lower-case ASCII words joined by hyphens (accents folded,
     `ß` → `ss`, punctuation dropped): `abel-rowan-1915`; without a birth year on record (a death year alone does
@@ -617,7 +619,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
 
 | Function | Entry file (export `handler`) | Environment |
 |---|---|---|
-| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `SELF_CONTRIBUTIONS` (`approve-first` or `publish-then-review`) |
+| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `SITE_TAGLINE` (when set) and `SHARE_CARD` (`1` when the deployment has the link-preview card): what a share link says once its preview is over, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `SELF_CONTRIBUTIONS` (`approve-first` or `publish-then-review`) |
 | image | `services/api/src/imageHandler.ts` | `DATA_BUCKET` |
 | export | `services/api/src/exportHandler.ts` | `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_export`), `EXPORT_BUCKET`, `EXPORT_PREFIX` |
 
@@ -3620,6 +3622,91 @@ the page showed. `name` and `birthSurname` are unchanged.
   (`Field<string | null>`) and the facts "Given names", "Surname", "Suffix", "Nickname" after "Name".
 - `ProfileChangeItem`: the summary reads "Name: Abel James Alder (given names: Abel James; surname:
   Alder)"; `before` and `after` hold the parts and, when `name` was not sent, the display name.
+
+## Share links
+
+A member can send a relative a link to a person, a story or a place to visit, and the message shows a proper
+preview of it. The site stays private: the preview is the only thing the link gives away, and only for a while.
+
+**What a shared link reveals, and for how long.** For **4 hours** after it is made, anyone who holds the link
+can see three things without signing in: a title (for a person their name and years; for a story or a place its
+name), one line of at most 200 characters, and one picture. This is the same for everyone in the record, the
+living and children included (the family's decision, 26 Dec 2026), and it is exactly what the member is shown
+before sending it. After the 4 hours, or as soon as the member or an administrator stops the preview, the link
+shows what the site's own address shows anyone, and nobody can tell from it what it was for, or that it was ever a
+link at all. Opening the page itself always takes a family sign-in; for a member the link goes on working for as
+long as the page exists. Two things to know: a messaging app keeps the preview it has already drawn, in the
+messages already sent, and stopping does not reach those; and within the 4 hours the preview can be seen by
+whoever the link is passed on to.
+
+Server: `core/shares.ts` (the rules; `PREVIEW_HOURS` is the one place the time is set), `routes/shares.ts`,
+`core/share-tags.ts`. Table `fh.share_link` (migration `015_share_links.sql`). Tests: `test/shares.test.ts`,
+`infra/lib/site.test.ts`, `infra/lib/api.test.ts`.
+
+### What the preview says
+
+| Kind | Title | Line | Picture |
+|---|---|---|---|
+| `person` | name (years as the page shows them), `Abel Rowan (1915 – 1955)`, `Clara Linden (1984 – now)` | the summary line of the life story | the portrait |
+| `story` | title | the line beneath the title (`dek`) | the cover (`hero`) |
+| `place` | name | where it is, as on its card, and the first sentence of `what` | its picture |
+
+- With no line of its own, any kind says "On the <short name> family site" (the record's `shortName`, else the
+  deployment's; with neither, "On the family site"). With no picture of its own, any kind has the site's card.
+- The words are plain: no tags, no marks (emphasis, links, people, source marks), no web addresses, one line, cut
+  at a word. They are escaped where they are written into the page (`headTags`).
+- Everything is read from the record as the family sees it at that moment, so nothing hidden, nothing that waits
+  for review and no picture the family cannot see yet is ever shown. The version of the record is checked anew
+  for each preview, not every 10 seconds as elsewhere.
+
+### Without a sign-in
+
+- `GET /s/<token>` → always `200`, a small HTML page: `<title>` and the Open Graph and Twitter tags, a meta refresh
+  and a link to `/shared/<token>` (a page of the app, which asks for a sign-in). No script, no style.
+- `GET /s/<token>/image` → while the preview is open and the target has a picture: `200 image/jpeg`, at most 1200
+  pixels on its longer side, never enlarged, without metadata. Otherwise `302` to the site's card,
+  `/dist/share-card.png` (`404` in a deployment without a card).
+- Headers on both: `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer`,
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none';
+  base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. No cookie or header of the request is looked at.
+- `HEAD` answers as `GET` without the body; other methods `405`, other paths under `/s/` `404`, before anything is
+  looked up.
+
+**A link that shows nothing has one answer.** Unknown, over, stopped, its target hidden or gone, its maker's
+account disabled or removed: the status, the headers and the body are the same to the byte, but for the token,
+which is repeated from the request in the link to `/shared/<token>` whether it is known or not. (A word that does
+not have a token's shape is not repeated: the page leads to `/shared/unknown`.) The words are the site's own: the
+deployment writes the tags of its sign-in page and the API writes these with the same functions (`siteTags`,
+`headTags` in `core/share-tags.ts`) from the same configuration, which the function is given as `SITE_TITLE`,
+`SITE_TAGLINE` and `SHARE_CARD` (`1` when the deployment has the card).
+
+### Routes for members (signed in, identity settled)
+
+The browser session only: a bearer token gets `401`, and there is no MCP tool.
+
+- `POST /api/shares` `{kind: "person"|"story"|"place", id}` → `201 {id, url, previewUntil, preview: {title,
+  description, image}}`. `url` holds the token, given this once; `image: false` means the site's card. `400
+  bad_request`, `404 not_found` (not in the record), `429 too_many_shares` (more than 30 in a day, UTC, for an
+  account). Each call makes a new link; earlier ones go on working.
+- `POST /api/shares/{id}/stop` → `{id, previewUntil}`: ends the preview now. The maker or an administrator; for
+  anyone else `404 not_found`, as for a link that does not exist. Stopping one that is over changes nothing and
+  answers when it ended.
+- `GET /api/shares` → `[{id, kind, targetId, title, created, previewUntil}]`: the member's own links whose preview
+  is open, newest first (never a token).
+- `GET /api/shares/<token>` → `{kind, id, path}`: where the link leads, open preview or not. `404 not_found` for an
+  unknown token and for a target that is hidden or gone.
+
+### What is kept, and what is not
+
+The token is 32 random bytes; only its SHA-256 is stored, and a link is looked up by that alone. Making and
+stopping are in the audit trail (`share-created`, `share-stopped`; `kind: "share"`, `target` the link's id,
+`detail {kind, id}` what it was for). Log lines carry the route's pattern (`/s/:token`) and the kind, never a
+token, a title or an id. API Gateway's access log keeps no path for the same reason.
+
+CloudFront sends `/s/*` to the API uncached, with a response-headers policy of its own (`ShareHeaders`), because the
+site's policy replaces the headers the API sends. `/robots.txt` allows `/s/`, for the apps that ask before they
+draw a preview; the pages themselves say noindex. The picture is made by the image function when it is asked for
+(`{kind: "preview", sourceKey}`, answered as base64) and stored nowhere.
 
 ## Still planned
 
