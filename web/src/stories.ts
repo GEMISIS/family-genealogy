@@ -67,7 +67,7 @@ function known<T>(x: T | null | undefined): x is T { return x != null; }
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
 
 /* ---------- inline markup: <b>, <i>, <em> and [[person-id|words]], and nothing else ---------- */
-const LINK = /\[\[([A-Za-z0-9_-]+)\|([^\]]*)\]\]/g;
+const LINK = /\[\[([A-Za-z0-9_-]+)\|((?:[^[\]]|\[(?!\[))*)\]\]/g;
 /* Everything is escaped first (entities the text already carries are kept), then the three tags are let
    back in, balanced: a tag left open would run on into the rest of the page. */
 function inline(text: string): string {

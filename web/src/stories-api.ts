@@ -351,7 +351,7 @@ export function toDoc(x: unknown): StoryDoc {
 // what a body refers to, and how long it takes to read
 // ---------------------------------------------------------------------------------------------
 
-const LINK = /\[\[([A-Za-z0-9_-]+)\|([^\]]*)\]\]/g;
+const LINK = /\[\[([A-Za-z0-9_-]+)\|((?:[^[\]]|\[(?!\[))*)\]\]/g;
 /** The mark of a source in the words of a block. */
 export const BLOCK_MARK = /(?<!\\)\[\^(\d{1,9})\]/g;
 const marksIn = (t: string | undefined): number[] => (t ? Array.from(t.matchAll(BLOCK_MARK), (m) => Number(m[1])) : []);
@@ -374,7 +374,7 @@ function oldRuns(text: string, src?: number[]): Run[] {
   const plain = (t: string): string => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, '\u00a0').replace(/&amp;/g, '&');
   const out: Run[] = [];
   let b = 0, i = 0;
-  text.split(/(<\/?(?:b|i|em)>|\[\[[^\]|]+\|[^\]]*\]\]|(?<!\\)\[\^\d{1,9}\])/).forEach((t) => {
+  text.split(/(<\/?(?:b|i|em)>|\[\[[^[\]|]+\|(?:[^[\]]|\[(?!\[))*\]\]|(?<!\\)\[\^\d{1,9}\])/).forEach((t) => {
     const mark = /^\[\^(\d+)\]$/.exec(t);
     if (mark) { out.push({ text: '', note: Number(mark[1]) }); return; }
     const tag = /^<(\/?)(b|i|em)>$/.exec(t), who = /^\[\[([^\]|]+)\|([^\]]*)\]\]$/.exec(t), by = tag && tag[1] ? -1 : 1;
