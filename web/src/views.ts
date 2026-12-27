@@ -60,6 +60,8 @@ declare module './core.ts' {
     /** one source as a list item; withPeople is HTML added after it; noId: not a link target; rests (api mode): its
         files box also says which family links, journeys and other records are cited to it */
     srcItem(s: Source, withPeople?: string, noId?: boolean, rests?: boolean): string;
+    /** the saved copies of a source, for a list that readers rather than researchers read ('' when there are none) */
+    srcCopies(s: Source): string;
     /** edit: the member's own page in edit mode (`/people/<slug>/edit`, api mode; profile-edit.ts) */
     person(id: string, seq: number, edit?: boolean): void;
     /** api mode: is this person's branch open for suggestions? (direct line, or a relative consented) */
@@ -330,12 +332,12 @@ function facts(p: Person, fieldMark?: (field: string) => string): string {
 const COPY_LABEL: Record<CopyKind, [string, string]> = { text: ['Text', 'the readable text'], file: ['As saved', 'the page as it was saved'], pdf: ['PDF', 'a PDF of the page'], wayback: ['Archived capture', 'the Internet Archive’s capture, as saved'] };
 /* the order the marks are shown in */
 const COPY_KINDS: CopyKind[] = ['text', 'file', 'pdf', 'wayback'];
-function copyBits(s: Source): string {
+function copyBits(s: Source, quiet?: boolean): string {
   const copy = st.api && Array.isArray(s.copy) ? s.copy : [], kinds = COPY_KINDS.filter((k) => copy.indexOf(k) >= 0);
   let out = '';
   if (kinds.length) out = '<span class="copies"><span class="copies-l">Saved copy</span>' + kinds.map((k) => '<a class="badge copy" href="' + esc(store.copyHref(s.n, k)) + '" target="_blank" rel="noopener" data-copy aria-label="Saved copy of source ' + esc(s.n) + ': ' + esc(COPY_LABEL[k][1]) + '">' + COPY_LABEL[k][0] + '</a>').join('') + '</span>';
   else if (s.kept) out = '<span class="badge kept">Copy kept</span>';
-  else if (st.api && u.safeUrl(s.url)) out = '<span class="badge gap">Link only</span>';
+  else if (!quiet && st.api && u.safeUrl(s.url)) out = '<span class="badge gap">Link only</span>';
   return out + (u.safeUrl(s.wb) ? ' <a class="badge" href="' + esc(s.wb) + '" target="_blank" rel="noopener">Internet Archive copy</a>' : '');
 }
 /* how far the check of a source went: [class, words] */
@@ -348,6 +350,7 @@ function srcItem(s: Source, withPeople?: string, noId?: boolean, rests?: boolean
     (s.quote ? '<q>' + esc(s.quote) + '</q>' : '') + (s.says ? '<span class="s">' + esc(s.says) + '</span>' : '') + (withPeople || '') + (!noId && filesOn() ? v.filesBox([s.n], 'of source ' + s.n, false, rests) : '') + '</div></li>';
 }
 v.srcItem = srcItem;
+v.srcCopies = (s) => (s.dead ? '<span class="badge">Link has since gone</span>' : '') + copyBits(s, true);
 /* api mode, with life.ts loaded: a profile's life over time and the sources of its family links, and the files
    of a source under it (asked for when they are opened). The static site has none of the three. */
 function lifeOn(): boolean { return st.api && typeof v.life === 'function' && typeof v.linkEvidence === 'function'; }

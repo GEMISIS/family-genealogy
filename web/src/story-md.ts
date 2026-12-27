@@ -6,6 +6,8 @@
               a picture on a line of its own "![caption](picture:<id>)"; a card on a line of its own
               "::person <id>", "::place <id>" or "::journey <id>", each with an optional " | note"
      inline   **bold**, *italic*, [words](https://…), [words](person:<id>), [^12] (source 12 of the record),
+              [^mill-ledger] (a source that comes with a draft, by its key: a letter, then letters, digits and hyphens;
+              publishing makes it a source of the record and the mark its number, so a story that is up has none),
               and a backslash before any ASCII punctuation
 
    A picture that is still being added is written "![caption](upload:<upload id>)" in what the editor sends; the
@@ -13,7 +15,7 @@
 
    Pure (tested without a page): `parseStory` to a small tree, `renderStory` to HTML with everything escaped,
    `serialiseStory`, and `rewriteStory`, which keeps every block nobody changed exactly as it was written. */
-import { LIFE, linesOf, readRuns, renderRuns, tidyRuns, unitsOf, writeRuns, writeUnit } from './md.ts';
+import { LIFE, isMark, linesOf, readRuns, renderRuns, tidyRuns, unitsOf, writeRuns, writeUnit } from './md.ts';
 import type { Dialect, Run } from './md.ts';
 
 /** The longest story that can be saved (the server's). */
@@ -142,7 +144,7 @@ function write(b: StoryBlock): string {
 export const serialiseStory = (doc: StoryDoc): string => normaliseStory(doc).map(write).join('\n\n');
 
 /* what can be told apart in a block: a line break is a space */
-const runsKey = (runs: readonly Run[]): unknown => runs.map((r) => [r.text.replace(/\n/g, ' '), !!r.b, !!r.i, r.href || '', r.note ?? 0]);
+const runsKey = (runs: readonly Run[]): unknown => runs.map((r) => [r.text.replace(/\n/g, ' '), !!r.b, !!r.i, r.href || '', r.note ?? r.key ?? 0]);
 function keyOf(b: StoryBlock): string {
   switch (b.type) {
     case 'ul': case 'ol': return JSON.stringify([b.type, b.start ?? 1, b.items.map(runsKey)]);
@@ -191,6 +193,13 @@ export const plainRuns = plain;
 /** Every stretch of words in a block. */
 const stretches = (b: StoryBlock): Run[][] => ('items' in b ? b.items : b.type === 'quote' ? [...b.paras, ...(b.by ? [b.by] : [])] : b.type === 'picture' ? [b.caption] : b.type === 'card' ? [] : [b.runs]);
 
+/** The mark of a source: a source of the record by its number, or one that comes with the draft by its key. */
+export type SourceMark = number | string;
+const marked = (r: Run): SourceMark => r.note ?? r.key ?? 0;
+/** Every mark of a story in the order it is read (and drawn), repeats included: what the numbers a reader sees are
+    counted from (story-sources.ts). */
+export const marksOf = (doc: StoryDoc): SourceMark[] => doc.flatMap((b) => stretches(b).flatMap((runs) => runs.filter(isMark).map(marked)));
+
 export interface StoryRefs { people: string[]; media: string[]; visits: string[]; journeys: string[]; sources: number[]; words: number }
 /** Who and what a story names, each once, in order of first appearance, and how many words it has (as the server counts). */
 export function storyRefs(doc: StoryDoc): StoryRefs {
@@ -216,8 +225,8 @@ const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ENT[c]);
 export interface StoryHooks {
   /** where a link to a person leads ('' for no link: the words stand as words) */
   person(id: string): string;
-  /** the mark of a source */
-  source(n: number): string;
+  /** the marks of sources that stand together ("[^1][^2]"), called for each such place in the order `marksOf` gives */
+  sources(marks: SourceMark[]): string;
   /** `caption` as HTML, `words` the same without looks */
   picture(ref: string, caption: string, words: string): string;
   card(kind: CardKind, id: string, note: string): string;
@@ -228,14 +237,27 @@ export interface StoryHooks {
 }
 
 /** Words as HTML: everything escaped, a person's link and a source's mark as the page draws them. */
-export function renderStoryRuns(runs: readonly Run[], h: Pick<StoryHooks, 'person' | 'source'>): string {
+export function renderStoryRuns(runs: readonly Run[], h: Pick<StoryHooks, 'person' | 'sources'>): string {
   let out = '';
   for (let i = 0; i < runs.length;) {
     const r = runs[i];
-    if (r.note !== undefined) { out += h.source(r.note); i++; continue; }
     let j = i + 1;
-    while (j < runs.length && runs[j].note === undefined && runs[j].href === r.href) j++;
+    if (isMark(r)) {
+      const marks = [marked(r)];
+      /* marks with only a space between them stand together */
+      for (; j < runs.length; j++) if (isMark(runs[j])) marks.push(marked(runs[j])); else if (runs[j].text.trim() || !runs[j + 1] || !isMark(runs[j + 1])) break;
+      out += h.sources(marks);
+      i = j;
+      continue;
+    }
+    while (j < runs.length && !isMark(runs[j]) && runs[j].href === r.href) j++;
     const who = personOf(r.href), some = runs.slice(i, j);
+    /* a mark stands against the word it supports, also where a space was written before it */
+    if (runs[j] && isMark(runs[j]) && /\s$/.test(some[some.length - 1].text)) {
+      let k = j;
+      while (k < runs.length && isMark(runs[k])) k++;
+      if (!runs[k] || /^[\s.,;:!?)\]”’]/.test(runs[k].text)) some[some.length - 1] = { ...some[some.length - 1], text: some[some.length - 1].text.trimEnd() };
+    }
     if (who) {
       const to = h.person(who), inner = renderRuns(some.map(({ href: _to, ...x }) => x));
       out += to ? '<a href="' + esc(to) + '">' + inner + '</a>' : inner;

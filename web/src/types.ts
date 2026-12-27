@@ -238,6 +238,9 @@ export interface Source {
   kept?: number;
   /** The Internet Archive's capture. */
   wb?: string;
+  /** Who holds the original, and where in it (volume, page, image), when recorded. */
+  heldBy?: string | null;
+  reference?: string | null;
   /** Added by the API: which saved copies of this source can be opened through `store.copyHref(n, kind)`. */
   copy?: CopyKind[];
   overlay?: true;

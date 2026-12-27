@@ -19,10 +19,13 @@ import { A, FH, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { townOf } from './places.ts';
-import { draftOf, placesOfStory, readMinutes, refsOf, storiesApi, storyPeople, toDoc } from './stories-api.ts';
+import { BLOCK_MARK, draftOf, marksOfDoc, placesOfStory, proposedOf, readMinutes, refsOf, storiesApi, storyPeople, toDoc } from './stories-api.ts';
+import { withoutTwins } from './story-sources.ts';
+import { arrived, citesFrom, marksHtml, sourcesHtml } from './story-cites.ts';
+import type { Cites } from './story-cites.ts';
 import { isWithdrawn } from './propose.ts';
 import { renderStory } from './story-md.ts';
-import type { StoryHooks } from './story-md.ts';
+import type { SourceMark, StoryHooks } from './story-md.ts';
 import type { StoryBlock, StoryDoc, StoryMapPlace, StoryPlace, StoryTimelineItem } from './stories-api.ts';
 import type { Globe, GlobeFeature, GlobeTarget, GlobeTopology, LonLat } from './globe.ts';
 import type { Grave, LightPerson, Media, Source, StoreError, Story, VisitData, VisitEntry } from './types.ts';
@@ -86,7 +89,7 @@ function inline(text: string): string {
   return h.replace(LINK, (_m, id: string, words: string) => (P(id) ? '<a href="#p-' + id + '">' + words + '</a>' : words));
 }
 /* the same text with the markup taken out, for an alt text or a label */
-function plain(text: string | undefined): string { return String(text || '').replace(LINK, '$2').replace(/<\/?(?:b|i|em)>/gi, ''); }
+function plain(text: string | undefined): string { return String(text || '').replace(BLOCK_MARK, '').replace(LINK, '$2').replace(/<\/?(?:b|i|em)>/gi, ''); }
 
 /* ---------- words for the kinds of place and how closely they touch the family ---------- */
 const KIND: Record<string, string> = { 'museum object': 'Museum object', manuscript: 'Manuscript', monument: 'Monument', flag: 'Flag', battlefield: 'Battlefield', cemetery: 'Cemetery or grave', building: 'Building', marker: 'Marker' };
@@ -101,8 +104,8 @@ function whereOf(e: VisitEntry): string { return [e.town, e.region && e.region !
 interface Ctx {
   doc: StoryDoc;
   visit: VisitData | null;
-  /** the source records the body cites, by number */
-  S: Record<number, Source>;
+  /** its sources: the numbers in the text and the list at the end (story-cites.ts) */
+  cites: Cites;
   /** the places to visit that belong to the story (stories-api.ts has the rule) */
   places: StoryPlace[];
   /** every picture drawn, in order: what the lightbox pages through */
@@ -117,12 +120,14 @@ interface Ctx {
   journeys: Record<string, JourneyBrief>;
 }
 
-function cites(ctx: Ctx, list?: number[]): string {
-  return (list || []).filter((n) => ctx.S[n]).map((n) => '<a class="cite" href="#src-' + n + '" data-src="' + n + '" aria-label="Source ' + n + '">' + n + '</a>').join('');
+/* the words of a block as HTML, with the marks in them (`[^12]`) and those of the whole block after them */
+function cited(ctx: Ctx, html: string, src?: readonly number[]): string {
+  const mark = BLOCK_MARK.source, group = new RegExp('\\s*(' + mark + '(?:\\s*' + mark + ')*)', 'g');
+  return (html + (src || []).map((n) => '[^' + n + ']').join('')).replace(group, (_m, marks: string) => marksHtml(ctx.cites, Array.from(marks.matchAll(BLOCK_MARK), (x): SourceMark => Number(x[1]))));
 }
 
 /* ---------- figures ---------- */
-function figure(ctx: Ctx, m: Media, caption?: string, cls?: string): string { return figureOf(ctx, m, caption ? inline(caption) : esc(m.caption || ''), plain(caption || m.caption), cls); }
+function figure(ctx: Ctx, m: Media, caption?: string, cls?: string, src?: number[]): string { return figureOf(ctx, m, caption || src ? cited(ctx, inline(caption || m.caption || ''), src) : esc(m.caption || ''), plain(caption || m.caption), cls); }
 /* `words`: the caption as HTML; `alt`: the same without looks */
 function figureOf(ctx: Ctx, m: Media, words: string, alt: string, cls?: string): string {
   const i = ctx.figs.push(m) - 1;
@@ -186,7 +191,7 @@ function timeline(ctx: Ctx, b: Extract<StoryBlock, { type: 'timeline' }>): strin
     return list.length ? ' <span class="sto-tl-who">' + list.map((p) => '<a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a>').join(', ') + '</span>' : '';
   };
   return '<section class="sto-tl">' + (b.title ? '<h3>' + esc(b.title) + '</h3>' : '<h3 class="sr">Timeline</h3>') + '<ol class="timeline">' +
-    b.items.map((it) => '<li><span class="when">' + esc(it.date) + '</span><span class="what">' + inline(it.text) + cites(ctx, it.src) + who(it) + '</span></li>').join('') + '</ol></section>';
+    b.items.map((it) => '<li><span class="when">' + esc(it.date) + '</span><span class="what">' + cited(ctx, inline(it.text), it.src) + who(it) + '</span></li>').join('') + '</ol></section>';
 }
 
 /* ---------- the small map: a list of the places always, and a globe when it can be drawn ---------- */
@@ -216,8 +221,7 @@ function globeLeft(ctx: Ctx): boolean { const yes = ctx.globes < (phone() ? 1 : 
 function hooks(ctx: Ctx): StoryHooks {
   return {
     person: (id) => (P(id) ? '#p-' + id : ''),
-    /* in a preview a source is a number before its title has been read */
-    source: (n) => cites(ctx, [n]) || (ctx.preview ? '<span class="cite">' + n + '</span>' : ''),
+    sources: (marks) => marksHtml(ctx.cites, marks),
     picture: (ref, caption, words) => {
       const m = mediaOf(ctx.doc, ref.replace(/^picture:/, ''));
       return m ? figureOf(ctx, m, caption, words || m.caption || '', pairs(m) ? 'pairs' : '') : '';
@@ -248,24 +252,25 @@ function bodyHtml(ctx: Ctx): string {
   for (let i = 0; i < body.length; i++) {
     const b = body[i];
     switch (b.type) {
-      case 'heading': html += '<h2>' + esc(b.text) + '</h2>'; break;
+      case 'heading': html += '<h2>' + cited(ctx, esc(b.text)) + '</h2>'; break;
       case 'text': {
         const drop = first && firstClass(plain(b.text)) !== '';
         first = false;
-        html += '<p' + (drop ? ' class="first"' : '') + '>' + inline(b.text) + cites(ctx, b.src) + '</p>';
+        html += '<p' + (drop ? ' class="first"' : '') + '>' + cited(ctx, inline(b.text), b.src) + '</p>';
         break;
       }
       case 'quote': {
-        const s = b.n ? ctx.S[b.n] : undefined, said = b.source || (s ? s.title : '');
-        html += '<figure class="sto-quote"><blockquote><p>' + esc(b.text) + '</p></blockquote>' + (said || s ? '<figcaption>' + esc(said) + (b.n ? cites(ctx, [b.n]) : '') + '</figcaption>' : '') + '</figure>';
+        const s = b.n ? ctx.cites.known[b.n] : undefined, said = b.source || (s ? s.title : '');
+        html += '<figure class="sto-quote"><blockquote><p>' + cited(ctx, esc(b.text), b.src) + '</p></blockquote>' + (said || b.n ? '<figcaption>' + cited(ctx, esc(said), b.n ? [b.n] : []) + '</figcaption>' : '') + '</figure>';
         break;
       }
       case 'figure': {
         /* figures in a row: two that fit side by side share the measure (and stack on a phone) */
         const m = st.M[b.media], nx = body[i + 1], m2 = nx && nx.type === 'figure' ? st.M[nx.media] : undefined;
-        if (!m) break;
-        if (nx && nx.type === 'figure' && m2 && pairs(m) && pairs(m2)) { html += '<div class="sto-pair">' + figure(ctx, m, b.caption) + figure(ctx, m2, nx.caption) + '</div>'; i++; }
-        else html += figure(ctx, m, b.caption);
+        /* the marks of one that is not drawn are counted all the same */
+        if (!m) { cited(ctx, esc(b.caption || ''), b.src); break; }
+        if (nx && nx.type === 'figure' && m2 && pairs(m) && pairs(m2)) { html += '<div class="sto-pair">' + figure(ctx, m, b.caption, '', b.src) + figure(ctx, m2, nx.caption, '', nx.src) + '</div>'; i++; }
+        else html += figure(ctx, m, b.caption, '', b.src);
         break;
       }
       case 'person': {
@@ -312,7 +317,6 @@ function articleHtml(ctx: Ctx): string {
       (everyone.length > faces.length ? '<li><button type="button" class="sto-faces-more" data-to="people">and ' + (everyone.length - faces.length) + ' more</button></li>' : '') + '</ul>' : '') + '</div>';
   const body = bodyHtml(ctx);
   /* the cards the story names itself stand in its text; at the end, every place that belongs to it */
-  const sourced = refsOf(d).sources.map((n) => ctx.S[n]).filter(known);
   return '<article class="sto-art side-' + esc(d.side || 'p') + (ctx.preview ? ' sto-preview' : '') + '">' +
     (ctx.preview ? '' : '<p class="sto-back"><a href="#stories"><span aria-hidden="true">←</span> All stories</a>' + (st.api && st.user && d.version ? '<a class="btn quiet small sto-edit" href="#stories-edit-' + esc(d.slug) + '">' + (st.user.isAdmin ? 'Edit this story' : 'Suggest a change to this story') + '</a>' : '') + '</p>') +
     '<header class="sto-hero' + (m ? (tall ? ' tall' : ' wide') : '') + '">' + head + (m ? figure(ctx, m, undefined, 'sto-hero-fig') : '') + '</header>' +
@@ -321,7 +325,7 @@ function articleHtml(ctx: Ctx): string {
     (everyone.length ? '<section data-part="people" tabindex="-1"><h2>People in this story</h2><div class="sto-cast">' + everyone.map((p) => u.chip(p, [u.when(p), relOf(p.id, true)].filter(Boolean).join(' · '))).join('') + '</div></section>' : '') +
     (ctx.places.length ? '<section data-part="places"><h2>See it in person</h2><div class="sto-places">' + ctx.places.map((sp) => placeCard(ctx, sp.entry, { note: sp.note })).join('') + '</div>' +
       (ctx.preview ? '' : '<p class="note"><a href="#stories-places">All the places to visit</a></p>') + '</section>' : '') +
-    (sourced.length ? '<section data-part="sources"><h2>Sources</h2><ol class="srclist">' + sourced.map((s) => v.srcItem(s, '', ctx.preview)).join('') + '</ol></section>' : '') +
+    sourcesHtml(ctx.cites, body) +
     (prev || next ? '<nav class="sto-nav" aria-label="Other stories">' + (prev ? navCard(prev, 'Previous story', 'prev') : '<span></span>') + (next ? navCard(next, 'Next story', 'next') : '') + '</nav>' : '') +
     '</footer></article>';
 }
@@ -331,14 +335,18 @@ function navCard(s: Story, label: string, cls: string): string {
 
 /* What an article needs besides its own text: the places to visit, and the source records it cites. A chapter
    of the API arrives with its sources; a draft, and the read-only build, have them looked up by number. */
+function citesOfDoc(doc: StoryDoc, known: Record<number, Source>, preview: boolean): Cites {
+  const marks = marksOfDoc(doc), general = doc.general || [], fresh = withoutTwins(doc.fresh || [], [...marks, ...general], known);
+  return citesFrom(marks, { general: [...general, ...fresh.map((d) => d.ref)], known, fresh, preview, slug: doc.slug });
+}
 function gather(doc: StoryDoc, preview: boolean): Promise<Ctx> {
   const refs = refsOf(doc);
   /* the journeys are read only for a story that names one */
   const journeys = refs.journeys.length ? journeysApi.list().then((l) => l, (): JourneyBrief[] => []) : Promise.resolve<JourneyBrief[]>([]);
-  return Promise.all([storiesApi.visit(), doc.sources ? Promise.resolve(doc.sources) : storiesApi.sources(refs.sources), journeys]).then((r): Ctx => {
+  return Promise.all([storiesApi.visit(), doc.sources ? Promise.resolve(doc.sources) : storiesApi.sources(refs.sources.concat(doc.general || [])), journeys]).then((r): Ctx => {
     const J: Record<string, JourneyBrief> = {};
     r[2].forEach((j) => { if (refs.journeys.indexOf(j.id) >= 0) J[j.id] = j; });
-    return { doc, visit: r[0], S: r[1], places: placesOfStory(doc, r[0]), figs: [], maps: [], globes: 0, preview, journeys: J };
+    return { doc, visit: r[0], cites: citesOfDoc(doc, r[1], preview), places: placesOfStory(doc, r[0]), figs: [], maps: [], globes: 0, preview, journeys: J };
   });
 }
 /* the clicks of an article: a picture opens the shared lightbox, "and N more" goes to the people at the end */
@@ -456,15 +464,17 @@ v.story = (slug, seq) => {
     const art = u.main.querySelector<HTMLElement>('.sto-art');
     if (art) wire(art, ctx, () => A.current(seq));
     u.title(ctx.doc.title);
+    arrived();
   }, (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'Story not found' : 'This story could not be opened', e.status === 404 ? { message: 'There is no story at this address. It may have been renamed.' } : e, e.status === 404 ? null : () => { A.route(); }); });
 };
 
 /* A draft, or any chapter, drawn into a box of another page (the review queue). Drawn at once from what
    is in memory; the places to visit and the sources it cites are added when they arrive. */
 let previews = 0;
+const atOnce = (doc: StoryDoc): Ctx => ({ doc, visit: null, cites: citesOfDoc(doc, doc.sources || {}, true), places: [], figs: [], maps: [], globes: 0, preview: true, journeys: {} });
 /** The same as HTML, from what is in memory (story-review.ts `storyDraftPreview`). */
 export function previewOf(story: unknown): string {
-  try { return articleHtml({ doc: toDoc(story), visit: null, S: {}, places: [], figs: [], maps: [], globes: 0, preview: true, journeys: {} }); }
+  try { return articleHtml(atOnce(toDoc(story))); }
   catch { return '<p class="note">This draft could not be drawn as a story.</p>'; }
 }
 v.storyPreview = (story, box) => {
@@ -479,15 +489,15 @@ v.storyPreview = (story, box) => {
       if (art) wire(art, ctx, alive);
     } catch { box.innerHTML = '<p class="note">This draft could not be drawn as a story.</p>'; }
   };
-  draw({ doc, visit: null, S: {}, places: [], figs: [], maps: [], globes: 0, preview: true, journeys: {} });
-  gather(doc, true).then((ctx) => { if (ctx.places.length || Object.keys(ctx.S).length || Object.keys(ctx.journeys).length) draw(ctx); }, () => { });
+  draw(atOnce(doc));
+  gather(doc, true).then((ctx) => { if (ctx.places.length || Object.keys(ctx.cites.known).length || Object.keys(ctx.journeys).length) draw(ctx); }, () => { });
 };
 v.storyDrafts = (root, list) => {
   const me = st.user ? st.user.sub : '';
   root.querySelectorAll<HTMLElement>('[data-story-draft]').forEach((box) => {
     const s = list.find((x) => x.id === box.dataset.storyDraft), draft = draftOf(s);
     if (!s || !draft) return;
-    v.storyPreview(s.proposed, box);
+    v.storyPreview(proposedOf(s), box);
     /* what the draft was kept with (the version it is of, its waiting pictures) is not for reading: the page that
        drew the card listed it under the story as it came */
     const raw = draft && typeof draft === 'object' && 'markdown' in draft ? box.nextElementSibling : null;

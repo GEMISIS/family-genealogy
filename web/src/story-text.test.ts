@@ -5,13 +5,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EditorState, NodeSelection, TextSelection } from 'prosemirror-state';
-import type { Command } from 'prosemirror-state';
+import type { Command, Transaction } from 'prosemirror-state';
+import type { DecorationSet, EditorView } from 'prosemirror-view';
 import { baseKeymap, chainCommands } from 'prosemirror-commands';
 import { setKind } from './richtext.ts';
-import { parseStory, rewriteStory, serialiseStory } from './story-md.ts';
-import { chosenWords, fromEditor, storyText, toEditor } from './story-text.ts';
+import { marksOf, parseStory, rewriteStory, serialiseStory } from './story-md.ts';
+import { chosenWords, fromEditor, insertSource, removeSource, removeSources, replaceSource, sourceMarks, storyText, toEditor } from './story-text.ts';
 
-const ext = storyText({ picture: () => null, card: () => '', source: () => '', note: () => undefined, press: () => undefined, say: () => undefined });
+const ext = storyText({ picture: () => null, card: () => '', source: () => '', cite: () => undefined, note: () => undefined, press: () => undefined, say: () => undefined });
 const EVERYTHING = '# Big *line*\n\n## A heading\n\nWhen **bees** came, [Gus](person:gus) ran.[^1] See [this](https://example.org/a).\n\n- a\n- b [^2]\n\n3. c\n4. d\n\n> One.\n>\n> Two.\n> — Ada, 1950 [^2]\n\n![Cap *it*](picture:p-1)\n\n::person ned | He kept it\n\n::place v1\n\n::journey j-1\n\nThe end.';
 
 /* the state with the cursor after `words` (or, with `to`, those words chosen) */
@@ -88,4 +89,31 @@ test('the words a link to a person goes on', () => {
   assert.equal(chosenWords(at('hello Gus', 'Gus', { all: true }).reconfigure({}))?.words, 'Gus');
   assert.equal(chosenWords(at('hello Gus', 'Gus')), null);
   assert.deepEqual(chosenWords(at('hello [Gus](person:gus) there', 'Gu')), { from: 7, to: 10, words: 'Gus', person: 'gus' });
+});
+
+/* a stand-in for the page: what is done to the text, without drawing it */
+const viewOf = (s: EditorState): EditorView => { const v = { state: s, dispatch(tr: Transaction) { v.state = v.state.apply(tr); }, focus: () => undefined }; return v as unknown as EditorView; };
+const numbersOf = (s: EditorState): unknown[] => { const set = ext.plugins[0].props.decorations?.call(ext.plugins[0], s) as DecorationSet; return set.find().map((d) => (d.spec as { no: number }).no); };
+
+test('a mark goes against the word before the cursor, once, and shows the reader’s number', () => {
+  const v = viewOf(at('One.[^40] Two. ', 'Two.'));
+  assert.equal(insertSource(v, 'mill-ledger'), true);
+  assert.equal(insertSource(v, 'mill-ledger'), false, 'not twice in one place');
+  assert.equal(insertSource(v, 40), true);
+  assert.equal(md(v.state), 'One.[^40] Two.[^mill-ledger][^40]');
+  assert.deepEqual(numbersOf(v.state), [1, 2, 1]);
+  /* the first of them gone, the others count anew */
+  removeSource(v, sourceMarks(v.state.doc)[0].at);
+  assert.deepEqual(numbersOf(v.state), [1, 2]);
+  replaceSource(v, sourceMarks(v.state.doc)[0].at, 7);
+  assert.equal(md(v.state), 'One. Two.[^7][^40]');
+  removeSources(v, 40);
+  assert.equal(md(v.state), 'One. Two.[^7]');
+  v.state.doc.check();
+});
+
+test('a mark in every kind of place comes back as it was', () => {
+  const all = '# Big[^a]\n\n- x[^b][^3]\n\n> q[^a]\n> — by [^c]\n\n![cap[^3]](picture:p)';
+  assert.equal(serialiseStory(fromEditor(toEditor(parseStory(all)))), all);
+  assert.deepEqual(sourceMarks(toEditor(parseStory(all))).map((x) => x.mark), marksOf(parseStory(all)));
 });

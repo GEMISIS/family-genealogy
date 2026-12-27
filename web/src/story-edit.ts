@@ -15,7 +15,6 @@ import './ui.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { hold } from './hold.ts';
-import { lifeApi } from './life-api.ts';
 import { nav } from './nav.ts';
 import { parentsLine, personPicker } from './personfield.ts';
 import { isWithdrawn, proposeApi } from './propose.ts';
@@ -24,13 +23,17 @@ import type { SourceControl } from './sourcefield.ts';
 import { store } from './store.ts';
 import { journeyCard, journeyRoute, journeyWhen, journeysApi } from './journey.ts';
 import type { JourneyBrief } from './journey.ts';
-import { DRAFT_LIMITS, draftOf, storiesApi, textOf, toDoc } from './stories-api.ts';
+import { DRAFT_LIMITS, draftOf, marksOfDoc, proposedOf, storiesApi, textOf, toDoc } from './stories-api.ts';
+import { citedSources, draftSources, onlyGeneral, sourceTrouble, withoutTwins } from './story-sources.ts';
+import type { DraftSource } from './story-sources.ts';
+import { sourceBook, usedSources, writtenOut } from './story-sourcing.ts';
 import type { NewPicture, StoryDoc, StorySave } from './stories-api.ts';
 import { personCard, placeCard } from './stories.ts';
 import { pictureSheet } from './story-pictures.ts';
 import type { ChosenPicture } from './story-pictures.ts';
 import { pictureSrc } from './story-api.ts';
 import { STORY_MAX, canonicalStory, parseStory, plainRuns, serialiseStory, storyRefs } from './story-md.ts';
+import type { SourceMark } from './story-md.ts';
 import { openSheet, sheetOpen } from './story-sheet.ts';
 import type { Sheet } from './story-sheet.ts';
 import type { RichEditor } from './richtext.ts';
@@ -65,7 +68,7 @@ function editor(): Promise<Lib> {
 
 /* ---------- what is kept in this tab until it is saved ---------- */
 
-interface Kept { title: string; kicker: string; dek: string; hero: string; md: string; version: string; pictures: NewPicture[] }
+interface Kept { title: string; kicker: string; dek: string; hero: string; md: string; version: string; pictures: NewPicture[]; fresh: DraftSource[]; general: SourceMark[] }
 const keyFor = (what: string): string => 'fh-story:' + (st.user ? st.user.sub : '') + ':' + what;
 function keep(key: string, x: Kept | null): void { try { if (x) sessionStorage.setItem(key, JSON.stringify(x)); else sessionStorage.removeItem(key); } catch { /* a full or closed store: the page still has it */ } }
 function kept(key: string): Kept | null {
@@ -73,8 +76,8 @@ function kept(key: string): Kept | null {
     const x: unknown = JSON.parse(sessionStorage.getItem(key) || 'null');
     if (!x || typeof x !== 'object' || !('md' in x) || typeof x.md !== 'string') return null;
     const s = (k: string): string => { const val: unknown = Reflect.get(x, k); return typeof val === 'string' ? val : ''; };
-    const pics: unknown = Reflect.get(x, 'pictures');
-    return { title: s('title'), kicker: s('kicker'), dek: s('dek'), hero: s('hero'), md: x.md, version: s('version'), pictures: Array.isArray(pics) ? (pics as NewPicture[]) : [] };
+    const pics: unknown = Reflect.get(x, 'pictures'), whole: unknown = Reflect.get(x, 'general');
+    return { title: s('title'), kicker: s('kicker'), dek: s('dek'), hero: s('hero'), md: x.md, version: s('version'), pictures: Array.isArray(pics) ? (pics as NewPicture[]) : [], fresh: draftSources(Reflect.get(x, 'fresh')), general: (Array.isArray(whole) ? whole : []).filter((m): m is SourceMark => typeof m === 'number' || typeof m === 'string') };
   } catch { return null; }
 }
 
@@ -152,8 +155,14 @@ v.storyWrite = (seq, again) => {
       u.title('Write a story');
       return;
     }
-    const doc = toDoc(s.proposed), base = s.proposed && typeof s.proposed.base === 'string' ? s.proposed.base : '';
-    open(seq, { kind: base ? 'edit' : 'new', slug: base ? doc.slug : '', version: base, doc, old: s, route: 'stories-write-' + encodeURIComponent(again) });
+    const doc = toDoc(proposedOf(s)), base = s.proposed && typeof s.proposed.base === 'string' ? s.proposed.base : '';
+    const go = (): void => { if (A.current(seq)) open(seq, { kind: base ? 'edit' : 'new', slug: base ? doc.slug : '', version: base, doc, old: s, route: 'stories-write-' + encodeURIComponent(again) }); };
+    /* a change that says nothing of the sources of the whole story leaves the story's own: they are shown, and kept */
+    const own = !base || doc.general ? Promise.resolve() : storiesApi.story(doc.slug).then((now) => { doc.general = now.general || []; }, () => undefined);
+    own.then(() => {
+      const marks = [...marksOfDoc(doc), ...(doc.general || [])];
+      return storiesApi.sources(marks.filter((m): m is number => typeof m === 'number')).then((found) => { doc.sources = found; doc.fresh = withoutTwins(doc.fresh || [], marks, found); });
+    }).then(go);
   }, (e: StoreError) => { if (A.current(seq)) u.problem('Your story could not be opened', e, () => { A.route(); }); });
 };
 v.storyEdit = (seq, slug) => {
@@ -166,12 +175,12 @@ v.storyEdit = (seq, slug) => {
 function open(seq: number, from: Start): void {
   const admin = !!st.user && st.user.isAdmin, { doc, old } = from, isNew = from.kind === 'new', waits = !!old && old.status === 'pending';
   const was = doc.markdown ?? serialiseStory(textOf(doc)), key = keyFor(old ? 'draft:' + old.id : from.slug || 'new');
-  const first: Kept = { title: doc.title, kicker: doc.kicker || '', dek: doc.dek || '', hero: doc.hero ? 'picture:' + doc.hero : '', md: was, version: from.version, pictures: [] };
+  const first: Kept = { title: doc.title, kicker: doc.kicker || '', dek: doc.dek || '', hero: doc.hero ? 'picture:' + doc.hero : '', md: was, version: from.version, pictures: [], fresh: doc.fresh || [], general: onlyGeneral([...(doc.general || []), ...(doc.fresh || []).map((d) => d.ref)], citedSources(parseStory(was))) };
   const back = kept(key);
   const added = new Map<string, NewPicture & { url: string }>();
   (back ? back.pictures : []).forEach((p) => { if (p && typeof p.uploadId === 'string') added.set(p.uploadId, { ...p, url: store.uploadHref(p.uploadId) }); });
   let now: Kept = back || first, version = back && back.version ? back.version : from.version, ed: RichEditor | null = null, busy = false, ended = false;
-  const visits = new Map<string, VisitEntry>(), journeys = new Map<string, JourneyBrief>(), sources: Record<number, Source> = { ...(doc.sources || {}) };
+  const visits = new Map<string, VisitEntry>(), journeys = new Map<string, JourneyBrief>();
 
   const title = isNew ? (old ? 'Change your story' : 'Write a story') : admin ? 'Edit this story' : old ? 'Change your suggestion' : 'Suggest a change to this story';
   const lead = isNew
@@ -186,7 +195,8 @@ function open(seq: number, from: Start): void {
     u.field({ id: 'se-kicker', label: 'A line above the title', optional: true, value: now.kicker, hint: 'A few words: the family, a place or a year.', attrs: ' maxlength="80" autocomplete="off"' }) +
     u.field({ id: 'se-dek', label: 'One line about it', optional: true, value: now.dek, hint: 'Shown under the title and in the list of stories.', attrs: ' maxlength="' + DRAFT_LIMITS.dek + '" autocomplete="off"' }) +
     '<div class="se-cover" id="se-cover"></div>' +
-    '<div class="field se-text"><span class="se-l" id="se-text-l">The story</span><div class="rt" id="se-text"><p class="rt-wait" role="status">Opening the editor…</p></div><p class="field-err" id="se-text-err" hidden></p></div></form>' +
+    '<div class="field se-text"><span class="se-l" id="se-text-l">The story</span><div class="rt" id="se-text"><p class="rt-wait" role="status">Opening the editor…</p></div><p class="field-err" id="se-text-err" hidden></p></div>' +
+    '<section class="se-srcs" id="se-srcs" tabindex="-1" aria-labelledby="se-srcs-l"><h2 id="se-srcs-l">Sources</h2><p class="field-err" id="se-srcs-err" hidden></p><div id="se-srcs-b"></div></section></form>' +
     '<div class="se-bar"><span class="se-bar-s" id="se-state" role="status"></span><button type="button" class="btn quiet" id="se-no">Cancel</button><button type="submit" form="se-form" class="btn" id="se-save" disabled>' + (admin ? 'Save' : old ? 'Send it again…' : 'Send…') + '</button></div><p class="sr" id="se-live" role="status"></p></div>');
   u.title(title);
   const root = u.main.querySelector<HTMLElement>('.se-page') as HTMLElement, form = u.el('se-form', HTMLFormElement), save = u.el('se-save', HTMLButtonElement), box = u.el('se-text');
@@ -197,9 +207,9 @@ function open(seq: number, from: Start): void {
   const oneLine = (id: string): string => u.val(id).replace(/\s+/g, ' ');
   function read(): Kept {
     const md = ed ? ed.value() : now.md, used = new Set(refsIn(md).concat(now.hero));
-    return { title: oneLine('se-title'), kicker: oneLine('se-kicker'), dek: oneLine('se-dek'), hero: now.hero, md, version, pictures: [...added.values()].filter((p) => used.has('upload:' + p.uploadId)).map(({ url: _url, ...p }) => p) };
+    return { title: oneLine('se-title'), kicker: oneLine('se-kicker'), dek: oneLine('se-dek'), hero: now.hero, md, version, pictures: [...added.values()].filter((p) => used.has('upload:' + p.uploadId)).map(({ url: _url, ...p }) => p), fresh: book.fresh(), general: book.general() };
   }
-  const same = (a: Kept, b: Kept): boolean => a.title === b.title && a.kicker === b.kicker && a.dek === b.dek && a.hero === b.hero && (a.md === b.md || canonicalStory(a.md) === canonicalStory(b.md));
+  const same = (a: Kept, b: Kept): boolean => a.title === b.title && a.kicker === b.kicker && a.dek === b.dek && a.hero === b.hero && JSON.stringify(usedSources(a.md, a.fresh, a.general)) === JSON.stringify(usedSources(b.md, b.fresh, b.general)) && (a.md === b.md || canonicalStory(a.md) === canonicalStory(b.md));
   const dirty = (): boolean => alive() && !same(read(), first);
   const store_ = u.debounce(() => { if (!alive() || busy) return; const x = read(), changed = !same(x, first); keep(key, changed ? x : null); u.el('se-state').textContent = changed ? 'Not saved yet' : ''; }, 300);
   live = { dirty, busy: () => busy, forget: () => { ended = true; keep(key, null); }, route: from.route, root };
@@ -208,6 +218,12 @@ function open(seq: number, from: Start): void {
     u.ask({ title: 'Take back what you wrote?', body: '<p>What you had written and not saved is thrown away.</p>', ok: 'Throw it away', cancel: 'Keep it', danger: true }).then((yes) => { if (yes && alive()) { ended = true; keep(key, null); live = null; A.route(); } });
   });
   u.el('se-no').addEventListener('click', () => { const to = isNew ? 'stories' : 's-' + from.slug; if (dirty()) askLeave(() => { nav.go(to); }); else { live = null; keep(key, null); nav.go(to); } });
+
+  /* ---- sources: the list under the editor, and what the Source button opens ---- */
+  const book = sourceBook({
+    box: u.el('se-srcs-b'), markdown: () => (ed ? ed.value() : now.md), people: () => people(), say, changed: () => { store_(); },
+    editor: () => (ed && L ? { view: ed.view, text: L.text } : null),
+  }, { known: doc.sources || {}, fresh: now.fresh, general: now.general });
 
   /* ---- pictures ---- */
   function mediaOf(ref: string): { src: string; alt: string } | null {
@@ -243,7 +259,7 @@ function open(seq: number, from: Start): void {
     const t = L.text;
     if (tool === 'picture') pictureSheet({ title: 'Add a picture', ok: 'Add it to the story', people: people(), admin, closed: toText(view), chosen: (p) => { take(p); t.insertBlock(view, t.pictureNode(p.ref, p.caption.replace(/\s+/g, ' ').trim())); say('Picture added. Its caption is under it.'); } });
     else if (tool === 'person') personSheet(t, view);
-    else if (tool === 'source') sourceSheet(t, view);
+    else if (tool === 'source') book.cite(view);
     else if (tool === 'place') {
       const near = new Set(people()), list = [...visits.values()].map((e) => ({ e, n: (e.people || []).filter((q) => near.has(q.id)).length })).sort((a, b) => b.n - a.n).map((x) => x.e);
       listSheet(t, view, 'place', 'Add a place to visit', 'Find a place', 'The record has no places to visit yet.', list.map((e) => ({ id: e.id, title: e.title, line: [e.institution, e.town, e.region].filter(Boolean).join(' · ') })), 'Why it matters to this story');
@@ -282,51 +298,6 @@ function open(seq: number, from: Start): void {
         const chosen = who;
         s.close();
         if (card) { t.insertBlock(view, t.cardNode('person', chosen.id, note)); say('Card added.'); } else t.linkPerson(view, at, chosen.id, chosen.name);
-      },
-    });
-  }
-  /* the mark of a source of the record: those the pages of the story's people cite come first */
-  function sourceSheet(t: Lib['text'], view: EditorView): void {
-    let pick = 0, mine = 0;
-    const row = (x: Source): string => '<li><button type="button" class="srcf-hit" data-n="' + esc(x.n) + '" aria-pressed="' + (pick === x.n) + '"><span class="n">' + esc(x.n) + '</span><span>' + esc(x.title) + '</span></button></li>';
-    openSheet({
-      title: 'Add a source', ok: 'Add this source', wide: true, closed: toText(view),
-      body: '<p class="note">A small number is put after the words before the cursor. It opens the source.</p><div class="field"><label for="se-src-q">Find a source</label><input type="search" id="se-src-q" autocomplete="off" spellcheck="false" placeholder="Words of its title, or its number"></div>' +
-        '<p class="note" id="se-src-l" role="status">Looking…</p><ul class="srcf-hits" id="se-src"></ul>',
-      wire: (s) => {
-        const q = u.el('se-src-q', HTMLInputElement), list = u.el('se-src'), label = u.el('se-src-l');
-        const show = (found: Source[], words: string): void => { found.forEach((x) => { sources[x.n] = x; }); list.innerHTML = found.map(row).join(''); label.textContent = words; };
-        const cited = (): void => {
-          const my = ++mine, ids = people().slice(0, 12), used = storyRefs(parseStory(ed ? ed.value() : '')).sources;
-          Promise.all([storiesApi.sources(used), ...ids.map((id) => store.person(id).then((d): Record<number, Source> => Object.fromEntries((d.sources || []).map((x) => [x.n, x])), (): Record<number, Source> => ({})))]).then((all) => {
-            if (my !== mine || !s.dlg.isConnected) return;
-            const found = new Map<number, Source>();
-            all.forEach((r) => { Object.values(r).forEach((x) => { found.set(x.n, x); }); });
-            if (found.size) { show([...found.values()].slice(0, 60), 'Sources of this story and of the people in it'); return; }
-            store.sources({ limit: 30, offset: 0 }).then((r) => { if (my === mine && s.dlg.isConnected) show(r.sources, r.sources.length ? 'Sources of the record. Type to find others.' : 'The record has no sources yet.'); }, () => { if (my === mine) label.textContent = 'Type to find a source.'; });
-          });
-        };
-        const search = u.debounce(() => {
-          const typed = q.value.trim();
-          if (!typed) { cited(); return; }
-          const my = ++mine, n = /^\d{1,7}$/.test(typed) ? Number(typed) : 0;
-          Promise.all([n ? lifeApi.source(n).then((d) => (d ? [d.source] : []), (): Source[] => []) : Promise.resolve<Source[]>([]), store.sources({ q: typed, limit: 30, offset: 0 }).then((r) => r.sources)]).then(([one, many]) => {
-            if (my !== mine || !s.dlg.isConnected) return;
-            const found = one.concat(many.filter((x) => !one.some((y) => y.n === x.n)));
-            show(found, found.length ? found.length + (found.length === 1 ? ' source' : ' sources') : 'No source of the record has that number or those words in its title.');
-          }, (e: StoreError) => { if (my === mine) label.textContent = e.message; });
-        }, 200);
-        q.addEventListener('input', search);
-        q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); const b = list.querySelector<HTMLElement>('[data-n]'); if (b) { b.click(); b.focus(); } } });
-        list.addEventListener('click', (e) => { const b = u.hit<HTMLElement>(e, '[data-n]'); if (!b) return; pick = Number(b.dataset.n); list.querySelectorAll('[data-n]').forEach((x) => { x.setAttribute('aria-pressed', String(x === b)); }); });
-        cited();
-        if (window.matchMedia('(pointer: fine)').matches) q.focus();
-      },
-      submit: (s) => {
-        if (!pick) { u.showErrors(s.form, [{ id: 'se-src-q', msg: 'Choose a source first: press the one you want.' }]); return; }
-        s.close();
-        t.insertSource(view, pick);
-        say('Source ' + pick + ' added.');
       },
     });
   }
@@ -372,25 +343,27 @@ function open(seq: number, from: Start): void {
 
   /* ---- the editor ---- */
   const figs: Media[] = [];
-  const said = storyRefs(parseStory(now.md));
-  Promise.all([editor(), storiesApi.visit(), journeysApi.list().then((l) => l, (): JourneyBrief[] => []), storiesApi.sources(said.sources.filter((n) => !sources[n]))]).then(([m, vis, js, src]) => {
+  const said = storyRefs(parseStory(now.md)).sources.concat(now.general.filter((m): m is number => typeof m === 'number'));
+  Promise.all([editor(), storiesApi.visit(), journeysApi.list().then((l) => l, (): JourneyBrief[] => []), storiesApi.sources(said.filter((n) => !book.source(n)))]).then(([m, vis, js, src]) => {
     if (!alive()) return;
     L = m;
     (vis ? vis.entries : []).forEach((e) => { visits.set(e.id, e); });
     js.forEach((j) => { journeys.set(j.id, j); });
-    Object.assign(sources, src);
+    book.learn(src);
     ed = m.rich.mountRichText(box, {
-      value: was, label: 'The story', onChange: store_,
+      value: was, label: 'The story', onChange: () => { store_(); if (ed) book.draw(); },
       ext: m.text.storyText({
         picture: mediaOf,
         card: (kind, id, note) => { if (kind === 'person') return personCard(id, note); if (kind === 'place') { const e = visits.get(id); return e ? placeCard({ figs }, e, { note }) : ''; } const j = journeys.get(id); return j ? journeyCard(j, { note, noMap: true, noLink: true }) : ''; },
-        source: (n) => (sources[n] ? sources[n].title : ''),
+        source: (m) => (book.source(m) ? book.title(m) : ''),
+        cite: (view, at) => { if (!sheetOpen()) book.chosen(view, at); },
         note: changeNote, press, say,
       }),
     });
     if (now.md !== was) ed.replace(now.md);
     save.disabled = false;
     store_();
+    book.draw();
     const view = ed.view;
     new MutationObserver((_r, o) => { if (root.isConnected) return; o.disconnect(); ended = true; if (!view.isDestroyed) view.destroy(); }).observe(u.main, { childList: true });
     const top = document.querySelector<HTMLElement>('.top'), size = (): void => { root.style.setProperty('--se-top', (top ? Math.round(top.getBoundingClientRect().height) : 0) + 'px'); };
@@ -415,11 +388,22 @@ function open(seq: number, from: Start): void {
     const out: StorySave = { title: x.title, markdown: x.md, kicker: x.kicker, dek: x.dek, hero: x.hero.replace(/^picture:/, '') };
     if (about.length && about.join() !== doc.people.join()) out.people = about.slice(0, 60);
     if (x.pictures.length) out.pictures = x.pictures.map((p) => ({ ...p, ...(!p.caption && captions.get('upload:' + p.uploadId) ? { caption: captions.get('upload:' + p.uploadId) } : {}) }));
+    const used = usedSources(x.md, x.fresh, x.general), whole = used.general.filter((m): m is number => typeof m === 'number'), had = (doc.general || []).filter((n) => first.general.includes(n));
+    if (used.fresh.length) out.sources = used.fresh;
+    /* the list as it is to be: said only when it is another, so that a change of the text alone leaves it */
+    if (isNew ? whole.length : old || whole.join() !== had.join()) out.generalSources = whole;
     if (!isNew) out.version = version;
     return out;
   }
-  function refused(e: StoreError, f: HTMLFormElement): void {
+  function refused(e: StoreError, f: HTMLFormElement, b?: StorySave): void {
     if (e.code === 'identity_required' || e.code === 'unlinked') { nav.go('setup'); return; }
+    const src = sourceTrouble(e.code, e.message || '', (b && b.sources) || [], citedSources(parseStory(b ? b.markdown : '')));
+    if (src) {
+      /* it is put right on the page: the step before sending closes */
+      if (f !== form) { const x = document.querySelector<HTMLElement>('.se-dlg [data-se="close"]'); if (x) x.click(); }
+      u.showErrors(form, [{ id: src.at === 'list' ? 'se-srcs' : 'se-text', msg: src.msg }]);
+      return;
+    }
     const msg = (e.message || 'The story could not be saved. Try again.').replace(/^line \d+: /, ''), text = msg.charAt(0).toUpperCase() + msg.slice(1);
     u.showErrors(f, [{ id: f === form && e.code === 'invalid_upload' ? 'se-text' : '', msg: text }]);
   }
@@ -439,7 +423,7 @@ function open(seq: number, from: Start): void {
     }, (e: StoreError) => {
       free();
       if (!alive()) return;
-      if (e.code === 'changed_since') movedOn(b, f, lock); else refused(e, f);
+      if (e.code === 'changed_since') movedOn(b, f, lock); else refused(e, f, b);
     });
   }
   /* it is up: back to the story */
@@ -452,27 +436,36 @@ function open(seq: number, from: Start): void {
   /* the step before a member's story is sent */
   function sendStep(b: StorySave): void {
     let src: SourceControl | null = null;
-    const who = st.user ? (st.user.givenName + ' ' + st.user.familyName).trim() : '', prior = old && old.sources[0] ? old.sources[0] : null;
+    const who = st.user ? (st.user.givenName + ' ' + st.user.familyName).trim() : '';
+    /* a new story is sent with a source: one of its new ones, else one of the record it cites; without either, it is asked for */
+    const given = b.sources || [], marks: SourceMark[] = [...citedSources(parseStory(b.markdown)).map((c) => c.mark), ...(b.generalSources || [])];
+    const spare = isNew && !given.length ? writtenOut(marks, book.source) : null, ask = isNew && !given.length && !spare;
     const sheet: { s: Sheet | null } = { s: null };
     openSheet({
       title: isNew ? 'Send your story' : 'Send your change', ok: old ? 'Send it again' : 'Send it', wide: false,
       body: '<p class="note">An administrator reads it before the family sees it. You can follow it under My suggestions.</p>' +
         u.field({ id: 'se-sum', label: isNew ? 'What is the story about, in a sentence?' : 'What did you change, and why?', required: true, value: old ? old.summary : '', attrs: ' maxlength="300" autocomplete="off"' }) +
-        (isNew ? (prior ? '<label class="pe-radio"><input type="checkbox" id="se-src-same" checked> It comes from where you said before: ' + esc(prior.title) + '</label>' : '') + '<div id="se-src-new"' + (prior ? ' hidden' : '') + '>' + sourceField('se-from', { legend: 'Where does the story come from?', empty: true }) + '</div>' : ''),
+        (ask ? sourceField('se-from', { legend: 'Where does the story come from?', empty: true }) : ''),
       wire: (s) => {
         sheet.s = s;
-        if (isNew) src = sourceWire('se-from');
-        const again = u.$('se-src-same', HTMLInputElement);
-        if (again) again.addEventListener('change', () => { u.el('se-src-new').hidden = again.checked; });
+        if (ask) src = sourceWire('se-from');
         u.el('se-sum').focus();
       },
       submit: (s) => {
-        const errs: FormError[] = [], summary = oneLine('se-sum'), again = u.$('se-src-same', HTMLInputElement);
+        const errs: FormError[] = [], summary = oneLine('se-sum');
         if (summary.length < 3) errs.push({ id: 'se-sum', msg: isNew ? 'Say in a sentence what the story is about.' : 'Say in a few words what you changed.' });
-        const refs = src && !(again && again.checked) ? src.check(errs) : [];
+        const refs = src ? src.check(errs) : [];
         if (u.showErrors(s.form, errs)) return;
-        const from_ = again && again.checked && old ? old.sources.map(({ title: t, url, citation }) => ({ title: t, ...(url ? { url } : {}), ...(citation ? { citation } : {}) })) : refs.map((r) => plainSource(r, who, sources));
-        send({ ...b, summary, ...(from_.length ? { sources: from_ } : {}) }, s.form, () => { busy = true; const off = s.lock('Sending…'); return () => { busy = false; off(); }; });
+        const go = (): void => {
+          const all = [...given, ...(spare ? [spare] : []), ...refs.map((r) => plainSource(r, who, book.source))];
+          send({ ...b, summary, ...(all.length ? { sources: all } : {}) }, s.form, () => { busy = true; const off = s.lock('Sending…'); return () => { busy = false; off(); }; });
+        };
+        /* a source of the record chosen here goes along as the record has it, so that it is found again */
+        const n = refs.flatMap((r) => (r.kind === 'existing' && !book.source(r.n) ? [r.n] : []));
+        if (!n.length) { go(); return; }
+        busy = true;
+        const off = s.lock('Sending…');
+        storiesApi.sources(n).then((found) => { book.learn(found); }).then(() => { busy = false; off(); if (s.dlg.isConnected) go(); });
       },
     });
   }
@@ -518,10 +511,10 @@ function open(seq: number, from: Start): void {
 function refsIn(md: string): string[] { return parseStory(md).flatMap((b) => (b.type === 'picture' ? [b.ref] : [])); }
 
 /* "How do you know?" as the source a suggestion is sent with */
-function plainSource(r: SourceRef, who: string, titles: Record<number, Source>): { title: string; url?: string; citation?: string } {
+function plainSource(r: SourceRef, who: string, known: (m: SourceMark) => Source | null): { title: string; url?: string; citation?: string } {
   if (r.kind === 'link') return { title: r.title, url: r.url };
   if (r.kind === 'citation') return { title: r.title, citation: r.citation };
-  if (r.kind === 'existing') return { title: titles[r.n]?.title || 'Source ' + r.n + ' of the family record', citation: 'Source ' + r.n + ' of the family record' + (r.note ? ': ' + r.note : '') };
+  if (r.kind === 'existing') return writtenOut([r.n], known) || { title: known(r.n)?.title || 'Source ' + r.n + ' of the family record', citation: 'Source ' + r.n + ' of the family record' + (r.note ? ': ' + r.note : '') };
   return { title: 'Told by ' + (who || 'the writer'), citation: r.note || 'From their own memory' };
 }
 

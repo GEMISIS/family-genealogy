@@ -18,9 +18,14 @@
     and must be shortened to be saved. */
 export const NARRATIVE_MAX = 20000;
 
-/** A stretch of words with one look: bold, italic, a link. A line break in it shows as a space. (`note`: in a
-    story only, the mark of a source by its number; it has no words and no look of its own.) */
-export interface Run { text: string; b?: true; i?: true; href?: string; note?: number }
+/** A stretch of words with one look: bold, italic, a link. A line break in it shows as a space. (In a
+    story only, the mark of a source, which has no words and no look of its own: `note`, a source of the record by its
+    number, or `key`, one that comes with the draft.) */
+export interface Run { text: string; b?: true; i?: true; href?: string; note?: number; key?: string }
+/** Whether a run is the mark of a source. */
+export const isMark = (r: Pick<Run, 'note' | 'key'>): boolean => r.note !== undefined || r.key !== undefined;
+/* the same mark, and nothing else of the run */
+const markOf = (r: Pick<Run, 'note' | 'key'>): Pick<Run, 'note' | 'key'> => (r.note !== undefined ? { note: r.note } : { key: r.key });
 export type Block =
   | { type: 'p' | 'big' | 'h' | 'quote'; runs: Run[] }
   | { type: 'ul' | 'ol'; items: Run[][]; start?: number };
@@ -37,7 +42,7 @@ export function safeHref(url: string): string {
 /** White space that runs together (a no-break space is a character). */
 const isSpace = (c: string): boolean => c === ' ' || c === '\n' || c === '\t' || c === '\f' || c === '\v';
 const PUNCT = /^[!-/:-@[-`{-~]$/;
-interface Ch { c: string; b: boolean; i: boolean; href?: string; note?: number; at?: number }
+interface Ch { c: string; b: boolean; i: boolean; href?: string; note?: number; key?: string; at?: number }
 
 /** What a kind of document allows in its words besides bold and italic. */
 export interface Dialect {
@@ -45,7 +50,7 @@ export interface Dialect {
   href(url: string): string;
   /** whether "[words](address)" is a link when it is read */
   link(url: string): boolean;
-  /** "[^12]" is the mark of source 12 */
+  /** "[^12]" is the mark of source 12 of the record, "[^mill-ledger]" of a source that comes with the draft */
   notes: boolean;
   /** further lines of plain words that would be read as something else: written so that they are not */
   guard(line: string): string;
@@ -84,19 +89,19 @@ function linkAt(src: string, from: number, k: number | undefined, d: Dialect): {
 function inline(src: string, d: Dialect = LIFE): Ch[] {
   if (!d.notes) return looks(src, d);
   /* the marks of sources are taken out first (the server reads the words without them) and put back where they stood */
-  const notes: { at: number; n: number }[] = [];
+  const notes: { at: number; mark: Pick<Run, 'note' | 'key'> }[] = [];
   let bare = '', from = 0;
-  for (const m of src.matchAll(/\\.|\[\^(\d{1,9})\]/gs)) {
+  for (const m of src.matchAll(/\\.|\[\^(\d{1,9}|[a-z][a-z0-9-]{0,31})\]/gs)) {
     if (m[1] === undefined) continue;
     bare += src.slice(from, m.index);
     from = m.index + m[0].length;
-    notes.push({ at: bare.length, n: Number(m[1]) });
+    notes.push({ at: bare.length, mark: /^\d/.test(m[1]) ? { note: Number(m[1]) } : { key: m[1] } });
   }
   if (!notes.length) return looks(src, d);
   bare += src.slice(from);
   const read = looks(bare, d), out: Ch[] = [];
   let k = 0;
-  const put = (): void => { out.push({ c: '\ufffc', b: false, i: false, note: notes[k++].n }); };
+  const put = (): void => { out.push({ c: '\ufffc', b: false, i: false, ...notes[k++].mark }); };
   for (const x of read) {
     while (k < notes.length && notes[k].at <= (x.at ?? 0)) put();
     out.push(x);
@@ -171,8 +176,8 @@ function tidy(list: readonly Ch[]): Run[] {
   const out: Run[] = [];
   for (const x of kept) {
     const last = out[out.length - 1];
-    if (x.note !== undefined) { out.push({ text: '', note: x.note }); continue; }
-    if (last && last.note === undefined && !!last.b === x.b && !!last.i === x.i && last.href === x.href) last.text += x.c;
+    if (isMark(x)) { out.push({ text: '', ...markOf(x) }); continue; }
+    if (last && !isMark(last) && !!last.b === x.b && !!last.i === x.i && last.href === x.href) last.text += x.c;
     else out.push({ text: x.c, ...(x.b ? { b: true as const } : {}), ...(x.i ? { i: true as const } : {}), ...(x.href ? { href: x.href } : {}) });
   }
   return out;
@@ -185,7 +190,7 @@ const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u
 export function tidyRuns(runs: readonly Run[], d: Dialect = LIFE): Run[] {
   const chars: Ch[] = [];
   for (const r of runs) {
-    if (r.note !== undefined) { if (d.notes) chars.push({ c: '\ufffc', b: false, i: false, note: r.note }); continue; }
+    if (isMark(r)) { if (d.notes) chars.push({ c: '\ufffc', b: false, i: false, ...markOf(r) }); continue; }
     const href = r.href ? d.href(r.href) : '';
     for (const c of r.text.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(CONTROLS, '')) chars.push({ c, b: !!r.b, i: !!r.i, href: href || undefined });
   }
@@ -291,7 +296,7 @@ function marked(runs: readonly Run[]): string {
   };
   const text = (s: string): string => s.replace(/[\\*[\]]/g, '\\$&');
   runs.forEach((r, at) => {
-    if (r.note !== undefined) { closeTo(0); out += '[^' + r.note + ']'; return; }
+    if (isMark(r)) { closeTo(0); out += '[^' + (r.note ?? r.key) + ']'; return; }
     let keep = 0;
     while (keep < stack.length && has(r, stack[keep])) keep++;
     closeTo(keep);
@@ -311,12 +316,12 @@ function marked(runs: readonly Run[]): string {
 }
 
 /* what can be seen of the looks: not those of a space */
-const seen = (runs: readonly Run[]): string => runs.map((r) => (r.note !== undefined ? '^' + r.note + '^' : '') + Array.from(r.text, (c) => (isSpace(c) ? ' ' : c + (r.b ? 'B' : '') + (r.i ? 'I' : '') + (r.href || ''))).join('')).join('');
+const seen = (runs: readonly Run[]): string => runs.map((r) => (isMark(r) ? '^' + (r.note ?? r.key) + '^' : '') + Array.from(r.text, (c) => (isSpace(c) ? ' ' : c + (r.b ? 'B' : '') + (r.i ? 'I' : '') + (r.href || ''))).join('')).join('');
 
 /* marks that cross in a way asterisks cannot say: an italic is given up where it is also bold (as the server
    does), then every italic, then every look; never a word, and never a link */
 export function writeRuns(runs: readonly Run[], d: Dialect = LIFE): string {
-  const without = (f: (r: Run) => Run): readonly Run[] => tidyRuns(runs.map((r) => (r.note !== undefined ? r : f(r))), d);
+  const without = (f: (r: Run) => Run): readonly Run[] => tidyRuns(runs.map((r) => (isMark(r) ? r : f(r))), d);
   const tries = [() => runs, () => without((r) => (r.b ? { ...r, i: undefined } : r)), () => without((r) => ({ ...r, i: undefined }))];
   for (const t of tries) {
     const kept = t(), out = marked(kept);

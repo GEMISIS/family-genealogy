@@ -318,8 +318,8 @@ const tool = ([t, words, name, key]: (typeof TOOLS)[number]): string => {
 };
 
 /** One more tool of a wider editor: a button in a second row, which asks for what it adds in a dialog. */
-export interface ExtraTool { id: string; words: string; icon: string; name: string }
-const extra = (t: ExtraTool): string => '<button type="button" class="rt-b" data-rt="' + t.id + '" aria-label="' + t.name + '" title="' + t.name + '" aria-haspopup="dialog"><span class="rt-ic">' + svg(t.icon) + '</span><span class="rt-w">' + t.words + '</span></button>';
+export interface ExtraTool { id: string; words: string; icon: string; name: string; key?: string }
+const extra = (t: ExtraTool): string => '<button type="button" class="rt-b" data-rt="' + t.id + '" aria-label="' + t.name + '" title="' + t.name + (t.key ? ' (' + (mac() ? '⌘' + t.key.replace('Alt+', '⌥') : 'Ctrl+' + t.key) + ')' : '') + '" aria-haspopup="dialog"><span class="rt-ic">' + svg(t.icon) + '</span><span class="rt-w">' + t.words + '</span></button>';
 
 /** What a wider editor adds (story-text.ts). */
 export interface RichExtension {
