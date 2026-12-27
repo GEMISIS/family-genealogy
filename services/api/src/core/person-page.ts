@@ -3,6 +3,7 @@
  * MCP tools read, so the two cannot show different things. Nothing an administrator has hidden is in it:
  * the record in memory is loaded without it, and the queries here leave it out.
  */
+import { citationShown, hiddenFieldsOf } from '../db/hidden';
 import type { AppDeps } from '../deps';
 import { alternatesOf, associationsOf, namesOf } from './facts';
 import { briefById, lifeStoryView } from './snapshot';
@@ -29,34 +30,37 @@ export async function personPage(deps: AppDeps, user: SessionUser, id: string) {
     return tag && (tag.region || tag.label) ? { ...m, tag: { region: tag.region, label: tag.label } } : m;
   });
   // the names the person goes by, the rival values on record for their facts, and other ties to people
-  const [names, rivals, associations] = await Promise.all([namesOf(deps.db, snap, id), alternatesOf(deps.db, 'person', id), associationsOf(deps.db, snap, id)]);
+  const [names, rivals, associations] = await Promise.all([namesOf(deps.db, snap, id), alternatesOf(deps.db, snap, id), associationsOf(deps.db, snap, id)]);
   // the value the record keeps, where the rival was recorded without it and the field is one the record has
   const kept: Record<string, string | undefined> = { birth_date: detail.person.born?.d, birth_place: detail.person.born?.p, death_date: detail.person.died?.d, death_place: detail.person.died?.p, burial_place: detail.person.buried?.p, name: detail.person.name };
   const alternates = rivals.map((a) => (a.preferred === '' && kept[a.field] ? { ...a, preferred: kept[a.field] as string } : a));
   const stories = (snap.storiesOf.get(id) ?? []).map((slug) => snap.storyBySlug.get(slug)).filter((s) => s !== undefined).map((s) => ({ slug: s.slug, title: s.title, kicker: s.kicker ?? '' }));
   // About, in the person's or the family's own words (who wrote it), and the sources cited for one field (born, name…)
   const own = (await deps.db.query<{ about: string | null; about_by: string | null }>('SELECT about, about_by FROM fh.person WHERE id = $1', [id]))[0];
-  const hiddenAbout = (await deps.db.query("SELECT 1 FROM fh.hidden_field WHERE person_id = $1 AND field = 'about'", [id])).length > 0;
+  const hidden = await hiddenFieldsOf(deps.db, id);
   const writer = own?.about && own.about_by ? ((await deps.db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [own.about_by]))[0]?.person_id ?? null) : null;
-  const about = own?.about && !hiddenAbout ? { text: own.about, by: writer ? briefById(snap, writer) : null, own: writer === id } : null;
+  const about = own?.about && !hidden.has('about') ? { text: own.about, by: writer ? briefById(snap, writer) : null, own: writer === id } : null;
   const fieldSources: Record<string, number[]> = {};
   for (const c of await deps.db.query<{ field: string; source_id: string }>('SELECT c.field, c.source_id FROM fh.citation c JOIN fh.source s ON s.id = c.source_id WHERE c.person_id = $1 AND c.field IS NOT NULL AND s.hidden_at IS NULL ORDER BY c.position', [id])) {
     const n = Number(c.source_id.slice(1));
-    if (snap.sourceByN.has(n)) (fieldSources[c.field] ??= []).push(n);
+    if (snap.sourceByN.has(n) && citationShown(hidden, c.field)) (fieldSources[c.field] ??= []).push(n);
   }
-  // the sources the field citations and the lines and names added on the site cite, beside those of the record (one fetch for the page)
-  const siteCited = await deps.db.query<{ source_id: string }>(
-    `SELECT c.source_id FROM fh.citation c WHERE (c.person_id = $1 AND c.field IS NOT NULL)
-        OR c.event_id IN (SELECT id FROM fh.event WHERE person_id = $1 AND hidden_at IS NULL AND (origin IN ('self', 'site') OR (origin = 'milestone' AND import_hash IS NULL)))
-        OR c.occupation_id IN (SELECT id FROM fh.occupation WHERE person_id = $1 AND hidden_at IS NULL AND origin = 'site')
-     UNION SELECT source_id FROM fh.person_name WHERE person_id = $1 AND origin <> 'record' AND source_id IS NOT NULL`,
-    [id],
-  );
+  // the sources the field citations and the lines and names added on the site cite, beside those of the record (one fetch for the page);
+  // `field`: what each is hidden with (db/hidden.ts lineField)
+  const siteCited = (
+    await deps.db.query<{ source_id: string; field: string | null }>(
+      `SELECT c.source_id, CASE WHEN e.origin = 'milestone' THEN NULL WHEN e.kind = 'residence' THEN 'lived' ELSE 'timeline' END AS field FROM fh.citation c JOIN fh.event e ON e.id = c.event_id
+        WHERE e.person_id = $1 AND e.hidden_at IS NULL AND (e.origin IN ('self', 'site') OR (e.origin = 'milestone' AND e.import_hash IS NULL))
+       UNION SELECT c.source_id, NULL FROM fh.citation c JOIN fh.occupation o ON o.id = c.occupation_id WHERE o.person_id = $1 AND o.hidden_at IS NULL AND o.origin = 'site'
+       UNION SELECT source_id, 'aka' FROM fh.person_name WHERE person_id = $1 AND origin <> 'record' AND source_id IS NOT NULL`,
+      [id],
+    )
+  ).filter((c) => c.field === null || !hidden.has(c.field));
   // what the life story points at, for drawing it; the sources it marks are among the page's too
   const lifeStory = detail.person.narrative ? lifeStoryView(snap, detail.person.narrative) : undefined;
   const have = new Set(detail.sources.map((x) => x.n));
   const sources = [...detail.sources];
-  for (const n of [...siteCited.map((c) => Number(c.source_id.slice(1))), ...(lifeStory?.sources ?? []).map((x) => x.n)]) {
+  for (const n of [...Object.values(fieldSources).flat(), ...siteCited.map((c) => Number(c.source_id.slice(1))), ...(lifeStory?.sources ?? []).map((x) => x.n)]) {
     const src = snap.sourceByN.get(n);
     if (src && !have.has(src.n)) {
       have.add(src.n);

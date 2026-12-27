@@ -28,6 +28,7 @@
  * drops all metadata (core/images.ts), and the original is deleted.
  */
 import { randomBytes } from 'node:crypto';
+import { hiddenFieldsOf, lineShown } from '../db/hidden';
 import { normalisePlace, placeIdOf, placeName, yearIn } from '../db/records';
 import { planLifeEvent } from '../db/life-writer';
 import type { Actor } from '../db/sync';
@@ -422,13 +423,14 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const mark = (id: string) => (waiting.has(id) ? { waiting: true as const } : {});
       const events = await db.query<Row>("SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.event x WHERE person_id = $1 AND origin = 'self' AND contributed_by = $2 AND hidden_at IS NULL ORDER BY year NULLS LAST, position", [personId, user.sub]);
       const pictures = await db.query<Row>("SELECT x.*, c.status AS contribution_status FROM fh.media x JOIN fh.contribution c ON c.id = x.contribution_id WHERE x.origin = 'self' AND x.contributed_by = $1 AND x.hidden_at IS NULL AND c.person_id = $2 ORDER BY x.taken_year NULLS LAST, x.created_at", [user.sub, personId]);
+      const hidden = await hiddenFieldsOf(db, personId);
       const { index } = await tree.get();
       const people = (await peopleOf(db, pictures.map((p) => String(p.id)))).filter((p) => index.pos.has(String(p.person_id)));
       const c = (await db.query<Row>('SELECT id, status, note FROM fh.contribution WHERE account_id = $1 AND person_id = $2 ORDER BY created_at DESC LIMIT 1', [user.sub, personId]))[0];
       const mine = pictures.map((p) => ({ ...pictureView(p, people), ...mark(String(p.id)) }));
       // a new choice of portrait that waits stands before the one the family sees until then
       const chosen = mine.filter((p) => p.profile).sort((a, b) => Number(b.review === 'pending') - Number(a.review === 'pending'))[0];
-      return { personId, events: events.map((e) => ({ ...eventView(e), ...mark(String(e.id)) })), pictures: mine.map((p) => (p.profile && p !== chosen ? { ...p, profile: false } : p)), contribution: c ? { id: String(c.id), status: String(c.status), note: typeof c.note === 'string' ? c.note : '' } : null, mode };
+      return { personId, events: events.filter((e) => lineShown(hidden, e)).map((e) => ({ ...eventView(e), ...mark(String(e.id)) })), pictures: mine.map((p) => (p.profile && p !== chosen ? { ...p, profile: false } : p)), contribution: c ? { id: String(c.id), status: String(c.status), note: typeof c.note === 'string' ? c.note : '' } : null, mode };
     },
 
     async addEvent(user, body) {

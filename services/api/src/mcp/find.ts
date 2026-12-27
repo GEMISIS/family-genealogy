@@ -37,15 +37,11 @@ export function deathYear(p: Person): number {
   return y ? Number(y[1]) : 0;
 }
 
-async function withStory(ctx: ToolContext): Promise<Set<string>> {
+async function withStory(ctx: ToolContext, snap: Snapshot): Promise<Set<string>> {
   const rows = await ctx.deps.db.query<{ id: string; narrative: unknown; summary: unknown; biography: unknown }>(
     'SELECT id, narrative, summary, biography FROM fh.person WHERE hidden_at IS NULL AND (narrative IS NOT NULL OR summary IS NOT NULL OR biography IS NOT NULL)',
   );
-  const hidden = new Map<string, Set<string>>();
-  for (const h of await ctx.deps.db.query<{ person_id: string; field: string }>("SELECT person_id, field FROM fh.hidden_field WHERE field IN ('summary', 'bio')")) {
-    (hidden.get(h.person_id) ?? hidden.set(h.person_id, new Set()).get(h.person_id))?.add(h.field);
-  }
-  return new Set(rows.filter((r) => servedNarrative(r.narrative, r.summary, r.biography, hidden.get(r.id)) !== undefined).map((r) => r.id));
+  return new Set(rows.filter((r) => servedNarrative(r.narrative, r.summary, r.biography, snap.hidden.get(r.id)) !== undefined).map((r) => r.id));
 }
 
 export interface FindRequest {
@@ -93,7 +89,7 @@ export async function searchFiltered(ctx: ToolContext, snap: Snapshot, f: FindRe
     });
   }
   if (f.hasStory) {
-    const has = await withStory(ctx);
+    const has = await withStory(ctx, snap);
     tests.push((p) => has.has(p.id));
   }
   if (f.hasPictures) tests.push((p) => Boolean(p.media?.some((m) => snap.mediaById.has(m))));

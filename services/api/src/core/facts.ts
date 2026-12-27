@@ -13,6 +13,7 @@
  */
 import { fold } from '../core/tree';
 import { FACTS, factColumns, factOut } from '../db/facts';
+import { alternateField, hides } from '../db/hidden';
 import { selectIn } from '../db/sync';
 import type { Queryable, Row } from '../db/types';
 import type { PersonBrief, Snapshot } from './snapshot';
@@ -193,7 +194,7 @@ export const serviceOf = (q: Queryable, personId: string) => serviceWhere(q, 'r.
 
 /** The other names a person goes by, each with its kind and source: the record's own "also known as" and those recorded beside it. */
 export async function namesOf(q: Queryable, snap: Snapshot, personId: string): Promise<{ id: string; kind: string; given: string; surname: string; full: string; fromYear: number | null; src: number[]; origin: string }[]> {
-  if (!snap.index.pos.has(personId)) return [];
+  if (!snap.index.pos.has(personId) || hides(snap.hidden, personId, 'aka')) return [];
   const rows = await q.query<Row>('SELECT id, kind, given, surname, full_text, from_year, source_id, other_source_ids, origin, position FROM fh.person_name WHERE person_id = $1 ORDER BY position, id', [personId]);
   const shown = await visibleSources(q, rows.flatMap((r) => [r.source_id, ...(Array.isArray(r.other_source_ids) ? r.other_source_ids : [])]));
   const order = (r: Row) => (r.kind === 'birth' ? 0 : r.origin === 'record' ? 1 : 2);
@@ -202,9 +203,9 @@ export async function namesOf(q: Queryable, snap: Snapshot, personId: string): P
     .map((r) => ({ id: String(r.id), kind: String(r.kind), given: text(r.given), surname: text(r.surname), full: String(r.full_text), fromYear: num(r.from_year), src: [r.source_id, ...(Array.isArray(r.other_source_ids) ? r.other_source_ids : [])].filter((s) => shown.has(String(s))).map(n), origin: String(r.origin) }));
 }
 
-/** The rival values on record for a person's facts: the preferred value stays on the record, these stand beside it. */
-export async function alternatesOf(q: Queryable, table: string, id: string): Promise<{ id: string; field: string; value: string; preferred: string; note: string; grade: string; src: number[] }[]> {
-  const rows = await q.query<Row>('SELECT id, field, value_text, preferred_text, source_id, other_source_ids, note, grade FROM fh.alternate_fact WHERE subject_table = $1 AND subject_id = $2 ORDER BY field, position, id', [table, id]);
+/** The rival values on record for a person's facts: the preferred value stays on the record, these stand beside it. Both say what the field says, and are hidden with it. */
+export async function alternatesOf(q: Queryable, snap: Snapshot, id: string): Promise<{ id: string; field: string; value: string; preferred: string; note: string; grade: string; src: number[] }[]> {
+  const rows = (await q.query<Row>("SELECT id, field, value_text, preferred_text, source_id, other_source_ids, note, grade FROM fh.alternate_fact WHERE subject_table = 'person' AND subject_id = $1 ORDER BY field, position, id", [id])).filter((r) => !hides(snap.hidden, id, alternateField(r.field)));
   const shown = await visibleSources(q, rows.flatMap((r) => [r.source_id, ...(Array.isArray(r.other_source_ids) ? r.other_source_ids : [])]));
   return rows.map((r) => ({ id: String(r.id), field: String(r.field), value: String(r.value_text), preferred: text(r.preferred_text), note: text(r.note), grade: text(r.grade), src: [r.source_id, ...(Array.isArray(r.other_source_ids) ? r.other_source_ids : [])].filter((s) => shown.has(String(s))).map(n) }));
 }

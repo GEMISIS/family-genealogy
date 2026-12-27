@@ -72,6 +72,7 @@ import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
 import { briefById } from './snapshot';
 import type { ProfileChange, ProfileChangeItem } from './profile-changes';
+import { shownChanges } from './hidden-changes';
 import { ProfileError, describeProfileChanges, newPersonIn, planProfileChange } from './profile-changes';
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
@@ -1060,7 +1061,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
 
     async listMine(user) {
       // a change someone applied to a page at once themselves is not something sent for a decision: it is not listed
-      const rows = await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE author_id = $1 AND hidden_at IS NULL AND (kind <> 'profile' OR status <> 'approved' OR decided_by IS NULL OR decided_by <> author_id) ORDER BY created_at DESC, id DESC LIMIT 200", [user.sub]);
+      const rows = await shownChanges(db, await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE author_id = $1 AND hidden_at IS NULL AND (kind <> 'profile' OR status <> 'approved' OR decided_by IS NULL OR decided_by <> author_id) ORDER BY created_at DESC, id DESC LIMIT 200", [user.sub]));
       return (await withProfile(rows, await withAttachments(rows), user.sub)).map(ownerView);
     },
 
@@ -1092,6 +1093,11 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (!done) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
       await discarded(item);
       const withdrawn = (await this.get(id)) as Suggestion;
+      // neither the page's value nor what was sent about it is told of something hidden meanwhile
+      if (!(await shownChanges(db, [item])).length) {
+        delete withdrawn.profile;
+        delete withdrawn.proposed;
+      }
       if (uploads && withdrawn.attachments?.length) await uploads.decided(withdrawn.attachments, id, 'rejected');
       deps.log?.('suggestion_withdrawn', { id, kind: item.kind });
       return ownerView(withdrawn);
@@ -1122,7 +1128,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
 
     async listFor(what, limit = 50) {
       const [column, value] = 'actionId' in what ? ['action_id', what.actionId] : ['wall_id', what.wallId];
-      const rows = await db.query<SuggestionRow>(`SELECT * FROM fh.suggestion WHERE ${column} = $1 AND hidden_at IS NULL ORDER BY created_at DESC, id DESC LIMIT $2`, [value, limit]);
+      const rows = await shownChanges(db, await db.query<SuggestionRow>(`SELECT * FROM fh.suggestion WHERE ${column} = $1 AND hidden_at IS NULL ORDER BY created_at DESC, id DESC LIMIT $2`, [value, limit]));
       return withAttachments(rows);
     },
 

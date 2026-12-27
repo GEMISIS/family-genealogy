@@ -15,6 +15,7 @@
  * them alone. A link the research made is never deleted from the site: removing it grades it `rejected`
  * (the record cannot express a rejected link, so no writer brings it back).
  */
+import { hiddenFields, hiddenFieldsOf, linkShown, partnershipShown } from '../db/hidden';
 import type { LinkRow, PartnershipRow } from '../db/records';
 import { LINK_COLUMNS, PARTNERSHIP_COLUMNS, parseDate, partnershipIdOf, sourceIdOf } from '../db/records';
 import type { Plan, TableSpec } from '../db/sync';
@@ -160,7 +161,8 @@ export function readConnectionOp(raw: Record<string, unknown>, reason: (v: unkno
 }
 
 const birthParentsOf = async (q: Queryable, childId: string): Promise<string[]> =>
-  (await q.query<Row>("SELECT l.parent_id FROM fh.parent_link l JOIN fh.person p ON p.id = l.parent_id WHERE l.child_id = $1 AND l.kind = 'birth' AND l.is_possible = false AND l.grade <> 'rejected' AND p.hidden_at IS NULL ORDER BY l.position, l.parent_id", [childId])).map((r) => String(r.parent_id));
+  // (a child whose parents are hidden has none that can be named here)
+  (await hiddenFieldsOf(q, childId)).has('parents') ? [] : (await q.query<Row>("SELECT l.parent_id FROM fh.parent_link l JOIN fh.person p ON p.id = l.parent_id WHERE l.child_id = $1 AND l.kind = 'birth' AND l.is_possible = false AND l.grade <> 'rejected' AND p.hidden_at IS NULL ORDER BY l.position, l.parent_id", [childId])).map((r) => String(r.parent_id));
 
 /**
  * What is settled when a change is sent: for a brother or sister, the parents they share (the birth parents on
@@ -247,10 +249,11 @@ export interface ConnectionRow {
   possible: boolean;
 }
 
-/** The person's parents, partners and children (links graded `rejected` left out), each with its sources. */
+/** The person's parents, partners and children (links graded `rejected`, and those an administrator has hidden from either end, left out), each with its sources. */
 export async function connectionsOf(q: Queryable, personId: string): Promise<ConnectionRow[]> {
-  const links = await q.query<LinkRow>(`SELECT ${LINK_COLUMNS.join(', ')}, origin FROM fh.parent_link WHERE (child_id = $1 OR parent_id = $1) AND grade <> 'rejected' ORDER BY position, child_id, parent_id`, [personId]);
-  const partners = await q.query<PartnershipRow>(`SELECT ${PARTNERSHIP_COLUMNS.join(', ')}, origin FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected' ORDER BY id`, [personId]);
+  const hidden = await hiddenFields(q);
+  const links = (await q.query<LinkRow>(`SELECT ${LINK_COLUMNS.join(', ')}, origin FROM fh.parent_link WHERE (child_id = $1 OR parent_id = $1) AND grade <> 'rejected' ORDER BY position, child_id, parent_id`, [personId])).filter((l) => linkShown(hidden, l));
+  const partners = (await q.query<PartnershipRow>(`SELECT ${PARTNERSHIP_COLUMNS.join(', ')}, origin FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected' ORDER BY id`, [personId])).filter((s) => partnershipShown(hidden, s));
   const cites = await q.query<Row>(
     `SELECT source_id, child_id, parent_id, partnership_id FROM fh.citation WHERE (child_id = $1 OR parent_id = $1)
         OR partnership_id IN (SELECT id FROM fh.partnership WHERE person_a_id = $1 OR person_b_id = $1) ORDER BY position`,
@@ -355,6 +358,8 @@ async function birthOf(q: Queryable, id: string | null, proposed?: NewPersonProp
     const when = parseDate(proposed?.born);
     return { year: when.year, exact: when.qualifier === 'exact' };
   }
+  // a hidden date of birth is not told by a refusal either
+  if ((await hiddenFieldsOf(q, id)).has('born')) return { year: null, exact: false };
   const r = (await q.query<Row>('SELECT birth_year, birth_qualifier FROM fh.person WHERE id = $1', [id]))[0];
   return { year: r?.birth_year === null || r?.birth_year === undefined ? null : Number(r.birth_year), exact: r?.birth_qualifier === 'exact' };
 }
@@ -399,7 +404,7 @@ const hasDied = async (q: Queryable, id: string): Promise<boolean> => (await q.q
 async function checkOpenMarriage(q: Queryable, snap: Snapshot, personId: string, otherId: string | null, code: 'already_married' | 'changed_since'): Promise<void> {
   for (const [id, adding] of [[personId, otherId], [otherId, personId]]) {
     if (!id || (await hasDied(q, id))) continue;
-    const rows = await q.query<Row>("SELECT person_a_id, person_b_id FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND kind = 'marriage' AND grade <> 'rejected' AND end_date IS NULL AND end_reason IS NULL ORDER BY id", [id]);
+    const rows = (await q.query<Row>("SELECT person_a_id, person_b_id FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND kind = 'marriage' AND grade <> 'rejected' AND end_date IS NULL AND end_reason IS NULL ORDER BY id", [id])).filter((s) => partnershipShown(snap.hidden, s));
     const open: string[] = [];
     for (const r of rows) {
       const partner = String(r.person_a_id === id ? r.person_b_id : r.person_a_id);

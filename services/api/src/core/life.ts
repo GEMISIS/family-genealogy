@@ -4,6 +4,7 @@
  * about a person, a field, an event or a picture an administrator has hidden.
  */
 
+import { hiddenFieldsOf, lineShown, linkShown, partnershipShown } from '../db/hidden';
 import { yearIn } from '../db/records';
 import { selectIn } from '../db/sync';
 import type { Queryable, Row } from '../db/types';
@@ -108,7 +109,7 @@ export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: 
     )
   )[0];
   if (!row) return null;
-  const hidden = new Set((await q.query<{ field: string }>('SELECT field FROM fh.hidden_field WHERE person_id = $1', [id])).map((h) => h.field));
+  const hidden = await hiddenFieldsOf(q, id);
   // someone's own entries that are not approved yet are theirs and the administrators' to see
   const mayPending = (r: Row) => r.review !== 'pending' || viewer?.isAdmin === true || (viewer !== undefined && r.contributed_by === viewer.sub);
   const events = (await q.query<Row>('SELECT id, kind, date_text, year, end_year, place_id, place_text, text, origin, position, review, contributed_by, title, organization_id, outcome, end_date_text, detail, date_qualifier, year_to, grade, visibility FROM fh.event WHERE person_id = $1 AND hidden_at IS NULL ORDER BY position', [id])).filter(mayPending);
@@ -149,7 +150,7 @@ export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: 
   for (const e of events) {
     const milestone = e.origin === 'milestone';
     if (!visible(e.visibility, viewer)) continue;
-    if (e.origin === 'lived' ? hidden.has('lived') : !milestone && hidden.has('timeline')) continue;
+    if (!lineShown(hidden, e)) continue;
     // the person's own birth and death lines are already there from the record itself
     const entry: LifeEntry & { order: number } = {
       type: milestone ? 'milestone' : e.origin === 'lived' ? 'home' : e.origin === 'self' ? 'self' : 'event',
@@ -258,7 +259,7 @@ export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: 
   // marriages and partnerships that have a date or a place, from the links themselves, so that what is
   // changed on a link shows here; the research's line about the same marriage is the same entry
   if (!hidden.has('spouses')) {
-    const unions = await q.query<Row>("SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, text_a, text_b, end_date, end_year, end_reason, end_place, origin FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected' ORDER BY position_a, id", [id]);
+    const unions = await q.query<Row>("SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, text_a, text_b, end_date, end_year, end_reason, end_place, origin FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected' ORDER BY position_a, id", [id]).then((rows) => rows.filter((u) => partnershipShown(snap.hidden, u)));
     const cited = unions.length ? await selectIn<Row>(q, 'SELECT c.partnership_id, c.source_id FROM fh.citation c JOIN fh.source s ON s.id = c.source_id', 'c.partnership_id', unions.map((u) => u.id), 'AND s.hidden_at IS NULL ORDER BY c.position') : [];
     for (const u of unions) {
       const partnerId = String(u.person_a_id === id ? u.person_b_id : u.person_a_id);
@@ -308,8 +309,8 @@ export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: 
   const used = new Map<string, LifePlace>();
   for (const e of all) if (e.place) used.set(e.place.id, e.place);
   return {
-    // the research's words, unless the dates were changed here: then the line the index serves (core/lifespan.ts)
-    person: { id, name: String(row.display_name), years: followsDates(marksOf(row.site_fields)) ? (person.years ?? '') : typeof row.years_text === 'string' ? row.years_text : '' },
+    // the research's words, unless the dates were changed or hidden here: then the line the index serves (core/lifespan.ts)
+    person: { id, name: String(row.display_name), years: followsDates(marksOf(row.site_fields)) || ['years', 'born', 'died'].some((f) => hidden.has(f)) ? (person.years ?? '') : typeof row.years_text === 'string' ? row.years_text : '' },
     entries: dated.map(strip),
     undated: all.filter((e) => e.year === null).sort((a, b) => a.order - b.order).map(strip),
     places: [...used.values()],
@@ -336,12 +337,12 @@ export interface LinkEvidence {
   partners: { id: string; name: string; partnershipId: string; kind: string; grade: string; startDate: string; startPlace: string; written: string; endDate: string; endReason: string; evidence: string; sources: number[]; basis: LinkBasis }[];
 }
 
-/** The parent links and partnerships of one person with the sources cited against each. */
+/** The parent links and partnerships of one person with the sources cited against each (none that was turned down or is hidden, from either end). */
 export async function linkEvidence(q: Queryable, snap: Snapshot, id: string): Promise<LinkEvidence> {
   const known = (pid: unknown): pid is string => typeof pid === 'string' && snap.index.pos.has(pid);
   const nameOf = (pid: string) => snap.index.people[snap.index.pos.get(pid) as number].name;
-  const links = await q.query<Row>("SELECT child_id, parent_id, kind, grade, is_possible, evidence, position FROM fh.parent_link WHERE (child_id = $1 OR parent_id = $1) AND grade <> 'rejected' AND kind <> 'step' ORDER BY position", [id]);
-  const partnerships = await q.query<Row>('SELECT * FROM fh.partnership WHERE person_a_id = $1 OR person_b_id = $1', [id]);
+  const links = (await q.query<Row>("SELECT child_id, parent_id, kind, grade, is_possible, evidence, position FROM fh.parent_link WHERE (child_id = $1 OR parent_id = $1) AND grade <> 'rejected' AND kind <> 'step' ORDER BY position", [id])).filter((l) => linkShown(snap.hidden, l));
+  const partnerships = (await q.query<Row>("SELECT * FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected'", [id])).filter((s) => partnershipShown(snap.hidden, s));
   const cites = await q.query<Row>(
     `SELECT c.child_id, c.parent_id, c.partnership_id, c.source_id FROM fh.citation c JOIN fh.source s ON s.id = c.source_id
       WHERE s.hidden_at IS NULL AND (c.child_id = $1 OR c.parent_id = $1 OR c.partnership_id IN (SELECT id FROM fh.partnership WHERE person_a_id = $1 OR person_b_id = $1))
