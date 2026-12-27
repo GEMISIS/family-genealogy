@@ -56,7 +56,7 @@ import { endedWord } from './tree';
 import { PatchError, applyOps } from './patch';
 import { iso } from './profile';
 import { allowToday } from './rate';
-import { isPicture, isRemoval } from './removals';
+import { emptiesPart, isPicture, isRemoval } from './removals';
 import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
 import type { PersonBrief, Snapshot, TreeService } from './snapshot';
@@ -1925,8 +1925,10 @@ export interface ProfileEditService {
    * stands is taken) and its sources (the set's are). A `fields` change of several facts is stored in
    * pieces, so `results` may hold an `index` more than once. Other refusals: 403 branch_closed (through an
    * assistant, outside research scope), 403 link_unconfirmed, 404 unknown_person, 429 too_many_sets.
+   * `dryRun`: everything is checked and the answer says what would happen, but nothing is written: its ids are
+   * empty, and the day's allowance is not touched.
    */
-  submitSet(user: SessionUser, personId: string, body: unknown, opts: SendOptions & { via: 'web' | 'mcp' }): Promise<SetResult>;
+  submitSet(user: SessionUser, personId: string, body: unknown, opts: SendOptions & { via: 'web' | 'mcp'; dryRun?: boolean }): Promise<SetResult>;
   /** Starts a set for rows added with `SuggestionService.create(…, {batchId})`. A set nothing is added to is never listed. */
   openSet(user: SessionUser, input: { targetKind: SetTargetKind; targetId?: string | null; targetName?: string; summary: string; via: 'web' | 'mcp' }): Promise<string>;
   /** `GET /api/me/approvals`: changes to the member's page (or their account-less children's) waiting for their answer. */
@@ -1990,7 +1992,8 @@ export interface SetError {
 }
 export interface SetResult {
   set: { id: string; target: { kind: SetTargetKind; id: string | null; name: string | null }; summary: string };
-  results: { index: number; outcome: 'applied' | 'waiting'; needs?: Needs; id: string }[];
+  /** `summary`: the change in words; `takesOut`: it takes something out of the record, if only a part of an entry. */
+  results: { index: number; outcome: 'applied' | 'waiting'; needs?: Needs; id: string; summary: string; takesOut: boolean }[];
 }
 
 /** What `tellSets` reads of a decided row. */
@@ -2117,6 +2120,8 @@ interface Commit {
 interface Prepared {
   /** What has to be done before anything is written, and may still fail (a picture is read). */
   ready?: () => Promise<void>;
+  /** What `commit` would do with it, in the parts it would be stored in. */
+  would: { op: ProfileOp; outcome: 'applied' | 'waiting'; needs?: Needs }[];
   commit: (c: Commit) => Promise<Sent>;
 }
 
@@ -2663,7 +2668,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       }
     });
     const approvers = approval.approvers.map((a) => (parent && a.personId === user.personId ? { ...a, by: user.sub, at } : a));
-    return { commit: async (c) => {
+    const would: Prepared['would'] = pieces.map((p) => (parent && !p.critical && how.via === 'web' ? { op: p.change.op, outcome: 'applied' } : { op: p.change.op, outcome: 'waiting', needs: p.report ? 'admin' : needsNow(approvers, personId) }));
+    return { would, commit: async (c) => {
       let applied: ChangeView | null = null;
       const waiting: ChangeView[] = [];
       for (const piece of pieces) {
@@ -2882,8 +2888,9 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         if (other && targetsOf(other.op).some((t) => wanted.has(t))) refuse(409, 'already_pending', `A change of yours to this ${o.meta.link ? 'link' : 'entry'} is waiting already. Withdraw it first to send another.`);
       }
     });
-    return { commit: async (c) => {
-      const applyNow = !critical && allSettled(approvers, personId) && how.via === 'web' && !c.hold;
+    const agreed = !critical && allSettled(approvers, personId) && how.via === 'web';
+    return { would: [agreed ? { op, outcome: 'applied' } : { op, outcome: 'waiting', needs: needsNow(approvers, personId) }], commit: async (c) => {
+      const applyNow = agreed && !c.hold;
       const names = namesFor(snap, personId);
       const stored = await deps.suggestions.create(
         user,
@@ -2947,7 +2954,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const applies = user.isAdmin && how.via === 'web';
     let picture: Awaited<ReturnType<typeof preparePicture>>;
     // re-encoding uses the upload up: it is done once everything that may be refused has been looked at
-    return { ready: async () => {
+    return { would: [applies ? { op, outcome: 'applied' } : { op, outcome: 'waiting', needs: 'admin' }], ready: async () => {
         picture = await preparePicture({ db, images }, upload, undefined as Crop | undefined, refuse);
     }, commit: async (c) => {
       const { uploadId, mediaId: _sent, asPortrait, op: _op, ...words } = op;
@@ -3083,8 +3090,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (!can.edit || !can.role) return refuse(403, 'not_own_page', 'This page cannot be changed by you.');
     refuseAdminOnly(change.op, user);
     if (how.via === 'mcp' && memberNeedsSource(change.op) && !change.sources.length) return refuse(400, 'source_required', SOURCE_REQUIRED);
-    // an administrator's assistant asks for a removal, and an administrator on the site decides it
-    const held = how.via === 'mcp' && user.isAdmin && (isRemoval(change.op) || isPicture(change.op));
+    // an administrator's assistant asks for a removal (of an entry, or of a part of one), and an administrator on the site decides it
+    const held = how.via === 'mcp' && user.isAdmin && (isRemoval(change.op) || emptiesPart(change.op) || isPicture(change.op));
     if (change.op.op === 'picture-add') return addPicture(user, personId, change, snap, can.role, nowMs, how);
     // what an entry is and who else it is about, from the record (404 when it is not on this page)
     if (isLifeOp(change.op)) {
@@ -3151,7 +3158,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         }
       });
     }
-    return { commit: async (o) => {
+    const would: Prepared['would'] = [...(parts.now ? [{ op: parts.now.op, outcome: 'applied' as const }] : []), ...[later, report].flatMap((c) => (c ? [{ op: c.op, outcome: 'waiting' as const, needs: 'admin' as const }] : []))];
+    return { would, commit: async (o) => {
       const store = async (c: ProfileChange, apply: boolean, meta?: Record<string, unknown>, otherPersonId?: string | null): Promise<ChangeView> => {
         const stored = await deps.suggestions.create(
           user,
@@ -3272,11 +3280,11 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
 
   const setSummary = (v: unknown): string => asText(v, { min: 3, max: 300, noAngles: true }) ?? refuse(400, 'invalid_set', 'Say in a line what the changes are about (summary, 3 to 300 characters).', { errors: [] });
 
-  /** An account's allowance of sets. Counted once the set can be taken. */
-  async function allowSet(user: SessionUser, nowMs: number): Promise<void> {
+  /** An account's allowance of sets. Counted once the set can be taken (`dry`: looked at, not counted). */
+  async function allowSet(user: SessionUser, nowMs: number, dry = false): Promise<void> {
     const waiting = Number((await db.query<{ n: number | string }>("SELECT count(DISTINCT batch_id) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending' AND batch_id IS NOT NULL", [user.sub]))[0]?.n ?? 0);
     if (waiting >= MAX_SETS_WAITING) refuse(429, 'too_many_sets', `You have ${MAX_SETS_WAITING} sets of changes waiting already. Wait for some to be decided.`);
-    if (!(await allowToday(deps.kv, user.sub, 'change-sets', SETS_PER_DAY, nowMs))) refuse(429, 'too_many_sets', `That is ${SETS_PER_DAY} sets of changes today. Carry on tomorrow.`);
+    if (!dry && !(await allowToday(deps.kv, user.sub, 'change-sets', SETS_PER_DAY, nowMs))) refuse(429, 'too_many_sets', `That is ${SETS_PER_DAY} sets of changes today. Carry on tomorrow.`);
   }
 
   async function writeSet(user: SessionUser, set: { targetKind: SetTargetKind; targetId: string | null; targetName: string | null; summary: string; via: 'web' | 'mcp' }, authorName: string, nowMs: number): Promise<string> {
@@ -3302,7 +3310,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     return set;
   }
 
-  async function submitSet(given: SessionUser, personId: string, body: unknown, opts: SendOptions & { via: 'web' | 'mcp' }): Promise<SetResult> {
+  async function submitSet(given: SessionUser, personId: string, body: unknown, opts: SendOptions & { via: 'web' | 'mcp'; dryRun?: boolean }): Promise<SetResult> {
     const user = acting(given, opts);
     const how: Sending = { via: opts.via, inSet: true };
     const nowMs = now();
@@ -3348,7 +3356,13 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (!errors.length && ready.length > MAX_SET_ROWS) return refuse(400, 'invalid_set', `These come to ${ready.length} separate changes; a set holds at most ${MAX_SET_ROWS}. Send them in two.`, { errors: [] });
     const refuseAll = (): never => refuse(400, 'invalid_set', `Nothing was sent: ${new Set(errors.map((x) => x.index)).size === 1 ? 'one of the changes cannot be taken as it is. Correct it' : 'some of the changes cannot be taken as they are. Correct them'} and send the set again.`, { errors });
     if (errors.length) return refuseAll();
-    await allowSet(user, nowMs);
+    const target = { kind: 'person' as const, id: personId, name: briefById(snap, personId)?.name ?? null };
+    const takesOut = (op: ProfileOp) => isRemoval(op) || emptiesPart(op);
+    await allowSet(user, nowMs, opts.dryRun);
+    if (opts.dryRun) {
+      const names = namesFor(snap, personId);
+      return { set: { id: '', target, summary }, results: ready.flatMap((r) => r.prepared.would.map((w) => ({ index: r.index, outcome: w.outcome, ...(w.needs ? { needs: w.needs } : {}), id: '', summary: summaryOf(w.op, names), takesOut: takesOut(w.op) }))) };
+    }
     for (const r of ready) {
       try {
         await r.prepared.ready?.();
@@ -3358,7 +3372,6 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     }
     if (errors.length) return refuseAll();
 
-    const target = { kind: 'person' as const, id: personId, name: briefById(snap, personId)?.name ?? null };
     const authorName = authorNameOf(user, snap);
     const id = await writeSet(user, { targetKind: 'person', targetId: personId, targetName: target.name, summary, via: how.via }, authorName, nowMs);
     const results: SetResult['results'] = [];
@@ -3380,8 +3393,9 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         deps.log?.('change_set_piece_held', { op: r.op.op, code: setError(r.index, e).code });
         sent = await r.prepared.commit({ batchId: id, asked, hold: true });
       }
-      if (sent.applied) results.push({ index: r.index, outcome: 'applied', id: sent.change.id });
-      for (const w of sent.applied ? (sent.waiting ?? []) : [sent.change, ...(sent.waiting ?? [])]) results.push({ index: r.index, outcome: 'waiting', ...(w.needs ? { needs: w.needs } : {}), id: w.id });
+      const say = (v: ChangeView) => ({ id: v.id, summary: v.summary, takesOut: takesOut(v.op) });
+      if (sent.applied) results.push({ index: r.index, outcome: 'applied', ...say(sent.change) });
+      for (const w of sent.applied ? (sent.waiting ?? []) : [sent.change, ...(sent.waiting ?? [])]) results.push({ index: r.index, outcome: 'waiting', ...(w.needs ? { needs: w.needs } : {}), ...say(w) });
       if (sent.applied && r.op.op.startsWith('connection-')) moved = true;
     }
     tree.invalidate();

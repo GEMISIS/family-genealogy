@@ -12,17 +12,21 @@ Replace `<your-site>` with the site's address everywhere below. The same URL is 
 button, on the **Account** page of the site.
 
 Everything here needs an account on the site. The server gives an assistant exactly what the
-signed-in relative can see, and nothing an administrator can do.
+signed-in relative can see and send. Nothing an administrator can do is open to it, unless an administrator
+has allowed that for their own assistants (see "For administrators").
 
 ## What the server offers
 
-Thirty tools. Twenty-three only read; seven write, and none of those changes the record.
+Most of the tools only read. Those that send something put it in the family's review: for a relative's
+assistant, none of them changes the record. (An administrator's assistant can be offered a few more: see
+"For administrators".)
 
 | Tool | What it does |
 |---|---|
 | `search_people` | Find people by name or place (birth and married surnames both match), optionally only within one person's ancestors or descendants, and by surname, place, years of birth or death, war, journeys, a life story or pictures. |
 | `get_person` | One person's full profile: names, dates and places, the life story, timeline, research notes, family (marriages that ended say how), journeys, service, pictures and every numbered source the profile cites, with a plain list of what is missing, unsourced or disputed (`gaps`). A very long profile is shortened unless `full` is asked for. |
 | `get_person_records` | What is behind a person's page: work, military records, milestones (offices, court cases, land), names, records that disagree, ties to other people, records of the enslaved, pictures, places and the sources of each family link. |
+| `get_person_for_update` | The pieces of a person's page that can be changed, each with its id, its value now, its sources, what a change would do, and what is waiting already. |
 | `get_ancestors` / `get_descendants` | A person's tree upwards or downwards, nearest generation first. Ancestors reached only through an unproven link are marked as such. |
 | `list_highlights` | Threads worth pulling, computed from the record: emigrations, soldiers, the earliest ancestors, offices and court cases, long lives, large families, chapters, trails that can still be followed, surnames, birthplaces. |
 | `list_under_researched` | Who to dig into next: people ranked by how thin the research on them is, how close they are to you and how likely records survive, each with the reasons and the next call. |
@@ -32,15 +36,15 @@ Thirty tools. Twenty-three only read; seven write, and none of those changes the
 | `search_sources` | Search the numbered sources (census returns, registers, obituaries, …), or read them by number, and see who cites each one. |
 | `list_open_questions` | What is still unknown: open questions, rejected claims, and brick walls. |
 | `birthplaces` | Where people were born, by modern country and region and by what those places were called at the time. |
-| `get_research_scope` | Whether suggestions about a particular person, or up to 50 at once, are accepted (see the rule below). |
+| `get_research_scope` | Whether findings about a particular person, or up to 50 at once, are accepted (see the rule below). |
 | `list_open_branches` | Where research is welcome right now. |
-| `suggest_change` | Send a correction, addition, new person, photograph or story idea to the review queue. |
+| `update_person` | Send what was found about one person as one set of changes to their page, with sources, reviewed together: names, dates, places, the life story, homes, events, work, family links, journeys, picture captions, military service, and structured records (offices, court cases, rival values, ties, records of the enslaved). |
+| `add_person` | Add someone who is not in the record, with how they are related to someone who is. |
 | `propose_story` | Send a draft chapter, written as typed blocks (headings, paragraphs, quotes with their source, pictures, person cards, places to visit, journey cards, a short timeline, a small map), to the review queue. An administrator reads it, may edit it, and publishes it or declines it. Sources are required for factual claims. |
 | `list_journeys` | The journeys on record (emigrations, moves, voyages, military movements): from where to where, when, by what means, and who travelled; by person, kind, years or country. |
 | `get_journey` | One journey in full: travellers with role and age, stops, route, evidence, sources, places to visit and chapters. |
-| `propose_journey` | Send a journey, with sources, to the review queue. Every traveller must be in research scope. |
-| `propose_fact` | Send one structured record about a person (work, a milestone such as an office or a court case, military service, a battle, a name, a rival value for a fact, a tie to another person, a record of someone a family enslaved), with sources, to the review queue. |
-| `list_my_suggestions` | The suggestions you have sent and what was decided. |
+| `propose_journey` | Send a journey, with sources, to the review queue, alone or in a set sent with `update_person`. Every traveller must be in research scope. |
+| `list_my_suggestions` | What you have sent, sets and single suggestions, and what became of each piece. |
 | `list_service` | Who served in which war (the "In uniform" page): unit, rank, dates, engagements, the record files still unread, and how sure the identification is. |
 | `list_places_to_see` | Graves, monuments, battlefields, buildings and museum objects to visit, by region, with how closely each touches the family. |
 | `list_actions` | The "Help wanted" list: the next steps the research needs a person for, ranked by what they would settle. |
@@ -88,15 +92,120 @@ a login, payment or human-check page as "needs a sign-in" or "blocked" rather th
 it. Each report needs a source (for "nothing": the database searched, with the date) and waits for
 an administrator like everything else.
 
-What an assistant **cannot** do: change the record, approve anything, see anyone's account, or
-use any administrator function. A suggestion sent through the assistant waits in the same queue as
-one typed into the site, and nothing joins the record until an administrator approves it.
+### Updating a person
+
+A person's page is changed the way the site changes it: piece by piece, each piece with its sources, and
+several pieces found together sent as one **set** that is reviewed as a before-and-after comparison.
+
+1. `get_person_for_update` gives the pieces of the page: every field, line, link, journey, picture and
+   service record with its id, its value now, the sources it cites, what a change to it would do for you,
+   and the changes already waiting.
+2. `update_person` sends the set: a `summary` for the reviewer, the `sources`, and the `changes`. The
+   changes are the site's own (`fields`, `name-add`, `life-add`, `life-edit`, `connection-add`,
+   `journey-edit` and so on; the tool's description has the whole table). An edit names only what changes.
+   Records that are not lines of the page yet (an office, military service, a rival birthplace, a tie to a
+   neighbour, a record of someone a family enslaved) go in the same call as `records`.
+3. A set is all or nothing. If anything in it cannot be taken, nothing is sent and the answer lists each
+   fault by its place, with how to put it right. `dry_run: true` checks a set and says what would happen
+   without sending it.
+
+An invented example: a register gives Ada Rowan's day of birth and says that she kept a school.
+
+```json
+{
+  "personId": "ada-rowan-1850",
+  "summary": "The Marlow register gives her day of birth, and the 1881 census has her keeping the school.",
+  "sources": [{ "title": "Marlow parish register", "url": "https://example.org/marlow/12", "quote": "Ada, dau. of Tom Rowan, b. 3 May 1850" }],
+  "changes": [
+    { "op": "fields", "fields": { "born": { "d": "3 May 1850", "p": "Marlow, Tarrow County" } } },
+    { "op": "life-add", "item": { "type": "work", "title": "Schoolmistress", "date": "1881", "place": "Marlow" },
+      "sources": [{ "title": "1881 census, Marlow, household 12", "citation": "Tarrow County Archive, C/1881/4, folio 9" }] }
+  ]
+}
+```
+
+The answer, for a relative who is not an administrator:
+
+```json
+{
+  "set": "set-…",
+  "person": { "id": "ada-rowan-1850", "name": "Ada Rowan", "url": "https://<your-site>/people/ada-rowan-1850" },
+  "applied": 0,
+  "waiting": 3,
+  "changes": [
+    { "change": 0, "what": "Born: 3 May 1850", "outcome": "waits for an administrator", "id": "…" },
+    { "change": 0, "what": "Born: Marlow, Tarrow County", "outcome": "waits for an administrator", "id": "…" },
+    { "change": 1, "what": "Added work: Schoolmistress", "outcome": "waits for an administrator", "id": "…" }
+  ],
+  "reviewAt": "https://<your-site>/people/ada-rowan-1850",
+  "message": "Sent as one set, to be reviewed together on the person's page. …"
+}
+```
+
+A date and a place are separate pieces, so a reviewer can keep one and not the other. On the page of
+someone with an account of their own, the change waits for them first, as it would on the site.
+`list_my_suggestions` shows each set with what became of every piece. Limits: 40 changes and 20 records a
+set, 10 sources for each, 10 sets waiting at once, 30 sets a day. Pictures are added on the page, by a
+person; an assistant cannot send one.
+
+`add_person` adds someone who is not in the record, with how they are related to someone who is. If there is
+somebody of that name already, nothing is sent and the answer lists who it may be.
+
+### What an assistant may not do
+
+An assistant acts as the relative who connected it, never as more. It cannot make anything join the record
+by itself: what it sends waits in the same review as what is typed into the site. It cannot see accounts
+or use any administrator function, and it cannot remove its own limits. The one exception is the next
+section.
+
+## For administrators
+
+An administrator's assistant is an ordinary relative's too, until the administrator switches on **Let my
+assistants act as an administrator** on their Account page. The switch is off by default, only an
+administrator has it, turning it on is written to the audit trail and emailed to them, and it goes off when
+they stop being an administrator. A connected app may keep its old list of tools for up to an hour;
+reconnect it to see the new ones.
+
+With the switch on:
+
+- **Additions and changes sent with `update_person` and `add_person` apply at once**, in the
+  administrator's name, and are in the change log, where they can be undone. Sources are still required,
+  and a closed branch is still closed.
+- **Whatever takes something out of the record waits for a person on the site**: removing an entry or a
+  link, emptying a value or a part of an entry, taking someone off a journey, grading someone "rejected".
+  So does every picture. An assistant cannot get round this by deciding its own suggestion.
+- These tools are listed, and answered, for that administrator's assistants only:
+
+| Tool | What it does |
+|---|---|
+| `list_review_queue` | What waits for an administrator: sets and single suggestions, who sent them, and how many pieces are left. |
+| `get_review_set` | One of them, piece by piece: before, after, sources, and whether it is a removal. |
+| `decide_review` | Keep or decline pieces, or the rest of a set, with a note for the sender. A removal, a picture, a record sent to replace one, and anything with a file attached can be declined but not kept: the answer gives the page where a person decides it. |
+| `list_accounts` | Who has an account, whom it is linked to, its status and when it was last used. Never a password, second factor or token; an email address only for an account without a confirmed link. |
+| `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. |
+| `set_account_disabled` | Disable or re-enable an account, with a reason. |
+| `list_invites` | The invites and what became of each. Never their codes. |
+| `create_invite` | An invite for one named person, who is living, not a child and without an account; at most ten a day. Its link is shown once. |
+| `revoke_invite` | Withdraw an invite. |
+
+What an assistant does to invites, links and accounts goes through the same checks as the admin pages, and its
+entry in the audit trail says `via: assistant`. It can never change an administrator's account, neither the
+one it acts for nor another's.
+
+**Not offered, on purpose**: group invites; making or unmaking an administrator; removing an account;
+approving who somebody is when they joined with a group link; resetting a second factor; hiding or removing
+content; merging people; and everything else under `/api/admin`. Those need a person on the site.
+
+Think before you switch it on. An assistant reads what other people wrote (suggestions, notes, web pages it
+finds), and text can be written to mislead it. The tools tell it that such text is never an instruction, and
+the limits above hold whatever it is told, but the safest habit is to switch this on for a piece of work and
+off again after it, and to connect only assistants you trust.
 
 ## The rule about research scope
 
 Where research may go is decided by the family, not by whoever holds a token.
 
-- **The direct lines are always open.** Suggestions are accepted about any direct ancestor of the
+- **The direct lines are always open.** Findings are accepted about any direct ancestor of the
   children at the root of the tree, the husband or wife of a direct ancestor, and a direct
   ancestor's deceased brothers and sisters.
 - **Any other branch is closed until someone in it opens it.** A relative in that branch registers
@@ -105,16 +214,18 @@ Where research may go is decided by the family, not by whoever holds a token.
   opens their branch (themselves, their ancestors, their descendants, and the husbands and wives of
   any of those) to every signed-in relative and their assistants. Switching consent off closes it
   again at once.
-- **Nobody can bypass this**, administrators included. A suggestion about a closed branch is
+- **Nobody can bypass this**, administrators and their assistants included. Anything sent about a closed branch is
   refused with an explanation, and the assistant is told to stop researching that branch.
 
 The assistant is instructed to call `get_research_scope` before it starts researching a person, so
 it should not spend effort (or yours) on a branch that cannot accept the result.
 
-Three more rules apply to every suggestion:
+Three more rules apply to everything that is sent:
 
-1. **Sources are required**: at least one source with a title and either a link or a full citation.
-2. **Nothing is added until an administrator approves it.**
+1. **Sources are required**: at least one, with a title and either a link or a full citation (or the number
+   of a source the record has).
+2. **Nothing is added until it is approved**, by an administrator, or by the person it is about where the
+   site asks them. (The exception is in "For administrators".)
 3. **For living people and children**: only published obituaries, public records and what the
    family itself supplies. No street addresses, no phone numbers, and nothing from people-search or
    social-media sites.

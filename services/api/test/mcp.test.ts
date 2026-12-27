@@ -15,6 +15,7 @@ const TOOL_NAMES = [
   'search_people',
   'get_person',
   'get_person_records',
+  'get_person_for_update',
   'get_ancestors',
   'get_descendants',
   'list_highlights',
@@ -27,12 +28,12 @@ const TOOL_NAMES = [
   'birthplaces',
   'get_research_scope',
   'list_open_branches',
-  'suggest_change',
+  'update_person',
+  'add_person',
   'propose_story',
   'list_journeys',
   'get_journey',
   'propose_journey',
-  'propose_fact',
   'list_my_suggestions',
   'list_service',
   'list_places_to_see',
@@ -44,13 +45,13 @@ const TOOL_NAMES = [
   'get_wall',
   'report_recheck',
 ];
-const WRITE_TOOLS = ['suggest_change', 'propose_story', 'propose_journey', 'propose_fact', 'take_action', 'report_action', 'report_recheck'];
+const WRITE_TOOLS = ['update_person', 'add_person', 'propose_story', 'propose_journey', 'take_action', 'report_action', 'report_recheck'];
 const CHALLENGE = `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp", scope="mcp"`;
 
 interface World {
   t: TestApp;
   admin: Client;
-  /** A personal access token of the admin (bearer callers are never admins). */
+  /** A personal access token of the admin (an ordinary relative's, until they let their assistants act as one). */
   token: string;
 }
 
@@ -176,11 +177,21 @@ describe('who may call /mcp', () => {
     expect((await w.admin.get('/api/me')).body.user.isAdmin).toBe(true);
     const req = { method: 'POST', path: '/mcp', query: {}, headers: { authorization: `Bearer ${w.token}` }, cookies: {}, body: null };
     expect((await w.t.app.deps.bearerUser(req))?.isAdmin).toBe(false);
-    // no tool is an admin tool, and the admin's token is refused on a closed branch like anyone's
-    expect(TOOLS.map((t) => t.name).filter((n) => /admin|approve|invite|user/i.test(n))).toEqual([]);
-    const closed = await tool(w, 'suggest_change', { personId: 'hal', kind: 'correction', summary: 'Something about Hal', details: 'd', sources: goodSources });
+    // an administrator's token, without the switch: no administrator's tool is listed or answered, nobody may ask to
+    // act as one, and a closed branch is as closed as for anyone
+    const listed = (await modern(w, 'tools/list')).body.result.tools.map((t: { name: string }) => t.name);
+    expect(listed.filter((n: string) => /admin|approve|invite|account|review|decide/i.test(n))).toEqual([]);
+    const adminOnly = TOOLS.filter((t) => t.adminOnly).map((t) => t.name);
+    expect(adminOnly.length).toBeGreaterThan(0);
+    for (const name of adminOnly) expect(await tool(w, name, {}), name).toMatchObject({ isError: true, text: expect.stringContaining('Let my assistants act as an administrator') });
+    const change = { personId: 'gus', summary: 'Something about Gus', sources: goodSources, changes: [{ op: 'life-add', item: { type: 'home', place: 'Harwell' } }] };
+    for (const key of ['asAdmin', 'as_admin', 'via']) expect((await tool(w, 'update_person', { ...change, [key]: true })).text).toContain('Unknown argument');
+    const closed = await tool(w, 'update_person', { ...change, personId: 'hal' });
     expect(closed.isError).toBe(true);
+    expect(closed.text).toContain('branch_closed');
     expect((await w.admin.get('/api/admin/suggestions?status=pending')).body.suggestions).toHaveLength(0);
+    // what it may send waits, as anyone's does
+    expect((await tool(w, 'update_person', change)).data).toMatchObject({ applied: 0, waiting: 1 });
   });
 
   it('stops working when the account is disabled', async () => {
@@ -395,17 +406,20 @@ describe('protocol: stateless requests (2026-07-28)', () => {
     for (const word of ['Alder', 'Test family', 'Kit', 'Wren']) expect(text.includes(word), word).toBe(false);
   });
 
-  it('states the rules of suggest_change plainly', async () => {
-    const description = TOOLS.find((t) => t.name === 'suggest_change')!.description;
-    for (const phrase of [
-      'at least one source with a `title` and either a `url` or a `citation`',
-      'direct ancestral line or in a branch a family member has opened',
-      'Call get_research_scope for the anchor FIRST',
-      'nothing is added until an administrator of the site has reviewed and approved it',
-      'published obituaries, public records and what the family supplies',
-      'Never submit street addresses, phone numbers, or material from people-search or social-media sites',
-    ]) {
-      expect(description, phrase).toContain(phrase);
+  it('states the rules of update_person and add_person plainly', async () => {
+    for (const name of ['update_person', 'add_person']) {
+      const description = TOOLS.find((t) => t.name === name)!.description;
+      for (const phrase of [
+        '`sources` are always required',
+        'a person outside the direct lines and the opened branches is refused (branch_closed), administrators included',
+        'NOTHING CHANGES AT ONCE for a family member\'s assistant',
+        'every removal (emptying a value is one) still waits for a person on the site',
+        'published obituaries, public records and what the family supplies',
+        'never street addresses',
+        'nothing from people-search or social-media sites',
+      ]) {
+        expect(description, phrase).toContain(phrase);
+      }
     }
   });
 
@@ -773,22 +787,6 @@ describe('tools', () => {
     expect((await tool(w, 'list_journeys', { personId: 'ned' })).data.journeys).toMatchObject([{ id: 'ned-moves-to-york', from: 'Leeds, England', to: 'York, England', means: 'rail' }]);
   });
 
-  it('propose_fact: a structured record waits for an administrator, with sources and in scope', async () => {
-    const w = await world();
-    const description = TOOLS.find((t) => t.name === 'propose_fact')!.description;
-    for (const phrase of ['THIS DOES NOT CHANGE THE RECORD', 'occupation:', 'milestone:', 'service:', 'service-battle:', 'name:', 'enslaved:', 'alternate:', 'association:', 'two service records in order', 'never street addresses', 'do not infer']) expect(description, phrase).toContain(phrase);
-    const fact = { type: 'milestone', person: 'ned', kind: 'office', title: 'Parish clerk', date: '1950', end: '1955' };
-    expect((await tool(w, 'propose_fact', { fact, summary: 'Ned was parish clerk', sources: [] })).isError).toBe(true);
-    const closed = await tool(w, 'propose_fact', { fact: { ...fact, person: 'hal' }, summary: 'Hal was parish clerk', sources: goodSources });
-    expect(closed.text).toContain('branch_closed');
-    expect((await tool(w, 'propose_fact', { fact: { ...fact, type: 'battle' }, summary: 'A battle', sources: goodSources })).text).toContain('invalid_fact');
-    const made = await tool(w, 'propose_fact', { fact, summary: 'Ned was parish clerk, 1950 to 1955', sources: goodSources });
-    expect(made.data).toMatchObject({ status: 'pending', kind: 'fact', type: 'milestone' });
-    expect((await w.admin.post(`/api/admin/suggestions/${made.data.id}/decision`, { decision: 'approve' })).status).toBe(200);
-    const life = (await w.admin.get('/api/people/ned/life')).body.entries.find((e: { type: string }) => e.type === 'milestone');
-    expect(life).toMatchObject({ kind: 'office', year: 1950, endYear: 1955, text: 'Parish clerk' });
-  });
-
   it('search_sources: numbered sources with who cites them', async () => {
     const w = await world();
     const { data } = await tool(w, 'search_sources', { query: 'census' });
@@ -910,77 +908,35 @@ describe('tools', () => {
     expect(JSON.stringify([hal, after])).not.toContain('lee@family.test');
   });
 
-  it('suggest_change: refused on a closed branch, accepted on a direct line, accepted after consent', async () => {
+  it('update_person: refused on a closed branch, accepted once someone in it has opened it', async () => {
     const w = await world();
-    const body = (personId: string | undefined, extra: Record<string, unknown> = {}) => ({ personId, kind: 'addition', summary: 'A baptism record names the father', details: 'The register gives the date and both parents.', sources: goodSources, ...extra });
-
+    const body = { personId: 'hal', summary: 'A baptism record names the place', sources: goodSources, changes: [{ op: 'life-add', item: { type: 'home', place: 'Harwell' } }] };
     // closed: the service refuses, and the tool passes the full explanation on
-    const closed = await tool(w, 'suggest_change', body('hal'));
+    const closed = await tool(w, 'update_person', body);
     expect(closed.isError).toBe(true);
-    expect(closed.text).toContain('branch_closed');
-    expect(closed.text).toContain(BRANCH_CLOSED_MESSAGE);
-    expect(closed.text).toContain('Nothing was submitted');
-    expect(closed.text).toContain('nobody, including administrators, can bypass this');
-    expect((await w.admin.get('/api/admin/suggestions?status=pending')).body.suggestions).toHaveLength(0);
-
-    // a direct-line anchor is always open
-    const made = await tool(w, 'suggest_change', body('gus', { proposed: { born: { p: 'Leeds General Infirmary' } } }));
-    expect(made.isError).toBe(false);
-    expect(made.data).toMatchObject({ status: 'pending', kind: 'addition', person: { id: 'gus', name: 'Gus Alder', url: url('gus') } });
-    expect(made.data.message).toContain('Nothing has been added to the family record');
-    expect(made.data.message).toContain('administrator');
-    const queue = (await w.admin.get('/api/admin/suggestions?status=pending')).body.suggestions;
-    expect(queue).toHaveLength(1);
-    expect(queue[0]).toMatchObject({ id: made.data.id, via: 'mcp', personId: 'gus', status: 'pending', proposed: { born: { p: 'Leeds General Infirmary' } }, by: { name: 'Ada Admin' } });
-    // nothing changed in the record
-    expect((await tool(w, 'get_person', { id: 'gus' })).data.person.born.p).toBe('Leeds, England');
-
-    // the same rules as the site: sources, anchors, parents
-    const refusals: [Record<string, unknown>, string][] = [
-      [body('gus', { sources: [] }), 'invalid_suggestion'],
-      [body('gus', { sources: [{ title: 'Only a title' }] }), 'invalid_suggestion'],
-      [body('gus', { sources: undefined }), 'invalid_suggestion'],
-      [body('gus', { sources: [{ title: 'A link', url: 'ftp://example.org/x' }] }), 'invalid_suggestion'],
-      [body('gus', { kind: 'rewrite' }), 'invalid_suggestion'],
-      [body('nobody'), 'unknown_person'],
-      [body(undefined), 'anchor_required'],
-      [body(undefined, { kind: 'other', proposed: { name: 'New Person' } }), 'anchor_required'],
-      [body('gus', { proposed: { parents: ['ned'] } }), 'invalid_suggestion'],
-    ];
-    for (const [args, code] of refusals) {
-      const r = await tool(w, 'suggest_change', args);
-      expect(r.isError, code).toBe(true);
-      expect(r.text).toContain(`Refused (${code})`);
-    }
-    expect((await tool(w, 'suggest_change', body(undefined, { kind: 'story' }))).isError).toBe(false);
-
+    for (const phrase of ['branch_closed', BRANCH_CLOSED_MESSAGE, 'Nothing was submitted', 'nobody, including administrators, can bypass this']) expect(closed.text).toContain(phrase);
     // someone in Hal's branch opens it
     const invite = (await w.admin.post('/api/admin/invites', { personId: 'bea', expiresDays: 7 })).body.invite.code as string;
     const lee = await signUpRelative(w.t, invite, 'lee@family.test', 'Lee', 'Alder');
     await claim(lee, 'lee');
     // …an account in the branch opens nothing by existing: its member has to switch consent on
-    expect((await tool(w, 'suggest_change', body('hal'))).isError).toBe(true);
+    expect((await tool(w, 'update_person', body)).isError).toBe(true);
     await lee.patch('/api/me', { researchConsent: true });
-    const opened = await tool(w, 'suggest_change', body('hal'));
-    expect(opened.isError).toBe(false);
-    expect(opened.data.person).toEqual({ id: 'hal', name: 'Hal Fenn', url: url('hal') });
+    expect((await tool(w, 'update_person', body)).data).toMatchObject({ person: { id: 'hal', name: 'Hal Fenn', url: url('hal') }, waiting: 1 });
     // and closing it again closes it for the next submission at once
     await lee.patch('/api/me', { researchConsent: false });
-    expect((await tool(w, 'suggest_change', body('hal'))).isError).toBe(true);
-
-    const mine = (await tool(w, 'list_my_suggestions')).data;
-    expect(mine).toMatchObject({ total: 3, returned: 3, truncated: false });
-    expect(mine.suggestions.map((s: { status: string }) => s.status)).toEqual(['pending', 'pending', 'pending']);
-    expect(mine.suggestions.find((s: { id: string }) => s.id === made.data.id)).toMatchObject({ kind: 'addition', via: 'mcp', person: { id: 'gus', name: 'Gus Alder', url: url('gus') }, sources: 1 });
+    expect((await tool(w, 'update_person', { ...body, changes: [{ op: 'life-add', item: { type: 'home', place: 'Tarrow' } }] })).isError).toBe(true);
     // the list is the caller's own, and carries no account details
+    const mine = (await tool(w, 'list_my_suggestions')).data;
+    expect(mine).toMatchObject({ total: 0, setsTotal: 1, sets: [{ summary: body.summary, waiting: 1 }] });
     expect(JSON.stringify(mine)).not.toContain('admin@family.test');
     const leeToken = (await lee.post('/api/me/tokens', { label: 'x' })).body.token as string;
-    expect((await tool(w, 'list_my_suggestions', {}, leeToken)).data.total).toBe(0);
+    expect((await tool(w, 'list_my_suggestions', {}, leeToken)).data).toMatchObject({ total: 0, setsTotal: 0, sets: [] });
   });
 
   it('list_my_suggestions shows the admin\'s decision and note', async () => {
     const w = await world();
-    const made = (await tool(w, 'suggest_change', { personId: 'ned', kind: 'correction', summary: 'Ned was born in 1921', details: 'See the register.', sources: goodSources })).data;
+    const made = (await tool(w, 'propose_journey', { journey: { title: 'Ned moves to York', kind: 'relocation', from: 'Leeds, England', to: 'York, England', people: [{ id: 'ned' }] }, summary: 'Ned moved to York', sources: goodSources })).data;
     await w.admin.post(`/api/admin/suggestions/${made.id}/decision`, { decision: 'reject', note: 'The register is for another Ned.' });
     const mine = (await tool(w, 'list_my_suggestions')).data;
     expect(mine.suggestions[0]).toMatchObject({ id: made.id, status: 'rejected', note: 'The register is for another Ned.' });
@@ -1171,7 +1127,7 @@ describe('what is written down', () => {
   it('logs the tool name and outcome, never arguments, results or tokens', async () => {
     const w = await world();
     await tool(w, 'search_people', { query: 'secretsearchwords' });
-    await tool(w, 'suggest_change', { personId: 'gus', kind: 'correction', summary: 'confidential summary text', details: 'confidential details', sources: goodSources });
+    await tool(w, 'update_person', { personId: 'gus', summary: 'confidential summary text', sources: goodSources, changes: [{ op: 'life-add', item: { type: 'home', place: 'Harwell', text: 'confidential details' } }] });
     await tool(w, 'get_person', { id: 'nobody-secret-id' });
     await modern(w, 'tools/call', { name: 'private_tool_name<script>', arguments: {} });
     await legacy(w, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'SecretClientName', version: '1' } }, { version: null });

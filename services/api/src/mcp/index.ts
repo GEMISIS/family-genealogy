@@ -9,7 +9,9 @@
  *      requires the check; nothing but this site has a reason to call from a browser.
  *   2. Only POST (405 with `Allow: POST`; there is no GET stream and no session to DELETE).
  *   3. `Authorization: Bearer <token>` through `deps.bearerUser` (401 with the RFC 9728 challenge).
- *      The session cookie is never read here, and a bearer caller is never an admin.
+ *      The session cookie is never read here, and a bearer caller is an ordinary relative: `isAdmin` is
+ *      never true. Only an administrator who lets their assistants act with their rights has
+ *      `assistantAdmin`, which opens the tools of mcp/admin.ts and nothing under /api.
  *   4. One JSON-RPC message per request (batches were removed from MCP in 2025-06-18).
  *   5. Protocol version: the `MCP-Protocol-Version` header and, for the modern revision, the
  *      per-request `_meta` and the `Mcp-Method` / `Mcp-Name` headers, which must agree with the body.
@@ -46,7 +48,8 @@ import {
   rpcResult,
   supportsStructuredContent,
 } from './protocol';
-import { TOOLS, TOOL_BY_NAME, ToolError, describeTool } from './tools';
+import { ADMIN_REFUSED } from './admin';
+import { TOOL_BY_NAME, ToolError, describeTool, toolsFor } from './tools';
 
 const JSON_HEADERS: Readonly<Record<string, string>> = {
   'content-type': 'application/json; charset=utf-8',
@@ -168,7 +171,7 @@ function complete(v: Negotiated, result: Record<string, unknown>): Record<string
 
 function cacheable(v: Negotiated, result: Record<string, unknown>): Record<string, unknown> {
   if (v.era !== 'modern') return result;
-  // private: the answer is the same for everyone, but it is only ever given to a signed-in relative
+  // private: the list of tools depends on who asks (an administrator's assistant has more), and is only given to a signed-in relative
   return complete(v, { ...result, ttlMs: LIST_TTL_MS, cacheScope: 'private' });
 }
 
@@ -180,10 +183,10 @@ function initialize(params: Record<string, unknown>): Record<string, unknown> {
   return { protocolVersion, capabilities: CAPABILITIES, serverInfo: SERVER_INFO, instructions: INSTRUCTIONS };
 }
 
-function listTools(v: Negotiated, params: Record<string, unknown>): Record<string, unknown> {
+function listTools(v: Negotiated, params: Record<string, unknown>, user: SessionUser): Record<string, unknown> {
   // one page; a cursor can only be one we never issued
   if (params.cursor !== undefined && params.cursor !== null) throw new Reject(v.era === 'modern' ? 400 : 200, { code: INVALID_PARAMS, message: 'Invalid params: unknown cursor' });
-  return cacheable(v, { tools: TOOLS.map(describeTool) });
+  return cacheable(v, { tools: toolsFor(user).map(describeTool) });
 }
 
 async function callTool(v: Negotiated, params: Record<string, unknown>, deps: AppDeps, user: SessionUser): Promise<Record<string, unknown>> {
@@ -194,6 +197,7 @@ async function callTool(v: Negotiated, params: Record<string, unknown>, deps: Ap
   const args = params.arguments === undefined || params.arguments === null ? {} : params.arguments;
   if (!isObject(args)) throw new Reject(v.era === 'modern' ? 400 : 200, { code: INVALID_PARAMS, message: 'Invalid params: arguments must be an object' });
   try {
+    if (tool.adminOnly && !user.assistantAdmin) throw new ToolError(ADMIN_REFUSED);
     const data = await tool.run(args, { deps, user });
     deps.log('mcp_tool', { tool: tool.name, ok: true });
     const result: Record<string, unknown> = { content: [{ type: 'text', text: JSON.stringify(data) }], isError: false };
@@ -214,7 +218,7 @@ async function dispatch(v: Negotiated, method: string, params: Record<string, un
       case 'ping':
         return {};
       case 'tools/list':
-        return listTools(v, params);
+        return listTools(v, params, user);
       case 'tools/call':
         return callTool(v, params, deps, user);
       default:
@@ -225,7 +229,7 @@ async function dispatch(v: Negotiated, method: string, params: Record<string, un
     case 'server/discover':
       return cacheable(v, { supportedVersions: [...SUPPORTED_VERSIONS], capabilities: CAPABILITIES, instructions: INSTRUCTIONS });
     case 'tools/list':
-      return listTools(v, params);
+      return listTools(v, params, user);
     case 'tools/call':
       return callTool(v, params, deps, user);
     case 'initialize':
