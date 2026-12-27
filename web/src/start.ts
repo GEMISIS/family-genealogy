@@ -9,24 +9,27 @@
    once per visit, so the choice made on one device is the starting person on the next; without the route,
    or without the network, the browser's own memory stands.
 
-   Everything is worked out in the browser from the people index the app already holds (`st.index`: parents,
-   possible parents, spouses, the build's `steps`), the same in both modes. The words, and the people they were
-   worked out through, come from kinship.ts.
-
-   One walk up from the starting person is kept (and one from each of their spouses); the label of anyone
-   else costs one walk up from that person, and is kept until the starting person or the record changes.
-   Sides are worked out for everyone at once, the first time one is asked for. */
+   While everyone is held (always in the read-only build), everything is worked out here from the people index
+   (start-local.ts). Otherwise it is what the server said of each person as the starting person sees them, which came
+   with the person (`A.need`): the same words, since the server works them out with the same code (kinship.ts), and
+   services/api/test/web-words.test.ts holds the two together. A page asks for its people first; for someone it did
+   not ask for there is nothing to say. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
 import { ancestorsOf, ancestryTiers } from './ancestry.ts';
 import type { AncestryTiers, StartAncestor } from './ancestry.ts';
-import { anchor, bare, buildGraph, relate, sidesFrom, tieOf } from './kinship.ts';
-import type { Anchor, Graph, Shade, Tie, Words } from './kinship.ts';
+import { buildGraph } from './kinship.ts';
+import type { Graph, Shade, Tie } from './kinship.ts';
 import { nav } from './nav.ts';
+import { held, heldVersion, looking, unseen } from './people-cache.ts';
 import { readStart, writeStart } from './start-api.ts';
+import { bareLabel, labelSaid, localView, relBetween, shadeOf, wordsSaid } from './start-local.ts';
+import type { LocalView, StartDescendant } from './start-local.ts';
+import type { Seen } from './people-core.ts';
 import type { LightPerson, PersonLine } from './types.ts';
 
 export type { StartAncestor } from './ancestry.ts';
+export type { StartDescendant } from './start-local.ts';
 
 /** The starting person's ancestors, counted (see `A.ancestry`). */
 export interface Ancestry extends AncestryTiers {
@@ -35,12 +38,6 @@ export interface Ancestry extends AncestryTiers {
 }
 /** "3 more are unproven leads" for the line that stands apart from the headline; "" when there are none. */
 export function leadsSaid(n: number): string { return n ? n.toLocaleString('en-US') + (n === 1 ? ' more is an unproven lead' : ' more are unproven leads') : ''; }
-/** One descendant of the starting person. */
-export interface StartDescendant {
-  id: string;
-  /** generations below the starting person, as a negative number (-1 = a child) */
-  gen: number;
-}
 export interface RelOptions {
   /** the bare relationship with a capital, for a chip or a column: "3rd great-grandfather" rather than "your 3rd great-grandfather" */
   short?: boolean;
@@ -69,8 +66,12 @@ declare module './core.ts' {
         record. `short`: the bare relationship with a capital ("3rd great-grandfather"). */
     rel(id: string, opts?: RelOptions): string;
     /** The starting person's direct ancestors, nearest first (by Ahnentafel number). Unproven leads are
-        included, marked `lead`, while the viewer has leads switched on (`st.showLeads`). */
+        included, marked `lead`, while the viewer has leads switched on (`st.showLeads`). Like `ancestry` and
+        `descendants`, this walks the people held: all of the line has to be there (`store.ancestors`). */
     ancestors(): StartAncestor[];
+    /** The Ahnentafel number of one of the starting person's direct ancestors (1 for themselves), null for anyone else.
+        While only some people are held, by proven links alone, whatever the leads switch says. */
+    ahn(id: string): number | null;
     /** The one count of the starting person's ancestors that Home and Tree both say, in its two tiers: the
         proven ancestors and their generations (the headline), and how many more are unproven leads. The
         figures are the same whether the leads switch is on or off. */
@@ -102,7 +103,8 @@ declare module './core.ts' {
     /** The first name a relationship is worded with ("Tess"), titles and nicknames left out. */
     firstName(p: { name?: string }): string;
     /** What person a is to person b, bare and lower-case ("great-aunt", "wife of great-uncle"), "" when no
-        link is on record: `A.rel` for any pair. Not kept between calls: for a handful of people, not a list. */
+        link is on record: `A.rel` for any pair. Not kept between calls: for a handful of people, not a list. While
+        only some people are held, `a` has to have been asked for as `b` sees them (`A.need([a], b)`). */
     relBetween(a: string, b: string): string;
   }
 }
@@ -110,12 +112,9 @@ declare module './core.ts' {
 /* ---------- the family graph (kinship.ts, which words the relationships), rebuilt when the index is replaced ---------- */
 let G: Graph | null = null;
 function graph(): Graph {
-  if (G && G.of === st.index) return G;
-  G = buildGraph(st.index);
-  memo = null;
-  return G;
+  if (G && G.of === held.index) return G;
+  return (G = buildGraph(held.index));
 }
-function cap(s: string): string { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
 
 /* ---------- what is remembered ---------- */
 interface Saved {
@@ -168,43 +167,46 @@ function announce(): void {
   if (typeof A.route === 'function') A.route();
 }
 
-function myId(): string | null { const id = st.api && st.user ? st.user.personId : null; return id && st.P[id] ? id : null; }
-function rootId(): string | null { const id = st.ROOTS[0]; return id && st.P[id] ? id : null; }
+/* (the member's own person and the roots come with the record's description: held, if they are in the record) */
+function myId(): string | null { const id = st.api && st.user ? st.user.personId : null; return id && held.P[id] ? id : null; }
+function rootId(): string | null { const id = st.ROOTS[0]; return id && held.P[id] ? id : null; }
 function defaultId(): string | null { return myId() || rootId(); }
 /* the Tree page's own person (A.lookFrom): a lens over the remembered choice, never written to it */
-let lens: string | null = null;
-A.lookFrom = (id) => { lens = id; };
+A.lookFrom = (id) => { looking.as = id; };
 /* Every page counts from the signed-in person (the configured root where nobody is signed in). There is no
    "starting from" choice any more: the Tree page shows someone else's tree through its own lens (above), and
    the earlier remembered choice is left stored but no longer read here. */
-function startId(): string | null { if (lens && st.P[lens]) return lens; return defaultId(); }
+function startId(): string | null { const lens = looking.as; return lens && held.P[lens] ? lens : defaultId(); }
 function current(): string | null { askServer(); return startId(); }
 
-/* ---------- what is worked out for one starting person (dropped when they, the account or the record change) ---------- */
+/* ---------- what is worked out for one starting person (dropped when they, the account or the people held change) ---------- */
 interface Memo {
-  of: LightPerson[];
   id: string;
   own: boolean;
   whose: string;
-  to: Anchor;
-  /** the same with possible parents counted (made when first needed; null when the record has none) */
-  toLead: Anchor | null | undefined;
-  rel: Map<string, Words | null>;
-  down: Map<string, number> | null;
-  sides: Shade[] | null;
+  /** the version of the people held it was made from */
+  of: number;
   anc: { leads: boolean; list: StartAncestor[] } | null;
   tiers: AncestryTiers | null;
 }
 let memo: Memo | null = null;
 function now(): Memo | null {
-  const g = graph(), id = current();
+  const id = current();
   if (!id) return null;
-  const own = id === myId();
-  if (memo && memo.of === g.of && memo.id === id && memo.own === own) return memo;
-  const at = g.pos.get(id);
-  if (at === undefined) return null;
-  memo = { of: g.of, id, own, whose: own ? 'your' : firstName(g.of[at]) + '’s', to: anchor(g, at), toLead: undefined, rel: new Map(), down: null, sides: null, anc: null, tiers: null };
+  const own = id === myId(), of = heldVersion();
+  if (memo && memo.of === of && memo.id === id && memo.own === own) return memo;
+  memo = { id, own, whose: own ? 'your' : firstName(held.P[id]) + '’s', of, anc: null, tiers: null };
   return memo;
+}
+/* the whole family as the starting person sees it, while everyone is held; kept until the index is replaced */
+let all: { of: LightPerson[]; view: LocalView } | null = null;
+function local(id: string): LocalView | null {
+  if (!held.whole()) return null;
+  if (all && all.of === held.index && all.view.id === id) return all.view;
+  const g = graph(), at = g.pos.get(id);
+  if (at === undefined) return null;
+  all = { of: held.index, view: localView(g, at) };
+  return all.view;
 }
 /* "Dr. Hugh “Red” Rowan" → "Hugh" */
 function firstName(p: { name?: string }): string {
@@ -212,78 +214,48 @@ function firstName(p: { name?: string }): string {
   return parts[0] || String(p.name || '');
 }
 A.firstName = firstName;
-function leadAnchor(m: Memo): Anchor | null {
-  const g = graph();
-  if (m.toLead === undefined) m.toLead = g.withLeads ? anchor(g.withLeads, m.to.at) : null;
-  return m.toLead;
-}
-function words(m: Memo, id: string): Words | null {
-  const had = m.rel.get(id);
-  if (had !== undefined) return had;
-  const g = graph(), a = g.pos.get(id);
-  const w = a === undefined ? null : relate(g, a, m.to, () => leadAnchor(m));
-  m.rel.set(id, w);
-  return w;
+/* What someone is to the starting person: as the server said it, or worked out here from everyone; null when neither
+   can say (then the page has not asked for them). */
+function eye<T>(m: Memo, id: string, said: (x: Seen) => T, here: (l: LocalView) => T): T | null {
+  const x = held.seen(id, m.id);
+  if (x) return said(x);
+  const l = local(m.id);
+  if (l) return here(l);
+  unseen('words', id);
+  return null;
 }
 
 A.start = () => { const id = current(); return id ? st.P[id] || null : null; };
 A.startIsMe = () => { const id = startId(); return !!id && id === myId(); };
 A.startIsDefault = () => startId() === defaultId();
 A.startWhose = () => { const m = now(); return m ? m.whose : ''; };
-A.gen = (id) => {
-  const m = now(), g = graph(), a = g.pos.get(id);
-  if (!m || a === undefined) return null;
-  if (m.to.line.d[a] >= 0) return m.to.line.d[a];
-  if (!m.down) {
-    const down = new Map<string, number>(), list = [m.to.at], depth = new Map<number, number>([[m.to.at, 0]]);
-    for (let k = 0; k < list.length; k++) for (const c of g.kids[list[k]]) { if (depth.has(c)) continue; const d = (depth.get(list[k]) || 0) + 1; depth.set(c, d); down.set(g.ids[c], -d); list.push(c); }
-    m.down = down;
-  }
-  const d = m.down.get(id);
-  return d === undefined ? null : d;
-};
-A.side = (id) => {
-  const m = now(), g = graph(), a = g.pos.get(id);
-  if (!m || a === undefined) return null;
-  return (m.sides ||= sidesFrom(g, m.to.at))[a];
-};
-A.lineTo = (id) => {
-  const m = now(), g = graph(), a = g.pos.get(id);
-  if (!m || a === undefined) return [];
-  const second = st.showLeads && m.to.line.d[a] < 0 ? leadAnchor(m) : null, l = second ? second.line : m.to.line;
-  if (l.d[a] < 1) return [];
-  const out: string[] = [];
-  for (let c = a; c !== -1; c = l.f[c]) out.push(g.ids[c]);
-  return out;
-};
+/* the server's `gen` counts possible parents too: those are not on the line as it is counted here */
+A.gen = (id) => { const m = now(); return m ? eye(m, id, (x) => (x.proven === false ? null : x.gen ?? null), (l) => l.gen(id)) : null; };
+A.side = (id) => { const m = now(); return m ? eye(m, id, (x): Shade | null => shadeOf(x.side), (l) => l.side(id)) : null; };
+A.lineTo = (id) => { const m = now(), l = m && local(m.id); if (m && !l) unseen('everyone', ''); return l ? l.lineTo(id, !!st.showLeads) : []; };
 A.howRelated = (id) => {
-  const m = now(), w = m ? words(m, id) : null;
-  return w ? tieOf(graph(), w) : null;
-};
-A.descendants = () => {
   const m = now();
-  if (!m) return [];
-  A.gen(m.id);
-  const out: StartDescendant[] = [];
-  (m.down || new Map<string, number>()).forEach((gen, id) => { out.push({ id, gen }); });
-  return out;
+  if (!m) return null;
+  const said = held.tie(id, m.id), l = said === undefined ? local(m.id) : null;
+  if (said === undefined && !l) unseen('tie', id);
+  return said || (l ? l.tie(id) : null);
 };
+A.descendants = () => { const m = now(), l = m && local(m.id); if (m && !l) unseen('everyone', ''); return l ? l.descendants() : []; };
 A.rel = (id, opts) => {
-  const m = now();
+  const m = now(), short = !!(opts && opts.short);
   if (!m) return '';
-  const w = words(m, id), short = !!(opts && opts.short);
-  if (!w) return '';
-  if (w.core === 'same person') return m.own ? (short ? 'You' : 'you') : '';
-  if (short) return cap(bare(w));
-  return (w.possible ? 'possibly ' : '') + w.pre + m.whose + ' ' + w.core;
+  /* the server says nothing of the person who is looking */
+  if (id === m.id) return m.own ? (short ? 'You' : 'you') : '';
+  return eye(m, id, (x) => labelSaid(x.rel, m.whose, short), (l) => wordsSaid(l.words(id), m.whose, m.own, short)) || '';
 };
 A.relBetween = (a, b) => {
-  const g = graph(), ia = g.pos.get(a), ib = g.pos.get(b);
-  if (ia === undefined || ib === undefined) return '';
-  const to = anchor(g, ib);
-  return bare(relate(g, ia, to, () => (g.withLeads ? anchor(g.withLeads, ib) : null)));
+  const x = held.seen(a, b);
+  if (x) return bareLabel(x.rel);
+  if (held.whole()) return relBetween(graph(), a, b);
+  unseen('words', a + ' as ' + b);
+  return '';
 };
-/* one person of the index, for ancestry.ts */
+/* one person held, for ancestry.ts */
 const personOf = (id: string): LightPerson | undefined => st.P[id];
 A.ancestors = () => {
   const m = now();
@@ -293,6 +265,13 @@ A.ancestors = () => {
   const list = ancestorsOf(m.id, leads, personOf);
   m.anc = { leads, list };
   return list;
+};
+A.ahn = (id) => {
+  const m = now();
+  if (!m) return null;
+  if (id === m.id) return 1;
+  if (held.whole()) return (A.ancestors().find((a) => a.id === id) || { ahn: null }).ahn;
+  return eye(m, id, (x) => x.ahn ?? null, () => null);
 };
 A.ancestry = () => {
   const m = now(), list = A.ancestors();

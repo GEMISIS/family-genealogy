@@ -23,6 +23,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^admin-(?:hidden|changes(?:\?.*)?)$/);
 const esc = u.esc;
 type Accounts = Map<string, AdminAccount> | null;
 

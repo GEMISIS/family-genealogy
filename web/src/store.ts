@@ -1,13 +1,18 @@
 /* Data layer: one async interface for both modes. Nothing else in the app calls fetch.
    static: reads data/*.json once and answers everything from memory.
-   api:    calls /api/* with the session cookies, X-FH: 1 on writes, refresh-and-retry on 401. */
+   api:    calls /api/* with the session cookies, X-FH: 1 on writes, refresh-and-retry on 401, and a request the
+           gateway turned away sent again a little later (retry.ts). */
 import type { Topology } from 'topojson-specification';
 import { A, FH } from './core.ts';
 import { knownYears } from './year.ts';
 import { readPages, readParts } from './parts.ts';
 import type { PartRead, ReadPart } from './parts.ts';
+import { patiently } from './retry.ts';
+import { localPeople } from './local-people.ts';
+import type { LocalPeople } from './local-people.ts';
 import { nav } from './nav.ts';
 import type {
+  AncestorsAnswer, HomeAnswer, PeopleAnswer,
   Action, ActionBase, ActionBrief, ActionDetail, ActionEdit, ActionNote, ActionReportAnswer, ActionReportInput, ActionsData, ActionsFile,
   ActionStatusInput, Attachment, BirthEvents, Born, CopyKind, CreatedToken, DecisionInput, Invite, InviteInput, LightPerson,
   Media, Meta, OkAnswer, OpenResearch, Person, PersonalToken, AssistantConnection, PersonDetail, PersonRef, PersonWall, PlacesFile,
@@ -61,6 +66,17 @@ export interface Store {
   /* ---- the record (both modes) ---- */
   meta(): Promise<Meta>;
   index(): Promise<LightPerson[]>;
+  /** Everyone and every picture, and the version of the record they were read from (0 in static mode). `rev`: the
+      newest version seen, so what is held is read again when it is of an older one. Pages go through
+      `A.everyone()` (people-cache.ts). */
+  everyone(rev?: number): Promise<{ people: LightPerson[]; media: Media[]; rev: number }>;
+  /** Some people by id or by the word of their address, 100 at most, as `as` sees them (default: the member's own
+      person, else the first root). Pages go through `A.need`, which keeps them. */
+  people(words: readonly string[], as?: string | null): Promise<PeopleAnswer>;
+  /** What Home shows: its person, the numbers, the people its tree draws. */
+  home(as?: string | null): Promise<HomeAnswer>;
+  /** One person's direct ancestors in Ahnentafel order, a page at a time (`after`: the `next` of the page before). */
+  ancestors(id: string, o?: { leads?: boolean; after?: string | null; limit?: number; as?: string | null }): Promise<AncestorsAnswer>;
   /** → {person, sources, media, service, visit, actions, wall}: service = the service entries shown on this
       profile (the person's own, or a relative's who has no profile), visit = the places to see that relate to them */
   person(id: string): Promise<PersonDetail>;
@@ -181,6 +197,8 @@ interface Db {
   media: Media[];
   stories: Story[];
   meta: Meta;
+  /** what the API answers about people, from the files (made when first asked) */
+  answers: LocalPeople | null;
 }
 
 function light(p: Person): LightPerson {
@@ -238,8 +256,8 @@ function load(): Promise<Db> {
     });
   }
   const loading = Promise.all([get<Person[]>('people.json'), get<Source[]>('sources.json'), get<Media[]>('media.json'), get<Story[]>('stories.json'), get<Meta>('meta.json')]).then((r) => {
-    const d: Db = { full: {}, L: [], P: {}, KIDS: {}, S: {}, M: {}, cited: {}, sources: r[1], media: r[2], stories: r[3], meta: r[4] };
-    r[0].forEach((p) => { const l = light(p); d.full[p.id] = p; d.P[p.id] = l; d.L.push(l); d.KIDS[p.id] = []; });
+    const d: Db = { full: {}, L: [], P: {}, KIDS: {}, S: {}, M: {}, cited: {}, sources: r[1], media: r[2], stories: r[3], meta: r[4], answers: null };
+    r[0].forEach((p) => { const l = light(p); if (!l.parents) l.parents = []; if (!l.spouses) l.spouses = []; d.full[p.id] = p; d.P[p.id] = l; d.L.push(l); d.KIDS[p.id] = []; });
     r[0].forEach((p) => {
       (p.parents || []).forEach((id) => { if (d.KIDS[id]) d.KIDS[id].push(p.id); });
       const seen: Record<number, 1> = {};
@@ -291,7 +309,7 @@ function geo(name: string): Promise<Topology | null> {
 }
 
 /** The part of the store both modes answer: the record itself. */
-type Reading = Pick<Store, 'meta' | 'index' | 'person' | 'search' | 'tree' | 'stories' | 'story' | 'sources' | 'media' | 'service' | 'visit' | 'actions' | 'action' | 'walls' | 'wall' | 'births' | 'geo'>;
+type Reading = Pick<Store, 'meta' | 'index' | 'everyone' | 'people' | 'home' | 'ancestors' | 'person' | 'search' | 'tree' | 'stories' | 'story' | 'sources' | 'media' | 'service' | 'visit' | 'actions' | 'action' | 'walls' | 'wall' | 'births' | 'geo'>;
 
 /* "Help wanted": {updated, resources, actions:[… each with state]}. The static site has no state: everything is open. */
 function localActions(): Promise<ActionsData> {
@@ -301,9 +319,19 @@ function localActions(): Promise<ActionsData> {
   });
 }
 
+/* the people at the centre, as people-cache.ts finds them in the index: the first is whose view it is */
+function answersOf(d: Db): LocalPeople {
+  const root = d.L.find((p) => p.gen === 0) || d.L.find((p) => p.side === 'r');
+  return (d.answers ||= localPeople(d.L, d.P, d.KIDS, (id) => id, root ? root.id : null));
+}
 const local: Reading = {
-  meta: () => load().then((d) => d.meta),
+  meta: () => load().then((d) => ({ ...d.meta, anyLeads: d.L.some((p) => (p.leadParents || []).length > 0) })),
   index: () => load().then((d) => d.L),
+  everyone: () => load().then((d) => ({ people: d.L, media: d.media, rev: 0 })),
+  people: (words, as) => load().then((d) => answersOf(d).people(words, as)),
+  /* the confirmed line is walked by the code of the tree on Home, which is loaded with it */
+  home: (as) => Promise.all([load(), import('./tree3d-shape.ts')]).then(([d, m]) => answersOf(d).home({ as, media: d.media, line: m.confirmedAncestors })),
+  ancestors: (id, o) => load().then((d) => { const a = answersOf(d).ancestors(id, o); if (!a) throw fail(404, 'not_found', 'No one with that reference is in the record.'); return a; }),
   /* → {person, sources, media, service, visit}: service = the service entries shown on this profile (the
      person's own, or a relative's who has no profile), visit = the places to see that relate to them */
   person: (id) =>
@@ -438,7 +466,7 @@ function raw(method: string, path: string, body?: unknown, headers?: Record<stri
   if (method !== 'GET') h['X-FH'] = '1';
   Object.keys(headers || {}).forEach((k) => { h[k] = (headers || {})[k]; });
   if (body !== undefined) { h['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
-  return fetch(path, init);
+  return patiently(() => fetch(path, init));
 }
 function parse(r: Response): Promise<unknown> { return r.text().then((t): unknown => { try { return t ? JSON.parse(t) : {}; } catch (e) { return {}; } }); }
 function friendly(status: number): string {
@@ -450,6 +478,21 @@ function friendly(status: number): string {
 }
 /* the words of an error answer: {error, message} */
 function word(j: unknown, key: string): string { const v = isRecord(j) ? j[key] : ''; return typeof v === 'string' ? v : v ? String(v) : ''; }
+
+/* What keeps the people the answers carry (people-cache.ts): it is shown every answer that names the version of the
+   record it was read from, with the mark it gave when the answer was asked for. */
+export interface Learner {
+  mark(): number;
+  learn(answer: Record<string, unknown>, mark: number): void;
+  /** how `a` is tied to `b` */
+  tie(a: string, b: string, answer: Partial<Relationship> & { rev?: number }, mark: number): void;
+  /** the newest version of the record seen */
+  rev(): number;
+}
+let learner: Learner | null = null;
+export function teach(l: Learner): void { learner = l; }
+/* sent with a request about people, so that a server still holding an older record reads it again first */
+function rev(): number | '' { return (learner && learner.rev()) || ''; }
 
 let refreshing: Promise<boolean> | null = null;
 function refresh(): Promise<boolean> {
@@ -463,7 +506,7 @@ function refresh(): Promise<boolean> {
 function signedOut(): never { clearCache(); if (onAuth) onAuth(); throw fail(401, 'signin', 'Your session has ended. Sign in again to continue.'); }
 /* The answer of the API, as parsed JSON (a 304 answers {notModified: true}). */
 function send(method: string, path: string, body?: unknown, options?: CallOpts): Promise<unknown> {
-  const opts = options || {};
+  const opts = options || {}, mark = learner ? learner.mark() : 0;
   return raw(method, path, body, opts.headers).then((r): Promise<unknown> | NotModified => {
     if (r.status === 401 && !opts.auth) {
       if (opts.retried) return signedOut();
@@ -475,6 +518,7 @@ function send(method: string, path: string, body?: unknown, options?: CallOpts):
       if (!r.ok) throw fail(r.status, word(j, 'error') || 'http_' + r.status, word(j, 'message') || friendly(r.status), isRecord(j) ? j : undefined);
       lastOk = Date.now();
       if (opts.tagged) opts.tagged(r.headers.get('etag') || '');
+      if (learner && isRecord(j) && typeof j.rev === 'number') learner.learn(j, mark);
       return j;
     });
   }, (e: unknown) => {
@@ -491,14 +535,17 @@ function notFoundIsNull(e: StoreError): null { if (e.status === 404) return null
 
 /* one part of a long list (`?part=N`, parts.ts), asked for with the ETag held */
 function partOf<B>(route: string): ReadPart<B> {
-  return (n, rev, held) => {
+  return (n, newest, held) => {
     let tag = '';
-    return send('GET', route + qs({ part: n, rev: rev || '' }), undefined, { headers: held ? { 'If-None-Match': held } : {}, tagged: (t) => { tag = t; } })
+    return send('GET', route + qs({ part: n, rev: Math.max(newest, rev() || 0) || '' }), undefined, { headers: held ? { 'If-None-Match': held } : {}, tagged: (t) => { tag = t; } })
       .then((j) => (isRecord(j) && j.notModified ? null : ({ body: j, tag } as PartRead<B>)));
   };
 }
 /* the bodies of every part of a long list, in order */
 function everyPart<B>(route: string): Promise<B[]> { return readParts(partOf<B>(route)).then((r) => r.parts.map((p) => p.body)); }
+type MediaPart = Listed<Media>;
+function mediaOf(parts: MediaPart[]): Media[] { return parts.flatMap((j) => list(j, 'media')); }
+function revOf(part: unknown): number { return isRecord(part) && typeof part.rev === 'number' ? part.rev : 0; }
 /* "Where the trail stops" is paged by offset: this many thousand at most, and the page says when it stops short */
 const WALL_PAGES = 20;
 function allWalls(): Promise<WallsData> {
@@ -511,7 +558,7 @@ interface Cache {
   meta?: Promise<Meta>;
   index?: Promise<LightPerson[]>;
   stories?: Promise<Story[]>;
-  media?: Promise<Media[]>;
+  media?: Promise<MediaPart[]>;
   births?: Promise<BirthEvents | null>;
   service?: Promise<ServiceView | null>;
   visit?: Promise<VisitData | null>;
@@ -530,13 +577,16 @@ function once<K extends keyof Cache>(key: K, fn: () => NonNullable<Cache[K]>): N
   return p;
 }
 const enc = encodeURIComponent;
+/* the version of the record the pictures held were read from (null: none held, or on their way) */
+let mediaRev: number | null = null;
+function mediaParts(): Promise<MediaPart[]> { return once('media', () => { mediaRev = null; return everyPart<MediaPart>('/api/media').then((parts) => { mediaRev = revOf(parts[0]); return parts; }); }); }
 
 const remote: Store = {
   mode: MODE,
   norm,
   invalidate,
   onAuthRequired,
-  meta: () => once('meta', () => call<Meta>('GET', '/api/meta')),
+  meta: () => once('meta', () => call<Meta>('GET', '/api/meta' + qs({ rev: rev() }))),
   index: () => {
     if (cache.index && !stale) return cache.index;
     const prev = cache.index ? held : null;
@@ -550,10 +600,20 @@ const remote: Store = {
     p.catch(() => { delete cache.index; });
     return p;
   },
-  person: (id) => call<PersonDetail>('GET', '/api/people/' + enc(id)),
+  everyone: (newest = 0) => {
+    /* a newer record has been seen: what is held of the older one is asked about again */
+    if (held && revOf(held.parts[0].body) < newest) stale = true;
+    if (mediaRev !== null && mediaRev < newest) delete cache.media;
+    return Promise.all([remote.index(), mediaParts()]).then(([people, media]) => ({ people, media: mediaOf(media), rev: Math.min(held ? revOf(held.parts[0].body) : 0, revOf(media[0])) }));
+  },
+  /* the words are ids and slugs, and the commas between them stay as they are: the address has room for fewer when they are escaped */
+  people: (words, as) => call<PeopleAnswer>('GET', '/api/people?ids=' + words.map(enc).join(',') + qs({ as, rev: rev() }).replace('?', '&')),
+  home: (as) => call<HomeAnswer>('GET', '/api/home' + qs({ as, rev: rev() })),
+  ancestors: (id, o = {}) => call<AncestorsAnswer>('GET', '/api/people/' + enc(id) + '/ancestors' + qs({ leads: o.leads, after: o.after, limit: o.limit, as: o.as, rev: rev() })),
+  person: (id) => call<PersonDetail>('GET', '/api/people/' + enc(id) + qs({ rev: rev() })),
   search: (params) => {
     const o = params || {};
-    return call<Partial<SearchResult>>('GET', '/api/search' + qs({ q: o.q, within: o.within, relation: o.within ? o.relation || 'both' : '', group: o.group, status: o.status, side: o.side, photo: o.photo ? 1 : '', ancestorsOnly: o.ancestorsOnly ? 1 : '', country: o.country, region: o.region, order: o.order, limit: o.limit, offset: o.offset }))
+    return call<Partial<SearchResult>>('GET', '/api/search' + qs({ q: o.q, within: o.within, relation: o.within ? o.relation || 'both' : '', group: o.group, status: o.status, side: o.side, photo: o.photo ? 1 : '', ancestorsOnly: o.ancestorsOnly ? 1 : '', country: o.country, region: o.region, order: o.order, limit: o.limit, offset: o.offset, rev: rev() }))
       .then((j) => ({ total: j.total || 0, people: j.people || [] }));
   },
   /* the same table as static mode, from GET /api/places/births; null when the API does not have the route yet */
@@ -563,8 +623,10 @@ const remote: Store = {
   tree: (root, up, down, leads) =>
     call<Partial<Subtree>>('GET', '/api/tree' + qs({ root, up, down, leads: leads ? 1 : '' })).then((j) => ({ root: j.root || root, people: j.people || [], truncated: !!j.truncated })),
   /* → {label, inverse, path}: label is what a is to b, inverse what b is to a; {label:null} when no link is on record */
-  relationship: (a, b) =>
-    call<Partial<Relationship>>('GET', '/api/relationship' + qs({ a, b })).then((j) => ({ label: j.label || null, inverse: j.inverse || null, path: j.path || [] })),
+  relationship: (a, b) => {
+    const mark = learner ? learner.mark() : 0;
+    return call<Partial<Relationship>>('GET', '/api/relationship' + qs({ a, b, rev: rev() })).then((j) => { if (learner) learner.tie(a, b, j, mark); return { label: j.label || null, inverse: j.inverse || null, path: j.path || [], tie: j.tie, possible: j.possible }; });
+  },
   stories: () => once('stories', () => call<Listed<Story>>('GET', '/api/stories').then((j) => list(j, 'stories'))),
   story: (slug) => call<Story & { story?: Story }>('GET', '/api/stories/' + enc(slug)).then((j) => j.story || j),
   sources: (params) => {
@@ -607,7 +669,7 @@ const remote: Store = {
   copyHref: (n, kind) => '/api/sources/' + enc(n) + '/copy?kind=' + enc(kind),
   /* milliseconds since the API last answered: a plain link (a saved copy) needs the hour-long session cookie to be fresh */
   idle: () => Date.now() - lastOk,
-  media: () => once('media', () => everyPart<Listed<Media>>('/api/media').then((parts) => parts.flatMap((j) => list(j, 'media')))),
+  media: () => mediaParts().then(mediaOf),
 
   /* account */
   /* `approvalsWaiting` (changes waiting for the member's answer) comes beside the user: it is kept on it */

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { MISSING, RAW_NAMES, birthYear, buildSlugs, clickTarget, isAppPath, isInviteWord, isRoute, namesFor, pathToRoute, routeToPath, slugBase, slugSearch, slugWords } from './nav-core.ts';
+import { MISSING, RAW_NAMES, birthYear, buildSlugs, clickTarget, heldNames, isAppPath, isInviteWord, isRoute, namesFor, pathToRoute, peopleIn, routeToPath, slugBase, slugSearch, slugWords } from './nav-core.ts';
 import type { SlugPerson } from './nav-core.ts';
 
 const FAMILY: SlugPerson[] = [
@@ -174,4 +174,27 @@ test('clicks: plain left clicks on app links move in place; everything else is t
   assert.equal(c('/oauth/connections'), null);
   assert.equal(c('/dist/share-card.png'), null);
   assert.equal(c(null), null);
+});
+
+test('slugs as people arrive one by one: known both ways once held, passed through before and after', () => {
+  const n = heldNames();
+  assert.equal(n.id('gus-rowan-1950'), 'gus-rowan-1950');
+  n.put('gus', 'gus-rowan-1950');
+  assert.deepEqual([n.id('gus-rowan-1950'), n.id('gus'), n.id('gus%2Drowan-1950'), n.slug('gus'), n.slug('abe')], ['gus', 'gus', 'gus', 'gus-rowan-1950', 'abe']);
+  /* a namesake was added: the address changed, and the old word names nobody */
+  n.put('gus', 'gus-rowan-1950-gus');
+  assert.deepEqual([n.id('gus-rowan-1950'), n.id('gus-rowan-1950-gus')], ['gus-rowan-1950', 'gus']);
+  /* the old word is someone else's now: letting go of the first does not lose it */
+  n.put('abe', 'gus-rowan-1950'); n.drop('gus');
+  assert.deepEqual([n.id('gus-rowan-1950'), n.id('gus-rowan-1950-gus')], ['abe', 'gus-rowan-1950-gus']);
+  n.all(new Map([['kit', 'kit-rowan']]));
+  assert.deepEqual([n.slug('abe'), n.id('kit-rowan')], ['abe', 'kit']);
+});
+
+test('the people a route names: its page cannot be drawn before they are known', () => {
+  const cases: [string, string[]][] = [
+    ['p-gus', ['gus']], ['edit-gus-rowan-1950', ['gus-rowan-1950']], ['tree', []], ['tree-gus', ['gus']], ['tree-pedigree', []], ['tree-pedigree-gus', ['gus']], ['tree-pedigree-gus/abe', ['gus', 'abe']],
+    ['photos-of-gus', ['gus']], ['photos', []], ['photo-gus', []], ['admin-person-gus', ['gus']], ['admin-people', []], ['suggest-gus', ['gus']], ['suggest-photo', []], ['suggest', []], ['people', []], ['s-gus', []], ['account-research', []],
+  ];
+  for (const [route, who] of cases) assert.deepEqual(peopleIn(route), who, route);
 });

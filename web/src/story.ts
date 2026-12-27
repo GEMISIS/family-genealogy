@@ -38,6 +38,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^my-story(?:-[a-z]+)?$/);
 const esc = u.esc, field = u.field, val = u.val;
 
 /** Said at every place field before anything is typed, and again when the API answers `street_address`. */

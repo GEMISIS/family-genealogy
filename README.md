@@ -63,7 +63,7 @@ Requires Node.js 26 or newer. No AWS account is needed.
 
 ```sh
 npm install
-npm run dev          # builds the browser app (web/dist), then http://localhost:8787   (PORT=8791 npm run dev for another port)
+npm run dev          # builds the browser app (web/dist, with its development aids), then http://localhost:8787   (PORT=8791 npm run dev for another port)
 ```
 
 The first run builds `sample/` (a few seconds), then serves the whole app in api mode with

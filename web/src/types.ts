@@ -3,6 +3,8 @@
 
    They mirror services/api/src/core/types.ts (and suggestions.ts, invites.ts, actions.ts, walls.ts, tree.ts
    there). Nothing is imported from the server: the browser bundle never contains server code. */
+import type { StartAncestor } from './ancestry.ts';
+import type { Tie } from './kinship.ts';
 import type { LifeStoryRefs } from './profile-core.ts';
 
 // ---------------------------------------------------------------------------------------------
@@ -155,6 +157,61 @@ export interface LightPerson extends PersonBase {
   bq?: string;
 }
 
+/** One person as the server sends them a few at a time (`GET /api/people?ids=` and the rest: docs/spec.md, "People a
+    few at a time"): the light record, its family's ids, and what they are to the person looking (`as`). */
+export type PersonView = Omit<LightPerson, 'q' | 'nsrc' | 'rel' | 'gen' | 'side'> & {
+  /** The word of their address. */
+  slug: string;
+  /** Every child by proven links; those who name them only as a possible parent; the stepchildren of their page. */
+  children: string[];
+  leadChildren?: string[];
+  stepChildren?: string[];
+  /** With a capital; '' for someone not connected, and for the person looking. */
+  rel: string;
+  /** On the direct line only, possible parents counted. */
+  gen?: number;
+  side: 'p' | 'm' | 'b' | 'r' | 's' | null;
+  /** The Ahnentafel number, through proven links (1: the person looking). */
+  ahn?: number;
+  /** The link holds only through a possible parent. */
+  proven?: false;
+};
+/** What every answer that carries people says of itself: the record's version, and whose view it is. */
+export interface RecordAnswer {
+  rev: number;
+  as: string | null;
+}
+/** `GET /api/people?ids=`. */
+export interface PeopleAnswer extends RecordAnswer {
+  people: PersonView[];
+  /** each word asked for → the id it names */
+  found: Record<string, string>;
+  /** the words that name nobody */
+  missing: string[];
+}
+/** The counts of one person's ancestors, as Home and the Tree say them (ancestry.ts). */
+export interface AncestrySummary { ancestors: number; generations: number; leads: number; earliest: number }
+/** `GET /api/people/:id/ancestors`: one page. `ancestors` counts from `person`; `people`, one for one, are as `as` sees them. */
+export interface AncestorsAnswer extends RecordAnswer {
+  person: string;
+  summary: AncestrySummary;
+  total: number;
+  ancestors: StartAncestor[];
+  people: PersonView[];
+  /** the `after` of the next page; null on the last */
+  next: string | null;
+}
+/** `GET /api/home`. */
+export interface HomeAnswer extends RecordAnswer {
+  person: PersonView | null;
+  numbers: (AncestrySummary & { living: number; pictures: number }) | null;
+  /** the person, six generations up, four down with partners */
+  people: PersonView[];
+  truncated: boolean;
+  /** the Ahnentafel numbers of every confirmed ancestor */
+  line: number[];
+}
+
 /** Either record of a person. */
 export type AnyPerson = LightPerson | Person;
 
@@ -223,6 +280,10 @@ export interface Relationship {
   inverse: string | null;
   /** Ids from `a` to `b` through the link (up to the common ancestor and down again). */
   path: string[];
+  /** API only: how the two are tied, as a small tree counted from `b`; null when no link is on record. */
+  tie?: Tie | null;
+  /** API only: the words of a link that holds only through a possible parent (`label` is null then). */
+  possible?: string;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -385,6 +446,14 @@ export interface Meta {
   /** People added since the tree was first imported. */
   added?: number;
   branches?: Branch[];
+  /** API only, for whoever is signed in: the record's version, whose view the people here are, the member's own person,
+      and the people at the centre of the record. */
+  rev?: number;
+  as?: string | null;
+  you?: PersonView | null;
+  roots?: PersonView[];
+  /** Anyone at all has a possible, unproven parent. */
+  anyLeads?: boolean;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -966,6 +1035,11 @@ export interface PersonDetail {
   wall: PersonWall | null;
   /** API only. */
   research?: ResearchScope;
+  /** API only: how the person is tied to whoever is looking (`as`); `cast`: everyone its Family part and `tie` name. */
+  rev?: number;
+  as?: string | null;
+  cast?: PersonView[];
+  tie?: Tie | null;
   /** API only: what the life story points at (absent where there is none; the read-only build looks it up) */
   lifeStory?: { refs: LifeStoryRefs; sources: Source[] };
 }

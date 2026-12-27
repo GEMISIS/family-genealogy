@@ -39,6 +39,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^tree(?:-.+)?$/);
 const esc = u.esc;
 /* the card is a sheet from the bottom below this width, and sits beside the chart from it up */
 const SHEET = '(max-width: 999px)';

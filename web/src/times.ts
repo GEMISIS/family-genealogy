@@ -193,6 +193,8 @@ type Locate = (cc: string, rg?: string) => LonLat | null;
 
 /* a span of years longer than this can be zoomed in to, a century at a time */
 const ZOOM_FROM = 250;
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage('times');
 const esc = u.esc;
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
 function message(e: unknown): string { return typeof e === 'object' && e !== null && 'message' in e && typeof e.message === 'string' ? e.message : ''; }

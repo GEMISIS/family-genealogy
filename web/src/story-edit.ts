@@ -44,6 +44,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^stories-(?:write(?:-.+)?|edit-.+)$/);
 const esc = u.esc;
 
 /* ---------- what is kept in this tab until it is saved ---------- */

@@ -12,8 +12,8 @@
    drawn (a MutationObserver: it runs before the page is painted, so nothing flashes), and only words the route
    table knows are touched, so the "Skip to content" link (#main) and the footnote jumps (#src-3) stay anchors. */
 import { FH } from './core.ts';
-import { MISSING, RAW_NAMES, clickTarget, isInviteWord, isRoute, namesFor, pathToRoute, routeToPath } from './nav-core.ts';
-import type { PeopleNames, SlugPerson } from './nav-core.ts';
+import { MISSING, RAW_NAMES, clickTarget, isInviteWord, isRoute, pathToRoute, routeToPath } from './nav-core.ts';
+import type { PeopleNames } from './nav-core.ts';
 
 export { MISSING, slugSearch } from './nav-core.ts';
 
@@ -109,8 +109,8 @@ export const nav = {
     const h = location.hash.slice(1), now = location.pathname + location.search;
     if (now !== want || (h && isRoute(h))) { history.replaceState(history.state, '', want); told = key(); }
   },
-  /** The people index changed: their slugs are worked out again. */
-  people(list: readonly SlugPerson[]): void { names = list.length ? namesFor(list) : RAW_NAMES; },
+  /** Where the words of people's addresses are read from: the people held (people-cache.ts), as they come and go. */
+  people(held: PeopleNames): void { names = held; },
   /** A person's id → the word in their address (and back), for the views that build addresses themselves. */
   slug(id: string): string { return names.slug(id); },
   personId(word: string): string { return names.id(word); },

@@ -47,6 +47,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^admin(?:-contributions|-invites)?$/);
 const esc = u.esc, field = u.field, val = u.val;
 
 /* ================= what the admin pages share ================= */

@@ -1,7 +1,7 @@
 /* Assemble the static site of a workspace: copy the built browser app from web/ into <workspace>/site in static mode.
    usage: npx tsx tools/assemble-site.ts [--workspace <dir>]
    The app's source is web/src; what a browser loads is the bundle web/build.ts makes of it in web/dist. That
-   bundle is built here first when web/dist/main.js is missing or older than a file in web/src.
+   bundle is built here first when web/dist/main.js is missing, older than a file in web/src, or a development build.
    site/index.html, site/css, site/img, site/dist, site/js/config.js (and site/geo when web/geo exists) are build
    output; site/data and site/p are left alone. Run after tools/build.ts (tools/rebuild.ts does this). */
 import fs from 'node:fs';
@@ -32,7 +32,9 @@ const title = meta.title || 'Family history';
 const bundle = path.join(WEB, 'dist', 'main.js'), source = path.join(WEB, 'src');
 const built = fs.existsSync(bundle) ? fs.statSync(bundle).mtimeMs : null;
 const newest = fs.existsSync(source) ? Math.max(0, ...files(source).map(f => fs.statSync(path.join(source, f)).mtimeMs)) : 0;
-if (built === null || newest > built) {
+/* a development build (npm run dev) says so beside itself: it is not what a site is made of */
+const version = path.join(WEB, 'dist', 'version.json'), dev = fs.existsSync(version) && /"dev"/.test(fs.readFileSync(version, 'utf8'));
+if (built === null || newest > built || dev) {
   const script = path.join(WEB, 'build.ts');
   if (!fs.existsSync(script)) fail(`web/dist/main.js is ${built === null ? 'not there' : 'older than web/src'}, and web/build.ts, which builds it, was not found`);
   /* its errors are shown as they come; the list of files it wrote is not */

@@ -63,6 +63,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^(?:stories|stories-places|s-.+)$/);
 const esc = u.esc, show = u.show;
 function P(id: string): LightPerson | undefined { return st.P[id]; }
 function known<T>(x: T | null | undefined): x is T { return x != null; }

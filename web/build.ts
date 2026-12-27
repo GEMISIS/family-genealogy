@@ -1,6 +1,6 @@
 /* Bundles the browser app: web/src/main.ts → web/dist/main.js (+ web/dist/chunks/* for what is loaded on demand).
 
-     npx tsx web/build.ts [--sourcemap] [--watch]        (npm run build:web)
+     npx tsx web/build.ts [--sourcemap] [--watch] [--dev]        (npm run build:web; npm run dev adds --dev)
 
    The page (web/index.html) loads dist/main.js as a module. web/dist is build output: it is emptied first
    and never edited by hand. tools/assemble-site.ts calls buildWeb() before it copies web/ into a site. */
@@ -21,6 +21,8 @@ export interface BuildWebOptions {
   outdir?: string;
   /** Minify (default true). */
   minify?: boolean;
+  /** Development: the bundle says when a page reads a person it never asked for (web/src/dev-reads.ts). Never deployed. */
+  dev?: boolean;
   /** Print the files written and their sizes (default true). */
   log?: boolean;
 }
@@ -62,7 +64,7 @@ export async function buildWeb(opts: BuildWebOptions = {}): Promise<BuiltFile[]>
   /* Which build this is, known to the bundle and published beside it (dist/version.json): a page opened before
      a deploy can then tell that its lazily loaded parts were replaced, and load itself again (web/src/fresh.ts). */
   const version = Date.now().toString(36);
-  const stamp = (): void => { mkdirSync(outdir, { recursive: true }); writeFileSync(path.join(outdir, 'version.json'), JSON.stringify({ v: version }) + '\n'); };
+  const stamp = (): void => { mkdirSync(outdir, { recursive: true }); writeFileSync(path.join(outdir, 'version.json'), JSON.stringify({ v: version, ...(opts.dev ? { dev: true } : {}) }) + '\n'); };
   const options: BuildOptions = {
     absWorkingDir: REPO,
     entryPoints: [path.join(WEB, 'src', 'main.ts')],
@@ -77,7 +79,7 @@ export async function buildWeb(opts: BuildWebOptions = {}): Promise<BuiltFile[]>
     sourcemap: opts.sourcemap === true,
     metafile: true,
     logLevel: 'warning',
-    define: { __FH_BUILD__: JSON.stringify(version) },
+    define: { __FH_BUILD__: JSON.stringify(version), __FH_DEV__: String(opts.dev === true) },
   };
   if (!opts.watch) {
     const files = outputs((await build(options)).metafile);
@@ -113,12 +115,12 @@ function isEntry(): boolean {
 
 if (isEntry()) {
   const args = process.argv.slice(2);
-  const unknown = args.filter((a) => a !== '--sourcemap' && a !== '--watch');
+  const unknown = args.filter((a) => a !== '--sourcemap' && a !== '--watch' && a !== '--dev');
   if (unknown.length) {
-    console.error(`Unknown option ${unknown.join(' ')}\nUsage: npx tsx web/build.ts [--sourcemap] [--watch]`);
+    console.error(`Unknown option ${unknown.join(' ')}\nUsage: npx tsx web/build.ts [--sourcemap] [--watch] [--dev]`);
     process.exit(2);
   }
-  buildWeb({ sourcemap: args.includes('--sourcemap'), watch: args.includes('--watch') }).catch((e: unknown) => {
+  buildWeb({ sourcemap: args.includes('--sourcemap'), watch: args.includes('--watch'), dev: args.includes('--dev') }).catch((e: unknown) => {
     /* esbuild has already printed its own errors; anything else is ours to say */
     if (!(e instanceof Error && 'errors' in e)) console.error(e instanceof Error ? e.message : e);
     process.exit(1);
