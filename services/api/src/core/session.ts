@@ -13,7 +13,7 @@
  * `Secure` is dropped only by the local dev server (plain http://localhost).
  */
 import type { HttpReq } from '../http';
-import type { AuthTokens, IdClaims, IdTokenVerifier } from '../ports';
+import type { AuthTokens, IdClaims, IdTokenVerifier, KV, KVItem } from '../ports';
 import { TokenExpiredError } from '../ports';
 import type { Profile, ProfileService } from './profile';
 import { identitySettled, linkStatusOf, setupShown } from './profile';
@@ -116,6 +116,31 @@ export function csrfOk(req: HttpReq, allowedOrigins: readonly string[]): boolean
 }
 
 // ---------------------------------------------------------------------------------------------
+// signed out everywhere
+// ---------------------------------------------------------------------------------------------
+
+/** An ID token lives an hour; a mark that refuses older ones is kept a little longer. */
+const SIGNED_OUT_TTL = 2 * 3600;
+const signedOutKey = (sub: string) => `SIGNEDOUT#${sub}`;
+
+/**
+ * Refuses every ID token of an account issued up to now. The mark is in the key-value store and read with
+ * a consistent read on every request, not in the account row, which each warm function trusts for half a
+ * minute: "sign out everywhere" has to hold everywhere at once.
+ */
+export async function endIdTokens(kv: KV, sub: string, nowMs: number): Promise<void> {
+  const now = Math.floor(nowMs / 1000);
+  // `iat` counts whole seconds: one issued in this very second is refused as well
+  await kv.put({ pk: signedOutKey(sub), sk: 'META', type: 'signed-out', before: now + 1, ttl: now + SIGNED_OUT_TTL });
+}
+
+/** ID tokens of this account issued before this time (seconds) are refused; 0 when there is no such mark. */
+export async function idTokensEndedBefore(kv: KV, sub: string): Promise<number> {
+  const mark = await kv.get<KVItem & { before?: number }>(signedOutKey(sub), 'META');
+  return typeof mark?.before === 'number' ? mark.before : 0;
+}
+
+// ---------------------------------------------------------------------------------------------
 // session → user
 // ---------------------------------------------------------------------------------------------
 
@@ -168,6 +193,8 @@ export interface SessionDeps {
    * Returns false when there was nothing it could do.
    */
   provision?: (claims: IdClaims) => Promise<boolean>;
+  /** `idTokensEndedBefore` over the app's store. */
+  endedBefore?: (sub: string) => Promise<number>;
 }
 
 export function createSessionService(deps: SessionDeps): SessionService {
@@ -178,7 +205,9 @@ export function createSessionService(deps: SessionDeps): SessionService {
     } catch (e) {
       return { ok: false, reason: e instanceof TokenExpiredError ? 'expired' : 'invalid' };
     }
-    let profile = await deps.profiles.get(claims.sub, { fresh: opts?.fresh });
+    let [profile, ended] = await Promise.all([deps.profiles.get(claims.sub, { fresh: opts?.fresh }), opts?.justIssued ? 0 : (deps.endedBefore?.(claims.sub) ?? 0)]);
+    // signed out everywhere since this token was issued (its refresh token is dead too: the browser ends at the sign-in page)
+    if (claims.iat < ended) return { ok: false, reason: 'expired' };
     // An identity without an account row has no access. The row is made at registration; for a user
     // made directly in the user pool it is made here, once, when a sign-in has just completed.
     // (An invited person who came in through the sign-in page with their emailed code, instead of the

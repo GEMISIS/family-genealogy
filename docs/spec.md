@@ -286,6 +286,7 @@ Auth
   found themselves and no administrator has confirmed it, `"confirmed"` otherwise; `settled`: the member has
   answered "Is this you?" with yes, and until then only `GET /api/me` and `/api/setup/*` answer)
 - `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean,assistantAdmin?:boolean}` → `{user}` (`assistantAdmin`: "Change sets, and what an assistant may do"; `researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
+- `POST /api/me/sign-out-everywhere` `{assistants?: boolean}` → `{ok:true}` and the session cookies cleared: ends every browser session of the account on every device, this one included, and (unless `assistants` is `false`) every connected assistant and personal token. See "Signing out everywhere" below
 - `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
 - `GET /api/me/tokens` → `[{id,label,admin,created,lastUsed,expires}]`; `POST /api/me/tokens` `{label, admin?}` → `{id,label,admin,token}` (shown once; the account is told by email); `PATCH /api/me/tokens/{id}` `{admin: boolean}`; `DELETE /api/me/tokens/{id}`. `admin`: the administrator right of this one token ("Change sets, and what an assistant may do")
 - `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt, admin}]`: the assistants (OAuth apps) the
@@ -352,6 +353,7 @@ Suggestions
 - `(admin) GET /api/admin/invites` → `{invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, viaAssistant, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
 - `(admin) GET /api/admin/users` → `[{sub,email,name,birthSurname,status,isAdmin,created,personId,linkStatus,researchConsent,researchConsentAt}]`; `POST /api/admin/users/{sub}/admin` `{isAdmin:boolean}`; `POST /api/admin/users/{sub}/disable` `{disabled:boolean}`; the list also carries `mfa` (`"totp"|"email"|"totp+email"|null`), `mfaSetAt`, `mfaResetAt`
 - `(admin) POST /api/admin/users/{sub}/mfa-reset` → `{ok:true}`: "Reset two-factor". Removes the account's second factors, signs it out everywhere and puts it back into enrolment at the next sign-in; logged as `mfa_reset {target, by}` and stamped on the profile (`mfaResetAt`, `mfaResetBy`). Not on one's own account (`400 cannot_change_self`).
+- `(admin) POST /api/admin/users/{sub}/sign-out` `{assistants?: boolean}` → `{ok:true}`: the same for a member, who is told by email. Not on one's own account (`400 cannot_change_self`: the account page does that).
 - `(admin) POST /api/admin/users/{sub}/link` `{set:"<personId>"}` → `{ok:true, personId, linkStatus:"confirmed"}`: says who the
   account is in the tree (any account, the admin's own included; `400 invalid_person` unless living and not a child,
   `409 person_taken` when that person has another account). `{unlink:true}` removes the link (the account becomes
@@ -1036,6 +1038,16 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   `405 method_not_allowed`, `413 too_large` (bodies over 64 kB), `500 internal`. Unknown `/api` paths
   answer 401 to anonymous callers.
 - CSRF additionally refuses a request the browser marks `Sec-Fetch-Site: cross-site`.
+- **Signing out everywhere** (`signOutEverywhere` in `core/accounts.ts`), in this order: the identity provider's
+  global sign-out (no refresh token works again; when it cannot be reached nothing has changed and it can be tried
+  again); a mark `SIGNEDOUT#<sub>`/`META` `{before}` that refuses every ID token issued before it
+  (`401 expired`), read with a consistent read on every request, so it holds on every warm function at once; and,
+  unless the caller said otherwise, `tokens.revokeAllForUser`. In the audit trail as `signed-out-everywhere`. **A
+  password reset does not do this**: sessions, assistants and tokens that are open stay open, in Cognito and in the
+  in-memory provider alike, and a two-factor reset ends browser sessions but no assistant or token. The security
+  notices and the reset page therefore name "Sign out everywhere" as the way to end them.
+- Every request that is not a GET reads the account row afresh, so a change an administrator has just made is not
+  half a minute old there.
 - The account row (`fh.account`) also carries two session controls set by admin actions: `status = 'disabled'`
   (every session of the account is refused at once) and `valid_after` (epoch seconds; ID tokens issued
   earlier answer `401 expired`, so a changed admin flag reaches a signed-in user at their next refresh,

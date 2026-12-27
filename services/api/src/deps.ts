@@ -31,7 +31,7 @@ import type { ShareService } from './core/shares';
 import { createShareService } from './core/shares';
 import type { StoryService } from './core/story';
 import { createStoryService } from './core/story';
-import { ADMINS_GROUP, createSessionService } from './core/session';
+import { ADMINS_GROUP, createSessionService, idTokensEndedBefore } from './core/session';
 import type { TreeService } from './core/snapshot';
 import { createTreeService } from './core/snapshot';
 import type { SuggestionService } from './core/suggestions';
@@ -244,7 +244,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     log('account_provisioned', { sub: claims.sub, linked: personId !== null, ...(personId === null ? { reason } : { personId }) });
     return true;
   };
-  const sessions = createSessionService({ verifier: base.verifier, profiles, provision });
+  const sessions = createSessionService({ verifier: base.verifier, profiles, provision, endedBefore: (sub) => idTokensEndedBefore(kv, sub) });
   const research = createResearchService({ tree, profiles, now });
 
   // Accounts behind bearer tokens are re-read from the identity provider, briefly cached.

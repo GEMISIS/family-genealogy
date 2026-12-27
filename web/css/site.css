@@ -354,6 +354,14 @@ details summary { cursor: pointer; font: 500 14px var(--ui); }
 .dlg #dlg-b { font-size: 16px; }
 .dlg #dlg-b p + p { margin-top: 10px; }
 .dlg .actions { justify-content: flex-end; }
+/* "Sign out everywhere" (sign-out-dialog.ts): the place of a refusal is kept and the button keeps its width, so nothing moves while it works or when it says no */
+.so-dlg .pd-head { padding: 0; border: 0; background: none; }
+.so-dlg #so-b { display: grid; gap: 10px; font-size: 16px; }
+.so-dlg #so-b p { margin: 0; }
+.so-check { display: flex; gap: 10px; align-items: flex-start; font: 500 15px/1.45 var(--ui); cursor: pointer; }
+.so-check input { flex: none; width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--oak); }
+.so-dlg #so-err { min-height: 2.8em; margin: 0; }
+.so-dlg #so-ok { min-width: 13em; }
 @media (max-width: 420px) { .top { padding-left: 12px; padding-right: 12px; } .mark { font-size: 19px; } .p-head { grid-template-columns: 1fr; } }
 
 /* ---------- the globe's stage, tools and tip (times.ts, life.ts and stories.ts each size their own) ---------- */

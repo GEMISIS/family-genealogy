@@ -430,8 +430,11 @@ are not sure where a token ended up.
 - **A personal access token.** On your **Account** page, under *Personal access tokens*, choose
   **Revoke** beside the token. Give each token a label when you create it so you know which is
   which.
-- **Everything at once.** An administrator can disable an account, which ends every session,
-  token and connected app of that account immediately.
+- **Everything at once.** On your **Account** page, under *Signing in*, choose **Sign out everywhere**. It signs
+  you out of every browser and, with the tick left on, disconnects every app and revokes every token. (Changing your
+  password does not do that by itself.) An administrator can do the same for you on
+  the Accounts page, or disable an account, which ends every session, token and connected app of it immediately and
+  keeps it out.
 
 Access also ends by itself: an app that has not been used for 60 days has to be allowed again,
 and personal tokens expire after one year.

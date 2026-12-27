@@ -14,6 +14,7 @@ import { changeCard, profileOf } from './change-card.ts';
 import './setup-api.ts'; /* what `User` says about the first-sign-in setup (settled, setup, unlinked) */
 import { factDraftHtml, isWithdrawn, journeyDraftHtml, proposeApi } from './propose.ts';
 import { againOf } from './send-dialog.ts';
+import { signOutDialog } from './sign-out-dialog.ts';
 import { panelAttrs, tabOf, tabsHtml, tabsLast, tabsLive, tabsWire } from './tabs.ts';
 import type { Tabs, TabsDef } from './tabs.ts';
 import type { FormError } from './ui.ts';
@@ -462,7 +463,7 @@ v.reset = () => {
     const pp = u.pwProblem(pw); if (pp) errs.push({ id: 'rs-password', msg: pp });
     if (u.showErrors(form, errs)) return;
     const btn = u.el('rs-go'); u.busy(btn, true, 'Saving…');
-    store.reset(email, code, pw).then(() => { remember('fh-email', email); st.flash = 'Password changed. Sign in with your new password.'; nav.go('login'); },
+    store.reset(email, code, pw).then(() => { remember('fh-email', email); st.flash = 'Password changed. Sign in with your new password. Wherever you were signed in already, you still are: “Sign out everywhere” on your account page ends that.'; nav.go('login'); },
       (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
   });
   u.title('Set a new password');
@@ -497,6 +498,7 @@ v.account = (n, tab) => {
     card('ac-sign', 'Signing in',
       '<p>You sign in as <b>' + esc(me.email || '') + '</b>, with your password and then a code from your authenticator app or your email.</p>' +
       '<div class="ac-actions"><a class="btn quiet" href="#forgot">Change my password</a><button type="button" class="btn quiet" id="ac-out">Sign out</button></div>' +
+      '<div class="ac-everywhere"><h3 class="ac-sub">On every device</h3><p>Lost a device, or think someone else is signed in as you? This signs you out in every browser. Changing your password does not do that by itself.</p><div class="ac-actions"><button type="button" class="btn quiet" id="ac-out-all">Sign out everywhere</button></div></div>' +
       more('Lost your phone, or forgot your password?', '<p>To change a forgotten password, choose <b>Change my password</b>: we email you a code to set a new one.</p><p>' + esc(LOST) + '</p><p><b>Sign out</b> ends your session on this browser only.</p>')) +
     card('ac-ai', 'Connect an AI assistant', connectHtml(!!me.isAdmin) + (me.isAdmin ? '<section class="ac-act" aria-labelledby="ac-act-h"><h3 class="cx-h" id="ac-act-h">What your assistants may do</h3><div id="me-act-box"></div></section>' : '')) +
     card('ac-res', 'What your assistant may research', '<div id="me-consent-box"></div>' +
@@ -526,6 +528,12 @@ v.account = (n, tab) => {
   /* "Make a token" (an assistant that cannot do the sign-in step): over to Advanced, at the box for the label */
   wireConnect(mcp, () => { shown.show('advanced', 'push'); u.el('tok-label').focus(); });
   u.el('ac-out').addEventListener('click', () => { A.signOut(); });
+  const outAll = u.el('ac-out-all');
+  outAll.addEventListener('click', () => {
+    signOutDialog({ title: 'Sign out everywhere?', body: '<p>You will have to sign in again on every device, this one included, with your password and your second step.</p>',
+      tick: 'Also disconnect my assistants and personal tokens', opener: outAll, run: (assistants) => store.signOutEverywhere(assistants),
+      done: (assistants) => { A.signedOut(assistants ? 'You are signed out everywhere, and your assistants and personal tokens are disconnected.' : 'You are signed out everywhere. Your assistants and personal tokens still work.'); } });
+  });
   drawMe();
   drawTokens();
   const tf = u.el('f-tok', HTMLFormElement);

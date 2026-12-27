@@ -363,6 +363,8 @@ export const adminApi = {
   /** Changes membership of the user pool's `admins` group. */
   setAdmin: (sub: string, isAdmin: boolean): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/admin', { isAdmin }),
   setDisabled: (sub: string, disabled: boolean, reason?: string): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/disable', reason ? { disabled, reason } : { disabled }),
+  /** Signs a member out of every browser; `assistants`: and ends their assistants and personal tokens. */
+  signOut: (sub: string, assistants: boolean): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/sign-out', { assistants }),
   resetMfa: (sub: string): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/mfa-reset', {}),
   removeAccount: (sub: string, reason: string): Promise<{ removed: Removed }> => api<{ removed: Removed }>('POST', user(sub) + '/remove', { reason }),
   /** People by name, for an administrator whose own account is not linked yet (the ordinary search is closed to them). */

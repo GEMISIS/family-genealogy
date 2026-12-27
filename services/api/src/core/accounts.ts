@@ -17,6 +17,7 @@ import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteSt
 import type { Profile } from './profile';
 import { AccountError, identitySettled, linkStatusOf } from './profile';
 import { allowToday } from './rate';
+import { endIdTokens } from './session';
 import type { Snapshot } from './snapshot';
 import type { LinkStatus, SessionUser } from './types';
 import type { ConnectionRef } from './tokens';
@@ -184,6 +185,27 @@ export async function setConnectionAdmin(deps: AppDeps, user: SessionUser, ref: 
 export function requireLending(user: SessionUser): void {
   if (!user.isAdmin) refuse(403, 'forbidden', 'Only an administrator has administrator rights to lend to an assistant.');
   if (!user.assistantAdmin) refuse(409, 'assistant_admin_off', 'Switch on “Let my assistants act as an administrator” first.');
+}
+
+// ---------------------------------------------------------------------------------------------
+// signing out everywhere
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Signs an account out of every browser on every device, the caller's own included, and (unless `assistants` is
+ * false) ends every app it connected and every personal token. By its holder, or by an administrator for a member.
+ * The identity provider comes first: if it cannot be reached nothing has changed yet and it can be tried again.
+ */
+export async function signOutEverywhere(deps: AppDeps, by: By, sub: string, assistants: boolean): Promise<void> {
+  // no refresh token works again, so nothing new can be had for an old session …
+  await deps.auth.signOutEverywhere(sub);
+  // … then the ID tokens that are out are refused, in every warm function at once …
+  await endIdTokens(deps.kv, sub, deps.now());
+  // … and last what the sessions could have made in the meantime
+  if (assistants) await deps.tokens.revokeAllForUser(sub);
+  deps.forgetUser(sub);
+  await writeAudit(deps.db, deps.now(), by, { action: 'signed-out-everywhere', target: sub, reason: '', detail: { assistants } });
+  deps.log('signed_out_everywhere', { target: sub, by: by.sub, assistants });
 }
 
 // ---------------------------------------------------------------------------------------------

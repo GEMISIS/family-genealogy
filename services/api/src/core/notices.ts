@@ -44,6 +44,8 @@ export type Notice =
   /** An assistant used them to make an invite. */
   | { kind: 'assistant-invite' }
   | { kind: 'token-created' }
+  /** An administrator signed the account out of every browser; `assistants`: its assistants and tokens were ended too. */
+  | { kind: 'signed-out-by-admin'; assistants: boolean }
   | { kind: 'account-disabled' }
   | { kind: 'account-enabled' }
   | { kind: 'account-removed' };
@@ -200,7 +202,7 @@ function specOf(n: Notice): Spec {
         subject: 'Your second sign-in step was reset',
         heading: 'Your second sign-in step was reset',
         what: 'Second step reset by an administrator',
-        lead: 'A family administrator reset the second step of signing in to your account on {site}, and you were signed out everywhere.',
+        lead: 'A family administrator reset the second step of signing in to your account on {site}, and you were signed out of every browser.',
         more: ['The next time you sign in, you will be asked to set it up again, for example with an authenticator app on your phone.'],
         who: 'admin',
       };
@@ -220,6 +222,8 @@ function specOf(n: Notice): Spec {
       return { subject: 'An invite was made through your assistant', heading: 'An invite was made through your assistant', what: 'Invite made by an assistant', lead: 'An AI assistant that acts with your administrator rights on {site} made an invite for one relative.', more: ['Whoever opens its link joins the site as that relative. The Invites page shows who it is for and that an assistant made it, and you can revoke it there. It keeps working when you switch the assistant’s rights off.'], who: 'own' };
     case 'token-created':
       return { subject: 'A personal access token was made', heading: 'A personal access token was made', what: 'Personal access token made', lead: 'A personal access token was made on your account page on {site}. Whoever has it can read the family record as you, without signing in.', more: ['Your account page lists your tokens, under Advanced, and you can revoke any of them there.'], who: 'own' };
+    case 'signed-out-by-admin':
+      return { subject: 'You were signed out everywhere', heading: 'You were signed out everywhere', what: n.assistants ? 'Signed out everywhere, assistants disconnected' : 'Signed out everywhere', lead: `A family administrator signed your account on {site} out on every device${n.assistants ? ', and disconnected your assistants and personal access tokens' : ''}. Your password and your second sign-in step are as they were: sign in again as usual.`, who: 'admin' };
     case 'account-disabled':
       return { subject: 'Your account was disabled', heading: 'Your account was disabled', what: 'Account disabled by an administrator', lead: 'A family administrator disabled your account on {site}. You were signed out everywhere and cannot sign in until it is enabled again.', who: 'final' };
     case 'account-enabled':
@@ -308,10 +312,11 @@ export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { 
       h2(spec.who === 'own' ? 'If this was not you' : 'If you did not ask for this'),
       steps([
         `Reset your password straight away: open the <a href="${forgot}" style="color:${OAK};font-weight:bold;">sign-in page</a> and choose <strong>Forgot your password?</strong>`,
+        'Then sign in, open <strong>Your account</strong>, <strong>Signing in</strong>, and choose <strong>Sign out everywhere</strong>. A new password by itself does not sign out anyone who is signed in already, or disconnect an assistant.',
         'Tell a family administrator, so they can check your account.',
       ]),
     );
-    textNot.push(spec.who === 'own' ? 'If this was not you:' : 'If you did not ask for this:', `1. Reset your password straight away: ${forgot}`, '2. Tell a family administrator, so they can check your account.');
+    textNot.push(spec.who === 'own' ? 'If this was not you:' : 'If you did not ask for this:', `1. Reset your password straight away: ${forgot}`, '2. Then sign in, open "Your account", "Signing in", and choose "Sign out everywhere". A new password by itself does not sign out anyone who is signed in already, or disconnect an assistant.', '3. Tell a family administrator, so they can check your account.');
   } else {
     const ask = spec.who === 'final' ? 'If this comes as a surprise, please ask a family administrator about it.' : 'If it comes as a surprise, tell a family administrator.';
     htmlNot.push(p(ask));

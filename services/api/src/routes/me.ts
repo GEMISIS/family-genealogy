@@ -11,7 +11,8 @@ import type { ProfilePatch } from '../core/profile';
 import { linkStatusOf, openBranchOf, setupShown } from '../core/profile';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
-import { AccessError, recordAdminRight, requireLending, setConnectionAdmin } from '../core/accounts';
+import { AccessError, recordAdminRight, requireLending, setConnectionAdmin, signOutEverywhere } from '../core/accounts';
+import { clearSessionCookies } from '../core/session';
 import { writeAudit } from '../core/audit';
 import { TokenLimitError } from '../core/tokens';
 import type { SessionUser } from '../core/types';
@@ -243,6 +244,15 @@ export const meRoutes: Route[] = [
     if (!isId(params.id)) return error(404, 'not_found');
     const removed = await deps.tokens.revokeToken(user.sub, params.id);
     return removed ? json(200, { ok: true }) : error(404, 'not_found');
+  }),
+
+  // "Sign out everywhere": every browser on every device, this one included; `assistants` (true unless it is sent as
+  // false) also ends every connected app and personal token.
+  signedIn('POST', '/api/me/sign-out-everywhere', async ({ req, user, deps }) => {
+    const { assistants } = readJsonBody(req);
+    if (assistants !== undefined && typeof assistants !== 'boolean') return error(400, 'invalid_input', 'assistants must be true or false.');
+    await signOutEverywhere(deps, user, user.sub, assistants !== false);
+    return json(200, { ok: true }, { cookies: clearSessionCookies(deps.config.secureCookies) });
   }),
 
   // The assistants (OAuth apps) the account has connected: the same list as the Connected apps page

@@ -528,6 +528,14 @@ export class CognitoAuthProvider implements AuthProvider {
     }
   }
 
+  async signOutEverywhere(sub: string): Promise<void> {
+    try {
+      await this.client.send(new AdminUserGlobalSignOutCommand({ UserPoolId: this.userPoolId, Username: sub }));
+    } catch (e) {
+      if (errorName(e) !== 'UserNotFoundException') throw e;
+    }
+  }
+
   async getUser(sub: string): Promise<AuthUser | null> {
     const u = await this.find(sub);
     if (!u) return null;

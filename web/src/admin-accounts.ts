@@ -7,6 +7,7 @@ import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { adminApi } from './admin-api.ts';
+import { signOutDialog } from './sign-out-dialog.ts';
 import type { AdminAccount, IdentityCandidate, IdentityDecision, IdentityRequest, NewPersonInput, SelfConfirmedLink, UnlinkedAccount } from './admin-api.ts';
 import { accountsBySub, busy, buttons, flashAt, part, personName, personPicker, reasonForm, refreshTabs, safeId, say, stamp, whoIs } from './admin.ts';
 import type { FormError } from './ui.ts';
@@ -167,7 +168,7 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
   if (self) h += '<div class="acc-group"><h3 class="fam-label">Your own account</h3><p class="note">Another administrator changes your role, resets your two-factor sign-in, and disables or removes this account: you cannot do those to yourself.</p></div>';
   else {
     h += group('Role', x.isAdmin ? 'An administrator: member of the <code>admins</code> group of the user pool.' : 'A member. Administrators decide suggestions, which changes the record, and manage accounts.', btn('role', x.isAdmin ? 'Remove administrator rights' : 'Make administrator'));
-    h += group('Sign-in', off ? 'Disabled: this account cannot sign in.' : 'Two-factor sign-in can be reset when a phone is lost; disabling signs the account out and keeps it out.', (off ? '' : btn('mfa', 'Reset two-factor')) + btn(off ? 'enable' : 'disable', off ? 'Enable the account' : 'Disable the account'));
+    h += group('Sign-in', off ? 'Disabled: this account cannot sign in.' : 'Sign out everywhere when a device is lost; two-factor sign-in can be reset when the phone with the app is. Disabling signs the account out and keeps it out.', (off ? '' : btn('out', 'Sign out everywhere') + btn('mfa', 'Reset two-factor')) + btn(off ? 'enable' : 'disable', off ? 'Enable the account' : 'Disable the account'));
     h += group('Remove', 'Deletes the account and its sign-in for good. The person stays in the tree.', btn('remove', 'Remove the account'));
   }
   cell.innerHTML = '<div class="acc-panel" role="group" aria-label="Manage the account of ' + esc(name) + '">' + h + '</div><p class="field-err" id="acc-e-' + pid + '" role="alert" hidden></p><div class="acc-form" id="acc-f-' + pid + '" hidden></div>';
@@ -197,8 +198,14 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
       else if (act === 'role') ask(b, x.isAdmin ? { title: 'Remove administrator rights from ' + name + '?', body: '<p>' + esc(name) + ' is taken out of the <code>admins</code> group of the user pool and no longer sees the admin pages. It takes effect at once.</p>', ok: 'Remove administrator rights', danger: true } :
         { title: 'Make ' + name + ' an administrator?', body: '<p>' + esc(name) + ' is added to the <code>admins</code> group of the user pool. Administrators decide suggestions, which changes the record, see every account, and can invite, hide and remove.</p>', ok: 'Make administrator' },
         () => adminApi.setAdmin(x.sub, !x.isAdmin), x.isAdmin ? name + ' is no longer an administrator.' : name + ' is now an administrator.', ACCOUNT_REFUSED);
-      else if (act === 'mfa') ask(b, { title: 'Reset two-factor sign-in for ' + name + '?', body: '<p>Use this when ' + esc(name) + ' has lost or replaced the phone with their authenticator app, or signs in with emailed codes and has forgotten their password.</p><p>Their authenticator app and emailed codes stop working, they are signed out everywhere, and the next time they sign in with their password they set two-factor sign-in up again. <b>Be sure the request really comes from them</b> (speak to them): until they have set it up again, the password alone is enough to do so.</p><p>The reset is recorded with your name and the time.</p>', ok: 'Reset two-factor', danger: true },
+      else if (act === 'mfa') ask(b, { title: 'Reset two-factor sign-in for ' + name + '?', body: '<p>Use this when ' + esc(name) + ' has lost or replaced the phone with their authenticator app, or signs in with emailed codes and has forgotten their password.</p><p>Their authenticator app and emailed codes stop working, they are signed out of every browser, and the next time they sign in with their password they set two-factor sign-in up again. Their assistants stay connected: “Sign out everywhere” ends those. <b>Be sure the request really comes from them</b> (speak to them): until they have set it up again, the password alone is enough to do so.</p><p>The reset is recorded with your name and the time.</p>', ok: 'Reset two-factor', danger: true },
         () => adminApi.resetMfa(x.sub), 'Two-factor sign-in was reset for ' + name + '. They set it up again at their next sign-in.', ACCOUNT_REFUSED);
+      else if (act === 'out') {
+        formBox.hidden = true; formBox.innerHTML = '';
+        signOutDialog({ title: 'Sign ' + name + ' out everywhere?', body: '<p>' + esc(name) + ' is signed out of this site at once, on every device, and has to sign in again on each. Their password and two-factor sign-in stay as they are, and they are told by email.</p>',
+          tick: 'Also disconnect their assistants and personal tokens', opener: b, run: (assistants) => adminApi.signOut(x.sub, assistants),
+          done: (assistants) => { done(name + ' is signed out everywhere' + (assistants ? ', and their assistants and personal tokens are disconnected.' : '. Their assistants and personal tokens still work.'))(); } });
+      }
       else if (act === 'enable') ask(b, { title: 'Enable ' + name + '’s account?', body: '<p>They will be able to sign in again.</p>', ok: 'Enable the account' }, () => adminApi.setDisabled(x.sub, false), name + '’s account is enabled again.', ACCOUNT_REFUSED);
       else if (act === 'disable') reasonForm(formBox, {
         id: 'acc-dis-' + pid, legend: 'Disable ' + name + '’s account', submit: 'Disable the account', danger: true, opener: b, words: ACCOUNT_REFUSED,
