@@ -2390,8 +2390,10 @@ The draft is checked: every person, picture, place to visit, journey, branch and
 in the record, at least one paragraph, at most 60,000 characters; `400 invalid_story` with a message
 that names the line. `base` (the `version` read) makes it a new version of the chapter `slug` names:
 `409 changed_since` when that is not the current one. `sources` may be left out then (by an assistant
-only when the new version adds nothing). Without `base` a `slug` naming an existing chapter replaces its
-text (drafts the site's older form sends).
+only when the new version adds nothing). Without `base` the draft is a new chapter, and a `slug` naming one
+that is there is refused (`409 changed_since`: read it, and send its `version` as `base`). A draft from before
+that rule which names a chapter and no `base` is `stale` in the review, and is published over the chapter only
+with `acceptCurrent`.
 
 **The site's editor.** `POST /api/stories` `{title, markdown, kicker?, dek?, hero?, people?, summary,
 sources?, generalSources?}` and `PUT /api/stories/{slug}` `{version, markdown, title?, kicker?, dek?, hero?, people?,

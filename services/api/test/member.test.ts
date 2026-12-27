@@ -516,7 +516,8 @@ describe('chapters as typed blocks', () => {
     const twin = await lee.post('/api/suggestions', { kind: 'story', summary: 'Again', sources: goodSources, story: { title: draft.title, body: [{ type: 'text', text: 'Another telling.' }] } });
     expect(twin.status, JSON.stringify(twin.body)).toBe(200);
     expect((await admin.post(`/api/admin/suggestions/${twin.body.suggestion.id}/decision`, { decision: 'approve' })).body.suggestion.proposed.story.slug).toBe('the-bees-of-leeds-2');
-    const edit = await lee.post('/api/suggestions', { kind: 'story', summary: 'A better opening', sources: goodSources, story: { slug: 'the-alders', title: 'The Alders', body: [{ type: 'text', text: 'Once there were bees, and [[ada|Ada]] counted them.' }] } });
+    const base = (await lee.get('/api/stories/the-alders')).body.version;
+    const edit = await lee.post('/api/suggestions', { kind: 'story', summary: 'A better opening', sources: goodSources, base, story: { slug: 'the-alders', title: 'The Alders', body: [{ type: 'text', text: 'Once there were bees, and [[ada|Ada]] counted them.' }] } });
     // the administrator may publish an edited version instead
     const edited = await admin.post(`/api/admin/suggestions/${edit.body.suggestion.id}/decision`, { decision: 'approve', story: { slug: 'the-alders', title: 'The Alders', body: [{ type: 'text', text: 'Once there were bees, and [[ada|Ada]] counted them all.' }] } });
     expect(edited.status).toBe(200);
@@ -528,6 +529,30 @@ describe('chapters as typed blocks', () => {
     await admin.post(`/api/admin/suggestions/${no.body.suggestion.id}/decision`, { decision: 'reject' });
     expect((await lee.get('/api/stories/never')).status).toBe(404);
     expect((await lee.get('/api/stories')).body).toHaveLength(3);
+  });
+
+  it('a draft for a story that is there says which version it was written against, and one from before that rule is not published unseen', async () => {
+    const { t, admin, lee } = await world();
+    const story = { slug: 'the-alders', title: 'The Alders', markdown: 'My telling of it.' };
+    const send = (extra: Record<string, unknown> = {}) => lee.post('/api/suggestions', { kind: 'story', summary: 'A better one', sources: goodSources, story, ...extra });
+    const text = async () => (await lee.get('/api/stories/the-alders')).body.markdown as string;
+    const was = await text();
+    expect((await send()).body).toMatchObject({ error: 'changed_since', message: expect.stringContaining('Read it again') });
+    expect((await send({ base: 'an-older-one' })).body.error).toBe('changed_since');
+    // as a new story it gets an address of its own; so does one whose address nobody has yet but somebody has by then
+    const decide = (id: string, more: Record<string, unknown> = {}) => admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve', ...more });
+    const fresh = (await lee.post('/api/suggestions', { kind: 'story', summary: 'Of the mill', sources: goodSources, story: { ...story, slug: 'the-mill' } })).body.suggestion.id;
+    expect((await admin.post('/api/stories', { title: 'The mill', markdown: 'What the administrator wrote.' })).body.story.slug).toBe('the-mill');
+    expect((await decide(fresh)).body.suggestion.proposed.story.slug).not.toBe('the-mill');
+    expect((await lee.get('/api/stories/the-mill')).body.markdown).toBe('What the administrator wrote.');
+    // one that waits from before: read against the story as it is, and published over it only by who has looked
+    const old = (await send({ newStory: true })).body.suggestion.id as string;
+    await t.db.execute("UPDATE fh.suggestion SET proposed = $2 WHERE id = $1", [old, { story }]);
+    expect((await admin.get(`/api/admin/suggestions/${old}/story-diff`)).body).toMatchObject({ slug: 'the-alders', replaces: true, baseVersion: null, stale: true });
+    expect(await decide(old)).toMatchObject({ status: 409, body: { error: 'changed_since' } });
+    expect(await text()).toBe(was);
+    expect((await decide(old, { acceptCurrent: true })).status).toBe(200);
+    expect(await text()).toBe('My telling of it.');
   });
 
   it('refuses a draft that is not well formed, and anything without a source', async () => {

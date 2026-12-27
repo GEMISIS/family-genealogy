@@ -969,6 +969,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           // a member editing on the site may leave them out (an administrator reads it); an assistant only when it adds nothing
           if (opts?.via === 'mcp' && !input.sources.length && !onlyRewords(diff)) invalid('Add at least one source (a title with a link or a citation): this adds to the chapter, or changes what a paragraph rests on.');
           input.proposed.base = current.version;
+        } else if (draft.slug && body.newStory !== true) {
+          // which text it was written against has to be known: another version may be there by the time it is approved
+          if (await loadChapter(db, draft.slug)) throw new SuggestionError(409, 'changed_since', 'There is a story at that address, and it may have changed since you read it. Read it again, make the change to what it says now, and send the version you read as `base`.');
+          input.proposed.newStory = true;
         }
         if (body.newStory === true) input.proposed.newStory = true;
         if (body.pitchId !== undefined && body.pitchId !== null) input.proposed.pitchId = await openPitch(db, user, body.pitchId);
@@ -1209,6 +1213,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const pictures = item.kind === 'story' ? draftPictures(item.proposed) : [];
       // set for a new version of a chapter: the version it was written against
       const base = item.kind === 'story' && typeof item.proposed?.base === 'string' ? item.proposed.base : null;
+      // one sent before it had to say: it names a story that is there, and not which version of it it was written against
+      let unread = false;
       if (input.decision === 'approve' && item.kind === 'story' && (input.story !== undefined || item.proposed?.story !== undefined)) {
         const snap = await tree.get();
         // (a picture or a person hidden since it was sent is not published; what the chapter has of them stays)
@@ -1218,7 +1224,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         // a new version of a chapter is of that chapter, whatever an edited version says
         if (base !== null) slug = draft.slug = (item.proposed?.story as StoryDraft).slug as string;
         // a draft without an address, or sent as a new chapter, never lands on one that is there
-        else if (!draft.slug || item.proposed?.newStory === true) slug = await freeSlug(db, slug);
+        else if (!draft.slug || item.proposed?.newStory === true || !(await loadChapter(db, slug))) slug = await freeSlug(db, slug);
+        else unread = true;
       } else if (input.story !== undefined) throw new SuggestionError(400, 'invalid_decision', 'Only a chapter draft can be approved with a chapter.');
       let journey: ValidatedJourney | null = null;
       // what is proposed names a journey or a record that is there, and changes it
@@ -1296,7 +1303,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           }
         }
       }
-      if (input.acceptCurrent && item.kind !== 'profile' && base === null) throw new SuggestionError(400, 'invalid_decision', 'Only a change to a page or a chapter can be approved with acceptCurrent.');
+      if (input.acceptCurrent && item.kind !== 'profile' && base === null && !unread) throw new SuggestionError(400, 'invalid_decision', 'Only a change to a page or a chapter can be approved with acceptCurrent.');
       const profileSnap = profileChange ? await tree.get() : null;
       const profileAuthor = profileChange ? ((await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [item.author_id]))[0]?.person_id ?? null) : null;
       let tagSnap: Snapshot | null = null;
@@ -1396,7 +1403,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
             }
             if (draft) {
               // the chapter as it is now, read inside this transaction: somebody else's text is not written over unseen
-              if (base !== null && input.acceptCurrent !== true) {
+              if ((base !== null || unread) && input.acceptCurrent !== true) {
                 const now = await loadChapter(q, slug);
                 if (now?.version !== base) throw new SuggestionError(409, 'changed_since', 'The chapter has changed since this was written. Look at what publishing it would change, then send {acceptCurrent: true} to publish it anyway, or turn it down.', { currentVersion: now?.version ?? null });
               }

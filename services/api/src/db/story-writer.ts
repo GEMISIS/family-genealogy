@@ -191,7 +191,8 @@ export async function reviewStory(q: Queryable, proposed: { story: StoryDraft & 
     replaces: current !== null,
     baseVersion,
     currentVersion: current?.version ?? null,
-    stale: baseVersion !== null && baseVersion !== current?.version,
+    // (an older draft may not say what it was written against)
+    stale: (baseVersion !== null || current !== null) && baseVersion !== (current?.version ?? null),
     researchWaiting: current?.researchWaiting ?? false,
     newSources: newSourcesOf(sources),
     // what the draft leaves unsaid is kept by publishing, so it is compared as kept
