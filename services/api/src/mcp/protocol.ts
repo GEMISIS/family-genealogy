@@ -66,12 +66,27 @@ export function rpcError(id: RequestId | null, error: RpcError): Record<string, 
   return id === null ? { jsonrpc: '2.0', error } : { jsonrpc: '2.0', id, error };
 }
 
+/** What a story is, in the owner's words: given to every assistant here and in the story tools (mcp/stories.ts). */
+export const STORY_GUIDE = [
+  'What a story is: a good read for its own sake (an event, a journey, a conflict, a mystery, a turning point, or a theme across several people), told start to finish. It does not have to be about one family member or one period. A person\'s life details (born, married, children, died) belong on that person\'s page and are not a story.',
+  '1. Pitch an event, not a person. Say it in one sentence with something happening: "The Rowan brothers fought on opposite sides and came home to the same farm." If the sentence is only "the life of Ada Rowan", it belongs on her page.',
+  '2. Name what is at stake. Someone must want, risk, lose or discover something: a journey, a quarrel, a disaster, a mystery, a hard choice, or a theme that links several people.',
+  '3. Open on the moment: the scene, object or question that makes a reader curious. Never open with a birth date, a parentage or a description of the records.',
+  '4. Stay with one story to the end: beginning, turn, outcome. When it is over, stop. Do not go on to the ancestors, the in-laws or the next generation.',
+  '5. Leave profile facts on the profile. Cut lists of children, burial places, addresses and causes of death unless the plot needs them. Include only people who do something in the story, and give a kinship label once at most.',
+  '6. Use only what the record supports. Never invent dialogue, feelings, motives or weather. Use exact details and short quotations from documents, and add well-known history where it helps the reader.',
+  '7. Be honest about doubt, briefly. State an important uncertainty once, in plain words ("The family said he was shot; no report has been found."). Sources go in `[^n]` marks and `sources`, not written out in the prose; evidence grades and research to-do lists do not belong in a story. If the central event is itself doubtful, tell it as a mystery or do not pitch it.',
+  '8. Make the search the story only when it has a twist ("A letter proved the Lindens and the Vosses were one family"). A list of which indexes were checked is not a story.',
+  '9. End on an outcome or an image: what changed, what was lost, what is still unanswered. Never on a to-do list.',
+  '10. Aim for 600 to 1,200 words. Ask before telling a painful story about living people or their close relatives. Name people who were enslaved or harmed as people, not as property or background. Final test: would someone outside the family read it to the end?',
+].join('\n');
+
 export const INSTRUCTIONS = [
-  'This server is a private family-history record: people, how they are related, the stories written about each branch, and the sources behind every statement. It belongs to one family and is shown to you because a signed-in family member connected you. Use it to answer their questions and to help them research; do not publish it or carry it into other conversations.',
+  'This server is a private family-history record: people, how they are related, the family\'s stories, and the sources behind every statement. It belongs to one family and is shown to you because a signed-in family member connected you. Use it to answer their questions and to help them research; do not publish it or carry it into other conversations.',
   '',
   'Reading the record',
   '- Every person has an `id` and a `url` (their profile on the family site). Give the url when you talk about someone so the family member can open the profile.',
-  '- Start with `search_people` (it matches birth and married surnames and places, and filters by surname, place, years, war, journeys, stories and pictures), then `get_person` for the full profile. `list_branches` gives an overview; `get_story` returns the written chapters.',
+  '- Start with `search_people` (it matches birth and married surnames and places, and filters by surname, place, years, war, journeys, stories and pictures), then `get_person` for the full profile. `list_branches` gives an overview; `get_story` lists and returns the stories.',
   '- For "show me something interesting about my family", call `list_highlights` (give `within` a person id for that person\'s own ancestors), then follow each item\'s `next` call.',
   '- `get_person` holds the profile and counts what is behind it in `moreOnRecord`; `get_person_records` returns it: work, milestones, military records, names, records that disagree, ties, links and their sources. Read it before you propose a record, so you do not send what is already there.',
   '- A spouse with `ended` is not a current one: `ended.how` says whether it ended by death, divorce or otherwise. Never call a former husband or wife the current one.',
@@ -80,6 +95,10 @@ export const INSTRUCTIONS = [
   '- `parents` are biological (or legally recorded) parents only. Step-parents (`steps`) and adoptive parents (`adoptive`) are listed separately and are not ancestors.',
   '- `rel` is the person\'s relationship to the children at the root of the tree (for example "2nd great-grandmother"); `gen` is the generation counted up from them.',
   '- List tools return a limited number of items and say `truncated: true` when there is more.',
+  '',
+  'Stories',
+  '- The site\'s stories (also called chapters) are pieces to read, apart from the profiles and the life story on a person\'s page. `get_story` reads them. `pitch_story` sends an idea for one and `list_story_pitches` shows ideas waiting to be written; `propose_story` sends a new story and `update_story` a new version of one. Nothing sent by these is published until an administrator of the site approves it.',
+  STORY_GUIDE,
   '',
   'Suggesting changes',
   '- You cannot change the record. `suggest_change` puts a suggestion, in the family member\'s name, in a queue; nothing is added until an administrator of the site approves it. Say that plainly when you submit one.',

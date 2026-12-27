@@ -1,5 +1,7 @@
 /**
- * Writing a chapter: its row, and the two link tables that are kept in step with its blocks.
+ * Reading and writing a chapter: its row, and the link tables that are kept in step with its text.
+ * The text is one markdown document (`body_md`, core/story-md.ts); `body` is its older form, typed
+ * blocks, which the research still writes: a row without `body_md` reads as its blocks converted.
  *
  *  - `fh.story_person`: the chapter's own list of people (`in_list` true, in that order), then
  *    everyone a card or a `[[id|…]]` link names who is not in the list (`in_list` false);
@@ -7,15 +9,18 @@
  *    (shared `fh.place` rows, made when new, with no coordinates: nothing is guessed).
  *
  * The importer and the publishing of a draft both come through here, so a chapter's links never
- * say something its blocks do not.
+ * say something its text does not.
  */
-import type { StoryBlock, StoryDraft } from '../core/blocks';
-import { storyRefs } from '../core/blocks';
+import type { StoryDraft, StoryRefs } from '../core/blocks';
+import { slugOf } from '../core/blocks';
+import type { StoryDiff } from '../core/story-md';
+import { blocksToStoryMd, storyDiff, storyMdRefs, withMarkdown } from '../core/story-md';
 import type { Story } from '../core/types';
 import { PLACE_SPEC } from './people-writer';
-import { STORY_COLUMNS, normalisePlace, placeIdOf, placeName, storyRow } from './records';
-import type { Plan, TableSpec } from './sync';
-import type { Queryable, Row } from './types';
+import { STORY_COLUMNS, canonical, normalisePlace, placeIdOf, placeName, sha256, storyRow } from './records';
+import { Plan } from './sync';
+import type { TableSpec } from './sync';
+import type { Db, Queryable, Row } from './types';
 
 export const STORY_SPEC: TableSpec = { table: 'fh.story', key: ['slug'], columns: STORY_COLUMNS };
 export const STORY_PERSON_SPEC: TableSpec = { table: 'fh.story_person', key: ['story_slug', 'person_id'], columns: ['story_slug', 'person_id', 'position', 'in_list'] };
@@ -31,9 +36,8 @@ export interface StoryLinks {
   missing: string[];
 }
 
-/** The link rows a chapter's list of people and its blocks call for. */
-export function storyLinkRows(slug: string, listed: readonly string[], body: readonly StoryBlock[], known: { person(id: string): boolean; visit(id: string): boolean }): StoryLinks {
-  const refs = storyRefs(body);
+/** The link rows a chapter's list of people and what its text refers to call for. */
+export function storyLinkRows(slug: string, listed: readonly string[], refs: StoryRefs, known: { person(id: string): boolean; visit(id: string): boolean }): StoryLinks {
   const missing: string[] = [];
   const people: Row[] = [];
   const seen = new Set<string>();
@@ -85,6 +89,103 @@ export const placeRowOf = (id: string, p: { name: string; country: string | null
   parent_place_id: null,
 });
 
+/**
+ * The version of a chapter: a short hash of its title, dek, kicker, hero, listed people and body as
+ * stored. A new version of a chapter is written against the one it was read at; when the chapter has
+ * another by then, somebody else's text would be lost, and it is refused.
+ */
+export function storyVersion(c: { title: string; dek?: string | null; kicker?: string | null; hero?: string | null; people: readonly string[]; markdown: string }): string {
+  return sha256(canonical({ title: c.title, dek: c.dek ?? null, kicker: c.kicker ?? null, hero: c.hero ?? null, people: c.people, markdown: c.markdown })).slice(0, 16);
+}
+
+/** A row's document: `body_md`, or, while that is empty, its blocks converted (so the version does not move when it is filled). */
+export const storedMarkdown = (row: Row): string => (typeof row.body_md === 'string' ? row.body_md : blocksToStoryMd(row.body));
+
+/** A published chapter: what can be written back, its version, and where it came from. */
+export interface Chapter extends StoryDraft {
+  slug: string;
+  version: string;
+  /** `research`: imported from the family's research; `site`: written on the site. */
+  origin: 'research' | 'site';
+  /** A chapter from the research whose text has been changed on the site. */
+  editedOnSite: boolean;
+  /** The research has another text since, kept beside the site's (fh.story.body_md_research) for an administrator. */
+  researchWaiting: boolean;
+}
+
+/** The chapters shown on the site, in their order; with `slug`, that one only. */
+export async function loadChapters(q: Queryable, slug?: string): Promise<Chapter[]> {
+  const one = slug === undefined ? [] : [slug];
+  const rows = await q.query<Row>(`SELECT ${STORY_COLUMNS.join(', ')}, body_md, contributed_by, import_hash, site_edited_at, body_md_research IS NOT NULL AS waiting FROM fh.story WHERE hidden_at IS NULL ${one.length ? 'AND slug = $1' : ''} ORDER BY position, slug`, one);
+  if (!rows.length) return [];
+  const listed = await q.query<{ story_slug: string; person_id: string }>(
+    `SELECT sp.story_slug, sp.person_id FROM fh.story_person sp JOIN fh.person p ON p.id = sp.person_id AND p.hidden_at IS NULL
+     WHERE (sp.in_list IS NULL OR sp.in_list) ${one.length ? 'AND sp.story_slug = $1' : ''} ORDER BY sp.story_slug, sp.position, sp.person_id`,
+    one,
+  );
+  return rows.map((r) => {
+    const people = listed.filter((x) => x.story_slug === r.slug).map((x) => x.person_id);
+    const text = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+    const markdown = storedMarkdown(r);
+    const chapter: Chapter = {
+      slug: String(r.slug),
+      title: String(r.title),
+      markdown,
+      version: storyVersion({ title: String(r.title), dek: text(r.dek), kicker: text(r.kicker), hero: text(r.hero), people, markdown }),
+      origin: r.import_hash === null ? 'site' : 'research',
+      editedOnSite: r.import_hash !== null && (r.contributed_by !== null || r.site_edited_at !== null),
+      researchWaiting: r.waiting === true,
+    };
+    for (const [key, value] of [['kicker', r.kicker], ['dek', r.dek], ['branch', r.branch_id], ['side', r.side], ['hero', r.hero]] as const) if (text(value)) chapter[key] = text(value);
+    if (people.length) chapter.people = people;
+    return chapter;
+  });
+}
+
+export const loadChapter = async (q: Queryable, slug: string): Promise<Chapter | null> => (await loadChapters(q, slug))[0] ?? null;
+
+/** The address a new chapter gets: the wanted one, or `-2`, `-3`, … when a chapter (hidden ones too) has it. */
+export async function freeSlug(q: Queryable, wanted: string): Promise<string> {
+  const stem = wanted.slice(0, 56);
+  const taken = new Set((await q.query<{ slug: string }>('SELECT slug FROM fh.story WHERE slug = $1 OR slug LIKE $2', [wanted, `${stem}-%`])).map((r) => r.slug));
+  let slug = wanted;
+  for (let n = 2; taken.has(slug); n++) slug = `${stem}-${n}`;
+  return slug;
+}
+
+export interface StoryReview {
+  slug: string;
+  /** False: publishing makes a new chapter. */
+  replaces: boolean;
+  /** The version the draft was written against (an update), and the chapter's now. */
+  baseVersion: string | null;
+  currentVersion: string | null;
+  stale: boolean;
+  /** The chapter has a newer text from the research that the site's does not hold (db/importer.ts). */
+  researchWaiting: boolean;
+  diff: StoryDiff;
+}
+
+/** What publishing the draft in a suggestion's `proposed` would change, against the chapter as it stands now. */
+export async function reviewStory(q: Queryable, proposed: { story: StoryDraft & { body?: unknown }; base?: string; newStory?: boolean }): Promise<StoryReview> {
+  // a draft sent before the document carries blocks
+  const draft = withMarkdown(proposed.story);
+  const isNew = !draft.slug || proposed.newStory === true;
+  const wanted = draft.slug ?? slugOf(draft.title);
+  const current = isNew ? null : await loadChapter(q, wanted);
+  const baseVersion = proposed.base ?? null;
+  return {
+    slug: isNew && wanted ? await freeSlug(q, wanted) : wanted,
+    replaces: current !== null,
+    baseVersion,
+    currentVersion: current?.version ?? null,
+    stale: baseVersion !== null && baseVersion !== current?.version,
+    researchWaiting: current?.researchWaiting ?? false,
+    // what the draft leaves unsaid is kept by publishing, so it is compared as kept
+    diff: storyDiff(current, current ? { ...current, ...draft } : draft),
+  };
+}
+
 export interface PublishResult {
   slug: string;
   created: boolean;
@@ -93,32 +194,36 @@ export interface PublishResult {
 
 /**
  * Plans the publishing of a draft inside a transaction: a new chapter (after the others), or new
- * text for the chapter the draft's slug names. The link tables follow the blocks.
+ * text for the chapter the draft's slug names. The link tables follow the document. `body`, the
+ * older form, is emptied: it would say what the chapter no longer does.
  */
-export async function planPublishStory(q: Queryable, plan: Plan, draft: StoryDraft, slug: string, opts: { authorId: string; suggestionId: string | null }): Promise<PublishResult> {
-  const existing = (await q.query<Row>(`SELECT ${STORY_COLUMNS.join(', ')}, hidden_at FROM fh.story WHERE slug = $1`, [slug]))[0];
+export async function planPublishStory(q: Queryable, plan: Plan, draft: StoryDraft, slug: string, opts: { authorId: string; suggestionId: string | null; at: string }): Promise<PublishResult> {
+  const existing = (await q.query<Row>(`SELECT ${STORY_COLUMNS.join(', ')}, body_md, hidden_at FROM fh.story WHERE slug = $1`, [slug]))[0];
   const people = new Set((await q.query<{ id: string }>('SELECT id FROM fh.person')).map((r) => r.id));
   const visits = new Set((await q.query<{ id: string }>('SELECT id FROM fh.place_to_visit')).map((r) => r.id));
   const branches = new Set((await q.query<{ id: string }>('SELECT id FROM fh.branch')).map((r) => r.id));
-  const story: Story = { slug, title: draft.title, body: draft.body };
+  const story: Story = { slug, title: draft.title };
   if (draft.kicker) story.kicker = draft.kicker;
   if (draft.dek) story.dek = draft.dek;
   if (draft.branch && branches.has(draft.branch)) story.branch = draft.branch;
   if (draft.side) story.side = draft.side;
   if (draft.hero) story.hero = draft.hero;
-  const links = storyLinkRows(slug, draft.people ?? [], draft.body, { person: (id) => people.has(id), visit: (id) => visits.has(id) });
+  const refs = storyMdRefs(draft.markdown);
+  const links = storyLinkRows(slug, draft.people ?? [], refs, { person: (id) => people.has(id), visit: (id) => visits.has(id) });
+  const written = { body_md: draft.markdown, contributed_by: opts.authorId, suggestion_id: opts.suggestionId };
 
   if (existing) {
     // new text for a chapter that is there: its place in the list stays, and so does what the draft leaves unsaid
     const row = storyRow({ ...story, order: Number(existing.position), branch: story.branch ?? (existing.branch_id as string | null) ?? undefined, side: story.side ?? (existing.side as string | null) ?? undefined, kicker: story.kicker ?? (existing.kicker as string | null) ?? undefined, dek: story.dek ?? (existing.dek as string | null) ?? undefined, hero: story.hero ?? (existing.hero as string | null) ?? undefined });
-    plan.update(STORY_SPEC, row, { contributed_by: opts.authorId, suggestion_id: opts.suggestionId });
+    // `site_edited_at` keeps a later import of the research from writing over this text (db/importer.ts)
+    plan.update(STORY_SPEC, row, { ...written, site_edited_at: opts.at });
     const { hidden_at: _hidden, ...before } = existing;
-    plan.log({ table: 'story', rowId: slug, action: 'update', before, after: row, suggestionId: opts.suggestionId });
+    plan.log({ table: 'story', rowId: slug, action: 'update', before, after: { ...row, body_md: draft.markdown }, suggestionId: opts.suggestionId });
   } else {
     const last = Number((await q.query<{ n: number | null }>('SELECT max(position) AS n FROM fh.story'))[0]?.n ?? 0);
     const row = storyRow({ ...story, order: last + 1 });
-    plan.insert(STORY_SPEC, row, { contributed_by: opts.authorId, suggestion_id: opts.suggestionId });
-    plan.log({ table: 'story', rowId: slug, action: 'create', before: null, after: row, suggestionId: opts.suggestionId });
+    plan.insert(STORY_SPEC, row, written);
+    plan.log({ table: 'story', rowId: slug, action: 'create', before: null, after: { ...row, body_md: draft.markdown }, suggestionId: opts.suggestionId });
   }
   if (links.mapPlaces.size) {
     const ids = [...links.mapPlaces.keys()];
@@ -133,7 +238,7 @@ export async function planPublishStory(q: Queryable, plan: Plan, draft: StoryDra
   plan.diff(STORY_PLACE_SPEC, oldPlaces, links.places);
   // A journey card ties the chapter to that journey, so the journey's page lists it. The tie is only
   // ever added here: the journey's own list of chapters is an administrator's to shorten.
-  const cards = storyRefs(draft.body).journeys;
+  const cards = refs.journeys;
   if (cards.length) {
     const journeys = new Set((await q.query<{ id: string }>(`SELECT id FROM fh.journey WHERE id IN (${cards.map((_id, i) => `$${i + 1}`).join(', ')})`, cards)).map((r) => r.id));
     const tied = new Set((await q.query<{ journey_id: string }>('SELECT journey_id FROM fh.story_journey WHERE story_slug = $1', [slug])).map((r) => r.journey_id));
@@ -146,11 +251,27 @@ export async function planPublishStory(q: Queryable, plan: Plan, draft: StoryDra
   return { slug, created: !existing, missing: links.missing };
 }
 
-/** The old list of people stays the list; whoever the new blocks name besides them follows. */
+/** The old list of people stays the list; whoever the new text names besides them follows. */
 function keepListed(old: readonly Row[], fromBlocks: readonly Row[]): Row[] {
   const listed = old.filter((r) => r.in_list !== false).sort((a, b) => Number(a.position) - Number(b.position));
   const out: Row[] = listed.map((r, i) => ({ story_slug: r.story_slug, person_id: r.person_id, position: i, in_list: true }));
   const seen = new Set(out.map((r) => r.person_id));
   for (const r of fromBlocks) if (!seen.has(r.person_id)) out.push({ ...r, position: out.length, in_list: false });
   return out;
+}
+
+/** An administrator's own save from the site: the chapter is written at once, with no suggestion. `base`: the version an existing chapter's new text was written against. */
+export async function publishStoryNow(db: Db, draft: StoryDraft, opts: { adminId: string; nowMs: number; base?: string }): Promise<{ slug: string } | { stale: string | null }> {
+  return db.tx(async (q) => {
+    let slug = draft.slug ?? slugOf(draft.title);
+    if (opts.base === undefined) slug = await freeSlug(q, slug);
+    else {
+      const current = await loadChapter(q, slug);
+      if (current?.version !== opts.base) return { stale: current?.version ?? null };
+    }
+    const plan = new Plan();
+    await planPublishStory(q, plan, draft, slug, { authorId: opts.adminId, suggestionId: null, at: new Date(opts.nowMs).toISOString() });
+    await plan.applyIn(q, { actor: { accountId: opts.adminId, kind: 'account', label: opts.adminId }, nowMs: opts.nowMs });
+    return { slug };
+  });
 }

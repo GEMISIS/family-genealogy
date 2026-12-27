@@ -17,7 +17,8 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { convertLegacyBody } from '../core/blocks';
+import { convertLegacyBody, storyRefs } from '../core/blocks';
+import { blocksToStoryMd } from '../core/story-md';
 import { composeNarrative } from '../core/narrative';
 import type { JourneyContext } from '../core/journeys';
 import { JourneyError, validateJourney } from '../core/journeys';
@@ -34,8 +35,8 @@ import type { SiteMarks } from './site-fields';
 import { ALTERNATE_FIELD, fieldValue, marksOf, sameValue, setFieldValue } from './site-fields';
 import { loadPeopleFull } from './tree-store';
 import type { MediaPersonRow, PlaceResolver, SourceFileRow } from './records';
-import { MEDIA_COLUMNS, MEDIA_PERSON_COLUMNS, SOURCE_COLUMNS, SOURCE_FILE_COLUMNS, STORY_COLUMNS, copyRows, hashOf, mediaRows, placeIdOf, sourceIdOf, sourceRow, storyRow, tidyPlaceName } from './records';
-import { STORY_PERSON_SPEC, STORY_PLACE_SPEC, STORY_SPEC, placeRowOf, storyLinkRows } from './story-writer';
+import { MEDIA_COLUMNS, MEDIA_PERSON_COLUMNS, SOURCE_COLUMNS, SOURCE_FILE_COLUMNS, STORY_COLUMNS, canonical, copyRows, hashOf, mediaRows, placeIdOf, sourceIdOf, sourceRow, storyRow, tidyPlaceName } from './records';
+import { STORY_PERSON_SPEC, STORY_PLACE_SPEC, STORY_SPEC, placeRowOf, storedMarkdown, storyLinkRows } from './story-writer';
 import type { Actor, ApplyResult, TableSpec } from './sync';
 import { Plan, selectIn } from './sync';
 import type { Db, Row } from './types';
@@ -113,6 +114,8 @@ export interface ImportReport {
   namePartsFilled: number;
   /** Rows whose narrative column was filled, beside the people created or updated (the first run after migration 010). */
   narrativesFilled: number;
+  /** Chapters whose markdown document was filled from their blocks, beside those created or updated (the first run after migration 013). */
+  storiesFilled: number;
   /** People the database has and this workspace does not (left alone). */
   notInWorkspace: string[];
   /** References the workspace makes to things it does not have (left out). */
@@ -121,8 +124,9 @@ export interface ImportReport {
    * What was changed on the site and stayed, though the workspace has changed these people: people and
    * fields kept as the site has them, links, partnerships and citations made on the site (or that the
    * record cannot express) left alone, and rival values recorded where the research now says something else.
+   * `chapters`: chapters changed on the site whose new research text is kept beside them (fh.story.body_md_research).
    */
-  siteKept: { people: number; fields: number; links: number; partnerships: number; citations: number; alternates: number };
+  siteKept: { people: number; fields: number; links: number; partnerships: number; citations: number; alternates: number; chapters: number };
   applied: ApplyResult | null;
 }
 
@@ -251,7 +255,7 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   });
   // What was changed on the site stays: each field marked on the row is taken from the database.
   // Where the research now says something else again, that is kept beside it as a rival value.
-  const siteKept = { people: 0, fields: 0, links: 0, partnerships: 0, citations: 0, alternates: 0 };
+  const siteKept = { people: 0, fields: 0, links: 0, partnerships: 0, citations: 0, alternates: 0, chapters: 0 };
   const marked = changedPeople.length ? await selectIn<{ id: string; site_fields: unknown; narrative: unknown; narrative_research: unknown }>(db, 'SELECT id, site_fields, narrative, narrative_research FROM fh.person', 'id', changedPeople.map((p) => p.id), 'AND site_fields IS NOT NULL') : [];
   const marksById = new Map(marked.map((r) => [r.id, marksOf(r.site_fields)]).filter(([, m]) => Object.keys(m as SiteMarks).length) as [string, SiteMarks][]);
   const stored = marksById.size ? (await loadPeopleFull(db, [...marksById.keys()])).people : new Map<string, Person>();
@@ -446,13 +450,14 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
 
   // --- chapters: the build's blocks become typed blocks; the link tables follow the blocks ---------------
   const storyTally = tally(stories.length);
-  const haveStories = new Map((await db.query<{ slug: string; import_hash: string | null; contributed_by: string | null }>('SELECT slug, import_hash, contributed_by FROM fh.story')).map((r) => [r.slug, r]));
+  const haveStories = new Map((await db.query<{ slug: string; import_hash: string | null; contributed_by: string | null; site_edited_at: unknown }>('SELECT slug, import_hash, contributed_by, site_edited_at FROM fh.story')).map((r) => [r.slug, r]));
   const converted = (s: Story): Story => ({ ...s, body: convertLegacyBody(s.body) });
   // the format is part of the hash, so a change to the conversion re-imports every chapter
   const storyHash = (s: Story) => hashOf({ format: 2, s });
   const linksOf = (s: Story) => {
     const listed = [...new Set((Array.isArray(s.people) ? s.people : []).filter((id) => typeof id === 'string'))];
-    const links = storyLinkRows(s.slug, listed, convertLegacyBody(s.body), { person: knownPerson, visit: (id) => visitIds.has(id) });
+    // from the research's blocks, not the document made of them: a map's places are linked, which the document only names
+    const links = storyLinkRows(s.slug, listed, storyRefs(convertLegacyBody(s.body)), { person: knownPerson, visit: (id) => visitIds.has(id) });
     if (links.missing.length) skipped.push(`chapter ${s.slug}: points at ${links.missing.length} thing(s) the workspace does not have`);
     return links;
   };
@@ -466,13 +471,15 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     }
   };
   const changedStories: Story[] = [];
+  const writtenStories = new Set<string>();
+  const documentOf = (s: Story) => blocksToStoryMd(s.body);
   for (const s of stories) {
     const hash = storyHash(s);
     const have = haveStories.get(s.slug);
     if (!have) {
       const links = linksOf(s);
       await planMapPlaces(links);
-      plan.insert(STORY_SPEC, storyRow(converted(s)), { import_hash: hash });
+      plan.insert(STORY_SPEC, storyRow(converted(s)), { import_hash: hash, body_md: documentOf(s) });
       for (const row of links.people) plan.insert(STORY_PERSON_SPEC, row);
       for (const row of links.places) plan.insert(STORY_PLACE_SPEC, row);
       plan.log({ table: 'story', rowId: s.slug, action: 'import', before: null, after: { slug: s.slug, title: s.title } });
@@ -486,19 +493,43 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   }
   if (changedStories.length) {
     const slugs = changedStories.map((s) => s.slug);
-    const old = new Map((await selectIn<Row>(db, `SELECT ${STORY_COLUMNS.join(', ')} FROM fh.story`, 'slug', slugs)).map((r) => [String(r.slug), r]));
+    const old = new Map((await selectIn<Row>(db, `SELECT ${STORY_COLUMNS.join(', ')}, body_md FROM fh.story`, 'slug', slugs)).map((r) => [String(r.slug), r]));
     const oldPeople = await selectIn<Row>(db, 'SELECT story_slug, person_id, position, in_list FROM fh.story_person', 'story_slug', slugs);
     const oldPlaces = await selectIn<Row>(db, 'SELECT story_slug, target, place_to_visit_id, place_id, position FROM fh.story_place', 'story_slug', slugs);
     for (const s of changedStories) {
+      const row = storyRow(converted(s));
+      const have = haveStories.get(s.slug);
+      // changed on the site: the site's text and links stay, and the research's text waits beside them
+      if (have && (have.contributed_by !== null || have.site_edited_at !== null)) {
+        const site = old.get(s.slug) as Row;
+        const listed = oldPeople.filter((x) => x.story_slug === s.slug && x.in_list !== false).sort((x, y) => Number(x.position) - Number(y.position)).map((x) => String(x.person_id));
+        const theirs = documentOf(s);
+        const same =
+          theirs === storedMarkdown(site) &&
+          canonical([...new Set((Array.isArray(s.people) ? s.people : []).filter(knownPerson))]) === canonical(listed) &&
+          STORY_COLUMNS.every((c) => c === 'position' || c === 'body' || canonical(site[c] ?? null) === canonical(row[c] ?? null));
+        plan.statement('UPDATE fh.story SET body_md_research = $2, import_hash = $3 WHERE slug = $1', [s.slug, same ? null : theirs, storyHash(s)], 1);
+        if (!same) siteKept.chapters++;
+        storyTally.unchanged++;
+        continue;
+      }
       const links = linksOf(s);
       await planMapPlaces(links);
-      const row = storyRow(converted(s));
-      plan.update(STORY_SPEC, row, { import_hash: storyHash(s) });
+      plan.update(STORY_SPEC, row, { import_hash: storyHash(s), body_md: documentOf(s) });
+      writtenStories.add(s.slug);
       plan.diff(STORY_PERSON_SPEC, oldPeople.filter((x) => x.story_slug === s.slug), links.people);
       plan.diff(STORY_PLACE_SPEC, oldPlaces.filter((x) => x.story_slug === s.slug), links.places);
       plan.log({ table: 'story', rowId: s.slug, action: 'import', before: old.get(s.slug) ?? null, after: row });
       storyTally.updated++;
     }
+  }
+
+  // every other chapter whose document is still empty gets the one its blocks make (the first run after migration 013)
+  let storiesFilled = 0;
+  for (const r of await db.query<Row>('SELECT slug, body FROM fh.story WHERE body_md IS NULL AND body IS NOT NULL')) {
+    if (writtenStories.has(String(r.slug))) continue;
+    plan.statement('UPDATE fh.story SET body_md = $2 WHERE slug = $1', [r.slug, blocksToStoryMd(r.body)], 1);
+    storiesFilled++;
   }
 
   // --- journeys -------------------------------------------------------------------------------------------
@@ -673,7 +704,7 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   }
 
   // the administrators hear of what the import kept as the site has it (counts only, nothing of the record)
-  if (siteKept.fields + siteKept.links + siteKept.partnerships + siteKept.citations + siteKept.alternates > 0) {
+  if (siteKept.fields + siteKept.links + siteKept.partnerships + siteKept.citations + siteKept.alternates + siteKept.chapters > 0) {
     const at = new Date(opts.nowMs).toISOString();
     const id = `${opts.nowMs.toString(36).padStart(9, '0')}${randomBytes(4).toString('hex')}`;
     plan.insert(DOCUMENT_SPEC, { kind: 'admin-notice', id, body: { id, at, type: 'import-kept', accountId: '', counts: siteKept } });
@@ -693,6 +724,7 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     placesTidied,
     namePartsFilled,
     narrativesFilled,
+    storiesFilled,
     notInWorkspace: [...havePeople.keys()].filter((id) => !personIds.has(id)).sort(),
     skipped,
     siteKept,

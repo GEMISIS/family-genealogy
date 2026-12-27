@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { validateStoryDraft } from '../src/core/blocks';
+import { validateStoryBlocks } from '../src/core/blocks';
 import { JOURNEY_SOURCE_BASE, importWorkspace } from '../src/db/importer';
 import { parseDate, yearIn } from '../src/db/records';
 import { seedConflicts } from '../src/db/seed';
@@ -445,10 +445,10 @@ describe('chapters', () => {
 
   it('takes a journey card and people on a dated line', () => {
     const words = { type: 'text', text: 'They left in the spring.' };
-    const draft = validateStoryDraft({ title: 'The crossing', body: [words, { type: 'journey', id: 'alder-crossing', note: 'Three weeks at sea.' }, { type: 'timeline', items: [{ date: '1885', text: 'They sailed.', src: [2], people: ['gus', 'ned', 'gus'] }] }] }, ctx as never);
-    expect(draft.body).toEqual([words, { type: 'journey', id: 'alder-crossing', note: 'Three weeks at sea.' }, { type: 'timeline', items: [{ date: '1885', text: 'They sailed.', src: [2], people: ['gus', 'ned'] }] }]);
-    expect(() => validateStoryDraft({ title: 'The crossing', body: [words, { type: 'journey', id: 'no-such-journey' }] }, ctx as never)).toThrow(/journey in the record/);
-    expect(() => validateStoryDraft({ title: 'The crossing', body: [words, { type: 'timeline', items: [{ date: '1885', text: 'x', people: ['stranger'] }] }] }, ctx as never)).toThrow(/people/);
+    const body = validateStoryBlocks([words, { type: 'journey', id: 'alder-crossing', note: 'Three weeks at sea.' }, { type: 'timeline', items: [{ date: '1885', text: 'They sailed.', src: [2], people: ['gus', 'ned', 'gus'] }] }], ctx as never);
+    expect(body).toEqual([words, { type: 'journey', id: 'alder-crossing', note: 'Three weeks at sea.' }, { type: 'timeline', items: [{ date: '1885', text: 'They sailed.', src: [2], people: ['gus', 'ned'] }] }]);
+    expect(() => validateStoryBlocks([words, { type: 'journey', id: 'no-such-journey' }], ctx as never)).toThrow(/journey in the record/);
+    expect(() => validateStoryBlocks([words, { type: 'timeline', items: [{ date: '1885', text: 'x', people: ['stranger'] }] }], ctx as never)).toThrow(/people/);
   });
 
   it('publishes a chapter with a journey card: the journey lists the chapter, and the chapter comes with its journeys, sources and reading time', async () => {
@@ -474,7 +474,9 @@ describe('chapters', () => {
     expect(chapter.mentioned).toContain('val');
     expect((await lee.get('/api/journeys/alder-crossing')).body.chapters.map((c: { slug: string }) => c.slug)).toContain(slug);
     const listed = (await lee.get('/api/stories')).body.find((s: { slug: string }) => s.slug === slug);
-    expect(listed).toMatchObject({ minutes: 3, places: ['Liverpool, England', 'Philadelphia, Pennsylvania'] });
+    // a map is a list of places in the document: words, not places of the record
+    expect(listed).toMatchObject({ minutes: 3, places: [] });
+    expect(chapter.markdown).toContain('- Liverpool, England\n- Philadelphia, Pennsylvania');
     expect(listed.body).toBeUndefined();
   });
 });

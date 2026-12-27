@@ -17,7 +17,6 @@
  */
 import type { ActionView } from '../core/actions';
 import { AGENT_KINDS } from '../core/actions';
-import { BLOCK_FORMAT_HELP, STORY_MAX_BLOCKS, convertLegacyBody } from '../core/blocks';
 import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_FORMAT_HELP, JOURNEY_KINDS, journeyDetail, listJourneys } from '../core/journeys';
 import { ASSOCIATION_KINDS, DISPOSITIONS, ENDED_AS, MILESTONE_KINDS, NAME_KINDS, OUTCOMES, PRESENCE, PROPOSABLE_FACTS } from '../db/facts';
@@ -35,6 +34,7 @@ import { searchFiltered, SEARCH_FILTER_SCHEMA, SEARCH_FILTERS } from './find';
 import { HIGHLIGHT_KINDS, listHighlights } from './highlights';
 import { PERSON_BUDGET, SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer } from './person';
 import type { Section } from './person';
+import { getStory, listStoryPitches, pitchStory, proposeStory, updateStory } from './stories';
 import { PERSON_ID, ToolError, brief, object, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 import { UNDER_RESEARCHED_TOOL } from './thin';
@@ -165,11 +165,6 @@ function personId(ctx: ToolContext, snap: Snapshot, args: Args, key: string, req
 
 function refs(ctx: ToolContext, snap: Snapshot, ids: readonly string[], max = RELATIVES_MAX): Record<string, unknown>[] {
   return ids.slice(0, max).map((id) => ref(ctx, snap, id));
-}
-
-/** Story text links people as `[[id|Name]]`; for a reader that is `Name (person id)`. */
-function storyText(html: unknown): string {
-  return plain(html).replace(/\[\[([A-Za-z0-9_-]{1,80})\|([^\]]{1,200})\]\]/g, '$2 (person $1)');
 }
 
 function kinView(ctx: ToolContext, p: TreePerson): Record<string, unknown> {
@@ -476,80 +471,7 @@ const DEFINED: readonly ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'get_story',
-    title: 'Read a story',
-    readOnly: true,
-    description:
-      'The written chapters of the family history, one per branch. Without `slug`: the list of stories (slug, title, summary line, branch). With `slug`: the whole story as ordered blocks: headings, paragraphs (people are named as "Name (person id)"), quotations with their citation, picture captions, and the people it is about (with urls). ' +
-      'Stories are the family\'s own narrative; for the evidence behind a statement, open the person with get_person.',
-    inputSchema: object({ slug: { type: 'string', description: 'The story to read, from the list this tool returns when called without arguments.', maxLength: 80 } }),
-    async run(args, ctx) {
-      only(args, ['slug']);
-      const snap = await ctx.deps.tree.get();
-      const wanted = text(args, 'slug', 80);
-      const slug = wanted === undefined ? undefined : byLabel(ctx, 'slug', wanted, snap.storyList.map((x) => ({ id: x.slug, label: x.title })));
-      if (!slug) {
-        return {
-          stories: snap.storyList.map((s) => {
-            const v: Record<string, unknown> = { slug: s.slug, title: s.title };
-            if (s.kicker) v.kicker = s.kicker;
-            if (s.dek) v.dek = s.dek;
-            if (s.branch) v.branch = s.branch;
-            if (s.side) v.side = s.side;
-            return v;
-          }),
-        };
-      }
-      const story = isId(slug) ? await ctx.deps.tree.story(slug) : null;
-      if (!story) throw new ToolError('No story with that slug. Call get_story without arguments to list the stories.');
-      const body: Record<string, unknown>[] = [];
-      for (const b of convertLegacyBody(story.body)) {
-        switch (b.type) {
-          case 'heading':
-            body.push({ heading: plain(b.text) });
-            break;
-          case 'text':
-            body.push({ text: storyText(b.text) });
-            break;
-          case 'quote':
-            body.push(b.source ? { quote: plain(b.text), cite: plain(b.source) } : { quote: plain(b.text) });
-            break;
-          case 'figure':
-            body.push({ picture: plain(b.caption ?? '') });
-            break;
-          case 'person': {
-            // cards that follow one another read as one list of people
-            const last = body[body.length - 1];
-            const card = refs(ctx, snap, [b.id]);
-            if (last && Array.isArray(last.people)) last.people.push(...card);
-            else body.push({ people: card });
-            break;
-          }
-          case 'place': {
-            const v = snap.visitById.get(b.visit);
-            if (v) body.push({ place: { title: v.title, where: [v.institution, v.town, v.region, v.country].filter(Boolean).join(', '), ...(b.note ? { note: b.note } : {}) } });
-            break;
-          }
-          case 'timeline':
-            body.push({ timeline: b.items.map((item) => ({ date: item.date, text: storyText(item.text) })), ...(b.title ? { title: b.title } : {}) });
-            break;
-          case 'map':
-            body.push({ places: b.places.map((p) => ({ name: p.name, ...(p.year ? { year: p.year } : {}), ...(p.note ? { note: p.note } : {}) })), ...(b.title ? { title: b.title } : {}) });
-            break;
-        }
-      }
-      const out: Record<string, unknown> = { slug: story.slug, title: story.title };
-      if (story.kicker) out.kicker = story.kicker;
-      if (story.dek) out.dek = story.dek;
-      if (story.branch) out.branch = story.branch;
-      if (story.side) out.side = story.side;
-      out.url = siteUrl(ctx.deps, `s-${story.slug}`);
-      if (Array.isArray(story.people) && story.people.length) out.people = refs(ctx, snap, story.people);
-      out.body = body;
-      return out;
-    },
-  },
+  getStory,
 
   {
     name: 'search_sources',
@@ -770,7 +692,7 @@ const DEFINED: readonly ToolDefinition[] = [
     inputSchema: object(
       {
         personId: PERSON_ID('The anchor person: who the suggestion is about, or for "new-person" the existing person the new one attaches to. Required except for kinds "story" and "other".'),
-        kind: { type: 'string', enum: [...SUGGESTION_KINDS], description: 'correction = fix something recorded; addition = add facts to an existing person; new-person = someone not yet in the record; photo; story; other.' },
+        kind: { type: 'string', enum: SUGGESTION_KINDS.filter((k) => k !== 'story-pitch'), description: 'correction = fix something recorded; addition = add facts to an existing person; new-person = someone not yet in the record; photo; story; other.' },
         summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: what should change.' },
         details: { type: 'string', maxLength: 10000, description: 'The reasoning: what each source says and how it supports the change, and how sure you are.' },
         proposed: {
@@ -830,76 +752,10 @@ const DEFINED: readonly ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'propose_story',
-    title: 'Propose a chapter',
-    readOnly: false,
-    description:
-      'Send a draft chapter of the family history to the family site in the name of the signed-in family member. THIS DOES NOT PUBLISH ANYTHING. The draft waits as a suggestion of kind "story"; an administrator reads it, may edit it, and publishes it or declines it. Say so to the user in plain words.\n' +
-      'A chapter is a title and a `body` of typed blocks:\n' +
-      BLOCK_FORMAT_HELP +
-      '\n' +
-      'The rules, which the server enforces or an administrator will check:\n' +
-      '1. Sources are required for factual claims. `sources` must hold at least one source with a `title` and either a `url` or a `citation`; list there every source the chapter rests on that the record does not have yet. In the blocks, put the record\'s source numbers in `src` on each paragraph or dated line that states a fact, and give every quote its `source`. A statement you cannot source belongs in the text as a family story or a possibility, said as such.\n' +
-      '2. Person ids, picture ids and place-to-visit ids must exist in the record (search_people, get_person, list_places_to_see). A person named in the text is linked as [[person-id|Name]].\n' +
-      '3. Places are towns or villages, never street addresses. For living people and children write only what the family has supplied or what is published.\n' +
-      '4. To propose new text for a chapter that exists, give its `slug` (get_story lists them); without `slug` the draft is a new chapter.\n' +
-      'Write `summary` as one sentence saying what the chapter is about. Returns the suggestion id and its status ("pending").',
-    inputSchema: object(
-      {
-        title: { type: 'string', minLength: 3, maxLength: 160, description: 'The chapter\'s title.' },
-        slug: { type: 'string', maxLength: 60, description: 'Only to replace the text of an existing chapter: its slug.' },
-        kicker: { type: 'string', maxLength: 80, description: 'A short line above the title, for example the branch name.' },
-        dek: { type: 'string', maxLength: 300, description: 'One sentence under the title.' },
-        branch: { type: 'string', maxLength: 80, description: 'The branch id the chapter belongs to, from list_branches.' },
-        side: { type: 'string', enum: ['p', 'm'], description: 'p = the father\'s side, m = the mother\'s side.' },
-        hero: { type: 'string', maxLength: 80, description: 'The id of a picture in the record to show at the head of the chapter.' },
-        people: { type: 'array', maxItems: 60, items: { type: 'string' }, description: 'The ids of the people the chapter is about, most important first.' },
-        body: { type: 'array', minItems: 1, maxItems: STORY_MAX_BLOCKS, items: { type: 'object' }, description: 'The blocks, in reading order (see the format above).' },
-        summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: what the chapter is about.' },
-        details: { type: 'string', maxLength: 10000, description: 'Notes for the administrator: what is well sourced, what is family story, what you are unsure of.' },
-        sources: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 20,
-          description: 'The evidence. At least one source must have a title and a url or a citation.',
-          items: {
-            type: 'object',
-            properties: {
-              title: { type: 'string', maxLength: 300 },
-              url: { type: 'string', maxLength: 2000 },
-              citation: { type: 'string', maxLength: 2000 },
-              quote: { type: 'string', maxLength: 3000 },
-            },
-            required: ['title'],
-            additionalProperties: false,
-          },
-        },
-      },
-      ['title', 'body', 'summary', 'sources'],
-    ),
-    async run(args, ctx) {
-      only(args, ['title', 'slug', 'kicker', 'dek', 'branch', 'side', 'hero', 'people', 'body', 'summary', 'details', 'sources']);
-      const story: Record<string, unknown> = { title: args.title, body: args.body };
-      for (const k of ['slug', 'kicker', 'dek', 'branch', 'side', 'hero', 'people']) if (args[k] !== undefined && args[k] !== null && args[k] !== '') story[k] = args[k];
-      try {
-        const made = await ctx.deps.suggestions.create(ctx.user, { kind: 'story', summary: args.summary, details: args.details ?? '', sources: args.sources, story }, { via: 'mcp' });
-        const draft = (made.proposed?.story ?? {}) as { body?: unknown[]; slug?: string };
-        return {
-          id: made.id,
-          status: made.status,
-          kind: made.kind,
-          blocks: Array.isArray(draft.body) ? draft.body.length : 0,
-          replaces: draft.slug ?? null,
-          message:
-            'The draft is saved and is waiting for review. Nothing has been published: an administrator of the site must read it and publish it first. The family member can follow it under "My suggestions" on the site.',
-        };
-      } catch (e) {
-        if (!(e instanceof SuggestionError)) throw e;
-        throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was submitted.`);
-      }
-    },
-  },
+  proposeStory,
+  updateStory,
+  listStoryPitches,
+  pitchStory,
 
   {
     name: 'list_journeys',

@@ -218,7 +218,7 @@ as they are. On AWS nothing reads them at run time: `scripts/import-workspace.ts
   `sources/<file>`, or `cache/<branch>/<file>.txt` for page text a researcher saved by hand
 - `data/media.json` — `[{id,file:"p/abc.jpg",w,h,people:[ids],kind,caption,year?,credit?,page_url?,rights?,hidden?,avatarFor?,avatar?}]`
 - `data/stories.json` — `[{slug,order,branch,side,kicker,title,dek,hero,people:[ids],body:[blocks]}]` (the build's
-  blocks are `{t:"h"|"p"|"fig"|"q"|"people"}`; the import converts them and the API serves typed blocks: "Chapters as typed blocks")
+  blocks are `{t:"h"|"p"|"fig"|"q"|"people"}`; the import converts them to typed blocks and to one markdown document: "Chapters as one markdown document")
 - `media/<name>.jpg` in the data bucket — the files named by `media[].file` / `avatar` (key = `media/` + basename),
   uploaded by `scripts/publish-data.ts`
 
@@ -322,14 +322,17 @@ Tree
   carry `photo` rewritten the same way. `GET /api/media/{id}` and the tag routes are under
   "Picture tags by selection" in "The member pages".
 - `GET /api/stories` → list without `body`; `GET /api/stories/{slug}` → full story
-  (the body is a list of typed blocks with `format: 2` and `refs`; see "Chapters as typed blocks" under "The member pages")
+  (the text is one markdown document, `markdown`, with `format: 3`, `version` and `refs`; see "Chapters as one markdown document" under "The member pages")
+- `POST /api/stories`, `PUT /api/stories/{slug}` (the site's editor; same section)
+- `(admin) GET /api/admin/suggestions/{id}/story-diff` → what publishing a chapter draft would change (same section)
 - `GET /api/places?scope=direct|all&from=&to=` → birthplace counts; `GET /api/places/births` → every birth as a
   nameless event, for the Places globe (both under "Birthplaces and the map")
 
 Suggestions
-- `POST /api/suggestions` `{personId?, kind:"correction"|"addition"|"new-person"|"photo"|"story"|"journey"|"fact"|"other", summary, details, proposed?:{…free-form fields}, sources:[{title, url?, citation?, quote?}]}`
+- `POST /api/suggestions` `{personId?, kind:"correction"|"addition"|"new-person"|"photo"|"story"|"story-pitch"|"journey"|"fact"|"other", summary, details, proposed?:{…free-form fields}, sources:[{title, url?, citation?, quote?}]}`
   (`story`, `journey` and `fact` may carry a draft: `story`, `journey`, `fact`; see their sections)
-  — at least one source with a title and either a url or a citation is **required** (400 otherwise).
+  — at least one source with a title and either a url or a citation is **required** (400 otherwise),
+  except for a `story-pitch` and a new version of a chapter (see "Chapters as one markdown document").
   → `{suggestion}` with `status:"pending"`.
 - `GET /api/suggestions?mine=1` → the caller's suggestions with status and admin note
 - `(admin) GET /api/admin/suggestions?status=pending|approved|rejected`
@@ -400,8 +403,8 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
 - `get_ancestors {id, generations?}` (default 4, max 12; ancestors reached only through a lead carry
   `possibleLine: true`) / `get_descendants {id, generations?}` (default 3, max 6); 200 people at most
 - `find_relationship {a, b}`
-- `list_branches {branch?}` (summaries shortened in the overview) / `get_story {slug?}` (no slug: the list) /
-  `search_sources {query, kind?, limit?, offset?}`
+- `list_branches {branch?}` (summaries shortened in the overview) / `get_story {slug?}` (no slug: the list; with
+  one: `markdown`, `version` and what the text points at) / `search_sources {query, kind?, limit?, offset?}`
 - `list_open_questions {branch?}` — brick walls and next records to pull (overview, or one branch in full)
 - `birthplaces {scope?, from?, to?}` — the counts of `GET /api/places`
 - `list_service {war?, person?, grade?, limit?, offset?}` / `list_places_to_see {region?, kind?, relevance?, nearHome?, person?, limit?, offset?}`
@@ -415,9 +418,11 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   {via:"mcp"})`, so the same validation and research-scope rule as the HTTP route; sources required; returns the
   pending suggestion id and says an admin must approve it. A refusal is a tool result with `isError: true`
   carrying the service's code and message (`branch_closed` with the full explanation).
-- `propose_story {title, body, summary, sources, …}`, `list_journeys {…}` / `get_journey {id}` / `propose_journey {journey, summary,
-  sources}`, `propose_fact {fact, summary, sources}` — chapters as typed blocks, journeys and the structured records;
-  each proposal is a suggestion an administrator decides
+- `pitch_story {pitch, why, people?, draws_on?, opening?, related_story?}` / `list_story_pitches {}` /
+  `propose_story {title, markdown, summary, sources, pitchId?, …}` / `update_story {slug, version, summary,
+  markdown | edits:[{old_text, new_text}], title?, …}` — story ideas and chapters; each write waits for an administrator
+- `list_journeys {…}` / `get_journey {id}` / `propose_journey {journey, summary, sources}`, `propose_fact {fact, summary,
+  sources}` — journeys and the structured records; each proposal is a suggestion an administrator decides
 - `list_my_suggestions {}`
   Server `instructions` tell the client: this is a private family record; cite source numbers; never
   present leads as proven; suggestions need sources and are reviewed by an admin; check research scope first;
@@ -1955,55 +1960,67 @@ seed file). The events are general history, seeded from `db/seed/historical-even
 that table is about the family. `GET /api/service` and `GET /api/visit` are unchanged in shape; their
 entries now come from tables (docs/database.md).
 
-### Chapters as typed blocks
+### Chapters as one markdown document
 
-`GET /api/stories` lists the chapters without `body`, each with `minutes` (to read it, at about 220 words a
-minute, at least 1) and `places` (the names on its maps, at most 12). `GET /api/stories/{slug}` → the chapter
-with `format: 2`, `minutes`, and
+A chapter's text is one markdown document (`fh.story.body_md`), in the life story's subset with
+headings, quotes with their attribution, pictures of the record, cards for people, places to visit and
+journeys, links to people and source marks `[^n]`. **The grammar is the header of
+`services/api/src/core/story-md.ts`**, which the server checks and the site's editor writes.
+
+`GET /api/stories` lists the chapters without their text, each with `minutes` (to read it, at about 220
+words a minute, at least 1) and `places` (the names on the maps of a research chapter, at most 12).
+`GET /api/stories/{slug}` → 
 
 ```
 { slug, order, branch?, side?, kicker?, title, dek?, hero?, people: [ids],
-  format: 2, body: [Block], mentioned: [ids],
+  format: 3, markdown, version, mentioned: [ids],
   refs: { people: {"<id>": PersonBrief}, media: {"<id>": Media}, visits: {"<id>": VisitEntry},
           journeys: {"<id>": JourneyBrief}, sources: {"<n>": Source} },
   minutes }
 ```
 
 `people` is the chapter's own list; `mentioned` are people a card or a link in the text names who are
-not in that list. `refs` holds everything the blocks point at that is in the record (a block whose
-target has gone is still in `body`: skip it). **This replaces the old blocks** (`{t: "h"|"p"|"fig"|"q"|
-"people"}`): every chapter is converted on import.
+not in that list. `refs` holds everything the text points at that is in the record. `version` is a
+short hash of the title, dek, kicker, hero, listed people and text.
 
-| Block | Fields | From the old format |
-|---|---|---|
-| `heading` | `text` (plain) | `h` |
-| `text` | `text` (one paragraph, inline markup), `src?: [source numbers]` | `p` (`html`) |
-| `quote` | `text` (plain), `source` (who said or wrote it, and where), `n?` (a source number) | `q` (`cite` → `source`) |
-| `figure` | `media` (picture id), `caption?` (inline markup) | `fig` |
-| `person` | `id`, `note?` | one for each id of a `people` block |
-| `place` | `visit` (place-to-visit id), `note?` | new |
-| `journey` | `id` (a journey of the record), `note?` | new |
-| `timeline` | `title?`, `items: [{date, text, src?, people?: [ids]}]` (1 to 12) | new |
-| `map` | `title?`, `places: [{name, cc?, rg?, year?, note?}]` (1 to 12; town level) | new |
+The research still writes typed blocks (`fh.story.body`: `heading`, `text`, `quote`, `figure`,
+`person`, `place`, `journey`, `timeline`, `map`; older `h`/`p`/`fig`/`q`/`people` are converted). A row
+without `body_md` reads as its blocks converted (`blocksToStoryMd`), the import fills the column, and
+drafts sent with `body` blocks are still taken for one release. A timeline becomes a heading and a list
+of dated lines, a map a heading and a list of places (country and region codes are not written).
 
-Inline markup, in a text block's `text`, a figure's `caption` and a timeline line's `text` only: `<b>`,
-`<i>`, `<em>` without attributes, and `[[person-id|the words shown]]` for a link to a person. Escape
-everything else when rendering. Consecutive `person` blocks are meant to be shown as one row of cards.
+**Drafts.** `POST /api/suggestions` `{kind: "story", summary, details?, sources, story, base?}` where
+`story` is `{title, markdown, slug?, kicker?, dek?, branch?, side?: "p"|"m", hero?, people?: [ids]}`.
+The draft is checked: every person, picture, place to visit, journey, branch and source number must be
+in the record, at least one paragraph, at most 60,000 characters; `400 invalid_story` with a message
+that names the line. `base` (the `version` read) makes it a new version of the chapter `slug` names:
+`409 changed_since` when that is not the current one. `sources` may be left out then (by an assistant
+only when the new version adds nothing). Without `base` a `slug` naming an existing chapter replaces its
+text (drafts the site's older form sends).
 
-A draft is a suggestion: `POST /api/suggestions` `{kind: "story", summary, details?, sources, story}`
-where `story` is `{title, body: [Block], slug?, kicker?, dek?, branch?, side?: "p"|"m", hero?, people?:
-[ids]}`. `sources` is required as for every suggestion (at least one with a title and a link or a
-citation); no `personId` is needed. The draft is checked block by block: every person, picture, place
-to visit, branch and source number must be in the record, a quote must have its `source`, at least one
-`text` block, at most 200 blocks; `400 invalid_story` with a message that names the block. The stored
-draft is `suggestion.proposed.story`. With `slug` naming an existing chapter the draft proposes new
-text for it; without, it is a new chapter.
-`POST /api/admin/suggestions/{id}/decision` `{decision: "approve", note?, story?}` publishes it: the
-administrator's edited `story` when given, else the draft. A new chapter gets the slug made from its
-title (`-2`, `-3` … when taken) and goes after the others; a draft for an existing chapter replaces
-its blocks and keeps its place, and whatever the draft leaves unsaid (kicker, dek, branch, side, hero,
-the list of people). `suggestion.proposed.story.slug` is then the published address. `story_person`
-and `story_place` are rewritten from the blocks in the same transaction. Rejecting publishes nothing.
+**The site's editor.** `POST /api/stories` `{title, markdown, kicker?, dek?, hero?, people?, summary,
+sources?}` and `PUT /api/stories/{slug}` `{version, markdown, title?, kicker?, dek?, hero?, people?,
+summary?, sources?}`. An administrator's is published at once (change log, `updated_by`) →
+`{published: true, story}`; a member's becomes a waiting suggestion → `{published: false, suggestion}`
+(`summary` required; `sources` required for a new chapter). A field left out or empty stays. A stale
+`version` → `409 changed_since` with `currentVersion`.
+
+**Deciding.** `POST /api/admin/suggestions/{id}/decision` `{decision: "approve", note?, story?,
+acceptCurrent?}` publishes the administrator's edited `story` when given, else the draft. A new chapter
+gets the slug made from its title (`-2`, `-3` … when taken) and goes after the others; a draft for an
+existing chapter replaces its text and keeps its place, and whatever the draft leaves unsaid. A new
+version whose `base` is no longer current is refused (`409 changed_since`) unless `acceptCurrent`.
+`story_person`, `story_place` and `story_journey` follow the text, in the same transaction; `body` is
+emptied. `GET /api/admin/suggestions/{id}/story-diff` → `{slug, replaces, baseVersion, currentVersion,
+stale, researchWaiting, diff: {fields: [{name, before, after}], blocks: [{op: "same"|"added"|"removed"|
+"changed", before?, after?}], words: {before, after}}}`, against the chapter as it stands.
+
+**Pitches.** `{kind: "story-pitch", pitch: {pitch, why, people?, drawsOn?, opening?, relatedStory?}}`:
+an idea, no source. Stored as `proposed.pitch`; approving it only marks it wanted. A draft may carry
+`pitchId`; publishing it sets `proposed.pitch.writtenAs` (the slug) and `writtenBy`.
+
+**The import** never writes over a chapter whose text was changed on the site: the research's new text
+waits in `fh.story.body_md_research`, and the report counts it (`siteKept.chapters`).
 
 `GET /api/people/{id}` gains `stories: [{slug, title, kicker}]`: the chapters the person is listed in,
 shown on a card in, or named in the text of.

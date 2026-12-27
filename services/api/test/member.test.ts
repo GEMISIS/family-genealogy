@@ -5,7 +5,8 @@
  */
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { convertLegacyBody, inlineMarkupOk, storyRefs, validateStoryDraft } from '../src/core/blocks';
+import { convertLegacyBody, inlineMarkupOk, storyRefs } from '../src/core/blocks';
+import { validateStoryDraft } from '../src/core/story-md';
 import { livingYears } from '../src/core/snapshot';
 import { buildIndex, relationship, relativesOf } from '../src/core/tree';
 import { readWorkspace } from '../src/db/importer';
@@ -385,6 +386,19 @@ describe('chapters as typed blocks', () => {
     ],
   };
 
+  const DRAFT_MARKDOWN = [
+    '## Hives',
+    'When **[Gus](person:gus)** took over the hives from [his father](person:ned), *nothing* changed.[^1]',
+    '> Ned, head; Ada, wife\n> — Census return, household of Ned Alder [^2]',
+    '![Gus with his hives, and [Ray](person:ray) behind.](picture:m-gus)',
+    '::person ada | Kept the accounts.',
+    '::place v1 | The grave is easy to find.',
+    '## In short',
+    '- **1950** Gus is born.[^1]\n- **c. 1970** The hives move to York.',
+    '## Where',
+    '- Leeds, England (1950)\n- Harwell: The cemetery.',
+  ].join('\n\n');
+
   it('converts the research build\'s blocks without losing anything', () => {
     const legacy = [
       { t: 'h', text: 'A heading' },
@@ -412,13 +426,14 @@ describe('chapters as typed blocks', () => {
     expect(inlineMarkupOk('<b onclick="x">y</b>')).toBe(false);
   });
 
-  it('serves an imported chapter as blocks with what they point at, and keeps the link tables in step', async () => {
+  it('serves an imported chapter as one markdown document with what it points at, and keeps the link tables in step', async () => {
     const raw = fixtureRaw();
     raw.stories = [{ ...raw.stories[0], body: [{ t: 'p', html: 'Once [[gus|Gus]] and [[ned|Ned]] kept bees.' }, { t: 'fig', media: 'm-gus', caption: 'Hives' }, { t: 'people', ids: ['ada', 'gone'] }] }];
     const { t, lee } = await world({ raw, extras: true });
     const s = (await lee.get('/api/stories/the-alders')).body;
-    expect(s).toMatchObject({ slug: 'the-alders', format: 2, title: 'The Alders', people: ['gus'], mentioned: ['ned', 'ada'] });
-    expect(s.body).toEqual([{ type: 'text', text: 'Once [[gus|Gus]] and [[ned|Ned]] kept bees.' }, { type: 'figure', media: 'm-gus', caption: 'Hives' }, { type: 'person', id: 'ada' }, { type: 'person', id: 'gone' }]);
+    expect(s).toMatchObject({ slug: 'the-alders', format: 3, title: 'The Alders', people: ['gus'], mentioned: ['ned', 'ada'], version: expect.stringMatching(/^[0-9a-f]{16}$/) });
+    expect(s.body).toBeUndefined();
+    expect(s.markdown).toBe('Once [Gus](person:gus) and [Ned](person:ned) kept bees.\n\n![Hives](picture:m-gus)\n\n::person ada\n\n::person gone');
     expect(Object.keys(s.refs.people).sort()).toEqual(['ada', 'gus', 'ned']);
     expect(s.refs.people.gus).toMatchObject({ name: 'Gus Alder', years: '1950 – 2015' });
     expect(s.refs.media['m-gus'].file).toMatch(/^\/api\/media\/file\//);
@@ -436,7 +451,9 @@ describe('chapters as typed blocks', () => {
     expect(sent.status, JSON.stringify(sent.body)).toBe(200);
     const id = sent.body.suggestion.id as string;
     expect(sent.body.suggestion).toMatchObject({ kind: 'story', status: 'pending', personId: null });
-    expect(sent.body.suggestion.proposed.story.body).toHaveLength(8);
+    // sent as typed blocks, the form before the document, it is kept as the document
+    expect(sent.body.suggestion.proposed.story.body).toBeUndefined();
+    expect(sent.body.suggestion.proposed.story.markdown).toBe(DRAFT_MARKDOWN);
     // nothing is published by sending it
     expect((await lee.get('/api/stories')).body).toHaveLength(1);
     expect((await lee.get('/api/stories/the-bees-of-leeds')).status).toBe(404);
@@ -448,14 +465,15 @@ describe('chapters as typed blocks', () => {
     const list = (await lee.get('/api/stories')).body as { slug: string; order: number; people: string[] }[];
     expect(list.map((s) => [s.slug, s.order])).toEqual([['the-alders', 1], ['the-bees-of-leeds', 2]]);
     const s = (await lee.get('/api/stories/the-bees-of-leeds')).body;
-    expect(s).toMatchObject({ format: 2, title: 'The bees of Leeds', kicker: 'Alder', dek: 'Three generations and their hives.', branch: 'alder', side: 'p', hero: 'm-gus', people: ['gus', 'ned'], mentioned: ['ray', 'ada'] });
-    expect(s.body).toEqual(draft.body);
+    expect(s).toMatchObject({ format: 3, title: 'The bees of Leeds', kicker: 'Alder', dek: 'Three generations and their hives.', branch: 'alder', side: 'p', hero: 'm-gus', people: ['gus', 'ned'], mentioned: ['ray', 'ada'] });
+    expect(s.markdown).toBe(DRAFT_MARKDOWN);
     expect(Object.keys(s.refs.visits)).toEqual(['v1']);
     expect(s.refs.visits.v1).toMatchObject({ title: 'Grave of Gus Alder', town: 'Harwell' });
-    // the link tables follow the blocks
+    // the link tables follow the document
     expect((await t.db.query("SELECT person_id, in_list FROM fh.story_person WHERE story_slug = 'the-bees-of-leeds' ORDER BY position")).map((r) => Object.values(r))).toEqual([['gus', true], ['ned', true], ['ray', false], ['ada', false]]);
     const places = await t.db.query<{ place_to_visit_id: string | null; name: string | null }>("SELECT sp.place_to_visit_id, p.name FROM fh.story_place sp LEFT JOIN fh.place p ON p.id = sp.place_id WHERE sp.story_slug = 'the-bees-of-leeds' ORDER BY sp.position");
-    expect(places).toEqual([{ place_to_visit_id: 'v1', name: null }, { place_to_visit_id: null, name: 'Leeds, England' }, { place_to_visit_id: null, name: 'Harwell' }]);
+    // a map's places are words of the document, not places of the record
+    expect(places).toEqual([{ place_to_visit_id: 'v1', name: null }]);
     const row = (await t.db.query<{ contributed_by: string; suggestion_id: string }>("SELECT contributed_by, suggestion_id FROM fh.story WHERE slug = 'the-bees-of-leeds'"))[0];
     expect(row.suggestion_id).toBe(id);
     expect(row.contributed_by).toBe(sent.body.suggestion.by.sub);
@@ -473,7 +491,7 @@ describe('chapters as typed blocks', () => {
     expect(edited.status).toBe(200);
     const alders = (await lee.get('/api/stories/the-alders')).body;
     expect(alders).toMatchObject({ order: 1, branch: 'alder', dek: 'Bees and ledgers', hero: 'm-gus', people: ['gus'], mentioned: ['ada'] });
-    expect(alders.body).toEqual([{ type: 'text', text: 'Once there were bees, and [[ada|Ada]] counted them all.' }]);
+    expect(alders.markdown).toBe('Once there were bees, and [Ada](person:ada) counted them all.');
     // a rejected draft publishes nothing
     const no = await lee.post('/api/suggestions', { kind: 'story', summary: 'Not this one', sources: goodSources, story: { title: 'Never', body: [{ type: 'text', text: 'x' }] } });
     await admin.post(`/api/admin/suggestions/${no.body.suggestion.id}/decision`, { decision: 'reject' });
@@ -513,7 +531,7 @@ describe('chapters as typed blocks', () => {
     // the pure check says where the trouble is
     const ctx = { hasPerson: () => true, hasMedia: () => true, hasVisit: () => true, hasSource: () => true };
     expect(() => validateStoryDraft({ title: 'T t t', body: [text, { type: 'heading', text: '' }] }, ctx)).toThrow(/block 2/);
-    expect(validateStoryDraft({ title: '  A title ', body: [{ type: 'text', text: ' x ' }] }, ctx)).toEqual({ title: 'A title', body: [{ type: 'text', text: 'x' }] });
+    expect(validateStoryDraft({ title: '  A title ', body: [{ type: 'text', text: ' x ' }] }, ctx)).toEqual({ title: 'A title', markdown: 'x' });
   });
 });
 

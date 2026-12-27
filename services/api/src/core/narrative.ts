@@ -1,6 +1,7 @@
 /**
  * The life story of a person as one markdown document (docs/spec.md, "Life story in one document").
  * Pure, and with no dependencies: the API, the import and the static build (tools/build.ts) use it.
+ * A story's document (core/story-md.ts) is this subset with a little more, and is read with the same parser.
  *
  * The subset of markdown (anything else is plain text):
  *  - blocks: paragraph; `# ` large text (the summary line); `## ` a heading; `- ` and `1. ` lists; `> ` a quote;
@@ -14,9 +15,9 @@
 export const NARRATIVE_MAX = 20_000;
 
 /** Controls, and the characters that turn the direction of text round. Tab and newline are ordinary white space. */
-const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+export const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 const CONTROLS = new RegExp(CONTROL.source, 'g');
-const lines = (s: string): string => s.replace(/\r\n?|[\u2028\u2029]/g, '\n');
+export const lines = (s: string): string => s.replace(/\r\n?|[\u2028\u2029]/g, '\n');
 
 /** Checks a document sent to be stored: line endings become `\n` and trailing spaces go; nothing else is rewritten. */
 export function validateNarrative(v: unknown): { ok: true; value: string | null } | { ok: false; message: string } {
@@ -144,8 +145,11 @@ function brackets(src: string): Map<number, number> {
 
 const ADDRESS_MAX = 2000;
 
-/** `[text](http://…)` starting at `from`, whose `]` is at `k`, or null. */
-function linkAt(src: string, from: number, k: number | undefined): { label: string; href: string; end: number } | null {
+/** What a link may point at in a life story; a story takes people of the record as well. */
+const isWeb = (href: string): boolean => /^https?:\/\/[^/]/i.test(href);
+
+/** `[text](address)` starting at `from`, whose `]` is at `k`, or null. */
+function linkAt(src: string, from: number, k: number | undefined, accept: (href: string) => boolean): { label: string; href: string; end: number } | null {
   if (k === undefined || src[k + 1] !== '(') return null;
   let href = '';
   let open = 0;
@@ -154,13 +158,13 @@ function linkAt(src: string, from: number, k: number | undefined): { label: stri
     if (c === '\\' && PUNCT.test(src[j + 1] ?? '')) c = src[++j];
     else if (/\s/.test(c)) return null;
     else if (c === '(') open++;
-    else if (c === ')' && open-- === 0) return /^https?:\/\/[^/]/i.test(href) ? { label: src.slice(from + 1, k), href, end: j + 1 } : null;
+    else if (c === ')' && open-- === 0) return accept(href) ? { label: src.slice(from + 1, k), href, end: j + 1 } : null;
     href += c;
   }
   return null;
 }
 
-function parseInline(src: string, depth = 0): Ch[] {
+export function parseInline(src: string, accept: (href: string) => boolean = isWeb, depth = 0): Ch[] {
   const nodes: Node[] = [];
   const closes = brackets(src);
   for (let k = 0; k < src.length; ) {
@@ -180,9 +184,9 @@ function parseInline(src: string, depth = 0): Ch[] {
       continue;
     }
     if (c === '[' && depth < 3) {
-      const link = linkAt(src, k, closes.get(k));
+      const link = linkAt(src, k, closes.get(k), accept);
       if (link) {
-        const label = parseInline(link.label || link.href, depth + 1);
+        const label = parseInline(link.label || link.href, accept, depth + 1);
         for (const x of label) nodes.push({ ...x, href: link.href });
         k = link.end;
         continue;
@@ -268,7 +272,7 @@ function parseOld(s: string): Ch[] {
   return tidy(out);
 }
 
-const escapeInline = (s: string): string => s.replace(/[\\*[\]]/g, '\\$&');
+export const escapeInline = (s: string): string => s.replace(/[\\*[\]]/g, '\\$&');
 /** A line of plain text that would read as a block of another kind. */
 const escapeStart = (l: string): string => (/^[#>]/.test(l) || /^-(?=[\s-]|$)/.test(l) ? `\\${l}` : l.replace(/^(\d{1,9})\.(?=\s|$)/, '$1\\.'));
 
@@ -276,7 +280,7 @@ const escapeStart = (l: string): string => (/^[#>]/.test(l) || /^-(?=[\s-]|$)/.t
 const sameStyles = (a: readonly Ch[], b: readonly Ch[]): boolean => a.length === b.length && a.every((x, k) => x.c === b[k].c && (isSpace(x.c) || (x.b === b[k].b && x.i === b[k].i)));
 
 /** One paragraph in the old form as markdown ('' when it says nothing). */
-function paragraphToMarkdown(paragraph: string): string {
+export function paragraphToMarkdown(paragraph: string): string {
   const list = parseOld(paragraph);
   const write = (l: readonly Ch[]) => marked(l, (s) => (s === 'b' ? '**' : '*'), escapeInline).split('\n').map((x) => escapeStart(x.trim())).join('\n');
   // styles that overlap in a way asterisks cannot say are given up, never a word of the text
@@ -303,7 +307,7 @@ export function composeNarrative(summary: string | null | undefined, paragraphs:
 // blocks
 // ---------------------------------------------------------------------------------------------
 
-interface Block {
+export interface Block {
   kind: 'h1' | 'h2' | 'p' | 'ul' | 'ol' | 'quote';
   /** As written. */
   lines: string[];
@@ -316,7 +320,7 @@ interface Block {
   gap: string;
 }
 
-function blocksOf(md: string): Block[] {
+export function blocksOf(md: string): Block[] {
   const out: Block[] = [];
   let open: Block | null = null;
   let gap = '\n\n';

@@ -29,6 +29,9 @@ const TOOL_NAMES = [
   'list_open_branches',
   'suggest_change',
   'propose_story',
+  'update_story',
+  'list_story_pitches',
+  'pitch_story',
   'list_journeys',
   'get_journey',
   'propose_journey',
@@ -44,7 +47,7 @@ const TOOL_NAMES = [
   'get_wall',
   'report_recheck',
 ];
-const WRITE_TOOLS = ['suggest_change', 'propose_story', 'propose_journey', 'propose_fact', 'take_action', 'report_action', 'report_recheck'];
+const WRITE_TOOLS = ['suggest_change', 'propose_story', 'update_story', 'pitch_story', 'propose_journey', 'propose_fact', 'take_action', 'report_action', 'report_recheck'];
 const CHALLENGE = `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp", scope="mcp"`;
 
 interface World {
@@ -660,21 +663,19 @@ describe('tools', () => {
     expect(b.truncated).toBe(false);
 
     const list = (await tool(w, 'get_story')).data;
-    expect(list.stories).toEqual([{ slug: 'the-alders', title: 'The Alders', dek: 'Bees and ledgers', branch: 'alder', side: 'p' }]);
+    const common = { slug: 'the-alders', title: 'The Alders', dek: 'Bees and ledgers', branch: 'alder', side: 'p', words: 4, minutes: 1, origin: 'research', version: expect.stringMatching(/^[0-9a-f]{16}$/), url: `${ORIGIN}/stories/the-alders` };
+    expect(list.stories).toEqual([{ ...common, people: 1 }]);
     const story = (await tool(w, 'get_story', { slug: 'the-alders' })).data;
+    const { people: _count, ...facts } = { ...common, people: 0 };
     expect(story).toEqual({
-      slug: 'the-alders',
-      title: 'The Alders',
-      dek: 'Bees and ledgers',
-      branch: 'alder',
-      side: 'p',
-      url: `${ORIGIN}/stories/the-alders`,
+      ...facts,
+      hero: 'm-gus',
+      markdown: 'Once there were bees.',
       people: [{ id: 'gus', name: 'Gus Alder', url: url('gus') }],
-      body: [{ text: 'Once there were bees.' }],
     });
   });
 
-  it('get_story turns the story blocks into plain reading text', async () => {
+  it('get_story gives the document and what its marks point at', async () => {
     const raw = fixtureRaw();
     raw.stories[0].body = [
       { t: 'h', text: 'Leeds, 1950' },
@@ -684,60 +685,48 @@ describe('tools', () => {
       { t: 'people', ids: ['gus', 'ghost'] },
     ];
     const w = await world(raw);
-    expect((await tool(w, 'get_story', { slug: 'the-alders' })).data.body).toEqual([
-      { heading: 'Leeds, 1950' },
-      { text: 'When Gus (person gus) & Ivy Marsh (person ivy) met.' },
-      { quote: 'Ned, head; Ada, wife', cite: 'Census return' },
-      { picture: 'Gus with his hives' },
-      { people: [{ id: 'gus', name: 'Gus Alder', url: url('gus') }, { id: 'ghost' }] },
-    ]);
+    const story = (await tool(w, 'get_story', { slug: 'the-alders' })).data;
+    expect(story.markdown).toBe('## Leeds, 1950\n\nWhen **[Gus](person:gus)** & [Ivy Marsh](person:ivy) met.\n\n> Ned, head; Ada, wife\n> — Census return\n\n![Gus with his hives](picture:m-gus)\n\n::person gus\n\n::person ghost');
+    expect(story.mentioned).toEqual([{ id: 'ivy', name: 'Ivy Alder', url: url('ivy') }, { id: 'ghost' }]);
+    expect(story.pictures).toEqual([{ id: 'm-gus', caption: 'Gus with his hives' }]);
+    // a card for someone the record does not have: an update would be refused until it goes
+    expect(story.problem).toContain('"ghost" is not a person in the record');
   });
 
-  it('propose_story: a draft in typed blocks waits for an administrator, who publishes it', async () => {
+  it('propose_story: a draft waits for an administrator, who publishes it', async () => {
     const w = await world(fixtureRaw(), true);
     const description = TOOLS.find((t) => t.name === 'propose_story')!.description;
-    for (const phrase of ['THIS DOES NOT PUBLISH ANYTHING', '{"type":"heading"', '{"type":"text"', '{"type":"quote"', '{"type":"figure"', '{"type":"person"', '{"type":"place"', '{"type":"timeline"', '{"type":"map"', 'Sources are required for factual claims', 'never street addresses', '[[person-id|Name]]']) {
+    for (const phrase of ['THIS DOES NOT PUBLISH ANYTHING', '`## ` a heading', '`> ` a quote', '![caption](picture:<picture id>)', '::person <person id>', '::place <place-to-visit id>', '::journey <journey id>', '[words](person:<person id>)', '[^12]', 'Sources are required for factual claims', 'never street addresses']) {
       expect(description, phrase).toContain(phrase);
     }
-    const body = [
-      { type: 'heading', text: 'Hives' },
-      { type: 'text', text: 'When [[gus|Gus]] took over the hives, nothing changed.', src: [1] },
-      { type: 'quote', text: 'Ned, head; Ada, wife', source: 'Census return', n: 2 },
-      { type: 'person', id: 'ned' },
-      { type: 'person', id: 'ada' },
-      { type: 'place', visit: 'v1' },
-      { type: 'timeline', items: [{ date: '1950', text: 'Gus is born.' }] },
-      { type: 'map', places: [{ name: 'Leeds, England', cc: 'GB', rg: 'ENG', year: 1950 }] },
-    ];
-    // sources are required, and what the blocks point at must be in the record
-    const unsourced = await tool(w, 'propose_story', { title: 'The bees of Leeds', body, summary: 'A chapter about the bees', sources: [] });
+    const markdown = [
+      '## Hives',
+      'When [Gus](person:gus) took over the hives, nothing changed.[^1]',
+      '> Ned, head; Ada, wife\n> — Census return [^2]',
+      '::person ned',
+      '::place v1',
+      '::person ada | She kept the ledger.',
+    ].join('\n\n');
+    // sources are required, and what the document names must be in the record
+    const unsourced = await tool(w, 'propose_story', { title: 'The bees of Leeds', markdown, summary: 'A chapter about the bees', sources: [] });
     expect(unsourced.isError).toBe(true);
     expect(unsourced.text).toContain('Nothing was submitted');
-    const ghost = await tool(w, 'propose_story', { title: 'The bees of Leeds', body: [...body, { type: 'person', id: 'ghost' }], summary: 'A chapter about the bees', sources: goodSources });
+    const ghost = await tool(w, 'propose_story', { title: 'The bees of Leeds', markdown: `${markdown}\n\n::person ghost`, summary: 'A chapter about the bees', sources: goodSources });
     expect(ghost.isError).toBe(true);
     expect(ghost.text).toContain('invalid_story');
-    expect(ghost.text).toContain('block 9');
+    expect(ghost.text).toMatch(/line \d+: "ghost" is not a person/);
 
-    const made = await tool(w, 'propose_story', { title: 'The bees of Leeds', dek: 'Three generations.', people: ['gus'], body, summary: 'A chapter about the bees', details: 'From the census.', sources: goodSources });
+    const made = await tool(w, 'propose_story', { title: 'The bees of Leeds', dek: 'Three generations.', people: ['gus'], markdown, summary: 'A chapter about the bees', details: 'From the census.', sources: goodSources });
     expect(made.isError).toBe(false);
-    expect(made.data).toMatchObject({ status: 'pending', kind: 'story', blocks: 8, replaces: null });
+    expect(made.data).toMatchObject({ status: 'pending', kind: 'story', replaces: null });
     expect(made.data.message).toContain('Nothing has been published');
     expect((await tool(w, 'get_story')).data.stories).toHaveLength(1);
     const queued = (await w.admin.get('/api/admin/suggestions')).body.suggestions;
-    expect(queued).toMatchObject([{ id: made.data.id, kind: 'story', via: 'mcp', proposed: { story: { title: 'The bees of Leeds', body } } }]);
+    expect(queued).toMatchObject([{ id: made.data.id, kind: 'story', via: 'mcp', proposed: { story: { title: 'The bees of Leeds', markdown } } }]);
 
     expect((await w.admin.post(`/api/admin/suggestions/${made.data.id}/decision`, { decision: 'approve' })).status).toBe(200);
     const story = (await tool(w, 'get_story', { slug: 'the-bees-of-leeds' })).data;
-    expect(story).toMatchObject({ slug: 'the-bees-of-leeds', title: 'The bees of Leeds', dek: 'Three generations.', people: [{ id: 'gus' }] });
-    expect(story.body).toEqual([
-      { heading: 'Hives' },
-      { text: 'When Gus (person gus) took over the hives, nothing changed.' },
-      { quote: 'Ned, head; Ada, wife', cite: 'Census return' },
-      { people: [{ id: 'ned', name: 'Ned Alder', url: url('ned') }, { id: 'ada', name: 'Ada Alder', url: url('ada') }] },
-      { place: { title: 'Grave of Gus Alder', where: 'Hillside Cemetery, Harwell, Washington State, United States' } },
-      { timeline: [{ date: '1950', text: 'Gus is born.' }] },
-      { places: [{ name: 'Leeds, England', year: 1950 }] },
-    ]);
+    expect(story).toMatchObject({ slug: 'the-bees-of-leeds', title: 'The bees of Leeds', dek: 'Three generations.', people: [{ id: 'gus' }], markdown, places: [{ id: 'v1', title: 'Grave of Gus Alder' }], sources: [{ n: 1 }, { n: 2 }] });
   });
 
   it('journeys: list, one in full, and a proposal that waits for an administrator', async () => {

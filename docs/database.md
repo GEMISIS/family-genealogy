@@ -150,6 +150,12 @@ named on a card or in the text). story_place: key (`story_slug`, `target`), and 
 tables are rewritten from the blocks whenever the blocks are written, by the importer and by
 publishing alike (`db/story-writer.ts`).
 
+Migration 013 adds `body_md` (`text`: the chapter as one markdown document, core/story-md.ts; while
+null the API composes it from `body`), which the import fills and publishing from the site writes,
+emptying `body`; `site_edited_at` (when the text was last replaced on the site: with `contributed_by`,
+what keeps the import from writing over it); and `body_md_research` (the research's newer text for such a
+chapter, waiting for an administrator). All nullable and empty to start.
+
 A block is `{"type": …}` with: `heading` (`text`); `text` (`text`, `src?`); `quote` (`text`, `source`,
 `n?`); `figure` (`media`, `caption?`); `person` (`id`, `note?`); `place` (`visit`, `note?`); `timeline`
 (`title?`, `items: [{date, text, src?}]`); `map` (`title?`, `places: [{name, cc?, rg?, year?, note?}]`).
@@ -351,7 +357,7 @@ an `identity_request` with `person_id` set and `details.claim = true` waits for 
 **`suggestion`**, **`attachment`** — who, about which person, the proposed change, its sources,
 status, who decided and when, the patch that was applied; uploaded files by S3 key.
 Two kinds carry something an approval publishes as it stands, in `proposed`: `kind = 'story'` with
-`proposed.story` (a chapter draft in typed blocks) and `kind = 'tag'` with `proposed.tag`
+`proposed.story` (a chapter draft as markdown, with `proposed.base`, `newStory`, `pitchId`) and `kind = 'tag'` with `proposed.tag`
 (`{op: "add"|"move"|"remove"|"replace", mediaId, personId?, replacesId?, newPerson?, region?, label?,
 order?}`: `replacesId` is the person a replace takes the box from; `newPerson` (`{name, born?, died?, sex?,
 living?, relative?: {relativeId, relation}, note?}`) names someone not in the tree yet, with no `personId`).
@@ -360,6 +366,7 @@ attached?}` records who the tag went to. A tag request has `person_id` null when
 is attached to nobody. A turned-down tag request keeps the administrator's reason in `note` (required for
 this kind), and its audit entry (`change_log.action = 'tag-request-declined'`, `table_name = 'suggestion'`)
 keeps who, when and the reason. All of this lives in the existing columns: no migration was needed.
+`kind = 'story-pitch'` (an idea for a chapter) keeps `proposed.pitch`; nor did it need one.
 `kind = 'profile'` (a change to a person's page, docs/spec.md "Edit profile") keeps the change in
 `proposed.change` and, once applied, what it did in `proposed.applied` (`{fields, sources, made, noop}`).
 Migration 008 adds `other_person_id` (the second person of a change that joins two; phase 3),

@@ -16,7 +16,7 @@ signed-in relative can see, and nothing an administrator can do.
 
 ## What the server offers
 
-Thirty tools. Twenty-three only read; seven write, and none of those changes the record.
+Thirty-three tools. Twenty-four only read; nine write, and none of those changes the record.
 
 | Tool | What it does |
 |---|---|
@@ -28,14 +28,17 @@ Thirty tools. Twenty-three only read; seven write, and none of those changes the
 | `list_under_researched` | Who to dig into next: people ranked by how thin the research on them is, how close they are to you and how likely records survive, each with the reasons and the next call. |
 | `find_relationship` | How two people are related, in both directions, with the people linking them. |
 | `list_branches` | An overview of the record and the branches it is organised into. |
-| `get_story` | The written chapters of the family history. |
+| `get_story` | The family's stories (chapters): the list, or one as its markdown document with its `version`, the people, pictures, places, journeys and sources it points at. |
+| `list_story_pitches` | Your own story ideas and where each stands, and every accepted idea nobody has written yet. |
 | `search_sources` | Search the numbered sources (census returns, registers, obituaries, …), or read them by number, and see who cites each one. |
 | `list_open_questions` | What is still unknown: open questions, rejected claims, and brick walls. |
 | `birthplaces` | Where people were born, by modern country and region and by what those places were called at the time. |
 | `get_research_scope` | Whether suggestions about a particular person, or up to 50 at once, are accepted (see the rule below). |
 | `list_open_branches` | Where research is welcome right now. |
 | `suggest_change` | Send a correction, addition, new person, photograph or story idea to the review queue. |
-| `propose_story` | Send a draft chapter, written as typed blocks (headings, paragraphs, quotes with their source, pictures, person cards, places to visit, journey cards, a short timeline, a small map), to the review queue. An administrator reads it, may edit it, and publishes it or declines it. Sources are required for factual claims. |
+| `pitch_story` | Send an idea for a story (one sentence with something happening, why it is a good read, the people) to the review queue. No source is needed; saying yes only marks the idea as wanted. |
+| `propose_story` | Send the draft of a new story, as one markdown document, to the review queue (optionally written from a pitch). An administrator reads it, may edit it, and publishes it or declines it. Sources are required for factual claims. |
+| `update_story` | Send a new version of a story: the whole text, or `{old_text, new_text}` replacements, against the `version` that was read (refused when the story has changed since). It waits for an administrator like a new one. |
 | `list_journeys` | The journeys on record (emigrations, moves, voyages, military movements): from where to where, when, by what means, and who travelled; by person, kind, years or country. |
 | `get_journey` | One journey in full: travellers with role and age, stops, route, evidence, sources, places to visit and chapters. |
 | `propose_journey` | Send a journey, with sources, to the review queue. Every traveller must be in research scope. |
@@ -58,6 +61,28 @@ A tool that only reads is forgiving about how it is asked: a number sent as text
 different word for the same argument, a page address or a full name where a person id belongs. What
 was read differently is said in the answer (`argumentNotes`). The tools that write take exactly what
 they describe.
+
+### What a story is
+
+A story is not a person's page or the life story on it. Assistants are given this guide, in the
+server's instructions and in the tools that pitch and write (`STORY_GUIDE`):
+
+What a story is: a good read for its own sake (an event, a journey, a conflict, a mystery, a turning point, or a theme across several people), told start to finish. It does not have to be about one family member or one period. A person's life details (born, married, children, died) belong on that person's page and are not a story.
+
+1. Pitch an event, not a person. Say it in one sentence with something happening: "The Rowan brothers fought on opposite sides and came home to the same farm." If the sentence is only "the life of Ada Rowan", it belongs on her page.
+2. Name what is at stake. Someone must want, risk, lose or discover something: a journey, a quarrel, a disaster, a mystery, a hard choice, or a theme that links several people.
+3. Open on the moment: the scene, object or question that makes a reader curious. Never open with a birth date, a parentage or a description of the records.
+4. Stay with one story to the end: beginning, turn, outcome. When it is over, stop. Do not go on to the ancestors, the in-laws or the next generation.
+5. Leave profile facts on the profile. Cut lists of children, burial places, addresses and causes of death unless the plot needs them. Include only people who do something in the story, and give a kinship label once at most.
+6. Use only what the record supports. Never invent dialogue, feelings, motives or weather. Use exact details and short quotations from documents, and add well-known history where it helps the reader.
+7. Be honest about doubt, briefly. State an important uncertainty once, in plain words ("The family said he was shot; no report has been found."). Sources go in `[^n]` marks and `sources`, not written out in the prose; evidence grades and research to-do lists do not belong in a story. If the central event is itself doubtful, tell it as a mystery or do not pitch it.
+8. Make the search the story only when it has a twist ("A letter proved the Lindens and the Vosses were one family"). A list of which indexes were checked is not a story.
+9. End on an outcome or an image: what changed, what was lost, what is still unanswered. Never on a to-do list.
+10. Aim for 600 to 1,200 words. Ask before telling a painful story about living people or their close relatives. Name people who were enslaved or harmed as people, not as property or background. Final test: would someone outside the family read it to the end?
+
+The text is one markdown document (the grammar: services/api/src/core/story-md.ts). Nothing an
+assistant sends is published until an administrator approves it. One request to the server is at most
+64 KiB, so a very long story is changed with `edits` rather than sent whole.
 
 ### Help wanted and your assistant
 

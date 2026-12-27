@@ -4,6 +4,8 @@ import { SUGGESTION_STATUSES, SuggestionError } from '../core/suggestions';
 import type { HttpRes } from '../http';
 import { error, json, readJsonBody } from '../http';
 import { briefById } from '../core/snapshot';
+import type { StoryDraft } from '../core/blocks';
+import { reviewStory } from '../db/story-writer';
 import type { Route } from './types';
 import { adminOnly, signedIn } from './types';
 
@@ -45,6 +47,14 @@ export const suggestionRoutes: Route[] = [
     const status = req.query.status || 'pending';
     if (!(SUGGESTION_STATUSES as readonly string[]).includes(status)) return error(400, 'bad_request', 'status must be pending, approved or rejected.');
     return json(200, { suggestions: await deps.suggestions.listByStatus(status as SuggestionStatus) });
+  }),
+
+  // what publishing a chapter draft would change, against the chapter as it stands now
+  adminOnly('GET', '/api/admin/suggestions/:id/story-diff', async ({ params, deps }) => {
+    const proposed = (await deps.suggestions.get(params.id))?.proposed as { story?: StoryDraft; base?: string; newStory?: boolean } | undefined;
+    const story = proposed?.story;
+    if (!story || typeof story.title !== 'string' || (typeof story.markdown !== 'string' && !Array.isArray((story as { body?: unknown }).body))) return error(404, 'not_found', 'That suggestion carries no chapter.');
+    return json(200, await reviewStory(deps.db, { ...proposed, story }));
   }),
 
   adminOnly('POST', '/api/admin/suggestions/:id/decision', ({ req, params, user, deps }) =>

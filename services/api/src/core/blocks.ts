@@ -1,5 +1,7 @@
 /**
- * Chapters in one format: a chapter's body is a list of typed blocks.
+ * The older form of a chapter's body: a list of typed blocks. A chapter is now one markdown document
+ * (core/story-md.ts); the research's chapters and those published before are still stored as blocks
+ * (fh.story.body), converted to the document when read, and blocks are still taken on input.
  *
  *   heading   { type, text }
  *   text      { type, text, src? }            one paragraph
@@ -47,7 +49,7 @@ export const STORY_MAX_BLOCKS = 200;
 export const STORY_MAX_BYTES = 200_000;
 export const BLOCK_LIST_MAX = 12;
 
-/** A chapter as a member or an agent drafts it, and as an administrator publishes it. */
+/** A chapter as a member or an agent drafts it, and as an administrator publishes it (checked in core/story-md.ts). */
 export interface StoryDraft {
   /** Names an existing chapter to replace its text, or the address of a new one. Made from the title when absent. */
   slug?: string;
@@ -60,7 +62,8 @@ export interface StoryDraft {
   hero?: string;
   /** The people the chapter is about, in order (those only named in the text are found from the blocks). */
   people?: string[];
-  body: StoryBlock[];
+  /** The text: one markdown document (core/story-md.ts). */
+  markdown: string;
 }
 
 const PERSON_LINK_RE = /\[\[([^\]|]+)\|([^\]]*)\]\]/g;
@@ -225,7 +228,7 @@ export interface StoryContext {
   hasJourney?(id: string): boolean;
 }
 
-const bad = (message: string): never => {
+export const bad = (message: string): never => {
   throw new StoryDraftError(message);
 };
 
@@ -248,8 +251,8 @@ function marked(v: unknown, max: number, where: string, ctx: StoryContext): stri
   return text;
 }
 
-const plain = (v: unknown, max: number, where: string, min = 1): string => asText(v, { min, max, noAngles: true }) ?? bad(`${where}: plain text of ${min} to ${max} characters is needed.`);
-const optional = (v: unknown, max: number, where: string): string | undefined => (v === undefined || v === null || v === '' ? undefined : plain(v, max, where));
+export const plain = (v: unknown, max: number, where: string, min = 1): string => asText(v, { min, max, noAngles: true }) ?? bad(`${where}: plain text of ${min} to ${max} characters is needed.`);
+export const optional = (v: unknown, max: number, where: string): string | undefined => (v === undefined || v === null || v === '' ? undefined : plain(v, max, where));
 
 function block(raw: unknown, i: number, ctx: StoryContext): StoryBlock {
   const where = `block ${i + 1}`;
@@ -364,58 +367,12 @@ export function slugOf(title: string): string {
     .replace(/-+$/, '');
 }
 
-/** Checks a draft and returns it in its stored form. Throws StoryDraftError with a message for the writer. */
-export function validateStoryDraft(input: unknown, ctx: StoryContext): StoryDraft {
-  if (!isPlainObject(input)) return bad('The chapter must be a JSON object with a title and a body.');
-  const title = plain(input.title, 160, 'title', 3);
-  if (!Array.isArray(input.body) || input.body.length < 1) return bad('body must be a list of at least one block.');
-  if (input.body.length > STORY_MAX_BLOCKS) return bad(`A chapter has at most ${STORY_MAX_BLOCKS} blocks.`);
-  const body = input.body.map((b: unknown, i: number) => block(b, i, ctx));
-  if (!body.some((b) => b.type === 'text')) return bad('A chapter needs at least one paragraph of text.');
-  const draft: StoryDraft = { title, body };
-  if (input.slug !== undefined && input.slug !== null && input.slug !== '') {
-    if (typeof input.slug !== 'string' || !/^[a-z0-9][a-z0-9-]{1,59}$/.test(input.slug)) return bad('slug is 2 to 60 lower-case letters, digits and hyphens.');
-    draft.slug = input.slug;
-  }
-  const kicker = optional(input.kicker, 80, 'kicker');
-  if (kicker) draft.kicker = kicker;
-  const dek = optional(input.dek, 300, 'dek');
-  if (dek) draft.dek = dek;
-  if (input.branch !== undefined && input.branch !== null && input.branch !== '') {
-    if (!isId(input.branch) || (ctx.hasBranch && !ctx.hasBranch(input.branch))) return bad('branch must be a branch of the record.');
-    draft.branch = input.branch;
-  }
-  if (input.side !== undefined && input.side !== null && input.side !== '') {
-    if (input.side !== 'p' && input.side !== 'm') return bad('side is "p" (father\'s side) or "m" (mother\'s side).');
-    draft.side = input.side;
-  }
-  if (input.hero !== undefined && input.hero !== null && input.hero !== '') {
-    if (!isId(input.hero) || !ctx.hasMedia(input.hero)) return bad('hero must be the id of a picture in the record.');
-    draft.hero = input.hero;
-  }
-  if (input.people !== undefined && input.people !== null) {
-    if (!Array.isArray(input.people) || input.people.length > 60) return bad('people is a list of at most 60 person ids.');
-    const people: string[] = [];
-    for (const id of input.people) {
-      if (!isId(id) || !ctx.hasPerson(id)) return bad('people: every id must be a person in the record.');
-      if (!people.includes(id)) people.push(id);
-    }
-    if (people.length) draft.people = people;
-  }
-  if (Buffer.byteLength(JSON.stringify(draft), 'utf8') > STORY_MAX_BYTES) return bad('The chapter is too long.');
-  return draft;
+/** Checks a body in the older form, block by block. Throws StoryDraftError with a message for the writer. */
+export function validateStoryBlocks(body: unknown, ctx: StoryContext): StoryBlock[] {
+  if (!Array.isArray(body) || body.length < 1) return bad('body must be a list of at least one block.');
+  if (body.length > STORY_MAX_BLOCKS) return bad(`A chapter has at most ${STORY_MAX_BLOCKS} blocks.`);
+  const out = body.map((b: unknown, i: number) => block(b, i, ctx));
+  if (!out.some((b) => b.type === 'text')) return bad('A chapter needs at least one paragraph of text.');
+  if (Buffer.byteLength(JSON.stringify(out), 'utf8') > STORY_MAX_BYTES) return bad('The chapter is too long.');
+  return out;
 }
-
-/** The block format, in words, for the description of a tool or a form. */
-export const BLOCK_FORMAT_HELP = [
-  'body is a list of blocks, each an object with a "type":',
-  '- {"type":"heading","text":"…"}: a section heading (plain text).',
-  '- {"type":"text","text":"…","src":[12,40]}: one paragraph. Inline markup is limited to <b>, <i>, <em> and [[person-id|words shown]] for a link to a person. "src" lists the record\'s source numbers the paragraph rests on.',
-  '- {"type":"quote","text":"…","source":"Who said or wrote it, where and when","n":12}: quoted words; "source" is required, "n" is the source number when the record has it.',
-  '- {"type":"figure","media":"<picture id>","caption":"…"}: a picture already in the record.',
-  '- {"type":"person","id":"<person id>","note":"…"}: a card for one person.',
-  '- {"type":"place","visit":"<place-to-visit id>","note":"…"}: a card for a place to visit.',
-  '- {"type":"journey","id":"<journey id>","note":"…"}: a card for a journey on record.',
-  `- {"type":"timeline","title":"…","items":[{"date":"1862","text":"…","src":[7],"people":["<person id>"]}]}: 1 to ${BLOCK_LIST_MAX} dated lines.`,
-  `- {"type":"map","title":"…","places":[{"name":"Town, Region","cc":"US","rg":"OH","year":1900,"note":"…"}]}: 1 to ${BLOCK_LIST_MAX} places; town level at most, never a street address.`,
-].join('\n');
