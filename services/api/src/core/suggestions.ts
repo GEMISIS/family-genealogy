@@ -1178,13 +1178,13 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           if (draft || tag || journey || fact) {
             const plan = new Plan();
             // The sources sent with a journey or a record become sources of the record and are cited by
-            // what the approval writes: the same link is the same source, anything else is added.
+            // what the approval writes: the same link, or the same written citation, is the same source; anything else is added.
             const cited: number[] = [];
             if (journey || fact) {
               let next = Math.max(SITE_SOURCE_BASE, Number((await q.query<{ n: number | string | null }>('SELECT max(number) AS n FROM fh.source'))[0]?.n ?? 0)) + 1;
               for (const sent of Array.isArray(item.sources) ? item.sources : []) {
                 if (!sent || !sent.title || (!sent.url && !sent.citation)) continue;
-                const same = sent.url ? (await q.query<{ number: number }>('SELECT number FROM fh.source WHERE url = $1 AND hidden_at IS NULL ORDER BY number LIMIT 1', [sent.url]))[0] : undefined;
+                const same = sent.url ? (await q.query<{ number: number }>('SELECT number FROM fh.source WHERE url = $1 AND hidden_at IS NULL ORDER BY number LIMIT 1', [sent.url]))[0] : (await q.query<{ number: number }>('SELECT number FROM fh.source WHERE title = $1 AND says = $2 AND ($3::text IS NULL OR quote = $3) AND hidden_at IS NULL ORDER BY number LIMIT 1', [sent.title, sent.citation, sent.quote ?? null]))[0];
                 if (same) {
                   if (!cited.includes(Number(same.number))) cited.push(Number(same.number));
                   continue;

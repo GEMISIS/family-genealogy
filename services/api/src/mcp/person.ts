@@ -14,7 +14,7 @@ import type { PersonPage } from '../core/person-page';
 import { personPage } from '../core/person-page';
 import { BRANCH_CLOSED_MESSAGE } from '../core/research';
 import type { Snapshot } from '../core/snapshot';
-import { plain, profileUrl, ref, shorten, sourceView } from './shared';
+import { lean, plain, profileUrl, ref, shorten, sourceView } from './shared';
 import type { ToolContext } from './shared';
 import { ToolError } from './shared';
 
@@ -52,12 +52,6 @@ const entries = (life: Life): LifeEntry[] => [...life.entries, ...life.undated];
 const nameOf = (snap: Snapshot, id: string): string => snap.index.people[snap.index.pos.get(id) ?? -1]?.name ?? id;
 
 /** Takes out what is empty, so an answer says only what the record says. */
-function lean<T extends Record<string, unknown>>(o: T): T {
-  for (const [k, v] of Object.entries(o)) {
-    if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) delete o[k];
-  }
-  return o;
-}
 
 // ---------------------------------------------------------------------------------------------
 // family
@@ -299,6 +293,7 @@ export async function personAnswer(ctx: ToolContext, id: string, full: boolean):
   const scope = page.research;
   const research: Record<string, unknown> = { open: scope.open, reason: scope.reason, explanation: SCOPE_EXPLANATION[scope.reason] };
   if ('via' in scope && scope.via) research.openedBy = ref(ctx, snap, scope.via.personId);
+  if (scope.open || id === ctx.user.personId) research.next = `get_person_for_update {"id":"${id}"}, then update_person`;
   out.research = research;
   const more = counts(r);
   if (Object.keys(more).length) out.moreOnRecord = { ...more, next: `get_person_records {"id":"${id}"}` };

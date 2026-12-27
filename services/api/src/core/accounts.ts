@@ -1,0 +1,269 @@
+/**
+ * Who may come in, and as whom: invites and accounts as an administrator manages them. The admin pages
+ * (routes/admin.ts) and an administrator's assistant (mcp/admin.ts) both go through here, so the checks, the
+ * notices and the audit trail are the same for both.
+ *
+ * The caller has checked that it acts for an administrator. `via: 'assistant'` adds what holds for an
+ * assistant only: the audit entry says so (`detail.via`), the log keeps no ids, invites are counted (at most
+ * `ASSISTANT_INVITES_PER_DAY`), and no administrator's account is touched, the caller's own included: whoever
+ * could undo what an assistant did keeps their access.
+ */
+import type { AppDeps } from '../deps';
+import { AuthError } from '../ports';
+import type { AuditEntry } from './audit';
+import { writeAudit } from './audit';
+import type { Invite } from './invites';
+import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteStatus, listInvites, revokeInvite } from './invites';
+import type { Profile } from './profile';
+import { AccountError, identitySettled, linkStatusOf } from './profile';
+import { allowToday } from './rate';
+import type { Snapshot } from './snapshot';
+import type { LinkStatus, SessionUser } from './types';
+import { isId, isPlainObject, isSub } from './validate';
+
+export const ASSISTANT_INVITES_PER_DAY = 10;
+
+/** A refusal with the HTTP status and code the route passes on. */
+export class AccessError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AccessError';
+  }
+}
+const refuse = (status: number, code: string, message: string): never => {
+  throw new AccessError(status, code, message);
+};
+
+type By = Pick<SessionUser, 'sub'>;
+export interface How {
+  via?: 'assistant';
+}
+
+/** The entry of the audit trail, marked when it came through an assistant. */
+async function audit(deps: AppDeps, admin: By, how: How, entry: Omit<AuditEntry, 'at' | 'by'>): Promise<void> {
+  const detail = { ...(entry.detail ?? {}), ...(how.via ? { via: how.via } : {}) };
+  await writeAudit(deps.db, deps.now(), admin, { ...entry, ...(Object.keys(detail).length ? { detail } : {}) });
+}
+/** What an assistant does is logged by name only. */
+const log = (deps: AppDeps, how: How, event: string, fields: Record<string, unknown>): void => deps.log(event, how.via ? { via: how.via } : fields);
+
+/** An account belongs to someone who can use it: a person in the record who is alive and not a child. */
+export function accountPerson(snap: Snapshot, personId: unknown): { id: string; name: string } | null {
+  if (!isId(personId) || !snap.index.pos.has(personId)) return null;
+  const person = snap.index.people[snap.index.pos.get(personId)!];
+  if (isPlainObject(person.died) || person.minor === 1) return null;
+  return { id: person.id, name: person.name };
+}
+const nameOf = (snap: Snapshot, id: string | null): string | null => (id !== null && snap.index.pos.has(id) ? snap.index.people[snap.index.pos.get(id)!].name : null);
+
+/** Through an assistant, an administrator's account is left alone. */
+async function refuseAdministrators(deps: AppDeps, admin: By, sub: string, how: How): Promise<void> {
+  if (!how.via) return;
+  if (sub === admin.sub) refuse(400, 'cannot_change_self', 'An assistant cannot change the account of the administrator it acts for. They can do it themselves on the site, or ask another administrator.');
+  if ((await deps.auth.getUser(sub))?.isAdmin) refuse(403, 'needs_person', 'That is an administrator\'s account. A person changes it on the site, not an assistant.');
+}
+
+// ---------------------------------------------------------------------------------------------
+// invites
+// ---------------------------------------------------------------------------------------------
+
+/** An invite as the admin pages see it. The code is left out: it is shown once, in the answer that creates it. */
+export function inviteView(invite: Invite, snap: Snapshot, nowMs: number): Record<string, unknown> {
+  if (invite.kind === 'group') {
+    return {
+      id: invite.id,
+      kind: 'group',
+      personId: null,
+      personName: null,
+      label: invite.label,
+      status: inviteStatus(invite, nowMs),
+      expiresAt: invite.expiresAt,
+      created: invite.created,
+      createdBy: invite.createdBy,
+      usedBy: null,
+      usedAt: null,
+      revokedAt: invite.revokedAt,
+      maxUses: invite.maxUses,
+      uses: invite.uses,
+      joined: (invite.joined ?? []).map((j) => ({ ...j, personName: nameOf(snap, j.personId), claimPersonName: nameOf(snap, j.claimPersonId) })),
+    };
+  }
+  return {
+    id: invite.id,
+    kind: 'person',
+    personId: invite.personId,
+    personName: nameOf(snap, invite.personId),
+    label: invite.label,
+    status: inviteStatus(invite, nowMs),
+    expiresAt: invite.expiresAt,
+    created: invite.created,
+    createdBy: invite.createdBy,
+    usedBy: invite.usedBy,
+    usedAt: invite.usedAt,
+    revokedAt: invite.revokedAt,
+  };
+}
+
+export async function invites(deps: AppDeps): Promise<{ list: Invite[]; snap: Snapshot }> {
+  const [list, snap] = await Promise.all([listInvites(deps.db), deps.tree.get()]);
+  return { list, snap };
+}
+
+async function creating<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof InviteError) return refuse(e.code === 'exists' ? 409 : 400, e.code === 'exists' ? 'invite_exists' : 'invalid_input', e.message);
+    throw e;
+  }
+}
+
+/** An invite for one named person: someone living who is not a child and has no account. It works once, and expires. */
+export async function invitePerson(deps: AppDeps, admin: By, input: { personId?: unknown; label?: unknown; expiresDays?: unknown }, how: How = {}): Promise<Invite & { code: string }> {
+  const person = accountPerson(await deps.tree.get(), input.personId) ?? refuse(400, 'invalid_person', 'Choose the person in the tree this invite is for: someone living who is not a child.');
+  const days = input.expiresDays;
+  if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > INVITE_MAX_DAYS) return refuse(400, 'invalid_input', `Say how many days the invite lasts: expiresDays, a whole number from 1 to ${INVITE_MAX_DAYS}. Every invite expires.`);
+  if ((await deps.db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [person.id])).length) refuse(409, 'has_account', 'That person already has an account.');
+  if (how.via && !(await allowToday(deps.kv, admin.sub, 'assistant-invites', ASSISTANT_INVITES_PER_DAY, deps.now()))) refuse(429, 'too_many_invites', `At most ${ASSISTANT_INVITES_PER_DAY} invites a day can be made through assistants. More can be made on the site, on the Invites page.`);
+  const invite = await creating(() => createInvite(deps.db, { personId: person.id, label: input.label, expiresDays: days }, admin.sub, deps.now()));
+  await audit(deps, admin, how, { action: 'invite-created', target: invite.id, reason: '', detail: { days } });
+  log(deps, how, 'invite_created', { invite: invite.id, personId: person.id, by: admin.sub });
+  return invite;
+}
+
+/** A group invite (the site only: no assistant makes one). */
+export async function inviteGroup(deps: AppDeps, admin: By, input: { label?: unknown; expiresDays?: unknown; maxUses?: unknown }): Promise<Invite & { code: string }> {
+  const invite = await creating(() => createGroupInvite(deps.db, input, admin.sub, deps.now()));
+  await audit(deps, admin, {}, { action: 'invite-created', target: invite.id, reason: '', detail: { days: Number(input.expiresDays), group: true, places: invite.maxUses ?? 0 } });
+  deps.log('invite_created', { invite: invite.id, group: true, places: invite.maxUses, by: admin.sub });
+  return invite;
+}
+
+export async function withdrawInvite(deps: AppDeps, admin: By, id: unknown, how: How = {}): Promise<void> {
+  if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) return refuse(404, 'not_found', 'There is no such invite.');
+  try {
+    await revokeInvite(deps.db, id, admin.sub, deps.now());
+  } catch (e) {
+    if (e instanceof InviteError) return e.code === 'used' ? refuse(409, 'invite_used', e.message) : refuse(404, 'not_found', 'There is no such invite.');
+    throw e;
+  }
+  await audit(deps, admin, how, { action: 'invite-revoked', target: id, reason: '' });
+  log(deps, how, 'invite_revoked', { invite: id, by: admin.sub });
+}
+
+// ---------------------------------------------------------------------------------------------
+// accounts
+// ---------------------------------------------------------------------------------------------
+
+/** One row per account, with what the identity provider says of it. */
+export async function listAccounts(deps: AppDeps) {
+  const [accounts, users, snap] = await Promise.all([deps.profiles.list(), deps.auth.listUsers({ limit: 2000 }), deps.tree.get()]);
+  const identity = new Map(users.map((u) => [u.sub, u]));
+  return accounts.map((p) => {
+    const u = identity.get(p.sub);
+    const personId = typeof p.personId === 'string' && snap.index.pos.has(p.personId) ? p.personId : null;
+    return {
+      sub: p.sub,
+      email: p.email ?? u?.email ?? '',
+      name: `${p.givenName ?? u?.givenName ?? ''} ${p.familyName ?? u?.familyName ?? ''}`.trim(),
+      birthSurname: p.birthSurname ?? u?.birthSurname ?? '',
+      // DISABLED, PENDING (registered, the emailed code not entered yet) or the provider's own status
+      status: p.status === 'disabled' || u?.enabled === false ? 'DISABLED' : p.status === 'pending' ? 'PENDING' : p.status === 'unlinked' ? 'UNLINKED' : (u?.status ?? 'CONFIRMED'),
+      // the admins group of the user pool decides; the account's own copy is only a fallback for display
+      isAdmin: u ? u.isAdmin : p.role === 'admin',
+      created: p.created ?? u?.created ?? '',
+      personId,
+      personName: nameOf(snap, personId),
+      // made in the user pool without saying who it is, and not linked by an administrator yet
+      unlinked: p.status === 'unlinked',
+      linkStatus: personId !== null ? linkStatusOf(p) : ('none' as const),
+      // settled: the member has answered "Is this you?" with yes; setup: the step their first sign-in is at
+      settled: identitySettled(p),
+      setup: p.setupState ?? 'confirm-identity',
+      researchConsent: personId !== null && p.researchConsent === true,
+      researchConsentAt: p.researchConsentAt ?? null,
+      // two-factor sign-in as recorded at enrolment or, for a factor set up in the user pool, at its first use (null: not set up yet, or reset)
+      mfa: p.mfa ?? null,
+      mfaSetAt: p.mfaSetAt ?? null,
+      mfaResetAt: p.mfaResetAt ?? null,
+      // the last time the account signed in or renewed its session (to the quarter hour)
+      lastSeenAt: p.lastSeenAt ?? null,
+      invitedBy: p.invitedBy ?? null,
+    };
+  });
+}
+
+async function accountOf(deps: AppDeps, sub: unknown): Promise<{ sub: string; profile: Profile }> {
+  if (!isSub(sub)) return refuse(404, 'not_found', 'There is no such account.');
+  const profile = await deps.profiles.get(sub, { fresh: true });
+  return profile.exists === true ? { sub, profile } : refuse(404, 'not_found', 'There is no such account.');
+}
+
+/** `personId` with `confirm` and `unlink`: who the caller saw the account linked to (refused when it has moved since). */
+export type LinkChange = { set: unknown } | { confirm: true; personId?: unknown } | { unlink: true; personId?: unknown };
+
+/**
+ * Who an account is in the tree.
+ *  - `set`: links or re-links the account to that person: someone living, not a child, who has no account
+ *    (409 person_taken). An unlinked account becomes active; its member is asked "Is this you?" again.
+ *  - `unlink`: takes the person away: the account is unlinked, its research consent is off, its tokens are
+ *    revoked, and it sees no family data.
+ *  - `confirm`: a link the member made themselves becomes an administrator's (it can open their branch from now on).
+ */
+export async function linkAccount(deps: AppDeps, admin: By, account: unknown, change: LinkChange, how: How = {}): Promise<{ personId: string | null; linkStatus: LinkStatus }> {
+  const { sub, profile: current } = await accountOf(deps, account);
+  await refuseAdministrators(deps, admin, sub, how);
+  const changed = () => {
+    deps.research.invalidate();
+    deps.forgetUser(sub);
+  };
+  try {
+    if ('set' in change) {
+      const person = accountPerson(await deps.tree.get(), change.set) ?? refuse(400, 'invalid_person', 'Choose someone in the record who is living and not a child.');
+      const saved = await deps.profiles.relink(sub, person.id, admin.sub);
+      changed();
+      // (on the site the account row itself keeps who linked it and when; what an assistant does is always in the audit trail)
+      if (how.via) await audit(deps, admin, how, { action: 'link-confirmed', kind: 'account', target: sub, reason: '', detail: { set: true } });
+      log(deps, how, 'link_set', { target: sub, personId: person.id, by: admin.sub });
+      return { personId: person.id, linkStatus: linkStatusOf(saved) };
+    }
+    if (change.personId !== undefined && change.personId !== (current.personId ?? null)) refuse(409, 'link_changed', 'That account has been linked to someone else since the page was loaded. Reload and check again.');
+    if (current.personId === null || current.personId === undefined) return refuse(409, 'no_link', 'That account is not linked to anyone in the tree.');
+    if ('confirm' in change) {
+      if (current.linkStatus === 'pending') {
+        await deps.db.execute("UPDATE fh.account SET link_state = 'confirmed', link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, new Date(deps.now()).toISOString(), admin.sub]);
+        await audit(deps, admin, how, { action: 'link-confirmed', kind: 'account', target: sub, reason: '' });
+        changed();
+      }
+      return { personId: current.personId, linkStatus: 'confirmed' };
+    }
+    await deps.profiles.unlink(sub, admin.sub);
+    // what the account could reach by token goes with its access to the record
+    await deps.tokens.revokeAllForUser(sub);
+    changed();
+    await audit(deps, admin, how, { action: 'link-removed', kind: 'account', target: sub, reason: '' });
+    log(deps, how, 'link_removed', { target: sub, by: admin.sub });
+    return { personId: null, linkStatus: 'none' };
+  } catch (e) {
+    if (e instanceof AccountError) return e.code === 'person_taken' ? refuse(409, 'person_taken', 'That person already has an account. One account per person.') : refuse(404, 'not_found', 'There is no such account.');
+    throw e;
+  }
+}
+
+/** Disabling ends the account's sessions and agent tokens at once; the person row stays. Its holder is told. Throws AdminError too (core/admin.ts `hide`). */
+export async function setAccountDisabled(deps: AppDeps, admin: SessionUser, account: unknown, disabled: boolean, reason: unknown, how: How = {}): Promise<void> {
+  if (!isSub(account)) return refuse(404, 'not_found', 'There is no such account.');
+  if (account === admin.sub) refuse(400, 'cannot_change_self', 'You cannot disable your own account.');
+  await refuseAdministrators(deps, admin, account, how);
+  try {
+    await deps.admin.hide(admin, { kind: 'account', id: account, reason: typeof reason === 'string' && reason.trim() ? reason : 'Disabled on the Users page' }, disabled, how.via ? { via: how.via } : undefined);
+  } catch (e) {
+    if (e instanceof AuthError) return refuse(404, 'not_found', 'There is no such account.');
+    throw e;
+  }
+  log(deps, how, 'user_disabled', { target: account, disabled, by: admin.sub });
+}
