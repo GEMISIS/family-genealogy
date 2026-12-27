@@ -156,11 +156,16 @@ emptying `body`; `site_edited_at` (when the text was last replaced on the site: 
 what keeps the import from writing over it); and `body_md_research` (the research's newer text for such a
 chapter, waiting for an administrator). All nullable and empty to start.
 
+Migration 014 adds `general_sources` (`jsonb`: a list of source numbers, `source.number`): the sources the
+chapter draws on as a whole, which its text does not mark. The marked ones are read from `body_md`
+(`[^12]`). Null: none. Only publishing from the site writes it; the import leaves it as it is.
+
 A block is `{"type": …}` with: `heading` (`text`); `text` (`text`, `src?`); `quote` (`text`, `source`,
-`n?`); `figure` (`media`, `caption?`); `person` (`id`, `note?`); `place` (`visit`, `note?`); `timeline`
+`n?`, `src?`); `figure` (`media`, `caption?`, `src?`); `person` (`id`, `note?`); `place` (`visit`, `note?`); `timeline`
 (`title?`, `items: [{date, text, src?}]`); `map` (`title?`, `places: [{name, cc?, rg?, year?, note?}]`).
 The research build's older blocks are converted on import: `h` → heading, `p` → text, `q` → quote
-(`cite` becomes `source`), `fig` → figure, `people` → one `person` block for each id.
+(`cite` becomes `source`), `fig` → figure, `people` → one `person` block for each id; `src` stays with its
+block.
 
 **`conflict`**, **`conflict_side`**, **`battle`** (migration 006; they replace `service_era`, which
 006 drops) — wars, their sides and battles. conflict: `id`, `name`, `kind` (war, campaign, rebellion,
