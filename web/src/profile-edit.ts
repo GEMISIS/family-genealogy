@@ -22,8 +22,9 @@ import { placeField, placeWire } from './placefield.ts';
 import { sourceField, sourceWire } from './sourcefield.ts';
 import { hold } from './hold.ts';
 import { profileApi } from './profile-api.ts';
-import type { DecisionResult } from './profile-api.ts';
-import { changeCard, nowWords, rowsHtml } from './change-card.ts';
+import { rowsHtml } from './change-card.ts';
+import { loadMine, loadPage, openReview } from './review.ts';
+import { waitingOnPage } from './review-core.ts';
 import { lifeEditor } from './profile-life-edit.ts';
 import { ENTRY_KEY, lifeChipKey } from './profile-life-core.ts';
 import type { DecisionInput } from './types.ts';
@@ -32,7 +33,7 @@ import { freeDialog, journeyDialog, recordDialog } from './send-dialog.ts';
 import { storyEditing } from './profile-story.ts';
 import { candidateIds } from './person-match.ts';
 import type { PersonChoice } from './personfield.ts';
-import { attributionWords, END_REASONS, addWords, kindWord, kindsOf, unusualWords, waitingFor, EVENT_KINDS, GRADES, NAME_KINDS, NAME_KIND_WORDS, DECLINE_REASONS, TEXT_FIELDS, TEXT_MAX, TEXT_WORDS, aboutChange, approvalWords, bornChange, changeWaits, confirmer, countWords, eventWord, headerChange, NAME_PARTS, partsChange, showsAs, isEventKind, isStoryLine, itemKey, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sentWords, splitFields, targetOf, waitingWords, linkWaitWords, linkWhat, twoParentsWords, expectedRest, expectedWords, marriedAlreadyWords, partnerLines } from './profile-core.ts';
+import { attributionWords, END_REASONS, addWords, kindWord, kindsOf, unusualWords, waitingFor, EVENT_KINDS, GRADES, NAME_KINDS, NAME_KIND_WORDS, TEXT_FIELDS, TEXT_MAX, TEXT_WORDS, aboutChange, approvalWords, bornChange, changeWaits, confirmer, countWords, eventWord, headerChange, NAME_PARTS, partsChange, showsAs, isEventKind, isStoryLine, itemKey, lineChanged, lineWas, opNoun, outcomeWords, pictureUrl, resultWords, sectionOf, sentWords, splitFields, targetOf, waitingWords, linkWaitWords, linkWhat, twoParentsWords, expectedRest, expectedWords, marriedAlreadyWords, partnerLines } from './profile-core.ts';
 import type { AddRelation, ConnectionFact, LinkDetails, NewPersonIn, ProfileChangeItem, Relation, ChangeView, FactView, LifeItem, LifeItemIn, NameParts, ProfileChange, ProfileEdit, ProfileOp, SectionKey, Sex, SourceRef, TextField } from './profile-core.ts';
 import type { PlaceControl } from './placefield.ts';
 import type { SourceControl } from './sourcefield.ts';
@@ -166,7 +167,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
     const bar = (x: string, f: () => void): void => { const b0 = u.$(x, HTMLButtonElement); if (b0) { b0.disabled = false; b0.addEventListener('click', f); } };
     bar('pe-add', addMenu);
     bar('pe-hist', history_);
-    bar('pe-review', startReview);
+    bar('pe-review', () => { startReview(); });
     bar('pe-waits', () => { const w0 = u.$('pe-waits'); waitingDialog((w0 && w0.dataset.waits || '').split(' ').filter(Boolean)); });
     /* the review is offered when something waits for this caller's decision on this page */
     offerReview();
@@ -768,13 +769,6 @@ export function mountProfileEdit(o: EditOptions): () => void {
     if (lifeEd.click(b)) return;
     if (b.dataset.withdraw) { withdraw(b); return; }
     if (b.dataset.why) { const w = u.$('pe-why', HTMLInputElement); if (w) { w.value = b.dataset.why; w.focus(); } return; }
-    if (b.dataset.rvwhy) {
-      const w = u.$('pe-rv-why', HTMLTextAreaElement), e0 = u.$('pe-rv-err');
-      if (w) { w.value = b.dataset.rvwhy; w.removeAttribute('aria-invalid'); if (e0) e0.hidden = true; if (window.matchMedia('(pointer: fine)').matches) w.focus(); }
-      if (b.parentElement) Array.from(b.parentElement.children).forEach((x) => { x.setAttribute('aria-pressed', String(x === b)); });
-      return;
-    }
-    if (b.dataset.rv || (b.dataset.ccExist && open && open.item === '__review')) { reviewClick(b); return; }
     if (b.dataset.story || b.dataset.menu === 'story') { story.click(b); return; }
     if (b.dataset.menu) { fromMenu(b.dataset.menu); return; }
     if (b.dataset.dates) { if (!open) whichDate(); return; }
@@ -957,8 +951,8 @@ export function mountProfileEdit(o: EditOptions): () => void {
   /** After a change: the page read again and what changed drawn where it stands; only then does the dialog close, the
       focus go back to the fact's pencil and the bar say what happened. A link changed the tree (`reindex`): the people
       index is read again first, so the family panel, the relation line and the Tree page are right without a reload. */
-  function redrawThen(back: string, at: string, words: string, alert?: string, reindex?: boolean): void {
-    if (!P) return;
+  function redrawThen(back: string, at: string, words: string, alert?: string, reindex?: boolean): Promise<void> {
+    if (!P) return Promise.resolve();
     const show = (): void => {
       if (ended) return;
       if (open) shut();
@@ -970,7 +964,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
       /* a corrected name is in the page's address too (once the dialog's own step is gone from the history) */
       if (reindex) setTimeout(() => { if (alive() && !(D && D.open)) nav.set('edit-' + id); }, 400);
     };
-    (reindex ? (store.invalidate(), A.reloadIndex()) : Promise.resolve()).then(() => o.redraw(undecorate)).then(show, show);
+    return (reindex ? (store.invalidate(), A.reloadIndex()) : Promise.resolve()).then(() => o.redraw(undecorate)).then(show, show);
   }
 
   /* ---------- "Add to this page": everything the caller may add, in the dialog ---------- */
@@ -1037,37 +1031,32 @@ export function mountProfileEdit(o: EditOptions): () => void {
   }
 
   /* ---------- the waiting changes: what they are, take one back, or review them (an administrator, the person) ---------- */
-  /* one walk through them: the list as it was when it began (so "2 of 3" holds still), and those done with */
-  let reviewList: ProfileChangeItem[] = [], reviewAt = 0, reviewSaid = '';
-  const reviewGone = new Set<string>(), reviewTally = { kept: 0, dropped: 0 };
   const isAdm = (): boolean => !!(st.user && st.user.isAdmin);
-  /* who reviews here: an administrator (everything), or the person (or a parent answering for them), who is offered
-     only what still waits for their own answer — never what they sent themselves */
+  /* who reviews here: an administrator (everything, what their own assistant left waiting included), or the person (or
+     a parent answering for them), who is offered only what still waits for their own answer — never what they sent */
   function reviewable(): ProfileChangeItem[] {
     const me = st.user ? st.user.personId : null;
-    return (P && P.review ? P.review : []).filter((x) => !x.by.mine && (isAdm() || (x.needs !== 'admin' && x.expected.some((e) => e.id === me) && !x.agreed.some((a) => !!a.person && a.person.id === me))));
+    return (P && P.review ? P.review : []).filter((x) => isAdm() || (!x.by.mine && (x.needs !== 'admin' && x.expected.some((e) => e.id === me) && !x.agreed.some((a) => !!a.person && a.person.id === me))));
   }
-  const reviewer = (): 'admin' | 'person' | null => (!reviewable().length ? null : isAdm() ? 'admin' : 'person');
-  function loadReview(): Promise<ProfileChangeItem[]> { return Promise.resolve(reviewable()); }
-  /* on the bar: "3 suggested changes are waiting", and "Review" (opened at once when the reader came to review) */
+  /* on the bar: "3 suggested changes are waiting", and "Review" */
   function offerReview(): void {
+    const mine = reviewable();
+    drawOffer(mine.length);
+    /* an administrator reviews all that waits on the page: suggestions of other kinds too, which the page's own list leaves out */
+    if (isAdm()) profileApi.reviewSets().then((sets) => { if (alive()) drawOffer(waitingOnPage(sets, id, mine)); }, () => undefined);
+  }
+  function drawOffer(n: number): void {
     const r = u.$('pe-review'); if (!r) return;
-    const n = reviewable().length;
     let line = u.$('pr-count');
     if (!line) { r.insertAdjacentHTML('beforebegin', '<span class="pr-count" id="pr-count"></span>'); line = u.el('pr-count'); r.setAttribute('aria-describedby', 'pr-count'); }
     line.textContent = n === 1 ? '1 suggested change is waiting' : n + ' suggested changes are waiting';
     line.hidden = r.hidden = !n;
     r.textContent = 'Review';
-    let auto = false;
-    try { auto = sessionStorage.getItem('pe-review') === id; if (auto) sessionStorage.removeItem('pe-review'); } catch { /* none */ }
-    /* after this turn: the rest of the page's buttons are wired by then */
-    if (auto) setTimeout(() => { if (alive() && !open) startReview(); }, 0);
   }
   function waitingDialog(ids: string[]): void {
     if (!P) return;
-    const i = reviewable().findIndex((x) => ids.indexOf(x.id) >= 0);
-    if (i < 0) { listWaiting(ids); return; }
-    walk(reviewable(), i);
+    const x = reviewable().find((y) => ids.indexOf(y.id) >= 0);
+    if (x) startReview(x.id); else listWaiting(ids);
   }
   function listWaiting(ids: string[]): void {
     if (!P) return;
@@ -1081,29 +1070,20 @@ export function mountProfileEdit(o: EditOptions): () => void {
     }).join('') + '<div class="pe-actions"><button type="button" class="btn quiet" id="pe-cancel">Close</button></div>');
     u.el('pe-cancel').addEventListener('click', () => { close(); });
   }
-  function startReview(): void {
-    loadReview().then((list) => {
-      if (!alive()) return;
-      if (list.length) walk(list, 0); else saidAt('', 'Nothing on this page is waiting for you.');
-    }, (e: StoreError) => { saidAt('', e.message); });
-  }
-  function walk(list: ProfileChangeItem[], at: number): void {
-    reviewList = list; reviewAt = at; reviewSaid = '';
-    reviewGone.clear(); reviewTally.kept = reviewTally.dropped = 0;
-    drawReview();
-  }
-  const senderOf = (x: ProfileChangeItem): string => (x.by.person ? x.by.person.name : x.by.name);
-  const reviewLeft = (): ProfileChangeItem[] => reviewList.filter((x) => !reviewGone.has(x.id));
-  const namesakes = (x: ProfileChangeItem): boolean => !!(x.candidates && x.candidates.length);
-  /* "Keep all": the same sender's, leaving out what wants a look of its own (a death, someone who may be in the tree) */
-  const together = (x: ProfileChangeItem): ProfileChangeItem[] => (x.deathReport || namesakes(x) ? [] : reviewLeft().filter((y) => senderOf(y) === senderOf(x) && !y.deathReport && !namesakes(y)));
-  /* on to the next one still to decide (round to the first when at the end); past the list when none is left */
-  function advance(): void {
-    for (let i = 1; i <= reviewList.length; i++) {
-      const n = (reviewAt + i) % reviewList.length;
-      if (!reviewGone.has(reviewList[n].id)) { reviewAt = n; return; }
-    }
-    reviewAt = reviewList.length;
+  /* all that waits here in one dialog (review.ts), at the piece asked for; the page is drawn again once, before it closes */
+  function startReview(at?: string): void {
+    if (!P) return;
+    const fresh = (): Promise<ProfileEdit> => profileApi.get(id).then((p) => { P = p; return p; });
+    openReview({
+      title: own() ? 'Changes to your page' : 'Changes to ' + (P.header.name.value || P.person.name) + '’s page', admin: isAdm(), ...(at ? { at } : {}),
+      load: () => fresh().then(() => (isAdm() ? loadPage(id, reviewable()) : loadMine(reviewable()))),
+      back: () => [u.$('pe-review'), u.$('pe-add')],
+      done: (r) => {
+        indexStale = true;
+        /* a name or a family link may have changed: the people index is read again too */
+        return (r.kept ? (store.invalidate(), A.reloadIndex()) : Promise.resolve()).then(fresh).then(() => redrawThen('pe-review', '', r.words), () => redrawThen('pe-review', '', r.words));
+      },
+    }).then((opened) => { if (!opened && alive()) saidAt('', 'Nothing on this page is waiting for you.'); }, (e: StoreError) => { if (alive()) saidAt('', e.message); });
   }
   /* a line said politely inside the dialog (the page's own live line is out of reach while a dialog is up) */
   function say(words: string): void {
@@ -1114,134 +1094,9 @@ export function mountProfileEdit(o: EditOptions): () => void {
     l.textContent = '';
     setTimeout(() => { l.textContent = words; }, 80);
   }
-  const chips = (words: readonly string[]): string => '<div class="pv-chips pr-chips" role="group" aria-label="Reasons to choose from">' + words.map((w) => '<button type="button" class="pv-chip" data-rvwhy="' + esc(w) + '" aria-pressed="false">' + esc(w) + '</button>').join('') + '</div>';
-  function drawReview(): void {
-    const item = reviewList[reviewAt];
-    if (!item) { finishReview(); return; }
-    const adm = isAdm(), from = senderOf(item), all = adm ? together(item) : [], left = reviewLeft().length;
-    const title = reviewList.length > 1 ? 'Suggested change ' + (reviewAt + 1) + ' of ' + reviewList.length : 'A suggested change';
-    open = { key: 'text', item: '__review', remove: false, back: left ? 'pe-review' : 'pe-add', at: '' };
-    showDialog(title, (reviewSaid ? '<p class="pr-last" aria-hidden="true">' + esc(reviewSaid) + '</p>' : '') +
-      changeCard(item, { mode: adm ? 'admin' : 'inbox', me: st.user ? st.user.personId : null, actions: false, inDialog: true }) +
-      '<div class="pv-reason pr-why" id="pe-rv-box" hidden><label for="pe-rv-why">' + (adm ? 'Why not keep it? <span class="opt">(optional)</span>' : 'Why is it not right?') + '</label>' +
-      (adm ? '' : '<p class="hint" id="pr-why-hint">' + esc(A.firstName({ name: from })) + ' is told, in these words. 3 to 300 characters.</p>') +
-      chips(adm ? ['Not correct', 'No source for it', 'Already on the page', 'Not about this person'] : DECLINE_REASONS) +
-      '<textarea id="pe-rv-why" rows="2" maxlength="300"' + (adm ? '' : ' required aria-required="true" aria-describedby="pr-why-hint pe-rv-err"') + '></textarea><p class="field-err" id="pe-rv-err" role="alert" hidden></p></div>' +
-      '<div class="pr-moved" id="pr-moved" role="alert" hidden></div>' +
-      '<p class="field-err" id="pe-rv-fail" role="alert" hidden></p>' +
-      '<div class="pe-actions pr-acts" id="pr-acts"><button type="button" class="btn" data-rv="keep">' + (adm ? (namesakes(item) ? 'Add as someone new' : 'Keep') : 'Agree') + '</button><button type="button" class="btn quiet" data-rv="drop">' + (adm ? 'Don’t keep' : 'Not right') + '</button>' +
-      (all.length > 1 ? '<button type="button" class="btn quiet" data-rv="all">Keep all ' + all.length + ' from ' + esc(A.firstName({ name: from })) + '</button>' : '') +
-      (left > 1 ? '<button type="button" class="btn quiet" data-rv="skip">Next<span class="sr">, deciding this one later</span></button>' : '') + '</div>');
-    u.el('pe-dlg-b').scrollTop = 0;
-    say(reviewSaid);
-  }
-  /* after the last one: the page drawn again with what is saved now, and the bar's count with it */
-  function finishReview(): void {
-    const k = reviewTally.kept, d = reviewTally.dropped, adm = isAdm();
-    const said = [k ? k + (adm ? ' kept' : ' agreed') : '', d ? d + (adm ? ' not kept' : ' turned down') : ''].filter(Boolean).join(', ');
-    stalePage = false;
-    redrawThen(reviewable().length ? 'pe-review' : 'pe-add', '', said ? 'Review finished: ' + said + '.' : 'Review finished.');
-  }
-  type Extra = { acceptCurrent?: true; existingPersonId?: string; allowDuplicate?: true };
-  /* one request for one decision or for several ("Keep all"); then the record as it is now is read, so that the page
-     is right however the dialog is left. A namesake's choice goes by the queue's own route, which takes it */
-  function decide(items: ProfileChangeItem[], decision: 'approve' | 'reject', note: string, extra: Extra = {}): Promise<DecisionResult[]> {
-    const rest = { ...(note ? { note } : {}), ...(extra.acceptCurrent ? { acceptCurrent: true as const } : {}) };
-    let job: Promise<DecisionResult[]>;
-    if (isAdm() && (extra.existingPersonId || extra.allowDuplicate)) {
-      const one = items[0].id;
-      job = store.admin.decide(one, { decision, ...rest, ...extra } as DecisionInput).then((): DecisionResult[] => [{ id: one, outcome: 'applied' }], (e: StoreError): DecisionResult[] => {
-        if (e.code !== 'changed_since' && e.code !== 'already_decided') throw e;
-        return [{ id: one, outcome: e.code, message: e.message, now: e.body && (e.body as Record<string, unknown>).now }];
-      });
-    } else if (isAdm()) job = profileApi.decideAdmin(items.map((x) => ({ id: x.id, decision: decision === 'approve' ? 'keep' as const : 'decline' as const, ...rest })));
-    else job = profileApi.decideMine(items.map((x) => ({ id: x.id, decision, ...rest })));
-    return job.then((results) => {
-      if (!results.some((r) => r.outcome !== 'changed_since' && r.outcome !== 'refused')) return results;
-      stalePage = true; indexStale = true;
-      /* something applied: a name or a family link may have changed, so the people index is read again too */
-      const index = results.some((r) => r.outcome === 'applied') ? (store.invalidate(), A.reloadIndex()) : Promise.resolve();
-      return index.then(() => profileApi.get(id)).then((p) => {
-        P = p;
-        /* those still to come are read again with it, so that "now" on the next card is what the page holds now */
-        reviewList = reviewList.map((x) => (p.review || []).find((y) => y.id === x.id) || x);
-        return results;
-      }, () => results);
-    });
-  }
-  function reviewClick(b: HTMLElement): void {
-    const item = reviewList[reviewAt];
-    if (!item || !open) return;
-    const act = b.dataset.rv, adm = isAdm(), box = u.$('pe-rv-box'), acts = u.$('pr-acts');
-    if (act === 'skip') { reviewSaid = ''; advance(); drawReview(); return; }
-    if (act === 'leave') { reviewGone.add(item.id); reviewSaid = 'Left as it is: it is still waiting.'; advance(); drawReview(); return; }
-    const send = (items: ProfileChangeItem[], decision: 'approve' | 'reject', note: string, extra: Extra, doing: string): void => {
-      const fail = u.$('pe-rv-fail');
-      if (release) return;
-      if (fail) fail.hidden = true;
-      lockDlg(b, doing);
-      /* a button that is disabled loses the focus: it is given back, so a refusal does not drop it on the page */
-      const back = (): void => { b.focus({ preventScroll: true }); };
-      decide(items, decision, note, extra).then((results) => {
-        if (!alive()) return;
-        unlockDlg();
-        results.forEach((r) => {
-          if (r.outcome === 'changed_since' || r.outcome === 'refused') return;
-          reviewGone.add(r.id);
-          if (r.outcome === 'applied' || r.outcome === 'waiting') reviewTally.kept++; else if (r.outcome === 'declined') reviewTally.dropped++;
-        });
-        /* closed while it was being sent: the page is drawn again with what came of it */
-        if (!open || open.item !== '__review') { if (stalePage && !open) { stalePage = false; redrawThen('pe-review', '', 'Saved.'); } return; }
-        const bad = results.find((r) => r.outcome === 'changed_since' || r.outcome === 'refused');
-        const done = results.filter((r) => r !== bad && r.outcome !== 'changed_since' && r.outcome !== 'refused');
-        reviewSaid = !done.length ? '' : done.length > 1 ? done.length + (decision === 'approve' ? ' kept.' : ' not kept.')
-          : done[0].outcome === 'already_decided' ? 'That one had been decided or taken back meanwhile.'
-          : done[0].outcome === 'waiting' ? 'Agreed. An administrator checks it too.'
-          : done[0].outcome === 'declined' ? (adm ? 'Not kept.' : 'Turned down. ' + A.firstName({ name: senderOf(item) }) + ' is told why.')
-          : adm ? 'Kept. It is on the page now.' : 'Agreed. It is on the page now.';
-        if (!bad) { advance(); drawReview(); return; }
-        const at = reviewList.findIndex((x) => x.id === bad.id);
-        if (at >= 0 && (at !== reviewAt || done.length)) { reviewAt = at; drawReview(); } else back();
-        problem(bad);
-      }, (e: StoreError) => {
-        if (!alive()) return;
-        unlockDlg();
-        back();
-        if (e.code === 'reason_required' && box) { box.hidden = false; const err = u.$('pe-rv-err'); if (err) { err.textContent = e.message; err.hidden = false; } return; }
-        const f = u.$('pe-rv-fail'); if (f) { f.textContent = e.message || 'That could not be sent. Try again.'; f.hidden = false; f.scrollIntoView({ block: 'nearest' }); }
-      });
-    };
-    /* "it has changed since": what the page reads now, and the choice; anything else refused is said */
-    const problem = (r: DecisionResult): void => {
-      if (r.outcome !== 'changed_since') { const f = u.$('pe-rv-fail'); if (f) { f.textContent = r.message || 'That could not be decided.'; f.hidden = false; f.scrollIntoView({ block: 'nearest' }); } return; }
-      const moved = u.$('pr-moved'), a = u.$('pr-acts'), now = nowWords(r.now);
-      if (!moved) return;
-      moved.innerHTML = '<p>This part of the page has changed since it was suggested.' + (now ? ' The page now reads <b>' + esc(now) + '</b>.' : '') + '</p><p>Apply the suggestion anyway, in place of what is there now? Or leave it, and nothing changes.</p><div class="cc-acts"><button type="button" class="btn" data-rv="anyway">Apply anyway</button><button type="button" class="btn quiet" data-rv="leave">Leave it</button></div>';
-      moved.hidden = false; if (a) a.hidden = true; if (box) box.hidden = true;
-      const go = moved.querySelector<HTMLElement>('button'); if (go) { go.focus({ preventScroll: true }); moved.scrollIntoView({ block: 'nearest' }); }
-    };
-    if (act === 'anyway') send([item], 'approve', '', { acceptCurrent: true }, 'Keeping…');
-    else if (b.dataset.ccExist) send([item], 'approve', '', { existingPersonId: b.dataset.ccExist }, 'Linking…');
-    else if (act === 'keep') send([item], 'approve', '', adm && namesakes(item) ? { allowDuplicate: true } : {}, adm ? 'Keeping…' : 'Sending…');
-    else if (act === 'all') send(together(item), 'approve', '', {}, 'Keeping…');
-    else if (act === 'drop' && box) {
-      if (box.hidden) {
-        box.hidden = false;
-        b.textContent = adm ? 'Don’t keep it' : 'Turn it down';
-        const many = acts && acts.querySelector<HTMLElement>('[data-rv="all"]'); if (many) many.hidden = true;
-        /* a keyboard goes to the box; a finger has the reasons to tap first, without the keyboard in the way */
-        const t = window.matchMedia('(pointer: fine)').matches ? u.$('pe-rv-why') : box.querySelector<HTMLElement>('.pv-chip');
-        if (t) t.focus({ preventScroll: true });
-        box.scrollIntoView({ block: 'nearest' });
-        return;
-      }
-      const note = val('pe-rv-why');
-      if (!adm && (note.length < 3 || note.length > 300)) { const err = u.$('pe-rv-err'); if (err) { err.textContent = 'Say in a few words why it is not right (3 to 300 characters).'; err.hidden = false; } const t = u.$('pe-rv-why'); if (t) { t.setAttribute('aria-invalid', 'true'); t.focus(); } return; }
-      send([item], 'reject', note, {}, 'Sending…');
-    }
-  }
 
   /* ---------- the history of this page: what the server shows this reader, newest first ---------- */
+  const senderOf = (x: ProfileChangeItem): string => (x.by.person ? x.by.person.name : x.by.name);
   function histRow(x: ProfileChangeItem): string {
     const day = (iso: string | null | undefined): string => (iso ? ' on ' + u.date(iso) : '');
     const by = x.proposedBy ? x.proposedBy.name : senderOf(x), d = x.decidedBy;

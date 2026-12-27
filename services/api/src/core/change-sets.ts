@@ -77,7 +77,8 @@ export interface ReviewService {
   /**
    * Administrator (the caller checks; `via: 'mcp'` is checked by `SuggestionService.decide`): decides the pieces
    * named, then with `rest` whatever of that set still waits. Each on its own, all or nothing. The sender of a
-   * set gets one message for it. Body: `{decisions?: [{id, decision: 'keep'|'decline', note?, acceptCurrent?}],
+   * set gets one message for it. Body: `{decisions?: [{id, decision: 'keep'|'decline', note?, acceptCurrent?,
+   * allowDuplicate?, existingPersonId?}],
    * rest?: {setId, decision, note?}}`. `profileOnly`: refuse anything that is not a change to a page.
    * Throws ProfileError 400 invalid_decision, 404 not_found (no such set).
    */
@@ -247,8 +248,10 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
         const decision = raw.decision === 'keep' || raw.decision === 'approve' ? 'approve' : raw.decision === 'decline' || raw.decision === 'reject' ? 'reject' : null;
         if (!decision) return { id, outcome: 'refused', code: 'invalid_decision', message: 'decision must be "keep" or "decline".' };
         const note = typeof raw.note === 'string' && raw.note ? raw.note : undefined;
+        // someone new whose name is in the tree already: someone else, or that very person (a person on the site says which)
+        const who = via !== 'web' ? {} : { ...(raw.allowDuplicate === true ? { allowDuplicate: true } : {}), ...(typeof raw.existingPersonId === 'string' ? { existingPersonId: raw.existingPersonId } : {}) };
         // (the store itself refuses to let an assistant keep a removal or a picture)
-        const done = await suggestions.decide(admin, id, { decision, ...(note ? { note } : {}), ...(raw.acceptCurrent === true ? { acceptCurrent: true } : {}) }, { via, quiet: batchId !== null });
+        const done = await suggestions.decide(admin, id, { decision, ...(note ? { note } : {}), ...(raw.acceptCurrent === true ? { acceptCurrent: true } : {}), ...who }, { via, quiet: batchId !== null });
         const kept = done.status === 'approved';
         if (batchId) told.push({ batchId, authorId: String(row.author_id), summary: String(row.summary), kept, ...(done.note ? { note: done.note } : {}) });
         return { id, outcome: kept ? 'applied' : 'declined' };

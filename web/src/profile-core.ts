@@ -402,6 +402,11 @@ export interface ProfileChangeItem {
   note?: string;
   decidedRole?: string;
   decidedAt?: string;
+  /** the changes it was sent together with (null: on its own), and whether an AI assistant sent it */
+  setId?: string | null;
+  via?: 'web' | 'mcp';
+  /** it takes something away from the page */
+  removal?: boolean;
 }
 
 export interface SourceBrief {
@@ -834,6 +839,11 @@ export function changeRows(item: { before: unknown; after: unknown }): ChangeRow
     return out;
   }
   if ('relation' in ra || 'relation' in rb) return [linkRow(rb, ra)];
+  if ('newPerson' in ra) {
+    const p = rec(ra.newPerson), sex = sv(p.sex);
+    const said: [string, string][] = [['Name', sv(p.name)], ['Surname at birth', sv(p.birthSurname)], ['Born', sv(p.born)], ['Died', sv(p.died)], ['Living', p.living === true ? 'Yes' : ''], ['Sex', sex && sex !== 'U' ? sexWord(sex).replace(/^./, (c) => c.toUpperCase()) : ''], ['Note', sv(p.note)]];
+    return said.filter((x) => x[1]).map(([label, after]) => ({ label, before: '', after }));
+  }
   if (('index' in ra || 'index' in rb) && ('text' in ra || 'text' in rb) && !('type' in ra || 'type' in rb)) return [{ label: 'A paragraph of the life story', before: sv(rb.text), after: sv(ra.text) }];
   if ('mediaId' in ra || 'mediaId' in rb) return [{ label: 'Profile picture', before: rb.mediaId ? 'The picture before' : '', after: ra.mediaId ? 'Another of their pictures' : '' }];
   const one = Object.keys(ra).length ? ra : rb;
@@ -853,7 +863,7 @@ function linkRow(b: Record<string, unknown>, a: Record<string, unknown>): Change
     const when = [sv(st.d) ? 'from ' + sv(st.d) : '', sv(st.p), sv(en.d) ? 'until ' + sv(en.d) : '', sv(en.reason)].filter(Boolean).join(', ');
     return [who, sv(x.kind) ? kindWord(rel, sv(x.kind)) : '', when].filter(Boolean).join(', ');
   };
-  return { label: rel === 'partner' ? 'Partner' : rel === 'parent' ? 'Parent' : 'Child', before: said(b), after: said(a) };
+  return { label: rel === 'partner' ? 'Partner' : rel === 'parent' ? 'Parent' : 'Child', before: said(b), after: Object.keys(a).length ? said({ ...b, ...a }) : '' }; /* what a change does not mention stays as it is */
 }
 
 /** What became of a change, for its sender: "Applied", "Not accepted: “…”", "Taken back", or who it waits for. */

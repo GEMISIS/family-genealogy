@@ -92,7 +92,9 @@ const PITCH = { pitch: 'A swarm left the Rowan hives and two families spent a we
 describe('the guide', () => {
   it('is given to every assistant: in the instructions and in the tools that pitch and write', () => {
     expect(INSTRUCTIONS).toContain(STORY_GUIDE);
-    for (const name of ['pitch_story', 'propose_story', 'update_story']) expect(TOOL_BY_NAME.get(name)!.description, name).toContain(STORY_GUIDE);
+    for (const name of ['pitch_story', 'propose_story']) expect(TOOL_BY_NAME.get(name)!.description, name).toContain(STORY_GUIDE);
+    // a new version points at the same rules instead of repeating them: every word here is read by every assistant in every conversation
+    expect(TOOL_BY_NAME.get('update_story')!.description).toContain('those of propose_story');
     for (const name of ['pitch_story', 'propose_story', 'update_story']) expect(TOOL_BY_NAME.get(name)!.description, name).toContain('waits for an administrator');
     expect(TOOL_BY_NAME.get('get_story')!.description).not.toContain('one per branch');
     expect(TOOL_BY_NAME.has('suggest_change')).toBe(false);

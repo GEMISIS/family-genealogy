@@ -135,6 +135,20 @@ describe('the review queue', () => {
     expect((await w.t.db.query<any>('SELECT date_text FROM fh.event WHERE id = $1', [clerk]))[0].date_text).toBe('1920');
   });
 
+  it('never publishes a story: a draft waits for a person who has read it, while an idea for one may be accepted', async () => {
+    const w = await world();
+    const draft = (await tool(w, w.member, 'propose_story', { title: 'The swarm that left', markdown: 'A swarm left the hives one June morning and two families spent a week quarrelling over it.', summary: 'The quarrel over a swarm.', sources: goodSources })).data;
+    const idea = (await tool(w, w.member, 'pitch_story', { pitch: 'A swarm left the hives and two families spent a week quarrelling over it.', why: 'Both families wanted the bees, and only one could keep them.' })).data;
+    expect(draft.status).toBe('pending');
+    expect(idea.status).toBe('pending');
+    const { data } = await tool(w, w.helper, 'decide_review', { decisions: [{ id: draft.id, decision: 'keep' }, { id: idea.id, decision: 'keep' }] });
+    expect(data.results.map((r: any) => r.outcome)).toEqual(['needs a person', 'kept']);
+    expect(((await w.admin.get('/api/stories')).body as { title: string }[]).map((s) => s.title)).not.toContain('The swarm that left');
+    // a person on the site still can
+    expect((await w.admin.post(`/api/admin/suggestions/${draft.id}/decision`, { decision: 'approve' })).status).toBe(200);
+    expect(((await w.admin.get('/api/stories')).body as { title: string }[]).map((s) => s.title)).toContain('The swarm that left');
+  });
+
   it('says what is wrong with a call', async () => {
     const w = await world();
     expect((await tool(w, w.helper, 'get_review_set', { ref: 'set-nothing' })).text).toContain('list_review_queue');

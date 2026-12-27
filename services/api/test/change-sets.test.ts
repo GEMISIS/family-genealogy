@@ -392,6 +392,27 @@ describe('reviewing sets', () => {
     expect((await lee.post('/api/admin/review/decisions', { rest: { setId: third.set.id, decision: 'keep' } })).status).toBe(403);
   });
 
+  it('someone new whose name is in the tree: someone else, or that very person, said with the decision; the sender still hears once', async () => {
+    const { t, admin, lee, edits, review, helper, consent } = await world();
+    await consent(lee);
+    const kin = (relation: string, kind: string, name: string) => ({ op: { op: 'connection-add', relation, kind, other: { newPerson: { name } }, allowDuplicate: true, allowUnusual: true } });
+    const { set, results } = await edits.submitSet(await bearer(t, lee), 'gus', { summary: SUMMARY, sources: [register], changes: [kin('child', 'birth', 'Sam Alder'), kin('partner', 'partnership', 'Jan Březina'), home('Harwell')] }, mcp);
+    const [sam, second, lived] = results.map((r) => r.id);
+    const items = (await admin.get(`/api/review/sets/${set.id}`)).body.items;
+    expect(items.find((i: any) => i.id === second).candidates[0].personId).toBe('jan');
+    const keep = { id: sam, decision: 'keep' };
+    expect((await admin.post('/api/admin/review/decisions', { decisions: [keep] })).body.results).toMatchObject([{ id: sam, outcome: 'refused', code: 'namesake_exists' }]);
+    // not an assistant's to say
+    expect((await review.decide(await helper(), { decisions: [{ ...keep, allowDuplicate: true }] }, { via: 'mcp' })).results).toMatchObject([{ outcome: 'refused', code: 'namesake_exists' }]);
+    t.outbox.length = 0;
+    const done = await admin.post('/api/admin/review/decisions', { decisions: [{ ...keep, allowDuplicate: true }, { id: second, decision: 'keep', existingPersonId: 'jan' }, { id: lived, decision: 'keep' }] });
+    expect(done.body.results).toMatchObject([{ outcome: 'applied' }, { outcome: 'applied' }, { outcome: 'applied' }]);
+    const { index } = await t.app.deps.tree.get();
+    const called = (name: string) => index.people.filter((p) => p.name === name).length;
+    expect([called('Jan Březina'), called('Sam Alder')]).toEqual([1, 2]);
+    expect(t.outbox.filter((m) => m.to === 'lee@family.test' && /kept/.test(m.text))).toHaveLength(1);
+  });
+
   it('an administrator\'s assistant decides too, but keeps no removal and no picture; what it did is on record', async () => {
     const { t, admin, lee, edits, review, suggestions, helper, consent } = await world();
     await consent(lee);

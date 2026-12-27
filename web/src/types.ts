@@ -1114,6 +1114,8 @@ export interface User {
   researchConsent: boolean;
   /** ISO time the consent switch was last changed; null if it never was. */
   researchConsentAt: string | null;
+  /** An administrator lets the assistants they connect act with their rights (off for everyone else). */
+  assistantAdmin?: boolean;
 }
 
 /** What a member may change on their own account. */
@@ -1122,6 +1124,7 @@ export interface ProfileUpdate {
   familyName?: string;
   birthSurname?: string;
   researchConsent?: boolean;
+  assistantAdmin?: boolean;
 }
 
 /** What registering takes. `birthSurname` is left out when it is the family name. */

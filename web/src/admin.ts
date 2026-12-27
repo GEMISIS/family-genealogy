@@ -1,6 +1,8 @@
 /* Api mode, admins only: the tab strip every admin page carries (A.adminTabs) with its "waiting" counts, the
-   notices, the review queue (suggestions with an optional patch editor, and for a proposed journey, fact or
-   chapter the form that changes it before it is approved: admin-draft.ts; help-wanted proposals), members' own
+   notices, the review queue (what waits, one row per page or per thing sent, each opening the review of review.ts;
+   what was approved or rejected, as cards; the full form of a suggestion that is not a change to a page, with its
+   optional patch editor and, for a proposed journey, fact or chapter, the form that changes it before it is kept:
+   admin-draft.ts; help-wanted proposals), members' own
    contributions (decided whole, or entry by entry), and invites. Accounts and identity are in admin-accounts.ts, hidden things and the change log
    in admin-log.ts, the shapes and typed calls in admin-api.ts.
 
@@ -13,11 +15,12 @@ import { store } from './store.ts';
 import { adminApi } from './admin-api.ts';
 import type { AdminAccount, AdminNotice, Contribution, ContributionChoice, ContributionEvent, ContributionPicture, ContributionStatus, EditedDecision, ModerationTarget } from './admin-api.ts';
 import { draftEditor, editKindOf } from './admin-draft.ts';
-import { changeCard, profileOf, wireCards } from './change-card.ts';
+import { changeCard, profileOf } from './change-card.ts';
 import { profileApi } from './profile-api.ts';
-import { nav } from './nav.ts';
-import { namesAnd, sentWhen } from './profile-core.ts';
-import type { ProfileChangeItem } from './profile-core.ts';
+import { sentWhen } from './profile-core.ts';
+import { loadRef, openReview } from './review.ts';
+import { setTitle } from './review-core.ts';
+import type { ReviewSet } from './review-core.ts';
 import type { DraftEditor } from './admin-draft.ts';
 import { storyCardBody, storyReviews } from './story-review.ts';
 import type { AskOptions, ElementKind, FormError, Picker, PickerOptions } from './ui.ts';
@@ -313,42 +316,58 @@ function drawQueue(seq: number, said?: string): void {
     box.innerHTML = list.length ? '<h2 class="h3">Proposed help-wanted actions (' + list.length + ')</h2>' : '';
     list.forEach((p) => { box.appendChild(proposalCard(p, pstatus, seq)); });
   }, () => { });
+  if (status === 'pending') { drawWaiting(seq, said); return; }
   u.whileLoading(u.el('q-list'), 'Fetching the suggestions…', store.admin.suggestions(status), { shape: 'cards', count: 3 }).then((list) => {
     if (!A.current(seq)) return;
-    list = list.slice().sort((a, b) => { return String(status === 'pending' ? a.created || '' : b.decidedAt || b.created || '').localeCompare(String(status === 'pending' ? b.created || '' : a.decidedAt || a.created || '')); });
+    list = list.slice().sort((a, b) => { return String(b.decidedAt || b.created || '').localeCompare(String(a.decidedAt || a.created || '')); });
     const box = u.el('q-list');
-    /* changes to a person's page are reviewed on that page: the queue lists the pages (profile-api.ts `pages`) */
-    if (status === 'pending') list = list.filter((s) => !profileOf(s));
-    if (!list.length) box.innerHTML = '<p class="note" data-q-none>' + (status === 'pending' ? 'Nothing is waiting for review.' : 'No ' + status + ' suggestions.') + '</p>';
+    if (!list.length) box.innerHTML = '<p class="note">No ' + status + ' suggestions.</p>';
     else {
-      box.innerHTML = '<p class="note">' + list.length + ' suggestion' + (list.length === 1 ? '' : 's') + (status === 'pending' ? ', oldest first.' : ', newest first.') + '</p>';
+      box.innerHTML = '<p class="note">' + list.length + ' suggestion' + (list.length === 1 ? '' : 's') + ', newest first.</p>';
       list.forEach((s) => { box.appendChild(card(s, status, seq)); });
       if (typeof v.storyDrafts === 'function') v.storyDrafts(box, list);
-      storyReviews(box, list);
     }
-    if (status === 'pending') pagesBlock(seq);
     if (said) flashAt('q-flash', said);
   }, (e: StoreError) => { if (A.current(seq)) u.el('q-list').innerHTML = '<p class="field-err">Suggestions could not be loaded: ' + esc(e.message) + '</p>'; });
 }
-/* the pages with suggested changes waiting: one line each, which opens the page in review */
-function pagesBlock(seq: number): void {
-  let box = u.$('q-pages');
-  if (!box) { u.el('q-list').insertAdjacentHTML('beforebegin', '<div id="q-pages"></div>'); box = u.el('q-pages'); }
-  profileApi.pages().then((pages) => {
-    const b = u.$('q-pages');
-    if (!A.current(seq) || !b) return;
-    b.innerHTML = pages.length ? '<section class="pr-queue" aria-labelledby="pr-queue-h"><h2 class="h3" id="pr-queue-h">Pages with suggested changes (' + pages.length + ')</h2><ul class="pr-pages">' + pages.map((pg) => {
-      const from = pg.from.map((w) => w.name).filter(Boolean), name = pg.person ? pg.person.name : pg.personId;
-      const rest = pg.waiting - pg.forAdmin;
-      return '<li><div class="pr-pg"><p><b>' + esc(name) + '</b> · ' + pg.waiting + (pg.waiting === 1 ? ' change' : ' changes') + (from.length ? ' · from ' + esc(from.length > 3 ? from.slice(0, 3).join(', ') + ' and others' : namesAnd(from)) : '') + ' · ' + esc(sentWhen(pg.oldest, Date.now()).replace(/^on /, '')) + '</p>' +
-        (pg.deathReport || pg.newPerson || rest > 0 ? '<p class="pr-marks">' + (pg.deathReport ? '<span class="pr-mark pr-death">Death report</span>' : '') + (pg.newPerson ? '<span class="pr-mark">Someone new</span>' : '') + (rest > 0 ? '<span class="pr-note">' + rest + ' waiting for the people first</span>' : '') + '</p>' : '') +
-        '</div><button type="button" class="btn" data-review="' + esc(pg.personId) + '">Review<span class="sr"> the changes to ' + esc(name) + '’s page</span></button></li>';
-    }).join('') + '</ul></section>' : '';
-    /* with pages listed, an empty list below is about the other kinds only */
-    const none = u.el('q-list').querySelector('[data-q-none]');
-    if (none && pages.length) none.textContent = 'No other suggestions are waiting.';
-    b.querySelectorAll<HTMLElement>('[data-review]').forEach((x) => { x.addEventListener('click', () => { try { sessionStorage.setItem('pe-review', x.dataset.review || ''); } catch { /* opens without */ } nav.go('edit-' + (x.dataset.review || '')); }); });
-  }, (e: StoreError) => { const b = u.$('q-pages'); if (A.current(seq) && b) b.innerHTML = '<p class="field-err">The pages with suggested changes could not be loaded: ' + esc(e.message) + '</p>'; });
+/* What waits: one row for a page (or for what was sent together, or for anything that is on no page yet), newest first.
+   Each opens the review over this list. The line above the rows also says what was just done, so the rows stay where
+   they are; `said` is set when the list is read again, which is then drawn in one go, without the placeholders */
+function drawWaiting(seq: number, said?: string): Promise<void> {
+  const at = u.el('q-list'), asked = profileApi.reviewSets();
+  return (said === undefined ? u.whileLoading(at, 'Fetching what is waiting…', asked, { shape: 'rows', count: 4 }) : asked).then((sets) => {
+    const box = at;
+    /* gone when another of the lists was chosen meanwhile */
+    if (!A.current(seq) || !box.isConnected) return;
+    box.innerHTML = '<p class="rv-qsaid" id="q-said" role="status" tabindex="-1">' + (said ? '<b>' + esc(said) + '</b> ' : '') + (sets.length ? sets.length + (sets.length === 1 ? ' thing is' : ' things are') + ' waiting' + (sets.length === 1 ? '.' : ', newest first.') : 'Nothing is waiting for review.') + '</p>' +
+      (sets.length ? '<ul class="pr-pages rv-queue">' + sets.map(rowHtml).join('') + '</ul>' : '');
+    box.onclick = (e) => {
+      const b = u.hit<HTMLElement>(e, '[data-set]'), s = b && sets.find((x) => x.ref === b.dataset.set);
+      if (b && s) review(seq, s, b);
+    };
+  }, (e: StoreError) => { if (A.current(seq) && at.isConnected) at.innerHTML = '<p class="field-err">What is waiting could not be loaded: ' + esc(e.message) + '</p>'; });
+}
+function rowHtml(s: ReviewSet): string {
+  const n = s.counts.waiting, title = setTitle(s), person = s.author.person;
+  /* several sent one by one have no words of their own; one that is its own title is not said twice */
+  const words = s.id ? '“' + s.summary + '”' : n === 1 && s.target.kind !== 'new-person' && s.summary !== title ? s.summary : '';
+  const from = person && st.user && person.id === st.user.personId ? 'you' : s.author.name;
+  return '<li><div class="pr-pg"><p class="rv-qt"><b>' + (s.target.url ? '<a href="' + esc(s.target.url) + '">' + esc(title) + '</a>' : esc(title)) + '</b> · ' + n + (n === 1 ? ' change' : ' changes') + '</p>' +
+    (words ? '<p class="rv-qs">' + esc(words) + '</p>' : '') +
+    '<p class="pr-note">' + (s.id || n === 1 ? 'From ' : 'Latest from ') + esc(from) + (s.via === 'mcp' ? ', through an AI assistant' : '') + ' · ' + esc(sentWhen(s.created, Date.now()).replace(/^on /, '')) + '</p></div>' +
+    '<button type="button" class="btn" data-set="' + esc(s.ref) + '" aria-haspopup="dialog">Review<span class="sr">: ' + esc(title) + '</span></button></li>';
+}
+function review(seq: number, s: ReviewSet, btn: HTMLElement): void {
+  const said = (words: string): void => { const p = u.$('q-said'); if (p) p.innerHTML = '<b>' + esc(words) + '</b>'; };
+  openReview({
+    title: s.target.kind === 'person' ? 'Changes to ' + setTitle(s) : setTitle(s), admin: true, load: () => loadRef(s.ref),
+    back: () => [btn, u.$('q-said')],
+    done: (r) => {
+      refreshTabs();
+      if (r.kept) { store.invalidate(); A.reloadIndex(); }
+      return drawWaiting(seq, r.words);
+    },
+  }).then((opened) => { if (!opened && A.current(seq)) drawWaiting(seq, 'That had been decided or taken back meanwhile.'); }, (e: StoreError) => { if (A.current(seq)) said(say(e)); });
 }
 /* an approved file can become a scan of a source: that is done on the Sources page, which takes the upload's id */
 function attachLinks(s: Suggestion): string {
@@ -357,50 +376,53 @@ function attachLinks(s: Suggestion): string {
   return '<p class="fam-label">Approved files</p><ul class="up-list plain">' + files.map((f) => '<li><span>' + esc(f.name) + '</span><a href="#admin-sources?upload=' + esc(encodeURIComponent(f.id)) + '">Attach to a source<span class="sr">: ' + esc(f.name) + '</span></a></li>').join('') + '</ul>';
 }
 const EDIT_WORD: Record<'story' | 'journey' | 'fact', string> = { story: 'the story', journey: 'the journey', fact: 'the record' };
-/* a change to a page (Edit profile): the change card, shared with the person's inbox and My suggestions, with who is
-   expected to answer and who has agreed; Approve, or Not right with the reason the sender is told */
-function profileCard(s: Suggestion, item: ProfileChangeItem, status: SuggestionStatus, seq: number): HTMLElement {
-  const box = document.createElement('div'), sid = safeId(s.id);
-  box.className = 'adm-cc';
-  box.innerHTML = changeCard(item, { mode: 'admin', me: st.user ? st.user.personId : null, actions: status === 'pending' });
-  const el = box.firstElementChild instanceof HTMLElement ? box.firstElementChild : box;
-  wireCards(el.parentElement || box, {
-    find: (id) => (id === item.id ? item : undefined),
-    decide: (_x, body) => store.admin.decide(s.id, body as DecisionInput),
-    done: (_x, d) => { refreshTabs(); if (d === 'approve') { store.invalidate(); A.reloadIndex(); } drawQueue(seq, d === 'gone' ? '“' + s.summary + '” had been decided or taken back meanwhile.' : (d === 'approve' ? 'Approved “' : 'Turned down “') + s.summary + '”.' + (d === 'reject' ? ' The sender is told why.' : '')); },
-  });
-  removeBox(el, s, sid, seq);
-  return box;
-}
-function card(s: Suggestion, status: SuggestionStatus, seq: number): HTMLElement {
-  const prof = profileOf(s);
-  if (prof) return profileCard(s, prof, status, seq);
-  const el = document.createElement('article'), sid = safeId(s.id);
+/* what is done with a suggestion in its full form, for whoever shows it (the review: review.ts) */
+type After = (what: 'kept' | 'dropped' | 'removed' | 'changed', said: string) => void;
+A.suggestionFormWord = (s) => { const k = editKindOf(s); return k ? 'Edit ' + EDIT_WORD[k] + ' before keeping' : 'More: change the record with it, or remove it for good'; };
+A.suggestionForm = (box, s, after) => {
+  box.appendChild(card(s, 'pending', 0, (what) => { refreshTabs(); after(what); }));
+  if (typeof v.storyDrafts === 'function') v.storyDrafts(box, [s]);
+  storyReviews(box, [s]);
+  /* asked for by its name: the form that edits it is open at once */
+  const edit = box.querySelector<HTMLInputElement>('#dc-edit-' + safeId(s.id));
+  if (edit) edit.click();
+};
+function card(s: Suggestion, status: SuggestionStatus, seq: number, after: After = (_what, said) => { refreshTabs(); drawQueue(seq, said); }): HTMLElement {
+  const prof = profileOf(s), sid = safeId(s.id);
+  /* a change to a page: the change card, shared with the person's inbox and My suggestions */
+  if (prof) {
+    const box = document.createElement('div');
+    box.className = 'adm-cc';
+    box.innerHTML = changeCard(prof, { mode: 'admin', me: st.user ? st.user.personId : null });
+    removeBox(box.firstElementChild instanceof HTMLElement ? box.firstElementChild : box, s, sid, after);
+    return box;
+  }
+  const el = document.createElement('article');
   el.className = 'card sg st-' + (s.status || status);
   const head = '<header class="card-h"><span class="status ' + esc(s.status || status) + '">' + esc(A.statusWord(s.status || status)) + '</span><h2>' + esc(s.summary) + '</h2>' +
-    '<p class="note">' + esc(A.kindWord(s.kind)) + ' · ' + (s.personId ? 'about ' : '') + A.personLink(s) + ' · from ' + who(s) + (s.created ? ' · sent ' + esc(u.date(s.created)) : '') + (s.via === 'mcp' ? ' · through an assistant (MCP)' : '') + '</p></header>';
+    '<p class="note">' + esc(A.kindWord(s.kind)) + ' · ' + (s.personId ? 'about ' : '') + A.personLink(s) + ' · from ' + who(s) + (s.created ? ' · sent ' + esc(u.date(s.created)) : '') + (s.via === 'mcp' ? ' · through an AI assistant' : '') + '</p></header>';
   const body = storyCardBody(s) || A.suggestionBody(s), editable = editKindOf(s);
   if (status !== 'pending') {
     el.innerHTML = head + body + attachLinks(s) + (s.note ? '<p class="admin-note"><b>Decision note:</b> ' + esc(s.note) + '</p>' : '') +
       (s.decidedAt ? '<p class="note">Decided ' + esc(u.date(s.decidedAt)) + (s.decidedBy && st.user && s.decidedBy === st.user.sub ? ' by you' : '') + '</p>' : '') +
       (s.patch ? '<details><summary>Change applied to the record</summary><pre class="json">' + esc(JSON.stringify(s.patch, null, 2)) + '</pre></details>' : '');
-    removeBox(el, s, sid, seq);
+    removeBox(el, s, sid, after);
     return el;
   }
   el.innerHTML = head + body + '<form class="form decide" id="dc-' + sid + '" novalidate>' + u.formTop() +
     field({ id: 'dc-note-' + sid, label: 'Note to the sender', optional: true, textarea: true, rows: 2, hint: 'They see this on their suggestions page.' }) +
-    (editable ? '<label class="ck" for="dc-edit-' + sid + '"><input type="checkbox" id="dc-edit-' + sid + '" aria-controls="de-' + sid + '"> Edit ' + EDIT_WORD[editable] + ' before approving</label><div class="patch" id="de-' + sid + '" hidden></div>' : '') +
-    '<label class="ck" for="dc-patch-' + sid + '"><input type="checkbox" id="dc-patch-' + sid + '"> Also change the record (attach a patch)</label>' +
-    (s.actionId ? '<label class="ck" for="dc-done-' + sid + '"><input type="checkbox" id="dc-done-' + sid + '"> If approved, mark the help-wanted action as done</label>' : '') +
+    (editable ? '<label class="ck" for="dc-edit-' + sid + '"><input type="checkbox" id="dc-edit-' + sid + '" aria-controls="de-' + sid + '"> Edit ' + EDIT_WORD[editable] + ' before keeping</label><div class="patch" id="de-' + sid + '" hidden></div>' : '') +
+    '<label class="ck" for="dc-patch-' + sid + '"><input type="checkbox" id="dc-patch-' + sid + '"> Also change something else in the record with it</label>' +
+    (s.actionId ? '<label class="ck" for="dc-done-' + sid + '"><input type="checkbox" id="dc-done-' + sid + '"> If it is kept, mark the help-wanted action as done</label>' : '') +
     '<div class="patch" id="pe-' + sid + '" hidden></div>' +
-    '<div class="actions"><button type="submit" class="btn" id="dc-ok-' + sid + '" data-d="approve">Approve</button><button type="button" class="btn quiet" id="dc-no-' + sid + '">Reject</button></div></form>';
+    '<div class="actions"><button type="submit" class="btn" id="dc-ok-' + sid + '" data-d="approve">Keep</button><button type="button" class="btn quiet" id="dc-no-' + sid + '">Don’t keep</button></div></form>';
   const form = part(el, 'form', HTMLFormElement);
   let editor: PatchEditor | null = null;
   const cbx = part(el, '#dc-patch-' + sid, HTMLInputElement), okBtn = part(el, '#dc-ok-' + sid, HTMLButtonElement), noBtn = part(el, '#dc-no-' + sid, HTMLButtonElement);
   /* a proposed journey, fact or chapter can be changed before it is approved: the form is drawn when asked for */
   const editBox = el.querySelector('#dc-edit-' + sid);
   let draft: DraftEditor | null = null;
-  const label = (): void => { okBtn.textContent = editBox instanceof HTMLInputElement && editBox.checked ? 'Approve this version' + (cbx.checked ? ' and change the record' : '') : cbx.checked ? 'Approve and change the record' : 'Approve'; };
+  const label = (): void => { okBtn.textContent = editBox instanceof HTMLInputElement && editBox.checked ? 'Keep this version' + (cbx.checked ? ' and change the record' : '') : cbx.checked ? 'Keep and change the record' : 'Keep'; };
   if (editBox instanceof HTMLInputElement) editBox.addEventListener('change', () => {
     const box = part(el, '#de-' + sid, HTMLElement); box.hidden = !editBox.checked;
     if (editBox.checked && !draft) draft = draftEditor(box, s, sid, personPicker);
@@ -430,7 +452,7 @@ function card(s: Suggestion, status: SuggestionStatus, seq: number): HTMLElement
       edited = { ...body, decision: 'approve', ...r.edit };
     }
     u.clearErrors(form);
-    busy(btn, true, decision === 'approve' ? 'Approving…' : 'Rejecting…');
+    busy(btn, true, 'Saving…');
     const actionId = s.actionId, doneBox = el.querySelector('#dc-done-' + sid);
     const done = decision === 'approve' && doneBox instanceof HTMLInputElement && doneBox.checked;
     /* an approved journey, fact or chapter is written to the record as it stands, with or without a patch */
@@ -438,8 +460,7 @@ function card(s: Suggestion, status: SuggestionStatus, seq: number): HTMLElement
     (edited ? adminApi.decideEdited(s.id, edited) : store.admin.decide(s.id, body)).then(() => {
       if (done && actionId) store.admin.actionStatus(actionId, { status: 'done', note: 'Reported by ' + (s.by?.name || 'a family member') + '.' }).then(null, () => { });
       if (written) { store.invalidate(); A.reloadIndex(); }
-      refreshTabs();
-      drawQueue(seq, (decision === 'approve' ? 'Approved “' + s.summary + '”' + (edited ? ' in your version' + (body.patch ? ', and the record was changed.' : ': ' + EDIT_WORD[mine ? mine.kind : 'fact'] + ' is in the record as you wrote it.') : body.patch ? ', and the record was changed.' : '.') : 'Rejected “' + s.summary + '”.') + (note ? ' Your note was sent.' : ''));
+      after(decision === 'approve' ? 'kept' : 'dropped', '');
     }, (e: StoreError) => {
       busy(btn, false);
       /* what the API refuses in the edited version is said at the field it names */
@@ -449,15 +470,15 @@ function card(s: Suggestion, status: SuggestionStatus, seq: number): HTMLElement
   }
   form.addEventListener('submit', (e) => { e.preventDefault(); decide('approve', okBtn); });
   noBtn.addEventListener('click', () => {
-    u.ask({ title: 'Reject this suggestion?', body: '<p>“' + esc(s.summary) + '” will be marked as not accepted' + (val('dc-note-' + sid) ? ', with your note' : '; you can add a note first so the sender knows why') + '.</p>', ok: 'Reject the suggestion', cancel: 'Go back', danger: true }).then((yes) => { if (yes) decide('reject', noBtn); });
+    u.ask({ title: 'Don’t keep this suggestion?', body: '<p>“' + esc(s.summary) + '” will be marked as not accepted' + (val('dc-note-' + sid) ? ', with your note' : '; you can add a note first so the sender knows why') + '.</p>', ok: 'Don’t keep it', cancel: 'Go back', danger: true }).then((yes) => { if (yes) decide('reject', noBtn); });
   });
-  removeBox(el, s, sid, seq);
+  removeBox(el, s, sid, after);
   return el;
 }
 
 /* Remove for good: the whole suggestion with its files, or one attached file. The stored file goes in every
    version; what stays is an audit entry with who, when and the reason given here, and none of the content. */
-function removeBox(el: HTMLElement, s: Suggestion, sid: string, seq: number): void {
+function removeBox(el: HTMLElement, s: Suggestion, sid: string, after: After): void {
   const files = s.attachments || [], box = document.createElement('details'); box.className = 'rm-box';
   box.innerHTML = '<summary>Remove for good</summary><form class="form" id="rm-' + sid + '" novalidate>' + u.formTop() +
     '<p class="hint">For something that should never have been sent: it is deleted, not hidden, and cannot be brought back. A record is kept of who removed it, when and why, and nothing of what it said.' +
@@ -480,8 +501,7 @@ function removeBox(el: HTMLElement, s: Suggestion, sid: string, seq: number): vo
       busy(btn, true);
       const removing: Promise<unknown> = file ? store.admin.removeUpload(file.id, why) : store.admin.removeSuggestion(s.id, why);
       removing.then(() => {
-        refreshTabs();
-        drawQueue(seq, file ? 'The file “' + file.name + '” was removed for good.' : 'The suggestion was removed for good. The audit record keeps your reason.');
+        after(file ? 'changed' : 'removed', file ? 'The file “' + file.name + '” was removed for good.' : 'The suggestion was removed for good. The audit record keeps your reason.');
       }, (e: StoreError) => { busy(btn, false); u.showErrors(form, [{ id: '', msg: e.message }]); });
     });
   });

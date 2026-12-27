@@ -198,14 +198,16 @@ With the switch on:
   and a closed branch is still closed.
 - **Whatever takes something out of the record waits for a person on the site**: removing an entry or a
   link, emptying a value or a part of an entry, taking someone off a journey, grading someone "rejected".
-  So does every picture. An assistant cannot get round this by deciding its own suggestion.
+  So does every picture, and so does every story: a new story or a new version of one is published by a
+  person who has read it (an idea for a story may be accepted). An assistant cannot get round this by
+  deciding its own suggestion.
 - These tools are listed, and answered, for that administrator's assistants only:
 
 | Tool | What it does |
 |---|---|
 | `list_review_queue` | What waits for an administrator: sets and single suggestions, who sent them, and how many pieces are left. |
 | `get_review_set` | One of them, piece by piece: before, after, sources, and whether it is a removal. |
-| `decide_review` | Keep or decline pieces, or the rest of a set, with a note for the sender. A removal, a picture, a record sent to replace one, and anything with a file attached can be declined but not kept: the answer gives the page where a person decides it. |
+| `decide_review` | Keep or decline pieces, or the rest of a set, with a note for the sender. A removal, a picture, a story, a record sent to replace one, and anything with a file attached can be declined but not kept: the answer gives the page where a person decides it. |
 | `list_accounts` | Who has an account, whom it is linked to, its status and when it was last used. Never a password, second factor or token; an email address only for an account without a confirmed link. |
 | `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. |
 | `set_account_disabled` | Disable or re-enable an account, with a reason. |

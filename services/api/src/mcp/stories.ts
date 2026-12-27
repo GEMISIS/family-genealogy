@@ -317,11 +317,8 @@ export const updateStory: ToolDefinition = {
     '[{"old_text": …, "new_text": …}], applied in order, each `old_text` occurring exactly once in the text as it then stands (an empty `new_text` takes it out). ' +
     '`title`, `kicker`, `dek`, `hero` and `people` may be given too; what is left out or empty stays as it is.\n' +
     'Sources: `sources` may be left out only when you add no paragraph, list, quote or opening line, every one of those you change was marked `[^n]` and keeps all its marks, and every quote you change keeps its `> —` line. Headings, pictures, cards and the title need none. Otherwise send at least one with a `title` and a `url` or a `citation`.\n' +
-    STORY_MD_HELP +
-    '\n' +
-    CONTENT_RULES +
-    '\n' +
-    STORY_GUIDE,
+    'The format of the document, the rules about people and places, and what makes a story are those of propose_story: read its description before writing. ' +
+    'A new version should move the story towards that guide: one event told to its end, with profile facts, evidence grades and research to-do lists taken out.',
   inputSchema: object(
     {
       slug: { type: 'string', maxLength: 60, description: 'The story to change.' },
