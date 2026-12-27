@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { baseName, browserArgs, fetchable, folderSize, readText, sizeOf, slug } from './lib/archive-lib.ts';
 import type { ArchiveIndex, ArchiveRecord, TodoItem } from './lib/archive-lib.ts';
-import { inOrder, mediaType, request, sleep, today, UA, urlHost } from './lib/download.ts';
+import { inOrder, isPublicWebAddress, mediaType, request, sleep, today, UA, urlHost } from './lib/download.ts';
 import { head, length, toText } from './lib/html-text.ts';
 import { readJson, writeJson } from './lib/json-out.ts';
 import { arg, resolve } from './lib/workspace.ts';
@@ -120,7 +120,7 @@ async function fromWayback(s: Wanted, rec: ArchiveRecord, base: string): Promise
   const rawUrl = `${WAYBACK}/web/${m[1]}id_/${m[2]}`;   // "id_": the page as captured, without the Archive's banner and rewritten links
   const tmp = base + '.wb.part';
   fs.rmSync(tmp, { force: true });
-  const answer = await request(rawUrl, { seconds: 90, maxBytes: 40000000, into: tmp });
+  const answer = await request(rawUrl, { seconds: 90, maxBytes: 40000000, into: tmp, trusted: process.env.FH_WAYBACK_STUB || undefined });
   const code = answer.code, ctype = mediaType(answer.ctype);
   const size = sizeOf(tmp);
   if (code !== 200 || size < 400) {
@@ -167,6 +167,8 @@ function run(program: string, args: string[], seconds: number): Promise<Buffer> 
 
 async function fromBrowser(s: Wanted, rec: ArchiveRecord, base: string): Promise<boolean> {
   if (!useBrowser || CHROME === null) return false;
+  // not to a page on this machine or its network. (The browser follows redirects by itself: only the first address is checked.)
+  if (!(await isPublicWebAddress(s.url))) return false;
   const prof = fs.mkdtempSync(path.join(os.tmpdir(), 'fh-arch-'));
   const common = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
     '--disable-background-networking', '--disable-sync', '--mute-audio', '--hide-scrollbars', `--user-data-dir=${prof}`,

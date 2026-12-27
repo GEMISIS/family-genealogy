@@ -110,6 +110,11 @@ A path written in one of these files (a picture's `file` or `src`) has to stay i
 `../`, an absolute path elsewhere and a link that leads out are refused. That includes a folder of
 the workspace that is itself a link to somewhere else; keep the files in the workspace.
 
+`tools/archive.ts`, `tools/archive-fallback.ts` and `tools/linkcheck.ts` fetch the addresses your
+sources cite. They refuse an address on your own machine or network, a redirect to one included.
+The browser pass of `archive-fallback.ts` checks only the first address: Chrome then follows
+redirects and loads what a page asks for by itself (`--no-browser` leaves it out).
+
 1. Make the workspace. The default private place is `family-history/` at the repo root, which
    git ignores entirely; anywhere else works with `--workspace <dir>` or `FH_WORKSPACE`.
 2. Copy `family.config.example.json` to `family.config.json` (git-ignored) and describe your family:
