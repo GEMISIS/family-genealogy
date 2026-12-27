@@ -1,7 +1,7 @@
 // Bundles the Lambda entry points into dist/<name>/index.mjs (handler: index.handler).
 // The CDK stack bundles the same entry files itself with the same settings (infra/lib/service-function.ts);
 // this script exists so the bundles can be built and inspected without CDK:  npx tsx build.ts
-import { rm } from 'node:fs/promises';
+import { cp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { build } from 'esbuild';
 
@@ -46,3 +46,6 @@ for (const [name, entry] of Object.entries(entries)) {
   const bytes = Object.values(result.metafile.outputs).reduce((n, o) => n + o.bytes, 0);
   console.log(`dist/${name}/index.mjs  ${(bytes / 1024).toFixed(1)} kB`);
 }
+
+// the photograph and the fonts of the link-preview cards: files beside the image bundle (src/core/card-art.ts)
+await cp(join(here, 'assets', 'card'), join(here, 'dist', 'image', 'card'), { recursive: true });
