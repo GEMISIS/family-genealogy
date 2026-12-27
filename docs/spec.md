@@ -738,7 +738,10 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   first. `scripts/db-verify-import.ts` — imports into a throw-away in-process database and checks that what
   comes back out of SQL is what went in.
 - `scripts/publish-data.ts` — uploads the pictures `<workspace>/site/p/*` → `s3://<data bucket>/media/`; prints
-  what changed. It publishes pictures only: the record goes into the database with the import.
+  what changed. It publishes pictures only: the record goes into the database with the import. It and `sync-archive`
+  leave out what was removed for good on the site (`scripts/lib/removed.ts`, `db/removed-files.ts`: the `removed`
+  audit entries the import reads), and say how many; without an answer from the database they upload nothing
+  (`--dry-run` goes on, with a warning).
 - `scripts/sync-archive.ts` — `aws s3 sync <workspace>/archive s3://<archive bucket>/` (so the object key of
   a saved copy is its path inside `archive/`: `sources/<file>`), then each `<workspace>/research/<branch>/cache/*.txt`
   → `cache/<branch>/` (page text saved by hand; the first sync leaves `cache/` and `web/` alone, also with `--delete`). Run it

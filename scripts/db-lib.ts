@@ -6,7 +6,7 @@ import { DsqlDb } from '../services/api/src/db/pg';
 import { PgliteDb } from '../services/api/src/db/pglite';
 import type { PlaceResolver } from '../services/api/src/db/records';
 import type { Db } from '../services/api/src/db/types';
-import { aws, need, setup } from './lib/common.ts';
+import { need, runAwsCli, setup } from './lib/common.ts';
 import type { DeployConfig, StackOutputs } from './lib/common.ts';
 
 export const REPO_ROOT = join(import.meta.dirname, '..');
@@ -88,15 +88,19 @@ export function connect(flags: Record<string, string | true>): Connection {
   if (typeof flags.local === 'string') return { db: new PgliteDb({ dataDir: flags.local }), where: `local database in ${flags.local}` };
   const { config, outputs } = setup();
   const endpoint = need(outputs, 'DbEndpoint');
-  const db = new DsqlDb({
+  return { db: deployedDb(config, endpoint), where: `Aurora DSQL cluster ${endpoint}`, config, outputs };
+}
+
+/** The deployed cluster, for a script that has been through `setup` already. */
+export function deployedDb(config: DeployConfig, endpoint: string): Db {
+  return new DsqlDb({
     endpoint,
     region: config.region,
     user: 'admin',
     max: 1,
     // a fresh token for each connection; it is only needed while connecting
-    token: async () => aws(config, ['dsql', 'generate-db-connect-admin-auth-token', '--hostname', endpoint, '--expires-in', '900'], { text: true }).trim(),
+    token: async () => runAwsCli(['dsql', 'generate-db-connect-admin-auth-token', '--hostname', endpoint, '--expires-in', '900', '--profile', config.awsProfile, '--region', config.region]).trim(),
   });
-  return { db, where: `Aurora DSQL cluster ${endpoint}`, config, outputs };
 }
 
 /** Runs a script's main function, prints what went wrong in one line, and closes the database. */

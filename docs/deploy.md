@@ -267,7 +267,10 @@ npx tsx scripts/sync-archive.ts --dry-run     # saved copies: <workspace>/archiv
 npx tsx scripts/sync-archive.ts
 ```
 
-Both upload only what changed and list it. `--delete` also removes objects that no longer exist
+Both upload only what changed and list it. A picture or a saved copy that you removed for good on the site is still in
+the workspace, and is not uploaded again: both ask the database which those are and say how many they left out (a number,
+never which). When the database cannot be asked they upload nothing; with `--dry-run` they say so and list the files all
+the same. `--delete` also removes objects that no longer exist
 locally (both buckets are versioned, so a removed object can be restored for a while).
 
 `publish-data` publishes the pictures and nothing else, whatever its name says: it builds nothing,

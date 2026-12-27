@@ -80,6 +80,7 @@ test('the plan: new and changed pictures go up, unchanged ones do not, the rest 
     changed: ['2222222.jpg'],
     unchanged: ['1111111.jpg'],
     notServable: ['Scan.PNG', 'notes.txt'],
+    removed: [],
     stale: ['4444444.jpg', 'a4444444.jpg'],
     siteOwn: [`${MEMBER}.jpg`, `${MEMBER}a.jpg`, 'sub/5555555.jpg'],
     oldRecord: ['copies.json', 'meta.json', 'people.json'],
@@ -153,7 +154,7 @@ test('a bucket that matches the workspace: nothing to do, nothing said about the
 
 test('an empty bucket: everything is new, and no file is read to compare it', () => {
   const { dir } = scene();
-  const plan = planPublish(dir, bucket({}).list, () => assert.fail('nothing to compare with'));
+  const plan = planPublish(dir, bucket({}).list, new Set(), () => assert.fail('nothing to compare with'));
   assert.deepEqual(plan.added, ['1111111.jpg', '2222222.jpg', '3333333.jpg', 'a3333333.jpg']);
   assert.deepEqual([plan.changed, plan.unchanged, plan.stale, plan.siteOwn, plan.oldRecord], [[], [], [], [], []]);
 });

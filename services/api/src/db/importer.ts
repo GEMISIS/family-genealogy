@@ -40,6 +40,7 @@ import { ALTERNATE_FIELD, fieldValue, marksOf, sameValue, setFieldValue } from '
 import { loadPeopleFull } from './tree-store';
 import type { MediaPersonRow, PlaceResolver, SourceFileRow } from './records';
 import { MEDIA_COLUMNS, MEDIA_PERSON_COLUMNS, SOURCE_COLUMNS, SOURCE_FILE_COLUMNS, STORY_COLUMNS, canonical, copyRows, hashOf, mediaRows, placeIdOf, sourceIdOf, sourceRow, storyRow, tidyPlaceName } from './records';
+import { numberedMedia } from './removed-files';
 import { RETIRED_BY, editedOnSite, placeStories } from './story-moves';
 import { STORY_PERSON_SPEC, STORY_PLACE_SPEC, STORY_SPEC, placeRowOf, storedMarkdown, storyLinkRows } from './story-writer';
 import type { Actor, ApplyResult, TableSpec } from './sync';
@@ -156,22 +157,11 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   };
   const people = (Array.isArray(ws.people) ? ws.people : []).filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string').filter(stays(removed.people, 'person'));
   const sources = (Array.isArray(ws.sources) ? ws.sources : []).filter((s) => s && typeof s.n === 'number' && Number.isInteger(s.n));
-  // A picture id must be unique. When the workspace lists one twice, the later record is kept under
-  // `<id>--2` (nothing is lost) and the research is told, so the build can be put right.
-  // A guard: the build makes picture ids unique (tools/photos.ts `uniqueMediaIds`), so this should not happen.
-  const seenMedia = new Map<string, number>();
-  let duplicateMedia = 0;
-  const media = (Array.isArray(ws.media) ? ws.media : [])
-    .filter((m) => m && typeof m.id === 'string' && typeof m.file === 'string')
-    .map((m) => {
-      const n = (seenMedia.get(m.id) ?? 0) + 1;
-      seenMedia.set(m.id, n);
-      if (n === 1) return m;
-      duplicateMedia++;
-      skipped.push(`picture ${m.id}: the workspace lists this id ${n} times; record ${n} is stored as ${m.id}--${n}`);
-      return { ...m, id: `${m.id}--${n}` };
-    })
-    .filter(stays(removed.media, 'picture'));
+  // (a guard: the build makes picture ids unique, tools/photos.ts `uniqueMediaIds`, so none should be numbered; the research is told)
+  const numbered = numberedMedia(ws.media);
+  const duplicateMedia = numbered.again.length;
+  for (const { id, n } of numbered.again) skipped.push(`picture ${id}: the workspace lists this id ${n} times; record ${n} is stored as ${id}--${n}`);
+  const media = numbered.media.filter(stays(removed.media, 'picture'));
   // the chapters under the addresses they have on the site: those that move are moved here, before anything else is read
   const placed = await placeStories(db, (Array.isArray(ws.stories) ? ws.stories : []).filter((s) => s && typeof s.slug === 'string'), { nowMs: opts.nowMs, actor: opts.actor ?? IMPORT_ACTOR, dryRun: opts.dryRun === true, skipped });
   const stories = placed.stories;
