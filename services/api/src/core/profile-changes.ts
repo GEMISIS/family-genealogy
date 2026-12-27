@@ -17,7 +17,7 @@
  * same whoever writes: the person record through `planPeople` (fields marked in `site_fields`),
  * names, milestones and work through `planFact`, homes through `planLifeEvent`.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { FactType, ReadFact } from '../db/facts';
 import { FACTS, FactError, MILESTONE_KINDS, attachSources, factOut, loadFact, newFactId, organizationIndex, planDeleteFact, planFact, readFact } from '../db/facts';
 import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_SPEC } from '../db/importer';
@@ -2328,17 +2328,25 @@ export async function decideInOrder(db: Db, entries: readonly DecisionEntry[], d
   return out;
 }
 
+/** A mark of exactly these pieces of a set, whatever has been decided of them since. One more, or one fewer, and it is another. */
+export const readingOf = (ids: readonly string[]): string => `read-${createHash('sha256').update([...ids].sort().join(' ')).digest('hex').slice(0, 20)}`;
+/** The rest of a set is decided by whoever has read it as it is: `ids`, its pieces now (null: it is changing at this moment). */
+export function checkReading(reading: unknown, ids: readonly string[] | null): void {
+  if (typeof reading !== 'string' || !reading) refuse(400, 'reading_required', 'The rest of a set is decided by whoever has read it: send the `reading` that came with the set.');
+  if (!ids || reading !== readingOf(ids)) refuse(409, 'set_changed', 'The set has changed since it was read: a piece was added to it, or taken away. Read it again before deciding the rest.');
+}
+
 /** Reads `{decisions?: [{id, decision, …}], rest?: {setId, decision, note?}}` (at least one of the two, at most `MAX_BULK` decisions). */
-export function readDecisions(body: unknown): { list: DecisionEntry[]; rest: { setId: string; raw: Record<string, unknown> } | null } {
-  const bad = (): never => refuse(400, 'invalid_decision', `Send {decisions: [{id, decision, note?, acceptCurrent?}], rest?: {setId, decision, note?}}, 1 to ${MAX_BULK} decisions.`);
+export function readDecisions(body: unknown): { list: DecisionEntry[]; rest: { setId: string; reading: unknown; raw: Record<string, unknown> } | null } {
+  const bad = (): never => refuse(400, 'invalid_decision', `Send {decisions: [{id, decision, note?, acceptCurrent?}], rest?: {setId, reading, decision, note?}}, 1 to ${MAX_BULK} decisions.`);
   if (!isPlainObject(body)) return bad();
   const given = body.decisions === undefined && body.rest !== undefined ? [] : body.decisions;
   if (!Array.isArray(given) || given.length > MAX_BULK || (!given.length && body.rest === undefined)) return bad();
-  let rest: { setId: string; raw: Record<string, unknown> } | null = null;
+  let rest: { setId: string; reading: unknown; raw: Record<string, unknown> } | null = null;
   if (body.rest !== undefined && body.rest !== null) {
-    if (!isPlainObject(body.rest) || !isId(body.rest.setId)) return refuse(400, 'invalid_decision', 'rest is {setId, decision, note?}: what else of that set is waiting.');
-    const { setId, decision, note } = body.rest;
-    rest = { setId, raw: { decision, ...(note !== undefined ? { note } : {}) } };
+    if (!isPlainObject(body.rest) || !isId(body.rest.setId)) return refuse(400, 'invalid_decision', 'rest is {setId, reading, decision, note?}: what else of that set is waiting.');
+    const { setId, reading, decision, note } = body.rest;
+    rest = { setId, reading, raw: { decision, ...(note !== undefined ? { note } : {}) } };
   }
   return { list: given.map((d) => (isPlainObject(d) ? { id: typeof d.id === 'string' ? d.id : '', raw: d } : { id: '', raw: {} })), rest };
 }
@@ -3828,8 +3836,10 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       const entries = [...list];
       if (rest) {
         const named = new Set(list.map((d) => d.id));
-        const more = (await answerable(user)).open.filter((r) => r.batch_id === rest.setId && !named.has(String(r.id)));
+        const all = (await answerable(user)).open.filter((r) => r.batch_id === rest.setId);
+        const more = all.filter((r) => !named.has(String(r.id)));
         if (!more.length && !list.length) return refuse(404, 'not_found', 'Nothing of that set is waiting for you.');
+        checkReading(rest.reading, all.map((r) => String(r.id)));
         entries.push(...inSentOrder(more).map((r) => ({ id: String(r.id), raw: rest.raw })));
       }
       const told: DecidedRow[] = [];

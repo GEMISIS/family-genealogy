@@ -306,7 +306,7 @@ describe('records in the set', () => {
     const alone = (await tool(w, w.member, 'update_person', { personId: 'sam', summary: 'His office', sources: goodSources, records: [clerk] })).data;
     expect(alone).toMatchObject({ set: expect.stringMatching(/^set-/), waiting: 1 });
     // an administrator keeps the whole set on the site
-    await w.admin.post('/api/admin/review/decisions', { rest: { setId: alone.set, decision: 'keep' } });
+    await w.admin.post('/api/admin/review/decisions', { rest: { setId: alone.set, reading: (await w.admin.get(`/api/review/sets/${alone.set}`)).body.reading, decision: 'keep' } });
     expect((await w.admin.get('/api/people/sam/life')).body.entries.find((e: any) => e.type === 'milestone')).toMatchObject({ kind: 'office', year: 1980, endYear: 1985, text: 'Parish clerk' });
     expect((await tool(w, w.member, 'get_person_records', { id: 'sam', sections: ['milestones'] })).data.milestones).toHaveLength(1);
   });

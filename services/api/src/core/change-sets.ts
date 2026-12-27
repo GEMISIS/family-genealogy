@@ -8,12 +8,11 @@
  * shared change is on each of its pages, as in the page's own review), one per proposal that has no page.
  * `ref` names either kind for `one`.
  */
-import { createHash } from 'node:crypto';
 import { followStoryMoves } from '../db/story-moves';
 import { selectIn } from '../db/sync';
 import type { Db, Row } from '../db/types';
 import type { DecidedRow, DecisionOutcome, ProfileChangeItem, ProfileEditService, SetTargetKind } from './profile-changes';
-import { ProfileError, decideInOrder, describeProfileChanges, inSentOrder, pagesOf, readDecisions, stateOf } from './profile-changes';
+import { ProfileError, decideInOrder, describeProfileChanges, inSentOrder, pagesOf, checkReading, readDecisions, readingOf, stateOf } from './profile-changes';
 import { iso } from './profile';
 import { isRemoval } from './removals';
 import type { PersonBrief, Snapshot, TreeService } from './snapshot';
@@ -75,29 +74,29 @@ export interface ReviewService {
   /**
    * One set and its pieces, in the order the page shows things. An administrator sees all of it (`asAdmin`: an
    * administrator's assistant says it asks as one); a member only the pieces that wait for their own answer.
-   * Null: no such set, or nothing in it for them.
+   * Null: no such set, or nothing in it for them. `reading`, of a set: the mark of exactly these pieces, which
+   * deciding `rest` of them asks for.
    */
-  one(user: SessionUser, ref: string, opts?: { asAdmin?: boolean }): Promise<{ set: ReviewSet; items: ReviewItem[] } | null>;
+  one(user: SessionUser, ref: string, opts?: { asAdmin?: boolean }): Promise<{ set: ReviewSet; items: ReviewItem[]; reading?: string } | null>;
   /**
    * Administrator (the caller checks; `via: 'mcp'` is checked by `SuggestionService.decide`): decides the pieces
    * named, then with `rest` whatever of that set still waits. Each on its own, all or nothing. The sender of a
    * set gets one message for it. Body: `{decisions?: [{id, decision: 'keep'|'decline', note?, acceptCurrent?,
    * allowDuplicate?, existingPersonId?}],
-   * rest?: {setId, decision, note?}}`. `profileOnly`: refuse anything that is not a change to a page.
+   * rest?: {setId, reading, decision, note?}}`. `profileOnly`: refuse anything that is not a change to a page.
    * Throws ProfileError 400 invalid_decision, 404 not_found (no such set).
    *
-   * Through an assistant `rest` is for what it has read: `rest.reading` is the mark `one` gave the set (`readingOf`),
+   * `rest` is for what was read: `rest.reading` is the mark `one` gave the set (`readingOf`),
    * and a set that has gained a piece since is refused whole (400 reading_required, 409 set_changed). A piece that
    * wants an answer of its own (`ownAnswer`) is not kept with the others, as on the site, and comes back as
-   * `needs_own_answer`. (The site's own review names every piece that was on the screen.)
+   * `needs_own_answer`. (The site's own review never sends `rest`: it names every piece that was on the screen.)
    */
   decide(admin: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; profileOnly?: boolean }): Promise<{ results: DecisionOutcome[]; set: { id: string; counts: SetCounts } | null }>;
 }
 
 const DONE_SHOWN = 100;
 
-/** A mark of exactly these pieces, whatever has been decided of them since. One more, or one fewer, and it is another. */
-export const readingOf = (ids: readonly string[]): string => `read-${createHash('sha256').update([...ids].sort().join(' ')).digest('hex').slice(0, 20)}`;
+export { readingOf };
 
 /** Why a piece is not kept along with others: it says that someone has died (or came with such a report), or adds someone who may be in the tree already (the site's rule: web/src/review-core.ts `needsOwnAnswer`). */
 function ownAnswer(i: ReviewItem): string | null {
@@ -245,12 +244,12 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
       const [set] = await describe(snap, [header]);
       if (!set) return null;
       const rows = await db.query<Row>('SELECT * FROM fh.suggestion WHERE batch_id = $1 AND hidden_at IS NULL', [ref]);
-      if (admin) return { set, items: await itemsOf(user, snap, rows, true) };
+      if (admin) return { set, items: await itemsOf(user, snap, rows, true), reading: readingOf(rows.map((r) => String(r.id))) };
       const mine = (await profileEdits.waitingFor(user)).filter((r) => r.batch_id === ref);
       if (!mine.length) return null;
       // what is not theirs to answer is not theirs to know of: how much more there is, nor (in the set's own words) that someone is said to have died
       const reported = rows.some((r) => isPlainObject(r.proposed) && r.proposed.deathReport === true);
-      return { set: { ...set, ...(reported ? { summary: mine.length === 1 ? String(mine[0].summary) : `${mine.length} changes` } : {}), counts: count(mine) }, items: await itemsOf(user, snap, mine, false) };
+      return { set: { ...set, ...(reported ? { summary: mine.length === 1 ? String(mine[0].summary) : `${mine.length} changes` } : {}), counts: count(mine) }, items: await itemsOf(user, snap, mine, false), reading: readingOf(mine.map((r) => String(r.id))) };
     },
 
     async decide(admin, body, opts) {
@@ -264,14 +263,10 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
         const more = await db.query<Row>("SELECT id, batch_id, batch_seq, created_at FROM fh.suggestion WHERE batch_id = $1 AND status = 'pending' AND hidden_at IS NULL", [rest.setId]);
         const others = inSentOrder(more).filter((r) => !named.has(String(r.id)));
         const alone = new Map<string, string>();
-        if (via === 'mcp') {
-          const reading = (body as { rest: Record<string, unknown> }).rest.reading;
-          if (typeof reading !== 'string' || !reading) throw new ProfileError(400, 'reading_required', 'The rest of a set is decided by whoever has read it: send the `reading` that came with the set.');
-          const rows = await db.query<Row>('SELECT * FROM fh.suggestion WHERE batch_id = $1 AND hidden_at IS NULL', [rest.setId]);
-          const ids = new Set(rows.map((r) => String(r.id)));
-          if (reading !== readingOf([...ids]) || others.some((r) => !ids.has(String(r.id)))) throw new ProfileError(409, 'set_changed', 'The set has changed since it was read: a piece was added to it, or taken away. Read it again before deciding the rest.');
-          if (rest.raw.decision === 'keep') for (const i of await itemsOf(admin, await tree.get(), rows, true)) if (ownAnswer(i)) alone.set(i.id, ownAnswer(i) as string);
-        }
+        const rows = await db.query<Row>('SELECT * FROM fh.suggestion WHERE batch_id = $1 AND hidden_at IS NULL', [rest.setId]);
+        const ids = new Set(rows.map((r) => String(r.id)));
+        checkReading(rest.reading, others.every((r) => ids.has(String(r.id))) ? [...ids] : null);
+        if (rest.raw.decision === 'keep') for (const i of await itemsOf(admin, await tree.get(), rows, true)) if (ownAnswer(i)) alone.set(i.id, ownAnswer(i) as string);
         for (const id of others.map((r) => String(r.id))) {
           if (alone.has(id)) left.push({ id, outcome: 'refused', code: 'needs_own_answer', message: alone.get(id) });
           else entries.push({ id, raw: rest.raw });

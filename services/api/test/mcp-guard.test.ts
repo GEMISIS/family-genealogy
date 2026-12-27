@@ -261,7 +261,7 @@ describe('a set does not get round the limits', () => {
     const w = await world();
     const decided = await sent(w);
     expect((await join(w, decided, 1)).refused).toBeUndefined();
-    await w.admin.post('/api/admin/review/decisions', { rest: { setId: decided, decision: 'decline' } });
+    await w.admin.post('/api/admin/review/decisions', { rest: { setId: decided, reading: (await w.admin.get(`/api/review/sets/${decided}`)).body.reading, decision: 'decline' } });
     expect((await join(w, decided, 2)).refused).toMatch(/set_closed.*on its own/);
     const old = await sent(w);
     w.t.advance(61 * 60_000);

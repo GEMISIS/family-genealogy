@@ -4009,26 +4009,27 @@ person asked to agree gets one email for the set.
   newest first (`done`: the last 100). `waiting` also has what waits outside any set, of every kind of
   suggestion, with `id: null`: one entry per page it touches (a link is on both people's; a shared journey on
   each traveller's), one per new person, one per anything without a page. `url` is a path on the site, or null.
-- `GET /api/review/sets/{ref}` → `{set, items}`: for an administrator the whole set (`ref` is the id, or for
+- `GET /api/review/sets/{ref}` → `{set, items, reading?}`: for an administrator the whole set (`ref` is the id, or for
   an entry with `id: null` its `ref`, percent-encoded); for a member the pieces that wait for their own answer
   and nothing of the rest, else `404`. `items` in the order of the page: a `ProfileChangeItem` with `kind:
   'profile'`, or for another kind `{id, kind, summary, details, before: <the record it changes>|null, after: <proposed>, sources,
   created, by, state, removal, setId, via, decidedVia?, note?}`. The summary of a set that reports a death is
   not shown to the person.
 - `POST /api/admin/review/decisions` `{decisions?: [{id, decision: 'keep' | 'decline', note?, acceptCurrent?,
-  allowDuplicate?, existingPersonId?}], rest?: {setId, decision, note?}}` → `{results: DecisionOutcome[], set: {id, counts} | null}`: the pieces named,
+  allowDuplicate?, existingPersonId?}], rest?: {setId, reading, decision, note?}}` → `{results: DecisionOutcome[], set: {id, counts} | null}`: the pieces named,
   of any kind, then whatever of the set still waits; at most 100. Decided in the order they were sent, each on
   its own, answered in the order asked. `set` is null when the decisions were about no set or several.
   `allowDuplicate` (someone else of the same name) and `existingPersonId` (this very person) are what the single
   decision takes for someone new; they are not read from an assistant.
-- `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member.
+- `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member (and the
+  `reading` that came with those).
 - The sender gets one email per set and call (how many were kept and not, and whether reasons were given); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
 - Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
   grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
   attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
-- Through an assistant `rest` covers only what it has read: `rest.reading` is the mark `get_review_set` gave
-  (`readingOf`: a hash of the ids of the set's pieces, decided or not). Without it `400 reading_required`; when a
+- `rest` covers only what was read, on the site's routes as through an assistant: `rest.reading` is the mark
+  `GET /api/review/sets/{id}` and `get_review_set` give with a set (`readingOf`: a hash of the ids of the set's pieces, decided or not). Without it `400 reading_required`; when a
   piece has been added or taken away since, `409 set_changed` and nothing is decided. Keeping the rest leaves out what
   the site's review leaves out too, a report of a death (with whatever was sent beside it) and someone new who may be in the tree already (`refused`,
   `needs_own_answer`). The site's page never sends `rest`: it names the pieces that were on the screen.
