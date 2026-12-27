@@ -195,7 +195,8 @@ push (README, "Before you push").
   string issued by our OAuth server or created as a personal access token. Only a SHA-256 hash is
   stored. Bearer tokens are accepted only on `/mcp`.
 - Admin = member of Cognito group `admins` (claim `cognito:groups`).
-- Rate limits: API Gateway throttling (burst 50, rate 20/s); login/registration errors are generic; a sign-in
+- Rate limits: API Gateway throttling (burst 50, rate 20/s), one bucket for the whole API: one anonymous client can
+  use it up and hold the site at `429` for everyone (no WAF: a cost decision). Login/registration errors are generic; a sign-in
   ends after 5 wrong second-factor codes and an account may try 30 codes a day (`429 too_many_attempts`), on
   top of Cognito's own lockout.
 - Living people and children: shown in full like everyone else (family decisions, 24 Dec 2026; see the
