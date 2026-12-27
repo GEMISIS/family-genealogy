@@ -11,7 +11,7 @@ import { nav } from './nav.ts';
 import { api, enc, store } from './store.ts';
 import { personDialog } from './personfield.ts';
 import type { PersonChoice, SendResult } from './personfield.ts';
-import { candidateIds } from './person-match.ts';
+import { candidateAlso, candidateIds } from './person-match.ts';
 import { sourceField, sourceWire } from './sourcefield.ts';
 import type { SourceControl } from './sourcefield.ts';
 import { marriedAlreadyWords, unusualWords } from './profile-core.ts';
@@ -61,9 +61,11 @@ export function addPerson(opener: HTMLElement): void {
       } else if (asked) {
         going = api<Added>('POST', '/api/people/' + enc(asked.to) + '/profile/changes', { op: { op: 'connection-add', relation: asked.link[2], kind: asked.link[3], other: { personId: existing }, ...more }, sources: src });
       } else return Promise.resolve(true);
-      return going.then((r) => { done = r; if (existing) made = existing; else made = r.personId || ''; return true as const; }, (e: StoreError) => {
+      return going.then((r) => { done = r; if (existing) made = existing; else made = r.personId || ''; return true as const; }, async (e: StoreError): Promise<SendResult> => {
         const b = (e.body || {}) as { personId?: string; partners?: { name?: string }[]; parentBorn?: unknown; childBorn?: unknown };
-        if (e.code === 'namesake_exists' && p) return { namesakes: (candidateIds(e.body) || []).filter((x) => !!st.P[x]) };
+        if (e.code === 'namesake_exists' && p) return { namesakes: candidateIds(e.body) || [], also: candidateAlso(e.body) };
+        /* whoever is married already is named in the question: asked for like everyone else */
+        if (b.personId) await A.need([b.personId]).catch(() => undefined);
         const rel = asked ? nameOf(asked.to) : '', name = p ? p.name : nameOf(existing);
         const confirm = (title: string, words: string, ok: string): SendResult => ({ confirm: title, words, ok, again: () => post({ allowUnusual: true }) });
         if (e.code === 'already_married') return confirm('Add this marriage anyway?', marriedAlreadyWords(nameOf(b.personId || ''), (b.partners || []).map((x) => x.name || '')), 'Add it anyway');

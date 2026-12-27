@@ -112,6 +112,8 @@ export interface Snapshot {
   /** Across all sources: how many have a copy kept, and how many have a link but no copy. */
   copyCounts: { saved: number; linkOnly: number };
   overlays: { applied: number; skipped: number };
+  /** Names recorded beside the record's own "also known as" (a married name, a spelling), by person: none that is hidden. Read through `otherNames`. */
+  namesOf: ReadonlyMap<string, readonly string[]>;
   /** The fields an administrator has hidden. Nothing in the snapshot shows them; what reads the database beside it asks here (db/hidden.ts). Never serialized. */
   hidden: HiddenFields;
   /** The serialized `/api/index` body, built on first use. */
@@ -339,6 +341,7 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
     files: extra.files ?? new Map(),
     copyCounts,
     overlays: { applied: merged.applied, skipped: merged.skipped.length },
+    namesOf: extra.namesOf ?? new Map(),
     hidden: extra.hidden ?? new Map(),
     indexBody() {
       indexBody ??= JSON.stringify({ etag, people: index.light });
@@ -656,6 +659,11 @@ export function storyView(snap: Snapshot, story: Omit<Story, 'body'> & { markdow
   const generalSources = (story.generalSources ?? []).filter((n) => snap.sourceByN.has(n) && !found.sources.includes(n));
   const { slug, order, title, kicker, dek, branch, side, hero, markdown, version } = story;
   return { slug, order, title, kicker, dek, branch, side, hero, people: listed, format: 3, markdown, version, mentioned: found.people.filter((id) => refs.people[id] !== undefined && !listed.includes(id)), refs, sources: [...found.sources, ...generalSources].flatMap((n) => snap.sourceByN.get(n) ?? []), generalSources, minutes: readingMinutes(found.words) };
+}
+
+/** The other names someone goes by: the record's own "also known as", then those recorded beside it. Hidden ones are in neither. */
+export function otherNames(snap: Snapshot, p: Person): string[] {
+  return [...new Set([...asArray<unknown>(p.aka), ...(snap.namesOf.get(p.id) ?? [])])].filter((n): n is string => typeof n === 'string');
 }
 
 /** A light person by id (for callers that only have ids). */

@@ -4,16 +4,16 @@
  * time. Each is the pages' own code run over the record in memory, which is loaded without the people, fields
  * and links an administrator has hidden.
  */
-import { foldSearch, journeyHaystack, journeyPlaceName } from '../../../../web/src/journey-find.ts';
+import { journeyHaystack, journeyPlaceName } from '../../../../web/src/journey-find.ts';
 import { nameWords, sameName } from '../../../../web/src/person-match.ts';
 import type { MatchPerson } from '../../../../web/src/person-match.ts';
-import { knownPlaces, recordCountries } from '../../../../web/src/place-known.ts';
+import { foldSearch, knownPlaces, placesLike as placesIn, recordCountries } from '../../../../web/src/place-known.ts';
 import type { KnownPlace } from '../../../../web/src/place-known.ts';
 import { listJourneys } from './journeys';
 import type { JourneyBrief } from './journeys';
 import type { Viewer } from './relative';
+import { otherNames } from './snapshot';
 import type { Snapshot } from './snapshot';
-import type { TreeIndex } from './tree';
 import { ancestryOf, firstThatFit, pageWithCast, personViews } from './viewer';
 import type { PersonView } from './viewer';
 
@@ -29,15 +29,14 @@ const ends = (name: string): string | null => {
   const w = nameWords(name);
   return w.length > 1 ? `${w[0]} ${w[w.length - 1]}` : null;
 };
-/** Positions by the ends of each of their names, made once: reading every name for each keystroke is too slow for a large record. */
-const byEnds = new WeakMap<TreeIndex, Map<string, number[]>>();
-function sharing(idx: TreeIndex, key: string): number[] {
-  let map = byEnds.get(idx);
+/** Positions by the ends of each of their names, other names too, made once: reading every name for each keystroke is too slow for a large record. */
+const byEnds = new WeakMap<Snapshot, Map<string, number[]>>();
+function sharing(snap: Snapshot, key: string): number[] {
+  let map = byEnds.get(snap);
   if (!map) {
-    byEnds.set(idx, (map = new Map()));
-    for (let i = 0; i < idx.light.length; i++) {
-      const p: MatchPerson = idx.light[i];
-      for (const k of new Set([p.name, ...(p.aka ?? [])].map(ends))) {
+    byEnds.set(snap, (map = new Map()));
+    for (const [i, p] of snap.index.people.entries()) {
+      for (const k of new Set([p.name, ...otherNames(snap, p)].map(ends))) {
         if (k === null) continue;
         const list = map.get(k);
         if (list) list.push(i);
@@ -49,10 +48,12 @@ function sharing(idx: TreeIndex, key: string): number[] {
 }
 
 export interface Namesakes {
-  /** Whole names first, then in the index's order: what the pages' own check finds (web/src/person-match.ts `sameName`). */
+  /** Whole names first, people's own names before their other ones, then the index's order (web/src/person-match.ts `sameName`). */
   people: PersonView[];
-  /** Those of them whose whole name is the one typed. */
+  /** Those of them whose whole name, or a whole other name, is the one typed. */
   whole: string[];
+  /** By id, the other name that matched, for those whose own name does not match as well. */
+  also: Record<string, string>;
   /** Their parents who are not among them: a line of the list says whose child each is. */
   cast: PersonView[];
 }
@@ -60,12 +61,13 @@ export interface Namesakes {
 export function namesakesOf(snap: Snapshot, name: string, limit: number, exclude: ReadonlySet<string>, me: Viewer | null): Namesakes {
   const idx = snap.index;
   const key = ends(name);
-  const near = key === null ? [] : sharing(idx, key).map((i) => idx.light[i]).filter((p) => !exclude.has(p.id));
+  const near = key === null ? [] : sharing(snap, key).map((i) => idx.people[i]).filter((p) => !exclude.has(p.id)).map((p): MatchPerson => ({ id: p.id, name: p.name, aka: otherNames(snap, p) }));
   const hits = sameName(name, near, limit);
   const people = firstThatFit(snap, hits.map((h) => idx.pos.get(h.person.id) as number), me);
   const sent = new Set(people.map((p) => idx.pos.get(p.id) as number));
   const parents = people.flatMap((p) => idx.parents[idx.pos.get(p.id) as number]).filter((i) => !sent.has(i));
-  return { people, whole: hits.slice(0, people.length).filter((h) => h.whole).map((h) => h.person.id), cast: personViews(snap, parents, me) };
+  const shown = hits.slice(0, people.length);
+  return { people, whole: shown.filter((h) => h.whole).map((h) => h.person.id), also: Object.fromEntries(shown.flatMap((h) => (h.also ? [[h.person.id, h.also]] : []))), cast: personViews(snap, parents, me) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -92,13 +94,7 @@ function recordPlaces(snap: Snapshot): { known: KnownPlace[]; countries: [string
 /** The countries, the most used first; and the places whose town holds `q`, in the country and region asked: the town typed first, then by town. */
 export function placesLike(snap: Snapshot, ask: { q: string; cc: string; rg: string; limit: number }): { countries: [string, number][]; places: { name: string; cc: string; rg: string }[] } {
   const { known, countries } = recordPlaces(snap);
-  const want = foldSearch(ask.q);
-  const found = known
-    .filter((k) => (!ask.cc || k.p.cc === ask.cc) && (!ask.rg || k.p.rg === ask.rg))
-    .map((k) => ({ k, town: foldSearch(k.p.town) }))
-    .filter((x) => x.town.includes(want))
-    .sort((a, b) => Number(b.town === want) - Number(a.town === want) || a.k.p.town.localeCompare(b.k.p.town));
-  return { countries, places: found.slice(0, ask.limit).map(({ k }) => ({ name: k.name, cc: k.p.cc, rg: k.p.rg })) };
+  return { countries, places: placesIn(known, ask) };
 }
 
 // ---------------------------------------------------------------------------------------------

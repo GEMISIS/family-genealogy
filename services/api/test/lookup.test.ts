@@ -10,7 +10,7 @@ import { sameName } from '../../../web/src/person-match.ts';
 import { countryNameOf, parsePlace, usStateName } from '../../../web/src/place-text.ts';
 import type { PlaceParts } from '../../../web/src/place-text.ts';
 import { namesakesOf } from '../src/core/lookup';
-import { buildSnapshot } from '../src/core/snapshot';
+import { buildSnapshot, otherNames } from '../src/core/snapshot';
 import type { LightPerson, Media, Person, RawData } from '../src/core/types';
 import { VIEW_SHAPE } from '../src/core/viewer';
 import { readWorkspace } from '../src/db/importer';
@@ -76,14 +76,16 @@ describe('namesakes', () => {
     let found = 0;
     for (const people of [fixtureRaw().people, sample, invented] as Person[][]) {
       const snap = buildSnapshot({ meta: {}, people, sources: [], media: [], stories: [] } as RawData, [], 'e');
-      const all = snap.index.light;
+      // everyone by all of their names, one after another: what the short way through `namesakesOf` must agree with
+      const all = snap.index.people.map((p) => ({ id: p.id, name: p.name, aka: otherNames(snap, p) }));
       const excluded = new Set(idsOf(people.filter((_, i) => i % 7 === 0)));
-      for (const name of [...namesToTry(people), 'Zoe Linden']) {
+      for (const name of [...namesToTry(people), ...people.flatMap((p) => p.aka ?? []), 'Zoe Linden']) {
         for (const [limit, exclude] of [[4, new Set<string>()], [8, excluded], [20, new Set<string>()]] as const) {
           const want = sameName(name, all.filter((p) => !exclude.has(p.id)), limit);
           const got = namesakesOf(snap, name, limit, exclude, null);
           expect(idsOf(got.people), name).toEqual(want.map((h) => h.person.id));
           expect(got.whole, name).toEqual(want.filter((h) => h.whole).map((h) => h.person.id));
+          expect(got.also, name).toEqual(Object.fromEntries(want.flatMap((h) => (h.also ? [[h.person.id, h.also]] : []))));
           found += want.length;
         }
       }
@@ -105,6 +107,37 @@ describe('namesakes', () => {
     const one = await signInAdmin(many);
     expect((await one.get('/api/namesakes?name=Tess%20Rowan')).body.people).toHaveLength(5);
     expect((await one.get('/api/namesakes?name=Tess%20Rowan&limit=999')).body.people).toHaveLength(20);
+  });
+
+  it('finds someone by a married name and by a spelling, says which, and puts those of the very name first', async () => {
+    const people = fixtureRaw().people as Person[];
+    const known = (id: string, aka: string[]) => Object.assign(people.find((p) => p.id === id) as Person, { aka });
+    known('abe', ['Bea “Bee” Alder', 'Abel']);
+    known('ivy', ['Ivy Linden', 'Ivy Rowan Sedge']);
+    const { admin, c } = await world({ people } as Partial<RawData>);
+    const added = await admin.post('/api/people/val/profile/changes', { op: { op: 'name-add', name: { kind: 'married', full: 'Val Thorne' } }, sources: [{ kind: 'self' }] });
+    expect(added.status, JSON.stringify(added.body)).toBe(200);
+    const ask = async (name: string, more = '') => (await c.get(`/api/namesakes?name=${encodeURIComponent(name)}${more}`)).body;
+    // (abe comes before bea in the record)
+    expect(await ask('Bea Alder')).toMatchObject({ people: [{ id: 'bea' }, { id: 'abe' }], whole: ['bea', 'abe'], also: { abe: 'Bea “Bee” Alder' } });
+    expect(await ask('ivy LINDEN')).toMatchObject({ people: [{ id: 'ivy' }], whole: ['ivy'], also: { ivy: 'Ivy Linden' } });
+    expect(await ask('Ivy Sedge')).toMatchObject({ people: [{ id: 'ivy' }], whole: [], also: { ivy: 'Ivy Rowan Sedge' } });
+    // a name recorded beside the record's own
+    expect(await ask('Val Thorne')).toMatchObject({ people: [{ id: 'val' }], whole: ['val'], also: { val: 'Val Thorne' } });
+    expect(await ask('Val Thorne', '&exclude=val')).toMatchObject({ people: [], whole: [], also: {} });
+
+    // the check behind `409 namesake_exists` counts the same names, and says which it was
+    for (const [name, id, own] of [['Val Thorne', 'val', people.find((p) => p.id === 'val')!.name], ['IVY LINDEN', 'ivy', people.find((p) => p.id === 'ivy')!.name]] as const) {
+      const refused = await admin.post('/api/people', { name });
+      expect([refused.status, refused.body.error]).toEqual([409, 'namesake_exists']);
+      expect(refused.body.candidates[0]).toMatchObject({ personId: id, name: own, also: name === 'Val Thorne' ? 'Val Thorne' : 'Ivy Linden' });
+      expect(refused.body.message).toContain(`There is already a ${own}, also known as `);
+    }
+    const both = await admin.post('/api/people', { name: 'Bea Alder' });
+    // (abe is only likely: the whole-name check does not see past the nickname inside that other name)
+    expect(both.body.candidates.map((x: { personId: string; also?: string }) => [x.personId, x.also])).toEqual([['bea', undefined], ['abe', undefined]]);
+    expect(both.body.message).toContain('There is already a Bea Alder in the record.');
+    expect((await admin.post('/api/people', { name: 'Val Thorne', allowDuplicate: true })).status).toBe(200);
   });
 
   it('never names someone hidden', async () => {

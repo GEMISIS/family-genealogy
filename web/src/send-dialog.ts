@@ -10,18 +10,22 @@
    dialogs filled in, to change one that waits and send it again (account.ts).
 
    The dialog is the editor's and the person dialog's frame (pd-dlg pe-dlg): Back and Escape close it, asking first
-   when something typed would be lost, and while it is sending nothing in it can be changed or left. */
+   when something typed would be lost, and while it is sending nothing in it can be changed or left.
+
+   A journey and a rival record name people and places: the dialog opens at once and asks for them itself, so a page
+   need not hold them. `againOf` writes a name where it can: a page asks for the suggestion's `personId` first. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
 import { nav } from './nav.ts';
 import { hold } from './hold.ts';
 import { store } from './store.ts';
 import { draftOf } from './stories-api.ts';
-import { ALT_FIELDS, MEANS_OPTIONS, endsOf, factDraftOf, journeyDraftOf, journeyRecord, journeyRefusal, journeyTitle, peopleList, placeHintOf, plainIn, proposeApi, whenOf } from './propose.ts';
+import { ALT_FIELDS, MEANS_OPTIONS, draftPeople, endsOf, factDraftOf, journeyDraftOf, journeyRecord, journeyRefusal, journeyTitle, peopleList, placeHintOf, plainIn, proposeApi, whenOf } from './propose.ts';
 import type { FactDraft, ProposalBase } from './propose.ts';
 import { dateControl, dateField, dateWire } from './datefield.ts';
 import type { DateControl } from './datefield.ts';
-import { placeField, placeSend, placeWire } from './placefield.ts';
+import { placeField, placeSend, placeWire, placesReady } from './placefield.ts';
+import { peopleReady } from './personfield.ts';
 import type { PlaceControl } from './placefield.ts';
 import type { FormError } from './ui.ts';
 import type { LightPerson, StoreError, Suggestion, SuggestionInput, SuggestionKind, SuggestionSource } from './types.ts';
@@ -53,7 +57,21 @@ interface Fields {
   /** something was added that no field holds (a file, a traveller) */
   added?(): boolean;
 }
-interface Shell { title: string; html: string; wire(form: HTMLFormElement): Fields; o: SendOptions }
+interface Shell {
+  title: string;
+  /** what has to be here before the fields can be drawn (null: nothing) */
+  wait?: Promise<unknown> | null;
+  html(): string;
+  wire(form: HTMLFormElement): Fields;
+  o: SendOptions;
+}
+/* the people a dialog names and the countries of its place fields, together; null when all of them are here */
+function both(ids: (string | null)[]): Promise<unknown> | null {
+  const p = peopleReady(ids), q = placesReady();
+  /* without the countries the fields still work; and while everyone is held the countries people were born in stand in */
+  const places = q && !A.hasEveryone() ? q.catch(() => undefined) : null;
+  return p && places ? Promise.all([p, places]) : p || places;
+}
 
 const stateOf = (f: HTMLFormElement): string => JSON.stringify(Array.from(f.querySelectorAll<HTMLInputElement>('input:not([type="file"]), select, textarea')).map((x) => x.value));
 
@@ -61,16 +79,22 @@ function openDialog(s: Shell): void {
   const old = u.$('sd-dlg'); if (old) old.remove();
   const back = s.o.opener || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
   document.body.insertAdjacentHTML('beforeend', '<dialog class="pd-dlg pe-dlg" id="sd-dlg" aria-labelledby="sd-t"><div class="pd-head"><h2 id="sd-t" tabindex="-1">' + esc(s.title) + '</h2><button type="button" class="btn quiet small pd-x" id="sd-x">Close</button></div>' +
-    '<div class="pd-body pe-dlg-b"><p class="pe-what">An administrator looks at it before anything changes.</p><form class="form pe-form" id="sd-form" novalidate>' + u.formTop() + s.html +
-    '<div class="pe-actions"><button type="submit" class="btn" id="sd-ok">Send</button><button type="button" class="btn quiet" id="sd-no">Cancel</button></div></form></div></dialog>');
+    '<div class="pd-body pe-dlg-b"><p class="pe-what">An administrator looks at it before anything changes.</p><form class="form pe-form" id="sd-form" novalidate></form></div></dialog>');
   const d = u.el('sd-dlg') as HTMLDialogElement, form = u.el('sd-form', HTMLFormElement);
   let busy = false, pushed = false, gone = false, asking = false;
   d.showModal();
   document.documentElement.classList.add('pd-lock');
   nav.set(nav.route(), { push: true, state: { sdDlg: 1 } }); pushed = true;
-  const fields = s.wire(form), first = stateOf(form);
-  u.$('sd-files')?.setAttribute('aria-label', 'Scans and photographs');
-  const dirty = (): boolean => stateOf(form) !== first || !!(fields.added && fields.added());
+  let fields: Fields | null = null, first = '';
+  const draw = (): void => {
+    form.innerHTML = u.formTop() + s.html() + '<div class="pe-actions"><button type="submit" class="btn" id="sd-ok">Send</button><button type="button" class="btn quiet" id="sd-no">Cancel</button></div>';
+    fields = s.wire(form); first = stateOf(form);
+    u.$('sd-files')?.setAttribute('aria-label', 'Scans and photographs');
+    u.el('sd-no').addEventListener('click', leave);
+  };
+  const dirty = (): boolean => !!fields && (stateOf(form) !== first || !!(fields.added && fields.added()));
+  if (!s.wait) draw();
+  else u.whileLoading(form, 'Opening the form…', s.wait, { shape: 'panel' }).then(() => { if (!gone) draw(); }, (e: StoreError) => { if (!gone) form.innerHTML = '<div class="form-err" role="alert">' + esc(e.message) + '</div><p class="note">Close this and open it again to try once more.</p>'; });
   u.el('sd-t').focus({ preventScroll: true });
   const stopNav = nav.onChange(() => { hide(true); });
   function onPop(): void {
@@ -106,22 +130,21 @@ function openDialog(s: Shell): void {
     });
   }
   u.el('sd-x').addEventListener('click', leave);
-  u.el('sd-no').addEventListener('click', leave);
   d.addEventListener('cancel', (e) => { e.preventDefault(); leave(); });
   d.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); leave(); } });
   /* a second Escape closes a dialog whatever it is told */
   d.addEventListener('close', () => { if (gone) return; if (busy || dirty()) d.showModal(); else hide(); });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (busy) return;
-    const sending = fields.send();
+    if (busy || !fields) return;
+    const now = fields, sending = fields.send();
     if (!sending) return;
     busy = true;
     const release = hold(d, u.el('sd-ok'), 'Sending…');
     sending.then(() => { busy = false; release(); hide(); s.o.done(SENT); }, (err: StoreError) => {
       busy = false;
       release();
-      u.showErrors(form, [err.code === 'branch_closed' ? { id: '', msg: BRANCH_CLOSED } : fields.refused ? fields.refused(err) : { id: '', msg: err.message || 'It could not be sent. Try again.' }]);
+      u.showErrors(form, [err.code === 'branch_closed' ? { id: '', msg: BRANCH_CLOSED } : now.refused ? now.refused(err) : { id: '', msg: err.message || 'It could not be sent. Try again.' }]);
     });
   });
 }
@@ -147,7 +170,7 @@ export function freeDialog(o: FreeOptions): void {
   const values = s && s.proposed && Object.keys(s.proposed).length ? s.proposed : null;
   openDialog({
     title: o.title, o,
-    html: field({ id: 'sd-kind', label: 'What it is', options: kinds, value: kind }) +
+    html: () => field({ id: 'sd-kind', label: 'What it is', options: kinds, value: kind }) +
       field({ id: 'sd-summary', label: 'In a few words', required: true, value: s ? s.summary : '', attrs: ' maxlength="200" autocomplete="off"' }) +
       field({ id: 'sd-details', label: 'Tell us more', textarea: true, rows: 5, required: true, value: s ? s.details : '', attrs: ' maxlength="4000"' }) +
       field({ id: 'sd-source', label: 'Where it comes from', required: !admin, optional: admin, value: said, hint: 'A book, a record, a web address, or who told you (“My mother told me” is fine).', attrs: ' maxlength="300" autocomplete="off"' }) +
@@ -203,8 +226,8 @@ export function journeyDialog(o: SendOptions): void {
   const dateAt = (id: string, legend: string, value: string): string => dateField(id, legend, false, value, { sure: true });
   const srcs = sourceRowsOf(s);
   openDialog({
-    title: s ? 'Change and send again' : 'A journey', o,
-    html: '<div class="field" id="sd-j-who"></div><p class="hint">Fill in what the source tells you; leave the rest empty. Places are towns or cities, never street addresses.</p>' +
+    title: s ? 'Change and send again' : 'A journey', o, wait: both([o.personId, ...draftPeople(s)]),
+    html: () => '<div class="field" id="sd-j-who"></div><p class="hint">Fill in what the source tells you; leave the rest empty. Places are towns or cities, never street addresses.</p>' +
       placeAt('sd-j-from', 'Where the journey started', j ? j.from : '') + placeAt('sd-j-to', 'Where it ended', j ? j.to : '') +
       '<div class="pl-stops"><p class="rowset-h" id="sd-j-stops-h">Stops on the way <span class="opt">(optional)</span></p><div id="sd-j-stops" role="group" aria-labelledby="sd-j-stops-h"></div><p class="field-err" id="sd-j-stops-err" hidden></p><button type="button" class="btn quiet small" id="sd-j-stop-add">Add a stop</button></div>' +
       dateAt('sd-j-depart', 'When they left', j ? j.depart : '') + dateAt('sd-j-arrive', 'When they arrived', j ? j.arrive : '') +
@@ -273,8 +296,8 @@ export function recordDialog(o: SendOptions): void {
   const text = (k: string): string => { const x = f ? f[k] : ''; return typeof x === 'string' ? x : ''; };
   const about = o.personId || text('subject') || null;
   openDialog({
-    title: s ? 'Change and send again' : 'A record that says something different', o,
-    html: '<p class="pe-q">About <b>' + esc(nameOf(about)) + '</b>. The family record keeps what it says now; what you send is shown beside it.</p>' +
+    title: s ? 'Change and send again' : 'A record that says something different', o, wait: both([about]),
+    html: () => '<p class="pe-q">About <b>' + esc(nameOf(about)) + '</b>. The family record keeps what it says now; what you send is shown beside it.</p>' +
       field({ id: 'sd-f-field', label: 'What the two records disagree about', options: ALT_FIELDS, value: text('field') || 'birth_date' }) + '<div id="sd-f-box"></div>' +
       field({ id: 'sd-f-note', label: 'Anything to add', optional: true, textarea: true, rows: 2, value: text('note'), hint: 'How sure the source is, or why it might be wrong.', attrs: ' maxlength="2000"' }) +
       srcs.html + againNote(s) + '<div id="sd-up"></div>',
@@ -328,7 +351,7 @@ export function recordDialog(o: SendOptions): void {
     (`href`), or not at all (`why` is HTML). */
 export function againOf(s: Suggestion): { open(opener: HTMLElement | null, done: (words: string) => void): void } | { href: string } | { why: string } {
   const kind: string = s.kind, o = (done: (words: string) => void, opener: HTMLElement | null): SendOptions => ({ personId: s.personId || null, again: s, opener, done });
-  const page = s.personId && st.P[s.personId] ? '<a href="#edit-' + esc(s.personId) + '">' + esc(st.P[s.personId].name) + '’s page</a>' : 'the person’s page';
+  const page = (): string => s.personId && st.P[s.personId] ? '<a href="#edit-' + esc(s.personId) + '">' + esc(st.P[s.personId].name) + '’s page</a>' : 'the person’s page';
   if (s.actionId || s.wallId) return { why: 'This is a report: to change it, withdraw it and send a new one from the page it reports on.' };
   if (kind === 'tag') return { why: 'This is a tag on a picture: after withdrawing it, tag the picture again on its own page.' };
   if (kind === 'story' && draftOf(s)) return { href: '#stories-write-' + encodeURIComponent(s.id) };
@@ -342,7 +365,7 @@ export function againOf(s: Suggestion): { open(opener: HTMLElement | null, done:
   if (kind === 'fact') {
     const f = factDraftOf(s);
     if (f && f.type === 'alternate') return { open: (opener, done) => { recordDialog(o(done, opener)); } };
-    return { why: 'To change this, withdraw it and add it again on ' + page + '.' };
+    return { why: 'To change this, withdraw it and add it again on ' + page() + '.' };
   }
   return { open: (opener, done) => { freeDialog({ ...o(done, opener), title: 'Change and send again' }); } };
 }

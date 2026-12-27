@@ -906,7 +906,7 @@ const ADD_PERSON: ToolDefinition = {
           added: false,
           sent: false,
           why: 'Someone of this name is in the record already. Nothing was sent.',
-          candidates: (e.extra.candidates as LikelyPerson[]).map((c) => lean({ ...ref(ctx, snap, c.personId), born: c.born, died: c.died, living: c.living || undefined, parents: c.parents, match: c.match })),
+          candidates: (e.extra.candidates as LikelyPerson[]).map((c) => lean({ ...ref(ctx, snap, c.personId), alsoKnownAs: c.also, born: c.born, died: c.died, living: c.living || undefined, parents: c.parents, match: c.match })),
           next: 'Open each with get_person. If it is one of them, use update_person (connection-add with "other": {"personId": …} for the family link). If it is someone else, send this again with allowDuplicate: true.',
         };
       }

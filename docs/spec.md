@@ -456,11 +456,14 @@ Tree
     - `limit` is 60 unless said, at most 200. A page may be shorter: pictures and their people stop at about
       850 kB. The next page starts at `offset + pictures.length`.
     - `400 bad_request` for a value that cannot be read; `404 not_found` for an unknown `person`.
-  - `GET /api/namesakes?name=&limit=&exclude=<ids>` → `{rev, as, people: [PersonView], whole: [id], cast:
-    [PersonView]}`: who is already in the record by that name, exactly as the pages' check finds them
-    (`web/src/person-match.ts`, `sameName`: the same first word and last word of the name; case, accents, titles
-    and nicknames aside). Whole names first, then in the index's order. `whole` are those whose whole name is the
-    one typed; `cast` the parents of those listed. `limit` is 5 unless said, at most 20; `exclude` at most 100 ids,
+  - `GET /api/namesakes?name=&limit=&exclude=<ids>` → `{rev, as, people: [PersonView], whole: [id], also:
+    {id: name}, cast: [PersonView]}`: who is already in the record by that name (`web/src/person-match.ts`,
+    `sameName`: the same first word and last word of the name; case, accents, titles and nicknames aside), whether it
+    is their own name or another they go by (the record's "also known as" and the names recorded on their page: a
+    married name, a spelling). Whole names first, and in each half those of that very name before those who also go
+    by it, then the index's order. `whole` are those whose whole name, or whole other name, is the one typed; `also`
+    is the other name that matched, for those whose own does not match as well; `cast` the parents of those listed.
+    Other names that are hidden match nobody, here and in the check behind `409 namesake_exists`. `limit` is 5 unless said, at most 20; `exclude` at most 100 ids,
     left out before the limit. A name of one word matches nobody.
   - `GET /api/places/known?q=&cc=&rg=&limit=` → `{rev, countries: [[cc, n]], places: [{name, cc, rg}]}`: the places
     the record uses (birthplaces, dated homes, the ends and stops of journeys), as the place field reads them
@@ -660,7 +663,9 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   `suggest()`, `mySuggestions()`, admin calls, tokens. Static mode reads `data/*.json` once and
   answers from memory; api mode calls the routes above (with `X-FH: 1`, refresh-and-retry on 401). In both modes also
   `people(words, as)`, `home(as)` and `ancestors(id, {leads, after, limit, as})`, the three routes of "People a few at
-  a time" (the static build answers them from its files, `src/local-people.ts`), and `everyone(rev)`: the index and
+  a time" (the static build answers them from its files, `src/local-people.ts`), `namesakes(name, {limit, exclude, as})`
+  and `knownPlaces({q, cc, rg, limit})` (`GET /api/namesakes` and `GET /api/places/known`; a name of one word is nobody's
+  and is not asked about), and `everyone(rev)`: the index and
   the pictures together. A request the gateway turned away (`429` with no `error` word: the throttle is one for the
   whole site) is sent again up to five times, 0.3 s later and then twice as long each time (`src/retry.ts`); the
   API's own `429` is shown at once. So is the web firewall's (`X-FH-Blocked`), as "wait a few minutes": asking again
@@ -695,6 +700,21 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     (`src/start-local.ts`), and otherwise put together from the server's short form: "your" goes after the last " of ",
     "Possible x" is "possibly your x", and the reader is "you". The words are the same either way
     (`services/api/test/web-words.test.ts`: every pair of the sample family and a slice of an invented one).
+  - The controls many pages share work the same whether or not everyone is held, and ask for what they draw themselves:
+    - The person dialog (`src/personfield.ts`) searches with `store.search`, seen as the page looks (`as`), and asks for
+      the parents on the lines. A slow search shows the loading indicator in the list. While someone new is being
+      named, `store.namesakes` is asked 0.15 s after the last key, and only an answer to the name as it stands is shown
+      (`src/as-typed.ts`): those found stand under "Already in the tree?", with "Also known as …" for someone found by
+      another name. Nothing is sent before that check has answered for the name as it stands: a press that comes sooner
+      locks the dialog ("Looking in the tree…"), and when somebody is found the dialog shows them and waits for a second
+      press; when the check fails it says so and sends nothing. `409 namesake_exists` opens the step that asks "Is it
+      them?", whose people the dialog asks for by id: a caller's `send` hands on every candidate. `peopleReady(ids)`
+      gives what has to be waited for before people can be drawn with their parents (null: nothing).
+    - The place field (`src/placefield.ts`) asks `store.knownPlaces` for the countries once a visit and for the towns of
+      a country and region as it is chosen; where one answer (300 places) does not hold them all, what is typed is asked
+      for too. A page that does not hold everyone calls `placesReady()` when a form is about to be shown.
+    - A proposed journey or fact (`src/propose.ts`) writes names: a page asks for `draftPeople(suggestion)` before it
+      draws one. The dialogs that send them (`src/send-dialog.ts`) open at once and ask for their people and places.
   - `npm run dev` builds with `--dev`: a page that reads someone nobody asked for (or `st.index`, `st.media`) while only
     some people are held is named on the console, once, and in `window.fhMissed` (`src/dev-reads.ts`). The deployed
     bundle has none of it.
@@ -2211,7 +2231,9 @@ section is the detail. `docs/database.md` describes every table and query.
   `existingPersonId` must be someone living who is not a child (`400 invalid_person`), as for an invite.
   Making a person while someone with the same normalised full name (name or "also known as"; case, accents,
   punctuation and spacing aside) is in the record answers `409 namesake_exists` `{error, message, candidates}`
-  (the namesakes first, then the likely entries) and makes nothing, unless `allowDuplicate` is `true`. Approving links the account and
+  (the namesakes first, those of that very name before those who also go by it, who have `also`: the name that
+  matched; then the likely entries) and makes nothing, unless `allowDuplicate` is `true`. The names recorded on a
+  person's page (a married name, a spelling) count like the record's own "also known as". Approving links the account and
   does **not** settle it: every first link is confirmed by the member, so at their next request `GET /api/setup`
   is `{state: "confirm-identity", settled: false, identity: {mode: "confirm", person}}` and they answer
   "Is this you?" once, also when the administrator made that person for them. (No: the link goes and the

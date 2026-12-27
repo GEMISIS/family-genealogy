@@ -1,14 +1,25 @@
 /* The places the record already uses, as the place field offers them (placefield.ts): the towns it suggests and
    the countries it puts first. The API works them out here for `GET /api/places/known`
-   (services/api/src/core/lookup.ts). Pure: no page, so it runs under Node. */
+   (services/api/src/core/lookup.ts), and the store for the read-only build. Pure: no page, so it runs under Node. */
 import { countryNameOf, parsePlace, usStateName } from './place-text.ts';
 import type { PlaceParts } from './place-text.ts';
 
 export interface KnownPlace { name: string; p: PlaceParts }
 
-/** A place name as the pages print it (places.ts `placeSaid`, which needs the page and so cannot be imported
-    by the API): empty parts dropped, and a bare "Washington" said by its codes. */
+/** What `GET /api/places/known` answers: every country the record's places are in, the most used first, and the places asked for. */
+export interface KnownPlacesAnswer { rev: number; countries: [string, number][]; places: { name: string; cc: string; rg: string }[] }
+/** `q`: words of the town; `cc`, `rg`: only this country and region; `limit`: 300 at most. */
+export interface KnownPlacesAsk { q?: string; cc?: string; rg?: string; limit?: number }
+
+/** Search text: accents removed, lower case. */
+export const foldSearch = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/** A place name as the pages print it: the parts a comma separates, without the empty ones, so a name that
+    was put together around a part that is not there ("Polyana , Russia", ", Ohio", "Ohio,") reads as its
+    parts alone. The whole name bare "Washington" is said by its codes ("Washington State", "Washington,
+    D.C."), as a region is; with no codes it stays as the record wrote it. */
 export function placeSaid(name: string, cc?: string, rg?: string): string {
+  /* the capital's "D.C." keeps its last stop (the build's place names lose a final full stop) */
   const said = name.split(',').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean).map((s, i, all) => (s === 'D.C' && i > 0 && /Washington$/.test(all[i - 1]) ? 'D.C.' : s)).join(', ');
   return said === 'Washington' && cc === 'US' && (rg === 'WA' || rg === 'DC') ? usStateName(rg) : said;
 }
@@ -31,4 +42,14 @@ export function knownPlaces(births: readonly { bp?: string; bc?: string; br?: st
 /** The countries the record's places are in, the most used first. */
 export function recordCountries(count: Record<string, number>): string[] {
   return Object.keys(count).filter((cc) => countryNameOf(cc)).sort((a, b) => count[b] - count[a] || countryNameOf(a).localeCompare(countryNameOf(b)));
+}
+/** The places whose town holds `q`, in the country and region asked: the town typed first, then by town. */
+export function placesLike(known: readonly KnownPlace[], ask: { q: string; cc: string; rg: string; limit: number }): KnownPlacesAnswer['places'] {
+  const want = foldSearch(ask.q);
+  return known
+    .filter((k) => (!ask.cc || k.p.cc === ask.cc) && (!ask.rg || k.p.rg === ask.rg))
+    .map((k) => ({ k, town: foldSearch(k.p.town) }))
+    .filter((x) => x.town.includes(want))
+    .sort((a, b) => Number(b.town === want) - Number(a.town === want) || a.k.p.town.localeCompare(b.k.p.town))
+    .slice(0, ask.limit).map(({ k }) => ({ name: k.name, cc: k.p.cc, rg: k.p.rg }));
 }

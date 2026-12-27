@@ -36,7 +36,7 @@ import { ALL_NAME_PARTS, composeName } from './name-parts';
 import { patchContext, validatePatch } from './overlays';
 import { PatchError, applyOps, peopleOfPatch } from './patch';
 import type { LikelyPerson } from './setup';
-import { namesakeCandidates } from './setup';
+import { namesakeCandidates, namesakeSaid } from './setup';
 import type { Snapshot } from './snapshot';
 import { asText, isId, isPlainObject } from './validate';
 
@@ -115,7 +115,7 @@ export function candidatesFor(snap: Snapshot, p: NewPersonProposal, accounts: Se
 export async function refuseNamesake(q: Queryable, snap: Snapshot, p: NewPersonProposal): Promise<void> {
   const { namesakes, candidates } = candidatesFor(snap, p, await linkedPeople(q));
   if (namesakes.length) {
-    throw new TagError(409, 'namesake_exists', `There is already a ${namesakes[0].name} in the record. Tag that person instead, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
+    throw new TagError(409, 'namesake_exists', `${namesakeSaid(namesakes[0])} Tag that person instead, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
   }
 }
 

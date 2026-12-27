@@ -11,6 +11,10 @@ import { BLOCKED_WORDS, isBlocked, patiently } from './retry.ts';
 import { localPeople } from './local-people.ts';
 import type { LocalPeople } from './local-people.ts';
 import { nav } from './nav.ts';
+import { nameWords, sameName } from './person-match.ts';
+import type { NamesakesAnswer } from './person-match.ts';
+import { knownPlaces, placesLike, recordCountries } from './place-known.ts';
+import type { KnownPlacesAnswer, KnownPlacesAsk } from './place-known.ts';
 import type {
   AncestorsAnswer, HomeAnswer, PeopleAnswer,
   Action, ActionBase, ActionBrief, ActionDetail, ActionEdit, ActionNote, ActionReportAnswer, ActionReportInput, ActionsData, ActionsFile,
@@ -83,6 +87,11 @@ export interface Store {
       profile (the person's own, or a relative's who has no profile), visit = the places to see that relate to them */
   person(id: string): Promise<PersonDetail>;
   search(o?: SearchParams): Promise<SearchResult>;
+  /** Who is in the record by this name, or by another name they go by (person-match.ts `sameName`): 5 unless `limit`
+      says (20 at most), `exclude` (100 ids at most) left out. A name of one word is nobody's: nothing is asked. */
+  namesakes(name: string, o?: { limit?: number; exclude?: readonly string[]; as?: string | null }): Promise<NamesakesAnswer>;
+  /** The places the record uses: every country of them, the most used first, and the towns asked for. */
+  knownPlaces(o?: KnownPlacesAsk): Promise<KnownPlacesAnswer>;
   /** → {root, people:[light + depth (+ lead:true when only reached through a possible parent)], truncated} */
   tree(root: string, up?: number | string, down?: number | string, leads?: boolean): Promise<Subtree>;
   stories(): Promise<Story[]>;
@@ -311,7 +320,7 @@ function geo(name: string): Promise<Topology | null> {
 }
 
 /** The part of the store both modes answer: the record itself. */
-type Reading = Pick<Store, 'meta' | 'index' | 'everyone' | 'people' | 'home' | 'ancestors' | 'person' | 'search' | 'tree' | 'stories' | 'story' | 'sources' | 'media' | 'service' | 'visit' | 'actions' | 'action' | 'walls' | 'wall' | 'births' | 'geo'>;
+type Reading = Pick<Store, 'meta' | 'index' | 'everyone' | 'people' | 'home' | 'ancestors' | 'person' | 'search' | 'namesakes' | 'knownPlaces' | 'tree' | 'stories' | 'story' | 'sources' | 'media' | 'service' | 'visit' | 'actions' | 'action' | 'walls' | 'wall' | 'births' | 'geo'>;
 
 /* "Help wanted": {updated, resources, actions:[… each with state]}. The static site has no state: everything is open. */
 function localActions(): Promise<ActionsData> {
@@ -326,7 +335,23 @@ function answersOf(d: Db): LocalPeople {
   const root = d.L.find((p) => p.gen === 0) || d.L.find((p) => p.side === 'r');
   return (d.answers ||= localPeople(d.L, d.P, d.KIDS, (id) => id, root ? root.id : null));
 }
+/* a name that `sameName` finds nobody by, or that no form takes */
+const NOBODY: NamesakesAnswer = { rev: 0, as: null, people: [], whole: [], also: {}, cast: [] };
+function nobodys(name: string): boolean { return name.length > 200 || nameWords(name).length < 2; }
+/* the places of the read-only build: the homes and the journeys are read by the pages' own readers, which are only
+   fetched for this (they import the store) */
+let placesKnown: Promise<ReturnType<typeof knownPlaces>> | null = null;
+function localPlaces(): Promise<ReturnType<typeof knownPlaces>> {
+  return (placesKnown ||= Promise.all([load(), import('./times-api.ts').then((m) => m.timesApi.residences()).catch(() => ({})), import('./journeys-api.ts').then((m) => m.journeysApi.list()).catch(() => [])]).then(([d, homes, journeys]) =>
+    knownPlaces(d.L, Object.values(homes).flatMap((l) => l.map((h) => ({ name: h.place, cc: h.cc, rg: h.rg }))).concat(journeys.flatMap((j) => [j.from, j.to, ...j.via]).filter((x) => x !== null)))));
+}
 const local: Reading = {
+  namesakes: (name, o = {}) => (nobodys(name) ? Promise.resolve(NOBODY) : load().then((d) => {
+    const not = new Set(o.exclude || []), hits = sameName(name, d.L.filter((p) => !not.has(p.id)).map((p) => ({ id: p.id, name: p.name, aka: d.full[p.id].aka })), Math.min(o.limit || 5, 20)), ids = hits.map((h) => h.person.id);
+    const seen = answersOf(d).people(ids, o.as), up = [...new Set(seen.people.flatMap((p) => p.parents))].filter((id) => ids.indexOf(id) < 0);
+    return { rev: 0, as: seen.as ?? null, people: seen.people, whole: hits.filter((h) => h.whole).map((h) => h.person.id), also: Object.fromEntries(hits.flatMap((h) => (h.also ? [[h.person.id, h.also]] : []))), cast: answersOf(d).people(up, o.as).people };
+  })),
+  knownPlaces: (o = {}) => localPlaces().then(({ known, count }) => ({ rev: 0, countries: recordCountries(count).map((cc): [string, number] => [cc, count[cc]]), places: placesLike(known, { q: (o.q || '').trim(), cc: o.cc || '', rg: o.rg || '', limit: Math.min(o.limit || 20, 300) }) })),
   meta: () => load().then((d) => ({ ...d.meta, anyLeads: d.L.some((p) => (p.leadParents || []).length > 0) })),
   index: () => load().then((d) => d.L),
   everyone: () => load().then((d) => ({ people: d.L, media: d.media, rev: 0 })),
@@ -623,6 +648,8 @@ const remote: Store = {
     return call<Partial<SearchResult>>('GET', '/api/search' + qs({ q: o.q, within: o.within, relation: o.within ? o.relation || 'both' : '', group: o.group, status: o.status, side: o.side, photo: o.photo ? 1 : '', ancestorsOnly: o.ancestorsOnly ? 1 : '', country: o.country, region: o.region, order: o.order, limit: o.limit, offset: o.offset, as: o.as, rev: rev() }))
       .then((j) => ({ total: j.total || 0, people: j.people || [] }));
   },
+  namesakes: (name, o = {}) => (nobodys(name) ? Promise.resolve(NOBODY) : call<NamesakesAnswer>('GET', '/api/namesakes' + qs({ name, limit: o.limit, exclude: (o.exclude || []).join(','), as: o.as, rev: rev() }))),
+  knownPlaces: (o = {}) => call<KnownPlacesAnswer>('GET', '/api/places/known' + qs({ q: o.q, cc: o.cc, rg: o.rg, limit: o.limit, rev: rev() })),
   /* the same table as static mode, from GET /api/places/births; null when the API does not have the route yet */
   births: () => once('births', () => call<BirthEvents | null>('GET', '/api/places/births').then((j) => (j && Array.isArray(j.rows) ? j : null), notFoundIsNull)),
   geo,

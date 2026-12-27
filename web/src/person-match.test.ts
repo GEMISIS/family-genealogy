@@ -1,7 +1,7 @@
 /* npx tsx --test web/src/person-match.test.ts   (names typed for someone new: web/src/person-match.ts) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { candidateIds, childOf, foldName, nameWords, proposalProblem, proposedYears, relationWords, sameName } from './person-match.ts';
+import { candidateAlso, candidateIds, childOf, foldName, nameWords, proposalProblem, proposedYears, relationWords, sameName } from './person-match.ts';
 
 const people = [
   { id: 'abel-rowan-1915', name: 'Abel Rowan' },
@@ -28,6 +28,15 @@ test('another name a person was known by counts, and accents do not', () => {
   const hits = sameName('Edith Thorne', people);
   assert.deepEqual(hits.map((h) => h.person.id).sort(), ['edith-rowan', 'edith-thorne']);
   assert.ok(hits.every((h) => h.whole));
+});
+
+test('someone found by another of their names says which, and stands after those of the very name', () => {
+  assert.deepEqual(sameName('Edith Thorne', people), [{ person: people[2], whole: true }, { person: people[3], whole: true, also: 'Edith Thorne' }]);
+  const some = [{ id: 'bea', name: 'Bea May Sedge', aka: ['Bea Linden', 'Bea Rose Linden'] }, { id: 'kit', name: 'Kit Voss', aka: ['Bea Sedge'] }, { id: 'val', name: 'Bea Ivy Linden' }, { id: 'mia', name: 'Bea Linden', aka: ['Bea Linden'] }];
+  /* whole names, then the same first and last word; in each, people's own names first */
+  assert.deepEqual(sameName('Bea Linden', some).map((h) => [h.person.id, h.whole, h.also]), [['mia', true, undefined], ['bea', true, 'Bea Linden'], ['val', false, undefined]]);
+  assert.deepEqual(sameName('Bea Sedge', some).map((h) => [h.person.id, h.whole, h.also]), [['kit', true, 'Bea Sedge'], ['bea', false, undefined]]);
+  assert.deepEqual(sameName('Bea Quill Linden', some).map((h) => [h.person.id, h.also]), [['val', undefined], ['mia', undefined], ['bea', 'Bea Linden']]);
 });
 
 test('a nickname in the record does not hide a namesake', () => {
@@ -73,4 +82,9 @@ test('the server\'s candidates become ids; none means the caller guesses', () =>
   assert.equal(candidateIds({ candidates: [] }), null);
   assert.equal(candidateIds({}), null);
   assert.equal(candidateIds(undefined), null);
+});
+
+test('the other names the server found its candidates by', () => {
+  assert.deepEqual(candidateAlso({ candidates: [{ personId: 'bea', also: 'Bea Linden' }, { personId: 'kit' }, { also: 'x' }, null, 'x'] }), { bea: 'Bea Linden' });
+  for (const none of [null, undefined, {}, { candidates: 'x' }]) assert.deepEqual(candidateAlso(none), {});
 });

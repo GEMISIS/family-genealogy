@@ -6,6 +6,7 @@
 import './ui.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { store } from './store.ts';
+import { placeSaid } from './place-known.ts';
 import { usStateName } from './place-text.ts';
 import type { LightPerson } from './types.ts';
 import type { Globe, GlobeFeature, GlobeTopology, LonLat } from './globe.ts';
@@ -61,15 +62,7 @@ export function regionName(cc: string, rg: string, names?: PlaceNames): string {
   return (cc === 'US' ? US_NAME[rg] : (REGION_NAME[cc] || {})[rg]) || rg;
 }
 /* ---------- a place name as written ---------- */
-/** A place name as the pages print it: the parts a comma separates, without the empty ones, so a name that
-    was put together around a part that is not there ("Polyana , Russia", ", Ohio", "Ohio,") reads as its
-    parts alone. The whole name bare "Washington" is said by its codes ("Washington State", "Washington,
-    D.C."), as a region is; with no codes it stays as the record wrote it. */
-export function placeSaid(name: string, cc?: string, rg?: string): string {
-  /* the capital's "D.C." keeps its last stop (the build's place names lose a final full stop) */
-  const said = name.split(',').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean).map((s, i, all) => (s === 'D.C' && i > 0 && /Washington$/.test(all[i - 1]) ? 'D.C.' : s)).join(', ');
-  return said === 'Washington' && cc === 'US' && (rg === 'WA' || rg === 'DC') ? US_NAME[rg] : said;
-}
+export { placeSaid };
 /** The town of a place as written ("Bremerhaven" of "Bremerhaven, Germany"); a place that is only a country
     stays whole. "Washington" is never left standing bare: it keeps the part that says which one
     ("Washington, D.C.", "Washington, Pennsylvania"). */

@@ -1169,8 +1169,14 @@ describe('pictures, namesakes, places and journeys a page at a time', () => {
 
   it('a name that is hidden matches nobody, and a namesake carries nothing hidden', async () => {
     const w = await world();
+    const others = ['Zanalias Alder', 'Zanfile Name'];
+    const asked = (n: string) => get(w, `/api/namesakes?name=${encodeURIComponent(n)}`);
+    for (const n of others) expect(await asked(n)).toMatchObject({ whole: ['gus'], also: { gus: n } });
+    for (const n of others) expect((await w.admin.post('/api/people', { name: n })).body).toMatchObject({ error: 'namesake_exists', candidates: [{ personId: 'gus', also: n }] });
     await hide(w, { kind: 'field', id: 'gus', field: 'aka' });
-    for (const n of ['Zanalias Alder', 'Zanfile Name']) expect((await get(w, `/api/namesakes?name=${encodeURIComponent(n)}`)).whole).toEqual([]);
+    // hidden, they are the names of nobody: not matched, not said, and no reason to refuse someone new
+    for (const n of others) expect(plain(await asked(n))).toEqual(plain(await asked('Nobody Nonsense')));
+    for (const n of others) expect((await w.admin.post('/api/people', { name: n })).status, n).toBe(200);
     expect((await get(w, '/api/namesakes?name=Gus%20Alder')).cast.map((p: { id: string }) => p.id).sort()).toEqual(['ada', 'ned']);
     for (const field of ['parents', 'born', 'spouses']) await hide(w, { kind: 'field', id: 'gus', field });
     const { people, cast } = await get(w, '/api/namesakes?name=Gus%20Alder');

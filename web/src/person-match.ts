@@ -6,6 +6,8 @@
    "that is them" themselves; and the server's namesake check (`409 namesake_exists`) compares whole names the
    same way. No face, picture or likeness is ever compared. */
 
+import type { PersonView } from './types.ts';
+
 /** The relations the API accepts for someone new (`newPerson.relative.relation`): what THEY are to the relative. */
 export type NewPersonRelation = 'parent' | 'child' | 'spouse' | 'sibling' | 'other';
 
@@ -70,22 +72,43 @@ export interface NameMatch<P extends MatchPerson> {
   person: P;
   /** the whole name is the same (what the server's namesake check counts) */
   whole: boolean;
+  /** the other name of theirs that matched, when their own does not match as well: "also known as …" */
+  also?: string;
 }
 /**
- * Entries whose first name and surname are those of `typed` (any of their names), whole names first, then in
- * the index's order; at most `limit`. A name of one word matches nobody: a first name alone says too little.
+ * Entries whose first name and surname are those of `typed`, by their own name or another they go by (`aka`: a
+ * married name, a spelling). Whole names first, and of those and of the rest the ones by their own name first,
+ * then in the index's order; at most `limit`. A name of one word matches nobody: a first name alone says too little.
  */
 export function sameName<P extends MatchPerson>(typed: string, people: readonly P[], limit = 5): NameMatch<P>[] {
   const t = nameWords(typed);
   if (t.length < 2) return [];
-  const whole = t.join(' '), first = t[0], last = t[t.length - 1], out: NameMatch<P>[] = [];
+  const whole = t.join(' '), first = t[0], last = t[t.length - 1], out: { m: NameMatch<P>; rank: number }[] = [];
   for (const p of people) {
-    const names = [p.name].concat(p.aka ? p.aka.slice() : []).map(nameWords).filter((w) => w.length > 1);
-    if (!names.length) continue;
-    const isWhole = names.some((w) => w.join(' ') === whole);
-    if (isWhole || names.some((w) => w[0] === first && w[w.length - 1] === last)) out.push({ person: p, whole: isWhole });
+    let rank = 0, also: string | undefined;
+    [p.name].concat(p.aka || []).forEach((name, i) => {
+      const w = nameWords(name);
+      if (w.length < 2) return;
+      const r = w.join(' ') === whole ? (i ? 3 : 4) : w[0] === first && w[w.length - 1] === last ? (i ? 1 : 2) : 0;
+      if (r > rank) { rank = r; also = i ? name : undefined; }
+    });
+    if (rank) out.push({ m: { person: p, whole: rank > 2, ...(also ? { also } : {}) }, rank });
   }
-  return out.sort((a, b) => Number(b.whole) - Number(a.whole)).slice(0, limit);
+  return out.sort((a, b) => b.rank - a.rank).slice(0, limit).map((x) => x.m);
+}
+
+/** What `GET /api/namesakes` answers, and the store in the read-only build. */
+export interface NamesakesAnswer {
+  rev: number;
+  as: string | null;
+  /** in the order of `sameName` */
+  people: PersonView[];
+  /** those of them whose whole name, or a whole other name, is the one typed */
+  whole: string[];
+  /** by id, the other name that matched, for those whose own does not match as well */
+  also: Record<string, string>;
+  /** their parents who are not among them */
+  cast: PersonView[];
 }
 
 /** "child of Abel Rowan and Ada Rowan", "child of Abel Rowan", '' with no parents on record. */
@@ -132,4 +155,13 @@ export function candidateIds(body: unknown, max = 8): string[] | null {
     if (typeof id === 'string' && id && ids.indexOf(id) < 0) ids.push(id);
   }
   return ids.length ? ids.slice(0, max) : null;
+}
+/** By id, the other name by which the server matched each of those candidates who are not of that name themselves (`also`). */
+export function candidateAlso(body: unknown): Record<string, string> {
+  const c = body && typeof body === 'object' ? (body as Record<string, unknown>).candidates : null, out: Record<string, string> = {};
+  (Array.isArray(c) ? c as unknown[] : []).forEach((row) => {
+    const { personId, also } = (row || {}) as Record<string, unknown>;
+    if (typeof personId === 'string' && typeof also === 'string' && also) out[personId] = also;
+  });
+  return out;
 }

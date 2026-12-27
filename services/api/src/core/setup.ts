@@ -62,6 +62,7 @@ import { writeAudit } from './audit';
 import type { Profile, ProfileService, SetupState } from './profile';
 import { SETUP_STATES, identitySettled, iso, researchOwed } from './profile';
 import { allowToday } from './rate';
+import { otherNames } from './snapshot';
 import type { Snapshot, TreeService } from './snapshot';
 import { fold, squash } from './tree';
 import type { SessionUser } from './types';
@@ -109,6 +110,8 @@ export interface LikelyPerson {
   /** `name-and-year`: the name fits and the birth year is the one they gave; `name`: the name matches and no
    *  year contradicts it (none on record, or none given); `name-other-year`: the name matches, the years differ. */
   match: 'name-and-year' | 'name' | 'name-other-year';
+  /** For a namesake found by another name they go by: that name. */
+  also?: string;
 }
 
 export interface IdentityRequestView {
@@ -327,12 +330,19 @@ function likelyEntry(snap: Snapshot, i: number, match: LikelyPerson['match'], ac
  */
 export function namesakeCandidates(snap: Snapshot, typed: { name: string; birthSurname?: string; born?: string; parents?: string }, accounts: Set<string>): { namesakes: LikelyPerson[]; candidates: LikelyPerson[] } {
   const whole = fullName(typed.name);
-  const found: number[] = [];
-  if (whole) snap.index.people.forEach((p, i) => { if ([p.name, ...(p.aka ?? [])].some((n) => typeof n === 'string' && fullName(n) === whole)) found.push(i); });
-  const namesakes = found.map((i) => likelyEntry(snap, i, 'name', accounts));
+  const found: LikelyPerson[] = [];
+  if (whole) snap.index.people.forEach((p, i) => {
+    const also = fullName(p.name) === whole ? undefined : otherNames(snap, p).find((n) => fullName(n) === whole);
+    if (also !== undefined || fullName(p.name) === whole) found.push({ ...likelyEntry(snap, i, 'name', accounts), ...(also === undefined ? {} : { also }) });
+  });
+  // those of that very name before those who also go by it
+  const namesakes = found.sort((a, b) => Number(a.also !== undefined) - Number(b.also !== undefined));
   const rest = likelyPeople(snap, typed, accounts).filter((c) => !namesakes.some((f) => f.personId === c.personId));
   return { namesakes, candidates: [...namesakes, ...rest].slice(0, MAX_ADMIN_CANDIDATES) };
 }
+
+/** "There is already a Bea Alder in the record", or "… a Bea Alder, also known as Bea Stone, in the record": what a refused second person is told first. */
+export const namesakeSaid = (n: LikelyPerson): string => `There is already a ${n.name}${n.also === undefined ? '' : `, also known as ${n.also},`} in the record.`;
 
 /** How well a typed name fits a person: 0 no match; higher is closer. The first name and a surname must both fit. */
 export function nameScore(typed: { name: string; birthSurname?: string }, person: { name: string; aka?: string[] }): number {
@@ -709,7 +719,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
           const snap = await tree.get();
           // the namesakes first, then whatever else is likely for what the member wrote
           const { namesakes, candidates } = namesakeCandidates(snap, { ...typedIn(request.details), name: String(body.person.name) }, await linkedPeople());
-          if (namesakes.length) return refuse(409, 'namesake_exists', `There is already a ${namesakes[0].name} in the record. Link the account to that person, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
+          if (namesakes.length) return refuse(409, 'namesake_exists', `${namesakeSaid(namesakes[0])} Link the account to that person, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
         }
         const parents = Array.isArray(body.parents) ? body.parents : [];
         // the admin service validates every field like any other new person; a member is living
