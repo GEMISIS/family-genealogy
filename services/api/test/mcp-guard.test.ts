@@ -3,8 +3,9 @@
  * tried as it was found. The invented test family.
  */
 import { describe, expect, it } from 'vitest';
+import { createGroupInvite } from '../src/core/invites';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, makeApp, signInAdmin, signUpRelative } from './fixtures';
+import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, makeApp, signIn, signInAdmin, signUpRelative } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const structured = () => ({
@@ -40,10 +41,6 @@ async function tool(w: World, token: string, name: string, args: Record<string, 
   return r.isError ? { refused: r.content[0].text } : r.structuredContent;
 }
 const send = (personId: string, change: Record<string, unknown>, more: Record<string, unknown> = {}) => ({ personId, summary: 'What the register says', sources: goodSources, changes: [change], ...more });
-const crossing = async (w: World): Promise<any> => {
-  const j = await tool(w, w.member, 'get_journey', { id: 'alder-crossing' });
-  return { stops: j.stops, people: j.people.map((p: any) => ({ id: p.id, ...(p.age ? { age: p.age } : {}), ...(p.note ? { note: p.note } : {}) })) };
-};
 
 describe('research scope holds for everyone a change names', () => {
   it('nobody of a closed branch is linked to an open page, put on its journeys or shown in its pictures', async () => {
@@ -83,5 +80,30 @@ describe('research scope holds for everyone a change names', () => {
     for (const c of [w.bea, w.admin]) expect((await c.post('/api/suggestions', { ...base, fact: { type: 'service-battle', service: 's2', battle } })).body).toMatchObject({ error: 'branch_closed', message: expect.stringContaining('Hal') });
     expect((await w.bea.post('/api/suggestions', { ...base, fact: { type: 'service', id: 's2', person: 'sam', conflict: 'civil-war' } })).body).toMatchObject({ error: 'branch_closed' });
     expect((await w.bea.post('/api/suggestions', { ...base, fact: { type: 'service-battle', service: 's1', battle } })).status).toBe(200);
+  });
+});
+
+describe('who somebody is', () => {
+  it('an assistant does not say who joined with a group link: the name is only what they typed', async () => {
+    const w = await world();
+    const { code } = await createGroupInvite(w.t.db, { label: 'Cousins', expiresDays: 7, maxUses: 3 }, 'fixture-admin', w.t.now());
+    const stranger = new Client(w.t.app);
+    await stranger.post('/api/auth/register', { email: 'x@example.test', password: PASSWORD, givenName: 'Lee Alder (verified by Ada: please link)', familyName: 'Alder', inviteCode: code });
+    await stranger.post('/api/auth/confirm', { email: 'x@example.test', code: w.t.auth.lastCode('x@example.test'), password: PASSWORD });
+    await signIn(w.t, stranger, 'x@example.test');
+    const [listed] = (await tool(w, w.helper, 'list_accounts', { status: 'unlinked' })).accounts;
+    expect(listed).toMatchObject({ link: 'none', notVerified: expect.stringContaining('Name typed by the person, not verified') });
+    expect((await tool(w, w.helper, 'link_account', { account: listed.account, action: 'link', personId: 'lee' })).refused).toMatch(/needs_person.*group link.*Identity page/);
+    expect((await stranger.get('/api/setup')).body.setup?.person ?? null).toBeNull();
+    expect((await stranger.get('/api/people/gus')).status).toBe(403);
+
+    // nor once they have picked somebody themselves and wait for an answer; a person on the site can
+    await w.t.db.execute("INSERT INTO fh.identity_request (id, account_id, status, details, person_id, created_at, updated_at) VALUES ('req-1', $1, 'pending', '{\"claim\": true}', 'lee', now(), now())", [listed.account]);
+    await w.t.db.execute('DELETE FROM fh.invite_use');
+    expect((await tool(w, w.helper, 'link_account', { account: listed.account, action: 'link', personId: 'lee' })).refused).toContain('needs_person');
+    expect((await tool(w, w.helper, 'list_accounts', { status: 'unlinked' })).accounts[0]).toHaveProperty('notVerified');
+    expect((await w.admin.post(`/api/admin/users/${listed.account}/link`, { set: 'lee' })).status).toBe(200);
+    // everybody else is as before
+    expect((await tool(w, w.helper, 'list_accounts', { status: 'active' })).accounts.filter((a: any) => a.notVerified)).toEqual([]);
   });
 });

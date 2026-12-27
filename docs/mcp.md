@@ -278,8 +278,8 @@ With the switch on:
 | `list_review_queue` | What waits for an administrator: sets and single suggestions, who sent them, and how many pieces are left. |
 | `get_review_set` | One of them, piece by piece: before, after, sources, and whether it is a removal. |
 | `decide_review` | Keep or decline pieces, or the rest of a set, with a note for the sender. A removal, a picture, a story, a record sent to replace one, and anything with a file attached can be declined but not kept: the answer gives the page where a person decides it. |
-| `list_accounts` | Who has an account, whom it is linked to, its status and when it was last used. Never a password, second factor or token; an email address only for an account without a confirmed link. |
-| `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. |
+| `list_accounts` | Who has an account, whom it is linked to, its status and when it was last used. Never a password, second factor or token; an email address only for an account without a confirmed link. An account nobody has verified (it joined with a group link, or its request waits) is marked: its name is only what the person typed. |
+| `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. Refused for an account nobody has verified: who joined with a group link is decided on the site. |
 | `set_account_disabled` | Disable or re-enable an account, with a reason. |
 | `list_invites` | The invites and what became of each. Never their codes. |
 | `create_invite` | An invite for one named person, who is living, not a child and without an account; at most ten a day. Its link is shown once. |

@@ -13,7 +13,7 @@ import { AuthError } from '../ports';
 import type { AuditEntry } from './audit';
 import { writeAudit } from './audit';
 import type { Invite } from './invites';
-import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteStatus, listInvites, revokeInvite } from './invites';
+import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteStatus, joinedByGroup, listInvites, revokeInvite } from './invites';
 import type { Profile } from './profile';
 import { AccountError, identitySettled, linkStatusOf } from './profile';
 import { allowToday } from './rate';
@@ -65,6 +65,24 @@ async function refuseAdministrators(deps: AppDeps, admin: By, sub: string, how: 
   if (!how.via) return;
   if (sub === admin.sub) refuse(400, 'cannot_change_self', 'An assistant cannot change the account of the administrator it acts for. They can do it themselves on the site, or ask another administrator.');
   if ((await deps.auth.getUser(sub))?.isAdmin) refuse(403, 'needs_person', 'That is an administrator\'s account. A person changes it on the site, not an assistant.');
+}
+
+/**
+ * The accounts of which nobody has verified whose they are: joined with a group link (which can be forwarded to
+ * anyone), or saying who they are in a request that waits for an administrator. The name on them is what the person typed.
+ */
+export async function unverifiedAccounts(deps: AppDeps, only?: string): Promise<Set<string>> {
+  const rows = await deps.db.query<{ id: string }>(
+    `SELECT a.id FROM fh.account a WHERE (a.person_id IS NULL OR a.link_state IS DISTINCT FROM 'confirmed')${only === undefined ? '' : ' AND a.id = $1'}
+        AND (EXISTS (SELECT 1 FROM fh.invite_use u WHERE u.account_id = a.id) OR EXISTS (SELECT 1 FROM fh.identity_request r WHERE r.account_id = a.id AND r.status = 'pending'))`,
+    only === undefined ? [] : [only],
+  );
+  return new Set(rows.map((r) => r.id));
+}
+
+/** Through an assistant, nobody is told who such an account is: a person who can ask them decides it on the site. */
+async function refuseUnverified(deps: AppDeps, sub: string, how: How): Promise<void> {
+  if (how.via && ((await joinedByGroup(deps.db, sub)) || (await unverifiedAccounts(deps, sub)).size)) refuse(403, 'needs_person', 'Nobody has verified whose account this is: they joined with a group link, which can be passed on to anyone, or are waiting for an administrator to say who they are. A person decides that on the site, on the Identity page, not an assistant.');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -217,6 +235,8 @@ export type LinkChange = { set: unknown } | { confirm: true; personId?: unknown 
 export async function linkAccount(deps: AppDeps, admin: By, account: unknown, change: LinkChange, how: How = {}): Promise<{ personId: string | null; linkStatus: LinkStatus }> {
   const { sub, profile: current } = await accountOf(deps, account);
   await refuseAdministrators(deps, admin, sub, how);
+  // (taking an account off a person is always possible)
+  if (!('unlink' in change)) await refuseUnverified(deps, sub, how);
   const changed = () => {
     deps.research.invalidate();
     deps.forgetUser(sub);

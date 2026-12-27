@@ -11,7 +11,7 @@
  * administrator, removing an account, resetting a second factor, hiding or removing content, merging people.
  */
 import type { ReviewItem, ReviewSet } from '../core/change-sets';
-import { ASSISTANT_INVITES_PER_DAY, AccessError, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, withdrawInvite } from '../core/accounts';
+import { ASSISTANT_INVITES_PER_DAY, AccessError, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, unverifiedAccounts, withdrawInvite } from '../core/accounts';
 import { AdminError } from '../core/admin';
 import { INVITE_MAX_DAYS } from '../core/invites';
 import { MAX_BULK, ProfileError } from '../core/profile-changes';
@@ -237,6 +237,7 @@ const REVIEW: readonly ToolDefinition[] = [
 // accounts
 // ---------------------------------------------------------------------------------------------
 
+const NOT_VERIFIED = 'Name typed by the person, not verified. They joined with a group link, or wait for an administrator to say who they are: only a person on the site (the Identity page) can do that.';
 const ACCOUNT = { type: 'string', maxLength: 40, description: 'The account\'s id, from list_accounts.' };
 
 const ACCOUNTS: readonly ToolDefinition[] = [
@@ -246,18 +247,20 @@ const ACCOUNTS: readonly ToolDefinition[] = [
     readOnly: true,
     adminOnly: true,
     description:
-      'For an administrator\'s assistant. Everyone who has an account: its id, the holder\'s name, the person in the tree it is linked to and whether an administrator has confirmed that link (`link`: confirmed, pending or none), its `status` (active, disabled, pending = the emailed code was never entered, unlinked = tied to nobody yet), whether it is an administrator\'s, and when it was last used. The email address is given only for an account with no confirmed link, where it is needed to tell whose it is. Nothing about passwords, second factors or access tokens is ever returned.',
+      'For an administrator\'s assistant. Everyone who has an account: its id, the holder\'s name, the person in the tree it is linked to and whether an administrator has confirmed that link (`link`: confirmed, pending or none), its `status` (active, disabled, pending = the emailed code was never entered, unlinked = tied to nobody yet), whether it is an administrator\'s, and when it was last used. `notVerified` marks an account whose name is only what its holder typed: nobody has checked who they are, whatever the name says, and link_account does not take it. The email address is given only for an account with no confirmed link, where it is needed to tell whose it is. Nothing about passwords, second factors or access tokens is ever returned.',
     inputSchema: object({ status: { type: 'string', enum: ['active', 'disabled', 'pending', 'unlinked'], description: 'Only accounts in this state.' }, link: { type: 'string', enum: ['confirmed', 'pending', 'none'], description: 'Only accounts whose link is in this state.' } }),
     async run(args, ctx) {
       only(args, ['status', 'link']);
       const states = ['active', 'disabled', 'pending', 'unlinked'] as const;
       const status = args.status === undefined || args.status === null ? null : oneOf(args, 'status', states);
       const link = args.link === undefined || args.link === null ? null : oneOf(args, 'link', ['confirmed', 'pending', 'none']);
-      const all = (await listAccounts(ctx.deps)).map((a) => ({
+      const [accounts, unverified] = await Promise.all([listAccounts(ctx.deps), unverifiedAccounts(ctx.deps)]);
+      const all = accounts.map((a) => ({
         account: a.sub,
         name: a.name,
         status: a.status === 'DISABLED' ? 'disabled' : a.status === 'PENDING' ? 'pending' : a.status === 'UNLINKED' ? 'unlinked' : 'active',
         link: a.linkStatus,
+        ...(unverified.has(a.sub) ? { notVerified: NOT_VERIFIED } : {}),
         ...lean({
           person: personOf(ctx, a.personId, a.personName),
           email: a.linkStatus === 'confirmed' ? undefined : a.email,
@@ -280,7 +283,7 @@ const ACCOUNTS: readonly ToolDefinition[] = [
     destructive: true,
     description:
       'For an administrator\'s assistant. Who an account is in the tree. `action: "confirm"` confirms the person a member chose themselves; "link" ties the account to `personId` (someone living, not a child, without an account), and its member is asked "Is this you?" at their next visit; "unlink" takes the person away: the account then sees no family data, its research consent is off and its tokens are revoked. ' +
-      'Who somebody is opens the family\'s private record to them and their branch to research: do this only when the administrator has said who the account belongs to, never from a name that merely matches. An administrator\'s account, your own included, cannot be changed here. The change is in the audit trail.',
+      'Who somebody is opens the family\'s private record to them and their branch to research: do this only when the administrator has said who the account belongs to, never from a name that merely matches. An account that joined with a group link, or whose request to be recognised still waits, is refused: a person decides who they are, on the site\'s Identity page. An administrator\'s account, your own included, cannot be changed here. The change is in the audit trail.',
     inputSchema: object(
       {
         account: ACCOUNT,

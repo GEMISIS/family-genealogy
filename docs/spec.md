@@ -3607,7 +3607,9 @@ says so on each call (`{via: 'mcp', asAdmin: true}`).
 is true: the review queue, invites for one person, and accounts (list, link, confirm, unlink, disable, enable).
 Invites and accounts go through `core/accounts.ts`, as the admin routes do; through an assistant the audit entry
 has `detail.via: 'assistant'`, at most 10 invites a day are made, and no administrator's account is changed
-(`cannot_change_self`, `needs_person`). Not offered: group invites, the administrator role, removing accounts,
+(`cannot_change_self`, `needs_person`). Nor does an assistant link or confirm an account that joined with a group
+invite, or that has an identity request waiting (`needs_person`; `list_accounts` marks both `notVerified`: the
+name is what the person typed). Not offered: group invites, the administrator role, removing accounts,
 second factors, hiding, removing, merging.
 
 **What an assistant's change does** (`via: 'mcp'`), on every path (one's own page, someone else's, a family
