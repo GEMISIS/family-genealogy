@@ -511,9 +511,9 @@ if (exists('photos/manifest.json')) {
 }
 fs.writeFileSync(path.join(ROOT, 'research/_raw-photos.json'), JSON.stringify(rawPhotos, null, 1));
 /* a workspace may carry its images ready-made (photos/p/*.jpg beside photos/manifest.json) instead of running
-   tools/photos.ts: they are copied into site/p as they are */
+   tools/photos.ts: they are copied into site/p as they are (not a link, which could name any file of this computer) */
 if (fs.existsSync(path.join(ROOT, 'photos/p'))) { fs.mkdirSync(path.join(ROOT, 'site/p'), { recursive: true });
-  for (const f of fs.readdirSync(path.join(ROOT, 'photos/p')).filter(x => /^[a-z0-9]{1,64}\.jpg$/.test(x))) fs.copyFileSync(path.join(ROOT, 'photos/p', f), path.join(ROOT, 'site/p', f)); }
+  for (const f of fs.readdirSync(path.join(ROOT, 'photos/p')).filter(x => /^[a-z0-9]{1,64}\.jpg$/.test(x) && fs.lstatSync(path.join(ROOT, 'photos/p', x)).isFile())) fs.copyFileSync(path.join(ROOT, 'photos/p', f), path.join(ROOT, 'site/p', f)); }
 
 /* ---------- stories ---------- */
 let stories: Story[] = [];

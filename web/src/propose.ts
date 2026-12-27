@@ -14,9 +14,10 @@
    - send-dialog.ts for "A journey they made" and "A record that says something different" on a person's page;
    - "My suggestions" and the administrators' review card show a proposed journey or fact through
      `journeyDraftHtml` / `factDraftHtml` (A.suggestionBody), so it reads as a journey, not as raw fields;
-     `v.journeyDraft(suggestion, box)` puts the same summary into a box of another module's page. */
+     `v.journeyDraft(suggestion, box)` puts the same summary into a box of another module's page. They write people's
+     names, so a page asks for `draftPeople(suggestion)` first (`A.need`); `v.journeyDraft` does that itself. */
 import './ui.ts';
-import { st, u, v } from './core.ts';
+import { A, st, u, v } from './core.ts';
 import { api, enc } from './store.ts';
 import { townOf } from './places.ts';
 import { looksLikeStreetAddress } from './story-api.ts';
@@ -213,6 +214,11 @@ export function factDraftOf(s: { kind?: string; proposed?: Record<string, unknow
   const f = s && s.kind === 'fact' && s.proposed ? s.proposed.fact : null;
   return isRecord(f) && typeof f.type === 'string' ? f : null;
 }
+/** Everyone a proposed journey or fact names, by id: whom a page asks for before it draws one. */
+export function draftPeople(s: { kind?: string; proposed?: Record<string, unknown> } | null | undefined): string[] {
+  const j = journeyDraftOf(s), f = factDraftOf(s);
+  return [...(j ? j.people.map((p) => p.id) : []), ...(f ? [str(f.person) || str(f.subject)] : [])].filter(Boolean);
+}
 function personName(id: string): string { const p = st.P[id]; return p ? '<a href="#p-' + esc(id) + '">' + esc(p.name) + '</a>' : esc(id); }
 const ROLE_WORD: Record<string, string> = { head: 'head of the party', 'born-on-the-way': 'born on the way', 'died-on-the-way': 'died on the way', crew: 'crew' };
 /** "Corbin, Kentucky → Millbrook, Ohio", or the one end that is known. */
@@ -237,7 +243,7 @@ export function journeyDraftHtml(s: { kind?: string; status?: string; proposed?:
   return '<div class="jd"><p class="jd-ends">' + (live ? '<a href="#journey-' + esc(encodeURIComponent(j.id)) + '">' + esc(endsOf(j)) + '</a>' : '<b>' + esc(endsOf(j)) + '</b>') + '</p>' + (j.title ? '<p class="note jd-title">' + esc(j.title) + '</p>' : '') +
     '<dl class="facts small jd-facts">' + rows.map((r) => '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>').join('') + '</dl>' + (live ? '<p class="note">It is in the record now: <a href="#journey-' + esc(encodeURIComponent(j.id)) + '">see the journey</a>.</p>' : '') + '</div>';
 }
-v.journeyDraft = (s, box) => { box.innerHTML = journeyDraftHtml(s); };
+v.journeyDraft = (s, box) => { const draw = (): void => { box.innerHTML = journeyDraftHtml(s); }; A.need(draftPeople(s)).then(draw, draw); };
 
 /** The fields of a fact a form may ask for, in plain words. */
 export const ALT_FIELDS: readonly (readonly [string, string])[] = [['birth_date', 'When they were born'], ['birth_place', 'Where they were born'], ['death_date', 'When they died'], ['death_place', 'Where they died'], ['name', 'Their name']];

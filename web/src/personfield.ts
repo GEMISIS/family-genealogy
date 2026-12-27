@@ -11,8 +11,11 @@
      middle names and last name (first or last at least), behind "Name at birth, if it changed" the middle names
      and last name then, sex (not recorded unless said), born and died with the shared date control and its "How sure"
      (datefield.ts), "Still living" (which hides Died), and, optionally, how they are related to someone in the
-     tree and how the person knows. While the name is typed, entries of the people index with the same first
-     name and surname are offered ("Already in the tree? … Use this person"): choosing one is choosing them.
+     tree and how the person knows. While the name is typed, those in the tree with the same first name and
+     surname, by their own name or another they go by, are offered ("Already in the tree? … Use this person"):
+     choosing one is choosing them. The store is asked (`store.namesakes`) once the typing pauses, and nothing is
+     sent before it has answered for the name as it stands: a press that comes sooner waits, with the dialog
+     locked, and stops when there is somebody to look at first.
    - It answers `{personId}` for someone in the tree, `{newPerson}` for someone new (with `allowDuplicate: true`
      only after the person said, in the namesake step, that it is someone else of the same name), or null.
    - With `send`, the dialog stays open while the caller sends the choice: an error is shown in the dialog,
@@ -21,17 +24,23 @@
    - A real <dialog> opened with showModal: the focus goes in and comes back to the opener; Escape and the
      phone's Back close it (opening adds a step to the history at the same address, closing takes it away);
      the page under it does not scroll; on a phone it is a full-height sheet that follows the on-screen keyboard.
+   - It asks for the people it is given by id (`quick`, `start`, `relative`, `namesakes`) and for their parents
+     itself, so a page need not hold them. A page that draws `parentsLine` or `personPicker`'s `value` itself asks
+     first: `peopleReady(ids)`.
 
    Names are only ever given by people: nothing here proposes or matches anyone from a picture. */
 import './ui.ts';
-import { st, u } from './core.ts';
+import { A, st, u } from './core.ts';
 import { nav } from './nav.ts';
 import { hold } from './hold.ts';
 import { store } from './store.ts';
+import { held, looking } from './people-cache.ts';
+import { asTyped } from './as-typed.ts';
+import { WAIT } from './loading.ts';
 import { dateControl, dateField, dateWire } from './datefield.ts';
-import { RELATION_WORDS, childOf, proposalProblem, proposedYears, relationWords, sameName } from './person-match.ts';
+import { RELATION_WORDS, childOf, proposalProblem, proposedYears, relationWords } from './person-match.ts';
 import { splitGiven } from '../../services/api/src/core/name-parts.ts';
-import type { NewPersonProposal, NewPersonRelation } from './person-match.ts';
+import type { NamesakesAnswer, NewPersonProposal, NewPersonRelation } from './person-match.ts';
 import type { FormError, Picker, PickerOptions } from './ui.ts';
 import type { LightPerson, PersonLine, StoreError } from './types.ts';
 
@@ -40,8 +49,9 @@ export { proposedYears, relationWords };
 
 /** What the dialog answers: someone in the tree, or someone new. */
 export type PersonChoice = { personId: string } | { newPerson: NewPersonProposal; allowDuplicate?: true };
-/** What a caller's `send` answers: done (the dialog closes), a problem to show, or the namesakes the API found. */
-export type SendResult = true | { error: string } | { namesakes: string[] }
+/** What a caller's `send` answers: done (the dialog closes), a problem to show, or the namesakes the API found (`also`:
+    by id, the other name it found them by). They need not be held: the dialog asks for them. */
+export type SendResult = true | { error: string } | { namesakes: string[]; also?: Record<string, string> }
   /** something to confirm first (`confirm`: the question's title); `again` sends it on */
   | { confirm: string; words: string; ok: string; again: () => Promise<SendResult> };
 
@@ -90,8 +100,26 @@ export interface PersonDialogOptions {
 const esc = u.esc;
 const SEX: [string, string][] = [['', 'Not recorded'], ['F', 'Female'], ['M', 'Male']];
 
+/* ================= the people named ================= */
+const parentsOf = (ids: readonly string[]): string[] => ids.flatMap((id) => (st.P[id] ? st.P[id].parents : []));
+/** What has to be waited for before these people can be drawn with their parents' names; null when nothing has. */
+export function peopleReady(ids: readonly (string | null | undefined)[]): Promise<void> | null {
+  const list = ids.filter((id): id is string => !!id);
+  if (!held.ready(list, looking.as)) return A.need(list).then(() => A.need(parentsOf(list)));
+  const up = parentsOf(list);
+  return held.ready(up, looking.as) ? null : A.need(up);
+}
+/* the people the server's namesake check names, ready to be drawn, without those who are not in the record. One who was
+   added since everyone was read is not among those held: the server is asked again before they are left out */
+function lookUp(ids: string[]): Promise<string[]> {
+  return A.need(ids).then(() => {
+    const gone = ids.filter((id) => A.absent(id));
+    return gone.length && A.hasEveryone() ? store.people(gone, looking.as).then(() => undefined) : undefined;
+  }).then(() => peopleReady(ids)).then(() => ids.filter((id) => !A.absent(id)));
+}
+
 /* ================= the picker with the parents' names ================= */
-/** The parents' names of someone in the index ("child of …"), '' when none is on record. */
+/** The parents' names of someone held ("child of …"), '' when none is on record. They have to be held too (`peopleReady`). */
 export function parentsLine(p: { parents?: string[] } | null | undefined): string {
   const ids = p && Array.isArray(p.parents) ? p.parents : [];
   return childOf(ids.map((id) => (st.P[id] ? st.P[id].name : '')).filter(Boolean));
@@ -100,9 +128,10 @@ function lineOf(p: PersonLine): string {
   const full = st.P[p.id];
   return [u.when(full || p) || '', u.relOf(p)].filter(Boolean).join(' · ');
 }
-function personRow(p: PersonLine): string {
+function personRow(p: PersonLine, also?: string): string {
   const kin = parentsLine(st.P[p.id]), line = lineOf(p);
-  return u.avatar(st.P[p.id] || p) + '<span class="chip-t"><span class="chip-n">' + esc(p.name) + '</span>' + (line ? '<span class="chip-y">' + esc(line) + '</span>' : '') + (kin ? '<span class="chip-y pd-kin">' + esc(kin) + '</span>' : '') + '</span>';
+  return u.avatar(st.P[p.id] || p) + '<span class="chip-t"><span class="chip-n">' + esc(p.name) + '</span>' + (line ? '<span class="chip-y">' + esc(line) + '</span>' : '') + (kin ? '<span class="chip-y pd-kin">' + esc(kin) + '</span>' : '') +
+    (also ? '<span class="chip-y pd-also">Also known as ' + esc(also) + '</span>' : '') + '</span>';
 }
 export interface PersonPickerOptions extends PickerOptions {
   /** people left out of the matches */
@@ -135,22 +164,29 @@ export function personPicker(box: HTMLElement, o: PersonPickerOptions): Picker {
   }
   function set(p: PersonLine | null, quiet?: boolean): void { sel = p; input.value = ''; close(); drawPicked(); if (!quiet && o.onChange) o.onChange(p); }
   function mark(): void { list.querySelectorAll('[role=option]').forEach((n, i) => { n.classList.toggle('on', i === cur); n.setAttribute('aria-selected', String(i === cur)); }); if (cur >= 0) input.setAttribute('aria-activedescendant', listId + '-' + cur); }
+  let stop: (() => Promise<void>) | null = null;
   const run = u.debounce(() => {
     const q = input.value.trim(), n = ++seq;
-    if (!q) { close(); if (o.onSearch) o.onSearch('', 0); return; }
-    store.search({ q, limit: 10, order: 'gen' }).then((r) => {
+    if (!q) { if (stop) stop(); stop = null; close(); if (o.onSearch) o.onSearch('', 0); return; }
+    /* a slow answer: the indicator takes the place of the list, which is as tall as it was */
+    const waited = u.wait(list, 'Looking in the tree…', { shape: 'rows', count: 3, ...(list.offsetHeight ? { height: list.offsetHeight } : {}) });
+    stop = waited;
+    setTimeout(() => { if (n === seq && stop === waited && list.hidden) { list.hidden = false; input.setAttribute('aria-expanded', 'true'); } }, WAIT.delay);
+    /* as the page looks at them (the Tree page may look from someone else), and with their parents, who are on the lines */
+    store.search({ q, limit: 10, order: 'gen', as: looking.as }).then((r) => Promise.resolve(peopleReady(r.people.map((p) => p.id))).then(() => r)).then((r) => waited().then(() => r), (e: unknown) => waited().then(() => { throw e; })).then((r) => {
       if (n !== seq) return;
+      stop = null;
       hits = r.people.filter((p) => !skip.has(p.id)).slice(0, 8); cur = hits.length ? 0 : -1;
       list.innerHTML = hits.length ? hits.map((p, i) => '<div role="option" id="' + listId + '-' + i + '" class="opt-row pd-row ' + u.sideClass(p) + '" data-i="' + i + '">' + personRow(p) + '</div>').join('')
         : '<div class="none">Nobody called “' + esc(q) + '” in the tree.' + (o.noneExtra || '') + '</div>';
       list.hidden = false; input.setAttribute('aria-expanded', 'true'); mark();
       if (o.onSearch) o.onSearch(q, hits.length);
-    }, (e: StoreError) => { if (n === seq) { list.innerHTML = '<div class="none">' + esc(e.message) + '</div>'; list.hidden = false; } });
+    }).catch((e: StoreError) => { if (n === seq) { stop = null; hits = []; cur = -1; list.innerHTML = '<div class="none">' + esc(e.message) + '</div>'; list.hidden = false; } });
   }, 200);
   input.addEventListener('input', run);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { if (!list.hidden) { e.preventDefault(); e.stopPropagation(); close(); } }
-    else if (e.key === 'Enter') { e.preventDefault(); if (!list.hidden && hits[cur]) set(hits[cur]); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (!list.hidden && hits[cur] && !list.hasAttribute('aria-busy')) set(hits[cur]); }
     else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hits.length) { e.preventDefault(); cur = (cur + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length; mark(); }
   });
   input.addEventListener('blur', () => { setTimeout(() => { if (!list.contains(document.activeElement)) close(); }, 150); });
@@ -171,10 +207,12 @@ interface Open {
   /** the person chosen in the search */
   who: PersonLine | null;
   /** the namesake step: the proposal and the entries of that name */
-  same: { proposal: NewPersonProposal; ids: string[] } | null;
+  same: { proposal: NewPersonProposal; ids: string[]; also: Record<string, string> } | null;
   find: Picker | null;
   rel: Picker | null;
   busy: boolean;
+  /** draws it, once the people it was given are here */
+  start: () => void;
   /** what was typed in the search last (the form's name starts from it) */
   typed: string;
 }
@@ -246,16 +284,32 @@ export function personDialog(o: PersonDialogOptions): Promise<PersonChoice | nul
   if (W) finish(null);
   const d = dlg();
   return new Promise((resolve) => {
-    W = { o, mode: 'find', resolve, back: o.opener || document.activeElement, pushed: false, who: null, same: null, find: null, rel: null, busy: false, typed: '' };
+    W = { o, mode: 'find', resolve, back: o.opener || document.activeElement, pushed: false, who: null, same: null, find: null, rel: null, busy: false, start: () => undefined, typed: '' };
+    const w = W;
+    check.drop();
     u.el('pd-h').textContent = o.title;
     u.el('pd-no').textContent = o.cancel || 'Cancel';
     const s = o.start;
     if (o.newOnly) W.mode = 'new';
-    if (o.namesakes) { W.same = { proposal: o.namesakes.proposal, ids: o.namesakes.candidates }; W.mode = 'same'; }
+    if (o.namesakes) { W.same = { proposal: o.namesakes.proposal, ids: o.namesakes.candidates, also: {} }; W.mode = 'same'; }
     else if (s && 'newPerson' in s && o.allowNew !== false) W.mode = 'new';
-    else if (s && 'personId' in s && st.P[s.personId]) W.who = st.P[s.personId];
-    draw();
-    if (W.mode === 'new' && s && 'newPerson' in s) fillForm(s.newPerson);
+    const begin = (): void => {
+      if (s && 'personId' in s && w.mode === 'find' && st.P[s.personId]) w.who = st.P[s.personId];
+      draw();
+      if (w.mode === 'new' && s && 'newPerson' in s) fillForm(s.newPerson);
+    };
+    w.start = () => {
+      const wait = peopleReady([s && 'personId' in s ? s.personId : '', o.relative ? o.relative.relativeId : '', s && 'newPerson' in s && s.newPerson.relative ? s.newPerson.relative.relativeId : '', ...(o.quick ? o.quick.ids : []), ...(w.same ? [...w.same.ids, w.same.proposal.relative ? w.same.proposal.relative.relativeId : ''] : [])]);
+      if (!wait) { begin(); return; }
+      const body = u.el('pd-body');
+      body.innerHTML = ''; u.el('pd-ok').hidden = true;
+      u.whileLoading(body, 'Looking in the tree…', wait.then(() => (w.same ? lookUp(w.same.ids) : [])), { shape: 'rows', count: 3 }).then((ids) => {
+        if (W !== w) return;
+        if (w.same) w.same.ids = ids;
+        begin(); focusFirst();
+      }, (e: StoreError) => { if (W === w) body.innerHTML = '<div class="form-err" role="alert">' + esc(e.message) + '</div><p><button type="button" class="btn quiet small" data-pd="again">Try again</button></p>'; });
+    };
+    w.start();
     if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
     document.documentElement.classList.add('pd-lock');
     nav.set(nav.route(), { push: true, state: { fhWho: 1 } }); W.pushed = true;
@@ -293,7 +347,7 @@ function draw(): void {
   if (W.mode === 'same' && W.same) {
     const p = W.same.proposal, ids = W.same.ids.filter((id) => st.P[id]);
     body.innerHTML = top + '<div class="pd-same-step"><p class="pd-say">There is already ' + (ids.length === 1 ? 'someone' : 'more than one person') + ' called <b>' + esc(p.name) + '</b> in the tree. Is it ' + (ids.length === 1 ? 'them' : 'one of them') + '?</p>' +
-      (ids.length ? '<ul class="pd-cands">' + ids.map((id) => candidateRow(id, 'Use this person')).join('') + '</ul>' : '<p class="note">They may be in the tree under another of their names. Search for them, or add them as someone else of the same name.</p>') +
+      (ids.length ? '<ul class="pd-cands">' + ids.map((id) => candidateRow(id, W && W.same && W.same.also[id] || (said.name === p.name ? said.also[id] : ''))).join('') + '</ul>' : '<p class="note">They may be in the tree under another of their names. Search for them, or add them as someone else of the same name.</p>') +
       '<div class="pd-same-a"><button type="button" class="btn quiet" data-pd="dup">No, this is someone else of the same name</button><button type="button" class="linkish" data-pd="form">Back to the details</button></div></div>' + tail;
     ok.hidden = true;
     return;
@@ -338,25 +392,69 @@ function draw(): void {
     }
     const given = u.el('pd-given', HTMLInputElement), surname = u.el('pd-surname', HTMLInputElement);
     if (W.typed && !given.value && !surname.value) { const x = nameSplit(W.typed); given.value = x.given; u.el('pd-middle', HTMLInputElement).value = x.middle; surname.value = x.surname; }
-    namesakes();
+    namesakes(true);
     if (o.wire) o.wire();
   }
   state();
 }
-/* someone in the index, as a line with the choice beside it */
-function candidateRow(id: string, words: string): string {
+/* someone in the tree, as a line with the choice beside it; `also`: the other name they were found by */
+function candidateRow(id: string, also: string | undefined): string {
   const p = st.P[id];
   if (!p) return '';
-  return '<li class="pd-cand ' + u.sideClass(p) + '"><span class="pd-cand-p">' + personRow(p) + '</span><button type="button" class="btn small" data-pd-use="' + esc(id) + '">' + esc(words) + '<span class="sr">: ' + esc(p.name) + '</span></button></li>';
+  return '<li class="pd-cand ' + u.sideClass(p) + '"><span class="pd-cand-p">' + personRow(p, also) + '</span><button type="button" class="btn small" data-pd-use="' + esc(id) + '">Use this person<span class="sr">: ' + esc(p.name) + '</span></button></li>';
 }
-/* "Already in the tree?": the entries with the same first name and surname as the name being typed */
-function namesakes(): void {
-  const box = u.$('pd-same');
-  if (!box || !u.$('pd-given') || !W) return;
-  const skip = new Set(W.o.exclude || []), hits = sameName(typedName(), st.index.filter((p) => !skip.has(p.id)), 4);
-  box.innerHTML = hits.length ? '<p class="pd-same-h">Already in the tree?</p><ul class="pd-cands">' + hits.map((h) => candidateRow(h.person.id, 'Use this person')).join('') + '</ul>' : '';
+
+/* ---------- "Already in the tree?" ---------- */
+/* those with the same first name and surname as the name being typed. The server leaves out at most a hundred people:
+   any beyond that (a very large family's links) are left out here */
+const AT_MOST = 4, LEFT_OUT = 100;
+interface Asked { name: string; not: string[] }
+/* the last name looked for and the other names it was found under, kept for the namesake step, which may be another
+   dialog (profile-edit.ts opens one when the server refuses) */
+let said: { name: string; also: Record<string, string> } = { name: '', also: {} };
+const check = asTyped<Asked, NamesakesAnswer>({
+  pause: 150,
+  key: (q) => JSON.stringify(q),
+  ask: (q) => {
+    const box = u.$('pd-same'), more = new Set(q.not.slice(LEFT_OUT));
+    const p = store.namesakes(q.name, { limit: more.size ? 20 : AT_MOST, exclude: q.not.slice(0, LEFT_OUT), as: looking.as })
+      .then((r) => ({ ...r, people: r.people.filter((x) => !more.has(x.id)).slice(0, AT_MOST), also: r.also || {} }))
+      .then((r) => Promise.resolve(peopleReady(r.people.map((x) => x.id))).then(() => r));
+    /* the list of an earlier name does not stand for this one */
+    p.catch(() => { if (box && JSON.stringify(q) === JSON.stringify(asked())) box.innerHTML = ''; });
+    /* a list that is up gives way to the indicator, as tall as it was; an empty box stays away until somebody is found */
+    return box && box.firstChild ? u.whileLoading(box, 'Looking in the tree…', p, { shape: 'note', height: box.offsetHeight }) : p;
+  },
+  show: (r, q) => {
+    said = { name: q.name, also: r.also };
+    const box = u.$('pd-same');
+    if (box) box.innerHTML = r.people.length ? '<p class="pd-same-h">Already in the tree?</p><ul class="pd-cands">' + r.people.map((p) => candidateRow(p.id, r.also[p.id])).join('') + '</ul>' : '';
+  },
+});
+const asked = (): Asked => ({ name: typedName(), not: (W && W.o.exclude) || [] });
+/* `now`: the form has just been drawn or filled in, and nobody is typing */
+function namesakes(now?: boolean): void {
+  if (!u.$('pd-same') || !u.$('pd-given') || !W) return;
+  /* (the box is new and empty, whatever was found before) */
+  if (now) check.drop();
+  if (now) check.settled(asked()).catch(() => { /* asked again when it is sent */ }); else check.typed(asked());
 }
-const namesakesSoon = u.debounce(namesakes, 150);
+/* Sends someone new once the tree has been looked through for the name as it stands. The dialog is locked while it is;
+   whoever that finds has not been seen yet, so it stops there and shows them. */
+function sendNew(p: NewPersonProposal): void {
+  const w = W, q = asked();
+  if (!w) return;
+  if (check.answer(q)) { submit({ newPerson: p }); return; }
+  clearErr();
+  w.busy = true;
+  const release = hold(dlg(), u.el('pd-ok'), 'Looking in the tree…');
+  const over = (): boolean => { release(); if (W !== w) return false; w.busy = false; state(); return true; };
+  check.settled(q).then((r) => {
+    if (!over()) return;
+    if (r.people.length) showErr([{ id: '', msg: (r.people.length === 1 ? 'Someone' : 'More than one person') + ' of that name is in the tree already. Look below first. If this is someone else, press the button again.' }]);
+    else submit({ newPerson: p });
+  }, (e: StoreError) => { if (over()) showErr([{ id: '', msg: 'The tree could not be searched for someone of that name. ' + (e && e.message ? e.message : 'Try again.') }]); });
+}
 function fillForm(p: NewPersonProposal): void {
   const set = (id: string, v: string): void => { const e = u.$(id); if (e && 'value' in e) (e as HTMLInputElement).value = v; };
   const x = p.given || p.surname ? { given: p.given || '', middle: p.middle || '', surname: p.surname || '' } : nameSplit(p.name || '');
@@ -366,7 +464,7 @@ function fillForm(p: NewPersonProposal): void {
   if (p.died) dateControl('pd-died').set(p.died);
   const living = u.$('pd-living', HTMLInputElement); if (living) living.checked = !!p.living;
   if (p.relative && W) { set('pd-rel', p.relative.relation); if (W.rel && st.P[p.relative.relativeId]) W.rel.set(st.P[p.relative.relativeId]); }
-  namesakes(); state();
+  namesakes(true); state();
 }
 /* what the buttons and the parts shown say now */
 function state(): void {
@@ -423,7 +521,7 @@ function confirm(): void {
   } else if (W.mode === 'new') {
     const f = readForm();
     if (!f.p) { showErr(f.errs); return; }
-    submit({ newPerson: f.p });
+    sendNew(f.p);
   }
 }
 /* sends the choice when the caller asked to, else answers with it */
@@ -449,11 +547,11 @@ function submit(c: PersonChoice): void {
         u.ask({ title: r.confirm, body: '<p>' + esc(r.words) + '</p>', ok: r.ok, cancel: 'No, let me look again' }).then((yes) => { if (yes) run(r.again); });
         return;
       }
-      if ('namesakes' in r && 'newPerson' in c) { w.same = { proposal: c.newPerson, ids: r.namesakes }; w.mode = 'same'; draw(); focusFirst(); return; }
+      if ('namesakes' in r && 'newPerson' in c) { w.same = { proposal: c.newPerson, ids: r.namesakes, also: r.also || {} }; w.mode = 'same'; draw(); focusFirst(); return; }
       state();
       showErr([{ id: '', msg: 'error' in r ? r.error : 'That could not be saved.' }]);
     };
-    send().then(done, (e: StoreError) => { done({ error: e && e.message ? e.message : 'That could not be saved. Try again.' }); });
+    send().then((r): SendResult | Promise<SendResult> => (r !== true && 'namesakes' in r ? lookUp(r.namesakes).then((ids) => ({ ...r, namesakes: ids })) : r)).then(done, (e: StoreError) => { done({ error: e && e.message ? e.message : 'That could not be saved. Try again.' }); });
   };
   const send = w.o.send;
   run(() => send(c));
@@ -468,6 +566,7 @@ function onClick(e: MouseEvent): void {
   if (!t) return;
   const what = t.dataset.pd;
   if (what === 'close') leave();
+  else if (what === 'again') W.start();
   else if (what === 'new') { const typed = W.find ? W.find.input.value.trim() : ''; if (typed) W.typed = typed; W.mode = 'new'; draw(); focusFirst(); }
   else if (what === 'find') { W.mode = 'find'; draw(); focusFirst(); }
   else if (what === 'form' && W.same) { const p = W.same.proposal; W.mode = 'new'; draw(); fillForm(p); focusFirst(); }
@@ -476,7 +575,7 @@ function onClick(e: MouseEvent): void {
 function onInput(e: Event): void {
   if (!W) return;
   const id = e.target instanceof HTMLElement ? e.target.id : '';
-  if (id === 'pd-given' || id === 'pd-middle' || id === 'pd-surname') { namesakesSoon(); state(); }
+  if (id === 'pd-given' || id === 'pd-middle' || id === 'pd-surname') { namesakes(); state(); }
   else if (id === 'pd-living') state();
 }
 

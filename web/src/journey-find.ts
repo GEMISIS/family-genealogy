@@ -1,7 +1,7 @@
 /* What a search of the list of journeys reads (journey.ts `haystack`), for the API's `GET /api/journeys?q=`
    (services/api/src/core/lookup.ts): a journey's words as the page holds them once journeys-api.ts has read
    them. Pure: no page, so it runs under Node. */
-import { placeSaid } from './place-known.ts';
+import { foldSearch, placeSaid } from './place-known.ts';
 
 export interface FoundJourney {
   title: string;
@@ -12,7 +12,6 @@ export interface FoundJourney {
   people: string[];
 }
 
-export const foldSearch = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 /* a blank that the research wrote out as a word (journeys-api.ts `said`) */
 const said = (t: string): string => (/^(unknown|not known|not recorded|unrecorded|n\/a|\?+)\.?$/i.test(t.trim()) ? '' : t.trim());
 /** The name of an end or a stop as the page says it; '' for no place. */

@@ -148,6 +148,7 @@ export function parseStoryMd(md: string): StoryMdBlock[] {
 
 /** What names a source that comes with a draft: it starts with a letter, so it is never read as a number. */
 export const SOURCE_KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
+export const SOURCE_KEY_MAX = 32;
 /** A source written out under its mark, as markdown's footnotes are. */
 const FOOTNOTE_RE = /^\[\^[^\]\n]+\]:/m;
 

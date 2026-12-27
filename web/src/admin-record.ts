@@ -966,7 +966,7 @@ function adminSources(seq: number, uploadId: string | null): void {
 /* the sources added on the site whose page could not be saved, why, and another try */
 function copyLine(c: MissingCopy): string {
   const why = c.reason ? COPY_WHY[c.reason] + (c.reason === 'status' && c.httpStatus ? ' (' + c.httpStatus + ')' : '') : '';
-  const then = c.state === 'given-up' ? 'Given up after ' + plural(c.attempts, 'try', 'tries') : c.state === 'removed' ? 'Its copy was hidden or removed' : c.state === 'trying' ? 'Being fetched now' : c.state === 'waiting' ? 'Tried ' + plural(c.attempts, 'time', 'times') + ', again on ' + u.date(c.nextAt) : 'Will be fetched soon';
+  const then = c.state === 'given-up' && !c.attempts ? 'Not fetched: more pages were cited that day than the site copies for one account by itself' : c.state === 'given-up' ? 'Given up after ' + plural(c.attempts, 'try', 'tries') : c.state === 'removed' ? 'Its copy was hidden or removed' : c.state === 'trying' ? 'Being fetched now' : c.state === 'waiting' ? (c.attempts ? 'Tried ' + plural(c.attempts, 'time', 'times') + ', again on ' : 'Left for ') + u.date(c.nextAt) : 'Will be fetched soon';
   return then + (why ? ': ' + why : '') + '.' + (c.olderCopy ? ' The copy shown is of the address it had before.' : '');
 }
 function missingCopies(seq: number, uploadId: string | null): void {

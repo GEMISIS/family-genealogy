@@ -32,12 +32,13 @@
 //
 // The plan (what is new, changed, stale, the site's own) is worked out in scripts/lib/pictures.ts
 // and tested in scripts/publish-data.test.ts without AWS.
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { workspaceDir } from '../tools/lib/workspace.ts';
 import { deployedDb } from './db-lib.ts';
 import { aws, die, need, parseArgs, REPO_ROOT, setup } from './lib/common.ts';
+import { folderIn, isPlain } from './lib/links.ts';
 import { actionsOf, chooseWorkspace, describePlan, MEDIA_PREFIX, nextStep, planPublish, PublishRefusal, readPictures, remoteListing } from './lib/pictures.ts';
 import type { ListRemote, PublishChoices } from './lib/pictures.ts';
 import { askRemoved, removedHere, RemovedUnknown } from './lib/removed.ts';
@@ -71,6 +72,7 @@ try {
 }
 console.log(`workspace: ${WORKSPACE}`);
 const MEDIA_DIR = join(WORKSPACE, 'site', 'p');
+if (existsSync(MEDIA_DIR) && folderIn(WORKSPACE, 'site', 'p') === null) die(`${MEDIA_DIR} is reached through a link, which could lead out of the workspace. Build the workspace again, so that it is a folder of its own (npx tsx tools/build.ts --workspace ${WORKSPACE}).`);
 const here = readPictures(MEDIA_DIR);
 if (!here.pictures.length) {
   if (choices.deleteStale) die(`no pictures in ${MEDIA_DIR}: with --delete that would remove every built picture from the bucket. Build the workspace first (npx tsx tools/build.ts --workspace ${WORKSPACE}).`);
@@ -96,7 +98,8 @@ if (upload.length) {
   // one `aws s3 cp --recursive` of a folder that holds exactly the pictures to send
   const stage = mkdtempSync(join(tmpdir(), 'fh-publish-'));
   try {
-    for (const n of upload) copyFileSync(join(MEDIA_DIR, n), join(stage, n));
+    // (looked at again as it is read: the plan was made a while ago)
+    for (const n of upload) if (isPlain(join(MEDIA_DIR, n), 'file')) copyFileSync(join(MEDIA_DIR, n), join(stage, n));
     aws(config, ['s3', 'cp', stage, `s3://${bucket}/${MEDIA_PREFIX}`, '--recursive', '--only-show-errors', '--content-type', 'image/jpeg'], { inherit: true });
   } finally {
     rmSync(stage, { recursive: true, force: true });

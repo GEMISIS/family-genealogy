@@ -226,7 +226,7 @@ function waiting(): Promise<Waiting> {
   if (waitingP && Date.now() - waitingAt < 20000) return waitingP;
   const count = (p: Promise<unknown[]>): Promise<number> => p.then((l) => l.length, () => 0);
   waitingAt = Date.now();
-  waitingP = Promise.all([count(store.admin.suggestions('pending')), count(store.admin.proposals('pending')), count(adminApi.contributions('pending')), adminApi.identity().then((q) => q.selfConfirmed.length + q.requests.length, () => 0)])
+  waitingP = Promise.all([count(store.admin.suggestions('pending')), count(store.admin.proposals('pending')), count(adminApi.contributions('pending')), adminApi.identity().then((q) => q.selfConfirmed.length + q.total, () => 0)])
     .then((r): Waiting => ({ admin: r[0] + r[1], 'admin-contributions': r[2], 'admin-identity': r[3] }));
   return waitingP;
 }

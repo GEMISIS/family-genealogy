@@ -95,7 +95,7 @@ test('share links: /s/* goes to the API, uncached and with stricter headers; /sh
 
   const stack = new Stack(new App(), 'T', { env: { account: '111111111111', region: 'us-east-1' } });
   new Site(stack, 'Site', {
-    domainName: 'family.example', siteTitle: 'Rowan family history', webDir: '/nowhere', apiOriginDomain: 'api.example',
+    domainName: 'family.example', siteTitle: 'Rowan family history', webDir: '/nowhere', apiOriginDomain: 'api.example', edgeKey: 'a-key',
     hostedZone: route53.HostedZone.fromHostedZoneAttributes(stack, 'Zone', { hostedZoneId: 'Z1', zoneName: 'family.example' }),
     dataBucket: new s3.Bucket(stack, 'Data'),
   });
@@ -109,6 +109,13 @@ test('share links: /s/* goes to the API, uncached and with stricter headers; /sh
   assert.deepEqual(share, api, 'the same origin, methods and cache policy as the API');
   assert.equal(share.CachePolicyId, '4135ea2d-6df8-44a3-9df3-4b5a84be39ad', 'the managed policy CachingDisabled');
   assert.notDeepEqual(shareHeaders, apiHeaders);
+
+  // the API is told, with every request, that it comes from here (services/api/src/core/caller.ts)
+  const origins = distribution.Properties.DistributionConfig.Origins as { DomainName: unknown; OriginCustomHeaders?: unknown }[];
+  assert.deepEqual(origins.filter((o) => o.DomainName === 'api.example').map((o) => o.OriginCustomHeaders), [[{ HeaderName: 'x-fh-edge', HeaderValue: 'a-key' }]]);
+  // IPv4 only: the firewall counts each IPv6 address by itself, and one home has more of them than can be counted
+  assert.equal(distribution.Properties.DistributionConfig.IPV6Enabled, false);
+  assert.deepEqual(Object.values(template.findResources('AWS::Route53::RecordSet')).map((r) => r.Properties.Type), ['A']);
 
   const policies = Object.values(template.findResources('AWS::CloudFront::ResponseHeadersPolicy')).map((r) => r.Properties.ResponseHeadersPolicyConfig);
   const strict = policies.filter((c) => c.SecurityHeadersConfig.ReferrerPolicy.ReferrerPolicy === 'no-referrer');

@@ -389,18 +389,6 @@ export async function lifeValueNow(q: Queryable, snap: Snapshot, personId: strin
 
 /** How the sender of a waiting picture changes it: one sent from My story is sent again from there, any other is part of what it waits with. */
 const changeWaiting = (m: Row): string => (m.contribution_id ? 'You can change it in My story.' : 'To change it, withdraw what it was sent with and send it again.');
-/**
- * An edit of a journey as the record has it: `was` what it holds now, `journey` the values as they would be kept (a
- * traveller's entry whole, a place or a date written "unknown" as none). Null: no such journey on this page.
- */
-export async function journeyOnRecord(q: Queryable, snap: Snapshot, personId: string, op: Extract<LifeOp, { op: 'journey-edit' }>): Promise<LifeOp | null> {
-  const j = await journeyOn(q, personId, op.id);
-  if (!j) return null;
-  const shown = (p: string) => snap.index.pos.has(p);
-  const after = journeyValue(editedJourney(snap, j.record, op.journey, personId).record, shown);
-  return { ...op, was: journeyValue(j.record, shown), journey: Object.fromEntries(Object.keys(op.journey).map((k) => [k, after[k] ?? null])) };
-}
-
 /** Says what the change is about and who else it is about. 404 when the entry is not on this page. */
 export async function prepareLifeOp(q: Queryable, snap: Snapshot, personId: string, op: LifeOp, viewer: { sub: string; isAdmin: boolean }): Promise<LifeOp> {
   const { label: _label, others: _others, ...bare } = op;
@@ -525,12 +513,16 @@ function checkWas(ctx: PlanLifeContext, was: Record<string, unknown>, now: Recor
   if (Object.keys(was).some((k) => k in now && canonical(plainValue(now[k])) !== canonical(plainValue(was[k])))) refuse(409, 'changed_since', 'This entry has changed since you opened the page. Look at it again.', { now });
 }
 
-/** The journey as it would be, checked by the journeys module. What it points at already stays allowed. */
+/**
+ * The journey as it would be, checked by the journeys module. What it points at already stays allowed, but for a list of
+ * travellers that is sent: it is checked against the people the site shows, so someone hidden is answered for as
+ * someone who does not exist, on this journey or not. Those the sender was not shown are put back after that.
+ */
 function editedJourney(snap: Snapshot, stored: JourneyRecord, changes: Record<string, unknown>, personId: string): { record: JourneyRecord; hints: ReturnType<typeof validateJourney>['hints'] } {
   const base = journeyContext(snap);
   const kept = <T>(list: T[], has: (x: T) => boolean) => (x: T) => has(x) || list.includes(x);
   const ctx: JourneyContext = {
-    hasPerson: kept(stored.people.map((p) => p.id), base.hasPerson),
+    hasPerson: Array.isArray(changes.people) ? base.hasPerson : kept(stored.people.map((p) => p.id), base.hasPerson),
     hasMedia: kept(stored.media, base.hasMedia),
     hasVisit: kept(stored.places_to_visit, base.hasVisit),
     hasStory: kept(stored.stories, base.hasStory),
@@ -540,9 +532,7 @@ function editedJourney(snap: Snapshot, stored: JourneyRecord, changes: Record<st
   const input: Record<string, unknown> = { ...stored, ...changes };
   if (Array.isArray(changes.people)) {
     // what a traveller's entry does not say stays as it was
-    const sent = changes.people.map((p) => ({ ...stored.people.find((x) => isPlainObject(p) && x.id === p.id), ...(p as object) }) as Record<string, unknown>);
-    // a hidden traveller is not on the page's list, and is not taken off by its absence
-    input.people = [...sent, ...stored.people.filter((x) => !base.hasPerson(x.id) && !sent.some((p) => p.id === x.id))];
+    input.people = changes.people.map((p) => ({ ...stored.people.find((x) => isPlainObject(p) && x.id === p.id && base.hasPerson(x.id)), ...(p as object) }));
   }
   let checked: ReturnType<typeof validateJourney>;
   try {
@@ -552,6 +542,8 @@ function editedJourney(snap: Snapshot, stored: JourneyRecord, changes: Record<st
     throw e;
   }
   const { record, hints } = checked;
+  // a hidden traveller is not on the page's list, and is not taken off by its absence
+  if (Array.isArray(changes.people)) record.people.push(...stored.people.filter((x) => !base.hasPerson(x.id)));
   if (!record.people.some((p) => p.id === personId)) invalid('This person stays on the journey here: to take them off it, use journey-leave.');
   // a year given by hand stays while its date is left alone
   if (!('depart' in changes) && stored.departYear !== undefined) record.departYear = stored.departYear;
@@ -560,7 +552,7 @@ function editedJourney(snap: Snapshot, stored: JourneyRecord, changes: Record<st
 }
 
 /** The import leaves a journey changed here alone from now on. */
-const KEEP_JOURNEY = "UPDATE fh.journey SET origin = 'site', import_hash = NULL WHERE id = $1";
+const keepJourney = (plan: Plan, id: string): void => plan.set('fh.journey', { id }, { origin: 'site', import_hash: null });
 
 async function placeRow(q: Queryable, plan: Plan, place: PictureWords['place']): Promise<{ id: string | null; text: string | null }> {
   if (!place) return { id: null, text: null };
@@ -577,7 +569,7 @@ const PICTURE_GONE = 'That picture is not there any more. Send it again.';
 export async function planKeepPicture(q: Queryable, plan: Plan, mediaId: string, how: { at: string; suggestionId: string | null; reason?: PlanLifeContext['reason']; about?: Record<string, unknown> }): Promise<void> {
   const media = (await q.query<Row>(`${MEDIA_READ} WHERE id = $1 AND hidden_at IS NULL`, [mediaId]))[0];
   if (!media) return refuse(404, 'not_found', PICTURE_GONE);
-  plan.statement("UPDATE fh.media SET review = 'approved', updated_at = $2 WHERE id = $1", [mediaId, how.at], 1);
+  plan.set('fh.media', { id: mediaId }, { review: 'approved', updated_at: how.at });
   plan.log({ table: 'media', rowId: mediaId, action: 'create', before: null, after: { id: mediaId, ...how.about, ...pictureValue(media), ...(media.credit ? { credit: media.credit } : {}), ...(media.page_url ? { page: media.page_url } : {}) }, suggestionId: how.suggestionId, reason: how.reason });
 }
 
@@ -589,7 +581,7 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
   const done = (field: string, made: string[] = []) => ({ noop: false, fields: [field], made });
   const nothing = { noop: true, fields: [], made: [] };
   const log = (table: string, rowId: string, action: string, before: unknown, after: unknown, detail?: Record<string, unknown>) => plan.log({ table, rowId, action, before, after, suggestionId: ctx.suggestionId, reason: ctx.reason, ...(detail ? { detail } : {}) });
-  const hide = (table: 'journey' | 'media' | 'service_record', id: string) => plan.statement(`UPDATE fh.${table} SET hidden_at = $2, hidden_by = $3, updated_at = $2 WHERE id = $1`, [id, ctx.at, ctx.accountId], 1);
+  const hide = (table: 'journey' | 'media' | 'service_record', id: string) => plan.set(`fh.${table}`, { id }, { hidden_at: ctx.at, hidden_by: ctx.accountId, updated_at: ctx.at });
 
   if (op.op === 'journey-edit' || op.op === 'journey-leave' || op.op === 'journey-remove') {
     const stored = await journeyOn(q, personId, op.id);
@@ -604,7 +596,7 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
       const record = { ...stored.record, people: stored.record.people.filter((p) => p.id !== personId) };
       if (!record.people.length) invalid('Nobody else is on this journey: remove it (journey-remove).');
       await planJourney(q, plan, record, { before: stored, suggestionId: ctx.suggestionId, reason: ctx.reason });
-      plan.statement(KEEP_JOURNEY, [op.id], 1);
+      keepJourney(plan, op.id);
       return done('journeys');
     }
     checkWas(ctx, op.was, journeyValue(stored.record, (id) => snap.index.pos.has(id)));
@@ -612,7 +604,7 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
     for (const n of ctx.sources.numbers) if (!record.src.includes(n)) record.src.push(n);
     if (canonical(journeyValue(record)) === canonical(journeyValue(stored.record))) return nothing;
     await planJourney(q, plan, record, { hints, before: stored, suggestionId: ctx.suggestionId, reason: ctx.reason });
-    plan.statement(KEEP_JOURNEY, [op.id], 1);
+    keepJourney(plan, op.id);
     return done('journeys');
   }
 
@@ -622,7 +614,7 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
     if (op.asPortrait) {
       // one portrait a person: every other picture of theirs stops being it
       const count = Number((await q.query<{ n: number | string }>('SELECT count(*) AS n FROM fh.media_person WHERE person_id = $1', [personId]))[0]?.n ?? 0);
-      plan.statement('UPDATE fh.media_person SET is_profile_picture = (media_id = $2) WHERE person_id = $1', [personId, op.mediaId], count);
+      plan.statement('UPDATE fh.media_person SET is_profile_picture = (media_id = $2) WHERE person_id = $1', [personId, op.mediaId], count, { keeps: true });
       log('media_person', `${op.mediaId}|${personId}`, 'portrait', null, { portrait: [op.mediaId] });
     }
     return done('pictures', [op.mediaId]);
@@ -652,18 +644,16 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
       const place = await placeRow(q, plan, op.picture.place);
       if (place.text !== before.place) Object.assign(set, { place_id: place.id, place_text: place.text });
     }
-    const cols = Object.keys(set);
-    if (!cols.length) return nothing;
+    if (!Object.keys(set).length) return nothing;
     // a picture of the research's whose words are changed here keeps them through an import
     if (p.media.origin === 'import') set.origin = 'site';
-    const all = Object.keys(set);
-    plan.statement(`UPDATE fh.media SET ${all.map((c, i) => `${c} = $${i + 4}`).join(', ')}, updated_at = $2, updated_by = $3 WHERE id = $1`, [op.mediaId, ctx.at, ctx.accountId, ...all.map((c) => set[c])], 1);
+    plan.set('fh.media', { id: op.mediaId }, { ...set, updated_at: ctx.at, updated_by: ctx.accountId });
     log('media', op.mediaId, 'update', before, pictureValue({ ...p.media, ...set }));
     return done('pictures');
   }
 
   // the import leaves a record changed or removed here, and its battles, alone
-  const keep = () => plan.statement("UPDATE fh.service_record SET origin = 'site' WHERE id = $1", [op.id], 1);
+  const keep = () => plan.set('fh.service_record', { id: op.id }, { origin: 'site' });
   if (op.op === 'battle-edit' || op.op === 'battle-remove') {
     const b = await battleOn(q, personId, op.id, op.battleId);
     if (!b) return op.op === 'battle-edit' ? gone('battle') : nothing;
@@ -684,7 +674,7 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
       const read = factOrInvalid(() => readFact('service-battle', { service: op.id, battle: op.battleId, ...Object.fromEntries(part.map((k) => [k, op.battle[k]]).filter(([, v]) => v !== null)) }, { hasPerson: () => true, hasSource: () => false }));
       const next: Row = {};
       for (const k of part) next[k] = read.row[k] ?? null;
-      plan.statement(`UPDATE fh.service_battle SET ${part.map((k, i) => `${k} = $${i + 3}`).join(', ')} WHERE service_record_id = $1 AND battle_id = $2`, [op.id, op.battleId, ...part.map((k) => next[k])], 1);
+      plan.set('fh.service_battle', { service_record_id: op.id, battle_id: op.battleId }, next);
       log('service_battle', rowId, 'update', b.link, { ...b.link, ...next }, detail);
     }
     if (part.length < changed.length) {
@@ -696,9 +686,8 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
         const place = await placeRow(q, plan, op.battle.place);
         Object.assign(set, { place_id: place.id, place_text: place.text });
       }
-      const cols = Object.keys(set);
       // the battle is the family's from now on: neither the seed nor the import writes over it
-      plan.statement(`UPDATE fh.battle SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')}, origin = 'site', import_hash = NULL WHERE id = $1`, [op.battleId, ...cols.map((c) => set[c])], 1);
+      plan.set('fh.battle', { id: op.battleId }, { ...set, origin: 'site', import_hash: null });
       log('battle', op.battleId, 'update', b.battle, { ...b.battle, ...set }, { type: 'battle' });
     }
     keep();
@@ -732,8 +721,8 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
   for (const k of changed) for (const c of COLUMNS[k]) next[c] = op.service[k] === null ? null : (read.row[c] ?? null);
   if (next.grade === null) next.grade = row.grade;
   if (changed.includes('conflict') || changed.includes('side')) Object.assign(next, { conflict_id: conflict, side_id: side });
-  // the unit's organisation follows its name: the one on record by that name, else none
-  if (changed.includes('unit') && !changed.includes('organization')) next.organization_id = op.service.unit ? (orgId(op.service.unit) ?? null) : null;
+  // the unit's organisation follows its name: the one on record by that name, else none, unless the change says which it is
+  if (changed.includes('unit') && !('organization' in op.service)) next.organization_id = op.service.unit ? (orgId(op.service.unit) ?? null) : null;
   await planFact(q, plan, { spec: FACTS.service, row: next, src: [], places: new Map(), orgs: changed.includes('organization') ? read.orgs : new Map(), people: [personId], dropped: [] }, { origin: 'site', suggestionId: ctx.suggestionId, reason: ctx.reason, stored: s.stored });
   // the pages of service by war read the words kept beside the ids
   const beside: Row = {};
@@ -742,8 +731,7 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
     beside.side_group = null;
     beside.war_key = row.war_key === null ? null : (str((await q.query<Row>('SELECT war_key FROM fh.service_record WHERE conflict_id = $1 AND war_key IS NOT NULL ORDER BY position, id LIMIT 1', [conflict]))[0]?.war_key) ?? conflict);
   }
-  const cols = Object.keys(beside);
-  if (cols.length) plan.statement(`UPDATE fh.service_record SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1`, [op.id, ...cols.map((c) => beside[c])], 1);
+  plan.set('fh.service_record', { id: op.id }, beside);
   keep();
   ctx.sources.numbers.filter((n) => !s.sources.includes(n)).forEach((n, i) => plan.insert(SERVICE_SOURCE_SPEC, { service_record_id: op.id, source_id: sourceIdOf(n), position: s.sources.length + i }));
   return done('service');

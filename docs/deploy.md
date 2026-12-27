@@ -145,18 +145,18 @@ suggestions (empty after the deploy); a DynamoDB table for things that expire (t
 rate counters, sign-ins waiting for their second factor); a data bucket (pictures, uploads, database
 exports) and an archive bucket (saved copies of sources).
 
-**The stack in numbers.** One stack, `FamilyHistoryStack`: **63 resources** and 19 outputs in the
+**The stack in numbers.** One stack, `FamilyHistoryStack`: **62 resources** and 19 outputs in the
 template of an offline synth (27 December 2026, `alertEmail` empty, `webFirewall` on). By kind: 1 Aurora DSQL
 cluster, 1 DynamoDB table, 3 S3 buckets (site, data, archive) with their 3 bucket policies, 1
 Cognito user pool with 1 app client and 1 group, 1 SES email identity, 1 CloudFront distribution
-with 1 function, 1 origin access control and 2 response-headers policies, 1 web ACL (the firewall), 1 ACM certificate, 5
+with 1 function, 1 origin access control and 2 response-headers policies, 1 web ACL (the firewall), 1 ACM certificate, 4
 Route 53 record sets, 1 HTTP API (API, integration, route, stage), 6 Lambda functions (the api,
 image, copy and export functions, and two helpers CDK uses to upload the site and to empty the site
 bucket on deletion) with 6 IAM roles, 5 IAM policies, 6 log groups and 3 Lambda permissions, 1
 setting for how the copy function is invoked, 2 EventBridge rules (the nightly export, the copies of cited pages), 2 CloudWatch alarms, 1 budget, 2 custom resources and the
 CDK metadata resource. A deployment with an `alertEmail` adds the alert topic, its policy, its
-email subscription and, with the firewall on, a third alarm (67 resources). `webFirewall: false`
-leaves out the web ACL and that alarm (62, or 65 with an `alertEmail`). To count again after a change:
+email subscription and, with the firewall on, a third alarm (66 resources). `webFirewall: false`
+leaves out the web ACL and that alarm (61, or 64 with an `alertEmail`). To count again after a change:
 
 ```sh
 cd infra && CI=true npx cdk synth --quiet -c nag=true
@@ -276,6 +276,11 @@ the workspace, and is not uploaded again: both ask the database which those are 
 never which). When the database cannot be asked they upload nothing; with `--dry-run` they say so and list the files all
 the same. `--delete` also removes objects that no longer exist
 locally (both buckets are versioned, so a removed object can be restored for a while).
+
+Links in the workspace are not followed: a file there can be put in place by a research agent, and a link could name any
+file of your computer. Both scripts skip them, say how many there are and which, and leave alone what the bucket has under
+their names. When `site/p`, `archive` or a branch's `cache` is itself a link, `publish-data` and `sync-archive` stop (a
+linked `cache` is left out): put the folder itself there. The workspace as a whole may be reached through a link.
 
 `publish-data` publishes the pictures and nothing else, whatever its name says: it builds nothing,
 uploads no JSON, and ends by naming the import above as the next step. Its `--delete` removes only
@@ -559,9 +564,11 @@ counted per client address over the last 5 minutes:
 | Limit | What it counts | Requests in 5 minutes |
 | --- | --- | --- |
 | `AnonymousRatePerAddress` | what needs no sign-in: `/api/auth/*`, `/oauth/register`, `/oauth/token`, `/oauth/authorize`, share links `/s/*` | 150 |
-| `ApiRatePerAddress` | everything the API answers: `/api/*`, `/mcp`, `/oauth/*`, `/.well-known/*`, `/robots.txt`, `/s/*` | 3,000 |
+| `ApiRatePerAddress` | every request to the site, its own pages, scripts and styles included | 3,500 |
 
-The pages, scripts, styles and images of the site itself are under neither. A request over a limit is
+The first goes by the path in every way it can be written (`//api/auth/…`, `%61uth`, dots, capitals). The second
+goes by no path at all: a rule that names paths can be told another one than the site then answers. Of its 3,500,
+500 are for the site's own files: a first visit fetches 8, and all there are is 20. A request over a limit is
 answered `429` with a line of plain text saying to wait a few minutes, and the address is let through
 again by itself once it slows down. A person does not get near these limits: several relatives at one
 home address share a count and have room in it. To change a limit, edit it in `infra/lib/firewall.ts`
@@ -571,17 +578,26 @@ and deploy. Behind the firewall the API's throttle is 50 requests a second with 
 The limits are approximate: AWS WAF may take from seconds to a few minutes to notice an address that
 is over one. A crowd of addresses gets a count each, and can still fill the API's bucket together.
 
+**The site has no IPv6 address, because of these limits.** AWS WAF counts each IPv6 address by itself. Its
+developer guide lists what a rate-based rule can count by (the source address, an address in a header, the network
+operator's number, a label, headers, cookies, the path …) and a part of an address is not among
+them. (Read on 27 December 2026; the guide's document history was last updated on 23 December 2026, and its newest
+entry on what these rules count by is of June 2025.) One home line has 2^64 IPv6 addresses or more, so a limit per
+address would limit nobody. The distribution therefore has IPv6 switched off (`enableIpv6: false` in
+`infra/lib/site.ts`) and there is no AAAA record. A visitor whose network is IPv6 only, as some phone networks are,
+reaches the site through their carrier's translation to IPv4, as they reach every other site without IPv6. Should
+AWS WAF learn to count by network, use that and switch IPv6 on again.
+
 **What it blocked.** In the console: AWS WAF, scope **Global (CloudFront)**, the web ACL
-`FamilyHistoryFirewall`, then its traffic overview (counts per rule) and sampled requests (address,
-path and time of blocked requests from the last three hours; cookies, tokens and query strings are
-blanked, while a share link's token, being its path, shows). From your machine, for one rule:
+`FamilyHistoryFirewall`, then its traffic overview: how many requests each rule turned away, and when. There are no
+sampled requests to look at, on purpose: a sample keeps the path, and the path of a share link is its secret. Which
+addresses are over a limit at this moment can be asked from your machine, for one rule:
 
 ```sh
-ARN=$(aws wafv2 list-web-acls --profile default --region us-east-1 --scope CLOUDFRONT \
-  --query "WebACLs[?Name=='FamilyHistoryFirewall'].ARN" --output text)
-aws wafv2 get-sampled-requests --profile default --region us-east-1 --scope CLOUDFRONT \
-  --web-acl-arn "$ARN" --rule-metric-name ApiRatePerAddress --max-items 100 \
-  --time-window StartTime=$(($(date +%s) - 10700)),EndTime=$(date +%s)
+ID=$(aws wafv2 list-web-acls --profile default --region us-east-1 --scope CLOUDFRONT \
+  --query "WebACLs[?Name=='FamilyHistoryFirewall'].Id" --output text)
+aws wafv2 get-rate-based-statement-managed-keys --profile default --region us-east-1 --scope CLOUDFRONT \
+  --web-acl-name FamilyHistoryFirewall --web-acl-id "$ID" --rule-name ApiRatePerAddress
 ```
 
 The CloudWatch metric is `AWS/WAFV2` `BlockedRequests` (dimensions `WebACL=FamilyHistoryFirewall`,
@@ -611,7 +627,8 @@ ACL and its alarm are removed and the charge stops. One client can then hold the
 `https://<api id>.execute-api.us-east-1.amazonaws.com`, which does not pass CloudFront and so not the
 firewall. The site does not publish that address and the id is random, but it is not a secret that
 anything enforces. Someone who has it can reach every route past the per-address limits, use up the
-throttle that relatives share, and run up request charges up to what the throttle allows. They get no
+throttle that relatives share, and run up request charges up to what the throttle allows. (App registrations have a
+limit per address of their own, in the function, which holds there too.) They get no
 data by it: sessions, tokens, invites and the other checks are all in the function. Refused calls
 show in the API's access log like any other. If the address is ever abused, a new HTTP API (a new
 construct id in `infra/lib/api.ts`) gets a new address. Closing it for good would take a custom domain

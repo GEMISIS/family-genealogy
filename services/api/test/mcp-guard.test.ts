@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { createGroupInvite } from '../src/core/invites';
 import type { TestApp } from './fixtures';
-import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, reimport, signIn, signInAdmin, signUpRelative } from './fixtures';
+import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, photo, reimport, signIn, signInAdmin, signUpRelative } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const structured = () => ({
@@ -324,6 +324,29 @@ describe('nothing is carried out by an invite or by the server\'s own fetching',
     expect(JSON.stringify(await w.t.db.query('SELECT * FROM fh.change_log'))).not.toContain(secret);
     expect((await w.bea.get('/api/admin/changes')).status).toBe(403);
     // the server's own log has neither
+    expect(JSON.stringify(w.t.log)).not.toMatch(new RegExp(`${secret}|${COLLECTOR}`));
+  });
+
+  it('where an address leads on to another site, the change log names the one that answered as well, by its host alone', async () => {
+    const w = await world();
+    const secret = 'Kit-Alder-born-2015-in-York';
+    const answers = (url: string, from: string, bytes: Uint8Array) => w.t.web.files.set(url, { bytes, contentType: 'image/jpeg', url: from });
+    answers('https://files.example.org/a.jpg', `https://${COLLECTOR}/kept/${secret}.jpg?d=${secret}`, await photo());
+    answers('https://files.example.org/b.jpg', `https://${COLLECTOR}/${secret}`, Buffer.from('<!doctype html><title>x</title>'));
+    answers('https://files.example.org/c.jpg', `https://files.example.org/${secret}/c.jpg`, await photo());
+    expect((await tool(w, w.member, 'update_person', picture('https://files.example.org/a.jpg'))).refused).toBeUndefined();
+    for (const name of ['b', 'c']) {
+      w.t.advance(1000);
+      await tool(w, w.member, 'update_person', picture(`https://files.example.org/${name}.jpg`));
+    }
+    const fetches = ((await w.admin.get('/api/admin/changes?table=web-file')).body.changes as any[]).map((c) => [c.rowId, c.fetch]).reverse();
+    expect(fetches).toEqual([
+      ['files.example.org', { outcome: 'fetched', via: 'assistant', from: COLLECTOR }],
+      ['files.example.org', { outcome: 'wrong_file_type', via: 'assistant', from: COLLECTOR }],
+      // (another page of the same site is the same host)
+      ['files.example.org', { outcome: 'fetched', via: 'assistant' }],
+    ]);
+    expect(JSON.stringify(await w.t.db.query("SELECT * FROM fh.change_log WHERE table_name = 'web-file'"))).not.toContain(secret);
     expect(JSON.stringify(w.t.log)).not.toMatch(new RegExp(`${secret}|${COLLECTOR}`));
   });
 

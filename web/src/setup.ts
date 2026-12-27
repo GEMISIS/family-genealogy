@@ -23,6 +23,7 @@ import { A, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { SETUP_STEP_BOX, setupApi, setupSkip } from './setup-api.ts';
 import { dateField, dateRead, dateText, dateWire } from './datefield.ts';
+import { signOutSelf } from './sign-out-dialog.ts';
 import type { SetupCandidate, SetupIdentityRequest, SetupLaterStep, SetupPersonCard, SetupPersonRequest, SetupRequestDetails, SetupSearch, SetupStatus, SetupStepId, SetupStepStatus, SetupStepsView } from './setup-api.ts';
 import type { FormError } from './ui.ts';
 import type { StoreError } from './types.ts';
@@ -95,10 +96,11 @@ function shell(s: SetupStatus): HTMLElement {
     (s.settled && s.state !== 'research' ? '<p class="setup-vis" id="setup-vis">' + esc(visibility(s)) + '</p>' : '') +
     '<div id="setup-body"></div>' +
     (gate ? '<div class="setup-foot">' + (me && me.isAdmin ? '<p class="note">You are an administrator: <a href="#admin">the admin pages</a> are open to you already, for example to link your own account on the Users page.</p>' : '') +
-      '<p class="note">Signed in as <b>' + esc(me ? me.email : '') + '</b>. Until this step is settled, nothing of the family record is shown.</p><button type="button" class="btn quiet small" id="setup-out">Sign out</button></div>' :
+      '<p class="note">Signed in as <b>' + esc(me ? me.email : '') + '</b>. Until this step is settled, nothing of the family record is shown.</p><button type="button" class="btn quiet small" id="setup-out">Sign out</button> <button type="button" class="btn quiet small" id="setup-out-all">Sign out everywhere</button></div>' :
       one ? '' : '<p class="note setup-later"><a href="#home">Leave the rest for later</a> and open the family record. You can pick this up again from your own menu (under your name, at the top right): “Finish setting up”.</p>') +
     '</div>');
   const out = u.$('setup-out'); if (out) out.addEventListener('click', () => { A.signOut(); });
+  const all = u.$('setup-out-all'); if (all) signOutSelf(all);
   return u.el('setup-body');
 }
 /* after an action the new step's heading takes the focus; on arrival the router has focused the page */

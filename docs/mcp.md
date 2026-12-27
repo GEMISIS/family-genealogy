@@ -87,6 +87,12 @@ different word for the same argument, a page address or a full name where a pers
 was read differently is said in the answer (`argumentNotes`). The tools that write take exactly what
 they describe.
 
+Every tool holds what it is sent to the schema it declares before it does anything: what an argument is, how
+long a text and a list may be, which words and numbers it takes. A call that does not fit is refused with what
+does. A name, an id or a page address has at most 200 characters, a search 200, a summary 300, notes for the
+reviewer 6,000 or 10,000, a life story 20,000, a whole story 60,000; a list of people, pieces or sources says its
+longest length in its description or its schema.
+
 ### What a story is
 
 A story is not a person's page or the life story on it. Assistants are given this guide, in the
@@ -220,8 +226,11 @@ The answer, for a relative who is not an administrator:
 
 A date and a place are separate pieces, so a reviewer can keep one and not the other. On the page of
 someone with an account of their own, the change waits for them first, as it would on the site.
+A change that says someone living has died is the exception: however it is told (a date, a grave, a marriage that ended
+by a death, a line about a funeral, a service record), it waits for an administrator alone, with everything sent on the
+same sources, and neither they nor whoever answers for them is asked or told.
 `list_my_suggestions` shows each set with what became of every piece. Limits: 40 changes and 20 records a
-set, 10 sources for each, 10 sets waiting at once, 30 sets a day.
+set, 10 sources for each (20 for a life story, or for the whole set), 10 sets waiting at once, 30 sets a day.
 
 ### Pictures and scans
 
@@ -260,8 +269,9 @@ picture with its caption, its credit and a link to the page it came from, and ke
 not kept is deleted. A kept picture shows its credit and that link in the gallery.
 
 An address has at most 500 characters, that of a page cited as a source too (the site keeps a copy of every page it
-cites, so it asks for that one as well, a little later). The administrators see, in the site's change log, which sites
-were asked, for whom and whether a file came (the name of the site only, never the rest of the address): text that
+cites, so it asks for that one as well, a little later; at most 30 a day for one member, 300 for what an administrator
+adds or keeps: past that the source has its link, and an administrator can ask for the copy). The administrators see, in the site's change log, which sites
+were asked, for whom, whether a file came and from which site it came in the end (the name of the site only, never the rest of the address): text that
 an assistant reads could try to make it put something about the family into an address. For the same reason every
 tool that takes an address is marked as reaching the open web, so that your app can ask you first.
 
@@ -299,8 +309,12 @@ For an assistant that was given the rights:
   administrator's name, and are in the change log, where they can be undone. Sources are still required,
   and a closed branch is still closed.
 - **Whatever takes something out of the record waits for a person on the site**: removing an entry or a
-  link, emptying a value or a part of an entry (the date of a journey's stop included), taking someone off a journey, grading someone "rejected".
-  So does every picture, everything sent with a scan, and every story: a new story or a new version of one is published by a
+  link, emptying a value or a part of an entry (the date of a journey's stop included), taking someone off a journey, being
+  less sure of something than the record is. Writing "unknown" or "not recorded" over a value is emptying it, and so is
+  putting a date without a year in the place of one that has a year. It counts too when it follows from another change:
+  a new unit for a soldier drops the regiment recorded with the old one unless the change names the regiment, and a new
+  war drops the side. The answer then says that the change waits because it takes something out of the record; a change
+  that only adds or corrects is applied at once. So does every picture, everything sent with a scan, and every story: a new story or a new version of one is published by a
   person who has read it (an idea for a story may be accepted). An assistant cannot get round this by
   deciding its own suggestion.
 - These tools are listed, and answered, for that administrator's assistants only:

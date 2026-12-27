@@ -80,6 +80,7 @@ test('the plan: new and changed pictures go up, unchanged ones do not, the rest 
     changed: ['2222222.jpg'],
     unchanged: ['1111111.jpg'],
     notServable: ['Scan.PNG', 'notes.txt'],
+    links: [],
     removed: [],
     stale: ['4444444.jpg', 'a4444444.jpg'],
     siteOwn: [`${MEMBER}.jpg`, `${MEMBER}a.jpg`, 'sub/5555555.jpg'],
@@ -161,7 +162,7 @@ test('an empty bucket: everything is new, and no file is read to compare it', ()
 
 test('a folder that is not there has no pictures, and every built picture in the bucket then counts as stale', () => {
   const missing = join(folder({}), 'site', 'p');
-  assert.deepEqual(readPictures(missing), { pictures: [], notServable: [] });
+  assert.deepEqual(readPictures(missing), { pictures: [], notServable: [], links: [] });
   const plan = planPublish(missing, bucket({ '1111111.jpg': 'x', [`${MEMBER}.jpg`]: 'y' }).list);
   // which is why the script refuses --delete outright when the folder has no pictures
   assert.deepEqual(plan.stale, ['1111111.jpg']);

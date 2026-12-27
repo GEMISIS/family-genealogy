@@ -22,7 +22,12 @@ export interface ToolDefinition {
   name: string;
   title: string;
   description: string;
+  /** What it takes, and how much of it: held to before `run` is called (args.ts `asCalled`), which need not look again. Every text has a `maxLength`. */
   inputSchema: Record<string, unknown>;
+  /** For a read tool: other names one of its arguments may come by, beside those every tool knows (args.ts ALIASES). */
+  otherNames?: Record<string, string>;
+  /** For a read tool: how an entry of a list may be said in other words, by argument. */
+  otherWords?: Record<string, (word: string) => string>;
   /** False for the tools that send, take or change something. */
   readOnly: boolean;
   /** Listed for, and answered to, an administrator's assistant only (`user.assistantAdmin`): mcp/admin.ts. */
@@ -157,4 +162,8 @@ export const WHOSE_WORDS =
 
 export const object = (properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> => ({ type: 'object', properties, required, additionalProperties: false });
 
-export const PERSON_ID = (what: string): Record<string, unknown> => ({ type: 'string', description: `${what} Person ids look like "given-surname-1850"; find them with search_people.`, maxLength: 80 });
+/** An id has at most 80 characters; the address of a person's page, which the read tools take too, has the site's name before it. */
+export const PERSON_MAX = 200;
+export const PERSON_ID = (what: string): Record<string, unknown> => ({ type: 'string', description: `${what} Person ids look like "given-surname-1850"; find them with search_people.`, maxLength: PERSON_MAX });
+/** Ids of people, in a list. */
+export const PEOPLE_IDS = (max: number, description: string): Record<string, unknown> => ({ type: 'array', maxItems: max, items: { type: 'string', maxLength: PERSON_MAX }, description });

@@ -126,7 +126,8 @@ anew), `state` (wanted, trying, waiting, kept, given-up), `attempts`, `reason` (
 nothing), `http_status`, `last_at`, `next_at` (when it is due again; while `trying`, when the run that has it loses
 it; null when nothing more is to come). A source with an address, no import hash, no copy and no row here
 has not been tried yet: that is all it takes to want one. Written by the copy function and by an
-administrator's "try again" (`core/web-copies.ts`), never by an import.
+administrator's "try again" (`core/web-copies.ts`), never by an import; and with the source itself, as `given-up` with
+no attempts and no reason, when its page is one more than the site copies for one account in a day.
 
 Source numbers below 100,001 belong to the research build. A source made anywhere else (by the
 journeys file, by an approved suggestion, by an administrator) is numbered from 100,001 up, so a later

@@ -17,20 +17,23 @@
    again letter for letter opens in that box as written, so it is saved unchanged. A street address is refused,
    as the API refuses it.
 
-   The record's own places come from GET /api/places/homes and GET /api/journeys (as photo-hints.ts reads them)
-   and the birthplaces of the people in the light index; nothing is sent anywhere.
+   The record's own places come from the store (`store.knownPlaces`, place-known.ts): its countries once a visit, and
+   its towns for each country and region as one is chosen. Where a country has more towns than one answer holds, what is
+   typed is asked for as well. A page that does not hold everyone calls `placesReady()` when it is about to show a
+   form (on entering edit mode, say), so that the country a new place starts at is there when the form is drawn.
 
    To use it: `placeField(id, legend, o)` gives the HTML; `placeWire(id)` once it is on the page gives the
    control (read, set, check). The town box is `id` itself (errors are shown and focused there); the country is
    `<id>-cc`, the region `<id>-rg` (a list) or `<id>-rgt` (a box), the county `<id>-county`, the checkbox
    `<id>-old` and the box for the older name `<id>-then`. */
 import './ui.ts';
-import { st, u } from './core.ts';
-import { timesApi } from './times-api.ts';
-import { journeysApi } from './journeys-api.ts';
+import { A, st, u } from './core.ts';
+import { store } from './store.ts';
+import { asTyped } from './as-typed.ts';
+import { recordCountries as mostUsed } from './place-known.ts';
 import { COUNTRIES, STREET, blankPlace, composePlace, countryNameOf, hasCounty, parsePlace, placeCodes, placeProblem, regionCodeOf, regionTable, regionWord } from './place-text.ts';
 import type { PlaceParts, PlacePart, PlaceRules } from './place-text.ts';
-import type { JourneyPlace } from './journeys-api.ts';
+import type { KnownPlace, KnownPlacesAnswer } from './place-known.ts';
 import type { FormError } from './ui.ts';
 
 export { STREET };
@@ -39,39 +42,40 @@ const esc = u.esc;
 
 /* ---------- the record's own places ---------- */
 
-interface Known { name: string; p: PlaceParts }
-interface PlaceData { known: Known[]; count: Record<string, number> }
-let data: Promise<PlaceData> | null = null, ready: PlaceData | null = null;
-/* the birthplaces of the light index, at once (the index may not be loaded yet: then nothing) */
-function indexCounts(): Record<string, number> {
-  const c: Record<string, number> = {};
-  (st.index || []).forEach((p) => { if (p.bc) c[p.bc] = (c[p.bc] || 0) + 1; });
-  return c;
+const MOST = 300;
+let countries: string[] | null = null, asking: Promise<void> | null = null;
+/** What has to be waited for before the record's countries are known; null when nothing has. Asked once a visit. */
+export function placesReady(): Promise<void> | null {
+  if (countries) return null;
+  if (!asking) {
+    asking = store.knownPlaces({ limit: 1 }).then((r) => { countries = r.countries.map((c) => c[0]); });
+    asking.catch(() => { asking = null; });
+  }
+  return asking;
 }
-function loadPlaces(): Promise<PlaceData> {
-  if (data) return data;
-  const seen: Record<string, Known> = {}, count = indexCounts();
-  const add = (name: string, cc: string, rg: string): void => {
-    if (!name || seen[name]) return;
-    if (cc) count[cc] = (count[cc] || 0) + 1;
-    const p = parsePlace(name, cc ? { cc, rg } : null);
-    if (!p.older && p.town) seen[name] = { name, p };
-  };
-  (st.index || []).forEach((x) => { if (x.bp) add(x.bp, x.bc || '', x.br || ''); });
-  const ends = (x: JourneyPlace | null): void => { if (x) add(x.name, x.cc, x.rg); };
-  const p = Promise.all([
-    timesApi.residences().then((by) => { Object.keys(by).forEach((id) => { by[id].forEach((h) => { add(h.place, h.cc, h.rg); }); }); }, () => undefined),
-    journeysApi.list().then((list) => { list.forEach((j) => { ends(j.from); ends(j.to); j.via.forEach(ends); }); }, () => undefined),
-  ]).then((): PlaceData => ({ known: Object.keys(seen).map((k) => seen[k]), count }));
-  data = p;
-  p.then((d) => { ready = d; }, () => { data = null; });
+/* the countries the record's places are in, the most used first. Until they are here, those that everyone was born in, or
+   the member and the people at the centre when only some are held: most often the same first one, so that a form drawn
+   meanwhile is laid out as it will stay */
+function recordCountries(): string[] {
+  if (countries) return countries;
+  const c: Record<string, number> = {};
+  (A.hasEveryone() ? st.index : [A.start(), ...st.ROOTS.map((id) => st.P[id])]).forEach((p) => { if (p && p.bc) c[p.bc] = (c[p.bc] || 0) + 1; });
+  return mostUsed(c);
+}
+/* the record's towns in a country, or in one region of it; `all`: that is every one of them */
+interface Towns { known: KnownPlace[]; all: boolean }
+const towns = new Map<string, Promise<Towns>>(), here = new Map<string, Towns>();
+const partsOf = (r: KnownPlacesAnswer): KnownPlace[] => r.places.map((x) => ({ name: x.name, p: parsePlace(x.name, x.cc ? { cc: x.cc, rg: x.rg } : null) }));
+function townsIn(cc: string, rg: string): Promise<Towns> {
+  const k = cc + ' ' + rg, had = towns.get(k);
+  if (had) return had;
+  const p = store.knownPlaces({ cc, rg, limit: MOST }).then((r) => { const t = { known: partsOf(r), all: r.places.length < MOST }; here.set(k, t); return t; });
+  towns.set(k, p);
+  p.catch(() => { towns.delete(k); });
   return p;
 }
-/* the countries the record's places are in, the most used first */
-function recordCountries(): string[] {
-  const c = ready ? ready.count : indexCounts();
-  return Object.keys(c).filter((cc) => countryNameOf(cc)).sort((a, b) => c[b] - c[a] || countryNameOf(a).localeCompare(countryNameOf(b)));
-}
+/* as far as they are here: a region's are among its country's */
+const townsHere = (cc: string, rg: string): Towns | undefined => { const whole = here.get(cc + ' '); return here.get(cc + ' ' + rg) || (whole && whole.all ? whole : undefined); };
 /** The country a new place starts at: the one most of the record's places are in ('' when none is known). */
 export function defaultCountry(): string { return recordCountries()[0] || ''; }
 
@@ -171,18 +175,38 @@ export function placeWire(id: string): PlaceControl {
     if (l) l.innerHTML = esc(regionWord(c)) + ' <span class="opt">(optional)</span>';
     rg.innerHTML = regionOptions(c, keepRg);
   }
-  /* the record's own towns in the country (and region) chosen */
+  /* the record's own towns in the country (and region) chosen: those that are here, and the answer to what is typed */
+  const chosen = (): { c: string; r: string } => ({ c: cc.value, r: regionTable(cc.value) ? rg.value : '' });
+  const ours = (known: KnownPlace[]): KnownPlace[] => { const { c, r } = chosen(); return known.filter((x) => x.p.cc === c && (!r || x.p.rg === r)); };
+  let found: KnownPlace[] = [];
+  const typing = asTyped<{ c: string; r: string; q: string }, KnownPlace[]>({
+    pause: 200, key: (q) => JSON.stringify(q),
+    ask: (q) => store.knownPlaces({ q: q.q, cc: q.c, rg: q.r, limit: MOST }).then(partsOf),
+    show: (k) => { found = k; options(ours(k)); },
+  });
+  function options(k: KnownPlace[]): void {
+    const names: Record<string, true> = {};
+    k.forEach((x) => { names[x.p.town] = true; });
+    const html = Object.keys(names).sort((a, b) => a.localeCompare(b)).slice(0, MOST).map((t) => '<option value="' + esc(t) + '"></option>').join('');
+    if (list.innerHTML !== html) list.innerHTML = html;
+  }
   function suggest(): void {
-    const k = ready ? ready.known : [], c = cc.value, r = regionTable(c) ? rg.value : '';
-    const towns: Record<string, true> = {};
-    k.forEach((x) => { if (x.p.cc === c && (!r || x.p.rg === r)) towns[x.p.town] = true; });
-    list.innerHTML = Object.keys(towns).sort((a, b) => a.localeCompare(b)).slice(0, 300).map((t) => '<option value="' + esc(t) + '"></option>').join('');
+    const { c, r } = chosen(), t = townsHere(c, r);
+    found = []; typing.drop();
+    options(t ? ours(t.known) : []);
+    if (!t) townsIn(c, r).then(() => { const now = chosen(); if (box.isConnected && now.c === c && now.r === r) { const x = townsHere(c, r); if (x && !found.length) options(ours(x.known)); } }, () => undefined);
+  }
+  /* more towns than one answer holds: those that hold what is typed */
+  function typed(): void {
+    const { c, r } = chosen(), t = townsHere(c, r), q = town.value.trim().slice(0, 100);
+    if (!t || t.all) return;
+    if (q) typing.typed({ c, r, q }); else { typing.drop(); found = []; options(ours(t.known)); }
   }
   /* a town picked from the record's own: its region and county come with it, so the name is the record's */
   function picked(): void {
-    if (!ready || old.checked) return;
-    const c = cc.value, r = regionTable(c) ? rg.value : '', t = town.value.trim();
-    const hits = ready.known.filter((x) => x.p.cc === c && x.p.town === t && (!r || x.p.rg === r));
+    if (old.checked) return;
+    const { c, r } = chosen(), t = town.value.trim(), at = townsHere(c, r);
+    const hits = ours(found.concat(at ? at.known : [])).filter((x) => x.p.town === t);
     if (!hits.length) return;
     const h = hits.find((x) => x.p.county === county.value.trim()) || hits[0];
     if (!r && regionTable(c)) { rg.value = h.p.rg; suggest(); }
@@ -202,6 +226,7 @@ export function placeWire(id: string): PlaceControl {
   cc.addEventListener('change', () => { touched = true; byCountry(''); rgt.value = ''; county.value = county.value && hasCounty(cc.value) ? county.value : ''; suggest(); });
   rg.addEventListener('change', () => { touched = true; suggest(); });
   town.addEventListener('change', picked);
+  town.addEventListener('input', typed);
   [town, county, rgt, then].forEach((x) => { x.addEventListener('input', () => { touched = true; }); });
   old.addEventListener('change', () => {
     touched = true;
@@ -216,14 +241,16 @@ export function placeWire(id: string): PlaceControl {
   });
 
   /* the record's places arrive: the countries it uses go first, and an empty new place starts at the most used one */
-  loadPlaces().then(() => {
+  const wait = placesReady();
+  if (wait) wait.then(() => {
     if (!box.isConnected) return;
     const fresh = !original && !touched && !town.value && !then.value, want = fresh ? defaultCountry() : cc.value, keep = rg.value;
     cc.innerHTML = countryOptions(want); cc.value = want;
     if (fresh) byCountry(''); else rg.value = keep;
     suggest();
-  }, () => undefined);
-  suggest();
+  }, () => { if (box.isConnected) suggest(); });
+  /* (with no country chosen only because none is known yet, there is nothing to ask for) */
+  if (!wait || cc.value) suggest();
 
   const partId = (part: PlacePart): string => part === 'country' ? id + '-cc' : part === 'region' ? (regionTable(cc.value) ? id + '-rg' : id + '-rgt') : part === 'county' ? id + '-county' : part === 'then' ? id + '-then' : id;
   return {

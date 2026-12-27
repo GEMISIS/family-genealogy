@@ -36,7 +36,7 @@ import { ALL_NAME_PARTS, composeName } from './name-parts';
 import { patchContext, validatePatch } from './overlays';
 import { PatchError, applyOps, peopleOfPatch } from './patch';
 import type { LikelyPerson } from './setup';
-import { namesakeCandidates } from './setup';
+import { namesakeCandidates, namesakeSaid } from './setup';
 import type { Snapshot } from './snapshot';
 import { asText, isId, isPlainObject } from './validate';
 
@@ -115,7 +115,7 @@ export function candidatesFor(snap: Snapshot, p: NewPersonProposal, accounts: Se
 export async function refuseNamesake(q: Queryable, snap: Snapshot, p: NewPersonProposal): Promise<void> {
   const { namesakes, candidates } = candidatesFor(snap, p, await linkedPeople(q));
   if (namesakes.length) {
-    throw new TagError(409, 'namesake_exists', `There is already a ${namesakes[0].name} in the record. Tag that person instead, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
+    throw new TagError(409, 'namesake_exists', `${namesakeSaid(namesakes[0])} Tag that person instead, or send {allowDuplicate: true} to add a second person of that name.`, { candidates });
   }
 }
 
@@ -195,7 +195,7 @@ export async function planNewPerson(q: Queryable, plan: Plan, snap: Snapshot, p:
     throw e;
   }
   // the link is written from the relative's record, so it would carry the relative's grade; it is as sure as the person
-  if (p.relative?.relation === 'parent') plan.statement("UPDATE fh.parent_link SET grade = $3 WHERE child_id = $1 AND parent_id = $2 AND grade = 'confirmed'", [p.relative.relativeId, id, NEW_PERSON_STATUS], 1);
+  if (p.relative?.relation === 'parent') plan.statement("UPDATE fh.parent_link SET grade = $3 WHERE child_id = $1 AND parent_id = $2 AND grade = 'confirmed'", [p.relative.relativeId, id, NEW_PERSON_STATUS], 1, { keeps: true });
   // parts given as parts are kept as given (the record's writer read them from the name)
   const set = Object.fromEntries(ALL_NAME_PARTS.flatMap((k) => (p[k] ? [[k, p[k] as string]] : [])));
   if (Object.keys(set).length || p.birthSurname) {
@@ -205,6 +205,7 @@ export async function planNewPerson(q: Queryable, plan: Plan, snap: Snapshot, p:
       `UPDATE fh.person SET ${columns.map((c, i) => `${c} = $${i + 2}`).join(', ')}, birth_surname = $${columns.length + 2}, site_fields = $${columns.length + 3} WHERE id = $1`,
       [id, ...columns.map((c) => next.columns[c]), p.birthSurname ?? null, Object.keys(next.marks).length ? next.marks : null],
       1,
+      { keeps: true },
     );
   }
   return { personId: id, attached };

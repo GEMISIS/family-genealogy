@@ -11,7 +11,7 @@ import type { TestApp } from './fixtures';
 import { Client, PASSWORD, inviteFor, makeApp, signIn, signInAdmin, signUpRelative } from './fixtures';
 
 const DAY = 86400_000;
-const BAD = { error: 'invite_invalid', message: 'That invite code is not valid or has expired.' };
+const BAD = { error: 'invite_invalid', message: 'That invite code is not valid or has expired. If you have begun to register already, finish in the browser you began in.' };
 
 const group = async (t: TestApp, maxUses = 3, expiresDays = 7) => createGroupInvite(t.db, { label: 'Alder cousins', expiresDays, maxUses }, 'fixture-admin', t.now());
 const register = (t: TestApp, code: string, email: string, c = new Client(t.app)) => c.post('/api/auth/register', { email, password: PASSWORD, givenName: 'Cous', familyName: 'In', inviteCode: code });
@@ -158,14 +158,15 @@ describe('registering with a group invite', () => {
     const first = new Client(t.app);
     await register(t, invite.code, 'cous@family.test', first);
     const firstCode = t.auth.lastCode('cous@family.test');
-    // the link is full, but this is the same address finishing its own registration
-    const second = new Client(t.app);
-    expect((await register(t, invite.code, 'cous@family.test', second)).status).toBe(200);
+    // the link is full, but this is the same browser finishing its own registration (another one is any stranger with the link)
+    expect((await register(t, invite.code, 'cous@family.test')).body).toEqual(BAD);
+    expect(t.auth.lastCode('cous@family.test')).toBe(firstCode);
+    expect((await register(t, invite.code, 'cous@family.test', first)).status).toBe(200);
     expect(t.auth.lastCode('cous@family.test')).not.toBe(firstCode);
     expect(await uses(t, invite.id)).toBe(1);
     expect(await accounts(t)).toHaveLength(1);
     expect((await register(t, invite.code, 'thief@family.test')).body).toEqual(BAD);
-    expect((await second.post('/api/auth/confirm', { email: 'cous@family.test', code: t.auth.lastCode('cous@family.test'), password: PASSWORD })).status).toBe(200);
+    expect((await first.post('/api/auth/confirm', { email: 'cous@family.test', code: t.auth.lastCode('cous@family.test'), password: PASSWORD })).status).toBe(200);
     expect((await t.db.query<{ confirmed_at: unknown }>('SELECT confirmed_at FROM fh.invite_use'))[0].confirmed_at).not.toBeNull();
     // finished: nobody, the same address included, gets anything more out of a full link
     expect((await register(t, invite.code, 'cous@family.test')).body).toEqual(BAD);

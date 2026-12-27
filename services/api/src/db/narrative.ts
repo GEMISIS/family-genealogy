@@ -17,6 +17,7 @@ import { canonical } from './records';
 import { marksOf } from './site-fields';
 import type { SiteMarks } from './site-fields';
 import type { Plan } from './sync';
+import { selectIn } from './sync';
 import type { Queryable, Row } from './types';
 
 const TEXT_MARKS = ['narrative', 'summary', 'bio'] as const;
@@ -30,6 +31,22 @@ const composed = (summary: unknown, bio: unknown): string => composeNarrative(ty
 export function servedNarrative(stored: unknown, summary: unknown, bio: unknown, hidden?: ReadonlySet<string>): string | undefined {
   if (hidden?.has('summary') || hidden?.has('bio')) return composed(hidden.has('summary') ? null : summary, hidden.has('bio') ? null : bio) || undefined;
   return (typeof stored === 'string' && stored ? stored : composed(summary, bio)) || undefined;
+}
+
+/** The people `servedNarrative` has a document for. The texts themselves are read only where the answer hangs on them. */
+export async function peopleWithStory(q: Queryable, hidden: ReadonlyMap<string, ReadonlySet<string>>): Promise<Set<string>> {
+  const parted = [...hidden].filter(([, fields]) => fields.has('summary') || fields.has('bio')).map(([id]) => id);
+  const out = new Set((await q.query<{ id: string }>("SELECT id FROM fh.person WHERE hidden_at IS NULL AND narrative <> ''")).map((r) => r.id));
+  const texts = [
+    ...(await q.query<Row>("SELECT id, narrative, summary, biography FROM fh.person WHERE hidden_at IS NULL AND (narrative IS NULL OR narrative = '') AND (summary IS NOT NULL OR biography IS NOT NULL)")),
+    ...(parted.length ? await selectIn<Row>(q, 'SELECT id, narrative, summary, biography FROM fh.person', 'id', parted, 'AND hidden_at IS NULL') : []),
+  ];
+  for (const r of texts) {
+    const id = String(r.id);
+    if (servedNarrative(r.narrative, r.summary, r.biography, hidden.get(id)) === undefined) out.delete(id);
+    else out.add(id);
+  }
+  return out;
 }
 
 type Texts = Pick<Person, 'summary' | 'bio' | 'narrative'>;

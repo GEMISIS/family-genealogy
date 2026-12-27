@@ -308,7 +308,7 @@ export interface ConnectionRow {
   possible: boolean;
 }
 
-/** The person's parents, partners and children (links graded `rejected`, and those an administrator has hidden from either end, left out), each with its sources. */
+/** The person's parents, partners and children (links graded `rejected`, those an administrator has hidden from either end, and those to someone hidden, left out), each with its sources. */
 export async function connectionsOf(q: Queryable, personId: string): Promise<ConnectionRow[]> {
   const hidden = await hiddenFields(q);
   const links = (await q.query<LinkRow>(`SELECT ${LINK_COLUMNS.join(', ')}, origin FROM fh.parent_link WHERE (child_id = $1 OR parent_id = $1) AND grade <> 'rejected' ORDER BY position, child_id, parent_id`, [personId])).filter((l) => linkShown(hidden, l));
@@ -340,7 +340,9 @@ export async function connectionsOf(q: Queryable, personId: string): Promise<Con
       possible: false,
     });
   }
-  return out;
+  // (someone hidden is linked to nobody: a change that names them is answered as one that names nobody)
+  const gone = new Set(out.length ? (await selectIn<{ id: string }>(q, 'SELECT id FROM fh.person', 'id', out.map((c) => c.otherId), 'AND hidden_at IS NOT NULL')).map((r) => r.id) : []);
+  return out.filter((c) => !gone.has(c.otherId));
 }
 
 /** What `was` and before/after compare of a link. */

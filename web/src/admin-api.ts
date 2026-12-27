@@ -132,7 +132,12 @@ export interface IdentityRequest {
 
 export interface IdentityQueue {
   selfConfirmed: SelfConfirmedLink[];
+  /** the oldest ones, fifty at a time */
   requests: IdentityRequest[];
+  /** how many requests wait in all */
+  total: number;
+  /** what asks for the next ones; null: these are the last */
+  more: string | null;
 }
 
 /** The person an approval creates: `name` and whatever else a patch may set on a new person. */
@@ -339,7 +344,7 @@ export interface Change {
   /** Whether `undo` can take it back (never what the import wrote: that is changed in the research files, or hidden). */
   canUndo: boolean;
   /** Of a file fetched from the web for a member (`rowId` is the host): 'fetched', or why it gave nothing. */
-  fetch?: { outcome: string; via: string };
+  fetch?: { outcome: string; via: string; from?: string };
   /** Of `assistant-admin-changed`: an assistant (by its name, where that was kept) may now act as an administrator, or no longer. `one` false: an entry from when the choice was one for the whole account. */
   right?: { on: boolean; one: boolean; name: string | null };
 }
@@ -377,7 +382,7 @@ export const adminApi = {
   /** People by name, for an administrator whose own account is not linked yet (the ordinary search is closed to them). */
   people: (q: string, limit = 8): Promise<AdminPersonHit[]> => api<{ people: AdminPersonHit[] }>('GET', '/api/admin/people' + qs({ q, limit })).then((j) => j.people || []),
 
-  identity: (): Promise<IdentityQueue> => api<IdentityQueue>('GET', '/api/admin/identity').then((j) => ({ selfConfirmed: j.selfConfirmed || [], requests: j.requests || [] })),
+  identity: (after?: string): Promise<IdentityQueue> => api<IdentityQueue>('GET', '/api/admin/identity' + (after ? '?after=' + enc(after) : '')).then((j) => { const requests = j.requests || []; return { selfConfirmed: j.selfConfirmed || [], requests, total: j.total || requests.length, more: j.more || null }; }),
   decideRequest: (id: string, body: IdentityDecision): Promise<IdentityDecided> => api<IdentityDecided>('POST', '/api/admin/identity/requests/' + enc(id) + '/decision', body),
   notices: (): Promise<AdminNotice[]> => api<{ notices: AdminNotice[] }>('GET', '/api/admin/notices').then((j) => j.notices || []),
   dismissNotice: (id: string): Promise<OkAnswer> => api<OkAnswer>('POST', '/api/admin/notices/' + enc(id) + '/dismiss', {}),

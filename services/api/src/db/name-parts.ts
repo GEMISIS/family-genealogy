@@ -251,12 +251,7 @@ export async function planNameParts(
   const now = storedParts(written, await derivedBirthOf(q, personId, written));
   const changed = ALL_NAME_PARTS.some((p) => was[p] !== now[p]);
   if (!ctx.written && (COLUMNS.some((c) => text(row[c]) !== next.columns[c]) || canonical(next.marks) !== canonical(stored))) {
-    const all = next.marks;
-    plan.statement(
-      `UPDATE fh.person SET ${COLUMNS.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${COLUMNS.length + 2}, updated_at = $${COLUMNS.length + 3} WHERE id = $1`,
-      [personId, ...COLUMNS.map((c) => next.columns[c]), Object.keys(all).length ? all : null, ctx.at],
-      1,
-    );
+    plan.set('fh.person', { id: personId }, { ...Object.fromEntries(COLUMNS.map((c) => [c, next.columns[c]])), site_fields: Object.keys(next.marks).length ? next.marks : null, updated_at: ctx.at });
   }
   if (!changed) return;
   const logged = (parts: NameParts, marks: SiteMarks) => ({ ...Object.fromEntries(ALL_NAME_PARTS.map((p) => [PART_COLUMNS[p], parts[p]])), part_marks: partMarks(marks) });

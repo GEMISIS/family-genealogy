@@ -145,7 +145,8 @@ export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: 
   };
   if (!hidden.has('born')) fact('birth', row.birth_date, row.birth_year, row.birth_place, row.birth_place_id, row.birth_qualifier, row.birth_year_to);
   if (!hidden.has('died')) fact('death', row.death_date, row.death_year, row.death_place, row.death_place_id, row.death_qualifier, row.death_year_to);
-  if (!hidden.has('buried') && row.burial_place !== null) fact('burial', null, row.death_year, row.burial_place, row.burial_place_id);
+  // (the year of a burial is the year of the death)
+  if (!hidden.has('buried') && row.burial_place !== null) fact('burial', null, hidden.has('died') ? null : row.death_year, row.burial_place, row.burial_place_id);
   const eventOrgs = await organizationsById(q, events.map((e) => e.organization_id));
   for (const e of events) {
     const milestone = e.origin === 'milestone';

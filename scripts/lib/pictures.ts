@@ -14,8 +14,9 @@
 //     (services/api/src/db/importer.ts reads them; db/tree-store.ts serves them);
 //   - map outlines: web/geo is part of the site shell that the stack deploys (infra/lib/site.ts).
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { linkLines } from './links.ts';
 
 /** Where pictures live in the data bucket. */
 export const MEDIA_PREFIX = 'media/';
@@ -58,12 +59,15 @@ export interface LocalPictures {
   pictures: string[];
   /** Other files in the folder (another type, capitals in the name …): never uploaded. Hidden files and folders are not listed at all. */
   notServable: string[];
+  /** Links, whatever they are called and lead to: never read or uploaded. */
+  links: string[];
 }
 
 /** The pictures of a built workspace: the plain files of `<workspace>/site/p`. A folder that is not there has none. */
 export function readPictures(dir: string): LocalPictures {
-  const names = existsSync(dir) ? readdirSync(dir).filter((n) => !n.startsWith('.') && statSync(join(dir, n)).isFile()).sort() : [];
-  return { pictures: names.filter((n) => SERVED_NAME.test(n)), notServable: names.filter((n) => !SERVED_NAME.test(n)) };
+  const there = (existsSync(dir) ? readdirSync(dir) : []).filter((n) => !n.startsWith('.')).sort().map((n) => ({ n, at: lstatSync(join(dir, n)) }));
+  const names = there.filter((x) => x.at.isFile()).map((x) => x.n);
+  return { pictures: names.filter((n) => SERVED_NAME.test(n)), notServable: names.filter((n) => !SERVED_NAME.test(n)), links: there.filter((x) => x.at.isSymbolicLink()).map((x) => x.n) };
 }
 
 /** The objects under one prefix of the bucket: key without the prefix → ETag without its quotes. */
@@ -90,6 +94,8 @@ export interface PublishPlan {
   unchanged: string[];
   /** Local files the site cannot serve: skipped. */
   notServable: string[];
+  /** Links in the folder: skipped, and what the bucket has under their names is left alone. */
+  links: string[];
   /** Local pictures that were removed for good on the site (scripts/lib/removed.ts): skipped. */
   removed: string[];
   /** Pictures an earlier build put in the bucket that this build no longer has: removed only with --delete. */
@@ -110,7 +116,7 @@ export interface PublishPlan {
  */
 export function planPublish(dir: string, list: ListRemote, gone: ReadonlySet<string> = new Set(), md5: (file: string) => string = md5File): PublishPlan {
   const all = readPictures(dir);
-  const { notServable } = all;
+  const { notServable, links } = all;
   const pictures = all.pictures.filter((n) => !gone.has(n));
   const remote = list(MEDIA_PREFIX);
   const added: string[] = [], changed: string[] = [], unchanged: string[] = [];
@@ -121,7 +127,7 @@ export function planPublish(dir: string, list: ListRemote, gone: ReadonlySet<str
     else unchanged.push(n);
   }
   const local = new Set(pictures);
-  const onlyRemote = [...remote.keys()].filter((k) => !local.has(k)).sort();
+  const onlyRemote = [...remote.keys()].filter((k) => !local.has(k) && !links.includes(k)).sort();
   const old = [...list(OLD_RECORD_PREFIX).keys()].sort();
   const recordFile = (k: string): boolean => /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/.test(k);
   return {
@@ -129,6 +135,7 @@ export function planPublish(dir: string, list: ListRemote, gone: ReadonlySet<str
     changed,
     unchanged,
     notServable,
+    links,
     removed: all.pictures.filter((n) => gone.has(n)),
     stale: onlyRemote.filter((k) => BUILT_NAME.test(k)),
     siteOwn: onlyRemote.filter((k) => !BUILT_NAME.test(k)),
@@ -185,6 +192,7 @@ export function describePlan(plan: PublishPlan, choices: PublishChoices): string
     lines.push(`  ${count(plan.notServable.length, 'file', 'files')} in the folder ${plan.notServable.length === 1 ? 'is' : 'are'} not a picture the site serves (<name>.jpg, lower-case letters and digits): skipped`);
     for (const n of plan.notServable) lines.push(`  ! ${n}`);
   }
+  for (const line of linkLines(plan.links)) lines.push(`  ${line}`);
   if (plan.oldRecord.length) {
     const what = `old record: ${count(plan.oldRecord.length, 'file', 'files')} under ${OLD_RECORD_PREFIX} from earlier deploys; nothing reads ${plan.oldRecord.length === 1 ? 'it' : 'them'} any more`;
     if (choices.pruneOldRecord) {

@@ -19,6 +19,7 @@ import { FactAdminError, isFactType } from '../core/fact-admin';
 import { AccessError, inviteGroup, inviteLink, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, signOutEverywhere, withdrawInvite } from '../core/accounts';
 import { writeAudit } from '../core/audit';
 import { GROUP_MAX_USES } from '../core/invites';
+import { endIdTokens } from '../core/session';
 import { search } from '../core/tree';
 import { intParam, isSub } from '../core/validate';
 import type { HttpReq, HttpRes } from '../http';
@@ -141,10 +142,11 @@ export const adminRoutes: Route[] = [
       if (e instanceof AuthError) return error(404, 'not_found');
       throw e;
     }
-    // Tokens issued before now carry the old groups: make them refresh. The rights the account's
+    // Tokens issued before now carry the old groups: they are refused, and the next renewal brings the new ones. The rights the account's
     // assistants were given go when the role does, and once more when it is given: a new administrator starts with none.
     if (!body.isAdmin || !target.isAdmin) await deps.tokens.clearAdminRights(params.sub);
-    await deps.profiles.patch(params.sub, { validAfter: Math.floor(deps.now() / 1000), role: body.isAdmin ? 'admin' : 'member' });
+    await endIdTokens(deps.kv, params.sub, deps.now());
+    await deps.profiles.patch(params.sub, { role: body.isAdmin ? 'admin' : 'member' });
     deps.forgetUser(params.sub);
     await writeAudit(deps.db, deps.now(), user, { action: 'role-changed', target: params.sub, reason: '', detail: { admin: body.isAdmin } });
     deps.log('admin_changed', { target: params.sub, isAdmin: body.isAdmin, by: user.sub });
@@ -189,8 +191,9 @@ export const adminRoutes: Route[] = [
       throw e;
     }
     const nowMs = deps.now();
-    // who and when stay on the profile; ID tokens issued before now stop being accepted
-    await deps.profiles.patch(params.sub, { mfa: null, mfaSetAt: null, mfaResetAt: new Date(nowMs).toISOString(), mfaResetBy: user.sub, validAfter: Math.floor(nowMs / 1000) });
+    // ID tokens issued before now stop being accepted; who and when stay on the profile
+    await endIdTokens(deps.kv, params.sub, nowMs);
+    await deps.profiles.patch(params.sub, { mfa: null, mfaSetAt: null, mfaResetAt: new Date(nowMs).toISOString(), mfaResetBy: user.sub });
     deps.forgetUser(params.sub);
     await writeAudit(deps.db, nowMs, user, { action: 'two-factor-reset', target: params.sub, reason: '' });
     deps.log('mfa_reset', { target: params.sub, by: user.sub });

@@ -378,6 +378,8 @@ export async function authorizeGet(req: HttpReq, deps: AppDeps): Promise<HttpRes
 // POST /oauth/authorize
 // ---------------------------------------------------------------------------------------------
 
+const signedOutPage = (): HttpRes => errorPage(401, 'You are no longer signed in', 'Sign in on the family history site, then go back to the app and connect again.');
+
 export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
   if (!postFromThisSite(req, deps)) return errorPage(403, 'This request was not accepted', 'It did not come from this site.');
   let form: Map<string, string>;
@@ -388,7 +390,7 @@ export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRe
     throw e;
   }
   const session = await linkedSession(req, deps);
-  if (!session.ok) return errorPage(401, 'You are no longer signed in', 'Sign in on the family history site, then go back to the app and connect again.');
+  if (!session.ok) return signedOutPage();
 
   const p = readParams((name) => form.get(name));
   const checked = await checkClient(deps, p, true);
@@ -430,6 +432,12 @@ export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRe
   if (checked.client.name) item.clientName = checked.client.name;
   if (checked.client.kind === 'metadata' && checked.client.host) item.clientHost = checked.client.host;
   await deps.kv.put(item);
+  // signed out everywhere (or taken away by an administrator) between the look at the session and now: nothing it allowed stands
+  if (await deps.sessions.endedSince(req)) {
+    await deps.kv.delete(item.pk, item.sk);
+    deps.log('oauth_consent', { decision: 'ended', client: kind });
+    return signedOutPage();
+  }
   await touchClient(deps, checked.client.clientId);
   deps.log('oauth_consent', { decision: 'allow', client: kind });
   return sendBack(withParams(checked.redirectUri, { code, state: blank(p.state) ? undefined : p.state, iss: issuer(deps) }), true);

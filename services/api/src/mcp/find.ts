@@ -2,7 +2,7 @@
  * `search_people`: words, one person's tree, and the filters the record can answer exactly (surname now or at
  * birth, a place, years of birth and death, a life story, pictures, military service, journeys).
  */
-import { servedNarrative } from '../db/narrative';
+import { peopleWithStory } from '../db/narrative';
 import { viewerOf } from '../core/relative';
 import type { Snapshot } from '../core/snapshot';
 import type { Relation, SearchParams } from '../core/tree';
@@ -37,11 +37,16 @@ export function deathYear(p: Person): number {
   return y ? Number(y[1]) : 0;
 }
 
-async function withStory(ctx: ToolContext, snap: Snapshot): Promise<Set<string>> {
-  const rows = await ctx.deps.db.query<{ id: string; narrative: unknown; summary: unknown; biography: unknown }>(
-    'SELECT id, narrative, summary, biography FROM fh.person WHERE hidden_at IS NULL AND (narrative IS NOT NULL OR summary IS NOT NULL OR biography IS NOT NULL)',
-  );
-  return new Set(rows.filter((r) => servedNarrative(r.narrative, r.summary, r.biography, snap.hidden.get(r.id)) !== undefined).map((r) => r.id));
+const stories = new WeakMap<Snapshot, Promise<Set<string>>>();
+
+/** Who has a life story, read once for each version of the record: a story is part of the person, whose change is a new version. */
+export function withStory(ctx: ToolContext, snap: Snapshot): Promise<Set<string>> {
+  let has = stories.get(snap);
+  if (!has) {
+    stories.set(snap, (has = peopleWithStory(ctx.deps.db, snap.hidden)));
+    has.catch(() => stories.delete(snap));
+  }
+  return has;
 }
 
 export interface FindRequest {

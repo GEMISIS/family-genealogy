@@ -71,7 +71,7 @@ push (README, "Before you push").
 
 ## AWS architecture (single region: us-east-1)
 
-- **CloudFront** distribution on the custom domain (ACM cert, Route 53 alias A/AAAA in the
+- **CloudFront** distribution on the custom domain (IPv4 only; ACM cert, Route 53 alias A in the
   existing `family.example.org` hosted zone, looked up by name).
   - default behaviour → **S3 site bucket** (private, OAC): the app shell only (`web/index.html`, `css/`, `img/`,
     `geo/` and the built bundle `dist/`; not `src/`, `build.ts` or `tsconfig.json`), which
@@ -148,7 +148,8 @@ push (README, "Before you push").
   Lambda does, with IAM). Without a secret a member could take their own refresh token to Cognito's public API and
   change their address or second factor there, or delete their user, with no notice and no audit entry. The Lambda
   reads the secret with `DescribeUserPoolClient` at the first call that needs it and keeps it for the life of the
-  function; it is in no template, environment variable, output or log. Every call on the client proves it:
+  function (when Cognito refuses the proof it is read again, at most once a minute, and if it was changed the call is
+  made once more); it is in no template, environment variable, output or log. Every call on the client proves it:
   `SECRET_HASH` / `SecretHash` = base64(HMAC-SHA256(secret, username + client id)) over the username that call sends
   (the address for the password, the reset and the emailed code; `USER_ID_FOR_SRP` for a challenge) and, for a
   refresh, which sends none, over the user's `sub`; `RevokeToken` takes the secret itself. The refresh cookie
@@ -208,8 +209,9 @@ push (README, "Before you push").
 - Admin = member of Cognito group `admins` (claim `cognito:groups`).
 - Rate limits: a web firewall on the distribution (AWS WAF, `infra/lib/firewall.ts`; config `webFirewall`, default
   `true`) limits each client address over 5 minutes: 150 requests to what needs no sign-in (`/api/auth/*`,
-  `/oauth/register`, `/oauth/token`, `/oauth/authorize`, `/s/*`) and 3,000 to everything the API answers. Over a limit
-  the answer is `429`, a line of plain text with `Retry-After`. Behind it API Gateway throttles the whole API (burst
+  `/oauth/register`, `/oauth/token`, `/oauth/authorize`, `/s/*`; however the path is written) and 3,500 to anything
+  at all, the site's own files included. Over a limit
+  the answer is `429`, a line of plain text with `Retry-After` and `X-FH-Blocked: 1`. Behind it API Gateway throttles the whole API (burst
   100, rate 50/s), one bucket for everyone. With `webFirewall: false` there are no per-address limits and the throttle
   is burst 50, rate 20/s: one anonymous client can use it up and hold the site at `429` for everyone. The API's own
   `execute-api` address is outside the firewall (docs/deploy.md, "The firewall"). Login/registration errors are generic; a sign-in
@@ -218,6 +220,38 @@ push (README, "Before you push").
 - Living people and children: shown in full like everyone else (family decisions, 24 Dec 2026; see the
   final section), within the research bounds. The data marks them `living: 1` / `minor: 1` only so the app
   can say "Living"; neither the API nor the app holds anything back because of those flags.
+
+### How much one member can do in a day
+
+Every daily number, by account (a day is a UTC day; past it the answer is `429`, and nothing is written). What an
+assistant sends counts as its member's own. An administrator's own changes to a page have no daily number.
+
+| What | A day | Beside that | Where |
+|---|---|---|---|
+| Changes to one's own page that apply at once, each change of a set by itself; the square of one's own picture; an entry of My story where the site shows them at once | 100 together | 10 sources a change (20 for a life story) | `OWN_CHANGES_PER_DAY` |
+| Changes sent about other people's pages, family links and new people included | 20 | 5 waiting about one person | `OTHERS_CHANGES_PER_DAY`, `WAITING_PER_PERSON` |
+| Agreeing to changes others sent (turning one down is not counted) | 200 | | `ANSWERS_PER_DAY` |
+| Sets of changes | 30 | 10 waiting; 40 changes and 20 records each | `SETS_PER_DAY`, `MAX_SETS_WAITING` |
+| Files: uploads, and pictures and scans an assistant names by address | 30 | 15 MB each; 4 a call by address; 10 with one suggestion | `UPLOADS_PER_DAY` |
+| Cited pages the site copies by itself | 30 (300 for what an administrator adds or lets in) | 200 MB kept a day for one account | `COPIES_PER_DAY`, `ADMIN_COPIES_PER_DAY`, `BYTES_PER_DAY` |
+| Share links | 30 | | `SHARES_PER_DAY` |
+| Help-wanted steps taken | 40 | | `TAKES_PER_DAY` |
+| Notes on help-wanted steps | 60 | 2,000 characters each | `NOTES_PER_DAY` |
+| Looking for oneself in the setup | 6 | three candidates | `FIND_ATTEMPTS_PER_DAY` |
+| Codes asked for again while registering (by address) | 5 | | `MAX_RESENDS_PER_DAY` |
+| Second-factor codes tried (by address) | 30 | 5 wrong ones end a sign-in | `MAX_CODES_PER_DAY` |
+| Invites an administrator's assistant makes | 10 | | `ASSISTANT_INVITES_PER_DAY` |
+
+Not by the day: 50 suggestions waiting (`MAX_PENDING_PER_USER`), 10 proposed help-wanted steps waiting, 10 personal
+access tokens, 200 entries and 100 pictures in My story.
+
+**What makes everyone read the record again.** Each running copy of the API keeps the record in memory and reads all of
+it again when `fh.tree_version` has moved, so whatever a member can repeat that moves it is among the numbers above:
+changes to one's own page and the square of a picture (100), changes to others' pages that apply at once, as a parent's
+do (20), agreeing to one (200), and copies of cited pages (once a run and at most once a minute, for at most 30 pages).
+What waits for somebody moves nothing. A change that applies at once moves it only when it changes something the copies
+keep: work, a milestone, About and the sources of a field are read with the page that shows them (`Plan.movesRecord`,
+`db/sync.ts`; `test/reloads.test.ts` holds it to what a load reads).
 
 ## Built data (what the data build writes; the input of the database import)
 
@@ -295,9 +329,13 @@ Auth
 - `POST /api/auth/mfa/setup/verify` `{code, emailBackup?}` → `{user}` and the session cookies (or `{next:"signin"}` / a further step)
 - `POST /api/auth/mfa/setup/email` → emailed codes become the second factor; `{next:"signin"}` (the first code is sent at the next sign-in)
 - `POST /api/auth/refresh` → resets `fh_id`, `{user}` (401 if no/invalid refresh cookie)
-- `POST /api/auth/logout` → clears cookies, revokes refresh token. Needs `X-FH` but no valid session: it must
+- `POST /api/auth/logout` → clears cookies, revokes refresh token (a revoke that did not go through is in the log as
+  `revoke_failed`, with the error's name; the cookies are cleared all the same). Needs `X-FH` but no valid session: it must
   work when `fh_id` has already expired (otherwise the 30-day refresh cookie would survive a logout).
-- `POST /api/auth/forgot` `{email}` → `{ok:true}` always; `POST /api/auth/reset` `{email,code,password}`
+- `POST /api/auth/forgot` `{email}` → `{ok:true}` always, after the same calls to Cognito and the same 1.5 seconds
+  (or a whole number of times that) whether the address has an account or not; `POST /api/auth/reset`
+  `{email,code,password}`: Cognito's limit on attempts answers `400 invalid_code` like any wrong code, since only an
+  address with an account has one
 - `GET /api/auth/next` → `{next: "/oauth/authorize?…" | "/oauth/connections" | null}`: where the person was headed
   before they had to sign in (the `fh_next` cookie, read once and cleared). The app calls it after a
   successful sign-in (and when it lands on `/login` with a session that is still good) and navigates there
@@ -450,11 +488,14 @@ Tree
     - `limit` is 60 unless said, at most 200. A page may be shorter: pictures and their people stop at about
       850 kB. The next page starts at `offset + pictures.length`.
     - `400 bad_request` for a value that cannot be read; `404 not_found` for an unknown `person`.
-  - `GET /api/namesakes?name=&limit=&exclude=<ids>` → `{rev, as, people: [PersonView], whole: [id], cast:
-    [PersonView]}`: who is already in the record by that name, exactly as the pages' check finds them
-    (`web/src/person-match.ts`, `sameName`: the same first word and last word of the name; case, accents, titles
-    and nicknames aside). Whole names first, then in the index's order. `whole` are those whose whole name is the
-    one typed; `cast` the parents of those listed. `limit` is 5 unless said, at most 20; `exclude` at most 100 ids,
+  - `GET /api/namesakes?name=&limit=&exclude=<ids>` → `{rev, as, people: [PersonView], whole: [id], also:
+    {id: name}, cast: [PersonView]}`: who is already in the record by that name (`web/src/person-match.ts`,
+    `sameName`: the same first word and last word of the name; case, accents, titles and nicknames aside), whether it
+    is their own name or another they go by (the record's "also known as" and the names recorded on their page: a
+    married name, a spelling). Whole names first, and in each half those of that very name before those who also go
+    by it, then the index's order. `whole` are those whose whole name, or whole other name, is the one typed; `also`
+    is the other name that matched, for those whose own does not match as well; `cast` the parents of those listed.
+    Other names that are hidden match nobody, here and in the check behind `409 namesake_exists`. `limit` is 5 unless said, at most 20; `exclude` at most 100 ids,
     left out before the limit. A name of one word matches nobody.
   - `GET /api/places/known?q=&cc=&rg=&limit=` → `{rev, countries: [[cc, n]], places: [{name, cc, rg}]}`: the places
     the record uses (birthplaces, dated homes, the ends and stops of journeys), as the place field reads them
@@ -654,10 +695,13 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   `suggest()`, `mySuggestions()`, admin calls, tokens. Static mode reads `data/*.json` once and
   answers from memory; api mode calls the routes above (with `X-FH: 1`, refresh-and-retry on 401). In both modes also
   `people(words, as)`, `home(as)` and `ancestors(id, {leads, after, limit, as})`, the three routes of "People a few at
-  a time" (the static build answers them from its files, `src/local-people.ts`), and `everyone(rev)`: the index and
+  a time" (the static build answers them from its files, `src/local-people.ts`), `namesakes(name, {limit, exclude, as})`
+  and `knownPlaces({q, cc, rg, limit})` (`GET /api/namesakes` and `GET /api/places/known`; a name of one word is nobody's
+  and is not asked about), and `everyone(rev)`: the index and
   the pictures together. A request the gateway turned away (`429` with no `error` word: the throttle is one for the
   whole site) is sent again up to five times, 0.3 s later and then twice as long each time (`src/retry.ts`); the
-  API's own `429` is shown at once. `rev=<newest seen>` goes with `/api/meta`, `/api/search`, `/api/relationship`, a
+  API's own `429` is shown at once. So is the web firewall's (`X-FH-Blocked`), as "wait a few minutes": asking again
+  within seconds cannot help. `rev=<newest seen>` goes with `/api/meta`, `/api/search`, `/api/relationship`, a
   profile and the routes about people.
 - **What is loaded, and when** (api mode). Opening the site asks for `/api/me`, `/api/meta` and `/api/stories` and no
   more. `meta` brings the member's own person and the roots (`you`, `roots`), whose ids are `st.ROOTS`. Everyone else
@@ -698,6 +742,21 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     (`src/start-local.ts`), and otherwise put together from the server's short form: "your" goes after the last " of ",
     "Possible x" is "possibly your x", and the reader is "you". The words are the same either way
     (`services/api/test/web-words.test.ts`: every pair of the sample family and a slice of an invented one).
+  - The controls many pages share work the same whether or not everyone is held, and ask for what they draw themselves:
+    - The person dialog (`src/personfield.ts`) searches with `store.search`, seen as the page looks (`as`), and asks for
+      the parents on the lines. A slow search shows the loading indicator in the list. While someone new is being
+      named, `store.namesakes` is asked 0.15 s after the last key, and only an answer to the name as it stands is shown
+      (`src/as-typed.ts`): those found stand under "Already in the tree?", with "Also known as …" for someone found by
+      another name. Nothing is sent before that check has answered for the name as it stands: a press that comes sooner
+      locks the dialog ("Looking in the tree…"), and when somebody is found the dialog shows them and waits for a second
+      press; when the check fails it says so and sends nothing. `409 namesake_exists` opens the step that asks "Is it
+      them?", whose people the dialog asks for by id: a caller's `send` hands on every candidate. `peopleReady(ids)`
+      gives what has to be waited for before people can be drawn with their parents (null: nothing).
+    - The place field (`src/placefield.ts`) asks `store.knownPlaces` for the countries once a visit and for the towns of
+      a country and region as it is chosen; where one answer (300 places) does not hold them all, what is typed is asked
+      for too. A page that does not hold everyone calls `placesReady()` when a form is about to be shown.
+    - A proposed journey or fact (`src/propose.ts`) writes names: a page asks for `draftPeople(suggestion)` before it
+      draws one. The dialogs that send them (`src/send-dialog.ts`) open at once and ask for their people and places.
   - `npm run dev` builds with `--dev`: a page that reads someone nobody asked for (or `st.index`, `st.media`) while only
     some people are held is named on the console, once, and in `window.fhMissed` (`src/dev-reads.ts`). The deployed
     bundle has none of it.
@@ -817,7 +876,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
 
 | Function | Entry file (export `handler`) | Environment |
 |---|---|---|
-| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `SITE_TAGLINE` (when set) and `SHARE_CARD` (`1` when the deployment has the link-preview card): what a share link says once its preview is over, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `COPY_FUNCTION` (the copy function's name; without it nothing is asked for and cited pages wait for the schedule), `SELF_CONTRIBUTIONS` (`approve-first` or `publish-then-review`) |
+| api | `services/api/src/handler.ts` | `TABLE_NAME`, `DATA_BUCKET`, `ARCHIVE_BUCKET` (optional to the code: without it every saved copy answers `404 no_copy`), `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_api`), `USER_POOL_ID`, `USER_POOL_CLIENT_ID`, `SITE_ORIGIN` (e.g. `https://family.example.org`), `SITE_TITLE`, `SITE_TAGLINE` (when set) and `SHARE_CARD` (`1` when the deployment has the link-preview card): what a share link says once its preview is over, `EMAIL_CODES` (`1` when the pool sends through SES: emailed sign-in codes are then offered), `IMAGE_FUNCTION` (the image function's name), `COPY_FUNCTION` (the copy function's name; without it nothing is asked for and cited pages wait for the schedule), `SELF_CONTRIBUTIONS` (`approve-first` or `publish-then-review`), `EDGE_KEY` (what CloudFront sends in `x-fh-edge`: its word on a viewer's address is then believed; without it viewers count as the CloudFront address they came through) |
 | image | `services/api/src/imageHandler.ts` | `DATA_BUCKET` |
 | copy | `services/api/src/copyHandler.ts` | `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_copier`), `ARCHIVE_BUCKET` |
 | export | `services/api/src/exportHandler.ts` | `DSQL_ENDPOINT`, `DSQL_DB_ROLE` (`fh_export`), `EXPORT_BUCKET`, `EXPORT_PREFIX` |
@@ -828,7 +887,7 @@ database transaction (`UPDATE … WHERE used_at IS NULL AND revoked_at IS NULL A
 
 DynamoDB keys (only what expires by itself): `SIGNIN#<sha256(handle)>`/`META` (ttl 15 min: a sign-in between the
 password and the second factor: `{email, pending:{step, username, session, factors, sentTo?, via?}, wrong, secret?}`);
-`PENDINGREG#…` (a registration waiting for its emailed code); `IDFIND#…` (attempts at "find me in the tree");
+`PENDINGREG#…` (a registration waiting for its emailed code); `IDFIND#…` (attempts at "find me in the tree"); `IDREQUEST#…` (a request to the administrators being stored);
 `RATE#signin-<sha256(email)…>`/`code#<yyyy-mm-dd>` (the daily allowance of code attempts, and the other daily
 allowances); `TOKEN#<sha256>`/`META` (ttl; `gsi1pk=USERTOK#<sub>`); `OAUTHCLIENT#<id>`/`META`
 (ttl; `gsi1pk=OAUTHCLIENT`, `gsi1sk=<created>#<id>`); `OAUTHCODE#<sha256>`/`META` (ttl 60 s);
@@ -955,6 +1014,9 @@ API surface for scope:
   `{directLine: true, branches:[{personId, name, since}]}` (the linked people whose branches are open).
 - MCP tools `get_research_scope {personId}` and `list_open_branches {}`; the `update_person`
   description states the rule so agents check scope before doing the research.
+- Who the consents open is worked out for everybody at once, for a record and a list of consents (`openedBy` in
+  `core/tree.ts`), and each question is then a look: `list_under_researched` asks it of everybody it may list
+  (`test/research-scope.test.ts` holds it to the rule as asked of one person at a time).
 - `PATCH /api/me {researchConsent}` requires `personId` to be linked first (400 `link_required` otherwise);
   the link may still be pending. `PATCH /api/me {personId}` sets `linkStatus` to `pending` (`confirmed`
   for an admin's own link; unchanged when the same person is sent again); `(admin) POST
@@ -1152,8 +1214,16 @@ kept" and the Internet Archive link.
   asynchronous invocation, given 1.5 s; a failure is logged as `source_copies_not_started` and nothing else
   happens), and the schedule takes whatever is still wanted. One run: at most 40 addresses, none begun after 200 s, 10 s for
   each, a second between two of one site, an address once for all the sources that cite it. A source that a run ended
-  on (left `trying`) is taken after all the others. The tree version moves with each copy kept, not at the end of the
-  run.
+  on (left `trying`) is taken after all the others. The tree version moves with the first copy a run keeps, then at most
+  once a minute, and at the end: every running copy of the API reads the whole record again each time. A run that is
+  killed leaves at most its last minute unannounced, and the next run announces that first.
+- **How much.** One account's cited pages are copied up to 30 a day (`COPIES_PER_DAY`), and up to 300
+  (`ADMIN_COPIES_PER_DAY`) where an administrator added the source or let it in, their own editor of sources included.
+  Past that the source is recorded with its link as ever, and its row of `fh.source_fetch` is there from the start as
+  `given-up` with no reason and no attempts: the administrators' list says that it was not fetched for that reason and
+  offers **Try again**, and the change log's entry has the outcome `over-allowance`. What one account's pages add to the
+  archive is at most 200 MB a day (`BYTES_PER_DAY`; the account that wrote the source last): past that a page is
+  `waiting` for the next day, its tries not counted.
 - **What is kept.** What a file is comes from its bytes. A page (up to 5 MB): as it was served (`file`) and its readable
   text (`text`: the page's title, address and day, then what a reader sees, without menus). A PDF or a picture (up to 15 MB): the file
   (`file`). A plain text: `text`. In the archive bucket under `web/`, stored and handed over by the rule above: a saved page
@@ -1175,7 +1245,7 @@ kept" and the Internet Archive link.
   `research_source`). On the page **Admin → Sources**: "Web pages without a saved copy", with **Try again**.
 - The only request that leaves the site is the `GET` of the cited address, through `deps.web` (`WebFetcher`, which refuses what is
   not public). The log has counts and reasons (`source_copies`), never an address or a title. That the site will ask a host
-  for a copy is in the change log from the moment a member's or an assistant's source is made (`web-copy-wanted`, the
+  for a copy is in the change log from the moment the source is made (`web-copy-wanted`, the
   host alone); the copies themselves are not: `fh.source_fetch` says when and what.
 - **How long an address may be.** A source cited by a member or an assistant has an address of at most 500 characters
   (`MAX_ADDRESS`, as for a picture; `400 invalid_source` or `invalid_suggestion`), for the page is fetched. The research's
@@ -1223,13 +1293,20 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
 **Registration and sessions**
 - Registration checks the invite before it touches Cognito, so without a valid invite nothing can be
   learned about which emails have accounts. Registering an email that already has a confirmed account
-  answers exactly like a new registration (`{next:"confirm"}`) and changes nothing. A registration that
-  was never confirmed is replaced by the next one for the same email (the newest password wins).
+  answers exactly like a new registration (`{next:"confirm"}`) and changes nothing. What becomes of a
+  registration that was never confirmed when its address is registered again is the table under "Routes:
+  registration and sign-in".
+- **Accepted: an invite can be spent to learn whether one address has an account.** Whoever holds a person invite can
+  register address A with it and then address B of their own: when A had an account the invite is still theirs and B
+  gets its code; when it had none the invite was spent on A and B gets nothing. The answers could be made alike, but
+  not whether the email arrives, short of ending an invite at the first mistyped address. It costs the invite (an
+  administrator made it for one named person, and sees what became of it), it tells of one address, and an address
+  without an account gets an email it did not ask for.
 - **A confirmation only counts in the browser that registered.** `register` sets
   `fh_reg` (`HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=86400`) and stores its hash in
   `PENDINGREG#<sha256(email)>`/`META` (ttl 24 h); `confirm` needs both to match, else `400 invalid_code`.
   This stops someone pre-registering a relative's (or an admin-list) email with a password they know and
-  having the real owner confirm it. The app tells people to enter the code in the same browser, or to register again.
+  having the real owner confirm it. The app tells people to enter the code in the same browser, and what to do without it.
 - Error codes: login `401 invalid_credentials` (one answer for wrong password / unknown email / disabled),
   `403 not_confirmed` (only with the right password); second factor `400 invalid_code`, `401 signin_expired`
   (no sign-in waiting, or it ran out: start again), `409 setup_required | not_in_setup | email_code_unavailable`,
@@ -1238,21 +1315,31 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   everywhere `401 unauthorized | expired`, `403 forbidden` (also the CSRF refusal), `404 not_found`,
   `405 method_not_allowed`, `413 too_large` (bodies over 64 kB), `500 internal`. Unknown `/api` paths
   answer 401 to anonymous callers.
+- Every answer of the API says whether it may be kept: `Cache-Control: no-store`, unless a route sets its own (the
+  router adds it to one that says nothing). CloudFront keeps none of them, errors included: every behaviour that goes to
+  the API has the managed policy `CachingDisabled`.
 - CSRF additionally refuses a request the browser marks `Sec-Fetch-Site: cross-site`.
 - **Signing out everywhere** (`signOutEverywhere` in `core/accounts.ts`), in this order: the identity provider's
   global sign-out (no refresh token works again; when it cannot be reached nothing has changed and it can be tried
-  again); a mark `SIGNEDOUT#<sub>`/`META` `{before}` that refuses every ID token issued before it
-  (`401 expired`), read with a consistent read on every request, so it holds on every warm function at once; and,
+  again); the mark below, which refuses the ID tokens that are out; and,
   unless the caller said otherwise, `tokens.revokeAllForUser`. In the audit trail as `signed-out-everywhere`. **A
   password reset does not do this**: sessions, assistants and tokens that are open stay open, in Cognito and in the
   in-memory provider alike, and a two-factor reset ends browser sessions but no assistant or token. The security
   notices and the reset page therefore name "Sign out everywhere" as the way to end them.
 - Every request that is not a GET reads the account row afresh, so a change an administrator has just made is not
   half a minute old there.
-- The account row (`fh.account`) also carries two session controls set by admin actions: `status = 'disabled'`
-  (every session of the account is refused at once) and `valid_after` (epoch seconds; ID tokens issued
-  earlier answer `401 expired`, so a changed admin flag reaches a signed-in user at their next refresh,
-  within about 30 s). Disabling also signs the user out of Cognito and deletes all their bearer tokens.
+- **Ending the ID tokens that are out** (`endIdTokens` in `core/session.ts`): a mark `SIGNEDOUT#<sub>`/`META`
+  `{before, mark}`. A token issued before it answers `401 expired`. It is read with a consistent read on every
+  request, so it holds on every warm function at once. "Sign out everywhere", a changed administrator role, a
+  two-factor reset, taking an account off its person, disabling and removing an account all write it. `before` is
+  3 seconds ahead of now, because `iat` counts whole seconds by Cognito's clock, which may run ahead of ours. For
+  40 seconds after a mark the account row is read again at every request, so nothing is served from the row a
+  function holds. Whoever may still sign in is not kept out by the margin: when a sign-in or a refresh brings a
+  token inside it, the server asks Cognito once more (a refresh token that was ended is refused there) and lets
+  that one token in by its hash (`SIGNEDOUT#<sub>`/`LETIN#<sha256>`, good for that mark only).
+- `status = 'disabled'` on the account row (`fh.account`) refuses every session of the account. Disabling also
+  signs the user out of Cognito and deletes all their bearer tokens. (`valid_after`, on rows from before the mark
+  was used for all of this, is still honoured and no longer written.)
   Admins cannot change their own admin flag or disable themselves (`400 cannot_change_self`).
 - Bearer tokens never carry admin rights (`isAdmin` is false for a bearer caller, whoever owns the token;
   `assistantAdmin` says that this very connection was given them, see "Change sets, and what an assistant may do"),
@@ -1264,7 +1351,9 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   authorization (kept as long as a refresh token lasts), `TOKENSREVOKED#<sub>`/`META` with the time (`at`) for
   everything the account has (kept as long as a personal token lasts). Every use of a token reads both with
   consistent reads, and issuing reads them again after storing a new pair and deletes it when one is set. A token
-  the revocation did not find is therefore worth nothing, and neither is a code allowed before `at`.
+  the revocation did not find is therefore worth nothing, and neither is a code allowed before `at`. A personal token
+  and an authorization code are made by a browser session, so once one is stored the mark on that session is read
+  again too (`sessions.endedSince`): a session that was ended while it made one is left with nothing (`401`).
 - `PATCH /api/me`: `personId` must be a person in the record who has no death recorded and is not a
   minor (`400 invalid_person`: an account holder is an adult); `null` clears it, which also switches
   research consent off. `linkStatus` cannot be set here (`400 invalid_input`): only an admin confirms a link.
@@ -1357,6 +1446,14 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   `2025-11-25`), `ping`, `tools/list`, `tools/call`, notifications → `202`. Nothing is remembered between
   requests in either era: no `Mcp-Session-Id` is issued and `initialize` is not required before other calls.
   Capabilities: `tools` only. JSON-RPC batches are refused (`400`, `-32600`); MCP removed them in 2025-06-18.
+- *Arguments.* A tool's `inputSchema` is the only place that says how much it takes, and every call is held to it
+  before the tool runs (`src/mcp/args.ts` `asCalled`, `fitting`): types, `maxLength`, `maxItems`, `enum`, ranges, what is
+  required, no unknown names. (A read tool's arguments are read leniently first: a number past its range is the end of
+  the range.) Every text has a `maxLength`; an object whose names are left open (a change, a record, a journey) holds
+  each of its texts to the `maxLength` of its `additionalProperties` and its lists to 200. No pattern that takes more
+  than linear time may run before a length check, here or in the routes: `test/slow-tools.test.ts` and
+  `test/slow-routes.test.ts` send every text of every tool and every route a member can write to, taken from the
+  lists of tools and routes, texts made to be slow.
 - *Browsers.* `/mcp` accepts an `Origin` header only when it is the site's own origin (the transport spec's
   DNS-rebinding rule) and sends no CORS headers, so browser-based MCP clients on other origins cannot use it.
 - *Tokens are for this server only.* Opaque tokens issued by this authorization server, accepted nowhere but
@@ -1368,9 +1465,14 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   `401 invalid_client`. Registered client ids are `mcp_…`; at most 500 exist; a registration nobody has approved
   on the consent page expires after 24 h, an approved one 90 days after its last use; when full, the oldest
   never-approved registrations make room, but never one younger than 15 minutes (someone may be connecting it
-  right now): a table full of younger or approved ones answers `429` with `Retry-After`. There is no limit per
-  caller, because no address in the request can be trusted (the API also answers at its own address, where a caller
-  writes `X-Forwarded-For` as they like). Registration documents over 8 kB are
+  right now) unless its address has more than 10 of them waiting: the youngest of the address with the most go first.
+  A table full of younger or approved ones answers `429` with `Retry-After`. One address registers at most 15 an hour
+  and 40 a day (`429` too). **Which address** (`core/caller.ts`): CloudFront sends the API a header, `x-fh-edge`, whose
+  value only the stack and the function know (`EDGE_KEY`, the random part of the stack's id; CloudFront writes over one a
+  viewer sends). With it, the address is the last entry of `X-Forwarded-For` that is not API Gateway's own peer: the one
+  CloudFront saw, whatever the viewer wrote before it. Without it, as at the API's own address, it is only what API
+  Gateway saw (`requestContext.http.sourceIp`), and no header is believed. An IPv6 address counts as its /64; kept is a
+  hash. Registration documents over 8 kB are
   refused. A `client_id` that is an `https://` URL is a Client ID Metadata Document: the Lambda fetches it
   **only on behalf of a signed-in person** (never from the token or registration endpoints), over https port
   443, to public addresses only (for IPv6, global unicast only), without following redirects, at most 10 kB in 4 s, and caches a valid one for
@@ -1517,7 +1619,7 @@ amount otherwise, a cost that states none last), then the order of the file.
 | `action-proposal` / `<pid>` | a proposal `{id, status:"pending"|"approved"|"declined", action, why, by, created, decidedAt?, decidedBy?, note?}`; a decision updates it only while it is pending (one administrator wins) |
 | a report | a suggestion whose `action_id` is the action: no pointer is kept |
 | `fh.attachment` | `{id, s3_key, approved_s3_key?, name, content_type, bytes, uploaded_by, status:"new"|"attached"|"approved"|"rejected", suggestion_id?, expires_at?}`; one attached to nothing is forgotten after 2 days; `s3_key` is under `uploads/attached/` once a suggestion was sent with it |
-| DynamoDB `RATE#<sub>`/`<what>#<yyyy-mm-dd>` | `{n, max, expires}` (ttl a day later): a daily allowance moved by one conditional write |
+| DynamoDB `RATE#<sub>`/`<what>#<yyyy-mm-dd>`, or `RATE#<key>`/`<what>#<seconds>#<n>` for another length of time | `{n, max, expires}` (ttl a day later): an allowance moved by one conditional write |
 
 A few set-based queries give the whole list its state; it is cached for 10 s per Lambda instance and
 re-read before every write. The **status** shown is `taken` when the stored status is `open` and someone holds
@@ -1632,11 +1734,12 @@ then with "(name typed by the account holder)" after it (`core/author-name.ts`).
     the site it names what is written in it, and may be one that a text made the assistant put together.
   - *A record of every fetch.* Every address the server asks is in the change log before it is asked, failures included: table
     `web-file`, action `web-file-fetched`, the member's account, `rowId` the host and never the path or query, and
-    `fetch: {outcome, via: 'assistant'}` in `GET /api/admin/changes`. `outcome` is `fetched`, or the code of the
+    `fetch: {outcome, via: 'assistant', from?}` in `GET /api/admin/changes`. `from` is there when the address led on to
+    another site and that one answered: its host, and nothing else of the address. `outcome` is `fetched`, or the code of the
     fault (`fetch_status`, `fetch_timeout`, `wrong_file_type`, …), or `asked` when the server was stopped before it
     knew. `GET /api/admin/audit` leaves them out. A page cited as a source is fetched later, for its copy, by a function
     that may not write there: the entry is made when the source is, action `web-copy-wanted`, the account that cited it,
-    `rowId` the host, `fetch: {outcome: 'to-copy', via: 'assistant' | 'site'}`. `GET /api/admin/source-copies` says how
+    `rowId` the host, `fetch: {outcome: 'to-copy' | 'over-allowance', via: 'assistant' | 'site'}`. `GET /api/admin/source-copies` says how
     it went.
   - *Log.* `web_file_fetched {type, size, scan}`, `web_file_refused {code, scan}`: never an address, a host or a word
     of what was sent.
@@ -1824,10 +1927,10 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   registration takes a place (one conditional `UPDATE … SET uses = uses + 1 WHERE … AND uses < max_uses` in the
   registration's transaction, so two racing for the last place cannot both have it) until the link expires, is
   revoked or is full; an email that already has an account takes no place, and an abandoned registration (its
-  code never entered) gives its place back when the same address registers again. The list shows its label,
+  code never entered) gives its place back when it is replaced. The list shows its label,
   expiry, places used of the total and who joined (email, and the person once settled or claimed). Revoking it
   stops the link; the accounts made with it stay. Every failure, unknown, full, expired or revoked, is the same
-  `400 invite_invalid` "That invite code is not valid or has expired."; nothing is looked up before registration
+  `400 invite_invalid` "That invite code is not valid or has expired. …"; nothing is looked up before registration
   is submitted.
 - **A group link can be forwarded, so joining with one opens nothing by itself.** The account is made unlinked.
   At first sign-in its member searches for themselves as any unlinked account does, but "Yes, this is me" links
@@ -1953,7 +2056,7 @@ section is the detail. `docs/database.md` describes every table and query.
 - **S3**: pictures (`media/*`), uploads (`uploads/*`) and the nightly export (`exports/<date>/*.ndjson`,
   35 days) in the data bucket; saved copies and scans of sources (`sources/*`, `cache/*`, `web/*`) in the archive
   bucket. `data/*.json` is no longer read by anything.
-- **DynamoDB**: only what expires by itself (`TOKEN#`, `OAUTH…#`, `SIGNIN#`, `PENDINGREG#`, `IDFIND#`, `RATE#`).
+- **DynamoDB**: only what expires by itself (`TOKEN#`, `OAUTH…#`, `SIGNIN#`, `PENDINGREG#`, `IDFIND#`, `IDREQUEST#`, `RATE#`).
 - **Reading**: the api function loads the tree into memory on cold start and keeps it until the one-row
   `fh.tree_version` moves (checked at most every 10 s; every write to the tree bumps it in its own
   transaction). The long texts and timeline of one profile are read on demand. An approved suggestion is
@@ -1990,8 +2093,8 @@ section is the detail. `docs/database.md` describes every table and query.
   `custom:person_id`, the Users page), `pending` (the member found themselves: `self-confirmed`, not yet
   confirmed by an admin; it opens no branch for research), `none` (unlinked).
 - **No family data before identity is settled.** `user.settled` is true once the account has a person and
-  its member has answered "Is this you?" with yes. Until then every route except `GET /api/me` and
-  `/api/setup/*` answers `403 identity_required` (or `403 unlinked` when there is no person), bearer tokens
+  its member has answered "Is this you?" with yes. Until then every route except `GET /api/me`,
+  `POST /api/me/sign-out-everywhere` and `/api/setup/*` answers `403 identity_required` (or `403 unlinked` when there is no person), bearer tokens
   are not accepted, and the OAuth pages treat the account as signed out. An admin in that state also has
   `/api/admin/*`.
 
@@ -2002,18 +2105,31 @@ section is the detail. `docs/database.md` describes every table and query.
   code), and in one transaction spends the invite and creates the account for the invite's person.
   `password`, when sent, is only checked against the policy (`400 weak_password`); it is not kept.
   `400 invite_invalid` for a missing, wrong, expired, revoked or used invite, and for a person who already
-  has an account. The same email may register again with the same invite until its code is entered (a
-  new code is sent). Under another valid invite it replaces the registration that waits only when that one is
-  the caller's own (made in the same browser, the `fh_reg` cookie; or with the same group link) or when its code
-  has run out (24 h). Otherwise, and for a user an administrator made in the user pool who has not signed in yet,
-  nothing changes: the answer is the usual one, no invite is spent and no code is sent
-  (`register_address_waiting` in the log).
+  has an account. Registering an address that a registration is waiting on (its code not entered yet):
+
+  | the caller | what waits was made | outcome |
+  |---|---|---|
+  | the same browser (its `fh_reg` cookie) | anyhow | replaced |
+  | any browser | over 24 h ago: its code has run out | replaced |
+  | another browser, a person invite | with a group link | replaced |
+  | any browser, the very person invite what waits was made with | with that invite | the same registration, a new code |
+  | another browser, another person invite | with a person invite | stays |
+  | another browser, a group link (that one or another) | anyhow | stays |
+
+  Replaced: it is withdrawn, its invite or place is free again and a new code is sent. Stays, as does a user an
+  administrator made in the user pool who has not signed in yet: nothing changes, the answer is the usual one, no
+  invite is spent and no code is sent (`register_address_waiting` in the log). A full group link answers
+  `400 invite_invalid` to all but the browser that began. **Codes:** an address is sent at most 6 a day, by registering
+  and by `resend` together, at most 4 of them for registrations with a group link, so that links cannot use up what
+  an invited person needs; it is counted before anything is withdrawn, and beyond it the newest code still works
+  (`register_code_limit`). One group link puts one address in waiting at most 3 times a week
+  (`register_hold_limit`). So a relative with a group link who changes browser half way goes back to the first one,
+  waits a day, or asks for an invite of their own; the page and the messages say so.
 - `POST /api/auth/confirm` `{email, code, password}` → `{ok: true}`. **`password` is required here**: the
   emailed code proves the mailbox and the password becomes the account's password. Only in the browser
   that registered (`fh_reg`). `400 invalid_code`, `400 weak_password`.
 - `POST /api/auth/resend` `{email}` → `{ok: true}` always; sends a new code to a registration in waiting, for the
-  browser that made it only (`fh_reg`), and at most five times a day per address (starting over counts too):
-  each new code ends the one before.
+  browser that made it only (`fh_reg`), within the address's codes for the day: each new code ends the one before.
 - `POST /api/auth/login` `{email, password}` → the next step, never a session:
   `{next: "password"}` (**new**: the password was a temporary one; choose a new one),
   `{next: "setup", factors}` or `{next: "code", factor, sentTo?, canEmail}`. An unconfirmed registration
@@ -2054,6 +2170,8 @@ section is the detail. `docs/database.md` describes every table and query.
   `GET /api/setup` says `identity.approvalFirst: true` for such an account while it is choosing.
   `400 invalid_choice` (unknown or used handle), `409 person_taken` ("That person is already linked to an
   account. Ask an administrator."), `409 already_linked`.
+- An account has one request or claim with the administrators at a time (`409 already_requested`, also of many sent
+  at once: a short-lived `IDREQUEST#<sub>`/`META` lets one through) and sends at most 5 a day (`429 too_many_attempts`).
 - `POST /api/setup/identity/request` `{name, birthSurname?, born?, parents?, spouse?, relation}` (free text;
   `name` and `relation` required) → the status with `identity.mode: "waiting"`. `409 already_requested`.
 - `POST /api/setup/step` `{step: "details"|"picture"|"life", action: "done"|"skip"}` → the status. Needs a
@@ -2160,7 +2278,8 @@ section is the detail. `docs/database.md` describes every table and query.
   `{ok, personId, linkStatus}`. `POST /api/admin/users/{sub}/link/confirm` does the last on its own.
   `POST …/admin` `{isAdmin}` (`409 last_admin`), `…/disable` `{disabled}`, `…/mfa-reset`, `…/remove` `{reason}`.
 - Identity: `GET /api/admin/identity` → `{selfConfirmed: [{sub, email, name, personId, personName, since}],
-  requests: [{id, sub, email, details, created, candidates}]}`. `candidates` are the entries already in the
+  requests: [{id, sub, email, details, created, candidates}], total, more}`: the oldest 50 requests, `total` how many
+  wait, `more` what to send as `?after=` for the next 50 (null at the end). `candidates` are the entries already in the
   record the request may be about, at most 10, closest first: `[{personId, name, born, died, living, minor,
   parents: [names], hasAccount, match}]` (`born`/`died` years or null). There is no privacy cap here: living or
   not, children too. `match` is `name-and-year` (the name fits, same or close, and the birth year is the one
@@ -2174,7 +2293,9 @@ section is the detail. `docs/database.md` describes every table and query.
   `existingPersonId` must be someone living who is not a child (`400 invalid_person`), as for an invite.
   Making a person while someone with the same normalised full name (name or "also known as"; case, accents,
   punctuation and spacing aside) is in the record answers `409 namesake_exists` `{error, message, candidates}`
-  (the namesakes first, then the likely entries) and makes nothing, unless `allowDuplicate` is `true`. Approving links the account and
+  (the namesakes first, those of that very name before those who also go by it, who have `also`: the name that
+  matched; then the likely entries) and makes nothing, unless `allowDuplicate` is `true`. The names recorded on a
+  person's page (a married name, a spelling) count like the record's own "also known as". Approving links the account and
   does **not** settle it: every first link is confirmed by the member, so at their next request `GET /api/setup`
   is `{state: "confirm-identity", settled: false, identity: {mode: "confirm", person}}` and they answer
   "Is this you?" once, also when the administrator made that person for them. (No: the link goes and the
@@ -2227,6 +2348,11 @@ section is the detail. `docs/database.md` describes every table and query.
   `hiddenBy` and `reason` (the reason given when it was hidden); `media` entries have `people: [{id, name}]`,
   `events` are `{id, personId, name, kind, date, place, text, origin}`.
   A hidden person, field, picture, event or source file is in no answer to a member (HTTP or MCP).
+- **A number is of what may be seen.** Every count an answer or a tool gives (what rests on a source, the people of a
+  branch, the site's own numbers in `/api/meta`, totals of lists, the sets a member has sent) is the one of a record that
+  the hidden thing is gone from. The data build's numbers (`ancestors`, `generations`, `walls`, `earliestYear`,
+  `earliestLeadYear`, `kept`) are counted again from the record whenever it is read; its `added` is not served.
+  `test/hidden.test.ts` compares every number of every answer while a thing is hidden with those after it is removed.
 - **What a hidden field covers** (`db/hidden.ts`, which every read asks; the record in memory carries the hidden
   fields as `Snapshot.hidden`). It is the fact, wherever it is kept: `born`, `died` and `buried` with their rival
   values (`alternates`), and with `born` or `died` hidden the line of years says only what the other gives; `aka`
@@ -2248,6 +2374,10 @@ section is the detail. `docs/database.md` describes every table and query.
   and reports leave out what is hidden (`core/hidden-changes.ts`): a change of several fields keeps the others, any
   other change goes whole, and one that itself took a thing off the site stays as the news that it went
   ("Removed a journey"), without what the thing was. Administrators still see what is hidden.
+- **Naming someone hidden.** An id sent in a change (a traveller, someone in a picture, a link, a card, a relative) is
+  checked against what the site shows, and only then is put back what the sender was not shown: someone hidden is
+  answered for as an id nobody has, on that journey, in that picture or linked to that person or not. A list sent back
+  without them takes none of them off.
 - **What a story shows and names** (`core/unseen.ts`). A story and a life story point at pictures, people and journeys
   by id, and a picture's id is made from its file name. Wherever such a text is handed out (the story, its version,
   `get_story`, the page, the profile editor, `get_person_for_update`, the changes kept with a page) a picture or a card
@@ -3120,7 +3250,7 @@ earlier are written in where those routes are described; the rest is here.
 - **One source.** `GET /api/sources/{n}` → `{source, citedBy: [{id, name}], citedCount, files: [{id, role, page,
   name, type, bytes}], links: [{childId, parentId}], partnerships: [{id, a, b}], journeys: [ids], occupations:
   [{id, personId, title}], service: [{id, personId}], names, alternates, associations, enslaved}` (the last four
-  are counts). `source` is the source as in the list plus `heldBy`, `reference`, `access`, `readAs`, `readOn`
+  are counts, of what a page would show). `source` is the source as in the list plus `heldBy`, `reference`, `access`, `readAs`, `readOn`
   and `repository: {id, name, kind, url} | null`. `404 not_found`. Sources in every answer now carry `heldBy`
   and `reference` when an administrator has recorded them.
 - **Links.** `GET /api/people/{id}/links` partners have `written`: the marriage as the record words it (date and
@@ -3350,7 +3480,8 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
   1 June 2026", made once per author per day; the citation's `note` holds what was stated and the "how
   you know" words. New sources are numbered above 100,000.
 - **Where sources are cited.** On `born`, `name` (also for its parts and the name at birth) and `sex` as field citations
-  (`citation.field`; a field's earlier citations are replaced); on a home as event citations; on a name,
+  (`citation.field`; the citations of a value go with it when it is replaced, and stay where something else they may be
+  cited for stays: the place beside a new date, the name beside a new nickname); on a home as event citations; on a name,
   milestone or work as that record's sources.
 - **Grade.** Everything a page writes is graded `probable` at most (a family statement never makes
   anything `confirmed`); an administrator confirms in their editors. The person's own `grade` is never
@@ -3361,7 +3492,7 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
 - **Places** go through `looksLikeStreetAddress`: `400 street_address`. A birthplace may carry `cc`/`rg`
   from the place control (`validatePatch` takes them on `born`); they are stored as the birth country and
   region, and a new place row gets them.
-- **Rate limits.** 100 at-once changes a day to one's own page (`429 too_many_changes`); the existing 50 waiting
+- **Rate limits.** 100 at-once changes a day to one's own page (`429 too_many_changes`), each change of a set counted; at most 10 sources a change (20 for a life story, or shared by a set); the existing 50 waiting
   suggestions per member (`429 too_many_pending`); one waiting change per sender and part of the page
   (`409 already_pending`).
 - **Storage and the change log.** Each change is a suggestion of kind `profile`. One that applies at once
@@ -3436,7 +3567,7 @@ person it is about, a parent who answers for them, and administrators.
   ProfileChangeItem}`. A turn-down needs `note`, 3 to 300 characters (`400 reason_required`).
   `404 not_found` for a change that is not waiting for the caller (their own proposals included),
   `409 already_decided`, `409 changed_since` (with `now`; send `acceptCurrent: true` to apply it anyway).
-  Whether an administrator has to agree as well is asked of the page as it is at that moment: a change sent while
+  Whether an administrator has to agree as well is asked of the page as it is at that moment, in the transaction that writes (`acceptCurrent` does not answer it): a change sent while
   the field was empty, and answered once an administrator has recorded a value, is agreed to and goes on waiting.
   The sender reads the outcome and the reason in My suggestions, and can withdraw while it waits.
 
@@ -3566,11 +3697,18 @@ The starting person reads "You" when they are the member. Headings: "Line of des
 "Family tree: how … is related to you".
 
 **Death reports (owner's rule 7).** For anyone but an administrator, setting a died part on someone marked
-living, or `living: false`, is a report; about someone else, so is a burial. It waits for administrators
+living, or `living: false`, is a report; about someone else, so is any change that tells of it (`core/deaths.ts`
+`deathsReported`, one reading for every kind of change): a burial, a partner link that ended by a death (of either of
+the two, where neither is on record as dead), a line of the life that is a death, a burial, a funeral or an obituary
+by its title, its outcome or a sentence of its text, a service that ended so, a battle it happened in. Someone counts
+as living who is marked so, and besides anyone without a recorded death who has an account or is a child. Text written
+to be read (a life story, the evidence, a caption, a journey's or a picture's note, a change's own note) is not judged.
+A report waits for administrators
 only (`approvals` empty, `needs: 'admin'`), is never in the person's inbox, `pending` or email (nor a
 parent's), and neither is anything sent with it: every part of the same change, and every change of a set that
 rests on the set's own sources, goes to administrators the same way, for the sources and the note tell of the
-death too. (On the member's own page the report is split from the rest.) It needs a source (`400 source_required`; a link to a death record online, a written citation;
+death too. (Nor are the partner whose link it is, or the parent who answers for a child, asked or told. A structured
+record in the set that says it, a rival date of death for one, counts as well.) (On the member's own page the report is split from the rest.) It needs a source (`400 source_required`; a link to a death record online, a written citation;
 "I know this myself" alone is accepted and marked `unverified`), and its `ProfileChangeItem` carries
 `deathReport: true`. An administrator sets it directly. Setting died on someone already not living
 follows the ordinary rules.
@@ -3668,7 +3806,7 @@ up to 256 KB. What is new comes beside `op`, in the shapes stories use:
 ```
 { op: {op: 'fields', fields: {narrative}, was: {narrative}},
   sources?: [{ref?, kind?: 'link', title, url, citation?, quote?} | {ref?, kind?: 'citation', title, citation, quote?}
-             | {kind: 'existing', n, note?} | {kind: 'self', note?}],          // at most 20
+             | {kind: 'existing', n, note?} | {kind: 'self', note?}],          // at most 20 (any other change: 10)
   pictures?: [{uploadId, caption?, date?, place?: "town"|{name, cc, rg?}, people?: [ids]}],
   note? }
 ```
@@ -4049,9 +4187,17 @@ link, a shared journey, someone new, a picture):
 A removal is `name-`, `life-`, `paragraph-`, `connection-`, `journey-`, `picture-`, `service-` or
 `battle-remove`, `journey-leave`, `picture-untag`, a `fields` change that empties a value (sex to `U`
 included; `living: false` is a report, not a removal), and a `journey-edit` that leaves a traveller out. With
-`asAdmin`, an edit that empties a part of an entry or grades it `rejected` waits as a removal does (`emptiesPart`).
-What an edit empties is worked out from the record as it is (`asOnRecord`), never from the `was` that came with it;
-a journey's stops and travellers are compared one by one, part by part, and a date or place written "unknown" is empty.
+`asAdmin`, any other change that takes something away waits as a removal does. Whether it does is not read from its
+words, nor from the `was` that came with it: the change is planned, and every row as it would be written is compared
+with the row that is there, column by column (`core/removals.ts` `takesAway`). It takes something away when a stored
+value would be gone (a side effect counts: another unit of a service record drops the regiment that went with the old
+one, another war its side, a reworded line of the timeline the year it was given here), when a row would go (a stop, a
+traveller, a source of an entry), when a date that has a year would have none, or when a grade or a status would go
+down (`confirmed`, `probable`, `lead`, `unknown`, `rejected`). What is read from a value goes with it and does not
+count, nor does a value that is only replaced. "Nothing" is one notion everywhere (`there`): `null`, an empty text, a
+list or an object with nothing in it, and the words for having nothing, in any case, with or without a remark in
+brackets: "unknown", "not known", "not recorded", "none-recorded", "no date", "undated", "n/a", "?", a dash. The
+same comparison is made again as the change is applied, so one that has come to take something away waits then.
 A source is always needed (as for a member on someone else's page; About and the choice of portrait excepted),
 a removal always needs its reason, and a page outside research scope is refused (`403 branch_closed`, no
 exception for administrators; one's own page is one's own).
@@ -4094,9 +4240,13 @@ person asked to agree gets one email for the set.
   `reading` that came with those).
 - The sender gets one email per set and call (how many were kept and not, and the reasons an administrator typed); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
-- Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
-  grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
+- Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, a change that would take anything out of the
+  record as it is at that moment (`takesAway`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
   attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
+- A piece an administrator has hidden is decided by nobody until it is shown again: `409 hidden` on the site (`refused`,
+  `hidden` in a list of decisions); to an assistant, to its sender and to whoever was asked it is `404 not_found`, as an
+  id that does not exist. It is in no list or `reading`, and does not count against its sender's limits or as
+  `already_pending`.
 - `rest` covers only what was read, on the site's routes as through an assistant: `rest.reading` is the mark
   `GET /api/review/sets/{id}` and `get_review_set` give with a set (`readingOf`: a hash of the ids of the set's pieces, decided or not). Without it `400 reading_required`; when a
   piece has been added or taken away since, `409 set_changed` and nothing is decided. Keeping the rest leaves out what

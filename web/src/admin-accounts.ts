@@ -233,13 +233,13 @@ v.adminIdentity = (seq) => {
     '<p class="note">A group link can be passed on, so when someone who joined with one picks themselves in the tree, nothing opens for them until you say it is them. The same goes for someone who said they are not the person you invited. If you are not sure, ask them, or ask a relative.</p><div id="idn-claim"></div></section>' +
     '<section class="panel" aria-labelledby="idn-self-h"><h2 class="h3" id="idn-self-h">Links members made themselves</h2>' +
     '<p class="note">An account that arrived without a person asks its member who they are. When they find themselves in the tree the link counts for them at once, but it opens no branch for research until an administrator has confirmed it.</p><div id="idn-self"></div></section>' +
-    '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. Their account sees no family data until you have decided and, when you link it to a person, until they have answered “Is this you?” about that person.</p><div id="idn-req"></div></div>');
+    '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. Their account sees no family data until you have decided and, when you link it to a person, until they have answered “Is this you?” about that person.</p><div id="idn-req"></div><p class="note" id="idn-more" hidden></p></div>');
   drawIdentity(seq);
   u.title('Admin · identity');
 };
-function drawIdentity(seq: number, said?: string): void {
+function drawIdentity(seq: number, said?: string, after?: string): void {
   /* the two lists come in one answer: each waits in its own box */
-  const both = Promise.all([adminApi.identity(), accountsBySub().then((m) => m, () => null)]);
+  const both = Promise.all([adminApi.identity(after), accountsBySub().then((m) => m, () => null)]);
   u.whileLoading(u.el('idn-claim'), 'Fetching the group-link claims…', u.whileLoading(u.el('idn-self'), 'Fetching the links members made…', both, { shape: 'rows', count: 2 }), { shape: 'rows', count: 2 }).then((r) => {
     if (!A.current(seq)) return;
     const q = r[0], accounts = r[1], selfBox = u.el('idn-self'), reqBox = u.el('idn-req');
@@ -266,6 +266,11 @@ function drawIdentity(seq: number, said?: string): void {
     drawClaims(u.el('idn-claim'), claims, accounts, done);
     reqBox.innerHTML = asks.length ? '' : '<p class="note">No requests are waiting.</p>';
     asks.forEach((x) => { reqBox.appendChild(requestCard(x, accounts ? accounts.get(x.sub) : undefined, done)); });
+    /* fifty claims and requests at a time, oldest first: the next ones take their place, and a decision goes back to the first */
+    const rest = u.el('idn-more');
+    rest.hidden = !q.more && !after;
+    rest.innerHTML = 'Claims and requests are shown fifty at a time, the oldest first; ' + q.total + ' are waiting. ' + (after ? '<button type="button" class="btn quiet small" data-idn="">Back to the first ones</button> ' : '') + (q.more ? '<button type="button" class="btn quiet small" data-idn="' + esc(q.more) + '">Show the next ones</button>' : '');
+    buttons(rest, '[data-idn]').forEach((b) => { b.addEventListener('click', () => { drawIdentity(seq, undefined, b.dataset.idn || undefined); u.el('idn-claim-h').scrollIntoView(); }); });
     if (said) flashAt('idn-flash', said);
   }, (e: StoreError) => { const box = u.$('idn-self'); if (A.current(seq) && box) box.innerHTML = '<p class="field-err">The identity questions could not be loaded: ' + esc(e.message) + '</p>'; });
 }

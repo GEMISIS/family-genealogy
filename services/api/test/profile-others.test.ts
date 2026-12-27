@@ -204,3 +204,52 @@ describe('contract fixes the pages asked for', () => {
     expect(made.body).toMatchObject({ personId: expect.any(String), person: { id: made.body.personId, name: 'Juno Reed' } });
   });
 });
+
+describe('an answer, and what happens to the record while it is given', () => {
+  /** Runs `meanwhile` once, just before the transaction of the next answer begins: after all that was looked at outside it. */
+  const before = (t: TestApp, meanwhile: () => Promise<unknown>) => {
+    const { db } = t;
+    const tx = db.tx.bind(db);
+    db.tx = (async (fn: Parameters<typeof tx>[0]) => {
+      db.tx = tx as typeof db.tx;
+      await meanwhile();
+      return tx(fn);
+    }) as typeof db.tx;
+  };
+
+  it('a value an administrator records in between is not written over: the change then waits for one', async () => {
+    const { t, admin, bea, lee } = await world();
+    const r = await change(lee, 'bea', { op: { op: 'fields', fields: { wall: 'Her school is not known.' }, was: { wall: null } }, sources: register });
+    expect(r.body.change).toMatchObject({ needs: 'subject' });
+    before(t, async () => expect((await change(admin, 'bea', { op: { op: 'fields', fields: { wall: 'An administrator wrote this.' }, was: { wall: null } } })).status).toBe(200));
+    // (she says to go ahead whatever the page says by now: that is hers to say of new information only)
+    const answer = await bea.post(`/api/me/approvals/${r.body.change.id}`, { decision: 'approve', acceptCurrent: true });
+    expect((await admin.get('/api/people/bea')).body.person.wall).toBe('An administrator wrote this.');
+    expect(answer.body.change).toMatchObject({ state: 'waiting', needs: 'admin', critical: true, agreed: [expect.objectContaining({ role: 'subject' })] });
+    expect(mails(t, 'Your change')).toEqual([]);
+  });
+
+  it('nor is a link that has come to rest on a document', async () => {
+    const { t, admin, bea, lee } = await world();
+    const link = { op: 'connection-add', relation: 'partner', other: { personId: 'pip' }, start: { d: '2001' } };
+    expect((await change(admin, 'bea', { op: link })).body.applied).toBe(true);
+    const pip = await signUpRelative(t, await inviteFor(t, 'pip'), 'pip@family.test', 'Pip', 'Alder');
+    const r = await change(lee, 'bea', { op: { op: 'connection-edit', relation: 'partner', otherId: 'pip', start: { d: '2002' }, was: { start: { d: '2001', p: null } } }, sources: register });
+    expect(r.status, JSON.stringify(r.body)).toBe(202);
+    const id = r.body.change.id as string;
+    expect((await bea.post(`/api/me/approvals/${id}`, { decision: 'approve' })).body.change).toMatchObject({ state: 'waiting' });
+    before(t, () => t.db.execute("INSERT INTO fh.citation (id, source_id, partnership_id, position, created_at, updated_at) VALUES ('doc', 's1', 'bea~pip', 0, now(), now())"));
+    expect((await pip.post(`/api/me/approvals/${id}`, { decision: 'approve', acceptCurrent: true })).body.change).toMatchObject({ state: 'waiting', needs: 'admin' });
+    expect((await rows(t, "SELECT start_date FROM fh.partnership WHERE id = 'bea~pip'"))[0].start_date).toBe('2001');
+  });
+
+  it('two sides that answer at once are both heard', async () => {
+    const { t, admin, bea, lee } = await world();
+    expect((await change(admin, 'bea', { op: { op: 'connection-add', relation: 'partner', other: { personId: 'pip' }, start: { d: '2001' } } })).body.applied).toBe(true);
+    const pip = await signUpRelative(t, await inviteFor(t, 'pip'), 'pip@family.test', 'Pip', 'Alder');
+    const id = (await change(lee, 'bea', { op: { op: 'connection-edit', relation: 'partner', otherId: 'pip', start: { d: '2002' }, was: { start: { d: '2001', p: null } } }, sources: register })).body.change.id as string;
+    before(t, async () => expect((await pip.post(`/api/me/approvals/${id}`, { decision: 'approve' })).body.change).toMatchObject({ state: 'waiting' }));
+    expect((await bea.post(`/api/me/approvals/${id}`, { decision: 'approve' })).body.change).toMatchObject({ state: 'applied' });
+    expect((await rows(t, "SELECT start_date FROM fh.partnership WHERE id = 'bea~pip'"))[0].start_date).toBe('2002');
+  });
+});

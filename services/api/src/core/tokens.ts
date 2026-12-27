@@ -171,8 +171,12 @@ export function bearerFromRequest(req: HttpReq): string | null {
 }
 
 export interface TokenService {
-  /** Creates a personal access token. The token text is returned once and never stored. */
-  createPersonalToken(sub: string, label: unknown, opts?: { admin?: boolean }): Promise<PersonalToken & { token: string }>;
+  /**
+   * Creates a personal access token. The token text is returned once and never stored. `sessionEnded` is asked once
+   * the token is stored: whether the session that makes it was ended meanwhile (core/session.ts `endedSince`). Then,
+   * and when everything the account holds was ended, there is no token: throws GrantEndedError.
+   */
+  createPersonalToken(sub: string, label: unknown, opts?: { admin?: boolean; sessionEnded?: () => Promise<boolean> }): Promise<PersonalToken & { token: string }>;
   listPersonalTokens(sub: string): Promise<PersonalToken[]>;
   /** Deletes one of the user's own tokens by its public id. False if it is not theirs. */
   revokeToken(sub: string, id: string): Promise<boolean>;
@@ -352,6 +356,13 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       const token = newToken(PERSONAL_TOKEN_PREFIX);
       const item = await store(token, { kind: 'pat', sub, label: text || 'Personal token' }, PERSONAL_TOKEN_TTL);
       if (opts?.admin) await giveAdminRight(sub, { token: item.id }, item.expiresAt);
+      // As in `issue`: the revocation may not have seen what was just stored. The token's own time is not enough here:
+      // a session looked up before it was ended can stamp its token after the marker. (Whatever ends the sessions
+      // marks them before it marks the tokens, so one of the two questions finds it.)
+      if ((await ended(sub, undefined, item.created)) || (await opts?.sessionEnded?.())) {
+        await Promise.all([kv.delete(item.pk, item.sk), kv.delete(adminRightKey(sub), adminRightSk({ token: item.id }))]);
+        throw new GrantEndedError();
+      }
       return { ...toPersonal(item, opts?.admin === true), token };
     },
 

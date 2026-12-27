@@ -27,7 +27,7 @@ import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
 import { sqlState } from '../db/types';
 import type { AuthProvider, BlobStore } from '../ports';
-import { auditReason, writeAudit } from './audit';
+import { auditReason, planCopyNote, writeAudit } from './audit';
 import { storyMdRefs } from './story-md';
 import { slugOf } from './blocks';
 import { FactAdminError, isFactType, planFactUndo } from './fact-admin';
@@ -91,8 +91,8 @@ export interface ChangeView {
   undoes: string | null;
   /** Whether `POST /api/admin/changes/{id}/undo` can take it back. */
   canUndo: boolean;
-  /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, and that an assistant asked. Of a page they cited, which is to be fetched: 'to-copy', and 'assistant' or 'site'. */
-  fetch?: { outcome: string; via: string };
+  /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, that an assistant asked, and `from`, the host that answered where the address led on to another. Of a page they cited, which is to be fetched: 'to-copy' (or 'over-allowance': it is not), and 'assistant' or 'site'. */
+  fetch?: { outcome: string; via: string; from?: string };
   /** Of `assistant-admin-changed`: given or taken away; `one`: of one connection (entries from before that were about a whole account), by its name where that was kept. */
   right?: { on: boolean; one: boolean; name: string | null };
 }
@@ -143,6 +143,8 @@ export interface AdminDeps {
   tree: TreeService;
   auth: AuthProvider;
   tokens: TokenService;
+  /** Refuses the ID tokens an account has out, on every warm function at once (core/session.ts `endIdTokens`). */
+  endSessions(sub: string): Promise<void>;
   uploads: UploadService;
   /** Removes a file sent with a suggestion for good, as its own route does (core/suggestions.ts). */
   removeAttachment: (admin: SessionUser, uploadId: string, body: unknown) => Promise<{ versions: number }>;
@@ -741,6 +743,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
           if (old) plan.update(SOURCE_SPEC, next);
           else plan.insert(SOURCE_SPEC, next, { position: number });
           plan.log({ table: 'source', rowId: next.id, action: old ? 'update' : 'create', before: old ? sourceOf(old) : null, after: sourceOf(next), reason: auditReason(body) ?? null });
+          // (the page of one of the research's sources is not this site's to copy)
+          if (next.url && next.url !== old?.url && number > SITE_SOURCE_BASE) await planCopyNote(q, plan, { n: number, url: next.url }, { accountId: admin.sub, at: new Date(nowMs).toISOString(), byAdmin: true });
           await plan.applyIn(q, { actor: actorOf(admin), nowMs });
           return sourceOf(next);
         }),
@@ -866,10 +870,13 @@ export function createAdminService(deps: AdminDeps): AdminService {
         if (!(await db.query('SELECT 1 FROM fh.account WHERE id = $1', [id])).length) return notFound('account');
         // whether this changes anything, for the notice: none when it was disabled (or enabled) already
         const was = await deps.auth.getUser(id).catch(() => null);
-        // The row first, so open sessions end even if the provider call fails half-way. An unlinked
-        // account has no status to change (it has no person): its tokens are made stale instead, and
-        // the identity provider, which is disabled next, refuses to renew them.
-        if (hidden) await db.execute("UPDATE fh.account SET status = CASE WHEN person_id IS NULL THEN status ELSE 'disabled' END, valid_after = $3, updated_at = $2 WHERE id = $1", [id, at, Math.floor(nowMs / 1000) + 1]);
+        // The row and the sessions first, so that they end even if the provider call fails half-way. An unlinked
+        // account has no status to change (it has no person): the identity provider, which is disabled next,
+        // refuses to renew its session.
+        if (hidden) {
+          await db.execute("UPDATE fh.account SET status = CASE WHEN person_id IS NULL THEN status ELSE 'disabled' END, updated_at = $2 WHERE id = $1", [id, at]);
+          await deps.endSessions(id);
+        }
         await deps.auth.setDisabled(id, hidden);
         if (hidden) await deps.tokens.revokeAllForUser(id);
         else await db.execute("UPDATE fh.account SET status = 'active', updated_at = $2 WHERE id = $1 AND status = 'disabled'", [id, at]);
@@ -935,7 +942,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
         // the address the notice goes to, read while the identity still exists
         const address = (await deps.notices?.addressOf(id)) ?? null;
         // sessions and agent tokens end first, then the identity, then the row; the person row stays
-        await db.execute("UPDATE fh.account SET status = CASE WHEN person_id IS NULL THEN status ELSE 'disabled' END, valid_after = $3, updated_at = $2 WHERE id = $1", [id, at, Math.floor(nowMs / 1000) + 1]);
+        await db.execute("UPDATE fh.account SET status = CASE WHEN person_id IS NULL THEN status ELSE 'disabled' END, updated_at = $2 WHERE id = $1", [id, at]);
+        await deps.endSessions(id);
         await deps.auth.setDisabled(id, true).catch(() => undefined);
         await deps.tokens.revokeAllForUser(id);
         await deps.auth.deleteUser(id);
@@ -1097,7 +1105,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
         undoneAt: iso(r.undone_at as Date | null),
         undoes: (r.undoes as string | null) ?? null,
         canUndo: r.actor !== 'import' && (UNDOABLE.has(String(r.table_name)) || (isPlainObject(r.detail) && isFactType(r.detail.type))) && r.undone_at === null && r.action !== 'merge' && r.action !== 'undo' && (r.before !== null || r.after !== null),
-        ...(r.table_name === 'web-file' && isPlainObject(r.detail) ? { fetch: { outcome: String(r.detail.outcome), via: String(r.detail.via) } } : {}),
+        ...(r.table_name === 'web-file' && isPlainObject(r.detail) ? { fetch: { outcome: String(r.detail.outcome), via: String(r.detail.via), ...(typeof r.detail.from === 'string' ? { from: r.detail.from } : {}) } } : {}),
         // which assistant was given the administrator right, or lost it, by its name (an older entry has none to say)
         ...(r.action === 'assistant-admin-changed' && isPlainObject(r.detail) ? { right: { on: r.detail.on === true, one: 'connection' in r.detail || 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null } } : {}),
       }));

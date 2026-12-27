@@ -2,7 +2,6 @@ import { Duration } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import { CfnWebACL } from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
-import { API_PATH_PATTERNS } from './site';
 
 /** How far back the firewall counts, in seconds, each time it looks at an address. */
 export const RATE_WINDOW_SEC = 300;
@@ -18,12 +17,20 @@ export const ANONYMOUS_LIMIT = 150;
 export const ANONYMOUS_PATHS = ['/api/auth/*', '/oauth/register*', '/oauth/token*', '/oauth/authorize*', '/s/*'] as const;
 
 /**
- * Requests one address may make in the window to anything the API answers: 10 a second on average, a fifth of the
- * API's own throttle (lib/api.ts). One page of the app is tens of requests, a first load of a very large record
- * about 50 more (the people list in parts of 1,000), each picture scrolled into view is one, and an assistant at
- * work a few a second (900 in the window at three a second). A household doing all of that at once stays near half.
+ * Requests one address may make in the window to anything at all, the site's own files included: just under 12 a second
+ * on average, less than a quarter of the API's own throttle (lib/api.ts). Every request counts because CloudFront
+ * chooses who answers by the path as it understands it, and a rule that named the API's paths could be told another
+ * one (`/api/x%2f..%2f..%2fphotos` read as /photos here and went to the API there).
+ *
+ * To the API (3,000 of them): one page of the app is tens of requests, a first load of a very large record about 50
+ * more (the people list in parts of 1,000), each picture scrolled into view is one, and an assistant at work a few a
+ * second (900 in the window at three a second). A household doing all of that at once stays near half.
+ * To the site's files (the other 500): a first load is 8 (the page, its icon, the stylesheet, js/config.js, main.js
+ * and the three parts it imports), and everything there is to fetch, the globe, the 3D tree, the editors and the maps
+ * with it, 20. A browser keeps them for five minutes, and moving about in the app fetches no page. So the 500 are the
+ * whole site 25 times over in five minutes, for one home address.
  */
-export const GENERAL_LIMIT = 3000;
+export const GENERAL_LIMIT = 3500;
 
 /** The web ACL's name and metric name, and the metric names of its rules. */
 export const FIREWALL_NAME = 'FamilyHistoryFirewall';
@@ -32,33 +39,41 @@ export const GENERAL_RULE = 'ApiRatePerAddress';
 
 const BLOCK_BODY = 'slow-down';
 export const BLOCK_WORDS = 'Too many requests from your connection. Please wait a few minutes and try again.\n';
+/** On a blocked answer, so that the app tells it from the API's own throttle and does not ask again (web/src/retry.ts). */
+export const BLOCK_HEADER = 'X-FH-Blocked';
 
-/** A CloudFront-style path pattern as a condition: a closing * means "starts with". */
-function pathIs(pattern: string): CfnWebACL.StatementProperty {
+/**
+ * The ways a path is read before it is held against the strict rule's paths; one that fits is enough. The API answers
+ * a path as it was written or decoded once (doubled slashes and a closing one do not matter to it), and CloudFront
+ * sends it whatever comes out under /api/, /oauth/ or /s/ once dots are resolved. Reading it decoded and resolved
+ * alone is not enough: that turns `/s/x%2f..%2f..%2fphotos` into /photos, which the API answers as a share link.
+ */
+const READINGS = [[], ['URL_DECODE'], ['URL_DECODE', 'NORMALIZE_PATH'], ['NORMALIZE_PATH', 'URL_DECODE']] as const;
+
+/** Conditions for paths that begin like one of `patterns` (`/s/*`), in any of the readings, in either case. */
+function pathsLike(patterns: readonly string[]): CfnWebACL.StatementProperty {
+  const regexString = `^(?:${patterns.map((p) => p.replace(/\*$/, '').replace(/\//g, '/+')).join('|')})`;
   return {
-    byteMatchStatement: {
-      fieldToMatch: { uriPath: {} },
-      positionalConstraint: pattern.endsWith('*') ? 'STARTS_WITH' : 'EXACTLY',
-      searchString: pattern.replace(/\*$/, ''),
-      // the path as it will be understood, so that //api/… or %61pi is counted like /api/…
-      textTransformations: [
-        { priority: 0, type: 'URL_DECODE' },
-        { priority: 1, type: 'NORMALIZE_PATH' },
-      ],
+    orStatement: {
+      statements: READINGS.map((reading) => ({
+        regexMatchStatement: { fieldToMatch: { uriPath: {} }, regexString, textTransformations: [...reading, 'LOWERCASE'].map((type, priority) => ({ priority, type })) },
+      })),
     },
   };
 }
 
-function rateRule(name: string, priority: number, limit: number, paths: readonly string[]): CfnWebACL.RuleProperty {
+/** A limit per address: on the paths given, or on every request. */
+function rateRule(name: string, priority: number, limit: number, paths?: readonly string[]): CfnWebACL.RuleProperty {
   return {
     name,
     priority,
     statement: {
       rateBasedStatement: {
+        // each address by itself: AWS WAF cannot count a whole IPv6 network as one, so the distribution has no IPv6 (lib/site.ts)
         aggregateKeyType: 'IP',
         limit,
         evaluationWindowSec: RATE_WINDOW_SEC,
-        scopeDownStatement: { orStatement: { statements: paths.map(pathIs) } },
+        ...(paths ? { scopeDownStatement: pathsLike(paths) } : {}),
       },
     },
     action: {
@@ -66,12 +81,13 @@ function rateRule(name: string, priority: number, limit: number, paths: readonly
         customResponse: {
           responseCode: 429,
           customResponseBodyKey: BLOCK_BODY,
-          responseHeaders: [{ name: 'Retry-After', value: String(RATE_WINDOW_SEC) }],
+          responseHeaders: [{ name: 'Retry-After', value: String(RATE_WINDOW_SEC) }, { name: BLOCK_HEADER, value: '1' }],
         },
       },
     },
-    // only what a rule blocks is sampled: the owner can see who was turned away, and nothing of ordinary use
-    visibilityConfig: { cloudWatchMetricsEnabled: true, metricName: name, sampledRequestsEnabled: true },
+    // Counted, not sampled: a sample keeps the path for three hours for whoever may read samples, and the path of a
+    // share link (/s/<token>) is its secret, which nothing can blank there. The alarm needs the count only.
+    visibilityConfig: { cloudWatchMetricsEnabled: true, metricName: name, sampledRequestsEnabled: false },
   };
 }
 
@@ -80,7 +96,7 @@ function rateRule(name: string, priority: number, limit: number, paths: readonly
  * is one bucket for the whole site, so without these one stranger could keep everyone at "too many requests".
  *
  * A web ACL for CloudFront can only be made in us-east-1, which is where lib/config.ts keeps the whole stack.
- * The static app shell is in neither rule (CloudFront and the bucket carry it). There are no managed rule groups
+ * There are no managed rule groups
  * and no logging: each would add a charge. It does not cover the API's own execute-api address (docs/deploy.md,
  * "The firewall").
  */
@@ -91,13 +107,13 @@ export class Firewall extends Construct {
     super(scope, id);
     const acl = new CfnWebACL(this, 'Acl', {
       name: FIREWALL_NAME,
-      description: 'Family history: a limit per address on what reaches the API',
+      description: 'Family history: a limit per address on what reaches the site',
       scope: 'CLOUDFRONT',
       defaultAction: { allow: {} },
       customResponseBodies: { [BLOCK_BODY]: { contentType: 'TEXT_PLAIN', content: BLOCK_WORDS } },
-      // not sampled: these are the requests let through, with a member's cookies on them
+      // not sampled either: these are the requests let through, with a member's cookies on them
       visibilityConfig: { cloudWatchMetricsEnabled: true, metricName: FIREWALL_NAME, sampledRequestsEnabled: false },
-      // a blocked request's sample is kept for three hours; cookies, tokens and query strings are blanked in it
+      // nothing is sampled or logged now; should somebody switch either on in the console, these are blanked in it
       dataProtectionConfig: {
         dataProtections: [
           { field: { fieldType: 'SINGLE_HEADER', fieldKeys: ['authorization', 'cookie'] }, action: 'SUBSTITUTION' },
@@ -106,8 +122,7 @@ export class Firewall extends Construct {
       },
       rules: [
         rateRule(ANONYMOUS_RULE, 0, ANONYMOUS_LIMIT, ANONYMOUS_PATHS),
-        // every path CloudFront sends to the API, so that a new one cannot be left out
-        rateRule(GENERAL_RULE, 1, GENERAL_LIMIT, API_PATH_PATTERNS),
+        rateRule(GENERAL_RULE, 1, GENERAL_LIMIT),
       ],
     });
     this.arn = acl.attrArn;

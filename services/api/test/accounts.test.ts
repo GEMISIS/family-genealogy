@@ -171,6 +171,9 @@ describe('an account made directly in the user pool', () => {
     expect((await admin.post(`/api/admin/users/${sub}/link`, { set: 'uma' })).body.personId).toBe('uma');
     expect((await c.post('/api/setup/identity', { confirm: true })).body.settled).toBe(true);
     expect((await admin.post(`/api/admin/users/${sub}/link`, { unlink: true })).body).toEqual({ ok: true, personId: null, linkStatus: 'none' });
+    // the open session is refused at once; the renewal the app does by itself finds the account unlinked
+    expect((await c.get('/api/index')).body.error).toBe('expired');
+    expect((await c.post('/api/auth/refresh')).body.user.personId).toBeNull();
     expect((await c.get('/api/index')).body.error).toBe('unlinked');
     expect(await account(t, 'nobody@family.test')).toMatchObject({ person_id: null, status: 'unlinked', research_consent: false });
     expect(await t.app.deps.tokens.listPersonalTokens(sub)).toEqual([]);
@@ -385,6 +388,7 @@ describe('"Is this you?"', () => {
     expect((await admin.get('/api/admin/identity')).body.selfConfirmed).toEqual([]);
     // or the administrator undoes it
     expect((await admin.post(`/api/admin/users/${sub}/link`, { unlink: true })).body.linkStatus).toBe('none');
+    await c.post('/api/auth/refresh');
     expect((await c.get('/api/index')).body.error).toBe('unlinked');
     expect((await other.post('/api/suggestions', hal)).body.error).toBe('branch_closed');
   });
@@ -421,6 +425,7 @@ describe('"Is this you?"', () => {
     const [early] = (await find(declined)).body.candidates;
 
     for (const c of [invited, found]) expect((await admin.post(`/api/admin/users/${await sub(c)}/link`, { unlink: true })).status).toBe(200);
+    for (const c of [invited, found]) expect((await c.post('/api/auth/refresh')).status).toBe(200);
     await declined.post('/api/setup/identity/request', { name: 'Hal Thorne', relation: 'A cousin.' });
     const [request] = (await admin.get('/api/admin/identity')).body.requests;
     expect((await admin.post(`/api/admin/identity/requests/${request.id}/decision`, { decision: 'decline' })).status).toBe(200);

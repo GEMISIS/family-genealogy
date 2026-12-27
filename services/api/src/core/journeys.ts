@@ -93,7 +93,7 @@ const KIND_WORDS: Record<string, JourneyKind> = { 'migration-within-a-country': 
 const MEANS_WORDS: Record<string, JourneyMeans> = { train: 'rail', railway: 'rail', railroad: 'rail', car: 'road', coach: 'road', bus: 'road', boat: 'ship', steamship: 'ship', sea: 'ship', plane: 'air', walking: 'foot', riverboat: 'river', horse: 'road', horseback: 'road', stagecoach: 'road', canal: 'river', steamboat: 'river' };
 const ROLE_WORDS: Record<string, JourneyRole> = { 'head-of-party': 'head', passenger: 'traveller', traveler: 'traveller', born: 'born-on-the-way', died: 'died-on-the-way' };
 /** A text that says nothing is known ("unknown", "not known", "?"), with the remark in brackets it may carry. */
-export const UNKNOWN_TEXT = /^(?:unknown|not known|\?+)\s*(?:[(\[]\s*(.*?)\s*[)\]])?[\s.]*$/i;
+export const UNKNOWN_TEXT = /^(?:unknown|not known|\?+)\s*(?:[(\[]\s*(\S.*)?[)\]])?[\s.]*$/i;
 const word = (v: unknown): string => (typeof v === 'string' ? v.trim().toLowerCase().replace(/[\s_]+/g, '-') : '');
 
 /** True for text that reads like a street address rather than a town. */
@@ -137,7 +137,7 @@ export function validateJourney(input: unknown, ctx: JourneyContext, opts: { len
   const remarks: string[] = [];
   const unknownText = (text: string, what: string, into: string[] = remarks): boolean => {
     const unknown = UNKNOWN_TEXT.exec(text);
-    if (unknown?.[1]) into.push(`${what[0].toUpperCase()}${what.slice(1)} unknown (${unknown[1]}).`);
+    if (unknown?.[1]) into.push(`${what[0].toUpperCase()}${what.slice(1)} unknown (${unknown[1].trim()}).`);
     return unknown !== null;
   };
   const free = (v: unknown, max: number, what: string, multiline = false): string => {

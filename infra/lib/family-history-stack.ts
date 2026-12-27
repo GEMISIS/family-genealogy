@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { Annotations, CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
+import { Annotations, Aws, CfnOutput, Duration, Fn, Stack, type StackProps } from 'aws-cdk-lib';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -72,6 +72,11 @@ export class FamilyHistoryStack extends Stack {
     });
     if (config.emailViaSes) auth.userPool.node.addDependency(mail.identity);
 
+    // What CloudFront shows the API to be believed about a viewer's address (services/api/src/core/caller.ts): the
+    // random part of this stack's own id. It is published nowhere, never changes, and needs no secret to be kept; all
+    // it could give away is an allowance counted per address.
+    const edgeKey = Fn.select(2, Fn.split('/', Aws.STACK_ID));
+
     // --- api Lambda -------------------------------------------------------------------------------
     const apiFn = serviceFunction(this, 'ApiFn', {
       entry: 'services/api/src/handler.ts',
@@ -101,6 +106,7 @@ export class FamilyHistoryStack extends Stack {
         SELF_CONTRIBUTIONS: config.selfContributions,
         // the security notices (password reset, second step, admin rights, account disabled …) come from here
         EMAIL_FROM: mail.fromAddress,
+        EDGE_KEY: edgeKey,
       },
     });
     // the database: may connect, as the database role scripts/db-migrate.ts maps to this IAM role
@@ -242,6 +248,7 @@ export class FamilyHistoryStack extends Stack {
       siteTagline: config.siteTagline,
       webDir,
       apiOriginDomain: api.originDomain,
+      edgeKey,
       dataBucket: storage.dataBucket,
       webAclArn: firewall?.arn,
     });

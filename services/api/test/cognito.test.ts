@@ -19,7 +19,9 @@ const RESULT = { IdToken: jwt({ sub: SUB, email: EMAIL }), RefreshToken: 'cognit
 const refused = (message: string) => Object.assign(new Error(message), { name: 'NotAuthorizedException' });
 
 /** `answers`: what each command is answered with, by its name; an Error is thrown. `secret` null: a client without one. */
-function world(answers: Record<string, any> = {}, secret: string | null = SECRET) {
+function world(answers: Record<string, any> = {}, first: string | null = SECRET) {
+  let secret = first, clock = 0;
+  const log: { event: string; fields?: Record<string, unknown> }[] = [];
   const sent: { name: string; input: any }[] = [];
   const client = {
     send: async (command: any) => {
@@ -34,7 +36,7 @@ function world(answers: Record<string, any> = {}, secret: string | null = SECRET
       if (input.ClientId !== undefined && secret !== null) {
         const p = input.AuthParameters ?? input.ChallengeResponses;
         const username = p ? (p.USERNAME ?? SUB) : input.Username;
-        const good = name === 'RevokeToken' ? input.ClientSecret === secret : (p ? p.SECRET_HASH : input.SecretHash) === hashOver(username);
+        const good = name === 'RevokeToken' ? input.ClientSecret === secret : (p ? p.SECRET_HASH : input.SecretHash) === secretHash(username, CLIENT, secret);
         if (!good) throw refused(`Unable to verify secret hash for client ${CLIENT}`);
       }
       const answer = typeof answers[name] === 'function' ? answers[name](input) : answers[name];
@@ -42,7 +44,7 @@ function world(answers: Record<string, any> = {}, secret: string | null = SECRET
       return answer ?? {};
     },
   };
-  return { sent, auth: new CognitoAuthProvider(POOL, CLIENT, client as never, { emailCodes: true }), of: (name: string) => sent.filter((s) => s.name === name).map((s) => s.input) };
+  return { sent, auth: new CognitoAuthProvider(POOL, CLIENT, client as never, { emailCodes: true, now: () => clock, log: (event, fields) => log.push({ event, fields }) }), log, change: (to: string) => { secret = to; }, advance: (ms: number) => { clock += ms; }, of: (name: string) => sent.filter((s) => s.name === name).map((s) => s.input) };
 }
 const USER = { Username: SUB, UserStatus: 'CONFIRMED', Enabled: true, UserAttributes: [{ Name: 'sub', Value: SUB }, { Name: 'email', Value: EMAIL }] };
 
@@ -79,6 +81,72 @@ describe('the secret of the app client', () => {
     await w.auth.revoke(`${SUB}.token`);
     expect(w.of('AdminInitiateAuth')[0].AuthParameters).toEqual({ USERNAME: EMAIL, PASSWORD });
     expect(w.of('RevokeToken')).toEqual([{ ClientId: CLIENT, Token: 'token' }]);
+  });
+});
+
+describe('a secret that was changed while a function was warm', () => {
+  const LATER = 'example-secret-after-the-change';
+  const challenge = { AdminInitiateAuth: (i: any) => (i.AuthFlow === 'REFRESH_TOKEN_AUTH' ? { AuthenticationResult: RESULT } : { ChallengeName: 'SOFTWARE_TOKEN_MFA', Session: 's' }) };
+  const calls: [string, (w: ReturnType<typeof world>) => Promise<unknown>, string][] = [
+    ['signing in', (w) => w.auth.login(EMAIL, PASSWORD), 'AdminInitiateAuth'],
+    ['renewing', (w) => w.auth.refresh(`${SUB}.token`), 'AdminInitiateAuth'],
+    ['a reset', (w) => w.auth.reset(EMAIL, '123456', PASSWORD), 'ConfirmForgotPassword'],
+    ['asking for a reset', (w) => w.auth.forgot(EMAIL), 'ForgotPassword'],
+    ['signing out', (w) => w.auth.revoke(`${SUB}.token`), 'RevokeToken'],
+  ];
+  for (const [what, run, command] of calls) {
+    it(`${what}: is read again, and the call goes through`, async () => {
+      const w = world(challenge);
+      await w.auth.revoke(`${SUB}.first`);
+      w.change(LATER);
+      w.advance(3600_000);
+      const before = w.of(command).length;
+      await run(w);
+      expect(w.of('DescribeUserPoolClient')).toHaveLength(2);
+      expect(w.of(command).length - before).toBe(2);
+      expect(w.log).toEqual([]);
+      await run(w);
+      expect(w.of('DescribeUserPoolClient')).toHaveLength(2);
+    });
+  }
+
+  it('cookies that name somebody else do not have it read again and again', async () => {
+    const w = world(challenge);
+    w.advance(3600_000);
+    const other = `${SUB.replace(/^0/, '1')}.token`;
+    const wrong = world({ AdminInitiateAuth: refused('Unable to verify secret hash for client x') });
+    for (let i = 0; i < 20; i++) await expect(wrong.auth.refresh(other)).rejects.toMatchObject({ code: 'invalid' });
+    wrong.advance(61_000);
+    for (let i = 0; i < 20; i++) await expect(wrong.auth.refresh(other)).rejects.toMatchObject({ code: 'invalid' });
+    expect(wrong.of('DescribeUserPoolClient')).toHaveLength(2);
+    // the secret was the same: nothing is sent a second time
+    expect(wrong.of('AdminInitiateAuth')).toHaveLength(40);
+  });
+
+  it('a revoke that could not be sent is logged, by the name of the error only, and stops nobody', async () => {
+    const w = world({ RevokeToken: Object.assign(new Error(`cannot reach it for ${EMAIL}`), { name: 'TimeoutError' }) });
+    await w.auth.revoke(`${SUB}.token`);
+    expect(w.log).toEqual([{ event: 'revoke_failed', fields: { name: 'TimeoutError' } }]);
+  });
+});
+
+describe('asking for a reset does the same whether the address has an account or not', () => {
+  const none = Object.assign(new Error('x'), { name: 'UserNotFoundException' });
+  const known = (i: any) => (i.Username === EMAIL ? { ...USER, UserMFASettingList: ['SOFTWARE_TOKEN_MFA'] } : none);
+  it('the same calls', async () => {
+    const [a, b] = [world({ AdminGetUser: known }), world({ AdminGetUser: known })];
+    await a.auth.forgot(EMAIL);
+    await b.auth.forgot('nobody@family.test');
+    expect(a.sent.map((s) => s.name)).toEqual(['DescribeUserPoolClient', 'AdminGetUser', 'ForgotPassword']);
+    expect(b.sent.map((s) => s.name)).toEqual(a.sent.map((s) => s.name));
+  });
+  it('the same answer when something is wrong', async () => {
+    const down = Object.assign(new Error('down'), { name: 'ServiceUnavailable' });
+    for (const answers of [{ DescribeUserPoolClient: down }, { ForgotPassword: down }]) {
+      const got = [];
+      for (const email of [EMAIL, 'nobody@family.test']) got.push(await world({ AdminGetUser: known, ...answers }).auth.forgot(email).then(() => 'ok', (e: Error) => `${e.name}: ${e.message}`));
+      expect(got[1]).toBe(got[0]);
+    }
   });
 });
 

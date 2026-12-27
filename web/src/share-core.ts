@@ -66,6 +66,7 @@ export const OFFLINE = 'Could not reach the server. Check your connection and tr
 /** The refusal of `POST /api/shares` in plain words, and whether trying again could help. */
 export function makeRefusal(e: Refusal | null | undefined): { words: string; retry: boolean } {
   const status = e ? e.status || 0 : 0;
+  if (e && e.code === 'blocked') return { words: e.message || 'Wait a few minutes and try again.', retry: true };
   if (status === 429) return { words: 'You have made as many share links as one day allows. Try again tomorrow.', retry: false };
   if (status === 403 || status === 404 || status === 400 || status === 409 || status === 422) return { words: 'This page cannot be shared.', retry: false };
   if (status >= 500) return { words: 'The server ran into a problem. Try again in a moment.', retry: true };

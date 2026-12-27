@@ -108,17 +108,19 @@ export interface NewUserInput {
  * `created`: a user now exists in waiting and a registration code was emailed to them.
  * `pending`: this email already has a registration in waiting (no new code was sent).
  * `exists`: a confirmed user already has this email; nothing was changed.
+ * `held`: nobody has this email, but the caller's `maySend` said no; nothing was changed.
  */
-export type CreateUserResult = { outcome: 'created' | 'pending'; sub: string } | { outcome: 'exists' };
+export type CreateUserResult = { outcome: 'created' | 'pending'; sub: string } | { outcome: 'exists' | 'held' };
 
 export interface AuthProvider {
   /**
    * Creates a user for someone the site has decided to admit (there is no self sign-up: the pool
    * accepts users only from here). The user cannot sign in yet: a registration code is emailed,
    * and `confirm` turns it and a password of their choosing into a working account.
+   * `maySend` is asked when nobody has the address yet, before the user is made and the code goes out.
    * Throws AuthError (`limit`, `unknown`).
    */
-  createUser(input: NewUserInput): Promise<CreateUserResult>;
+  createUser(input: NewUserInput, maySend?: () => Promise<boolean>): Promise<CreateUserResult>;
   /**
    * Finishes a registration: the emailed code proves the mailbox, `password` becomes the password,
    * and the email is marked verified. Throws AuthError: `code` (wrong or expired code, or nothing

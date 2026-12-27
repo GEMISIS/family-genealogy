@@ -45,10 +45,12 @@ export function awsBaseDeps(env: NodeJS.ProcessEnv = process.env): BaseDeps {
       shareCard: env.SHARE_CARD === '1',
       ...(env.SITE_CREDIT ? { siteCredit: env.SITE_CREDIT } : {}),
       secureCookies: true,
+      // without it (a stack deployed before this existed) every viewer counts as the CloudFront address they came through
+      ...(env.EDGE_KEY ? { edgeKey: env.EDGE_KEY } : {}),
       selfContributions: env.SELF_CONTRIBUTIONS === 'publish-then-review' ? 'publish-then-review' : 'approve-first',
     },
     // EMAIL_CODES=1: the pool sends through SES, so emailed sign-in codes can be offered
-    auth: new CognitoAuthProvider(userPoolId, clientId, undefined, { emailCodes: env.EMAIL_CODES === '1' }),
+    auth: new CognitoAuthProvider(userPoolId, clientId, undefined, { emailCodes: env.EMAIL_CODES === '1', log: jsonLog }),
     verifier: new CognitoIdTokenVerifier(userPoolId, clientId),
     kv: new DynamoKV(requireEnv(env, 'TABLE_NAME')),
     db: dsqlFromEnv(env, 'fh_api'),

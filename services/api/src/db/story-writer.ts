@@ -231,7 +231,7 @@ export async function planPublishStory(q: Queryable, plan: Plan, sent: StoryDraf
   const people = new Set((await q.query<{ id: string }>('SELECT id FROM fh.person')).map((r) => r.id));
   const visits = new Set((await q.query<{ id: string }>('SELECT id FROM fh.place_to_visit')).map((r) => r.id));
   const branches = new Set((await q.query<{ id: string }>('SELECT id FROM fh.branch')).map((r) => r.id));
-  const cited = await planStorySources(q, plan, sent.markdown, opts.sources, { slug, authorId: opts.authorId, suggestionId: opts.suggestionId });
+  const cited = await planStorySources(q, plan, sent.markdown, opts.sources, { slug, authorId: opts.authorId, suggestionId: opts.suggestionId, at: opts.at });
   // what is hidden in the chapter as it is stored: the draft does not say it, and does not ask for it to go
   const stored = existing ? storedMarkdown(existing) : '';
   const shown = await shownIn(q, [stored, cited.markdown], { media: [existing?.hero] });

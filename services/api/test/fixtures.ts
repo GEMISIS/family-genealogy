@@ -264,6 +264,7 @@ export function fixtureRaw(): RawData {
 export const ORIGIN = 'https://family.test';
 export const ADMIN_EMAIL = 'admin@family.test';
 export const PASSWORD = 'Correct-Horse-9';
+export const EDGE_KEY = 'what-cloudfront-says';
 
 export interface TestApp {
   app: App;
@@ -338,7 +339,7 @@ export async function closeDatabases(): Promise<void> {
 }
 
 /** `extras`: also publish service by war, places to see and the saved-copy list (a current data build). */
-export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review'; mailer?: Mailer; noticeTimeoutMs?: number; startCopies?: () => Promise<void>; partSizes?: { index?: number; media?: number; tags?: number }; treeRevalidateMs?: number } = {}): TestApp {
+export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review'; mailer?: Mailer; noticeTimeoutMs?: number; wait?: (ms: number) => Promise<void>; startCopies?: () => Promise<void>; partSizes?: { index?: number; media?: number; tags?: number }; treeRevalidateMs?: number } = {}): TestApp {
   let clock = START;
   const now = () => clock;
   const given = opts.raw ?? fixtureRaw();
@@ -379,7 +380,7 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
   const files = new Map<string, WebAnswer>();
   const web = new MemoryWebFetcher(files);
   const inner = createApp({
-    config: { siteOrigin: ORIGIN, extraOrigins: [], siteTitle: 'Test family', secureCookies: true, selfContributions: opts.selfContributions },
+    config: { siteOrigin: ORIGIN, extraOrigins: [], siteTitle: 'Test family', secureCookies: true, edgeKey: EDGE_KEY, selfContributions: opts.selfContributions },
     // the real image processing (sharp), run in this process against the in-memory bucket
     images: localImageProcessor(blobs),
     auth,
@@ -393,6 +394,8 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
     mailer: opts.mailer ?? mailer,
     web,
     noticeTimeoutMs: opts.noticeTimeoutMs,
+    // nobody waits in a test, unless it is about the waiting
+    wait: opts.wait ?? (async () => undefined),
     startCopies: opts.startCopies,
     // tests look at what they just wrote: no trusting a loaded tree for a while
     treeRevalidateMs: opts.treeRevalidateMs ?? 0,

@@ -144,7 +144,7 @@ export async function planJourney(q: Queryable, plan: Plan, given: JourneyRecord
       const hint = opts.hints?.get(w.text);
       const old = have.get(pid);
       if (old) {
-        if (hint?.lat !== undefined && hint.lon !== undefined && old.latitude === null && old.longitude === null) plan.statement('UPDATE fh.place SET latitude = $2, longitude = $3 WHERE id = $1 AND latitude IS NULL AND longitude IS NULL', [pid, hint.lat, hint.lon], 1);
+        if (hint?.lat !== undefined && hint.lon !== undefined && old.latitude === null && old.longitude === null) plan.statement('UPDATE fh.place SET latitude = $2, longitude = $3 WHERE id = $1 AND latitude IS NULL AND longitude IS NULL', [pid, hint.lat, hint.lon], 1, { keeps: true });
         continue;
       }
       if (opts.plannedPlaces?.has(pid)) continue;
