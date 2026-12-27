@@ -30,13 +30,14 @@ export class S3BlobStore implements BlobStore {
 
   presign(key: string, opts: PresignOptions): Promise<string> {
     // The response headers are part of the signed URL. By default (media): the browser may keep the
-    // image privately, and it is always treated as an image, whatever the object's stored metadata
+    // image privately (no longer than its address can be asked for again: routes/tree.ts signs one for two hours at
+    // most, and nothing can take it back from the browser: another origin), and it is always treated as an image, whatever the object's stored metadata
     // says. A saved source copy names its own type and disposition (core/copies.ts), so stored HTML
     // is downloaded, never rendered.
     const command = new GetObjectCommand({
       Bucket: this.bucket,
       Key: key,
-      ResponseCacheControl: opts.cacheControl ?? 'private, max-age=86400',
+      ResponseCacheControl: opts.cacheControl ?? 'private, max-age=7200',
       ResponseContentType: opts.contentType ?? 'image/jpeg',
       ResponseContentDisposition: opts.contentDisposition,
     });

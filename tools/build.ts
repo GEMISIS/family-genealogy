@@ -20,6 +20,7 @@ import { uniqueMediaIds } from './lib/media-ids.ts';
 import { resolve } from './lib/workspace.ts';
 /* one reading of a name for the site, the import and this build (the module imports nothing) */
 import { composeNarrative } from '../services/api/src/core/narrative.ts';
+import { isId } from '../services/api/src/core/validate.ts';
 import { birthSurnameFromParents, parseName, sameName } from '../services/api/src/core/name-parts.ts';
 import type { Side } from './lib/workspace.ts';
 import type { ActionsFile, ArchiveIndex, BasePerson, BaseSource, Findings, FindingsSource, HomeEntry, HomesData, JourneyPlace, LinkCheck, MediaItem, Meta, Overrides, PersonRecord,
@@ -34,6 +35,21 @@ const exists = (f: string): boolean => fs.existsSync(path.join(ROOT, f));
 const report: string[] = [];
 const log = (...a: unknown[]): void => { report.push(a.join(' ')); };
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/* What must be right for the site to be safe to draw is refused, all of it at once, before anything is written: the
+   status of a person, and the ids that become addresses and attributes. The line says which file and what is wrong
+   with it, and shows the offending word alone (cut short), never what stands around it. */
+const STATUSES = new Set(['confirmed', 'probable', 'lead', 'rejected', 'unknown']);
+const faults: string[] = [];
+const shown = (v: unknown): string => { const s = JSON.stringify(v) ?? 'nothing'; return s.length > 50 ? s.slice(0, 49) + '…' : s; };
+function checkId(file: string, what: string, id: unknown): void { if (!isId(id)) faults.push(`${file}: malformed id of ${what}: ${shown(id)} (letters, digits, "-" and "_" only, at most 80)`); }
+/* a picture's id is made from its file's name, so it is longer and may have a dot: the same rule as the API's (routes/pictures.ts) */
+function checkPictureId(file: string, what: string, id: unknown): void { if (typeof id !== 'string' || !/^[A-Za-z0-9_.-]{1,200}$/.test(id)) faults.push(`${file}: malformed id of ${what}: ${shown(id)} (letters, digits, "-", "_" and "." only, at most 200)`); }
+function checkStatus(file: string, what: string, status: unknown): void { if (!STATUSES.has(status as string)) faults.push(`${file}: unknown status of ${what}: ${shown(status)} (it is one of ${[...STATUSES].join(', ')})`); }
+/* (an entry without an id is passed over, and one without a status keeps the one it has) */
+function checkPeople(file: string, people: { id?: string; status?: string }[]): void {
+  people.forEach((fp, i) => { if (fp.id) checkId(file, `person ${i + 1}`, fp.id); if (fp.status) checkStatus(file, `person ${i + 1}`, fp.status); });
+}
+function stopAtFaults(): void { if (faults.length) { console.error('build: nothing was built.\n  ' + [...new Set(faults)].join('\n  ')); process.exit(1); } }
 /* table[key] as a plain object is read: a key that is null or missing finds nothing */
 const lookup = <T>(table: Record<string, T>, key: string | null | undefined): T | undefined => table[String(key)];
 
@@ -145,6 +161,7 @@ function splitDatePlace(loc: string | null | undefined): DatePlace {
   if (m) return { date: m[1].trim(), place: m[2].trim() };
   return { date: '', place: s };
 }
+basePeople.forEach((b, i) => { checkId('research/_baseline/people.json', `person ${i + 1}`, b.id); if (b.conf) checkStatus('research/_baseline/people.json', `person ${i + 1}`, b.conf); });
 for (const b of basePeople) {
   const loc = b.loc || [];
   const born = splitDatePlace(loc[0]), died = splitDatePlace(loc[2]);
@@ -170,6 +187,7 @@ for (const [branch] of BRANCHES) {
   branchSummaries[branch] = F.summary || '';
   openQuestions[branch] = F.open_questions || [];
   rejected[branch] = F.rejected || [];
+  checkPeople(f, F.people || []);
   const smap = addSources(branch, f, F.sources || []);
   const mapSrc = (arr?: SourceKey[] | null): number[] => [...new Set((arr || []).map(k => {
     if (typeof k === 'number') return k;
@@ -235,6 +253,7 @@ interface Applied { F: Findings; ms: (arr?: SourceKey[] | null) => number[]; lab
 function applySupplement(file: string, label: string, photoBranch: string): Applied | undefined {
   if (!exists(file)) return;
   let F: Findings; try { F = rd(file) as Findings; } catch (e) { log(`[${label}] INVALID JSON in ${file}: ${why(e)}`); ledger.unreadable(); return; }
+  checkPeople(file, F.people || []);
   const smap = addSources(label, file, F.sources || []);
   const ms = (arr?: SourceKey[] | null): number[] => [...new Set((arr || []).map(k => { const m = String(k).match(/^old:(\d+)$/); return m ? +m[1] : smap[k]; }).filter((n): n is number => !!(n && sources[n])))];
   for (const ph of F.photos || []) rawPhotos.push({ ...ph, branch: photoBranch, people: (ph.people || []).map(canon) });
@@ -283,6 +302,7 @@ if (fs.existsSync(path.join(ROOT, 'research/_supplements'))) for (const f of fs.
   for (const fp of (rd('research/_supplements/' + f) as Findings).people || []) if (fp.group && P.has(canon(fp.id as string))) P.get(canon(fp.id as string))!.owner = fp.group;
 }
 
+stopAtFaults();
 /* every research file is numbered: the ledger is written before anything that holds a number is */
 ledger.save(false);
 
@@ -293,6 +313,10 @@ for (const [n, patch] of Object.entries(overrides.sourcePatch || {})) { const s 
 for (const [id, patch] of Object.entries(overrides.patch || {})) { const p = P.get(id); if (p) Object.assign(p, patch); else log(`override patch: no person ${id}`); }
 /* (the override gives the name and whatever else it sets: it is taken as fields of a person) */
 for (const [id, p] of Object.entries(overrides.add || {})) if (!P.has(id)) P.set(id, { id, sex: 'U', aka: [], born: { date: '', place: '' }, died: { date: '', place: '' }, lived: '', buried: { place: '', url: '' }, parents: [], spouses: [], status: 'probable', evidence: '', summary: '', bioHtml: '', bio: '', timeline: [], wall: '', changes: '', src: [], baseYears: '', baseRel: '', baseBranch: '', owner: null, isNew: true, ...(p as Partial<WorkPerson>) } as WorkPerson);
+
+/* what the overrides made of them (an alias, a patched status, someone added) */
+for (const p of P.values()) { checkId('research/_overrides.json', 'a person', p.id); if (p.status) checkStatus('research/_overrides.json', 'a person', p.status); }
+stopAtFaults();
 
 /* ---------- graph clean-up ---------- */
 for (const p of P.values()) {
@@ -503,6 +527,8 @@ if (exists('photos/manifest.json')) {
   media = (rd('photos/manifest.json') as MediaItem[]).filter(m => (m.people || []).every(id => P.has(canon(id)) || (log(`media ${m.id}: unknown person ${id}`), true)));
   /* tools/photos.ts gives every picture its own id; a manifest made otherwise (or before that) may not: the later
      of two gets `<id>--2` here, as the import would store it (tools/lib/media-ids.ts) */
+  media.forEach((m, i) => { checkPictureId('photos/manifest.json', `picture ${i + 1}`, m.id); });
+  stopAtFaults();
   const unique = uniqueMediaIds();
   for (const m of media) { const id = unique(m.id); if (id !== m.id) { log(`media ${m.id}: listed more than once; this one is ${id}`); m.id = id; } }
   const byP: Record<string, string[]> = {};
@@ -522,6 +548,8 @@ const storySrc: number[] = []; /* source numbers the chapters cite: kept in sour
 if (fs.existsSync(path.join(ROOT, 'stories'))) {
   const files = fs.readdirSync(path.join(ROOT, 'stories')).filter(f => f.endsWith('.json')).sort().map(f => ({ f, st: rd('stories/' + f) as Story }));
   files.sort((a, b) => (a.st.order || 99) - (b.st.order || 99));
+  for (const { f, st } of files) checkId('stories/' + f, 'the chapter (its slug)', st.slug);
+  stopAtFaults();
   stories = files.map(x => x.st);
   /* what a chapter cites by the research's own keys becomes the record's numbers (tools/cite.ts) */
   for (const { f, st } of files) storySrc.push(...citeStory(st, f, { files: sourceFiles, has: n => !!sources[n], log }));

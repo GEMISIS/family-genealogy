@@ -54,6 +54,8 @@ import {
   safeEqual,
   sha256Hex,
 } from './common';
+import type { SentTo } from './sent-to';
+import { sentTo, sentToOneOf } from './sent-to';
 import type { ConnectionView } from './pages';
 import { connectionsPage, consentPage, continuePage, errorPage } from './pages';
 import { isValidRedirectUri, redirectTarget, redirectUriMatches, withParams } from './redirects';
@@ -342,6 +344,22 @@ async function takeFormToken(deps: AppDeps, token: string | undefined, sub: stri
 // GET /oauth/authorize
 // ---------------------------------------------------------------------------------------------
 
+/** The consent page for a request that has been checked, with a form token of its own. */
+async function consentFor(deps: AppDeps, user: SessionUser, client: OAuthClient, redirectUri: string, p: RawParams, tickMissing = false): Promise<HttpRes> {
+  const token = await newFormToken(deps, user.sub, binding(p));
+  return consentPage({
+    clientName: client.name,
+    clientHost: client.kind === 'metadata' ? client.host : undefined,
+    redirectHost: redirectTarget(redirectUri).host,
+    to: sentTo(redirectUri),
+    tickMissing,
+    userName: displayName(user),
+    fields: [...fields(p), ['csrf', token]],
+    formAction: PATHS.authorize,
+    offerAdmin: user.isAdmin,
+  });
+}
+
 export async function authorizeGet(req: HttpReq, deps: AppDeps): Promise<HttpRes> {
   const p = readParams((name) => req.query[name]);
   const session = await linkedSession(req, deps);
@@ -357,18 +375,7 @@ export async function authorizeGet(req: HttpReq, deps: AppDeps): Promise<HttpRes
   }
   if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_METADATA); // not reachable: a signed-in lookup fetches
 
-  const token = await newFormToken(deps, session.user.sub, binding(p));
-  const target = redirectTarget(checked.redirectUri);
-  const res = consentPage({
-    clientName: checked.client.name,
-    clientHost: checked.client.kind === 'metadata' ? checked.client.host : undefined,
-    redirectHost: target.host,
-    redirectIsLoopback: target.loopback,
-    userName: displayName(session.user),
-    fields: [...fields(p), ['csrf', token]],
-    formAction: PATHS.authorize,
-    offerAdmin: session.user.isAdmin,
-  });
+  const res = await consentFor(deps, session.user, checked.client, checked.redirectUri, p);
   // the remembered place has served its purpose
   res.cookies = [clearNextCookie(deps)];
   return res;
@@ -410,6 +417,15 @@ export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRe
     return errorRedirect(deps, checked.redirectUri, 'access_denied', 'The request was denied.', p.state, true);
   }
   if (decision !== 'allow') return errorPage(400, 'This request was not accepted', BAD_REQUEST);
+  // An address the site does not know takes a tick of its own, whoever the app says it is: the page can be reached by a
+  // link anyone may send. A client with a metadata document is asked too: that proves which host describes it, and a
+  // stranger has a host as easily as a name.
+  const to = sentTo(checked.redirectUri);
+  const unknown = to.kind !== 'known' && to.kind !== 'device';
+  if (unknown && form.get('sure') !== 'yes') {
+    deps.log('oauth_consent', { decision: 'no-tick', client: kind });
+    return consentFor(deps, session.user, checked.client, checked.redirectUri, p, true);
+  }
 
   const code = randomSecret(CODE_PREFIX);
   const now = nowSeconds(deps);
@@ -428,7 +444,7 @@ export async function authorizePost(req: HttpReq, deps: AppDeps): Promise<HttpRe
     ttl: now + CODE_TTL,
   };
   // only the tick gives it, and only to someone who was offered the tick
-  if (form.get('admin') === 'yes' && session.user.isAdmin) item.admin = true;
+  if (form.get('admin') === 'yes' && session.user.isAdmin && !unknown) item.admin = true;
   if (checked.client.name) item.clientName = checked.client.name;
   if (checked.client.kind === 'metadata' && checked.client.host) item.clientHost = checked.client.host;
   await deps.kv.put(item);
@@ -462,6 +478,8 @@ export interface Connection {
   lastUsedAt: string | null;
   /** It was given the administrator right (which counts only while the account is an administrator's). */
   admin: boolean;
+  /** Where it sends people: what tells a stranger's "Claude" from Claude. */
+  to: SentTo;
 }
 
 /** A connection is "never used" when its first access token (an hour) ran out with no use and no renewal. */
@@ -526,6 +544,7 @@ async function describeConnections(deps: AppDeps, sub: string, opts: { fetch: bo
       const host = url ? url.host : null;
       let name = g.clientName;
       let app = g.clientId;
+      const to = g.redirectUri ? sentTo(g.redirectUri) : sentToOneOf((await clientOf(g.clientId, false))?.redirectUris ?? []);
       if (url) {
         if (!name) {
           const client = (await clientOf(g.clientId, false)) ?? (opts.fetch ? await clientOf(g.clientId, true) : null);
@@ -539,7 +558,7 @@ async function describeConnections(deps: AppDeps, sub: string, opts: { fetch: bo
         name = name || client?.name || null;
         if (client && name) app = JSON.stringify([name, [...new Set(client.redirectUris)].sort()]);
       }
-      return { id: g.id, name, host, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed, admin: g.admin, app };
+      return { id: g.id, name, host, connectedAt: g.connected, refreshedAt: g.refreshed, lastUsedAt: g.lastUsed, admin: g.admin, to, app };
     }),
   );
 }
@@ -586,6 +605,8 @@ export async function connectionsGet(req: HttpReq, deps: AppDeps): Promise<HttpR
     id: c.id,
     client: c.name ?? 'An app without a name',
     detail: c.host ? `identified by ${c.host}` : 'registered itself with this site',
+    named: c.name !== null,
+    to: c.to,
     refreshed: c.refreshedAt,
     lastUsed: c.lastUsedAt,
     admin: c.admin && session.user.isAdmin,

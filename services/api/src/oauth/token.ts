@@ -12,7 +12,8 @@
  * itself answer `invalid_grant` with one fixed text.
  */
 import { randomBytes } from 'node:crypto';
-import { recordAdminRight } from '../core/accounts';
+import type { Named } from '../core/accounts';
+import { recordAdminRight, recordConnection } from '../core/accounts';
 import { GrantEndedError } from '../core/tokens';
 import type { AppDeps } from '../deps';
 import type { HttpReq, HttpRes } from '../http';
@@ -20,6 +21,7 @@ import type { KVItem } from '../ports';
 import type { CodeItem } from './authorize';
 import { isOurResource, pruneStaleConnections } from './authorize';
 import { clientKnownForToken, touchClient } from './clients';
+import { sentTo } from './sent-to';
 import { CODE_RE, CODE_USED_TTL, MAX_CLIENT_ID_CHARS, OAuthError, SCOPE, blank, fieldNames, noStoreJson, nowSeconds, readForm, safeEqual, sha256Base64Url, sha256Hex } from './common';
 
 /** RFC 7636 section 4.1: 43 to 128 unreserved characters. */
@@ -104,7 +106,7 @@ async function authorizationCode(form: Map<string, string>, deps: AppDeps): Prom
   const marker: CodeUsedItem = { pk: `OAUTHCODEUSED#${hash}`, sk: 'META', type: 'oauth-code-used', sub: item.sub, grantId, ttl: now + CODE_USED_TTL };
   await deps.kv.put(marker);
   const tokens = await deps.tokens
-    .issueOAuthTokens({ sub: item.sub, clientId: client, scope: SCOPE, grantId, grantCreated: item.approvedAt, clientName: item.clientName, clientHost: item.clientHost, admin })
+    .issueOAuthTokens({ sub: item.sub, clientId: client, scope: SCOPE, grantId, grantCreated: item.approvedAt, clientName: item.clientName, clientHost: item.clientHost, redirectUri: item.redirectUri, admin })
     .catch((e: unknown) => {
       // everything the account had allowed was ended after Allow was pressed: this code is part of it
       if (e instanceof GrantEndedError) return invalidGrant();
@@ -116,7 +118,10 @@ async function authorizationCode(form: Map<string, string>, deps: AppDeps): Prom
     await deps.tokens.revokeOAuthGrant(item.sub, grantId);
     return invalidGrant();
   }
-  if (admin) await recordAdminRight(deps, item.sub, { grant: grantId }, true, item.clientName ?? item.clientHost);
+  // member or administrator, known app or not: whoever holds the account hears of it, and the change log says so
+  const who: Named = { name: item.clientName ?? item.clientHost, to: sentTo(item.redirectUri) };
+  await recordConnection(deps, item.sub, { grant: grantId }, who);
+  if (admin) await recordAdminRight(deps, item.sub, { grant: grantId }, true, who);
   await touchClient(deps, client);
   // a new connection is the moment an earlier failed attempt by the same app shows itself as a leftover
   await pruneStaleConnections(deps, item.sub);

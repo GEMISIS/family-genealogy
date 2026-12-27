@@ -60,6 +60,8 @@ const unescape = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').re
 function hiddenFields(html: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const m of html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)) out[unescape(m[1])] = unescape(m[2]);
+  // the box that an address the site does not know asks for, ticked
+  if (html.includes('id="oa-sure"')) out.sure = 'yes';
   return out;
 }
 
@@ -416,14 +418,14 @@ describe('authorization code flow with PKCE', () => {
     // who, what, where
     expect(html).toContain('<b>Research Helper</b>');
     expect(html).toContain('<b>Ada Admin</b>');
-    expect(html).toContain('<b>client.example</b>');
+    expect(html).toContain('<b class="oa-host">client.example</b>');
     expect(html).toContain('<button class="btn" type="submit" name="decision" value="allow">Allow</button>');
-    expect(html).toContain('<button class="btn quiet" type="submit" name="decision" value="deny">Deny</button>');
+    expect(html).toContain('<button class="btn quiet" type="submit" name="decision" value="deny" formnovalidate>Deny</button>');
     // no family names but the signed-in person's own, and not the site title
     for (const word of ['Test family', 'Alder', 'Kit', 'Wren', 'Gus']) expect(html.includes(word), word).toBe(false);
 
     const fields = hiddenFields(html);
-    expect(Object.keys(fields)).toEqual(['response_type', 'client_id', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state', 'resource', 'csrf']);
+    expect(Object.keys(fields)).toEqual(['response_type', 'client_id', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state', 'resource', 'csrf', 'sure']);
 
     const allowed = await browserForm(user, '/oauth/authorize', { ...fields, decision: 'allow' });
     expect(allowed.status).toBe(303);
@@ -1131,7 +1133,7 @@ describe('connected apps', () => {
 
     const listed = await f.user.get('/api/me/connections');
     expect(listed.status).toBe(200);
-    expect(listed.body).toEqual([{ id: expect.any(String), name: 'Research Helper', host: null, connectedAt, lastUsedAt: expect.any(String), admin: false }]);
+    expect(listed.body).toEqual([{ id: expect.any(String), name: 'Research Helper', host: null, connectedAt, lastUsedAt: expect.any(String), admin: false, to: { host: 'client.example', kind: 'other', assistant: null, recorded: true } }]);
     // nothing secret: no token, no client id or secret
     const text = JSON.stringify(listed.body);
     for (const secret of [a.access_token, a.refresh_token, refreshed.body.access_token, refreshed.body.refresh_token, f.clientId]) expect(text).not.toContain(secret);
@@ -1209,7 +1211,7 @@ describe('connections that name themselves, remember their use and tidy their le
       calls += 1;
       throw new Error('timeout');
     };
-    expect(await list(f)).toEqual([{ id: expect.any(String), name: 'Desk Assistant', host: 'desk.example.com', connectedAt: expect.any(String), lastUsedAt: null, admin: false }]);
+    expect(await list(f)).toEqual([{ id: expect.any(String), name: 'Desk Assistant', host: 'desk.example.com', connectedAt: expect.any(String), lastUsedAt: null, admin: false, to: { host: 'client.example', kind: 'other', assistant: null, recorded: true } }]);
     expect(calls).toBe(1);
     expect((await f.user.get('/oauth/connections')).body as string).toContain('<b>Desk Assistant</b>');
   });

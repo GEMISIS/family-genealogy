@@ -3,7 +3,7 @@
    Each entry says where its steps come from and when they were checked: check them again before trusting them. */
 import { st, u } from './core.ts';
 import { store } from './store.ts';
-import type { StoreError } from './types.ts';
+import type { AssistantConnection, StoreError } from './types.ts';
 
 const esc = u.esc;
 
@@ -32,6 +32,8 @@ const GENERIC: Step[] = [
   { html: 'Choose <b>Connect</b> or <b>Sign in</b> when it asks, and sign in to this site.' },
 ];
 
+/* The address each of these sends people back to is on the server's list (services/api/src/oauth/sent-to.ts,
+   KNOWN_CALLBACKS): a product added here is to be added there too, or its consent page asks for one more tick. */
 export const PRODUCTS: readonly Product[] = [
   /* Claude. Source: https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp
      (fetched 2026-12-25): Free, Pro, Max, Ultra, Team and Enterprise; Free accounts get one custom connector; on Team
@@ -135,8 +137,21 @@ const ACT_CANNOT = 'Anything that takes something away, and any picture, still w
 export function rightSwitch(id: string, name: string, on: boolean): string {
   return '<label class="switch cx-right" for="' + esc(id) + '"><input type="checkbox" role="switch" id="' + esc(id) + '" data-admin-right' + (on ? ' checked' : '') + '><span>May act as an administrator<span class="sr">: ' + esc(name) + '</span></span></label>';
 }
-/** Wires one such switch. Turning it on is asked twice, turning it off is not; it is locked while it saves; `tell` says what came of it, in a line that is there already. */
-export function wireRight(box: HTMLInputElement, name: string, save: (on: boolean) => Promise<unknown>, tell: (said: string) => void): void {
+/* Where a connected app sends people: the fact beside the name it gave itself. HTML. */
+type Goes = AssistantConnection['to'];
+const hostHtml = (to: Goes): string => '<b class="oa-host">' + esc(to.host) + '</b>' + (to.kind === 'known' ? ' (' + esc(to.assistant) + '’s own address)' : to.kind === 'device' ? ' (an app on your own device)' : ' (<b class="cx-odd">not an address this site knows</b>)');
+function goesTo(c: AssistantConnection): string {
+  const calls = c.name ? 'Calls itself ' + esc(c.name) + (c.to.host ? '; sends' : '') : c.to.host ? 'Sends' : '';
+  const said = calls + (c.to.host ? ' you to ' + hostHtml(c.to) : '');
+  return (said ? said + '. ' : '') + (c.to.recorded ? '' : 'Connected before this was recorded' + (c.to.host ? ', so the address is the one the app registered.' : ': where it sends you is not known.'));
+}
+/** Wires one such switch. Turning it on is asked twice, turning it off is not; it is locked while it saves; `tell` says what came of it, in a line that is there already.
+    `c`: the connection, for an app: the question says where it sends people, and an address the site does not know is asked about once more. */
+export function wireRight(box: HTMLInputElement, name: string, save: (on: boolean) => Promise<unknown>, tell: (said: string) => void, c?: AssistantConnection): void {
+  const odd = !!c && c.to.kind !== 'known' && c.to.kind !== 'device', at = c && c.to.host ? c.to.host : '';
+  const sure = (): Promise<boolean> => !odd ? Promise.resolve(true) : u.ask({ title: at ? 'Do you know ' + at + '?' : 'Do you know this app?',
+    body: '<p>' + (at ? 'This app sends you to <b class="oa-host">' + esc(at) + '</b>, which is not an address this site knows.' : 'This site has no record of where this app sends you.') + ' Anyone can give an app any name, so “' + esc(name) + '” proves nothing.</p><p>Go on only if you connected it yourself and know whose it is. Otherwise leave it off and remove its access.</p>',
+    ok: 'Yes, turn it on', cancel: 'Leave it off', danger: true });
   const put = (on: boolean): void => {
     box.checked = on; box.disabled = true; tell('Saving…');
     save(on).then(() => { tell('Saved: ' + name + (on ? ' may act as an administrator.' : ' cannot act as an administrator.')); },
@@ -146,7 +161,7 @@ export function wireRight(box: HTMLInputElement, name: string, save: (on: boolea
     if (!box.checked) { put(false); return; }
     /* it shows as on only once that is chosen */
     box.checked = false;
-    u.ask({ title: 'Let ' + name + ' act as an administrator?', body: '<p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>You can turn it off at any time.</p>', ok: 'Turn it on', cancel: 'Leave it off' }).then((yes) => { if (yes) put(true); else box.focus({ preventScroll: true }); });
+    u.ask({ title: 'Let ' + name + ' act as an administrator?', body: (c ? '<p>' + goesTo(c) + '</p>' : '') + '<p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>You can turn it off at any time.</p>', ok: 'Turn it on', cancel: 'Leave it off' }).then((yes) => (yes ? sure() : false)).then((yes) => { if (yes) put(true); else box.focus({ preventScroll: true }); });
   });
 }
 
@@ -178,17 +193,17 @@ function drawConnections(): void {
     const called = list.map((c) => c.name || c.host || 'An assistant without a name');
     box.innerHTML = '<ul class="plain cx-conns">' + list.map((c, i) =>
       '<li class="cx-conn-row"><div class="cx-conn-who"><b>' + esc(called[i]) + '</b>' + (c.host && c.name ? ' <span class="note">(' + esc(c.host) + ')</span>' : '') +
-        '<span class="note cx-conn-when">' + (c.lastUsedAt ? 'Last used ' + esc(u.date(c.lastUsedAt)) : 'Not used yet') + ' · connected ' + esc(u.date(c.connectedAt)) + '</span></div>' +
+        '<span class="note cx-conn-when">' + goesTo(c) + '</span><span class="note cx-conn-when">' + (c.lastUsedAt ? 'Last used ' + esc(u.date(c.lastUsedAt)) : 'Not used yet') + ' · connected ' + esc(u.date(c.connectedAt)) + '</span></div>' +
         (admin ? rightSwitch('cx-right-' + i, called[i], c.admin === true) : '') +
         '<button type="button" class="btn quiet small" data-cx-off="' + i + '">Remove access<span class="sr"> of ' + esc(called[i]) + '</span></button></li>').join('') + '</ul>';
     list.forEach((c, i) => {
       const right = u.$('cx-right-' + i);
-      if (right instanceof HTMLInputElement) wireRight(right, called[i], (on) => store.setConnectionAdmin(c.id, on), tell);
+      if (right instanceof HTMLInputElement) wireRight(right, called[i], (on) => store.setConnectionAdmin(c.id, on), tell, c);
     });
     box.querySelectorAll<HTMLButtonElement>('[data-cx-off]').forEach((b) => {
       b.addEventListener('click', () => {
         const i = Number(b.dataset.cxOff), c = list[i], name = called[i]; if (!c) return;
-        u.ask({ title: 'Remove the access of ' + name + '?', body: '<p>It can no longer read the family record for you, straight away. You can connect it again at any time.</p>', ok: 'Remove access', cancel: 'Keep it', danger: true }).then((yes) => {
+        u.ask({ title: 'Remove the access of ' + name + '?', body: '<p>' + goesTo(c) + '</p><p>It can no longer read the family record for you, straight away. You can connect it again at any time.</p>', ok: 'Remove access', cancel: 'Keep it', danger: true }).then((yes) => {
           if (!yes) return;
           u.busy(b, true, 'Removing…');
           const gone = (said: string): void => {

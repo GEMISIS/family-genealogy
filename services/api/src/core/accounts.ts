@@ -9,6 +9,7 @@
  * could undo what an assistant did keeps their access.
  */
 import type { AppDeps } from '../deps';
+import type { SentTo } from '../oauth/sent-to';
 import { AuthError } from '../ports';
 import type { AuditEntry } from './audit';
 import { writeAudit } from './audit';
@@ -212,15 +213,39 @@ export async function withdrawInvite(deps: AppDeps, admin: By, id: unknown, how:
 // an administrator's assistants
 // ---------------------------------------------------------------------------------------------
 
-/** One connection of an administrator was given the administrator right, or lost it: in the log, in the audit trail (by the connection's `name`, which is what a reader can place) and, when given, emailed to them. */
-export async function recordAdminRight(deps: AppDeps, sub: string, ref: ConnectionRef, on: boolean, name: string | null | undefined): Promise<void> {
-  await writeAudit(deps.db, deps.now(), { sub }, { action: 'assistant-admin-changed', target: sub, reason: '', detail: { on, ...('grant' in ref ? { connection: ref.grant } : { token: ref.token }), ...(name ? { name } : {}) } });
+/** What a connection is called and where it sends people: the name is the app's own claim (or the label of a token), the address the fact. */
+export interface Named {
+  name?: string | null;
+  to?: SentTo;
+}
+/** The part of an audit entry that says which connection: the host alone, never the rest of the address. */
+const whichOne = (ref: ConnectionRef, who: Named) => ({
+  ...('grant' in ref ? { connection: ref.grant } : { token: ref.token }),
+  ...(who.name ? { name: who.name } : {}),
+  ...(who.to ? { to: who.to.kind, ...(who.to.host ? { host: who.to.host } : {}) } : {}),
+});
+
+/** One connection of an administrator was given the administrator right, or lost it: in the log, in the audit trail (by what the connection calls itself and where it sends people, which is what a reader can place) and, when given, emailed to them. */
+export async function recordAdminRight(deps: AppDeps, sub: string, ref: ConnectionRef, on: boolean, who: Named): Promise<void> {
+  await writeAudit(deps.db, deps.now(), { sub }, { action: 'assistant-admin-changed', target: sub, reason: '', detail: { on, ...whichOne(ref, who) } });
   deps.log('assistant_admin_connection', { on, kind: 'grant' in ref ? 'app' : 'token' });
-  if (on) await deps.notices.toAccount(sub, { kind: 'assistant-admin-connection' });
+  if (on) await deps.notices.toAccount(sub, { kind: 'assistant-admin-connection', ...(who.to ? { app: who.name ?? null, to: who.to } : {}) });
+}
+
+/**
+ * Something can read the record as this account from now on: an app that was allowed, or a personal token. Whoever
+ * holds the account hears of it by email, member or administrator, and the administrators see it in the change log:
+ * a link on the site's own address can lead a relative to allow a stranger's app, and nothing else would tell them.
+ */
+export async function recordConnection(deps: AppDeps, sub: string, ref: ConnectionRef, who: Named): Promise<void> {
+  // (a token has a label its owner typed: theirs to know)
+  await writeAudit(deps.db, deps.now(), { sub }, { action: 'assistant-connected', target: sub, reason: '', detail: whichOne(ref, 'grant' in ref ? who : {}) });
+  deps.log('assistant_connected', { kind: 'grant' in ref ? 'app' : 'token', ...(who.to ? { to: who.to.kind } : {}) });
+  await deps.notices.toAccount(sub, 'grant' in ref && who.to ? { kind: 'assistant-connected', app: who.name ?? null, to: who.to } : { kind: 'token-created' });
 }
 
 /** Gives one of the administrator's own connections their rights, or takes them away. `nameOf` is asked only when something changed. */
-export async function setConnectionAdmin(deps: AppDeps, user: SessionUser, ref: ConnectionRef, on: unknown, nameOf: () => Promise<string | null | undefined>): Promise<void> {
+export async function setConnectionAdmin(deps: AppDeps, user: SessionUser, ref: ConnectionRef, on: unknown, nameOf: () => Promise<Named>): Promise<void> {
   if (typeof on !== 'boolean') return refuse(400, 'invalid_input', 'admin must be true or false.');
   if (on) requireLending(user);
   const done = (await deps.tokens.setAdminRight(user.sub, ref, on)) ?? refuse(404, 'not_found', 'That connection is not there any more.');

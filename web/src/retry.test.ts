@@ -7,7 +7,8 @@ const gateway = (headers = {}): Response => new Response('{"message":"Too Many R
 const ok = (): Response => new Response('{"rev":1}');
 /* answers in turn, the last one for good; `waits` is how long each pause was */
 function server(...answers: (() => Response)[]) {
-  const s = { asked: 0, waits: [] as number[], go: () => patiently(async () => answers[Math.min(s.asked++, answers.length - 1)](), async (ms) => { s.waits.push(ms); }, () => 0.5) };
+  let at = 0;
+  const s = { asked: 0, took: 0, waits: [] as number[], go: (reads = false) => patiently(async () => { at += s.took; return answers[Math.min(s.asked++, answers.length - 1)](); }, reads, async (ms) => { s.waits.push(ms); }, () => 0.5, () => at) };
   return s;
 }
 
@@ -46,6 +47,21 @@ test('the firewall’s refusal lasts minutes: it is not asked again, and it is t
   assert.ok(isBlocked(r));
   assert.ok(!isBlocked(gateway()) && !isBlocked(ok()));
   assert.match(BLOCKED_WORDS, /a few minutes/);
+});
+
+test('a 503 of the gateway, the function being at its limit, is asked again for a read that was refused at once, and only then', async () => {
+  const busy = (): Response => new Response('{"message":"Service Unavailable"}', { status: 503 });
+  const read = server(busy, busy, ok);
+  assert.equal((await read.go(true)).status, 200);
+  assert.deepEqual(read.waits, [300, 600]);
+  const write = server(busy, ok);
+  assert.deepEqual([(await write.go()).status, write.asked], [503, 1]);
+  // no answer within the gateway's half minute: it may be at work on it still
+  const slow = Object.assign(server(busy, ok), { took: 29_000 });
+  assert.deepEqual([(await slow.go(true)).status, slow.asked], [503, 1]);
+  // the API's own 503 says why
+  const own = server(() => new Response('{"error":"unavailable"}', { status: 503 }), ok);
+  assert.deepEqual([(await own.go(true)).status, own.asked], [503, 1]);
 });
 
 test('the pause is spread, keeps to what the answer asks for, and has an end', () => {

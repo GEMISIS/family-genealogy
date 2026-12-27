@@ -22,6 +22,8 @@
  * and no address. Until the SES account has production access, mail to addresses outside the
  * site's own domain is refused and shows up here as `notice_failed`.
  */
+import type { SentTo } from '../oauth/sent-to';
+import { hostNote, shortHost } from '../oauth/sent-to';
 import type { Mailer, MailMessage } from '../ports';
 
 export type Notice =
@@ -37,8 +39,10 @@ export type Notice =
   | { kind: 'email-changed-new' }
   | { kind: 'admin-granted' }
   | { kind: 'admin-removed' }
-  /** The account holder let one connected assistant, or one personal token, act with their administrator rights. */
-  | { kind: 'assistant-admin-connection' }
+  /** An app was allowed to read the record as the account holder. `app`: what it calls itself (its own claim, or null); `to`: where it sends people, which is the fact. */
+  | { kind: 'assistant-connected'; app: string | null; to: SentTo }
+  /** The account holder let one connected assistant (then `app` and `to` say which), or one personal token, act with their administrator rights. */
+  | { kind: 'assistant-admin-connection'; app?: string | null; to?: SentTo }
   /** An assistant used them to make an invite. */
   | { kind: 'assistant-invite' }
   | { kind: 'token-created' }
@@ -173,8 +177,21 @@ interface Spec {
   lead: string;
   /** Further paragraphs, plain text, before "if this was you". */
   more?: string[];
+  /** Further lines of the box, plain text. */
+  rows?: [string, string][];
   who: Who;
 }
+
+/** The two things there are to say of an app: the name it gave itself (cut short, without figures or anything address-like) and the host it sends people to. */
+function appRows(app: string | null | undefined, to: SentTo): [string, string][] {
+  const name = mailName((app ?? '').replace(/\p{Nd}+/gu, ' '), 40);
+  return [
+    ['App', name ? `An app calling itself “${name}”` : 'An app that gives no name'],
+    ['Goes to', to.host ? `${shortHost(to.host)} (${hostNote(to)})` : 'Not recorded'],
+  ];
+}
+/** A mail program makes a link of a host by itself: not of one whose dots stand apart. */
+const unlinked = (html: string): string => html.replace(/\.(?=[a-z0-9-])/gi, '<span>.</span>');
 
 function specOf(n: Notice): Spec {
   switch (n.kind) {
@@ -212,8 +229,21 @@ function specOf(n: Notice): Spec {
       return { subject: 'You are now an administrator', heading: 'You are now an administrator', what: 'Administrator rights given', lead: 'A family administrator gave your account on {site} administrator rights. They take effect the next time you sign in or reload the site.', who: 'admin' };
     case 'admin-removed':
       return { subject: 'Your administrator rights were removed', heading: 'Your administrator rights were removed', what: 'Administrator rights removed', lead: 'A family administrator removed the administrator rights of your account on {site}. You can still sign in as a member.', who: 'admin' };
+    case 'assistant-connected':
+      return {
+        subject: 'An app was connected to your account',
+        heading: 'An app was connected to your account',
+        what: 'App allowed to read the record as you',
+        lead: 'An app was allowed to use your account on {site}. It can read the family record as you see it, and send suggestions in your name.',
+        rows: appRows(n.app, n.to),
+        more: [
+          ...(n.to.kind === 'other' ? ['This site does not know the address it goes to. Any app can give itself any name, that of a well-known assistant too: only the address is certain.'] : []),
+          'If you did not mean to connect it, or do not recognise the address, remove it now: your account page lists your connected assistants, under AI assistant, and Remove access ends it at once.',
+        ],
+        who: 'own',
+      };
     case 'assistant-admin-connection':
-      return { subject: 'An assistant may now act as an administrator', heading: 'An assistant may now act as an administrator', what: 'One assistant given your administrator rights', lead: 'One of the AI assistants or access tokens connected to your account on {site} was given your administrator rights.', more: ['It can change the family record at once, decide what relatives have sent, see and disable accounts, and make invites. Your account page shows which assistants have these rights, and you can switch each off there at any time.'], who: 'own' };
+      return { subject: 'An assistant may now act as an administrator', heading: 'An assistant may now act as an administrator', what: 'One assistant given your administrator rights', ...(n.to ? { rows: appRows(n.app, n.to) } : {}), lead: 'One of the AI assistants or access tokens connected to your account on {site} was given your administrator rights.', more: ['It can change the family record at once, decide what relatives have sent, see and disable accounts, and make invites. Your account page shows which assistants have these rights, and you can switch each off there at any time.'], who: 'own' };
     case 'assistant-invite':
       return { subject: 'An invite was made through your assistant', heading: 'An invite was made through your assistant', what: 'Invite made by an assistant', lead: 'An AI assistant that acts with your administrator rights on {site} made an invite for one relative.', more: ['Whoever opens its link joins the site as that relative. The assistant was not given the link: you get it on the Invites page, which shows who the invite is for and that an assistant made it, and you can revoke it there. It keeps working when you switch the assistant’s rights off.'], who: 'own' };
     case 'token-created':
@@ -380,6 +410,7 @@ export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { 
   const fill = (s: string) => s.replace('{site}', title);
   const lead = fill(spec.lead);
   const more = (spec.more ?? []).map(fill);
+  const rows = spec.rows ?? [];
 
   const yes = spec.who === 'own' ? 'If this was you, there is nothing to do.' : spec.who === 'admin' ? 'If you asked for this or expected it, there is nothing to do.' : 'If you expected this, there is nothing to do.';
   const htmlNot: string[] = [];
@@ -404,6 +435,7 @@ export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { 
     p(escapeHtml(lead)),
     facts([
       ['What', escapeHtml(spec.what)],
+      ...rows.map(([k, v]): [string, string] => [escapeHtml(k), unlinked(escapeHtml(v))]),
       ['When', escapeHtml(when)],
     ]),
     ...more.map((m) => p(escapeHtml(m))),
@@ -423,6 +455,7 @@ export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { 
     lead,
     '',
     `What: ${spec.what}`,
+    ...rows.map(([k, v]) => `${k}: ${v}`),
     `When: ${when}`,
     '',
     ...more.flatMap((m) => [m, '']),

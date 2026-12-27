@@ -244,3 +244,25 @@ test('a picture listed twice keeps its id the first time and is <id>--2 the seco
     assert.equal(media[media.length - 1].caption, 'The same picture, described again.');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('an unknown status or a malformed id stops the build before anything is written, saying which file and what', () => {
+  const evil = '"><img src=x onerror=alert(1)>', findings = 'research/rowan-thorne/findings.json';
+  type F = { people: { id: string; status?: string; bio?: string }[] };
+  const refused = (change: (dir: string) => void): string => {
+    let dir = '';
+    try { build((d) => { dir = d; fs.rmSync(path.join(d, 'site'), { recursive: true, force: true }); change(d); }); } catch (e) {
+      assert.equal(fs.existsSync(path.join(dir, 'site/data')), false, 'nothing written');
+      return String((e as { stderr?: unknown }).stderr);
+    } finally { if (dir) fs.rmSync(dir, { recursive: true, force: true }); }
+    return assert.fail('it was built');
+  };
+  const said = refused((d) => { const f = read<F>(d, findings); f.people[0].status = evil; f.people[1].id = 'a b'; f.people[1].bio = 'Private words about somebody.'; write(d, findings, f); });
+  assert.match(said, /research\/rowan-thorne\/findings\.json: unknown status of person 1: ".*\(it is one of confirmed, probable, lead, rejected, unknown\)/);
+  assert.match(said, /research\/rowan-thorne\/findings\.json: malformed id of person 2: "a b"/);
+  assert.doesNotMatch(said, /Private words/);
+  assert.match(refused((d) => { const m = read<{ id: string }[]>(d, 'photos/manifest.json'); m[0].id = evil; write(d, 'photos/manifest.json', m); }), /photos\/manifest\.json: malformed id of picture 1/);
+  assert.match(refused((d) => { const s = read<{ slug: string }>(d, 'stories/01-the-mill-town.json'); s.slug = evil; write(d, 'stories/01-the-mill-town.json', s); }), /stories\/01-the-mill-town\.json: malformed id of the chapter/);
+  // a picture's id comes from its file's name: long, and with a dot, it is still an id (the API's own rule)
+  const long = 'rowan--' + 'a-long-name-of-a-scanned-page.'.repeat(4) + '1859';
+  assert.doesNotMatch(refused((d) => { const m = read<{ id: string }[]>(d, 'photos/manifest.json'); m[0].id = long; write(d, 'photos/manifest.json', m); const s = read<{ slug: string }>(d, 'stories/01-the-mill-town.json'); s.slug = evil; write(d, 'stories/01-the-mill-town.json', s); }), /malformed id of picture/);
+});

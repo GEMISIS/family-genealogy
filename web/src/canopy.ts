@@ -14,6 +14,11 @@
    of one colour as one path, and writes at most a fixed number of names while the view is moving. A
    point is matched to a wedge by its radius and angle (two binary searches), never by testing paths.
 
+   A long line is drawn before all of it is here (`setData` with how many generations there will be, so that the rings
+   already have their final widths) and completed once (`fill`). The wedges then share the angle out again, so what the
+   reader was looking at would move: `fill` waits until no finger or glide is on the chart, keeps the chosen and the
+   marked person and the scale, and puts the wedge the reader is on back where it was.
+
    Names: a fixed size of type, so they appear as the wedges grow. Each wedge takes the longest of
    "full name and years", "full name", "first and last name", "surname", "initials" whose box, measured,
    lies wholly inside the wedge, along the ring or across it; so no name is cut by its wedge and no two
@@ -80,7 +85,11 @@ export interface CanopyOptions {
   onView?: (v: CanopyView) => void;
 }
 export interface Canopy {
-  setData(people: CanopyPerson[]): void;
+  /** a new set of people, seen whole. `gens`: more of them are coming (`fill`), up to this many generations */
+  setData(people: CanopyPerson[], gens?: number): void;
+  /** All of the people, in place of the first of them: nothing chosen, marked or zoomed to is let go. Resolves when they
+      are in the chart, which is once nobody is touching it (or when the chart is gone). */
+  fill(people: CanopyPerson[]): Promise<void>;
   /** the chosen person: their line down to the centre stays lit and the rest steps back */
   select(id: string | null): void;
   /** the person the keyboard is on: ringed, with their name beside them */
@@ -282,9 +291,15 @@ export function create(o: CanopyOptions): Canopy {
   let seen: CanopyView = { k: 0, fit: 0, max: 0, explore: false, moving: false };
   const stat: CanopyStats = { people: 0, generations: 0, wedges: 0, slivers: 0, labels: 0, ms: 0, frames: 0 };
   const placed: Placed[] = [];
+  /* the rest of the people, until the chart is let alone */
+  let coming: { people: CanopyPerson[]; done: () => void } | null = null, comingTimer = 0;
 
   /* ---------- the geometry, once per set of people ---------- */
-  function setData(people: CanopyPerson[]): void {
+  function setData(people: CanopyPerson[], gens?: number): void {
+    lay(people, gens || 0);
+    fit(true);
+  }
+  function lay(people: CanopyPerson[], gens: number): void {
     const at = new Map<number, Node>();
     nodes = []; byId.clear(); root = null; maxGen = 0; sel = kbd = hov = null;
     const sorted = people.slice().sort((a, b) => a.ahn - b.ahn);
@@ -307,6 +322,7 @@ export function create(o: CanopyOptions): Canopy {
       if (!kid) root = n;
       if (gen > maxGen) maxGen = gen;
     }
+    maxGen = max(maxGen, gens);
     /* the lines behind each person (leaves count one; a lone parent's missing partner counts a little, as the gap does) */
     for (let i = nodes.length - 1; i >= 0; i--) {
       const n = nodes[i], w = (n.pa ? n.pa.w : 0) + (n.ma ? n.ma.w : 0) + (!n.pa !== !n.ma ? 0.4 : 0);
@@ -346,10 +362,53 @@ export function create(o: CanopyOptions): Canopy {
       if (n.ma) { n.ma.a0 = mid; n.ma.a1 = n.a1; }
     }
     for (const r of rings) r.sort((a, b) => a.a0 - b.a0);
+    /* room for the generations still to come: the whole fan */
+    if (gens) { const r = rad[maxGen + 1]; bx0 = -r; bx1 = r; by0 = -r; by1 = max(R0, -r * cos(FAN)); }
     stat.people = nodes.length; stat.generations = maxGen;
     restyle();
     measure();
-    fit(true);
+  }
+  /* someone is touching the chart, or it is still gliding (a chart nobody can see does not glide on: it is not waited for) */
+  function busy(): boolean { return ptrs.size > 0 || (onScreen && !document.hidden && (moving() || (!!lastTap && performance.now() - lastTap.t < 340))); }
+  function fill(people: CanopyPerson[]): Promise<void> {
+    return new Promise((done) => {
+      if (dead) { done(); return; }
+      if (coming) coming.done();
+      coming = { people, done };
+      settleComing();
+    });
+  }
+  function settleComing(): void {
+    clearTimeout(comingTimer);
+    if (!coming) return;
+    if (busy()) { comingTimer = window.setTimeout(settleComing, 100); return; }
+    const { people, done } = coming, chosen = sel && sel.p.id, marked = kbd && kbd.p.id, whole = atFit, at = whole ? null : spotHeld();
+    coming = null;
+    lay(people, 0);
+    select(chosen ? byId.get(chosen) || null : null);
+    kbd = marked ? byId.get(marked) || null : null;
+    const n = at && byId.get(at.id);
+    if (at && n) {
+      limits();
+      const k1 = clamp(k, kFit, kMax), a = n.a0 + (n.a1 - n.a0) * at.along, r = n === root ? at.out * R0 : n.ri + (n.ro - n.ri) * at.out;
+      go(k1, at.x - k1 * r * sin(a), at.y + k1 * r * cos(a), 1, true);
+    } else fit();
+    if (hoverAt) hov = hit(hoverAt[0], hoverAt[1]);
+    done();
+  }
+  /* What must not move when the wedges are laid out again: the chosen person if they are in view, else the one the
+     keyboard is on, else whoever is under the pointer or nearest the middle of the stage. Who, how far along and out in
+     their wedge, and where on the stage that is. */
+  function spotHeld(): { id: string; along: number; out: number; x: number; y: number } | null {
+    for (const n of [sel, kbd]) {
+      const p = n && centre(n, k, tx, ty);
+      if (n && p && p[0] >= 0 && p[0] <= W && p[1] >= 0 && p[1] <= H) return n === root ? { id: n.p.id, along: 0.5, out: 0, x: p[0], y: p[1] } : { id: n.p.id, along: 0.5, out: 0.5, x: p[0], y: p[1] };
+    }
+    const x = hoverAt ? hoverAt[0] : W / 2, y = hoverAt ? hoverAt[1] : H / 2, wx = (x - tx) / k, wy = (y - ty) / k, on = hit(x, y);
+    if (on && on !== root) return { id: on.p.id, along: (Math.atan2(wx, -wy) - on.a0) / (on.a1 - on.a0), out: (sqrt(wx * wx + wy * wy) - on.ri) / (on.ro - on.ri), x, y };
+    let best: Node | null = null, far = Infinity, bp: Pt = [0, 0];
+    for (const n of nodes) { const p = centre(n, k, tx, ty), d = gap(p, [x, y]); if (d < far) { far = d; best = n; bp = p; } }
+    return best && { id: best.p.id, along: 0.5, out: best === root ? 0 : 0.5, x: bp[0], y: bp[1] };
   }
   /* the box around a wedge: its corners, and where it crosses straight up, down, left or right */
   function box(n: Node): void {
@@ -886,7 +945,8 @@ export function create(o: CanopyOptions): Canopy {
 
   function destroy(): void {
     if (dead) return;
-    dead = true; cancelAnimationFrame(raf); cancelAnimationFrame(hoverRaf); clearTimeout(pickTimer); clearTimeout(settle);
+    dead = true; cancelAnimationFrame(raf); cancelAnimationFrame(hoverRaf); clearTimeout(pickTimer); clearTimeout(settle); clearTimeout(comingTimer);
+    if (coming) { coming.done(); coming = null; }
     if (ro) ro.disconnect(); else window.removeEventListener('resize', resize);
     if (io) io.disconnect();
     if (mq && typeof mq.removeEventListener === 'function') mq.removeEventListener('change', restyle);
@@ -899,7 +959,7 @@ export function create(o: CanopyOptions): Canopy {
   }
 
   return {
-    setData,
+    setData, fill,
     select(id) { select(id ? byId.get(id) || null : null); },
     mark(id) { const n = id ? byId.get(id) || null : null; if (n !== kbd) { kbd = n; invalidate(); } },
     reveal(id, bottom) { const n = byId.get(id); if (n) reveal(n, bottom || 0); },

@@ -1439,6 +1439,12 @@ main:focus-visible { outline: none; }
 .cnp-stage.explore canvas { touch-action: none; }
 .cnp-stage canvas.pick { cursor: pointer; }
 .cnp-stage canvas.dragging { cursor: grabbing; }
+/* more of a long line is on its way, or could not be fetched: said at the foot of the chart, where the fan is open */
+.cnp-more { position: absolute; left: 8px; right: 8px; bottom: 6px; display: grid; justify-items: center; pointer-events: none; z-index: 1; }
+.cnp-more .ld { width: auto; }
+.cnp-more .ld .ld-say, .cnp-lost { background: color-mix(in srgb, var(--surface) 90%, transparent); border-radius: 14px; padding: 6px 14px; }
+.cnp-lost { display: flex; gap: 12px; align-items: center; justify-content: center; font: 14.5px/1.4 var(--ui); color: var(--ink); pointer-events: auto; }
+.cnp-lost .btn { flex: none; }
 .cnp-bar { display: flex; gap: 10px 18px; align-items: center; justify-content: space-between; margin-top: 10px; }
 .cnp-bar .hint { flex: 1 1 auto; min-width: 0; max-width: 70ch; }
 .cnp-touch { display: none; }
@@ -2255,6 +2261,13 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .cx-conn-row > .btn:nth-child(2) { grid-row: 1; }
 @media (max-width: 560px) { .cx-conn-row { grid-template-columns: minmax(0, 1fr); } .cx-conn-row > .btn, .cx-conn-row > .btn:nth-child(2) { grid-column: 1; grid-row: auto; } }
 .cx-conn-when { display: block; }
+/* the host an app sends people to: never cut, broken anywhere on a phone */
+.oa-host { overflow-wrap: anywhere; }
+.cx-odd { color: var(--autumn); }
+.oa-sure { display: flex; gap: 12px; align-items: flex-start; font: 500 15px/1.45 var(--ui); padding: 12px; border: 1px solid var(--rule); border-radius: 8px; cursor: pointer; }
+.oa-sure > span { min-width: 0; }
+.oa-sure input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--oak); }
+.oa-sure input:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
 .cx-conn-row:first-child { border-top: 0; }
 /* what was just done is said in a line whose place is kept: nothing below it moves */
 #cx-conn-said, #tok-said { min-height: 1.5em; }
