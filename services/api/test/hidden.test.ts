@@ -792,6 +792,48 @@ describe('what is hidden is not told by a refusal', () => {
   });
 });
 
+describe('a family link that is hidden is not told of to someone who proposes it', () => {
+  const add = (relation: string, personId: string, more: Record<string, unknown> = {}) => ({ op: 'connection-add', relation, other: { personId }, allowUnusual: true, ...more });
+  const partner = "DELETE FROM fh.partnership WHERE person_a_id = 'gus' AND person_b_id = 'ivy'";
+  const CASES: [string, Record<string, unknown>, Record<string, unknown>, string, RegExp][] = [
+    ['a partner', { kind: 'field', id: 'gus', field: 'spouses' }, add('partner', 'ivy'), partner, /Gus Alder and Ivy Alder are recorded as partners, and that link is hidden\./],
+    ['a partner, hidden on the other page', { kind: 'field', id: 'ivy', field: 'spouses' }, add('partner', 'ivy'), partner, /are recorded as partners, and that link is hidden\./],
+    ['a parent', { kind: 'field', id: 'gus', field: 'parents' }, add('parent', 'ned'), "DELETE FROM fh.parent_link WHERE child_id = 'gus' AND parent_id = 'ned'", /Ned Alder is recorded as a parent of Gus Alder, and that link is hidden\./],
+    ['a third parent, where the two are hidden', { kind: 'field', id: 'gus', field: 'parents' }, add('parent', 'val'), "DELETE FROM fh.parent_link WHERE child_id = 'gus'", /Gus Alder has 2 birth parents on record, not all of whom are shown\./],
+    ['a third parent, where one of the two is someone hidden', { kind: 'person', id: 'ada' }, add('parent', 'val'), "DELETE FROM fh.parent_link WHERE child_id = 'gus' AND parent_id = 'ada'", /Gus Alder has 2 birth parents on record, not all of whom are shown\./],
+    ['a parent who is a partner', { kind: 'field', id: 'gus', field: 'spouses' }, add('child', 'ivy', { kind: 'adoptive' }), partner, /are recorded as partners, and that link is hidden\./],
+  ];
+  /** An answer without what is of its own: ids and times. */
+  const plain = (r: { status: number; body: unknown }) => [r.status, JSON.stringify(r.body).replace(/"(id|setId|created|when|review|url|reading|set_id)":"[^"]*"/g, '"$1":""').replace(/\b(0m|set-)[0-9a-z]{15,}\b|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, '')];
+
+  it.each(CASES)('%s: the answer is the one of a record without it, and an administrator is told', async (_name, target, op, gone, words) => {
+    const send = async (without: boolean) => {
+      const w = await world();
+      ok(await w.admin.post('/api/admin/hide', { ...target, reason: 'x' }));
+      if (without) await w.t.db.execute(gone);
+      w.t.app.deps.tree.invalidate();
+      const headers = { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' };
+      const tool = async (dry: boolean) => plain(await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: { personId: 'gus', summary: 'What the register says', sources: goodSources, changes: [op], ...(dry ? { dry_run: true } : {}) } } }, { csrf: false, origin: null, cookies: false, headers }));
+      const asked = [await tool(true), await tool(false)];
+      const site = await change(w.bea, 'gus', op, register);
+      return { w, site, all: [...asked, plain(site), plain(await w.lee.get('/api/suggestions'))] };
+    };
+    const [hidden, none] = [await send(false), await send(true)];
+    expect(hidden.all).toEqual(none.all);
+    const { w, site } = hidden;
+    expect([site.status, site.body.applied, site.body.change.state, site.body.change.needs]).toEqual([202, false, 'waiting', 'admin']);
+    // the administrators see that it is there and hidden, and approving it says so and does nothing
+    const [entry] = (await w.admin.get('/api/admin/suggestions')).body.suggestions.filter((x: { id: string }) => x.id === site.body.change.id);
+    expect(entry.profile.hiddenLink.join(' ')).toMatch(words);
+    expect((await none.w.admin.get('/api/admin/suggestions')).body.suggestions[0].profile.hiddenLink).toBeUndefined();
+    const before = await row(w, 'SELECT (SELECT count(*) FROM fh.partnership) AS s, (SELECT count(*) FROM fh.parent_link) AS l');
+    const decided = await w.admin.post(`/api/admin/suggestions/${site.body.change.id}/decision`, { decision: 'approve' });
+    expect(decided.status, JSON.stringify(decided.body)).toBe(409);
+    expect(await row(w, 'SELECT (SELECT count(*) FROM fh.partnership) AS s, (SELECT count(*) FROM fh.parent_link) AS l')).toEqual(before);
+    ok(await w.admin.post(`/api/admin/suggestions/${site.body.change.id}/decision`, { decision: 'reject', note: 'Known already.' }));
+  });
+});
+
 describe('people a few at a time', () => {
   type View = { id: string; rel: string; gen?: number; ahn?: number; side: string | null };
   const from = async (c: Client, as: string, ids: string): Promise<Map<string, View>> => new Map(((await c.get(`/api/people?ids=${ids}&as=${as}`)).body.people as View[]).map((p) => [p.id, p]));

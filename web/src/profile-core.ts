@@ -408,6 +408,8 @@ export interface ProfileChangeItem {
   keys?: string[];
   appearsIn?: 'names' | 'life' | 'paragraphs' | 'connections';
   position?: number;
+  /** administrators only, for a waiting family link: what is in the record already and hidden, in a sentence each */
+  hiddenLink?: string[];
   /** for administrators, a new person's namesakes in the tree (first) */
   candidates?: { personId: string; name?: string; born?: string | number | null; died?: string | number | null; parents?: string[]; match?: string }[];
   note?: string;

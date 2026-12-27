@@ -152,7 +152,7 @@ function show(o: ReviewOptions, groups: ReviewGroup[], known: Map<string, Sugges
     const head = '<div class="rv-ph"><h5 class="rv-t" id="' + id + '-t">' + esc(t) + '</h5>' + (i.removal ? '<span class="pr-mark pr-death">Takes this away</span>' : '') + '</div>';
     if (isPageItem(i)) {
       const rows = rowsHtml(i), links = linksChanged(i);
-      return head + (links ? '<p class="lk-sum">' + esc(links) + '.</p>' : '') + '<div class="rv-rows' + (rows.split('<dt>').length === 2 ? ' rv-one' : '') + (i.removal ? ' rv-off' : i.before === null && !!rows ? ' rv-add' : '') + '">' + (rows || (t === i.summary ? '' : '<p>' + esc(i.summary) + '</p>')) + '</div>' + whoHtml(i) + changeDetails(i, adm ? 'admin' : 'inbox') + sourcesHtml(i, true);
+      return head + (links ? '<p class="lk-sum">' + esc(links) + '.</p>' : '') + '<div class="rv-rows' + (rows.split('<dt>').length === 2 ? ' rv-one' : '') + (i.removal ? ' rv-off' : i.before === null && !!rows ? ' rv-add' : '') + '">' + (rows || (t === i.summary ? '' : '<p>' + esc(i.summary) + '</p>')) + '</div>' + (adm && i.hiddenLink && i.hiddenLink.length ? '<p class="sd-warn"><b>This is in the record already, and hidden.</b> ' + esc(i.hiddenLink.join(' ')) + ' Whoever sent this was not told. It cannot be kept as it is: show the link again (<a href="#admin-hidden">what is hidden</a>), or choose Don’t keep.</p>' : '') + whoHtml(i) + changeDetails(i, adm ? 'admin' : 'inbox') + sourcesHtml(i, true);
     }
     const s = suggestionOf(i, known.get(i.id));
     return head + '<p class="note rv-kind">' + esc(A.kindWord(i.kind)) + (s.personId ? ' · about ' + A.personLink(s) : '') + '</p><div class="rv-other">' + otherBody(i, s) + '</div>' +

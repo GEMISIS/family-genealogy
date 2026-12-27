@@ -60,7 +60,7 @@ import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, i
 import type { Duplicate } from './profile-duplicates';
 import { findDuplicates } from './profile-duplicates';
 import { MAX_STORY_PICTURES, findPictureUpload, preparePicture } from './story';
-import { CONNECTION_RELATIONS, connectionBeforeAfter, connectionKey, connectionSides, connectionSummary, connectionsOf, linkValue, otherOf, planConnection, prepareConnection, readConnectionOp, roleWord } from './profile-links';
+import { CONNECTION_RELATIONS, connectionBeforeAfter, connectionKey, connectionSides, connectionSummary, connectionsOf, hiddenInTheWay, linkValue, linksHiddenThere, otherOf, planConnection, prepareConnection, readConnectionOp, roleWord } from './profile-links';
 import type { Approver, Needs, WhoApproves } from './profile-approvals';
 import { ProfileError, agreedOf, allSettled, approversOf, needsNow, sideOf, unsettledSides, whoApproves } from './profile-approvals';
 import { patchContext, sanitizeBioHtml, validatePatch } from './overlays';
@@ -1262,6 +1262,8 @@ export interface ApplyContext extends SourceContext {
   sourceOptional: boolean;
   /** The change is only looked at, before anything is stored: its new pictures are still uploads. */
   check?: true;
+  /** A family link a member proposes: what an administrator has hidden is not told by a refusal (core/profile-links.ts `hiddenInTheWay`). */
+  unsaid?: true;
 }
 
 export interface Applied {
@@ -1484,7 +1486,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
 
   if (op.op === 'connection-add' || op.op === 'connection-edit' || op.op === 'connection-remove') {
     const src = await planSources(q, plan, op.op === 'connection-remove' ? [] : change.sources, ctx, statement);
-    const out = await planConnection(q, plan, snap, id, op, { suggestionId: ctx.suggestionId, accountId: ctx.accountId, authorName: ctx.authorName, reason: op.op === 'connection-remove' ? op.reason || null : (change.note ?? null), sources: src, acceptCurrent: ctx.acceptCurrent });
+    const out = await planConnection(q, plan, snap, id, op, { suggestionId: ctx.suggestionId, accountId: ctx.accountId, authorName: ctx.authorName, reason: op.op === 'connection-remove' ? op.reason || null : (change.note ?? null), sources: src, acceptCurrent: ctx.acceptCurrent, unsaid: ctx.unsaid });
     return { ...result, fields: ['connections'], sources: src.numbers, made: out.made ? [out.made] : [] };
   }
 
@@ -1811,6 +1813,8 @@ export interface ProfileChangeItem {
   link?: true;
   /** Administrators only, for a link that makes a new person: entries already in the record it may be (namesakes first). */
   candidates?: LikelyPerson[];
+  /** Administrators only, for a waiting family link: what is in the record already and hidden, in a sentence each. Its sender was not told. */
+  hiddenLink?: string[];
   /** The fact it is about (`keys[0]`), and every fact (a `fields` change may touch several). */
   key: string;
   keys: string[];
@@ -2126,6 +2130,10 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, given
     if (opts.candidates && r.status === 'pending' && proposedPerson) {
       accounts ??= await linkedPeople(q);
       item.candidates = candidatesFor(snap, proposedPerson, accounts).candidates;
+    }
+    if (opts.candidates && r.status === 'pending' && (cop.op === 'connection-add' || cop.op === 'connection-edit')) {
+      const hiddenLink = await hiddenInTheWay(q, snap, personId, cop);
+      if (hiddenLink.length) item.hiddenLink = hiddenLink;
     }
     const why = removalReason(change);
     if (why) item.reason = why;
@@ -3067,6 +3075,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
   async function criticalNow(row: Row, change: ProfileChange, snap: Snapshot): Promise<boolean> {
     const personId = String(row.person_id ?? '');
     const { op } = change;
+    if ((op.op === 'connection-add' || op.op === 'connection-edit') && (await hiddenInTheWay(db, snap, personId, op)).length) return true;
     if (op.op === 'connection-edit') return (await linkEditCritical(personId, op, snap)) === true;
     if (op.op === 'connection-add' || op.op === 'connection-remove' || op.op === 'person-add') return false;
     const parts = await splitByRule(personId, change, snap, String(row.author_id));
@@ -3166,16 +3175,20 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (op.op === 'connection-edit') {
       critical = (await linkEditCritical(personId, op, snap)) ?? refuse(404, 'not_found', 'There is no such link on this page.');
     }
+    // what is hidden is looked at by an administrator, and not told of; where such links are hidden nobody else is asked
+    if ((await hiddenInTheWay(db, snap, personId, op)).length) critical = true;
+    const quiet = linksHiddenThere(snap.hidden, personId, op);
     // a side that is neither the page's person nor the one other finds the change through `people`
     const wider = sides.some((id) => id !== personId && id !== otherId) || !sides.includes(personId);
-    return proposeToSides(user, personId, change, snap, nowMs, how, { sides, critical, otherId, meta: { link: true, ...(wider ? { people: [...new Set([personId, ...sides])] } : {}) } });
+    return proposeToSides(user, personId, change, snap, nowMs, how, { sides, critical, quiet, otherId, meta: { link: true, ...(wider ? { people: [...new Set([personId, ...sides])] } : {}) } });
   }
 
   /**
    * Stores a change that is about more than one person (a family link, a journey several travelled), asking
-   * each side who can be asked. `meta.link`: a family link, which applies on everyone's agreement unless critical.
+   * each side who can be asked (with `quiet`, nobody but an administrator). `meta.link`: a family link, which applies on
+   * everyone's agreement unless critical.
    */
-  async function proposeToSides(user: SessionUser, personId: string, change: ProfileChange, snap: Snapshot, nowMs: number, how: Sending, o: { sides: string[]; critical: boolean; otherId: string | null; meta: Record<string, unknown> }): Promise<Prepared> {
+  async function proposeToSides(user: SessionUser, personId: string, change: ProfileChange, snap: Snapshot, nowMs: number, how: Sending, o: { sides: string[]; critical: boolean; quiet?: boolean; otherId: string | null; meta: Record<string, unknown> }): Promise<Prepared> {
     const { op } = change;
     const { sides, otherId } = o;
     let { critical } = o;
@@ -3188,7 +3201,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       for (const a of w.approvers) approvers.push({ ...a, side, ...(a.personId === user.personId ? { by: user.sub, at } : {}) });
     }
     if (user.linkStatus !== 'confirmed') critical = true;
-    if (how.death) {
+    if (how.death || o.quiet) {
       critical = true;
       approvers.length = 0;
     }
@@ -3200,7 +3213,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (!how.inSet && waitingHere >= WAITING_PER_PERSON) return refuse(429, 'too_many_pending', `You have ${WAITING_PER_PERSON} changes to this page waiting already. Wait for some to be decided.`);
     if (!how.inSet && !(await allowToday(deps.kv, user.sub, 'profile-others', OTHERS_CHANGES_PER_DAY, nowMs))) return refuse(429, 'too_many_changes', 'That is a great many changes to other pages for one day. Carry on tomorrow.');
     const authorName = authorNameOf(user, snap);
-    const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: false, inSet: how.inSet });
+    const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: false, inSet: how.inSet, unsaid: true });
     await db.tx(async (q) => {
       const checked = await planProfileChange(q, new Plan(), snap, change, ctxFor('check'));
       if (how.inSet) {

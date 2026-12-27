@@ -3706,7 +3706,11 @@ connection, always waits for an administrator; "admins can just edit". Server: `
 **Clean links** (refused in plain words): nobody their own parent or partner (`400 invalid_change`); a
 circle of descent (`409 would_loop`); a third birth parent (`409 too_many_parents`, "choose adoptive, step
 or foster"); parent and partner of the same person (`409 conflict`); the same link twice (`409
-already_connected`); a removed or merged person (`404 unknown_person`). Dates: a birth parent born the same year
+already_connected`); a removed or merged person (`404 unknown_person`).
+None of these tells a member of a link that an administrator has hidden (or a parent who is): for them and their
+assistants it is as if it were not there, and the change waits, never applied without an administrator, with nobody
+else asked where such links are hidden on either page. An administrator's review has `hiddenLink: [sentences]` on it,
+and keeping it is refused (`409`, saying what is hidden) until the link is shown again. Dates: a birth parent born the same year
 as or after the child when both dates are exact: `400 implausible_dates`; a birth, adoptive or foster parent
 under 12 or over 75 at the birth (or a birth parent born after the child where a date is uncertain), or a
 step-parent not older than the child: `409 unusual_dates {parentBorn, childBorn, parentId?}`, which the caller
