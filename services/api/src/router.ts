@@ -14,7 +14,7 @@
  * `/mcp`, `/oauth/*` and `/.well-known/*` go to their own modules, which do their own
  * authentication (bearer tokens, PKCE); the cookie CSRF rule does not apply to them.
  */
-import { csrfOk } from './core/session';
+import { FORGET_COPIES, csrfOk } from './core/session';
 import type { AppDeps, BaseDeps } from './deps';
 import { createDeps } from './deps';
 import type { HttpReq, HttpRes } from './http';
@@ -108,9 +108,10 @@ export function createApp(base: BaseDeps): App {
     // Signing out everywhere shows nothing and is theirs to do whoever they turn out to be.
     const own = (route.path === '/api/me' && route.method === 'GET') || route.path === '/api/me/sign-out-everywhere';
     if (session.user.settled === false && route.access !== 'admin' && !adminReview && !own && !route.path.startsWith('/api/setup')) {
+      // (the app does not ask in this state: a browser that does held the record until a moment ago)
       const res = session.user.unlinked
-        ? error(403, 'unlinked', 'Your account is not linked to anyone in the family tree yet. Finish the first step of the setup, or ask an administrator to link it.')
-        : error(403, 'identity_required', 'Confirm who you are in the family tree first: finish the first step of the setup.');
+        ? error(403, 'unlinked', 'Your account is not linked to anyone in the family tree yet. Finish the first step of the setup, or ask an administrator to link it.', { headers: FORGET_COPIES })
+        : error(403, 'identity_required', 'Confirm who you are in the family tree first: finish the first step of the setup.', { headers: FORGET_COPIES });
       return { res, route: route.path };
     }
     return { res: await route.handler({ req, deps, params, user: session.user }), route: route.path };

@@ -17,7 +17,7 @@ const stageOf = (firewalled?: boolean) => {
 // what the nag text says of the throttle, with and without the firewall, is in firewall.test.ts
 test('the throttle is one bucket for the whole API, roomier only behind the firewall', () => {
   assert.deepEqual(stageOf().Properties.DefaultRouteSettings, { ThrottlingBurstLimit: 50, ThrottlingRateLimit: 20 });
-  assert.deepEqual(stageOf(true).Properties.DefaultRouteSettings, { ThrottlingBurstLimit: 100, ThrottlingRateLimit: 50 });
+  assert.deepEqual(stageOf(true).Properties.DefaultRouteSettings, { ThrottlingBurstLimit: 1000, ThrottlingRateLimit: 500 });
   assert.equal(stageOf(true).Properties.RouteSettings, undefined);
 });
 

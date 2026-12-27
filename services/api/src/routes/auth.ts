@@ -32,6 +32,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { UsableInvite } from '../core/invites';
 import { confirmGroupUse, findInvite, releaseGroupUse, spendGroupInvite, spendInvite } from '../core/invites';
 import { insertAccount } from '../core/profile';
+import { maySendReset, sendResetAgain } from '../core/reset-codes';
 import { allowToday, allowWithin } from '../core/rate';
 import {
   REFRESH_COOKIE,
@@ -41,6 +42,8 @@ import {
   SIGNIN_MAX_AGE,
   clearRegistrationCookie,
   clearSessionCookies,
+  FORGET_COPIES,
+  ID_COOKIE,
   clearSignInCookie,
   registrationCookie,
   sessionCookies,
@@ -649,7 +652,9 @@ export const authRoutes: Route[] = [
 
   open('POST', '/api/auth/refresh', async ({ req, deps }) => {
     const secure = deps.config.secureCookies;
-    const refuse = () => error(401, 'unauthorized', 'Please sign in.', { cookies: clearSessionCookies(secure) });
+    // a browser that had a session learns here that it is over; one that never had any has nothing to forget
+    const had = Boolean(req.cookies[REFRESH_COOKIE] || req.cookies[ID_COOKIE]);
+    const refuse = () => error(401, 'unauthorized', 'Please sign in.', { cookies: clearSessionCookies(secure), ...(had ? { headers: FORGET_COPIES } : {}) });
     const refreshToken = req.cookies[REFRESH_COOKIE];
     if (!refreshToken || refreshToken.length > 8192) return refuse();
     let session;
@@ -677,17 +682,20 @@ export const authRoutes: Route[] = [
         deps.log('logout_revoke_failed', { name: e instanceof Error ? e.name : 'unknown' });
       }
     }
-    return json(200, { ok: true }, { cookies: clearSessionCookies(deps.config.secureCookies) });
+    return json(200, { ok: true }, { cookies: clearSessionCookies(deps.config.secureCookies), headers: FORGET_COPIES });
   }),
 
-  // One answer, and after one time: sending a code takes longer than finding that there is nobody to send one to.
+  // One answer, and after one time: sending a code takes longer than finding that there is nobody to send one to, or
+  // that the last code is too recent (it still works, and is in the mailbox already).
   open('POST', '/api/auth/forgot', async ({ req, deps }) => {
     const email = asEmail(readJsonBody(req).email);
     const started = deps.now();
     try {
-      if (email) await deps.auth.forgot(email);
+      if (email && (await maySendReset(req, deps, email))) await deps.auth.forgot(email);
     } catch (e) {
       if (!(e instanceof AuthError)) throw e;
+      // nothing was sent: they need not wait to try again
+      if (email) await sendResetAgain(deps, email);
       deps.log('forgot_failed', { code: e.code });
     } finally {
       const took = deps.now() - started;

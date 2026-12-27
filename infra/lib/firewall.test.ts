@@ -11,6 +11,7 @@ import { Template } from 'aws-cdk-lib/assertions';
 import { fromApiGatewayV2 } from '../../services/api/src/http';
 import { BLOCKED_HEADER } from '../../web/src/retry';
 import type { DeployConfig } from './config';
+import { maxConcurrency } from './config';
 import { FamilyHistoryStack } from './family-history-stack';
 import { ANONYMOUS_LIMIT, ANONYMOUS_PATHS, ANONYMOUS_RULE, BLOCK_HEADER, FIREWALL_NAME, GENERAL_LIMIT, GENERAL_RULE, RATE_WINDOW_SEC } from './firewall';
 
@@ -88,8 +89,8 @@ test('two rate limits, each counted per client address over five minutes', () =>
     ],
   );
   assert.deepEqual([ANONYMOUS_LIMIT, GENERAL_LIMIT, RATE_WINDOW_SEC], [150, 3500, 300]);
-  // one address at the general limit is a small part of the API's own bucket
-  assert.ok(GENERAL_LIMIT / RATE_WINDOW_SEC <= on.throttle.ThrottlingRateLimit / 4);
+  // three dozen addresses, each at the general limit and so never blocked, leave the family more than the whole throttle was without the firewall
+  assert.ok(on.throttle.ThrottlingRateLimit - 36 * (GENERAL_LIMIT / RATE_WINDOW_SEC) >= 50);
 });
 
 test('the general limit is on every request there is; the strict one on what needs no sign-in', () => {
@@ -152,7 +153,7 @@ test('metrics on, and no request kept as a sample: the path of a share link is i
 });
 
 test('with the firewall the throttle is roomier and no "no WAF" finding is acknowledged', () => {
-  assert.deepEqual(on.throttle, { ThrottlingBurstLimit: 100, ThrottlingRateLimit: 50 });
+  assert.deepEqual(on.throttle, { ThrottlingBurstLimit: 1000, ThrottlingRateLimit: 500 });
   assert.deepEqual(on.cfr2, []);
 });
 
@@ -180,6 +181,16 @@ test('switched off: no web ACL, no alarm for it, the lower throttle, and the fin
   assert.match(off.cfr2[0], /burst 50 \/ 20 rps/);
   assert.match(off.cfr2[0], /one bucket for the whole API/);
   assert.match(off.cfr2[0], /one anonymous client can use it up and hold the site at 429/);
+});
+
+test('the api function runs as many at once as the config says, and has no reservation unless it says so', () => {
+  const reserved = (s: ReturnType<typeof synth>) => s.only('AWS::Lambda::Function').map(([, f]) => f.Properties.ReservedConcurrentExecutions).filter((n) => n !== undefined);
+  assert.deepEqual(reserved(on), []);
+  const capped = synth({ apiMaxConcurrency: 50 });
+  assert.deepEqual(reserved(capped), [50]);
+  assert.equal(capped.only('AWS::Lambda::Function').find(([, f]) => f.Properties.ReservedConcurrentExecutions === 50)?.[1].Properties.Description, 'Family history API, MCP server and OAuth server');
+  assert.deepEqual([maxConcurrency(undefined), maxConcurrency(null), maxConcurrency(50)], [undefined, undefined, 50]);
+  for (const bad of [0, 9, 1001, 12.5, '50', true]) assert.throws(() => maxConcurrency(bad), /apiMaxConcurrency/);
 });
 
 test('the function is given the key that CloudFront shows it, and it is written in no output', () => {

@@ -79,6 +79,9 @@ The last four are optional; a config without them works and gets the values show
   "Alerts". Empty means the budget and the alarms exist and nobody is emailed.
 - `webFirewall`: a web firewall in front of the site that limits how many requests one address may
   make. It costs about $7 a month. `false` leaves it out. See "The firewall".
+- `apiMaxConcurrency` (not in the list above: leave it out at first): the most requests the API function works on at
+  once, a whole number from 10 to 1000. It caps what a flood can cost. A deploy fails when the account's own limit is not
+  at least 100 above it; see "The firewall" for how to read that limit and what to choose.
 
 There is no `adminEmails` any more. A config that still has the key is accepted and the key is
 ignored: the first administrator is made in step 7. Keep personal email addresses out of git:
@@ -572,11 +575,12 @@ goes by no path at all: a rule that names paths can be told another one than the
 answered `429` with a line of plain text saying to wait a few minutes, and the address is let through
 again by itself once it slows down. A person does not get near these limits: several relatives at one
 home address share a count and have room in it. To change a limit, edit it in `infra/lib/firewall.ts`
-and deploy. Behind the firewall the API's throttle is 50 requests a second with a burst of 100 (20 and
-50 without it).
+and deploy. Behind the firewall the API's throttle is 500 requests a second with a burst of 1,000 (20 and
+50 without it). One address at its limit makes just under 12 a second and is never blocked for it, so three dozen
+such addresses use 420 of the 500 and the family keeps 80; it takes 43 to fill it.
 
 The limits are approximate: AWS WAF may take from seconds to a few minutes to notice an address that
-is over one. A crowd of addresses gets a count each, and can still fill the API's bucket together.
+is over one. A crowd of addresses gets a count each, and 43 or more can still fill the API's bucket together.
 
 **The site has no IPv6 address, because of these limits.** AWS WAF counts each IPv6 address by itself. Its
 developer guide lists what a rate-based rule can count by (the source address, an address in a header, the network
@@ -619,6 +623,48 @@ Every request to the distribution counts, the site's own files and blocked ones 
 rule groups are used (they are charged for, and the limits are what this site needs) and nothing is
 logged. The alarm is one more CloudWatch alarm: free while the account has ten or fewer, about $0.10 a
 month after that.
+
+**What a flood can cost.** The throttle is the ceiling: 500 requests a second, day and night for 30 days, are 1.3 billion
+requests. Nobody small gets there by accident, and the budget alert is sent within a day; but this is the worst a
+month could come to, at the public prices of us-east-1 as read on 27 December 2026 (check the pages:
+[API Gateway](https://aws.amazon.com/api-gateway/pricing/), [Lambda](https://aws.amazon.com/lambda/pricing/),
+[CloudFront](https://aws.amazon.com/cloudfront/pricing/), [WAF](https://aws.amazon.com/waf/pricing/),
+[CloudWatch](https://aws.amazon.com/cloudwatch/pricing/)), free tiers left out:
+
+| For 1,296 million requests | Price | A month |
+| --- | --- | --- |
+| API Gateway (HTTP API) | $1.00 a million up to 300 million, then $0.90 | $1,196 |
+| Lambda, requests | $0.20 a million | $259 |
+| Lambda, time: 1 GB for 0.05 s each | $0.0000133334 a GB-second | $864 |
+| CloudFront, requests | $0.01 for 10,000 | $1,296 |
+| AWS WAF, requests | $0.60 a million | $778 |
+| CloudWatch Logs: two lines, about 0.8 kB together | $0.50 a GB | $518 |
+| **Together** | | **about $4,900** ($160 a day, $7 an hour) |
+
+At the 50 a second there was before it was a tenth of that, and five machines could shut the family out. Requests that
+the firewall blocks cost only the last WAF and CloudFront cents. Someone who uses the API's own address (below) saves
+you those two lines and can do it from one machine.
+
+**Capping the function.** `apiMaxConcurrency` is the most requests the function works on at once (Lambda's reserved
+concurrency; it costs nothing itself). It caps the line that can grow: a slow request, a cold start or a costly
+one takes longer than 0.05 s, and each one at work all month is 2.6 million GB-seconds, $34.56. So 50 is at most
+$1,728 a month whatever is asked of it. A request over it is turned away at once by the gateway (`429` or `503`) and the
+app asks again by itself, up to five times. It also reserves: those 50 are kept for this function, and the account's other
+functions share the rest.
+
+Read the account's limit first:
+
+```sh
+aws lambda get-account-settings --profile default --region us-east-1 \
+  --query "AccountLimit.[ConcurrentExecutions,UnreservedConcurrentExecutions]" --output text
+```
+
+Lambda insists that 100 stay unreserved, so the second number must be at least 100 more than what you choose, or the
+deploy fails (and rolls back). A new account often has a limit of 10: then leave the setting out (the limit itself is the
+cap, and a low one: ask for more under Service Quotas, AWS Lambda, "Concurrent executions"; 1,000 is the usual value).
+With 1,000, choose **50**: 500 requests a second at 0.05 s each are 25 at once, so a flood at the throttle leaves
+half of it. Under 30 a flood would fill the function before the throttle, which is the thing to avoid. To see what is
+used, look at `ConcurrentExecutions` of the api function in CloudWatch. To take it off again, remove the line and deploy.
 
 **Switching it off.** `"webFirewall": false` in `infra/config.json`, then `npm run deploy`: the web
 ACL and its alarm are removed and the charge stops. One client can then hold the whole site at `429`.

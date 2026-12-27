@@ -56,6 +56,8 @@ interface TokenItem extends KVItem {
   clientName?: string;
   /** The site that identifies the app of an authorization (a metadata document's host; carried across refreshes). */
   clientHost?: string;
+  /** Where the browser was sent when the authorization was given (absent on those from before it was kept; carried across refreshes). */
+  redirectUri?: string;
   /** On an access token: the storage key of the refresh token issued with it, so that use is recorded on the one that lasts. */
   pair?: string;
   created: string;
@@ -106,6 +108,8 @@ export interface OAuthGrant {
   /** What the app calls itself (unverified) and the site that identifies it: kept with the authorization so the list of connections can name it later. */
   clientName?: string;
   clientHost?: string;
+  /** The redirect address it was given through: the one fact there is about an app that registered itself (oauth/sent-to.ts). */
+  redirectUri?: string;
   /** When the authorization was last used: carried when rotating. */
   lastUsed?: string;
   /** Give a new authorization the administrator right. (A rotation leaves the right as it is.) */
@@ -135,6 +139,8 @@ export interface OAuthGrantInfo {
   clientName: string | null;
   /** The site that identifies the app, if kept with the authorization. */
   clientHost: string | null;
+  /** The redirect address it was given through; null for one from before it was kept. */
+  redirectUri: string | null;
   /** ISO time the authorization lapses if it is not used again. */
   expires: string;
   /** Whether it was given the administrator right (which counts only while the account is an administrator's). */
@@ -246,7 +252,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
 
   async function store(
     token: string,
-    fields: { kind: TokenKind; sub: string; label?: string; clientId?: string; scope?: string; grantId?: string; grantCreated?: string; clientName?: string; clientHost?: string; pair?: string; lastUsed?: string },
+    fields: { kind: TokenKind; sub: string; label?: string; clientId?: string; scope?: string; grantId?: string; grantCreated?: string; clientName?: string; clientHost?: string; redirectUri?: string; pair?: string; lastUsed?: string },
     ttlSec: number,
   ): Promise<TokenItem> {
     const created = new Date(now()).toISOString();
@@ -314,7 +320,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
     const grantId = grant.grantId ?? randomBytes(12).toString('base64url');
     const access = newToken(ACCESS_TOKEN_PREFIX);
     const refresh = newToken(REFRESH_TOKEN_PREFIX);
-    const common: { sub: string; clientId: string; scope?: string; grantId: string; grantCreated: string; clientName?: string; clientHost?: string } = {
+    const common: { sub: string; clientId: string; scope?: string; grantId: string; grantCreated: string; clientName?: string; clientHost?: string; redirectUri?: string } = {
       sub: grant.sub,
       clientId: grant.clientId,
       scope: grant.scope,
@@ -323,6 +329,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
     };
     if (grant.clientName) common.clientName = grant.clientName;
     if (grant.clientHost) common.clientHost = grant.clientHost;
+    if (grant.redirectUri) common.redirectUri = grant.redirectUri;
     // The refresh token outlives every access token of the authorization, so "last used" is kept on it:
     // the access token names it (`pair`), and a rotation carries the time to the next one.
     if (grant.admin) await giveAdminRight(grant.sub, { grant: grantId }, nowSec() + REFRESH_TOKEN_TTL);
@@ -431,7 +438,7 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       await kv.update(adminRightKey(item.sub), adminRightSk({ grant: item.grantId }), { ttl: nowSec() + REFRESH_TOKEN_TTL });
       const lastUsed = [item.lastUsed, ...siblings.map((i) => i.lastUsed)].filter((t): t is string => typeof t === 'string').sort().pop();
       try {
-        return await issue({ sub: item.sub, clientId, scope: item.scope, grantId: item.grantId, grantCreated: givenAt(item), clientName: item.clientName, clientHost: item.clientHost, lastUsed });
+        return await issue({ sub: item.sub, clientId, scope: item.scope, grantId: item.grantId, grantCreated: givenAt(item), clientName: item.clientName, clientHost: item.clientHost, redirectUri: item.redirectUri, lastUsed });
       } catch (e) {
         if (e instanceof GrantEndedError) return null;
         throw e;
@@ -465,9 +472,10 @@ export function createTokenService(deps: TokenServiceDeps): TokenService {
       const [items, rights] = await Promise.all([ofUser(sub), adminRights(sub)]);
       for (const i of items) {
         if (i.kind === 'pat' || !i.grantId || !i.clientId) continue;
-        const g = grants.get(i.grantId) ?? { id: i.grantId, clientId: i.clientId, connected: i.grantCreated ?? i.created, refreshed: i.created, lastUsed: null, clientName: null, clientHost: null, expires: iso(i.expiresAt), until: i.expiresAt, admin: rights.has(adminRightSk({ grant: i.grantId })) };
+        const g = grants.get(i.grantId) ?? { id: i.grantId, clientId: i.clientId, connected: i.grantCreated ?? i.created, refreshed: i.created, lastUsed: null, clientName: null, clientHost: null, redirectUri: null, expires: iso(i.expiresAt), until: i.expiresAt, admin: rights.has(adminRightSk({ grant: i.grantId })) };
         if (i.clientName && !g.clientName) g.clientName = i.clientName;
         if (i.clientHost && !g.clientHost) g.clientHost = i.clientHost;
+        if (i.redirectUri && !g.redirectUri) g.redirectUri = i.redirectUri;
         if (i.created > g.refreshed) g.refreshed = i.created;
         if ((i.grantCreated ?? i.created) < g.connected) g.connected = i.grantCreated ?? i.created;
         if (i.lastUsed && (g.lastUsed === null || i.lastUsed > g.lastUsed)) g.lastUsed = i.lastUsed;

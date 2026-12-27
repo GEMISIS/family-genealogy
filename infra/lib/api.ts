@@ -15,14 +15,16 @@ export interface ApiProps {
 /**
  * The stage's throttle: one bucket for the whole API, whoever is asking.
  *
- * With the firewall one address is held to about 12 requests a second on average, so the bucket can be roomier: a
- * household's first load of a very large record (the page's own requests and about 50 parts of the people list
- * within seconds) does not empty it, and it takes several addresses together to fill it. It stays a ceiling on
- * what a crowd of addresses can cost: at most 50 requests a second, about 130 million a month. Without the
- * firewall it is kept low, since a higher number stops no single client and only raises that ceiling.
+ * With the firewall one address is held to just under 12 requests a second (GENERAL_LIMIT in RATE_WINDOW_SEC), so what
+ * matters is how many addresses it takes to fill the bucket for everyone. At 50 a second it took five. At 500 three
+ * dozen addresses, each at its limit all the time and none of them blocked, use 420 and leave the family 80, which is a
+ * household opening a very large record every second; it takes 43 to fill it. It stays a ceiling on what a crowd can
+ * cost: 500 requests a second are 1.3 billion a month (docs/deploy.md, "The firewall", says what that comes to, and how
+ * `apiMaxConcurrency` caps the function's part of it). Without the firewall it is kept low, since a higher number stops
+ * no single client and only raises that ceiling.
  */
 export const THROTTLE = {
-  firewalled: { rateLimit: 50, burstLimit: 100 },
+  firewalled: { rateLimit: 500, burstLimit: 1000 },
   open: { rateLimit: 20, burstLimit: 50 },
 } as const;
 

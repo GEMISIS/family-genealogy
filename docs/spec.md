@@ -168,6 +168,7 @@ push (README, "Before you push").
   "domainName": "family.example.org", "hostedZoneName": "family.example.org",
   "siteTitle": "Family history", "siteShortName": "", "emailFrom": "", "emailViaSes": false, "dbRecoveryDays": 7, "budgetUsd": 10,
   "alertEmail": "", "webFirewall": true, "selfContributions": "approve-first", "offline": false }`.
+  `apiMaxConcurrency` (optional, not set by default; 10 to 1000) is the api function's reserved concurrency.
   `webFirewall` (default `true`) puts the web firewall in front of the distribution ("Sessions and security model").
   `emailFrom` (default `no-reply@<domainName>`; its domain must be inside the hosted zone) is the sender of the
   pool's emails; `emailViaSes` switches the pool from Cognito's built-in sender to SES and turns emailed
@@ -212,7 +213,8 @@ push (README, "Before you push").
   `/oauth/register`, `/oauth/token`, `/oauth/authorize`, `/s/*`; however the path is written) and 3,500 to anything
   at all, the site's own files included. Over a limit
   the answer is `429`, a line of plain text with `Retry-After` and `X-FH-Blocked: 1`. Behind it API Gateway throttles the whole API (burst
-  100, rate 50/s), one bucket for everyone. With `webFirewall: false` there are no per-address limits and the throttle
+  1,000, rate 500/s), one bucket for everyone: three dozen addresses at their limit leave a sixth of it to the family. The
+  config's optional `apiMaxConcurrency` (not set by default) caps how many requests the api function works on at once. With `webFirewall: false` there are no per-address limits and the throttle
   is burst 50, rate 20/s: one anonymous client can use it up and hold the site at `429` for everyone. The API's own
   `execute-api` address is outside the firewall (docs/deploy.md, "The firewall"). Login/registration errors are generic; a sign-in
   ends after 5 wrong second-factor codes and an account may try 30 codes a day (`429 too_many_attempts`), on
@@ -259,6 +261,10 @@ Produced by `tools/build.ts` in `<workspace>/site/data/` (and `api-data/`). The 
 as they are. On AWS nothing reads them at run time: `scripts/import-workspace.ts` loads them into the database
 (`docs/database.md`), and the API serves the same shapes out of SQL. Below, `data/<name>.json` is the file
 `site/data/<name>.json`:
+
+The build stops, before it writes anything, at a person's `status` that is not one of the five below and at an id of a
+person or a picture, or a chapter's slug, that has anything but letters, digits, `-` and `_` in it (at most 80). It
+names the file, the entry by its place, and the offending word alone.
 
 - `data/meta.json` — `{title, rootNames:[..], built, people, ancestors, generations, sources, media, branches:[{id,label,side,summary,open:[..],rejected:[{claim,why}],count}] }`
 - `data/people.json` — array of full person records (see below)
@@ -331,9 +337,16 @@ Auth
 - `POST /api/auth/refresh` → resets `fh_id`, `{user}` (401 if no/invalid refresh cookie)
 - `POST /api/auth/logout` → clears cookies, revokes refresh token (a revoke that did not go through is in the log as
   `revoke_failed`, with the error's name; the cookies are cleared all the same). Needs `X-FH` but no valid session: it must
-  work when `fh_id` has already expired (otherwise the 30-day refresh cookie would survive a logout).
+  work when `fh_id` has already expired (otherwise the 30-day refresh cookie would survive a logout). Its answer has
+  `Clear-Site-Data: "cache"`, as have the answer to the caller's own "Sign out everywhere" and the `401` that tells a
+  browser which had a session that it is over (and the `403` `unlinked` or `identity_required`): the browser throws away its copies of the site's answers. Not
+  `"storage"`: a pending registration and an invite code being entered are in there. (Chrome, Edge, Firefox from 138 and
+  Safari from 17 do it. A picture itself comes from the storage bucket, another origin, which this does not reach: it
+  stays in the browser's cache, for at most two hours, at an address that says nothing and that the site no longer gives.)
 - `POST /api/auth/forgot` `{email}` → `{ok:true}` always, after the same calls to Cognito and the same 1.5 seconds
-  (or a whole number of times that) whether the address has an account or not; `POST /api/auth/reset`
+  (or a whole number of times that) whether the address has an account or not. No second code goes to an address within
+  5 minutes of the last (which still works), nor more than 10 a day, 4 of them asked for from one network address
+  (`core/reset-codes.ts`); the answer and its time are the same then too; `POST /api/auth/reset`
   `{email,code,password}`: Cognito's limit on attempts answers `400 invalid_code` like any wrong code, since only an
   address with an account has one
 - `GET /api/auth/next` → `{next: "/oauth/authorize?…" | "/oauth/connections" | null}`: where the person was headed
@@ -348,11 +361,12 @@ Auth
 - `POST /api/me/sign-out-everywhere` `{assistants?: boolean}` → `{ok:true}` and the session cookies cleared: ends every browser session of the account on every device, this one included, and (unless `assistants` is `false`) every connected assistant and personal token. See "Signing out everywhere" below
 - `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
 - `GET /api/me/tokens` → `[{id,label,admin,created,lastUsed,expires}]`; `POST /api/me/tokens` `{label, admin?}` → `{id,label,admin,token}` (shown once; the account is told by email); `PATCH /api/me/tokens/{id}` `{admin: boolean}`; `DELETE /api/me/tokens/{id}`. `admin`: the administrator right of this one token ("Change sets, and what an assistant may do")
-- `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt, admin}]`: the assistants (OAuth apps) the
+- `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt, admin, to}]`: the assistants (OAuth apps) the
   account has connected, newest first, exactly what the server-rendered Connected apps page
   (`/oauth/connections`) lists. `id` is the authorization's id (not a secret); `name` what the app calls
   itself (unverified; `null` without one); `host` the site that identifies it (an app known by a client
-  metadata document), `null` for one that registered itself; `connectedAt` when the account allowed it
+  metadata document), `null` for one that registered itself; `to` where it sends people, the one fact about an app that
+  registered itself ("Who an app says it is" below): `{host, kind, assistant, recorded}`; `connectedAt` when the account allowed it
   (an authorization given before this was kept reads as the time of its oldest live token);
   `lastUsedAt` the last use of the authorization, `null` if none was recorded: it is kept on the refresh
   token and carried when the app renews its access, so it outlives the access token that was used. The
@@ -700,9 +714,18 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   and is not asked about), and `everyone(rev)`: the index and
   the pictures together. A request the gateway turned away (`429` with no `error` word: the throttle is one for the
   whole site) is sent again up to five times, 0.3 s later and then twice as long each time (`src/retry.ts`); the
-  API's own `429` is shown at once. So is the web firewall's (`X-FH-Blocked`), as "wait a few minutes": asking again
+  API's own `429` is shown at once. A `503` with no `error` word (the function at its `apiMaxConcurrency`) is asked again
+  the same way for a `GET` that was refused within 3 s; one that took longer may be an answer that never came. So is the web firewall's (`X-FH-Blocked`), as "wait a few minutes": asking again
   within seconds cannot help. `rev=<newest seen>` goes with `/api/meta`, `/api/search`, `/api/relationship`, a
   profile and the routes about people.
+- **What is left behind** (api mode). Signing out, and a session found ended, take everything the app wrote into the
+  browser's storage away except what `src/kept-keys.ts` lists as harmless (interface choices, a pending registration, the
+  address a visit was heading for), and load `/login` as a new page: nothing drawn or held before is in it, and the page
+  left behind is emptied first, since the browser may keep it for Back. A story with unsaved changes asks before the
+  sign-out; where the session was ended from elsewhere the draft is gone, and the sign-in page does not say so. A sign-out
+  that could not reach the server says that the member is still signed in. A `403` `unlinked` or `identity_required`
+  while the page holds the record (an administrator unlinked the account) does the same and loads `/setup`. A renewal of the
+  session that failed for the network's or the server's sake ends nothing.
 - **What is loaded, and when** (api mode). Opening the site asks for `/api/me`, `/api/meta` and `/api/stories` and no
   more. `meta` brings the member's own person and the roots (`you`, `roots`), whose ids are `st.ROOTS`. Everyone else
   comes when a page needs them (`src/people-cache.ts`; the rules, without the page, in `src/people-core.ts`):
@@ -789,7 +812,9 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     paint), touching only words the route table knows, so `#main` (Skip to content) and `#src-<n>` (footnote
     jumps) stay anchors. Copy link and open in a new tab therefore give the clean address.
   - **Static mode** (the read-only build of `tools/assemble-site.ts`, opened from any folder or host): the route
-    in the fragment, `#photos`, exactly as before.
+    in the fragment, `#photos`, exactly as before. Its `index.html` carries the deployed site's
+    Content-Security-Policy as a `<meta>` (`tools/lib/static-csp.ts`), so no script but the app's own files runs. A
+    `<meta>` cannot say `frame-ancestors`; that, and the other security headers, are for whoever serves the folder.
   - The table (route ↔ path): `home` `/`; `people` `/people`; `p-<id>` `/people/<slug>`; `tree` `/tree`;
     `tree-<id>` `/tree/<slug>`; `tree-pedigree` `/tree/pedigree`; `tree-pedigree-<id>[/<ancestor>]`
     `/tree/pedigree/<slug>[/<slug>]`; `times` `/places` (`service` `/places/wars`, which lands on the wars);
@@ -1511,6 +1536,24 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
 - *`fh_next`*: `HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=600`, value = base64url of the
   validated path and query. `GET /api/auth/next` returns it only if it is `/oauth/authorize?…` or
   `/oauth/connections`, and clears it.
+- *Who an app says it is* (`oauth/sent-to.ts`). Registration is open and a name is whatever the app wrote, so a
+  stranger's "Claude" looks like Claude's, and the link to the consent page is on the family's own domain. The address the
+  code goes to is what can be relied on. It is one of four kinds: `known` (the exact host, and the beginning of the path, of
+  a callback of an assistant the site has steps for: `KNOWN_CALLBACKS`, the one list, with how to add to it), `device`
+  (loopback), `other`, and `unsure` (nothing on record). For `other` the consent page says in ordinary words that anyone
+  can give an app any name, and Allow does not work until a box that names the host is ticked: the browser asks for it
+  (`required`) and so does the server (`sure=yes`; without it the page comes back). The administrator right is not offered
+  there. A client with a metadata document is treated the same: the document proves which host describes the app, and a
+  stranger has a host as easily as a name. The redirect address is kept with the authorization and carried when it renews;
+  the host is shown in both lists, in the question before the administrator right is turned on (for any address but a
+  `known` or `device` one it is asked a second time, naming the host), before access is removed, in the emails and in the
+  change log. For an authorization from before it was kept (`recorded: false`) it is worked out from the redirect URIs
+  the client registered, the least trusted of them, while the client still exists.
+- *Every new connection is told.* When an app exchanges its code, and when a personal token is made, the account is sent
+  a security notice (`assistant-connected`, `token-created`), member or administrator, and the audit trail gets
+  `assistant-connected` (`detail`: `connection` or `token`, and of an app `name`, `to` and `host`; never the rest of the
+  address, nor a token's label; `connected` in `GET /api/admin/changes`). The email gives the app's name as its own claim,
+  short and with figures and anything address-like taken out, and the host as a host.
 - *Codes.* A code is consumed the moment it is presented, before the verifier, client and redirect URI are
   checked, so one wrong attempt spends it. Presenting a used code again revokes the tokens it produced.
 - *Token service additions* (`core/tokens.ts`): `revokeOAuthGrant(sub, grantId)` and `listOAuthGrants(sub)`.
@@ -4155,7 +4198,7 @@ Migration `012_change_sets.sql`.
 there is no switch for all of them. A bearer caller's `assistantAdmin` is true exactly when the account is an
 administrator's now and this authorization or personal token has the right (`verifyBearer`, which then reads the
 account row afresh). It is given by an explicit choice only: a switch on the consent page that is off and is shown to
-every administrator; `admin: true` when a personal token is made; or `PATCH /api/me/connections/{id}` /
+every administrator (unless the app sends people to an address the site does not know); `admin: true` when a personal token is made; or `PATCH /api/me/connections/{id}` /
 `/api/me/tokens/{id}` `{admin: true}` from the account page (`403 forbidden` for a member; taking it away always works).
 A member is shown no such switch, and `admin` reads false in their lists whatever is stored. A bearer caller's `isAdmin`
 stays false: the right does nothing by itself, and code that acts as the administrator says so on each call
@@ -4168,7 +4211,8 @@ might be stored as well, so a new or returning administrator starts with every s
 stay. A tick on the consent page counts for nothing if the role has gone before the app fetches its tokens. The right is a record of its own (`TOKENADMIN#<sub>`/`grant#<grantId>` or
 `pat#<token id>`), so a renewal keeps it, revoking the connection removes it, and taking it away holds from the next
 request. Each change is in the audit trail (`assistant-admin-changed` with `detail.connection` or `detail.token`, and
-`detail.name`, what the app calls itself or the token's label; `right: {on, one, name}` in `GET /api/admin/changes`), and
+`detail.name`, what the app calls itself or the token's label, and of an app `detail.to` and `detail.host`, where it sends
+people; `right: {on, one, name, to, host}` in `GET /api/admin/changes`), and
 giving it is emailed to the account. Older entries have no name, and those with neither id are of the account-wide choice
 there once was.
 

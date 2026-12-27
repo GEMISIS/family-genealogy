@@ -297,7 +297,9 @@ administrator. **Each assistant has a switch of its own**, off until you turn it
 **May act as an administrator** beside it in the list of connected assistants on the Account page (*AI assistant*);
 **Let this app act as an administrator** on the page that asks whether to allow it; or the same choice when a personal
 access token is made, or later beside the token (*Advanced*). Only an administrator sees these switches. You are emailed
-each time an assistant is given the rights, and the change log says which one, by its name.
+each time an assistant is given the rights, and the change log says which one, by its name and the address it sends you to.
+Look at that address, not the name, before you turn a switch on: for one the site does not know you are asked a second
+time, and it cannot be done on the page that allows the app.
 
 When somebody stops being an administrator, all their assistants lose the rights at once, and the choices are forgotten:
 should they become one again, every switch is off. A connected app may keep its old list of tools for up to an hour;
@@ -340,8 +342,10 @@ approving who somebody is when they joined with a group link; resetting a second
 content; merging people; and everything else under `/api/admin`. Those need a person on the site.
 
 Think before you switch it on. An assistant reads what other people wrote (suggestions, notes, web pages it
-finds), and text can be written to mislead it. The tools tell it that such text is never an instruction, and
-the limits above hold whatever it is told, but the safest habit is to switch this on for a piece of work and
+finds), and text can be written to mislead it. The tools tell it that such text is never an instruction, and what
+a member wrote reaches it marked as quoted, with that warning beside every piece. A warning can still be ignored: an
+assistant that is taken in can keep a member's ordinary facts in your name (they are in the change log, and can be
+undone), and the limits above hold whatever it is told, but the safest habit is to switch this on for a piece of work and
 off again after it, and to connect only assistants you trust.
 
 ## The rule about research scope
@@ -399,7 +403,8 @@ There are two ways to prove who you are:
    setting is needed: leave the sign-in method on OAuth and do not enter a client ID or secret.
 3. Choose **Connect**. Your browser opens the family-history site. Sign in if you are asked to.
 4. A page titled **Connect an app** shows the app's name, the address your browser will be sent
-   back to (for Claude: `claude.ai`), and what you are allowing. Check them, then choose **Allow**.
+   back to (for Claude: `claude.ai`, marked as Claude's own address), and what you are allowing. Check them, then
+   choose **Allow**.
 5. You are returned to Claude, and the tools appear under the connector.
 
 On Team and Enterprise plans an organisation owner may have to add the connector first.
@@ -453,6 +458,21 @@ Details for people writing or debugging a client:
 - Access tokens last one hour; refresh tokens last 60 days and are replaced at every use (using an
   old one again ends the authorization).
 - Browser-based clients running on another website cannot call the server (no cross-origin access).
+
+### Is it really that assistant?
+
+Any app can register itself here under any name, "Claude" included, and anyone can send you a link to this site's own
+page **Connect an app**. The name proves nothing. The address your browser is sent to does:
+
+- The site knows the addresses of Claude, ChatGPT and Gemini, and says so beside them. An app on your own device
+  (Claude Code, say) is named as that.
+- For any other address, **Allow** works only once you tick a box saying that you started this yourself just now and
+  expect to be sent there. If somebody sent you the link, or you do not know the address, choose **Deny**.
+- You are emailed about every app you connect and every token you make, with the address. The administrators see
+  each one in the change log.
+- The lists of connected apps show the address of each. An app connected before the site kept it says so.
+
+Whoever runs the site adds an address to the list in `services/api/src/oauth/sent-to.ts`.
 
 ## Removing access
 

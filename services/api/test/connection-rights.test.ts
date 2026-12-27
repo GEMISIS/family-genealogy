@@ -10,7 +10,8 @@ import type { Reply, TestApp } from './fixtures';
 import { Client, ORIGIN, inviteFor, lendRights, makeApp, signInAdmin, signUpRelative } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const REDIRECT = 'https://client.example/callback';
+/** An address the site knows (oauth/sent-to.ts): only such an app is offered the administrator right on the consent page. */
+const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
 const FORM = { 'content-type': 'application/x-www-form-urlencoded' };
 const machine = { csrf: false, origin: null, cookies: false } as const;
 const ADMIN_TOOLS = ['decide_review', 'list_accounts', 'link_account', 'set_account_disabled', 'list_invites', 'create_invite', 'revoke_invite'];
@@ -128,14 +129,14 @@ describe('the administrator right belongs to one connection', () => {
     expect((await admin.get('/api/me/tokens')).body).toMatchObject([{ id: pat.id, admin: true }]);
     expect(await rights(t, pat.token)).toHaveLength(ADMIN_TOOLS.length);
     const kept = (await t.db.query<any>("SELECT detail FROM fh.change_log WHERE action = 'assistant-admin-changed' ORDER BY id")).map((r) => r.detail);
-    expect(kept).toEqual([{ on: true, connection: id, name: 'Helper' }, { on: true, token: pat.id, name: 'Agent' }]);
+    expect(kept).toEqual([{ on: true, connection: id, name: 'Helper', to: 'known', host: 'claude.ai' }, { on: true, token: pat.id, name: 'Agent' }]);
 
     // the log's reader gets the name; an entry from when there was one switch for the account can still be read
     const { sub } = (await admin.get('/api/me')).body.user;
     await t.db.execute("INSERT INTO fh.change_log (id, at, account_id, actor, table_name, row_id, action, reason, detail, created_at, updated_at) SELECT '0', at, account_id, actor, table_name, row_id, action, reason, $1, created_at, updated_at FROM fh.change_log WHERE action = 'assistant-admin-changed' LIMIT 1", [{ on: true }]);
     const log = (await admin.get(`/api/admin/changes?table=account&row=${sub}`)).body.changes.filter((c: any) => c.action === 'assistant-admin-changed').map((c: any) => c.right);
     expect(log).toHaveLength(3);
-    expect(log).toEqual(expect.arrayContaining([{ on: true, one: true, name: 'Helper' }, { on: true, one: true, name: 'Agent' }, { on: true, one: false, name: null }]));
+    expect(log).toEqual(expect.arrayContaining([{ on: true, one: true, name: 'Helper', to: 'known', host: 'claude.ai' }, { on: true, one: true, name: 'Agent' }, { on: true, one: false, name: null }]));
 
     // a renewal keeps the setting, on and off
     const renewed = (await renew(t, one)).body;

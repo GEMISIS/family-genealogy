@@ -143,3 +143,33 @@ describe('a password reset ends nothing that is open; both providers agree', () 
     }
   });
 });
+
+describe('a browser that is signed out keeps no copy of what it was answered', () => {
+  it('nor does one whose account was unlinked while it was open', async () => {
+    const { t, phone, sub } = await world();
+    const admin = await signInAdmin(t);
+    expect((await phone.get('/api/index?part=0')).status).toBe(200);
+    expect((await admin.post(`/api/admin/users/${sub}/link`, { unlink: true })).status).toBe(200);
+    let r = await phone.get('/api/index?part=0');
+    if (r.status === 401) { await phone.post('/api/auth/refresh'); r = await phone.get('/api/index?part=0'); }
+    expect([r.status, r.body.error, r.headers['clear-site-data']]).toEqual([403, 'unlinked', '"cache"']);
+  });
+
+  const told = (r: Reply) => r.headers['clear-site-data'];
+  it('is told so when it signs out, here or everywhere, and when it learns that its session is over; never otherwise', async () => {
+    const { phone, laptop, t } = await world();
+    expect(told(await phone.get('/api/index?part=0'))).toBeUndefined();
+    expect(told(await phone.post('/api/auth/refresh'))).toBeUndefined();
+    expect(told(await everywhere(phone))).toBe('"cache"');
+    const over = await laptop.post('/api/auth/refresh');
+    expect([over.status, told(over)]).toEqual([401, '"cache"']);
+    // that browser is a stranger's from here on: a visit to the sign-in page does not empty its cache each time
+    const visit = await laptop.post('/api/auth/refresh');
+    expect([visit.status, told(visit)]).toEqual([401, undefined]);
+    t.advance(60_000);
+    await signIn(t, laptop, EMAIL);
+    const out = await laptop.post('/api/auth/logout');
+    // the cache alone: a pending registration or an invite code in this browser's storage is left
+    expect([out.body, told(out)]).toEqual([{ ok: true }, '"cache"']);
+  });
+});

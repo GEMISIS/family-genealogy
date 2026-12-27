@@ -444,7 +444,7 @@ v.forgot = () => {
     if (u.showErrors(form, u.emailOk(email) ? [] : [{ id: 'fg-email', msg: email ? 'Enter a full email address, like name@example.com.' : 'Enter your email address.' }])) return;
     const btn = u.el('fg-go'); u.busy(btn, true, 'Sending…');
     store.forgot(email).then(() => {
-      remember('fh-email', email); st.flash = 'If an account uses ' + email + ', a reset code is on its way. Enter it below with your new password.'; nav.go('reset');
+      remember('fh-email', email); st.flash = 'If an account uses ' + email + ', a reset code is on its way (or there already, if you asked in the last few minutes). Enter it below with your new password.'; nav.go('reset');
     }, (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
   });
   u.title('Forgot your password?');

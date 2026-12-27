@@ -68,6 +68,8 @@ export interface Store {
   invalidate(): void;
   /** fn is called when the session has ended and could not be refreshed (api mode) */
   onAuthRequired(fn: () => void): void;
+  /** Told when the API says this account may not see the record any more; true when the page is leaving for the setup. */
+  onUnsettled(fn: () => boolean): void;
 
   /* ---- the record (both modes) ---- */
   meta(): Promise<Meta>;
@@ -178,6 +180,7 @@ export interface Store {
    deployed) the app is the online one. */
 const MODE: Mode = FH.mode === 'static' ? 'static' : 'api';
 let onAuth: (() => void) | null = null;
+let unsettled: () => boolean = () => false;
 
 type Dated = { born?: Born; years?: string };
 /** An answer that is a list, or an object that carries the list under a key (or under `items`). */
@@ -493,7 +496,8 @@ function raw(method: string, path: string, body?: unknown, headers?: Record<stri
   if (method !== 'GET') h['X-FH'] = '1';
   Object.keys(headers || {}).forEach((k) => { h[k] = (headers || {})[k]; });
   if (body !== undefined) { h['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
-  return patiently(() => fetch(path, init));
+  /* (renewing a session twice does no harm either) */
+  return patiently(() => fetch(path, init), method === 'GET' || path === '/api/auth/refresh');
 }
 function parse(r: Response): Promise<unknown> { return r.text().then((t): unknown => { try { return t ? JSON.parse(t) : {}; } catch (e) { return {}; } }); }
 function friendly(status: number): string {
@@ -524,10 +528,11 @@ export function teach(l: Learner): void { learner = l; }
 function rev(): number | '' { return (learner && learner.rev()) || ''; }
 
 let refreshing: Promise<boolean> | null = null;
-/* whether there is a new session; a renewal that was turned away for the number of requests says nothing of the session, and fails with that */
+/* whether there is a new session; a renewal that was turned away for the number of requests, met a fault of the server or
+   never got there says nothing of the session, and fails with that: nobody is signed out for it, and no draft lost */
 function refresh(): Promise<boolean> {
   if (!refreshing) {
-    const p = raw('POST', '/api/auth/refresh').then((r) => { if (r.status === 429) throw tooMany(r); return r.ok; }, () => false);
+    const p = raw('POST', '/api/auth/refresh').then((r) => { if (r.status === 429) throw tooMany(r); if (r.status >= 500) throw fail(r.status, 'http_' + r.status, friendly(r.status)); return r.ok; }, () => { throw fail(0, 'network', 'Could not reach the server. Check your connection and try again.'); });
     refreshing = p;
     const over = (): void => { setTimeout(() => { refreshing = null; }, 0); };
     p.then(over, over);
@@ -547,6 +552,9 @@ function send(method: string, path: string, body?: unknown, options?: CallOpts):
     if (r.status === 304) return { notModified: true };
     if (isBlocked(r)) throw tooMany(r);
     return parse(r).then((j) => {
+      /* the account was unlinked, or is to say who it is again, while this page was open: nothing it holds is theirs to
+         see now (router.ts). Said as an ended session is, which no page shows a message for */
+      if (r.status === 403 && /^(?:unlinked|identity_required)$/.test(word(j, 'error')) && unsettled()) { clearCache(); throw fail(403, 'signin', word(j, 'message')); }
       if (!r.ok) throw fail(r.status, word(j, 'error') || 'http_' + r.status, word(j, 'message') || friendly(r.status), isRecord(j) ? j : undefined);
       lastOk = Date.now();
       if (opts.tagged) opts.tagged(r.headers.get('etag') || '');
@@ -617,7 +625,7 @@ const remote: Store = {
   mode: MODE,
   norm,
   invalidate,
-  onAuthRequired,
+  onAuthRequired, onUnsettled,
   meta: () => once('meta', () => call<Meta>('GET', '/api/meta' + qs({ rev: rev() }))),
   index: () => {
     if (cache.index && !stale) return cache.index;
@@ -776,6 +784,7 @@ const remote: Store = {
    the index is revalidated with its ETag, so an unchanged record costs one 304 */
 function invalidate(): void { if (MODE === 'api') { stale = true; delete cache.meta; delete cache.media; delete cache.stories; delete cache.births; delete cache.service; delete cache.visit; delete cache.walls; } }
 function onAuthRequired(fn: () => void): void { onAuth = fn; }
+function onUnsettled(fn: () => boolean): void { unsettled = fn; }
 
 /* ================= the static site: reads only ================= */
 const unsupported = (): Promise<never> => Promise.reject(fail(0, 'unsupported', 'This needs the online version of the site.'));
@@ -783,7 +792,7 @@ const offline: Store = {
   mode: MODE,
   norm,
   invalidate,
-  onAuthRequired,
+  onAuthRequired, onUnsettled,
   ...local,
   uploadHref: () => '',
   /* the static site is published without the archive of saved copies: nothing to open */

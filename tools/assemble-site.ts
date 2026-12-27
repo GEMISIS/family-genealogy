@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { toolCommand } from './lib/run.ts';
+import { STATIC_CSP } from './lib/static-csp.ts';
 import { REPO, workspaceDir } from './lib/workspace.ts';
 import type { Meta } from './lib/types.ts';
 
@@ -62,6 +63,9 @@ html = html.replace(/<title>[^<]*<\/title>/, '<title>' + esc(title) + '</title>'
 /* "A family history site." → "A family history site for the X and Y families." when the title has that shape */
 const m = /^(.+?)\s+family history$/i.exec(title);
 if (m) html = html.replace('content="A family history site.', 'content="A family history site for the ' + esc(m[1]) + ' families.');
+/* first in the head, before anything it is to govern: no script of the page's own text runs, whatever the data holds */
+if (!html.includes('<meta charset="utf-8">\n')) fail('web/index.html must begin its head with <meta charset="utf-8">');
+html = html.replace('<meta charset="utf-8">\n', () => '<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="' + esc(STATIC_CSP) + '">\n');
 fs.writeFileSync(path.join(SITE, 'index.html'), html);
 
 /* artifact rules that must keep holding in static mode */

@@ -822,9 +822,10 @@ function placed(): void {
   sheetState();
   const first = u.$(d.person || d.moving ? 'pv-save' : 'pv-who-b'); if (first) first.focus({ preventScroll: true });
 }
-/* recent picks, newest first */
-function recent(): string[] { try { const j: unknown = JSON.parse(localStorage.getItem('fh-tag-recent') || '[]'); return Array.isArray(j) ? j.filter((x): x is string => typeof x === 'string') : []; } catch (e) { return []; } }
-function addRecent(id: string): void { try { localStorage.setItem('fh-tag-recent', JSON.stringify([id].concat(recent().filter((x) => x !== id)).slice(0, 6))); } catch (e) { } }
+/* recent picks, newest first, each account's own */
+const recentKey = (): string => 'fh-tag-recent' + (st.api && st.user ? ':' + st.user.sub : '');
+function recent(): string[] { try { const j: unknown = JSON.parse(localStorage.getItem(recentKey()) || '[]'); return Array.isArray(j) ? j.filter((x): x is string => typeof x === 'string') : []; } catch (e) { return []; } }
+function addRecent(id: string): void { try { localStorage.setItem(recentKey(), JSON.stringify([id].concat(recent().filter((x) => x !== id)).slice(0, 6))); } catch (e) { } }
 /* the turned-down requests the member has put away ("Hide"), so the list does not grow for ever */
 function declinedSeen(): Set<string> { try { const j: unknown = JSON.parse(localStorage.getItem('fh-tag-declined-seen') || '[]'); return new Set(Array.isArray(j) ? j.filter((x): x is string => typeof x === 'string') : []); } catch (e) { return new Set(); } }
 function seeDeclined(id: string): void { try { const all = Array.from(declinedSeen()); if (all.indexOf(id) < 0) all.push(id); localStorage.setItem('fh-tag-declined-seen', JSON.stringify(all.slice(-200))); } catch (e) { } }

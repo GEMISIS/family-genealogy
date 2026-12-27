@@ -18,7 +18,7 @@ export const ANONYMOUS_PATHS = ['/api/auth/*', '/oauth/register*', '/oauth/token
 
 /**
  * Requests one address may make in the window to anything at all, the site's own files included: just under 12 a second
- * on average, less than a quarter of the API's own throttle (lib/api.ts). Every request counts because CloudFront
+ * on average, a fortieth of the API's own throttle (lib/api.ts): that holds dozens of addresses at this limit. Every request counts because CloudFront
  * chooses who answers by the path as it understands it, and a rule that named the API's paths could be told another
  * one (`/api/x%2f..%2f..%2fphotos` read as /photos here and went to the API there).
  *

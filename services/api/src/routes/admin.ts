@@ -19,6 +19,7 @@ import { FactAdminError, isFactType } from '../core/fact-admin';
 import { AccessError, inviteGroup, inviteLink, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, signOutEverywhere, withdrawInvite } from '../core/accounts';
 import { writeAudit } from '../core/audit';
 import { GROUP_MAX_USES } from '../core/invites';
+import { sendResetAgain } from '../core/reset-codes';
 import { endIdTokens } from '../core/session';
 import { search } from '../core/tree';
 import { intParam, isSub } from '../core/validate';
@@ -197,6 +198,8 @@ export const adminRoutes: Route[] = [
     deps.forgetUser(params.sub);
     await writeAudit(deps.db, nowMs, user, { action: 'two-factor-reset', target: params.sub, reason: '' });
     deps.log('mfa_reset', { target: params.sub, by: user.sub });
+    // ("Forgot your password?" sent them nothing while their mailbox was the second step: they may ask again at once)
+    await sendResetAgain(deps, target.email);
     // until they enrol again the password alone opens enrolment: the holder must know at once
     await deps.notices.send(target.email, { kind: 'second-step-reset' });
     return json(200, { ok: true });

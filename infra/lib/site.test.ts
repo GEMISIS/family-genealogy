@@ -11,8 +11,9 @@ import { App, Stack } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import { STATIC_CSP } from '../../tools/lib/static-csp';
 import { headTags, siteTags } from '../../services/api/src/core/share-tags';
-import { API_PATH_PATTERNS, INVITE_CARD_PATH, RESERVED_PATH_PREFIXES, SHARE_CARD_PATH, SPA_FALLBACK_CODE, Site, absoluteAssets, inviteDescription, renderIndexHtml, renderInviteHtml } from './site';
+import { API_PATH_PATTERNS, INVITE_CARD_PATH, RESERVED_PATH_PREFIXES, SHARE_CARD_PATH, SPA_FALLBACK_CODE, Site, absoluteAssets, appCsp, inviteDescription, renderIndexHtml, renderInviteHtml } from './site';
 
 const TEMPLATE = readFileSync(join(import.meta.dirname, '..', '..', 'web', 'index.html'), 'utf8');
 const ORIGIN = 'https://family.example';
@@ -122,6 +123,11 @@ test('share links: /s/* goes to the API, uncached and with stricter headers; /sh
   assert.deepEqual([policies.length, strict.length], [2, 1]);
   assert.equal(strict[0].SecurityHeadersConfig.ContentSecurityPolicy.ContentSecurityPolicy, "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   assert.ok(strict[0].CustomHeadersConfig.Items.some((h: { Header: string; Value: string }) => h.Header === 'X-Robots-Tag' && h.Value === 'noindex, nofollow'));
+});
+
+test('the static build carries the same policy in its page, less what a <meta> and a folder of files cannot say', () => {
+  const directives = (csp: string) => csp.split('; ').filter((d) => d !== "frame-ancestors 'none'" && d !== 'upgrade-insecure-requests');
+  assert.deepEqual(directives(STATIC_CSP), directives(appCsp(['STORAGE'])).map((d) => d.replace(' STORAGE', '')));
 });
 
 test('the sign-in page has the very tags the API answers a share link with once its preview is over', () => {

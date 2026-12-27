@@ -94,7 +94,9 @@ export interface ChangeView {
   /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, that an assistant asked, and `from`, the host that answered where the address led on to another. Of a page they cited, which is to be fetched: 'to-copy' (or 'over-allowance': it is not), and 'assistant' or 'site'. */
   fetch?: { outcome: string; via: string; from?: string };
   /** Of `assistant-admin-changed`: given or taken away; `one`: of one connection (entries from before that were about a whole account), by its name where that was kept. */
-  right?: { on: boolean; one: boolean; name: string | null };
+  right?: { on: boolean; one: boolean; name: string | null; to?: string; host?: string };
+  /** Of `assistant-connected`: an app (what it calls itself, and the host it sends people to) or a personal token that can read as this account from then on. `to`: as in oauth/sent-to.ts. */
+  connected?: { token: boolean; name: string | null; to?: string; host?: string };
 }
 
 export interface AdminService {
@@ -173,6 +175,8 @@ async function editorNames(q: Queryable, id: string, row: Row): Promise<EditorNa
   return { given: parts.given ?? '', middle: parts.middle ?? '', surname: parts.surname ?? '', birthMiddle: parts.birthMiddle ?? '', birthSurname: typeof row.birth_surname === 'string' ? row.birth_surname : '' };
 }
 
+/** Where a connected app sends people, as the audit entry kept it: the host alone. */
+const sendsTo = (d: Record<string, unknown>): { to?: string; host?: string } => ({ ...(typeof d.to === 'string' ? { to: d.to } : {}), ...(typeof d.host === 'string' ? { host: d.host } : {}) });
 const UNDOABLE = new Set(['person', 'source', 'parent_link', 'partnership', 'journey', 'person-profile', 'person-names']);
 const CITATION_ROW_SPEC: TableSpec = { table: 'fh.citation', key: ['id'], columns: ['id', 'source_id', 'person_id', 'event_id', 'partnership_id', 'child_id', 'parent_id', 'note', 'position'] };
 
@@ -1107,7 +1111,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
         canUndo: r.actor !== 'import' && (UNDOABLE.has(String(r.table_name)) || (isPlainObject(r.detail) && isFactType(r.detail.type))) && r.undone_at === null && r.action !== 'merge' && r.action !== 'undo' && (r.before !== null || r.after !== null),
         ...(r.table_name === 'web-file' && isPlainObject(r.detail) ? { fetch: { outcome: String(r.detail.outcome), via: String(r.detail.via), ...(typeof r.detail.from === 'string' ? { from: r.detail.from } : {}) } } : {}),
         // which assistant was given the administrator right, or lost it, by its name (an older entry has none to say)
-        ...(r.action === 'assistant-admin-changed' && isPlainObject(r.detail) ? { right: { on: r.detail.on === true, one: 'connection' in r.detail || 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null } } : {}),
+        ...(r.action === 'assistant-admin-changed' && isPlainObject(r.detail) ? { right: { on: r.detail.on === true, one: 'connection' in r.detail || 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null, ...sendsTo(r.detail) } } : {}),
+        ...(r.action === 'assistant-connected' && isPlainObject(r.detail) ? { connected: { token: 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null, ...sendsTo(r.detail) } } : {}),
       }));
     },
 

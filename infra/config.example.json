@@ -24,6 +24,8 @@
   "alertEmail": "",
   "_webFirewall": "Optional, default true. A web firewall (AWS WAF) in front of the site that limits how many requests one address may make, so that one stranger cannot keep everyone at \"too many requests\". It costs about $7 a month (docs/deploy.md, \"The firewall\"). false: no such cost and no such limit.",
   "webFirewall": true,
+  "_apiMaxConcurrency": "Optional, not set (null) by default. The most requests the API function works on at once, a whole number from 10 to 1000: a cap on what it can cost under a flood. Leave it null until you have read your account's Lambda limit: it must be at least 100 more than this number or the deploy fails, and a new account may have a limit of 10 (docs/deploy.md, \"The firewall\").",
+  "apiMaxConcurrency": null,
   "_selfContributions": "Optional, default \"approve-first\": what a member adds about themselves (their own homes, events and pictures) is seen by them and by administrators at once, and by the rest of the family once an administrator has approved it. \"publish-then-review\" shows homes and events to everyone at once, and an administrator looks at them afterwards; a picture waits for an administrator's approval either way.",
   "selfContributions": "approve-first",
   "_offline": "true skips the Route 53 lookup so the stack synthesizes without AWS credentials (CI sets this implicitly with CI=true). Never deploy an offline synth.",
