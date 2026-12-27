@@ -32,9 +32,10 @@ const extra: string[] = [];
 if (flags['dry-run']) extra.push('--dryrun');
 if (flags.delete) extra.push('--delete');
 
-// cache/ and web/ (the pages the site fetched itself) in the bucket are not part of the local archive folder: keep --delete away from them here
+// cache/, web/ (the pages the site fetched itself) and sources/scan-* (scans an administrator approved on the site: core/admin.ts)
+// in the bucket are not part of the local archive folder: keep --delete away from them here
 console.error(`syncing ${dir} -> s3://${bucket}/${flags['dry-run'] ? ' (dry run)' : ''}`);
-aws(config, ['s3', 'sync', dir, `s3://${bucket}/`, '--exclude', '.DS_Store', '--exclude', '*/.DS_Store', '--exclude', 'cache/*', '--exclude', 'web/*', '--no-progress', ...extra], { inherit: true });
+aws(config, ['s3', 'sync', dir, `s3://${bucket}/`, '--exclude', '.DS_Store', '--exclude', '*/.DS_Store', '--exclude', 'cache/*', '--exclude', 'web/*', '--exclude', 'sources/scan-*', '--no-progress', ...extra], { inherit: true });
 
 const branches = existsSync(research)
   ? readdirSync(research).filter((b) => /^[a-z0-9][a-z0-9-]*$/.test(b) && existsSync(join(research, b, 'cache')) && statSync(join(research, b, 'cache')).isDirectory())
