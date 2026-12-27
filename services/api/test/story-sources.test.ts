@@ -85,7 +85,7 @@ describe('source marks in the text', () => {
         { t: 'fig', media: 'm-gus', caption: 'The mill[^6]', src: [6, 9] },
         { t: 'fig', media: 'm-gus', src: [2] },
         { type: 'timeline', items: [{ date: '1850', text: 'Sold.[^1]', src: [1, 2] }] },
-        { type: 'text', text: 'A [^key] is words.' },
+        { type: 'text', text: 'A [^key] is words, and so is \\[^12].' },
       ]),
     ).toBe(
       [
@@ -95,7 +95,7 @@ describe('source marks in the text', () => {
         '![The mill[^6][^9]](picture:m-gus)',
         '![[^2]](picture:m-gus)',
         '- **1850** Sold.[^1][^2]',
-        'A \\[^key\\] is words.',
+        'A \\[^key\\] is words, and so is \\[^12\\].',
       ].join('\n\n'),
     );
   });

@@ -296,10 +296,10 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 /** Old inline text (`<b>`, `<i>`, `<em>`, `[[id|words]]`, entities, and the source marks `[^12]`) as markdown, one paragraph. */
 function inline(s: string): string {
   const links: string[] = [];
-  // marks are held back so that they are not escaped as words (and a style round nothing but marks goes)
+  // marks are held back so that they are not escaped as words (`\[^12]` is words; a style round nothing but marks goes)
   const marked = s
     .replace(/[\uE000-\uE003]/g, '')
-    .replace(/\[\^(\d{1,9})\]/g, '\uE002$1\uE003')
+    .replace(/\\\[\^|\[\^(\d{1,9})\]/g, (_all: string, n: string | undefined) => (n === undefined ? '[^' : `\uE002${n}\uE003`))
     .replace(/<(b|strong|i|em)>((?:\s|\uE002\d+\uE003)+)<\/\1>/gi, '$2');
   const held = marked.replace(/\[\[([^\]|]+)\|([^\]]*)\]\]/g, (_all: string, id: string, words: string) => {
     links.push(`[${paragraphToMarkdown(words) || escapeInline(id.trim())}](${PERSON_HREF}${id.trim()})`);
