@@ -12,6 +12,7 @@ import { Auth } from './auth';
 import { type DeployConfig, REPO_ROOT } from './config';
 import { Database } from './database';
 import { Mail } from './email';
+import { Firewall } from './firewall';
 import { Monitoring } from './monitoring';
 import { addNagSuppressions } from './nag';
 import { serviceFunction } from './service-function';
@@ -215,18 +216,22 @@ export class FamilyHistoryStack extends Stack {
       targets: [new targets.LambdaFunction(exportFn, { retryAttempts: 2, maxEventAge: Duration.hours(1) })],
     });
 
+    // --- web firewall: a limit per address in front of CloudFront (can be switched off) -----------
+    const firewall = config.webFirewall ? new Firewall(this, 'Firewall') : undefined;
+
     // --- budget and error alarms ---------------------------------------------------------------------
     new Monitoring(this, 'Monitoring', {
       budgetUsd: config.budgetUsd,
       alertEmail: config.alertEmail,
       apiFn,
       exportFn,
+      blockedRequests: firewall?.blockedRequests(Duration.minutes(5)),
     });
     if (!config.alertEmail) {
       Annotations.of(this).addInfo('infra/config.json has no alertEmail: the cost budget and the error alarms are created, and nobody is emailed by them.');
     }
 
-    const api = new Api(this, 'Api', { handler: apiFn });
+    const api = new Api(this, 'Api', { handler: apiFn, firewalled: !!firewall });
 
     // --- site: bucket, certificate, CloudFront, DNS, app shell deployment ------------------------
     const site = new Site(this, 'Site', {
@@ -238,6 +243,7 @@ export class FamilyHistoryStack extends Stack {
       webDir,
       apiOriginDomain: api.originDomain,
       dataBucket: storage.dataBucket,
+      webAclArn: firewall?.arn,
     });
 
     // --- outputs (read by scripts/) -----------------------------------------------------------------
@@ -277,6 +283,7 @@ export class FamilyHistoryStack extends Stack {
       userPool: auth.userPool,
       apiFn,
       exportFn,
+      webFirewall: !!firewall,
     });
   }
 }

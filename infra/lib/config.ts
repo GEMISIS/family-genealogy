@@ -38,6 +38,12 @@ export interface DeployConfig {
    */
   alertEmail?: string;
   /**
+   * A web firewall (AWS WAF) in front of CloudFront that limits the requests each address may make
+   * (lib/firewall.ts). Default true. It has a fixed monthly cost (docs/deploy.md, "The firewall").
+   * false: no such cost, and one client can then hold the whole site at "too many requests".
+   */
+  webFirewall: boolean;
+  /**
    * Days of point-in-time recovery kept by the Aurora DSQL cluster, 0 to 35. Default 7. Continuous
    * backup storage is billed and is not part of the free tier; 0 switches it off.
    */
@@ -126,6 +132,8 @@ export function loadConfig(): DeployConfig {
       alertEmail = v;
     }
   }
+  if (raw.webFirewall !== undefined && typeof raw.webFirewall !== 'boolean') throw new Error('infra/config.json: "webFirewall" must be true or false');
+  const webFirewall = raw.webFirewall !== false;
   let dbRecoveryDays = 7;
   if (raw.dbRecoveryDays !== undefined) {
     if (typeof raw.dbRecoveryDays !== 'number' || !Number.isInteger(raw.dbRecoveryDays) || raw.dbRecoveryDays < 0 || raw.dbRecoveryDays > 35) {
@@ -142,5 +150,5 @@ export function loadConfig(): DeployConfig {
   }
   const offline = raw.offline === true || process.env.CI === 'true';
 
-  return { awsProfile, account, region, domainName, hostedZoneName, siteTitle, siteShortName, siteTagline, siteCredit, emailFrom, emailViaSes, budgetUsd, alertEmail, dbRecoveryDays, selfContributions, offline };
+  return { awsProfile, account, region, domainName, hostedZoneName, siteTitle, siteShortName, siteTagline, siteCredit, emailFrom, emailViaSes, budgetUsd, alertEmail, webFirewall, dbRecoveryDays, selfContributions, offline };
 }

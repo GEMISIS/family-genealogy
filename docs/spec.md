@@ -161,11 +161,13 @@ push (README, "Before you push").
   Deletion protection on; `RETAIN` on stack delete.
 - Stateful things (the database cluster, buckets with data, table, user pool) use `RemovalPolicy.RETAIN`.
 - **Cost and failure watch** (`infra/lib/monitoring.ts`): a monthly AWS Budgets budget (`budgetUsd`) and alarms on
-  the API's errors and the nightly export, emailed to `alertEmail` when one is set.
+  the API's errors and the nightly export, emailed to `alertEmail` when one is set; with an `alertEmail` and the web
+  firewall on, a third alarm on the requests the firewall blocks.
 - `infra/config.json`: `{ "awsProfile": "default", "account": "…", "region": "us-east-1",
   "domainName": "family.example.org", "hostedZoneName": "family.example.org",
   "siteTitle": "Family history", "siteShortName": "", "emailFrom": "", "emailViaSes": false, "dbRecoveryDays": 7, "budgetUsd": 10,
-  "alertEmail": "", "selfContributions": "approve-first", "offline": false }`.
+  "alertEmail": "", "webFirewall": true, "selfContributions": "approve-first", "offline": false }`.
+  `webFirewall` (default `true`) puts the web firewall in front of the distribution ("Sessions and security model").
   `emailFrom` (default `no-reply@<domainName>`; its domain must be inside the hosted zone) is the sender of the
   pool's emails; `emailViaSes` switches the pool from Cognito's built-in sender to SES and turns emailed
   sign-in codes on (leave it `false` until SES has verified the domain and granted production access). The site is served at the apex of
@@ -203,8 +205,13 @@ push (README, "Before you push").
   string issued by our OAuth server or created as a personal access token. Only a SHA-256 hash is
   stored. Bearer tokens are accepted only on `/mcp`.
 - Admin = member of Cognito group `admins` (claim `cognito:groups`).
-- Rate limits: API Gateway throttling (burst 50, rate 20/s), one bucket for the whole API: one anonymous client can
-  use it up and hold the site at `429` for everyone (no WAF: a cost decision). Login/registration errors are generic; a sign-in
+- Rate limits: a web firewall on the distribution (AWS WAF, `infra/lib/firewall.ts`; config `webFirewall`, default
+  `true`) limits each client address over 5 minutes: 150 requests to what needs no sign-in (`/api/auth/*`,
+  `/oauth/register`, `/oauth/token`, `/oauth/authorize`, `/s/*`) and 3,000 to everything the API answers. Over a limit
+  the answer is `429`, a line of plain text with `Retry-After`. Behind it API Gateway throttles the whole API (burst
+  100, rate 50/s), one bucket for everyone. With `webFirewall: false` there are no per-address limits and the throttle
+  is burst 50, rate 20/s: one anonymous client can use it up and hold the site at `429` for everyone. The API's own
+  `execute-api` address is outside the firewall (docs/deploy.md, "The firewall"). Login/registration errors are generic; a sign-in
   ends after 5 wrong second-factor codes and an account may try 30 codes a day (`429 too_many_attempts`), on
   top of Cognito's own lockout.
 - Living people and children: shown in full like everyone else (family decisions, 24 Dec 2026; see the

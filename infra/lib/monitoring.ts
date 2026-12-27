@@ -15,6 +15,8 @@ export interface MonitoringProps {
   alertEmail?: string;
   apiFn: lambda.IFunction;
   exportFn: lambda.IFunction;
+  /** Requests the web firewall turned away in 5 minutes; none when it is switched off. */
+  blockedRequests?: cloudwatch.IMetric;
 }
 
 /**
@@ -30,6 +32,7 @@ export interface MonitoringProps {
  * - Two CloudWatch alarms on the Lambda `Errors` metric: the api function (5 or more in 5 minutes)
  *   and the nightly export (any). `Errors` counts invocations that threw or timed out, not HTTP 4xx
  *   or 5xx answers the code returned on purpose.
+ * - With an alert address and the web firewall, a third alarm: 20 or more requests blocked in 5 minutes.
  * - With an alert address, one SNS topic with an email subscription as the alarms' action. Amazon
  *   SNS sends that address a confirmation link once; nothing is delivered until it is followed.
  *   Budget emails come from AWS Budgets directly and need no confirmation.
@@ -40,6 +43,8 @@ export class Monitoring extends Construct {
   readonly exportErrors: cloudwatch.Alarm;
   /** Only when an alert address is configured. */
   readonly topic?: sns.Topic;
+  /** Only with an alert address and the web firewall. */
+  readonly firewallBlocks?: cloudwatch.Alarm;
 
   constructor(scope: Construct, id: string, props: MonitoringProps) {
     super(scope, id);
@@ -103,6 +108,20 @@ export class Monitoring extends Construct {
       const action = new SnsAction(this.topic);
       this.apiErrors.addAlarmAction(action);
       this.exportErrors.addAlarmAction(action);
+      // made only where it can tell someone: the blocked requests are in the firewall's own metrics either way
+      if (props.blockedRequests) {
+        this.firewallBlocks = new cloudwatch.Alarm(this, 'FirewallBlocks', {
+          alarmDescription: 'Family history: the web firewall blocked 20 or more requests in 5 minutes (docs/deploy.md, "The firewall").',
+          metric: props.blockedRequests,
+          threshold: 20,
+          comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+          evaluationPeriods: 1,
+          datapointsToAlarm: 1,
+          // nothing blocked reports nothing
+          treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        });
+        this.firewallBlocks.addAlarmAction(action);
+      }
     }
   }
 }

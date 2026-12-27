@@ -53,6 +53,7 @@ cp infra/config.example.json infra/config.json
   "dbRecoveryDays": 7,
   "budgetUsd": 10,
   "alertEmail": "",
+  "webFirewall": true,
   "offline": false
 }
 ```
@@ -67,7 +68,7 @@ codes); empty means `no-reply@<domainName>`. Its domain must be inside the hoste
 `emailViaSes` at `false` for now: see "Email (SES) and two-factor sign-in" below for when to switch
 it on.
 
-The last three are optional; a config without them works and gets the values shown.
+The last four are optional; a config without them works and gets the values shown.
 
 - `dbRecoveryDays`: how many days back the database can be restored to any moment (point-in-time
   recovery of the Aurora DSQL cluster), a whole number from 0 to 35. Its backup storage is billed and
@@ -76,6 +77,8 @@ The last three are optional; a config without them works and gets the values sho
   alone, and it reports and warns: it does not stop anything.
 - `alertEmail`: one address that is told when spending passes the budget and when the site fails. See
   "Alerts". Empty means the budget and the alarms exist and nobody is emailed.
+- `webFirewall`: a web firewall in front of the site that limits how many requests one address may
+  make. It costs about $7 a month. `false` leaves it out. See "The firewall".
 
 There is no `adminEmails` any more. A config that still has the key is accepted and the key is
 ignored: the first administrator is made in step 7. Keep personal email addresses out of git:
@@ -142,17 +145,18 @@ suggestions (empty after the deploy); a DynamoDB table for things that expire (t
 rate counters, sign-ins waiting for their second factor); a data bucket (pictures, uploads, database
 exports) and an archive bucket (saved copies of sources).
 
-**The stack in numbers.** One stack, `FamilyHistoryStack`: **62 resources** and 19 outputs in the
-template of an offline synth (27 December 2026, `alertEmail` empty). By kind: 1 Aurora DSQL
+**The stack in numbers.** One stack, `FamilyHistoryStack`: **63 resources** and 19 outputs in the
+template of an offline synth (27 December 2026, `alertEmail` empty, `webFirewall` on). By kind: 1 Aurora DSQL
 cluster, 1 DynamoDB table, 3 S3 buckets (site, data, archive) with their 3 bucket policies, 1
 Cognito user pool with 1 app client and 1 group, 1 SES email identity, 1 CloudFront distribution
-with 1 function, 1 origin access control and 2 response-headers policies, 1 ACM certificate, 5
+with 1 function, 1 origin access control and 2 response-headers policies, 1 web ACL (the firewall), 1 ACM certificate, 5
 Route 53 record sets, 1 HTTP API (API, integration, route, stage), 6 Lambda functions (the api,
 image, copy and export functions, and two helpers CDK uses to upload the site and to empty the site
 bucket on deletion) with 6 IAM roles, 5 IAM policies, 6 log groups and 3 Lambda permissions, 1
 setting for how the copy function is invoked, 2 EventBridge rules (the nightly export, the copies of cited pages), 2 CloudWatch alarms, 1 budget, 2 custom resources and the
-CDK metadata resource. A deployment with an `alertEmail` adds the alert topic, its policy and its
-email subscription. To count again after a change:
+CDK metadata resource. A deployment with an `alertEmail` adds the alert topic, its policy, its
+email subscription and, with the firewall on, a third alarm (67 resources). `webFirewall: false`
+leaves out the web ACL and that alarm (62, or 65 with an `alertEmail`). To count again after a change:
 
 ```sh
 cd infra && CI=true npx cdk synth --quiet -c nag=true
@@ -520,7 +524,7 @@ through. Nothing needs switching on once access is granted.
 
 ## Alerts
 
-The stack always creates three things, and emails about them only if `alertEmail` is set:
+The stack always creates a budget and two alarms, and emails about them only if `alertEmail` is set:
 
 - **A monthly cost budget** of `budgetUsd` US dollars (AWS Budgets), for the whole account. Emails
   when the month's spending passes 80 % and 100 % of it, and when the month is forecast to end above
@@ -529,12 +533,86 @@ The stack always creates three things, and emails about them only if `alertEmail
   out; an error page the API answered on purpose does not count).
 - **An alarm on the nightly database export**: any failed run.
 
+With an `alertEmail` and the firewall on there is one more:
+
+- **An alarm on the firewall**: it blocked 20 or more requests in 5 minutes. See "The firewall".
+
 The alarm emails go through an Amazon SNS topic. After the first deploy with an `alertEmail`, that
 address gets one message from AWS Notifications asking to confirm the subscription: follow its link,
 or no alarm email is ever delivered. Budget emails need no confirmation. Changing or removing
 `alertEmail` is a redeploy (the budget is replaced by a new one, and a new address is asked to
 confirm). Without an `alertEmail` the same budget and alarms can be read in the Billing and
 CloudWatch consoles.
+
+## The firewall
+
+The API's own throttle is one bucket for the whole site, so without something in front of it one
+stranger sending requests can hold sign-in, the app and the assistants' endpoint at "too many
+requests" for everyone. The stack therefore puts an AWS WAF web ACL (`infra/lib/firewall.ts`) on the
+CloudFront distribution. Everything is let through except what goes over one of two limits, each
+counted per client address over the last 5 minutes:
+
+| Limit | What it counts | Requests in 5 minutes |
+| --- | --- | --- |
+| `AnonymousRatePerAddress` | what needs no sign-in: `/api/auth/*`, `/oauth/register`, `/oauth/token`, `/oauth/authorize`, share links `/s/*` | 150 |
+| `ApiRatePerAddress` | everything the API answers: `/api/*`, `/mcp`, `/oauth/*`, `/.well-known/*`, `/robots.txt`, `/s/*` | 3,000 |
+
+The pages, scripts, styles and images of the site itself are under neither. A request over a limit is
+answered `429` with a line of plain text saying to wait a few minutes, and the address is let through
+again by itself once it slows down. A person does not get near these limits: several relatives at one
+home address share a count and have room in it. To change a limit, edit it in `infra/lib/firewall.ts`
+and deploy. Behind the firewall the API's throttle is 50 requests a second with a burst of 100 (20 and
+50 without it).
+
+The limits are approximate: AWS WAF may take from seconds to a few minutes to notice an address that
+is over one. A crowd of addresses gets a count each, and can still fill the API's bucket together.
+
+**What it blocked.** In the console: AWS WAF, scope **Global (CloudFront)**, the web ACL
+`FamilyHistoryFirewall`, then its traffic overview (counts per rule) and sampled requests (address,
+path and time of blocked requests from the last three hours; cookies, tokens and query strings are
+blanked, while a share link's token, being its path, shows). From your machine, for one rule:
+
+```sh
+ARN=$(aws wafv2 list-web-acls --profile default --region us-east-1 --scope CLOUDFRONT \
+  --query "WebACLs[?Name=='FamilyHistoryFirewall'].ARN" --output text)
+aws wafv2 get-sampled-requests --profile default --region us-east-1 --scope CLOUDFRONT \
+  --web-acl-arn "$ARN" --rule-metric-name ApiRatePerAddress --max-items 100 \
+  --time-window StartTime=$(($(date +%s) - 10700)),EndTime=$(date +%s)
+```
+
+The CloudWatch metric is `AWS/WAFV2` `BlockedRequests` (dimensions `WebACL=FamilyHistoryFirewall`,
+`Rule=ALL` or a rule's name), in us-east-1. There is no request log: that would be one more thing to
+pay for.
+
+**What it costs.** These are AWS's published prices as read on 27 December 2026; check the
+[AWS WAF pricing page](https://aws.amazon.com/waf/pricing/) before relying on them, since AWS has
+announced that they change on 1 February 2027.
+
+| | Through 31 January 2027 | From 1 February 2027 |
+| --- | --- | --- |
+| Fixed, per month | $5 web ACL + 2 rules × $1 = $7.00 | $0.01 an hour for the one distribution ≈ $7.30 |
+| Requests | $0.60 a million | $0.60 a million |
+| A small family, say 200,000 requests a month | $7.00 + 0.2 × $0.60 = **$7.12** | $7.30 + $0.12 = **$7.42** |
+| The same with a million | $7.60 | $7.90 |
+
+Every request to the distribution counts, the site's own files and blocked ones included. No managed
+rule groups are used (they are charged for, and the limits are what this site needs) and nothing is
+logged. The alarm is one more CloudWatch alarm: free while the account has ten or fewer, about $0.10 a
+month after that.
+
+**Switching it off.** `"webFirewall": false` in `infra/config.json`, then `npm run deploy`: the web
+ACL and its alarm are removed and the charge stops. One client can then hold the whole site at `429`.
+
+**What it does not cover.** The HTTP API also answers at its own address,
+`https://<api id>.execute-api.us-east-1.amazonaws.com`, which does not pass CloudFront and so not the
+firewall. The site does not publish that address and the id is random, but it is not a secret that
+anything enforces. Someone who has it can reach every route past the per-address limits, use up the
+throttle that relatives share, and run up request charges up to what the throttle allows. They get no
+data by it: sessions, tokens, invites and the other checks are all in the function. Refused calls
+show in the API's access log like any other. If the address is ever abused, a new HTTP API (a new
+construct id in `infra/lib/api.ts`) gets a new address. Closing it for good would take a custom domain
+for the API that accepts only CloudFront's client certificate (mutual TLS), with the `execute-api`
+address switched off: a certificate to make and to renew, and not built.
 
 ## Backups
 
