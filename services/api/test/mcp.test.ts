@@ -740,7 +740,7 @@ describe('tools', () => {
 
     expect((await w.admin.post(`/api/admin/suggestions/${made.data.id}/decision`, { decision: 'approve' })).status).toBe(200);
     const story = (await tool(w, 'get_story', { slug: 'the-bees-of-leeds' })).data;
-    expect(story).toMatchObject({ slug: 'the-bees-of-leeds', title: 'The bees of Leeds', dek: 'Three generations.', people: [{ id: 'gus' }], markdown, places: [{ id: 'v1', title: 'Grave of Gus Alder' }], sources: [{ n: 1 }, { n: 2 }] });
+    expect(story).toMatchObject({ slug: 'the-bees-of-leeds', title: 'The bees of Leeds', dek: 'Three generations.', people: [{ id: 'gus' }], markdown, places: [{ id: 'v1', title: 'Grave of Gus Alder' }], sources: [{ n: 1 }, { n: 2 }, { n: 100001, cited: 0 }], generalSources: [100001] });
   });
 
   it('journeys: list, one in full, and a proposal that waits for an administrator', async () => {

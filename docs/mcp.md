@@ -32,7 +32,7 @@ assistant, none of them changes the record. (An administrator's assistant can be
 | `list_under_researched` | Who to dig into next: people ranked by how thin the research on them is, how close they are to you and how likely records survive, each with the reasons and the next call. |
 | `find_relationship` | How two people are related, in both directions, with the people linking them. |
 | `list_branches` | An overview of the record and the branches it is organised into. |
-| `get_story` | The family's stories (chapters): the list, or one as its markdown document with its `version`, the people, pictures, places, journeys and sources it points at. |
+| `get_story` | The family's stories (chapters): the list, or one as its markdown document with its `version`, the people, pictures, places and journeys it points at, and its sources with the mark that cites each. |
 | `list_story_pitches` | Your own story ideas and where each stands, and every accepted idea nobody has written yet. |
 | `search_sources` | Search the numbered sources (census returns, registers, obituaries, …), or read them by number, and see who cites each one. |
 | `list_open_questions` | What is still unknown: open questions, rejected claims, and brick walls. |
@@ -42,8 +42,8 @@ assistant, none of them changes the record. (An administrator's assistant can be
 | `update_person` | Send what was found about one person as one set of changes to their page, with sources, reviewed together: names, dates, places, the life story, homes, events, work, family links, journeys, picture captions, military service, and structured records (offices, court cases, rival values, ties, records of the enslaved). |
 | `add_person` | Add someone who is not in the record, with how they are related to someone who is. |
 | `pitch_story` | Send an idea for a story (one sentence with something happening, why it is a good read, the people) to the review queue. No source is needed; saying yes only marks the idea as wanted. |
-| `propose_story` | Send the draft of a new story, as one markdown document, to the review queue (optionally written from a pitch). An administrator reads it and publishes it or declines it; once published it can be edited on the site. Sources are required for factual claims. |
-| `update_story` | Send a new version of a story: the whole text, or `{old_text, new_text}` replacements, against the `version` that was read (refused when the story has changed since). It waits for an administrator like a new one. |
+| `propose_story` | Send the draft of a new story, as one markdown document, to the review queue (optionally written from a pitch). An administrator reads it and publishes it or declines it; once published it can be edited on the site. Sources are required for factual claims, and each can be marked where the text uses it (below). |
+| `update_story` | Send a new version of a story: the whole text, or `{old_text, new_text}` replacements, against the `version` that was read (refused when the story has changed since). It waits for an administrator like a new one, and brings new sources the same way. |
 | `list_journeys` | The journeys on record (emigrations, moves, voyages, military movements): from where to where, when, by what means, and who travelled; by person, kind, years or country. |
 | `get_journey` | One journey in full: travellers with role and age, stops, route, evidence, sources, places to visit and chapters. |
 | `propose_journey` | Send a journey, with sources, to the review queue, alone or in a set sent with `update_person`. Every traveller must be in research scope. |
@@ -83,6 +83,19 @@ What a story is: a good read for its own sake (an event, a journey, a conflict, 
 8. Make the search the story only when it has a twist ("A letter proved the Lindens and the Vosses were one family"). A list of which indexes were checked is not a story.
 9. End on an outcome or an image: what changed, what was lost, what is still unanswered. Never on a to-do list.
 10. Aim for 600 to 1,200 words. Ask before telling a painful story about living people or their close relatives. Name people who were enslaved or harmed as people, not as property or background. Final test: would someone outside the family read it to the end?
+
+A sentence says what it rests on with a mark after it. `[^12]` is source number 12 of the record
+(`search_sources` finds the numbers, and `get_story` gives the mark of every source a story has). A source
+the record does not have yet is listed in `sources` with a `ref` and marked by it:
+
+```json
+{ "markdown": "They sold the mill.[^mill-deed]",
+  "sources": [{ "ref": "mill-deed", "title": "Deed of the mill", "citation": "Deed book 4, page 12" }] }
+```
+
+When an administrator publishes the story, the source joins the record and the mark becomes its number. A
+source listed without a mark is shown as one the whole story draws on. A mark without a source, or a `ref`
+used twice, is refused with a message that names it.
 
 The text is one markdown document (the grammar: services/api/src/core/story-md.ts). Nothing an
 assistant sends is published until an administrator approves it. One request to the server is at most
