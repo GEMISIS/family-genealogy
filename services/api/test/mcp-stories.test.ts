@@ -230,7 +230,7 @@ describe('a new version of a story', () => {
     const send = (extra: Record<string, unknown>) => tool(w, 'update_story', { slug, version, summary: 'A change', sources: goodSources, ...extra });
     expect((await send({ edits: [{ old_text: 'not there', new_text: '' }] })).text).toContain('edits[0]: old_text does not occur');
     expect((await send({ edits: [{ old_text: 'by dusk', new_text: 'at dawn' }, { old_text: 'hive', new_text: 'box' }] })).text).toMatch(/edits\[1\]: old_text occurs \d+ times/);
-    expect((await send({ edits: [{ old_text: 'by dusk' }] })).text).toContain('edits[0]: each edit is');
+    expect((await send({ edits: [{ old_text: 'by dusk' }] })).text).toContain('edits[0]: "new_text" is required');
     expect((await send({ edits: [{ old_text: 'by dusk', new_text: 'at dawn' }], markdown })).text).toContain('not both');
     const made = await send({ title: 'The swarm comes home', edits: [{ old_text: 'by dusk', new_text: 'by the evening' }, { old_text: 'the evening', new_text: 'nightfall' }] });
     expect(made.isError, made.text).toBe(false);

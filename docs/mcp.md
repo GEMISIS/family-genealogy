@@ -87,6 +87,12 @@ different word for the same argument, a page address or a full name where a pers
 was read differently is said in the answer (`argumentNotes`). The tools that write take exactly what
 they describe.
 
+Every tool holds what it is sent to the schema it declares before it does anything: what an argument is, how
+long a text and a list may be, which words and numbers it takes. A call that does not fit is refused with what
+does. A name, an id or a page address has at most 200 characters, a search 200, a summary 300, notes for the
+reviewer 6,000 or 10,000, a life story 20,000, a whole story 60,000; a list of people, pieces or sources says its
+longest length in its description or its schema.
+
 ### What a story is
 
 A story is not a person's page or the life story on it. Assistants are given this guide, in the

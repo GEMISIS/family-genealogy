@@ -57,7 +57,7 @@ export const THIN_CODES = [
 ] as const;
 export type ThinCode = (typeof THIN_CODES)[number];
 
-/** Other words for a code, as they may be sent in `missing` (underscores are read as hyphens already). */
+/** Other words for a code, as they may be sent in `missing`. */
 const CODE_WORDS: Record<string, ThinCode> = { parent: 'parents', sources: 'no-sources', source: 'no-sources', story: 'no-story', picture: 'no-picture', pictures: 'no-picture', records: 'no-records', birthplace: 'birth-place', status: 'grade', disputed: 'records-disagree' };
 
 const WALL_FACTOR: Record<string, number> = { 'open-good': 1, 'open-offline': 0.5, 'cold-silent': 0.35, 'cold-lost': 0.2, unplaced: 0.7 };
@@ -238,47 +238,15 @@ function standing(idx: TreeIndex, anchor: number | null) {
 // arguments
 // ---------------------------------------------------------------------------------------------
 
-const KEYS = ['of', 'relation', 'direct_only', 'branch', 'surname', 'born_after', 'born_before', 'place', 'missing', 'in_scope_only', 'include_living', 'limit', 'offset'] as const;
-const SYNONYMS: Record<string, (typeof KEYS)[number]> = {
+const SYNONYMS: Record<string, string> = {
   within: 'of', person: 'of', personId: 'of', person_id: 'of', id: 'of', name: 'of', anchor: 'of',
   bornFrom: 'born_after', bornAfter: 'born_after', bornTo: 'born_before', bornBefore: 'born_before',
   directOnly: 'direct_only', inScopeOnly: 'in_scope_only', includeLiving: 'include_living', reasons: 'missing',
 };
-const INTEGERS = new Set(['born_after', 'born_before']);
-const BOOLEANS = new Set(['direct_only', 'in_scope_only', 'include_living']);
 
-function read(ctx: ToolContext, sent: Record<string, unknown>): Record<string, unknown> {
-  const args: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(sent)) {
-    if (v === undefined || v === null || v === '') continue;
-    let key = k;
-    if (!(KEYS as readonly string[]).includes(k)) {
-      const as = Object.prototype.hasOwnProperty.call(SYNONYMS, k) ? SYNONYMS[k]! : undefined;
-      if (!as) throw new ToolError(`Unknown argument "${k.slice(0, 40)}". This tool takes: ${KEYS.join(', ')}. Send it again without "${k.slice(0, 40)}".`);
-      if (sent[as] !== undefined) continue;
-      note(ctx, `Read "${k}" as "${as}".`);
-      key = as;
-    }
-    let value = v;
-    if (typeof value === 'string' && INTEGERS.has(key) && /^\s*\d{1,4}\s*$/.test(value)) value = Number(value);
-    if (typeof value === 'string' && BOOLEANS.has(key) && /^\s*(true|false)\s*$/i.test(value)) value = value.trim().toLowerCase() === 'true';
-    if (typeof value === 'string' && key === 'missing') value = value.split(',').map((x) => x.trim()).filter(Boolean);
-    const kind = INTEGERS.has(key) || key === 'limit' || key === 'offset' ? 'number' : BOOLEANS.has(key) ? 'boolean' : key === 'missing' ? 'list' : 'string';
-    if (kind === 'list' ? !Array.isArray(value) : typeof value !== kind || (kind === 'number' && !Number.isInteger(value))) {
-      throw new ToolError(`"${key}" must be ${kind === 'number' ? 'a whole number' : kind === 'boolean' ? 'true or false' : kind === 'list' ? 'a list' : 'a string'}.`);
-    }
-    args[key] = value;
-  }
-  return args;
-}
-
-function wantedCodes(list: unknown[] | undefined): ThinCode[] {
-  return (list ?? []).map((v) => {
-    const word = String(v).trim().toLowerCase().replace(/[\s_]+/g, '-');
-    const code = (THIN_CODES as readonly string[]).includes(word) ? (word as ThinCode) : CODE_WORDS[word];
-    if (!code) throw new ToolError(`"missing" takes: ${THIN_CODES.join(', ')}. "${String(v).slice(0, 40)}" is not one of them.`);
-    return code;
-  });
+function codeOf(v: string): string {
+  const word = v.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  return Object.prototype.hasOwnProperty.call(CODE_WORDS, word) ? CODE_WORDS[word]! : word;
 }
 
 function branchOf(ctx: ToolContext, snap: Snapshot, v: string): string {
@@ -295,8 +263,7 @@ function branchOf(ctx: ToolContext, snap: Snapshot, v: string): string {
 // the tool
 // ---------------------------------------------------------------------------------------------
 
-async function run(sent: Record<string, unknown>, ctx: ToolContext): Promise<Record<string, unknown>> {
-  const args = read(ctx, sent);
+async function run(args: Record<string, unknown>, ctx: ToolContext): Promise<Record<string, unknown>> {
   const snap = await ctx.deps.tree.get();
   const idx = snap.index;
   const int = (k: string, def: number, min: number, max: number) => Math.min(max, Math.max(min, (args[k] as number | undefined) ?? def));
@@ -304,11 +271,10 @@ async function run(sent: Record<string, unknown>, ctx: ToolContext): Promise<Rec
   const offset = int('offset', 0, 0, 100_000);
   const inScopeOnly = (args.in_scope_only as boolean | undefined) ?? true;
   const includeLiving = (args.include_living as boolean | undefined) ?? false;
-  const wanted = wantedCodes(args.missing as unknown[] | undefined);
+  const wanted = (args.missing ?? []) as ThinCode[];
 
   const relationSent = args.relation as string | undefined;
-  const relation = relationSent?.trim().toLowerCase() ?? 'ancestors';
-  if (!['ancestors', 'descendants', 'all'].includes(relation)) throw new ToolError('"relation" must be one of: ancestors, descendants, all.');
+  const relation = relationSent ?? 'ancestors';
 
   let anchorId: string | undefined;
   if (args.of !== undefined) anchorId = resolvePerson(ctx, snap, args.of, 'of');
@@ -456,5 +422,7 @@ export const UNDER_RESEARCHED_TOOL: ToolDefinition = {
     limit: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, description: `How many to return. Default ${DEFAULT_LIMIT}, at most ${MAX_LIMIT}.` },
     offset: { type: 'integer', minimum: 0, description: 'Skip this many. Default 0.' },
   }),
+  otherNames: SYNONYMS,
+  otherWords: { missing: codeOf },
   run,
 };

@@ -34,14 +34,14 @@ import { isId } from '../core/validate';
 import { MAX_ADDRESS } from '../core/web-files';
 import type { AppDeps } from '../deps';
 import { ADMIN_TOOLS } from './admin';
-import { forgiving, note, resolvePerson } from './args';
+import { asCalled, note, resolvePerson } from './args';
 import { searchFiltered, SEARCH_FILTER_SCHEMA, SEARCH_FILTERS } from './find';
 import { HIGHLIGHT_KINDS, listHighlights } from './highlights';
 import { PERSON_BUDGET, SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer } from './person';
 import type { Section } from './person';
 import { getStory, listStoryPitches, pitchStory, proposeStory, updateStory } from './stories';
 import { SCANS, SCANS_HELP, withScans } from './web-files';
-import { PERSON_ID, ToolError, WHOSE_WORDS, asSeenBy, brief, object, only, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
+import { PEOPLE_IDS, PERSON_ID, ToolError, WHOSE_WORDS, asSeenBy, brief, object, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 import { UNDER_RESEARCHED_TOOL } from './thin';
 import { UPDATE_TOOLS, mySets } from './update';
@@ -92,36 +92,18 @@ const HIGHLIGHTS_MAX = 40;
 
 type Args = Record<string, unknown>;
 
-function text(args: Args, key: string, max: number): string | undefined {
-  const v = args[key];
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== 'string') throw new ToolError(`"${key}" must be a string.`);
-  if (v.length > max) throw new ToolError(`"${key}" is too long (at most ${max} characters).`);
-  const s = v.trim();
-  return s === '' ? undefined : s;
+// what an argument may be is said by the tool's schema, which it fits by the time a tool reads it (args.ts `fitting`)
+
+function text(args: Args, key: string): string | undefined {
+  return (args[key] as string | null | undefined)?.trim() || undefined;
 }
 
-function integer(args: Args, key: string, def: number, min: number, max: number): number {
-  const v = args[key];
-  if (v === undefined || v === null) return def;
-  if (typeof v !== 'number' || !Number.isInteger(v)) throw new ToolError(`"${key}" must be a whole number, for example {"${key}": 20}.`);
-  return Math.min(max, Math.max(min, v));
-}
+const integer = (args: Args, key: string, def: number): number => (args[key] as number | null | undefined) ?? def;
 
-function choice<T extends string>(args: Args, key: string, options: readonly T[]): T | undefined {
-  const v = args[key];
-  if (v === undefined || v === null || v === '') return undefined;
-  if (typeof v !== 'string' || !(options as readonly string[]).includes(v)) throw new ToolError(`"${key}" must be one of: ${options.join(', ')}.`);
-  return v as T;
-}
+const choice = <T extends string>(args: Args, key: string, _options: readonly T[]): T | undefined => text(args, key) as T | undefined;
 
 /** A yes/no filter: absent is undefined. */
-function flag(args: Args, key: string): boolean | undefined {
-  const v = args[key];
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== 'boolean') throw new ToolError(`"${key}" must be true or false.`);
-  return v;
-}
+const flag = (args: Args, key: string): boolean | undefined => (args[key] as boolean | null | undefined) ?? undefined;
 
 /** A war by its id or its name as the site shows it ("Civil War"); anything else is left for the tool to refuse. */
 function warId(ctx: ToolContext, snap: Snapshot, v: string | undefined): string | undefined {
@@ -144,7 +126,7 @@ function byLabel(ctx: ToolContext, key: string, v: string, list: readonly { id: 
 
 /** The branch a read tool's argument names, by id or label. */
 function branchId(ctx: ToolContext, snap: Snapshot, args: Args): string | undefined {
-  const v = text(args, 'branch', 80);
+  const v = text(args, 'branch');
   return v === undefined ? undefined : byLabel(ctx, 'branch', v, Array.isArray(snap.meta.branches) ? snap.meta.branches : []);
 }
 
@@ -255,29 +237,28 @@ const DEFINED: readonly ToolDefinition[] = [
       offset: { type: 'integer', minimum: 0, description: 'Skip this many matches (for the next page). Default 0.' },
     }),
     async run(args, ctx) {
-      only(args, ['query', 'within', 'relation', ...SEARCH_FILTERS, 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
-      const query = text(args, 'query', QUERY_MAX_CHARS);
+      const query = text(args, 'query');
       const within = personId(ctx, snap, args, 'within', false);
       const relation = choice<Relation>(args, 'relation', ['ancestors', 'descendants', 'both']);
-      const year = (k: string) => (args[k] === undefined || args[k] === null ? undefined : integer(args, k, 0, 0, 2100));
+      const year = (k: string) => args[k] as number | undefined;
       const filters = {
-        surname: text(args, 'surname', 80),
-        place: text(args, 'place', 80),
+        surname: text(args, 'surname'),
+        place: text(args, 'place'),
         bornFrom: year('bornFrom'),
         bornTo: year('bornTo'),
         diedFrom: year('diedFrom'),
         diedTo: year('diedTo'),
         hasStory: flag(args, 'hasStory'),
         hasPictures: flag(args, 'hasPictures'),
-        war: warId(ctx, snap, text(args, 'war', 40)),
+        war: warId(ctx, snap, text(args, 'war')),
         travelled: flag(args, 'travelled'),
       };
       if (!query && !within && Object.values(filters).every((v) => v === undefined || v === false)) {
         throw new ToolError(`Say what to look for: \`query\` (name or place words, {"query": "surname"}), \`within\` (a person id), or a filter (${SEARCH_FILTERS.join(', ')}).`);
       }
-      const limit = integer(args, 'limit', SEARCH_DEFAULT, 1, SEARCH_MAX);
-      const offset = integer(args, 'offset', 0, 0, 10_000_000);
+      const limit = integer(args, 'limit', SEARCH_DEFAULT);
+      const offset = integer(args, 'offset', 0);
       return searchFiltered(ctx, snap, { query, within, relation, limit, offset, ...filters });
     },
   },
@@ -293,7 +274,6 @@ const DEFINED: readonly ToolDefinition[] = [
       `A very long profile is shortened to about ${Math.round(PERSON_BUDGET / 1000)},000 characters and says what was cut; \`full: true\` returns all of it.`,
     inputSchema: object({ id: PERSON_ID('The person to read.'), full: { type: 'boolean', description: 'true: nothing shortened, even for a very long profile.' } }, ['id']),
     async run(args, ctx) {
-      only(args, ['id', 'full']);
       const snap = await ctx.deps.tree.get();
       const id = personId(ctx, snap, args, 'id', true);
       return personAnswer(ctx, id, flag(args, 'full') === true);
@@ -312,16 +292,10 @@ const DEFINED: readonly ToolDefinition[] = [
       ['id'],
     ),
     async run(args, ctx) {
-      only(args, ['id', 'sections']);
       const snap = await ctx.deps.tree.get();
       const id = personId(ctx, snap, args, 'id', true);
-      let sections: Section[] | undefined;
-      if (args.sections !== undefined && args.sections !== null) {
-        const list = args.sections;
-        if (!Array.isArray(list) || list.some((s) => !(SECTIONS as readonly unknown[]).includes(s))) throw new ToolError(`"sections" must be a list from: ${SECTIONS.join(', ')}. For example {"sections": ["work", "names"]}.`);
-        if (list.length) sections = list as Section[];
-      }
-      return recordsAnswer(ctx, id, sections);
+      const sections = args.sections as Section[] | undefined;
+      return recordsAnswer(ctx, id, sections?.length ? sections : undefined);
     },
   },
 
@@ -344,10 +318,9 @@ const DEFINED: readonly ToolDefinition[] = [
       ['id'],
     ),
     async run(args, ctx) {
-      only(args, ['id', 'generations']);
       const snap = await ctx.deps.tree.get();
       const id = personId(ctx, snap, args, 'id', true);
-      const generations = integer(args, 'generations', ANCESTOR_DEFAULT_GENERATIONS, 1, TREE_MAX_UP);
+      const generations = integer(args, 'generations', ANCESTOR_DEFAULT_GENERATIONS);
       const tree = subtree(snap.index, id, generations, 0, { leads: true, maxPeople: KIN_MAX + 1 });
       if (!tree) throw new ToolError('No person with that id. Use search_people to find ids.');
       const people = tree.people.filter((p) => p.depth !== 0);
@@ -373,10 +346,9 @@ const DEFINED: readonly ToolDefinition[] = [
       ['id'],
     ),
     async run(args, ctx) {
-      only(args, ['id', 'generations']);
       const snap = await ctx.deps.tree.get();
       const id = personId(ctx, snap, args, 'id', true);
-      const generations = integer(args, 'generations', DESCENDANT_DEFAULT_GENERATIONS, 1, TREE_MAX_DOWN);
+      const generations = integer(args, 'generations', DESCENDANT_DEFAULT_GENERATIONS);
       const tree = subtree(snap.index, id, 0, generations, { maxPeople: KIN_MAX + 1 });
       if (!tree) throw new ToolError('No person with that id. Use search_people to find ids.');
       const people = tree.people.filter((p) => p.depth !== 0);
@@ -402,11 +374,10 @@ const DEFINED: readonly ToolDefinition[] = [
       offset: { type: 'integer', minimum: 0, description: 'With `kind`: skip this many. Default 0.' },
     }),
     async run(args, ctx) {
-      only(args, ['kind', 'within', 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
       const kind = choice(args, 'kind', HIGHLIGHT_KINDS);
       const within = personId(ctx, snap, args, 'within', false);
-      return listHighlights(ctx, snap, { kind, within, limit: integer(args, 'limit', HIGHLIGHTS_DEFAULT, 1, HIGHLIGHTS_MAX), offset: integer(args, 'offset', 0, 0, 100_000) });
+      return listHighlights(ctx, snap, { kind, within, limit: integer(args, 'limit', HIGHLIGHTS_DEFAULT), offset: integer(args, 'offset', 0) });
     },
   },
 
@@ -421,7 +392,6 @@ const DEFINED: readonly ToolDefinition[] = [
       'Blood relationships follow proven parent links only; relationships by marriage and step relationships are named as such. A link that holds only through a possible, unproven parent reads "possible …" (a lead, with no `path`), as it does in the lists. `label: null` means the record holds no link between them.',
     inputSchema: object({ a: PERSON_ID('The first person.'), b: PERSON_ID('The second person.') }, ['a', 'b']),
     async run(args, ctx) {
-      only(args, ['a', 'b']);
       const snap = await ctx.deps.tree.get();
       const a = personId(ctx, snap, args, 'a', true);
       const b = personId(ctx, snap, args, 'b', true);
@@ -449,7 +419,6 @@ const DEFINED: readonly ToolDefinition[] = [
       'A good first call. Follow with list_open_questions for a branch, get_story for its written chapter, or search_people.',
     inputSchema: object({ branch: { type: 'string', description: 'A branch id from this tool\'s own list, to get that branch with its full summary. Omit for the overview.', maxLength: 80 } }),
     async run(args, ctx) {
-      only(args, ['branch']);
       const snap = await ctx.deps.tree.get();
       const m = snap.meta;
       const all = Array.isArray(m.branches) ? m.branches : [];
@@ -506,25 +475,22 @@ const DEFINED: readonly ToolDefinition[] = [
       },
     ),
     async run(args, ctx) {
-      only(args, ['query', 'numbers', 'kind', 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
-      const query = text(args, 'query', QUERY_MAX_CHARS);
-      const kind = text(args, 'kind', 40);
-      if (args.numbers !== undefined && args.numbers !== null) {
-        const wanted = args.numbers;
-        if (!Array.isArray(wanted) || !wanted.every((n) => Number.isInteger(n))) throw new ToolError('"numbers" must be a list of source numbers, for example {"numbers": [12, 40]}.');
-        const sources = (wanted as number[]).slice(0, SOURCES_MAX).map((n) => snap.sourceByN.get(n)).filter((x) => x !== undefined);
+      const query = text(args, 'query');
+      const kind = text(args, 'kind');
+      if (args.numbers !== undefined) {
+        const sources = (args.numbers as number[]).map((n) => snap.sourceByN.get(n)).filter((x) => x !== undefined);
         return {
           total: sources.length,
           returned: sources.length,
-          truncated: wanted.length > SOURCES_MAX,
+          truncated: false,
           sources: sources.map((x) => ({ ...sourceView(x), citedCount: (snap.citedBy.get(x.n) ?? []).length, citedBy: (snap.citedBy.get(x.n) ?? []).slice(0, 8).map((i) => ref(ctx, snap, snap.index.people[i]!.id)) })),
         };
       }
       if (!query && !kind) throw new ToolError('Give a `query` (words to look for in the sources), for example {"query": "census 1850"}, or `numbers` (source numbers).');
       if (kind && !/^[A-Za-z0-9_-]{1,40}$/.test(kind)) throw new ToolError('"kind" must be a single word such as census or obituary.');
-      const limit = integer(args, 'limit', SOURCES_DEFAULT, 1, SOURCES_MAX);
-      const offset = integer(args, 'offset', 0, 0, 10_000_000);
+      const limit = integer(args, 'limit', SOURCES_DEFAULT);
+      const offset = integer(args, 'offset', 0);
       const found = searchSources(snap, { q: query, kind, limit, offset });
       const truncated = offset + found.sources.length < found.total;
       const out: Record<string, unknown> = {
@@ -549,7 +515,6 @@ const DEFINED: readonly ToolDefinition[] = [
       'Before researching any of these, call get_research_scope for the person: only the direct lines, opened branches and people not attached to the living family\'s tree accept findings.',
     inputSchema: object({ branch: { type: 'string', description: 'A branch id from list_branches, for that branch in full. Omit for the overview of all branches.', maxLength: 80 } }),
     async run(args, ctx) {
-      only(args, ['branch']);
       const snap = await ctx.deps.tree.get();
       const all = Array.isArray(snap.meta.branches) ? snap.meta.branches : [];
       const branch = branchId(ctx, snap, args);
@@ -613,10 +578,8 @@ const DEFINED: readonly ToolDefinition[] = [
       to: { type: 'integer', minimum: 0, maximum: 9999, description: 'Only people born in or before this year.' },
     }),
     async run(args, ctx) {
-      only(args, ['scope', 'from', 'to']);
       const scope = choice(args, 'scope', ['direct', 'all'] as const) ?? 'direct';
-      const from = args.from === undefined || args.from === null ? undefined : integer(args, 'from', 0, 0, 9999);
-      const to = args.to === undefined || args.to === null ? undefined : integer(args, 'to', 9999, 0, 9999);
+      const { from, to } = args as { from?: number; to?: number };
       const me = viewerOf(await ctx.deps.tree.get(), ctx.user.personId);
       const summary = await ctx.deps.places({ scope, from, to, ancestors: me?.provenAncestors() });
       const countries = summary.countries.slice(0, COUNTRIES_MAX);
@@ -636,10 +599,9 @@ const DEFINED: readonly ToolDefinition[] = [
       'Returns `open` (true or false), `reason` ("direct-line", "consented", "unattached" or "closed"), `explanation`, and for a consented branch `openedBy` (the person whose consent opened it); with `personIds`, `results` with the same for each. If it is closed, do not research that person or their branch: tell the family member that a relative in that branch has to open it. Nobody, including administrators, can bypass this. Follow with get_person (its `gaps` say what to look for).',
     inputSchema: object({
       personId: PERSON_ID('The person you want to research or whose page you want to update. Give this or `personIds`.'),
-      personIds: { type: 'array', maxItems: SCOPE_MAX, items: { type: 'string', maxLength: 80 }, description: 'Several people at once.' },
+      personIds: PEOPLE_IDS(SCOPE_MAX, 'Several people at once.'),
     }),
     async run(args, ctx) {
-      only(args, ['personId', 'personIds']);
       const snap = await ctx.deps.tree.get();
       const one = async (id: string) => {
         const scope = await ctx.deps.research.scope(id);
@@ -648,12 +610,11 @@ const DEFINED: readonly ToolDefinition[] = [
         if (scope.via) out.openedBy = ref(ctx, snap, scope.via.personId);
         return out;
       };
-      // a list sent under the single name is the list
-      if (Array.isArray(args.personId)) args = { personIds: args.personId };
-      if (args.personIds === undefined || args.personIds === null) return one(personId(ctx, snap, args, 'personId', true));
-      if (!Array.isArray(args.personIds) || !args.personIds.length) throw new ToolError('"personIds" must be a list of person ids, for example {"personIds": ["given-surname-1850", "given-surname-1852"]}.');
+      const several = args.personIds as string[] | undefined;
+      if (several === undefined) return one(personId(ctx, snap, args, 'personId', true));
+      if (!several.length) throw new ToolError('"personIds" must be a list of person ids, for example {"personIds": ["given-surname-1850", "given-surname-1852"]}.');
       const single = personId(ctx, snap, args, 'personId', false);
-      const sent: unknown[] = [...(single ? [single] : []), ...args.personIds];
+      const sent = [...(single ? [single] : []), ...several];
       const results: Record<string, unknown>[] = [];
       for (const v of sent.slice(0, SCOPE_MAX)) {
         try {
@@ -662,7 +623,7 @@ const DEFINED: readonly ToolDefinition[] = [
         } catch (e) {
           // one wrong id does not lose the answers for the others
           if (!(e instanceof ToolError)) throw e;
-          results.push({ sent: String(v).slice(0, 80), error: e.message });
+          results.push({ sent: v.slice(0, 80), error: e.message });
         }
       }
       const reasons = [...new Set(results.map((r) => r.reason).filter((r): r is string => typeof r === 'string'))];
@@ -677,8 +638,7 @@ const DEFINED: readonly ToolDefinition[] = [
     description:
       'Where findings are accepted right now. The direct ancestral lines are always open (`directLine: true`). `branches` lists the family members who have switched on research consent (and whose link to their entry in the tree an administrator has confirmed): for each, findings are accepted about that person, their ancestors, their descendants, and the husbands and wives of any of those. People not attached to the living family\'s tree are open too (`unattachedRule`). Everything else is closed until someone in that branch opens it. Use get_research_scope to check one particular person.',
     inputSchema: object({}),
-    async run(args, ctx) {
-      only(args, []);
+    async run(_args, ctx) {
       const snap = await ctx.deps.tree.get();
       const open = await ctx.deps.research.open();
       const branches = open.branches.slice(0, OPEN_BRANCHES_MAX).map((b) => ({ ...ref(ctx, snap, b.personId), since: b.since }));
@@ -712,20 +672,19 @@ const DEFINED: readonly ToolDefinition[] = [
       kind: { type: 'string', enum: [...JOURNEY_KINDS], description: 'Only journeys of this kind.' },
       yearFrom: { type: 'integer', minimum: 100, maximum: 2100, description: 'Only journeys under way in or after this year.' },
       yearTo: { type: 'integer', minimum: 100, maximum: 2100, description: 'Only journeys under way in or before this year.' },
-      fromCountry: { type: 'string', maxLength: 2, description: 'Modern country it started in, for example "DE".' },
-      toCountry: { type: 'string', maxLength: 2, description: 'Modern country it ended in, for example "US".' },
+      fromCountry: { type: 'string', maxLength: 2, description: 'The two-letter code of the modern country it started in, for example "DE".' },
+      toCountry: { type: 'string', maxLength: 2, description: 'The two-letter code of the modern country it ended in, for example "US".' },
     }),
     async run(args, ctx) {
-      only(args, ['personId', 'kind', 'yearFrom', 'yearTo', 'fromCountry', 'toCountry']);
       const snap = await ctx.deps.tree.get();
       const f: JourneyFilter = {};
       const person = personId(ctx, snap, args, 'personId', false);
       if (person) f.person = person;
       const kind = choice(args, 'kind', JOURNEY_KINDS);
       if (kind) f.kind = kind;
-      for (const k of ['yearFrom', 'yearTo'] as const) if (args[k] !== undefined && args[k] !== null) f[k] = integer(args, k, 0, 100, 2100);
+      for (const k of ['yearFrom', 'yearTo'] as const) if (args[k] !== undefined) f[k] = args[k] as number;
       for (const k of ['fromCountry', 'toCountry'] as const) {
-        const v = text(args, k, 80);
+        const v = text(args, k);
         if (v === undefined) continue;
         if (!/^[A-Za-z]{2}$/.test(v)) throw new ToolError(`"${k}" must be a two-letter country code, for example "DE", "IE" or "US".`);
         f[k] = v.toUpperCase();
@@ -760,7 +719,6 @@ const DEFINED: readonly ToolDefinition[] = [
     description: 'One journey from list_journeys: the travellers with their role and age as the documents give them, the stops in order, the route, the summary and the evidence, the numbered sources it rests on, and the places to visit and chapters connected with it.',
     inputSchema: object({ id: { type: 'string', maxLength: 80, description: 'The journey id, from list_journeys.' } }, ['id']),
     async run(args, ctx) {
-      only(args, ['id']);
       const snap = await ctx.deps.tree.get();
       const j = typeof args.id === 'string' && isId(args.id) ? journeyDetail(snap, args.id) : null;
       if (!j) throw new ToolError('No journey with that id. Call list_journeys to see the journeys.');
@@ -793,7 +751,7 @@ const DEFINED: readonly ToolDefinition[] = [
       'To have it reviewed together with changes you sent with update_person, give that call\'s set id as `set_id`, within the hour and while something of the set still waits; otherwise send the journey on its own. Returns the suggestion id and its status ("pending").',
     inputSchema: object(
       {
-        journey: { type: 'object', description: 'The journey (see the format above).' },
+        journey: { type: 'object', additionalProperties: { maxLength: 3000 }, description: 'The journey (see the format above); none of its texts is longer than 3000 characters.' },
         summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: who went from where to where, and when.' },
         details: { type: 'string', maxLength: 10000, description: 'The reasoning: what each source says and how sure the identification of the travellers is.' },
         set_id: { type: 'string', maxLength: 80, description: 'A set this family member sent with update_person in the last hour, of which something still waits: the journey joins it.' },
@@ -819,8 +777,7 @@ const DEFINED: readonly ToolDefinition[] = [
       ['journey', 'summary', 'sources'],
     ),
     async run(args, ctx) {
-      only(args, ['journey', 'summary', 'details', 'set_id', 'sources', 'scans']);
-      const batchId = text(args, 'set_id', 80);
+      const batchId = text(args, 'set_id');
       try {
         const made = await withScans(ctx, args.scans, undefined, (how) => ctx.deps.suggestions.create(ctx.user, { kind: 'journey', summary: args.summary, details: args.details ?? '', sources: args.sources, journey: args.journey ?? {} }, { via: 'mcp', ...(batchId ? { batchId, joins: true } : {}), ...how }));
         const j = (made.proposed?.journey ?? {}) as { title?: string; people?: unknown[] };
@@ -849,8 +806,7 @@ const DEFINED: readonly ToolDefinition[] = [
     description:
       `What this family member has sent, on the site or through an assistant, and what became of it. \`sets\`: changes sent together (update_person), newest first, each with its summary, the page it is about, how many pieces were applied, wait or were declined, and every piece with its outcome and the reviewer's note. \`suggestions\`: what was sent on its own, with its status: "pending" (waiting), "approved" or "rejected", and the note when there is one. At most ${MY_SUGGESTIONS_MAX} suggestions are returned; \`truncated: true\` means there are older ones (\`setsTotal\` counts the sets). Check here before sending something again.`,
     inputSchema: object({}),
-    async run(args, ctx) {
-      only(args, []);
+    async run(_args, ctx) {
       const all = (await ctx.deps.suggestions.listMine(ctx.user)).filter((s) => !s.setId);
       const { sets, total: setsTotal } = await mySets(ctx);
       const shown = all.slice(0, MY_SUGGESTIONS_MAX);
@@ -891,16 +847,15 @@ const DEFINED: readonly ToolDefinition[] = [
       offset: { type: 'integer', minimum: 0, description: 'Skip this many entries. Default 0.' },
     }),
     async run(args, ctx) {
-      only(args, ['war', 'person', 'grade', 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
       if (!snap.service) throw new ToolError('The service records have not been published to the site yet.');
-      const named = warId(ctx, snap, text(args, 'war', 40));
+      const named = warId(ctx, snap, text(args, 'war'));
       const war = named === 'any' ? undefined : named;
       if (war && !snap.service.wars.some((w) => w.id === war)) throw new ToolError(`No war with that id. The wars on record are: ${snap.service.wars.map((w) => w.id).join(', ')}.`);
       const person = personId(ctx, snap, args, 'person', false);
       const grade = choice(args, 'grade', ['confirmed', 'probable', 'lead'] as const);
-      const limit = integer(args, 'limit', SERVICE_DEFAULT, 1, SERVICE_MAX);
-      const offset = integer(args, 'offset', 0, 0, 100_000);
+      const limit = integer(args, 'limit', SERVICE_DEFAULT);
+      const offset = integer(args, 'offset', 0);
       const all = snap.service.entries.filter((e) => (!war || e.war === war || (e.also ?? []).includes(war)) && (!person || e.person === person || (!e.person && e.via === person)) && (!grade || e.grade === grade));
       const shown = all.slice(offset, offset + limit);
       const me = viewerOf(snap, ctx.user.personId);
@@ -948,18 +903,16 @@ const DEFINED: readonly ToolDefinition[] = [
       offset: { type: 'integer', minimum: 0, description: 'Skip this many places. Default 0.' },
     }),
     async run(args, ctx) {
-      only(args, ['region', 'kind', 'relevance', 'nearHome', 'person', 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
       const visit = snap.visit;
       if (!visit) throw new ToolError('The places to see have not been published to the site yet.');
-      const region = text(args, 'region', 40);
+      const region = text(args, 'region');
       if (region && !visit.regions.some((r) => r.id === region)) throw new ToolError(`No region with that id. The regions are: ${visit.regions.map((r) => r.id).join(', ')}.`);
       const kind = choice(args, 'kind', ['museum object', 'manuscript', 'monument', 'flag', 'battlefield', 'cemetery', 'building', 'marker'] as const);
       const relevance = choice(args, 'relevance', ['names', 'unit', 'context'] as const);
-      if (args.nearHome !== undefined && args.nearHome !== null && typeof args.nearHome !== 'boolean') throw new ToolError('"nearHome" must be true or false.');
       const person = personId(ctx, snap, args, 'person', false);
-      const limit = integer(args, 'limit', VISIT_DEFAULT, 1, VISIT_MAX);
-      const offset = integer(args, 'offset', 0, 0, 100_000);
+      const limit = integer(args, 'limit', VISIT_DEFAULT);
+      const offset = integer(args, 'offset', 0);
       const all = visit.entries.filter((e) => (!region || e.rg === region) && (!kind || e.kind === kind) && (!relevance || e.relevance === relevance) && (args.nearHome !== true || e.near_home === 1) && (!person || e.people.some((p) => p.id === person)));
       const shown = all.slice(offset, offset + limit);
       const out: Record<string, unknown> = {
@@ -1006,16 +959,14 @@ const DEFINED: readonly ToolDefinition[] = [
       offset: { type: 'integer', minimum: 0, description: 'Skip this many. Default 0.' },
     }),
     async run(args, ctx) {
-      only(args, ['kind', 'value', 'status', 'branch', 'person', 'assistantCanDoIt', 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
       const kind = choice(args, 'kind', ACTION_KINDS);
       const value = choice(args, 'value', ACTION_VALUES);
       const status = choice(args, 'status', ACTION_STATUSES);
       const branch = branchId(ctx, snap, args);
       const person = personId(ctx, snap, args, 'person', false);
-      if (args.assistantCanDoIt !== undefined && args.assistantCanDoIt !== null && typeof args.assistantCanDoIt !== 'boolean') throw new ToolError('"assistantCanDoIt" must be true or false.');
-      const limit = integer(args, 'limit', ACTIONS_DEFAULT, 1, ACTIONS_MAX);
-      const offset = integer(args, 'offset', 0, 0, 100_000);
+      const limit = integer(args, 'limit', ACTIONS_DEFAULT);
+      const offset = integer(args, 'offset', 0);
       const listed = await ctx.deps.actions.list(ctx.user);
       const all = listed.actions.filter(
         (a) =>
@@ -1043,8 +994,7 @@ const DEFINED: readonly ToolDefinition[] = [
       ACTION_KIND_GUIDE,
     inputSchema: object({ id: { type: 'string', maxLength: 80, description: 'An action id from list_actions; they begin "act-".' } }, ['id']),
     async run(args, ctx) {
-      only(args, ['id']);
-      const id = text(args, 'id', 80);
+      const id = text(args, 'id');
       const detail = id ? await ctx.deps.actions.get(ctx.user, id) : null;
       if (!detail) throw new ToolError('No action with that id. Use list_actions to find ids.');
       const a = detail.action;
@@ -1081,9 +1031,7 @@ const DEFINED: readonly ToolDefinition[] = [
       'Marks an action as taken by the signed-in family member, so that two people do not order the same certificate. Do this only when the family member has said they will do it, or when it is a kind you can carry out yourself and are about to (`assistantCanDoIt` in list_actions). It changes nothing in the family record. One person holds an action at a time; if someone else has it you are told who. Pass `release: true` to hand it back.',
     inputSchema: object({ id: { type: 'string', maxLength: 80, description: 'An action id from list_actions.' }, release: { type: 'boolean', description: 'true to hand the action back instead of taking it.' } }, ['id']),
     async run(args, ctx) {
-      only(args, ['id', 'release']);
-      const id = text(args, 'id', 80) ?? '';
-      if (args.release !== undefined && args.release !== null && typeof args.release !== 'boolean') throw new ToolError('"release" must be true or false.');
+      const id = text(args, 'id') ?? '';
       try {
         const a = args.release === true ? await ctx.deps.actions.release(ctx.user, id) : await ctx.deps.actions.take(ctx.user, id);
         return { ...actionBrief(ctx, a), message: args.release === true ? 'Handed back: the action is open for anyone again.' : 'Taken in the family member\'s name. When it is done, send what was found with report_action; the report waits for an administrator.' };
@@ -1125,8 +1073,7 @@ const DEFINED: readonly ToolDefinition[] = [
       ['id', 'sources'],
     ),
     async run(args, ctx) {
-      only(args, ['id', 'personId', 'answers', 'details', 'sources', 'attachments', 'scans']);
-      const id = text(args, 'id', 80) ?? '';
+      const id = text(args, 'id') ?? '';
       const body: Record<string, unknown> = { answers: args.answers, details: args.details, sources: args.sources };
       if (args.personId !== undefined && args.personId !== null) body.personId = args.personId;
       if (args.attachments !== undefined && args.attachments !== null) body.attachments = args.attachments;
@@ -1167,14 +1114,12 @@ const DEFINED: readonly ToolDefinition[] = [
       offset: { type: 'integer', minimum: 0, description: 'Skip this many. Default 0.' },
     }),
     async run(args, ctx) {
-      only(args, ['verdict', 'branch', 'openOnly', 'stale', 'query', 'limit', 'offset']);
       const snap = await ctx.deps.tree.get();
       const verdict = choice(args, 'verdict', WALL_VERDICTS);
       const branch = branchId(ctx, snap, args);
-      for (const k of ['openOnly', 'stale']) if (args[k] !== undefined && args[k] !== null && typeof args[k] !== 'boolean') throw new ToolError(`"${k}" must be true or false.`);
-      const limit = integer(args, 'limit', WALL_LIST_DEFAULT, 1, WALL_LIST_MAX);
-      const offset = integer(args, 'offset', 0, 0, 100_000);
-      const found = listWalls(snap, { verdict, branch, open: args.openOnly === true, stale: args.stale === true, q: text(args, 'query', QUERY_MAX_CHARS), limit, offset });
+      const limit = integer(args, 'limit', WALL_LIST_DEFAULT);
+      const offset = integer(args, 'offset', 0);
+      const found = listWalls(snap, { verdict, branch, open: args.openOnly === true, stale: args.stale === true, q: text(args, 'query'), limit, offset });
       const me = viewerOf(snap, ctx.user.personId);
       const out: Record<string, unknown> = {
         counts: found.counts,
@@ -1211,7 +1156,6 @@ const DEFINED: readonly ToolDefinition[] = [
       ' Read this before researching the person, so you do not repeat a logged search without saying so; then run the `recheck` items and send each result with report_recheck.',
     inputSchema: object({ id: PERSON_ID('The person whose line stops (a wall\'s id is the person\'s id).') }, ['id']),
     async run(args, ctx) {
-      only(args, ['id']);
       const snap = await ctx.deps.tree.get();
       const id = personId(ctx, snap, args, 'id', true);
       const detail = await ctx.deps.walls.get(ctx.user, id);
@@ -1272,8 +1216,7 @@ const DEFINED: readonly ToolDefinition[] = [
       ['id', 'result', 'sources'],
     ),
     async run(args, ctx) {
-      only(args, ['id', 'item', 'outcome', 'result', 'details', 'sources', 'scans']);
-      const id = text(args, 'id', 80) ?? '';
+      const id = text(args, 'id') ?? '';
       const body: Record<string, unknown> = { result: args.result, sources: args.sources };
       for (const k of ['item', 'outcome', 'details']) if (args[k] !== undefined && args[k] !== null) body[k] = args[k];
       try {
@@ -1298,8 +1241,8 @@ const DEFINED: readonly ToolDefinition[] = [
   ...ADMIN_TOOLS,
 ];
 
-/** The tools as they are called: the read tools read their arguments leniently (args.ts); the write tools are strict. */
-export const TOOLS: readonly ToolDefinition[] = DEFINED.map(forgiving);
+/** The tools as they are called: each holds its arguments to its schema first, the read tools after reading them leniently (args.ts). */
+export const TOOLS: readonly ToolDefinition[] = DEFINED.map(asCalled);
 
 /** The tools a caller is offered: an administrator's own only to an assistant that may act as one. */
 export const toolsFor = (user: SessionUser): readonly ToolDefinition[] => TOOLS.filter((t) => !t.adminOnly || user.assistantAdmin);

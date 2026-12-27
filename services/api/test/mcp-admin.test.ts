@@ -158,7 +158,7 @@ describe('the review queue', () => {
     expect((await tool(w, w.helper, 'get_review_set', { ref: 'set-nothing' })).text).toContain('list_review_queue');
     expect((await tool(w, w.helper, 'decide_review', {})).text).toContain('Send `decisions`');
     expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: 'x', decision: 'maybe' }] })).text).toContain('keep, decline');
-    expect((await tool(w, w.helper, 'decide_review', { rest: { setId: 'set-nothing', decision: 'keep' } })).text).toContain('not_found');
+    expect((await tool(w, w.helper, 'decide_review', { rest: { setId: 'set-nothing', reading: 'none', decision: 'keep' } })).text).toContain('not_found');
     expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: 'nothing', decision: 'keep' }] })).data.results).toMatchObject([{ outcome: 'refused', code: 'not_found' }]);
   });
 });
@@ -194,12 +194,12 @@ describe('invites', () => {
     const refused: [Record<string, unknown>, string][] = [
       [{ kind: 'group', label: 'Alder cousins', expiresDays: 7 }, 'Unknown argument "kind"'],
       [{ personId: 'lee', maxUses: 5, expiresDays: 7 }, 'Unknown argument "maxUses"'],
-      [{ expiresDays: 7 }, 'invalid_person'],
+      [{ expiresDays: 7 }, '"personId" is required'],
       [{ personId: 'kit', expiresDays: 7 }, 'invalid_person'],
       [{ personId: 'gus', expiresDays: 7 }, 'invalid_person'],
       [{ personId: 'bea', expiresDays: 7 }, 'has_account'],
-      [{ personId: 'lee' }, 'invalid_input'],
-      [{ personId: 'lee', expiresDays: 31 }, 'invalid_input'],
+      [{ personId: 'lee' }, '"expiresDays" is required'],
+      [{ personId: 'lee', expiresDays: 31 }, '"expiresDays" must be from 1 to 30'],
     ];
     for (const [args, says] of refused) expect((await tool(w, w.helper, 'create_invite', args)).text, says).toContain(says);
     expect(await w.t.db.query('SELECT 1 FROM fh.group_invite')).toEqual([]);

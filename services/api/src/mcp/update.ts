@@ -19,7 +19,7 @@ import type { SuggestionSource } from '../core/suggestions';
 import { MAX_SET_ROWS, SuggestionError, storyContext } from '../core/suggestions';
 import { StoryDraftError } from '../core/blocks';
 import { NARRATIVE_MAX } from '../core/narrative';
-import { LIFE_STORY, SOURCE_KEY_RE, validateStoryMd } from '../core/story-md';
+import { LIFE_STORY, SOURCE_KEY_MAX, SOURCE_KEY_RE, validateStoryMd } from '../core/story-md';
 import type { LikelyPerson } from '../core/setup';
 import { isId, isPlainObject } from '../core/validate';
 import { MAX_ADDRESS } from '../core/web-files';
@@ -32,7 +32,7 @@ import { noPerson, resolvePerson } from './args';
 import { SCOPE_EXPLANATION } from './person';
 import type { WebFile } from './web-files';
 import { FILES_MS, MAX_WEB_FILES, PICTURE_HELP, PICTURE_KEYS, SCANS_HELP, STORY_PICTURES_HELP, fetchFiles, notTooMany, peopleOpen, pictureOp, readScans, storyPictures } from './web-files';
-import { PERSON_ID, ToolError, lean, object, only, profileUrl, ref, shorten, siteUrl } from './shared';
+import { PERSON_ID, ToolError, lean, object, profileUrl, ref, shorten, siteUrl } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 
 type Args = Record<string, unknown>;
@@ -120,7 +120,7 @@ const UPDATE_SOURCES = (what: string, marked = false): Record<string, unknown> =
   items: {
     type: 'object',
     properties: {
-      ...(marked ? { ref: { type: 'string', pattern: SOURCE_KEY_RE.source, description: 'What the life story marks it by: `[^ref]`.' } } : {}),
+      ...(marked ? { ref: { type: 'string', pattern: SOURCE_KEY_RE.source, maxLength: SOURCE_KEY_MAX, description: 'What the life story marks it by: `[^ref]`.' } } : {}),
       title: { type: 'string', maxLength: 300, description: 'What the source is, for example "1850 US census, Tarrow County, household 212".' },
       url: { type: 'string', maxLength: MAX_ADDRESS, description: 'An http(s) link to it.' },
       citation: { type: 'string', maxLength: 2000, description: 'A full reference when there is no link (book and page, certificate number, archive and call number).' },
@@ -156,10 +156,10 @@ function sourceRefs(v: unknown, where: string): SourceRef[] {
 // the changes
 // ---------------------------------------------------------------------------------------------
 
-const FIELDS = ['name', 'given', 'middle', 'surname', 'suffix', 'nickname', 'birthMiddle', 'birthSurname', 'sex', 'born', 'died', 'buried', 'living', 'about', 'narrative', 'evidence', 'wall', 'changes'];
+export const FIELDS = ['name', 'given', 'middle', 'surname', 'suffix', 'nickname', 'birthMiddle', 'birthSurname', 'sex', 'born', 'died', 'buried', 'living', 'about', 'narrative', 'evidence', 'wall', 'changes'];
 const ADMIN_FIELDS = ['status', 'group'];
 /** The changes an assistant may send, with what each names. The life story is one text, so its paragraphs are not here. */
-const OPS: Record<string, readonly string[]> = {
+export const OPS: Record<string, readonly string[]> = {
   fields: ['fields'],
   'name-add': ['name'],
   'name-remove': ['id', 'reason'],
@@ -182,7 +182,7 @@ const OPS: Record<string, readonly string[]> = {
   'battle-remove': ['id', 'battleId', 'reason'],
   portrait: ['mediaId'],
 };
-const ITEM_KEYS: Record<string, readonly string[]> = {
+export const ITEM_KEYS: Record<string, readonly string[]> = {
   home: ['type', 'place', 'fromYear', 'toYear', 'date', 'text'],
   event: ['type', 'kind', 'title', 'date', 'end', 'place', 'text', 'organization', 'outcome', 'detail'],
   work: ['type', 'title', 'date', 'end', 'place', 'text', 'organization', 'sector'],
@@ -402,27 +402,18 @@ function inWords(r: { outcome: 'applied' | 'waiting'; needs?: string; takesOut: 
 }
 
 async function updatePerson(args: Args, ctx: ToolContext): Promise<Record<string, unknown>> {
-  only(args, ['personId', 'summary', 'sources', 'changes', 'records', 'dry_run']);
   const { deps, user } = ctx;
   const asAdmin = user.assistantAdmin === true;
   const snap = await deps.tree.get();
   const id = strictPerson(snap, args.personId, 'personId');
-  if (args.dry_run !== undefined && args.dry_run !== null && typeof args.dry_run !== 'boolean') throw new ToolError('"dry_run" must be true or false.');
   const dry = args.dry_run === true;
-  if (typeof args.summary !== 'string' || args.summary.trim().length < 3 || args.summary.trim().length > 300) throw new ToolError('"summary" is required: what was found and why it changes the page, 3 to 300 characters, for the person who reviews it.');
-  const listOf = (key: 'changes' | 'records', max: number): unknown[] => {
-    const v = args[key];
-    if (v === undefined || v === null) return [];
-    if (!Array.isArray(v) || v.length > max) throw new ToolError(`"${key}" must be a list of at most ${max}. Send the rest as another call.`);
-    return v;
-  };
-  const sentChanges = listOf('changes', MAX_SET_CHANGES);
-  const sentRecords = listOf('records', MAX_RECORDS);
+  const summary = args.summary as string;
+  if (summary.trim().length < 3) throw new ToolError('"summary" is required: what was found and why it changes the page, 3 to 300 characters, for the person who reviews it.');
+  const sentChanges = (args.changes ?? []) as unknown[];
+  const sentRecords = (args.records ?? []) as unknown[];
   if (!sentChanges.length && !sentRecords.length) throw new ToolError('Send `changes` (what changes on the page), `records` (structured records), or both. get_person_for_update shows what can be changed.');
-  const summary = args.summary;
   let shared: SourceRef[];
   try {
-    if (args.sources === undefined || args.sources === null) throw new ProfileError(400, 'source_required', '`sources` is required: where this comes from.');
     shared = sourceRefs(args.sources, 'sources');
   } catch (e) {
     return refusal(e);
@@ -785,12 +776,9 @@ const GET_FOR_UPDATE: ToolDefinition = {
     ['id'],
   ),
   async run(args, ctx) {
-    only(args, ['id', 'sections', 'full']);
     const id = resolvePerson(ctx, await ctx.deps.tree.get(), args.id, 'id');
-    const parts = args.sections === undefined || args.sections === null ? PARTS : args.sections;
-    if (!Array.isArray(parts) || parts.some((p) => !(PARTS as readonly unknown[]).includes(p))) throw new ToolError(`"sections" must be a list from: ${PARTS.join(', ')}. For example {"sections": ["life"]}.`);
-    if (args.full !== undefined && args.full !== null && typeof args.full !== 'boolean') throw new ToolError('"full" must be true or false.');
-    return formAnswer(ctx, id, parts.length ? (parts as Part[]) : PARTS, args.full === true);
+    const parts = (args.sections ?? []) as Part[];
+    return formAnswer(ctx, id, parts.length ? parts : PARTS, args.full === true);
   },
 };
 
@@ -811,8 +799,8 @@ const UPDATE_PERSON: ToolDefinition = {
       personId: PERSON_ID('Whose page.'),
       summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One or two sentences for the reviewer: what was found, and why it changes the page.' },
       sources: UPDATE_SOURCES('Where it comes from: used for every change and record that brings none of its own.', true),
-      changes: { type: 'array', maxItems: MAX_SET_CHANGES, items: { type: 'object', properties: { op: { type: 'string', enum: Object.keys(OPS) } }, required: ['op'] }, description: 'The changes, in the order they should be made (see the table above).' },
-      records: { type: 'array', maxItems: MAX_RECORDS, items: { type: 'object', properties: { type: { type: 'string', enum: [...PROPOSABLE_FACTS] } }, required: ['type'] }, description: 'Structured records about the person, reviewed in the same set (see above).' },
+      changes: { type: 'array', maxItems: MAX_SET_CHANGES, items: { type: 'object', properties: { op: { type: 'string', enum: Object.keys(OPS) } }, required: ['op'], additionalProperties: { maxLength: NARRATIVE_MAX } }, description: `The changes, in the order they should be made (see the table above). A life story has at most ${NARRATIVE_MAX} characters, the other long texts 6000, a reason or a note 300.` },
+      records: { type: 'array', maxItems: MAX_RECORDS, items: { type: 'object', properties: { type: { type: 'string', enum: [...PROPOSABLE_FACTS] } }, required: ['type'], additionalProperties: { maxLength: 10_000 } }, description: 'Structured records about the person, reviewed in the same set (see above).' },
       dry_run: { type: 'boolean', description: 'true: check everything and say what would happen; nothing is sent.' },
     },
     ['personId', 'summary', 'sources'],
@@ -851,11 +839,11 @@ const ADD_PERSON: ToolDefinition = {
         properties: {
           personId: PERSON_ID('Someone in the record.'),
           relation: { type: 'string', enum: ['parent', 'partner', 'child', 'sibling'] },
-          kind: { type: 'string' },
+          kind: { type: 'string', maxLength: 40 },
           coParentId: { type: 'string', maxLength: 80 },
-          sharedParentIds: { type: 'array', items: { type: 'string' }, maxItems: 4 },
-          start: { type: 'object' },
-          end: { type: 'object' },
+          sharedParentIds: { type: 'array', items: { type: 'string', maxLength: 80 }, maxItems: 4 },
+          start: { type: 'object', additionalProperties: { maxLength: 200 } },
+          end: { type: 'object', additionalProperties: { maxLength: 200 } },
         },
         required: ['personId', 'relation'],
         additionalProperties: false,
@@ -867,16 +855,12 @@ const ADD_PERSON: ToolDefinition = {
     ['relation', 'sources'],
   ),
   async run(args, ctx) {
-    only(args, [...PERSON_KEYS, 'relation', 'sources', 'allowDuplicate', 'allowUnusual']);
     const { deps, user } = ctx;
     const snap = await deps.tree.get();
-    const relation = isPlainObject(args.relation) ? args.relation : null;
-    if (!relation) throw new ToolError('"relation" is required: {"personId": someone in the record, "relation": "parent", "partner", "child" or "sibling"}, saying what the new person is to them.');
-    only(relation, ['personId', 'relation', 'kind', 'coParentId', 'sharedParentIds', 'start', 'end']);
+    const relation = args.relation as Args;
     const other = strictPerson(snap, relation.personId, 'relation.personId');
     const asAdmin = user.assistantAdmin === true;
     try {
-      if (args.sources === undefined || args.sources === null) throw new ProfileError(400, 'source_required', '`sources` is required: where this comes from.');
       const body = {
         ...Object.fromEntries(PERSON_KEYS.flatMap((k) => (isBlank(args[k]) ? [] : [[k, args[k]]]))),
         link: { ...relation },

@@ -1347,6 +1347,14 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   `2025-11-25`), `ping`, `tools/list`, `tools/call`, notifications → `202`. Nothing is remembered between
   requests in either era: no `Mcp-Session-Id` is issued and `initialize` is not required before other calls.
   Capabilities: `tools` only. JSON-RPC batches are refused (`400`, `-32600`); MCP removed them in 2025-06-18.
+- *Arguments.* A tool's `inputSchema` is the only place that says how much it takes, and every call is held to it
+  before the tool runs (`src/mcp/args.ts` `asCalled`, `fitting`): types, `maxLength`, `maxItems`, `enum`, ranges, what is
+  required, no unknown names. (A read tool's arguments are read leniently first: a number past its range is the end of
+  the range.) Every text has a `maxLength`; an object whose names are left open (a change, a record, a journey) holds
+  each of its texts to the `maxLength` of its `additionalProperties` and its lists to 200. No pattern that takes more
+  than linear time may run before a length check, here or in the routes: `test/slow-tools.test.ts` and
+  `test/slow-routes.test.ts` send every text of every tool and every route a member can write to, taken from the
+  lists of tools and routes, texts made to be slow.
 - *Browsers.* `/mcp` accepts an `Origin` header only when it is the site's own origin (the transport spec's
   DNS-rebinding rule) and sends no CORS headers, so browser-based MCP clients on other origins cannot use it.
 - *Tokens are for this server only.* Opaque tokens issued by this authorization server, accepted nowhere but
