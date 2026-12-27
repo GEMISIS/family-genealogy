@@ -20,6 +20,7 @@ import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { townOf } from './places.ts';
 import { BLOCK_MARK, draftOf, marksOfDoc, placesOfStory, proposedOf, readMinutes, refsOf, storiesApi, storyPeople, toDoc } from './stories-api.ts';
+import { withoutTwins } from './story-sources.ts';
 import { arrived, citesFrom, marksHtml, sourcesHtml } from './story-cites.ts';
 import type { Cites } from './story-cites.ts';
 import { isWithdrawn } from './propose.ts';
@@ -335,7 +336,8 @@ function navCard(s: Story, label: string, cls: string): string {
 /* What an article needs besides its own text: the places to visit, and the source records it cites. A chapter
    of the API arrives with its sources; a draft, and the read-only build, have them looked up by number. */
 function citesOfDoc(doc: StoryDoc, known: Record<number, Source>, preview: boolean): Cites {
-  return citesFrom(marksOfDoc(doc), { general: [...(doc.general || []), ...(doc.fresh || []).map((d) => d.ref)], known, fresh: doc.fresh, preview, slug: doc.slug });
+  const marks = marksOfDoc(doc), general = doc.general || [], fresh = withoutTwins(doc.fresh || [], [...marks, ...general], known);
+  return citesFrom(marks, { general: [...general, ...fresh.map((d) => d.ref)], known, fresh, preview, slug: doc.slug });
 }
 function gather(doc: StoryDoc, preview: boolean): Promise<Ctx> {
   const refs = refsOf(doc);

@@ -66,8 +66,8 @@ export function draftSources(list: unknown): DraftSource[] {
   });
   return out;
 }
-/** One of those in the shape every other source has (it has no number in the record yet). */
-export const asSource = (d: DraftSource): Source => ({ n: 0, title: d.title, ...(d.url ? { url: d.url } : {}), ...(d.citation ? { reference: d.citation } : {}) });
+/** One of those in the shape every other source has, as publishing makes it one (it has no number in the record yet). */
+export const asSource = (d: DraftSource): Source => ({ n: 0, title: d.title, ...(d.url ? { url: d.url } : {}), ...(d.citation ? { says: d.citation } : {}) });
 
 /** A web address as typed ("www.example.org" too), or '' when it is not one. */
 export function webAddress(typed: string): string {
@@ -76,13 +76,22 @@ export function webAddress(typed: string): string {
   return /^[^\s/:@]+\.[a-z]{2,}(?=$|[/?#:])/i.test(t) ? safeHref('https://' + t) : '';
 }
 /* two links to one page: the end slash and the part after # make no difference (the server's rule) */
-const page = (url: string | undefined): string => (url || '').trim().replace(/#.*$/, '').replace(/\/+$/, '');
-const words = (s: string | null | undefined): string => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
-/** Whether two are the same source, as the server decides it when a story is published: the same page, else the same title and place. */
-export function sameSource(a: Source, b: Source): boolean {
-  if (page(a.url) && page(b.url)) return page(a.url) === page(b.url);
-  return !!words(a.reference) && words(a.title) === words(b.title) && words(a.reference) === words(b.reference);
+function page(url: string | undefined): string {
+  const t = (url || '').trim();
+  try { const x = new URL(t); x.hash = ''; return x.toString().replace(/\/+$/, ''); } catch { return t; }
 }
+const words = (s: string | null | undefined): string => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+/** Whether two are the same source, as the server decides it when a story is published: the same page, else the same title and
+    the same words on where it is from (without any, only where neither has a link). */
+export function sameSource(a: Source, b: Source): boolean {
+  if (page(a.url) && page(a.url) === page(b.url)) return true;
+  return words(a.title) === words(b.title) && words(a.says) === words(b.says) && (!!words(a.says) || (!page(a.url) && !page(b.url)));
+}
+
+/** The sources that came with a draft, without one that only says again, with no number of its own, a source of the record
+    the story cites: a member's story is sent with a source even when all it cites is in the record (story-edit.ts). */
+export const withoutTwins = (fresh: readonly DraftSource[], marks: readonly SourceMark[], known: Record<number, Source>): DraftSource[] =>
+  fresh.filter((d) => marks.includes(d.ref) || !marks.some((m) => typeof m === 'number' && !!known[m] && sameSource(known[m], asSource(d))));
 
 /* ---------- what its line says ---------- */
 
@@ -98,3 +107,21 @@ const KIND_ONE: Record<string, string> = { vital: 'Birth, marriage or death reco
 export const whereOf = (s: Source): string => [KIND_ONE[s.kind || ''] || '', s.heldBy || '', s.reference || '', siteOf(s.url)].filter((x, i, l) => x && l.indexOf(x) === i).join(' · ');
 /** a, b, c … for the places that cite one source (after z: aa, ab). */
 export const letterOf = (i: number): string => (i >= 26 ? letterOf(Math.floor(i / 26) - 1) : '') + String.fromCharCode(97 + (i % 26));
+
+/* ---------- what the server says is wrong with one ---------- */
+
+/** A refusal that is about a source, in the words of the page: where it is (`list`: under the editor) and what to do.
+    Null when it is about something else. `sent`: the new sources as they were sent; `cited`: the story's numbers. */
+export function sourceTrouble(code: string | undefined, message: string, sent: readonly { title: string }[], cited: readonly CitedSource[]): { at: 'text' | 'list'; msg: string } | null {
+  const one = /^sources\[(\d+)\]: (.*)$/s.exec(message);
+  if (code === 'invalid_source') {
+    const what = one ? sent[Number(one[1])] : undefined, why = one ? one[2] : message;
+    return { at: 'list', msg: (what ? 'The source “' + what.title + '”: ' : '') + (what ? why.charAt(0).toLowerCase() + why.slice(1) : why) };
+  }
+  if (code !== 'invalid_story') return null;
+  if (/^generalSources: /.test(message)) return { at: 'list', msg: 'A source under “Also drawn on” is not in the family record any more. Remove it, then save again.' };
+  const gone = /^line \d+: (?:source (\d+) is not in the record|the mark \[\^([a-z0-9-]+)\] has no source)/.exec(message);
+  if (!gone) return null;
+  const mark: SourceMark = gone[1] ? Number(gone[1]) : gone[2], c = cited.find((x) => x.mark === mark);
+  return { at: 'text', msg: 'The source with the number ' + (c ? c.no : '') + ' in the text is not in the family record any more. Choose the number, then choose another source or remove it.' };
+}

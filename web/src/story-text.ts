@@ -4,19 +4,20 @@
    and source marks are whole things: they are chosen, moved and taken away, never typed into.
 
    Loaded with the editor, as part of its chunk (story-edit.ts imports it when a page opens). */
-import { Schema } from 'prosemirror-model';
+import { Fragment, Schema, Slice } from 'prosemirror-model';
 import type { Mark, Node as PNode, NodeSpec } from 'prosemirror-model';
 import { NodeSelection, Plugin, TextSelection } from 'prosemirror-state';
 import type { Command, EditorState, Transaction } from 'prosemirror-state';
 import { Decoration, DecorationSet } from 'prosemirror-view';
 import type { EditorView, NodeView } from 'prosemirror-view';
 import { joinBackward } from 'prosemirror-commands';
-import { safeHref } from './md.ts';
+import { isMark, safeHref } from './md.ts';
 import type { Run } from './md.ts';
 import { linkRange, schema as life, setKind } from './richtext.ts';
 import type { ExtraTool, RichExtension } from './richtext.ts';
 import { STORY_MAX, parseStory, personOf, rewriteStory } from './story-md.ts';
-import type { CardKind, StoryDoc } from './story-md.ts';
+import type { CardKind, SourceMark, StoryDoc } from './story-md.ts';
+import { isKey, numbered } from './story-sources.ts';
 
 const same = (name: string): NodeSpec => (life.spec.nodes as unknown as { get(k: string): NodeSpec }).get(name);
 const mark = (name: string): NonNullable<ConstructorParameters<typeof Schema>[0]['marks']> => (life.spec.marks as unknown as { get(k: string): never }).get(name);
@@ -47,9 +48,10 @@ export const storySchema = new Schema({
     },
     text: { group: 'inline' },
     source: {
-      group: 'inline', inline: true, atom: true, selectable: true, marks: '', attrs: { n: { validate: 'number' } },
-      parseDOM: [{ tag: 'sup[data-source]', getAttrs: (el) => { const n = Number(attr(el, 'data-source')); return Number.isInteger(n) && n > 0 ? { n } : false; } }],
-      toDOM: (n) => ['sup', { 'data-source': String(n.attrs.n) }, String(n.attrs.n)],
+      /* `mark`: the number of a source of the record, or the key of a new one */
+      group: 'inline', inline: true, atom: true, selectable: true, marks: '', attrs: { mark: { validate: 'number|string' } },
+      parseDOM: [{ tag: 'sup[data-source]', getAttrs: (el) => { const s = attr(el, 'data-source'); return /^[1-9]\d{0,8}$/.test(s) ? { mark: Number(s) } : isKey(s) ? { mark: s } : false; } }],
+      toDOM: (n) => ['sup', { 'data-source': String(n.attrs.mark) }],
     },
   },
   marks: {
@@ -66,8 +68,8 @@ const N = storySchema.nodes, M = storySchema.marks;
 
 /* ---------- between the story's tree and the editor's ---------- */
 
-const inlineOf = (runs: readonly Run[]): PNode[] => runs.filter((r) => r.text || r.note !== undefined).map((r) => {
-  if (r.note !== undefined) return N.source.create({ n: r.note });
+const inlineOf = (runs: readonly Run[]): PNode[] => runs.filter((r) => r.text || isMark(r)).map((r) => {
+  if (isMark(r)) return N.source.create({ mark: r.note ?? r.key });
   const marks: Mark[] = [];
   if (r.href) marks.push(M.link.create({ href: r.href }));
   if (r.b) marks.push(M.strong.create());
@@ -90,7 +92,7 @@ export function toEditor(tree: StoryDoc): PNode {
 function runsOf(node: PNode): Run[] {
   const out: Run[] = [];
   node.forEach((c) => {
-    if (c.type === N.source) { out.push({ text: '', note: Number(c.attrs.n) }); return; }
+    if (c.type === N.source) { const mark = c.attrs.mark as SourceMark; out.push({ text: '', ...(typeof mark === 'number' ? { note: mark } : { key: mark }) }); return; }
     const link = c.marks.find((m) => m.type === M.link);
     out.push({ text: c.text || '', ...(c.marks.some((m) => m.type === M.strong) ? { b: true as const } : {}), ...(c.marks.some((m) => m.type === M.em) ? { i: true as const } : {}), ...(link ? { href: String(link.attrs.href) } : {}) });
   });
@@ -141,18 +143,47 @@ export function insertBlock(view: EditorView, node: PNode): void {
 export const pictureNode = (ref: string, caption: readonly Run[] | string): PNode => N.picture.create({ ref }, inlineOf(typeof caption === 'string' ? (caption ? [{ text: caption }] : []) : caption));
 export const cardNode = (card: CardKind, id: string, note = ''): PNode => N.card.create({ card, id, note });
 
-/** The mark of a source, where the cursor is (after what is chosen). */
-export function insertSource(view: EditorView, n: number): void {
+/** The mark of a source, where the cursor is (after what is chosen); false when that source is cited there already. */
+export function insertSource(view: EditorView, mark: SourceMark): boolean {
   let { selection } = view.state;
   if (!selection.$to.parent.inlineContent) selection = TextSelection.near(selection.$to, -1);
   /* it stands against the word it supports, not after the space that follows */
   let at = selection.to;
   const before = selection.$to.parent.textBetween(0, selection.$to.parentOffset, '', '\ufffc');
   if (selection.empty && /\S[ \u00a0]$/.test(before) && selection.$to.parentOffset === selection.$to.parent.content.size) at--;
-  const tr = view.state.tr.insert(at, N.source.create({ n }));
+  /* the marks that stand here together, on both sides of the cursor */
+  const $at = view.state.doc.resolve(at), i = $at.index(), kids = $at.parent;
+  let a = $at.textOffset ? -1 : i - 1, z = $at.textOffset ? kids.childCount : i;
+  for (; a >= 0 && kids.child(a).type === N.source; a--) if (kids.child(a).attrs.mark === mark) return false;
+  for (; z < kids.childCount && kids.child(z).type === N.source; z++) if (kids.child(z).attrs.mark === mark) return false;
+  const tr = view.state.tr.insert(at, N.source.create({ mark }));
   view.dispatch(tr.setSelection(TextSelection.create(tr.doc, tr.mapping.map(selection.to))).scrollIntoView());
   view.focus();
+  return true;
 }
+/** Every mark in the text, in the order it is read, with where it stands. */
+export function sourceMarks(doc: PNode): { mark: SourceMark; at: number }[] {
+  const out: { mark: SourceMark; at: number }[] = [];
+  doc.descendants((n, at) => { if (n.type === N.source) out.push({ mark: n.attrs.mark as SourceMark, at }); });
+  return out;
+}
+/** Another source in place of the one marked at `at`. */
+export function replaceSource(view: EditorView, at: number, mark: SourceMark): void {
+  const tr = view.state.tr.setNodeMarkup(at, null, { mark });
+  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, at + 1)));
+  view.focus();
+}
+export function removeSource(view: EditorView, at: number): void { view.dispatch(view.state.tr.delete(at, at + 1)); view.focus(); }
+/** Takes every mark of one source out of the text, in one step. */
+export function removeSources(view: EditorView, mark: SourceMark): void {
+  const tr = view.state.tr;
+  sourceMarks(tr.doc).filter((x) => x.mark === mark).reverse().forEach((x) => { tr.delete(x.at, x.at + 1); });
+  if (tr.docChanged) view.dispatch(tr);
+}
+/** The cursor after the mark at `at`. */
+export function afterSource(view: EditorView, at: number): void { view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at + 1))); }
+/** The numbers and titles on the marks are read again. */
+export function refreshSources(view: EditorView): void { view.dispatch(view.state.tr.setMeta('addToHistory', false)); }
 /** The words chosen (or the link the cursor is in) that a link to a person would be put on. */
 export function chosenWords(state: EditorState): { from: number; to: number; words: string; person: string } | null {
   const at = linkRange(state), { from, to, $from, $to } = state.selection;
@@ -209,6 +240,7 @@ const lineAfter = (state: EditorState, dispatch: ((tr: Transaction) => void) | u
 };
 const enter: Command = (state, dispatch) => {
   const s = state.selection, { $from } = s;
+  if (s instanceof NodeSelection && s.node.type === N.source) return true;
   if (s instanceof NodeSelection && $from.depth === 0) return lineAfter(state, dispatch, s.from);
   const kind = $from.parent.type;
   if (kind === N.picture || kind === N.quote_by) return lineAfter(state, dispatch, $from.before(1));
@@ -253,6 +285,22 @@ const forward: Command = (state, dispatch) => {
 };
 
 const PLACE: Record<string, string> = { picture: 'Write a caption (optional)', quote_by: 'Who said or wrote it, where and when (optional)' };
+/* the number a reader will see on each mark, kept right as marks come, go and move */
+const numbers = (host: StoryTextHost): Plugin => new Plugin({
+  props: {
+    decorations(state) {
+      const all = sourceMarks(state.doc), list = numbered(all.map((x) => x.mark));
+      return DecorationSet.create(state.doc, all.map((x) => Decoration.node(x.at, x.at + 1, {}, { no: list.find((c) => c.mark === x.mark)?.no, title: host.source(x.mark) })));
+    },
+    handleClickOn(view, _pos, node, at, _e, direct) { if (!direct || node.type !== N.source) return false; host.cite(view, at); return true; },
+    /* a new source belongs to its own draft */
+    transformPasted: (slice, view) => {
+      const known = new Set(sourceMarks(view.state.doc).map((x) => x.mark));
+      const clean = (f: Fragment): Fragment => { const out: PNode[] = []; f.forEach((n) => { if (n.type === N.source && typeof n.attrs.mark === 'string' && !known.has(n.attrs.mark) && !host.source(n.attrs.mark)) return; out.push(n.isLeaf ? n : n.copy(clean(n.content))); }); return Fragment.from(out); };
+      return new Slice(clean(slice.content), slice.openStart, slice.openEnd);
+    },
+  },
+});
 const plugins = [
   new Plugin({
     appendTransaction(trs, _old, state): Transaction | null {
@@ -265,11 +313,12 @@ const plugins = [
         doc.descendants((n, at) => { if (PLACE[n.type.name] && !n.content.size) out.push(Decoration.node(at, at + n.nodeSize, { class: 'st-empty', 'data-ph': PLACE[n.type.name] })); return !n.isTextblock; });
         return DecorationSet.create(doc, out);
       },
-      /* typing while a picture or a card is chosen writes after it, never in its place (a phone's keyboard says so
+      /* a mark is not typed over: what is typed goes after it (below); typing while a picture or a card is chosen writes after it, never in its place (a phone's keyboard says so
          only with `beforeinput`) */
       handleDOMEvents: {
         beforeinput: (view, e) => {
           const s = view.state.selection;
+          if (s instanceof NodeSelection && s.node.type === N.source && /^insert(Text|CompositionText|ReplacementText)$/.test(e.inputType)) { afterSource(view, s.from); return false; }
           if (!(s instanceof NodeSelection) || s.$from.depth !== 0 || !/^insert(Text|CompositionText|ReplacementText)$/.test(e.inputType)) return false;
           e.preventDefault();
           lineAfter(view.state, view.dispatch, s.from);
@@ -279,6 +328,7 @@ const plugins = [
       },
       handleTextInput(view, _from, _to, text) {
         const s = view.state.selection;
+        if (s instanceof NodeSelection && s.node.type === N.source) { view.dispatch(view.state.tr.insertText(text, s.to, s.to)); return true; }
         if (!(s instanceof NodeSelection) || s.$from.depth !== 0) return false;
         lineAfter(view.state, view.dispatch, s.from);
         view.dispatch(view.state.tr.insertText(text));
@@ -295,7 +345,10 @@ export interface StoryTextHost {
   picture(ref: string): { src: string; alt: string } | null;
   /** a card as HTML ('' when what it names is not there any more) */
   card(kind: CardKind, id: string, note: string): string;
-  source(n: number): string;
+  /** the title of a source ('' when it is not known: a mark pasted from another draft is not put in) */
+  source(mark: SourceMark): string;
+  /** a mark was chosen: what it is, and what can be done with it */
+  cite(view: EditorView, at: number): void;
   /** the line of words under a card is changed in its dialog */
   note(view: EditorView, at: number): void;
   press(tool: string, view: EditorView): void;
@@ -361,7 +414,7 @@ function wholeView(node: PNode, view: EditorView, getPos: () => number | undefin
 const TOOLS: readonly ExtraTool[] = [
   { id: 'picture', words: 'Picture', name: 'Add a picture', icon: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4 3.5 2.5L16 12l4.5 4"/>' },
   { id: 'person', words: 'Person', name: 'Link to a person, or show their card', icon: '<circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-4 3.6-5.8 7-5.8s6.200 1.800 7 5.800"/>' },
-  { id: 'source', words: 'Source', name: 'Add a source after these words', icon: '<path d="M6 4h9l3 3v13H6z"/><path d="M9.500 11h5.500M9.500 15h5.500"/>' },
+  { id: 'source', words: 'Source', name: 'Add a source after these words', key: 'Alt+F', icon: '<path d="M6 4h9l3 3v13H6z"/><path d="M9.500 11h5.500M9.500 15h5.500"/>' },
   { id: 'place', words: 'Place', name: 'Add a place to visit', icon: '<path d="M12 21s6.500-6 6.500-11a6.500 6.500 0 0 0-13 0c0 5 6.500 11 6.500 11z"/><circle cx="12" cy="10" r="2.400"/>' },
   { id: 'journey', words: 'Journey', name: 'Add a journey', icon: '<circle cx="6" cy="18" r="2.200"/><circle cx="18" cy="6" r="2.200"/><path d="M8.200 17.500C15 16.500 9 8 15.800 6.500" stroke-dasharray="3 3"/>' },
 ];
@@ -374,12 +427,31 @@ export function storyText(host: StoryTextHost): RichExtension {
     tools: TOOLS,
     press: (tool, view) => { host.press(tool, view); },
     ownLink: (href) => (personOf(href) ? 'person' : ''),
-    keys: { Enter: enter, 'Shift-Enter': enter, Backspace: back, 'Mod-Backspace': back, Delete: forward },
-    plugins,
+    /* the keys other editors have for a footnote */
+    keys: { 'Mod-Alt-f': (_state, _dispatch, view) => { if (view) host.press('source', view); return true; }, Enter: (state, dispatch, view) => { const s = state.selection; if (view && s instanceof NodeSelection && s.node.type === N.source) { host.cite(view, s.from); return true; } return enter(state, dispatch, view); }, 'Shift-Enter': enter, Backspace: back, 'Mod-Backspace': back, Delete: forward },
+    plugins: [numbers(host), ...plugins],
     nodeViews: {
       picture: (node, view, getPos) => wholeView(node, view, getPos as () => number | undefined, host),
       card: (node, view, getPos) => wholeView(node, view, getPos as () => number | undefined, host),
-      source: (node) => { const dom = document.createElement('sup'); dom.className = 'st-src'; dom.textContent = String(node.attrs.n); dom.title = 'Source ' + node.attrs.n + (host.source(Number(node.attrs.n)) ? ': ' + host.source(Number(node.attrs.n)) : ''); return { dom }; },
+      source: (_node, _view, _getPos, decorations) => {
+        const dom = document.createElement('sup');
+        dom.className = 'st-src';
+        let said = '';
+        const draw = (all: readonly Decoration[]): void => {
+          const d = all.map((x) => x.spec as { no?: number; title?: string }).find((x) => x.no) || {};
+          said = 'Source ' + (d.no ?? '') + (d.title ? ': ' + d.title : '');
+          dom.textContent = String(d.no ?? '');
+          dom.title = said;
+          dom.setAttribute('aria-label', said);
+        };
+        draw(decorations);
+        return {
+          dom, ignoreMutation: () => true,
+          update: (next, all) => { if (next.type !== N.source) return false; draw(all); return true; },
+          selectNode() { dom.classList.add('ProseMirror-selectednode'); host.say(said + '. Press Enter to change it.'); },
+          deselectNode() { dom.classList.remove('ProseMirror-selectednode'); },
+        };
+      },
     },
   };
 }

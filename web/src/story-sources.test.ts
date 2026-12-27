@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseStory } from './story-md.ts';
-import { asSource, citedSources, draftSources, isKey, letterOf, newKey, numbered, onlyGeneral, sameSource, siteOf, webAddress, whereOf } from './story-sources.ts';
+import { asSource, citedSources, draftSources, isKey, letterOf, newKey, numbered, onlyGeneral, sameSource, siteOf, sourceTrouble, webAddress, whereOf, withoutTwins } from './story-sources.ts';
 
 test('a source is numbered by where it is cited first, and keeps its number', () => {
   assert.deepEqual(citedSources(parseStory('One.[^40][^7] Two.[^40]\n\n> Said.[^mill-ledger]\n> — Ada [^7]\n\n- x[^3]')), [
@@ -36,7 +36,11 @@ test('two are one source as the server decides it', () => {
   assert.ok(sameSource(s('A', 'https://example.org/a/#top'), s('B', 'https://example.org/a')));
   assert.ok(!sameSource(s('A', 'https://example.org/a'), s('A', 'https://example.org/b')));
   assert.ok(sameSource(s('Mill  Ledger', '', 'Page 3'), s('mill ledger', '', 'page 3')));
-  assert.ok(!sameSource(s('Mill ledger'), s('Mill ledger')));
+  assert.ok(sameSource(s('Mill ledger'), s('Mill ledger')));
+  assert.ok(!sameSource(s('Mill ledger', 'https://example.org/a'), s('Mill ledger')));
+  const kept = { 7: { n: 7, title: 'Census', url: 'https://example.org/c' } }, twin = { ref: 'census', title: 'Census', url: 'https://example.org/c/' };
+  assert.deepEqual(withoutTwins([twin, { ref: 'b', title: 'B' }], [7], kept), [{ ref: 'b', title: 'B' }]);
+  assert.deepEqual(withoutTwins([twin], [7, 'census'], kept), [twin], 'one the text cites stays');
 });
 
 test('the line that says where it is from', () => {
@@ -46,4 +50,13 @@ test('the line that says where it is from', () => {
   assert.equal(webAddress(' www.example.org/a '), 'https://www.example.org/a');
   assert.equal(webAddress('page 12'), '');
   assert.deepEqual([0, 1, 25, 26, 27].map(letterOf), ['a', 'b', 'z', 'aa', 'ab']);
+});
+
+test('a refusal about a source is said where it can be put right, in plain words', () => {
+  const cited = numbered([40, 99]), sent = [{ title: 'A' }, { title: 'Mill deed' }];
+  assert.deepEqual(sourceTrouble('invalid_source', 'sources[1]: Source links must be http(s) addresses.', sent, cited), { at: 'list', msg: 'The source “Mill deed”: source links must be http(s) addresses.' });
+  assert.match(sourceTrouble('invalid_story', 'line 3: source 99 is not in the record.', sent, cited)?.msg || '', /with the number 2 in the text/);
+  assert.equal(sourceTrouble('invalid_story', 'generalSources: source 5 is not in the record.', sent, cited)?.at, 'list');
+  assert.equal(sourceTrouble('invalid_story', 'line 3: a picture stands on a line of its own.', sent, cited), null);
+  assert.equal(sourceTrouble('bad_request', 'title', sent, cited), null);
 });

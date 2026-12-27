@@ -9,7 +9,7 @@ import { draftOf, proposedOf, storiesApi, waitingPictures } from './stories-api.
 import { previewOf } from './stories.ts';
 import { parseStory, renderStory } from './story-md.ts';
 import type { SourceMark, StoryHooks } from './story-md.ts';
-import { asSource, citedSources, draftSources, onlyGeneral, whereOf } from './story-sources.ts';
+import { asSource, citedSources, draftSources, onlyGeneral, whereOf, withoutTwins } from './story-sources.ts';
 import type { CitedSource } from './story-sources.ts';
 import type { Media, Source, Suggestion } from './types.ts';
 
@@ -37,13 +37,14 @@ export interface StoryReview {
   generalSources?: { before: number[]; after: number[] };
 }
 /** What a story cites and draws on, before and after, numbered as each would show them. */
-function sourcesOf(r: StoryReview): Record<'before' | 'after', { list: CitedSource[]; general: SourceMark[] }> {
-  const fresh = draftSources(r.newSources).map((d) => d.ref), g = r.diff.fields.find((f) => f.name === 'generalSources');
+function sourcesOf(r: StoryReview, known: Record<number, Source> = {}): Record<'before' | 'after', { list: CitedSource[]; general: SourceMark[] }> {
+  const g = r.diff.fields.find((f) => f.name === 'generalSources');
   const side = (k: 'before' | 'after'): { list: CitedSource[]; general: SourceMark[] } => {
     /* the blocks of each side, together, are the whole of its text */
     const list = citedSources(parseStory(r.diff.blocks.map((b) => b[k]).filter((x) => x !== undefined).join('\n\n'))), told: unknown = r.generalSources ? r.generalSources[k] : g ? g[k] : [];
     const general: SourceMark[] = (Array.isArray(told) ? told : []).map(Number).filter((n) => n > 0);
-    return { list, general: onlyGeneral(k === 'after' ? general.concat(fresh) : general, list) };
+    const fresh = k === 'after' ? withoutTwins(draftSources(r.newSources), [...list.map((c) => c.mark), ...general], known).map((d) => d.ref) : [];
+    return { list, general: onlyGeneral([...general, ...fresh], list) };
   };
   return { before: side('before'), after: side('after') };
 }
@@ -65,7 +66,7 @@ const picture = (m: Media | undefined, caption: string): string => (m ? '<figure
 /** What a new version changes: the lines beside the text, then the text, before and after. `pictures`: the new
     pictures that wait with it (`proposed.pictures`); `known`: the sources of the record it names, by number. */
 export function storyDiffView(r: StoryReview, pictures?: unknown, known: Record<number, Source> = {}): string {
-  const srcs = sourcesOf(r), fresh = draftSources(r.newSources);
+  const srcs = sourcesOf(r, known), fresh = draftSources(r.newSources);
   const sourceOf = (m: SourceMark): Source | null => { if (typeof m === 'number') return known[m] || null; const d = fresh.find((x) => x.ref === m); return d ? asSource(d) : null; };
   const titleOf = (m: SourceMark): string => sourceOf(m)?.title || (typeof m === 'number' ? 'Source ' + m + ' of the family record' : 'A new source');
   const waiting = waitingPictures(pictures), media = (id: string): Media | undefined => st.M[id] || waiting[id];

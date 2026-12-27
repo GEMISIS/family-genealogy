@@ -119,7 +119,8 @@ export interface StoryDoc {
   /** the source records the story cites or draws on, by number, when the chapter came with them (`sources` of the API,
       `refs.sources` of an older answer) */
   sources?: Record<number, Source>;
-  /** sources of the story as a whole, by number: no mark in the text points at them */
+  /** sources of the story as a whole, by number: no mark in the text points at them (absent: the draft says nothing of
+      them, and the story keeps its own) */
   general?: number[];
   /** the sources that come with a draft, not in the record yet: those no mark points at are general ones too */
   fresh?: DraftSource[];
@@ -324,8 +325,7 @@ export function waitingPictures(list: unknown): Record<string, Media> {
 export function toDoc(x: unknown): StoryDoc {
   if (Array.isArray(x)) return { slug: '', title: '', people: [], body: toBlocks(x) };
   if (isRecord(x) && isRecord(x.story)) {
-    const doc: StoryDoc = { ...toDoc(x.story), waiting: waitingPictures(x.pictures) }, general = numbers(x.generalSources), fresh = draftSources(x.newSources);
-    if (general) doc.general = general;
+    const doc: StoryDoc = { ...toDoc(x.story), waiting: waitingPictures(x.pictures) }, fresh = draftSources(x.newSources);
     if (fresh.length) doc.fresh = fresh;
     return doc;
   }
@@ -338,8 +338,8 @@ export function toDoc(x: unknown): StoryDoc {
   /* what the API sends with a chapter: the source records it cites or draws on */
   const refs = isRecord(s.refs) ? s.refs.sources : undefined, all = Array.isArray(s.sources) ? s.sources : isRecord(refs) ? Object.values(refs) : null;
   if (all) doc.sources = Object.fromEntries(all.filter(isSource).map((x) => [x.n, x]));
-  const general = numbers(s.generalSources), fresh = draftSources(s.newSources);
-  if (general) doc.general = general;
+  const fresh = draftSources(s.newSources);
+  if (Array.isArray(s.generalSources)) doc.general = numbers(s.generalSources) || [];
   if (fresh.length) doc.fresh = fresh;
   (['branch', 'side', 'kicker', 'dek', 'hero'] as const).forEach((k) => { const val = opt(s[k]); if (val) doc[k] = val; });
   return doc;
