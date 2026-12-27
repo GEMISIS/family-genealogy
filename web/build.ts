@@ -19,7 +19,7 @@ export interface BuildWebOptions {
   watch?: boolean;
   /** Where the bundles go (default web/dist). It is emptied first. */
   outdir?: string;
-  /** Minify (default true). */
+  /** Minify (default true, and false with `dev`: the names in its notes can then be read). */
   minify?: boolean;
   /** Development: the bundle says when a page reads a person it never asked for (web/src/dev-reads.ts). Never deployed. */
   dev?: boolean;
@@ -74,7 +74,7 @@ export async function buildWeb(opts: BuildWebOptions = {}): Promise<BuiltFile[]>
     outdir,
     target: 'es2020',
     platform: 'browser',
-    minify: opts.minify !== false,
+    minify: opts.minify ?? !opts.dev,
     chunkNames: 'chunks/[name]-[hash]',
     sourcemap: opts.sourcemap === true,
     metafile: true,

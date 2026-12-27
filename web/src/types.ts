@@ -264,6 +264,9 @@ export interface SearchParams {
   /** Only direct ancestors of the roots (`gen > 0`). */
   ancestorsOnly?: boolean | number;
   order?: SearchOrder;
+  /** API only: whose view the answer gives, and whom `side`, `ancestorsOnly` and the `gen` order count from (default:
+      the member's own person). A page that looks from someone else and holds only some people says so. */
+  as?: string | null;
   limit?: number;
   offset?: number;
 }

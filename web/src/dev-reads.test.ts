@@ -26,6 +26,7 @@ test('every read of one is told, and a walk over all of them once', () => {
   const P = watched<Record<string, { name: string } | undefined>>({ kit: { name: 'Kit' } }, (k) => { read.push(k); }, () => { walks++; });
   assert.equal(P.kit?.name, 'Kit');
   assert.equal(P.gus, undefined);
+  assert.equal(P[String(undefined)], undefined);
   assert.equal('abe' in P, false);
   assert.deepEqual(read, ['kit', 'gus', 'abe']);
   assert.deepEqual(Object.keys(P), ['kit']);

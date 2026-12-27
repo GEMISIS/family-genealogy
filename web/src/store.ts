@@ -613,7 +613,7 @@ const remote: Store = {
   person: (id) => call<PersonDetail>('GET', '/api/people/' + enc(id) + qs({ rev: rev() })),
   search: (params) => {
     const o = params || {};
-    return call<Partial<SearchResult>>('GET', '/api/search' + qs({ q: o.q, within: o.within, relation: o.within ? o.relation || 'both' : '', group: o.group, status: o.status, side: o.side, photo: o.photo ? 1 : '', ancestorsOnly: o.ancestorsOnly ? 1 : '', country: o.country, region: o.region, order: o.order, limit: o.limit, offset: o.offset, rev: rev() }))
+    return call<Partial<SearchResult>>('GET', '/api/search' + qs({ q: o.q, within: o.within, relation: o.within ? o.relation || 'both' : '', group: o.group, status: o.status, side: o.side, photo: o.photo ? 1 : '', ancestorsOnly: o.ancestorsOnly ? 1 : '', country: o.country, region: o.region, order: o.order, limit: o.limit, offset: o.offset, as: o.as, rev: rev() }))
       .then((j) => ({ total: j.total || 0, people: j.people || [] }));
   },
   /* the same table as static mode, from GET /api/places/births; null when the API does not have the route yet */

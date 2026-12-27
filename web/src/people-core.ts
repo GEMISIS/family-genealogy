@@ -117,7 +117,6 @@ export function people(ask: (words: string[], as: string | null) => Promise<Teac
       return waits.size ? Promise.all(waits).then(() => undefined) : Promise.resolve();
     },
     ready: (words, as) => !wanted(words, as === undefined || as === usual ? null : as).length,
-    /* everyone held: whoever is not among them is not in the record */
     /* everyone held, and nothing newer seen: whoever is not among them is not in the record */
     absent: (word) => { const id = idOf(word); return !me.P[id] && (fresh(whole) || gone.has(id)); },
     everyone(load) {
