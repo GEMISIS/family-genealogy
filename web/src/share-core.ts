@@ -49,16 +49,14 @@ export function lastsWords(previewUntil: string, now: Date, locale?: string): st
 }
 
 /* ---------- the picture ---------- */
-/** The site's own preview card (scripts/share-card.ts; infra/lib/site.ts `SHARE_CARD_PATH`), made at deploy time. */
-export const SITE_CARD = '/dist/share-card.png';
-/** The pictures to show in the popup's preview, first choice first; the next one is taken when one cannot be had.
-    A page with a picture of its own: what an outsider's messaging app fetches (`<link>/image`). Without one: the
-    site's card. Last, the photograph that card is made from, which every copy of the site has. Addresses are paths:
-    the picture comes from the site the page is on, whatever address the link was written with. */
-export function previewPictures(url: string, image: boolean): string[] {
+/** The pictures to show in the popup's preview, first choice first; the next is taken when one cannot be had.
+    First what a messaging app fetches, `<link>/image`: the page's own picture, or the site's card. Then the
+    photograph that card is made from, which every copy of the site has (a build without the card). Paths: the
+    picture comes from the site the page is on, whatever address the link was written with. */
+export function previewPictures(url: string): string[] {
   let own = '';
-  try { own = new URL(url, 'https://site.invalid').pathname.replace(/\/+$/, '') + '/image'; } catch { /* no address: the site's card */ }
-  return (image && own ? [own] : []).concat(SITE_CARD, '/img/oaks.jpg');
+  try { own = new URL(url, 'https://site.invalid').pathname.replace(/\/+$/, '') + '/image'; } catch { /* no address */ }
+  return (own ? [own] : []).concat('/img/oaks.jpg');
 }
 
 /* ---------- when it goes wrong ---------- */

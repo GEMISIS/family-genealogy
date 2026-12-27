@@ -3863,7 +3863,10 @@ body.has-nav .se-bar { padding-bottom: 10px; }
 .sto-place-link .sh-btn { min-height: 40px; }
 @media (max-width: 700px), (pointer: coarse) { .sto-place-link:has(.sh-btn) .btn { min-height: 44px; } }
 /* the place a shared link led to */
-.sto-place.sh-found { outline: 3px solid var(--acorn); outline-offset: 2px; scroll-margin-top: 130px; }
+.sto-place { scroll-margin-top: 130px; }
+/* it takes the focus so that it is read out; the ring is the mark's, for a moment */
+.sto-place:focus-visible { outline: none; }
+.sto-place.sh-found { outline: 3px solid var(--acorn); outline-offset: 2px; }
 /* the lock of the popups (pd-lock) also clips the body, which un-sticks the top bar behind: this one holds the page by
    the root alone, and keeps a scrollbar's room */
 html.sh-open { scrollbar-gutter: stable; }

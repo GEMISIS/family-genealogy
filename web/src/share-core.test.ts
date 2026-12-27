@@ -1,7 +1,7 @@
 /* npx tsx --test web/src/share-core.test.ts   (the words and small decisions of a share link) */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OFFLINE, PREVIEW_OVER, SITE_CARD, clockWords, lastsWords, makeRefusal, previewPictures, spanWords, stopRefusal, targetRoute } from './share-core.ts';
+import { OFFLINE, PREVIEW_OVER, clockWords, lastsWords, makeRefusal, previewPictures, spanWords, stopRefusal, targetRoute } from './share-core.ts';
 
 const MIN = 60000, HOUR = 60 * MIN;
 /* local times, so that the words do not depend on the time zone the tests run in */
@@ -33,11 +33,10 @@ test('the line under the link', () => {
   assert.equal(lastsWords('not a time', NOW), PREVIEW_OVER);
 });
 
-test('the pictures of the preview: the page\'s own, else the site\'s card, always with something to fall back on', () => {
-  assert.deepEqual(previewPictures('https://family.example/s/tok3n', true), ['/s/tok3n/image', SITE_CARD, '/img/oaks.jpg']);
-  assert.deepEqual(previewPictures('https://family.example/s/tok3n/', true)[0], '/s/tok3n/image');
-  assert.deepEqual(previewPictures('https://family.example/s/tok3n', false), [SITE_CARD, '/img/oaks.jpg']);
-  assert.deepEqual(previewPictures('http://[', true), [SITE_CARD, '/img/oaks.jpg'], 'an address that cannot be read');
+test('the pictures of the preview: what a messaging app fetches, with something to fall back on', () => {
+  assert.deepEqual(previewPictures('https://family.example/s/tok3n'), ['/s/tok3n/image', '/img/oaks.jpg']);
+  assert.equal(previewPictures('https://family.example/s/tok3n/')[0], '/s/tok3n/image');
+  assert.deepEqual(previewPictures('http://['), ['/img/oaks.jpg'], 'an address that cannot be read');
 });
 
 test('refusals in plain words, and whether to offer another try', () => {

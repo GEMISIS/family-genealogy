@@ -33,6 +33,8 @@ export function shareButton(kind: ShareKind, id: string, name: string, cls = '')
 const PATIENCE = 20000;
 /* opened again for the same page soon after, with nothing else shown in between: the same link, not another one */
 const AGAIN = 10 * 60000;
+/* how long the place a link led to stays marked */
+const MARKED = 6000;
 let last: { key: string; made: ShareMade; at: number } | null = null;
 let open: { close(away?: boolean): void } | null = null;
 /* a step back the popup is taking itself (closing), so that the next one heard is not taken for the reader's */
@@ -46,7 +48,7 @@ function patient<T>(p: Promise<T>): Promise<T> {
 }
 
 function readyHtml(m: ShareMade): string {
-  const p = m.preview, pics = previewPictures(m.url, p.image), phone = typeof navigator.share === 'function';
+  const p = m.preview, pics = previewPictures(m.url), phone = typeof navigator.share === 'function';
   return '<p class="sh-label" id="sh-as">How it looks in a message</p>' +
     '<figure class="sh-card" aria-labelledby="sh-as"><div class="sh-pic' + (p.image ? ' own' : '') + '"><img src="' + esc(pics[0]) + '" data-next="' + esc(pics.slice(1).join(' ')) + '" alt=""><span class="sh-off" hidden>Preview ended</span></div>' +
     '<figcaption><b class="sh-title">' + esc(p.title) + '</b>' + (p.description ? '<span class="sh-desc">' + esc(p.description) + '</span>' : '') +
@@ -247,6 +249,7 @@ function findPlace(id: string): void {
     stop();
     requestAnimationFrame(() => {
       card.classList.add('sh-found');
+      setTimeout(() => { card.classList.remove('sh-found'); }, MARKED);
       card.tabIndex = -1;
       card.focus({ preventScroll: true });
       card.scrollIntoView({ block: 'start', behavior: 'instant' });
