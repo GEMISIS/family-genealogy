@@ -49,6 +49,9 @@ declare module './core.ts' {
     life(box: HTMLElement, o: LifeOptions): void;
     /** a profile's family block: under each parent, child and partner, the sources cited for that link (api mode) */
     linkEvidence(box: HTMLElement, o: LinkOptions): void;
+    /** asks for the links before the page is drawn, for `linkEvidence` to use; settles, never fails, once they are here.
+        On a phone the family stands above the story, which would move down as their sources came in. */
+    linksAhead(id: string): Promise<void>;
     /** after a change made on the page (profile-edit.ts): reads the life and the links again, without a loading line,
         and answers with what draws them where they stand. What did not change is not touched. */
     lifeAgain(id: string): Promise<(life: HTMLElement | null, fam: HTMLElement | null, o: LifeOptions & LinkOptions) => void>;
@@ -315,16 +318,20 @@ function markLine(box: HTMLElement, pid: string): void {
     if (mark) row.insertBefore(mark, ev);
   });
 }
+let ahead: { id: string; links: Promise<PersonLinks> } | null = null;
+v.linksAhead = (id) => { const links = lifeApi.links(id); ahead = { id, links }; return links.then(() => undefined, () => undefined); };
 v.linkEvidence = (box, o) => {
   profile(o.seq);
   Object.keys(o.sources).forEach((n) => { titles[Number(n)] = o.sources[Number(n)].title; });
   markLine(box, o.person.id);
   const ask = (): void => {
+    const links = ahead && ahead.id === o.person.id ? ahead.links : lifeApi.links(o.person.id);
+    ahead = null;
     /* the family is drawn already, from the index: a short line under it says its sources are on their way */
     const wait = document.createElement('div');
     wait.className = 'fam-wait';
     box.appendChild(wait);
-    u.whileLoading(wait, 'Fetching the sources of these links…', lifeApi.links(o.person.id), { shape: 'note' }).then((links) => { wait.remove(); if (A.current(o.seq) && box.isConnected) { drawLinks(box, o, links); markLine(box, o.person.id); } }, (e: StoreError) => {
+    u.whileLoading(wait, 'Fetching the sources of these links…', links, { shape: 'note' }).then((links) => { wait.remove(); if (A.current(o.seq) && box.isConnected) { drawLinks(box, o, links); markLine(box, o.person.id); } }, (e: StoreError) => {
       wait.remove();
       if (!A.current(o.seq) || !box.isConnected) return;
       const note = document.createElement('p');
