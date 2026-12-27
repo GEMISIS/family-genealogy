@@ -3640,7 +3640,9 @@ taken nothing is written: `400 invalid_set` with `errors: [{index, code, message
 `duplicate_in_set` for the same part of the page twice, `already_pending` for a part this account has a change
 waiting on already, and the codes of a single change). A change applied at once that no longer goes with those
 applied before it waits for an administrator instead. Rows of a set do not count against the limits of single
-changes; an account may have 10 sets with anything waiting and send 30 a day (`429 too_many_sets`). Each
+changes; an account may have 10 sets with anything waiting and send 30 a day (`429 too_many_sets`). A journey
+sent with `set_id` (`propose_journey`) joins a set of the same account that was sent within the hour and still has
+something waiting (`409 set_closed`), and counts against the 50 waiting suggestions like one sent on its own. Each
 person asked to agree gets one email for the set.
 
 `submitSet(…, {dryRun: true})` checks a set and answers what would happen (ids empty), writing nothing. Each of

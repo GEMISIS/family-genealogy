@@ -243,3 +243,31 @@ describe('the rest of a set is what was read of it', () => {
     expect(await tool(w, w.helper, 'decide_review', { rest: { setId: set, reading: read.reading, decision: 'decline' } })).toMatchObject({ declined: 1 });
   });
 });
+
+describe('a set does not get round the limits', () => {
+  const journey = (n: number | string) => ({ summary: `Sam went to Harwell, ${n}.`, sources: goodSources, journey: { title: `Journey ${n}`, kind: 'migration', from: 'Leeds, England', to: 'Harwell, England', depart: '1920', people: [{ id: 'sam' }] } });
+  const sent = async (w: World) => (await tool(w, w.member, 'update_person', send('gus', { op: 'life-add', item: { type: 'home', place: 'Harwell' } }))).set as string;
+  const join = (w: World, set: string, n: number | string) => tool(w, w.member, 'propose_journey', { set_id: set, ...journey(n) });
+
+  it('a journey joins only a set of the last hour that still has something waiting', async () => {
+    const w = await world();
+    const decided = await sent(w);
+    expect((await join(w, decided, 1)).refused).toBeUndefined();
+    await w.admin.post('/api/admin/review/decisions', { rest: { setId: decided, decision: 'decline' } });
+    expect((await join(w, decided, 2)).refused).toMatch(/set_closed.*on its own/);
+    const old = await sent(w);
+    w.t.advance(61 * 60_000);
+    expect((await join(w, old, 3)).refused).toContain('set_closed');
+    expect((await tool(w, w.member, 'propose_journey', journey(4))).refused).toBeUndefined();
+  });
+
+  it('and counts as one waiting suggestion', async () => {
+    const w = await world();
+    const set = await sent(w);
+    const row = "INSERT INTO fh.suggestion (id, status, kind, summary, details, sources, via, author_id, author_name, author_email, batch_id, batch_seq, created_at, updated_at) SELECT 'filler-' || n, 'pending', $1, 'x', '', '[]', 'mcp', author_id, author_name, author_email, $2, 100 + n, created_at, updated_at FROM fh.suggestion, generate_series(1, 49) AS n WHERE batch_id = $3 LIMIT 49";
+    await w.t.db.execute(row, ['journey', set, set]);
+    expect((await join(w, set, 1)).refused).toBeUndefined();
+    expect((await join(w, set, 2)).refused).toContain('too_many_pending');
+    expect((await tool(w, w.member, 'propose_journey', journey(3))).refused).toContain('too_many_pending');
+  });
+});

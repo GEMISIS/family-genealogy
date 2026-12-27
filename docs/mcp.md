@@ -46,7 +46,7 @@ assistant, none of them changes the record. (An administrator's assistant can be
 | `update_story` | Send a new version of a story: the whole text, or `{old_text, new_text}` replacements, against the `version` that was read (refused when the story has changed since). It waits for an administrator like a new one, and brings new sources the same way. |
 | `list_journeys` | The journeys on record (emigrations, moves, voyages, military movements): from where to where, when, by what means, and who travelled; by person, kind, years or country. |
 | `get_journey` | One journey in full: travellers with role and age, stops, route, evidence, sources, places to visit and chapters. |
-| `propose_journey` | Send a journey, with sources, to the review queue, alone or in a set sent with `update_person`. Every traveller must be in research scope. |
+| `propose_journey` | Send a journey, with sources, to the review queue, alone or in a set sent with `update_person` within the hour that still has something waiting. Every traveller must be in research scope. |
 | `list_my_suggestions` | What you have sent, sets and single suggestions, and what became of each piece. |
 | `list_service` | Who served in which war (the "In uniform" page): unit, rank, dates, engagements, the record files still unread, and how sure the identification is. |
 | `list_places_to_see` | Graves, monuments, battlefields, buildings and museum objects to visit, by region, with how closely each touches the family. |
