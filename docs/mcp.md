@@ -267,7 +267,7 @@ With the switch on:
   administrator's name, and are in the change log, where they can be undone. Sources are still required,
   and a closed branch is still closed.
 - **Whatever takes something out of the record waits for a person on the site**: removing an entry or a
-  link, emptying a value or a part of an entry, taking someone off a journey, grading someone "rejected".
+  link, emptying a value or a part of an entry (the date of a journey's stop included), taking someone off a journey, grading someone "rejected".
   So does every picture, everything sent with a scan, and every story: a new story or a new version of one is published by a
   person who has read it (an idea for a story may be accepted). An assistant cannot get round this by
   deciding its own suggestion.

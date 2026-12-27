@@ -3626,6 +3626,8 @@ A removal is `name-`, `life-`, `paragraph-`, `connection-`, `journey-`, `picture
 `battle-remove`, `journey-leave`, `picture-untag`, a `fields` change that empties a value (sex to `U`
 included; `living: false` is a report, not a removal), and a `journey-edit` that leaves a traveller out. With
 `asAdmin`, an edit that empties a part of an entry or grades it `rejected` waits as a removal does (`emptiesPart`).
+What an edit empties is worked out from the record as it is (`asOnRecord`), never from the `was` that came with it;
+a journey's stops and travellers are compared one by one, part by part, and a date or place written "unknown" is empty.
 A source is always needed (as for a member on someone else's page; About and the choice of portrait excepted),
 a removal always needs its reason, and a page outside research scope is refused (`403 branch_closed`, no
 exception for administrators; one's own page is one's own).
@@ -3666,7 +3668,7 @@ person asked to agree gets one email for the set.
 - The sender gets one email per set and call (how many were kept and not, and the reasons); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
 - Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
-  grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record, a picture, or anything with a file
+  grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
   attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
 
 `ProfileChangeItem` and `ChangeView` gain `setId: string | null`, `via: 'web' | 'mcp'`, `decidedVia?`, `removal:

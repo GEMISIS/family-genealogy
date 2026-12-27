@@ -130,3 +130,77 @@ describe('an account is for someone living', () => {
     expect((await tool(w, w.helper, 'link_account', { account, action: 'confirm', personId: 'abe' })).refused).toContain('not_marked_living');
   });
 });
+
+describe('what takes something away waits for a person, however it is dressed', () => {
+  const link = [{ kind: 'link', url: 'https://example.org/a', title: 'A register' }];
+  /** A change sent from the site by the member, and what the administrator's assistant makes of "keep". */
+  async function kept(w: World, personId: string, op: Record<string, unknown>): Promise<string> {
+    const r = await w.bea.post(`/api/people/${personId}/profile/changes`, { op, sources: link });
+    expect(r.status, JSON.stringify(r.body)).toBe(202);
+    const { results } = await tool(w, w.helper, 'decide_review', { decisions: [{ id: r.body.change.id, decision: 'keep' }] });
+    if (results[0].outcome !== 'kept') await tool(w, w.helper, 'decide_review', { decisions: [{ id: r.body.change.id, decision: 'decline' }] });
+    return results[0].outcome;
+  }
+
+  it('an edit is judged by what the record holds, not by what its sender said it held', async () => {
+    const w = await world();
+    const work = (await tool(w, w.member, 'get_person_for_update', { id: 'gus', sections: ['life'] })).life.find((l: any) => l.type === 'work');
+    const bare = { type: 'work', title: 'Beekeeper' };
+    for (const was of [undefined, {}, { title: 'Beekeeper' }]) expect(await kept(w, 'gus', { op: 'life-edit', id: work.id, item: bare, ...(was ? { was } : {}) }), JSON.stringify(was)).toBe('needs a person');
+    // each kind of entry, with nothing said of what it empties
+    await w.t.db.execute("UPDATE fh.partnership SET start_date = '1974' WHERE 'gus' IN (person_a_id, person_b_id) AND 'ivy' IN (person_a_id, person_b_id)");
+    expect(await kept(w, 'gus', { op: 'connection-edit', relation: 'partner', otherId: 'ivy', was: {}, start: { d: null, p: null } })).toBe('needs a person');
+    expect(await kept(w, 'sam', { op: 'service-edit', id: 's1', was: {}, service: { rank: null } })).toBe('needs a person');
+    const battleId = (await w.t.db.query<any>('SELECT battle_id FROM fh.service_battle LIMIT 1'))[0].battle_id;
+    expect(await kept(w, 'sam', { op: 'battle-edit', id: 's1', battleId, was: {}, battle: { note: null } })).toBe('needs a person');
+    // an edit that empties nothing is still kept
+    expect(await kept(w, 'gus', { op: 'life-edit', id: work.id, item: { ...bare, date: '1971', place: 'Leeds, England', text: 'Fifty hives' } })).toBe('kept');
+    expect((await tool(w, w.member, 'get_person_for_update', { id: 'gus', sections: ['life'] })).life.find((l: any) => l.type === 'work')).toMatchObject({ date: '1971', text: 'Fifty hives' });
+  });
+
+  it('a record with the key of one on record replaces it, though it gives no id', async () => {
+    const w = await world();
+    const row = async () => (await w.t.db.query<any>("SELECT service_record_id, battle_id, presence, outcome, note, grade FROM fh.service_battle WHERE service_record_id = 's1'"))[0];
+    const before = await row();
+    for (const fact of [{ service: 's1', battle: before.battle_id }, { service_record: 's1', battle_id: before.battle_id }]) {
+      const made = await w.bea.post('/api/suggestions', { kind: 'fact', summary: 'He was at the battle', sources: goodSources, personId: 'sam', fact: { type: 'service-battle', ...fact } });
+      expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: made.body.suggestion.id, decision: 'keep' }] })).results).toMatchObject([{ outcome: 'needs a person' }]);
+    }
+    expect(await row()).toEqual(before);
+    // one that is not on record is something new
+    await w.t.db.execute("INSERT INTO fh.battle (id, conflict_id, name, kind, created_at) SELECT 'civil-war:marlow', conflict_id, 'Marlow', 'battle', now() FROM fh.battle WHERE id = $1", [before.battle_id]);
+    const fresh = await w.bea.post('/api/suggestions', { kind: 'fact', summary: 'He was there too', sources: goodSources, personId: 'sam', fact: { type: 'service-battle', service: 's1', battle: 'civil-war:marlow' } });
+    expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: fresh.body.suggestion.id, decision: 'keep' }] })).results).toMatchObject([{ outcome: 'kept' }]);
+  });
+
+  it('a journey\'s stops and travellers are compared one by one, part by part', async () => {
+    const w = await world();
+    const crossing = async (): Promise<any> => {
+      const j = await tool(w, w.member, 'get_journey', { id: 'alder-crossing' });
+      return { stops: j.stops, people: j.people.map((p: any) => ({ id: p.id, ...(p.age ? { age: p.age } : {}), ...(p.note ? { note: p.note } : {}) })) };
+    };
+    const before = await crossing();
+    expect(before.stops).toEqual([{ place: 'Queenstown, Ireland', date: '3 Mar 1885', note: 'Two days in port' }]);
+    const edit = (journey: Record<string, unknown>) => tool(w, w.helper, 'update_person', send('abe', { op: 'journey-edit', id: 'alder-crossing', journey }));
+    const [stop] = before.stops;
+    for (const journey of [
+      { stops: [{ place: 'Queenstown, Ireland' }] },
+      { stops: [{ ...stop, note: '' }] },
+      { stops: [{ ...stop, date: 'unknown' }] },
+      { stops: [{ place: 'Cork, Ireland', date: '3 Mar 1885' }] },
+      { stops: [{ place: 'Queenstown, Ireland' }, { place: 'Halifax, Nova Scotia', date: '12 Mar 1885', note: 'Coal' }] },
+      { people: [{ id: 'abe', note: '' }, { id: 'gus' }] },
+      { people: [{ id: 'abe' }, { id: 'gus', age: null }] },
+      { from: 'unknown' },
+    ]) {
+      const r = await edit(journey);
+      expect(r, JSON.stringify(journey)).toMatchObject({ applied: 0, waiting: 1 });
+      expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: r.changes[0].id, decision: 'keep' }] })).results, JSON.stringify(journey)).toMatchObject([{ outcome: 'needs a person' }]);
+      expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: r.changes[0].id, decision: 'decline' }] })).declined).toBe(1);
+    }
+    expect(await crossing()).toEqual(before);
+    // a stop put in before, one more said of another, a traveller's age corrected: nothing goes
+    expect(await edit({ stops: [{ place: 'Holyhead, Wales' }, { ...stop, note: 'Three days in port' }], people: [{ id: 'abe' }, { id: 'gus', age: '36' }] })).toMatchObject({ applied: 1, waiting: 0 });
+    expect(await crossing()).toEqual({ stops: [{ place: 'Holyhead, Wales' }, { ...stop, note: 'Three days in port' }], people: [{ id: 'abe', note: 'Named on the manifest, line 12' }, { id: 'gus', age: '36' }] });
+  });
+});

@@ -387,6 +387,18 @@ export async function lifeValueNow(q: Queryable, snap: Snapshot, personId: strin
   return j ? journeyValue(j.record, (p) => snap.index.pos.has(p)) : null;
 }
 
+/**
+ * An edit of a journey as the record has it: `was` what it holds now, `journey` the values as they would be kept (a
+ * traveller's entry whole, a place or a date written "unknown" as none). Null: no such journey on this page.
+ */
+export async function journeyOnRecord(q: Queryable, snap: Snapshot, personId: string, op: Extract<LifeOp, { op: 'journey-edit' }>): Promise<LifeOp | null> {
+  const j = await journeyOn(q, personId, op.id);
+  if (!j) return null;
+  const shown = (p: string) => snap.index.pos.has(p);
+  const after = journeyValue(editedJourney(snap, j.record, op.journey, personId).record, shown);
+  return { ...op, was: journeyValue(j.record, shown), journey: Object.fromEntries(Object.keys(op.journey).map((k) => [k, after[k] ?? null])) };
+}
+
 /** Says what the change is about and who else it is about. 404 when the entry is not on this page. */
 export async function prepareLifeOp(q: Queryable, personId: string, op: LifeOp, viewer: { sub: string; isAdmin: boolean }): Promise<LifeOp> {
   const { label: _label, others: _others, ...bare } = op;

@@ -51,7 +51,7 @@ import { TagError } from '../db/tag-writer';
 import type { NewPersonProposal } from '../db/tag-writer';
 import type { ConnectionOp, ConnectionRelation } from './profile-links';
 import type { LifeOp } from './profile-life';
-import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, isLifeOp, lifeBeforeAfter, lifeFacts, lifeKeyOf, lifeNeedsAdmin, lifeNeedsSource, lifeSetsGrade, lifeSummary, lifeValueNow, picturePeople, planKeepPicture, planLifeRecord, prepareLifeOp, readLifeOp, sharedWith, storeWaitingPicture } from './profile-life';
+import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, isLifeOp, journeyOnRecord, lifeBeforeAfter, lifeFacts, lifeKeyOf, lifeNeedsAdmin, lifeNeedsSource, lifeSetsGrade, lifeSummary, lifeValueNow, picturePeople, planKeepPicture, planLifeRecord, prepareLifeOp, readLifeOp, sharedWith, storeWaitingPicture } from './profile-life';
 import type { Duplicate } from './profile-duplicates';
 import { findDuplicates } from './profile-duplicates';
 import { MAX_STORY_PICTURES, findPictureUpload, preparePicture } from './story';
@@ -1886,6 +1886,35 @@ async function beforeAfter(q: Queryable, snap: Snapshot, personId: string, op: P
   }
 }
 
+/**
+ * A change as the record has it: `was` is what the entry holds now, whatever the sender said the page showed (or did not
+ * say). What an edit takes away is judged by this (core/removals.ts), never by the sender's word. Throws ProfileError.
+ */
+export async function asOnRecord(q: Queryable, snap: Snapshot, personId: string, op: ProfileOp): Promise<ProfileOp> {
+  switch (op.op) {
+    case 'fields': {
+      const current = await currentFields(q, personId);
+      return { ...op, was: current ? Object.fromEntries(Object.keys(op.fields).map((k) => [k, fieldNow(current, k)])) : {} };
+    }
+    case 'life-edit': {
+      const line = (await lifeRows(q, personId, { sub: '', isAdmin: true })).find((l) => l.item.id === op.id);
+      return { ...op, was: line && lineValue(line.item) };
+    }
+    case 'connection-edit': {
+      const link = (await connectionsOf(q, personId)).find((c) => c.relation === op.relation && c.otherId === op.otherId);
+      return { ...op, was: link ? linkValue(link) : {} };
+    }
+    case 'journey-edit':
+      return (await journeyOnRecord(q, snap, personId, op)) ?? { ...op, was: {} };
+    case 'picture-edit':
+    case 'service-edit':
+    case 'battle-edit':
+      return { ...op, was: (await lifeValueNow(q, snap, personId, { ...op })) ?? {} };
+    default:
+      return op;
+  }
+}
+
 /** Profile suggestions (rows of fh.suggestion) as the people who decide them read them. `viewer`: the account asking. */
 /** Someone who proposed, agreed to or decided a change: their entry in the tree by its display name (never an address). */
 export interface Who {
@@ -3340,7 +3369,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     refuseAdminOnly(change.op, user);
     if (how.via === 'mcp' && memberNeedsSource(change.op) && !change.sources.length) return refuse(400, 'source_required', SOURCE_REQUIRED);
     // an administrator's assistant asks for a removal (of an entry, or of a part of one), and an administrator on the site decides it
-    const held = how.via === 'mcp' && user.isAdmin && (isRemoval(change.op) || emptiesPart(change.op) || isPicture(change.op) || !!change.pictures?.length);
+    const real = how.via === 'mcp' && user.isAdmin ? await asOnRecord(db, snap, personId, change.op) : change.op;
+    const held = how.via === 'mcp' && user.isAdmin && (isRemoval(real) || emptiesPart(real) || isPicture(real) || !!change.pictures?.length);
     if (how.via === 'mcp') await refuseNamedOutOfScope(user, personId, change.op, snap);
     if (change.op.op === 'picture-add') return addPicture(user, personId, change, snap, can.role, nowMs, how);
     // what an entry is and who else it is about, from the record (404 when it is not on this page)

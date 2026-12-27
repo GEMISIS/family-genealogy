@@ -70,7 +70,7 @@ import { bringsSources, newSourcesOf } from './story-sources';
 import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
 import type { ProfileChange, ProfileChangeItem } from './profile-changes';
-import { ProfileError, describeProfileChanges, newPersonIn, planProfileChange } from './profile-changes';
+import { ProfileError, asOnRecord, describeProfileChanges, newPersonIn, planProfileChange } from './profile-changes';
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
@@ -819,6 +819,24 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       deps.log?.('story_picture_discard_failed', { name: e instanceof Error ? e.name : 'unknown' });
     }
   }
+  /** A change to a page with what the record holds in the place of what its sender said it holds (core/removals.ts `needsPerson`). */
+  async function onRecord(item: SuggestionRow): Promise<SuggestionRow> {
+    const change = item.kind === 'profile' && isPlainObject(item.proposed?.change) ? (item.proposed.change as unknown as ProfileChange) : null;
+    if (!change || !item.person_id) return item;
+    try {
+      return { ...item, proposed: { ...item.proposed, change: { ...change, op: await asOnRecord(db, await tree.get(), item.person_id, change.op) } } };
+    } catch (e) {
+      if (e instanceof ProfileError) throw new SuggestionError(e.status, e.code, e.message, e.extra);
+      throw e;
+    }
+  }
+  /** Whether a proposed record has the key of one on record though it gives no id: a battle's is its service and the battle. */
+  async function overwrites(item: SuggestionRow): Promise<boolean> {
+    const raw = item.kind === 'fact' ? item.proposed?.fact : undefined;
+    if (!isPlainObject(raw) || !(PROPOSABLE_FACTS as readonly unknown[]).includes(raw.type) || FACTS[raw.type as FactType].key.length === 1) return false;
+    const fact = checkedFact(raw, await tree.get(), await organizationIndex(db));
+    return (await loadFact(db, fact.spec, fact.row)) !== null;
+  }
   const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
 
   return {
@@ -1061,7 +1079,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         // a removal, a picture (or anything with a scan or photograph attached) is for a person to look at
         const empties = (v: unknown) => v === null || v === '' || (Array.isArray(v) && !v.length);
         const patched = (Array.isArray(input.patch) ? input.patch : [input.patch]).some((p) => isPlainObject(p) && isPlainObject(p.fields) && Object.values(p.fields).some(empties));
-        if (patched || needsPerson(item) || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
+        if (patched || needsPerson(await onRecord(item)) || (await overwrites(item)) || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
           throw new SuggestionError(403, 'needs_person', 'Taking something out of the record, and every picture, is kept by a person on the site, not through an assistant. An assistant may turn it down.');
         }
       }
