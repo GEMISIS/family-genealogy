@@ -5,11 +5,13 @@
 import './ui.ts';
 import { A, st, u } from './core.ts';
 import { api } from './store.ts';
-import { draftOf, waitingPictures } from './stories-api.ts';
+import { draftOf, proposedOf, storiesApi, waitingPictures } from './stories-api.ts';
 import { previewOf } from './stories.ts';
 import { parseStory, renderStory } from './story-md.ts';
-import type { StoryHooks } from './story-md.ts';
-import type { Media, Suggestion } from './types.ts';
+import type { SourceMark, StoryHooks } from './story-md.ts';
+import { asSource, citedSources, draftSources, onlyGeneral, whereOf } from './story-sources.ts';
+import type { CitedSource } from './story-sources.ts';
+import type { Media, Source, Suggestion } from './types.ts';
 
 const esc = u.esc;
 
@@ -29,6 +31,26 @@ export interface StoryReview {
     blocks: { op: 'same' | 'added' | 'removed' | 'changed'; before?: string; after?: string }[];
     words: { before: number; after: number };
   };
+  /** the new sources that come with it: the marks of each have its `ref` as their key */
+  newSources?: { ref?: string; title: string; url?: string; citation?: string }[];
+  /** the general sources of the story, as it is and as it would be */
+  generalSources?: { before: number[]; after: number[] };
+}
+/** What a story cites and draws on, before and after, numbered as each would show them. */
+function sourcesOf(r: StoryReview): Record<'before' | 'after', { list: CitedSource[]; general: SourceMark[] }> {
+  const fresh = draftSources(r.newSources).map((d) => d.ref), g = r.diff.fields.find((f) => f.name === 'generalSources');
+  const side = (k: 'before' | 'after'): { list: CitedSource[]; general: SourceMark[] } => {
+    /* the blocks of each side, together, are the whole of its text */
+    const list = citedSources(parseStory(r.diff.blocks.map((b) => b[k]).filter((x) => x !== undefined).join('\n\n'))), told: unknown = r.generalSources ? r.generalSources[k] : g ? g[k] : [];
+    const general: SourceMark[] = (Array.isArray(told) ? told : []).map(Number).filter((n) => n > 0);
+    return { list, general: onlyGeneral(k === 'after' ? general.concat(fresh) : general, list) };
+  };
+  return { before: side('before'), after: side('after') };
+}
+/** The numbers of the record's sources that a review names, for reading their titles. */
+export function reviewSources(r: StoryReview): number[] {
+  const s = sourcesOf(r);
+  return [s.before, s.after].flatMap((x) => [...x.list.map((c) => c.mark), ...x.general]).filter((m, i, l): m is number => typeof m === 'number' && l.indexOf(m) === i);
 }
 
 /** A draft as the story would read: `draft` is what the suggestion proposes (`proposed`, or its `story`), in either
@@ -41,16 +63,20 @@ const CARD: Record<string, string> = { person: 'Card of a person', place: 'Card 
 const picture = (m: Media | undefined, caption: string): string => (m ? '<figure class="sd-pic"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy">' + (caption ? '<figcaption>' + caption + '</figcaption>' : '') + '</figure>' : '<p class="note">A picture that is not there any more</p>');
 
 /** What a new version changes: the lines beside the text, then the text, before and after. `pictures`: the new
-    pictures that wait with it (`proposed.pictures`). */
-export function storyDiffView(r: StoryReview, pictures?: unknown): string {
+    pictures that wait with it (`proposed.pictures`); `known`: the sources of the record it names, by number. */
+export function storyDiffView(r: StoryReview, pictures?: unknown, known: Record<number, Source> = {}): string {
+  const srcs = sourcesOf(r), fresh = draftSources(r.newSources);
+  const sourceOf = (m: SourceMark): Source | null => { if (typeof m === 'number') return known[m] || null; const d = fresh.find((x) => x.ref === m); return d ? asSource(d) : null; };
+  const titleOf = (m: SourceMark): string => sourceOf(m)?.title || (typeof m === 'number' ? 'Source ' + m + ' of the family record' : 'A new source');
   const waiting = waitingPictures(pictures), media = (id: string): Media | undefined => st.M[id] || waiting[id];
-  const hooks: StoryHooks = {
+  const hooks = (side: 'before' | 'after'): StoryHooks => ({
     person: (id) => (st.P[id] ? '#p-' + id : ''),
-    source: (n) => '<sup class="sd-src" title="Source ' + n + '">' + n + '</sup>',
+    /* each side has its own numbers: those its reader would see */
+    sources: (marks) => '&#8288;<sup class="sto-refs">' + marks.map((m) => { const c = srcs[side].list.find((x) => x.mark === m); return '<span title="' + esc(titleOf(m)) + '"><span class="sr">source </span>' + (c ? c.no : '') + '</span>'; }).join(', ') + '</sup>',
     picture: (ref, caption) => picture(media(ref.replace(/^picture:/, '')), caption),
     card: (kind, id, note) => '<p class="sd-card"><b>' + CARD[kind] + '</b> ' + esc(kind === 'person' ? st.P[id]?.name || id : id.replace(/[-_]+/g, ' ')) + (note ? ': ' + esc(note) : '') + '</p>',
-  };
-  const text = (md: string | undefined): string => '<div class="sd-text">' + renderStory(parseStory(md || ''), hooks) + '</div>';
+  });
+  const text = (md: string | undefined, side: 'before' | 'after'): string => '<div class="sd-text">' + renderStory(parseStory(md || ''), hooks(side)) + '</div>';
   const part = (kind: 'add' | 'del' | 'old' | 'new', label: string, inner: string): string => '<div class="sd-part sd-' + kind + '"><p class="sd-l">' + label + '</p>' + inner + '</div>';
   const value = (name: string, val: string | string[] | null): string => {
     if (!val || !val.length) return '<p class="note">Nothing</p>';
@@ -59,25 +85,33 @@ export function storyDiffView(r: StoryReview, pictures?: unknown): string {
     if (name === 'side') return '<p>' + esc(u.sideNames()[String(val)] || String(val)) + '</p>';
     return '<p>' + esc(Array.isArray(val) ? val.map((id) => st.P[id]?.name || id).join(', ') : val) + '</p>';
   };
-  const { fields, blocks, words } = r.diff;
+  /* the sources that come and go, each with the number it has on its side */
+  const all = (k: 'before' | 'after'): SourceMark[] => [...srcs[k].list.map((c) => c.mark), ...srcs[k].general], was = all('before'), will = all('after');
+  const item = (m: SourceMark, k: 'before' | 'after'): string => {
+    const c = srcs[k].list.find((x) => x.mark === m), s = sourceOf(m), where = s ? whereOf(s) : '', url = s ? u.safeUrl(s.url) : '';
+    return '<li><span class="n">' + (c ? c.no : '') + '</span><span>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(titleOf(m)) + '</a>' : esc(titleOf(m))) + (typeof m === 'string' ? '<span class="badge">New to the record</span>' : '') + (where ? '<small>' + esc(where) + '</small>' : '') + (c ? '' : '<small>Also drawn on (no number in the text)</small>') + '</span></li>';
+  };
+  const come = will.filter((m) => !was.includes(m)), gone = was.filter((m) => !will.includes(m)), list = (l: SourceMark[], k: 'before' | 'after'): string => '<ul class="sd-srcs">' + l.map((m) => item(m, k)).join('') + '</ul>';
+  const sources = come.length || gone.length ? '<section class="sd-field"><h4>Sources</h4>' + (come.length ? part('add', 'Added', list(come, 'after')) : '') + (gone.length ? part('del', 'Taken out', list(gone, 'before')) : '') + '</section>' : '';
+  const { blocks, words } = r.diff, fields = r.diff.fields.filter((f) => f.name !== 'generalSources');
   let html = '<div class="sd">';
   if (r.stale) html += '<p class="sd-warn"><b>The story has changed since this was written.</b> What follows is this version against the story as it is now, so some of it may undo a later change.</p>';
   if (r.researchWaiting) html += '<p class="note">The family’s research also has newer text for this story, which the site does not show.</p>';
   const at = r.replaces ? st.stories.find((x) => x.slug === r.slug) : undefined;
   html += '<p class="note">' + (r.replaces ? 'A change to <a href="#s-' + esc(r.slug) + '">' + esc(at ? at.title : r.slug) + '</a>. The story has ' + words.before + ' words now and would have ' + words.after + '.' : 'A new story of ' + words.after + ' words.') + '</p>';
   fields.forEach((f) => { html += '<section class="sd-field"><h4>' + esc(FIELD[f.name] || f.name) + '</h4>' + (r.replaces || f.before ? part('old', 'Before', value(f.name, f.before)) : '') + part('new', r.replaces ? 'After' : 'New', value(f.name, f.after)) + '</section>'; });
-  if (!fields.length && blocks.every((b) => b.op === 'same')) return html + '<p class="note">Nothing would change: the story reads like this already.</p></div>';
+  if (!fields.length && !sources && blocks.every((b) => b.op === 'same')) return html + '<p class="note">Nothing would change: the story reads like this already.</p></div>';
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (b.op === 'same') {
       let n = 1;
       while (i + 1 < blocks.length && blocks[i + 1].op === 'same') { n++; i++; }
       html += '<p class="sd-same">… ' + n + (n === 1 ? ' paragraph' : ' paragraphs') + ' the same …</p>';
-    } else if (b.op === 'added') html += part('add', 'Added', text(b.after));
-    else if (b.op === 'removed') html += part('del', 'Taken out', text(b.before));
-    else html += '<div class="sd-pair">' + part('old', 'Before', text(b.before)) + part('new', 'After', text(b.after)) + '</div>';
+    } else if (b.op === 'added') html += part('add', 'Added', text(b.after, 'after'));
+    else if (b.op === 'removed') html += part('del', 'Taken out', text(b.before, 'before'));
+    else html += '<div class="sd-pair">' + part('old', 'Before', text(b.before, 'before')) + part('new', 'After', text(b.after, 'after')) + '</div>';
   }
-  return html + '</div>';
+  return html + sources + '</div>';
 }
 
 /** An idea for a story (`kind: "story-pitch"`): what it would tell, why it is a good read, who is in it. '' when it carries none. */
@@ -111,7 +145,10 @@ export function storyReviews(root: ParentNode, list: readonly Suggestion[]): voi
   root.querySelectorAll<HTMLElement>('[data-story-diff]').forEach((box) => {
     const s = list.find((x) => x.id === box.dataset.storyDiff);
     if (!s) return;
-    api<StoryReview>('GET', '/api/admin/suggestions/' + encodeURIComponent(s.id) + '/story-diff').then((r) => { if (box.isConnected) box.innerHTML = storyDiffView(r, s.proposed ? s.proposed.pictures : null); },
+    api<StoryReview>('GET', '/api/admin/suggestions/' + encodeURIComponent(s.id) + '/story-diff').then((got) => {
+      const r: StoryReview = { ...got, newSources: got.newSources ?? draftSources(proposedOf(s).newSources) };
+      return storiesApi.sources(reviewSources(r)).then((known) => { if (box.isConnected) box.innerHTML = storyDiffView(r, s.proposed ? s.proposed.pictures : null, known); });
+    }).then(null,
       (e: Error) => { if (box.isConnected) box.innerHTML = '<p class="field-err">What it changes could not be read: ' + esc(e.message) + '</p>'; });
   });
 }

@@ -15,8 +15,10 @@ import { st } from './core.ts';
 import { api, store } from './store.ts';
 import { lifeApi } from './life-api.ts';
 import { pictureSrc } from './story-api.ts';
-import { parseStory, storyRefs as textRefs } from './story-md.ts';
-import type { StoryDoc as StoryText } from './story-md.ts';
+import { marksOf, parseStory, storyRefs as textRefs } from './story-md.ts';
+import type { SourceMark, StoryDoc as StoryText } from './story-md.ts';
+import { draftSources } from './story-sources.ts';
+import type { DraftSource } from './story-sources.ts';
 import type { Run } from './md.ts';
 import type { Media, Source, Story, Suggestion, VisitData, VisitEntry } from './types.ts';
 
@@ -55,16 +57,18 @@ export interface StoryMapPlace {
 }
 
 /** The common format. Inline markup (`<b>`, `<i>`, `<em>`, `[[person-id|words]]`) is allowed in the text
-    of a `text` block, a figure's caption and a timeline line; everything else is plain text.
+    of a `text` block, a figure's caption and a timeline line; everything else is plain text. `[^12]` in any words is
+    the mark of source 12.
 
     These are the API's nine blocks, and a draft may carry every one of them. A pair of figures needs no block
     of its own: two `figure` blocks in a row are drawn side by side. */
 export type StoryBlock =
   | { type: 'heading'; text: string }
   | { type: 'text'; text: string; src?: number[] }
-  /** `source` says who said or wrote it and where; `n` is the record's source number when it has one */
-  | { type: 'quote'; text: string; source: string; n?: number }
-  | { type: 'figure'; media: string; caption?: string }
+  /** `source` says who said or wrote it and where; `n` is the record's source number when it has one; `src` (here and on
+      a figure) are the sources of the whole block, marked after the quoted words or the caption */
+  | { type: 'quote'; text: string; source: string; n?: number; src?: number[] }
+  | { type: 'figure'; media: string; caption?: string; src?: number[] }
   | { type: 'person'; id: string; note?: string }
   /** `visit` is the id of a place to visit; `note` says why it matters to this story */
   | { type: 'place'; visit: string; note?: string }
@@ -79,9 +83,9 @@ export type StoryBlock =
 /** The research build's blocks, as `data/stories.json` has them. `t` absent means a paragraph. */
 export type LegacyStoryBlock =
   | { t: 'h'; text?: string }
-  | { t?: 'p'; html?: string }
-  | { t: 'q'; text?: string; cite?: string }
-  | { t: 'fig'; media?: string; caption?: string }
+  | { t?: 'p'; html?: string; src?: number[] }
+  | { t: 'q'; text?: string; cite?: string; src?: number[] }
+  | { t: 'fig'; media?: string; caption?: string; src?: number[] }
   | { t: 'people'; ids?: string[] };
 
 /** Every block a chapter can arrive with today: the API's typed blocks or the static build's older ones. */
@@ -112,8 +116,13 @@ export interface StoryDoc {
   body: StoryBlock[];
   /** the API's own count of the minutes it takes to read (a draft and the read-only build have none: readMinutes) */
   minutes?: number;
-  /** the source records the body cites, by number, when the chapter came with them (`refs.sources` of the API) */
+  /** the source records the story cites or draws on, by number, when the chapter came with them (`sources` of the API,
+      `refs.sources` of an older answer) */
   sources?: Record<number, Source>;
+  /** sources of the story as a whole, by number: no mark in the text points at them */
+  general?: number[];
+  /** the sources that come with a draft, not in the record yet: those no mark points at are general ones too */
+  fresh?: DraftSource[];
 }
 
 /** A chapter as a list of blocks, the form before the document: an administrator's own version of a draft that was
@@ -151,7 +160,11 @@ export interface StorySave {
   pictures?: NewPicture[];
   /** a member's: what the story is, or what changed */
   summary?: string;
-  sources?: { title: string; url?: string; citation?: string }[];
+  /** new sources that come with it: `ref` is the key of their marks in the text; one no mark points at is a source of
+      the story as a whole */
+  sources?: { ref?: string; title: string; url?: string; citation?: string }[];
+  /** the sources of the record the story draws on as a whole: the list as it is to be */
+  generalSources?: number[];
 }
 export type StorySaved = { published: true; story: Story & { slug: string } } | { published: false; suggestion: Suggestion };
 
@@ -186,12 +199,15 @@ function typed(raw: Record<string, unknown>): StoryBlock | null {
       const text = str(raw.text); if (!text.trim()) return null;
       const b: StoryBlock = { type: 'quote', text, source: str(raw.source) };
       if (typeof raw.n === 'number' && Number.isInteger(raw.n) && raw.n > 0) b.n = raw.n;
+      const src = numbers(raw.src);
+      if (src) b.src = src;
       return b;
     }
     case 'figure': {
       const media = str(raw.media); if (!media) return null;
-      const b: StoryBlock = { type: 'figure', media }, caption = opt(raw.caption);
+      const b: StoryBlock = { type: 'figure', media }, caption = opt(raw.caption), src = numbers(raw.src);
       if (caption) b.caption = caption;
+      if (src) b.src = src;
       return b;
     }
     case 'person': {
@@ -253,18 +269,19 @@ function typed(raw: Record<string, unknown>): StoryBlock | null {
 /** The older blocks as typed ones, as the API's importer converts them: a `people` block becomes one
     person card for each id, and a block of an unknown kind is kept as a paragraph of the text it carries. */
 function legacy(raw: Record<string, unknown>, out: StoryBlock[]): void {
+  const src = numbers(raw.src), cited = src ? { src } : {};
   switch (raw.t) {
     case 'h': { const text = str(raw.text).trim(); if (text) out.push({ type: 'heading', text }); break; }
-    case 'q': if (str(raw.text).trim()) out.push({ type: 'quote', text: str(raw.text), source: str(raw.cite) }); break;
+    case 'q': if (str(raw.text).trim()) out.push({ type: 'quote', text: str(raw.text), source: str(raw.cite), ...cited }); break;
     case 'fig': {
       const media = str(raw.media); if (!media) break;
-      const b: StoryBlock = { type: 'figure', media }, caption = opt(raw.caption);
+      const b: StoryBlock = { type: 'figure', media, ...cited }, caption = opt(raw.caption);
       if (caption) b.caption = caption;
       out.push(b);
       break;
     }
     case 'people': ids(raw.ids).forEach((id) => { out.push({ type: 'person', id }); }); break;
-    default: { const text = str(raw.html) || str(raw.text); if (text.trim()) out.push({ type: 'text', text }); }
+    default: { const text = str(raw.html) || str(raw.text); if (text.trim()) out.push({ type: 'text', text, ...cited }); }
   }
 }
 
@@ -276,6 +293,14 @@ export function toBlocks(body: unknown): StoryBlock[] {
     if (!isRecord(raw)) return;
     if (typeof raw.type === 'string') { const b = typed(raw); if (b) out.push(b); }
     else legacy(raw, out);
+  });
+  /* a source the words mark themselves is not marked again for the whole block (as the API converts it) */
+  const once = (b: { src?: number[] }, ...said: (string | undefined)[]): void => { if (!b.src) return; const own = said.flatMap(marksIn), src = b.src.filter((n, i, l) => l.indexOf(n) === i && !own.includes(n)); if (src.length) b.src = src; else delete b.src; };
+  out.forEach((b) => {
+    if (b.type === 'text') once(b, b.text);
+    else if (b.type === 'figure') once(b, b.caption);
+    else if (b.type === 'timeline') b.items.forEach((it) => { once(it, it.text); });
+    else if (b.type === 'quote') { if (b.n && marksIn(b.source).includes(b.n)) delete b.n; once(b, b.text, b.source, b.n ? '[^' + b.n + ']' : ''); }
   });
   return out;
 }
@@ -298,20 +323,24 @@ export function waitingPictures(list: unknown): Record<string, Media> {
     (`{story, pictures}`), or only its blocks. */
 export function toDoc(x: unknown): StoryDoc {
   if (Array.isArray(x)) return { slug: '', title: '', people: [], body: toBlocks(x) };
-  if (isRecord(x) && isRecord(x.story)) return { ...toDoc(x.story), waiting: waitingPictures(x.pictures) };
+  if (isRecord(x) && isRecord(x.story)) {
+    const doc: StoryDoc = { ...toDoc(x.story), waiting: waitingPictures(x.pictures) }, general = numbers(x.generalSources), fresh = draftSources(x.newSources);
+    if (general) doc.general = general;
+    if (fresh.length) doc.fresh = fresh;
+    return doc;
+  }
   const s = isRecord(x) ? x : {};
   const doc: StoryDoc = { slug: str(s.slug), title: str(s.title), people: ids(s.people), body: toBlocks(s.body) };
   if (typeof s.markdown === 'string') { doc.markdown = s.markdown; doc.text = parseStory(s.markdown); }
   if (typeof s.version === 'string') doc.version = s.version;
   if (typeof s.order === 'number') doc.order = s.order;
   if (typeof s.minutes === 'number' && s.minutes >= 1) doc.minutes = s.minutes;
-  /* what the API sends with a chapter: the source records its blocks cite, by number */
-  const refs = isRecord(s.refs) ? s.refs.sources : undefined;
-  if (isRecord(refs)) {
-    const found: Record<number, Source> = {};
-    Object.keys(refs).forEach((k) => { const x = refs[k]; if (isSource(x)) found[x.n] = x; });
-    doc.sources = found;
-  }
+  /* what the API sends with a chapter: the source records it cites or draws on */
+  const refs = isRecord(s.refs) ? s.refs.sources : undefined, all = Array.isArray(s.sources) ? s.sources : isRecord(refs) ? Object.values(refs) : null;
+  if (all) doc.sources = Object.fromEntries(all.filter(isSource).map((x) => [x.n, x]));
+  const general = numbers(s.generalSources), fresh = draftSources(s.newSources);
+  if (general) doc.general = general;
+  if (fresh.length) doc.fresh = fresh;
   (['branch', 'side', 'kicker', 'dek', 'hero'] as const).forEach((k) => { const val = opt(s[k]); if (val) doc[k] = val; });
   return doc;
 }
@@ -321,6 +350,9 @@ export function toDoc(x: unknown): StoryDoc {
 // ---------------------------------------------------------------------------------------------
 
 const LINK = /\[\[([A-Za-z0-9_-]+)\|([^\]]*)\]\]/g;
+/** The mark of a source in the words of a block. */
+export const BLOCK_MARK = /(?<!\\)\[\^(\d{1,9})\]/g;
+const marksIn = (t: string | undefined): number[] => (t ? Array.from(t.matchAll(BLOCK_MARK), (m) => Number(m[1])) : []);
 
 export interface StoryRefs {
   /** people on cards and in `[[id|…]]` links, each once, in order of first appearance */
@@ -340,7 +372,9 @@ function oldRuns(text: string, src?: number[]): Run[] {
   const plain = (t: string): string => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, '\u00a0').replace(/&amp;/g, '&');
   const out: Run[] = [];
   let b = 0, i = 0;
-  text.split(/(<\/?(?:b|i|em)>|\[\[[^\]|]+\|[^\]]*\]\])/).forEach((t) => {
+  text.split(/(<\/?(?:b|i|em)>|\[\[[^\]|]+\|[^\]]*\]\]|(?<!\\)\[\^\d{1,9}\])/).forEach((t) => {
+    const mark = /^\[\^(\d+)\]$/.exec(t);
+    if (mark) { out.push({ text: '', note: Number(mark[1]) }); return; }
     const tag = /^<(\/?)(b|i|em)>$/.exec(t), who = /^\[\[([^\]|]+)\|([^\]]*)\]\]$/.exec(t), by = tag && tag[1] ? -1 : 1;
     if (tag) { if (tag[2] === 'b') b = Math.max(0, b + by); else i = Math.max(0, i + by); }
     else if (t) out.push({ text: plain(who ? who[2] : t), ...(b ? { b: true as const } : {}), ...(i ? { i: true as const } : {}), ...(who ? { href: 'person:' + who[1] } : {}) });
@@ -355,10 +389,10 @@ export function textOf(doc: Pick<StoryDoc, 'body' | 'text'>): StoryText {
   const head = (t: string | undefined): StoryText => (t ? [{ type: 'h', runs: [{ text: t }] }] : []);
   return doc.body.flatMap((b): StoryText => {
     switch (b.type) {
-      case 'heading': return head(b.text);
+      case 'heading': return b.text ? [{ type: 'h', runs: oldRuns(b.text) }] : [];
       case 'text': return [{ type: 'p', runs: oldRuns(b.text, b.src) }];
-      case 'quote': return [{ type: 'quote', paras: b.text.split(/\n\s*\n/).map((t) => [{ text: t }]), by: [{ text: b.source }, ...(b.n ? [{ text: ' ' }, { text: '', note: b.n }] : [])] }];
-      case 'figure': return [{ type: 'picture', ref: 'picture:' + b.media, caption: oldRuns(b.caption || '') }];
+      case 'quote': return [{ type: 'quote', paras: b.text.split(/\n\s*\n/).map((t, i, l) => oldRuns(t, i === l.length - 1 ? b.src : undefined)), by: [...oldRuns(b.source), ...(b.n ? [{ text: ' ' }, { text: '', note: b.n }] : [])] }];
+      case 'figure': return [{ type: 'picture', ref: 'picture:' + b.media, caption: oldRuns(b.caption || '', b.src) }];
       case 'person': return [{ type: 'card', card: 'person', id: b.id, note: b.note }];
       case 'place': return [{ type: 'card', card: 'place', id: b.visit, note: b.note }];
       case 'journey': return [{ type: 'card', card: 'journey', id: b.id, note: b.note }];
@@ -371,23 +405,36 @@ export function textOf(doc: Pick<StoryDoc, 'body' | 'text'>): StoryText {
 
 /** What a story refers to, whichever form its text is in. */
 export function refsOf(doc: Pick<StoryDoc, 'body' | 'text'>): StoryRefs { return doc.text ? textRefs(doc.text) : storyRefs(doc.body); }
+/** Every mark of a story in the order it is drawn, repeats included, whichever form its text is in. */
+export function marksOfDoc(doc: Pick<StoryDoc, 'body' | 'text'>): SourceMark[] {
+  if (doc.text) return marksOf(doc.text);
+  return doc.body.flatMap((b): number[] => {
+    switch (b.type) {
+      case 'heading': return marksIn(b.text);
+      case 'text': return [...marksIn(b.text), ...(b.src || [])];
+      case 'quote': return [...marksIn(b.text), ...(b.src || []), ...marksIn(b.source), ...(b.n ? [b.n] : [])];
+      case 'figure': return [...marksIn(b.caption), ...(b.src || [])];
+      case 'timeline': return b.items.flatMap((it) => [...marksIn(it.text), ...(it.src || [])]);
+      default: return [];
+    }
+  });
+}
 export function storyRefs(body: readonly StoryBlock[]): StoryRefs {
-  const people: string[] = [], media: string[] = [], visits: string[] = [], sources: number[] = [], journeys: string[] = [];
+  const people: string[] = [], media: string[] = [], visits: string[] = [], journeys: string[] = [];
   const add = <T>(list: T[], x: T): void => { if (list.indexOf(x) < 0) list.push(x); };
   const scan = (text: string | undefined): void => { if (text) for (const m of text.matchAll(LINK)) add(people, m[1]); };
-  const cite = (list: number[] | undefined): void => { (list || []).forEach((n) => { add(sources, n); }); };
   body.forEach((b) => {
     switch (b.type) {
-      case 'text': scan(b.text); cite(b.src); break;
-      case 'quote': if (b.n) add(sources, b.n); break;
+      case 'text': scan(b.text); break;
       case 'figure': add(media, b.media); scan(b.caption); break;
       case 'person': add(people, b.id); break;
       case 'place': add(visits, b.visit); break;
-      case 'timeline': b.items.forEach((it) => { scan(it.text); cite(it.src); (it.people || []).forEach((id) => { add(people, id); }); }); break;
+      case 'timeline': b.items.forEach((it) => { scan(it.text); (it.people || []).forEach((id) => { add(people, id); }); }); break;
       case 'journey': add(journeys, b.id); break;
       default: break;
     }
   });
+  const sources = marksOfDoc({ body: [...body] }).filter((m, i, l): m is number => typeof m === 'number' && l.indexOf(m) === i);
   return { people, media, visits, sources, journeys };
 }
 
@@ -403,7 +450,7 @@ export function storyPeople(doc: Pick<StoryDoc, 'people' | 'body' | 'text'>): st
 export function readMinutes(doc: Pick<StoryDoc, 'body' | 'text'>): number {
   const { body } = doc;
   let words = doc.text ? textRefs(doc.text).words : 0;
-  const count = (t: string | undefined): void => { if (t) words += t.replace(LINK, '$2').replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length; };
+  const count = (t: string | undefined): void => { if (t) words += t.replace(BLOCK_MARK, '').replace(LINK, '$2').replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length; };
   body.forEach((b) => {
     if (b.type === 'text' || b.type === 'heading' || b.type === 'quote') count(b.text);
     else if (b.type === 'figure') count(b.caption);
@@ -528,6 +575,11 @@ function save(slug: string | null, body: StorySave): Promise<StorySaved> {
 /** A story as it is now, whatever was read of it before. */
 function fresh(slug: string): Promise<StoryDoc> { return api<Story>('GET', '/api/stories/' + encodeURIComponent(slug)).then((s) => toDoc(s)); }
 
+/** What a suggestion proposes, with the new sources that wait with it, for drawing and changing its draft (`toDoc`). */
+export function proposedOf(s: { proposed?: Record<string, unknown>; sources?: unknown; newSources?: unknown }): Record<string, unknown> {
+  const p = s.proposed || {};
+  return { ...p, newSources: s.newSources ?? p.newSources ?? s.sources };
+}
 /** The chapter a suggestion carries as a draft (`suggestion.proposed.story`), or null when it carries none. */
 export function draftOf(s: { kind?: string; proposed?: Record<string, unknown> } | null | undefined): unknown | null {
   const story = s && s.proposed ? s.proposed.story : undefined;

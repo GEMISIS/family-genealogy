@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canonical, parse, serialise } from './md.ts';
-import { canonicalStory, parseStory, personOf, renderStory, rewriteStory, serialiseStory, storyRefs } from './story-md.ts';
+import { canonicalStory, marksOf, parseStory, personOf, renderStory, rewriteStory, serialiseStory, storyRefs } from './story-md.ts';
 import type { StoryBlock, StoryDoc, StoryHooks } from './story-md.ts';
 
 /* the server's module is written for its own bundler: loaded by address, so that it is not type-checked as one of these */
@@ -105,7 +105,7 @@ test('empty blocks go, a name with no quote is words, and lists side by side are
 });
 
 const HOOKS: StoryHooks = {
-  person: (id) => (id === 'ghost' ? '' : '#p-' + id), source: (n) => '<sup>' + n + '</sup>',
+  person: (id) => (id === 'ghost' ? '' : '#p-' + id), sources: (marks) => '<sup>' + marks.join(',') + '</sup>',
   picture: (ref, caption, words) => '<img alt="' + words + '" data-ref="' + ref + '">' + caption, card: (k, id, note) => '<i>' + [k, id, note].join('/') + '</i>',
   row: (k, html) => '<div class="' + k + '">' + html.join('') + '</div>', first: () => 'first',
 };
@@ -115,6 +115,31 @@ test('it is drawn with everything escaped', () => {
   assert.equal(renderStory(parseStory('::person a\n::person b | n\n::place v\n![x *y*](picture:p)'), HOOKS), '<div class="person"><i>person/a/</i><i>person/b/n</i></div><i>place/v/</i><div class="picture"><img alt="x y" data-ref="picture:p">x <em>y</em></div>');
   assert.equal(renderStory([{ type: 'p', runs: [{ text: 'x', href: 'javascript:alert(1)' }] }], HOOKS), '<p class="first">x</p>');
   assert.equal(personOf('person:"><script>'), '');
+});
+
+test('a source that comes with a draft is marked by its key, and round trips are exact', () => {
+  assert.deepEqual(parseStory('He kept it.[^mill-ledger] So[^2].'), [{ type: 'p', runs: [{ text: 'He kept it.' }, { text: '', key: 'mill-ledger' }, { text: ' So' }, { text: '', note: 2 }, { text: '.' }] }]);
+  for (const md of ['A[^a]', '**Bold.[^k2]** and *so [^b-c] on*', '> q[^x]\n> — by[^1][^y]', '![c[^cap]](picture:p)', '- a[^k]\n- b[^k]', 'x[^' + 'a'.repeat(32) + ']']) {
+    assert.equal(rewriteStory(parseStory(md), md), md);
+    assert.deepEqual(marksOf(parseStory(canonicalStory(md))), marksOf(parseStory(md)), md);
+    assert.ok(marksOf(parseStory(md)).length, md);
+  }
+  /* what is not a key is words, and words that look like one stay words */
+  for (const text of ['[^Key]', '[^-a]', '[^1a]', '[^' + 'a'.repeat(33) + ']', '[^a b]', '[^]']) assert.deepEqual(marksOf(parseStory('x' + text)), [], text);
+  const words = serialiseStory([{ type: 'p', runs: [{ text: 'see [^key]' }] }]);
+  assert.deepEqual(parseStory(words), [{ type: 'p', runs: [{ text: 'see [^key]' }] }]);
+  /* a changed mark is a changed block, and only that one */
+  assert.equal(rewriteStory(parseStory('One[^b]\n\ntwo  spaces'), 'One[^a]\n\ntwo  spaces'), 'One[^b]\n\ntwo  spaces');
+});
+
+test('marks are drawn in the order they are counted, together where they stand together, against their word', () => {
+  const seen: unknown[] = [], md = 'a [^1][^b], c [^2] d [^1]\n\n> q[^k]\n> — who [^3]\n\n![cap[^4]](picture:p)\n![x[^5]](picture:q)\n\n1. one[^6]';
+  const html = renderStory(parseStory(md), { ...HOOKS, sources: (m) => { seen.push(...m); return '{' + m.join(',') + '}'; } });
+  assert.deepEqual(seen, marksOf(parseStory(md)));
+  assert.ok(html.includes('>a{1,b}, c{2} d{1}</p>'), html);
+  assert.ok(html.includes('who{3}'));
+  assert.ok(renderStory(parseStory('a[^1] [^2]b'), HOOKS).includes('a<sup>1,2</sup>b'));
+  assert.ok(renderStory(parseStory('a [^1]b'), HOOKS).includes('a <sup>1</sup>b'), 'two words are not run together');
 });
 
 test('a life story still knows nothing of these: its marks are words there', () => {

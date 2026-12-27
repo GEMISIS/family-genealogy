@@ -92,8 +92,9 @@ export function siteOf(url: string | undefined): string {
   if (!href) return '';
   try { return new URL(href).hostname.replace(/^www\./, ''); } catch { return ''; }
 }
-/** Where a source is from, in one quiet line: what kind it is, who holds it and where in it, the site of its link.
-    `kind`: the word for its kind. */
-export const whereOf = (s: Source, kind = ''): string => [kind, s.heldBy || '', s.reference || '', siteOf(s.url)].filter((x, i, l) => x && l.indexOf(x) === i).join(' · ');
+/* one source of each kind ("other" says nothing) */
+const KIND_ONE: Record<string, string> = { vital: 'Birth, marriage or death record', census: 'Census', probate: 'Will or estate', land: 'Land record', court: 'Court record', church: 'Church register', military: 'Military record', immigration: 'Immigration record', obituary: 'Obituary', newspaper: 'Newspaper', headstone: 'Grave', book: 'Book or journal', 'county-history': 'Local history', 'compiled-tree': 'Compiled tree', 'archive-index': 'Archive index', museum: 'Museum', yearbook: 'Yearbook', 'family-statement': 'Family statement' };
+/** Where a source is from, in one quiet line: what kind it is, who holds it and where in it, the site of its link. */
+export const whereOf = (s: Source): string => [KIND_ONE[s.kind || ''] || '', s.heldBy || '', s.reference || '', siteOf(s.url)].filter((x, i, l) => x && l.indexOf(x) === i).join(' · ');
 /** a, b, c … for the places that cite one source (after z: aa, ab). */
 export const letterOf = (i: number): string => (i >= 26 ? letterOf(Math.floor(i / 26) - 1) : '') + String.fromCharCode(97 + (i % 26));
