@@ -2,6 +2,7 @@
    usage: npx tsx tools/build.ts [--workspace <dir>] [--config <family.config.json>]      (see tools/lib/workspace.ts)
    Reads (in the workspace): research/_baseline/{people,sources}.json, research/<branch>/findings.json,
            research/_overrides.json (optional), research/_actions.json (optional), research/_walls/<list>.json (optional),
+           research/_source-numbers.json (the number every source has, for good: tools/ledger.ts; written back),
            photos/manifest.json (optional), stories/*.json (optional; their citations: tools/cite.ts)
    Writes (in the workspace): site/data/{people,sources,media,stories,meta,places,service,visit,actions,walls}.json,
            api-data/copies.json (which saved copy of each source exists; for the API only, never for the static site)
@@ -11,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as AC from './actions.ts';
 import { citeStory } from './cite.ts';
+import { Ledger, LEDGER_FILE } from './ledger.ts';
 import * as PL from './places.ts';
 import * as SV from './service.ts';
 import * as WL from './walls.ts';
@@ -64,24 +66,28 @@ function kindOf(title: string, url: string): string {
   if (/newspaper|times|gazette|tennessean|post\b/.test(t)) return 'newspaper';
   return 'other';
 }
+/* which number each source has (research/_source-numbers.json): a ledger that cannot be kept to stops the build */
+const orStop = <T>(read: () => T): T => { try { return read(); } catch (e) { console.error(`build: ${why(e)}`); process.exit(1); } };
+const ledger = orStop(() => new Ledger(path.join(ROOT, LEDGER_FILE)));
+orStop(() => ledger.baseline(baseSources));
 for (let i = 1; i < baseSources.length; i++) {
   const s = baseSources[i]; if (!s) { sources.push(null); continue; }
   sources.push({ n: i, title: s[0], says: s[1] || '', url: s[2] || '', kind: kindOf(s[0], s[2] || ''), checked: 'earlier', from: 'earlier tree' });
 }
-const urlIndex = new Map<string, number>();
-sources.forEach(s => { if (s && s.url) urlIndex.set(normUrl(s.url), s.n); });
 /* the keys of every research file that lists sources, by "<folder>/<name>": a chapter cites a source by them (tools/cite.ts) */
 const sourceFiles = new Map<string, Map<string, number>>();
-function normUrl(u: unknown): string { return String(u).trim().replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '').toLowerCase(); }
-function addSource(branch: string, s: FindingsSource): number {
-  const key = s.url ? normUrl(s.url) + '|' + (s.title || '').slice(0, 40).toLowerCase() : null;
-  const had = key ? urlIndex.get(key) : undefined;
-  if (had !== undefined) return had;
-  const n = sources.length;
-  sources.push({ n, title: s.title || '(untitled source)', says: s.says || '', quote: s.quote || '', url: s.url || '',
-    kind: s.kind || kindOf(s.title || '', s.url || ''), checked: s.checked || 'snippet', from: branch });
-  if (key) urlIndex.set(key, n);
-  return n;
+/* the sources a research file lists, each under its number: the one it has had, else one never used (tools/ledger.ts).
+   What is said of a source is the first listing's. Returns the file's own keys with their numbers. */
+function addSources(branch: string, file: string, listed: FindingsSource[]): Record<string, number> {
+  const numbers = orStop(() => ledger.file(file.replace(/^research\/|\.json$/g, ''), listed)), smap: Record<string, number> = {};
+  listed.forEach((s, i) => {
+    const n = numbers[i];
+    smap[s.key] = n;
+    sources[n] ??= { n, title: s.title || '(untitled source)', says: s.says || '', quote: s.quote || '', url: s.url || '',
+      kind: s.kind || kindOf(s.title || '', s.url || ''), checked: s.checked || 'snippet', from: branch };
+  });
+  sourceFiles.set(file.replace(/^research\/|\.json$/g, ''), new Map(Object.entries(smap)));
+  return smap;
 }
 
 /* ---------- people: start from baseline ---------- */
@@ -160,13 +166,11 @@ const branchSummaries: Record<string, string> = {}, openQuestions: Record<string
 for (const [branch] of BRANCHES) {
   const f = `research/${branch}/findings.json`;
   if (!exists(f)) { log(`[${branch}] no findings.json yet`); continue; }
-  let F: Findings; try { F = rd(f) as Findings; } catch (e) { log(`[${branch}] INVALID JSON: ${why(e)}`); continue; }
+  let F: Findings; try { F = rd(f) as Findings; } catch (e) { log(`[${branch}] INVALID JSON: ${why(e)}`); ledger.unreadable(); continue; }
   branchSummaries[branch] = F.summary || '';
   openQuestions[branch] = F.open_questions || [];
   rejected[branch] = F.rejected || [];
-  const smap: Record<string, number> = {};
-  for (const s of F.sources || []) smap[s.key] = addSource(branch, s);
-  sourceFiles.set(`${branch}/findings`, new Map(Object.entries(smap)));
+  const smap = addSources(branch, f, F.sources || []);
   const mapSrc = (arr?: SourceKey[] | null): number[] => [...new Set((arr || []).map(k => {
     if (typeof k === 'number') return k;
     const m = String(k).match(/^old:(\d+)$/); if (m) return +m[1];
@@ -230,10 +234,8 @@ for (const [branch] of BRANCHES) {
 interface Applied { F: Findings; ms: (arr?: SourceKey[] | null) => number[]; label: string; photoBranch: string }
 function applySupplement(file: string, label: string, photoBranch: string): Applied | undefined {
   if (!exists(file)) return;
-  let F: Findings; try { F = rd(file) as Findings; } catch (e) { log(`[${label}] INVALID JSON in ${file}: ${why(e)}`); return; }
-  const smap: Record<string, number> = {};
-  for (const s of F.sources || []) smap[s.key] = addSource(label, s);
-  sourceFiles.set(file.replace(/^research\/|\.json$/g, ''), new Map(Object.entries(smap)));
+  let F: Findings; try { F = rd(file) as Findings; } catch (e) { log(`[${label}] INVALID JSON in ${file}: ${why(e)}`); ledger.unreadable(); return; }
+  const smap = addSources(label, file, F.sources || []);
   const ms = (arr?: SourceKey[] | null): number[] => [...new Set((arr || []).map(k => { const m = String(k).match(/^old:(\d+)$/); return m ? +m[1] : smap[k]; }).filter((n): n is number => !!(n && sources[n])))];
   for (const ph of F.photos || []) rawPhotos.push({ ...ph, branch: photoBranch, people: (ph.people || []).map(canon) });
   if (F.rejected && F.rejected.length) rejected[photoBranch] = [...(rejected[photoBranch] || []), ...F.rejected];
@@ -280,6 +282,9 @@ if (fs.existsSync(path.join(ROOT, 'research/_supplements'))) for (const f of fs.
   /* (an entry without an id finds nobody: canon and the lookup take it as it is) */
   for (const fp of (rd('research/_supplements/' + f) as Findings).people || []) if (fp.group && P.has(canon(fp.id as string))) P.get(canon(fp.id as string))!.owner = fp.group;
 }
+
+/* every research file is numbered: the ledger is written before anything that holds a number is */
+ledger.save(false);
 
 /* ---------- manual overrides ---------- */
 for (const id of overrides.drop || []) P.delete(id);
@@ -1027,10 +1032,11 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
   const street = (place: string): boolean => /^\s*\d+[a-z]?[\s,]+\S/i.test(place) || /\b\d+\s+(\S+\s+){0,3}(street|st\.?|road|rd\.?|avenue|ave\.?|lane|ln\.?|drive|dr\.?|court|ct\.?|boulevard|blvd\.?|terrace|close|crescent|strasse|straße|rue|via)\b/i.test(place) || /\b(apt\.?|apartment|unit|flat|suite|p\.?\s?o\.?\s?box)\s*#?\s*\d+/i.test(place);
   type Hint = { cc?: string; rg?: string; lat?: number; lon?: number };
   /* sources: a built number, "old:<number>", or a key of the file's own list. A keyed source is the built source
-     with the same link (without a link: the same title), else one of its own, numbered above every built number */
+     with the same link (without a link: the same title), else one of its own, numbered above every built number
+     (by the ledger, so that it keeps that number too) */
   const byUrl = new Map<string, number>(), byTitle = new Map<string, number>(), srcKnown = new Set<number>(), byKey = new Map<string, number>();
-  let lastAdded = 100_000;
-  for (const s of srcOut) { if (s.url) byUrl.set(s.url, s.n); if (s.title) byTitle.set(s.title.trim().toLowerCase(), s.n); if (s.n > lastAdded) lastAdded = s.n; srcKnown.add(s.n); }
+  for (const s of srcOut) { if (s.url) byUrl.set(s.url, s.n); if (s.title) byTitle.set(s.title.trim().toLowerCase(), s.n); srcKnown.add(s.n); }
+  const jName = jFile ? path.relative(path.join(ROOT, 'research'), jFile).replace(/\.json$/, '') : '';
   const jSources: Row[] = [];
   for (const fsrc of isRow(jRead) && Array.isArray(jRead.sources) ? jRead.sources : []) {
     if (!isRow(fsrc)) continue;
@@ -1039,7 +1045,7 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
     const url = typeof fsrc.url === 'string' ? fsrc.url : '';
     let n = (url ? byUrl.get(url) : undefined) ?? (url ? undefined : byTitle.get(title.toLowerCase()));
     if (n === undefined) {
-      n = ++lastAdded;
+      n = ledger.journey(jName, key, { title, url, says: fsrc.says });
       const record: Row = { n, title, from: `journeys:${key}` };
       for (const k of ['says', 'quote', 'kind', 'checked']) if (typeof fsrc[k] === 'string' && fsrc[k]) record[k] = fsrc[k];
       if (url) { record.url = url; byUrl.set(url, n); }
@@ -1237,6 +1243,8 @@ fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 1));
 }
 fs.mkdirSync(path.join(ROOT, 'api-data'), { recursive: true });
 fs.writeFileSync(path.join(ROOT, 'api-data/copies.json'), '{\n' + srcOut.filter(s => copies[s.n]).map(s => ` "${s.n}": ${JSON.stringify(copies[s.n])}`).join(',\n') + '\n}\n');
+ledger.save(true);
+for (const line of ledger.lines()) { log(line); console.log(line); }
 fs.writeFileSync(path.join(ROOT, 'research/_merge-report.txt'), report.join('\n') + '\n');
 console.log(`people ${out.length} (new ${meta.added}) · ancestors ${ancestors.length} · generations ${meta.generations} · earliest ${earliest} · sources ${srcOut.length} · media ${media.length} · stories ${stories.length}`);
 console.log(`saved copies: ${srcOut.filter(s => copies[s.n]).length} of ${srcOut.length} sources -> api-data/copies.json (API only)`);
