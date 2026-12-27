@@ -8,6 +8,7 @@
  * shared change is on each of its pages, as in the page's own review), one per proposal that has no page.
  * `ref` names either kind for `one`.
  */
+import { followStoryMoves } from '../db/story-moves';
 import { selectIn } from '../db/sync';
 import type { Db, Row } from '../db/types';
 import type { DecidedRow, DecisionOutcome, ProfileChangeItem, ProfileEditService, SetTargetKind } from './profile-changes';
@@ -132,7 +133,8 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
       .filter((s) => pieces.has(String(s.id)))
       .map((s) => {
         const kind = s.target_kind as SetTargetKind;
-        const id = typeof s.target_id === 'string' ? s.target_id : null;
+        const named = typeof s.target_id === 'string' ? s.target_id : null;
+        const id = named !== null && kind === 'story' ? (snap.storyBySlug.get(named)?.slug ?? named) : named;
         const name = (kind === 'person' && id ? briefById(snap, id)?.name : undefined) ?? (typeof s.target_name === 'string' ? s.target_name : null);
         return { id: String(s.id), ref: String(s.id), summary: String(s.summary), via: viaOf(s.via), author: authorOf(snap, persons, s.author_id, s.author_name), target: { kind, id, name, url: urlOf(kind, id) }, created: iso(s.created_at as Date) ?? '', counts: count(pieces.get(String(s.id)) as Row[]) };
       });
@@ -155,7 +157,7 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
   }
 
   async function singles(snap: Snapshot): Promise<{ set: ReviewSet; rows: Row[] }[]> {
-    const rows = await db.query<Row>("SELECT * FROM fh.suggestion WHERE status = 'pending' AND batch_id IS NULL AND hidden_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 2000");
+    const rows = await followStoryMoves(db, await db.query<Row>("SELECT * FROM fh.suggestion WHERE status = 'pending' AND batch_id IS NULL AND hidden_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 2000"));
     const persons = await personsOf(rows.map((r) => r.author_id));
     const out = new Map<string, { set: ReviewSet; rows: Row[] }>();
     for (const r of rows) {
@@ -176,7 +178,7 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
   }
 
   async function itemsOf(user: SessionUser, snap: Snapshot, given: readonly Row[], admin: boolean): Promise<ReviewItem[]> {
-    const rows = inSentOrder(given);
+    const rows = inSentOrder(await followStoryMoves(db, [...given]));
     const described = new Map((await describeProfileChanges(db, snap, rows, user.sub, { admin, candidates: admin })).map((i) => [i.id, i]));
     const persons = await personsOf(rows.map((r) => r.author_id));
     const items = rows.map((r, sent): { at: number; sent: number; item: ReviewItem } => {

@@ -171,6 +171,7 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
       'SELECT media_id, person_id, is_profile_picture, position, person_position, region_x, region_y, region_w, region_h, label, tag_order FROM fh.media_person',
     );
     const storyRows = await q.query<StoryRow>('SELECT slug, position, branch_id, side, kicker, title, dek, hero FROM fh.story WHERE hidden_at IS NULL ORDER BY position, slug');
+    const storyMoved = await q.query<{ slug: string; moved_to: string }>('SELECT slug, moved_to FROM fh.story WHERE moved_to IS NOT NULL ORDER BY slug');
     const storyPeople = await q.query<{ story_slug: string; person_id: string; position: number; in_list: boolean | null }>('SELECT story_slug, person_id, position, in_list FROM fh.story_person ORDER BY story_slug, position');
     // the research's own records (war_key): one made on the site is read with its person's life and its conflict
     const serviceRecords = await q.query<Row>(`SELECT ${SERVICE_RECORD_COLUMNS.join(', ')} FROM fh.service_record WHERE hidden_at IS NULL AND war_key IS NOT NULL ORDER BY position, id`);
@@ -303,6 +304,10 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
       else storyPeopleOf.set(sp.story_slug, [sp.person_id]);
     }
     const stories: Story[] = storyRows.map((s) => storyOf(s, storyPeopleOf.get(s.slug) ?? [], false));
+    for (const s of stories) {
+      const was = storyMoved.filter((m) => m.moved_to === s.slug).map((m) => m.slug);
+      if (was.length) s.was = was;
+    }
 
     const doc = new Map<string, unknown>();
     const docsOf = new Map<string, Map<string, unknown>>();

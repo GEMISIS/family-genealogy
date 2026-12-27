@@ -49,6 +49,9 @@ const given = (args: Args, keys: readonly string[]): Args => Object.fromEntries(
 
 const storyUrl = (ctx: ToolContext, slug: string): string => siteUrl(ctx.deps, `s-${slug}`);
 
+/** Said when a story was asked for by an address it had before its title changed. */
+const movedNote = (ctx: ToolContext, asked: string, slug: string): void => note(ctx, `"${asked}" is an address this story had before; its slug is now "${slug}".`);
+
 async function send(ctx: ToolContext, body: Record<string, unknown>): Promise<Suggestion> {
   try {
     return await ctx.deps.suggestions.create(ctx.user, body, { via: 'mcp' });
@@ -129,6 +132,7 @@ export const getStory: ToolDefinition = {
     }
     const c = isId(slug) ? await loadChapter(ctx.deps.db, slug) : null;
     if (!c) throw new ToolError('No story with that slug. Call get_story without arguments to list the stories.');
+    if (c.slug !== slug) movedNote(ctx, slug, c.slug);
     const out: Record<string, unknown> = listed(ctx, snap, c);
     delete out.people;
     if (c.hero) out.hero = c.hero;
@@ -276,7 +280,8 @@ export const proposeStory: ToolDefinition = {
   async run(args, ctx) {
     only(args, ['title', 'slug', 'kicker', 'dek', 'branch', 'side', 'hero', 'people', 'markdown', 'summary', 'details', 'sources', 'pitchId']);
     const slug = text(args, 'slug', 60);
-    if (slug && isId(slug) && (await loadChapter(ctx.deps.db, slug))) throw new ToolError(`A story with the slug "${slug}" exists. To change it, read it with get_story {"slug": "${slug}"} and use update_story. Nothing was submitted.`);
+    const taken = slug && isId(slug) ? await loadChapter(ctx.deps.db, slug) : null;
+    if (taken) throw new ToolError(`A story with the slug "${taken.slug}" exists${taken.slug === slug ? '' : `, and "${slug}" is an address it had before`}. To change it, read it with get_story {"slug": "${taken.slug}"} and use update_story. Nothing was submitted.`);
     const story = { title: args.title, markdown: args.markdown ?? '', ...given(args, ['slug', 'kicker', 'dek', 'branch', 'side', 'hero', 'people']) };
     const pitchId = text(args, 'pitchId', 80);
     const made = await send(ctx, { kind: 'story', summary: args.summary, details: args.details ?? '', sources: args.sources, story, newStory: true, ...(pitchId ? { pitchId } : {}) });
@@ -319,7 +324,7 @@ export const updateStory: ToolDefinition = {
     'Send a new version of an existing story in the name of the signed-in family member. ' + WAITS + ' The story stays as it is until then.\n' +
     'First read it: get_story {"slug": …}. Send its `slug`, its `version` (refused with changed_since when the story has changed meanwhile: read it again), a `summary` of what you changed and why, and either `markdown` (the whole new document) or `edits`: ' +
     '[{"old_text": …, "new_text": …}], applied in order, each `old_text` occurring exactly once in the text as it then stands (an empty `new_text` takes it out). ' +
-    '`title`, `kicker`, `dek`, `hero` and `people` may be given too; what is left out or empty stays as it is.\n' +
+    '`title`, `kicker`, `dek`, `hero` and `people` may be given too; what is left out or empty stays as it is. A story\'s slug is made from its title: once a new title is approved the story has a new slug, and the old one still finds it.\n' +
     'Sources: `sources` may be left out only when you add no paragraph, list, quote or opening line, every one of those you change was marked `[^n]` and keeps all its marks, and every quote you change keeps its `> —` line. Headings, pictures, cards and the title need none. Otherwise send at least one with a `title` and a `url` or a `citation`, marked `[^ref]` in the new text; `[^n]` marks one the record has. `sources` alone adds sources to the story as a whole.\n' +
     'The format of the document and of its source marks, the rules about people and places, and what makes a story are those of propose_story: read its description before writing. ' +
     'A new version should move the story towards that guide: one event told to its end, with profile facts, evidence grades and research to-do lists taken out.',
@@ -347,6 +352,7 @@ export const updateStory: ToolDefinition = {
     const slug = text(args, 'slug', 60);
     const current = slug && isId(slug) ? await loadChapter(ctx.deps.db, slug) : null;
     if (!current) throw new ToolError('There is no story with that slug. get_story without arguments lists them; a new story is sent with propose_story. Nothing was submitted.');
+    if (slug && current.slug !== slug) movedNote(ctx, slug, current.slug);
     if (text(args, 'version', 40) !== current.version) {
       throw new ToolError(`Refused (changed_since): that is not the story's current version. Read it again with get_story {"slug": "${current.slug}"}, make the change to what it says now and send its new \`version\`. Nothing was submitted.`);
     }

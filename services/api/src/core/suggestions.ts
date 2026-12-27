@@ -42,7 +42,8 @@ import { sourceIdOf, sourceRow } from '../db/records';
 import type { FactType, ReadFact } from '../db/facts';
 import { FACTS, FactError, PROPOSABLE_FACTS, attachSources, loadFact, newFactId, organizationIndex, planFact, readFact } from '../db/facts';
 import { planJourney } from '../db/journey-writer';
-import { freeSlug, loadChapter, planPublishStory } from '../db/story-writer';
+import { followStoryMoves, freeSlug } from '../db/story-moves';
+import { loadChapter, planPublishStory } from '../db/story-writer';
 import type { NewPersonProposal, TagRequest } from '../db/tag-writer';
 import { TagError } from '../db/tag-writer';
 import { Plan, selectIn } from '../db/sync';
@@ -552,7 +553,7 @@ export interface ListedPitch extends StoryPitch {
 
 /** The viewer's own pitches, and every accepted one that nobody has written yet, newest first. */
 export async function listPitches(q: Queryable, viewer: string): Promise<ListedPitch[]> {
-  const rows = await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'story-pitch' AND hidden_at IS NULL AND (author_id = $1 OR status = 'approved') ORDER BY created_at DESC, id DESC LIMIT 500", [viewer]);
+  const rows = await followStoryMoves(q, await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'story-pitch' AND hidden_at IS NULL AND (author_id = $1 OR status = 'approved') ORDER BY created_at DESC, id DESC LIMIT 500", [viewer]));
   return rows.flatMap((r) => {
     const pitch = r.proposed?.pitch as StoryPitch | undefined;
     if (!pitch) return [];
@@ -768,7 +769,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
   async function withAttachments(rows: SuggestionRow[]): Promise<Suggestion[]> {
     if (!rows.length) return [];
     const files = await selectIn<Row>(db, 'SELECT id, name, content_type, bytes, suggestion_id, position FROM fh.attachment', 'suggestion_id', rows.map((r) => r.id), 'AND hidden_at IS NULL ORDER BY position, id');
-    return rows.map((r) =>
+    return (await followStoryMoves(db, rows)).map((r) =>
       toSuggestion(
         r,
         files.filter((f) => f.suggestion_id === r.id).map((f) => ({ id: String(f.id), name: String(f.name), type: String(f.content_type), size: Number(f.bytes) })),
@@ -837,6 +838,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         if (body.base !== undefined && body.base !== null) {
           const current = draft.slug ? await loadChapter(db, draft.slug) : null;
           if (!current) throw new SuggestionError(404, 'unknown_story', 'There is no chapter with that address.');
+          draft.slug = current.slug;
           if (body.base !== current.version) throw new SuggestionError(409, 'changed_since', 'The chapter has changed since you read it. Read it again and make the change to what it says now.');
           const diff = storyDiff(current, { ...current, ...draft });
           if (storyUnchanged(diff) && !(await bringsSources(db, input.sources, current))) invalid('Nothing is changed: the chapter says this already.');
@@ -853,7 +855,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const pitch = input.proposed?.pitch as StoryPitch;
         const unknown = pitch.people.find((p) => !snap.index.pos.has(p));
         if (unknown !== undefined) throw new SuggestionError(404, 'unknown_person', `people: "${unknown}" is not in the record.`);
-        if (pitch.relatedStory && !snap.storyBySlug.has(pitch.relatedStory)) throw new SuggestionError(404, 'unknown_story', 'related_story: there is no chapter with that address.');
+        const related = pitch.relatedStory ? snap.storyBySlug.get(pitch.relatedStory) : undefined;
+        if (pitch.relatedStory && !related) throw new SuggestionError(404, 'unknown_story', 'related_story: there is no chapter with that address.');
+        if (related) pitch.relatedStory = related.slug;
       }
       // a proposed journey travels in `journey`; everyone it names must be open for research
       if (isPlainObject(body) && body.journey !== undefined && body.journey !== null) {
@@ -1033,8 +1037,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (via === 'mcp' && admin.assistantAdmin !== true) throw new SuggestionError(403, 'forbidden', 'Only an administrator who has allowed it on their account page may decide through an assistant.');
       const input = validateDecisionInput(body);
       if (!isId(id)) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
-      const item = await one(db, id);
-      if (!item) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
+      const sent = await one(db, id);
+      if (!sent) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
+      // a draft for a story that has moved since is for the story where it is now
+      const item = (await followStoryMoves(db, [sent]))[0]!;
       if (item.status !== 'pending') throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
       if (via === 'mcp' && input.decision === 'approve') {
         // a removal, a picture (or anything with a scan or photograph attached) is for a person to look at
@@ -1245,11 +1251,11 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
                 const now = await loadChapter(q, slug);
                 if (now?.version !== base) throw new SuggestionError(409, 'changed_since', 'The chapter has changed since this was written. Look at what publishing it would change, then send {acceptCurrent: true} to publish it anyway, or turn it down.', { currentVersion: now?.version ?? null });
               }
-              for (const p of pictures.filter((x) => shows(draft as StoryDraft)(x.id))) await planKeepPicture(q, plan, p.id, { at: decidedAt, suggestionId: id, about: { story: slug } });
-              const { story } = await planPublishStory(q, plan, draft, slug, { authorId: item.author_id, suggestionId: id, at: decidedAt, sources: Array.isArray(item.sources) ? item.sources : [] });
-              if (typeof item.proposed?.pitchId === 'string') await markPitchWritten(q, item.proposed.pitchId, { slug, suggestionId: id, adminId: admin.sub, at: decidedAt });
+              const { story, slug: address } = await planPublishStory(q, plan, draft, slug, { authorId: item.author_id, suggestionId: id, at: decidedAt, sources: Array.isArray(item.sources) ? item.sources : [] });
+              for (const p of pictures.filter((x) => shows(draft as StoryDraft)(x.id))) await planKeepPicture(q, plan, p.id, { at: decidedAt, suggestionId: id, about: { story: address } });
+              if (typeof item.proposed?.pitchId === 'string') await markPitchWritten(q, item.proposed.pitchId, { slug: address, suggestionId: id, adminId: admin.sub, at: decidedAt });
               // the suggestion keeps the chapter as it was published, under the address it got
-              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), story: { ...story, slug } }]);
+              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), story: { ...story, slug: address } }]);
             }
             if (tag && tagSnap) {
               const made = await planTagRequest(q, plan, tagSnap, tag, {

@@ -21,6 +21,7 @@ import type { SuggestionSource } from '../core/suggestions';
 import type { Story } from '../core/types';
 import { PLACE_SPEC } from './people-writer';
 import { STORY_COLUMNS, canonical, normalisePlace, placeIdOf, placeName, sha256, storyRow } from './records';
+import { currentStorySlug, followTitle, freeSlug } from './story-moves';
 import { Plan } from './sync';
 import type { TableSpec } from './sync';
 import type { Db, Queryable, Row } from './types';
@@ -151,15 +152,12 @@ export async function loadChapters(q: Queryable, slug?: string): Promise<Chapter
   });
 }
 
-export const loadChapter = async (q: Queryable, slug: string): Promise<Chapter | null> => (await loadChapters(q, slug))[0] ?? null;
-
-/** The address a new chapter gets: the wanted one, or `-2`, `-3`, … when a chapter (hidden ones too) has it. */
-export async function freeSlug(q: Queryable, wanted: string): Promise<string> {
-  const stem = wanted.slice(0, 56);
-  const taken = new Set((await q.query<{ slug: string }>('SELECT slug FROM fh.story WHERE slug = $1 OR slug LIKE $2', [wanted, `${stem}-%`])).map((r) => r.slug));
-  let slug = wanted;
-  for (let n = 2; taken.has(slug); n++) slug = `${stem}-${n}`;
-  return slug;
+/** One chapter, by its address or by one it had before: `slug` in the answer is the current one. */
+export async function loadChapter(q: Queryable, slug: string): Promise<Chapter | null> {
+  const here = (await loadChapters(q, slug))[0];
+  if (here) return here;
+  const now = await currentStorySlug(q, slug);
+  return now === null || now === slug ? null : ((await loadChapters(q, now))[0] ?? null);
 }
 
 export interface StoryReview {
@@ -186,7 +184,7 @@ export async function reviewStory(q: Queryable, proposed: { story: StoryDraft & 
   const current = isNew ? null : await loadChapter(q, wanted);
   const baseVersion = proposed.base ?? null;
   return {
-    slug: isNew && wanted ? await freeSlug(q, wanted) : wanted,
+    slug: isNew && wanted ? await freeSlug(q, wanted) : (current?.slug ?? wanted),
     replaces: current !== null,
     baseVersion,
     currentVersion: current?.version ?? null,
@@ -208,12 +206,15 @@ export interface PublishResult {
 
 /**
  * Plans the publishing of a draft inside a transaction: a new chapter (after the others), or new
- * text for the chapter the draft's slug names. The link tables follow the document. `body`, the
+ * text for the chapter at `sentTo` (or that was there once). When its title changes the chapter is moved
+ * to the address the new one makes (db/story-moves.ts), written at once and not only planned: `slug` in
+ * the answer is where it is. The link tables follow the document. `body`, the
  * older form, is emptied: it would say what the chapter no longer does. `sources`: what came with the
  * draft, which joins the record here (core/story-sources.ts). `sent` is left as it is, so the
  * transaction can be run again.
  */
-export async function planPublishStory(q: Queryable, plan: Plan, sent: StoryDraft, slug: string, opts: { authorId: string; suggestionId: string | null; at: string; sources: readonly SuggestionSource[] }): Promise<PublishResult> {
+export async function planPublishStory(q: Queryable, plan: Plan, sent: StoryDraft, sentTo: string, opts: { authorId: string; suggestionId: string | null; at: string; sources: readonly SuggestionSource[] }): Promise<PublishResult> {
+  const slug = await followTitle(q, plan, sentTo, sent.title, { at: opts.at, by: opts.authorId, suggestionId: opts.suggestionId });
   const existing = (await q.query<Row>(`SELECT ${STORY_COLUMNS.join(', ')}, body_md, general_sources, hidden_at FROM fh.story WHERE slug = $1`, [slug]))[0];
   const people = new Set((await q.query<{ id: string }>('SELECT id FROM fh.person')).map((r) => r.id));
   const visits = new Set((await q.query<{ id: string }>('SELECT id FROM fh.place_to_visit')).map((r) => r.id));
@@ -304,13 +305,14 @@ export async function publishStoryNow(db: Db, draft: StoryDraft, opts: { adminId
     else {
       current = await loadChapter(q, slug);
       if (current?.version !== opts.base) return { stale: current?.version ?? null };
+      slug = current.slug;
     }
     const plan = new Plan();
     const at = new Date(opts.nowMs).toISOString();
-    await opts.also?.(q, plan, slug);
-    const { story } = await planPublishStory(q, plan, draft, slug, { authorId: opts.adminId, suggestionId: null, at, sources: opts.sources ?? [] });
-    if (current && storyUnchanged(storyDiff(current, { ...current, ...story }))) return { slug };
+    const { story, slug: address } = await planPublishStory(q, plan, draft, slug, { authorId: opts.adminId, suggestionId: null, at, sources: opts.sources ?? [] });
+    await opts.also?.(q, plan, address);
+    if (current && storyUnchanged(storyDiff(current, { ...current, ...story }))) return { slug: address };
     await plan.applyIn(q, { actor: { accountId: opts.adminId, kind: 'account', label: opts.adminId }, nowMs: opts.nowMs });
-    return { slug };
+    return { slug: address };
   });
 }

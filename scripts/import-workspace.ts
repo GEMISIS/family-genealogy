@@ -42,8 +42,8 @@ run(async () => {
   try {
     const started = Date.now();
     const report = await importWorkspace(db, ws, { nowMs: Date.now(), dryRun: flags['dry-run'] === true, resolve: await loadPlaceResolver(), fileFacts });
-    const line = (what: string, t: { created: number; updated: number; unchanged?: number; removed?: number; total: number }) =>
-      console.log(`  ${what.padEnd(10)} ${String(t.total).padStart(6)}   new ${t.created}, changed ${t.updated}${t.unchanged !== undefined ? `, unchanged ${t.unchanged}` : ''}${t.removed ? `, removed ${t.removed}` : ''}`);
+    const line = (what: string, t: { created: number; updated: number; unchanged?: number; removed?: number; moved?: number; total: number }) =>
+      console.log(`  ${what.padEnd(10)} ${String(t.total).padStart(6)}   new ${t.created}, changed ${t.updated}${t.unchanged !== undefined ? `, unchanged ${t.unchanged}` : ''}${t.removed ? `, removed ${t.removed}` : ''}${t.moved ? `, at a new address ${t.moved}` : ''}`);
     line('people', report.people);
     line('sources', report.sources);
     line('pictures', report.media);

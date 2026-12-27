@@ -72,6 +72,7 @@ export interface Snapshot {
   stories: Story[];
   /** The chapters without their text: with the minutes each takes to read and the places it is about (its map's, its place cards', else its people's places to visit). */
   storyList: (Omit<Story, 'body'> & { minutes: number; places: string[] })[];
+  /** By address: the current one, and every one the chapter had before (its `slug` is the current one). */
   storyBySlug: Map<string, Story>;
   /** Service by war, joined to the current people and sources; null when the data build predates it. */
   service: ServiceView | null;
@@ -237,10 +238,11 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
   const storyBySlug = new Map<string, Story>();
   const storyList = stories.map((s) => {
     storyBySlug.set(s.slug, s);
-    const { body: _body, ...rest } = s;
+    const { body: _body, was: _was, ...rest } = s;
     const stats = extra.storyStats?.get(s.slug);
     return { ...rest, minutes: readingMinutes(stats?.words ?? 0), places: stats?.places ?? [] };
   });
+  for (const s of stories) for (const w of asArray<string>(s.was)) if (!storyBySlug.has(w)) storyBySlug.set(w, s);
 
   const meta: Meta = { ...(raw.meta && typeof raw.meta === 'object' ? raw.meta : {}), people: people.length, sources: sources.length };
 
@@ -736,7 +738,7 @@ export function createTreeService(deps: TreeServiceDeps): TreeService {
       const brief = snap.storyBySlug.get(slug);
       if (!brief) return null;
       if (brief.body !== undefined) return brief;
-      const rows = await db.query<{ body: unknown }>('SELECT body FROM fh.story WHERE slug = $1 AND hidden_at IS NULL', [slug]);
+      const rows = await db.query<{ body: unknown }>('SELECT body FROM fh.story WHERE slug = $1 AND hidden_at IS NULL', [brief.slug]);
       if (!rows.length) return null;
       return Array.isArray(rows[0].body) ? { ...brief, body: rows[0].body } : brief;
     },

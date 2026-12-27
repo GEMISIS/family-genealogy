@@ -152,7 +152,7 @@ async function main(): Promise<number> {
   console.log(`     dates with a qualifier other than exact: births ${await count("fh.person WHERE birth_qualifier IS NOT NULL AND birth_qualifier <> 'exact'")}, deaths ${await count("fh.person WHERE death_qualifier IS NOT NULL AND death_qualifier <> 'exact'")}; double-dated or ranged births: ${await count('fh.person WHERE birth_year_to IS NOT NULL')}; memorial links: ${await count('fh.person WHERE memorial_url IS NOT NULL')}`);
 
   // chapters: the build's blocks as typed blocks, with nothing lost on the way
-  const storyRows = await db.query<{ slug: string; body: unknown }>('SELECT slug, body FROM fh.story');
+  const storyRows = await db.query<{ slug: string; body: unknown }>('SELECT slug, body FROM fh.story WHERE moved_to IS NULL');
   const bodyOf = new Map(storyRows.map((r) => [r.slug, r.body]));
   const storyPeople = await db.query<{ story_slug: string; person_id: string; in_list: boolean | null }>('SELECT story_slug, person_id, in_list FROM fh.story_person');
   const known = new Set(ws.people.map((p) => p.id));
@@ -253,7 +253,11 @@ async function main(): Promise<number> {
   const timed = fromJson.stories.filter((x) => fromSql.storyList.find((l) => l.slug === x.slug)?.minutes === Math.max(1, Math.round(storyRefs(convertLegacyBody(x.body)).words / 220))).length;
   check(`chapter reading times (${fromSql.storyList.map((l) => l.minutes).join(', ')} minutes)`, timed === fromJson.stories.length, `${fromJson.stories.length - timed} differ`);
   let storyDiff = 0;
-  for (const s of fromJson.stories) if (firstDifference({ ...s, body: convertLegacyBody(s.body) }, await tree.story(s.slug))) storyDiff++;
+  // (the addresses a chapter had are not compared: the site may have added some)
+  for (const { was: _was, ...s } of fromJson.stories) {
+    const { was: _had, ...stored } = (await tree.story(s.slug)) ?? { was: undefined };
+    if (firstDifference({ ...s, body: convertLegacyBody(s.body) }, stored)) storyDiff++;
+  }
   check('chapters with their text (as typed blocks)', storyDiff === 0);
   const metaWant = { ...fromJson.meta, sources: (fromJson.meta.sources ?? 0) + journeySources };
   check('meta', firstDifference(metaWant, fromSql.meta) === null, firstDifference(metaWant, fromSql.meta) ?? '');
