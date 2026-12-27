@@ -677,7 +677,7 @@ export async function planFact(q: Queryable, plan: Plan, fact: ReadFact, opts: P
       const old = have.get(id);
       if (old) {
         // a place gets coordinates only when the record gives them and it has none
-        if (p.lat !== undefined && old.latitude === null) plan.statement('UPDATE fh.place SET latitude = $2, longitude = $3 WHERE id = $1 AND latitude IS NULL AND longitude IS NULL', [id, p.lat, p.lon], 1);
+        if (p.lat !== undefined && old.latitude === null) plan.statement('UPDATE fh.place SET latitude = $2, longitude = $3 WHERE id = $1 AND latitude IS NULL AND longitude IS NULL', [id, p.lat, p.lon], 1, { keeps: true });
         continue;
       }
       const where = p.cc ? { cc: p.cc, rg: p.rg } : (opts.resolve?.(p.text, p.year) ?? null);

@@ -220,6 +220,9 @@ The answer, for a relative who is not an administrator:
 
 A date and a place are separate pieces, so a reviewer can keep one and not the other. On the page of
 someone with an account of their own, the change waits for them first, as it would on the site.
+A change that says someone living has died is the exception: however it is told (a date, a grave, a marriage that ended
+by a death, a line about a funeral, a service record), it waits for an administrator alone, with everything sent on the
+same sources, and neither they nor whoever answers for them is asked or told.
 `list_my_suggestions` shows each set with what became of every piece. Limits: 40 changes and 20 records a
 set, 10 sources for each, 10 sets waiting at once, 30 sets a day.
 
@@ -299,8 +302,12 @@ For an assistant that was given the rights:
   administrator's name, and are in the change log, where they can be undone. Sources are still required,
   and a closed branch is still closed.
 - **Whatever takes something out of the record waits for a person on the site**: removing an entry or a
-  link, emptying a value or a part of an entry (the date of a journey's stop included), taking someone off a journey, grading someone "rejected".
-  So does every picture, everything sent with a scan, and every story: a new story or a new version of one is published by a
+  link, emptying a value or a part of an entry (the date of a journey's stop included), taking someone off a journey, being
+  less sure of something than the record is. Writing "unknown" or "not recorded" over a value is emptying it, and so is
+  putting a date without a year in the place of one that has a year. It counts too when it follows from another change:
+  a new unit for a soldier drops the regiment recorded with the old one unless the change names the regiment, and a new
+  war drops the side. The answer then says that the change waits because it takes something out of the record; a change
+  that only adds or corrects is applied at once. So does every picture, everything sent with a scan, and every story: a new story or a new version of one is published by a
   person who has read it (an idea for a story may be accepted). An assistant cannot get round this by
   deciding its own suggestion.
 - These tools are listed, and answered, for that administrator's assistants only:

@@ -288,7 +288,9 @@ describe('update_person', () => {
     expect(await life()).toMatchObject({ title: 'Beekeeper', date: '1970', place: 'York, England' });
     // grading someone as rejected takes them out of the family as surely
     expect((await tool(w, w.helper, 'update_person', send([{ op: 'fields', fields: { status: 'rejected' } }]))).data).toMatchObject({ applied: 0, waiting: 1 });
-    expect((await tool(w, w.helper, 'update_person', send([{ op: 'fields', fields: { status: 'probable' } }], { personId: 'sam' }))).data).toMatchObject({ applied: 1 });
+    // and so does being less sure of them; being surer takes nothing away
+    expect((await tool(w, w.helper, 'update_person', send([{ op: 'fields', fields: { status: 'probable' } }], { personId: 'sam' }))).data).toMatchObject({ applied: 0, waiting: 1 });
+    expect((await tool(w, w.helper, 'update_person', send([{ op: 'fields', fields: { status: 'probable' } }], { personId: 'zed' }))).data).toMatchObject({ applied: 1 });
   });
 });
 

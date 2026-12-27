@@ -342,7 +342,7 @@ function planHiddenLines(plan: Plan, old: readonly EventRow[], wanted: readonly 
     return !!w;
   };
   for (const h of hidden) take(h, (w) => words(w) === words(h)) || take(h, (w) => !had.has(words(w)) && !!h.date_text && w.date_text === h.date_text) || take(h, (w) => !had.has(words(w)) && w.id === h.id);
-  const mark = (id: string, h: EventRow | null) => plan.statement('UPDATE fh.event SET hidden_at = $2, hidden_by = $3 WHERE id = $1', [id, h?.hidden_at ?? null, h?.hidden_by ?? null], 1);
+  const mark = (id: string, h: EventRow | null) => plan.statement('UPDATE fh.event SET hidden_at = $2, hidden_by = $3 WHERE id = $1', [id, h?.hidden_at ?? null, h?.hidden_by ?? null], 1, { keeps: true });
   for (const h of hidden) if (!now.has(h.id) && wanted.some((w) => w.id === h.id)) mark(h.id, null);
   for (const [id, h] of now) if (id !== h.id) mark(id, h);
 }

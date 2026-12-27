@@ -556,6 +556,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const cut = body.crop !== undefined ? await recut(old, body.crop) : null;
       const again = newId(now(), 'self-');
       const review = pictureReviewFor(user);
+      const { index } = await tree.get();
       let made: { id: string; fresh: boolean } | undefined;
       try {
         await db.tx(async (q) => {
@@ -570,7 +571,9 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
           await q.execute('DELETE FROM fh.media WHERE id = $1', [id]);
           if (body.profile === true) await clearPortrait(q, user, personId, review === 'approved');
           const next: Row = { ...stored, ...row, ...cut, id: again, contribution_id: made.id, review, updated_at: nowIso(), updated_by: user.sub, ...(body.profile !== undefined ? { kind: profile ? 'portrait' : 'photo' } : {}) };
-          const shown = people ?? inIt.map((p) => String(p.person_id));
+          // (someone hidden is not among the people the member was shown, and stays in the picture)
+          const had = inIt.map((p) => String(p.person_id));
+          const shown = people ? [...people, ...had.filter((p) => !index.pos.has(p))] : had;
           await writePicture(q, next, shown, personId, profile);
           const plan = new Plan();
           logGone(plan, id);

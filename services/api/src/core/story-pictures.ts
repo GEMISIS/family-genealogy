@@ -190,7 +190,7 @@ export async function readStoryPictures(deps: PictureDeps, user: SessionUser, sn
 
 /** The pictures that still wait with the drafts an account has sent. */
 async function ownDraftPictures(db: Db, accountId: string): Promise<DraftPicture[]> {
-  const rows = await db.query<{ proposed: unknown }>("SELECT proposed FROM fh.suggestion WHERE kind = 'story' AND author_id = $1 AND status <> 'approved' ORDER BY created_at DESC, id DESC LIMIT 200", [accountId]);
+  const rows = await db.query<{ proposed: unknown }>("SELECT proposed FROM fh.suggestion WHERE kind = 'story' AND author_id = $1 AND status <> 'approved' AND hidden_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 200", [accountId]);
   const all = new Map(rows.flatMap((r) => draftPictures(r.proposed)).map((p) => [p.id, p]));
   if (!all.size) return [];
   const there = await selectIn<Row>(db, 'SELECT id FROM fh.media', 'id', [...all.keys()], "AND review = 'pending' AND hidden_at IS NULL");
