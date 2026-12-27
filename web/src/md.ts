@@ -10,13 +10,17 @@
 
    Pure (no page needed, so tested without one): `parse` to a small tree, `renderDoc` to HTML with everything
    escaped, `serialise` back to markdown, and `rewrite`, which keeps every block nobody changed exactly as it
-   was written. People never see the markdown: richtext.ts edits the tree, and the pages draw it. */
+   was written. People never see the markdown: richtext.ts edits the tree, and the pages draw it.
+
+   A story of the Stories section is this and a little more (pictures, cards, links to people, source marks, who a
+   quote is from): story-md.ts, which reads and writes its words through the `Dialect` at the end of "reading". */
 /** The longest narrative that can be saved (the server's). A story the research wrote may be longer: it reads,
     and must be shortened to be saved. */
 export const NARRATIVE_MAX = 20000;
 
-/** A stretch of words with one look: bold, italic, a link. A line break in it shows as a space. */
-export interface Run { text: string; b?: true; i?: true; href?: string }
+/** A stretch of words with one look: bold, italic, a link. A line break in it shows as a space. (`note`: in a
+    story only, the mark of a source by its number; it has no words and no look of its own.) */
+export interface Run { text: string; b?: true; i?: true; href?: string; note?: number }
 export type Block =
   | { type: 'p' | 'big' | 'h' | 'quote'; runs: Run[] }
   | { type: 'ul' | 'ol'; items: Run[][]; start?: number };
@@ -33,8 +37,21 @@ export function safeHref(url: string): string {
 /** White space that runs together (a no-break space is a character). */
 const isSpace = (c: string): boolean => c === ' ' || c === '\n' || c === '\t' || c === '\f' || c === '\v';
 const PUNCT = /^[!-/:-@[-`{-~]$/;
-interface Ch { c: string; b: boolean; i: boolean; href?: string }
-interface Stars { len: number; rem: number; open: boolean; close: boolean; b: boolean; i: boolean }
+interface Ch { c: string; b: boolean; i: boolean; href?: string; note?: number; at?: number }
+
+/** What a kind of document allows in its words besides bold and italic. */
+export interface Dialect {
+  /** the address a link may have as kept, else '' */
+  href(url: string): string;
+  /** whether "[words](address)" is a link when it is read */
+  link(url: string): boolean;
+  /** "[^12]" is the mark of source 12 */
+  notes: boolean;
+  /** further lines of plain words that would be read as something else: written so that they are not */
+  guard(line: string): string;
+}
+export const LIFE: Dialect = { href: safeHref, link: (url) => /^https?:\/\/[^/]/i.test(url), notes: false, guard: (l) => l };
+interface Stars { at: number; len: number; rem: number; open: boolean; close: boolean; b: boolean; i: boolean }
 
 /* where each "[" closes, found in one pass */
 function brackets(src: string): Map<number, number> {
@@ -48,7 +65,7 @@ function brackets(src: string): Map<number, number> {
 }
 
 /* "[words](http://…)" from `from`, whose "]" is at `k`; null: these are only characters */
-function linkAt(src: string, from: number, k: number | undefined): { words: string; href: string; end: number } | null {
+function linkAt(src: string, from: number, k: number | undefined, d: Dialect): { words: string; href: string; end: number } | null {
   if (k === undefined || src[k + 1] !== '(') return null;
   let href = '', open = 0;
   for (let j = k + 2; j < src.length && href.length <= 2000; j++) {
@@ -56,7 +73,7 @@ function linkAt(src: string, from: number, k: number | undefined): { words: stri
     if (c === '\\' && PUNCT.test(src[j + 1] || '')) c = src[++j];
     else if (/\s/.test(c)) return null;
     else if (c === '(') open++;
-    else if (c === ')' && open-- === 0) return /^https?:\/\/[^/]/i.test(href) ? { words: src.slice(from + 1, k), href, end: j + 1 } : null;
+    else if (c === ')' && open-- === 0) return d.link(href) ? { words: src.slice(from + 1, k), href, end: j + 1 } : null;
     href += c;
   }
   return null;
@@ -64,28 +81,51 @@ function linkAt(src: string, from: number, k: number | undefined): { words: stri
 
 /* the words of one block, a character at a time: asterisks are paired as CommonMark pairs them (its "multiple
    of three" rule included), opening before a non-space and closing after one */
-function inline(src: string, depth = 0): Ch[] {
+function inline(src: string, d: Dialect = LIFE): Ch[] {
+  if (!d.notes) return looks(src, d);
+  /* the marks of sources are taken out first (the server reads the words without them) and put back where they stood */
+  const notes: { at: number; n: number }[] = [];
+  let bare = '', from = 0;
+  for (const m of src.matchAll(/\\.|\[\^(\d{1,9})\]/gs)) {
+    if (m[1] === undefined) continue;
+    bare += src.slice(from, m.index);
+    from = m.index + m[0].length;
+    notes.push({ at: bare.length, n: Number(m[1]) });
+  }
+  if (!notes.length) return looks(src, d);
+  bare += src.slice(from);
+  const read = looks(bare, d), out: Ch[] = [];
+  let k = 0;
+  const put = (): void => { out.push({ c: '\ufffc', b: false, i: false, note: notes[k++].n }); };
+  for (const x of read) {
+    while (k < notes.length && notes[k].at <= (x.at ?? 0)) put();
+    out.push(x);
+  }
+  while (k < notes.length) put();
+  return out;
+}
+function looks(src: string, dialect: Dialect, depth = 0, base = 0): Ch[] {
   const nodes: (Ch | Stars)[] = [], closes = brackets(src);
-  const ch = (c: string): Ch => ({ c, b: false, i: false });
+  const ch = (c: string, at: number): Ch => ({ c, b: false, i: false, at: base + at });
   for (let k = 0; k < src.length;) {
     const c = String.fromCodePoint(src.codePointAt(k)!);
-    if (c === '\\' && (src[k + 1] === '\n' || PUNCT.test(src[k + 1] || ''))) { nodes.push(ch(src[k + 1])); k += 2; continue; }
+    if (c === '\\' && (src[k + 1] === '\n' || PUNCT.test(src[k + 1] || ''))) { nodes.push(ch(src[k + 1], k)); k += 2; continue; }
     if (c === '*') {
       let z = k;
       while (src[z] === '*') z++;
-      nodes.push({ len: z - k, rem: z - k, open: !isSpace(src[z] ?? ' '), close: !isSpace(src[k - 1] ?? ' '), b: false, i: false });
+      nodes.push({ at: base + k, len: z - k, rem: z - k, open: !isSpace(src[z] ?? ' '), close: !isSpace(src[k - 1] ?? ' '), b: false, i: false });
       k = z;
       continue;
     }
     if (c === '[' && depth < 3) {
-      const link = linkAt(src, k, closes.get(k));
+      const link = linkAt(src, k, closes.get(k), dialect);
       if (link) {
-        for (const x of inline(link.words || link.href, depth + 1)) nodes.push({ ...x, href: link.href });
+        for (const x of looks(link.words || link.href, dialect, depth + 1, link.words ? base + k + 1 : base + k)) nodes.push({ ...x, href: link.href });
         k = link.end;
         continue;
       }
     }
-    nodes.push(ch(c));
+    nodes.push(ch(c, k));
     k += c.length;
   }
   const openers: number[] = [];
@@ -107,7 +147,7 @@ function inline(src: string, depth = 0): Ch[] {
     if (d.open && d.rem > 0) openers.push(at);
   });
   /* stars that paired with nothing are stars */
-  return nodes.flatMap((n) => ('len' in n ? Array.from({ length: n.rem }, () => ({ c: '*', b: n.b, i: n.i })) : [n]));
+  return nodes.flatMap((n) => ('len' in n ? Array.from({ length: n.rem }, () => ({ c: '*', b: n.b, i: n.i, at: n.at })) : [n]));
 }
 
 /* ---------- the tree kept tidy ---------- */
@@ -131,7 +171,8 @@ function tidy(list: readonly Ch[]): Run[] {
   const out: Run[] = [];
   for (const x of kept) {
     const last = out[out.length - 1];
-    if (last && !!last.b === x.b && !!last.i === x.i && last.href === x.href) last.text += x.c;
+    if (x.note !== undefined) { out.push({ text: '', note: x.note }); continue; }
+    if (last && last.note === undefined && !!last.b === x.b && !!last.i === x.i && last.href === x.href) last.text += x.c;
     else out.push({ text: x.c, ...(x.b ? { b: true as const } : {}), ...(x.i ? { i: true as const } : {}), ...(x.href ? { href: x.href } : {}) });
   }
   return out;
@@ -141,10 +182,11 @@ function tidy(list: readonly Ch[]): Run[] {
 const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
 
 /** One block's words as they are kept. */
-export function tidyRuns(runs: readonly Run[]): Run[] {
+export function tidyRuns(runs: readonly Run[], d: Dialect = LIFE): Run[] {
   const chars: Ch[] = [];
   for (const r of runs) {
-    const href = r.href ? safeHref(r.href) : '';
+    if (r.note !== undefined) { if (d.notes) chars.push({ c: '\ufffc', b: false, i: false, note: r.note }); continue; }
+    const href = r.href ? d.href(r.href) : '';
     for (const c of r.text.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(CONTROLS, '')) chars.push({ c, b: !!r.b, i: !!r.i, href: href || undefined });
   }
   return tidy(chars);
@@ -155,7 +197,7 @@ export function normalise(doc: Doc): Doc {
   const out: Doc = [];
   for (const b of doc) {
     if ('items' in b) {
-      const items = b.items.map(tidyRuns).filter((r) => r.length), last = out[out.length - 1];
+      const items = b.items.map((r) => tidyRuns(r)).filter((r) => r.length), last = out[out.length - 1];
       if (!items.length) continue;
       if (last && 'items' in last && last.type === b.type) last.items.push(...items);
       else out.push({ type: b.type, items, ...(b.type === 'ol' && b.start !== undefined && b.start !== 1 ? { start: b.start } : {}) });
@@ -171,20 +213,26 @@ export function normalise(doc: Doc): Doc {
 
 type Type = Block['type'];
 /* a paragraph, a heading, a quote's paragraph or one item of a list */
-interface Unit { type: Type; runs: Run[]; n?: number; lines: string[]; gap: string }
+export interface Unit { type: Type; runs: Run[]; n?: number; lines: string[]; gap: string; at: number }
 
-/* the server's reading of the lines into blocks */
-function unitsOf(md: string): Unit[] {
+/** A document's lines, as they are read. */
+export const linesOf = (md: string): string[] => String(md || '').replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(CONTROLS, '').split('\n');
+/** The words of one line, or of lines that belong together. */
+export const readRuns = (src: string, d: Dialect): Run[] => tidy(inline(src, d));
+
+/* the server's reading of the lines into blocks (`at`: the line a unit starts on, from 0) */
+export function unitsOf(md: string, d: Dialect = LIFE): Unit[] {
   const found: (Unit & { text: string[] })[] = [];
-  let open: (Unit & { text: string[] }) | null = null, gap = '\n\n';
+  let open: (Unit & { text: string[] }) | null = null, gap = '\n\n', at = -1;
   const start = (type: Type, line: string, text: string, n?: number): Unit & { text: string[] } => {
-    const u = { type, lines: [line], text: [text.trim()], runs: [], gap, ...(n !== undefined ? { n } : {}) };
+    const u = { type, lines: [line], text: [text.trim()], runs: [], gap, at, ...(n !== undefined ? { n } : {}) };
     found.push(u);
     gap = '\n';
     return u;
   };
-  for (const line of String(md || '').replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(CONTROLS, '').split('\n')) {
+  for (const line of linesOf(md)) {
     let m: RegExpExecArray | null;
+    at++;
     if (!line.trim()) { open = null; gap = '\n\n'; }
     else if ((m = /^ {0,3}(#{1,2})(?:[ \t]+(.*))?$/.exec(line))) { start(m[1] === '#' ? 'big' : 'h', line, m[2] || ''); open = null; }
     else if ((m = /^ {0,3}-(?:[ \t]+(.*))?$/.exec(line))) open = start('ul', line, m[1] || '');
@@ -199,7 +247,7 @@ function unitsOf(md: string): Unit[] {
     } else if (open) { open.lines.push(line); open.text.push(line.trim()); }
     else open = start('p', line, line);
   }
-  return found.map(({ text, ...u }) => ({ ...u, runs: tidy(inline(text.join('\n'))) })).filter((u) => u.runs.length);
+  return found.map(({ text, ...u }) => ({ ...u, runs: tidy(inline(text.join('\n'), d)) })).filter((u) => u.runs.length);
 }
 
 export function parse(md: string): Doc {
@@ -243,6 +291,7 @@ function marked(runs: readonly Run[]): string {
   };
   const text = (s: string): string => s.replace(/[\\*[\]]/g, '\\$&');
   runs.forEach((r, at) => {
+    if (r.note !== undefined) { closeTo(0); out += '[^' + r.note + ']'; return; }
     let keep = 0;
     while (keep < stack.length && has(r, stack[keep])) keep++;
     closeTo(keep);
@@ -262,16 +311,16 @@ function marked(runs: readonly Run[]): string {
 }
 
 /* what can be seen of the looks: not those of a space */
-const seen = (runs: readonly Run[]): string => runs.map((r) => Array.from(r.text, (c) => (isSpace(c) ? ' ' : c + (r.b ? 'B' : '') + (r.i ? 'I' : '') + (r.href || ''))).join('')).join('');
+const seen = (runs: readonly Run[]): string => runs.map((r) => (r.note !== undefined ? '^' + r.note + '^' : '') + Array.from(r.text, (c) => (isSpace(c) ? ' ' : c + (r.b ? 'B' : '') + (r.i ? 'I' : '') + (r.href || ''))).join('')).join('');
 
 /* marks that cross in a way asterisks cannot say: an italic is given up where it is also bold (as the server
    does), then every italic, then every look; never a word, and never a link */
-function writeRuns(runs: readonly Run[]): string {
-  const without = (f: (r: Run) => Run): readonly Run[] => tidyRuns(runs.map(f));
+export function writeRuns(runs: readonly Run[], d: Dialect = LIFE): string {
+  const without = (f: (r: Run) => Run): readonly Run[] => tidyRuns(runs.map((r) => (r.note !== undefined ? r : f(r))), d);
   const tries = [() => runs, () => without((r) => (r.b ? { ...r, i: undefined } : r)), () => without((r) => ({ ...r, i: undefined }))];
   for (const t of tries) {
     const kept = t(), out = marked(kept);
-    if (seen(tidy(inline(out))) === seen(kept)) return out;
+    if (seen(tidy(inline(out, d))) === seen(kept)) return out;
   }
   return marked(without((r) => ({ text: r.text, href: r.href })));
 }
@@ -279,12 +328,12 @@ function writeRuns(runs: readonly Run[]): string {
 /* a line of plain words that would be read as a block of another kind */
 const asWords = (l: string): string => (/^[#>]/.test(l) || /^-(?=[\s-]|$)/.test(l) ? '\\' + l : l.replace(/^(\d{1,9})\.(?=\s|$)/, '$1\\.'));
 
-function writeUnit(type: Type, runs: readonly Run[], n: number): string {
+export function writeUnit(type: Type, runs: readonly Run[], n: number, d: Dialect = LIFE): string {
   /* a heading is one line, and a "#" at its end would read as the mark that closes one */
-  if (type === 'big' || type === 'h') return (type === 'big' ? '# ' : '## ') + writeRuns(runs).replace(/\n/g, ' ').replace(/(\s)(#+)$/, '$1\\$2');
-  const lines = writeRuns(runs).split('\n').map((l) => l.trim());
+  if (type === 'big' || type === 'h') return (type === 'big' ? '# ' : '## ') + writeRuns(runs, d).replace(/\n/g, ' ').replace(/(\s)(#+)$/, '$1\\$2');
+  const lines = writeRuns(runs, d).split('\n').map((l) => l.trim());
   const mark = type === 'ul' ? '- ' : type === 'ol' ? n + '. ' : type === 'quote' ? '> ' : '';
-  return lines.map((l, i) => (i ? (type === 'quote' ? '> ' : '') + asWords(l) : mark ? mark + l : asWords(l))).join('\n');
+  return lines.map((l, i) => (i ? (type === 'quote' ? '> ' : '') + d.guard(asWords(l)) : mark ? mark + l : d.guard(asWords(l)))).join('\n');
 }
 
 const unitsIn = (doc: Doc): { type: Type; runs: Run[]; n: number }[] => doc.flatMap((b): { type: Type; runs: Run[]; n: number }[] => ('items' in b

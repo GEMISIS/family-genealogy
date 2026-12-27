@@ -5,13 +5,12 @@
                        is accepted too and lands on it)
      #stories-places   every place to visit, near home first (the old "Places to see" page; #visit lands here)
 
-   One renderer draws every chapter from the common block format of stories-api.ts: the chapters the
-   research build wrote, the ones the database returns, and a draft that waits for an administrator
-   (`v.storyPreview`). It never throws on a body it does not understand and never prints one raw: a
-   block it does not know is left out.
+   One page draws every story: from its document (story-md.ts), or, for a draft sent before stories were documents
+   and in the read-only build, from the older list of blocks (stories-api.ts). It never throws on a text it does not
+   understand and never prints one raw: what it does not know is left out.
 
    Both modes: the read-only build draws the same pages from data/stories.json, data/visit.json and the
-   people index. Nothing here writes. */
+   people index. Nothing here writes: story-edit.ts does. */
 import './ui.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import './start.ts';
@@ -20,12 +19,13 @@ import { A, FH, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { townOf } from './places.ts';
-import { DRAFT_LIMITS, draftOf, placesOfStory, readMinutes, storiesApi, storyPeople, storyRefs, toDoc } from './stories-api.ts';
-import { isWithdrawn, proposeApi } from './propose.ts';
-import type { StoryBlock, StoryDoc, StoryDraft, StoryDraftSource, StoryMapPlace, StoryPlace, StoryTimelineItem } from './stories-api.ts';
-import type { FormError, Picker } from './ui.ts';
+import { draftOf, placesOfStory, readMinutes, refsOf, storiesApi, storyPeople, toDoc } from './stories-api.ts';
+import { isWithdrawn } from './propose.ts';
+import { renderStory } from './story-md.ts';
+import type { StoryHooks } from './story-md.ts';
+import type { StoryBlock, StoryDoc, StoryMapPlace, StoryPlace, StoryTimelineItem } from './stories-api.ts';
 import type { Globe, GlobeFeature, GlobeTarget, GlobeTopology, LonLat } from './globe.ts';
-import type { Grave, LightPerson, Media, Source, StoreError, Story, Suggestion, VisitData, VisitEntry } from './types.ts';
+import type { Grave, LightPerson, Media, Source, StoreError, Story, VisitData, VisitEntry } from './types.ts';
 import { drawRoutes, journeyCard, journeyPlans, journeysApi } from './journey.ts';
 import type { JourneyBrief } from './journey.ts';
 
@@ -40,9 +40,8 @@ declare module './core.ts' {
     /** every place to visit (the second tab of Stories) */
     storiesPlaces(seq: number): void;
     /** Draws a chapter, or a draft of one, into `box` exactly as the story page would: `story` is a whole
-        chapter or draft (`{title, dek, hero, people, body, …}`) or only its list of blocks, in the common
-        format or the older one. Never throws; a block it cannot read is left out. Safe for text nobody
-        has checked yet: only `<b>`, `<i>`, `<em>` and `[[person-id|words]]` are honoured. */
+        chapter or draft, or what a suggestion proposes (`{story, pictures}`). Never throws; what it cannot
+        read is left out. Safe for text nobody has checked yet: everything is escaped. */
     storyPreview(story: unknown, box: HTMLElement): void;
     /** Draws the story each suggestion of `list` carries as a draft into its placeholder under `root`
         (`[data-story-draft="<suggestion id>"]`, which `A.suggestionBody` writes): the review queue and "My suggestions".
@@ -50,9 +49,6 @@ declare module './core.ts' {
     storyDrafts(root: ParentNode, list: readonly { id: string; kind?: string; status?: string; note?: string; by?: { sub: string }; proposed?: Record<string, unknown> }[]): void;
     /** The block for a profile: the stories this person is in, by title ('' when there are none). */
     storiesOf(personId: string): string;
-    /** api mode: write a story and send it for review (a draft is a suggestion an administrator publishes).
-        `again`: the id of a draft of the reader's own to change and send again. */
-    storyWrite(seq: number, again?: string): void;
     /** The card of one place to visit, as an article and the Places tab draw it, for another page (a journey's
         places to see). A picture on it is a button `data-fig="<n>"`: n is its place in `figs`, which the card
         adds its picture to, for the caller to open in the viewer. */
@@ -126,8 +122,10 @@ function cites(ctx: Ctx, list?: number[]): string {
 }
 
 /* ---------- figures ---------- */
-function figure(ctx: Ctx, m: Media, caption?: string, cls?: string): string {
-  const i = ctx.figs.push(m) - 1, words = caption ? inline(caption) : esc(m.caption || ''), alt = plain(caption || m.caption);
+function figure(ctx: Ctx, m: Media, caption?: string, cls?: string): string { return figureOf(ctx, m, caption ? inline(caption) : esc(m.caption || ''), plain(caption || m.caption), cls); }
+/* `words`: the caption as HTML; `alt`: the same without looks */
+function figureOf(ctx: Ctx, m: Media, words: string, alt: string, cls?: string): string {
+  const i = ctx.figs.push(m) - 1;
   return '<figure class="sto-fig' + (cls ? ' ' + cls : '') + '"><button type="button" class="sto-fig-btn" data-fig="' + i + '" aria-label="Enlarge' + (alt ? ': ' + esc(alt) : ' the picture') + '">' +
     '<img src="' + esc(u.full(m)) + '" alt="' + esc(alt) + '"' + (m.w && m.h ? ' width="' + esc(m.w) + '" height="' + esc(m.h) + '" style="--nw:' + Number(m.w) + 'px;--ar:' + (Number(m.w) / Number(m.h)).toFixed(4) + '"' : '') + ' loading="lazy"></button>' +
     (words || m.credit ? '<figcaption>' + words + (m.credit ? ' <span class="sto-credit">' + esc(m.credit) + '</span>' : '') + '</figcaption>' : '') + '</figure>';
@@ -135,8 +133,11 @@ function figure(ctx: Ctx, m: Media, caption?: string, cls?: string): string {
 /* a very wide picture keeps the whole measure to itself; two others in a row share it */
 function pairs(m: Media): boolean { return !(m.w && m.h && m.w / m.h > 1.7); }
 
+/** The picture of the gallery, or one that waits with this draft. */
+function mediaOf(doc: StoryDoc, id: string): Media | undefined { return st.M[id] || (doc.waiting || {})[id]; }
+
 /* ---------- person cards ---------- */
-function personCard(id: string, note?: string): string {
+export function personCard(id: string, note?: string): string {
   const p = P(id); if (!p) return '';
   const when = u.when(p), rel = relOf(id);
   return '<a class="sto-person ' + u.sideClass(p) + '" href="#p-' + esc(p.id) + '">' + u.avatar(p) + '<span class="sto-person-t"><b>' + esc(p.name) + '</b>' +
@@ -153,7 +154,7 @@ interface PlaceCardOptions {
   /** the heading level inside the card */
   h?: 'h3' | 'h4';
 }
-function placeCard(ctx: { figs: Media[] }, e: VisitEntry, o: PlaceCardOptions): string {
+export function placeCard(ctx: { figs: Media[] }, e: VisitEntry, o: PlaceCardOptions = {}): string {
   const m = e.media ? st.M[e.media] : undefined, rows: [string, string][] = [], h = o.h || 'h3';
   if (e.visit_note) rows.push(['Visiting', esc(e.visit_note)]);
   if (e.catalogue) rows.push(['Reference', esc(e.catalogue)]);
@@ -207,7 +208,40 @@ function mapBlock(ctx: Ctx, b: Extract<StoryBlock, { type: 'map' }>): string {
 }
 
 /* ---------- the body ---------- */
+/* the opening paragraph gets its large first letter when it is long enough to carry one */
+function firstClass(words: string): string { return words.length > 220 && /^[A-Za-zÀ-ÿ]/.test(words) ? 'first' : ''; }
+/* a globe while the article has globes to give (a phone gets one) */
+function globeLeft(ctx: Ctx): boolean { const yes = ctx.globes < (phone() ? 1 : 4); if (yes) ctx.globes++; return yes; }
+/* how the story's document is drawn here (story-md.ts has the walk through it) */
+function hooks(ctx: Ctx): StoryHooks {
+  return {
+    person: (id) => (P(id) ? '#p-' + id : ''),
+    source: (n) => cites(ctx, [n]),
+    picture: (ref, caption, words) => {
+      const m = mediaOf(ctx.doc, ref.replace(/^picture:/, ''));
+      return m ? figureOf(ctx, m, caption, words || m.caption || '', pairs(m) ? 'pairs' : '') : '';
+    },
+    card: (kind, id, note) => {
+      if (kind === 'person') return personCard(id, note);
+      if (kind === 'place') { const sp = ctx.places.find((x) => x.entry.id === id); return sp ? placeCard(ctx, sp.entry, { note }) : ''; }
+      const j = ctx.journeys[id];
+      return j ? journeyCard(j, { note, noMap: !globeLeft(ctx) }) : '';
+    },
+    first: firstClass,
+    row: (kind, html) => {
+      if (kind === 'person') return '<div class="sto-people">' + html.join('') + '</div>';
+      /* two pictures that fit side by side share the measure (and stack on a phone) */
+      let out = '';
+      for (let i = 0; i < html.length; i++) {
+        const two = i + 1 < html.length && [html[i], html[i + 1]].every((x) => x.startsWith('<figure class="sto-fig pairs"'));
+        out += two ? '<div class="sto-pair">' + html[i] + html[++i] + '</div>' : html[i];
+      }
+      return out;
+    },
+  };
+}
 function bodyHtml(ctx: Ctx): string {
+  if (ctx.doc.text) return renderStory(ctx.doc.text, hooks(ctx));
   const body = ctx.doc.body;
   let html = '', first = true;
   for (let i = 0; i < body.length; i++) {
@@ -215,8 +249,7 @@ function bodyHtml(ctx: Ctx): string {
     switch (b.type) {
       case 'heading': html += '<h2>' + esc(b.text) + '</h2>'; break;
       case 'text': {
-        /* the opening paragraph gets its large first letter when it is long enough to carry one */
-        const drop = first && plain(b.text).length > 220 && /^[A-Za-zÀ-ÿ]/.test(plain(b.text));
+        const drop = first && firstClass(plain(b.text)) !== '';
         first = false;
         html += '<p' + (drop ? ' class="first"' : '') + '>' + inline(b.text) + cites(ctx, b.src) + '</p>';
         break;
@@ -249,12 +282,8 @@ function bodyHtml(ctx: Ctx): string {
       case 'timeline': html += timeline(ctx, b); break;
       case 'map': html += mapBlock(ctx, b); break;
       case 'journey': {
-        /* a journey of the record: its card, with a globe of its route while the article has globes to give (a phone gets one) */
         const j = ctx.journeys[b.id];
-        if (!j) break;
-        const globe = ctx.globes < (phone() ? 1 : 4);
-        if (globe) ctx.globes++;
-        html += journeyCard(j, { note: b.note, noMap: !globe });
+        if (j) html += journeyCard(j, { note: b.note, noMap: !globeLeft(ctx) });
         break;
       }
       default: break;
@@ -272,19 +301,19 @@ function filedUnder(s: { branch?: string; side?: string; kicker?: string }): str
 }
 const FACES = 8;
 function articleHtml(ctx: Ctx): string {
-  const d = ctx.doc, m = d.hero ? st.M[d.hero] : undefined, mins = d.minutes || readMinutes(d.body);
+  const d = ctx.doc, m = d.hero ? mediaOf(d, d.hero) : undefined, mins = d.minutes || readMinutes(d), written = !!(d.text || d.body).length;
   const tall = !!m && !!m.w && !!m.h && m.w / m.h < 1.25;
-  const everyone = storyPeople(d).map(P).filter(known), listed = d.people.map(P).filter(known), faces = listed.slice(0, FACES);
+  const everyone = storyPeople(d).map(P).filter(known), listed = d.people.map(P).filter(known), faces = (listed.length ? listed : everyone).slice(0, FACES);
   const i = ctx.preview ? -1 : st.stories.findIndex((x) => x.slug === d.slug), prev = i > 0 ? st.stories[i - 1] : undefined, next = i >= 0 ? st.stories[i + 1] : undefined;
-  const head = '<div class="sto-hero-t"><p class="eyebrow">' + esc(filedUnder(d).concat(d.body.length ? [mins + ' min read'] : []).join(' · ') || 'Story') + '</p>' +
+  const head = '<div class="sto-hero-t"><p class="eyebrow">' + esc(filedUnder(d).concat(written ? [mins + ' min read'] : []).join(' · ') || 'Story') + '</p>' +
     '<h1' + (d.title.length > 48 ? ' class="long"' : '') + '>' + esc(d.title || 'Untitled story') + '</h1>' + (d.dek ? '<p class="sto-dek">' + esc(d.dek) + '</p>' : '') +
     (faces.length ? '<ul class="sto-faces" aria-label="The people in this story">' + faces.map((p) => '<li><a class="' + u.sideClass(p) + '" href="#p-' + esc(p.id) + '">' + u.avatar(p) + '<span>' + esc(p.name) + '</span></a></li>').join('') +
       (everyone.length > faces.length ? '<li><button type="button" class="sto-faces-more" data-to="people">and ' + (everyone.length - faces.length) + ' more</button></li>' : '') + '</ul>' : '') + '</div>';
   const body = bodyHtml(ctx);
   /* the cards the story names itself stand in its text; at the end, every place that belongs to it */
-  const sourced = storyRefs(d.body).sources.map((n) => ctx.S[n]).filter(known);
+  const sourced = refsOf(d).sources.map((n) => ctx.S[n]).filter(known);
   return '<article class="sto-art side-' + esc(d.side || 'p') + (ctx.preview ? ' sto-preview' : '') + '">' +
-    (ctx.preview ? '' : '<p class="sto-back"><a href="#stories"><span aria-hidden="true">←</span> All stories</a></p>') +
+    (ctx.preview ? '' : '<p class="sto-back"><a href="#stories"><span aria-hidden="true">←</span> All stories</a>' + (st.api && st.user && d.version ? '<a class="btn quiet small sto-edit" href="#stories-edit-' + esc(d.slug) + '">' + (st.user.isAdmin ? 'Edit this story' : 'Suggest a change to this story') + '</a>' : '') + '</p>') +
     '<header class="sto-hero' + (m ? (tall ? ' tall' : ' wide') : '') + '">' + head + (m ? figure(ctx, m, undefined, 'sto-hero-fig') : '') + '</header>' +
     '<div class="sto-body">' + (body || '<p class="note">This story has no text yet.</p>') + '</div>' +
     '<footer class="sto-end">' +
@@ -302,8 +331,8 @@ function navCard(s: Story, label: string, cls: string): string {
 /* What an article needs besides its own text: the places to visit, and the source records it cites. A chapter
    of the API arrives with its sources; a draft, and the read-only build, have them looked up by number. */
 function gather(doc: StoryDoc, preview: boolean): Promise<Ctx> {
-  const refs = storyRefs(doc.body);
-  /* the journeys are read only for a story that has a journey block */
+  const refs = refsOf(doc);
+  /* the journeys are read only for a story that names one */
   const journeys = refs.journeys.length ? journeysApi.list().then((l) => l, (): JourneyBrief[] => []) : Promise.resolve<JourneyBrief[]>([]);
   return Promise.all([storiesApi.visit(), doc.sources ? Promise.resolve(doc.sources) : storiesApi.sources(refs.sources), journeys]).then((r): Ctx => {
     const J: Record<string, JourneyBrief> = {};
@@ -421,7 +450,8 @@ v.story = (slug, seq) => {
   sweep();
   u.whileLoading(u.main, 'Opening the story…', storiesApi.story(slug).then((doc) => gather(doc, false))).then((ctx) => {
     if (!A.current(seq)) return;
-    show(articleHtml(ctx));
+    const said = st.flash; st.flash = null;
+    show((said ? '<p class="flash sto-said" role="status">' + esc(said) + '</p>' : '') + articleHtml(ctx));
     const art = u.main.querySelector<HTMLElement>('.sto-art');
     if (art) wire(art, ctx, () => A.current(seq));
     u.title(ctx.doc.title);
@@ -451,7 +481,11 @@ v.storyDrafts = (root, list) => {
   root.querySelectorAll<HTMLElement>('[data-story-draft]').forEach((box) => {
     const s = list.find((x) => x.id === box.dataset.storyDraft), draft = draftOf(s);
     if (!s || !draft) return;
-    v.storyPreview(draft, box);
+    v.storyPreview(s.proposed, box);
+    /* what the draft was kept with (the version it is of, its waiting pictures) is not for reading: the page that
+       drew the card listed it under the story as it came */
+    const raw = draft && typeof draft === 'object' && 'markdown' in draft ? box.nextElementSibling : null;
+    if (raw && raw.matches('dl.facts')) raw.remove();
     /* the reader's own draft, while it waits or after it was turned down: changed in the form it was written in */
     const mine = !s.by || s.by.sub === me, open = s.status === 'pending' || (s.status === 'rejected' && !isWithdrawn(s));
     const next = box.nextElementSibling;
@@ -502,7 +536,7 @@ v.stories = () => {
   /* the read-only build: its list says nothing of how long a read each is, so it is counted from the text (in memory) */
   if (list.length && !st.api) storiesApi.all().then((docs) => {
     if (st.stories !== list) return;
-    const mins = new Map(docs.filter((d) => d.body.length).map((d): [string, number] => [d.slug, readMinutes(d.body)]));
+    const mins = new Map(docs.filter((d) => d.body.length).map((d): [string, number] => [d.slug, readMinutes(d)]));
     u.main.querySelectorAll<HTMLElement>('.sto-card-m[data-min]').forEach((at) => { const n = mins.get(at.dataset.min || ''); if (n) at.textContent = n + ' min read'; });
   }, () => { });
 };
@@ -582,427 +616,6 @@ function drawPlaces(d: VisitData, docs: StoryDoc[]): void {
   draw(); u.title('Places to visit');
 }
 
-/* ---------- write a story (api mode) ---------- */
-/* A story is written as parts, in order. "Text" is typed as one would write it: an empty line ends a paragraph,
-   a short line that starts with "#" is a heading, and only <b>, <i> and <em> stay as markup (any other angle
-   bracket is written out). Every other part is one block of the common format with a small form of its own:
-   a quotation with its source, a picture of the family's, a person, a place to visit, a few dated lines, a
-   few places, a journey of the record. Parts move up and down. What is sent is a draft: a suggestion of kind
-   `story` an administrator reads and publishes. A draft that still waits, or was turned down, is changed in
-   the same form: the new version is sent, and the one that waited is withdrawn. */
-function marked(text: string): string { return text.split(/(<\/?(?:b|i|em)>)/g).map((t, i) => (i % 2 ? t : t.replace(/</g, '&lt;').replace(/>/g, '&gt;'))).join(''); }
-function blocksOfText(text: string): StoryBlock[] {
-  return text.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n/).map((x) => x.trim()).filter(Boolean).map((para): StoryBlock => {
-    const h = /^#{1,3}\s*(\S.*)$/.exec(para);
-    if (h && para.indexOf('\n') < 0) return { type: 'heading', text: h[1].replace(/[<>]/g, '').trim() };
-    return { type: 'text', text: marked(para.replace(/\s*\n\s*/g, ' ')) };
-  });
-}
-const noAngles = (x: string): string => x.replace(/[<>]/g, '').trim();
-const typedBack = (x: string): string => x.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-
-interface PartLine { date: string; text: string }
-interface PartPlace { name: string; cc: string; year: string; note: string }
-/** One part of a story being written: what its small form holds, as typed. */
-type Part =
-  | { k: 'text'; id: string; text: string }
-  | { k: 'quote'; id: string; text: string; source: string; n: string }
-  | { k: 'figure'; id: string; media: string; caption: string; find: string }
-  | { k: 'person'; id: string; person: LightPerson | null; note: string }
-  | { k: 'place'; id: string; visit: string; note: string }
-  | { k: 'timeline'; id: string; title: string; lines: PartLine[] }
-  | { k: 'map'; id: string; title: string; places: PartPlace[] }
-  | { k: 'journey'; id: string; journey: string; note: string };
-type PartKind = Part['k'];
-/* [what a part is called, what the button that adds one says] in the order they are offered */
-const PARTS: [PartKind, string, string][] = [['text', 'Text', 'Text'], ['quote', 'Quotation', 'A quotation'], ['figure', 'Picture', 'A picture'], ['person', 'Person', 'A person'], ['place', 'Place to visit', 'A place to visit'], ['timeline', 'Timeline', 'A timeline'], ['map', 'Map', 'A map'], ['journey', 'Journey', 'A journey']];
-function partWord(k: PartKind): string { const p = PARTS.find((x) => x[0] === k); return p ? p[1] : ''; }
-/* the countries a place of a small map can be put in: those the globe can find by their code */
-let countryList: [string, string][] | null = null;
-function countries(): [string, string][] {
-  if (countryList) return countryList;
-  let name = (cc: string): string => cc;
-  try { const dn = new Intl.DisplayNames(['en'], { type: 'region' }); name = (cc) => dn.of(cc) || cc; } catch { /* the codes stand */ }
-  const list = Object.keys(NUM).map((k): [string, string] => [NUM[k], name(NUM[k])]).sort((a, b) => a[1].localeCompare(b[1]));
-  return (countryList = list);
-}
-/* a draft as parts: paragraphs and headings that follow one another are one "Text" part, as they were typed */
-function partsOf(doc: StoryDoc, fresh: () => string): Part[] {
-  const parts: Part[] = [];
-  doc.body.forEach((b) => {
-    const last = parts[parts.length - 1];
-    switch (b.type) {
-      case 'heading': case 'text': {
-        const words = b.type === 'heading' ? '# ' + b.text : typedBack(b.text);
-        if (last && last.k === 'text') last.text += '\n\n' + words; else parts.push({ k: 'text', id: fresh(), text: words });
-        break;
-      }
-      case 'quote': parts.push({ k: 'quote', id: fresh(), text: b.text, source: b.source, n: b.n ? String(b.n) : '' }); break;
-      case 'figure': parts.push({ k: 'figure', id: fresh(), media: b.media, caption: typedBack(b.caption || ''), find: '' }); break;
-      case 'person': parts.push({ k: 'person', id: fresh(), person: P(b.id) || null, note: b.note || '' }); break;
-      case 'place': parts.push({ k: 'place', id: fresh(), visit: b.visit, note: b.note || '' }); break;
-      case 'timeline': parts.push({ k: 'timeline', id: fresh(), title: b.title || '', lines: b.items.map((it) => ({ date: it.date, text: typedBack(it.text) })) }); break;
-      case 'map': parts.push({ k: 'map', id: fresh(), title: b.title || '', places: b.places.map((x) => ({ name: x.name, cc: x.cc || '', year: x.year != null ? String(x.year) : '', note: x.note || '' })) }); break;
-      case 'journey': parts.push({ k: 'journey', id: fresh(), journey: b.id, note: b.note || '' }); break;
-      default: break;
-    }
-  });
-  return parts;
-}
-
-v.storyWrite = (seq, again) => {
-  if (!again) { writeForm(seq, null); return; }
-  u.loading('Opening your story…');
-  store.mySuggestions().then((list) => {
-    if (!A.current(seq)) return;
-    const s = list.find((x) => x.id === again), draft = draftOf(s);
-    if (!s || !draft || s.status === 'approved' || isWithdrawn(s)) {
-      show('<div class="wrap narrow sto-write"><div class="page-h"><h1>This story cannot be changed here</h1><p>' + (s && s.status === 'approved' ? 'An administrator has published it. To change a published story, write to an administrator.' : 'It is not among the stories you have sent that still wait for an administrator.') + '</p></div><p class="actions"><a class="btn" href="#stories">Back to the stories</a><a class="btn quiet" href="#mine">My suggestions</a></p></div>');
-      u.title('Write a story');
-      return;
-    }
-    writeForm(seq, s);
-  }, (e: StoreError) => { if (A.current(seq)) u.problem('Your story could not be opened', e, () => { A.route(); }); });
-};
-
-function writeForm(seq: number, old: Suggestion | null): void {
-  const was = old ? toDoc(draftOf(old)) : null, waiting = !!old && old.status === 'pending';
-  const chosen: LightPerson[] = was ? was.people.map(P).filter(known) : [];
-  const branches = (st.meta.branches || []).filter((b) => b.count);
-  let serial = 0;
-  const fresh = (): string => 'b' + (++serial);
-  let parts: Part[] = was ? partsOf(was, fresh) : [];
-  if (!parts.length) parts = [{ k: 'text', id: fresh(), text: '' }];
-  /* what the selects offer: read once, when the form opens */
-  let visits: VisitEntry[] | null = null, journeys: JourneyBrief[] | null = null;
-  const pickers: Record<string, Picker> = {};
-  const src0 = old && old.sources[0] ? old.sources[0] : null;
-  show('<div class="wrap narrow sto-write"><p class="sto-back"><a href="#stories"><span aria-hidden="true">←</span> All stories</a></p>' +
-    '<div class="page-h"><h1>' + (old ? 'Change your story' : 'Write a story') + '</h1><p>' + (old ? (waiting ? 'This is the story you sent. Change what you like and send it again: the administrators then read the new version in place of the old one.' : 'An administrator did not publish this story as it was. Change what you like and send it again.') : 'Tell it as you would at the table. When you send it, an administrator reads it and publishes it with the other stories; until then only you and the administrators can see it.') + '</p>' +
-    (old && old.note && !waiting ? '<p class="note"><b>The administrator’s note:</b> ' + esc(old.note) + '</p>' : '') + '</div>' +
-    '<form id="sw-form" class="form panel" novalidate>' + u.formTop() +
-    u.field({ id: 'sw-title', label: 'Title', required: true, value: was ? was.title : '', attrs: ' maxlength="' + DRAFT_LIMITS.title + '"' }) +
-    u.field({ id: 'sw-dek', label: 'One line about it', optional: true, hint: 'Shown under the title, for example “Four generations on one street.”', value: was ? was.dek || '' : '', attrs: ' maxlength="' + DRAFT_LIMITS.dek + '"' }) +
-    '<fieldset class="group sw-story"><legend>The story</legend><p class="hint">Written from top to bottom. Start with the text; a quotation, a picture, a person, a place, a timeline, a map or a journey can be added between its parts.</p>' +
-    '<ol class="sw-parts" id="sw-parts"></ol>' +
-    '<div class="sw-add" role="group" aria-labelledby="sw-add-l"><p class="sw-add-l" id="sw-add-l">Add to the story</p>' + PARTS.map((x) => '<button type="button" class="btn quiet small" data-add="' + x[0] + '">' + x[2] + '</button>').join('') + '</div></fieldset>' +
-    '<fieldset class="group"><legend>Who is in it <span class="opt">(optional)</span></legend><p class="hint">Their pictures are shown under the title and the story is linked from their pages.</p><ul class="sto-write-people" id="sw-people"></ul><div class="field" id="sw-pick"></div></fieldset>' +
-    (branches.length > 1 ? u.field({ id: 'sw-branch', label: 'Which part of the family', optional: true, value: was ? was.branch || '' : '', options: [['', 'Not sure']].concat(branches.map((b) => [b.id, b.label])).map((x): [string, string] => [x[0], x[1]]) }) : '') +
-    '<fieldset class="group"><legend>Where the story comes from</legend>' +
-    u.field({ id: 'sw-src', label: 'Who told it, or where is it written down', required: true, hint: 'For example “My grandmother, Edith” or “A letter kept in the family”.', value: src0 ? src0.title : '', attrs: ' maxlength="300"' }) +
-    u.field({ id: 'sw-how', label: 'When and how you came by it', required: true, hint: 'For example “She told me at Christmas 1998”. A web address is fine too.', value: src0 ? src0.url || src0.citation || '' : '', attrs: ' maxlength="1000"' }) + '</fieldset>' +
-    '<div class="actions"><button type="button" class="btn quiet" id="sw-preview">See how it will look</button><button type="submit" class="btn" id="sw-send">' + (old ? 'Send it again' : 'Send it for review') + '</button></div></form>' +
-    '<section class="sto-write-preview" id="sw-out" aria-live="polite" hidden><h2 class="h3">How it will look</h2><div class="panel" id="sw-box"></div></section></div>');
-  const form = u.el('sw-form', HTMLFormElement), list = u.el('sw-people'), box = u.el('sw-parts');
-  let pk: Picker | null = null;
-  const drawPeople = (): void => {
-    list.innerHTML = chosen.map((p, i) => '<li>' + u.avatar(p) + '<span>' + esc(p.name) + '</span><button type="button" class="btn quiet small" data-rm="' + i + '">Remove<span class="sr"> ' + esc(p.name) + '</span></button></li>').join('');
-  };
-  pk = u.picker(u.el('sw-pick'), { id: 'sw-person', label: 'Add a person', optional: true, placeholder: 'Type a name', onChange: (p) => {
-    const q = p ? P(p.id) : undefined;
-    if (q && chosen.indexOf(q) < 0 && chosen.length < 60) { chosen.push(q); drawPeople(); }
-    if (pk) { pk.set(null); pk.input.focus(); }
-  } });
-  list.addEventListener('click', (e) => { const b = u.hit(e, '[data-rm]'); if (!b) return; chosen.splice(Number(b.dataset.rm), 1); drawPeople(); if (pk) pk.input.focus(); });
-  drawPeople();
-
-  /* ---- the parts: drawn from what is held; what is typed is read back before anything is drawn again ---- */
-  const raw = (id: string): string => { const e = u.$(id); return e instanceof HTMLTextAreaElement || e instanceof HTMLInputElement || e instanceof HTMLSelectElement ? e.value : ''; };
-  const one = (id: string): string => raw(id).trim();
-  function sync(): void {
-    parts.forEach((p) => {
-      const pre = 'sw-' + p.id;
-      if (!u.$(pre)) return;
-      switch (p.k) {
-        case 'text': p.text = raw(pre + '-text'); break;
-        case 'quote': p.text = raw(pre + '-q'); p.source = one(pre + '-src'); p.n = one(pre + '-n'); break;
-        case 'figure': p.caption = one(pre + '-cap'); p.find = one(pre + '-find'); break;
-        case 'person': p.note = one(pre + '-note'); break;
-        /* a select is read once it has its choices: until then what is held stands */
-        case 'place': if (visits) p.visit = raw(pre + '-visit'); p.note = one(pre + '-note'); break;
-        case 'timeline': p.title = one(pre + '-title'); p.lines.forEach((l, i) => { l.date = one(pre + '-d' + i); l.text = one(pre + '-t' + i); }); break;
-        case 'map': p.title = one(pre + '-title'); p.places.forEach((x, i) => { x.name = one(pre + '-n' + i); x.cc = raw(pre + '-c' + i); x.year = one(pre + '-y' + i); x.note = one(pre + '-o' + i); }); break;
-        case 'journey': if (journeys) p.journey = raw(pre + '-journey'); p.note = one(pre + '-note'); break;
-        default: break;
-      }
-    });
-  }
-  /* the pictures a picture part offers: the one chosen first, then those whose caption or people match what is typed */
-  function picsHtml(p: Extract<Part, { k: 'figure' }>): string {
-    const words = p.find.toLowerCase().split(/\s+/).filter(Boolean);
-    const says = (m: Media): string => ((m.caption || '') + ' ' + (m.people || []).map((id) => { const q = P(id); return q ? q.name : ''; }).join(' ') + ' ' + (m.year || '')).toLowerCase();
-    const pool = st.media.filter((m) => !m.hidden), on = pool.find((m) => m.id === p.media);
-    const hits = pool.filter((m) => m !== on && words.every((w) => says(m).indexOf(w) >= 0)), shown = (on ? [on] : []).concat(hits.slice(0, on ? 11 : 12));
-    if (!pool.length) return '<p class="note">The record has no pictures yet. Remove this part, or add pictures first.</p>';
-    return (shown.length ? shown.map((m) => '<button type="button" class="sw-pic" data-pick="' + esc(m.id) + '" aria-pressed="' + (m.id === p.media) + '"><img src="' + esc(u.img(m)) + '" alt="" loading="lazy"><span>' + esc(m.caption || 'A picture without a caption') + '</span></button>').join('') : '<p class="note">No picture matches that.</p>') +
-      (hits.length > shown.length - (on ? 1 : 0) ? '<p class="note sw-pics-more">' + (hits.length - (shown.length - (on ? 1 : 0))) + ' more match: type more of the caption or a name.</p>' : '');
-  }
-  function partHtml(p: Part, i: number): string {
-    const pre = 'sw-' + p.id, word = partWord(p.k), nth = 'part ' + (i + 1) + ', ' + word;
-    const note = (label: string, value: string): string => u.field({ id: pre + '-note', label, optional: true, value, attrs: ' maxlength="' + DRAFT_LIMITS.note + '"' });
-    const rm = (attr: string, k: number, what: string): string => '<button type="button" class="btn quiet small" ' + attr + '="' + i + ':' + k + '">Remove<span class="sr"> ' + what + ' ' + (k + 1) + '</span></button>';
-    let body = '';
-    switch (p.k) {
-      case 'text': body = u.field({ id: pre + '-text', label: 'Text', textarea: true, rows: i === 0 ? 12 : 6, value: p.text, hint: 'Leave an empty line between paragraphs. A line that starts with # becomes a heading.' }); break;
-      case 'quote': body = u.field({ id: pre + '-q', label: 'The words, as they were said or written', textarea: true, rows: 3, value: p.text, attrs: ' maxlength="' + DRAFT_LIMITS.quote + '"', cls: 'sw-short' }) +
-        u.field({ id: pre + '-src', label: 'Who said or wrote it, and where', value: p.source, hint: 'For example “Edith Thorne, in a letter of 1952”.', attrs: ' maxlength="' + DRAFT_LIMITS.quoteSource + '"' }) +
-        u.field({ id: pre + '-n', label: 'Its number on the Sources page', optional: true, value: p.n, hint: 'When the words are in a source the record already has.', attrs: ' inputmode="numeric" maxlength="7" autocomplete="off"', cls: 'sw-num' }); break;
-      case 'figure': body = u.field({ id: pre + '-find', label: 'Find one of the family’s pictures', type: 'search', value: p.find, hint: 'Type part of its caption or the name of someone in it, then choose the picture.', attrs: ' autocomplete="off"' }) +
-        '<div class="sw-pics" id="' + pre + '-pics" role="group" aria-label="Pictures to choose from">' + picsHtml(p) + '</div>' +
-        u.field({ id: pre + '-cap', label: 'Caption', optional: true, value: p.caption, hint: 'Left empty, the picture’s own caption is shown.', attrs: ' maxlength="' + DRAFT_LIMITS.caption + '"' }); break;
-      case 'person': body = '<div class="field" id="' + pre + '-pick"></div>' + note('A line about them in this story', p.note); break;
-      case 'place': body = (visits && !visits.length ? '<p class="note">The record has no places to visit yet. Remove this part.</p>' :
-        u.field({ id: pre + '-visit', label: 'Which place', value: p.visit, options: [['', visits ? 'Choose a place' : 'Reading the places…']].concat((visits || []).map((e) => [e.id, [e.title, whereOf(e)].filter(Boolean).join(', ')])).map((x): [string, string] => [x[0], x[1]]) })) + note('Why it matters to this story', p.note); break;
-      case 'timeline': body = u.field({ id: pre + '-title', label: 'Heading', optional: true, value: p.title, attrs: ' maxlength="' + DRAFT_LIMITS.listTitle + '"' }) +
-        '<ol class="sw-lines">' + p.lines.map((l, k) => '<li class="sw-line">' + u.field({ id: pre + '-d' + k, label: 'Date', value: l.date, attrs: ' maxlength="' + DRAFT_LIMITS.lineDate + '" autocomplete="off"', cls: 'sw-date' }) + u.field({ id: pre + '-t' + k, label: 'What happened', value: l.text, attrs: ' maxlength="' + DRAFT_LIMITS.lineText + '"' }) + (p.lines.length > 1 ? rm('data-line-rm', k, 'line') : '') + '</li>').join('') + '</ol>' +
-        (p.lines.length < DRAFT_LIMITS.list ? '<p><button type="button" class="btn quiet small" data-line-add="' + i + '">Add a line</button></p>' : '<p class="note">A timeline has at most ' + DRAFT_LIMITS.list + ' lines.</p>'); break;
-      case 'map': body = u.field({ id: pre + '-title', label: 'Heading', optional: true, value: p.title, attrs: ' maxlength="' + DRAFT_LIMITS.listTitle + '"' }) + '<p class="hint">Towns at most, never a street address. A place with its country is shown on a small globe.</p>' +
-        '<ol class="sw-lines">' + p.places.map((x, k) => '<li class="sw-line sw-where">' + u.field({ id: pre + '-n' + k, label: 'Place', value: x.name, attrs: ' maxlength="' + DRAFT_LIMITS.place + '" autocomplete="off"' }) +
-          u.field({ id: pre + '-c' + k, label: 'Country', optional: true, value: x.cc, options: [['', 'Not sure']].concat(countries()).map((c): [string, string] => [c[0], c[1]]) }) +
-          u.field({ id: pre + '-y' + k, label: 'Year', optional: true, value: x.year, attrs: ' inputmode="numeric" maxlength="4" autocomplete="off"', cls: 'sw-num' }) +
-          u.field({ id: pre + '-o' + k, label: 'A word about it', optional: true, value: x.note, attrs: ' maxlength="' + DRAFT_LIMITS.note + '"' }) + (p.places.length > 1 ? rm('data-place-rm', k, 'place') : '') + '</li>').join('') + '</ol>' +
-        (p.places.length < DRAFT_LIMITS.list ? '<p><button type="button" class="btn quiet small" data-place-add="' + i + '">Add a place</button></p>' : '<p class="note">A map has at most ' + DRAFT_LIMITS.list + ' places.</p>'); break;
-      case 'journey': body = (journeys && !journeys.length ? '<p class="note">The record has no journeys yet. Remove this part.</p>' :
-        u.field({ id: pre + '-journey', label: 'Which journey', value: p.journey, hint: 'One of the journeys on record. It is shown with a small map of its route and who travelled.', options: [['', journeys ? 'Choose a journey' : 'Reading the journeys…']].concat((journeys || []).map((j) => [j.id, j.title])).map((x): [string, string] => [x[0], x[1]]) })) + note('What it is to this story', p.note); break;
-      default: break;
-    }
-    return '<li class="sw-part" id="' + pre + '" data-kind="' + p.k + '"><div class="sw-part-h"><h3>' + esc(word) + '</h3><span class="sw-part-acts">' +
-      '<button type="button" class="btn quiet small" data-up="' + i + '"' + (i === 0 ? ' disabled' : '') + '>Move up<span class="sr"> ' + esc(nth) + '</span></button>' +
-      '<button type="button" class="btn quiet small" data-down="' + i + '"' + (i === parts.length - 1 ? ' disabled' : '') + '>Move down<span class="sr"> ' + esc(nth) + '</span></button>' +
-      '<button type="button" class="btn quiet small" data-part-rm="' + i + '"' + (parts.length === 1 ? ' disabled' : '') + '>Remove<span class="sr"> ' + esc(nth) + '</span></button></span></div>' + body + '</li>';
-  }
-  function drawParts(): void {
-    box.innerHTML = parts.map(partHtml).join('');
-    parts.forEach((p) => {
-      if (p.k !== 'person') return;
-      pickers[p.id] = u.picker(u.el('sw-' + p.id + '-pick'), { id: 'sw-' + p.id + '-person', label: 'Who', placeholder: 'Type a name', value: p.person, onChange: (x) => { p.person = x ? P(x.id) || null : null; } });
-    });
-  }
-  /* where the keyboard goes after a part was added, moved or taken away */
-  function focusPart(i: number, sel: string): void {
-    const li = box.children[i], at = li ? li.querySelector<HTMLElement>(sel) : null;
-    if (at && !at.hasAttribute('disabled')) at.focus(); else if (li) { const any = li.querySelector<HTMLElement>('button:not([disabled]), input, textarea, select'); if (any) any.focus(); }
-    if (li) li.scrollIntoView({ block: 'nearest', behavior: u.reduced() ? 'auto' : 'smooth' });
-  }
-  const FIRST = 'textarea, input, select';
-  function blank(k: PartKind): Part {
-    const id = fresh();
-    switch (k) {
-      case 'quote': return { k, id, text: '', source: '', n: '' };
-      case 'figure': return { k, id, media: '', caption: '', find: '' };
-      case 'person': return { k, id, person: null, note: '' };
-      case 'place': return { k, id, visit: '', note: '' };
-      case 'timeline': return { k, id, title: '', lines: [{ date: '', text: '' }, { date: '', text: '' }] };
-      case 'map': return { k, id, title: '', places: [{ name: '', cc: '', year: '', note: '' }] };
-      case 'journey': return { k, id, journey: '', note: '' };
-      default: return { k: 'text', id, text: '' };
-    }
-  }
-  form.addEventListener('click', (e) => {
-    const add = u.hit(e, '[data-add]'), up = u.hit(e, '[data-up]'), down = u.hit(e, '[data-down]'), gone = u.hit(e, '[data-part-rm]');
-    const lineAdd = u.hit(e, '[data-line-add]'), lineRm = u.hit(e, '[data-line-rm]'), placeAdd = u.hit(e, '[data-place-add]'), placeRm = u.hit(e, '[data-place-rm]'), pick = u.hit(e, '[data-pick]');
-    if (!add && !up && !down && !gone && !lineAdd && !lineRm && !placeAdd && !placeRm && !pick) return;
-    sync();
-    /* the parts are drawn again: what was said about them is said again when the story is next looked over */
-    if (!pick) u.clearErrors(form);
-    if (add) {
-      const k = PARTS.find((x) => x[0] === add.dataset.add);
-      if (!k || parts.length >= 60) return;
-      parts.push(blank(k[0])); drawParts(); focusPart(parts.length - 1, FIRST);
-      return;
-    }
-    const at = (b: HTMLElement | null, name: string): number => (b ? Number((b.dataset[name] || '').split(':')[0]) : -1), sub = (b: HTMLElement, name: string): number => Number((b.dataset[name] || '').split(':')[1]);
-    if (up || down) {
-      const i = up ? at(up, 'up') : at(down, 'down'), j = up ? i - 1 : i + 1;
-      if (!parts[i] || !parts[j]) return;
-      const moved = parts[i]; parts[i] = parts[j]; parts[j] = moved;
-      drawParts(); focusPart(j, up ? '[data-up]' : '[data-down]');
-      say(partWord(moved.k) + ' moved ' + (up ? 'up' : 'down') + ': now part ' + (j + 1) + ' of ' + parts.length + '.');
-    } else if (gone) {
-      const i = at(gone, 'partRm');
-      if (!parts[i] || parts.length < 2) return;
-      const removed = parts[i]; parts.splice(i, 1); drawParts(); focusPart(Math.min(i, parts.length - 1), FIRST);
-      say(partWord(removed.k) + ' removed.');
-    } else if (lineAdd || lineRm) {
-      const i = lineAdd ? at(lineAdd, 'lineAdd') : at(lineRm, 'lineRm'), p = parts[i];
-      if (!p || p.k !== 'timeline') return;
-      if (lineRm) p.lines.splice(sub(lineRm, 'lineRm'), 1); else if (p.lines.length < DRAFT_LIMITS.list) p.lines.push({ date: '', text: '' });
-      drawParts(); focusPart(i, lineRm ? '[data-line-add]' : '#sw-' + p.id + '-d' + (p.lines.length - 1));
-    } else if (placeAdd || placeRm) {
-      const i = placeAdd ? at(placeAdd, 'placeAdd') : at(placeRm, 'placeRm'), p = parts[i];
-      if (!p || p.k !== 'map') return;
-      if (placeRm) p.places.splice(sub(placeRm, 'placeRm'), 1); else if (p.places.length < DRAFT_LIMITS.list) p.places.push({ name: '', cc: '', year: '', note: '' });
-      drawParts(); focusPart(i, placeRm ? '[data-place-add]' : '#sw-' + p.id + '-n' + (p.places.length - 1));
-    } else if (pick) {
-      const li = pick.closest<HTMLElement>('.sw-part'), p = parts.find((x) => li !== null && 'sw-' + x.id === li.id);
-      if (!p || p.k !== 'figure') return;
-      p.media = p.media === pick.dataset.pick ? '' : pick.dataset.pick || '';
-      u.el('sw-' + p.id + '-pics').innerHTML = picsHtml(p);
-      const on = u.el('sw-' + p.id + '-pics').querySelector<HTMLElement>('[aria-pressed="true"]') || u.$('sw-' + p.id + '-find');
-      if (on) on.focus();
-    }
-  });
-  /* typing in a picture part's search box narrows its pictures */
-  box.addEventListener('input', (e) => {
-    const t = e.target;
-    if (!(t instanceof HTMLInputElement) || !/-find$/.test(t.id)) return;
-    const p = parts.find((x) => 'sw-' + x.id + '-find' === t.id);
-    if (p && p.k === 'figure') { p.find = t.value.trim(); u.el('sw-' + p.id + '-pics').innerHTML = picsHtml(p); }
-  });
-  function say(text: string): void { u.el('sw-live').textContent = text; }
-  form.insertAdjacentHTML('beforeend', '<p class="sr" id="sw-live" role="status"></p>');
-  drawParts();
-  /* the places and the journeys a part can name arrive once; a part that offers them is drawn again with them
-     (what is typed is read back first, while the select still has no choices to lose) */
-  storiesApi.visit().then((d) => {
-    if (!A.current(seq) || !box.isConnected) return;
-    const redraw = parts.some((p) => p.k === 'place');
-    if (redraw) sync();
-    visits = d ? d.entries : [];
-    if (redraw) drawParts();
-  });
-  journeysApi.list().then((l) => l, (): JourneyBrief[] => []).then((l) => {
-    if (!A.current(seq) || !box.isConnected) return;
-    const redraw = parts.some((p) => p.k === 'journey');
-    if (redraw) sync();
-    journeys = l;
-    if (redraw) drawParts();
-  });
-
-  /* the draft as the form stands, and what is wrong with it */
-  function read(sending: boolean): { draft: StoryDraft; errs: FormError[] } {
-    sync();
-    const title = noAngles(u.val('sw-title')), dek = noAngles(u.val('sw-dek')), body: StoryBlock[] = [], errs: FormError[] = [];
-    if (title.length < DRAFT_LIMITS.titleMin) errs.push({ id: 'sw-title', msg: 'Give the story a title.' });
-    const plainText = (id: string, what: string, s: string, max: number): boolean => {
-      if (/[<>]/.test(s)) { errs.push({ id, msg: what + ' must be plain text: leave out < and >.' }); return false; }
-      if (s.length > max) { errs.push({ id, msg: what + ' can be at most ' + max + ' characters (it has ' + s.length + ').' }); return false; }
-      return true;
-    };
-    parts.forEach((p) => {
-      const pre = 'sw-' + p.id;
-      switch (p.k) {
-        case 'text': {
-          const bs = blocksOfText(p.text);
-          if (bs.some((b) => b.type === 'text' && b.text.length > DRAFT_LIMITS.text)) errs.push({ id: pre + '-text', msg: 'One paragraph is very long. Break it up with an empty line.' });
-          else if (bs.some((b) => b.type === 'heading' && b.text.length > DRAFT_LIMITS.heading)) errs.push({ id: pre + '-text', msg: 'A heading (a line that starts with #) is very long. Shorten it, or take the # away.' });
-          bs.forEach((b) => { body.push(b); });
-          break;
-        }
-        case 'quote': {
-          const words = p.text.replace(/\r\n?/g, '\n').trim(), n = p.n ? Number(p.n) : 0;
-          if (!words) errs.push({ id: pre + '-q', msg: 'Write the words that are quoted, or remove this quotation.' }); else plainText(pre + '-q', 'A quotation', words, DRAFT_LIMITS.quote);
-          if (p.source.length < DRAFT_LIMITS.quoteSourceMin) errs.push({ id: pre + '-src', msg: 'Say who said or wrote these words, and where: a quotation needs its source.' }); else plainText(pre + '-src', 'The source of the quotation', p.source, DRAFT_LIMITS.quoteSource);
-          if (p.n && (!/^\d{1,7}$/.test(p.n) || n < 1)) errs.push({ id: pre + '-n', msg: 'A source number is a whole number, as on the Sources page. Leave it empty if you are not sure.' });
-          const b: StoryBlock = { type: 'quote', text: words, source: p.source };
-          if (n >= 1) b.n = n;
-          body.push(b);
-          break;
-        }
-        case 'figure': {
-          if (!p.media || !st.M[p.media]) { errs.push({ id: pre + '-find', msg: 'Choose the picture, or remove this part.' }); break; }
-          const b: StoryBlock = { type: 'figure', media: p.media };
-          if (p.caption.length > DRAFT_LIMITS.caption) errs.push({ id: pre + '-cap', msg: 'The caption can be at most ' + DRAFT_LIMITS.caption + ' characters (it has ' + p.caption.length + ').' });
-          if (p.caption) b.caption = marked(p.caption);
-          body.push(b);
-          break;
-        }
-        case 'person': {
-          if (!p.person) { errs.push({ id: pre + '-person', msg: 'Find the person, or remove this part.' }); break; }
-          const b: StoryBlock = { type: 'person', id: p.person.id };
-          if (p.note && plainText(pre + '-note', 'The line about them', p.note, DRAFT_LIMITS.note)) b.note = p.note;
-          body.push(b);
-          break;
-        }
-        case 'place': {
-          if (!p.visit) { errs.push({ id: pre + '-visit', msg: 'Choose the place, or remove this part.' }); break; }
-          const b: StoryBlock = { type: 'place', visit: p.visit };
-          if (p.note && plainText(pre + '-note', 'Why it matters', p.note, DRAFT_LIMITS.note)) b.note = p.note;
-          body.push(b);
-          break;
-        }
-        case 'timeline': {
-          const items: StoryTimelineItem[] = [];
-          p.lines.forEach((l, k) => {
-            if (!l.date && !l.text) return;
-            if (!l.date) errs.push({ id: pre + '-d' + k, msg: 'Give this line its date, or a year.' }); else plainText(pre + '-d' + k, 'The date', l.date, DRAFT_LIMITS.lineDate);
-            if (!l.text) errs.push({ id: pre + '-t' + k, msg: 'Say what happened then.' }); else if (l.text.length > DRAFT_LIMITS.lineText) errs.push({ id: pre + '-t' + k, msg: 'A line can be at most ' + DRAFT_LIMITS.lineText + ' characters (it has ' + l.text.length + ').' });
-            items.push({ date: l.date, text: marked(l.text) });
-          });
-          if (!items.length) { errs.push({ id: pre + '-d0', msg: 'Write at least one dated line, or remove this timeline.' }); break; }
-          const b: StoryBlock = { type: 'timeline', items };
-          if (p.title && plainText(pre + '-title', 'The heading', p.title, DRAFT_LIMITS.listTitle)) b.title = p.title;
-          body.push(b);
-          break;
-        }
-        case 'map': {
-          const places: StoryMapPlace[] = [];
-          p.places.forEach((x, k) => {
-            if (!x.name && !x.year && !x.note && !x.cc) return;
-            const place: StoryMapPlace = { name: x.name }, year = Number(x.year);
-            if (x.name.length < DRAFT_LIMITS.placeMin) errs.push({ id: pre + '-n' + k, msg: 'Name the place: the town, and its state or country.' });
-            else if (plainText(pre + '-n' + k, 'The place', x.name, DRAFT_LIMITS.place) && /^\s*\d+[a-z]?[\s,]+\S/i.test(x.name)) errs.push({ id: pre + '-n' + k, msg: 'Town or city only. Please do not enter street addresses.' });
-            /* a place written with its American state is put in that state, as the record's own places are */
-            const state = US_CODE[(x.name.split(',').pop() || '').trim()];
-            if (state && (!x.cc || x.cc === 'US')) { place.cc = 'US'; place.rg = state; } else if (x.cc) place.cc = x.cc;
-            if (x.year) { if (!/^\d{3,4}$/.test(x.year) || year < 100 || year > 2100) errs.push({ id: pre + '-y' + k, msg: 'The year must be a year, for example 1900.' }); else place.year = year; }
-            if (x.note && plainText(pre + '-o' + k, 'The word about it', x.note, DRAFT_LIMITS.note)) place.note = x.note;
-            places.push(place);
-          });
-          if (!places.length) { errs.push({ id: pre + '-n0', msg: 'Name at least one place, or remove this map.' }); break; }
-          const b: StoryBlock = { type: 'map', places };
-          if (p.title && plainText(pre + '-title', 'The heading', p.title, DRAFT_LIMITS.listTitle)) b.title = p.title;
-          body.push(b);
-          break;
-        }
-        case 'journey': {
-          if (!p.journey) { errs.push({ id: pre + '-journey', msg: 'Choose the journey, or remove this part.' }); break; }
-          const b: StoryBlock = { type: 'journey', id: p.journey };
-          if (p.note && plainText(pre + '-note', 'What it is to this story', p.note, DRAFT_LIMITS.note)) b.note = p.note;
-          body.push(b);
-          break;
-        }
-        default: break;
-      }
-    });
-    const text0 = parts.find((p) => p.k === 'text');
-    if (!body.some((b) => b.type === 'text')) errs.push({ id: text0 ? 'sw-' + text0.id + '-text' : '', msg: text0 ? 'Write the story: at least one paragraph.' : 'A story needs at least one paragraph: add a “Text” part.' });
-    else if (body.length > DRAFT_LIMITS.blocks) errs.push({ id: '', msg: 'The story has more than ' + DRAFT_LIMITS.blocks + ' paragraphs, headings and other parts. Send it in two.' });
-    if (sending && !u.val('sw-src')) errs.push({ id: 'sw-src', msg: 'Say who told the story, or where it is written down.' });
-    if (sending && !u.val('sw-how')) errs.push({ id: 'sw-how', msg: 'Say when and how you came by it.' });
-    const draft: StoryDraft = { title, body }, branch = u.$('sw-branch') ? u.val('sw-branch') : '';
-    if (dek) draft.dek = dek;
-    if (branch && st.GROUP[branch]) { draft.branch = branch; const side = st.GROUP[branch].side; if (side === 'p' || side === 'm') draft.side = side; draft.kicker = st.GROUP[branch].label.slice(0, 80); }
-    if (chosen.length) draft.people = chosen.map((p) => p.id);
-    return { draft, errs };
-  }
-  u.el('sw-preview').addEventListener('click', () => {
-    const r = read(false);
-    if (u.showErrors(form, r.errs)) return;
-    u.el('sw-out').hidden = false;
-    v.storyPreview(r.draft, u.el('sw-box'));
-    u.el('sw-out').scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' });
-  });
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const r = read(true), btn = u.el('sw-send');
-    if (u.showErrors(form, r.errs)) return;
-    const how = u.val('sw-how'), link = u.safeUrl(how), source: StoryDraftSource = link ? { title: u.val('sw-src'), url: link } : { title: u.val('sw-src'), citation: how };
-    u.busy(btn, true, 'Sending…');
-    storiesApi.sendDraft(r.draft, source).then((sent) => {
-      /* a change: the new version is with the administrators, so the one that waited is taken back */
-      const taken: Promise<string> = old && waiting ? proposeApi.withdraw(old.id).then(() => '', (err: StoreError) => (err.code === 'already_decided' ? 'An administrator had already decided the earlier version, so it stands as it was; this one was sent as a new story.' : 'The earlier version could not be withdrawn (' + (err.message || 'try again') + '): the administrators have both.')) : Promise.resolve('');
-      return taken.then((left) => {
-        if (!A.current(seq)) return;
-        show('<div class="wrap narrow sto-write"><div class="page-h"><h1>Thank you</h1><p>“' + esc(r.draft.title) + '” is with the administrators. Nothing is published until one of them has read it. Until then you can change it and send it again, here or under My suggestions.</p>' + (left ? '<p class="note">' + esc(left) + '</p>' : '') + '</div>' +
-          '<p class="actions"><a class="btn" href="#stories">Back to the stories</a><a class="btn quiet" href="#stories-write-' + esc(encodeURIComponent(sent.id)) + '">Change it and send it again</a><a class="btn quiet" href="#mine">My suggestions</a></p></div>');
-        u.main.focus({ preventScroll: true });
-      });
-    }, (err: StoreError) => { u.busy(btn, false); if (A.current(seq)) u.showErrors(form, [{ id: '', msg: err.message || 'The story could not be sent. Try again.' }]); });
-  });
-  u.title(old ? 'Change your story' : 'Write a story');
-}
-
 /* ---------- on a profile: the stories this person is in ---------- */
 /* From each story's own list of people (the list of stories in memory carries it in both modes). */
 v.storiesOf = (personId) => {
@@ -1018,9 +631,3 @@ addRoute({ match: /^s-(.+)$/, view: (n, m) => { v.story(m ? m[1] : '', n); }, na
 /* other spellings of the same pages land on them */
 addRoute({ match: /^story-(.+)$/, view: (_n, m) => { nav.go('s-' + (m ? m[1] : ''), { replace: true }); }, nav: 'stories', static: true });
 addRoute({ match: 'visit', view: () => { nav.go('stories-places', { replace: true }); }, nav: 'stories', static: true });
-/* writing is for the online site only */
-if (st.api) {
-  addRoute({ match: 'stories-write', view: (n) => { v.storyWrite(n); }, nav: 'stories' });
-  /* a draft of the reader's own, by the id of the suggestion that carries it: changed and sent again */
-  addRoute({ match: /^stories-write-(.+)$/, view: (n, m) => { v.storyWrite(n, m ? decodeURIComponent(m[1]) : ''); }, nav: 'stories' });
-}

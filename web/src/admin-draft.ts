@@ -57,7 +57,8 @@ function rowNumbers(box: ParentNode, selector: string): string[] { return Array.
 /** Which of the three forms a suggestion can be edited with; null when it carries nothing of the kind. */
 export function editKindOf(s: Proposal): EditKind | null {
   const p = s.proposed || {};
-  if (s.kind === 'story' && draftOf(s)) return 'story';
+  /* (only a draft sent as blocks: one in the document form is read as it will show, and changed on the site once it is up) */
+  if (s.kind === 'story' && isRecord(p.story) && Array.isArray(p.story.body) && draftOf(s)) return 'story';
   if (s.kind === 'journey' && isRecord(p.journey)) return 'journey';
   if (s.kind === 'fact' && isRecord(p.fact) && typeof p.fact.type === 'string') return 'fact';
   return null;

@@ -1,18 +1,23 @@
-/* The data side of the Stories section (stories.ts): the one format every chapter is drawn from, the
-   reading of whatever a chapter arrives as, which places to visit belong to which story, and the few
-   calls the section makes. Both modes: everything here comes through `store`, which answers from
-   `data/*.json` in the read-only build.
+/* The data side of the Stories section (stories.ts): the reading of whatever a story arrives as, which places to
+   visit belong to which story, and the few calls the section makes. Both modes: everything here comes through
+   `store`, which answers from `data/*.json` in the read-only build.
 
-   The format is the API's (services/api/src/core/blocks.ts): a chapter's body is a list of typed blocks.
-   `GET /api/stories/{slug}` answers in it, with the minutes it takes to read and the source records it cites
-   (`refs.sources`); `GET /api/stories` lists the chapters with `minutes` and `places` (the names on their
-   maps). The read-only build's `data/stories.json` still carries the research build's older blocks
+   A story's text is one document (`markdown`, story-md.ts): `GET /api/stories/{slug}` answers with it, the version
+   an edit is written against, the minutes it takes to read and the source records it cites (`refs.sources`);
+   `GET /api/stories` lists the stories with `minutes` and `places`. `POST /api/stories` and
+   `PUT /api/stories/{slug}` save one: an administrator's shows at once, anyone else's waits for one.
+
+   Before that it was a list of typed blocks (`body`, services/api/src/core/blocks.ts). Drafts sent then still
+   carry it, so it can still be drawn, and so can the read-only build's chapters: its `data/stories.json` still carries the research build's older blocks
    (`t: "h" | "p" | "q" | "fig" | "people"`), and `toBlocks` turns those into the same typed blocks the way
    the importer does (`convertLegacyBody`), so one renderer draws both. */
 import { st } from './core.ts';
 import { api, store } from './store.ts';
 import { lifeApi } from './life-api.ts';
-import type { Source, Story, Suggestion, VisitData, VisitEntry } from './types.ts';
+import { pictureSrc } from './story-api.ts';
+import { parseStory, storyRefs as textRefs } from './story-md.ts';
+import type { StoryDoc as StoryText } from './story-md.ts';
+import type { Media, Source, Story, Suggestion, VisitData, VisitEntry } from './types.ts';
 
 declare module './types.ts' {
   /** What `GET /api/stories` adds to each chapter of the list (the read-only build has neither). */
@@ -96,6 +101,13 @@ export interface StoryDoc {
   hero?: string;
   /** the chapter's own list of people, in order */
   people: string[];
+  /** the text, as the document it is stored as; `body` is then empty */
+  text?: StoryText;
+  markdown?: string;
+  /** what an edit of it is written against */
+  version?: string;
+  /** new pictures that wait with a draft (their sender and the administrators can open them) */
+  waiting?: Record<string, Media>;
   body: StoryBlock[];
   /** the API's own count of the minutes it takes to read (a draft and the read-only build have none: readMinutes) */
   minutes?: number;
@@ -103,8 +115,8 @@ export interface StoryDoc {
   sources?: Record<number, Source>;
 }
 
-/** A chapter as a member or an agent drafts it (the API's `StoryDraft`, core/blocks.ts): the API takes
-    typed blocks only. With `slug` it proposes new text for that chapter; without, a new chapter. */
+/** A chapter as a list of blocks, the form before the document: an administrator's own version of a draft that was
+    sent in it (admin-draft.ts). */
 export interface StoryDraft {
   slug?: string;
   title: string;
@@ -117,12 +129,30 @@ export interface StoryDraft {
   body: StoryBlock[];
 }
 
-/** What goes with a draft: where the story comes from (the API asks every suggestion for a source). */
-export interface StoryDraftSource {
-  title: string;
-  url?: string;
-  citation?: string;
+/** What is known of a new picture sent with a story, as of any picture of the gallery (all of it optional). */
+export interface NewPicture {
+  uploadId: string;
+  caption?: string;
+  date?: string;
+  place?: string | { name: string; cc: string; rg?: string };
+  people?: string[];
 }
+/** What the editor saves (`POST /api/stories`, `PUT /api/stories/{slug}`). In the text, and as `hero`, a new picture
+    is `upload:<upload id>`. An empty `kicker`, `dek` or `hero` clears it. */
+export interface StorySave {
+  version?: string;
+  title: string;
+  markdown: string;
+  kicker?: string;
+  dek?: string;
+  hero?: string;
+  people?: string[];
+  pictures?: NewPicture[];
+  /** a member's: what the story is, or what changed */
+  summary?: string;
+  sources?: { title: string; url?: string; citation?: string }[];
+}
+export type StorySaved = { published: true; story: Story & { slug: string } } | { published: false; suggestion: Suggestion };
 
 /** The limits the API checks a draft against (core/blocks.ts), for saying so before it is sent. */
 export const DRAFT_LIMITS = { titleMin: 3, title: 160, dek: 300, heading: 200, text: 6000, blocks: 200, quote: 3000, quoteSourceMin: 3, quoteSource: 500, caption: 600, note: 300, listTitle: 120, list: 12, lineDate: 40, lineText: 400, placeMin: 2, place: 160 } as const;
@@ -249,11 +279,29 @@ export function toBlocks(body: unknown): StoryBlock[] {
   return out;
 }
 
-/** A chapter, or a draft of one, as something to draw. `x` may be a whole chapter or only its blocks. */
+/** The new pictures that wait with a draft (`proposed.pictures`), as pictures to draw. */
+export function waitingPictures(list: unknown): Record<string, Media> {
+  const out: Record<string, Media> = {};
+  (Array.isArray(list) ? list : []).forEach((p: unknown) => {
+    if (!isRecord(p) || !str(p.id)) return;
+    const id = str(p.id), url = pictureSrc(id), m: Media = { id, file: url, url, people: ids(p.people) }, caption = opt(p.caption), year = opt(p.date);
+    if (caption) m.caption = caption;
+    if (year) m.year = year;
+    if (typeof p.w === 'number' && typeof p.h === 'number') { m.w = p.w; m.h = p.h; }
+    out[id] = m;
+  });
+  return out;
+}
+
+/** A chapter, or a draft of one, as something to draw. `x` may be a whole chapter, what a suggestion proposes
+    (`{story, pictures}`), or only its blocks. */
 export function toDoc(x: unknown): StoryDoc {
   if (Array.isArray(x)) return { slug: '', title: '', people: [], body: toBlocks(x) };
+  if (isRecord(x) && isRecord(x.story)) return { ...toDoc(x.story), waiting: waitingPictures(x.pictures) };
   const s = isRecord(x) ? x : {};
   const doc: StoryDoc = { slug: str(s.slug), title: str(s.title), people: ids(s.people), body: toBlocks(s.body) };
+  if (typeof s.markdown === 'string') { doc.markdown = s.markdown; doc.text = parseStory(s.markdown); }
+  if (typeof s.version === 'string') doc.version = s.version;
   if (typeof s.order === 'number') doc.order = s.order;
   if (typeof s.minutes === 'number' && s.minutes >= 1) doc.minutes = s.minutes;
   /* what the API sends with a chapter: the source records its blocks cite, by number */
@@ -286,6 +334,8 @@ export interface StoryRefs {
   journeys: string[];
 }
 
+/** What a story refers to, whichever form its text is in. */
+export function refsOf(doc: Pick<StoryDoc, 'body' | 'text'>): StoryRefs { return doc.text ? textRefs(doc.text) : storyRefs(doc.body); }
 export function storyRefs(body: readonly StoryBlock[]): StoryRefs {
   const people: string[] = [], media: string[] = [], visits: string[] = [], sources: number[] = [], journeys: string[] = [];
   const add = <T>(list: T[], x: T): void => { if (list.indexOf(x) < 0) list.push(x); };
@@ -307,16 +357,17 @@ export function storyRefs(body: readonly StoryBlock[]): StoryRefs {
 }
 
 /** Everyone a chapter is about: its own list first, then whoever its cards and links name. */
-export function storyPeople(doc: Pick<StoryDoc, 'people' | 'body'>): string[] {
+export function storyPeople(doc: Pick<StoryDoc, 'people' | 'body' | 'text'>): string[] {
   const out = doc.people.slice();
-  storyRefs(doc.body).people.forEach((id) => { if (out.indexOf(id) < 0) out.push(id); });
+  refsOf(doc).people.forEach((id) => { if (out.indexOf(id) < 0) out.push(id); });
   return out;
 }
 
 /** Minutes to read a body at about 220 words a minute, as the API counts them (at least one): for a draft and
     for the read-only build, which come without the API's own count. */
-export function readMinutes(body: readonly StoryBlock[]): number {
-  let words = 0;
+export function readMinutes(doc: Pick<StoryDoc, 'body' | 'text'>): number {
+  const { body } = doc;
+  let words = doc.text ? textRefs(doc.text).words : 0;
   const count = (t: string | undefined): void => { if (t) words += t.replace(LINK, '$2').replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length; };
   body.forEach((b) => {
     if (b.type === 'text' || b.type === 'heading' || b.type === 'quote') count(b.text);
@@ -350,14 +401,14 @@ const REL_ORDER: Record<string, number> = { names: 0, unit: 1, context: 2 };
         how closely the place touches the family (names an ancestor, their community, context), then
         near home first, and the first six are kept.
    Rule 2 stops applying to a story the day it gets its first `place` block: its writer then decides. */
-export function placesOfStory(doc: Pick<StoryDoc, 'people' | 'body'>, visit: VisitData | null): StoryPlace[] {
+export function placesOfStory(doc: Pick<StoryDoc, 'people' | 'body' | 'text'>, visit: VisitData | null): StoryPlace[] {
   if (!visit) return [];
   const byId = new Map<string, VisitEntry>();
   visit.entries.forEach((e) => { byId.set(e.id, e); });
   const named: StoryPlace[] = [];
   let hasBlock = false;
-  doc.body.forEach((b) => {
-    if (b.type !== 'place') return;
+  const cards: { visit: string; note?: string }[] = doc.text ? doc.text.flatMap((b) => (b.type === 'card' && b.card === 'place' ? [{ visit: b.id, ...(b.note ? { note: b.note } : {}) }] : [])) : doc.body.flatMap((b) => (b.type === 'place' ? [b] : []));
+  cards.forEach((b) => {
     hasBlock = true;
     const entry = byId.get(b.visit);
     if (!entry || named.some((x) => x.entry === entry)) return;
@@ -434,19 +485,18 @@ function sources(wanted: readonly number[]): Promise<Record<number, Source>> {
   return step(0);
 }
 
-/** Sends a draft for review (api mode only): `POST /api/suggestions` with `kind: "story"` and the chapter in
-    `story`. Nothing is published until an administrator approves it. Rejects with the API's message
-    (`400 invalid_story` names the block that is wrong). To change a draft that was sent, the new version is sent
-    and the old one withdrawn (`POST /api/suggestions/{id}/withdraw`, proposeApi.withdraw). */
-function sendDraft(draft: StoryDraft, source: StoryDraftSource, note?: string): Promise<Suggestion> {
-  const body = { kind: 'story', summary: ('A story: ' + draft.title).slice(0, 300), details: note || '', sources: [source], story: draft };
-  return api<Suggestion & { suggestion?: Suggestion }>('POST', '/api/suggestions', body).then((j) => j.suggestion || j);
+/** Saves a story (api mode only): a new one, or with `slug` a new version of that one. Rejects with the API's message:
+    `400 invalid_story` names the line that is wrong, `409 changed_since` says somebody else saved it meanwhile. */
+function save(slug: string | null, body: StorySave): Promise<StorySaved> {
+  return api<StorySaved>(slug ? 'PUT' : 'POST', '/api/stories' + (slug ? '/' + encodeURIComponent(slug) : ''), body).then((r) => { kept = null; return r; });
 }
+/** A story as it is now, whatever was read of it before. */
+function fresh(slug: string): Promise<StoryDoc> { return api<Story>('GET', '/api/stories/' + encodeURIComponent(slug)).then((s) => toDoc(s)); }
 
 /** The chapter a suggestion carries as a draft (`suggestion.proposed.story`), or null when it carries none. */
 export function draftOf(s: { kind?: string; proposed?: Record<string, unknown> } | null | undefined): unknown | null {
   const story = s && s.proposed ? s.proposed.story : undefined;
-  return isRecord(story) && Array.isArray(story.body) ? story : null;
+  return isRecord(story) && (typeof story.markdown === 'string' || Array.isArray(story.body)) ? story : null;
 }
 
-export const storiesApi = { story, all, visit, sources, sendDraft };
+export const storiesApi = { story, fresh, all, visit, sources, save };
