@@ -201,6 +201,19 @@ describe('sources and their files', () => {
     expect((await member.get('/api/sources/1/files')).body.files.map((f: { role: string }) => f.role).sort()).toEqual(['archive-capture', 'page-text', 'printed-pdf', 'saved-page']);
   });
 
+  it('signs a link only for a key that is a saved copy, a scan or a page the site fetched, whatever a row holds', async () => {
+    const { t, member } = await world();
+    const add = (id: string, key: string) => t.db.execute("INSERT INTO fh.source_file (id, source_id, bucket, s3_key, role, page_number) VALUES ($1, 's1', 'archive', $2, 'scan', 9)", [id, key]);
+    const kept = ['sources/scan-s1-f1abc.jpg', 'web/records.example-abababababababab.html', 'cache/rowan-thorne/register.txt'];
+    const not = ['exports/all.json', 'sources/../exports/all.json', '../x.jpg', 'sources/a/b.jpg', 'uploads/quarantine/u1.jpg', 'web/other.html'];
+    for (const [i, key] of [...kept, ...not].entries()) await add(`k${i}`, key);
+    await t.db.execute('UPDATE fh.tree_version SET version = version + 1', []);
+    t.advance(60_000);
+    const statuses = [];
+    for (const i of [...kept, ...not].keys()) statuses.push((await member.get(`/api/sources/1/files/k${i}`)).status);
+    expect(statuses).toEqual([...kept.map(() => 302), ...not.map(() => 404)]);
+  });
+
   it('files the scans of an approved record under the one source the proposal sent, in the order they were attached', async () => {
     const { t, admin, member } = await world();
     const fact = { type: 'occupation', person: 'gus', title: 'Beekeeper', from: '1978' };

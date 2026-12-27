@@ -392,9 +392,11 @@ export const treeRoutes: Route[] = [
     const snap = await deps.tree.get();
     const file = (snap.files.get(Number(params.n)) ?? []).find((f) => f.id === params.fileId);
     const store = file?.bucket === 'data' ? deps.blobs : deps.archive;
-    if (!file || !store) return error(404, 'not_found', 'That file is not kept for this source.');
-    const { contentType, disposition } = fileDelivery(file.key, file.name);
-    const url = await store.presign(file.key, { expiresIn: 300, signingDate: new Date(deps.now()), contentType, contentDisposition: disposition, cacheControl: 'private, no-store' });
+    // as for /copy: the row's key is signed only when it has the shape of a saved copy or an attached scan
+    const key = copyPath(file?.key);
+    if (!file || !key || !store) return error(404, 'not_found', 'That file is not kept for this source.');
+    const { contentType, disposition } = fileDelivery(key, file.name);
+    const url = await store.presign(key, { expiresIn: 300, signingDate: new Date(deps.now()), contentType, contentDisposition: disposition, cacheControl: 'private, no-store' });
     return { status: 302, headers: { location: url, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } };
   }),
 
