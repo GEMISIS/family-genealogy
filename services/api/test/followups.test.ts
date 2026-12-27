@@ -507,7 +507,7 @@ describe('an administrator edits the record', () => {
     const cleared = await admin.patch('/api/admin/people/gus', { fields: { born: { p: null }, buried: { p: 'York Cemetery', u: 'https://example.org/grave/1' } }, reason: 'The place was a guess' });
     expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
     expect(cleared.body.person.born).toEqual({ d: '3 May 1950' });
-    expect(cleared.body.names).toEqual({ given: expect.any(String), surname: expect.any(String), birthSurname: expect.any(String) });
+    expect(cleared.body.names).toEqual(Object.fromEntries(['given', 'middle', 'surname', 'birthMiddle', 'birthSurname'].map((k) => [k, expect.any(String)])));
     expect((await lee.get('/api/people/gus')).body.person.born).toEqual({ d: '3 May 1950' });
     expect((await admin.patch('/api/admin/people/gus', { fields: { buried: { u: null } } })).body.person.buried).toEqual({ p: 'York Cemetery' });
     // the last part gone: the field is gone
