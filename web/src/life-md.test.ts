@@ -61,7 +61,7 @@ test('a change is sent with what its text uses, and only that', () => {
   const fresh = [{ ref: 'mill-ledger', title: 'Mill ledger', citation: 'p. 3' }, { ref: 'left-out', title: 'Left out' }], pictures = [{ uploadId: 'u1', people: ['kit'] }, { uploadId: 'u2' }];
   assert.deepEqual(lifeStoryChange({ was: 'One.[^3]', now: 'One.[^3][^mill-ledger][^9]\n\n![](upload:u1)', fresh, pictures, told: [] }), {
     op: { op: 'fields', fields: { narrative: 'One.[^3][^mill-ledger][^9]\n\n![](upload:u1)' }, was: { narrative: 'One.[^3]' } },
-    sources: [{ ref: 'mill-ledger', title: 'Mill ledger', citation: 'p. 3' }, { kind: 'existing', n: 9 }], pictures: [{ uploadId: 'u1', people: ['kit'] }],
+    sources: [{ ref: 'mill-ledger', title: 'Mill ledger', citation: 'p. 3' }], pictures: [{ uploadId: 'u1', people: ['kit'] }],
   });
   assert.deepEqual(lifeStoryChange({ was: 'x', now: null, fresh, pictures, told: [{ kind: 'self' }], note: 'Not theirs' }), { op: { op: 'fields', fields: { narrative: null }, was: { narrative: 'x' } }, sources: [{ kind: 'self' }], note: 'Not theirs' });
   assert.ok(sameStory('a  \n\n\nb', 'a\n\nb') && sameStory(null, '') && !sameStory('a', 'a[^1]'));
@@ -70,7 +70,7 @@ test('a change is sent with what its text uses, and only that', () => {
 test('a refusal is said where it is put right', () => {
   const sent = lifeStoryChange({ was: null, now: 'One.[^9][^mill-ledger]', fresh: [{ ref: 'mill-ledger', title: 'Mill ledger' }], pictures: [], told: [{ kind: 'link', url: 'https://example.org', title: 'A page' }] });
   assert.deepEqual(lifeStoryTrouble({ code: 'invalid_source', message: 'sources[0]: The link is not an address.' }, sent), { at: 'list', msg: 'The source “Mill ledger”: the link is not an address.' });
-  assert.equal(lifeStoryTrouble({ code: 'invalid_source', message: 'sources[2]: The link is not an address.' }, sent).at, 'source');
+  assert.equal(lifeStoryTrouble({ code: 'invalid_source', message: 'sources[1]: The link is not an address.' }, sent).at, 'source');
   assert.equal(lifeStoryTrouble({ code: 'source_required', message: 'Say how you know.' }, sent).at, 'source');
   assert.match(lifeStoryTrouble({ code: 'invalid_change', message: 'line 1: source 9 is not in the record.' }, sent).msg, /^The source with the number 1 in the text/);
   assert.deepEqual(lifeStoryTrouble({ code: 'invalid_change', message: 'line 4: this picture is not in the gallery.' }, sent), { at: 'text', msg: 'This picture is not in the gallery.' });

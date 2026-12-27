@@ -65,12 +65,13 @@ const CARD: Record<string, string> = { person: 'Card of a person', place: 'Card 
 export const picture = (m: Media | undefined, caption: string): string => (m ? '<figure class="sd-pic"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy">' + (caption ? '<figcaption>' + caption + '</figcaption>' : '') + '</figure>' : '<p class="note">A picture that is not there any more</p>');
 
 /** How one side of a change is drawn, before or after: its pictures small, its cards as a line that names them, and the
-    numbers its reader would see (`list`: the sources it cites). */
-export function sideHooks(list: readonly CitedSource[], titleOf: (m: SourceMark) => string, media: (id: string) => Media | undefined): StoryHooks {
+    numbers its reader would see (`list`: the sources it cites). `unseen`: what stands for a picture this reader may not
+    open yet. */
+export function sideHooks(list: readonly CitedSource[], titleOf: (m: SourceMark) => string, media: (id: string) => Media | undefined, unseen?: (id: string, caption: string) => string): StoryHooks {
   return {
     person: (id) => (st.P[id] ? '#p-' + id : ''),
     sources: (marks) => '&#8288;<sup class="sto-refs">' + marks.map((m) => { const c = list.find((x) => x.mark === m); return '<span title="' + esc(titleOf(m)) + '"><span class="sr">source </span>' + (c ? c.no : '') + '</span>'; }).join(', ') + '</sup>',
-    picture: (ref, caption) => picture(media(ref.replace(/^picture:/, '')), caption),
+    picture: (ref, caption) => { const id = ref.replace(/^picture:/, ''); return (unseen && unseen(id, caption)) || picture(media(id), caption); },
     card: (kind, id, note) => '<p class="sd-card"><b>' + CARD[kind] + '</b> ' + esc(kind === 'person' ? st.P[id]?.name || id : id.replace(/[-_]+/g, ' ')) + (note ? ': ' + esc(note) : '') + '</p>',
   };
 }

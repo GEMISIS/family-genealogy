@@ -27,7 +27,7 @@ export interface Drawing {
   places: { entry: VisitEntry; note?: string }[];
   /** the journeys its cards name, by id (those that are in the record) */
   journeys: Record<string, JourneyBrief>;
-  /** new pictures that wait with a draft */
+  /** pictures that are not in the gallery read with the app: new ones that wait with a draft */
   waiting?: Record<string, Media>;
   /** every picture drawn, in order: what the lightbox pages through */
   figs: Media[];

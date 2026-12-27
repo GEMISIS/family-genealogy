@@ -3,6 +3,7 @@
 
    They mirror services/api/src/core/types.ts (and suggestions.ts, invites.ts, actions.ts, walls.ts, tree.ts
    there). Nothing is imported from the server: the browser bundle never contains server code. */
+import type { LifeStoryRefs } from './profile-core.ts';
 
 // ---------------------------------------------------------------------------------------------
 // people
@@ -956,6 +957,8 @@ export interface PersonDetail {
   wall: PersonWall | null;
   /** API only. */
   research?: ResearchScope;
+  /** API only: what the life story points at (absent where there is none; the read-only build looks it up) */
+  lifeStory?: { refs: LifeStoryRefs; sources: Source[] };
 }
 
 // ---------------------------------------------------------------------------------------------

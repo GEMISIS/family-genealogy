@@ -9,10 +9,11 @@ import { marksOf, parseStory, renderStory, serialiseStory } from './story-md.ts'
 import type { SourceMark, StoryDoc, StoryHooks } from './story-md.ts';
 import { citedSources, sourceTrouble } from './story-sources.ts';
 import type { DraftSource } from './story-sources.ts';
-import type { NewPicture } from './stories-api.ts';
 import type { ProfileChange, SourceRef } from './profile-core.ts';
 
 export { NARRATIVE_MAX };
+/** What is known of a new picture, as it is sent (stories-api.ts `NewPicture`, which needs a page). */
+type NewPicture = NonNullable<ProfileChange['pictures']>[number];
 
 /* ---------- on the page ---------- */
 
@@ -73,14 +74,14 @@ export interface LifeStoryChange {
   note?: string;
 }
 /** The request for it (`POST /api/people/{id}/profile/changes`), in the one place that knows its shape: new sources go
-    along with the key of their marks (`ref`), a source of the record cited for the first time as itself, and new
-    pictures with what is known of them. */
+    along with the key of their marks (`ref`), and new pictures with what is known of them. A source of the record that
+    the text cites for the first time is not said again: the server reads it there, and counts it as the answer. */
 export function lifeStoryChange(x: LifeStoryChange): ProfileChange {
-  const cited = newlyCited(null, x.now || ''), come = newlyCited(x.was, x.now || ''), uploads = newPictures(x.now || '');
+  const cited = newlyCited(null, x.now || ''), uploads = newPictures(x.now || '');
   const pictures = x.pictures.filter((p) => uploads.includes(p.uploadId));
   return {
     op: { op: 'fields', fields: { narrative: x.now }, was: { narrative: x.was } },
-    sources: [...x.fresh.filter((d) => cited.includes(d.ref)), ...come.flatMap((m): SourceRef[] => (typeof m === 'number' ? [{ kind: 'existing', n: m }] : [])), ...x.told],
+    sources: [...x.fresh.filter((d) => cited.includes(d.ref)), ...x.told],
     ...(pictures.length ? { pictures } : {}), ...(x.note ? { note: x.note } : {}),
   };
 }

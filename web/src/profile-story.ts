@@ -16,8 +16,8 @@ import { st, u } from './core.ts';
 import { nav } from './nav.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { profileApi } from './profile-api.ts';
-import { approvalWords, attributionWords, sentWords } from './profile-core.ts';
-import type { Field, ProfileChange, ProfileEdit, SourceRef } from './profile-core.ts';
+import { approvalWords, attributionWords, namesAnd, sentWords } from './profile-core.ts';
+import type { ChangeView, Field, ProfileChange, ProfileEdit, SourceRef } from './profile-core.ts';
 import { sourceWire } from './sourcefield.ts';
 import type { SourceControl } from './sourcefield.ts';
 import { NARRATIVE_MAX, lifeStoryChange, lifeStoryTrouble, newPictures, newlyCited, renderLife, sameStory } from './life-md.ts';
@@ -74,6 +74,9 @@ const form = (inner: string): string => '<form class="form pe-form" id="pe-form"
 const actions = (save: string, more = '', danger = false): string => '<div class="pe-actions"><p class="ls-waits" id="pe-waits-p" role="status" hidden></p><button type="submit" form="pe-form" class="btn' + (danger ? ' danger' : '') + '" id="pe-save">' + save + '</button><button type="button" class="btn quiet" id="pe-cancel">Cancel</button>' + more + '</div>';
 const MOVED = '<div class="rt-moved" id="rt-moved" tabindex="-1" role="group" aria-label="It has changed since" hidden></div>';
 
+/* who is asked to agree to a change that waits, by their first names ('' when nobody but an administrator) */
+const whoAnswers = (c: ChangeView): string => (c.needs === 'admin' ? '' : namesAnd(c.waitingOn.map((p) => p.name.split(' ')[0])));
+
 /** Words not yet saved, to go on with, and what came with them. */
 interface Draft { md: string; fresh: DraftSource[]; pictures: NewPicture[] }
 
@@ -85,15 +88,17 @@ export function storyEditing(host: StoryHost): { served(): boolean; canAdd(): bo
   const editable = (): boolean => { const f = field(); return !!f && f.editable !== false && !f.hidden; };
   const yourPage = (): string => (host.own() ? 'your page' : 'the page');
 
-  /** What will happen to the change, in one line (the server's `onChange`). `picture`: it brings a new one. */
+  /** What will happen to the change, in one line (the server's `onChange`). `picture`: it brings a new one, which an
+      administrator looks at, whoever else answers for the page. */
   function whatWillHappen(picture = false): string {
     const P = host.profile(), f = field();
     if (!P || !f) return '';
     if (host.admin()) return 'Shows straight away. It is kept in the change log.';
-    if (picture) return 'An administrator checks this change before it shows, because it brings a new picture.';
+    const asks = !host.own() && P.can.outcome !== 'at-once' && f.onChange !== 'at-once', others = asks && !!P.can.approval && P.can.approval.needs !== 'admin';
+    if (picture && !others) return 'An administrator checks this change before it shows, because it brings a new picture.';
     if (f.onChange === 'at-once') return 'Shows straight away.';
-    if (host.own() || P.can.outcome === 'at-once') return 'An administrator checks this change before it shows.';
-    return 'This is a suggestion. ' + approvalWords(P.can, host.first()).replace(/ to each change(.*)\./, ' to it.').replace('checks each change', 'checks it') + (f.alsoAdmin ? ' An administrator checks it too.' : '');
+    if (!asks) return 'An administrator checks this change before it shows.';
+    return 'This is a suggestion. ' + approvalWords(P.can, host.first()).replace(/ to each change(.*)\./, ' to it.').replace('checks each change', 'checks it') + (picture ? ' An administrator checks the new picture before any of it shows.' : f.alsoAdmin ? ' An administrator checks it too.' : '');
   }
   function head(): string {
     const P = host.profile(), f = field();
@@ -122,7 +127,7 @@ export function storyEditing(host: StoryHost): { served(): boolean; canAdd(): bo
     host.lock(btn, gone ? 'Removing…' : pictures && !host.admin() ? 'Sending…' : 'Saving…');
     profileApi.send(host.id, change).then((r) => {
       if (r.applied && r.profile) host.take(r.profile);
-      const said = !r.applied ? (pictures ? 'Sent. An administrator will check it, and the new picture.' : sentWords((host.profile() as ProfileEdit).can)) : gone ? 'Removed.' : 'Saved.';
+      const said = !r.applied ? (pictures ? 'Sent. ' + (whoAnswers(r.change) ? whoAnswers(r.change) + ' will be asked to agree to it, and an administrator checks the new picture.' : 'An administrator will check it, and the new picture.') : sentWords((host.profile() as ProfileEdit).can)) : gone ? 'Removed.' : 'Saved.';
       /* what waits is read afresh: the answer does not carry the page */
       return (r.applied ? Promise.resolve() : profileApi.get(host.id).then((p) => { host.take(p); }, () => undefined)).then(() => {
         /* the dialog stays locked until the page behind it says the same */
@@ -222,7 +227,7 @@ export function storyEditing(host: StoryHost): { served(): boolean; canAdd(): bo
     o.src = u.$('pe-src-box') ? sourceWire('pe-src') : null;
     const desk: Desk = o.desk = storyDesk({
       words: lifeWording(host.admin(), f.onChange === 'at-once'), max: NARRATIVE_MAX, label: 'The life story', box, list: u.el('pe-srcs-b'),
-      was: o.was || '', now: draft ? draft.md : o.was || '', known: {}, fresh: draft ? draft.fresh : [], general: [], pictures: draft ? draft.pictures : [], tagged: [host.id],
+      was: o.was || '', now: draft ? draft.md : o.was || '', known: host.profile()?.lifeStory?.refs.sources || {}, fresh: draft ? draft.fresh : [], general: [], pictures: draft ? draft.pictures : [], tagged: [host.id],
       people: () => [host.id, ...storyRefs(parseStory(desk.markdown())).people.filter((id) => id !== host.id)],
       alive: () => host.alive() && box.isConnected, say: host.say, changed: () => { if (o.ed && o.form.isConnected) follow(o); },
     });

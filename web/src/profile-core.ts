@@ -5,6 +5,7 @@
    Nothing here may touch `window` or `document`: profile-core.test.ts reads it under node. profile-api.ts makes
    the calls; profile-edit.ts and sourcefield.ts draw the page. */
 import { lifeChangeRows, lifeChangeWords } from './profile-life-core.ts';
+import type { LightPerson, Media, Source, VisitEntry } from './types.ts';
 
 /* ---------- the shapes ---------- */
 
@@ -375,7 +376,7 @@ export interface ProfileChangeItem {
   before: unknown;
   after: unknown;
   sources: SourceRef[];
-  sourceLines: { title: string; url?: string; citation?: string; quote?: string }[];
+  sourceLines: { title: string; url?: string; citation?: string; quote?: string; ref?: string }[];
   /** the sender’s reason for a removal (served only to those concerned with the change) */
   reason?: string;
   created: string;
@@ -411,6 +412,8 @@ export interface ProfileChangeItem {
   via?: 'web' | 'mcp';
   /** it takes something away from the page */
   removal?: boolean;
+  /** a change to the life story */
+  lifeStory?: LifeStoryReview;
 }
 
 export interface SourceBrief {
@@ -457,6 +460,24 @@ export interface ProfileEdit {
   /** the waiting changes this caller may review, oldest first, each tied to its fact (`key`) */
   review?: ProfileChangeItem[];
   facts?: FactView[];
+  /** what the life story points at (absent where there is none) */
+  lifeStory?: { refs: LifeStoryRefs; sources: Source[] };
+}
+
+/** What a life story points at, as far as it is in the record: with a person's answer (`lifeStory`), and with a change
+    to it (a journey: the `JourneyBrief` of journeys-api.ts, which needs a page). */
+export interface LifeStoryRefs { people: Record<string, Pick<LightPerson, 'id' | 'name'>>; media: Record<string, Media>; visits: Record<string, VisitEntry>; journeys: Record<string, { id: string; title: string }>; sources: Record<string, Source> }
+/** A change to a life story, block by block (`ProfileChangeItem.lifeStory`). */
+export interface LifeStoryReview {
+  blocks: { op: 'same' | 'added' | 'removed' | 'changed'; before?: string; after?: string }[];
+  words: { before: number; after: number };
+  /** of both sides */
+  refs: LifeStoryRefs;
+  /** what comes with it while it waits (none once it is kept); `url` is null for a reader who may not open the picture yet */
+  newSources: { ref?: string; title: string; url?: string; citation?: string }[];
+  newPictures: { id: string; caption?: string; people?: string[]; w?: number; h?: number; url: string | null }[];
+  sources: { added: number[]; removed: number[] };
+  pictures: { added: string[]; removed: string[] };
 }
 
 /** What `POST …/profile/changes` answers: applied at once (with the page as it is now), or waiting. */
