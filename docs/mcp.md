@@ -97,6 +97,10 @@ When an administrator publishes the story, the source joins the record and the m
 source listed without a mark is shown as one the whole story draws on. A mark without a source, or a `ref`
 used twice, is refused with a message that names it.
 
+Once a source with a `url` is part of the record (here or by `update_person`), the site saves its own copy of that
+page and shows it beside the link. It can only do so for an `https` page that opens without a sign-in, so give the
+address of the page itself, and the words that matter in `quote`.
+
 The text is one markdown document (the grammar: services/api/src/core/story-md.ts). Nothing an
 assistant sends is published until an administrator approves it. One request to the server is at most
 64 KiB, so a very long story is changed with `edits` rather than sent whole.

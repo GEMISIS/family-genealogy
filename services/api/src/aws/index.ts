@@ -2,6 +2,7 @@
 import type { BaseDeps, Logger } from '../deps';
 import { CognitoAuthProvider, CognitoIdTokenVerifier } from './cognito';
 import { DsqlDb } from '../db/pg';
+import { lambdaCopyStarter } from './copier';
 import { requireEnv } from './env';
 import { LambdaImageProcessor } from './images';
 import { SesMailer } from './mail';
@@ -58,6 +59,8 @@ export function awsBaseDeps(env: NodeJS.ProcessEnv = process.env): BaseDeps {
     // security notices go out through SES from the stack's verified domain; without EMAIL_FROM (a stack
     // deployed before this existed) they are logged as not sent
     mailer: env.EMAIL_FROM ? new SesMailer(env.EMAIL_FROM, { configurationSet: env.EMAIL_CONFIGURATION_SET || undefined }) : undefined,
+    // without it (a stack deployed before the copy function existed) nothing is asked for
+    startCopies: env.COPY_FUNCTION ? lambdaCopyStarter(env.COPY_FUNCTION) : undefined,
     log: jsonLog,
   };
 }

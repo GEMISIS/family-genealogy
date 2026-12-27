@@ -24,7 +24,7 @@ the same files on PGlite (PostgreSQL in the Node process).
 | A table is restructured by adding, not renaming | `006_life_records.sql` makes `conflict` beside `service_era`, adds the new columns to `service_record`, then drops the old column and the old table (`DROP COLUMN IF EXISTS`, `DROP TABLE IF EXISTS`), so every statement can be repeated. No database of record existed when 004 to 006 were written; one made from 004 alone must be imported again after 006. |
 | A constraint is added to an existing table only as `ADD CONSTRAINT … NOT VALID` | `005_journeys.sql` replaces the citation rule that way (drop by name, add `NOT VALID`): it holds for every row written from then on. The rule it replaces is named in `001_tree.sql` so that it can be dropped by name on any database. |
 | `ALTER TABLE … ADD COLUMN` takes a name and a type only (no default, no `NOT NULL`, no constraint) | `004_times_stories_tags.sql` adds each new column as a plain nullable column in a statement of its own; the code treats null as the default. New tables carry their constraints in `CREATE TABLE`. |
-| Only `admin` manages `public`; other roles need their own schema | Everything is in `fh`. The API signs in as `fh_api` (rows, never the schema), the export as `fh_export` (read only); `003_roles.sql` creates them and the migration script maps each to its Lambda role with `AWS IAM GRANT`. |
+| Only `admin` manages `public`; other roles need their own schema | Everything is in `fh`. The API signs in as `fh_api` (rows, never the schema), the export as `fh_export` (read only), the function that fetches cited pages as `fh_copier` (`source`, `source_file`, `source_fetch` and `tree_version` only); `003_roles.sql` and `019_source_fetch.sql` create them and the migration script maps each to its Lambda role with `AWS IAM GRANT`. |
 
 Every table has `created_at` and `updated_at`. Values always travel as parameters (`$1`, `$2` …).
 `ON CONFLICT` is not used (its `DO UPDATE` form is not confirmed for DSQL): upserts are an `UPDATE`
@@ -117,7 +117,16 @@ one per author per day.
 **`source_file`** — the scans and saved copies of a source, in page order. Key `id`. `source_id` →
 source, `bucket` (archive, data), `s3_key`, `role` (scan, saved-page, page-text, printed-pdf,
 archive-capture), `page_number`, `content_type`, `bytes`, `sha256`, `original_name`, `added_by`,
-`added_at`, `hidden_at`/`hidden_by`. Index (`source_id`, `page_number`).
+`added_at`, `hidden_at`/`hidden_by`. Index (`source_id`, `page_number`). `added_by` is `import` for a copy
+the research keeps, `web` for one the site fetched itself, else the administrator's account.
+
+**`source_fetch`** (migration 019) — what became of fetching the page a source cites, for sources made on the
+site. Key `source_id` (not a foreign key). `url` (the address that was tried: another one in `source` is tried
+anew), `state` (wanted, trying, waiting, kept, given-up), `attempts`, `reason` (why the last try gave
+nothing), `http_status`, `last_at`, `next_at` (when it is due again; while `trying`, when the run that has it loses
+it; null when nothing more is to come). A source with an address, no import hash, no copy and no row here
+has not been tried yet: that is all it takes to want one. Written by the copy function and by an
+administrator's "try again" (`core/web-copies.ts`), never by an import.
 
 Source numbers below 100,001 belong to the research build. A source made anywhere else (by the
 journeys file, by an approved suggestion, by an administrator) is numbered from 100,001 up, so a later

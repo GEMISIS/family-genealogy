@@ -1,7 +1,8 @@
 /**
  * Saved copies of sources (the archive bucket). The snapshot says which copies exist for each source
  * number (`data/copies.json`, written by the data build); a browser only ever names a source number
- * and a kind, never a path.
+ * and a kind, never a path. The pages cited by sources that were added on the site are fetched by the site
+ * itself (core/web-copies.ts) and listed with the others.
  *
  * The archive holds pages downloaded from other sites. None of it may ever run as a page of this
  * site, so how a copy is delivered is decided here from the stored file's extension: text opens as
@@ -13,15 +14,16 @@ import { COPY_KINDS } from './types';
 
 /**
  * An archive object key as the API accepts it from the snapshot: one file directly under `sources/`
- * (the archive folder), or one text file under `cache/<branch>/` (page text a researcher saved by hand).
+ * (the archive folder), one text file under `cache/<branch>/` (page text a researcher saved by hand), or
+ * one file under `web/` (fetched by the site: the page's host, a part of its hash, one of a few extensions).
  */
-export const COPY_PATH_RE = /^(?:sources\/[A-Za-z0-9][A-Za-z0-9._-]{0,180}|cache\/[a-z0-9][a-z0-9-]{0,60}\/[A-Za-z0-9][A-Za-z0-9._-]{0,176}\.txt)$/;
+export const COPY_PATH_RE = /^(?:sources\/[A-Za-z0-9][A-Za-z0-9._-]{0,180}|cache\/[a-z0-9][a-z0-9-]{0,60}\/[A-Za-z0-9][A-Za-z0-9._-]{0,176}\.txt|web\/[a-z0-9][a-z0-9.-]{0,80}-[0-9a-f]{16}\.(?:html|txt|pdf|jpg|png|gif|webp|tif))$/;
 
 export function isCopyKind(v: unknown): v is CopyKind {
   return typeof v === 'string' && (COPY_KINDS as readonly string[]).includes(v);
 }
 
-/** A path from the snapshot, or null when it is not a plain file under `sources/` or `cache/<branch>/`. */
+/** A path from the snapshot, or null when it is not a plain file under `sources/`, `cache/<branch>/` or `web/`. */
 export function copyPath(v: unknown): string | null {
   return typeof v === 'string' && COPY_PATH_RE.test(v) && !v.includes('..') ? v : null;
 }
@@ -55,6 +57,8 @@ const INLINE: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   png: 'image/png',
+  gif: 'image/gif',
+  webp: 'image/webp',
 };
 
 /**

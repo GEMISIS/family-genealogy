@@ -32,6 +32,7 @@ import { storyMdRefs } from './story-md';
 import { slugOf } from './blocks';
 import { FactAdminError, isFactType, planFactUndo } from './fact-admin';
 import { copyDelivery } from './copies';
+import { noteCopyKept } from './web-copies';
 import type { JourneyRecord } from './journeys';
 import { JourneyError, journeyContext, validateJourney } from './journeys';
 import { validatePatch } from './overlays';
@@ -882,7 +883,10 @@ export function createAdminService(deps: AdminDeps): AdminService {
           else if (kind === 'media') done = await q.execute('UPDATE fh.media SET hidden_at = $2, hidden_by = $3, updated_at = $4 WHERE id = $1', [id, ...stamp]);
           else if (kind === 'event') done = await q.execute('UPDATE fh.event SET hidden_at = $2, hidden_by = $3, updated_at = $4 WHERE id = $1', [id, ...stamp]);
           else if (kind === 'journey') done = await q.execute('UPDATE fh.journey SET hidden_at = $2, hidden_by = $3, updated_at = $4 WHERE id = $1', [id, ...stamp]);
-          else if (kind === 'source-file') done = await q.execute('UPDATE fh.source_file SET hidden_at = $2, hidden_by = $3, updated_at = $4 WHERE id = $1', [id, ...stamp]);
+          else if (kind === 'source-file') {
+            done = await q.execute('UPDATE fh.source_file SET hidden_at = $2, hidden_by = $3, updated_at = $4 WHERE id = $1', [id, ...stamp]);
+            for (const f of await q.query<{ source_id: string }>('SELECT source_id FROM fh.source_file WHERE id = $1', [id])) await noteCopyKept(q, f.source_id);
+          }
           else if (kind === 'upload') {
             done = await q.execute('UPDATE fh.attachment SET hidden_at = $2, hidden_by = $3, updated_at = $4 WHERE id = $1', [id, ...stamp]);
             treeChanged = false;
@@ -981,13 +985,14 @@ export function createAdminService(deps: AdminDeps): AdminService {
           }),
         );
       } else if (kind === 'source-file') {
-        const row = (await db.query<Row>('SELECT bucket, s3_key FROM fh.source_file WHERE id = $1', [id]))[0];
+        const row = (await db.query<Row>('SELECT source_id, bucket, s3_key FROM fh.source_file WHERE id = $1', [id]))[0];
         if (!row) return notFound('file');
         const shared = (await db.query('SELECT 1 FROM fh.source_file WHERE id <> $1 AND bucket = $2 AND s3_key = $3', [id, row.bucket, row.s3_key])).length > 0;
         versions += await removeObject(row.bucket === 'data' ? deps.blobs : deps.archive, row.s3_key as string, shared);
         await write(() =>
           db.tx(async (q) => {
             await q.execute('DELETE FROM fh.source_file WHERE id = $1', [id]);
+            await noteCopyKept(q, String(row.source_id));
             await scrubLog(q, 'source_file', id);
             await bumpTreeVersion(q, at);
             await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason, detail: { versions } });
@@ -1203,6 +1208,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
               if (life) return refuse(409, 'in_use', `The life story of ${String(life.display_name)} marks that source. Take the mark out of the text first.`);
               plan.statement('DELETE FROM fh.citation WHERE source_id = $1', [rowId], 5);
               plan.statement('DELETE FROM fh.source_file WHERE source_id = $1', [rowId], 2);
+              // the number may be given to another source, whose page has not been fetched
+              plan.statement('DELETE FROM fh.source_fetch WHERE source_id = $1', [rowId], 1);
               plan.statement('DELETE FROM fh.source WHERE id = $1', [rowId], 1);
             } else if (current) {
               plan.update(SOURCE_SPEC, sourceRow(entry.before as Source, () => false));

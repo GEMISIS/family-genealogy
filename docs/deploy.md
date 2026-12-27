@@ -142,15 +142,15 @@ suggestions (empty after the deploy); a DynamoDB table for things that expire (t
 rate counters, sign-ins waiting for their second factor); a data bucket (pictures, uploads, database
 exports) and an archive bucket (saved copies of sources).
 
-**The stack in numbers.** One stack, `FamilyHistoryStack`: **54 resources** and 17 outputs in the
-template of an offline synth (25 December 2026, `alertEmail` empty). By kind: 1 Aurora DSQL
+**The stack in numbers.** One stack, `FamilyHistoryStack`: **62 resources** and 19 outputs in the
+template of an offline synth (27 December 2026, `alertEmail` empty). By kind: 1 Aurora DSQL
 cluster, 1 DynamoDB table, 3 S3 buckets (site, data, archive) with their 3 bucket policies, 1
 Cognito user pool with 1 app client and 1 group, 1 SES email identity, 1 CloudFront distribution
-with 1 function, 1 origin access control and 1 response-headers policy, 1 ACM certificate, 5
-Route 53 record sets, 1 HTTP API (API, integration, route, stage), 5 Lambda functions (the api,
-image and export functions, and two helpers CDK uses to upload the site and to empty the site
-bucket on deletion) with 5 IAM roles, 4 IAM policies, 5 log groups and 2 Lambda permissions, 1
-EventBridge rule (the nightly export), 2 CloudWatch alarms, 1 budget, 2 custom resources and the
+with 1 function, 1 origin access control and 2 response-headers policies, 1 ACM certificate, 5
+Route 53 record sets, 1 HTTP API (API, integration, route, stage), 6 Lambda functions (the api,
+image, copy and export functions, and two helpers CDK uses to upload the site and to empty the site
+bucket on deletion) with 6 IAM roles, 5 IAM policies, 6 log groups and 3 Lambda permissions, 1
+setting for how the copy function is invoked, 2 EventBridge rules (the nightly export, the copies of cited pages), 2 CloudWatch alarms, 1 budget, 2 custom resources and the
 CDK metadata resource. A deployment with an `alertEmail` adds the alert topic, its policy and its
 email subscription. To count again after a change:
 
@@ -177,20 +177,31 @@ npx tsx scripts/db-migrate.ts
 
 It connects to the cluster as the database's `admin` role, with a short-lived token signed by your
 AWS profile (no password exists), and applies the files in `db/schema/` that have not been applied
-yet: the schema `fh`, its tables, and the two database roles the Lambdas connect as. It then maps
+yet: the schema `fh`, its tables, and the three database roles the Lambdas connect as. It then maps
 each role to one Lambda's IAM role, taken from the stack outputs:
 
 | Database role | May | Mapped to (stack output) |
 |---|---|---|
 | `fh_api` | read and write rows, not change the schema | `ApiRoleArn` |
 | `fh_export` | read only | `ExportRoleArn` |
+| `fh_copier` | read sources, write their files and what became of fetching them; nothing else of the record | `CopierRoleArn` |
 
-The stack lets those two IAM roles connect (`dsql:DbConnect`) and nothing more; it is this mapping
+The stack lets those three IAM roles connect (`dsql:DbConnect`) and nothing more; it is this mapping
 that says which database role each one becomes. Nothing but this script connects as `admin`.
 
 The script is idempotent: run it as often as you like. Run it again after every deploy that adds a
-migration, and after any deploy whose diff replaces `ApiFnRole` or `ExportFnRole` (the mapping is to
+migration, and after any deploy whose diff replaces `ApiFnRole`, `ExportFnRole` or `CopyFnRole` (the mapping is to
 the role's ARN).
+
+Migration 019 (the site's own copies of cited web pages): deploy, then run the script straight after. It
+makes the table `fh.source_fetch` and the role `fh_copier`, and maps the role to the copy function that the deploy
+made. The migration may also go in before the deploy (older code does not mind it); the script then says that
+the role is not mapped, and has to be run once more after the deploy. Until both are done the copy function's
+runs fail and change nothing, the list of missing copies cannot be read, undoing the making of a source answers with an error, and a
+nightly export that falls in between fails. After it, the sources that were already added on the site are fetched by the
+next runs by themselves. To begin at once: `aws lambda invoke --function-name <CopyFunctionName> --invocation-type
+Event --profile default --region us-east-1 /dev/null`; the function's log then has a line `source_copies` with how many were kept and
+why others were not.
 
 After the migrations the same command loads the two generic seed files (general history, nothing
 about the family): the shared timeline from `db/seed/historical-events.json` into
@@ -253,6 +264,9 @@ npx tsx scripts/publish-data.ts --prune-old-record             # deletes them
 
 A deleted file can be restored for 90 days (the data bucket keeps old versions that long); after
 that it is gone.
+
+The pages the site fetched itself are under `web/` in the same bucket and only there: the sync leaves that prefix
+alone, also with `--delete`.
 
 The archive holds the saved copy of every cited source. Signed-in relatives open a copy from the
 "Saved copy" marks beside each source: the API answers with a five-minute link to one object under

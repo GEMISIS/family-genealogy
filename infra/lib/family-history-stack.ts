@@ -27,6 +27,7 @@ export interface FamilyHistoryStackProps extends StackProps {
 /** Database roles the Lambdas connect as. Created and mapped to their IAM roles by scripts/db-migrate.ts. */
 export const API_DB_ROLE = 'fh_api';
 export const EXPORT_DB_ROLE = 'fh_export';
+export const COPIER_DB_ROLE = 'fh_copier';
 
 function roleArn(fn: lambda.IFunction): string {
   if (!fn.role) throw new Error(`${fn.node.path} has no execution role`);
@@ -125,13 +126,15 @@ export class FamilyHistoryStack extends Stack {
     // cache/ is page text saved by hand (research/<branch>/cache).
     storage.archiveBucket.grantRead(apiFn, 'sources/*');
     storage.archiveBucket.grantRead(apiFn, 'cache/*');
+    // web/ is what the copy function (below) fetched of the pages cited by sources that were added on the site.
+    storage.archiveBucket.grantRead(apiFn, 'web/*');
     // An approved scan becomes a source file: a copy from uploads/approved/ in the data bucket (readable
     // above) to sources/ in the archive bucket.
     allow(['s3:PutObject'], [archiveObjects('sources/*')]);
     // An admin's "remove" deletes an upload, a picture or a source file for good, which in a versioned
     // bucket means deleting each version and delete marker by id (listing the versions is part of
     // grantRead's s3:List*). These prefixes only: not exports/, and nothing else in either bucket.
-    allow(['s3:DeleteObject', 's3:DeleteObjectVersion'], [dataObjects('uploads/*'), dataObjects('media/*'), archiveObjects('sources/*'), archiveObjects('cache/*')]);
+    allow(['s3:DeleteObject', 's3:DeleteObjectVersion'], [dataObjects('uploads/*'), dataObjects('media/*'), archiveObjects('sources/*'), archiveObjects('cache/*'), archiveObjects('web/*')]);
     auth.grantApiAccess(apiFn);
     // security notices: ses:SendEmail from the site's own address on its verified domain identity, nothing else
     mail.grantSend(apiFn);
@@ -160,6 +163,34 @@ export class FamilyHistoryStack extends Stack {
     // the api function may invoke exactly this function (its unqualified ARN: no versions, no aliases)
     apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['lambda:InvokeFunction'], resources: [imageFn.functionArn] }));
     apiFn.addEnvironment('IMAGE_FUNCTION', imageFn.functionName);
+
+    // --- copy Lambda: keeps a copy of each web page cited by a source that was added on the site --------
+    // Invoked by the api function when such a source has just been added (it does not wait), and four times
+    // a day for what is still wanted. It reaches the open web, at addresses members give, so it holds as
+    // little as it can: the database as a role that sees sources and their files only, and PutObject under
+    // one prefix. No user pool, no table, no VPC (Lambda's own way out to the internet costs nothing).
+    const copyFn = serviceFunction(this, 'CopyFn', {
+      entry: 'services/api/src/copyHandler.ts',
+      description: 'Family history: saves a copy of each web page cited as a source on the site',
+      memorySize: 512, // a PDF of 15 MB, or a page of 5 MB read into text
+      timeout: Duration.minutes(5), // a run begins no new page after 200 s (services/api/src/core/web-copies.ts)
+      environment: {
+        DSQL_ENDPOINT: database.endpoint,
+        DSQL_DB_ROLE: COPIER_DB_ROLE,
+        ARCHIVE_BUCKET: storage.archiveBucket.bucketName,
+      },
+    });
+    database.grantConnect(copyFn);
+    copyFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:PutObject'], resources: [archiveObjects('web/*')] }));
+    // a run that fails is not run again by Lambda: what it left is still wanted, and the next run takes it
+    copyFn.configureAsyncInvoke({ retryAttempts: 0, maxEventAge: Duration.hours(1) });
+    apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['lambda:InvokeFunction'], resources: [copyFn.functionArn] }));
+    apiFn.addEnvironment('COPY_FUNCTION', copyFn.functionName);
+    new events.Rule(this, 'CopySchedule', {
+      description: 'Family history: fetch the cited web pages that have no saved copy yet',
+      schedule: events.Schedule.cron({ minute: '40', hour: '1/6' }),
+      targets: [new targets.LambdaFunction(copyFn, { retryAttempts: 0, maxEventAge: Duration.hours(1) })],
+    });
 
     // --- export Lambda: a nightly copy of the database in the data bucket -------------------------
     const exportFn = serviceFunction(this, 'ExportFn', {
@@ -221,19 +252,22 @@ export class FamilyHistoryStack extends Stack {
     out('UserPoolClientId', auth.client.userPoolClientId);
     out('EmailIdentity', mail.identity.emailIdentityName);
     out('EmailFrom', mail.fromAddress);
-    // scripts/db-migrate.ts connects to the cluster and maps the database roles fh_api and fh_export
-    // to the two Lambda roles (AWS IAM GRANT), so it needs all of these
+    // scripts/db-migrate.ts connects to the cluster and maps the database roles fh_api, fh_export
+    // and fh_copier to the roles of the three Lambdas (AWS IAM GRANT), so it needs all of these
     out('DbEndpoint', database.endpoint);
     out('DbClusterId', database.identifier);
     out('DbClusterArn', database.clusterArn);
     out('ApiRoleArn', roleArn(apiFn));
     out('ExportRoleArn', roleArn(exportFn));
+    out('CopierRoleArn', roleArn(copyFn));
     out('ExportFunctionName', exportFn.functionName);
+    out('CopyFunctionName', copyFn.functionName);
 
     out('ImageFunctionName', imageFn.functionName);
 
     addNagSuppressions(this, {
       imageFn,
+      copyFn,
       dataBucket: storage.dataBucket,
       table: storage.table,
       archiveBucket: storage.archiveBucket,

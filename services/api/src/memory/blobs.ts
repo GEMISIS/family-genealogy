@@ -210,7 +210,7 @@ export class FileBlobStore implements BlobStore {
 /**
  * The archive of saved source copies for the local dev server: "presigning" `sources/<file>` gives a
  * path the local server serves from `<workspace>/archive/sources` (with the delivery headers of
- * core/copies.ts). Nothing is read through this store.
+ * core/copies.ts). Nothing is read through this store; what the site fetches itself (`web/<file>`) is written beside the scans.
  */
 export class FileArchiveStore implements BlobStore {
   constructor(
@@ -222,9 +222,9 @@ export class FileArchiveStore implements BlobStore {
     private readonly scanDir = '',
   ) {}
 
-  /** The file behind a scan's key, or null when the key is not one (or no folder was given). */
+  /** The file behind the key of a scan or of a page the site fetched, or null when the key is not one (or no folder was given). */
   scanFile(key: string): string | null {
-    return this.scanDir && /^sources\/scan-[A-Za-z0-9._-]{1,170}$/.test(key) && !key.includes('..') ? join(this.scanDir, key) : null;
+    return this.scanDir && (/^sources\/scan-[A-Za-z0-9._-]{1,170}$/.test(key) || (key.startsWith('web/') && COPY_PATH_RE.test(key))) && !key.includes('..') ? join(this.scanDir, key) : null;
   }
 
   async getJson<T>(_key: string): Promise<BlobJson<T>> {
@@ -277,7 +277,11 @@ export class FileArchiveStore implements BlobStore {
     throw new Error('AccessDenied');
   }
 
-  async putBytes(): Promise<void> {
-    throw new Error('AccessDenied');
+  /** Only a page the site fetched itself is written here. */
+  async putBytes(key: string, bytes: Uint8Array): Promise<void> {
+    const file = key.startsWith('web/') ? this.scanFile(key) : null;
+    if (!file) throw new Error('AccessDenied');
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, bytes);
   }
 }

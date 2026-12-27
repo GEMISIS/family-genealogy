@@ -12,6 +12,8 @@ import { createNoticeService } from './core/notices';
 import { createAdminService } from './core/admin';
 import type { ActionService } from './core/actions';
 import { createActionService } from './core/actions';
+import type { SourceCopyService } from './core/web-copies';
+import { createSourceCopyService, watchSources } from './core/web-copies';
 import type { ReviewService } from './core/change-sets';
 import { createReviewService } from './core/change-sets';
 import type { ProfileEditService } from './core/profile-changes';
@@ -107,6 +109,8 @@ export interface BaseDeps {
   mailer?: Mailer;
   /** Fetches a picture or a cited page from the open web (ports.ts). Without one, nothing is fetched: a picture by its address is refused and no copy of a cited page is saved. */
   web?: WebFetcher;
+  /** Asks for the pages cited by newly added sources to be fetched, without waiting for it (the copy function in AWS). Without it they wait for the next scheduled run. */
+  startCopies?: () => Promise<void>;
   /** How long a request waits for a notice to be handed to the mailer (default 3000 ms). */
   noticeTimeoutMs?: number;
 }
@@ -175,6 +179,8 @@ export interface AppDeps {
   fetchClientMetadata?: ClientMetadataFetcher;
   /** Fetches a picture or a cited page from the open web; undefined: nothing is fetched. */
   web?: WebFetcher;
+  /** The site's own copies of the pages its sources cite (core/web-copies.ts). The router calls `start` after each request. */
+  copies: SourceCopyService;
 }
 
 const USER_CACHE_MS = 60_000;
@@ -182,7 +188,10 @@ const USER_CACHE_MS = 60_000;
 export function createDeps(base: BaseDeps): AppDeps {
   const now = base.now ?? Date.now;
   const log: Logger = base.log ?? (() => undefined);
-  const { kv, auth, db } = base;
+  const { kv, auth } = base;
+  // whoever writes a source with an address, and by whatever way, has asked for a copy of the page
+  const db = watchSources(base.db, () => copies.noteWanted());
+  const copies = createSourceCopyService({ db, archive: base.archive, web: base.web, startRun: base.startCopies, now, log });
 
   const docs = createDocStore(db, now);
   const profiles = createProfileService({ db, now });
@@ -346,5 +355,6 @@ export function createDeps(base: BaseDeps): AppDeps {
     forgetUser,
     fetchClientMetadata: base.fetchClientMetadata,
     web: base.web,
+    copies,
   };
 }
