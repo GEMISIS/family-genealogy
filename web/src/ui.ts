@@ -97,21 +97,23 @@ declare module './core.ts' {
   interface State {
     /** api mode (the online site) rather than the static build */
     api: boolean;
-    /** everyone in the light index, by id */
-    P: Record<string, LightPerson>;
-    /** children of each person */
-    KIDS: Record<string, string[]>;
+    /** The people held, by id (people-cache.ts keeps `P`, `KIDS`, `index`, `media` and `M`). Someone who is not here
+        has not been asked for, unless everyone is held or `A.absent` says otherwise: `A.need` them first. */
+    readonly P: Record<string, LightPerson>;
+    /** the children of each person held, by id: some may still have to be asked for */
+    readonly KIDS: Record<string, string[]>;
     /** the people at the centre of the record */
     ROOTS: string[];
     /** branches by id */
     GROUP: Record<string, Branch>;
-    /** media by id */
-    M: Record<string, Media>;
+    /** media by id (with `media`: only once everyone is held) */
+    readonly M: Record<string, Media>;
     meta: Meta;
     /** the chapters without their bodies, in order */
     stories: Story[];
-    media: Media[];
-    index: LightPerson[];
+    readonly media: Media[];
+    /** everyone, in the record's order: only once everyone is held (`A.everyone`) */
+    readonly index: LightPerson[];
     /** the signed-in person (api mode) */
     user: User | null;
     /** a message for the next page to show once */
@@ -212,8 +214,8 @@ declare module './core.ts' {
 }
 
 st.api = store.mode === 'api';
-st.P = {}; st.KIDS = {}; st.ROOTS = []; st.GROUP = {}; st.M = {};
-st.meta = {}; st.stories = []; st.media = []; st.index = []; st.user = null; st.flash = null;
+st.ROOTS = []; st.GROUP = {};
+st.meta = {}; st.stories = []; st.user = null; st.flash = null;
 /* "Show unproven leads": off until the viewer switches it on, and remembered for each member (by account in api
    mode; the read-only build has no accounts, so one key). The value is read when it is first asked for under a
    key, so a sign-in or a change of account picks up that member's own choice. */
@@ -282,7 +284,9 @@ u.reduced = () => window.matchMedia && window.matchMedia('(prefers-reduced-motio
 u.initials = (p) => { const n = String(p.name || '?').replace(/[“"(][^”")]*[”")]/g, '').replace(/^(Dr\.|Rev\.|Capt\.|Judge|Gov\.)\s+/i, '').trim().split(/\s+/); return ((n[0] || '?')[0] + (n.length > 1 ? n[n.length - 1][0] : '')).toUpperCase(); };
 /* the side is the starting person's (start.ts A.side), so a cousin sees their own father's side; someone who is
    not in the index keeps the side the record files them under */
-u.sideClass = (p) => 'side-' + ((p.id && typeof A.side === 'function' && A.side(p.id)) || p.side || 'p');
+u.sideClass = (p) => 'side-' + ((p.id && typeof A.side === 'function' && A.side(p.id)) || SIDE[p.side === null ? 's' : p.side || ''] || p.side || 'p');
+/* what the server says of someone on both sides, and of a husband's or wife's family (start-local.ts `shadeOf`) */
+const SIDE: Record<string, string> = { b: 'r', s: 'n' };
 u.avatar = (p, extra) => '<span class="avatar ' + u.sideClass(p) + (extra ? ' ' + extra : '') + '" aria-hidden="true">' + (p.photo ? '<img src="' + esc(p.photo) + '" alt="" loading="lazy">' : esc(u.initials(p))) + '</span>';
 const STATUS_WORD: Record<string, string> = { confirmed: 'Confirmed', probable: 'Probable', lead: 'Lead only', unknown: 'Name not yet found', rejected: 'Rejected' };
 u.statusWord = (s) => STATUS_WORD[s] || s;

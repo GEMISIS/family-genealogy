@@ -29,6 +29,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^(?:walls|wall-.+)$/);
 const esc = u.esc, show = u.show, field = u.field, val = u.val;
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
 function out(url: string | undefined, text: string): string { const href = u.safeUrl(url); return href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener">' + text + '</a>' : ''; }

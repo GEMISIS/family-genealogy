@@ -55,6 +55,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^(?:photos|photos-of-.+|photo-.+)$/);
 const esc = u.esc;
 function known<T>(x: T | null | undefined): x is T { return x != null; }
 function clamp(x: number, lo: number, hi: number): number { return Math.max(lo, Math.min(hi, x)); }

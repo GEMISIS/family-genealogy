@@ -29,6 +29,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^approvals(?:-[a-z]+)?$/);
 const esc = u.esc;
 type Tab = 'waiting' | 'agreed';
 const TABS: readonly (readonly [Tab, string, string, string])[] = [

@@ -52,6 +52,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^(?:journeys|journey-.+)$/);
 const esc = u.esc;
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
 function cap(s: string): string { return s.charAt(0).toUpperCase() + s.slice(1); }

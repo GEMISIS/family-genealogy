@@ -206,19 +206,39 @@ export function buildSlugs(people: readonly SlugPerson[]): Map<string, string> {
   return out;
 }
 /** The two ways round, for the address bar: an unknown id or word passes through unchanged. */
-export function namesFor(people: readonly SlugPerson[]): PeopleNames {
-  const bySlug = new Map<string, string>(), ids = new Set(people.map((p) => p.id)), slugs = buildSlugs(people);
-  slugs.forEach((s, id) => { bySlug.set(s, id); });
+export function namesFor(people: readonly SlugPerson[]): PeopleNames { const n = heldNames(); n.all(buildSlugs(people)); return n; }
+/** The same, filled in as people arrive: a slug cannot be made from one person alone (namesakes are told apart), so
+    the server says each person's. */
+export interface HeldNames extends PeopleNames {
+  /** Everyone's at once, in place of what is held. */
+  all(slugs: Map<string, string>): void;
+  put(id: string, slug: string): void;
+  drop(id: string): void;
+}
+export function heldNames(): HeldNames {
+  let slugs = new Map<string, string>(), bySlug = new Map<string, string>();
+  const drop = (id: string): void => { const s = slugs.get(id); if (s === undefined) return; slugs.delete(id); if (bySlug.get(s) === id) bySlug.delete(s); };
   return {
     slug: (id) => slugs.get(id) || id,
     /* a slug first, then an id (an old /people/<id> address), then the word as it is */
     id: (w) => {
-      if (bySlug.has(w)) return bySlug.get(w) || w;
-      if (ids.has(w)) return w;
+      const at = bySlug.get(w);
+      if (at) return at;
+      if (slugs.has(w)) return w;
       let d = w; try { d = decodeURIComponent(w); } catch { /* as it is */ }
-      return bySlug.get(d) || (ids.has(d) ? d : w);
+      return bySlug.get(d) || (slugs.has(d) ? d : w);
     },
+    all: (list) => { slugs = new Map(list); bySlug = new Map(); slugs.forEach((s, id) => { bySlug.set(s, id); }); },
+    put: (id, s) => { if (slugs.get(id) === s) return; drop(id); slugs.set(id, s); bySlug.set(s, id); },
+    drop,
   };
+}
+/** The words of a route that name people (an id, or the word of an address nobody has resolved yet). */
+export function peopleIn(route: string): string[] {
+  let m = /^tree-pedigree(?:-([^/]+)(?:\/(.+))?)?$/.exec(route);
+  if (m) return [m[1], m[2]].filter(Boolean);
+  m = /^(?:p|edit|photos-of|admin-person|tree|suggest)-(.+)$/.exec(route);
+  return m && !(route.startsWith('suggest-') && SUGGEST_TABS.indexOf(m[1]) >= 0) ? [m[1]] : [];
 }
 /** The words a slug that matched nobody is made of, for the search box of "Not in the record": no year, no tag. */
 export function slugSearch(word: string): string {

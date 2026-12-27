@@ -336,7 +336,7 @@ Tree
   `you: PersonView | null` (the member's own person), `roots: PersonView[]` (the people at the centre: `gen` 0, else
   everyone on the root line; at most 50) and `anyLeads` (whether anyone in the record has a possible parent).
 - `GET /api/index` → `{etag, people:[light…]}` (send `ETag`; honour `If-None-Match` → 304). The app asks for it
-  in parts (next).
+  in parts (next), and only for a page that still needs everyone ("What is loaded, and when").
 - **Lists read in parts.** A Lambda answers at most 6 MB (after gzip and base64), so no list that grows with the
   family is fetched whole. `GET /api/index?part=N` → `{etag, rev, part, parts, total, people}`: the whole list cut,
   in its order, into parts of at most 1,000 people (`src/core/parts.ts`). `GET /api/media?part=N` is the same with
@@ -652,7 +652,46 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   `reportAction`, `proposeAction`, `myProposals`, `upload(file)` (asks for an upload, then PUTs the file to storage: the only request
   the app makes to another host), `uploadHref(id)`, `me()`, auth calls,
   `suggest()`, `mySuggestions()`, admin calls, tokens. Static mode reads `data/*.json` once and
-  answers from memory; api mode calls the routes above (with `X-FH: 1`, refresh-and-retry on 401).
+  answers from memory; api mode calls the routes above (with `X-FH: 1`, refresh-and-retry on 401). In both modes also
+  `people(words, as)`, `home(as)` and `ancestors(id, {leads, after, limit, as})`, the three routes of "People a few at
+  a time" (the static build answers them from its files, `src/local-people.ts`), and `everyone(rev)`: the index and
+  the pictures together. A request the gateway turned away (`429` with no `error` word: the throttle is one for the
+  whole site) is sent again up to five times, 0.3 s later and then twice as long each time (`src/retry.ts`); the
+  API's own `429` is shown at once. `rev=<newest seen>` goes with `/api/meta`, `/api/search`, `/api/relationship`, a
+  profile and the routes about people.
+- **What is loaded, and when** (api mode). Opening the site asks for `/api/me`, `/api/meta` and `/api/stories` and no
+  more. `meta` brings the member's own person and the roots (`you`, `roots`), whose ids are `st.ROOTS`. Everyone else
+  comes when a page needs them (`src/people-cache.ts`; the rules, without the page, in `src/people-core.ts`):
+  - `A.need(ids or address words, as?)` resolves when those people are in `st.P`, their children's ids in `st.KIDS`,
+    and `A.rel` and `A.side` know them as `as` sees them (default: whom the page looks from). It asks
+    `GET /api/people?ids=` for what is missing or out of date, at most 100 words and 4,000 characters of them a
+    request, four requests at once; calls made in the same microtask go out together, and nobody already on their way
+    is asked for twice. Before it, `st.P[id]` being undefined means only that nobody asked; after it, `A.absent(id)`
+    is true when the server said there is nobody of that name.
+  - The store shows every answer with a `rev` to `A.learn`, which keeps the people in it (`people`, `cast`, `you`,
+    `roots`) and how they are tied (`tie`). What someone is to whoever is looking (`rel`, `gen`, `side`, `ahn`) is kept
+    by `as` and never on the person in `st.P`, so the Tree page's lens (`A.lookFrom`) cannot leak into another page.
+    `A.leadKids` and `A.stepKids` give the ids of `leadChildren` and `stepChildren`.
+  - `A.everyone()` reads the whole index and all pictures in parts, once for all who ask, into `st.index`, `st.P`,
+    `st.media` and `st.M`. A page that still needs them says so in its own module, `A.wholePage(<route word or
+    pattern>)`; every page of the record does for now. The account page, the sign-in pages, the setup before its later
+    steps, `/shared/…` and the redirects do not. A visit that opens at a whole page asks for everyone beside `meta`.
+  - The router waits before it calls a page: for everyone when the page is whole, else for the people its address
+    names (which is how a slug is resolved: until its person is held a slug passes through as it is, and a link to
+    someone not held is `/people/<id>`). A page opened meanwhile is the one that is drawn (`src/page-turn.ts`).
+  - Freshness: once an answer with a higher `rev` has been seen, people held from an older record still show and are
+    asked for again at the next `A.need`; everyone is read again behind the next whole page, which does not wait.
+    `A.reloadIndex()`, after a page's own change, reads `meta` and the chapters again and marks everything out of date;
+    it reads everyone too, before it resolves, only when the page showing is whole. More than 5,000 people asked for a
+    few at a time are not kept: opening another page lets go of those the page being left did not ask for.
+  - Relationships (`src/start.ts`): while everyone is held they are worked out in the browser
+    (`src/start-local.ts`), and otherwise put together from the server's short form: "your" goes after the last " of ",
+    "Possible x" is "possibly your x", and the reader is "you". The words are the same either way
+    (`services/api/test/web-words.test.ts`: every pair of the sample family and a slice of an invented one).
+  - `npm run dev` builds with `--dev`: a page that reads someone nobody asked for (or `st.index`, `st.media`) while only
+    some people are held is named on the console, once, and in `window.fhMissed` (`src/dev-reads.ts`). The deployed
+    bundle has none of it.
+  - The read-only build holds everyone from the start: `A.need` and `A.everyone` resolve at once.
 - Views: overview with fan chart, pedigree, people, person, places, in uniform (`#service`), places to see
   (`#visit`), help wanted (`#help`, `#help-<action id>`, and in api mode `#help-new`), stories, gallery, sources,
   where the trail stops (`#walls`, `#wall-<person id>`; `#research`, once "Open questions", leads there) (`src/views.ts`, `src/places.ts`, `src/service.ts`,
@@ -699,8 +738,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     (`pedigree`, `of`, `about`, `new`, `write`, `places`, `story`, `wars`, `index`, `edit`) and a slug that is
     another person's id all get `-<tag>`, the tag being the id itself when it folds to at most 8 letters and
     digits, else 6 base-36 characters of its FNV-1a hash: so adding a person changes no one's address but a new
-    namesake's pair (and the rare person whose slug is the new person's id). Built from the people index in
-    memory, again whenever it is loaded. `/people/<id>` and the old `#p-<id>` always resolve and are replaced by the
+    namesake's pair (and the rare person whose slug is the new person's id). The server says each person's with
+    the person (`slug`); the browser works them out itself only when it holds everyone. `/people/<id>` and the old `#p-<id>` always resolve and are replaced by the
     slug form; a slug that matches nobody (a name corrected since, or a pair of namesakes that split) shows "Not in
     the record" with a search box filled with the slug's words. Journeys and photos keep their ids; a story's
     slug follows its title, and a former one is replaced by the current ("The address of a story").
@@ -2312,8 +2351,8 @@ words back. Someone whose dates were never changed here has exactly the research
   from this view (`core/relative.ts` `viewerOf`), except that `gen` is then given on their direct line only. For the configured root this route gives the same generation numbers; the words
   can differ where the stored text names a spouse ("Wife of <name>").
 - **Side colours in the app.** The colour of a person (oak the father's side, autumn the mother's, gold the
-  own line) is the starting person's, worked out in the browser (`A.side`, `web/src/kinship.ts`
-  `sidesFrom`) by the definition of `side` above, so a cousin sees their own sides and the Tree page's person
+  own line) is the starting person's (`A.side`): worked out in the browser while everyone is held
+  (`web/src/kinship.ts` `sidesFrom`), else as the server gives it, by the definition of `side` above, so a cousin sees their own sides and the Tree page's person
   sees theirs. `"b"` is coloured as the own line. A husband or wife takes the side of the relative the words
   go through; the starting person's own husband or wife, that family, and anyone with no link are a neutral
   grey (`side-n`). Someone who is not in the people index keeps the record's stored side. The static build's

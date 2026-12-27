@@ -24,6 +24,8 @@ import type { PlaceControl } from './placefield.ts';
 import { LINK_GRADES, LINK_KINDS, recordApi } from './admin-record-api.ts';
 import type { AdminLink, AdminPartnership, AdminPersonRecord, AdminPicture, CitationTarget, CopyFailure, HeldSource, HiddenMarks, LinkCitation, LinkGrade, LinkInput, LinkKind, MergePreview, MissingCopy, ModeratedKind, NewPerson, PartnershipInput, PersonFields, PersonPatch, RemovedAnswer, SourceFile, SourceInput } from './admin-record-api.ts';
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^admin-(?:people|person-.+|sources(?:\?.*)?|unsourced)$/);
 const esc = u.esc, field = u.field, val = u.val;
 type Options = readonly (readonly [string, string])[];
 

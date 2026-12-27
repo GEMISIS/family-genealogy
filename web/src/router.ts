@@ -1,5 +1,6 @@
 /* Router, header and start-up. Static mode: load the data files and route. Api mode: check the
-   session, show the sign-in page if there is none, otherwise load the light index and route.
+   session, show the sign-in page if there is none, otherwise open the record and route: the record's description
+   and its list of chapters first, and before each page the people it needs (people-cache.ts).
 
    The gate (api mode): `GET /api/me` says whether the account's identity is settled (`user.settled`: it is
    tied to a person and its member has answered "Is this you?" with yes). Until it is, the app asks the API
@@ -13,12 +14,14 @@ import type { RouteDef } from './core.ts';
 import { store } from './store.ts';
 import { MISSING, nav } from './nav.ts';
 import { SUGGEST_TABS } from './nav-core.ts';
+import { drawWhen } from './page-turn.ts';
+import { before, forgetEveryone, held, metaLoaded, needsEveryone } from './people-cache.ts';
 import { setupSkip } from './setup-api.ts'; /* and what `User` says about the setup (settled, setup, unlinked) */
-import type { StoreError, Story, User } from './types.ts';
+import type { Meta, StoreError, Story, User } from './types.ts';
 
 declare module './core.ts' {
   interface State {
-    /** the record (meta, index, chapters, media) is in memory */
+    /** the record is open: its description (meta) and the list of chapters are here, and people can be asked for */
     loaded?: boolean;
   }
 
@@ -27,7 +30,9 @@ declare module './core.ts' {
     current(n: number): boolean;
     drawHeader(): void;
     route(): void;
-    /** fetches the record again (after it changed on the server) */
+    /** The record changed on the server: its description and chapters are read again, and everyone too when the page
+        showing needs them. Whoever else is held is asked for again at the next `A.need`: a page that is not whole
+        and draws itself again after this asks first. */
     reloadIndex(): Promise<void>;
     /** A session exists (the API said so, with the user): open the setup or the record. `fresh`: straight
         from the sign-in pages, rather than a page load that found a session. */
@@ -134,7 +139,7 @@ function route(): void {
      same tidying puts an old address (/#photos) and a person by id (/people/<id>) into their clean form. */
   const hsh = nav.route(), n = ++seq;
   nav.tidy(hsh);
-  let mark = 'home', m: RegExpMatchArray | null;
+  held.turn();
   /* the Tree page counts from its own person while it shows (start.ts A.lookFrom); every other page from the remembered one */
   if (typeof A.lookFrom === 'function') A.lookFrom(null);
   v.closeLightbox();
@@ -146,17 +151,35 @@ function route(): void {
     if (!isPublic(hsh)) { if (hsh && hsh !== 'home' && hsh !== 'login' && hsh !== MISSING) remember(hsh); nav.go('login', { replace: true }); return; }
     v[hsh](n); setNav(''); focusMain(); return;
   }
-  /* pages a module registered for itself (core.ts addRoute): the api-only screens */
-  const own = registered(hsh), isAdmin = !!(st.user && st.user.isAdmin);
+  const isAdmin = !!(st.user && st.user.isAdmin);
   /* The gate: identity is not settled. Only the setup (the page registered `open`) and, for an administrator,
      the admin pages (registered `admin`); every other hash goes to the setup. No view of the record runs, so
      none of its data is asked for. An admin page is never shown to anyone else, whatever else it says. */
   if (gated()) {
+    const own = registered(hsh);
     if (own && (own.def.admin ? isAdmin : !!own.def.open)) { own.def.view(n, own.hit); setNav(own.def.nav || ''); focusMain(); return; }
     if (hsh !== 'setup') nav.go(adminSkipped() ? 'admin' : 'setup', { replace: true });
     return;
   }
   if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password')) { nav.go('home', { replace: true }); return; }
+  /* The people first: whoever the address names (a slug can only be read once its person is held), or everyone for a
+     page that still needs them. The page being left stays until they are here, or the indicator does; a page opened
+     meanwhile is the one that is drawn. An admin page asks for nothing when it is about to be refused. */
+  const refused = !isAdmin && (/^admin/.test(hsh) || !!registered(hsh)?.def.admin), coming = st.loaded && !refused ? before(hsh) : null;
+  const wait = coming && !u.main.querySelector(':scope > [data-ld]') ? u.whileLoading(u.main, 'Opening the family record…', coming) : coming;
+  void drawWhen(wait, () => n === seq, (waited) => {
+    if (!waited) { draw(hsh, n); return; }
+    /* a slug can be read now, and an address by id put into its clean form */
+    const now = nav.route();
+    nav.tidy(now);
+    draw(now, n);
+  }, (e: StoreError) => { if (e.code !== 'signin') u.problem('The family record could not be loaded', e, route); });
+}
+/* the page of a route, once whoever it needs is held */
+function draw(hsh: string, n: number): void {
+  /* pages a module registered for itself (core.ts addRoute): the api-only screens */
+  const own = registered(hsh), isAdmin = !!(st.user && st.user.isAdmin);
+  let mark = 'home', m: RegExpMatchArray | null;
   if (own) {
     if (!own.def.open && !st.loaded) return;
     /* a page in tabs (tabs.ts) answers true when it was showing already and only the tab changed: focus and scroll stay */
@@ -195,7 +218,7 @@ A.route = route;
 /* `/suggest`, `/suggest/<tab>`, `/suggest/about/<person>` and their `#suggest…` forms (bookmarks, old links): the
    person's page in edit mode where one is named, else the People page with a note shown once (views.ts) */
 function oldSuggest(word: string): void {
-  if (word && SUGGEST_TABS.indexOf(word) < 0 && st.P[word]) { nav.go('edit-' + word, { replace: true }); return; }
+  if (word && SUGGEST_TABS.indexOf(word) < 0 && held.P[word]) { nav.go('edit-' + word, { replace: true }); return; }
   st.peopleNote = 'Changes are now made on each person’s page: open a page and choose Edit.';
   nav.go('people', { replace: true });
 }
@@ -261,11 +284,17 @@ function notFound(): void {
 
 /* ---------- loading the record ---------- */
 function byOrder(a: Story, b: Story): number { return (a.order || 0) - (b.order || 0); }
-/* never while the gate is closed: these are the first family-data requests the app makes */
+function described([meta, stories]: [Meta, Story[]]): void { metaLoaded(meta); st.stories = (stories || []).slice().sort(byOrder); }
+/* Never while the gate is closed: these are the first family-data requests the app makes. The record's description
+   and the chapters open it; the people come as pages ask for them. The read-only build holds everyone from the start. */
 function fetchRecord(): Promise<void> {
   if (gated()) return Promise.reject(Object.assign(new Error('Confirm who you are in the family tree first.'), { status: 403, code: 'identity_required' }));
-  return Promise.all([store.meta(), store.index(), store.stories(), store.media()]).then((r) => {
-    v.metaLoaded(r[0]); v.indexLoaded(r[1]); st.stories = (r[2] || []).slice().sort(byOrder); v.mediaLoaded(r[3] || []);
+  const all = st.api ? null : A.everyone();
+  /* the page this visit opens at needs everyone: asked for at the same time rather than after (a failure is the page's to show) */
+  const at = nav.route();
+  if (st.api && !setupPending() && needsEveryone(isPublic(at) ? 'home' : at)) A.everyone().catch(() => { });
+  return Promise.all([Promise.all([store.meta(), store.stories()]), all]).then(([r]) => {
+    described(r);
     st.loaded = true; A.drawHeader();
   });
 }
@@ -273,10 +302,11 @@ function loadRecord(): Promise<void> {
   u.loading();
   return fetchRecord();
 }
-A.reloadIndex = () =>
-  gated() ? Promise.resolve() : Promise.all([store.meta(), store.index(), store.stories(), store.media()]).then((r) => {
-    v.metaLoaded(r[0]); v.indexLoaded(r[1]); st.stories = (r[2] || []).slice().sort(byOrder); v.mediaLoaded(r[3] || []); A.drawHeader();
-  }, () => { });
+A.reloadIndex = () => {
+  if (gated()) return Promise.resolve();
+  store.invalidate(); held.stale();
+  return Promise.all([Promise.all([store.meta(), store.stories()]), needsEveryone(nav.route()) ? A.everyone() : null]).then(([r]) => { described(r); A.drawHeader(); }, () => { });
+};
 /* An image the API no longer serves means the record was republished while this page was open (file
    names change with their content). Fetch the record again, at most once a minute; views drawn after
    that use the new addresses. */
@@ -295,7 +325,9 @@ function failLoad(e: StoreError | null | undefined): void {
 
 /* ---------- session (api mode) ---------- */
 function dropRecord(): void {
-  st.loaded = false; st.P = {}; st.KIDS = {}; st.index = []; st.meta = {}; st.stories = []; st.media = []; st.M = {}; st.pf = null; st.ROOTS = [];
+  st.loaded = false; st.stories = []; st.pf = null;
+  /* what the store keeps says who the member is in the tree: asked for again if the record is opened again */
+  store.invalidate(); forgetEveryone();
 }
 function forget(): void {
   st.user = null; dropRecord();
@@ -337,10 +369,12 @@ A.signedIn = (user, fresh) => {
 };
 A.settle = () =>
   store.me().then((user) => {
+    const was = st.user && st.user.personId;
     st.user = user;
     if (gated()) { dropRecord(); A.drawHeader(); return; }
     A.drawHeader();
-    if (st.loaded) return;
+    /* the record's description says who the member is in the tree */
+    if (st.loaded) return was === user.personId ? undefined : A.reloadIndex();
     return fetchRecord();
   });
 /* An MCP client's OAuth request may be waiting for this sign-in: GET /oauth/authorize sends a browser

@@ -27,7 +27,7 @@ import type { PersonOwn } from './profile-core.ts';
 import { yearIn } from './year.ts';
 import { leadsSaid } from './start.ts';
 import type { PersonExtras } from './life-api.ts';
-import type { ActionBrief, CopyKind, LightPerson, Media, Meta, Person, PersonDetail, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
+import type { ActionBrief, CopyKind, LightPerson, Media, Person, PersonDetail, PersonLine, PersonWall, Relation, ResearchScope, SearchOrder, ServiceEntry, Source, StoreError, VisitEntry } from './types.ts';
 
 /** The filters of the People page, kept while the record is open so the list comes back as it was left. */
 export interface PeopleFilter {
@@ -60,10 +60,6 @@ declare module './core.ts' {
     peopleNote?: string | null;
   }
   interface Views {
-    /** index: everyone by id, their children, and the people at the centre of the record */
-    indexLoaded(people: LightPerson[]): void;
-    mediaLoaded(media: Media[]): void;
-    metaLoaded(meta: Meta | null | undefined): void;
     /** wires the header search box (once) */
     findBox(): void;
     home(seq: number): void;
@@ -83,24 +79,11 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^(?:home|people|sources|(?:p|edit)-.+)$/);
 const esc = u.esc, show = u.show, avatar = u.avatar, chip = u.chip, pill = u.pill, sideClass = u.sideClass, byBirth = u.byBirth;
 function P(id: string): LightPerson | undefined { return st.P[id]; }
 function known<T>(x: T | null | undefined): x is T { return x != null; }
-
-/* ---------- index: everyone by id, their children, and the roots (start.ts works out lines and Ahnentafel numbers) ---------- */
-v.indexLoaded = (people) => {
-  const Pm: Record<string, LightPerson> = {}, KIDS: Record<string, string[]> = {};
-  st.index = people;
-  people.forEach((p) => { Pm[p.id] = p; KIDS[p.id] = []; if (!p.parents) p.parents = []; if (!p.spouses) p.spouses = []; });
-  people.forEach((p) => { p.parents.forEach((id) => { if (KIDS[id]) KIDS[id].push(p.id); }); });
-  let roots = people.filter((p) => p.gen === 0).map((p) => p.id);
-  if (!roots.length) roots = people.filter((p) => p.side === 'r').map((p) => p.id);
-  st.P = Pm; st.KIDS = KIDS; st.ROOTS = roots;
-  /* the people's addresses (their slugs) follow the index */
-  nav.people(people);
-};
-v.mediaLoaded = (media) => { st.media = media; st.M = {}; media.forEach((m) => { st.M[m.id] = m; }); };
-v.metaLoaded = (meta) => { st.meta = meta || {}; st.GROUP = {}; (st.meta.branches || []).forEach((b) => { st.GROUP[b.id] = b; }); };
 
 /* ---------- header search box ---------- */
 v.findBox = () => {

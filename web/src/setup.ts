@@ -134,11 +134,12 @@ function apply(n: number, s: SetupStatus, moved: boolean): void {
   /* an administrator linked the account (in answer to a request, or on their Accounts page) or took the link
      away while this page was open: what the app holds of the account is stale too */
   const linkMoved = !s.settled && (s.identity.mode === 'confirm' ? me.unlinked === true : s.identity.mode === 'find' && me.unlinked !== true);
-  if (s.settled !== (me.settled !== false) || (s.settled && !st.loaded) || linkMoved) {
-    A.settle().then(() => { if (A.current(n)) draw(n, s, moved); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem(TITLE, e, () => { v.setup(n); }); });
-    return;
-  }
-  draw(n, s, moved);
+  /* the steps about the member's life suggest places from the record and name people of it: those steps, not this page, still need everyone */
+  const people = (): Promise<void> | null => (laterStep(s) && !over(s) && !A.gated() && !A.hasEveryone() ? u.whileLoading(u.main, 'One moment…', A.everyone()) : null);
+  const then = (p: Promise<void>): void => { p.then(() => { if (A.current(n)) draw(n, s, moved); }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem(TITLE, e, () => { v.setup(n); }); }); };
+  if (s.settled !== (me.settled !== false) || (s.settled && !st.loaded) || linkMoved) { then(A.settle().then(() => people() || undefined)); return; }
+  const wait = people();
+  if (wait) then(wait); else draw(n, s, moved);
 }
 function draw(n: number, s: SetupStatus, moved: boolean): void {
   if (st.user && st.user.setup !== s.state) { st.user = Object.assign({}, st.user, { setup: s.state }); A.drawHeader(); }

@@ -91,6 +91,8 @@ declare module './core.ts' {
   }
 }
 
+/* these pages still need everyone (people-cache.ts) */
+A.wholePage(/^mine(?:-[a-z]+)?$/);
 const esc = u.esc, field = u.field, val = u.val;
 
 function isRecord(x: unknown): x is Record<string, unknown> { return typeof x === 'object' && x !== null; }
@@ -587,7 +589,7 @@ function drawConsent(): void {
 function notFalse(x: boolean | undefined): boolean { return x !== false; }
 function drawOpen(): void {
   const at = u.$('open-branches'); if (!at) return;
-  u.whileLoading(at, 'Finding the open branches…', store.researchOpen(), { shape: 'rows', count: 3 }).then((r) => {
+  u.whileLoading(at, 'Finding the open branches…', store.researchOpen().then((r) => A.need(((r && r.branches) || []).map((b) => b.personId)).then(() => r)), { shape: 'rows', count: 3 }).then((r) => {
     const list = (r && r.branches) || [];
     const box = u.$('open-branches'); if (!box) return;
     box.innerHTML = '<ul class="plain">' + (notFalse(r.directLine) ? '<li><b>The direct lines</b> of ' + esc(u.rootsAnd()) + ': every ancestor, their spouses, and their brothers and sisters who have died.</li>' : '') +
