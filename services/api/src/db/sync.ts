@@ -88,13 +88,19 @@ export function changeId(nowMs: number): string {
 /** Tables that carry `updated_by`. */
 const STAMPED = new Set(['fh.branch', 'fh.place', 'fh.person', 'fh.parent_link', 'fh.partnership', 'fh.event', 'fh.source', 'fh.citation', 'fh.media', 'fh.story', 'fh.journey']);
 
+/**
+ * Tables a load of the record never reads (db/tree-store.ts `loadRecord`; test/reloads.test.ts holds the two together):
+ * what is in them is asked for with the page that shows it.
+ */
+export const NOT_IN_RECORD: ReadonlySet<string> = new Set(['fh.occupation', 'fh.alternate_fact', 'fh.association', 'fh.enslaved_record', 'fh.source_fetch', 'fh.suggestion', 'fh.attachment', 'fh.account', 'fh.invite', 'fh.group_invite', 'fh.invite_use', 'fh.identity_request', 'fh.contribution']);
+
 export class Plan {
   private readonly inserts = new Map<string, { spec: TableSpec; rows: Row[]; extraColumns: string[] }>();
   private readonly updates: { spec: TableSpec; row: Row; extra: Row }[] = [];
   private readonly deletes = new Map<string, { spec: TableSpec; keys: Row[] }>();
   private readonly entries: ChangeEntry[] = [];
   /** Statements that are not row-for-row (e.g. "delete this person's citations"): run after the updates. */
-  private readonly statements: { sql: string; params: unknown[]; rows: number; keeps?: true; one?: { table: string; key: Row; set: Row } }[] = [];
+  private readonly statements: { sql: string; params: unknown[]; rows: number; keeps?: true; aside: boolean; one?: { table: string; key: Row; set: Row } }[] = [];
 
   /** `extra`: columns outside the spec to set on this row as well (import_hash, position). */
   insert(spec: TableSpec, row: Row, extra: Row = {}): void {
@@ -117,17 +123,20 @@ export class Plan {
     else this.deletes.set(spec.table, { spec, keys: [key] });
   }
 
-  /** `keeps`: whoever wrote it says that it takes nothing out of a row. One that does not say so counts as taking something (`touched`). */
-  statement(sql: string, params: unknown[], rows: number, opts: { keeps?: true } = {}): void {
-    this.statements.push({ sql, params, rows, ...opts });
+  /**
+   * `keeps`: whoever wrote it says that it takes nothing out of a row. One that does not say so counts as taking something (`touched`).
+   * `aside`: it writes nothing that a load of the record reads (`movesRecord`).
+   */
+  statement(sql: string, params: unknown[], rows: number, opts: { keeps?: true; aside?: boolean } = {}): void {
+    this.statements.push({ sql, params, rows, ...(opts.keeps ? { keeps: true as const } : {}), aside: opts.aside === true });
   }
 
   /** Sets some columns of one row, after the updates; unlike a `statement`, what it does can be read before it is done. */
-  set(table: string, key: Row, set: Row): void {
+  set(table: string, key: Row, set: Row, opts: { aside?: boolean } = {}): void {
     const cols = Object.keys(set);
     const keys = Object.keys(key);
     if (!cols.length) return;
-    this.statements.push({ sql: `UPDATE ${table} SET ${cols.map((c, i) => `${c} = $${i + 1}`).join(', ')} WHERE ${keys.map((k, i) => `${k} = $${cols.length + i + 1}`).join(' AND ')}`, params: [...cols.map((c) => set[c] ?? null), ...keys.map((k) => key[k])], rows: 1, one: { table, key, set } });
+    this.statements.push({ sql: `UPDATE ${table} SET ${cols.map((c, i) => `${c} = $${i + 1}`).join(', ')} WHERE ${keys.map((k, i) => `${k} = $${cols.length + i + 1}`).join(' AND ')}`, params: [...cols.map((c) => set[c] ?? null), ...keys.map((k) => key[k])], rows: 1, aside: opts.aside === true, one: { table, key, set } });
   }
 
   touched(): Touched {
@@ -143,8 +152,37 @@ export class Plan {
     };
   }
 
+  /**
+   * Whether anything planned is part of the record as the functions keep it in memory, so that all of them have to read
+   * it again. What is not (work, a milestone, About, the sources of a field) is read with the page that shows it. In doubt, yes.
+   */
+  get movesRecord(): boolean {
+    const own = new Set<unknown>();
+    const inserted = (table: string, r: Row): boolean => {
+      if (NOT_IN_RECORD.has(table) || table === 'fh.place') return false;
+      // (a census says where somebody lived: db/tree-store.ts, the homes)
+      if (table === 'fh.event') return !(r.origin === 'milestone' && typeof r.kind === 'string' && r.kind !== 'census' && own.add(r.id));
+      if (table === 'fh.citation') return !(r.field || (r.event_id ? own.has(r.event_id) : !r.person_id && !r.journey_id));
+      return true;
+    };
+    const inOrder = [...this.inserts.values()].sort((a, b) => ORDER.indexOf(a.spec.table) - ORDER.indexOf(b.spec.table));
+    return (
+      inOrder.some((s) => s.rows.some((r) => inserted(s.spec.table, r))) ||
+      this.updates.some((u) => !NOT_IN_RECORD.has(u.spec.table)) ||
+      [...this.deletes.values()].some((d) => !NOT_IN_RECORD.has(d.spec.table)) ||
+      this.statements.some((s) => !s.aside) ||
+      // (what an approved suggestion made or changed is marked)
+      this.entries.some((e) => !!e.undoes || ((e.table === 'person' || e.table === 'source') && !!e.suggestionId))
+    );
+  }
+
   log(entry: ChangeEntry): void {
     this.entries.push(entry);
+  }
+
+  /** How many of the entries planned so far are of a kind. */
+  logged(is: (e: ChangeEntry) => boolean): number {
+    return this.entries.filter(is).length;
   }
 
   /** Gives every entry planned so far that has no reason of its own this one (why an administrator took a change back); not one about someone else (`by`). */
@@ -350,7 +388,7 @@ export class Plan {
     if (this.size > (opts.maxRows ?? TX_MAX_ROWS)) throw new PlanTooLargeError(this.size);
     const nowIso = new Date(opts.nowMs).toISOString();
     for (const s of this.steps(opts.nowMs)) await s.run(q, nowIso, opts.actor);
-    if (opts.bumpTree !== false && !this.isEmpty) await bumpTreeVersion(q, nowIso);
+    if (opts.bumpTree === 'if-moved' ? this.movesRecord : opts.bumpTree !== false && !this.isEmpty) await bumpTreeVersion(q, nowIso);
     return this.size;
   }
 }
@@ -365,8 +403,8 @@ export interface ApplyOptions {
   atomic?: boolean;
   /** Runs first inside each transaction (a guard that must hold for the write to go ahead). */
   before?: (q: Queryable) => Promise<void>;
-  /** false: the plan touches nothing the function keeps in memory. */
-  bumpTree?: boolean;
+  /** false: the plan touches nothing the function keeps in memory. 'if-moved' (`applyIn`): it says so itself (`movesRecord`), for a writer that writes nothing but its plan. */
+  bumpTree?: boolean | 'if-moved';
   maxRows?: number;
   maxBytes?: number;
 }

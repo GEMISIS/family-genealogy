@@ -1,7 +1,7 @@
 /** The read side: meta, index, people, search, tree, relationship, sources and their saved copies, media, stories, places, service, places to see, research scope. */
 import { copyDelivery, copyPath, isCopyKind } from '../core/copies';
 import { fileDelivery } from '../core/admin';
-import { battleDetail, conflictDetail, conflictList, enslavedDetail, enslavedSearch, namesOf } from '../core/facts';
+import { battleDetail, conflictDetail, conflictList, enslavedDetail, enslavedSearch, namesOf, restingOn } from '../core/facts';
 import { personPage } from '../core/person-page';
 import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_KINDS, journeyArcs, journeyDetail, journeysIn, listJourneys } from '../core/journeys';
@@ -376,7 +376,6 @@ export const treeRoutes: Route[] = [
     const partnerships = cites.some((c) => c.partnership_id !== null) ? await deps.db.query<Record<string, unknown>>("SELECT id, person_a_id, person_b_id FROM fh.partnership WHERE grade <> 'rejected' AND id IN (SELECT partnership_id FROM fh.citation WHERE source_id = $1)", [id]) : [];
     const occupations = cites.some((c) => c.occupation_id !== null) ? await deps.db.query<Record<string, unknown>>('SELECT id, person_id, title FROM fh.occupation WHERE hidden_at IS NULL AND id IN (SELECT occupation_id FROM fh.citation WHERE source_id = $1)', [id]) : [];
     const service = await deps.db.query<Record<string, unknown>>('SELECT r.id, r.person_id FROM fh.service_record_source x JOIN fh.service_record r ON r.id = x.service_record_id WHERE x.source_id = $1 AND r.hidden_at IS NULL', [id]);
-    const count = async (table: string): Promise<number> => Number((await deps.db.query<{ n: number }>(`SELECT count(*) AS n FROM fh.${table} WHERE source_id = $1`, [id]))[0].n);
     const cited = snap.citedBy.get(n) ?? [];
     return json(200, {
       source: { ...source, heldBy: row.held_by ?? null, reference: row.reference ?? null, access: row.access ?? null, readAs: row.read_as ?? null, readOn: row.read_on ?? null, repository },
@@ -389,10 +388,7 @@ export const treeRoutes: Route[] = [
       journeys: cites.map((c) => c.journey_id).filter((j): j is string => typeof j === 'string' && snap.journeyById.has(j)),
       occupations: occupations.filter((o) => known(o.person_id)).map((o) => ({ id: o.id, personId: o.person_id, title: o.title })),
       service: service.filter((r) => r.person_id === null || known(r.person_id)).map((r) => ({ id: r.id, personId: r.person_id })),
-      names: await count('person_name'),
-      alternates: await count('alternate_fact'),
-      associations: await count('association'),
-      enslaved: await count('enslaved_record'),
+      ...(await restingOn(deps.db, snap, id)),
     });
   }),
 

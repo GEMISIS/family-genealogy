@@ -225,6 +225,22 @@ export async function associationsOf(q: Queryable, snap: Snapshot, personId: str
   });
 }
 
+/**
+ * How many names, rival values, ties and records of the enslaved rest on a source: of each, what the pages show of
+ * them and nothing more, by the rules of the lists above (`namesOf`, `alternatesOf`, `associationsOf`, `enslavedSearch`).
+ */
+export async function restingOn(q: Queryable, snap: Snapshot, sourceId: string): Promise<{ names: number; alternates: number; associations: number; enslaved: number }> {
+  const rows = (columns: string, table: string) => q.query<Row>(`SELECT ${columns} FROM fh.${table} WHERE source_id = $1`, [sourceId]);
+  const there = (id: unknown): boolean => typeof id === 'string' && snap.index.pos.has(id);
+  const [names, alternates, ties, enslaved] = await Promise.all([rows('person_id', 'person_name'), rows('subject_table, subject_id, field', 'alternate_fact'), rows('person_a_id, person_b_id', 'association'), rows('hidden_at', 'enslaved_record')]);
+  return {
+    names: names.filter((r) => there(r.person_id) && !hides(snap.hidden, r.person_id, 'aka')).length,
+    alternates: alternates.filter((r) => r.subject_table === 'person' && there(r.subject_id) && !hides(snap.hidden, r.subject_id, alternateField(r.field))).length,
+    associations: ties.filter((r) => there(r.person_a_id) && (r.person_b_id === null || there(r.person_b_id))).length,
+    enslaved: enslaved.filter((r) => r.hidden_at === null).length,
+  };
+}
+
 /** Organisations by id, for the milestones of a life. */
 export const organizationsById = (q: Queryable, ids: unknown[]) => named(q, 'organization', ids);
 

@@ -36,13 +36,16 @@ import type { Actor } from '../db/sync';
 import { Plan, bumpTreeVersion } from '../db/sync';
 import type { Db, Queryable, Row } from '../db/types';
 import { insertRows } from '../db/types';
-import type { BlobStore, Crop, ImageProcessor } from '../ports';
+import type { BlobStore, Crop, ImageProcessor, KV } from '../ports';
 import { ImageError } from '../ports';
 import { writeAudit } from './audit';
 import { personOrTypedName } from './author-name';
 import { iso } from './profile';
 import type { ProfileEditService } from './profile-changes';
+import { OWN_CHANGES_PER_DAY } from './profile-changes';
+import { allowToday } from './rate';
 import type { TreeService } from './snapshot';
+import { squareIn } from './square';
 import type { TagService } from './tags';
 import type { SessionUser } from './types';
 import { asText, isId, isPlainObject } from './validate';
@@ -178,7 +181,7 @@ export async function preparePicture(deps: { db: Db; images: ImageProcessor }, u
   }
 }
 
-export function createStoryService(deps: { db: Db; tree: TreeService; blobs: BlobStore; images?: ImageProcessor; edits: Pick<ProfileEditService, 'submit'>; tags: Pick<TagService, 'view' | 'change'>; mode: 'approve-first' | 'publish-then-review'; notify?: (notice: { type: string; accountId: string; personId?: string; refId?: string }) => Promise<void>; resolved?: (refId: string) => Promise<void>; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): StoryService {
+export function createStoryService(deps: { db: Db; tree: TreeService; blobs: BlobStore; images?: ImageProcessor; edits: Pick<ProfileEditService, 'submit'>; tags: Pick<TagService, 'view' | 'change'>; mode: 'approve-first' | 'publish-then-review'; kv: KV; notify?: (notice: { type: string; accountId: string; personId?: string; refId?: string }) => Promise<void>; resolved?: (refId: string) => Promise<void>; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): StoryService {
   const { db, tree, blobs, now, mode } = deps;
   const nowIso = () => new Date(now()).toISOString();
   const confirmed = (user: SessionUser): boolean => user.isAdmin || user.linkStatus === 'confirmed';
@@ -325,9 +328,18 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
     return onPage(() => deps.edits.submit(user, me(user), { op: { op: 'life-edit', id: old.id, item, was }, ...(home || date ? { sources: [{ kind: 'self' }] } : {}) }));
   }
 
-  /** The portrait cut again, into a file of its own: what is shown now stays as it is until the change is stored. */
-  async function recut(old: Row, crop: unknown): Promise<{ avatar_s3_key: string; avatar_crop: Crop }> {
+  /** One of the day's changes to the member's own page: of what is shown at once, and of what the image function is asked to do. */
+  async function countToday(user: SessionUser): Promise<void> {
+    if (!user.isAdmin && !(await allowToday(deps.kv, user.sub, 'profile-own', OWN_CHANGES_PER_DAY, now()))) refuse(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
+  }
+
+  /** The portrait cut again, into a file of its own: what is shown now stays as it is until the change is stored. Null: it is that square already. */
+  async function recut(user: SessionUser, old: Row, crop: unknown): Promise<{ avatar_s3_key: string; avatar_crop: Crop } | null> {
     if (!deps.images) return refuse(503, 'unavailable', 'Pictures cannot be changed at the moment.');
+    const is = old.avatar_s3_key && isPlainObject(old.avatar_crop) && old.width !== null && old.height !== null ? old.avatar_crop : null;
+    const asked = squareIn(Number(old.width), Number(old.height), isPlainObject(crop) ? (crop as unknown as Crop) : undefined);
+    if (is && is.x === asked.x && is.y === asked.y && is.size === asked.size) return null;
+    await countToday(user);
     const avatarKey = `media/${randomBytes(12).toString('hex')}a.jpg`;
     // from the processed picture; the upload is long gone
     const cut = await deps.images.process({ sourceKey: String(old.s3_key), imageKey: String(old.s3_key), avatarKey, crop: isPlainObject(crop) ? (crop as unknown as Crop) : undefined, recrop: true });
@@ -345,14 +357,14 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       // the square is the member's own choice, as the portrait is; there is no change of it that could wait
       if (!confirmed(user)) return refuse(403, 'link_unconfirmed', 'Your place in the tree has not been confirmed by an administrator yet, so the square of a picture the family sees stays as it is for now.');
       if (inIt.some((p) => p.person_id !== personId && p.is_profile_picture === true)) return refuse(409, 'in_use', 'This picture is someone else’s portrait too, so its square stays as it is.');
-      const cut = await recut(old, body.crop);
-      await db.tx(async (q) => {
+      const cut = await recut(user, old, body.crop);
+      if (cut) await db.tx(async (q) => {
         const plan = new Plan();
         plan.statement('UPDATE fh.media SET avatar_s3_key = $2, avatar_crop = $3, updated_at = $4, updated_by = $5 WHERE id = $1', [id, cut.avatar_s3_key, cut.avatar_crop, nowIso(), user.sub], 1);
         plan.log({ table: 'media', rowId: id, action: 'update', before: { square: old.avatar_crop ?? null }, after: { square: cut.avatar_crop } });
         await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: true });
       });
-      if (old.avatar_s3_key) await blobs.remove(String(old.avatar_s3_key));
+      if (cut && old.avatar_s3_key) await blobs.remove(String(old.avatar_s3_key));
     }
     let waiting = false;
     const was = { caption: said(old.caption) || null, date: said(old.taken_date) || said(old.year) || null, place: said(old.place_text) || null };
@@ -445,6 +457,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       if (fields.kind !== 'residence' && !fields.text && !place.text) return refuse(400, 'invalid_input', 'Say what happened, in a sentence.');
       const id = newId(now(), 'self-');
       const review = reviewFor(user);
+      if (review === 'approved') await countToday(user);
       let made: { id: string; fresh: boolean } | undefined;
       await db.tx(async (q) => {
         if (Number((await q.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.event WHERE contributed_by = $1 AND origin = 'self'", [user.sub]))[0].n) >= MAX_STORY_EVENTS) return refuse(429, 'too_many', 'That is a great many entries. Remove some first.');
@@ -474,6 +487,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       // the family does not see it yet: the changed entry is sent in its place, with whatever else is waiting
       const again = newId(now(), 'self-');
       const review = reviewFor(user);
+      if (review === 'approved') await countToday(user);
       let made: { id: string; fresh: boolean } | undefined;
       await db.tx(async (q) => {
         const row = await ownEvent(q, user, id);
@@ -553,7 +567,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         return { picture: await pictureNow(user, id), waiting };
       }
       // the family does not see it yet: the changed picture is sent in its place, with whatever else is waiting
-      const cut = body.crop !== undefined ? await recut(old, body.crop) : null;
+      const cut = body.crop !== undefined ? await recut(user, old, body.crop) : null;
       const again = newId(now(), 'self-');
       const review = pictureReviewFor(user);
       const { index } = await tree.get();

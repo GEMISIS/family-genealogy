@@ -11,14 +11,14 @@
 import { publicFileUrl } from '../core/public-address';
 import { ProfileError } from '../core/profile-changes';
 import type { Snapshot } from '../core/snapshot';
-import { SOURCE_KEY_RE } from '../core/story-md';
+import { SOURCE_KEY_MAX, SOURCE_KEY_RE } from '../core/story-md';
 import type { WebFileAsked } from '../core/uploads';
 import { MAX_UPLOAD_BYTES } from '../core/uploads';
 import { asHttpUrl, asText, isId, isPlainObject } from '../core/validate';
 import { FILES_MS, LONG_ADDRESS, MAX_ADDRESS, MAX_WEB_FILES, fetchRefusal } from '../core/web-files';
 import { WebFetchError } from '../ports';
 import { SCOPE_EXPLANATION } from './person';
-import { ToolError } from './shared';
+import { PEOPLE_IDS, ToolError } from './shared';
 import type { ToolContext } from './shared';
 
 export { FILES_MS, MAX_WEB_FILES };
@@ -102,7 +102,7 @@ export const STORY_PICTURES = (where: string): Record<string, unknown> => ({
   items: {
     type: 'object',
     properties: {
-      ref: { type: 'string', pattern: SOURCE_KEY_RE.source, description: 'What the text shows it by.' },
+      ref: { type: 'string', pattern: SOURCE_KEY_RE.source, maxLength: SOURCE_KEY_MAX, description: 'What the text shows it by.' },
       ...PICTURE_PROPERTIES(),
     },
     required: ['ref', 'url', 'caption', 'page', 'credit'],
@@ -117,7 +117,7 @@ function PICTURE_PROPERTIES(): Record<string, unknown> {
     credit: { type: 'string', minLength: 3, maxLength: 300, description: 'Who made or holds it, and on what terms.' },
     date: { type: 'string', maxLength: 80, description: 'When it was made, as far as known ("about 1890").' },
     place: { type: 'string', maxLength: 120, description: 'The town or village it shows.' },
-    people: { type: 'array', maxItems: 30, items: { type: 'string' }, description: 'The ids of the people in it.' },
+    people: PEOPLE_IDS(30, 'The ids of the people in it.'),
   };
 }
 

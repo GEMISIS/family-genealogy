@@ -884,6 +884,69 @@ export function openBranches(idx: TreeIndex, consents: ConsentLink[]): OpenBranc
     .sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : a.personId < b.personId ? -1 : 1));
 }
 
+/** For everyone, by position: the place in `linked` of the person whose consent opens them, or -1. */
+interface Opened {
+  /** The list it was worked out for; another with the same people in the same order (`key`) has the same answer. */
+  from: readonly ConsentLink[];
+  key: string;
+  linked: number[];
+  by: Int32Array;
+}
+const opened = new WeakMap<TreeIndex, Opened>();
+
+/**
+ * Who the consents open, worked out once for a record and a list of them: a question about one person costs then a
+ * look, and one about everybody no more than walking the family once down and once up. (Asking it of each person by
+ * walking their own ancestors and descendants took half a minute for fifty thousand closely related people.)
+ */
+function openedBy(idx: TreeIndex, consents: readonly ConsentLink[]): Opened {
+  const held = opened.get(idx);
+  if (held?.from === consents) return held;
+  const since = new Map<number, string>();
+  for (const c of consents) {
+    const i = idx.pos.get(c.personId);
+    if (i === undefined) continue;
+    const seen = since.get(i);
+    if (seen === undefined || c.since < seen) since.set(i, c.since);
+  }
+  // the earliest consent first, then the earlier place in the record: where several open a person, the first one is named
+  const linked = [...since].sort(([i, a], [j, b]) => (a < b ? -1 : a > b ? 1 : i - j)).map(([i]) => i);
+  const key = linked.join(' ');
+  if (held?.key === key) {
+    held.from = consents;
+    return held;
+  }
+
+  const n = idx.people.length;
+  /** Everyone reached from the linked people one after another. What an earlier one reached, and so all beyond it, is theirs already. */
+  const reach = (next: (i: number) => readonly number[]): Int32Array => {
+    const by = new Int32Array(n).fill(-1);
+    linked.forEach((start, k) => {
+      if (by[start] !== -1) return;
+      by[start] = k;
+      const todo = [start];
+      while (todo.length) {
+        for (const j of next(todo.pop() as number)) {
+          if (by[j] !== -1) continue;
+          by[j] = k;
+          todo.push(j);
+        }
+      }
+    });
+    return by;
+  };
+  // the linked person's descendants, by proven links; and their ancestors, by possible parents too
+  const down = reach((i) => idx.children[i]);
+  const up = reach(upLinks(idx, true));
+  const first = (x: number, y: number): number => (x === -1 ? y : y === -1 ? x : Math.min(x, y));
+  const blood = Int32Array.from({ length: n }, (_, i) => first(down[i], up[i]));
+  // and the husbands and wives of any of those
+  const by = Int32Array.from(blood, (own, i) => idx.spouses[i].reduce((best, s) => first(best, blood[s]), own));
+  const made = { from: consents, key, linked, by };
+  opened.set(idx, made);
+  return made;
+}
+
 /**
  * Whether suggestions anchored on a person are accepted. Pure function of the snapshot and the
  * consent list; there is no bypass for anyone.
@@ -893,43 +956,15 @@ export function openBranches(idx: TreeIndex, consents: ConsentLink[]): OpenBranc
  * of any of those; or when the person is unattached, so that no branch has a say over them. The reason
  * given is the first of these that applies. Null for an unknown id.
  */
-export function researchScope(idx: TreeIndex, consents: ConsentLink[], personId: string): ResearchScope | null {
+export function researchScope(idx: TreeIndex, consents: readonly ConsentLink[], personId: string): ResearchScope | null {
   const start = idx.pos.get(personId);
   if (start === undefined) return null;
   if (idx.directLine[start]) return { open: true, reason: 'direct-line' };
-  // where neither the direct lines nor a consent opens them
-  const otherwise = (): ResearchScope => (idx.unattached[start] ? { open: true, reason: 'unattached' } : { open: false, reason: 'closed' });
-  if (!consents.length) return otherwise();
-
-  const linked = new Map<number, string>();
-  for (const c of consents) {
-    const i = idx.pos.get(c.personId);
-    if (i === undefined) continue;
-    const seen = linked.get(i);
-    if (seen === undefined || c.since < seen) linked.set(i, c.since);
-  }
-  if (!linked.size) return otherwise();
-
-  // Everyone whose consent would open this person: for the person and each spouse x, x itself,
-  // x's proven ancestors (x is their descendant) and x's descendants, following possible-parent
-  // links downwards too (x is their ancestor, proven or possible).
-  const down = (i: number) => (idx.leadChildren[i].length ? idx.children[i].concat(idx.leadChildren[i]) : idx.children[i]);
-  let best = -1;
-  let bestSince = '';
-  const consider = (i: number) => {
-    const since = linked.get(i);
-    if (since === undefined) return;
-    if (best === -1 || since < bestSince || (since === bestSince && i < best)) {
-      best = i;
-      bestSince = since;
-    }
-  };
-  for (const x of [start, ...idx.spouses[start]]) {
-    for (const i of walk(x, (j) => idx.parents[j], Infinity).keys()) consider(i);
-    for (const i of walk(x, down, Infinity).keys()) consider(i);
-  }
-  if (best === -1) return otherwise();
-  return { open: true, reason: 'consented', via: { personId: idx.people[best].id, name: idx.people[best].name } };
+  const { by, linked } = openedBy(idx, consents);
+  const best = by[start] === -1 ? undefined : idx.people[linked[by[start]]];
+  if (best) return { open: true, reason: 'consented', via: { personId: best.id, name: best.name } };
+  // neither the direct lines nor a consent opens them
+  return idx.unattached[start] ? { open: true, reason: 'unattached' } : { open: false, reason: 'closed' };
 }
 
 // ---------------------------------------------------------------------------------------------

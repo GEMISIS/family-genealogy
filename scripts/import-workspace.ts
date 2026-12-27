@@ -18,6 +18,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { importWorkspace, readWorkspace } from '../services/api/src/db/importer';
 import { REPO_ROOT, connect, loadPlaceResolver, parseFlags, run } from './db-lib';
+import { within } from '../tools/lib/inside';
 
 run(async () => {
   const { flags } = parseFlags(process.argv.slice(2));
@@ -34,8 +35,8 @@ run(async () => {
   const fileFacts =
     flags.checksums === true
       ? (key: string) => {
-          const file = join(archive, key);
-          if (key.includes('..') || !existsSync(file)) return null;
+          const file = within(archive, key);
+          if (file === null || !existsSync(file)) return null;
           return { bytes: statSync(file).size, sha256: createHash('sha256').update(readFileSync(file)).digest('hex') };
         }
       : undefined;

@@ -10,6 +10,7 @@ import { NOTHING_REMOVED, removedForGood } from '../../services/api/src/db/hidde
 import { removedKeys } from '../../services/api/src/db/removed-files';
 import type { Db } from '../../services/api/src/db/types';
 import { sqlState } from '../../services/api/src/db/types';
+import { literally } from './links.ts';
 import { MEDIA_PREFIX } from './pictures.ts';
 
 /** The upload is not begun: it is not known what was removed. The message is for the operator. */
@@ -59,9 +60,6 @@ export function removedHere(workspace: string, removed: Pick<Removed, 'media' | 
   const keys = removedKeys({ [what === 'pictures' ? 'media' : 'copies']: JSON.parse(readFileSync(file, 'utf8')) as never }, removed);
   return { pictures: new Set([...keys.pictures].map((k) => k.slice(MEDIA_PREFIX.length))), copies: keys.copies };
 }
-
-/** A key as a pattern of `aws s3 sync --exclude` that means that key alone. */
-const literally = (key: string): string => key.replace(/[[*?]/g, '[$&]');
 
 /** The arguments that keep removed copies out of one `aws s3 sync` to `prefix` of the bucket. They go last: the last one that fits a file decides. */
 export function excluding(copies: ReadonlySet<string>, prefix = ''): string[] {

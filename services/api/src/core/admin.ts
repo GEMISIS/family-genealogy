@@ -27,7 +27,7 @@ import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
 import { sqlState } from '../db/types';
 import type { AuthProvider, BlobStore } from '../ports';
-import { auditReason, writeAudit } from './audit';
+import { auditReason, planCopyNote, writeAudit } from './audit';
 import { storyMdRefs } from './story-md';
 import { slugOf } from './blocks';
 import { FactAdminError, isFactType, planFactUndo } from './fact-admin';
@@ -91,8 +91,8 @@ export interface ChangeView {
   undoes: string | null;
   /** Whether `POST /api/admin/changes/{id}/undo` can take it back. */
   canUndo: boolean;
-  /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, and that an assistant asked. Of a page they cited, which is to be fetched: 'to-copy', and 'assistant' or 'site'. */
-  fetch?: { outcome: string; via: string };
+  /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, that an assistant asked, and `from`, the host that answered where the address led on to another. Of a page they cited, which is to be fetched: 'to-copy' (or 'over-allowance': it is not), and 'assistant' or 'site'. */
+  fetch?: { outcome: string; via: string; from?: string };
   /** Of `assistant-admin-changed`: given or taken away; `one`: of one connection (entries from before that were about a whole account), by its name where that was kept. */
   right?: { on: boolean; one: boolean; name: string | null };
 }
@@ -743,6 +743,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
           if (old) plan.update(SOURCE_SPEC, next);
           else plan.insert(SOURCE_SPEC, next, { position: number });
           plan.log({ table: 'source', rowId: next.id, action: old ? 'update' : 'create', before: old ? sourceOf(old) : null, after: sourceOf(next), reason: auditReason(body) ?? null });
+          // (the page of one of the research's sources is not this site's to copy)
+          if (next.url && next.url !== old?.url && number > SITE_SOURCE_BASE) await planCopyNote(q, plan, { n: number, url: next.url }, { accountId: admin.sub, at: new Date(nowMs).toISOString(), byAdmin: true });
           await plan.applyIn(q, { actor: actorOf(admin), nowMs });
           return sourceOf(next);
         }),
@@ -1103,7 +1105,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
         undoneAt: iso(r.undone_at as Date | null),
         undoes: (r.undoes as string | null) ?? null,
         canUndo: r.actor !== 'import' && (UNDOABLE.has(String(r.table_name)) || (isPlainObject(r.detail) && isFactType(r.detail.type))) && r.undone_at === null && r.action !== 'merge' && r.action !== 'undo' && (r.before !== null || r.after !== null),
-        ...(r.table_name === 'web-file' && isPlainObject(r.detail) ? { fetch: { outcome: String(r.detail.outcome), via: String(r.detail.via) } } : {}),
+        ...(r.table_name === 'web-file' && isPlainObject(r.detail) ? { fetch: { outcome: String(r.detail.outcome), via: String(r.detail.via), ...(typeof r.detail.from === 'string' ? { from: r.detail.from } : {}) } } : {}),
         // which assistant was given the administrator right, or lost it, by its name (an older entry has none to say)
         ...(r.action === 'assistant-admin-changed' && isPlainObject(r.detail) ? { right: { on: r.detail.on === true, one: 'connection' in r.detail || 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null } } : {}),
       }));

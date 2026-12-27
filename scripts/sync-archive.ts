@@ -14,13 +14,17 @@
 // it: the database is asked which those are (scripts/lib/removed.ts). When it cannot be asked nothing is uploaded; a dry
 // run says so and goes on.
 //
+// A link in the workspace is not followed, for it could name any file of this computer: links are counted, skipped, and
+// what the bucket has under their names stays.
+//
 // --delete also removes objects that no longer exist locally (the bucket is versioned, so old
 // versions stay recoverable for a year).
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { workspaceDir } from '../tools/lib/workspace.ts';
 import { deployedDb } from './db-lib.ts';
 import { aws, die, need, parseArgs, REPO_ROOT, setup } from './lib/common.ts';
+import { folderIn, linkLines, linksUnder, withoutLinks } from './lib/links.ts';
 import { skippedLine } from './lib/pictures.ts';
 import { askRemoved, excluding, removedHere, RemovedUnknown } from './lib/removed.ts';
 
@@ -31,9 +35,9 @@ const bucket = need(outputs, 'ArchiveBucketName');
 const WORKSPACE = workspaceDir();
 console.log(`workspace: ${WORKSPACE}`);
 if (WORKSPACE === join(REPO_ROOT, 'sample') && !process.env.FH_WORKSPACE) die('No private workspace (./family-history) was found, and the invented family in ./sample is not published by accident. Set FH_WORKSPACE=sample to do it on purpose.');
-const dir = join(WORKSPACE, 'archive');
+if (!existsSync(join(WORKSPACE, 'archive'))) die(`${join(WORKSPACE, 'archive')} does not exist`);
+const dir = folderIn(WORKSPACE, 'archive') ?? die(`${join(WORKSPACE, 'archive')} is a link, which could lead out of the workspace. Put the folder itself there.`);
 const research = join(WORKSPACE, 'research');
-if (!existsSync(dir)) die(`${dir} does not exist`);
 
 let gone: ReadonlySet<string>;
 try {
@@ -53,13 +57,18 @@ if (flags.delete) extra.push('--delete');
 // cache/, web/ (the pages the site fetched itself) and sources/scan-* (scans an administrator approved on the site: core/admin.ts)
 // in the bucket are not part of the local archive folder: keep --delete away from them here
 console.error(`syncing ${dir} -> s3://${bucket}/${flags['dry-run'] ? ' (dry run)' : ''}`);
-aws(config, ['s3', 'sync', dir, `s3://${bucket}/`, '--exclude', '.DS_Store', '--exclude', '*/.DS_Store', '--exclude', 'cache/*', '--exclude', 'web/*', '--exclude', 'sources/scan-*', ...excluding(gone), '--no-progress', ...extra], { inherit: true });
+const links = linksUnder(dir);
+for (const line of linkLines(links)) console.error(line);
+aws(config, ['s3', 'sync', dir, `s3://${bucket}/`, '--exclude', '.DS_Store', '--exclude', '*/.DS_Store', '--exclude', 'cache/*', '--exclude', 'web/*', '--exclude', 'sources/scan-*', ...excluding(gone), ...withoutLinks(links), '--no-progress', ...extra], { inherit: true });
 
-const branches = existsSync(research)
-  ? readdirSync(research).filter((b) => /^[a-z0-9][a-z0-9-]*$/.test(b) && existsSync(join(research, b, 'cache')) && statSync(join(research, b, 'cache')).isDirectory())
-  : [];
+const caches = existsSync(research) ? readdirSync(research).filter((b) => /^[a-z0-9][a-z0-9-]*$/.test(b) && existsSync(join(research, b, 'cache'))) : [];
+const branches = caches.filter((b) => folderIn(WORKSPACE, 'research', b, 'cache') !== null);
+for (const b of caches) if (!branches.includes(b)) console.error(`research/${b}/cache is not a folder of the workspace itself, or is reached through a link: left out`);
 for (const b of branches) {
   console.error(`syncing research/${b}/cache/*.txt -> s3://${bucket}/cache/${b}/`);
-  aws(config, ['s3', 'sync', join(research, b, 'cache'), `s3://${bucket}/cache/${b}/`, '--exclude', '*', '--include', '*.txt', ...excluding(gone, `cache/${b}/`), '--content-type', 'text/plain; charset=utf-8', '--no-progress', ...extra], { inherit: true });
+  const cache = folderIn(WORKSPACE, 'research', b, 'cache') as string;
+  const linked = linksUnder(cache);
+  for (const line of linkLines(linked)) console.error(line);
+  aws(config, ['s3', 'sync', cache, `s3://${bucket}/cache/${b}/`, '--exclude', '*', '--include', '*.txt', ...excluding(gone, `cache/${b}/`), ...withoutLinks(linked), '--content-type', 'text/plain; charset=utf-8', '--no-progress', ...extra], { inherit: true });
 }
 console.error('done');

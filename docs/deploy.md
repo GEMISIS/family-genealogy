@@ -277,6 +277,11 @@ never which). When the database cannot be asked they upload nothing; with `--dry
 the same. `--delete` also removes objects that no longer exist
 locally (both buckets are versioned, so a removed object can be restored for a while).
 
+Links in the workspace are not followed: a file there can be put in place by a research agent, and a link could name any
+file of your computer. Both scripts skip them, say how many there are and which, and leave alone what the bucket has under
+their names. When `site/p`, `archive` or a branch's `cache` is itself a link, `publish-data` and `sync-archive` stop (a
+linked `cache` is left out): put the folder itself there. The workspace as a whole may be reached through a link.
+
 `publish-data` publishes the pictures and nothing else, whatever its name says: it builds nothing,
 uploads no JSON, and ends by naming the import above as the next step. Its `--delete` removes only
 pictures that an earlier build put under `media/` and this build no longer has; run the import

@@ -104,7 +104,7 @@ export async function bringsSources(q: Queryable, sent: readonly SuggestionSourc
  * mark a number, and the numbers of all the listed sources, in order. New ones are numbered above every
  * other, from the site's range, and logged with the story and its author.
  */
-export async function planStorySources(q: Queryable, plan: Plan, markdown: string, sent: readonly SuggestionSource[], about: { slug: string; authorId: string; suggestionId: string | null }): Promise<{ markdown: string; numbers: number[] }> {
+export async function planStorySources(q: Queryable, plan: Plan, markdown: string, sent: readonly SuggestionSource[], about: { slug: string; authorId: string; suggestionId: string | null; at: string }): Promise<{ markdown: string; numbers: number[] }> {
   if (!sent.length) return { markdown, numbers: [] };
   const known = await knownSources(q);
   const byRef = new Map<string, number>();
@@ -118,7 +118,8 @@ export async function planStorySources(q: Queryable, plan: Plan, markdown: strin
       const source: Source = { n, title: s.title, url: s.url ?? '', kind: 'other', checked: 'suggested', from: 'site', ...(s.citation ? { says: s.citation } : {}), ...(s.quote ? { quote: s.quote } : {}) };
       plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: n });
       plan.log({ table: 'source', rowId: sourceIdOf(n), action: 'create', before: null, after: source, suggestionId: about.suggestionId, detail: { story: about.slug, author: about.authorId } });
-      await planCopyNote(q, plan, source.url, { accountId: about.authorId, suggestionId: about.suggestionId });
+      // (a story is published by an administrator, whoever wrote it)
+      await planCopyNote(q, plan, source, { accountId: about.authorId, at: about.at, byAdmin: true, suggestionId: about.suggestionId });
       // listed twice, it is still one source
       known.add({ number: n, title: s.title, url: s.url ?? '', says: s.citation ?? '' });
     }

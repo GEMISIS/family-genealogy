@@ -6,10 +6,14 @@
  *
  * Every hidden value in the family below begins with "Zan", or is a date nothing else has.
  */
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { MODERATED, PERSON_FIELDS } from '../src/core/admin';
 import type { Person, RawData } from '../src/core/types';
-import { importWorkspace } from '../src/db/importer';
+import { buildSnapshot } from '../src/core/snapshot';
+import { importWorkspace, readWorkspace } from '../src/db/importer';
+import { HIGHLIGHT_KINDS } from '../src/mcp/highlights';
 import { TOOLS } from '../src/mcp/tools';
 import { routes } from '../src/router';
 import type { TestApp } from './fixtures';
@@ -53,13 +57,15 @@ function family(later = false): RawData {
   raw.structured = {
     milestones: [{ person_id: 'gus', kind: 'office', title: 'Zanoffice', date: '1940', year: 1940, note: 'Zanoffice held twice.', grade: 'confirmed', src: [1] }, { person_id: 'zed', kind: 'office', title: 'Zanpost of hers', date: '1852', year: 1852, grade: 'confirmed', src: [] }],
     occupations: [{ person_id: 'zed', title: 'Zantrade', from: '1850', from_year: 1850, grade: 'confirmed', src: [1] }, { person_id: 'gus', title: 'Zanwork', from: '1941', from_year: 1941, grade: 'confirmed', src: [1] }],
-    associations: [{ person_id: 'zed', other_person_id: 'sam', other_name: 'Sam', kind: 'witness', note: 'Zantie.', src: [] }],
+    associations: [{ person_id: 'zed', other_person_id: 'sam', other_name: 'Sam', kind: 'witness', note: 'Zantie.', src: [2] }],
     alternate_facts: [
       { person_id: 'gus', field: 'birth_date', preferred: '7 Jul 1907', alternate: '8 Aug 1908', src: [2] }, { person_id: 'gus', field: 'death_date', preferred: '9 Nov 1989', alternate: '8 Dec 1988', src: [2] },
-      { person_id: 'gus', field: 'burial_place', alternate: 'Zanrival Cemetery', src: [2] }, { person_id: 'zed', field: 'birth_place', alternate: 'Zanrival of hers', src: [] },
+      { person_id: 'gus', field: 'burial_place', alternate: 'Zanrival Cemetery', src: [2] }, { person_id: 'zed', field: 'birth_place', alternate: 'Zanrival of hers', src: [2] },
     ],
-    names: [{ person_id: 'gus', kind: 'married', full: 'Zanfile Name', src: [2] }, { person_id: 'zed', kind: 'title', full: 'Zantitle', src: [] }],
+    names: [{ person_id: 'gus', kind: 'married', full: 'Zanfile Name', src: [2] }, { person_id: 'zed', kind: 'title', full: 'Zantitle', src: [2] }],
   };
+  // the numbers the data build writes, which are of everybody
+  raw.meta = { ...raw.meta, ancestors: 99, generations: 99, walls: { total: 99, open: 99 }, earliestYear: 1799, earliestLeadYear: 1788, kept: 99, added: 99 };
   return raw;
 }
 
@@ -126,10 +132,10 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
 };
 /** The same for the tools that only read. */
 const TOOL_READS: Record<string, ((people: string[]) => Record<string, unknown>[]) | null> = {
-  search_people: () => [{ query: 'zan', limit: 50 }, { place: 'zan' }, { hasStory: true, limit: 50 }, { war: 'any' }], get_person: (p) => p.map((id) => ({ id, full: true })), get_person_records: (p) => p.map((id) => ({ id, sections: ['work', 'service', 'milestones', 'homes', 'events', 'journeys', 'names', 'disputed', 'ties', 'pictures', 'places', 'links', 'notes'] })),
-  get_person_for_update: (p) => p.map((id) => ({ id, full: true })), get_ancestors: (p) => p.map((id) => ({ id })), get_descendants: (p) => p.map((id) => ({ id })), list_highlights: () => [{ limit: 50 }, { kind: 'office' }, { kind: 'journey' }], find_relationship: (p) => p.slice(1).map((b) => ({ a: p[0], b })),
-  list_branches: () => [{}], search_sources: () => [{ query: 'zan' }, { query: 'census' }], list_open_questions: () => [{}], birthplaces: () => [{ scope: 'all' }], get_research_scope: (p) => [{ id: p[0] }], list_open_branches: () => [{}], list_journeys: () => [{}], get_journey: () => [{ id: 'zan-voyage' }],
-  list_my_suggestions: () => [{}], list_service: () => [{}], list_places_to_see: () => [{}], list_actions: () => [{}], get_action: () => [{ id: 'act-order-cert' }], list_walls: () => [{ limit: 50 }], get_wall: (p) => p.map((id) => ({ id })), get_story: () => [{ slug: 'the-alders' }], list_story_pitches: () => [{}], list_under_researched: () => [{ limit: 50 }],
+  search_people: () => [{ query: 'zan', limit: 50 }, { place: 'zan' }, { hasStory: true, limit: 50 }, { hasPictures: true, limit: 50 }, { travelled: true, limit: 50 }, { query: 'alder', limit: 50 }, { within: 'kit', limit: 50 }, { war: 'any' }], get_person: (p) => p.map((id) => ({ id, full: true })), get_person_records: (p) => p.map((id) => ({ id, sections: ['work', 'service', 'milestones', 'homes', 'events', 'journeys', 'names', 'disputed', 'ties', 'pictures', 'places', 'links', 'notes'] })),
+  get_person_for_update: (p) => p.map((id) => ({ id, full: true })), get_ancestors: (p) => p.map((id) => ({ id })), get_descendants: (p) => p.map((id) => ({ id })), list_highlights: () => [{ limit: 40 }, ...HIGHLIGHT_KINDS.map((kind) => ({ kind, limit: 40 }))], find_relationship: (p) => p.slice(1).map((b) => ({ a: p[0], b })),
+  list_branches: () => [{}, { branch: 'alder' }], search_sources: () => [{ query: 'zan' }, { query: 'census' }, { numbers: [1, 2, 5] }], list_open_questions: () => [{}, { branch: 'alder' }], birthplaces: () => [{ scope: 'all' }], get_research_scope: (p) => [{ id: p[0] }], list_open_branches: () => [{}], list_journeys: () => [{}], get_journey: () => [{ id: 'zan-voyage' }],
+  list_my_suggestions: () => [{}], list_service: () => [{}], list_places_to_see: () => [{}], list_actions: () => [{}], get_action: () => [{ id: 'act-order-cert' }], list_walls: () => [{ limit: 50 }], get_wall: (p) => p.map((id) => ({ id })), get_story: () => [{}, { slug: 'the-alders' }], list_story_pitches: () => [{}], list_under_researched: () => [{ limit: 50 }, { of: 'kit', relation: 'all', in_scope_only: false, include_living: true, limit: 50 }],
 };
 
 /** Every answer a member's session and their assistant get, by what was asked. */
@@ -175,6 +181,39 @@ async function storage(w: World): Promise<Map<string, string>> {
 // (but at the end of an address, `gus-alder-1907`, it is the year of birth)
 const holds = (text: string, s: string): boolean => (/^\d{4}$/.test(s) ? new RegExp(`(?<![\\w-])${s}(?![\\w-])|[a-z]-${s}(?![\\w-])`).test(text) : text.includes(s));
 const found = (texts: Map<string, string>, secrets: readonly string[]): string[] => [...texts].flatMap(([where, text]) => secrets.filter((s) => holds(text, s)).map((s) => `${where}: ${s}`));
+
+/** Answers that rightly say another thing of what is hidden and of what is gone: what was sent about it, the links the reading itself made, and the forms that say that it is hidden. */
+const TOLD_APART = /\/api\/(suggestions|shares)$|\/profile$|^tool (list_my_suggestions|get_person_for_update) |^share /;
+/** (these move with every write) */
+const MOVES = new Set(['rev', 'etag', 'version']);
+/**
+ * Every number an answer gives: those that are values, those in a sentence, and how long each list is. A list may come
+ * in another order, so a number is known by its name and the names around it, not by its place.
+ */
+function numbersIn(text: string): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown, at: string): void => {
+    if (typeof v === 'number') out.push(`${at} = ${v}`);
+    else if (typeof v === 'string') out.push(...(/(why|note|known|text)$/.test(at) ? (v.match(/\d+/g) ?? []).map((n) => `${at} says ${n}`) : []));
+    else if (Array.isArray(v)) {
+      out.push(`${at} holds ${v.length}`);
+      for (const x of v) walk(x, `${at}[]`);
+    } else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (!MOVES.has(k)) walk(x, `${at}.${k}`);
+  };
+  const body = JSON.parse(text) as { result?: { content?: { text: string }[]; isError?: boolean } } | null;
+  const said = body?.result?.content?.[0]?.text;
+  walk(said === undefined || body?.result?.isError ? body : JSON.parse(said), '');
+  return out.sort();
+}
+/** Where the numbers of two readings of everything differ: one line for each answer. */
+function countedApart(one: Map<string, string>, other: Map<string, string>): string[] {
+  return [...one].filter(([where]) => !TOLD_APART.test(where) && other.has(where)).flatMap(([where, text]) => {
+    const [a, b] = [numbersIn(text), numbersIn(other.get(where)!)];
+    if (a.join() === b.join()) return [];
+    const only = (x: string[], y: string[]) => { const rest = [...y]; return x.filter((n) => { const i = rest.indexOf(n); if (i >= 0) rest.splice(i, 1); return i < 0; }); };
+    return [`${where}: ${only(a, b).slice(0, 3).join(', ')} | ${only(b, a).slice(0, 3).join(', ')}`];
+  });
+}
 
 // ---------------------------------------------------------------------------------------------
 // everything that can be hidden or removed
@@ -399,13 +438,95 @@ describe('hidden means absent, removed means gone', () => {
     if (c.hideOnly) return;
 
     ok(await w.admin.post('/api/admin/hide', { ...target, reason: 'Private' }));
+    const hidden = await readAll(w, c.people);
     ok(await w.admin.post('/api/admin/remove', { ...target, reason: 'Asked by the family' }));
+    // nothing counts what is hidden: every number is the one of a record it is gone from
+    expect(countedApart(hidden, await readAll(w, c.people)), 'counted while hidden').toEqual([]);
     const gone = async () => found(new Map([...(await storage(w))].filter(([table]) => !(table in (c.stays ?? {})))), c.secrets);
     expect(await told(), 'removed').toEqual([]);
     expect(await gone(), 'removed from storage').toEqual([]);
     await reimport(w.t, family());
     expect(await told(), 'removed, after an import').toEqual([]);
     expect(await gone(), 'removed from storage, after an import').toEqual([]);
+  });
+});
+
+describe('a number is of what may be seen', () => {
+  const sourceCounts = async (w: World, n: number) => { const { citedCount, names, alternates, associations, enslaved, links, occupations, service } = ok(await w.lee.get(`/api/sources/${n}`)).body; return { citedCount, names, alternates, associations, enslaved, links: links.length, occupations: occupations.length, service: service.length }; };
+
+  it('what rests on a source, while somebody who cites it, a field or a record is hidden, and shown again', async () => {
+    const w = await world();
+    const enslaved = "INSERT INTO fh.enslaved_record (id, name_as_written, held_by_person_id, source_id, position, search_text, created_at, updated_at) VALUES ($1, 'Zanheld', 'zed', 's2', 1, 'zanheld', now(), now())";
+    for (const id of ['e-1', 'e-2']) await w.t.db.execute(enslaved, [id]);
+    const all = await sourceCounts(w, 2);
+    expect(all).toMatchObject({ names: 2, alternates: 4, associations: 1, enslaved: 2 });
+    const during = async (target: Record<string, string>) => {
+      ok(await w.admin.post('/api/admin/hide', { ...target, reason: 'x' }));
+      const now = await sourceCounts(w, 2);
+      ok(await w.admin.post('/api/admin/unhide', target));
+      expect(await sourceCounts(w, 2)).toEqual(all);
+      return now;
+    };
+    // hers: a citation, a title, a rival value and a tie
+    expect(await during({ kind: 'person', id: 'zed' })).toMatchObject({ citedCount: all.citedCount - 1, names: 1, alternates: 3, associations: 0 });
+    // the other party of the tie
+    expect((await during({ kind: 'person', id: 'sam' })).associations).toBe(0);
+    expect(await during({ kind: 'field', id: 'gus', field: 'aka' })).toMatchObject({ names: 1, alternates: 4 });
+    expect(await during({ kind: 'field', id: 'gus', field: 'born' })).toMatchObject({ names: 2, alternates: 3 });
+    await w.t.db.execute("UPDATE fh.enslaved_record SET hidden_at = now() WHERE id = 'e-2'");
+    expect((await sourceCounts(w, 2)).enslaved).toBe(1);
+  });
+
+  it('the numbers of the whole record and of a branch, whatever the data build wrote', async () => {
+    const w = await world();
+    const numbers = async () => {
+      const { people, ancestors, generations, walls, earliestYear, earliestLeadYear, kept, added, branches } = (await w.lee.get('/api/meta')).body;
+      return { people, ancestors, generations, walls, earliestYear, earliestLeadYear, kept, added, alder: branches.find((b: { id: string }) => b.id === 'alder').count };
+    };
+    const index = ok(await w.lee.get('/api/index')).body.people as { group?: string; gen?: number | null; status?: string }[];
+    const before = await numbers();
+    expect(before).toMatchObject({ people: index.length, ancestors: index.filter((p) => (p.gen ?? 0) > 0).length, alder: index.filter((p) => p.group === 'alder').length, walls: { total: 4 }, added: undefined });
+    expect(before.earliestLeadYear).toBe(1830);
+    // the first of all, at the end of a line, and somebody whose branch alone is hidden
+    ok(await w.admin.post('/api/admin/hide', { kind: 'person', id: 'zed', reason: 'x' }));
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'ivy', field: 'group', reason: 'x' }));
+    const after = await numbers();
+    expect(after).toMatchObject({ people: before.people - 1, walls: { total: 3 } });
+    expect(after.alder).toBe((ok(await w.lee.get('/api/index')).body.people as { group?: string }[]).filter((p) => p.group === 'alder').length);
+    expect(after.alder).toBeLessThan(before.alder);
+    expect(after.earliestLeadYear).toBeGreaterThan(before.earliestLeadYear);
+    // a hidden date of birth is not the earliest year either
+    const [first] = (await w.t.db.query<{ id: string }>('SELECT id FROM fh.person WHERE hidden_at IS NULL AND birth_year = $1', [after.earliestLeadYear]));
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: first!.id, field: 'born', reason: 'x' }));
+    expect((await numbers()).earliestLeadYear).toBeGreaterThan(after.earliestLeadYear);
+  });
+
+  it('a set of changes sent about somebody hidden since is not among those its sender is told of', async () => {
+    const w = await world();
+    const mine = async () => {
+      const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_my_suggestions', arguments: {} } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' } });
+      const { sets, setsTotal, total } = JSON.parse(r.body.result.content[0].text);
+      return { sets: sets.length, setsTotal, total };
+    };
+    const send = async (personId: string) => {
+      const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_person', arguments: { personId, summary: 'What the register says', sources: goodSources, changes: [{ op: 'fields', fields: { evidence: 'Read there.' } }] } } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' } });
+      expect(r.body.result.isError, r.body.result.content[0].text).toBe(false);
+    };
+    for (const id of ['gus', 'abe']) await send(id);
+    expect(await mine()).toEqual({ sets: 2, setsTotal: 2, total: 0 });
+    ok(await w.admin.post('/api/admin/hide', { kind: 'person', id: 'abe', reason: 'x' }));
+    expect(await mine()).toEqual({ sets: 1, setsTotal: 1, total: 0 });
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'gus', field: 'evidence', reason: 'x' }));
+    expect(await mine()).toEqual({ sets: 0, setsTotal: 0, total: 0 });
+  });
+
+  it('the numbers the data build writes and those counted here are the same rule: the sample family', async () => {
+    const dir = join(import.meta.dirname, '..', '..', '..', 'sample');
+    if (!existsSync(join(dir, 'site', 'data', 'people.json'))) return;
+    const raw = readWorkspace(dir);
+    const { added: _added, media: _media, branches: _branches, ...built } = raw.meta;
+    const { media: _m, branches: _b, ...counted } = buildSnapshot(raw, [], 'e').meta;
+    expect(counted).toEqual(built);
   });
 });
 

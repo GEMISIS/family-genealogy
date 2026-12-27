@@ -221,6 +221,38 @@ push (README, "Before you push").
   final section), within the research bounds. The data marks them `living: 1` / `minor: 1` only so the app
   can say "Living"; neither the API nor the app holds anything back because of those flags.
 
+### How much one member can do in a day
+
+Every daily number, by account (a day is a UTC day; past it the answer is `429`, and nothing is written). What an
+assistant sends counts as its member's own. An administrator's own changes to a page have no daily number.
+
+| What | A day | Beside that | Where |
+|---|---|---|---|
+| Changes to one's own page that apply at once, each change of a set by itself; the square of one's own picture; an entry of My story where the site shows them at once | 100 together | 10 sources a change (20 for a life story) | `OWN_CHANGES_PER_DAY` |
+| Changes sent about other people's pages, family links and new people included | 20 | 5 waiting about one person | `OTHERS_CHANGES_PER_DAY`, `WAITING_PER_PERSON` |
+| Agreeing to changes others sent (turning one down is not counted) | 200 | | `ANSWERS_PER_DAY` |
+| Sets of changes | 30 | 10 waiting; 40 changes and 20 records each | `SETS_PER_DAY`, `MAX_SETS_WAITING` |
+| Files: uploads, and pictures and scans an assistant names by address | 30 | 15 MB each; 4 a call by address; 10 with one suggestion | `UPLOADS_PER_DAY` |
+| Cited pages the site copies by itself | 30 (300 for what an administrator adds or lets in) | 200 MB kept a day for one account | `COPIES_PER_DAY`, `ADMIN_COPIES_PER_DAY`, `BYTES_PER_DAY` |
+| Share links | 30 | | `SHARES_PER_DAY` |
+| Help-wanted steps taken | 40 | | `TAKES_PER_DAY` |
+| Notes on help-wanted steps | 60 | 2,000 characters each | `NOTES_PER_DAY` |
+| Looking for oneself in the setup | 6 | three candidates | `FIND_ATTEMPTS_PER_DAY` |
+| Codes asked for again while registering (by address) | 5 | | `MAX_RESENDS_PER_DAY` |
+| Second-factor codes tried (by address) | 30 | 5 wrong ones end a sign-in | `MAX_CODES_PER_DAY` |
+| Invites an administrator's assistant makes | 10 | | `ASSISTANT_INVITES_PER_DAY` |
+
+Not by the day: 50 suggestions waiting (`MAX_PENDING_PER_USER`), 10 proposed help-wanted steps waiting, 10 personal
+access tokens, 200 entries and 100 pictures in My story.
+
+**What makes everyone read the record again.** Each running copy of the API keeps the record in memory and reads all of
+it again when `fh.tree_version` has moved, so whatever a member can repeat that moves it is among the numbers above:
+changes to one's own page and the square of a picture (100), changes to others' pages that apply at once, as a parent's
+do (20), agreeing to one (200), and copies of cited pages (once a run and at most once a minute, for at most 30 pages).
+What waits for somebody moves nothing. A change that applies at once moves it only when it changes something the copies
+keep: work, a milestone, About and the sources of a field are read with the page that shows them (`Plan.movesRecord`,
+`db/sync.ts`; `test/reloads.test.ts` holds it to what a load reads).
+
 ## Built data (what the data build writes; the input of the database import)
 
 Produced by `tools/build.ts` in `<workspace>/site/data/` (and `api-data/`). The static site reads these files
@@ -972,6 +1004,9 @@ API surface for scope:
   `{directLine: true, branches:[{personId, name, since}]}` (the linked people whose branches are open).
 - MCP tools `get_research_scope {personId}` and `list_open_branches {}`; the `update_person`
   description states the rule so agents check scope before doing the research.
+- Who the consents open is worked out for everybody at once, for a record and a list of consents (`openedBy` in
+  `core/tree.ts`), and each question is then a look: `list_under_researched` asks it of everybody it may list
+  (`test/research-scope.test.ts` holds it to the rule as asked of one person at a time).
 - `PATCH /api/me {researchConsent}` requires `personId` to be linked first (400 `link_required` otherwise);
   the link may still be pending. `PATCH /api/me {personId}` sets `linkStatus` to `pending` (`confirmed`
   for an admin's own link; unchanged when the same person is sent again); `(admin) POST
@@ -1169,8 +1204,16 @@ kept" and the Internet Archive link.
   asynchronous invocation, given 1.5 s; a failure is logged as `source_copies_not_started` and nothing else
   happens), and the schedule takes whatever is still wanted. One run: at most 40 addresses, none begun after 200 s, 10 s for
   each, a second between two of one site, an address once for all the sources that cite it. A source that a run ended
-  on (left `trying`) is taken after all the others. The tree version moves with each copy kept, not at the end of the
-  run.
+  on (left `trying`) is taken after all the others. The tree version moves with the first copy a run keeps, then at most
+  once a minute, and at the end: every running copy of the API reads the whole record again each time. A run that is
+  killed leaves at most its last minute unannounced, and the next run announces that first.
+- **How much.** One account's cited pages are copied up to 30 a day (`COPIES_PER_DAY`), and up to 300
+  (`ADMIN_COPIES_PER_DAY`) where an administrator added the source or let it in, their own editor of sources included.
+  Past that the source is recorded with its link as ever, and its row of `fh.source_fetch` is there from the start as
+  `given-up` with no reason and no attempts: the administrators' list says that it was not fetched for that reason and
+  offers **Try again**, and the change log's entry has the outcome `over-allowance`. What one account's pages add to the
+  archive is at most 200 MB a day (`BYTES_PER_DAY`; the account that wrote the source last): past that a page is
+  `waiting` for the next day, its tries not counted.
 - **What is kept.** What a file is comes from its bytes. A page (up to 5 MB): as it was served (`file`) and its readable
   text (`text`: the page's title, address and day, then what a reader sees, without menus). A PDF or a picture (up to 15 MB): the file
   (`file`). A plain text: `text`. In the archive bucket under `web/`, stored and handed over by the rule above: a saved page
@@ -1192,7 +1235,7 @@ kept" and the Internet Archive link.
   `research_source`). On the page **Admin → Sources**: "Web pages without a saved copy", with **Try again**.
 - The only request that leaves the site is the `GET` of the cited address, through `deps.web` (`WebFetcher`, which refuses what is
   not public). The log has counts and reasons (`source_copies`), never an address or a title. That the site will ask a host
-  for a copy is in the change log from the moment a member's or an assistant's source is made (`web-copy-wanted`, the
+  for a copy is in the change log from the moment the source is made (`web-copy-wanted`, the
   host alone); the copies themselves are not: `fh.source_fetch` says when and what.
 - **How long an address may be.** A source cited by a member or an assistant has an address of at most 500 characters
   (`MAX_ADDRESS`, as for a picture; `400 invalid_source` or `invalid_suggestion`), for the page is fetched. The research's
@@ -1393,6 +1436,14 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   `2025-11-25`), `ping`, `tools/list`, `tools/call`, notifications → `202`. Nothing is remembered between
   requests in either era: no `Mcp-Session-Id` is issued and `initialize` is not required before other calls.
   Capabilities: `tools` only. JSON-RPC batches are refused (`400`, `-32600`); MCP removed them in 2025-06-18.
+- *Arguments.* A tool's `inputSchema` is the only place that says how much it takes, and every call is held to it
+  before the tool runs (`src/mcp/args.ts` `asCalled`, `fitting`): types, `maxLength`, `maxItems`, `enum`, ranges, what is
+  required, no unknown names. (A read tool's arguments are read leniently first: a number past its range is the end of
+  the range.) Every text has a `maxLength`; an object whose names are left open (a change, a record, a journey) holds
+  each of its texts to the `maxLength` of its `additionalProperties` and its lists to 200. No pattern that takes more
+  than linear time may run before a length check, here or in the routes: `test/slow-tools.test.ts` and
+  `test/slow-routes.test.ts` send every text of every tool and every route a member can write to, taken from the
+  lists of tools and routes, texts made to be slow.
 - *Browsers.* `/mcp` accepts an `Origin` header only when it is the site's own origin (the transport spec's
   DNS-rebinding rule) and sends no CORS headers, so browser-based MCP clients on other origins cannot use it.
 - *Tokens are for this server only.* Opaque tokens issued by this authorization server, accepted nowhere but
@@ -1673,11 +1724,12 @@ then with "(name typed by the account holder)" after it (`core/author-name.ts`).
     the site it names what is written in it, and may be one that a text made the assistant put together.
   - *A record of every fetch.* Every address the server asks is in the change log before it is asked, failures included: table
     `web-file`, action `web-file-fetched`, the member's account, `rowId` the host and never the path or query, and
-    `fetch: {outcome, via: 'assistant'}` in `GET /api/admin/changes`. `outcome` is `fetched`, or the code of the
+    `fetch: {outcome, via: 'assistant', from?}` in `GET /api/admin/changes`. `from` is there when the address led on to
+    another site and that one answered: its host, and nothing else of the address. `outcome` is `fetched`, or the code of the
     fault (`fetch_status`, `fetch_timeout`, `wrong_file_type`, …), or `asked` when the server was stopped before it
     knew. `GET /api/admin/audit` leaves them out. A page cited as a source is fetched later, for its copy, by a function
     that may not write there: the entry is made when the source is, action `web-copy-wanted`, the account that cited it,
-    `rowId` the host, `fetch: {outcome: 'to-copy', via: 'assistant' | 'site'}`. `GET /api/admin/source-copies` says how
+    `rowId` the host, `fetch: {outcome: 'to-copy' | 'over-allowance', via: 'assistant' | 'site'}`. `GET /api/admin/source-copies` says how
     it went.
   - *Log.* `web_file_fetched {type, size, scan}`, `web_file_refused {code, scan}`: never an address, a host or a word
     of what was sent.
@@ -2286,6 +2338,11 @@ section is the detail. `docs/database.md` describes every table and query.
   `hiddenBy` and `reason` (the reason given when it was hidden); `media` entries have `people: [{id, name}]`,
   `events` are `{id, personId, name, kind, date, place, text, origin}`.
   A hidden person, field, picture, event or source file is in no answer to a member (HTTP or MCP).
+- **A number is of what may be seen.** Every count an answer or a tool gives (what rests on a source, the people of a
+  branch, the site's own numbers in `/api/meta`, totals of lists, the sets a member has sent) is the one of a record that
+  the hidden thing is gone from. The data build's numbers (`ancestors`, `generations`, `walls`, `earliestYear`,
+  `earliestLeadYear`, `kept`) are counted again from the record whenever it is read; its `added` is not served.
+  `test/hidden.test.ts` compares every number of every answer while a thing is hidden with those after it is removed.
 - **What a hidden field covers** (`db/hidden.ts`, which every read asks; the record in memory carries the hidden
   fields as `Snapshot.hidden`). It is the fact, wherever it is kept: `born`, `died` and `buried` with their rival
   values (`alternates`), and with `born` or `died` hidden the line of years says only what the other gives; `aka`
@@ -3183,7 +3240,7 @@ earlier are written in where those routes are described; the rest is here.
 - **One source.** `GET /api/sources/{n}` → `{source, citedBy: [{id, name}], citedCount, files: [{id, role, page,
   name, type, bytes}], links: [{childId, parentId}], partnerships: [{id, a, b}], journeys: [ids], occupations:
   [{id, personId, title}], service: [{id, personId}], names, alternates, associations, enslaved}` (the last four
-  are counts). `source` is the source as in the list plus `heldBy`, `reference`, `access`, `readAs`, `readOn`
+  are counts, of what a page would show). `source` is the source as in the list plus `heldBy`, `reference`, `access`, `readAs`, `readOn`
   and `repository: {id, name, kind, url} | null`. `404 not_found`. Sources in every answer now carry `heldBy`
   and `reference` when an administrator has recorded them.
 - **Links.** `GET /api/people/{id}/links` partners have `written`: the marriage as the record words it (date and
@@ -3425,7 +3482,7 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
 - **Places** go through `looksLikeStreetAddress`: `400 street_address`. A birthplace may carry `cc`/`rg`
   from the place control (`validatePatch` takes them on `born`); they are stored as the birth country and
   region, and a new place row gets them.
-- **Rate limits.** 100 at-once changes a day to one's own page (`429 too_many_changes`); the existing 50 waiting
+- **Rate limits.** 100 at-once changes a day to one's own page (`429 too_many_changes`), each change of a set counted; at most 10 sources a change (20 for a life story, or shared by a set); the existing 50 waiting
   suggestions per member (`429 too_many_pending`); one waiting change per sender and part of the page
   (`409 already_pending`).
 - **Storage and the change log.** Each change is a suggestion of kind `profile`. One that applies at once
@@ -3739,7 +3796,7 @@ up to 256 KB. What is new comes beside `op`, in the shapes stories use:
 ```
 { op: {op: 'fields', fields: {narrative}, was: {narrative}},
   sources?: [{ref?, kind?: 'link', title, url, citation?, quote?} | {ref?, kind?: 'citation', title, citation, quote?}
-             | {kind: 'existing', n, note?} | {kind: 'self', note?}],          // at most 20
+             | {kind: 'existing', n, note?} | {kind: 'self', note?}],          // at most 20 (any other change: 10)
   pictures?: [{uploadId, caption?, date?, place?: "town"|{name, cc, rg?}, people?: [ids]}],
   note? }
 ```
