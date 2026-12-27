@@ -12,6 +12,7 @@ import { st, u, v } from './core.ts';
 import { asSource, letterOf, numbered, onlyGeneral, whereOf } from './story-sources.ts';
 import type { CitedSource, DraftSource } from './story-sources.ts';
 import type { SourceMark } from './story-md.ts';
+import { shortAddress } from './profile-life-core.ts';
 import type { Source } from './types.ts';
 
 const esc = u.esc;
@@ -64,7 +65,7 @@ export const UP = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" s
 function entry(c: Cites, mark: SourceMark): string {
   const s = sourceOf(c, mark), title = titleOf(c, mark), url = s ? u.safeUrl(s.url) : '', where = s ? whereOf(s) : '', kept = typeof mark === 'number';
   return '<p class="sto-src-t">' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(title) + ' <span class="sto-src-x" aria-hidden="true">↗</span><span class="sr"> (opens in a new tab)</span></a>' : esc(title)) + (kept ? '' : '<span class="badge">New source</span>') + '</p>' +
-    (where ? '<p class="sto-src-w">' + esc(where) + '</p>' : '') + (url ? '<p class="sto-src-u">' + esc(url) + '</p>' : '') +
+    (where ? '<p class="sto-src-w">' + esc(where) + '</p>' : '') + (url ? '<p class="sto-src-u">' + esc(c.preview ? shortAddress(url, Infinity) : url) + '</p>' : '') +
     (s && s.quote ? '<q>' + esc(s.quote) + '</q>' : '') + (s && s.says ? '<p class="sto-src-w">' + esc(s.says) + '</p>' : '') +
     (s && kept ? '<div class="sto-src-c">' + v.srcCopies(s) + '</div>' : '');
 }

@@ -212,10 +212,12 @@ describe("a member's own story", () => {
     expect(again).toMatchObject({ status: 'pending', review: 'pending' });
     const next = (await admin.get('/api/admin/contributions')).body.contributions;
     expect(next).toHaveLength(1);
-    expect(next[0].events.map((e: { id: string }) => e.id)).toEqual([job.id]);
+    // (under a new id: what an administrator has on screen is what they decide)
+    expect(again.id).not.toBe(job.id);
+    expect(next[0].events.map((e: { id: string }) => e.id)).toEqual([again.id]);
     expect((await admin.get('/api/admin/notices')).body.notices.filter((n: { refId: string }) => n.refId === next[0].id)).toHaveLength(1);
     // the whole of it, as before
-    expect((await admin.post(`/api/admin/contributions/${next[0].id}/decision`, { decision: 'approve' })).body).toMatchObject({ status: 'approved', events: 1, remaining: 0 });
+    expect((await admin.post(`/api/admin/contributions/${next[0].id}/decision`, { decision: 'approve', events: [again.id] })).body).toMatchObject({ status: 'approved', events: 1, remaining: 0 });
     expect(await selfIn(lee)).toHaveLength(3);
   });
 

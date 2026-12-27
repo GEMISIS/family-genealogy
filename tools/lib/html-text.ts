@@ -62,8 +62,15 @@ const LETTER = /[a-zA-Z]/;
 
 /** White space as the first tools counted it: JavaScript's \s adds U+FEFF and leaves out U+001C..U+001F and U+0085. */
 export const SPACE = '\\t\\n\\x0b\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
-const TRIM = new RegExp(`^[${SPACE}]+|[${SPACE}]+$`, 'g');
-export const trim = (s: string): string => s.replace(TRIM, '');
+const ONE_SPACE = new RegExp(`[${SPACE}]`);
+// from both ends by hand: the pattern "spaces, then the end" is tried anew at every space of a long run that
+// is not at the end, which takes minutes for a page of white space
+export function trim(s: string): string {
+  let from = 0, to = s.length;
+  while (from < to && ONE_SPACE.test(s[from]!)) from++;
+  while (to > from && ONE_SPACE.test(s[to - 1]!)) to--;
+  return s.slice(from, to);
+}
 
 function endAt(re: RegExp, s: string, at: number): number {
   re.lastIndex = at;

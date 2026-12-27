@@ -6,9 +6,9 @@
 import { describe, expect, it } from 'vitest';
 import { BRANCH_CLOSED_MESSAGE } from '../src/core/research';
 import { INSTRUCTIONS } from '../src/mcp/protocol';
-import { TOOLS } from '../src/mcp/tools';
+import { TOOLS, TOOL_BY_NAME } from '../src/mcp/tools';
 import type { Reply, TestApp } from './fixtures';
-import { Client, ORIGIN, claim, fixtureRaw, goodSources, makeApp, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, ORIGIN, claim, fixtureRaw, goodSources, inviteFor, makeApp, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 const MODERN = '2026-07-28';
 const TOOL_NAMES = [
@@ -510,9 +510,10 @@ describe('protocol: stateless requests (2026-07-28)', () => {
 describe('tools', () => {
   it('search_people: birth and married names, sub-trees, limits', async () => {
     const w = await world();
+    await claim(w.admin, 'bea');
     const ivy = (await tool(w, 'search_people', { query: 'ivy marsh' })).data;
     expect(ivy).toMatchObject({ total: 1, returned: 1, truncated: false });
-    expect(ivy.people[0]).toEqual({ id: 'ivy', name: 'Ivy Alder', url: url('ivy'), years: '1952 – 2020', sex: 'F', status: 'confirmed', gen: 2, group: 'alder', born: { d: '1952', p: 'Saint-Étienne, France' }, died: { d: '2020' }, spouses: ['gus', 'rex'] });
+    expect(ivy.people[0]).toEqual({ id: 'ivy', name: 'Ivy Alder', url: url('ivy'), years: '1952 – 2020', sex: 'F', status: 'confirmed', rel: 'Mother', gen: 1, group: 'alder', born: { d: '1952', p: 'Saint-Étienne, France' }, died: { d: '2020' }, spouses: ['gus', 'rex'] });
     expect((await tool(w, 'search_people', { query: 'saint etienne' })).data.people.map((p: { id: string }) => p.id)).toEqual(['ivy']);
 
     const within = (await tool(w, 'search_people', { query: 'alder', within: 'lee', relation: 'descendants' })).data;
@@ -857,14 +858,16 @@ describe('tools', () => {
 
   it('birthplaces: modern countries and what they were called then', async () => {
     const w = await world();
+    // the direct ancestors counted are the member's own: Bea's are her parents and their line
+    await claim(w.admin, 'bea');
     const { data } = await tool(w, 'birthplaces');
-    expect(data).toMatchObject({ scope: 'direct', total: 7, truncated: false });
+    expect(data).toMatchObject({ scope: 'direct', total: 6, truncated: false });
     const gb = data.countries.find((c: { cc: string }) => c.cc === 'GB');
     expect(gb).toMatchObject({ name: 'United Kingdom', count: 4, guess: 1 });
     expect(gb.regions.map((r: { code: string }) => r.code).sort()).toEqual(['ENG', 'WLS']);
     expect(gb.then.map((t: { name: string }) => t.name)).toContain('United Kingdom of Great Britain and Ireland');
     const everyone = (await tool(w, 'birthplaces', { scope: 'all' })).data;
-    expect(everyone.total).toBeGreaterThan(7);
+    expect(everyone.total).toBeGreaterThan(6);
     const early = (await tool(w, 'birthplaces', { to: 1900 })).data;
     expect(early).toMatchObject({ to: 1900, total: 2 });
   });
@@ -1007,7 +1010,7 @@ describe('tools for the pages beyond the tree', () => {
     const taken = await tool(w, 'take_action', { id: 'act-read-register' });
     expect(taken.isError).toBe(true);
     expect(taken.text).toContain('already_taken');
-    expect(taken.text).toContain('Cora Alder');
+    expect(taken.text).toContain('Bea Alder');
     expect((await tool(w, 'take_action', { id: 'act-retry-page', release: true })).data.status).toBe('open');
     expect((await tool(w, 'take_action', { id: 'act-nope' })).isError).toBe(true);
   });
@@ -1138,5 +1141,141 @@ describe('what is written down', () => {
     expect(r.status).toBe(200);
     expect(r.body.error).toEqual({ code: -32603, message: 'Internal error' });
     expect(JSON.stringify(w.t.log)).not.toContain('account id');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Three members of the fixture family: the admin (Mia, Kit's mother's mother), Bea (Kit's father's
+ * sister) and Lee (Kit's father's cousin). The record's own words count from Kit and Wren.
+ */
+async function threeMembers() {
+  const raw = fixtureRaw();
+  const own = (id: string, rel: string, gen: number) => Object.assign(raw.people.find((p) => p.id === id)!, { rel, gen });
+  own('gus', 'Grandfather', 2);
+  own('abe', '3rd great-grandfather', 5);
+  const w = await world(raw, true);
+  const member = async (person: string, email: string) => {
+    const c = await signUpRelative(w.t, await inviteFor(w.t, person), email);
+    return (await c.post('/api/me/tokens', { label: 'a' })).body.token as string;
+  };
+  const tokens = { mia: w.token, bea: await member('bea', 'bea@family.test'), lee: await member('lee', 'lee@family.test') };
+  const as = async (who: keyof typeof tokens, name: string, args: Record<string, unknown> = {}) => (await tool(w, name, args, tokens[who])).data;
+  return { w, as };
+}
+
+/** `rel`, `gen` and `side`, those that are there. */
+const standingIn = (p: Record<string, unknown>) => Object.fromEntries(['rel', 'gen', 'side'].filter((k) => k in p).map((k) => [k, p[k]]));
+const rowOf = (list: { id: string }[], id: string) => list.find((p) => p.id === id) as Record<string, any>;
+
+describe('what the tools say about people is as the member sees them', () => {
+  it('get_person, search_people and the trees give each member their own words, generations and sides', async () => {
+    const { as } = await threeMembers();
+    const person = async (who: 'mia' | 'bea' | 'lee', id: string) => standingIn((await as(who, 'get_person', { id })).person);
+    expect(await person('bea', 'gus')).toEqual({ rel: 'Father', gen: 1, side: 'p' });
+    // `gen` is for the direct line only: an uncle has words and a side, and no generation
+    expect(await person('lee', 'gus')).toEqual({ rel: 'Uncle', side: 'p' });
+    expect(await person('lee', 'pip')).toEqual({ rel: 'Daughter', gen: -1, side: 'r' });
+    expect(await person('bea', 'ivy')).toEqual({ rel: 'Mother', gen: 1, side: 'm' });
+    expect(await person('bea', 'bea')).toEqual({ rel: 'This family member', gen: 0, side: 'r' });
+    expect(await person('lee', 'hal')).toEqual({ rel: 'Grandfather', gen: 2, side: 'm' });
+    expect(await person('lee', 'zed')).toMatchObject({ rel: 'Possible 3rd great-grandfather', gen: 5 });
+    // not connected to the member: nothing at all, and never the root's "Grandfather"
+    expect(await person('mia', 'gus')).toEqual({});
+    expect(await person('bea', 'hal')).toEqual({});
+    expect((await as('mia', 'get_person', { id: 'gus' })).person).not.toHaveProperty('stepGen');
+
+    const found = async (who: 'mia' | 'bea' | 'lee') => standingIn(rowOf((await as(who, 'search_people', { query: 'gus alder' })).people, 'gus'));
+    expect([await found('bea'), await found('lee'), await found('mia')]).toEqual([{ rel: 'Father', gen: 1 }, { rel: 'Uncle' }, {}]);
+
+    // `generation` still counts from the person asked about; `rel` and `gen` are the member's
+    const up = async (who: 'bea' | 'lee') => rowOf((await as(who, 'get_ancestors', { id: 'lee' })).ancestors, 'ray');
+    expect(await up('bea')).toMatchObject({ generation: 1, rel: 'Uncle' });
+    expect(await up('bea')).not.toHaveProperty('gen');
+    expect(await up('lee')).toMatchObject({ generation: 1, rel: 'Father', gen: 1 });
+    const down = async (who: 'bea' | 'lee') => rowOf((await as(who, 'get_descendants', { id: 'ned' })).descendants, 'pip');
+    expect(await down('lee')).toMatchObject({ rel: 'Daughter', gen: -1 });
+    expect(await down('bea')).not.toHaveProperty('gen');
+  });
+
+  it('search_people puts the member and their direct line first', async () => {
+    const { as } = await threeMembers();
+    const order = async (who: 'bea' | 'lee') => ids((await as(who, 'search_people', { query: 'alder', limit: 6 })).people);
+    // Bea, then her parents (the elder first) and grandparents; her brother is not on her direct line
+    expect(await order('bea')).toEqual(['bea', 'gus', 'ivy', 'ned', 'ada', 'sam']);
+    // Lee, then Lee's parents and daughter
+    const lee = await order('lee');
+    expect(lee[0]).toBe('lee');
+    expect(lee.slice(1, 4).sort()).toEqual(['fay', 'pip', 'ray']);
+  });
+
+  it('the pages beside the profiles follow too: ends of line, service, under-researched', async () => {
+    const { as } = await threeMembers();
+    const wall = async (who: 'mia' | 'bea' | 'lee', id: string) => rowOf((await as(who, 'list_walls')).walls, id).rel;
+    expect([await wall('lee', 'hal'), await wall('bea', 'hal'), await wall('mia', 'abe')]).toEqual(['Grandfather', undefined, undefined]);
+    expect(await wall('bea', 'abe')).toBe('2nd great-grandfather');
+    expect((await as('lee', 'get_wall', { id: 'hal' })).rel).toBe('Grandfather');
+    expect(await as('mia', 'get_wall', { id: 'abe' })).not.toHaveProperty('rel');
+
+    const service = async (who: 'mia' | 'bea') => (await as(who, 'list_service')).entries.map((e: any) => e.person.rel);
+    expect((await service('bea'))[0]).toBe('Great-grandfather');
+    // a relative without a profile keeps what the record says beside the person they are shown on
+    expect(await service('mia')).toEqual([undefined, undefined, 'son of Ivy']);
+
+    const relation = async (who: 'mia' | 'bea' | 'lee') => rowOf((await as(who, 'list_under_researched', { relation: 'all', in_scope_only: false, limit: 50, ...(who === 'mia' ? { of: 'kit' } : {}) })).people, 'abe')?.relation;
+    expect(await relation('bea')).toBe('2nd great-grandfather');
+    expect(await relation('mia')).toBe('3rd great-grandfather'); // asked from Kit
+    const unrelated = (await as('mia', 'list_under_researched', { of: 'mia', relation: 'all', direct_only: false, in_scope_only: false, limit: 50 })).people;
+    expect(rowOf(unrelated, 'abe') ?? {}).not.toHaveProperty('relation');
+  });
+
+  it('"direct ancestor" is the member\'s: highlights and birthplaces', async () => {
+    const { as } = await threeMembers();
+    const earliest = async (who: 'mia' | 'bea' | 'lee') => (await as(who, 'list_highlights', { kind: 'earliest-ancestor' })).highlights.map((h: any) => h.people[0].id);
+    expect(await earliest('bea')).toEqual(['abe']);
+    expect(await earliest('lee')).toEqual(['abe', 'hal']);
+    expect(await earliest('mia')).toEqual([]);
+    expect((await as('bea', 'birthplaces')).total).toBe(6);
+    expect((await as('mia', 'birthplaces')).total).toBe(0);
+    expect((await as('bea', 'birthplaces', { scope: 'all' })).total).toBe((await as('mia', 'birthplaces', { scope: 'all' })).total);
+  });
+
+  it('a member with no person, or one who has left the record, gets the root children\'s words', async () => {
+    const { w } = await threeMembers();
+    for (const personId of [null, 'gone-alder']) {
+      const user = { sub: 'x', email: 'x@family.test', givenName: 'X', familyName: 'Alder', personId, isAdmin: false, assistantAdmin: false, researchConsent: false, researchConsentAt: null };
+      const run = (name: string, args: Record<string, unknown>) => TOOL_BY_NAME.get(name)!.run(args, { deps: w.t.app.deps, user: user as never }) as Promise<any>;
+      expect(standingIn((await run('get_person', { id: 'gus' })).person)).toEqual({ rel: 'Grandfather', gen: 2, side: 'p' });
+      expect(standingIn(rowOf((await run('search_people', { query: 'gus alder' })).people, 'gus'))).toEqual({ rel: 'Grandfather', gen: 2 });
+      expect(ids((await run('search_people', { query: 'alder', limit: 2 })).people).sort()).toEqual(['kit', 'wren']);
+      expect(rowOf((await run('list_walls', {})).walls, 'abe').rel).toBe('3rd great-grandfather');
+      expect((await run('birthplaces', {})).total).toBe(7);
+    }
+  });
+
+  it('research scope is the family\'s rule and does not depend on who asks', async () => {
+    const { as } = await threeMembers();
+    for (const [name, args] of [
+      ['get_research_scope', { personIds: ['gus', 'jan', 'hal', 'lee', 'nil'] }],
+      ['list_open_branches', {}],
+    ] as const) {
+      const root = await as('mia', name, args);
+      expect(await as('bea', name, args), name).toEqual(root);
+      expect(await as('lee', name, args), name).toEqual(root);
+    }
+    // Hal is Lee's own grandfather, and still closed until somebody in that branch opens it
+    expect((await as('lee', 'get_research_scope', { personId: 'hal' })).open).toBe(false);
+  });
+
+  it('every tool words one pair the same, possible links included', async () => {
+    const { as } = await threeMembers();
+    const pair = await as('lee', 'find_relationship', { a: 'zed', b: 'lee' });
+    expect(pair).toMatchObject({ label: 'possible 3rd great-grandfather', inverse: 'possible 3rd great-grandson' });
+    expect(pair).not.toHaveProperty('path');
+    expect((await as('lee', 'get_person', { id: 'zed' })).person.rel).toBe('Possible 3rd great-grandfather');
+    const row = rowOf((await as('lee', 'list_under_researched', { relation: 'all', direct_only: false, in_scope_only: false, limit: 50 })).people, 'zed');
+    expect(row.relation).toBe('possible 3rd great-grandfather');
+    expect(await as('lee', 'find_relationship', { a: 'nil', b: 'lee' })).toMatchObject({ label: null, inverse: null });
   });
 });

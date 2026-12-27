@@ -43,6 +43,15 @@ export const EXTERNAL_MODULES = [
   'pg-cloudflare',
 ];
 
+/**
+ * The install of sharp for the Lambda platform, run in the asset after CDK's own `npm ci`, which leaves only the
+ * binaries of the machine that synthesizes. CDK has put there a package.json naming sharp at the range of
+ * services/api and a copy of the root package-lock.json, so this takes exactly the versions that file pins, each
+ * checked against its integrity hash, and fails when the range and the lock disagree. `npm install` would not: it
+ * takes the newest release there is.
+ */
+export const SHARP_INSTALL = 'npm ci --os=linux --cpu=arm64 --libc=glibc --no-audit --no-fund';
+
 /** Thrown when services/api has not been written/checked out yet. */
 export class MissingServiceCodeError extends Error {}
 
@@ -142,14 +151,13 @@ export function serviceFunction(scope: Construct, id: string, props: ServiceFunc
       forceDockerBundling: false,
       environment: bundlingEnv,
       // sharp is not bundled (it loads a native binary): installed into the asset with npm, and then
-      // its Linux/arm64 binaries are fetched explicitly, because npm on a Mac or on x86 would
-      // otherwise leave only the binaries of the machine that runs the synth
+      // again for Linux/arm64 (SHARP_INSTALL), whatever machine runs the synth
       ...(props.sharp ? { nodeModules: ['sharp'] } : {}),
       commandHooks: {
         beforeBundling: () => [],
         beforeInstall: () => [],
         afterBundling: (_inputDir: string, outputDir: string) => [
-          ...(props.sharp ? [`cd "${outputDir}" && npm install --no-save --no-audit --no-fund --os=linux --cpu=arm64 --libc=glibc sharp`] : []),
+          ...(props.sharp ? [`cd "${outputDir}" && ${SHARP_INSTALL}`] : []),
           ...withAssets(outputDir),
         ],
       },

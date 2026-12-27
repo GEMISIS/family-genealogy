@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { TOOLS } from '../src/mcp/tools';
 import type { TestApp } from './fixtures';
-import { Client, ORIGIN, fixtureRaw, fixtureService, goodSources, inviteFor, makeApp, signInAdmin, signUpRelative } from './fixtures';
+import { Client, ORIGIN, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, signInAdmin, signUpRelative } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const structured = () => ({
@@ -31,7 +31,7 @@ async function world(given = raw()) {
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const token = async (c: Client) => (await c.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
   const w = { t, admin, bea, member: await token(bea), helper: await token(admin) };
-  return { ...w, switchOn: async () => expect((await admin.patch('/api/me', { assistantAdmin: true })).status).toBe(200) };
+  return { ...w, switchOn: () => lendRights(admin) };
 }
 type World = Awaited<ReturnType<typeof world>>;
 

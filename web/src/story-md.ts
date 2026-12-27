@@ -241,10 +241,12 @@ export interface StoryHooks {
   /** a heading, and a quote with who it is from ('' where that is not said), where the page draws them its own way */
   heading?(html: string): string;
   quote?(paras: string[], by: string): string;
+  /** HTML put behind a link to another site, for a page that reviews the text (review-links.ts) */
+  link?(href: string, words: string): string;
 }
 
 /** Words as HTML: everything escaped, a person's link and a source's mark as the page draws them. */
-export function renderStoryRuns(runs: readonly Run[], h: Pick<StoryHooks, 'person' | 'sources'>): string {
+export function renderStoryRuns(runs: readonly Run[], h: Pick<StoryHooks, 'person' | 'sources' | 'link'>): string {
   let out = '';
   for (let i = 0; i < runs.length;) {
     const r = runs[i];
@@ -268,7 +270,7 @@ export function renderStoryRuns(runs: readonly Run[], h: Pick<StoryHooks, 'perso
     if (who) {
       const to = h.person(who), inner = renderRuns(some.map(({ href: _to, ...x }) => x));
       out += to ? '<a href="' + esc(to) + '">' + inner + '</a>' : inner;
-    } else out += renderRuns(some);
+    } else out += renderRuns(some, h.link);
     i = j;
   }
   return out;

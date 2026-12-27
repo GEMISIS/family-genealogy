@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import type { OverlayOptions, Sharp } from 'sharp';
+import { insideOf, within } from './lib/inside.ts';
 import { readJson, writeJson } from './lib/json-out.ts';
 import { uniqueMediaIds } from './lib/media-ids.ts';
 import type { CropBox, ManifestEntry, PhotoEntry, PhotoOverride, RawPhoto } from './lib/photo-types.ts';
@@ -22,7 +23,8 @@ import { resolve } from './lib/workspace.ts';
 
 const ws = resolve();
 const ROOT = ws.workspace;
-const at = (...parts: string[]): string => path.resolve(ROOT, ...parts);   // every path in the data is relative to the workspace
+// every path in the data is relative to the workspace, and may not lead out of it (tools/lib/inside.ts)
+const at = (...parts: string[]): string => insideOf(ROOT, ...parts);
 
 const raw = readJson<RawPhoto[]>(at('research/_raw-photos.json'), []);
 const over = readJson<Record<string, PhotoOverride>>(at('photos/overrides.json'), {});
@@ -44,9 +46,13 @@ function stem(name: string): string {
 for (const ph of raw) {
   const f = ph.file ?? '';
   let src = path.join('research', ph.branch, f);
+  if (within(ROOT, src) === null) {
+    console.log('not in the workspace, left out', src);
+    continue;
+  }
   if (!fs.existsSync(at(src))) {
     const alt = path.join('research', ph.branch, 'photos', baseName(f));
-    if (fs.existsSync(at(alt))) src = alt;
+    if (within(ROOT, alt) !== null && fs.existsSync(at(alt))) src = alt;
     else {
       console.log('missing file', src);
       continue;

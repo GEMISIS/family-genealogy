@@ -33,7 +33,7 @@ import type { PictureOrigin, PictureWords } from './profile-life';
 import { discardWaitingPicture, pictureOrigin, picturePeople, pictureWords, storeWaitingPicture } from './profile-life';
 import type { Snapshot } from './snapshot';
 import { MAX_STORY_PICTURES, findPictureUpload, preparePicture } from './story';
-import { storyMdRefs } from './story-md';
+import { LIFE_STORY, STORY, storyMdRefs } from './story-md';
 import { SuggestionError } from './suggestions';
 import type { SessionUser } from './types';
 import { isId, isPlainObject } from './validate';
@@ -108,6 +108,9 @@ export interface SentPictures {
  * unless `people` says who is. Throws SuggestionError.
  */
 export async function readStoryPictures(deps: PictureDeps, user: SessionUser, snap: Snapshot, sent: { markdown: string; hero?: unknown; pictures?: unknown }, page?: string): Promise<SentPictures> {
+  // before anything is looked for in it; the whole of the check follows once its pictures are known (story-md.ts)
+  const rule = page === undefined ? STORY : LIFE_STORY;
+  if (sent.markdown.length > rule.max * 2) return refuse(400, page === undefined ? 'invalid_story' : 'invalid_change', `${rule.a} is at most ${rule.max} characters.`);
   const uploads: string[] = [];
   const want = (id: string): string => {
     if (!isId(id)) return refuse(400, 'invalid_upload', 'A picture of the story could not be found. Choose it again.');

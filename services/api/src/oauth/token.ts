@@ -12,6 +12,8 @@
  * itself answer `invalid_grant` with one fixed text.
  */
 import { randomBytes } from 'node:crypto';
+import { recordAdminRight } from '../core/accounts';
+import { GrantEndedError } from '../core/tokens';
 import type { AppDeps } from '../deps';
 import type { HttpReq, HttpRes } from '../http';
 import type { KVItem } from '../ports';
@@ -99,13 +101,20 @@ async function authorizationCode(form: Map<string, string>, deps: AppDeps): Prom
   const grantId = randomBytes(12).toString('base64url');
   const marker: CodeUsedItem = { pk: `OAUTHCODEUSED#${hash}`, sk: 'META', type: 'oauth-code-used', sub: item.sub, grantId, ttl: now + CODE_USED_TTL };
   await deps.kv.put(marker);
-  const tokens = await deps.tokens.issueOAuthTokens({ sub: item.sub, clientId: client, scope: SCOPE, grantId, clientName: item.clientName, clientHost: item.clientHost });
+  const tokens = await deps.tokens
+    .issueOAuthTokens({ sub: item.sub, clientId: client, scope: SCOPE, grantId, grantCreated: item.approvedAt, clientName: item.clientName, clientHost: item.clientHost, admin: item.admin === true })
+    .catch((e: unknown) => {
+      // everything the account had allowed was ended after Allow was pressed: this code is part of it
+      if (e instanceof GrantEndedError) return invalidGrant();
+      throw e;
+    });
   // a replay that arrived while the tokens were being written
   const after = await deps.kv.get<CodeUsedItem>(marker.pk, marker.sk);
   if (after?.replayed === true) {
     await deps.tokens.revokeOAuthGrant(item.sub, grantId);
     return invalidGrant();
   }
+  if (item.admin === true) await recordAdminRight(deps, item.sub, { grant: grantId }, true);
   await touchClient(deps, client);
   // a new connection is the moment an earlier failed attempt by the same app shows itself as a leftover
   await pruneStaleConnections(deps, item.sub);

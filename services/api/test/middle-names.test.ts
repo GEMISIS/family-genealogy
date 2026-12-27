@@ -12,7 +12,7 @@ import { SCHEMA_DIR, migrate, readMigrations } from '../src/db/migrate';
 import { PgliteDb } from '../src/db/pglite';
 import type { Row } from '../src/db/types';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, inviteFor, makeApp, seededDatabase, signInAdmin, signUpRelative } from './fixtures';
+import { Client, fixtureRaw, inviteFor, lendRights, makeApp, seededDatabase, signInAdmin, signUpRelative } from './fixtures';
 
 const register = [{ title: 'Marriage register', url: 'https://example.org/register/7' }];
 type Changes = Record<string, Record<string, unknown>>;
@@ -203,8 +203,8 @@ describe('finding people, and assistants', () => {
   it('get_person and get_person_for_update show them, update_person sets them', async () => {
     const w = await world({ ivy: { name: 'Ivy Rose Sedge Rowan' } });
     ok(await w.change('ivy', { birthSurname: 'Sedge' }));
-    ok(await w.admin.patch('/api/me', { assistantAdmin: true }));
     const token = (await w.admin.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
+    await lendRights(w.admin);
     const tool = async (name: string, args: Record<string, unknown>) => {
       const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'mcp-protocol-version': '2025-11-25' };
       const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers });

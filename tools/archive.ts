@@ -10,7 +10,7 @@
    a browser pass (see archive/browser-todo.json and tools/archive-fallback.ts).
    Downloaded files are stored only: nothing here opens or runs them. */
 import fs from 'node:fs';
-import { baseName, folderSize, OUT, readText, sizeOf, slug } from './lib/archive-lib.ts';
+import { baseName, fetchable, folderSize, OUT, readText, sizeOf, slug } from './lib/archive-lib.ts';
 import type { ArchiveIndex, ArchiveRecord, CitedSource, TodoItem } from './lib/archive-lib.ts';
 import { getText, inOrder, mediaType, queryValue, request, splitExt, today, urlPath } from './lib/download.ts';
 import { head, length, toText } from './lib/html-text.ts';
@@ -23,7 +23,7 @@ process.chdir(resolve().workspace);   // every path below, and every path in ind
 fs.mkdirSync(OUT, { recursive: true });
 const idxPath = 'archive/index.json';
 const idx = readJson<ArchiveIndex>(idxPath, {});
-const sources = readJson<CitedSource[]>('site/data/sources.json').filter((s): s is Source => (s.url ?? '').startsWith('http'));
+const sources: Source[] = fetchable(readJson<CitedSource[]>('site/data/sources.json'));
 const retry = process.argv.includes('--retry');
 // The Internet Archive's "do you have this page" service. FH_WAYBACK_STUB points the lookup at a stand-in
 // (http://127.0.0.1:<port>) so the tool can be tested without asking the real one.

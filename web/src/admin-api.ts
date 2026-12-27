@@ -124,7 +124,7 @@ export interface IdentityRequest {
   created: string | null;
   /** Likely existing entries, closest first, at most ten. */
   candidates?: IdentityCandidate[];
-  /** `claim`: someone who joined with a group link picked themselves in the tree, and waits for you to approve it. */
+  /** `claim`: someone picked themselves in the tree and waits for you to approve it (they joined with a group link, or are not the person their account was made for). */
   kind?: 'claim' | 'request';
   /** With `claim`: who they say they are. */
   claim?: { personId: string; name: string | null; birthYear: number | null; parents: string[]; hasAccount: boolean };
@@ -228,7 +228,7 @@ export interface Contribution {
   pictures: ContributionPicture[];
 }
 
-/** Which entries of a contribution a decision is about; with neither list, the whole contribution. */
+/** Which entries of a contribution a decision is about: approving names them, for only what was looked at is approved. */
 export interface ContributionChoice {
   note?: string;
   events?: string[];
@@ -363,6 +363,8 @@ export const adminApi = {
   /** Changes membership of the user pool's `admins` group. */
   setAdmin: (sub: string, isAdmin: boolean): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/admin', { isAdmin }),
   setDisabled: (sub: string, disabled: boolean, reason?: string): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/disable', reason ? { disabled, reason } : { disabled }),
+  /** Signs a member out of every browser; `assistants`: and ends their assistants and personal tokens. */
+  signOut: (sub: string, assistants: boolean): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/sign-out', { assistants }),
   resetMfa: (sub: string): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/mfa-reset', {}),
   removeAccount: (sub: string, reason: string): Promise<{ removed: Removed }> => api<{ removed: Removed }>('POST', user(sub) + '/remove', { reason }),
   /** People by name, for an administrator whose own account is not linked yet (the ordinary search is closed to them). */
@@ -374,7 +376,7 @@ export const adminApi = {
   dismissNotice: (id: string): Promise<OkAnswer> => api<OkAnswer>('POST', '/api/admin/notices/' + enc(id) + '/dismiss', {}),
 
   contributions: (status: ContributionStatus): Promise<Contribution[]> => api<{ contributions: Contribution[] }>('GET', '/api/admin/contributions' + qs({ status })).then((j) => j.contributions || []),
-  /** The whole contribution in one action, or only the entries and pictures named in `choice`: those move to a
+  /** The entries and pictures named in `choice` (declining may leave both out, for the whole of it): with others left, those named move to a
       contribution of their own that carries the decision, and the rest go on waiting. */
   decideContribution: (id: string, decision: 'approve' | 'decline', choice: ContributionChoice = {}): Promise<ContributionDecided> =>
     api<ContributionDecided>('POST', '/api/admin/contributions/' + enc(id) + '/decision', { decision, ...choice }),

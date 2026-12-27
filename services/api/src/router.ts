@@ -92,7 +92,8 @@ export function createApp(base: BaseDeps): App {
     const { route, params } = found;
     if (route.access === 'public') return { res: await route.handler({ req, deps, params }), route: route.path };
 
-    const session = await deps.sessions.fromRequest(req);
+    // whatever changes something is checked against the account as it is now
+    const session = await deps.sessions.fromRequest(req, { fresh: req.method !== 'GET' && req.method !== 'HEAD' });
     if (!session.ok) return { res: error(401, session.reason === 'expired' ? 'expired' : 'unauthorized'), route: route.path };
     if (route.access === 'admin' && !session.user.isAdmin) return { res: error(403, 'forbidden'), route: route.path };
     // Until "Is this you?" is settled (the account has a person and its member has said yes) an

@@ -72,8 +72,11 @@ export interface SetupIdentity {
   request?: SetupIdentityRequest;
   /** With `find`: the member's last request, already decided (declined, with its note). */
   lastRequest?: SetupIdentityRequest;
-  /** With `find`: picking yourself waits for an administrator to confirm it (the account joined with a group link). */
+  /** With `find`: picking yourself waits for an administrator to confirm it (the account joined with a group link, or
+      said that it is not the person it was made for). */
   approvalFirst?: boolean;
+  /** With `find`: no search, only the note to the administrators (one of them took the link away, or declined a request). */
+  askOnly?: boolean;
 }
 
 /** The answer of `GET /api/setup` and of every `POST /api/setup/*` except the search. */

@@ -143,9 +143,17 @@ push (README, "Before you push").
   every request; putting a user in the group (console, `scripts/make-admin.ts`, or the Users page) makes them an
   administrator, and nothing in the stack's configuration or environment names anyone. Custom attributes
   `custom:birth_surname` and `custom:person_id` (who the account is in the tree, when an administrator sets it
-  at creation; the app client's tokens can neither read nor write it). One app client, **no secret**, with only
+  at creation; the app client's tokens can neither read nor write it). One app client, **with a secret**, and only
   `ALLOW_ADMIN_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH` (so the browser never talks to Cognito; the
-  Lambda does, with IAM).
+  Lambda does, with IAM). Without a secret a member could take their own refresh token to Cognito's public API and
+  change their address or second factor there, or delete their user, with no notice and no audit entry. The Lambda
+  reads the secret with `DescribeUserPoolClient` at the first call that needs it and keeps it for the life of the
+  function; it is in no template, environment variable, output or log. Every call on the client proves it:
+  `SECRET_HASH` / `SecretHash` = base64(HMAC-SHA256(secret, username + client id)) over the username that call sends
+  (the address for the password, the reset and the emailed code; `USER_ID_FOR_SRP` for a challenge) and, for a
+  refresh, which sends none, over the user's `sub`; `RevokeToken` takes the secret itself. The refresh cookie
+  therefore holds `<sub>.<refresh token>` (`aws/cognito.ts`). A hash Cognito refuses is a `500` and an `error` line,
+  not "wrong password"; on a refresh it means the cookie was changed, and is an ordinary `401`.
   Token revocation on; ID token 1 h (renewed silently); refresh token 365 days; a sign-in may wait 15 minutes between the
   password and the second factor (`AuthSessionValidity`). Password: min 10, mixed case + digit. Account
   recovery: email first, phone second (never "email only", which Cognito does not combine with emailed
@@ -195,7 +203,8 @@ push (README, "Before you push").
   string issued by our OAuth server or created as a personal access token. Only a SHA-256 hash is
   stored. Bearer tokens are accepted only on `/mcp`.
 - Admin = member of Cognito group `admins` (claim `cognito:groups`).
-- Rate limits: API Gateway throttling (burst 50, rate 20/s); login/registration errors are generic; a sign-in
+- Rate limits: API Gateway throttling (burst 50, rate 20/s), one bucket for the whole API: one anonymous client can
+  use it up and hold the site at `429` for everyone (no WAF: a cost decision). Login/registration errors are generic; a sign-in
   ends after 5 wrong second-factor codes and an account may try 30 codes a day (`429 too_many_attempts`), on
   top of Cognito's own lockout.
 - Living people and children: shown in full like everyone else (family decisions, 24 Dec 2026; see the
@@ -235,6 +244,10 @@ years,rel,gen:number|null,parents:[ids],leadParents?:[ids],possible?:number,spou
 src:[n],aka?:[..],prefix?,suffix?,living?:1,minor?:1,isNew?:1,born?:{d,p},died?:{d,p},buried?:{p,u,plot?},lived?,evidence?,
 summary?,bio?:[html paragraphs using only <b>/<i>/<em>],narrative?:markdown (summary and bio as one document),timeline?:[{d,t,s:[n]}],wall?,changes?,
 relVia?,media?:[mediaIds],photo?:"p/a….jpg"}`
+
+The `bio` paragraphs and `wall` are cleaned before they are stored, and the browser does not rest on that:
+it lets `<b>`, `<i>`, `<em>` and `<strong>` through with nothing in them but their name, and shows anything
+else as text (`web/src/inline.ts`, which the blocks of a story use too).
 
 **Light index** (what lists, search, fan chart and pedigree use): the same record without
 `narrative,bio,timeline,src,evidence,summary,wall,changes,media,buried,lived,aka` but with
@@ -286,9 +299,10 @@ Auth
   found themselves and no administrator has confirmed it, `"confirmed"` otherwise; `settled`: the member has
   answered "Is this you?" with yes, and until then only `GET /api/me` and `/api/setup/*` answer)
 - `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean,assistantAdmin?:boolean}` → `{user}` (`assistantAdmin`: "Change sets, and what an assistant may do"; `researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
+- `POST /api/me/sign-out-everywhere` `{assistants?: boolean}` → `{ok:true}` and the session cookies cleared: ends every browser session of the account on every device, this one included, and (unless `assistants` is `false`) every connected assistant and personal token. See "Signing out everywhere" below
 - `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
-- `GET /api/me/tokens` → `[{id,label,created,lastUsed}]`; `POST /api/me/tokens` `{label}` → `{id,label,token}` (shown once); `DELETE /api/me/tokens/{id}`
-- `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt}]`: the assistants (OAuth apps) the
+- `GET /api/me/tokens` → `[{id,label,admin,created,lastUsed,expires}]`; `POST /api/me/tokens` `{label, admin?}` → `{id,label,admin,token}` (shown once; the account is told by email); `PATCH /api/me/tokens/{id}` `{admin: boolean}`; `DELETE /api/me/tokens/{id}`. `admin`: the administrator right of this one token ("Change sets, and what an assistant may do")
+- `GET /api/me/connections` → `[{id, name, host, connectedAt, lastUsedAt, admin}]`: the assistants (OAuth apps) the
   account has connected, newest first, exactly what the server-rendered Connected apps page
   (`/oauth/connections`) lists. `id` is the authorization's id (not a secret); `name` what the app calls
   itself (unverified; `null` without one); `host` the site that identifies it (an app known by a client
@@ -305,17 +319,38 @@ Auth
   completes a new connection. One that was ever used or renewed is never removed this way. Never a token, a
   client id or a client secret. `DELETE /api/me/connections/{id}` → `{ok: true}` disconnects it as the
   page's Remove does: every token of that authorization stops working at once. An id that is not one of
-  the caller's own authorizations is `404 not_found`. The usual CSRF rule of `/api` writes applies.
+  the caller's own authorizations is `404 not_found`. `PATCH /api/me/connections/{id}` `{admin: boolean}` gives this
+  one assistant the administrator right or takes it away, without connecting it again. The usual CSRF rule of `/api` writes applies.
 
 Tree
-- `GET /api/meta` → meta
-- `GET /api/index` → `{etag, people:[light…]}` (send `ETag`; honour `If-None-Match` → 304)
+- `GET /api/meta` → meta, its `branches` without `summary`, `open` and `rejected`: no page reads them and they are
+  most of its size. The assistant tools (`list_branches`) read them from the record.
+- `GET /api/index` → `{etag, people:[light…]}` (send `ETag`; honour `If-None-Match` → 304). The app asks for it
+  in parts (next).
+- **Lists read in parts.** A Lambda answers at most 6 MB (after gzip and base64), so no list that grows with the
+  family is fetched whole. `GET /api/index?part=N` → `{etag, rev, part, parts, total, people}`: the whole list cut,
+  in its order, into parts of at most 1,000 people (`src/core/parts.ts`). `GET /api/media?part=N` is the same with
+  `media` (1,000 pictures a part) and `GET /api/media/tags?part=N` with `tags` (500 pictures a part, in the
+  pictures' id order). `etag` and `rev` name the record every part was cut from, `rev` being its version number,
+  which only goes up; `total` counts the whole list; parts are counted from 0 and an empty list is one empty part.
+  Each part has its own `ETag` header, `"k<contract>-<etag>-<index|media|tags>-<part>"` (the contract number rises
+  when the shape or the cut of a part changes), with `Cache-Control: private, no-cache`; `If-None-Match` → 304.
+  `rev=<number>` with `part` says the newest record the asker has seen: an instance holding an older one reads the
+  record again before answering. A `part` or `rev` that is not a whole number is `400 bad_request`, a part past the
+  last `404 not_found`. Without `part` the three routes answer as above, whole.
+  The app (`web/src/parts.ts`) asks for part 0, then the rest at most four at a time, and joins them in order; a
+  part from another record (or one that is gone) starts the reading again, at most three times, after which it is a
+  load failure. It keeps the index's ETags: when every part answers 304 nothing has changed.
 - `GET /api/people/{id}` → `{person, sources:[…sources cited by the person and their timeline], media:[…media records with url],
   service:[…service entries shown on this profile], visit:[…places to see that relate to this person],
   actions:[{id,title,kind,value,question,cost,time,who,status}…open help-wanted actions that would settle this person]}`
 - `GET /api/search?q=&within=<personId>&relation=ancestors|descendants|both&group=&status=&side=&photo=1&ancestorsOnly=1&order=gen|name|born&limit=&offset=`
   → `{total, people:[light…]}`. `q` matches every word against name, also-known-as names
   (birth and married surnames) and places, accent-insensitive. `within`+`relation` restricts to a sub-tree.
+  `side`, `ancestorsOnly` and the `gen` order count from the signed-in member: their father's or mother's side
+  (as `/api/tree/relative` gives it), their direct ancestors (possible parents counted), and their direct line
+  nearest first, then everyone else by birth year and name. For a member whose person is not in the record they
+  count from the root children (the stored `side` and `gen`). The people returned keep their stored fields.
 - `GET /api/tree?root=<id>&up=<n≤12>&down=<n≤6>` → `{root, people:[light… each with depth], truncated}`: `up` generations of ancestors and `down` of descendants; `depth` is signed generations from the root (ancestors positive, descendants negative). Lead-only parents are included when `leads=1`.
 - `GET /api/relationship?a=<id>&b=<id>` → `{label, inverse, path:[ids]}` (what a is to b, and b to a) or `{label:null}`
 - `GET /api/sources?q=&kind=&opened=1&limit=&offset=` → `{total, sources:[… each with citedBy:[{id,name}] (max 8) and citedCount], saved, linkOnly}`
@@ -337,7 +372,7 @@ Tree
   nameless event, for the Places globe (both under "Birthplaces and the map")
 
 Suggestions
-- `POST /api/suggestions` `{personId?, kind:"correction"|"addition"|"new-person"|"photo"|"story"|"story-pitch"|"journey"|"fact"|"other", summary, details, proposed?:{…free-form fields}, sources:[{title, url?, citation?, quote?}]}`
+- `POST /api/suggestions` `{personId?, kind:"correction"|"addition"|"new-person"|"photo"|"story"|"story-pitch"|"journey"|"fact"|"other", summary, details, proposed?:{…values for a person}, sources:[{title, url?, citation?, quote?}]}`
   (`story`, `journey` and `fact` may carry a draft: `story`, `journey`, `fact`; see their sections)
   — at least one source with a title and either a url or a citation is **required** (400 otherwise),
   except for a `story-pitch` and a new version of a chapter (see "Chapters as one markdown document").
@@ -348,9 +383,10 @@ Suggestions
   — approve with a `patch` changes the rows of the record in the same transaction (and writes the change log);
   approve without one just records the decision. A chapter draft, a journey, a structured record or a picture
   tag is published by its approval as it stands (`story?`, `journey?`, `fact?` carry an edited version).
-- `(admin) GET /api/admin/invites` → `{invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
+- `(admin) GET /api/admin/invites` → `{invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, viaAssistant, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
 - `(admin) GET /api/admin/users` → `[{sub,email,name,birthSurname,status,isAdmin,created,personId,linkStatus,researchConsent,researchConsentAt}]`; `POST /api/admin/users/{sub}/admin` `{isAdmin:boolean}`; `POST /api/admin/users/{sub}/disable` `{disabled:boolean}`; the list also carries `mfa` (`"totp"|"email"|"totp+email"|null`), `mfaSetAt`, `mfaResetAt`
 - `(admin) POST /api/admin/users/{sub}/mfa-reset` → `{ok:true}`: "Reset two-factor". Removes the account's second factors, signs it out everywhere and puts it back into enrolment at the next sign-in; logged as `mfa_reset {target, by}` and stamped on the profile (`mfaResetAt`, `mfaResetBy`). Not on one's own account (`400 cannot_change_self`).
+- `(admin) POST /api/admin/users/{sub}/sign-out` `{assistants?: boolean}` → `{ok:true}`: the same for a member, who is told by email. Not on one's own account (`400 cannot_change_self`: the account page does that).
 - `(admin) POST /api/admin/users/{sub}/link` `{set:"<personId>"}` → `{ok:true, personId, linkStatus:"confirmed"}`: says who the
   account is in the tree (any account, the admin's own included; `400 invalid_person` unless living and not a child,
   `409 person_taken` when that person has another account). `{unlink:true}` removes the link (the account becomes
@@ -375,7 +411,8 @@ Help wanted and attachments (details under "Help wanted")
 Where the trail stops (details under that heading)
 - `GET /api/walls?verdict=&branch=&open=1&stale=1&q=&limit=&offset=` → `{built, counts, total, walls:[brief…]}`;
   `GET /api/walls/{personId}` → `{wall, reports, actions}`; `POST /api/walls/{personId}/recheck`
-  `{item?, outcome?, result, details?, sources:[…], attachments?}` → `{suggestion}`
+  `{item?, outcome?, result, details?, sources:[…], attachments?}` → `{suggestion}`. The list is at most 1,000 a
+  request: the app reads on by `offset` until `total`, up to 20,000, and the page says when it stops short.
 - `GET /api/people/{id}/profile` and `POST /api/people/{id}/profile/changes`: a page as its editor reads it, and a change
   to it ("Edit profile", below). `GET /api/people/{id}` also carries `about` and `fieldSources` (same section).
 - `GET /api/people/{id}` also carries `wall` (brief, or null); `GET /api/actions/{id}` also carries `walls:[{id,name,verdict}]`
@@ -397,7 +434,8 @@ MCP and OAuth (same Lambda, same domain; details under "API implementation notes
   remembered (`fh_next` cookie, read through `GET /api/auth/next`); with one, show a small consent page ("Allow
   <client> to read the family record and send suggestions as <name>?") served by the Lambda;
   `POST /oauth/authorize` (the consent form) redirects to the client with `code` (Allow) or `error=access_denied` (Deny).
-  PKCE with `S256` is mandatory. The browser is only ever redirected to a registered redirect URI or to `/login`.
+  PKCE with `S256` is mandatory. The browser is only ever redirected to a registered redirect URI or to `/login`,
+  and before the person has approved the app, not to the redirect URI either ("Authorization responses" below).
 - `POST /oauth/token` (authorization_code + PKCE S256, refresh_token; form-encoded), `POST /oauth/revoke` (RFC 7009)
 - `GET /oauth/connections` — a Lambda-served page listing the apps the signed-in person has allowed, each
   with a "Remove access" button (`POST /oauth/connections`). The account page should link to it.
@@ -518,11 +556,11 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   answers from memory; api mode calls the routes above (with `X-FH: 1`, refresh-and-retry on 401).
 - Views: overview with fan chart, pedigree, people, person, places, in uniform (`#service`), places to see
   (`#visit`), help wanted (`#help`, `#help-<action id>`, and in api mode `#help-new`), stories, gallery, sources,
-  open questions, where the trail stops (`#walls`, `#wall-<person id>`) (`src/views.ts`, `src/places.ts`, `src/service.ts`,
+  where the trail stops (`#walls`, `#wall-<person id>`; `#research`, once "Open questions", leads there) (`src/views.ts`, `src/places.ts`, `src/service.ts`,
   `src/actions.ts`, `src/walls.ts`, and the newer member pages beside them).
 - Header: the browsing pages (Overview, Pedigree, People, Places, In uniform, Places to see, Help wanted, Stories, Gallery)
   are a row that scrolls sideways when it must (a fade marks the cut edge; the current page is scrolled into
-  view); everything else (Sources, Open questions, Where the trail stops and, in api mode, Suggest a change, My
+  view); everything else (Sources, Where the trail stops and, in api mode, Suggest a change, My
   suggestions, Admin, Account) is under a **More** menu button that never scrolls away (`aria-expanded`, arrow keys, Escape; marked
   when one of its pages is open). Addresses: see below. From 1260 px up the name,
   the row and the search box share one line; below that the row has a line of its own.
@@ -671,9 +709,9 @@ What infra grants (least privilege; ask before relying on anything else):
   Cognito `AdminCreateUser`, `AdminSetUserPassword`, `AdminInitiateAuth`, `AdminRespondToAuthChallenge`,
   `AdminSetUserMFAPreference`, `AdminDeleteSoftwareToken`, `AdminGetUser`, `AdminUpdateUserAttributes`,
   `AdminListGroupsForUser`, `AdminAddUserToGroup`, `AdminRemoveUserFromGroup`, `AdminDisableUser`,
-  `AdminEnableUser`, `AdminUserGlobalSignOut` and the others `infra/lib/auth.ts` lists, on this pool
+  `AdminEnableUser`, `AdminUserGlobalSignOut`, `DescribeUserPoolClient` (the app client's secret) and the others `infra/lib/auth.ts` lists, on this pool
   (`ConfirmSignUp`, `ResendConfirmationCode`, `ForgotPassword`, `ConfirmForgotPassword`, `RevokeToken`, and
-  `InitiateAuth` refresh are unauthenticated client APIs and need no IAM; the public `SignUp` is refused by the
+  `InitiateAuth` refresh are unauthenticated client APIs that need no IAM but, on this client, its secret; the public `SignUp` is refused by the
   pool). 1024 MB, 29 s timeout.
 - image: `GetObject`, `DeleteObject`, `DeleteObjectVersion` on `uploads/quarantine/*` (and `ListBucketVersions`
   on the bucket for that prefix), `GetObject`, `PutObject` on `media/*`, and `PutObject` only on
@@ -686,7 +724,8 @@ What infra grants (least privilege; ask before relying on anything else):
 - Bundling: CDK `NodejsFunction` from the entry files above: esbuild, ESM (`index.mjs`), target node26,
   minified, `@aws-sdk/*` external (provided by the runtime), with a `createRequire` banner so CommonJS
   dependencies work — the same settings as `services/api/build.ts`; the image function carries the linux-arm64
-  build of sharp. Node 26, arm64, logs kept 1 month.
+  build of sharp, installed with `npm ci` from a copy of the root `package-lock.json` (the locked versions, each
+  checked against its hash; a test holds the range and the lock together). Node 26, arm64, logs kept 1 month.
   If an entry file is missing, synth stops with a message; `-c allowMissingApi=true` synthesizes
   503/reject stubs for review only.
 
@@ -955,11 +994,15 @@ kept" and the Internet Archive link.
 - **When.** The write only writes the source. After it, the api asks the copy function for a run (an
   asynchronous invocation, given 1.5 s; a failure is logged as `source_copies_not_started` and nothing else
   happens), and the schedule takes whatever is still wanted. One run: at most 40 addresses, none begun after 200 s, 10 s for
-  each, a second between two of one site, an address once for all the sources that cite it.
+  each, a second between two of one site, an address once for all the sources that cite it. A source that a run ended
+  on (left `trying`) is taken after all the others. The tree version moves with each copy kept, not at the end of the
+  run.
 - **What is kept.** What a file is comes from its bytes. A page (up to 5 MB): as it was served (`file`) and its readable
   text (`text`: the page's title, address and day, then what a reader sees, without menus). A PDF or a picture (up to 15 MB): the file
   (`file`). A plain text: `text`. In the archive bucket under `web/`, stored and handed over by the rule above: a saved page
   never runs as a page. The rows are in `fh.source_file` with `added_by = 'web'`, and `copy_kept` is set.
+- **How long.** Reading a page takes a bounded time whatever it is made of: one of more than 600,000 tags and runs of
+  text is `too-large`, and one the reader fails on is `unsupported`.
 - **What is not.** An error status, a "prove you are human" wall, a consent page, a login page (or being
   sent to one), a "page not found" served as a page, a page with fewer than 200 characters to read. Nothing of it is stored, only
   the reason (`fh.source_fetch.reason`): `bad-address` (only `https` is fetched), `not-public`, `unreachable`, `timeout`,
@@ -1035,16 +1078,32 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   `405 method_not_allowed`, `413 too_large` (bodies over 64 kB), `500 internal`. Unknown `/api` paths
   answer 401 to anonymous callers.
 - CSRF additionally refuses a request the browser marks `Sec-Fetch-Site: cross-site`.
+- **Signing out everywhere** (`signOutEverywhere` in `core/accounts.ts`), in this order: the identity provider's
+  global sign-out (no refresh token works again; when it cannot be reached nothing has changed and it can be tried
+  again); a mark `SIGNEDOUT#<sub>`/`META` `{before}` that refuses every ID token issued before it
+  (`401 expired`), read with a consistent read on every request, so it holds on every warm function at once; and,
+  unless the caller said otherwise, `tokens.revokeAllForUser`. In the audit trail as `signed-out-everywhere`. **A
+  password reset does not do this**: sessions, assistants and tokens that are open stay open, in Cognito and in the
+  in-memory provider alike, and a two-factor reset ends browser sessions but no assistant or token. The security
+  notices and the reset page therefore name "Sign out everywhere" as the way to end them.
+- Every request that is not a GET reads the account row afresh, so a change an administrator has just made is not
+  half a minute old there.
 - The account row (`fh.account`) also carries two session controls set by admin actions: `status = 'disabled'`
   (every session of the account is refused at once) and `valid_after` (epoch seconds; ID tokens issued
   earlier answer `401 expired`, so a changed admin flag reaches a signed-in user at their next refresh,
   within about 30 s). Disabling also signs the user out of Cognito and deletes all their bearer tokens.
   Admins cannot change their own admin flag or disable themselves (`400 cannot_change_self`).
 - Bearer tokens never carry admin rights (`isAdmin` is false for a bearer caller, whoever owns the token;
-  `assistantAdmin` says the account lets its assistants ask for them, see "Change sets, and what an assistant may do"),
+  `assistantAdmin` says that this very connection was given them, see "Change sets, and what an assistant may do"),
   and the account behind a token is re-read on use. Personal tokens: `fhp_…`, at most 10 per user, expire
   after one year; `GET /api/me/tokens` also returns `expires`. OAuth: `fha_…` (1 h) / `fhr_…` (60 d,
   rotating; replaying a used refresh token revokes the whole authorization; marker `TOKENUSED#<sha256>`/`META`).
+- *Ending a connection.* The index that lists an account's tokens lags, and an app may be renewing its access at
+  that very moment, so a revocation first writes a marker: `GRANTREVOKED#<sub>#<grantId>`/`META` for one
+  authorization (kept as long as a refresh token lasts), `TOKENSREVOKED#<sub>`/`META` with the time (`at`) for
+  everything the account has (kept as long as a personal token lasts). Every use of a token reads both with
+  consistent reads, and issuing reads them again after storing a new pair and deletes it when one is set. A token
+  the revocation did not find is therefore worth nothing, and neither is a code allowed before `at`.
 - `PATCH /api/me`: `personId` must be a person in the record who has no death recorded and is not a
   minor (`400 invalid_person`: an account holder is an adult); `null` clears it, which also switches
   research consent off. `linkStatus` cannot be set here (`400 invalid_input`): only an admin confirms a link.
@@ -1080,7 +1139,12 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
 
 **Suggestions and patches**
 - A suggestion with no `personId` (kinds `story`/`other` only) must not carry `proposed` at all
-  (`400 anchor_required`). An unknown `personId` is `404 unknown_person`. `proposed` containing
+  (`400 anchor_required`). An unknown `personId` is `404 unknown_person`. `proposed` holds values for a
+  person and nothing else: the fields of the record (`name`, `born`, `lived`, `born.d` for a part…) and the
+  words for a relative (`parent`, `spouse`, `relation`…); any other key is `400 invalid_suggestion`, and the
+  kinds `journey` and `fact` take none (what they propose goes in `journey` and `fact`, where everyone named is
+  checked). What the server keeps in there for itself (`fact`, `journey`, `story`, `tag`, `change`, `applied`…)
+  is never a sender's to write. `proposed` containing
   `parent`, `parents` or `parentId` needs `proposed.relation`; a `proposed.relation` of `step-parent` or
   `adoptive-parent` cannot be approved with a patch that sets `parents`. At most 50 pending
   suggestions per person (`429 too_many_pending`). Each listed source needs a title; links must be http(s).
@@ -1142,10 +1206,13 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   else is registered as `none`, and a token request carrying a client secret or an `Authorization` header is
   `401 invalid_client`. Registered client ids are `mcp_…`; at most 500 exist; a registration nobody has approved
   on the consent page expires after 24 h, an approved one 90 days after its last use; when full, the oldest
-  never-approved registrations make room, and if there are none `429`. Registration documents over 8 kB are
+  never-approved registrations make room, but never one younger than 15 minutes (someone may be connecting it
+  right now): a table full of younger or approved ones answers `429` with `Retry-After`. There is no limit per
+  caller, because no address in the request can be trusted (the API also answers at its own address, where a caller
+  writes `X-Forwarded-For` as they like). Registration documents over 8 kB are
   refused. A `client_id` that is an `https://` URL is a Client ID Metadata Document: the Lambda fetches it
   **only on behalf of a signed-in person** (never from the token or registration endpoints), over https port
-  443, to public addresses only, without following redirects, at most 10 kB in 4 s, and caches a valid one for
+  443, to public addresses only (for IPv6, global unicast only), without following redirects, at most 10 kB in 4 s, and caches a valid one for
   5 min–24 h. The Lambda therefore needs outbound internet access (it has it unless it is placed in a VPC
   without NAT; without it only registered clients work).
 - *Redirect URIs.* `https://…`, or `http://` on `localhost`, `127.0.0.1`, `[::1]`; no fragments, credentials or
@@ -1154,7 +1221,12 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   section 4.1.1 requires this for native apps). `redirect_uri` is optional at the token endpoint (OAuth 2.1
   clients omit it) and must match when sent.
 - *Authorization responses* carry `iss` (RFC 9207) as well as `code`/`error` and `state`. Problems with the
-  client or the redirect URI end on an error page (400), never in a redirect. After the consent form the
+  client or the redirect URI end on an error page (400), never in a redirect. So does any other error found
+  before the person has approved anything (a bad `response_type`, no PKCE, a wrong `resource`, a request too
+  long to remember): anyone may register an app, so redirecting would let a stranger's link to this site lead
+  straight to the stranger's page. Two kinds of app are told by a redirect with `error`: one whose redirect URI
+  is on the person's own device (loopback), and one the signed-in person has a connection with already. Deny is
+  the person's own answer and goes back to the app (`access_denied`). After the consent form the
   answer is a `303` for an `https` redirect URI, but for an `http` loopback redirect URI it is a `200` page
   that moves on by itself (`<meta http-equiv="refresh">` plus a "Continue to the app" link): the site CSP's
   `upgrade-insecure-requests` makes browsers rewrite a form submission's redirects to `https`, which a native
@@ -1291,6 +1363,12 @@ re-read before every write. The **status** shown is `taken` when the stored stat
 it, otherwise the stored one. In API responses an action carries `state: {status, takenBy?:{name, mine}, takenAt?,
 notes, reports, statusNote?, updated?}`, `edited: true` when an admin has reworded it, and `proposedBy: <name>`
 when a member proposed it. **Names only: no email address or account id of another person is ever returned.**
+A report's or a re-check's decision `note` is returned to its sender and to administrators.
+
+**Whose name.** Wherever a sender is named in something kept or sent (a family statement, the change log, a
+suggestion, a set, a note, an email), it is the name the record has for the person their account is linked to: the
+names on an account are the holder's to change. Only an account linked to nobody the site shows goes by them, and
+then with "(name typed by the account holder)" after it (`core/author-name.ts`).
 
 **Rules.**
 - *Take*: allowed unless the action is done or set aside; one holder at a time (`409 already_taken` names the
@@ -1530,8 +1608,8 @@ admins, and to everyone once approved). Other refusals: `404 not_found` (no wall
 Approval does not change the built file: approved re-checks come down with the export of the `suggestion` table
 (`npx tsx scripts/db-export.ts --to <private dir>`), and research logs each with `tools/recheck.ts --mark`.
 
-**Web.** "Where the trail stops" is in the **More** menu beside Open questions, and the two pages share one tab
-strip ("Open questions, branch by branch" | "Where the trail stops"), so they read as one section. The list
+**Web.** "Where the trail stops" is in the **More** menu (the "Open questions" page that stood beside it has been
+taken out, and its address leads here). The list
 groups walls by branch, then by area; verdict chips with counts filter by verdict; further filters: branch,
 "Open only", "Not checked for six months"; a row shows name, years and relationship, place, verdict, how many
 searches are logged and how many found nothing, and when it was last checked. A wall's page (`#wall-<person id>`)
@@ -1588,9 +1666,16 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   (`{decision:"approve"}`) links the account, confirmed by the administrator and settled (the member said it is
   them); an administrator may instead link someone else (`existingPersonId`), who is then put to the member as
   "Is this you?". "Not them" (`{decision:"decline"}`) leaves the account unlinked; the member may search again.
-  Accounts made for a named person (a person invite, or made by an administrator in the user pool, with or
-  without `custom:person_id`) keep the immediate self-claim described under "Accounts": an administrator made
-  each of them for one known address. Tests: `test/group-invites.test.ts`.
+  An account made in the user pool without a person keeps the immediate self-claim described under "Accounts":
+  an administrator made it for one known address. Tests: `test/group-invites.test.ts`.
+- **What an administrator decided about an account, its member cannot undo.** Two more kinds of account are held
+  the same way (`claimRule` in `core/setup.ts`). One that was invited or made as a particular person and answered
+  "No, that is not me": it may search, but is offered only people whose recorded birth year is the one typed, never
+  someone on the name alone (that would say who is living), and "Yes, this is me" waits for an administrator. One
+  whose link an administrator took away, or whose request one declined: it has no search at all
+  (`403 ask_administrator`; `identity.askOnly: true`) and tells the administrators who it is, and a choice it was
+  offered earlier waits like any other claim. (A group link's member may search again after "Not them": every claim
+  of theirs waits.)
 - **The invite link has its own preview card.** `/invite` serves the app shell (`invite.html`, made at synth from
   `web/index.html` by `infra/lib/site.ts` `renderInviteHtml`; the CloudFront viewer-request function maps
   `/invite` to it and redirects `/invite/` to `/invite`) with the title "You're invited · <site title>", a
@@ -1666,7 +1751,9 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   of a second step (an authenticator app set up, with or without emailed codes as a backup, or emailed codes
   turned on), the first one and each after a reset (`/api/auth/mfa/setup/*`); an admin's "Reset two-factor" (it
   says the member will be asked to set it up again); admin rights given or removed; the account disabled,
-  enabled again (`/api/admin/users/{sub}/disable`, or `hide`/`unhide` with `kind: account`) or removed. Each
+  enabled again (`/api/admin/users/{sub}/disable`, or `hide`/`unhide` with `kind: account`) or removed; a personal
+  token made; an assistant given the administrator right, or an invite made by one; an administrator's "Sign out
+  everywhere". Each
   says what changed and when (UTC), "if this was you, there is nothing to do", and what to do if not (reset the
   password from the sign-in page, tell a family administrator), with one button to `/login`; never a password,
   code, IP address or anyone else's name. The look matches the Cognito emails (`infra/lib/email-templates.ts`),
@@ -1743,12 +1830,17 @@ section is the detail. `docs/database.md` describes every table and query.
   `password`, when sent, is only checked against the policy (`400 weak_password`); it is not kept.
   `400 invite_invalid` for a missing, wrong, expired, revoked or used invite, and for a person who already
   has an account. The same email may register again with the same invite until its code is entered (a
-  new code is sent); a newer registration of the same email under another valid invite replaces the older
-  one.
+  new code is sent). Under another valid invite it replaces the registration that waits only when that one is
+  the caller's own (made in the same browser, the `fh_reg` cookie; or with the same group link) or when its code
+  has run out (24 h). Otherwise, and for a user an administrator made in the user pool who has not signed in yet,
+  nothing changes: the answer is the usual one, no invite is spent and no code is sent
+  (`register_address_waiting` in the log).
 - `POST /api/auth/confirm` `{email, code, password}` → `{ok: true}`. **`password` is required here**: the
   emailed code proves the mailbox and the password becomes the account's password. Only in the browser
   that registered (`fh_reg`). `400 invalid_code`, `400 weak_password`.
-- `POST /api/auth/resend` `{email}` → `{ok: true}` always; sends a new code to a registration in waiting.
+- `POST /api/auth/resend` `{email}` → `{ok: true}` always; sends a new code to a registration in waiting, for the
+  browser that made it only (`fh_reg`), and at most five times a day per address (starting over counts too):
+  each new code ends the one before.
 - `POST /api/auth/login` `{email, password}` → the next step, never a session:
   `{next: "password"}` (**new**: the password was a temporary one; choose a new one),
   `{next: "setup", factors}` or `{next: "code", factor, sentTo?, canEmail}`. An unconfirmed registration
@@ -1767,7 +1859,7 @@ section is the detail. `docs/database.md` describes every table and query.
 
 - `GET /api/setup` → `{state, steps: [{id, status: "todo"|"current"|"done"|"skipped"}], settled, identity,
   selfContributions}`. `identity` is one of `{mode: "confirm", person: {name, birthYear, parents: [names]}}`
-  (the account is tied to a person: ask), `{mode: "find", lastRequest?}` (unlinked: ask who they are),
+  (the account is tied to a person: ask), `{mode: "find", lastRequest?, approvalFirst?, askOnly?}` (unlinked: ask who they are),
   `{mode: "waiting", request: {id, status, note, created, decidedAt, details}}` (a request is with the admins;
   `details` is what the member sent, as they typed it, so any browser of theirs can show it), `{mode: "settled"}`.
 - `POST /api/setup/identity` `{confirm: true|false}` → the status. Yes settles identity (`state: "details"`).
@@ -1781,8 +1873,10 @@ section is the detail. `docs/database.md` describes every table and query.
   Quill" does not; no typos, case, accents and Jr/Sr aside). A parent's name, when given, ranks within each
   group (`birthYear: null` shows as "year of birth not on record"). `name` needs a first name and a surname and
   `born` a year (`400 invalid_input`); 6 searches a day per account (`429 too_many_attempts`); each is logged
-  as counts. `ref` is an opaque handle (15 minutes, this account, single use), never a person id.
-- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`. For an account that joined with a group invite: the status, not settled, `identity.mode: "waiting"` with
+  as counts. `ref` is an opaque handle (15 minutes, this account, single use), never a person id. An account that
+  said "No, that is not me" gets the first group only; one an administrator unlinked or declined gets
+  `403 ask_administrator`.
+- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`. For an account that joined with a group invite, or that an administrator has decided about: the status, not settled, `identity.mode: "waiting"` with
   `request.kind: "claim"` (nothing is linked until an administrator approves; `409 already_requested` while one waits).
   `GET /api/setup` says `identity.approvalFirst: true` for such an account while it is choosing.
   `400 invalid_choice` (unknown or used handle), `409 person_taken` ("That person is already linked to an
@@ -1820,25 +1914,40 @@ section is the detail. `docs/database.md` describes every table and query.
 
 - `GET /api/me/story` → `{personId, events: [StoryEvent], pictures: [StoryPicture], contribution: {id, status,
   note}|null, mode}`. `StoryEvent`: `{id, kind, date, year, endYear, place, text, review: "pending"|"approved"}`.
+  Entries are those about the person the account is linked to now, and pictures those sent from here (one added
+  on a page or with a story is not). `waiting: true` on an entry: a change asked for waits, as below.
   `StoryPicture`: `{id, url, avatarUrl, width, height, caption, takenDate, takenYear, place, people: [ids],
   profile, crop: {x, y, size}|null, review}`.
 - `POST /api/me/story/events` `{kind, date?, fromYear?, toYear?, place?, text?}` → `{event}`. `kind`: residence,
   birth, baptism, work, military, migration, marriage, other. A residence needs `place`; anything else a
   sentence or a place. `place` is a town: `400 street_address` for anything that reads like a street address.
-  `PATCH /api/me/story/events/{id}` (the same fields) → `{event}`; `DELETE …/{id}` → `{ok: true}`.
+  `PATCH /api/me/story/events/{id}` (the same fields) → `{event, waiting}`; `DELETE …/{id}` → `{ok: true,
+  waiting}`. `202` with `waiting: true` when it waits for an administrator (see "Changing an entry" below).
 - `POST /api/me/story/pictures` `{uploadId, takenDate?, place?, caption?, people?: [person ids], profile?,
   crop?: {x, y, size}}` → `{picture}`. `uploadId` comes from `POST /api/uploads` (JPEG or PNG). The image
   function re-encodes it first (upright, all metadata dropped, at most 2400 px a side, JPEG, plus a 400 px
   square portrait) and deletes the upload. `400 not_an_image` (it did not decode; HEIC is not readable:
   "choose JPEG or PNG"), `400 invalid_upload`, `413 too_large`, `400 invalid_person`.
-  `PATCH /api/me/story/pictures/{id}` `{caption?, takenDate?, place?, people?, profile?, crop?}` → `{picture}`
-  (a new `crop` cuts the portrait again); `DELETE …/{id}` → `{ok: true}` (files deleted for good).
+  `PATCH /api/me/story/pictures/{id}` `{caption?, takenDate?, place?, people?, profile?, crop?}` → `{picture,
+  waiting}` (a new `crop` cuts the portrait again); `DELETE …/{id}` → `{ok: true, waiting}`. A picture that waits
+  with a change of a page or a story is changed by withdrawing that (`409 waiting`); one that was added there and
+  approved, on that page (`409 change_on_page`).
+- Changing an entry. One the family does not see yet (waiting or declined) is **sent again**: the changed one takes
+  its place under a **new id**, so that an administrator who has the earlier one on screen cannot approve words
+  they have not read; deleting it deletes it for good, a picture's files too. One the family sees is part of the
+  page, and is changed and removed by the page's own editor and its rules ("Edit profile"): what rests on the
+  member's own word at once; what rests on a document, and every removal of a picture, once an administrator
+  agrees. Who is in a picture goes by the tag rules (each person added or taken off is a tag request). The square
+  and the choice of the profile picture are the member's own, at once; a new profile picture that waits leaves the
+  one the family sees until it is approved. An account whose link no administrator has confirmed waits for all of
+  it (its square cannot wait: `403 link_unconfirmed`), and what it adds waits in either mode. Every change that is
+  made is in the change log.
 - `GET /api/story/pictures/{id}/file[?avatar=1]` → `302` to a five-minute link: for the contributor and
   admins always, for everyone once approved (`403` otherwise). Approved pictures are also ordinary media
   (`/api/media`, `person.media`, `person.photo`).
 - Visibility: with `selfContributions: "approve-first"` (default) a new entry is `review: "pending"`, seen by
   its author and admins only until an admin approves the contribution; with `"publish-then-review"` it is
-  `approved` at once and the queue item is for review afterwards.
+  `approved` at once and the queue item is for review afterwards (anyone else in a picture is still a tag request).
 - `GET /api/people/{id}/life` → `{person: {id, name, years}, entries: [LifeEntry], undated: [LifeEntry],
   places: [LifePlace]}`. `LifeEntry`: `{kind, year, endYear?, date, text, placeText, place: LifePlace|null,
   sources: [n], media?, origin: "record"|"research"|"self", pending?: true}` (`kind` is an event kind or
@@ -1898,9 +2007,10 @@ section is the detail. `docs/database.md` describes every table and query.
 - Contributions: `GET /api/admin/contributions?status=pending|approved|declined` → `{contributions: [{id, status,
   note, created, decidedAt, by: {sub, name, email}, personId, personName, events, pictures}]}`;
   `POST /api/admin/contributions/{id}/decision` `{decision: "approve"|"decline", note?, events?: [ids],
-  pictures?: [ids]}` → `{id, status, events, pictures, remaining, decided}`. Without `events` and `pictures` the
-  whole contribution is decided in one action. With them, only the entries named are (`400 invalid_input` when
-  one is not part of it, or none is named): they move to a contribution of their own that carries the decision
+  pictures?: [ids]}` → `{id, status, events, pictures, remaining, decided}`. Approving names the entries that were
+  on screen (`400 entries_required` without `events` and `pictures`); declining without them declines the whole.
+  Only the entries named are decided, and what was added since goes on waiting (`400 invalid_input` when
+  one is not part of it any more, its member having changed or deleted it, or none is named): they move to a contribution of their own that carries the decision
   (`decided` is its id), and `remaining` entries go on waiting under `id`; when none remain, `id` itself is
   decided. In the queue an entry an administrator has hidden has `hidden: true`.
 - People: `GET /api/admin/people?q=&limit=` → `{total, people: [{id, name, years, rel, living, minor, died}]}`;
@@ -2020,13 +2130,13 @@ words back. Someone whose dates were never changed here has exactly the research
   **connected** to the starting person, the starting person included: a blood relative, the husband or
   wife of a blood relative, or a blood relative of the starting person's own husband or wife. Anyone
   further off (an in-law's own family, someone with no link on record) is not in `people`.
-  - `gen`: generations above the starting person. Parents 1, grandparents 2, children −1,
+  - `gen`: generations above the starting person, for everyone listed (not only the direct line). Parents 1, grandparents 2, children −1,
     grandchildren −2; brothers, sisters, cousins and spouses 0; a first cousin once removed is 1 or −1.
     A person married in has the generation of the relative they married.
   - `label`: what the person is to the starting person, first letter capital, in the words of
     `GET /api/relationship`: "Great-grandmother", "2nd cousin once removed", "Wife of great-uncle",
-    "Earlier husband of grandmother", "Step-3rd great-grandmother", "Half-brother". The starting person
-    is "Starting person" (show "You" when `from` is the member).
+    "Earlier husband of grandmother", "Step-3rd great-grandmother", "Half-brother", "Former husband". The
+    starting person is "Starting person" (show "You" when `from` is the member).
   - `side`: `"p"` the father's side, `"m"` the mother's side, `"b"` both (full brothers and sisters and
     their families), `"r"` the starting person and their descendants, `"s"` the family of the starting
     person's husband or wife, `null` when the starting person's parents do not say. A person married in
@@ -2037,9 +2147,18 @@ words back. Someone whose dates were never changed here has exactly the research
   record changes (the 60 most recently used starting persons per record). It carries an `ETag`
   (`"<record etag>-rel-<person id>"`); send `If-None-Match` and expect `304`. About 150 kB for the
   whole tree from a root child, a few milliseconds to work out (one pass over the tree, not a walk per person).
+  A step link recorded with no marriage to a parent connects them too, with no `side`.
   The stored root-relative values (`gen`, `rel`, `side` on each person) are unchanged and are what the
-  static build uses. For the configured root this route gives the same generation numbers; the words
+  static build uses. What the server itself says to a member about people (the assistants' tools) is read
+  from this view (`core/relative.ts` `viewerOf`), except that `gen` is then given on their direct line only. For the configured root this route gives the same generation numbers; the words
   can differ where the stored text names a spouse ("Wife of <name>").
+- **Side colours in the app.** The colour of a person (oak the father's side, autumn the mother's, gold the
+  own line) is the starting person's, worked out in the browser (`A.side`, `web/src/kinship.ts`
+  `sidesFrom`) by the definition of `side` above, so a cousin sees their own sides and the Tree page's person
+  sees theirs. `"b"` is coloured as the own line. A husband or wife takes the side of the relative the words
+  go through; the starting person's own husband or wife, that family, and anyone with no link are a neutral
+  grey (`side-n`). Someone who is not in the people index keeps the record's stored side. The static build's
+  "Side of the family" filter follows the same function. Family-line and story headings keep their stored side.
 - `GET /api/me/start` → `{start: PersonBrief|null, chosen: boolean, own: PersonBrief|null, recent:
   [PersonBrief]}`. `start` is the person the member chose, else their own person (`chosen` says
   which); `recent` their earlier choices, newest first, at most 8, their own person never among them.
@@ -2726,8 +2845,13 @@ longitude}` (coordinates null unless the place has them).
   with `type` one of occupation, milestone, service, service-battle, name, enslaved, alternate,
   association. Sources are required; the record is checked (`400 invalid_fact`); everyone it names
   must be in research scope (`403 branch_closed`), except the member's own person. Approving writes it (the administrator's edited
-  `fact` when the decision carries one; with `fact.id` naming an existing record the proposal changes
-  that record). MCP: the `records` of `update_person`.
+  `fact` when the decision carries one). With `fact.id` the proposal changes the record of that id, which has to be
+  there (`404 unknown_record`) and about the same person (`400 invalid_fact`); the people of the record as it is
+  are asked about too. A battle on a service record is about the person of that record. The same goes for
+  `journey.id`: everyone on the journey now is asked about, and at least one of them stays on it. Whoever decides
+  sees the one there as it is now (`replaces` in `GET /api/admin/suggestions`, `before` in a review set; kept as
+  `proposed.replaced` once approved). An assistant never keeps such a proposal (`needs_person`). MCP: the
+  `records` of `update_person`.
 - The scans of an approved record. When the proposal sent exactly **one** source, its attachments are
   filed under that source (the source the record now cites: the one with the same link, else the one the
   approval made) as `POST /api/admin/sources/{n}/files` files one: the clean copy (a picture without its
@@ -2755,7 +2879,7 @@ earlier are written in where those routes are described; the rest is here.
 - **A member's own story.** `StoryEvent` and `StoryPicture` have `status`: `pending`, `approved` or `declined`,
   what became of the contribution the entry was sent with (`review` is unchanged: who can see it). Changing an
   entry that was declined (`PATCH /api/me/story/events/{id}` or `…/pictures/{id}`) sends it again: it joins the
-  contribution that is waiting (a new one, with a new notice, when none is) and reads `pending`.
+  contribution that is waiting (a new one, with a new notice, when none is) under a new id, and reads `pending`.
 - **Suggestions.** `POST /api/suggestions/{id}/withdraw` (the sender only, while it is pending) → `{suggestion}`,
   closed as `rejected` with the note "Withdrawn by its sender."; `404 not_found` for anyone else's,
   `409 already_decided`. `DELETE /api/media/{id}/tags/pending/{suggestionId}` → `{ok: true}` does the same for a
@@ -2989,7 +3113,8 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
   the editor shows the section again with the current value. A key the page already holds as asked is
   skipped; if nothing is left the change is stored as applied and changes nothing. `life-edit` may carry
   `was` (the line as shown: `type, kind, title, date, end, fromYear, toYear, place, text, organization`);
-  any key that differs gives `409 changed_since` with `now` (the line now).
+  any key that differs gives `409 changed_since` with `now` (the line now). `was` is held to a size (60,000
+  characters for one text, 120,000 in all) before anything of it is read: `400 invalid_change`.
 - **Sources.** Required (`400 source_required`) for: a change of date or place of birth; a birth surname
   or middle names at birth set; a name of kind birth, married or alias; a home; a life event or work with a date. Invited for the
   display name, sex, a nickname or spelling, the portrait; none for About. "I know this myself" counts.
@@ -3087,6 +3212,8 @@ person it is about, a parent who answers for them, and administrators.
   ProfileChangeItem}`. A turn-down needs `note`, 3 to 300 characters (`400 reason_required`).
   `404 not_found` for a change that is not waiting for the caller (their own proposals included),
   `409 already_decided`, `409 changed_since` (with `now`; send `acceptCurrent: true` to apply it anyway).
+  Whether an administrator has to agree as well is asked of the page as it is at that moment: a change sent while
+  the field was empty, and answered once an administrator has recorded a value, is agreed to and goes on waiting.
   The sender reads the outcome and the reason in My suggestions, and can withdraw while it waits.
 
 ```ts
@@ -3122,9 +3249,19 @@ entries carry the approver's account and the reason "Proposed by account …; ag
 
 **Emails** (core/notices.ts `profileMessage`; not security notices; never failing the request; nothing
 sent to an account that is not active, nor to anyone without an account): to each person who may agree,
-once per change, "A relative suggested a change to a page" with who and the one-line summary and a link to
-`/me/approvals`; to the sender when the person, a parent or an administrator decides: approved, or not
-accepted with the reason, with a link to `/suggestions`. No email when only administrators answer.
+once per change, "A relative suggested a change to a page" with who, how many changes wait and, for a set,
+on whose page, and a link to `/changes-to-my-page`; to the sender when the person, a parent or an
+administrator decides: approved, or not accepted (saying whether a reason was given), with a link to
+`/my-suggestions`. No email when only administrators answer.
+
+**No email carries words a member or an assistant wrote**: not the change in words, not a set's summary, not
+a reason for turning one down (a relative's, or an assistant's for an administrator). Any of them could be a
+warning of the sender's own invention with a web address, arriving from the site's address. They are read on
+the site. A name is the record's for a linked person; where only what the account holder typed is to hand, it
+reads "A relative who gives their name as “…”", cut to 40 characters. Every name in such an email loses
+anything that reads as an address (a scheme, `www.`, `@`, a path, a domain, numbers with dots), and a typed
+one its figures too. The one exception is the reason an administrator types on the site for turning down a
+tag on a picture, which no assistant can decide.
 
 **Contract fixes.** `GET /api/people/{id}`: `sources` also holds the sources that `fieldSources`, and the
 names and lines added on the site, cite. `header.pictures[].url` in `ProfileEdit`: an address the page
@@ -3201,9 +3338,11 @@ The starting person reads "You" when they are the member. Headings: "Line of des
 "Family tree: how … is related to you".
 
 **Death reports (owner's rule 7).** For anyone but an administrator, setting a died part on someone marked
-living, or `living: false`, is a report: it is split from the rest of the change, waits for administrators
+living, or `living: false`, is a report; about someone else, so is a burial. It waits for administrators
 only (`approvals` empty, `needs: 'admin'`), is never in the person's inbox, `pending` or email (nor a
-parent's), needs a source (`400 source_required`; a link to a death record online, a written citation;
+parent's), and neither is anything sent with it: every part of the same change, and every change of a set that
+rests on the set's own sources, goes to administrators the same way, for the sources and the note tell of the
+death too. (On the member's own page the report is split from the rest.) It needs a source (`400 source_required`; a link to a death record online, a written citation;
 "I know this myself" alone is accepted and marked `unverified`), and its `ProfileChangeItem` carries
 `deathReport: true`. An administrator sets it directly. Setting died on someone already not living
 follows the ordinary rules.
@@ -3364,6 +3503,19 @@ lifeStory: {
 `after` has the numbers). A new picture's `url` is for its sender and administrators; `null` for the person
 asked, who cannot open it before an administrator has looked at it, and once it is gone. `ChangeView` has
 `pictures` (without `url`); its `op` stays as it was sent, marks by `ref` included.
+
+**Links under review** (`web/src/review-links.ts`). A link shows only its words, so wherever a text is read
+before it is approved, and never on the published page, each link to another site is followed by where it
+goes: the host, as a browser would go there (a name before `@` is not it, a letter of another alphabet shows
+as `xn--…`, a long host is never cut). In a change to a life story or a new version of a story, a link whose
+words led elsewhere in the text as it is reads "Goes somewhere else now: <address> (was <address>)", and one
+that is new, also in a paragraph that is all new, "New link: to <address>": words, not colour alone. Text
+that only moved, or other words for an address the text already had, is not marked. The line that sums the
+change up counts them ("1 link now goes somewhere else, 2 new links"): on the change card after the
+summary, in the review above the comparison. A part with a marked link is not folded away. A new story marks
+each of its links as new; the whole of a new version, as it would read, only says where they go. A source
+is shown with its address under the title its sender gave it (the review, the change card, "What you sent",
+a previewed story), and a picture's "Found on" shows the address the same way.
 
 **The import.** It composes the document from the research's summary and biography for every person whose
 story was not changed on the site. A story changed on the site is marked `narrative` in `site_fields` and kept
@@ -3534,9 +3686,10 @@ is compared on the keys sent). An ended link is still a link: a former partner, 
 - **Role words.** `ConnectionFact.role`, a partner add's summary and `GET /api/relationship` between the two
   read "former husband | wife | partner" for a link ended otherwise than by a death, and "late …" when a death
   ended it and the one being named is the one who died (never said of someone living, or of the survivor,
-  who stays "wife"). Unended links are unchanged, and so are in-law labels and the tree's own labels
-  (`/api/tree/relative`, `rel`). A `step` link with no marriage to a parent reads "stepfather | stepmother |
-  step-parent" (and "stepson | stepdaughter | stepchild") in `GET /api/relationship` as in `connections`.
+  who stays "wife"). Unended links are unchanged, and so are in-law labels and the stored `rel`.
+  `/api/tree/relative` words these as `GET /api/relationship` does. A `step` link with no marriage to a parent
+  reads "stepfather | stepmother | step-parent" (and "stepson | stepdaughter | stepchild") in both, as in
+  `connections`.
 - **The record's words.** For an end recorded on the link (not a death), `spouses[].m` ends with it: "1970,
   Dunmere; divorced 1984" (words that say so already are left alone; a marriage with no words of its own
   gets them from its date and place).
@@ -3563,7 +3716,8 @@ it was then (`proposed.applied.shown = {before, after}`, written when it applies
 
 **An administrator's "don't keep" needs no reason.** `POST /api/admin/suggestions/{id}/decision` with
 `reject` on a `profile` suggestion takes an optional `note` (at most 300 characters); the sender reads "Not
-kept by an administrator" (or "…: <reason>"), in My suggestions (`profile.outcome`) and by email. The
+kept by an administrator" (or "…: <reason>"), in My suggestions (`profile.outcome`); the email says only that
+it was not kept, and whether a reason was given. The
 person's own turn-down in their inbox still needs a reason (3 to 300 characters): it goes to a relative,
 who should learn why their suggestion about that person was refused. Tag requests keep their required reason.
 
@@ -3594,9 +3748,9 @@ words: "Kept by an administrator", "Not kept by an administrator: …", "Changed
 (`name-remove`, `life-remove`, `paragraph-remove`, `connection-remove`, and emptying About, where it is the
 change's `note`), absent when none was given. It is served to administrators, the page's person (or the parent answering for
 them), the sender and anyone asked to decide the change; other members reading history do not get it. It is not `note`,
-which is the decider's reason. A decided item's `before`/`after` are what it changed then. `Who = {person:
+which is the decider's reason, served to the sender, the administrators and whoever wrote it. A decided item's `before`/`after` are what it changed then. `Who = {person:
 PersonBrief | null, name, accountId?}`: `name` is the person's display name where the account is linked
-(else the account's names; never an address); `accountId` for administrators only.
+(else the account's names, marked "(name typed by the account holder)"; never an address); `accountId` for administrators only.
 
 **History.** `GET /api/people/{id}/profile/history?cursor=` → `{changes: ProfileChangeItem[], next: string
 | null}`: the page's decided changes (applied, declined, withdrawn; links seen from either end), newest sent
@@ -3604,7 +3758,7 @@ first, 50 a page (`next` is the next `cursor`, null when no older change the cal
 the caller may not see is left out before the page is counted, so every page but the last is full; what is hidden is
 left out for everyone but administrators, see "The changes kept with a page"). Administrators see everything; the person and a parent who
 answers for them everything but death reports about them; anyone else only what was applied, without
-declined changes or reasons (`note` left out); a death report is shown to administrators and its sender only.
+declined changes or reasons. A decider's `note` is for the sender and administrators only; a death report is shown to administrators and its sender only.
 `404 not_found` for a person not in the record.
 
 **Attribution beside each fact.** Every `Field`, name, life line, paragraph, connection and `facts` entry
@@ -3625,10 +3779,24 @@ only while the account is in the `admins` group and the switch is on; losing the
 caller's `isAdmin` stays false: the switch does nothing by itself, and code that acts as the administrator
 says so on each call (`{via: 'mcp', asAdmin: true}`).
 
+**One connection at a time.** The switch is the master: off, no assistant has the rights. On, only a connection that
+was given the right has them: a bearer caller's `assistantAdmin` is true when the account is an administrator's now,
+the switch is on, and this authorization or personal token has the right (`verifyBearer`, which then reads the
+account row afresh). It is given by an explicit choice only: a switch on the consent page that is off and is shown to
+an administrator with the master switch on; `admin: true` when a personal token is made; or `PATCH
+/api/me/connections/{id}` / `/api/me/tokens/{id}` `{admin: true}` from the account page (`403 forbidden` for a member,
+`409 assistant_admin_off` while the master switch is off; taking it away always works). A connection made before this
+existed has no right until it is given. The right is a record of its own (`TOKENADMIN#<sub>`/`grant#<grantId>` or
+`pat#<token id>`), so a renewal keeps it, revoking the connection removes it, and taking it away holds from the next
+request. Each change is in the audit trail (`assistant-admin-changed` with `detail.connection` or `detail.token`),
+and giving it is emailed to the account.
+
 **The administrator's tools** (`mcp/admin.ts`) are in `tools/list`, and answered, only while `assistantAdmin`
 is true: the review queue, invites for one person, and accounts (list, link, confirm, unlink, disable, enable).
 Invites and accounts go through `core/accounts.ts`, as the admin routes do; through an assistant the audit entry
-has `detail.via: 'assistant'`, at most 10 invites a day are made, and no administrator's account is changed
+has `detail.via: 'assistant'`, at most 10 invites a day are made (each emailed to the administrator it was made for,
+marked `viaAssistant` in the list, and good until it is used, revoked or expires, also when the assistant's right is
+taken away: it is that administrator's invite), and no administrator's account is changed
 (`cannot_change_self`, `needs_person`). Not offered: group invites, the administrator role, removing accounts,
 second factors, hiding, removing, merging.
 
@@ -3671,7 +3839,7 @@ person asked to agree gets one email for the set.
 - `GET /api/review/sets/{ref}` → `{set, items}`: for an administrator the whole set (`ref` is the id, or for
   an entry with `id: null` its `ref`, percent-encoded); for a member the pieces that wait for their own answer
   and nothing of the rest, else `404`. `items` in the order of the page: a `ProfileChangeItem` with `kind:
-  'profile'`, or for another kind `{id, kind, summary, details, before: null, after: <proposed>, sources,
+  'profile'`, or for another kind `{id, kind, summary, details, before: <the record it changes>|null, after: <proposed>, sources,
   created, by, state, removal, setId, via, decidedVia?, note?}`. The summary of a set that reports a death is
   not shown to the person.
 - `POST /api/admin/review/decisions` `{decisions?: [{id, decision: 'keep' | 'decline', note?, acceptCurrent?,
@@ -3681,7 +3849,7 @@ person asked to agree gets one email for the set.
   `allowDuplicate` (someone else of the same name) and `existingPersonId` (this very person) are what the single
   decision takes for someone new; they are not read from an assistant.
 - `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member.
-- The sender gets one email per set and call (how many were kept and not, and the reasons); a change outside a
+- The sender gets one email per set and call (how many were kept and not, and whether reasons were given); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
 - Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
   grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record, a picture, or anything with a file
@@ -3736,7 +3904,8 @@ person is asked first. `picture-remove` always ends with an administrator. A pic
 themselves they may re-caption or untag at once. `journey-edit` and `journey-remove` of a shared journey ask
 every other traveller with an account (and the page's person, when someone else proposes), then an
 administrator; the change shows in `review`, the inbox and the history of each of those pages
-(`proposed.shared`, `proposed.people`). `journey-edit`, `service-edit` and `battle-edit` by a member say how
+(`proposed.shared`, `proposed.people`). Someone hidden is never named among them (`op.others`); with only someone
+hidden beside the person, an administrator decides. `journey-edit`, `service-edit` and `battle-edit` by a member say how
 they know (`source_required`); a picture is its own evidence.
 
 **The description.** Each is a `FactView` in `facts`, with `removes: [{op, onChange, alsoAdmin?, others?}]`

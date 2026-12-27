@@ -3,6 +3,8 @@
  * and a piece of text are shaped for an assistant.
  */
 import { routeToPath } from '../../../../web/src/nav-core.ts';
+import type { Viewer } from '../core/relative';
+import { viewerOf } from '../core/relative';
 import type { Snapshot } from '../core/snapshot';
 import type { LightPerson, SessionUser } from '../core/types';
 import type { AppDeps } from '../deps';
@@ -82,14 +84,26 @@ export function place(v: { d?: string; p?: string } | undefined): Record<string,
   return Object.keys(out).length ? out : undefined;
 }
 
+/**
+ * `rel`, `gen` and `side` of a person as they are said on this call. `me` is the member behind it
+ * (core/relative.ts `viewerOf`): theirs, and nothing for someone not connected to them. Null (no person
+ * of theirs in the record): what the record stores, which counts from the children at the root of the tree.
+ */
+export function asSeenBy(me: Viewer | null, id: string, stored: { rel?: string; gen?: number | null; side?: string }): { rel?: string; gen?: number; side?: string } {
+  const r = me?.relative(id);
+  const [rel, gen, side] = !me ? [stored.rel, stored.gen, stored.side] : [r && (id === me.id ? 'This family member' : r.label), me.gen(id), r?.side];
+  return lean({ rel, gen: typeof gen === 'number' ? gen : undefined, side: side ?? undefined });
+}
+
 /** A person as a line in a list: the light record's own fields, with the profile URL. */
-export function brief(ctx: ToolContext, p: LightPerson): Record<string, unknown> {
+export function brief(ctx: ToolContext, snap: Snapshot, p: LightPerson): Record<string, unknown> {
   const out: Record<string, unknown> = { id: p.id, name: p.name, url: profileUrl(ctx.deps, p.id) };
   if (p.years) out.years = p.years;
   if (p.sex) out.sex = p.sex;
   if (p.status) out.status = p.status;
-  if (p.rel) out.rel = p.rel;
-  if (typeof p.gen === 'number') out.gen = p.gen;
+  const { rel, gen } = asSeenBy(viewerOf(snap, ctx.user.personId), p.id, p);
+  if (rel) out.rel = rel;
+  if (gen !== undefined) out.gen = gen;
   if (p.group) out.group = p.group;
   const born = place(p.born);
   if (born) out.born = born;
@@ -135,6 +149,11 @@ export function sourceView(s: { n: number; title: string; says?: string; quote?:
   if (s.wb) out.archivedCopy = s.wb;
   return out;
 }
+
+/** How the tools that give `rel` and `gen` say whose they are. */
+export const WHOSE_WORDS =
+  '`rel` is what someone is to the family member you act for, left out for anyone not connected to them. `gen` is their generation on that member\'s direct line only: parents 1, grandparents 2 and so on up, the member 0, children -1 and so on down; everyone else (brothers, sisters, uncles, aunts, cousins, husbands and wives) has none. ' +
+  'For an account with no person in the record both are counted from the children at the root of the tree instead.';
 
 export const object = (properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> => ({ type: 'object', properties, required, additionalProperties: false });
 

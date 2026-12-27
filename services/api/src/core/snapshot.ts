@@ -13,6 +13,8 @@ import { hides } from '../db/hidden';
 import type { HistoricalEvent } from '../db/notebooks';
 import type { Journey, JourneyBrief } from './journeys';
 import { journeyBrief } from './journeys';
+import type { Parts, PartSizes } from './parts';
+import { PART_SIZES, inParts } from './parts';
 import type { Home, MediaTag, SourceFileBrief } from '../db/tree-store';
 import { loadPersonHeavy, loadRecord, treeVersion } from '../db/tree-store';
 import type { Db } from '../db/types';
@@ -60,6 +62,8 @@ export interface ServiceView extends ServiceData {
 export interface Snapshot {
   /** Changes whenever any file or the overlay list changes. Bare (no quotes). */
   etag: string;
+  /** The record's version number, which only ever goes up (0 when it was not read from the database). */
+  rev: number;
   meta: Meta;
   index: TreeIndex;
   sources: Source[];
@@ -112,6 +116,8 @@ export interface Snapshot {
   hidden: HiddenFields;
   /** The serialized `/api/index` body, built on first use. */
   indexBody(): string;
+  /** The index, the pictures and their marks in parts (`?part=N`), each part serialized once. */
+  parts: { index: Parts; media: Parts; tags: Parts };
 }
 
 function asArray<T>(v: unknown): T[] {
@@ -134,6 +140,10 @@ export interface SnapshotExtra {
   storyStats?: Map<string, { words: number; places: string[] }>;
   /** The current year: a birth year after it is never shown as a lifespan. */
   nowYear?: number;
+  /** The record's version number. */
+  rev?: number;
+  /** How many entries a part holds, where not core/parts.ts's own (tests). */
+  partSizes?: Partial<PartSizes>;
 }
 
 /**
@@ -291,8 +301,12 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
   }
 
   let indexBody: string | null = null;
+  const rev = extra.rev ?? 0;
+  const tags = extra.tags ?? new Map<string, MediaTag[]>();
+  const size = { ...PART_SIZES, ...extra.partSizes };
   return {
     etag,
+    rev,
     meta,
     index,
     sources,
@@ -310,7 +324,7 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
     visit,
     visitByPerson,
     visitById,
-    tags: extra.tags ?? new Map(),
+    tags,
     homes: extra.homes ?? new Map(),
     history: extra.history ?? [],
     storiesOf: extra.storiesOf ?? storiesOfPeople(stories, index),
@@ -330,7 +344,24 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
       indexBody ??= JSON.stringify({ etag, people: index.light });
       return indexBody;
     },
+    parts: {
+      index: inParts({ etag, rev }, 'people', () => index.light, size.index),
+      media: inParts({ etag, rev }, 'media', () => media, size.media),
+      tags: inParts({ etag, rev }, 'tags', () => markedTags(tags), size.tags, (some) => Object.fromEntries(some)),
+    },
   };
+}
+
+/**
+ * Every tag that says more than "is in it" (a region, the words written there, an order), by picture.
+ * In the pictures' id order: the rows come from the database in no order, and the parts of
+ * `/api/media/tags` must cut the same way on every instance.
+ */
+export function markedTags(tags: Map<string, MediaTag[]>): [string, Pick<MediaTag, 'personId' | 'region' | 'label' | 'order'>[]][] {
+  return [...tags.keys()].sort().flatMap((id): [string, Pick<MediaTag, 'personId' | 'region' | 'label' | 'order'>[]][] => {
+    const marked = (tags.get(id) as MediaTag[]).filter((t) => t.listed && (t.region || t.label || t.order !== null)).map((t) => ({ personId: t.personId, region: t.region, label: t.label, order: t.order }));
+    return marked.length ? [[id, marked]] : [];
+  });
 }
 
 /**
@@ -652,6 +683,8 @@ export interface TreeServiceDeps {
   log?: (event: string, fields?: Record<string, unknown>) => void;
   /** How long a loaded record is trusted before the version row is read again (default 10 s). */
   revalidateMs?: number;
+  /** How many entries a part of a long list holds, where not the usual (tests). */
+  partSizes?: Partial<PartSizes>;
 }
 
 const DETAIL_CACHE = 300;
@@ -688,6 +721,8 @@ export function createTreeService(deps: TreeServiceDeps): TreeService {
       storyStats: loaded.storyStats,
       hidden: loaded.hidden,
       nowYear: new Date(deps.now()).getUTCFullYear(),
+      rev: loaded.version,
+      partSizes: deps.partSizes,
     });
     current = snapshot;
     version = loaded.version;

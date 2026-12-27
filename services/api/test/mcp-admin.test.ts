@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ASSISTANT_INVITES_PER_DAY } from '../src/core/accounts';
 import { TOOLS } from '../src/mcp/tools';
 import type { TestApp } from './fixtures';
-import { Client, ORIGIN, fixtureRaw, goodSources, inviteFor, makeApp, seedAccount, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, ORIGIN, fixtureRaw, goodSources, inviteFor, lendRights, makeApp, seedAccount, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const ADMIN_TOOLS = ['list_review_queue', 'get_review_set', 'decide_review', 'list_accounts', 'link_account', 'set_account_disabled', 'list_invites', 'create_invite', 'revoke_invite'];
@@ -18,7 +18,7 @@ async function world(on = true) {
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const [helper, member] = [await tokenOf(admin), await tokenOf(bea)];
-  if (on) expect((await admin.patch('/api/me', { assistantAdmin: true })).status).toBe(200);
+  if (on) await lendRights(admin);
   return { t, admin, bea, helper, member, me: await subOf(admin), beaSub: await subOf(bea) };
 }
 
@@ -61,7 +61,10 @@ describe('who is offered them', () => {
     w.t.app.deps.forgetUser(w.beaSub);
     expect(await listed(w.t, w.member)).toEqual(ordinary);
 
+    // the account's switch gives no connection anything by itself
     await w.admin.patch('/api/me', { assistantAdmin: true });
+    expect(await listed(w.t, w.helper)).toEqual(ordinary);
+    await lendRights(w.admin);
     expect(await listed(w.t, w.helper)).toEqual([...ordinary, ...ADMIN_TOOLS]);
     const tools = (await rpc(w.t, w.helper, 'tools/list', {})).tools;
     for (const name of ['decide_review', 'link_account', 'set_account_disabled', 'revoke_invite']) expect(tools.find((x: any) => x.name === name).annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: true });

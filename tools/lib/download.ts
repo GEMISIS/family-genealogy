@@ -1,18 +1,30 @@
 /* Asking a web server for a page, the way the link checker and the archive have always asked.
 
    These tools were written around `curl -L -m <seconds> -w '%{http_code} %{content_type}'`, and what they
-   record (a status per link, a file per source) depends on a few of curl's habits. `request` keeps them with
-   fetch:
+   record (a status per link, a file per source) depends on a few of curl's habits. `request` keeps them:
    - the status reported is the LAST answer received: if a redirect leads to a host that does not answer,
      the 3xx is reported, not a failure; 0 only when no answer ever came;
    - one time limit covers everything (every redirect and the whole body), and what had arrived when it ran
      out stays in the file;
    - redirects are followed by hand, up to 50 (fetch stops at 20 and then reports nothing);
-   - the body is written as served (no compression is asked for);
+   - the body is written as served (no compression is asked for; a server that compresses anyway is unpacked);
    - a body announced as larger than the limit is not downloaded at all; one that turns out larger is cut at
      the limit.
+   The address is one somebody cited, and a server may send us on anywhere: every hop, the first included, must
+   be on the public internet (the rule the server itself fetches by), so that nothing on the operator's own
+   machine or network ends up saved as a source. Plain http is allowed. `node:http` and not `fetch`, because
+   only there can the address a name resolves to be checked as the connection is made.
    Nothing here opens or runs what it downloads. */
+import dns from 'node:dns';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import { isIP } from 'node:net';
+import type { LookupFunction } from 'node:net';
+import { pipeline } from 'node:stream';
+import type { Readable } from 'node:stream';
+import zlib from 'node:zlib';
+import { isGlobalAddress, publicLookup } from '../../services/api/src/core/public-address.ts';
 
 export const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
 
@@ -33,53 +45,84 @@ export interface RequestOptions {
   into?: string;
   /** Largest body to keep, in bytes. */
   maxBytes?: number;
+  /** One origin that need not be public: the stand-in the operator names to try a tool (FH_WAYBACK_STUB). */
+  trusted?: string;
 }
 
 const MAX_REDIRECTS = 50;
+
+const addressOf = (url: URL): string => url.hostname.replace(/^\[|\]$/g, '');
+
+/** One GET, giving the answer's head. Fails when the address is not public or nothing answers. */
+function send(url: URL, headers: Record<string, string>, signal: AbortSignal, trusted?: string): Promise<http.IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const own = trusted !== undefined && url.origin === new URL(trusted).origin;
+    const host = addressOf(url);
+    // (an address written as a number is never looked up, so it is judged here)
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || (!own && isIP(host) && !isGlobalAddress(host))) throw new Error('not a public web address');
+    const lookup = own ? undefined : (publicLookup(dns.lookup, isGlobalAddress) as unknown as LookupFunction);
+    // a connection of its own each time: one kept from before would skip the lookup
+    const req = (url.protocol === 'https:' ? https : http).request(url, { headers, signal, agent: false, lookup }, resolve);
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** Whether every address a web address's host has is a public one: asked before a browser is sent there. */
+export async function isPublicWebAddress(address: string): Promise<boolean> {
+  try {
+    const url = new URL(address), host = addressOf(url);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    const found = isIP(host) ? [host] : (await dns.promises.lookup(host, { all: true })).map((a) => a.address);
+    return found.length > 0 && found.every(isGlobalAddress);
+  } catch {
+    return false;
+  }
+}
 
 export async function request(url: string, options: RequestOptions): Promise<Answer> {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), options.seconds * 1000);
   const answer: Answer = { code: 0, ctype: '' };
   try {
-    let next = url;
+    let next = new URL(url);
     for (let hop = 0; ; hop++) {
-      const res = await fetch(next, {
-        redirect: 'manual',
-        signal: stop.signal,
-        headers: { 'User-Agent': UA, Accept: '*/*', 'Accept-Encoding': 'identity', ...options.headers },
-      });
-      answer.code = res.status;
-      answer.ctype = res.headers.get('content-type') ?? '';
-      const location = res.headers.get('location');
-      if (options.follow !== false && res.status >= 300 && res.status < 400 && location) {
-        await res.body?.cancel();
+      const res = await send(next, { 'User-Agent': UA, Accept: '*/*', 'Accept-Encoding': 'identity', ...options.headers }, stop.signal, options.trusted);
+      res.on('error', () => {});   // whoever reads the body is told as well
+      const code = res.statusCode ?? 0;
+      answer.code = code;
+      answer.ctype = res.headers['content-type'] ?? '';
+      const location = res.headers.location;
+      if (options.follow !== false && code >= 300 && code < 400 && location) {
+        res.destroy();
         if (hop >= MAX_REDIRECTS) break;
-        next = new URL(location, next).href;
+        // a header is read byte by byte: an address sent in UTF-8 is put back together
+        next = new URL(/[\x80-\xff]/.test(location) ? Buffer.from(location, 'latin1').toString('utf8') : location, next);
         continue;
       }
-      if (options.into && res.status === 200 && res.body) await save(res, options.into, options.maxBytes);
-      else await res.body?.cancel();
+      if (options.into && code === 200) await save(res, options.into, options.maxBytes);
+      res.destroy();
       break;
     }
   } catch {
-    // no answer, a broken connection or out of time: `answer` holds what was known when it happened
+    // no answer, a refused address, a broken connection or out of time: `answer` holds what was known when it happened
   } finally {
     clearTimeout(timer);
   }
   return answer;
 }
 
-async function save(res: Response, file: string, maxBytes?: number): Promise<void> {
-  const announced = Number(res.headers.get('content-length') ?? NaN);
-  if (maxBytes !== undefined && announced > maxBytes) {
-    await res.body?.cancel();
-    return;
-  }
+const UNPACK: Record<string, () => zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress> = { gzip: zlib.createGunzip, 'x-gzip': zlib.createGunzip, deflate: zlib.createInflate, br: zlib.createBrotliDecompress };
+
+async function save(res: http.IncomingMessage, file: string, maxBytes?: number): Promise<void> {
+  const announced = Number(res.headers['content-length'] ?? NaN);
+  if (maxBytes !== undefined && announced > maxBytes) return;
+  const unpack = UNPACK[(res.headers['content-encoding'] ?? '').toLowerCase()];
+  const body: Readable = unpack ? pipeline(res, unpack(), () => {}) : res;
   const fd = fs.openSync(file, 'w');
   try {
     let size = 0;
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    for await (const chunk of body as AsyncIterable<Buffer>) {
       if (maxBytes !== undefined && size + chunk.length > maxBytes) {
         fs.writeSync(fd, chunk.subarray(0, maxBytes - size));
         break;   // leaving the loop cancels the rest of the body

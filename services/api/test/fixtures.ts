@@ -338,7 +338,7 @@ export async function closeDatabases(): Promise<void> {
 }
 
 /** `extras`: also publish service by war, places to see and the saved-copy list (a current data build). */
-export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review'; mailer?: Mailer; noticeTimeoutMs?: number; startCopies?: () => Promise<void> } = {}): TestApp {
+export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review'; mailer?: Mailer; noticeTimeoutMs?: number; startCopies?: () => Promise<void>; partSizes?: { index?: number; media?: number; tags?: number }; treeRevalidateMs?: number } = {}): TestApp {
   let clock = START;
   const now = () => clock;
   const given = opts.raw ?? fixtureRaw();
@@ -395,7 +395,8 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
     noticeTimeoutMs: opts.noticeTimeoutMs,
     startCopies: opts.startCopies,
     // tests look at what they just wrote: no trusting a loaded tree for a while
-    treeRevalidateMs: 0,
+    treeRevalidateMs: opts.treeRevalidateMs ?? 0,
+    treePartSizes: opts.partSizes,
   });
   const app: App = {
     deps: inner.deps,
@@ -591,6 +592,19 @@ export async function claim(who: Client, personId: string): Promise<void> {
   await deps.setup.confirmIdentity({ sub } as never, { confirm: true });
   deps.research.invalidate();
   deps.forgetUser(sub);
+}
+
+/**
+ * Lets an administrator's assistants act as an administrator: the account's switch, and then each personal
+ * token they have made so far (a token made later needs `admin: true`, or this again).
+ */
+export async function lendRights(admin: Client): Promise<void> {
+  const on = await admin.patch('/api/me', { assistantAdmin: true });
+  if (on.status !== 200) throw new Error(`the switch is not on: ${on.status}`);
+  for (const { id } of (await admin.get('/api/me/tokens')).body as { id: string }[]) {
+    const r = await admin.patch(`/api/me/tokens/${id}`, { admin: true });
+    if (r.status !== 200) throw new Error(`the token has no rights: ${r.status}`);
+  }
 }
 
 export const goodSources = [{ title: 'Parish register', url: 'https://example.org/register/12' }];

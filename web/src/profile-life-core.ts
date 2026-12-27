@@ -194,10 +194,20 @@ export function lifeChangePictureSize(item: { before: unknown; after: unknown })
   return sizeAttrs(drawnSize(a.w || b.w, a.h || b.h, 220));
 }
 
-/** An address as it is read: no scheme, and not all of a long one. */
-export function shortAddress(url: string): string {
-  const s = url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
-  return s.length > 70 ? s.slice(0, 69) + '…' : s;
+/** An address as it is read: no scheme, and not all of a long one. The host is the one a browser would go to, whole:
+    a name before an "@" is not it, a letter of another alphabet shows as what it is (xn--…), and a long host is
+    never cut off before its end, which says whose it is. */
+export function shortAddress(url: string, max = 70): string {
+  let host = '', rest = url.replace(/^https?:\/\/(www\.)?/i, '');
+  try {
+    const at = new URL(url);
+    host = at.host.replace(/^www\./, '');
+    rest = at.pathname + at.search + at.hash;
+    /* accented letters of a path read as letters, where that brings in nothing unseen */
+    try { const plain = decodeURI(rest); if (!/[\s\p{C}]/u.test(plain)) rest = plain; } catch { /* as sent */ }
+  } catch { /* not an address a browser can read: as written */ }
+  const s = host + rest.replace(/\/$/, ''), room = Math.max(max, host.length + 2);
+  return s.length > room ? s.slice(0, room - 1) + '…' : s;
 }
 
 /* ---------- likely duplicates ---------- */

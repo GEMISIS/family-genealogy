@@ -3,6 +3,7 @@
    usage: npx tsx tools/medialists.ts [--workspace <dir>] */
 import path from 'node:path';
 import { byCodePoint, readJson, writeJson } from './lib/json-out.ts';
+import { insideOf } from './lib/inside.ts';
 import type { ManifestEntry } from './lib/photo-types.ts';
 import { resolve } from './lib/workspace.ts';
 
@@ -28,6 +29,8 @@ for (const x of manifest) {
     by.get(b)!.push(item);
   }
 }
-for (const [b, list] of by) writeJson(path.join(ws.workspace, 'stories', `_media-${b}.list`), list, { indent: 1 });
+// (a person's group can be set by a research file, and here it becomes part of a file's name)
+for (const b of by.keys()) if (!/^[a-z0-9_][a-z0-9_-]*$/i.test(b)) { console.log('not a branch id, no list for', JSON.stringify(b)); by.delete(b); }
+for (const [b, list] of by) writeJson(insideOf(ws.workspace, 'stories', `_media-${b}.list`), list, { indent: 1 });
 const quote = (s: string): string => (s.includes("'") && !s.includes('"') ? `"${s}"` : `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`);
 console.log('{' + [...by.keys()].sort(byCodePoint).map((b) => `${quote(b)}: ${by.get(b)!.length}`).join(', ') + '}');

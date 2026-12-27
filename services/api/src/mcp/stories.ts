@@ -318,7 +318,7 @@ export const proposeStory: ToolDefinition = {
       markdown: { type: 'string', minLength: 1, maxLength: STORY_MD_MAX, description: 'The text of the story (see the format above).' },
       slug: { type: 'string', maxLength: 60, description: 'The address wanted for the new story; made from the title when left out. A slug that is taken is refused.' },
       branch: { type: 'string', maxLength: 80, description: 'A branch id from list_branches, when the story belongs to one.' },
-      side: { type: 'string', enum: ['p', 'm'], description: 'p = the father\'s side, m = the mother\'s side, when it belongs to one.' },
+      side: { type: 'string', enum: ['p', 'm'], description: 'p = the father\'s side, m = the mother\'s side, of the children at the root of the tree (not of the member you act for), when it belongs to one.' },
       summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: what happens in the story.' },
       details: { type: 'string', maxLength: 10000, description: 'Notes for the administrator: what is well sourced, what is family story, what you are unsure of.' },
       sources: { ...SOURCES_PROPERTY('The evidence, each with a `ref` when the text marks it. At least one source must have a title and a url or a citation.'), minItems: 1 },

@@ -14,11 +14,12 @@
    worked out through, come from kinship.ts.
 
    One walk up from the starting person is kept (and one from each of their spouses); the label of anyone
-   else costs one walk up from that person, and is kept until the starting person or the record changes. */
+   else costs one walk up from that person, and is kept until the starting person or the record changes.
+   Sides are worked out for everyone at once, the first time one is asked for. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
-import { anchor, bare, buildGraph, relate, tieOf } from './kinship.ts';
-import type { Anchor, Graph, Tie, Words } from './kinship.ts';
+import { anchor, bare, buildGraph, relate, sidesFrom, tieOf } from './kinship.ts';
+import type { Anchor, Graph, Shade, Tie, Words } from './kinship.ts';
 import { nav } from './nav.ts';
 import { readStart, writeStart } from './start-api.ts';
 import type { LightPerson, PersonLine } from './types.ts';
@@ -73,6 +74,9 @@ declare module './core.ts' {
     /** Generations from the starting person up to this ancestor (1 = a parent), negative down to a
         descendant, 0 for the starting person, null for anyone outside the direct line. Proven parents only. */
     gen(id: string): number | null;
+    /** Which side of the starting person's family this person is on (kinship.ts `sidesFrom`), for colours and
+        the People filter. Null when there is no starting person or the person is not in the index. */
+    side(id: string): Shade | null;
     /** What this person is to the starting person, in words: "your 3rd great-grandfather" when the starting
         person is the member's own, "<First name>’s 3rd great-grandfather" otherwise; "" when no link is on
         record. `short`: the bare relationship with a capital ("3rd great-grandfather"). */
@@ -200,6 +204,7 @@ interface Memo {
   toLead: Anchor | null | undefined;
   rel: Map<string, Words | null>;
   down: Map<string, number> | null;
+  sides: Shade[] | null;
   anc: { leads: boolean; list: StartAncestor[] } | null;
   tiers: Ancestry | null;
 }
@@ -211,7 +216,7 @@ function now(): Memo | null {
   if (memo && memo.of === g.of && memo.id === id && memo.own === own) return memo;
   const at = g.pos.get(id);
   if (at === undefined) return null;
-  memo = { of: g.of, id, own, whose: own ? 'your' : firstName(g.of[at]) + '’s', to: anchor(g, at), toLead: undefined, rel: new Map(), down: null, anc: null, tiers: null };
+  memo = { of: g.of, id, own, whose: own ? 'your' : firstName(g.of[at]) + '’s', to: anchor(g, at), toLead: undefined, rel: new Map(), down: null, sides: null, anc: null, tiers: null };
   return memo;
 }
 /* "Dr. Hugh “Red” Rowan" → "Hugh" */
@@ -249,6 +254,11 @@ A.gen = (id) => {
   }
   const d = m.down.get(id);
   return d === undefined ? null : d;
+};
+A.side = (id) => {
+  const m = now(), g = graph(), a = g.pos.get(id);
+  if (!m || a === undefined) return null;
+  return (m.sides ||= sidesFrom(g, m.to.at))[a];
 };
 A.lineTo = (id) => {
   const m = now(), g = graph(), a = g.pos.get(id);

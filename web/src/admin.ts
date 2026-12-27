@@ -266,7 +266,7 @@ function noticeText(n: AdminNotice, accounts: Map<string, AdminAccount> | null):
   if (n.type === 'identity-declined') return name + ' answered “No, that is not me” when asked whether they are ' + (person || 'the person their account was made for') + '. The account was unlinked: it sees no family data until you link it to the right person.';
   if (n.type === 'identity-self-confirmed') return name + ' found themselves in the tree' + (person ? ' as ' + person : '') + '. Check the link and confirm it, or remove it.';
   if (n.type === 'identity-request') return name + ' could not find themselves in the tree and asked to be added.';
-  if (n.type === 'identity-claim') return name + ' joined with a group link and says they are ' + (person || 'someone in the tree') + '. Approve it, or say it is not them, on the Identity page.';
+  if (n.type === 'identity-claim') return name + ' says they are ' + (person || 'someone in the tree') + '. Approve it, or say it is not them, on the Identity page.';
   if (n.type === 'contribution') return name + ' added to their own story' + (person ? ' (' + person + ')' : '') + '. It is in the contributions for you to look at.';
   if (n.type === 'profile-applied') return name + ' changed their own page' + (person ? ' (' + person.replace(/>[^<]*</, '>open it<') + ')' : '') + '. It shows already; each change is in the change log, where it can be undone.';
   return 'Something needs a look on the account of ' + name + ' (' + esc(n.type) + ').';
@@ -699,7 +699,7 @@ const CONTRIB_CLS: Record<ContributionStatus, string> = { pending: 'pending', ap
 const EVENT_WORD: Record<string, string> = { residence: 'Home', birth: 'Birth', baptism: 'Baptism', work: 'Work', military: 'Military service', migration: 'Move', marriage: 'Marriage', other: 'Event' };
 const CONTRIB_REFUSED: Record<string, string> = {
   already_decided: 'Another administrator has decided this contribution already. Open the page again to see it.',
-  invalid_input: 'That entry is no longer part of this contribution: its member may have changed or deleted it. Open the page again to see what is waiting.',
+  invalid_input: 'An entry you were shown is no longer part of this contribution: its member may have changed or deleted it. Nothing was decided. Open the page again to see what is waiting.',
   not_found: 'That contribution is no longer there.',
 };
 v.adminContributions = (seq) => {
@@ -764,12 +764,11 @@ function contribCard(c: Contribution, seq: number): HTMLElement {
     return (decision === 'approve' ? 'Approved: ' + (what || n + ' from ' + name) + (r.events + r.pictures === 1 ? ' is' : ' are') + ' now part of the record.' : 'Declined: ' + (what || 'the contribution from ' + name) + '. Only ' + name + ' and administrators see ' + (r.events + r.pictures === 1 ? 'it' : 'them') + '.') +
       (r.remaining ? ' ' + plural(r.remaining, 'entry', 'entries') + ' of this contribution ' + (r.remaining === 1 ? 'is' : 'are') + ' still waiting.' : '') + (note ? ' Your note was kept with the decision.' : '');
   };
-  /* everything (no `choice`), or the one entry or picture named */
+  /* everything on this card, or the one entry or picture named: what is decided is what is shown here, never
+     what its member has added since */
   const decide = (decision: 'approve' | 'decline', btn: HTMLElement, errAt: (msg: string) => void, one?: { kind: 'event' | 'media'; id: string; label: string }): void => {
-    const note = waiting ? val('ct-note-' + cid) : '', choice: ContributionChoice = {};
+    const note = waiting ? val('ct-note-' + cid) : '', choice: ContributionChoice = one ? (one.kind === 'event' ? { events: [one.id] } : { pictures: [one.id] }) : { events: c.events.map((e) => e.id), pictures: c.pictures.map((p) => p.id) };
     if (note) choice.note = note;
-    if (one && one.kind === 'event') choice.events = [one.id];
-    if (one && one.kind === 'media') choice.pictures = [one.id];
     busy(btn, true, decision === 'approve' ? 'Approving…' : 'Declining…');
     adminApi.decideContribution(c.id, decision, choice).then((r) => {
       store.invalidate(); A.reloadIndex(); refreshTabs();
@@ -942,7 +941,7 @@ function drawInvites(seq: number, said?: string): void {
         const live = i.status === 'unused' || i.status === 'open';
         return '<tr><td data-th="For">' + forCell + '</td>' +
           '<td data-th="Status"><div><span class="status ' + tone + '">' + esc(state) + '</span>' + (detail ? '<br><span class="note">' + detail + '</span>' : '') + '</div></td>' +
-          '<td data-th="Expires">' + esc(inviteDate(i.expiresAt)) + '</td><td data-th="Created"><div>' + esc(u.date(i.created) || '—') + (by ? '<br><span class="note">by ' + esc(by) + '</span>' : '') + '</div></td><td data-th="Note">' + esc(group ? '—' : i.label || '—') + '</td>' +
+          '<td data-th="Expires">' + esc(inviteDate(i.expiresAt)) + '</td><td data-th="Created"><div>' + esc(u.date(i.created) || '—') + (by ? '<br><span class="note">by ' + esc(by) + (i.viaAssistant ? ', through an assistant' : '') + '</span>' : i.viaAssistant ? '<br><span class="note">through an assistant</span>' : '') + '</div></td><td data-th="Note">' + esc(group ? '—' : i.label || '—') + '</td>' +
           '<td class="acts">' + (live ? '<button type="button" class="btn quiet small" data-revoke="' + esc(i.id) + '" data-name="' + esc(name) + '" data-kind="' + (group ? 'group' : 'person') + '">Revoke<span class="sr"> the invite ' + (group ? '“' + esc(name) + '”' : 'for ' + esc(name)) + '</span></button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table>' : '<p class="note">No invites yet.</p>';
     if (said) flashAt('inv-flash', said);

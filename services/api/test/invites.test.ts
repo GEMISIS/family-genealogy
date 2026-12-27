@@ -7,7 +7,7 @@
  * transaction that spends the invite.
  */
 import { describe, expect, it } from 'vitest';
-import { INVITE_MAX_DAYS, InviteError, createInvite, findInvite, generateInviteCode, inviteHash, inviteStatus, inviteUsable, listInvites, normalizeInviteCode, revokeInvite } from '../src/core/invites';
+import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, findInvite, generateInviteCode, inviteHash, inviteStatus, inviteUsable, listInvites, normalizeInviteCode, revokeInvite } from '../src/core/invites';
 import type { TestApp } from './fixtures';
 import { Client, PASSWORD, inviteFor, makeApp, signIn, signInAdmin, signUpRelative } from './fixtures';
 
@@ -209,6 +209,74 @@ describe('registration needs a valid, unexpired, unused invite', () => {
     expect((await second.post('/api/auth/confirm', { email: 'bea@family.test', code: t.auth.lastCode('bea@family.test'), password: PASSWORD })).status).toBe(200);
     // confirmed: the invite is spent for good, for them too
     expect((await register(t, { inviteCode: code })).body.error).toBe('invite_invalid');
+  });
+
+  it('nobody else can register over an address that is still waiting, whatever invite they hold', async () => {
+    const t = makeApp();
+    await signInAdmin(t);
+    const other = await createGroupInvite(t.db, { label: 'Alder cousins', expiresDays: 5, maxUses: 9 }, 'admin-1', t.now());
+    // a user an administrator made in the user pool, who has not signed in yet
+    const made = t.auth.adminCreateUser({ email: 'gus@family.test', temporaryPassword: 'Temp-Pass-123', admin: true, personId: 'lee' });
+    const stranger = new Client(t.app);
+    expect((await register(t, { inviteCode: other.code, email: 'gus@family.test' }, stranger)).body).toEqual({ next: 'confirm' });
+    expect(await t.auth.getUser(made.sub)).toMatchObject({ isAdmin: true, personId: 'lee' });
+    expect((await new Client(t.app).post('/api/auth/login', { email: 'gus@family.test', password: 'Temp-Pass-123' })).body.next).toBe('password');
+
+    // a relative between registering and entering their code
+    const code = await inviteFor(t, 'bea');
+    const bea = new Client(t.app);
+    await register(t, { inviteCode: code }, bea);
+    const [before, sent] = [await accounts(t), t.auth.lastCode('bea@family.test')];
+    for (const inviteCode of [other.code, await inviteFor(t, 'uma')]) expect((await register(t, { inviteCode }, stranger)).body).toEqual({ next: 'confirm' });
+    expect(await accounts(t)).toEqual(before);
+    expect(t.auth.lastCode('bea@family.test')).toBe(sent);
+    // the stranger's invites are not spent, and their browser cannot finish the registration
+    expect((await listInvites(t.db)).map((i) => inviteStatus(i, t.now())).sort()).toEqual(['open', 'unused', 'used']);
+    expect((await stranger.post('/api/auth/confirm', { email: 'bea@family.test', code: sent, password: PASSWORD })).status).toBe(400);
+    expect((await bea.post('/api/auth/confirm', { email: 'bea@family.test', code: sent, password: PASSWORD })).status).toBe(200);
+  });
+
+  it('one\'s own half-finished registration can be started again under another invite, and so can one whose code has run out', async () => {
+    const t = makeApp();
+    const [first, second, third] = [await inviteFor(t, 'bea'), await inviteFor(t, 'uma'), await inviteFor(t, 'lee')];
+    const c = new Client(t.app);
+    await register(t, { inviteCode: first }, c);
+    // the same browser: the new invite's person, and the first invite is free again
+    await register(t, { inviteCode: second }, c);
+    expect(await accounts(t)).toMatchObject([{ person_id: 'uma', email: 'bea@family.test', status: 'pending' }]);
+    expect(await inviteUsable(t.db, first, t.now())).toBe(true);
+    // another browser: not while the code works, and only once it has run out
+    const later = new Client(t.app);
+    t.advance(DAY - 60_000);
+    await register(t, { inviteCode: third }, later);
+    expect(await accounts(t)).toMatchObject([{ person_id: 'uma' }]);
+    t.advance(120_000);
+    await register(t, { inviteCode: third }, later);
+    expect(await accounts(t)).toMatchObject([{ person_id: 'lee', status: 'pending' }]);
+    expect((await later.post('/api/auth/confirm', { email: 'bea@family.test', code: t.auth.lastCode('bea@family.test'), password: PASSWORD })).status).toBe(200);
+  });
+
+  it('a new code is sent only to the browser that registered, five times a day, with one answer for everyone', async () => {
+    const t = makeApp();
+    await signInAdmin(t);
+    t.auth.adminCreateUser({ email: 'gus@family.test', temporaryPassword: 'Temp-Pass-123' });
+    const c = new Client(t.app);
+    await register(t, { inviteCode: await inviteFor(t) }, c);
+    const code = () => t.auth.lastCode('bea@family.test');
+    const resend = (who: Client, email = 'bea@family.test') => who.post('/api/auth/resend', { email });
+    const first = code();
+    // no cookie, and the cookie of another registration
+    for (const who of [new Client(t.app), c]) for (const email of ['bea@family.test', 'gus@family.test']) if (who !== c || email !== 'bea@family.test') expect((await resend(who, email)).body).toEqual({ ok: true });
+    expect(code()).toBe(first);
+    expect((await new Client(t.app).post('/api/auth/login', { email: 'gus@family.test', password: 'Temp-Pass-123' })).status).toBe(200);
+    const sent = new Set([first]);
+    for (let i = 0; i < 8; i++) {
+      expect((await resend(c)).body).toEqual({ ok: true });
+      sent.add(code());
+    }
+    expect(sent.size).toBe(6);
+    // the newest one still works
+    expect((await c.post('/api/auth/confirm', { email: 'bea@family.test', code: code(), password: PASSWORD })).status).toBe(200);
   });
 
   it('the password is set with the emailed code, and a weak one is refused at either step', async () => {

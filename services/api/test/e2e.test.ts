@@ -129,7 +129,7 @@ describe('the whole journey', () => {
     // the admin sees it and approves it with a patch
     const queue = await admin.get('/api/admin/suggestions?status=pending');
     expect(queue.body.suggestions.map((s: { id: string }) => s.id)).toEqual([id]);
-    expect(queue.body.suggestions[0].by).toMatchObject({ name: 'Cora Alder', email });
+    expect(queue.body.suggestions[0].by).toMatchObject({ name: 'Bea Alder', email });
 
     const badPatch = await admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve', patch: { op: 'set', personId: 'gus', fields: { parents: ['tom'] } } });
     expect(badPatch.status).toBe(400);
@@ -433,7 +433,7 @@ describe('auth answers give nothing away', () => {
 });
 
 describe('registration cannot be hijacked', () => {
-  it('a confirmation only counts in the browser that registered, and the newest registration wins', async () => {
+  it('a confirmation only counts in the browser that registered, and an address someone else typed is free again when its code has run out', async () => {
     const { t, code } = await world();
     const email = 'victim@family.test';
 
@@ -441,8 +441,13 @@ describe('registration cannot be hijacked', () => {
     const attacker = new Client(t.app);
     await attacker.post('/api/auth/register', { email, password: 'Attacker-Pass-1', givenName: 'Mal', familyName: 'Lory', inviteCode: code });
 
-    // the real owner registers later, from their own browser
+    // the real owner registers from their own browser: not over what waits (nobody can tell the two apart), but
+    // once its code has run out, unused because it went to the owner's mailbox
     const victim = new Client(t.app);
+    const typed = t.auth.lastCode(email);
+    await victim.post('/api/auth/register', { email, password: PASSWORD, givenName: 'Vic', familyName: 'Tim', inviteCode: await inviteFor(t, 'uma') });
+    expect(t.auth.lastCode(email)).toBe(typed);
+    t.advance(24 * 3600_000 + 1000);
     expect((await victim.post('/api/auth/register', { email, password: PASSWORD, givenName: 'Vic', familyName: 'Tim', inviteCode: await inviteFor(t, 'lee') })).status).toBe(200);
     const emailed = t.auth.lastCode(email)!;
 
@@ -1018,6 +1023,34 @@ describe('reading the record', () => {
     expect(rows).toContainEqual([1950, 'GB', 'ENG', births.body.then.indexOf('United Kingdom'), 2, 1]);
     expect(JSON.stringify(births.body)).not.toMatch(/Alder|"gus"/);
     expect((await c.get('/api/search?country=GB&region=WLS')).body.people.map((p: { id: string }) => p.id)).toEqual(['ada']);
+  });
+
+  it('search counts sides, direct ancestors and nearness from the signed-in member', async () => {
+    const t = makeApp();
+    const admin = await signInAdmin(t);
+    const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test');
+    const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test');
+    const found = async (c: Client, query: string): Promise<string[]> => (await c.get(`/api/search?limit=200&${query}`)).body.people.map((p: { id: string }) => p.id);
+
+    // the same call, each member's own mother's and father's side
+    expect((await found(bea, 'side=m')).sort()).toEqual(['ivy', 'otto', 'rex']);
+    expect((await found(lee, 'side=m')).sort()).toEqual(['fay', 'hal']);
+    expect(await found(lee, 'side=p')).toContain('gus');
+    expect((await found(bea, 'ancestorsOnly=1')).slice(0, 2)).toEqual(['gus', 'ivy']);
+    // Lee's parents, then on up, the other grandfather among them
+    expect((await found(lee, 'ancestorsOnly=1')).slice(0, 2).sort()).toEqual(['fay', 'ray']);
+    expect(await found(lee, 'ancestorsOnly=1')).toContain('hal');
+    expect(await found(lee, 'ancestorsOnly=1')).not.toContain('gus');
+    expect((await found(bea, 'q=alder')).slice(0, 3)).toEqual(['bea', 'gus', 'ivy']);
+    expect((await found(lee, 'q=alder'))[0]).toBe('lee');
+    // asking inside one person's tree is as it was, and the other orders are nobody's in particular
+    expect((await found(lee, 'within=tom&relation=ancestors&q=alder&order=name'))).toEqual((await found(bea, 'within=tom&relation=ancestors&q=alder&order=name')));
+    expect(await found(lee, 'order=born')).toEqual(await found(bea, 'order=born'));
+
+    // a member whose person has left the record: the root children's side and generations, as before
+    expect((await admin.post('/api/admin/hide', { kind: 'person', id: 'lee', reason: 'Asked by the family' })).status).toBe(200);
+    expect((await found(lee, 'side=m')).sort()).toEqual(['ana', 'jan', 'mia']);
+    expect((await found(lee, 'q=alder')).slice(0, 2).sort()).toEqual(['kit', 'wren']);
   });
 
   it('validates search input and caps limits', async () => {

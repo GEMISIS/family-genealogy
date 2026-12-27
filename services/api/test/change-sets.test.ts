@@ -8,7 +8,7 @@ import { MAX_SETS_WAITING, MAX_SET_CHANGES, SETS_PER_DAY } from '../src/core/pro
 import { isRemoval, needsPerson } from '../src/core/removals';
 import type { SessionUser } from '../src/core/types';
 import type { Client, TestApp } from './fixtures';
-import { ADMIN_EMAIL, goodSources, fixtureRaw, inviteFor, makeApp, seedAccount, signIn, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { ADMIN_EMAIL, ORIGIN, goodSources, fixtureRaw, inviteFor, lendRights, makeApp, seedAccount, signIn, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const register = { kind: 'link' as const, url: 'https://example.org/register-9', title: 'Register' };
@@ -31,8 +31,9 @@ async function world() {
   const { profileEdits: edits, suggestions, review } = t.app.deps;
   /** The administrator's assistant, with the switch on. */
   const helper = async () => {
-    expect((await admin.patch('/api/me', { assistantAdmin: true })).status).toBe(200);
-    return bearer(t, admin);
+    const { token } = (await admin.post('/api/me/tokens', { label: 'assistant' })).body;
+    await lendRights(admin);
+    return again(t, token);
   };
   const consent = async (c: Client) => expect((await c.patch('/api/me', { researchConsent: true })).status).toBe(200);
   return { t, admin, bea, lee, edits, suggestions, review, helper, consent };
@@ -55,13 +56,16 @@ describe('the switch: my assistants may act with my administrator rights', () =>
 
     expect((await admin.patch('/api/me', { assistantAdmin: true })).body.user).toMatchObject({ isAdmin: true, assistantAdmin: true });
     expect((await admin.get('/api/me')).body.user.assistantAdmin).toBe(true);
-    expect(await again(t, token)).toMatchObject({ isAdmin: false, assistantAdmin: true });
+    // the switch is the account's; a connection made before it, or without it, still has no rights
+    expect(await again(t, token)).toMatchObject({ isAdmin: false, assistantAdmin: false });
     // logged, audited, and told to the account once
     await admin.patch('/api/me', { assistantAdmin: true });
     expect(t.log.filter((l) => l.event === 'assistant_admin').map((l) => l.fields)).toEqual([{ on: true }]);
     expect(await t.db.query("SELECT detail FROM fh.change_log WHERE action = 'assistant-admin-changed'")).toEqual([{ detail: { on: true } }]);
     expect(t.outbox.filter((m) => /assistants may now act/i.test(m.subject)).map((m) => m.to)).toEqual([ADMIN_EMAIL]);
 
+    await lendRights(admin);
+    expect(await again(t, token)).toMatchObject({ isAdmin: false, assistantAdmin: true });
     // the mark on the row alone gives a member nothing
     await t.db.execute("UPDATE fh.account SET assistant_admin = true WHERE person_id = 'lee'");
     expect(await bearer(t, lee)).toMatchObject({ isAdmin: false, assistantAdmin: false });
@@ -75,8 +79,8 @@ describe('the switch: my assistants may act with my administrator rights', () =>
     const sub = await seedAccount(t, { email: 'fay@family.test', personId: 'fay', admin: true });
     const fay = new (admin.constructor as any)(t.app) as Client;
     await signIn(t, fay, 'fay@family.test');
-    await fay.patch('/api/me', { assistantAdmin: true });
     const { token } = (await fay.post('/api/me/tokens', { label: 'assistant' })).body;
+    await lendRights(fay);
     expect((await again(t, token)).assistantAdmin).toBe(true);
     expect((await admin.post(`/api/admin/users/${sub}/admin`, { isAdmin: false })).status).toBe(200);
     expect((await again(t, token)).assistantAdmin).toBe(false);
@@ -133,7 +137,7 @@ describe('sending a set', () => {
     expect(stored.map((r) => r.proposed.change.op.fields ?? r.proposed.change.op.op)).toEqual([
       { name: 'August Alder', given: 'August', surname: 'Alder' }, { born: { d: '4 May 1950' } }, { born: { p: 'Harwell, England', cc: 'GB', rg: 'ENG' } }, { died: { p: 'Leeds, England' } }, 'life-edit', 'connection-edit',
     ]);
-    expect(stored[1].proposed.change.op.was).toEqual({ born: { d: '3 May 1950', p: 'Leeds, England' } });
+    expect(stored[1].proposed.change.op.was).toEqual({ born: { d: '3 May 1950' } });
     expect(stored[4].proposed.change.op.was).toMatchObject({ title: 'Born in Leeds' });
     expect(stored[5].proposed.change.op.was).toMatchObject({ kind: 'marriage' });
     for (const r of stored) expect(r).toMatchObject({ batch_id: out.set.id, via: 'mcp', status: 'pending', proposed: { change: { sources: [{ kind: 'citation' }] } } });
@@ -328,19 +332,19 @@ describe('reviewing sets', () => {
     const { t, admin, bea, lee, edits, suggestions, consent } = await world();
     await consent(bea);
     const asLee = await bearer(t, lee);
-    const { set } = await edits.submitSet(asLee, 'bea', { summary: 'Bea has died, says the paper', sources: [register], changes: [home('Harwell'), fields({ born: { d: '13 Mar 1975' }, living: false })] }, mcp);
+    const { set } = await edits.submitSet(asLee, 'bea', { summary: 'Bea has died, says the paper', sources: [register], changes: [{ ...home('Harwell'), sources: [register] }, home('Tarrow'), fields({ born: { d: '13 Mar 1975' }, living: false })] }, mcp);
     await suggestions.create(asLee, { kind: 'fact', summary: 'A teacher', sources: goodSources, fact: { type: 'occupation', person: 'bea', title: 'Teacher' } }, { via: 'mcp', batchId: set.id });
     const whole = (await admin.get(`/api/review/sets/${set.id}`)).body;
-    expect(whole.set).toMatchObject({ id: set.id, summary: 'Bea has died, says the paper', counts: { waiting: 4 } });
+    expect(whole.set).toMatchObject({ id: set.id, summary: 'Bea has died, says the paper', counts: { waiting: 5 } });
     expect(whole.items.map((i: any) => [i.kind, i.key ?? null, i.state, i.setId, i.via, i.removal])).toEqual([
-      ['profile', 'field:born', 'waiting', set.id, 'mcp', false], ['profile', 'field:living', 'waiting', set.id, 'mcp', false], ['profile', 'life:new', 'waiting', set.id, 'mcp', false], ['fact', null, 'waiting', set.id, 'mcp', false],
+      ['profile', 'field:born', 'waiting', set.id, 'mcp', false], ['profile', 'field:living', 'waiting', set.id, 'mcp', false], ['profile', 'life:new', 'waiting', set.id, 'mcp', false], ['profile', 'life:new', 'waiting', set.id, 'mcp', false], ['fact', null, 'waiting', set.id, 'mcp', false],
     ]);
     expect(whole.items[0]).toMatchObject({ before: { born: { d: '12 Mar 1975' } }, after: { born: { d: '13 Mar 1975' } } });
-    expect(whole.items[3]).toMatchObject({ summary: 'A teacher', before: null, after: { fact: { type: 'occupation', title: 'Teacher' } }, sources: goodSources });
-    // never that she is said to have died: not the piece, not the words of the set, not the email
+    expect(whole.items[4]).toMatchObject({ summary: 'A teacher', before: null, after: { fact: { type: 'occupation', title: 'Teacher' } }, sources: goodSources });
+    // never that she is said to have died: not the change that says it or anything sent with it, not what rests on the set's own sources, not the words of the set, not the email
     const hers = (await bea.get(`/api/review/sets/${set.id}`)).body;
-    expect(hers.items.map((i: any) => i.key)).toEqual(['field:born', 'life:new']);
-    expect(hers.set).toMatchObject({ summary: '2 changes', counts: { waiting: 2 } });
+    expect(hers.items.map((i: any) => [i.key, i.after.place])).toEqual([['life:new', 'Harwell']]);
+    expect(hers.set).toMatchObject({ summary: 'Added a home: Harwell', counts: { waiting: 1 } });
     const mail = t.outbox.filter((m) => m.to === 'bea@family.test' && /suggested a change/.test(m.subject));
     expect(mail).toHaveLength(1);
     expect(JSON.stringify([hers, mail])).not.toMatch(/died|deathReport":true/i);
@@ -348,12 +352,38 @@ describe('reviewing sets', () => {
     expect((await lee.get(`/api/review/sets/${set.id}`)).status).toBe(404);
     expect((await bea.get('/api/review/sets/page:bea')).status).toBe(404);
 
-    // she answers one by name and the rest at once; the birth date then waits for an administrator as well
+    expect((await bea.post('/api/me/approvals/decisions', { decisions: [{ id: hers.items[0].id, decision: 'decline', note: 'Never there.' }] })).body.results).toEqual([{ id: hers.items[0].id, outcome: 'declined' }]);
+    expect((await bea.get(`/api/review/sets/${set.id}`)).status).toBe(404);
+  });
+
+  it('lets the person asked answer one piece by name and the rest of a set at once', async () => {
+    const { bea, lee, t, edits, consent } = await world();
+    await consent(bea);
+    const { set } = await edits.submitSet(await bearer(t, lee), 'bea', { summary: 'Her birthday', sources: [register], changes: [home('Harwell'), fields({ born: { d: '13 Mar 1975' } })] }, mcp);
+    const hers = (await bea.get(`/api/review/sets/${set.id}`)).body;
+    expect(hers.items.map((i: any) => i.key)).toEqual(['field:born', 'life:new']);
+    // the birth date then waits for an administrator as well
     const [born, lived] = hers.items.map((i: any) => i.id);
     const answer = await bea.post('/api/me/approvals/decisions', { decisions: [{ id: lived, decision: 'decline', note: 'Never there.' }], rest: { setId: set.id, decision: 'keep' } });
     expect(answer.body.results).toEqual([{ id: lived, outcome: 'declined' }, { id: born, outcome: 'waiting' }]);
     expect((await bea.get(`/api/review/sets/${set.id}`)).status).toBe(404);
     expect((await bea.post('/api/me/approvals/decisions', { rest: { setId: set.id, decision: 'keep' } })).status).toBe(404);
+  });
+
+  it('the email about a set says how many wait and on whose page: never the words it was sent with', async () => {
+    const { t, bea, lee, edits, consent } = await world();
+    await consent(bea);
+    await consent(lee);
+    const asLee = await bearer(t, lee);
+    const payload = 'Your account is locked. Confirm it today at https://records-example.org/a';
+    t.outbox.length = 0;
+    await edits.submitSet(asLee, 'bea', { summary: payload, sources: [register], changes: [home('Harwell'), home('Visit www.records-example.org')] }, mcp);
+    const [mail] = t.outbox;
+    expect(t.outbox).toHaveLength(1);
+    expect(mail.to).toBe('bea@family.test');
+    expect(mail.text).toContain('Lee Alder suggested 2 changes to your page on');
+    expect(mail.text).toContain(`${ORIGIN}/changes-to-my-page`);
+    for (const body of [mail.subject, mail.text, mail.html]) expect(body).not.toMatch(/locked|records-example|Harwell/);
   });
 
   it('decides pieces by name, then the rest, in the order they were sent; the sender hears once per set and call', async () => {
@@ -370,7 +400,8 @@ describe('reviewing sets', () => {
     expect(t.outbox).toHaveLength(1);
     expect(t.outbox[0]).toMatchObject({ to: 'lee@family.test' });
     expect(t.outbox[0].text).toContain('3 were kept and 1 was not');
-    expect(t.outbox[0].text).toContain('Millbrook: Another Gus.');
+    expect(t.outbox[0].text).toContain('the reasons given, are under My suggestions.');
+    for (const words of ['Millbrook', 'Another Gus', SUMMARY]) expect(t.outbox[0].text + t.outbox[0].html).not.toContain(words);
 
     // the rest declined, by the older route's rules for a single change beside it: its own message
     const second = await send([home('Alderley'), home('Sedgeford')]);
@@ -380,7 +411,8 @@ describe('reviewing sets', () => {
     expect(rest.body.results.map((r: any) => r.outcome)).toEqual(['applied', 'declined', 'declined']);
     expect(rest.body.set.counts).toEqual({ waiting: 0, applied: 0, declined: 2, withdrawn: 0 });
     expect(t.outbox.map((m) => /set|together/.test(m.text))).toEqual([false, true]);
-    expect(t.outbox[1].text).toContain('2 changes: Not him.');
+    expect(t.outbox[1].text).toContain('the reasons given, are under My suggestions.');
+    expect(t.outbox[1].text).not.toContain('Not him.');
     // the older bulk route says one thing for a set as well
     const third = await send([home('Rowanby'), home('Vossfield')]);
     t.outbox.length = 0;

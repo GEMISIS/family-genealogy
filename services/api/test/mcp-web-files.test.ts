@@ -9,7 +9,7 @@ import { ImageError } from '../src/ports';
 import { UPLOADS_PER_DAY } from '../src/core/uploads';
 import { inTime } from '../src/core/web-files';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, makeApp, photo, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, photo, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const HIVES = 'https://files.example.org/secret-name/hives.jpg';
@@ -33,7 +33,7 @@ async function world() {
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
   const token = async (c: Client) => (await c.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
   const w = { t, admin, bea, lee, member: await token(bea), helper: await token(admin) };
-  return { ...w, switchOn: async () => expect((await admin.patch('/api/me', { assistantAdmin: true })).status).toBe(200) };
+  return { ...w, switchOn: () => lendRights(admin) };
 }
 type World = Awaited<ReturnType<typeof world>>;
 

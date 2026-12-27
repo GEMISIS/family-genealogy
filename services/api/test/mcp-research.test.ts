@@ -298,8 +298,13 @@ describe('arguments as clients send them', () => {
     const w = await world();
     const lee = await signUpRelative(w.t, await inviteFor(w.t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
     const token = (await lee.post('/api/me/tokens', { label: 'a' })).body.token as string;
+    // all but what Gus is to each of them
+    const record = (data: any) => {
+      if (data.person) for (const k of ['rel', 'gen', 'side']) delete data.person[k];
+      return data;
+    };
     for (const name of ['get_person', 'get_person_records']) {
-      expect((await tool(w, name, { id: 'gus' }, token)).data, name).toEqual((await tool(w, name, { id: 'gus' })).data);
+      expect(record((await tool(w, name, { id: 'gus' }, token)).data), name).toEqual(record((await tool(w, name, { id: 'gus' })).data));
     }
   });
 });

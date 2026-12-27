@@ -393,6 +393,7 @@ attached?}` records who the tag went to. A tag request has `person_id` null when
 is attached to nobody. A turned-down tag request keeps the administrator's reason in `note` (required for
 this kind), and its audit entry (`change_log.action = 'tag-request-declined'`, `table_name = 'suggestion'`)
 keeps who, when and the reason. All of this lives in the existing columns: no migration was needed.
+A record or a journey that named one already there keeps that one, as it was, in `proposed.replaced` once approved.
 `kind = 'story-pitch'` (an idea for a chapter) keeps `proposed.pitch`; nor did it need one.
 `kind = 'profile'` (a change to a person's page, docs/spec.md "Edit profile") keeps the change in
 `proposed.change` and, once applied, what it did in `proposed.applied` (`{fields, sources, made, noop}`).

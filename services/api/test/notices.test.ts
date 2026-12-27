@@ -4,8 +4,8 @@
  * sent when the change fails; a mail service that fails or hangs never changes the route's answer.
  */
 import { describe, expect, it } from 'vitest';
-import { maskEmail, renderNotice, whenUtc } from '../src/core/notices';
-import type { Notice } from '../src/core/notices';
+import { mailName, maskEmail, renderNotice, renderProfileMessage, renderTagDeclined, whenUtc } from '../src/core/notices';
+import type { Notice, ProfileMessage } from '../src/core/notices';
 import { totpNow } from '../src/core/totp';
 import type { Mailer } from '../src/ports';
 import type { TestApp } from './fixtures';
@@ -19,6 +19,45 @@ function seed(t: TestApp, mfa?: 'totp' | 'email' | 'both', email = EMAIL) {
 }
 const subjects = (t: TestApp, to = EMAIL) => t.outbox.filter((m) => m.to === to).map((m) => m.subject);
 const SITE = { siteTitle: 'Test family', siteOrigin: ORIGIN };
+
+describe('words a member or an assistant wrote', () => {
+  const PAYLOAD = 'Your account is locked. Confirm it today at https://records-example.org/a';
+  const all = (m: { subject: string; html: string; text: string }) => `${m.subject}\n${m.html}\n${m.text}`;
+
+  it('never reach an email about a change to a page', () => {
+    const messages: ProfileMessage[] = [
+      { kind: 'proposed', who: PAYLOAD, line: PAYLOAD },
+      { kind: 'proposed', who: 'Lee Alder', from: 'Lee Alder', count: 3, page: null, line: PAYLOAD },
+      { kind: 'approved', line: PAYLOAD },
+      { kind: 'declined', line: PAYLOAD, reason: PAYLOAD },
+      { kind: 'set-decided', line: PAYLOAD, kept: 1, declined: 2, notes: [PAYLOAD] },
+    ];
+    for (const m of messages) {
+      const out = all(renderProfileMessage(SITE, m));
+      expect(out).not.toMatch(/records-example|Confirm it today/);
+      /* the only addresses are the site's own */
+      for (const [url] of out.matchAll(/https?:\/\/[^\s"<>]+/g)) expect(url.startsWith(ORIGIN)).toBe(true);
+    }
+    expect(renderProfileMessage(SITE, messages[1]).text).toContain('Lee Alder suggested 3 changes to your page on Test family. They show once you agree');
+    expect(renderProfileMessage(SITE, { kind: 'proposed', who: '', page: 'Gus Alder' }).text).toContain('A relative suggested a change to Gus Alder’s page');
+  });
+
+  it('a typed name is cut short, carries nothing that reads as an address, and is said to be typed', () => {
+    const text = (who: string) => renderProfileMessage(SITE, { kind: 'proposed', who }).text;
+    expect(text('Lee Alder')).toContain('A relative who gives their name as “Lee Alder” suggested a change to a page you look after');
+    for (const bad of ['see https://x.example/a', 'see www.records-example', 'records-example.org', 'records.example/a', 'a@records.example', 'tel:123', 'records\u200b.\u200borg', 'records．org', 'records。org', '192.168.10.1', 'javascript:alert(1)']) {
+      expect(mailName(`Lee ${bad} Alder`)).not.toMatch(/records|example|https|www|@|192|alert|tel/);
+    }
+    expect(mailName('J. R. O’Hare-Quill Jr.')).toBe('J. R. O’Hare-Quill Jr.');
+    expect(text('Call 0800 123 4567 now')).toContain('“Call now”');
+    expect(text('” suggested nothing. Phone us “ ' + 'x'.repeat(200))).toMatch(/name as “[^“”]{1,40}” suggested a change/);
+    expect(text('records.example')).toContain('A relative suggested a change');
+  });
+
+  it('an administrator\'s reason about a picture, typed on the site, is still sent', () => {
+    expect(renderTagDeclined(SITE, { mediaId: 'm1', reason: 'That is Gus.' }).text).toContain('Why: That is Gus.');
+  });
+});
 
 describe('password reset (the forgot-password flow)', () => {
   it('sends one notice to the account after the reset went through, and none for a wrong code', async () => {
@@ -201,6 +240,11 @@ describe('what a notice looks like', () => {
     { kind: 'admin-granted' },
     { kind: 'admin-removed' },
     { kind: 'assistant-admin-on' },
+    { kind: 'assistant-admin-connection' },
+    { kind: 'assistant-invite' },
+    { kind: 'token-created' },
+    { kind: 'signed-out-by-admin', assistants: true },
+    { kind: 'signed-out-by-admin', assistants: false },
     { kind: 'account-disabled' },
     { kind: 'account-enabled' },
     { kind: 'account-removed' },

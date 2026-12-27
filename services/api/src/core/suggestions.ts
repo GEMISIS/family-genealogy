@@ -40,8 +40,8 @@ import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_SPEC } from '../db/impo
 import { planPeople } from '../db/people-writer';
 import { sourceIdOf, sourceRow } from '../db/records';
 import type { FactType, ReadFact } from '../db/facts';
-import { FACTS, FactError, PROPOSABLE_FACTS, attachSources, loadFact, newFactId, organizationIndex, planFact, readFact } from '../db/facts';
-import { planJourney } from '../db/journey-writer';
+import { FACTS, FactError, PROPOSABLE_FACTS, attachSources, factOut, loadFact, newFactId, organizationIndex, planFact, readFact } from '../db/facts';
+import { loadJourneyRecords, planJourney } from '../db/journey-writer';
 import { followStoryMoves, freeSlug } from '../db/story-moves';
 import { loadChapter, planPublishStory } from '../db/story-writer';
 import type { NewPersonProposal, TagRequest } from '../db/tag-writer';
@@ -51,6 +51,7 @@ import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
 import { sqlState } from '../db/types';
 import { auditReason, writeAudit } from './audit';
+import { authorNameOf } from './author-name';
 import type { StoryContext, StoryDraft } from './blocks';
 import { StoryDraftError, slugOf } from './blocks';
 import { SOURCE_KEY_RE, onlyRewords, storyDiff, storyUnchanged, validateStoryDraft } from './story-md';
@@ -69,6 +70,7 @@ import type { NewSource } from './story-sources';
 import { bringsSources, newSourcesOf } from './story-sources';
 import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
+import { briefById } from './snapshot';
 import type { ProfileChange, ProfileChangeItem } from './profile-changes';
 import { shownChanges } from './hidden-changes';
 import { ProfileError, describeProfileChanges, newPersonIn, planProfileChange } from './profile-changes';
@@ -95,6 +97,19 @@ export const TAG_REASON_MAX = 300;
 export const PARENT_RELATIONS = ['parent', 'step-parent', 'adoptive-parent'] as const;
 /** `proposed` keys that mean "this adds a parent" and therefore need `proposed.relation`. */
 const PARENT_KEYS = ['parent', 'parents', 'parentId'];
+
+/**
+ * What a sender may put in `proposed`: values for a person, by the record's own names or the words for a relative
+ * (`born.d` is a part of `born`). Everything else in there is written by the server, for what it has checked: a
+ * journey, a record, a chapter and a tag each have a field of their own in the request. The kinds that have one
+ * take no values beside it.
+ */
+const PERSON_VALUES: ReadonlySet<string> = new Set([
+  'name', 'given', 'middle', 'surname', 'suffix', 'nickname', 'birthSurname', 'birthMiddle', 'aka', 'sex', 'side', 'group', 'status', 'years', 'rel', 'gen', 'possible', 'living', 'minor',
+  'born', 'died', 'buried', 'lived', 'occupation', 'place', 'date', 'caption', 'note', 'src', 'evidence', 'summary', 'wall', 'changes', 'bio', 'timeline',
+  'relation', 'relVia', 'parent', 'parents', 'parentId', 'leadParents', 'adoptive', 'spouse', 'spouses', 'child', 'children', 'sibling', 'siblings',
+]);
+const NO_VALUES: readonly string[] = ['journey', 'fact'];
 
 export const MAX_SOURCES = 20;
 export const WITHDRAWN_NOTE = 'Withdrawn by its sender.';
@@ -176,6 +191,8 @@ export interface Suggestion extends SuggestionInput {
   recheck?: { what?: string; url?: string; outcome: string; result: string };
   /** Only ever shown to admins: an administrator has hidden this suggestion from everyone else. */
   hidden?: true;
+  /** Admins only, on a waiting record or journey that names one already there: that one as it is now, which approving would write over. */
+  replaces?: Record<string, unknown>;
   /** Admins only, on a waiting picture tag that names someone not in the tree yet: entries it may be (namesakes first). */
   candidates?: LikelyPerson[];
   /** The change set it was sent in (absent: sent on its own). */
@@ -204,6 +221,9 @@ export class SuggestionError extends Error {
 
 const invalid = (message: string): never => {
   throw new SuggestionError(400, 'invalid_suggestion', message);
+};
+const refuseRecord = (status: number, code: string, message: string): never => {
+  throw new SuggestionError(status, code, message);
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -335,15 +355,17 @@ export function validateSuggestionInput(body: unknown, opts: { tag?: boolean; pr
     if (!isPlainObject(body.proposed)) return invalid('proposed must be an object.');
     const cleaned = cleanJson(body.proposed, 0) as Record<string, unknown>;
     if (Buffer.byteLength(JSON.stringify(cleaned), 'utf8') > MAX_PROPOSED_BYTES) return invalid('The proposed fields are too large.');
-    if (Object.keys(cleaned).length) proposed = cleaned;
+    // what `create` and `decide` write in a chapter draft's `proposed` comes back with one that is sent again: it is not the sender's to write
+    if (kind === 'story') for (const k of ['story', 'base', 'newStory', 'pitchId', 'pictures']) delete cleaned[k];
+    const other = Object.keys(cleaned).find((k) => NO_VALUES.includes(kind) || !PERSON_VALUES.has(k.split('.')[0] as string));
+    if (other !== undefined) return invalid(NO_VALUES.includes(kind) ? `A ${kind === 'fact' ? 'record' : 'journey'} is sent in \`${kind}\`, not in \`proposed\`.` : `proposed cannot carry "${other.slice(0, 40)}": it holds values for a person (name, born, died, parent, relation and so on).`);
+    if (Object.keys(cleaned).length || Object.keys(body.proposed).length) proposed = cleaned;
   }
   // the picture is a tag's evidence; a profile change's sources were read by core/profile-changes.ts
   // (a family statement has no link or citation), and only their plain projection is kept here
   // a new version of a chapter may come without sources (an assistant's only when it just rewords: `create` checks)
   const reworded = kind === 'story' && typeof body.base === 'string' && isPlainObject(body.story) && (body.sources === undefined || (Array.isArray(body.sources) && !body.sources.length));
   const sources = opts.tag || reworded ? [] : opts.profile ? profileSources(body.sources) : cleanSources(body.sources, kind === 'story');
-  // what `create` and `decide` write in a chapter draft's `proposed` is not the sender's to write
-  if (kind === 'story' && proposed) for (const k of ['base', 'newStory', 'pitchId', 'pictures']) delete proposed[k];
 
   // Adding a parent must say what kind of parent: only a biological/legal parent becomes a parent
   // link; step-parents are derived from marriages and adoptive parents are recorded separately.
@@ -368,7 +390,7 @@ export function validateSuggestionInput(body: unknown, opts: { tag?: boolean; pr
     }
   }
   const out: SuggestionInput = { personId, kind: kind as SuggestionKind, summary, details, sources };
-  if (proposed) out.proposed = proposed;
+  if (proposed && Object.keys(proposed).length) out.proposed = proposed;
   return out;
 }
 
@@ -488,9 +510,71 @@ function checkedFact(raw: unknown, snap: Snapshot, orgId: (name: string) => stri
 
 /** What the author (not an admin) may see of a suggestion. */
 export function ownerView(s: Suggestion): Omit<Suggestion, 'patch' | 'decidedBy'> {
-  const { patch: _patch, decidedBy: _decidedBy, candidates: _candidates, ...rest } = s;
+  const { patch: _patch, decidedBy: _decidedBy, candidates: _candidates, replaces: _replaces, ...rest } = s;
+  if (s.kind === 'profile' && isPlainObject(rest.proposed)) {
+    // who else a change to a page is about is kept by id, for finding it: someone may be hidden by now
+    const { people: _people, ...proposed } = rest.proposed;
+    const change = isPlainObject(proposed.change) ? proposed.change : null;
+    if (change && isPlainObject(change.op) && 'others' in change.op) {
+      const { others: _others, ...op } = change.op;
+      proposed.change = { ...change, op };
+    }
+    rest.proposed = proposed;
+  }
   return rest;
 }
+
+// ---------------------------------------------------------------------------------------------
+// a proposed record or journey that names one already there
+// ---------------------------------------------------------------------------------------------
+
+/** What a proposal would write over: the record as it is, whose it is, and everyone it names. */
+interface Replaced {
+  before: Record<string, unknown>;
+  /** The person it is about (null: nobody in the tree). */
+  of: string | null;
+  people: string[];
+}
+
+/** Whose a structured record is: the first person its kind names (a battle: the person of the service record). */
+async function peopleOfFact(q: Queryable, fact: Pick<ReadFact, 'spec' | 'row'>): Promise<{ of: string | null; people: string[] }> {
+  const { spec, row } = fact;
+  if (spec.type === 'service-battle') {
+    const of = (await q.query<{ person_id: string | null }>('SELECT person_id FROM fh.service_record WHERE id = $1 AND hidden_at IS NULL', [row.service_record_id]))[0]?.person_id ?? null;
+    return { of, people: of ? [of] : [] };
+  }
+  const people = spec.type === 'alternate' ? [row.subject_table === 'person' ? row.subject_id : null] : spec.cols.filter((c) => c.t === 'person').map((c) => row[c.c]);
+  return { of: typeof people[0] === 'string' ? people[0] : null, people: people.filter((p): p is string => typeof p === 'string') };
+}
+
+/** Kinds of record an administrator can hide. */
+const HIDEABLE: readonly FactType[] = ['occupation', 'milestone', 'service'];
+/** The stored record a proposed one lands on; null when it adds one. */
+async function replacedFact(q: Queryable, fact: Pick<ReadFact, 'spec' | 'row'>): Promise<Replaced | null> {
+  const { spec, row } = fact;
+  const stored = await loadFact(q, spec, row);
+  if (!stored || (HIDEABLE.includes(spec.type) && (await q.query(`SELECT 1 FROM fh.${spec.table} WHERE id = $1 AND hidden_at IS NOT NULL`, [row.id])).length)) return null;
+  return { before: { type: spec.type, ...factOut(spec, stored.row, stored.src) }, ...(await peopleOfFact(q, { spec, row: stored.row })) };
+}
+async function replacedJourney(q: Queryable, id: string): Promise<Replaced | null> {
+  const stored = (await loadJourneyRecords(q, [id])).get(id);
+  return stored && !stored.hidden ? { before: { ...stored.record }, of: null, people: stored.record.people.map((p) => p.id) } : null;
+}
+
+/** What approving a waiting suggestion of a record or a journey would write over, for whoever decides it (null: nothing, it adds something). Once decided, as it was then. */
+export async function replacedBy(q: Queryable, r: { kind: string; status: string; proposed?: unknown }): Promise<Record<string, unknown> | null> {
+  const p = isPlainObject(r.proposed) ? r.proposed : {};
+  if (r.status !== 'pending') return isPlainObject(p.replaced) ? p.replaced : null;
+  const sent = r.kind === 'fact' ? p.fact : r.kind === 'journey' ? p.journey : null;
+  if (!isPlainObject(sent)) return null;
+  if (r.kind === 'journey') return typeof sent.id === 'string' && sent.id ? ((await replacedJourney(q, sent.id))?.before ?? null) : null;
+  const spec = (PROPOSABLE_FACTS as readonly unknown[]).includes(sent.type) ? FACTS[sent.type as FactType] : null;
+  const key = spec?.type === 'service-battle' ? { service_record_id: sent.service ?? sent.service_record_id ?? sent.service_record, battle_id: sent.battle ?? sent.battle_id } : { id: sent.id };
+  return spec && Object.values(key).every((v) => typeof v === 'string' && v) ? ((await replacedFact(q, { spec, row: key }))?.before ?? null) : null;
+}
+
+const NO_SUCH_RECORD = 'There is no such record. Leave `id` out to add a new one.';
+const NOT_THEIRS = 'That record is about someone else. A change of a record keeps whose it is: leave `id` out to add one about this person.';
 
 // ---------------------------------------------------------------------------------------------
 // story pitches: ideas for a chapter (kind `story-pitch`, `proposed.pitch`)
@@ -809,6 +893,16 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       deps.log?.('story_picture_discard_failed', { name: e instanceof Error ? e.name : 'unknown' });
     }
   }
+  /** Everyone named must be open for research; what a member says about themselves needs nobody's consent. */
+  async function allOpen(user: SessionUser, snap: Snapshot, people: Iterable<string>): Promise<void> {
+    let fresh = true;
+    for (const p of new Set(people)) {
+      if (p === user.personId) continue;
+      const scope = await research.scope(p, { fresh });
+      fresh = false;
+      if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', [briefById(snap, p)?.name, BRANCH_CLOSED_MESSAGE].filter(Boolean).join(': '));
+    }
+  }
   const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
 
   return {
@@ -869,14 +963,10 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const snap = await tree.get();
         const { record, hints } = checkedJourney(body.journey, snap);
         if (!record.people.length) throw new SuggestionError(400, 'invalid_journey', 'people: say who travelled (at least one person in the record).');
-        let fresh = true;
-        for (const p of record.people) {
-          // what a member says about themselves needs nobody's consent, as with their own story
-          if (p.id === user.personId) continue;
-          const scope = await research.scope(p.id, { fresh });
-          fresh = false;
-          if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', `${snap.index.people[snap.index.pos.get(p.id) as number].name}: ${BRANCH_CLOSED_MESSAGE}`);
-        }
+        // one that names a journey already there would replace it: those on it now are asked about too
+        const there = record.id ? ((await replacedJourney(db, record.id)) ?? refuseRecord(404, 'unknown_record', 'There is no journey with that id. Leave `id` out to add a new one.')) : null;
+        if (there && !there.people.some((p) => record.people.some((x) => x.id === p))) refuseRecord(400, 'invalid_journey', 'That is a journey of other people. Leave `id` out to add a new one.');
+        await allOpen(user, snap, [...record.people.map((p) => p.id), ...(there?.people ?? [])]);
         input.proposed = { journey: record, places: Object.fromEntries(hints) };
       }
       // a proposed structured record travels in `fact`; everyone it names must be open for research
@@ -885,13 +975,14 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const snap = await tree.get();
         const fact = checkedFact(body.fact, snap, await organizationIndex(db));
         if (!fact.people.length && fact.spec.type !== 'service-battle') throw new SuggestionError(400, 'invalid_fact', 'The record must be about a person in the tree.');
-        let fresh = true;
-        for (const p of new Set(fact.people)) {
-          if (p === user.personId) continue;
-          const scope = await research.scope(p, { fresh });
-          fresh = false;
-          if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', `${snap.index.people[snap.index.pos.get(p) as number].name}: ${BRANCH_CLOSED_MESSAGE}`);
-        }
+        // one that names a record already there would replace it: whose it is stays, and is asked about as well as who the new words name
+        const named = fact.spec.key.length === 1 ? isPlainObject(body.fact) && body.fact.id !== undefined && body.fact.id !== null && body.fact.id !== '' : true;
+        const there = named ? await replacedFact(db, fact) : null;
+        const now = await peopleOfFact(db, fact);
+        if (named && !there && fact.spec.key.length === 1) refuseRecord(404, 'unknown_record', NO_SUCH_RECORD);
+        if (fact.spec.type === 'service-battle' && !now.of) refuseRecord(404, 'unknown_record', 'service: there is no such service record.');
+        if (there?.of && there.of !== now.of) refuseRecord(400, 'invalid_fact', NOT_THEIRS);
+        await allOpen(user, snap, [...fact.people, ...now.people, ...(there?.people ?? [])]);
         // kept as the writer sent it (it has passed the check): the approval reads it again against the record as it is then
         input.proposed = { fact: cleanJson(body.fact, 0) as Record<string, unknown> };
       }
@@ -922,7 +1013,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         status: atOnce ? 'approved' : 'pending',
         created,
         via: opts?.via ?? 'web',
-        by: { sub: user.sub, name: `${user.givenName} ${user.familyName}`.trim(), email: user.email },
+        by: { sub: user.sub, name: authorNameOf(user, await tree.get()), email: user.email },
       };
       if (batchId !== null) suggestion.setId = batchId;
       if (suggestion.proposed?.story) suggestion.newSources = newSourcesOf(suggestion.sources);
@@ -978,6 +1069,12 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const limit = Math.min(500, Math.max(1, opts?.limit ?? 200));
       const rows = await db.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE status = $1 ORDER BY created_at DESC, id DESC LIMIT $2', [status, limit]);
       const list = await withProfile(rows, await withAttachments(rows), undefined, true);
+      if (status === 'pending') {
+        for (const x of list) {
+          const replaces = x.kind === 'fact' || x.kind === 'journey' ? await replacedBy(db, x) : null;
+          if (replaces) x.replaces = replaces;
+        }
+      }
       // a waiting picture tag that names someone new comes with the entries already in the record it may be
       const naming = status === 'pending' ? list.filter((x) => x.kind === 'tag' && newPersonOf(x.proposed?.tag)) : [];
       if (naming.length) {
@@ -1055,7 +1152,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         // a removal, a picture (or anything with a scan or photograph attached) is for a person to look at
         const empties = (v: unknown) => v === null || v === '' || (Array.isArray(v) && !v.length);
         const patched = (Array.isArray(input.patch) ? input.patch : [input.patch]).some((p) => isPlainObject(p) && isPlainObject(p.fields) && Object.values(p.fields).some(empties));
-        if (patched || needsPerson(item) || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
+        if (patched || needsPerson(item) || (await replacedBy(db, item)) !== null || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
           throw new SuggestionError(403, 'needs_person', 'Taking something out of the record, and every picture, is kept by a person on the site, not through an assistant. An assistant may turn it down.');
         }
       }
@@ -1092,9 +1189,12 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         else if (!draft.slug || item.proposed?.newStory === true) slug = await freeSlug(db, slug);
       } else if (input.story !== undefined) throw new SuggestionError(400, 'invalid_decision', 'Only a chapter draft can be approved with a chapter.');
       let journey: ValidatedJourney | null = null;
+      // what is proposed names a journey or a record that is there, and changes it
+      let changesOne = false;
       if (input.decision === 'approve' && item.kind === 'journey' && (input.journey !== undefined || item.proposed?.journey !== undefined)) {
         const snap = await tree.get();
         journey = checkedJourney(input.journey ?? item.proposed?.journey, snap);
+        changesOne = journey.record.id !== '';
         if (input.journey === undefined && isPlainObject(item.proposed?.places)) for (const [k, v] of Object.entries(item.proposed.places)) if (!journey.hints.has(k)) journey.hints.set(k, v as PlaceHint);
         if (!journey.record.id) {
           // a proposal without an id is a new journey: it never lands on one that is there
@@ -1110,6 +1210,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const raw = input.fact ?? item.proposed?.fact;
         // with an id the proposal changes that record; without, it is a new one
         const given = isPlainObject(raw) && typeof raw.id === 'string' && raw.id ? raw.id : undefined;
+        changesOne = given !== undefined;
         const type = isPlainObject(raw) && typeof raw.type === 'string' ? raw.type : '';
         fact = checkedFact(raw, await tree.get(), await organizationIndex(db), given ?? ((PROPOSABLE_FACTS as readonly string[]).includes(type) && FACTS[type as FactType].key.length === 1 ? newFactId(FACTS[type as FactType], now()) : undefined));
       } else if (input.fact !== undefined) throw new SuggestionError(400, 'invalid_decision', 'Only a proposed record can be approved with a record.');
@@ -1167,7 +1268,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const profileSnap = profileChange ? await tree.get() : null;
       const profileAuthor = profileChange ? ((await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [item.author_id]))[0]?.person_id ?? null) : null;
       let tagSnap: Snapshot | null = null;
+      let tagAuthor: string | null = null;
       if (tag) {
+        tagAuthor = (await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [item.author_id]))[0]?.person_id ?? null;
         tagSnap = await tree.get();
         if (input.existingPersonId !== undefined) {
           if (!tagSnap.index.pos.has(input.existingPersonId)) throw new SuggestionError(400, 'invalid_person', 'Choose someone who is in the record.');
@@ -1205,7 +1308,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               role: profileAuthor === item.person_id ? 'self' : 'admin',
               authorPersonId: profileAuthor,
               accountId: item.author_id,
-              authorName: item.author_name,
+              authorName: (profileAuthor && briefById(profileSnap, profileAuthor)?.name) || item.author_name,
               at: decidedAt,
               suggestionId: id,
               sourceOptional: false,
@@ -1244,15 +1347,20 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
               const sent = (Array.isArray(item.sources) ? item.sources : []).filter((x) => x && x.title && (x.url || x.citation));
               if (fact && sent.length === 1 && cited.length === 1) scanSource = cited[0];
             }
+            // what it writes over, read inside this transaction: kept with the suggestion, and still about whom it was
+            const replaced = fact ? await replacedFact(q, fact) : journey && changesOne ? await replacedJourney(q, journey.record.id) : null;
+            if (changesOne && !replaced) throw new SuggestionError(409, 'conflict', 'What this changes is not in the record any more. Turn it down.');
+            if (fact && replaced?.of && replaced.of !== (await peopleOfFact(q, fact)).of) throw new SuggestionError(409, 'conflict', 'This would move a record from one person to another. Turn it down, and change each of them on their own page.');
+            const was = replaced ? { replaced: replaced.before } : {};
             if (fact) {
               const stored = await loadFact(q, fact.spec, fact.row);
               const out = await planFact(q, plan, fact, { origin: 'site', suggestionId: id, stored });
-              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), fact: { type: fact.spec.type, ...out.after } }]);
+              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), ...was, fact: { type: fact.spec.type, ...out.after } }]);
             }
             if (journey) {
               await planJourney(q, plan, journey.record, { hints: journey.hints, origin: 'site', contributedBy: item.author_id, suggestionId: id });
               // the suggestion keeps the journey as it was written, under the id it got
-              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), journey: journey.record }]);
+              await q.execute('UPDATE fh.suggestion SET proposed = $2 WHERE id = $1', [id, { ...(item.proposed ?? {}), ...was, journey: journey.record }]);
             }
             if (draft) {
               // the chapter as it is now, read inside this transaction: somebody else's text is not written over unseen
@@ -1271,7 +1379,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
                 accountId: item.author_id,
                 suggestionId: id,
                 // who proposed the person is kept with every record the approval writes
-                personReason: `Named in a picture by ${item.author_name || 'a member'} (account ${item.author_id}); tag request ${id}`,
+                personReason: `Named in a picture by ${briefById(tagSnap, tagAuthor ?? '')?.name || item.author_name || 'a member'} (account ${item.author_id}); tag request ${id}`,
                 ...(input.existingPersonId !== undefined ? { personId: input.existingPersonId } : {}),
                 ...(input.person !== undefined ? { newPerson: input.person } : {}),
               });

@@ -23,7 +23,7 @@ assistant, none of them changes the record. (An administrator's assistant can be
 
 | Tool | What it does |
 |---|---|
-| `search_people` | Find people by name or place (birth and married surnames both match), optionally only within one person's ancestors or descendants, and by surname, place, years of birth or death, war, journeys, a life story or pictures. |
+| `search_people` | Find people by name or place (birth and married surnames both match), optionally only within one person's ancestors or descendants, nearest generation of your direct line first, and by surname, place, years of birth or death, war, journeys, a life story or pictures. |
 | `get_person` | One person's full profile: names, dates and places, the life story with its source marks, timeline, research notes, family (marriages that ended say how), journeys, service, pictures and every numbered source the profile cites with the mark that cites it, with a plain list of what is missing, unsourced or disputed (`gaps`). A very long profile is shortened unless `full` is asked for. |
 | `get_person_records` | What is behind a person's page: work, military records, milestones (offices, court cases, land), names, records that disagree, ties to other people, records of the enslaved, pictures, places and the sources of each family link. |
 | `get_person_for_update` | The pieces of a person's page that can be changed, each with its id, its value now, its sources, what a change would do, and what is waiting already. |
@@ -36,7 +36,7 @@ assistant, none of them changes the record. (An administrator's assistant can be
 | `list_story_pitches` | Your own story ideas and where each stands, and every accepted idea nobody has written yet. |
 | `search_sources` | Search the numbered sources (census returns, registers, obituaries, …), or read them by number, and see who cites each one. |
 | `list_open_questions` | What is still unknown: open questions, rejected claims, and brick walls. |
-| `birthplaces` | Where people were born, by modern country and region and by what those places were called at the time. |
+| `birthplaces` | Where your direct ancestors (or everyone) were born, by modern country and region and by what those places were called at the time. |
 | `get_research_scope` | Whether findings about a particular person, or up to 50 at once, are accepted (see the rule below). |
 | `list_open_branches` | Where research is welcome right now. |
 | `update_person` | Send what was found about one person as one set of changes to their page, with sources, reviewed together: names, dates, places, the life story, homes, events, work, family links, journeys, pictures (by their web address), military service, and structured records (offices, court cases, rival values, ties, records of the enslaved). |
@@ -60,6 +60,27 @@ assistant, none of them changes the record. (An administrator's assistant can be
 
 Every person in a result comes with a link to their profile on the site. Lists are capped (for
 example 20 people per search, 200 per tree) and say `truncated: true` when there is more.
+
+### Whose family the words are about
+
+What an assistant is told about a person is told from the member who connected it, as the site's own pages
+are:
+
+- `rel` is what that person is to you ("Great-grandmother", "2nd cousin once removed", "Former husband";
+  "This family member" is you). Someone not connected to you at all has no `rel`, never another family
+  member's. A link that holds only through a possible, unproven parent reads "Possible …".
+- `gen` is the generation on your direct line only: parents 1, grandparents 2 and so on, you 0, children -1.
+  Everyone else (brothers, sisters, uncles, cousins, husbands and wives) has none.
+- `side` is "p" your father's side, "m" your mother's, "b" both (full brothers and sisters and their
+  families), "r" you and your descendants, "s" through your husband or wife; it is left out when your
+  parents do not say.
+- "Direct ancestor" and "nearest generation first" in `search_people`, `list_highlights` and `birthplaces`
+  mean yours. `list_under_researched` ranks from you, or from the person you name.
+
+The same pair of people is worded the same by every tool, `find_relationship` included. An account with no
+person in the record (or whose person has left it) is told the record's own words, which count from the
+children at the root of the tree. The side of a branch or of a story is always theirs. **Research scope does
+not depend on who asks**: the direct lines that are always open are those of the root children.
 
 A tool that only reads is forgiving about how it is asked: a number sent as text, an empty value, a
 different word for the same argument, a page address or a full name where a person id belongs. What
@@ -261,7 +282,14 @@ administrator has it, turning it on is written to the audit trail and emailed to
 they stop being an administrator. A connected app may keep its old list of tools for up to an hour;
 reconnect it to see the new ones.
 
-With the switch on:
+The switch alone gives no assistant anything. **Each assistant is given the rights by itself**, in one of three ways:
+**May act as an administrator** beside it in the list of connected assistants on the Account page; **Let this app act
+as an administrator** on the page that asks whether to allow it; or the same choice when a personal access token is
+made, or later beside the token. All are off until you choose. An assistant connected before this choice existed is an
+ordinary one until you switch it on in the list. Turning the main switch off takes the rights from all of them at once;
+turning it on again gives them back to those you had chosen. You are emailed each time an assistant is given the rights.
+
+With the main switch on, for an assistant that was given the rights:
 
 - **Additions and changes sent with `update_person` and `add_person` apply at once**, in the
   administrator's name, and are in the change log, where they can be undone. Sources are still required,
@@ -282,7 +310,7 @@ With the switch on:
 | `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. |
 | `set_account_disabled` | Disable or re-enable an account, with a reason. |
 | `list_invites` | The invites and what became of each. Never their codes. |
-| `create_invite` | An invite for one named person, who is living, not a child and without an account; at most ten a day. Its link is shown once. |
+| `create_invite` | An invite for one named person, who is living, not a child and without an account; at most ten a day. Its link is shown once. You are emailed about each one, the Invites page says it was made through an assistant, and it keeps working when you switch the assistant's rights off: revoke it there if you do not want it. |
 | `revoke_invite` | Withdraw an invite. |
 
 What an assistant does to invites, links and accounts goes through the same checks as the admin pages, and its
@@ -423,8 +451,11 @@ are not sure where a token ended up.
 - **A personal access token.** On your **Account** page, under *Personal access tokens*, choose
   **Revoke** beside the token. Give each token a label when you create it so you know which is
   which.
-- **Everything at once.** An administrator can disable an account, which ends every session,
-  token and connected app of that account immediately.
+- **Everything at once.** On your **Account** page, under *Signing in*, choose **Sign out everywhere**. It signs
+  you out of every browser and, with the tick left on, disconnects every app and revokes every token. (Changing your
+  password does not do that by itself.) An administrator can do the same for you on
+  the Accounts page, or disable an account, which ends every session, token and connected app of it immediately and
+  keeps it out.
 
 Access also ends by itself: an app that has not been used for 60 days has to be allowed again,
 and personal tokens expire after one year.

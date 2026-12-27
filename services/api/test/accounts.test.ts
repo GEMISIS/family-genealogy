@@ -404,6 +404,45 @@ describe('"Is this you?"', () => {
     expect((await c.get('/api/index')).body.error).toBe('unlinked');
   });
 
+  it('(b) an account an administrator unlinked, or whose request one declined, cannot link itself again', async () => {
+    const t = makeApp();
+    const admin = await signInAdmin(t);
+    const invited = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
+    t.auth.adminCreateUser({ email: 'val@family.test', temporaryPassword: TEMP });
+    const { c: found } = await firstSignIn(t, 'val@family.test');
+    t.auth.adminCreateUser({ email: 'hal@family.test', temporaryPassword: TEMP });
+    const { c: declined } = await firstSignIn(t, 'hal@family.test');
+    const sub = async (c: Client) => (await c.get('/api/me')).body.user.sub as string;
+    const find = (c: Client, name = 'Uma Alder', born = '1980') => c.post('/api/setup/identity/search', { name, born });
+    // one that nobody has decided about finds itself and is linked at once, as before
+    const [first] = (await find(found, 'Lee Alder')).body.candidates;
+    expect((await found.post('/api/setup/identity/claim', { ref: first.ref })).body.settled).toBe(true);
+    // (a choice offered to an account before an administrator decided about it is worth no more than a new one)
+    const [early] = (await find(declined)).body.candidates;
+
+    for (const c of [invited, found]) expect((await admin.post(`/api/admin/users/${await sub(c)}/link`, { unlink: true })).status).toBe(200);
+    await declined.post('/api/setup/identity/request', { name: 'Hal Thorne', relation: 'A cousin.' });
+    const [request] = (await admin.get('/api/admin/identity')).body.requests;
+    expect((await admin.post(`/api/admin/identity/requests/${request.id}/decision`, { decision: 'decline' })).status).toBe(200);
+
+    for (const c of [invited, found, declined]) {
+      expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'find', approvalFirst: true, askOnly: true });
+      // the search says nothing of who is in the record, by name alone or by name and year
+      for (const [name, born] of [['Uma Alder', '1980'], ['Bea Alder', '1975'], ['Nobody Atall', '1980']]) {
+        const r = await find(c, name, born);
+        expect([r.status, r.body.error, r.body.candidates]).toEqual([403, 'ask_administrator', undefined]);
+      }
+    }
+    expect((await declined.post('/api/setup/identity/claim', { ref: early.ref })).body).toMatchObject({ settled: false, identity: { mode: 'waiting', request: { kind: 'claim' } } });
+    expect((await declined.get('/api/people/tom')).body.error).toBe('unlinked');
+    // the others tell an administrator who they are, who links them again
+    expect((await invited.post('/api/setup/identity/request', { name: 'Bea Alder', born: '1975', relation: 'Gus Alder was my father.' })).body.identity.mode).toBe('waiting');
+    const mine = (await admin.get('/api/admin/identity')).body.requests.find((r: { email: string }) => r.email === 'bea@family.test');
+    expect((await admin.post(`/api/admin/identity/requests/${mine.id}/decision`, { decision: 'approve', existingPersonId: 'bea' })).status).toBe(200);
+    expect((await invited.post('/api/setup/identity', { confirm: true })).body.settled).toBe(true);
+    expect((await invited.get('/api/people/tom')).status).toBe(200);
+  });
+
   it('(c) nobody matches: a request for the administrators, who make the person and link the account, or decline with a note', async () => {
     const t = makeApp();
     const admin = await signInAdmin(t);

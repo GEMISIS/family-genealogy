@@ -1039,6 +1039,8 @@ export interface Suggestion {
   summary: string;
   details: string;
   proposed?: Record<string, unknown>;
+  /** Admins only, on a waiting record or journey that names one already there: that one as it is now, which approving would write over. */
+  replaces?: Record<string, unknown>;
   sources: SuggestionSource[];
   status: SuggestionStatus;
   /** ISO timestamp. */
@@ -1180,6 +1182,8 @@ export interface PersonalToken {
   created: string;
   lastUsed: string | null;
   expires: string;
+  /** The same right, for what uses this token. */
+  admin?: boolean;
 }
 
 /** An assistant (an OAuth app) the account has connected (`GET /api/me/connections`): never a token or a secret. */
@@ -1191,6 +1195,8 @@ export interface AssistantConnection {
   host: string | null;
   connectedAt: string;
   lastUsedAt: string | null;
+  /** It was given the administrator right; that counts only while the account's own switch (`User.assistantAdmin`) is on. */
+  admin?: boolean;
 }
 
 /** The answer that creates a token: the only time its text is shown. */
@@ -1237,6 +1243,8 @@ export interface Invite {
   usedBy: string | null;
   usedAt: string | null;
   revokedAt: string | null;
+  /** An administrator's AI assistant made it. */
+  viaAssistant?: boolean;
   /** Group invites: places, places taken, and who joined. */
   maxUses?: number;
   uses?: number;
