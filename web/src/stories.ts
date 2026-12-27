@@ -69,7 +69,7 @@ function known<T>(x: T | null | undefined): x is T { return x != null; }
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
 
 /* ---------- inline markup: <b>, <i>, <em>, <strong> and [[person-id|words]], and nothing else ---------- */
-const LINK = /\[\[([A-Za-z0-9_-]+)\|([^\]]*)\]\]/g;
+const LINK = /\[\[([A-Za-z0-9_-]+)\|((?:[^[\]]|\[(?!\[))*)\]\]/g;
 /* the three tags and no other markup (inline.ts), then the links to people */
 function inline(text: string): string {
   return allowInline(text).replace(LINK, (_m, id: string, words: string) => (P(id) ? '<a href="#p-' + id + '">' + words + '</a>' : words));

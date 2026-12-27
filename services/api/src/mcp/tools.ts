@@ -789,13 +789,13 @@ const DEFINED: readonly ToolDefinition[] = [
       '2. Everyone in `journey.people` must be a person in the record and in research scope: on a direct ancestral line, in a branch a family member has opened, or not attached to the living family\'s tree. Call get_research_scope first when unsure. If the server answers branch_closed, stop and tell the user why.\n' +
       '3. Places are towns or villages, never street addresses. Dates are given as the documents give them; leave out what is not known.\n' +
       `${SCANS_HELP}\n` +
-      'To have it reviewed together with changes you sent with update_person, give that call\'s set id as `set_id`. Returns the suggestion id and its status ("pending").',
+      'To have it reviewed together with changes you sent with update_person, give that call\'s set id as `set_id`, within the hour and while something of the set still waits; otherwise send the journey on its own. Returns the suggestion id and its status ("pending").',
     inputSchema: object(
       {
         journey: { type: 'object', description: 'The journey (see the format above).' },
         summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: who went from where to where, and when.' },
         details: { type: 'string', maxLength: 10000, description: 'The reasoning: what each source says and how sure the identification of the travellers is.' },
-        set_id: { type: 'string', maxLength: 80, description: 'A set this family member sent with update_person, which the journey joins.' },
+        set_id: { type: 'string', maxLength: 80, description: 'A set this family member sent with update_person in the last hour, of which something still waits: the journey joins it.' },
         scans: SCANS,
         sources: {
           type: 'array',
@@ -821,7 +821,7 @@ const DEFINED: readonly ToolDefinition[] = [
       only(args, ['journey', 'summary', 'details', 'set_id', 'sources', 'scans']);
       const batchId = text(args, 'set_id', 80);
       try {
-        const made = await withScans(ctx, args.scans, undefined, (how) => ctx.deps.suggestions.create(ctx.user, { kind: 'journey', summary: args.summary, details: args.details ?? '', sources: args.sources, journey: args.journey ?? {} }, { via: 'mcp', ...(batchId ? { batchId } : {}), ...how }));
+        const made = await withScans(ctx, args.scans, undefined, (how) => ctx.deps.suggestions.create(ctx.user, { kind: 'journey', summary: args.summary, details: args.details ?? '', sources: args.sources, journey: args.journey ?? {} }, { via: 'mcp', ...(batchId ? { batchId, joins: true } : {}), ...how }));
         const j = (made.proposed?.journey ?? {}) as { title?: string; people?: unknown[] };
         return {
           id: made.id,
@@ -1305,7 +1305,18 @@ export const toolsFor = (user: SessionUser): readonly ToolDefinition[] => TOOLS.
 
 export const TOOL_BY_NAME: ReadonlyMap<string, ToolDefinition> = new Map(TOOLS.map((t) => [t.name, t]));
 
-/** The `tools/list` entry of a tool. */
+/** Whether a tool takes a web address anywhere in its arguments (a source, a picture, a scan, the page a picture is on). */
+function takesAddress(schema: unknown): boolean {
+  if (Array.isArray(schema)) return schema.some(takesAddress);
+  if (!schema || typeof schema !== 'object') return false;
+  const { properties } = schema as { properties?: Record<string, unknown> };
+  return (!!properties && ('url' in properties || 'page' in properties)) || Object.values(schema).some(takesAddress);
+}
+
+/**
+ * The `tools/list` entry of a tool. One that takes a web address reaches the open world: what it names is asked for by
+ * this server, or by whoever opens it, so a careful client asks first.
+ */
 export function describeTool(t: ToolDefinition): Record<string, unknown> {
   return {
     name: t.name,
@@ -1314,6 +1325,6 @@ export function describeTool(t: ToolDefinition): Record<string, unknown> {
     inputSchema: t.inputSchema,
     annotations: t.readOnly
       ? { title: t.title, readOnlyHint: true, openWorldHint: false }
-      : { title: t.title, readOnlyHint: false, destructiveHint: t.destructive === true, idempotentHint: false, openWorldHint: false },
+      : { title: t.title, readOnlyHint: false, destructiveHint: t.destructive === true, idempotentHint: false, openWorldHint: takesAddress(t.inputSchema) },
   };
 }

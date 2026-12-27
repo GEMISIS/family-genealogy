@@ -105,7 +105,7 @@ describe('the review queue', () => {
       { id: of(/Born/).id, outcome: 'kept' },
       { id: of(/Ivy/).id, outcome: 'needs a person', why: expect.stringContaining('a person decides it on the site'), url: `${ORIGIN}/people/gus` },
     ]);
-    const rest = (await tool(w, w.helper, 'decide_review', { rest: { setId: id, decision: 'keep' } })).data;
+    const rest = (await tool(w, w.helper, 'decide_review', { rest: { setId: id, reading: read.reading, decision: 'keep' } })).data;
     expect(rest).toMatchObject({ kept: 1, notDecided: 1, set: { counts: { waiting: 1, applied: 2 } } });
     const gus = (await w.admin.get('/api/people/gus')).body.person;
     expect(gus).toMatchObject({ born: { d: '4 May 1950' }, spouses: [expect.objectContaining({ id: 'ivy' })] });
@@ -163,13 +163,16 @@ describe('the review queue', () => {
 });
 
 describe('invites', () => {
-  it('are for one named person, shown once, listed without the code, and can be revoked', async () => {
+  it('are for one named person, made without telling the code, and can be revoked; the site gives the link', async () => {
     const w = await world();
     const made = (await tool(w, w.helper, 'create_invite', { personId: 'lee', expiresDays: 7, note: 'For Lee' })).data;
-    expect(made).toMatchObject({ person: { id: 'lee', name: 'Lee Alder' }, link: expect.stringMatching(/^https:\/\/family\.test\/invite#[A-Z0-9]{12}$/), expires: expect.any(String) });
-    const code = made.link.split('#')[1];
+    expect(made).toMatchObject({ person: { id: 'lee', name: 'Lee Alder' }, url: `${ORIGIN}/admin/invites`, expires: expect.any(String) });
+    expect(JSON.stringify(made)).not.toMatch(/invite#|"code"|"link"/);
+    const answer = await w.admin.post(`/api/admin/invites/${made.id}/link`, {});
+    const code = answer.body.invite.code as string;
+    expect(answer.body.invite).toMatchObject({ id: made.id, personId: 'lee', status: 'unused', via: 'assistant' });
     const list = await tool(w, w.helper, 'list_invites', { status: 'unused' });
-    expect(list.data.invites).toEqual([expect.objectContaining({ id: made.id, status: 'unused', note: 'For Lee', person: expect.objectContaining({ id: 'lee' }) })]);
+    expect(list.data.invites).toEqual([expect.objectContaining({ id: made.id, status: 'unused', note: 'For Lee', throughAssistant: true, person: expect.objectContaining({ id: 'lee' }) })]);
     expect(list.text).not.toContain(code);
     expect(await audit(w.t, 'invite-created')).toEqual([{ account_id: w.me, row_id: made.id, reason: '', detail: { days: 7, via: 'assistant' } }]);
     // it lets that person in
@@ -182,7 +185,7 @@ describe('invites', () => {
     expect((await tool(w, w.helper, 'revoke_invite', { id: 'nothing' })).text).toContain('not_found');
     // the code and the ids are in no log
     expect(JSON.stringify(w.t.log)).not.toContain(code);
-    expect(w.t.log.filter((l) => l.event.startsWith('invite_')).map((l) => l.fields)).toEqual([{ via: 'assistant' }, { via: 'assistant' }, { via: 'assistant' }]);
+    expect(w.t.log.filter((l) => l.event.startsWith('invite_')).map((l) => l.fields)).toEqual([{ via: 'assistant' }, { invite: made.id, by: w.me }, { via: 'assistant' }, { via: 'assistant' }]);
   });
 
   it('no group, no child, nobody who has died or has an account, no longer than 30 days', async () => {

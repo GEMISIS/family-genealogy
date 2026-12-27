@@ -39,6 +39,8 @@ export interface StoreAdmin {
   invites(): Promise<Invite[]>;
   /** → the invite with its `code`: the only time the code is shown */
   createInvite(f: InviteInput): Promise<Invite>;
+  /** The link of an invite an assistant made (each time a new one). */
+  inviteLink(id: string): Promise<Invite>;
   revokeInvite(id: string): Promise<OkAnswer>;
   /** "Help wanted": proposed actions, and an action's status and wording */
   proposals(status?: string): Promise<Proposal[]>;
@@ -666,6 +668,7 @@ const remote: Store = {
     decide: (id, body) => call<{ suggestion?: Suggestion }>('POST', '/api/admin/suggestions/' + enc(id) + '/decision', body).then((j) => { if (body.patch) { stale = true; delete cache.births; delete cache.service; delete cache.visit; } return j; }),
     invites: () => call<Listed<Invite>>('GET', '/api/admin/invites').then((j) => list(j, 'invites')),
     createInvite: (f) => call<Invite & { invite?: Invite }>('POST', '/api/admin/invites', f).then((j) => j.invite || j),
+    inviteLink: (id) => call<{ invite: Invite }>('POST', '/api/admin/invites/' + enc(id) + '/link').then((j) => j.invite),
     revokeInvite: (id) => call<OkAnswer>('DELETE', '/api/admin/invites/' + enc(id)),
     /* "Help wanted": proposed actions, and an action's status and wording */
     proposals: (status) => call<Listed<Proposal>>('GET', '/api/admin/actions/proposals' + qs({ status })).then((j) => list(j, 'proposals')),
@@ -701,7 +704,7 @@ const offline: Store = {
   mfa: { state: unsupported, code: unsupported, emailInstead: unsupported, setupTotp: unsupported, setupVerify: unsupported, setupEmail: unsupported },
   admin: {
     suggestions: unsupported, removeSuggestion: unsupported, removeUpload: unsupported, decide: unsupported, invites: unsupported, createInvite: unsupported,
-    revokeInvite: unsupported, proposals: unsupported, decideProposal: unsupported, actionStatus: unsupported, editAction: unsupported,
+    inviteLink: unsupported, revokeInvite: unsupported, proposals: unsupported, decideProposal: unsupported, actionStatus: unsupported, editAction: unsupported,
   },
 };
 

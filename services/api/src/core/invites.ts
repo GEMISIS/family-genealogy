@@ -22,7 +22,7 @@
  * the admin's page can say what became of each.
  */
 import { createHash, randomInt } from 'node:crypto';
-import type { Queryable, Row } from '../db/types';
+import type { Db, Queryable, Row } from '../db/types';
 import { isDuplicate, sqlState } from '../db/types';
 import { iso } from './profile';
 import { asText, isId } from './validate';
@@ -65,7 +65,7 @@ export interface Invite {
   usedBy: string | null;
   usedAt: string | null;
   revokedAt: string | null;
-  /** Person invites: an administrator's assistant made it (the audit trail says so). */
+  /** Person invites: an administrator's assistant made it, and was not given the link (core/accounts.ts `invites`, from the audit trail). */
   viaAssistant?: boolean;
   /** Group invites: how many may join, how many have, and who. */
   maxUses?: number;
@@ -244,6 +244,24 @@ export async function createInvite(db: Queryable, input: CreateInviteInput, crea
     db.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)', [hash, idOf(hash), personId, label || null, createdBy, expires, created]),
   );
   return { id: idOf(hash), kind: 'person', code, personId, label, expiresAt: Math.floor(Date.parse(expires) / 1000), created, createdBy, usedBy: null, usedAt: null, revokedAt: null };
+}
+
+/**
+ * A new code for a person invite that can still be used: the one before stops working, and everything else of the
+ * invite stays. Null when there is no such invite, or it was used, revoked or ran out. Admin only: the caller checks.
+ */
+export async function renewCode(db: Db, id: string, nowMs: number): Promise<(Invite & { code: string }) | null> {
+  const at = new Date(nowMs).toISOString();
+  return db.tx(async (q) => {
+    const row = (await q.query<InviteRow>('SELECT * FROM fh.invite WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2', [id, at]))[0];
+    if (!row) return null;
+    // (the hash is the row's key, so the row is written anew under it)
+    if (!(await q.execute('DELETE FROM fh.invite WHERE code_hash = $1 AND used_at IS NULL', [row.code_hash]))) return null;
+    const { code } = await insertCode(q, (hash) =>
+      q.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)', [hash, row.id, row.person_id, row.label, row.created_by, row.expires_at, row.created_at, at]),
+    );
+    return { ...toInvite(row), code };
+  });
 }
 
 /** Admin only: the caller is responsible for that check. */

@@ -762,7 +762,7 @@ export async function mySets(ctx: ToolContext): Promise<{ sets: Record<string, u
 const RULES =
   'What the server enforces, for everyone:\n' +
   '1. `sources` are always required. No guesses, and no other online tree as proof; a lead is welcome when it is said to be one.\n' +
-  '2. Research scope: a person outside the direct lines and the opened branches is refused (branch_closed), administrators included. (People not attached to the living family\'s tree, with nobody living connected to them, are in no branch, and open.) Check get_research_scope before researching.\n' +
+  '2. Research scope: a person outside the direct lines and the opened branches is refused (branch_closed), administrators included, and so is a change to an open page that names such a person: as a relative, a co-parent, a traveller, someone in a picture. (People not attached to the living family\'s tree, with nobody living connected to them, are in no branch, and open.) Check get_research_scope before researching.\n' +
   '3. Places are towns or villages, never street addresses. For living people and children, use published obituaries, public records and what the family supplies; nothing from people-search or social-media sites, and no telephone numbers.\n' +
   '4. NOTHING CHANGES AT ONCE for a family member\'s assistant: the call waits, as one set, for whoever has to agree (an administrator, the person, or a parent of a child), who keeps or declines each piece. Say so when you send it. When the account is an administrator\'s who lets their assistants act with their rights, additions and changes apply at once; every removal (emptying a value is one) still waits for a person on the site, as every picture and everything with a scan does. The answer says which is which.';
 

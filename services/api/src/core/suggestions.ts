@@ -72,7 +72,7 @@ import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
 import { briefById } from './snapshot';
 import type { ProfileChange, ProfileChangeItem } from './profile-changes';
-import { ProfileError, describeProfileChanges, newPersonIn, planProfileChange } from './profile-changes';
+import { ProfileError, asOnRecord, describeProfileChanges, newPersonIn, planProfileChange } from './profile-changes';
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
@@ -115,6 +115,8 @@ export const WITHDRAWN_NOTE = 'Withdrawn by its sender.';
 export const MAX_PENDING_PER_USER = 50;
 /** Rows one change set may hold: as many as one call may decide. (How many changes may be SENT in one: core/profile-changes.ts.) */
 export const MAX_SET_ROWS = 100;
+/** How long after it was sent a set still takes a piece sent on its own (a journey that belongs to it). */
+export const JOIN_SET_MS = 60 * 60_000;
 const MAX_PROPOSED_BYTES = 8 * 1024;
 const MAX_PROPOSED_DEPTH = 5;
 
@@ -683,8 +685,12 @@ export interface SuggestionService {
    *
    * `batchId`: the change set (made by the same account: core/profile-changes.ts `openSet`, `submitSet`) it
    * belongs to. Rows of a set do not count against `MAX_PENDING_PER_USER`. 400 unknown_set, 429 set_full.
+   *
+   * `joins`: it was not sent with the set but is to join it. Then the set must have been sent within the hour
+   * (`JOIN_SET_MS`) and still have something waiting (409 set_closed), so that nothing is slipped into one that was
+   * decided and no set comes to wait anew; and the piece counts as one sent on its own does.
    */
-  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore; batchId?: string; pictures?: DraftPicture[]; files?: () => Promise<unknown[]> }): Promise<Suggestion>;
+  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore; batchId?: string; joins?: boolean; pictures?: DraftPicture[]; files?: () => Promise<unknown[]> }): Promise<Suggestion>;
   /**
    * The sender takes back a suggestion that is still waiting: it is closed as `rejected` with the note
    * "Withdrawn by its sender", and nothing of it joins the record. To revise one, withdraw it and send it again.
@@ -902,6 +908,24 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', [briefById(snap, p)?.name, BRANCH_CLOSED_MESSAGE].filter(Boolean).join(': '));
     }
   }
+  /** A change to a page with what the record holds in the place of what its sender said it holds (core/removals.ts `needsPerson`). */
+  async function onRecord(item: SuggestionRow): Promise<SuggestionRow> {
+    const change = item.kind === 'profile' && isPlainObject(item.proposed?.change) ? (item.proposed.change as unknown as ProfileChange) : null;
+    if (!change || !item.person_id) return item;
+    try {
+      return { ...item, proposed: { ...item.proposed, change: { ...change, op: await asOnRecord(db, await tree.get(), item.person_id, change.op) } } };
+    } catch (e) {
+      if (e instanceof ProfileError) throw new SuggestionError(e.status, e.code, e.message, e.extra);
+      throw e;
+    }
+  }
+  /** Whether a proposed record has the key of one on record though it gives no id: a battle's is its service and the battle. */
+  async function overwrites(item: SuggestionRow): Promise<boolean> {
+    const raw = item.kind === 'fact' ? item.proposed?.fact : undefined;
+    if (!isPlainObject(raw) || !(PROPOSABLE_FACTS as readonly unknown[]).includes(raw.type) || FACTS[raw.type as FactType].key.length === 1) return false;
+    const fact = checkedFact(raw, await tree.get(), await organizationIndex(db));
+    return (await loadFact(db, fact.spec, fact.row)) !== null;
+  }
   const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
 
   return {
@@ -987,14 +1011,17 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       }
       const batchId = opts?.batchId ?? null;
       if (batchId !== null) {
-        const set = (await db.query<{ author_id: string }>('SELECT author_id FROM fh.change_set WHERE id = $1', [batchId]))[0];
+        const set = (await db.query<{ author_id: string; created_at: Date | string }>('SELECT author_id, created_at FROM fh.change_set WHERE id = $1', [batchId]))[0];
         if (!set || set.author_id !== user.sub) throw new SuggestionError(400, 'unknown_set', 'There is no such set of changes of yours.');
         const held = Number((await db.query<{ n: number | string }>('SELECT count(*) AS n FROM fh.suggestion WHERE batch_id = $1', [batchId]))[0]?.n ?? 0);
+        if (opts?.joins && (now() - new Date(set.created_at).getTime() > JOIN_SET_MS || !(await db.query("SELECT 1 FROM fh.suggestion WHERE batch_id = $1 AND status = 'pending' AND hidden_at IS NULL LIMIT 1", [batchId])).length)) {
+          throw new SuggestionError(409, 'set_closed', 'That set of changes takes nothing more: it was sent more than an hour ago, or nothing in it is waiting any more. Send this on its own, without the set.');
+        }
         if (held >= MAX_SET_ROWS) throw new SuggestionError(429, 'set_full', `One set holds at most ${MAX_SET_ROWS} changes. Send the rest as another.`);
       }
-      // (a set has limits of its own: how many an account may have waiting, and send in a day)
-      const pending = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending' AND batch_id IS NULL", [user.sub]))[0]?.n ?? 0);
-      if (pending >= MAX_PENDING_PER_USER && !atOnce && batchId === null) {
+      // (a set has limits of its own: how many an account may have waiting, and send in a day; a journey in one joined it later, and counts)
+      const pending = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending' AND (batch_id IS NULL OR kind = 'journey')", [user.sub]))[0]?.n ?? 0);
+      if (pending >= MAX_PENDING_PER_USER && !atOnce && (batchId === null || opts?.joins)) {
         throw new SuggestionError(429, 'too_many_pending', 'You have many suggestions waiting for review. Please wait for some to be decided.');
       }
       // last, so a refusal above leaves the uploads free to be attached to a corrected suggestion
@@ -1146,7 +1173,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         // a removal, a picture (or anything with a scan or photograph attached) is for a person to look at
         const empties = (v: unknown) => v === null || v === '' || (Array.isArray(v) && !v.length);
         const patched = (Array.isArray(input.patch) ? input.patch : [input.patch]).some((p) => isPlainObject(p) && isPlainObject(p.fields) && Object.values(p.fields).some(empties));
-        if (patched || needsPerson(item) || (await replacedBy(db, item)) !== null || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
+        if (patched || needsPerson(await onRecord(item)) || (await replacedBy(db, item)) !== null || (await overwrites(item)) || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
           throw new SuggestionError(403, 'needs_person', 'Taking something out of the record, and every picture, is kept by a person on the site, not through an assistant. An assistant may turn it down.');
         }
       }

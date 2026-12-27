@@ -1243,18 +1243,19 @@ export interface Invite {
   usedBy: string | null;
   usedAt: string | null;
   revokedAt: string | null;
-  /** An administrator's AI assistant made it. */
+  /** An administrator's AI assistant made it, and was not given the link: `inviteLink` makes one. */
   viaAssistant?: boolean;
   /** Group invites: places, places taken, and who joined. */
   maxUses?: number;
   uses?: number;
   joined?: InviteJoin[];
-  /** Only in the answer that creates the invite: the code is shown once. */
+  /** Only in the answer that creates the invite, or makes its link: the code is shown once. */
   code?: string;
 }
 
 export type InviteInput =
-  | { kind?: 'person'; personId: string; label?: string; expiresDays?: number }
+  /** `livingConfirmed`: yes, they are, though the record does not say so (asked for by `409 not_marked_living`) */
+  | { kind?: 'person'; personId: string; label?: string; expiresDays?: number; livingConfirmed?: true }
   | { kind: 'group'; label: string; expiresDays: number; maxUses?: number };
 
 export interface OkAnswer {

@@ -129,7 +129,7 @@ export function normaliseStory(doc: StoryDoc): StoryDoc {
   return out;
 }
 
-const oneLine = (runs: readonly Run[]): string => writeRuns(runs, STORY).replace(/\s*\n\s*/g, ' ');
+const oneLine = (runs: readonly Run[]): string => writeRuns(runs, STORY).replace(/(?<!\s)\s*\n\s*/g, ' ');
 function write(b: StoryBlock): string {
   switch (b.type) {
     case 'ul': case 'ol': return b.items.map((r, i) => writeUnit(b.type, r, (b.start ?? 1) + i, STORY)).join('\n');

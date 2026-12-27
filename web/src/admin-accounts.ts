@@ -9,7 +9,7 @@ import { store } from './store.ts';
 import { adminApi } from './admin-api.ts';
 import { signOutDialog } from './sign-out-dialog.ts';
 import type { AdminAccount, IdentityCandidate, IdentityDecision, IdentityRequest, NewPersonInput, SelfConfirmedLink, UnlinkedAccount } from './admin-api.ts';
-import { accountsBySub, busy, buttons, flashAt, part, personName, personPicker, reasonForm, refreshTabs, safeId, say, stamp, whoIs } from './admin.ts';
+import { accountsBySub, askingIfLiving, busy, buttons, flashAt, part, personName, personPicker, reasonForm, refreshTabs, safeId, say, stamp, whoIs } from './admin.ts';
 import type { FormError } from './ui.ts';
 import type { StoreError } from './types.ts';
 
@@ -108,8 +108,8 @@ function linkForm(box: HTMLElement, o: { id: string; sub: string; name: string; 
     const person = pk.get();
     if (u.showErrors(form, person ? [] : [{ id: o.id, msg: 'Search for the person and choose them from the list.' }]) || !person) return;
     busy(go, true, 'Saving…');
-    adminApi.link(o.sub, person.id).then(() => { o.done(o.name + ' is now linked to ' + person.name + '. They will be asked “Is this you?” at their next visit.'); },
-      (err: StoreError) => { busy(go, false); u.showErrors(form, [{ id: err.code === 'invalid_person' || err.code === 'person_taken' ? o.id : '', msg: say(err, LINK_REFUSED) }]); });
+    askingIfLiving((living) => adminApi.link(o.sub, person.id, living)).then(() => { o.done(o.name + ' is now linked to ' + person.name + '. They will be asked “Is this you?” at their next visit.'); },
+      (err: StoreError) => { busy(go, false); u.showErrors(form, [{ id: err.code === 'invalid_person' || err.code === 'invalid_person_chosen' || err.code === 'person_taken' ? o.id : '', msg: say(err, LINK_REFUSED) }]); });
   });
   form.scrollIntoView({ block: 'nearest' });
   pk.input.focus();
