@@ -1411,7 +1411,7 @@ export function mountProfileEdit(o: EditOptions): () => void {
       return errs.length > n0 ? null : { type: 'work', title, ...(org ? { organization: org } : {}), ...(place ? { place } : {}), ...(from ? { date: String(from) } : {}), ...(to ? { end: String(to) } : {}), ...(text ? { text } : {}) };
     }
     const date = dateOut('pe-date', errs, { what: 'the date', maxLen: 80, original: l ? l.date : '' });
-    const kindSel = u.$('pe-kind', HTMLSelectElement), kind = kindSel ? kindSel.value : l && isEventKind(l.kind) ? l.kind : 'other';
+    const kindSel = u.$('pe-kind', HTMLSelectElement), kind = kindSel ? kindSel.value : l ? l.kind : 'other';
     const story = !!l && isStoryLine(l);
     return errs.length > n0 ? null : { type: 'event', kind, title, ...(date ? { date } : {}), ...(place ? { place } : {}), ...(!story && org ? { organization: org } : {}), ...(!story && text ? { text } : {}) };
   }

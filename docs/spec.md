@@ -1830,25 +1830,40 @@ section is the detail. `docs/database.md` describes every table and query.
 
 - `GET /api/me/story` → `{personId, events: [StoryEvent], pictures: [StoryPicture], contribution: {id, status,
   note}|null, mode}`. `StoryEvent`: `{id, kind, date, year, endYear, place, text, review: "pending"|"approved"}`.
+  Entries are those about the person the account is linked to now, and pictures those sent from here (one added
+  on a page or with a story is not). `waiting: true` on an entry: a change asked for waits, as below.
   `StoryPicture`: `{id, url, avatarUrl, width, height, caption, takenDate, takenYear, place, people: [ids],
   profile, crop: {x, y, size}|null, review}`.
 - `POST /api/me/story/events` `{kind, date?, fromYear?, toYear?, place?, text?}` → `{event}`. `kind`: residence,
   birth, baptism, work, military, migration, marriage, other. A residence needs `place`; anything else a
   sentence or a place. `place` is a town: `400 street_address` for anything that reads like a street address.
-  `PATCH /api/me/story/events/{id}` (the same fields) → `{event}`; `DELETE …/{id}` → `{ok: true}`.
+  `PATCH /api/me/story/events/{id}` (the same fields) → `{event, waiting}`; `DELETE …/{id}` → `{ok: true,
+  waiting}`. `202` with `waiting: true` when it waits for an administrator (see "Changing an entry" below).
 - `POST /api/me/story/pictures` `{uploadId, takenDate?, place?, caption?, people?: [person ids], profile?,
   crop?: {x, y, size}}` → `{picture}`. `uploadId` comes from `POST /api/uploads` (JPEG or PNG). The image
   function re-encodes it first (upright, all metadata dropped, at most 2400 px a side, JPEG, plus a 400 px
   square portrait) and deletes the upload. `400 not_an_image` (it did not decode; HEIC is not readable:
   "choose JPEG or PNG"), `400 invalid_upload`, `413 too_large`, `400 invalid_person`.
-  `PATCH /api/me/story/pictures/{id}` `{caption?, takenDate?, place?, people?, profile?, crop?}` → `{picture}`
-  (a new `crop` cuts the portrait again); `DELETE …/{id}` → `{ok: true}` (files deleted for good).
+  `PATCH /api/me/story/pictures/{id}` `{caption?, takenDate?, place?, people?, profile?, crop?}` → `{picture,
+  waiting}` (a new `crop` cuts the portrait again); `DELETE …/{id}` → `{ok: true, waiting}`. A picture that waits
+  with a change of a page or a story is changed by withdrawing that (`409 waiting`); one that was added there and
+  approved, on that page (`409 change_on_page`).
+- Changing an entry. One the family does not see yet (waiting or declined) is **sent again**: the changed one takes
+  its place under a **new id**, so that an administrator who has the earlier one on screen cannot approve words
+  they have not read; deleting it deletes it for good, a picture's files too. One the family sees is part of the
+  page, and is changed and removed by the page's own editor and its rules ("Edit profile"): what rests on the
+  member's own word at once; what rests on a document, and every removal of a picture, once an administrator
+  agrees. Who is in a picture goes by the tag rules (each person added or taken off is a tag request). The square
+  and the choice of the profile picture are the member's own, at once; a new profile picture that waits leaves the
+  one the family sees until it is approved. An account whose link no administrator has confirmed waits for all of
+  it (its square cannot wait: `403 link_unconfirmed`), and what it adds waits in either mode. Every change that is
+  made is in the change log.
 - `GET /api/story/pictures/{id}/file[?avatar=1]` → `302` to a five-minute link: for the contributor and
   admins always, for everyone once approved (`403` otherwise). Approved pictures are also ordinary media
   (`/api/media`, `person.media`, `person.photo`).
 - Visibility: with `selfContributions: "approve-first"` (default) a new entry is `review: "pending"`, seen by
   its author and admins only until an admin approves the contribution; with `"publish-then-review"` it is
-  `approved` at once and the queue item is for review afterwards.
+  `approved` at once and the queue item is for review afterwards (anyone else in a picture is still a tag request).
 - `GET /api/people/{id}/life` → `{person: {id, name, years}, entries: [LifeEntry], undated: [LifeEntry],
   places: [LifePlace]}`. `LifeEntry`: `{kind, year, endYear?, date, text, placeText, place: LifePlace|null,
   sources: [n], media?, origin: "record"|"research"|"self", pending?: true}` (`kind` is an event kind or
@@ -1908,9 +1923,10 @@ section is the detail. `docs/database.md` describes every table and query.
 - Contributions: `GET /api/admin/contributions?status=pending|approved|declined` → `{contributions: [{id, status,
   note, created, decidedAt, by: {sub, name, email}, personId, personName, events, pictures}]}`;
   `POST /api/admin/contributions/{id}/decision` `{decision: "approve"|"decline", note?, events?: [ids],
-  pictures?: [ids]}` → `{id, status, events, pictures, remaining, decided}`. Without `events` and `pictures` the
-  whole contribution is decided in one action. With them, only the entries named are (`400 invalid_input` when
-  one is not part of it, or none is named): they move to a contribution of their own that carries the decision
+  pictures?: [ids]}` → `{id, status, events, pictures, remaining, decided}`. Approving names the entries that were
+  on screen (`400 entries_required` without `events` and `pictures`); declining without them declines the whole.
+  Only the entries named are decided, and what was added since goes on waiting (`400 invalid_input` when
+  one is not part of it any more, its member having changed or deleted it, or none is named): they move to a contribution of their own that carries the decision
   (`decided` is its id), and `remaining` entries go on waiting under `id`; when none remain, `id` itself is
   decided. In the queue an entry an administrator has hidden has `hidden: true`.
 - People: `GET /api/admin/people?q=&limit=` → `{total, people: [{id, name, years, rel, living, minor, died}]}`;
@@ -2744,7 +2760,7 @@ earlier are written in where those routes are described; the rest is here.
 - **A member's own story.** `StoryEvent` and `StoryPicture` have `status`: `pending`, `approved` or `declined`,
   what became of the contribution the entry was sent with (`review` is unchanged: who can see it). Changing an
   entry that was declined (`PATCH /api/me/story/events/{id}` or `…/pictures/{id}`) sends it again: it joins the
-  contribution that is waiting (a new one, with a new notice, when none is) and reads `pending`.
+  contribution that is waiting (a new one, with a new notice, when none is) under a new id, and reads `pending`.
 - **Suggestions.** `POST /api/suggestions/{id}/withdraw` (the sender only, while it is pending) → `{suggestion}`,
   closed as `rejected` with the note "Withdrawn by its sender."; `404 not_found` for anyone else's,
   `409 already_decided`. `DELETE /api/media/{id}/tags/pending/{suggestionId}` → `{ok: true}` does the same for a

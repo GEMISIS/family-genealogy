@@ -300,7 +300,7 @@ interface PictureOn {
   tag: Row;
   others: string[];
 }
-const MEDIA_READ = 'SELECT id, s3_key, avatar_s3_key, caption, year, taken_date, taken_year, place_id, place_text, credit, page_url, width, height, origin, review, contributed_by, hidden_at FROM fh.media';
+const MEDIA_READ = 'SELECT id, s3_key, avatar_s3_key, caption, year, taken_date, taken_year, place_id, place_text, credit, page_url, width, height, origin, review, contributed_by, contribution_id, hidden_at FROM fh.media';
 async function pictureOn(q: Queryable, personId: string, mediaId: string): Promise<PictureOn | null> {
   const media = (await q.query<Row>(`${MEDIA_READ} WHERE id = $1 AND hidden_at IS NULL`, [mediaId]))[0];
   if (!media) return null;
@@ -387,6 +387,9 @@ export async function lifeValueNow(q: Queryable, snap: Snapshot, personId: strin
   return j ? journeyValue(j.record, (p) => snap.index.pos.has(p)) : null;
 }
 
+/** How the sender of a waiting picture changes it: one sent from My story is sent again from there, any other is part of what it waits with. */
+const changeWaiting = (m: Row): string => (m.contribution_id ? 'You can change it in My story.' : 'To change it, withdraw what it was sent with and send it again.');
+
 /** Says what the change is about and who else it is about. 404 when the entry is not on this page. */
 export async function prepareLifeOp(q: Queryable, snap: Snapshot, personId: string, op: LifeOp, viewer: { sub: string; isAdmin: boolean }): Promise<LifeOp> {
   const { label: _label, others: _others, ...bare } = op;
@@ -408,7 +411,7 @@ export async function prepareLifeOp(q: Queryable, snap: Snapshot, personId: stri
     // one still waiting is nobody else's to know of, and not yet part of the page
     if (p.media.review === 'pending' && !viewer.isAdmin) {
       if (p.media.contributed_by !== viewer.sub) gone('picture');
-      refuse(409, 'waiting', 'This picture is waiting for an administrator. Withdraw it, or change it in My story.');
+      refuse(409, 'waiting', `This picture is waiting for an administrator. ${changeWaiting(p.media)}`);
     }
     return { ...o, label: str(p.media.caption) ?? str(p.media.year) ?? 'a picture without a caption', others: seen(p.others) };
   }
@@ -448,7 +451,10 @@ export async function lifeBeforeAfter(q: Queryable, snap: Snapshot, personId: st
   const briefs = (ids: string[]) => ids.map((id) => briefById(snap, id)).filter((b): b is PersonBrief => b !== null);
   if (op.op === 'picture-add') {
     const m = op.mediaId ? (await q.query<Row>(`${MEDIA_READ} WHERE id = $1`, [op.mediaId]))[0] : undefined;
-    return { before: null, after: { ...(op.mediaId ? { mediaId: op.mediaId } : {}), ...(m ? { url: pictureUrlOf(m), ...pictureSizeOf(m) } : {}), caption: op.caption ?? null, date: op.date ?? null, place: isPlainObject(op.place) ? op.place.name : (op.place ?? null), ...(op.people?.length ? { people: briefs(op.people) } : {}), ...(op.credit ? { credit: op.credit } : {}), ...(op.page ? { page: op.page } : {}), ...(op.asPortrait ? { asPortrait: true } : {}) } };
+    // while it waits, as it is stored: that, and not what was sent, is what keeping it puts on the site
+    const stored = m?.review === 'pending' ? m : null;
+    const people = stored ? (await q.query<{ person_id: string }>('SELECT person_id FROM fh.media_person WHERE media_id = $1 AND position >= 0 AND person_id <> $2 ORDER BY position', [op.mediaId, personId])).map((p) => p.person_id) : (op.people ?? []);
+    return { before: null, after: { ...(op.mediaId ? { mediaId: op.mediaId } : {}), ...(m ? { url: pictureUrlOf(m), ...pictureSizeOf(m) } : {}), ...(stored ? pictureValue(stored) : { caption: op.caption ?? null, date: op.date ?? null, place: isPlainObject(op.place) ? op.place.name : (op.place ?? null) }), ...(people.length ? { people: briefs(people) } : {}), ...(op.credit ? { credit: op.credit } : {}), ...(op.page ? { page: op.page } : {}), ...(op.asPortrait ? { asPortrait: true } : {}) } };
   }
   if (op.op === 'journey-edit' || op.op === 'journey-leave' || op.op === 'journey-remove') {
     const j = (await loadJourneyRecords(q, [op.id])).get(op.id);
@@ -841,7 +847,7 @@ export async function lifeFacts(q: Queryable, snap: Snapshot, ctx: LifeFactsCont
 
   if (!ctx.hidePictures) {
     const rows = await q.query<Row>(
-      `SELECT m.id, m.s3_key, m.caption, m.year, m.taken_date, m.taken_year, m.place_text, m.origin, m.review, m.contributed_by, mp.is_profile_picture, mp.position
+      `SELECT m.id, m.s3_key, m.caption, m.year, m.taken_date, m.taken_year, m.place_text, m.origin, m.review, m.contributed_by, m.contribution_id, mp.is_profile_picture, mp.position
          FROM fh.media_person mp JOIN fh.media m ON m.id = mp.media_id
         WHERE mp.person_id = $1 AND m.hidden_at IS NULL AND mp.position >= 0 ORDER BY mp.person_position, m.id`,
       [personId],
@@ -857,7 +863,7 @@ export async function lifeFacts(q: Queryable, snap: Snapshot, ctx: LifeFactsCont
       const inIt = company.filter((c) => c.media_id === m.id && c.person_id !== personId && snap.index.pos.has(String(c.person_id))).length;
       const value = { mediaId: String(m.id), url: pictureUrlOf(m), ...pictureValue(m), year: m.taken_year === null ? null : Number(m.taken_year), isPortrait: m.is_profile_picture === true, others: inIt, ...(waiting ? { pending: true } : {}) };
       const locked = waiting && !ctx.viewer.isAdmin;
-      fact(`picture:${String(m.id)}`, 'Picture', 'picture-edit', value, [], m.origin === 'import' ? 'research' : own ? 'own' : 'site', change, [removal('picture-untag', change), removal('picture-remove', ctx.outcome(true), inIt)], locked ? { editable: false, why: 'It is waiting for an administrator. You can withdraw it, or change it in My story.' } : {});
+      fact(`picture:${String(m.id)}`, 'Picture', 'picture-edit', value, [], m.origin === 'import' ? 'research' : own ? 'own' : 'site', change, [removal('picture-untag', change), removal('picture-remove', ctx.outcome(true), inIt)], locked ? { editable: false, why: `It is waiting for an administrator. ${changeWaiting(m)}` } : {});
     }
   }
 

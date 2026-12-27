@@ -113,9 +113,9 @@ export interface LifeItemIn {
   date?: string;
   /** When it ended, as written (event, work). */
   end?: string;
-  /** home: the first and last year of the stay. */
+  /** home: the first and last year of the stay. `toYear` of an event added from My story: the last year of it; left out on an edit: kept. */
   fromYear?: number;
-  toYear?: number;
+  toYear?: number | null;
   /** A town (never a street address): text, or {name, cc, rg} from the place control. */
   place?: string | { name: string; cc?: string; rg?: string };
   /** A sentence in the person's own words. */
@@ -550,6 +550,10 @@ function detailIn(v: unknown): LifeItemIn['detail'] {
   return Object.keys(out).length ? out : null;
 }
 
+const TITLE_NEEDED = 'Say what it was (item.title).';
+/** Kinds of event "My story" offers beside those of a page. */
+const STORY_ONLY_KINDS = ['birth', 'baptism', 'marriage'] as const;
+
 /** `editing`: a line that exists may be of any kind the record has (a census, a residence), and keeps its own when none is sent. */
 function lifeItemIn(v: unknown, nowMs: number, editing = false): LifeItemIn {
   if (!isPlainObject(v)) return invalid('item must be an object: {type: "home" | "event" | "work", …}.');
@@ -573,8 +577,9 @@ function lifeItemIn(v: unknown, nowMs: number, editing = false): LifeItemIn {
   const end = optText(v.end, 80, 'item.end');
   if (end) item.end = end;
   const title = optText(v.title, 200, 'item.title');
-  if (!title) return invalid(v.type === 'work' ? 'Say what the work was (item.title).' : 'Say what it was (item.title).');
-  item.title = title;
+  // (an event of My story may be a place alone: `planProfileChange` knows which line it is)
+  if (!title && !(editing && v.type === 'event' && place)) return invalid(v.type === 'work' ? 'Say what the work was (item.title).' : TITLE_NEEDED);
+  if (title) item.title = title;
   const organization = optText(v.organization, 200, 'item.organization');
   if (organization) item.organization = organization;
   if (v.type === 'work' && v.sector !== undefined) item.sector = optText(v.sector, 120, 'item.sector') ?? '';
@@ -582,7 +587,8 @@ function lifeItemIn(v: unknown, nowMs: number, editing = false): LifeItemIn {
     if (v.outcome !== undefined) item.outcome = optText(v.outcome, 200, 'item.outcome') ?? '';
     if (v.detail !== undefined) item.detail = detailIn(v.detail);
     const kind = v.kind ?? (editing ? undefined : 'other');
-    const kinds: readonly string[] = editing ? MILESTONE_KINDS : LIFE_EVENT_KINDS;
+    const kinds: readonly string[] = editing ? [...MILESTONE_KINDS, ...STORY_ONLY_KINDS] : LIFE_EVENT_KINDS;
+    if (editing && v.toYear !== undefined) item.toYear = year(v.toYear, 'item.toYear', nowMs) ?? null;
     if (kind !== undefined) item.kind = typeof kind === 'string' && kinds.includes(kind) ? kind : invalid(`item.kind must be one of ${kinds.join(', ')}.`);
   }
   return item;
@@ -920,7 +926,7 @@ export function summaryOf(op: ProfileOp, names?: Names): string {
     case 'life-add':
       return cut(op.item.type === 'home' ? `Added a home: ${placeText(op.item.place)}` : op.item.type === 'work' ? `Added work: ${op.item.title}` : `Added a life event: ${op.item.title}`);
     case 'life-edit':
-      return cut(op.item.type === 'home' ? `Changed a home: ${placeText(op.item.place)}` : `Changed ${op.item.type === 'work' ? 'work' : 'a life event'}: ${op.item.title}`);
+      return cut(op.item.type === 'home' ? `Changed a home: ${placeText(op.item.place)}` : `Changed ${op.item.type === 'work' ? 'work' : 'a life event'}: ${op.item.title ?? placeText(op.item.place)}`);
     case 'life-remove':
       return 'Removed a line of the life';
     case 'portrait':
@@ -1119,7 +1125,7 @@ export async function lifeRows(q: Queryable, personId: string, viewer: { sub: st
       const mine = origin !== 'lived';
       out.push({ store: 'life', item: { ...base, type: 'home', kind: 'residence', fromYear: num(e.year), toYear: num(e.end_year), origin: mine ? (origin as 'self' | 'site') : 'research', editable: true, ...(e.review === 'pending' ? { pending: true as const } : {}) } });
     } else if (origin === 'self' || origin === 'site') {
-      out.push({ store: 'life', item: { ...base, type: 'event', kind: String(e.kind), title: str(e.text), fromYear: num(e.year), origin: origin as 'self' | 'site', editable: true, ...(e.review === 'pending' ? { pending: true as const } : {}) } });
+      out.push({ store: 'life', item: { ...base, type: 'event', kind: String(e.kind), title: str(e.text), fromYear: num(e.year), toYear: num(e.end_year), origin: origin as 'self' | 'site', editable: true, ...(e.review === 'pending' ? { pending: true as const } : {}) } });
     } else if (origin === 'milestone') {
       const site = e.import_hash === null;
       out.push({ store: 'milestone', item: { ...base, type: 'event', kind: String(e.kind), title: str(e.title), end: str(e.end_date_text), fromYear: num(e.year), toYear: num(e.end_year), organization: str(orgs.get(String(e.organization_id))?.name), origin: site ? 'site' : 'research', editable: true, outcome: str(e.outcome), detail: e.detail ?? null } });
@@ -1521,6 +1527,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   if (op.op === 'life-edit') {
     const l = line as LifeRow;
     if (l.item.type !== item.type && !(l.item.type === 'event' && item.type === 'event')) refuse(400, 'invalid_change', 'A line keeps its type: a home stays a home, work stays work.');
+    if (item.type === 'event' && !item.title && !(l.store === 'life' && l.item.origin !== 'research')) invalid(TITLE_NEEDED);
     if ((item.kind === 'census' || item.kind === 'residence') && item.kind !== l.item.kind) refuse(400, 'invalid_change', 'A census entry or a home entry is the research\'s kind of line: an event is not turned into one.');
     if (op.was && !ctx.acceptCurrent) {
       const nowValue = lineValue(l.item);
@@ -1546,10 +1553,10 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   if (item.type === 'home' || existing?.store === 'life') {
     // homes, and the lines added from "My story", are life lines of their own (db/life-writer.ts)
     const fields: Row = {
-      kind: item.type === 'home' ? 'residence' : (existing?.item.kind ?? 'other'),
+      kind: item.type === 'home' ? 'residence' : (item.kind ?? existing?.item.kind ?? 'other'),
       date_text: item.date ?? null,
       year: item.type === 'home' ? (item.fromYear ?? yearIn(item.date) ?? null) : yearIn(item.date),
-      end_year: item.type === 'home' ? (item.toYear ?? null) : null,
+      end_year: item.type === 'home' ? (item.toYear ?? null) : item.toYear !== undefined ? item.toYear : (existing?.item.toYear ?? null),
       place_id: placeRef?.id ?? null,
       place_text: place?.text ?? null,
       text: item.type === 'home' ? (item.text ?? null) : (item.text ?? item.title ?? null),

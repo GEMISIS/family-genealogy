@@ -228,7 +228,7 @@ export interface Contribution {
   pictures: ContributionPicture[];
 }
 
-/** Which entries of a contribution a decision is about; with neither list, the whole contribution. */
+/** Which entries of a contribution a decision is about: approving names them, for only what was looked at is approved. */
 export interface ContributionChoice {
   note?: string;
   events?: string[];
@@ -374,7 +374,7 @@ export const adminApi = {
   dismissNotice: (id: string): Promise<OkAnswer> => api<OkAnswer>('POST', '/api/admin/notices/' + enc(id) + '/dismiss', {}),
 
   contributions: (status: ContributionStatus): Promise<Contribution[]> => api<{ contributions: Contribution[] }>('GET', '/api/admin/contributions' + qs({ status })).then((j) => j.contributions || []),
-  /** The whole contribution in one action, or only the entries and pictures named in `choice`: those move to a
+  /** The entries and pictures named in `choice` (declining may leave both out, for the whole of it): with others left, those named move to a
       contribution of their own that carries the decision, and the rest go on waiting. */
   decideContribution: (id: string, decision: 'approve' | 'decline', choice: ContributionChoice = {}): Promise<ContributionDecided> =>
     api<ContributionDecided>('POST', '/api/admin/contributions/' + enc(id) + '/decision', { decision, ...choice }),

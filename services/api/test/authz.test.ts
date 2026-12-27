@@ -4,8 +4,8 @@
  * record, and what a decided or a waiting change says to people it is not for.
  */
 import { describe, expect, it } from 'vitest';
-import type { Client } from './fixtures';
-import { goodSources, inviteFor, makeApp, signInAdmin, signUpRelative } from './fixtures';
+import type { Client, TestApp } from './fixtures';
+import { goodSources, inviteFor, makeApp, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 const self = [{ kind: 'self' }];
 const doc = [{ kind: 'link', url: 'https://example.org/register-7', title: 'A register' }];
@@ -20,6 +20,201 @@ async function world(o: Parameters<typeof makeApp>[0] = {}) {
   return { t, admin, bea, lee };
 }
 const decide = (admin: Client, id: string, body: Record<string, unknown> = {}) => admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve', ...body });
+/** Everything on the administrator's screen of the contributions, approved as the page does it. */
+async function approveStory(admin: Client): Promise<void> {
+  for (const c of (await admin.get('/api/admin/contributions')).body.contributions) {
+    const ids = (l: { id: string }[]) => l.map((x) => x.id);
+    expect((await admin.post(`/api/admin/contributions/${c.id}/decision`, { decision: 'approve', events: ids(c.events), pictures: ids(c.pictures) })).status).toBe(200);
+  }
+}
+const logOf = (t: TestApp, id: string) => t.db.query<{ action: string }>('SELECT action FROM fh.change_log WHERE row_id LIKE $1 ORDER BY id', [`${id}%`]);
+async function unconfirm(t: TestApp, c: Client): Promise<string> {
+  const { sub } = (await c.get('/api/me')).body.user;
+  await t.db.execute("UPDATE fh.account SET link_state = 'self-confirmed' WHERE id = $1", [sub]);
+  t.app.deps.forgetUser(sub);
+  return sub as string;
+}
+
+describe('My story, once the family sees an entry', () => {
+  it('changes who is in an approved picture only by the tag rules, and keeps what an administrator put there', async () => {
+    const { t, admin, bea, lee } = await world();
+    const { id } = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), caption: 'Me' })).body.picture;
+    await approveStory(admin);
+    expect((await admin.post(`/api/media/${id}/tags`, { personId: 'gus', region: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, label: 'Gus' })).status).toBe(200);
+    const r = await bea.patch(`/api/me/story/pictures/${id}`, { people: ['kit', 'wren'], caption: 'At the fair' });
+    expect([r.status, r.body.waiting, r.body.picture.waiting]).toEqual([202, true, true]);
+    // her words show at once, as they do when she changes them on her page; nobody is tagged or untagged until it is agreed to
+    const seen = (await lee.get(`/api/media/${id}`)).body;
+    expect(seen.media.caption).toBe('At the fair');
+    expect(seen.tags.map((x: any) => [x.person.id, x.region !== null])).toEqual([['bea', false], ['gus', true]]);
+    expect((await bea.get(`/api/media/${id}`)).body.pending.map((p: any) => [p.op, p.person.id]).sort()).toEqual([['add', 'kit'], ['add', 'wren'], ['remove', 'gus']]);
+    expect((await logOf(t, id)).map((l) => l.action)).toContain('update');
+    // asked again, nothing is asked twice
+    expect((await bea.patch(`/api/me/story/pictures/${id}`, { people: ['kit', 'wren'] })).status).toBe(202);
+    expect((await bea.get(`/api/media/${id}`)).body.pending).toHaveLength(3);
+    expect((await bea.get('/api/me/story')).body.pictures).toMatchObject([{ id, waiting: true, people: ['bea', 'gus'] }]);
+  });
+
+  it('takes an approved picture off the site only with an administrator, its files kept until then', async () => {
+    const { t, admin, bea, lee } = await world();
+    const { id } = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), caption: 'Me' })).body.picture;
+    await approveStory(admin);
+    const r = await bea.del(`/api/me/story/pictures/${id}`);
+    expect([r.status, r.body]).toEqual([202, { ok: true, waiting: true }]);
+    expect((await lee.get(`/api/media/${id}`)).status).toBe(200);
+    expect((await bea.del(`/api/me/story/pictures/${id}`)).body.error).toBe('already_pending');
+    const asked = (await admin.get('/api/admin/suggestions')).body.suggestions[0];
+    expect(asked.profile).toMatchObject({ removal: true, key: `picture:${id}` });
+    expect((await decide(admin, asked.id)).status).toBe(200);
+    expect((await lee.get(`/api/media/${id}`)).status).toBe(404);
+    expect((await bea.get('/api/me/story')).body.pictures).toEqual([]);
+  });
+
+  it('moves the square and the choice of portrait of an approved picture, and says so in the change log', async () => {
+    const { t, admin, bea, lee } = await world();
+    const first = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), profile: true })).body.picture.id;
+    await approveStory(admin);
+    const portrait = async () => (await lee.get('/api/people/bea')).body.person.photo as string;
+    const was = await portrait();
+    expect((await bea.patch(`/api/me/story/pictures/${first}`, { crop: { x: 0, y: 0, size: 20 } })).status).toBe(200);
+    const now = await portrait();
+    expect(now).not.toBe(was);
+    expect((await logOf(t, first)).map((l) => l.action)).toEqual(['create', 'update']);
+    // a new choice that waits leaves the one the family sees, until it is approved
+    const second = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), profile: true })).body.picture.id;
+    expect(await portrait()).toBe(now);
+    expect((await bea.get('/api/me/story')).body.pictures.filter((p: any) => p.profile).map((p: any) => p.id)).toEqual([second]);
+    await approveStory(admin);
+    expect(await portrait()).not.toBe(now);
+    // and choosing the first again is the page's own choice of a portrait
+    expect((await bea.patch(`/api/me/story/pictures/${first}`, { profile: true })).status).toBe(200);
+    expect(await portrait()).toBe(now);
+  });
+
+  it('asks an administrator before a home that rests on a document is changed or removed, as the page does', async () => {
+    const { admin, bea } = await world();
+    const added = await change(bea, 'bea', { op: 'life-add', item: { type: 'home', place: 'Harwell', fromYear: 1999 } }, { sources: doc });
+    const home = added.body.profile.life.find((l: any) => l.place === 'Harwell');
+    const places = async () => (await admin.get('/api/people/bea/life')).body.entries.filter((e: any) => e.kind === 'residence').map((e: any) => e.placeText);
+    const before = await places();
+    const r = await bea.patch(`/api/me/story/events/${home.id}`, { place: 'Tarrow' });
+    expect([r.status, r.body.waiting, r.body.event]).toEqual([202, true, expect.objectContaining({ place: 'Harwell', waiting: true })]);
+    expect((await bea.del(`/api/me/story/events/${home.id}`)).body.error).toBe('already_pending');
+    expect(await places()).toEqual(before);
+    const asked = (await admin.get('/api/admin/suggestions')).body.suggestions[0];
+    expect((await decide(admin, asked.id)).status).toBe(200);
+    expect(await places()).toEqual(before.map((p: string) => (p === 'Harwell' ? 'Tarrow' : p)));
+    const gone = await bea.del(`/api/me/story/events/${home.id}`);
+    expect([gone.status, gone.body.waiting]).toEqual([202, true]);
+  });
+
+  it('changes and removes at once what rests on her own word, whole: its kind, its years and an entry that is only a place', async () => {
+    const { t, admin, bea, lee } = await world();
+    const spell = (await bea.post('/api/me/story/events', { kind: 'work', date: '1998', toYear: 2004, place: 'York', text: 'Bound books.' })).body.event.id;
+    await approveStory(admin);
+    const long = `Bound books ${'and mended them '.repeat(20)}`.trim();
+    const r = await bea.patch(`/api/me/story/events/${spell}`, { kind: 'other', text: long });
+    expect([r.status, r.body.waiting]).toEqual([200, false]);
+    expect(r.body.event).toMatchObject({ id: spell, kind: 'other', date: '1998', year: 1998, endYear: 2004, place: 'York', text: long, status: 'approved' });
+    expect((await bea.patch(`/api/me/story/events/${spell}`, { text: null, toYear: null })).body.event).toMatchObject({ text: '', endYear: null, place: 'York' });
+    expect((await bea.patch(`/api/me/story/events/${spell}`, { place: null })).body.error).toBe('invalid_input');
+    expect((await bea.patch(`/api/me/story/events/${spell}`, { kind: 'residence' })).body.error).toBe('invalid_input');
+    expect((await lee.get('/api/people/bea/life')).body.entries.some((e: any) => e.placeText === 'York' && e.origin === 'self')).toBe(true);
+    expect((await bea.del(`/api/me/story/events/${spell}`)).status).toBe(200);
+    expect((await logOf(t, spell)).map((l) => l.action)).toEqual(['create', 'update', 'update', 'delete']);
+  });
+
+  it('has an account an administrator has not confirmed wait for everything, whatever the mode', async () => {
+    const { t, admin, lee } = await world({ selfContributions: 'publish-then-review' });
+    const old = (await lee.post('/api/me/story/events', { kind: 'other', text: 'Learned to sail' })).body.event;
+    const picture = (await lee.post('/api/me/story/pictures', { uploadId: await uploadFile(t, lee), caption: 'Me' })).body.picture;
+    expect([old.review, picture.review]).toEqual(['approved', 'approved']);
+    await unconfirm(t, lee);
+    expect((await lee.post('/api/me/story/events', { kind: 'other', text: 'Learned to row' })).body.event.review).toBe('pending');
+    const r = await lee.patch(`/api/me/story/events/${old.id}`, { text: 'Rewritten' });
+    expect([r.status, r.body.event.text]).toEqual([202, 'Learned to sail']);
+    expect(JSON.stringify((await admin.get('/api/people/lee/life')).body)).not.toContain('Rewritten');
+    expect((await lee.patch(`/api/me/story/pictures/${picture.id}`, { caption: 'Rewritten' })).status).toBe(202);
+    expect((await lee.patch(`/api/me/story/pictures/${picture.id}`, { crop: { x: 0, y: 0, size: 20 } })).body.error).toBe('link_unconfirmed');
+    expect((await admin.get(`/api/media/${picture.id}`)).body.media.caption).toBe('Me');
+  });
+
+  it('shown at once, a picture still shows only the member until who else is in it is agreed to', async () => {
+    const { t, bea, lee } = await world({ selfContributions: 'publish-then-review' });
+    const { picture } = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), people: ['kit'] })).body;
+    expect(picture).toMatchObject({ review: 'approved', people: ['bea'], waiting: true });
+    expect((await lee.get(`/api/media/${picture.id}`)).body.tags.map((x: any) => x.person.id)).toEqual(['bea']);
+    expect((await bea.get(`/api/media/${picture.id}`)).body.pending).toMatchObject([{ op: 'add', person: { id: 'kit' } }]);
+  });
+
+  it('is about the person the account is linked to now', async () => {
+    const { t, admin, lee } = await world();
+    const event = (await lee.post('/api/me/story/events', { kind: 'other', text: 'Learned to sail' })).body.event.id;
+    const waiting = (await lee.post('/api/me/story/events', { kind: 'other', text: 'Learned to swim' })).body.event.id;
+    const picture = (await lee.post('/api/me/story/pictures', { uploadId: await uploadFile(t, lee) })).body.picture.id;
+    const { sub } = (await lee.get('/api/me')).body.user;
+    expect((await admin.post(`/api/admin/users/${sub}/link`, { set: 'uma' })).status).toBe(200);
+    await lee.post('/api/setup/identity', { confirm: true });
+    for (const [c, path] of [[lee, `events/${event}`], [lee, `events/${waiting}`], [lee, `pictures/${picture}`]] as const) {
+      expect((await c.patch(`/api/me/story/${path}`, { text: 'Still here', caption: 'Still here' })).status).toBe(404);
+      expect((await c.del(`/api/me/story/${path}`)).status).toBe(404);
+    }
+    expect((await lee.get('/api/me/story')).body).toMatchObject({ personId: 'uma', events: [], pictures: [], contribution: null });
+    // what is added from now on is a contribution of its own, about uma
+    await lee.post('/api/me/story/events', { kind: 'other', text: 'Took up rowing' });
+    expect((await admin.get('/api/admin/contributions')).body.contributions.map((c: any) => [c.personId, c.events.length]).sort()).toEqual([['lee', 2], ['uma', 1]]);
+  });
+});
+
+describe('approving what was looked at', () => {
+  it('does not let a picture waiting with a change of a page be changed or deleted from My story, before or after it is kept', async () => {
+    const { t, admin, bea, lee } = await world();
+    const sent = await change(lee, 'bea', { op: 'picture-add', uploadId: await uploadFile(t, lee), caption: 'Bea in the garden' });
+    const id = sent.body.change.op.mediaId as string;
+    expect((await lee.patch(`/api/me/story/pictures/${id}`, { caption: 'Other words', people: ['kit'] })).body.error).toBe('waiting');
+    expect((await lee.del(`/api/me/story/pictures/${id}`)).body.error).toBe('waiting');
+    expect((await lee.get('/api/me/story')).body.pictures).toEqual([]);
+    // the review reads the picture as it is stored, which is what keeping it publishes
+    await t.db.execute("UPDATE fh.media SET caption = 'As stored' WHERE id = $1", [id]);
+    const asked = (await admin.get('/api/admin/suggestions')).body.suggestions.find((s: any) => s.id === sent.body.change.id);
+    expect(asked.profile.after).toMatchObject({ caption: 'As stored' });
+    expect((await decide(admin, asked.id)).status).toBe(200);
+    expect((await lee.del(`/api/me/story/pictures/${id}`)).body.error).toBe('change_on_page');
+    expect((await bea.get(`/api/media/${id}`)).body.tags.map((x: any) => x.person.id)).toEqual(['bea']);
+  });
+
+  it('sends a changed entry in place of the one on screen, whose approval is then refused', async () => {
+    const { t, admin, bea, lee } = await world();
+    const event = (await bea.post('/api/me/story/events', { kind: 'other', text: 'Moved the hives.' })).body.event.id;
+    const picture = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), caption: 'Me' })).body.picture.id;
+    const c = (await admin.get('/api/admin/contributions')).body.contributions[0];
+    const approve = (body: Record<string, unknown>) => admin.post(`/api/admin/contributions/${c.id}/decision`, { decision: 'approve', ...body });
+    const event2 = (await bea.patch(`/api/me/story/events/${event}`, { text: 'Sold the hives.' })).body.event;
+    const changed = await bea.patch(`/api/me/story/pictures/${picture}`, { caption: 'Somebody else', people: ['kit'], crop: { x: 0, y: 0, size: 20 } });
+    expect([changed.status, changed.body.waiting]).toEqual([200, false]);
+    const picture2 = changed.body.picture;
+    expect([event2.id === event, picture2.id === picture]).toEqual([false, false]);
+    expect(picture2).toMatchObject({ caption: 'Somebody else', people: ['bea', 'kit'], review: 'pending', crop: { size: 20 } });
+    expect((await approve({ events: [event], pictures: [picture] })).body.error).toBe('invalid_input');
+    expect((await lee.get(`/api/media/${picture2.id}`)).status).toBe(404);
+    // what is there now, by its own ids, is still one contribution
+    expect((await approve({ events: [event2.id], pictures: [picture2.id] })).body).toMatchObject({ events: 1, pictures: 1, remaining: 0 });
+    expect((await lee.get(`/api/media/${picture2.id}`)).body.media.caption).toBe('Somebody else');
+    expect((await bea.get(`/api/story/pictures/${picture2.id}/file`)).status).toBe(302);
+  });
+
+  it('approves only the entries named: what was added after the page was opened goes on waiting', async () => {
+    const { t, admin, bea, lee } = await world();
+    const event = (await bea.post('/api/me/story/events', { kind: 'residence', place: 'York', fromYear: 1996 })).body.event.id;
+    const c = (await admin.get('/api/admin/contributions')).body.contributions[0];
+    const late = (await bea.post('/api/me/story/pictures', { uploadId: await uploadFile(t, bea), caption: 'Never looked at' })).body.picture.id;
+    expect((await admin.post(`/api/admin/contributions/${c.id}/decision`, { decision: 'approve' })).body.error).toBe('entries_required');
+    expect((await admin.post(`/api/admin/contributions/${c.id}/decision`, { decision: 'approve', events: [event], pictures: [] })).body).toMatchObject({ events: 1, pictures: 0, remaining: 1 });
+    expect((await lee.get(`/api/media/${late}`)).status).toBe(404);
+    expect((await bea.get('/api/me/story')).body.pictures).toMatchObject([{ id: late, status: 'pending' }]);
+  });
+});
+
 describe('a proposal that names a record already there', () => {
   it("does not take over someone else's record, and shows what a change of one's own would write over", async () => {
     const { t, admin, bea, lee } = await world();
@@ -125,7 +320,7 @@ describe('who hears what', () => {
   });
 
   it("names the sender by the record, not by what they call their account", async () => {
-    const { t, bea, lee } = await world();
+    const { t, admin, bea, lee } = await world();
     expect((await lee.patch('/api/me', { givenName: 'Mia', familyName: 'Voss' })).status).toBe(200);
     const sent = await change(lee, 'bea', { op: 'life-add', item: { type: 'home', place: 'Harwell' } }, { sources: self });
     const mail = t.outbox.find((m) => /suggested a change/.test(m.subject))!;
@@ -136,6 +331,7 @@ describe('who hears what', () => {
     await lee.post('/api/actions/act-order-cert/take');
     const titles = (await bea.get('/api/sources?q=statement')).body.sources.map((s: any) => s.title);
     expect(titles).toEqual([expect.stringMatching(/^Family statement by Lee Alder, /)]);
+    expect((await admin.get('/api/admin/contributions')).body.contributions[0].by.name).toBe('Lee Alder');
     const kept = JSON.stringify([mail, (await t.db.query('SELECT author_name FROM fh.suggestion')), (await t.db.query('SELECT reason, after FROM fh.change_log')), (await bea.get('/api/actions')).body]);
     expect(kept).not.toContain('Voss');
   });

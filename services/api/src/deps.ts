@@ -312,7 +312,7 @@ export function createDeps(base: BaseDeps): AppDeps {
   const setup = createSetupService({ db, kv, docs, tree, profiles, admin, mode, now, log, forgetUser });
   const profileEdits = createProfileEditService({ db, tree, research, suggestions, docs, kv, now, log, notices, blobs: base.blobs, images: base.images });
   const review = createReviewService({ db, tree, suggestions, profileEdits, log });
-  const story = createStoryService({ db, tree, blobs: base.blobs, images: base.images, mode, notify: (n) => setup.notify(n), resolved: (refId) => setup.resolved(refId), now, log });
+  const story = createStoryService({ db, tree, blobs: base.blobs, images: base.images, edits: profileEdits, tags, mode, notify: (n) => setup.notify(n), resolved: (refId) => setup.resolved(refId), now, log });
 
   const shares = createShareService({ db, kv, tree, images: base.images, config: base.config, now, log });
 

@@ -35,6 +35,8 @@ export interface StoryEvent {
   text: string;
   review: StoryReview;
   status: StoryStatus;
+  /** A change asked for to an entry the family sees waits to be agreed to: until then it stays as it is. */
+  waiting?: true;
 }
 
 /** The square a portrait is cut from, in pixels of the stored (re-encoded) picture: `x`, `y` its top left corner, `size` its side. */
@@ -63,6 +65,8 @@ export interface StoryPicture {
   crop: Crop | null;
   review: StoryReview;
   status: StoryStatus;
+  /** A change asked for to an entry the family sees waits to be agreed to: until then it stays as it is. */
+  waiting?: true;
 }
 
 /** The member's newest contribution (the one waiting, when one is): what the administrators decide. An entry
@@ -84,7 +88,8 @@ export interface Story {
 }
 
 /** `POST|PATCH /api/me/story/events`. null empties a field (on a change); `fromYear` and `toYear` are whole years from 1850 to this year.
-    A PATCH of an entry that was declined sends it again, with whatever else is waiting. */
+    A PATCH of an entry the family does not see yet sends the changed one in its place, under a new id, with
+    whatever else is waiting; one of an entry the family sees goes by the rules of the page (`Changed.waiting`). */
 export interface StoryEventInput {
   kind: StoryEventKind;
   date?: string | null;
@@ -94,7 +99,7 @@ export interface StoryEventInput {
   text?: string | null;
 }
 
-/** `PATCH /api/me/story/pictures/{id}`: a new `crop` cuts the portrait again. A PATCH of a picture that was declined sends it again. */
+/** `PATCH /api/me/story/pictures/{id}`: a new `crop` cuts the portrait again. The same goes for it as for an entry (above). */
 export interface StoryPicturePatch {
   takenDate?: string | null;
   place?: string | null;
@@ -109,14 +114,17 @@ export interface StoryPictureInput extends StoryPicturePatch {
   uploadId: string;
 }
 
+/** What became of a change or a removal. `waiting`: it (or a part of it) waits for an administrator, and what the family sees stays as it was. */
+export interface Changed { waiting: boolean }
+
 export const storyApi = {
   get: (): Promise<Story> => api<Story>('GET', '/api/me/story'),
   addEvent: (body: StoryEventInput): Promise<StoryEvent> => api<{ event: StoryEvent }>('POST', '/api/me/story/events', body).then((j) => j.event),
-  updateEvent: (id: string, body: StoryEventInput): Promise<StoryEvent> => api<{ event: StoryEvent }>('PATCH', '/api/me/story/events/' + enc(id), body).then((j) => j.event),
-  removeEvent: (id: string): Promise<void> => api<{ ok: boolean }>('DELETE', '/api/me/story/events/' + enc(id)).then(() => undefined),
+  updateEvent: (id: string, body: StoryEventInput): Promise<Changed & { event: StoryEvent }> => api('PATCH', '/api/me/story/events/' + enc(id), body),
+  removeEvent: (id: string): Promise<Changed> => api('DELETE', '/api/me/story/events/' + enc(id)),
   addPicture: (body: StoryPictureInput): Promise<StoryPicture> => api<{ picture: StoryPicture }>('POST', '/api/me/story/pictures', body).then((j) => j.picture),
-  updatePicture: (id: string, body: StoryPicturePatch): Promise<StoryPicture> => api<{ picture: StoryPicture }>('PATCH', '/api/me/story/pictures/' + enc(id), body).then((j) => j.picture),
-  removePicture: (id: string): Promise<void> => api<{ ok: boolean }>('DELETE', '/api/me/story/pictures/' + enc(id)).then(() => undefined),
+  updatePicture: (id: string, body: StoryPicturePatch): Promise<Changed & { picture: StoryPicture }> => api('PATCH', '/api/me/story/pictures/' + enc(id), body),
+  removePicture: (id: string): Promise<Changed> => api('DELETE', '/api/me/story/pictures/' + enc(id)),
 };
 
 /* The address a picture is shown from (the `src` of an <img>): the API answers with a redirect to a signed

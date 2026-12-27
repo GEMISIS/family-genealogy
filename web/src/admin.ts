@@ -699,7 +699,7 @@ const CONTRIB_CLS: Record<ContributionStatus, string> = { pending: 'pending', ap
 const EVENT_WORD: Record<string, string> = { residence: 'Home', birth: 'Birth', baptism: 'Baptism', work: 'Work', military: 'Military service', migration: 'Move', marriage: 'Marriage', other: 'Event' };
 const CONTRIB_REFUSED: Record<string, string> = {
   already_decided: 'Another administrator has decided this contribution already. Open the page again to see it.',
-  invalid_input: 'That entry is no longer part of this contribution: its member may have changed or deleted it. Open the page again to see what is waiting.',
+  invalid_input: 'An entry you were shown is no longer part of this contribution: its member may have changed or deleted it. Nothing was decided. Open the page again to see what is waiting.',
   not_found: 'That contribution is no longer there.',
 };
 v.adminContributions = (seq) => {
@@ -764,12 +764,11 @@ function contribCard(c: Contribution, seq: number): HTMLElement {
     return (decision === 'approve' ? 'Approved: ' + (what || n + ' from ' + name) + (r.events + r.pictures === 1 ? ' is' : ' are') + ' now part of the record.' : 'Declined: ' + (what || 'the contribution from ' + name) + '. Only ' + name + ' and administrators see ' + (r.events + r.pictures === 1 ? 'it' : 'them') + '.') +
       (r.remaining ? ' ' + plural(r.remaining, 'entry', 'entries') + ' of this contribution ' + (r.remaining === 1 ? 'is' : 'are') + ' still waiting.' : '') + (note ? ' Your note was kept with the decision.' : '');
   };
-  /* everything (no `choice`), or the one entry or picture named */
+  /* everything on this card, or the one entry or picture named: what is decided is what is shown here, never
+     what its member has added since */
   const decide = (decision: 'approve' | 'decline', btn: HTMLElement, errAt: (msg: string) => void, one?: { kind: 'event' | 'media'; id: string; label: string }): void => {
-    const note = waiting ? val('ct-note-' + cid) : '', choice: ContributionChoice = {};
+    const note = waiting ? val('ct-note-' + cid) : '', choice: ContributionChoice = one ? (one.kind === 'event' ? { events: [one.id] } : { pictures: [one.id] }) : { events: c.events.map((e) => e.id), pictures: c.pictures.map((p) => p.id) };
     if (note) choice.note = note;
-    if (one && one.kind === 'event') choice.events = [one.id];
-    if (one && one.kind === 'media') choice.pictures = [one.id];
     busy(btn, true, decision === 'approve' ? 'Approving…' : 'Declining…');
     adminApi.decideContribution(c.id, decision, choice).then((r) => {
       store.invalidate(); A.reloadIndex(); refreshTabs();
