@@ -68,7 +68,7 @@ describe('new pictures of a story', () => {
   });
 
   it('refuses what is not the sender\'s, not a picture or not said right, and keeps nothing of it', async () => {
-    const { t, admin, bea, lee } = await world();
+    const { t, bea, lee } = await world();
     const theirs = await uploadFile(t, lee);
     const say = (id: string, extra: Record<string, unknown> = {}) => bea.post('/api/stories', { ...sent, markdown: `${words}\n\n![](upload:${id})`, ...extra });
     for (const id of [theirs, 'nothing']) expect((await say(id)).body.error).toBe('invalid_upload');
@@ -89,8 +89,7 @@ describe('new pictures of a story', () => {
     expect((await lee.post('/api/stories', { ...sent, markdown: `${words}\n\n![](picture:${id})` })).body.error).toBe('invalid_story');
     // nor can a suggestion name pictures by hand
     const forged = await lee.post('/api/suggestions', { ...sent, kind: 'story', story: { title: 'Mine', markdown: words }, proposed: { pictures: [{ id }] } });
-    expect(forged.body.suggestion.proposed.pictures).toBeUndefined();
-    expect(admin).toBeDefined();
+    expect([forged.status, forged.body.error]).toEqual([400, 'anchor_required']);
   });
 
   it('go when the draft is withdrawn, move on when it is changed and sent again, and stay with one turned down', async () => {
