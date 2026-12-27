@@ -1979,10 +1979,11 @@ entries now come from tables (docs/database.md).
 
 ### Chapters as one markdown document
 
-A chapter's text is one markdown document (`fh.story.body_md`), in the life story's subset with
+A chapter's text is one markdown document (`fh.story.body_md`), with
 headings, quotes with their attribution, pictures of the record, cards for people, places to visit and
 journeys, links to people and source marks `[^n]`. **The grammar is the header of
-`services/api/src/core/story-md.ts`**, which the server checks and the site's editor writes.
+`services/api/src/core/story-md.ts`**, which the server checks and the site's editor writes. The life story
+on a person's page is written in the same format ("Life story in one document").
 
 `GET /api/stories` lists the chapters without their text, each with `minutes` (to read it, at about 220
 words a minute, at least 1) and `places` (at most 12: the places of its place cards and of its map, from
@@ -2771,10 +2772,11 @@ interface LifeItem {
 ### `POST /api/people/{id}/profile/changes` with a `ProfileChange`
 
 ```ts
-interface ProfileChange { op: ProfileOp; sources?: SourceRef[]; note?: string /* ≤ 600 */ }
-type SourceRef =
-  | { kind: 'link'; url: string; title: string; quote?: string }
-  | { kind: 'citation'; title: string; citation: string; quote?: string; sourceKind?: string }
+interface ProfileChange { op: ProfileOp; sources?: SourceRef[] /* ≤ 20 */; note?: string /* ≤ 600 */;
+  pictures?: NewPicture[] /* new pictures of fields.narrative: "Life story in one document" */ }
+type SourceRef =                                    // ref: what fields.narrative marks it by, [^ref]
+  | { kind: 'link'; url: string; title: string; citation?: string; quote?: string; ref?: string }
+  | { kind: 'citation'; title: string; citation: string; quote?: string; sourceKind?: string; ref?: string }
   | { kind: 'existing'; n: number; note?: string }
   | { kind: 'self'; note?: string };                // "I know this myself"; note: how you know (≤ 600)
 type ProfileOp =
@@ -2932,13 +2934,14 @@ interface ProfileChangeItem {
   id: string; personId: string; person: PersonBrief | null;
   summary: string;                 // "Born: 13 Mar 1975"
   before: unknown; after: unknown; // the part of the page as it is now, and as the change would leave it (null: added / removed)
-  sources: SourceRef[]; sourceLines: { title: string; n?: number; url?: string; citation?: string; quote?: string }[];
+  sources: SourceRef[]; sourceLines: { ref?: string; title: string; n?: number; url?: string; citation?: string; quote?: string }[];
   // a source already in the record: its own title, its number (n) and link; the sender's note as citation
   created: string; by: { name: string; person: PersonBrief | null; mine: boolean };   // name: the account's; person: the sender's entry in the tree (its display name)
   state: 'waiting' | 'applied' | 'declined' | 'withdrawn';
   needs: 'subject' | 'parent' | 'admin'; expected: PersonBrief[];
   agreed: { person: PersonBrief | null; role: 'subject' | 'parent'; at: string | null }[];
   critical: boolean; unverified: boolean; note?: string; decidedRole?: string; decidedAt?: string;
+  lifeStory?: LifeStoryReview;     // a change of fields.narrative ("Life story in one document")
 }
 ```
 
@@ -3064,23 +3067,22 @@ research changes again (paragraphs, timeline) is kept as one rival text (`altern
 Owner (25 Dec 2026): the summary line and the paragraphs are one "nice text editor section", with "markdown
 under the hood for the whole section as one stored place", shown formatted and "editable as one section, not
 as pieces". The other texts (evidence, where the paper runs out, research note) and About are separate.
-Server: `core/narrative.ts` (the markdown, pure), `db/narrative.ts` (storage). Migration 010.
+Owner (26 Dec 2026): "Honestly those can just use the same formatting as stories, including inline images
+and such." Server: `core/story-md.ts` (the format, and what is refused), `core/narrative.ts` (the parser, and
+the old form), `db/narrative.ts` (storage), `core/profile-changes.ts` (changing it). Migration 010.
 
-**The document.** `narrative`: markdown, at most 20,000 characters, `null` (or absent) when there is none.
-This subset is what the page renders and edits; everything else is plain text:
-
-- Blocks: paragraph; `# ` large text (the old summary line); `## ` a heading; `- ` bullet list; `1. ` numbered
-  list; `> ` quote. A blank line parts blocks; a line that starts with a marker starts one (a number other than
-  `1.` does not break into a paragraph). An unmarked line continues the paragraph, item or quote above it.
-  An empty `>` line parts the paragraphs of one quote.
-- Inline: `**bold**`, `*italic*`, `[text](url)` with `http`/`https` addresses only, and `\` before any ASCII
-  punctuation (at the end of a line: a line break). No raw HTML (angle brackets are characters), images, tables
-  or code; `_` has no meaning.
+**The document.** `narrative`: markdown, at most 20,000 characters, `null` (or absent) when there is none. It
+is a story's document ("Chapters as one markdown document"; the grammar is the header of `core/story-md.ts`)
+checked by the same validator: headings, lists, quotes with who said them, pictures of the record, cards for
+people, places to visit and journeys, links to people, source marks `[^12]`. What differs (`LIFE_STORY`): the
+limit, and that it needs no paragraph (a summary line alone will do). Its first `# ` line is the summary line.
 
 **The old form is derived.** `summary` is the first `# ` block as plain text. `bio` (the profile's
 `paragraphs`) is every other block in the safe inline form (`<b>`, `<i>`, `&amp;`, `&lt;`, `&gt;`): headings and
-further `# ` blocks as bold lines, list items as `• …` / `1. …`, a quote in “quotation marks”, a link as its text
-followed by the address in brackets. Both are stored beside the document (`fh.person.summary`, `biography`), so
+further `# ` blocks as bold lines, list items as `• …` / `1. …`, a quote in “quotation marks” with who said it after
+it, a link as its text followed by the address in brackets. Both are clean words: a source mark goes (with the
+space before it, where a stop follows), a picture and a card say nothing, and a link to a person is its words.
+Both are stored beside the document (`fh.person.summary`, `biography`), so
 search, the static build, MCP tools and older pages read them as before. A story the research wrote keeps the
 research's own `summary` and `bio`. Composing goes the other way (`composeNarrative(summary, bio)`: markdown
 characters escaped, `<b>`/`<strong>` → `**`, `<i>`/`<em>` → `*`); deriving from the composed document gives the
@@ -3088,22 +3090,67 @@ values back. Where styles cross in a way asterisks cannot say, an italic is give
 
 **Reading.** `GET /api/people/{id}` carries `person.narrative` (absent when there is none). While the column is
 empty it is composed from `summary` and `biography`. When an administrator has hidden `summary` or `bio`, the
-document served holds only the other, and the profile offers no document to edit.
+document served holds only the other, and the profile offers no document to edit. Beside it, whenever there
+is a narrative, stands what is needed to draw it (`GET /api/people/{id}/profile` has the same `lifeStory`):
+
+```ts
+lifeStory: {
+  refs: { people: {"<id>": PersonBrief}, media: {"<id>": Media}, visits: {"<id>": VisitEntry},
+          journeys: {"<id>": JourneyBrief}, sources: {"<n>": Source} };   // as a chapter's `refs`
+  sources: Source[];   // those the text marks, in the order it first marks them (the first is the reader's 1)
+}
+```
+
+Only what is in the record is there. The sources it marks are also among the page's `sources`, and in
+`fieldSources.narrative`, followed by those given for the text as a whole.
 
 **The profile.** `texts.narrative` is a `Field<string | null>` with key `field:narrative`, listed in `facts` as
 "Life story" (`op: 'fields'`). `field:summary` and `paragraph:<i>` are no longer in `facts`; `texts.summary`
 and `paragraphs` are still served for older pages, with `lists.paragraphs.canAdd: false`.
 
 **Changing it.** `fields.narrative` (a string, or `null`) with `was.narrative`, the exact string served
-(otherwise `409 changed_since` with `now: {narrative}`). Checked: at most 20,000 characters, no control
-characters (tab and newline are white space) and no bidirectional controls; line endings become `\n` and
-trailing spaces go; nothing else is rewritten (`400 invalid_change`). Not with `fields.summary` in the same
-change. The rules are those of the research's texts: a member's change to an existing story waits for an
-administrator and needs a source; filling an empty one applies at once on one's own page (with a source); an
-administrator's applies at once, source and reason optional. The request may be up to 256 KB.
+(otherwise `409 changed_since` with `now: {narrative}`). Line endings become `\n`, trailing spaces and the empty
+lines at both ends go; nothing else is rewritten. Not with `fields.summary` in the same change. The request may be
+up to 256 KB. What is new comes beside `op`, in the shapes stories use:
+
+```
+{ op: {op: 'fields', fields: {narrative}, was: {narrative}},
+  sources?: [{ref?, kind?: 'link', title, url, citation?, quote?} | {ref?, kind?: 'citation', title, citation, quote?}
+             | {kind: 'existing', n, note?} | {kind: 'self', note?}],          // at most 20
+  pictures?: [{uploadId, caption?, date?, place?: "town"|{name, cc, rg?}, people?: [ids]}],
+  note? }
+```
+
+- **Sources.** The text marks one that comes with it by its `ref`, `[^mill-deed]`, and one of the record by its
+  number, `[^12]`. `kind` may be left out: a source with a `url` is a link, one with only a `citation` a
+  citation. Marking a source of the record that the text before did not mark counts as saying how you know: the
+  server adds it to the change's sources as `{kind: 'existing', n}`. One the text does not mark is for the whole
+  of it. When the change is applied (at once, or on approval), each new source becomes one of the record by the
+  stories' rules ("Sources that come with a story": the same address, else the same title and citation, is the
+  same source) and its marks become `[^n]`, in the one transaction and logged with it. The person then cites,
+  for `narrative`, every source the text marks, then those for the whole of it: the ones given now, or, when
+  none is, the ones it had.
+- **Pictures.** `![caption](picture:<id>)` shows one the gallery has: that is text. A new one is uploaded
+  (`POST /api/uploads`) and written `![caption](upload:<upload id>)`, at most 10 at a time, with what is known of
+  it in `pictures`; without `people` it is of the person whose page it is. As with a story, `upload:` exists only
+  in the request: the picture is stored waiting (`review = 'pending'`) before the change is, and the reference
+  rewritten to `picture:<its id>`. It joins the gallery when the change is applied.
+- **Who.** The rules are those of the research's texts: a member's change to an existing story waits for an
+  administrator and needs a source; filling an empty one applies at once on one's own page (with a source); an
+  administrator's applies at once, source and reason optional. **A change that brings a new picture waits for an
+  administrator whoever sends it, unless an administrator does**, and as one piece with everything sent with it;
+  on someone else's page the person is still asked first. Turned down, withdrawn or removed, its pictures are
+  deleted and no source of it is made. An assistant cannot send a new picture, nor keep a change that brings one
+  (`needs_person`); taking a picture's line or a mark out of the text is an edit of the text.
+- **Refusals**, with nothing written: `400 invalid_change` for the text, naming the line (`line 3: the mark
+  [^deed] has no source. …`, `line 1: source 99 is not in the record.`), its length and control characters;
+  `400 invalid_source` for a listed source (`sources[1]: the ref "mill-deed" is given to another source too. …`);
+  for a picture `400 invalid_upload`, `invalid_person`, `invalid_input`, `street_address`, `too_many`, `429
+  too_many`. Taking back the change that made a source is refused while a life story marks it (`409 in_use`).
 
 **The old ops still work.** `fields.summary` and `paragraph-add|edit|remove` change the document: blocks
-that still say what they said are kept as written, only what differs is composed anew. Their `was` compares
+that still say what they said are kept as written, only what differs is composed anew; pictures and cards stay
+where they stood, and a paragraph written in the place of another keeps its source marks. Their `was` compares
 with the derived values. The record editor, approved suggestions and undo, which write `summary` and `bio`,
 go the same way.
 
@@ -3111,6 +3158,26 @@ go the same way.
 story: rewritten | added | removed (+120 / −40 characters)" and `key: 'field:narrative'`. A change of the old
 form keeps its own `before`/`after`, and its `keys` are `['field:narrative', 'field:summary' | 'paragraph:…']`,
 so it is found under the story (`key` is the first).
+
+A change of the document also carries, wherever a `ProfileChangeItem` is given (`review` of the profile, the
+review sets, the approvals, the history, the administrators' lists):
+
+```ts
+lifeStory: {
+  blocks: { op: 'same' | 'added' | 'removed' | 'changed'; before?: string; after?: string }[];  // as story-diff
+  words: { before: number; after: number };
+  refs: { people, media, visits, journeys, sources };   // what either side points at, as above
+  newSources: { ref?: string; title: string; url?: string; citation?: string }[];
+  newPictures: { id: string; caption?, date?, place?, people?: string[], w?, h?, url: string | null }[];
+  sources: { added: number[]; removed: number[] };      // sources of the record whose marks come in, go out
+  pictures: { added: string[]; removed: string[] };     // ids, the new ones among `added`
+}
+```
+
+`newSources` and `newPictures` are what came with the change, until it is kept (then both are empty, and
+`after` has the numbers). A new picture's `url` is for its sender and administrators; `null` for the person
+asked, who cannot open it before an administrator has looked at it, and once it is gone. `ChangeView` has
+`pictures` (without `url`); its `op` stays as it was sent, marks by `ref` included.
 
 **The import.** It composes the document from the research's summary and biography for every person whose
 story was not changed on the site. A story changed on the site is marked `narrative` in `site_fields` and kept
@@ -3521,7 +3588,7 @@ files are deleted. `asPortrait` is the person's own or an administrator's to ask
 ### `GET /api/people/{id}` adds
 
 `about: {text, by: PersonBrief | null, own: boolean} | null` (null when empty or hidden: About can be
-hidden as the field `about`) and `fieldSources: {born?: number[], name?: number[], sex?: number[], …}`.
+hidden as the field `about`), `fieldSources: {born?: number[], name?: number[], sex?: number[], …}` and `lifeStory` (what the narrative points at).
 A field's citations are not in `person.src`. `person.narrative` is the life story ("Life story in one document").
 
 ### "My story"

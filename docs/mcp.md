@@ -24,7 +24,7 @@ assistant, none of them changes the record. (An administrator's assistant can be
 | Tool | What it does |
 |---|---|
 | `search_people` | Find people by name or place (birth and married surnames both match), optionally only within one person's ancestors or descendants, and by surname, place, years of birth or death, war, journeys, a life story or pictures. |
-| `get_person` | One person's full profile: names, dates and places, the life story, timeline, research notes, family (marriages that ended say how), journeys, service, pictures and every numbered source the profile cites, with a plain list of what is missing, unsourced or disputed (`gaps`). A very long profile is shortened unless `full` is asked for. |
+| `get_person` | One person's full profile: names, dates and places, the life story with its source marks, timeline, research notes, family (marriages that ended say how), journeys, service, pictures and every numbered source the profile cites with the mark that cites it, with a plain list of what is missing, unsourced or disputed (`gaps`). A very long profile is shortened unless `full` is asked for. |
 | `get_person_records` | What is behind a person's page: work, military records, milestones (offices, court cases, land), names, records that disagree, ties to other people, records of the enslaved, pictures, places and the sources of each family link. |
 | `get_person_for_update` | The pieces of a person's page that can be changed, each with its id, its value now, its sources, what a change would do, and what is waiting already. |
 | `get_ancestors` / `get_descendants` | A person's tree upwards or downwards, nearest generation first. Ancestors reached only through an unproven link are marked as such. |
@@ -146,6 +146,14 @@ several pieces found together sent as one **set** that is reviewed as a before-a
 3. A set is all or nothing. If anything in it cannot be taken, nothing is sent and the answer lists each
    fault by its place, with how to put it right. `dry_run: true` checks a set and says what would happen
    without sending it.
+
+The life story is one of the `fields`, `narrative`: one markdown document in the same format as a story
+(pictures of the record by id, cards, people linked by id, source marks), at most 20,000 characters, whose
+first line may be a `# ` summary line. `get_person_for_update` with `{"sections": ["story"], "full": true}`
+gives all of it, with the `sources` it marks and the mark (`cite`) of each. A new text replaces the whole, so
+it must hold every line and mark that is to stay. A source that is new to the record gets a `ref` in `sources`
+and is marked `[^ref]`, as in a story; it becomes a source of the record, and the mark its number, when the
+change is kept. New pictures are added on the site, not through an assistant.
 
 An invented example: a register gives Ada Rowan's day of birth and says that she kept a school.
 

@@ -18,6 +18,9 @@
  * those the approved text still shows in that same transaction, and drops the others. Withdrawn or
  * removed for good, they go; turned down, they stay with the draft, which its writer may change and
  * send again (`picture:<id>` of a waiting picture is accepted from the member whose draft holds it).
+ *
+ * The life story on a person's page takes new pictures in the same way (core/profile-changes.ts): they
+ * wait with the change (`change.pictures`), are kept with it, and go when it is turned down.
  */
 import type { Crop, BlobStore, ImageProcessor } from '../ports';
 import type { Db, Row } from '../db/types';
@@ -59,10 +62,16 @@ const refuse = (status: number, code: string, message: string): never => {
 const UPLOAD_LINE_RE = /^( {0,3}!\[.*\]\()upload:([^()\s]+)(\)[ \t]*)$/gm;
 const UPLOAD_RE = /^upload:([^()\s]+)$/;
 
-/** The waiting pictures a suggestion's `proposed` names. */
+/** The waiting pictures a suggestion's `proposed` (or a change to a page) names. */
 export function draftPictures(proposed: unknown): DraftPicture[] {
   const list = isPlainObject(proposed) ? proposed.pictures : undefined;
   return Array.isArray(list) ? list.filter((p): p is DraftPicture => isPlainObject(p) && isId(p.id)) : [];
+}
+
+/** The pictures stored waiting for a change to a person's page: the one it adds, or the new ones of a life story. */
+export function waitingPicturesOf(change: Record<string, unknown>): string[] {
+  const { op } = change;
+  return [...(isPlainObject(op) && op.op === 'picture-add' && isId(op.mediaId) ? [op.mediaId] : []), ...draftPictures(change).map((p) => p.id)];
 }
 
 /** Whether a story (its text or its cover) shows a picture. */
@@ -87,9 +96,10 @@ export interface SentPictures {
 
 /**
  * Reads the new pictures of a story as sent. Nothing is changed yet: until `store`, each stands in the
- * text under its upload's id. Throws SuggestionError.
+ * text under its upload's id. `page`: the text is the life story of that person, who is in each picture
+ * unless `people` says who is. Throws SuggestionError.
  */
-export async function readStoryPictures(deps: PictureDeps, user: SessionUser, snap: Snapshot, sent: { markdown: string; hero?: unknown; pictures?: unknown }): Promise<SentPictures> {
+export async function readStoryPictures(deps: PictureDeps, user: SessionUser, snap: Snapshot, sent: { markdown: string; hero?: unknown; pictures?: unknown }, page?: string): Promise<SentPictures> {
   const uploads: string[] = [];
   const want = (id: string): string => {
     if (!isId(id)) return refuse(400, 'invalid_upload', 'A picture of the story could not be found. Choose it again.');
@@ -100,16 +110,16 @@ export async function readStoryPictures(deps: PictureDeps, user: SessionUser, sn
   const asHero = typeof sent.hero === 'string' ? UPLOAD_RE.exec(sent.hero) : null;
   if (asHero) want(asHero[1] as string);
   const hero = asHero ? asHero[1] : sent.hero;
-  if (uploads.length > MAX_NEW_PICTURES) return refuse(400, 'too_many', `At most ${MAX_NEW_PICTURES} new pictures at a time. Send the story, then add the others.`);
+  if (uploads.length > MAX_NEW_PICTURES) return refuse(400, 'too_many', `At most ${MAX_NEW_PICTURES} new pictures at a time. Send these first, then add the others.`);
 
   // pictures of the caller's own that wait with an earlier draft of theirs
   const shown = storyMdRefs(markdown).media.concat(typeof hero === 'string' ? [hero] : []);
   const unknown = [...new Set(shown)].filter((id) => !uploads.includes(id) && !snap.mediaById.has(id));
-  const carried = unknown.length ? (await ownDraftPictures(deps.db, user.sub)).filter((p) => unknown.includes(p.id)) : [];
+  const carried = unknown.length && page === undefined ? (await ownDraftPictures(deps.db, user.sub)).filter((p) => unknown.includes(p.id)) : [];
 
   const told = new Map<string, Record<string, unknown>>();
   if (sent.pictures !== undefined && sent.pictures !== null) {
-    if (!Array.isArray(sent.pictures) || sent.pictures.length > 50) return refuse(400, 'invalid_story', 'pictures must be a list of {uploadId, caption?, date?, place?, people?}.');
+    if (!Array.isArray(sent.pictures) || sent.pictures.length > 50) return refuse(400, page === undefined ? 'invalid_story' : 'invalid_change', 'pictures must be a list of {uploadId, caption?, date?, place?, people?}.');
     for (const p of sent.pictures) if (isPlainObject(p) && typeof p.uploadId === 'string') told.set(p.uploadId, p);
   }
   const fresh: { upload: Row; words: PictureWords; people: string[] }[] = [];
@@ -126,7 +136,7 @@ export async function readStoryPictures(deps: PictureDeps, user: SessionUser, sn
       if (e instanceof ProfileError) return refuse(e.status, e.code, e.message);
       throw e;
     }
-    const people = raw.people ?? [];
+    const people = raw.people ?? (page === undefined ? [] : [page]);
     if (!Array.isArray(people) || people.length > 30) return refuse(400, 'invalid_input', 'people must be a list of at most 30 people from the tree.');
     for (const p of people) if (!isId(p) || !snap.index.pos.has(p)) return refuse(400, 'invalid_person', 'Someone named in the picture is not in the tree.');
     fresh.push({ upload: await findPictureUpload(deps, user.sub, id, refuse), words, people: [...new Set(people as string[])] });

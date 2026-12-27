@@ -68,7 +68,8 @@ document, with `summary` and `biography` kept as its older form (derived from it
 on the site); and `narrative_research`, the research's document for a story changed on the site, once the
 research says something new. Both are nullable and start empty: the API composes the document from the
 older columns until the import (`npx tsx scripts/import-workspace.ts`) or a change on the site fills it.
-The mark that it was changed on the site is `narrative` in `site_fields`.
+The mark that it was changed on the site is `narrative` in `site_fields`. The text is in the format of a story
+(docs/spec.md); the sources it cites are rows of `citation` with `field = 'narrative'`. That needed no migration.
 
 **`hidden_field`** — one field of one person that an administrator has hidden. Key (`person_id`, `field`).
 
@@ -374,6 +375,8 @@ keeps who, when and the reason. All of this lives in the existing columns: no mi
 `kind = 'story-pitch'` (an idea for a chapter) keeps `proposed.pitch`; nor did it need one.
 `kind = 'profile'` (a change to a person's page, docs/spec.md "Edit profile") keeps the change in
 `proposed.change` and, once applied, what it did in `proposed.applied` (`{fields, sources, made, noop}`).
+The sources a life story marks by `ref` are in `change.sources`, its new pictures (rows of `media` with
+`review = 'pending'`) in `change.pictures`.
 Migration 008 adds `other_person_id` (the second person of a change that joins two; phase 3),
 `approvals` (`jsonb` `[{personId, by?, at?}]`: who besides an administrator must agree; null or empty:
 an administrator only), `decided_role` (`self`: the person's own change, applied at once; `admin`;

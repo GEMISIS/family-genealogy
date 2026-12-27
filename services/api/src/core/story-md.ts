@@ -1,11 +1,12 @@
 /**
- * A story (a published chapter) as one markdown document: fh.story.body_md. It is the life story's
- * subset (core/narrative.ts, whose parser reads it) with a little more. The server's validation and
- * the site's editor are both built to this text.
+ * A story (a published chapter, fh.story.body_md) and the life story on a person's page
+ * (fh.person.narrative) are each one markdown document, in the one format below. What the two differ in
+ * is `STORY` and `LIFE_STORY`: their limits and what they are called. The parser is core/narrative.ts.
+ * The server's validation and the site's editor are both built to this text.
  *
  * Blocks, parted by an empty line:
  *  - a paragraph;
- *  - `# ` the large opening line (as in a life story);
+ *  - `# ` the large opening line (a life story's summary line);
  *  - `## ` a heading;
  *  - `- ` a list;
  *  - `1. ` a numbered list;
@@ -32,7 +33,8 @@
  * the record, and the reference rewritten, before a story is stored (core/story-pictures.ts), so no
  * stored story holds one, and a document that still does is refused.
  *
- * Limits: at most 60,000 characters; at least one paragraph; every person, picture, place to visit,
+ * Limits: at most 60,000 characters (a life story: 20,000); at least one paragraph (a life story may
+ * be its summary line alone); every person, picture, place to visit,
  * journey and source number named must be in the record. A line starting `::` or `![` that is not
  * one of the above is refused, as is a picture inside other text.
  *
@@ -42,23 +44,23 @@
 import { isId, isPlainObject } from './validate';
 import type { StoryContext, StoryDraft, StoryRefs } from './blocks';
 import { CLEARABLE, bad, convertLegacyBody, optional, plain, validateStoryBlocks } from './blocks';
-import { CONTROL, blocksOf, escapeInline, lines, paragraphToMarkdown, parseInline } from './narrative';
+import { ATTRIBUTION_RE, CARD_RE, CONTROL, NARRATIVE_MAX, NOTE_RE, PERSON_HREF, PICTURE_RE, blocksOf, escapeInline, lines, paragraphToMarkdown, parseInline } from './narrative';
 
 export const STORY_MD_MAX = 60_000;
 const GENERAL_MAX = 200;
 export const CARD_TYPES = ['person', 'place', 'journey'] as const;
 export type CardType = (typeof CARD_TYPES)[number];
 
-/** The grammar in a few lines, for the description of a tool. */
+/** The grammar in a few lines, for the description of a tool: the one text for stories and life stories. */
 export const STORY_MD_HELP = [
-  'The text of a story is one markdown document. Blocks, parted by an empty line:',
+  'The text of a story, and the life story on a person\'s page (`narrative`, update_person), is one markdown document. Blocks, parted by an empty line:',
   '- a paragraph; `# ` the large opening line; `## ` a heading; `- ` a list; `1. ` a numbered list;',
   '- `> ` a quote; its last line may be `> — who said or wrote it, where and when`;',
   '- on a line of its own, a picture of the record: `![caption](picture:<picture id>)` (the caption may be empty);',
   '- on a line of its own, a card: `::person <person id> | optional note`, `::place <place-to-visit id> | optional note`, `::journey <journey id> | optional note`.',
   'Inline: `**bold**`, `*italic*`, `[words](https://…)`, `[words](person:<person id>)` (link a person the first time the story names them), source marks, and a backslash before punctuation. No HTML, tables or code.',
-  'A source mark goes right after the sentence it supports. `[^12]` is source number 12 of the record (search_sources finds the numbers). A source the record does not have yet is listed in `sources` with a `ref` and marked by it: "They sold the mill.[^mill-deed]" with `{"ref": "mill-deed", "title": "Deed of the mill", "citation": "Deed book 4, page 12"}`; publishing gives it a number. A source listed without a mark is shown as one the whole story draws on.',
-  `At most ${STORY_MD_MAX} characters and at least one paragraph; every id and source number must exist in the record.`,
+  'A source mark goes right after the sentence it supports. `[^12]` is source number 12 of the record (search_sources finds the numbers). A source the record does not have yet is listed in `sources` with a `ref` and marked by it: "They sold the mill.[^mill-deed]" with `{"ref": "mill-deed", "title": "Deed of the mill", "citation": "Deed book 4, page 12"}`; it gets a number when the text is kept. A source listed without a mark is one the whole text draws on.',
+  `At most ${STORY_MD_MAX} characters and at least one paragraph (a life story: ${NARRATIVE_MAX}); every id and source number must exist in the record.`,
 ].join('\n');
 
 // ---------------------------------------------------------------------------------------------
@@ -82,12 +84,9 @@ export interface StoryMdBlock {
   wrong?: string;
 }
 
-const PICTURE_RE = /^ {0,3}!\[(.*)\]\(picture:([^()\s]+)\)[ \t]*$/;
-const CARD_RE = /^ {0,3}::(person|place|journey)[ \t]+([^|\s]+)[ \t]*(?:\|(.*))?$/;
 const SPECIAL_RE = /^ {0,3}(?:::|!\[)/;
-const ATTRIBUTION_RE = /^—[ \t]+(.*)$/;
 
-const KINDS = { h1: 'big', h2: 'heading', p: 'paragraph', ul: 'list', ol: 'numbered', quote: 'quote' } as const;
+const KINDS = { h1: 'big', h2: 'heading', p: 'paragraph', ul: 'list', ol: 'numbered', quote: 'quote', shown: 'card' } as const;
 
 /** The blocks of the ordinary lines from `from` to `to` (those between pictures and cards). */
 function textBlocks(all: readonly string[], from: number, to: number): StoryMdBlock[] {
@@ -147,12 +146,8 @@ export function parseStoryMd(md: string): StoryMdBlock[] {
   return out;
 }
 
-const PERSON_HREF = 'person:';
-const linkable = (href: string): boolean => href.startsWith(PERSON_HREF) || /^https?:\/\/[^/]/i.test(href);
 /** What names a source that comes with a draft: it starts with a letter, so it is never read as a number. */
 export const SOURCE_KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
-/** A source mark (of a number, of a key, or of neither), or a backslash and what it takes (so that `\[^1]` is read as words). */
-const NOTE_RE = /\\.|\[\^(?:(\d{1,9})|([a-z][a-z0-9-]{0,31}))\]|\[\^[^\]\n]*\](?!\()/gs;
 /** A source written out under its mark, as markdown's footnotes are. */
 const FOOTNOTE_RE = /^\[\^[^\]\n]+\]:/m;
 
@@ -181,7 +176,7 @@ function inlineOf(src: string): Inline {
     }
     return '';
   });
-  const read = parseInline(bare, linkable);
+  const read = parseInline(bare);
   const people: string[] = [];
   for (const x of read) if (x.href?.startsWith(PERSON_HREF) && !people.includes(x.href.slice(PERSON_HREF.length))) people.push(x.href.slice(PERSON_HREF.length));
   const picture = [...bare.matchAll(/\\.|!\[[^\]\n]*\]\((?:picture|upload):/g)].some((m) => m[0].startsWith('!'));
@@ -252,15 +247,32 @@ export function numberKeys(md: string, numbers: ReadonlyMap<string, number>): st
     .join('\n');
 }
 
-/** Checks a document and returns it as it is stored, with what it refers to. Throws StoryDraftError naming the line. */
-export function validateStoryMd(input: unknown, ctx: StoryContext): { markdown: string; refs: StoryMdRefs } {
-  const long = `A story is at most ${STORY_MD_MAX} characters.`;
-  if (typeof input !== 'string') return bad('markdown must be the text of the story.');
-  if (input.length > STORY_MD_MAX * 2) return bad(long);
+/** What a story and a life story differ in. */
+export interface DocumentRule {
+  max: number;
+  /** "A story", "The story". */
+  a: string;
+  the: string;
+  /** Whether it needs a paragraph. */
+  paragraph: boolean;
+}
+export const STORY: DocumentRule = { max: STORY_MD_MAX, a: 'A story', the: 'The story', paragraph: true };
+export const LIFE_STORY: DocumentRule = { max: NARRATIVE_MAX, a: 'A life story', the: 'The life story', paragraph: false };
+
+/** A document sent to be stored, spelt as it is stored ('' when it is empty). Throws StoryDraftError for what no text may be. */
+export function tidyDocument(input: unknown, rule: DocumentRule): string {
+  const long = `${rule.a} is at most ${rule.max} characters.`;
+  if (typeof input !== 'string') return bad(`${rule.the} must be text (markdown).`);
+  if (input.length > rule.max * 2) return bad(long);
   const text = lines(input);
-  if (CONTROL.test(text)) return bad('The story holds a control character. Type it again, or paste it as plain text.');
+  if (CONTROL.test(text)) return bad(`${rule.the} holds a control character. Type it again, or paste it as plain text.`);
   const markdown = text.split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n').replace(/^\n+|\n+$/g, '');
-  if (markdown.length > STORY_MD_MAX) return bad(long);
+  return markdown.length > rule.max ? bad(long) : markdown;
+}
+
+/** Checks a document and returns it as it is stored, with what it refers to. Throws StoryDraftError naming the line. */
+export function validateStoryMd(input: unknown, ctx: StoryContext, rule: DocumentRule = STORY): { markdown: string; refs: StoryMdRefs } {
+  const markdown = tidyDocument(input, rule);
   let paragraph = false;
   for (const b of parseStoryMd(markdown)) {
     const at = `line ${b.line}`;
@@ -282,7 +294,7 @@ export function validateStoryMd(input: unknown, ctx: StoryContext): { markdown: 
       if (b.kind === 'paragraph' && read.words.trim()) paragraph = true;
     }
   }
-  if (!paragraph) return bad('A story needs at least one paragraph of text.');
+  if (rule.paragraph && !paragraph) return bad(`${rule.a} needs at least one paragraph of text.`);
   return { markdown, refs: storyMdRefs(markdown) };
 }
 
@@ -309,9 +321,9 @@ function inline(s: string): string {
     paragraphToMarkdown(held)
       .replace(/\uE000(\d+)\uE001/g, (_all: string, n: string) => links[Number(n)] ?? '')
       .replace(/\uE002(\d+)\uE003/g, '[^$1]')
-      // words that would be read as a card or a picture
+      // words that would be read as a picture
       .split('\n')
-      .map((l) => l.replace(/^(::|!\[)/, '\\$1'))
+      .map((l) => l.replace(/^!\[/, '\\$&'))
       .join('\n')
   );
 }
@@ -514,15 +526,10 @@ function paired(removed: readonly StoryMdBlock[], added: readonly StoryMdBlock[]
   return [...out, ...removed.slice(r).map(gone), ...added.slice(a).map(come)];
 }
 
-/**
- * What publishing `after` over `before` changes, block by block (a longest common subsequence; a
- * block that moved shows as removed and added). `before` null: a new chapter, everything added.
- * A field `after` does not give is kept by publishing (db/story-writer.ts), so it is no change, unless
- * `clear` names it.
- */
-export function storyDiff(before: StoryDraft | null, after: StoryDraft): StoryDiff {
-  const a = before ? parseStoryMd(before.markdown) : [];
-  const b = parseStoryMd(after.markdown);
+/** What one document changes in another, block by block (a longest common subsequence; a block that moved shows as removed and added). `before` '': everything added. */
+export function documentDiff(before: string, after: string): Pick<StoryDiff, 'blocks' | 'words'> {
+  const a = parseStoryMd(before);
+  const b = parseStoryMd(after);
   const same = (i: number, j: number) => (a[i] as StoryMdBlock).md === (b[j] as StoryMdBlock).md;
   // two very long documents are not compared block by block: all of one is taken out and all of the other put in
   const compared = a.length * b.length <= COMPARE_MAX;
@@ -551,6 +558,15 @@ export function storyDiff(before: StoryDraft | null, after: StoryDraft): StoryDi
     else added.push(b[j++]!);
   }
   flush();
+  return { blocks, words: { before: storyMdRefs(before).words, after: storyMdRefs(after).words } };
+}
+
+/**
+ * What publishing `after` over `before` changes. `before` null: a new chapter, everything added.
+ * A field `after` does not give is kept by publishing (db/story-writer.ts), so it is no change, unless
+ * `clear` names it.
+ */
+export function storyDiff(before: StoryDraft | null, after: StoryDraft): StoryDiff {
   const fields: StoryDiff['fields'] = [];
   for (const name of DIFF_FIELDS) {
     const now = after[name];
@@ -566,7 +582,7 @@ export function storyDiff(before: StoryDraft | null, after: StoryDraft): StoryDi
   const drew = before?.generalSources ?? [];
   const draws = after.generalSources ?? drew;
   if (JSON.stringify(drew) !== JSON.stringify(draws)) fields.push({ name: 'generalSources', before: drew.length ? drew : null, after: draws.length ? draws : null });
-  return { fields, blocks, words: { before: before ? storyMdRefs(before.markdown).words : 0, after: storyMdRefs(after.markdown).words } };
+  return { fields, ...documentDiff(before?.markdown ?? '', after.markdown) };
 }
 
 /** True when publishing would change nothing. */
