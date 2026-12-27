@@ -17,6 +17,7 @@ import { lifeApi } from './life-api.ts';
 import { pictureSrc } from './story-api.ts';
 import { parseStory, storyRefs as textRefs } from './story-md.ts';
 import type { StoryDoc as StoryText } from './story-md.ts';
+import type { Run } from './md.ts';
 import type { Media, Source, Story, Suggestion, VisitData, VisitEntry } from './types.ts';
 
 declare module './types.ts' {
@@ -332,6 +333,40 @@ export interface StoryRefs {
   sources: number[];
   /** ids of the journeys on `journey` cards */
   journeys: string[];
+}
+
+/* older inline text (`<b>`, `<i>`, `<em>`, `[[id|words]]`, entities) as words with looks */
+function oldRuns(text: string, src?: number[]): Run[] {
+  const plain = (t: string): string => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, '\u00a0').replace(/&amp;/g, '&');
+  const out: Run[] = [];
+  let b = 0, i = 0;
+  text.split(/(<\/?(?:b|i|em)>|\[\[[^\]|]+\|[^\]]*\]\])/).forEach((t) => {
+    const tag = /^<(\/?)(b|i|em)>$/.exec(t), who = /^\[\[([^\]|]+)\|([^\]]*)\]\]$/.exec(t), by = tag && tag[1] ? -1 : 1;
+    if (tag) { if (tag[2] === 'b') b = Math.max(0, b + by); else i = Math.max(0, i + by); }
+    else if (t) out.push({ text: plain(who ? who[2] : t), ...(b ? { b: true as const } : {}), ...(i ? { i: true as const } : {}), ...(who ? { href: 'person:' + who[1] } : {}) });
+  });
+  (src || []).forEach((n) => { out.push({ text: '', note: n }); });
+  return out;
+}
+/** A story's text as a document, also when it was sent as blocks (as the server converts them: a timeline and a map
+    become a heading and a list): what a draft of that kind is changed from. */
+export function textOf(doc: Pick<StoryDoc, 'body' | 'text'>): StoryText {
+  if (doc.text) return doc.text;
+  const head = (t: string | undefined): StoryText => (t ? [{ type: 'h', runs: [{ text: t }] }] : []);
+  return doc.body.flatMap((b): StoryText => {
+    switch (b.type) {
+      case 'heading': return head(b.text);
+      case 'text': return [{ type: 'p', runs: oldRuns(b.text, b.src) }];
+      case 'quote': return [{ type: 'quote', paras: b.text.split(/\n\s*\n/).map((t) => [{ text: t }]), by: [{ text: b.source }, ...(b.n ? [{ text: ' ' }, { text: '', note: b.n }] : [])] }];
+      case 'figure': return [{ type: 'picture', ref: 'picture:' + b.media, caption: oldRuns(b.caption || '') }];
+      case 'person': return [{ type: 'card', card: 'person', id: b.id, note: b.note }];
+      case 'place': return [{ type: 'card', card: 'place', id: b.visit, note: b.note }];
+      case 'journey': return [{ type: 'card', card: 'journey', id: b.id, note: b.note }];
+      case 'timeline': return [...head(b.title), { type: 'ul', items: b.items.map((it) => [...(it.date ? [{ text: it.date, b: true as const }, { text: ' ' }] : []), ...oldRuns(it.text, it.src)]) }];
+      case 'map': return [...head(b.title), { type: 'ul', items: b.places.map((p) => [{ text: p.name + (p.year != null ? ' (' + p.year + ')' : '') + (p.note ? ': ' + p.note : '') }]) }];
+      default: return [];
+    }
+  });
 }
 
 /** What a story refers to, whichever form its text is in. */

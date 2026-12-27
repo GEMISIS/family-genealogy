@@ -128,12 +128,14 @@ function topAt(state: EditorState): { node: PNode; at: number } {
   const at = s.$to.depth ? s.$to.before(1) : Math.min(s.to, state.doc.content.size - (state.doc.lastChild as PNode).nodeSize);
   return { node: state.doc.nodeAt(at) as PNode, at };
 }
-/** Puts a picture or a card after the block the cursor is in (in place of an empty line), chosen. */
+/** Puts a picture or a card after the block the cursor is in (in place of an empty line); writing goes on on the line after it. */
 export function insertBlock(view: EditorView, node: PNode): void {
   const { node: top, at } = topAt(view.state), empty = top.type === N.paragraph && !top.content.size, tr = view.state.tr;
   const to = empty ? at : at + top.nodeSize;
   if (empty) tr.replaceWith(at, at + top.nodeSize, node); else tr.insert(to, node);
-  view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, to)).scrollIntoView());
+  const after = to + node.nodeSize, next = tr.doc.nodeAt(after);
+  if (!next || next.type !== N.paragraph) tr.insert(after, N.paragraph.create());
+  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, after + 1)).scrollIntoView());
   view.focus();
 }
 export const pictureNode = (ref: string, caption: readonly Run[] | string): PNode => N.picture.create({ ref }, inlineOf(typeof caption === 'string' ? (caption ? [{ text: caption }] : []) : caption));
@@ -210,7 +212,13 @@ const enter: Command = (state, dispatch) => {
   if (s instanceof NodeSelection && $from.depth === 0) return lineAfter(state, dispatch, s.from);
   const kind = $from.parent.type;
   if (kind === N.picture || kind === N.quote_by) return lineAfter(state, dispatch, $from.before(1));
-  if (kind !== N.quote_text || !s.empty || $from.parent.content.size) return false;
+  if (kind !== N.quote_text) return false;
+  /* another paragraph of the quote */
+  if (!s.empty || $from.parent.content.size) {
+    if (!$from.sameParent(s.$to)) return false;
+    if (dispatch) dispatch(state.tr.deleteSelection().split($from.pos, 1, [{ type: N.quote_text }]).scrollIntoView());
+    return true;
+  }
   const quote = $from.node(1), i = $from.index(1);
   /* an empty line at the end of a quote: on to who said it. An empty quote: an ordinary line again */
   if (quote.childCount === 2) return setKind('paragraph')(state, dispatch);
@@ -257,7 +265,18 @@ const plugins = [
         doc.descendants((n, at) => { if (PLACE[n.type.name] && !n.content.size) out.push(Decoration.node(at, at + n.nodeSize, { class: 'st-empty', 'data-ph': PLACE[n.type.name] })); return !n.isTextblock; });
         return DecorationSet.create(doc, out);
       },
-      /* typing while a picture or a card is chosen writes after it, never in its place */
+      /* typing while a picture or a card is chosen writes after it, never in its place (a phone's keyboard says so
+         only with `beforeinput`) */
+      handleDOMEvents: {
+        beforeinput: (view, e) => {
+          const s = view.state.selection;
+          if (!(s instanceof NodeSelection) || s.$from.depth !== 0 || !/^insert(Text|CompositionText|ReplacementText)$/.test(e.inputType)) return false;
+          e.preventDefault();
+          lineAfter(view.state, view.dispatch, s.from);
+          if (e.data) view.dispatch(view.state.tr.insertText(e.data));
+          return true;
+        },
+      },
       handleTextInput(view, _from, _to, text) {
         const s = view.state.selection;
         if (!(s instanceof NodeSelection) || s.$from.depth !== 0) return false;

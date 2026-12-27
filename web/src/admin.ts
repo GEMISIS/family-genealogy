@@ -19,6 +19,7 @@ import { nav } from './nav.ts';
 import { namesAnd, sentWhen } from './profile-core.ts';
 import type { ProfileChangeItem } from './profile-core.ts';
 import type { DraftEditor } from './admin-draft.ts';
+import { storyCardBody, storyReviews } from './story-review.ts';
 import type { AskOptions, ElementKind, FormError, Picker, PickerOptions } from './ui.ts';
 import type { ActionBase, Author, DecisionInput, Invite, InviteInput, PatchOp, PersonLine, Proposal, ProposalDecisionInput, ProposalStatus, StoreError, Suggestion, SuggestionSource, SuggestionStatus } from './types.ts';
 
@@ -323,6 +324,7 @@ function drawQueue(seq: number, said?: string): void {
       box.innerHTML = '<p class="note">' + list.length + ' suggestion' + (list.length === 1 ? '' : 's') + (status === 'pending' ? ', oldest first.' : ', newest first.') + '</p>';
       list.forEach((s) => { box.appendChild(card(s, status, seq)); });
       if (typeof v.storyDrafts === 'function') v.storyDrafts(box, list);
+      storyReviews(box, list);
     }
     if (status === 'pending') pagesBlock(seq);
     if (said) flashAt('q-flash', said);
@@ -377,7 +379,7 @@ function card(s: Suggestion, status: SuggestionStatus, seq: number): HTMLElement
   el.className = 'card sg st-' + (s.status || status);
   const head = '<header class="card-h"><span class="status ' + esc(s.status || status) + '">' + esc(A.statusWord(s.status || status)) + '</span><h2>' + esc(s.summary) + '</h2>' +
     '<p class="note">' + esc(A.kindWord(s.kind)) + ' · ' + (s.personId ? 'about ' : '') + A.personLink(s) + ' · from ' + who(s) + (s.created ? ' · sent ' + esc(u.date(s.created)) : '') + (s.via === 'mcp' ? ' · through an assistant (MCP)' : '') + '</p></header>';
-  const body = A.suggestionBody(s), editable = editKindOf(s);
+  const body = storyCardBody(s) || A.suggestionBody(s), editable = editKindOf(s);
   if (status !== 'pending') {
     el.innerHTML = head + body + attachLinks(s) + (s.note ? '<p class="admin-note"><b>Decision note:</b> ' + esc(s.note) + '</p>' : '') +
       (s.decidedAt ? '<p class="note">Decided ' + esc(u.date(s.decidedAt)) + (s.decidedBy && st.user && s.decidedBy === st.user.sub ? ' by you' : '') + '</p>' : '') +
@@ -432,7 +434,7 @@ function card(s: Suggestion, status: SuggestionStatus, seq: number): HTMLElement
     const actionId = s.actionId, doneBox = el.querySelector('#dc-done-' + sid);
     const done = decision === 'approve' && doneBox instanceof HTMLInputElement && doneBox.checked;
     /* an approved journey, fact or chapter is written to the record as it stands, with or without a patch */
-    const written = decision === 'approve' && (!!body.patch || !!editable);
+    const written = decision === 'approve' && (!!body.patch || !!editable || s.kind === 'story');
     (edited ? adminApi.decideEdited(s.id, edited) : store.admin.decide(s.id, body)).then(() => {
       if (done && actionId) store.admin.actionStatus(actionId, { status: 'done', note: 'Reported by ' + (s.by?.name || 'a family member') + '.' }).then(null, () => { });
       if (written) { store.invalidate(); A.reloadIndex(); }

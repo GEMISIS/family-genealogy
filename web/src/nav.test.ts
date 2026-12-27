@@ -21,7 +21,7 @@ const TABLE: Array<[string, string]> = [
   ['times', '/places'], ['service', '/places/wars'],
   ['journeys', '/journeys'], ['journey-j-12', '/journeys/j-12'],
   ['stories', '/stories'], ['stories-places', '/stories/places'], ['s-the-crossing', '/stories/the-crossing'], ['s-places', '/stories/story/places'],
-  ['stories-write', '/stories/write'], ['stories-write-the-crossing', '/stories/write/the-crossing'],
+  ['stories-write', '/stories/write'], ['stories-write-the-crossing', '/stories/write/the-crossing'], ['stories-edit-the-crossing', '/stories/the-crossing/edit'], ['stories-edit-places', '/stories/story/places/edit'],
   ['photos', '/photos'], ['photo-m12', '/photos/m12'], ['photos-of-abel', '/photos/of/abel-rowan-1915'],
   ['sources', '/sources'], ['walls', '/trail'], ['wall-abel', '/trail/abel'], ['help', '/help'], ['help-new', '/help/new'], ['help-act-order', '/help/act-order'],
   ['account', '/account'], ['account-signin', '/account/signin'], ['my-story', '/my-story'], ['my-story-moves', '/my-story/moves'],

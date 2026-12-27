@@ -45,7 +45,7 @@ declare module './core.ts' {
     storyPreview(story: unknown, box: HTMLElement): void;
     /** Draws the story each suggestion of `list` carries as a draft into its placeholder under `root`
         (`[data-story-draft="<suggestion id>"]`, which `A.suggestionBody` writes): the review queue and "My suggestions".
-        Under a draft of the reader's own that waits, or was turned down, stands the way to change it and send it again. */
+        Under a draft of the reader's own that was turned down stands the way to change it and send it again. */
     storyDrafts(root: ParentNode, list: readonly { id: string; kind?: string; status?: string; note?: string; by?: { sub: string }; proposed?: Record<string, unknown> }[]): void;
     /** The block for a profile: the stories this person is in, by title ('' when there are none). */
     storiesOf(personId: string): string;
@@ -216,7 +216,8 @@ function globeLeft(ctx: Ctx): boolean { const yes = ctx.globes < (phone() ? 1 : 
 function hooks(ctx: Ctx): StoryHooks {
   return {
     person: (id) => (P(id) ? '#p-' + id : ''),
-    source: (n) => cites(ctx, [n]),
+    /* in a preview a source is a number before its title has been read */
+    source: (n) => cites(ctx, [n]) || (ctx.preview ? '<span class="cite">' + n + '</span>' : ''),
     picture: (ref, caption, words) => {
       const m = mediaOf(ctx.doc, ref.replace(/^picture:/, ''));
       return m ? figureOf(ctx, m, caption, words || m.caption || '', pairs(m) ? 'pairs' : '') : '';
@@ -461,6 +462,11 @@ v.story = (slug, seq) => {
 /* A draft, or any chapter, drawn into a box of another page (the review queue). Drawn at once from what
    is in memory; the places to visit and the sources it cites are added when they arrive. */
 let previews = 0;
+/** The same as HTML, from what is in memory (story-review.ts `storyDraftPreview`). */
+export function previewOf(story: unknown): string {
+  try { return articleHtml({ doc: toDoc(story), visit: null, S: {}, places: [], figs: [], maps: [], globes: 0, preview: true, journeys: {} }); }
+  catch { return '<p class="note">This draft could not be drawn as a story.</p>'; }
+}
 v.storyPreview = (story, box) => {
   const doc = toDoc(story), n = String(++previews);
   box.dataset.stoPreview = n;
@@ -486,8 +492,8 @@ v.storyDrafts = (root, list) => {
        drew the card listed it under the story as it came */
     const raw = draft && typeof draft === 'object' && 'markdown' in draft ? box.nextElementSibling : null;
     if (raw && raw.matches('dl.facts')) raw.remove();
-    /* the reader's own draft, while it waits or after it was turned down: changed in the form it was written in */
-    const mine = !s.by || s.by.sub === me, open = s.status === 'pending' || (s.status === 'rejected' && !isWithdrawn(s));
+    /* the reader's own draft after it was turned down: changed where it was written (one that waits has this on its card) */
+    const mine = !s.by || s.by.sub === me, open = s.status === 'rejected' && !isWithdrawn(s);
     const next = box.nextElementSibling;
     if (next && next.classList.contains('sto-draft-acts')) next.remove();
     if (st.api && mine && open) box.insertAdjacentHTML('afterend', '<p class="sto-draft-acts"><a class="btn quiet small" href="#stories-write-' + esc(encodeURIComponent(s.id)) + '">Change and send again<span class="sr">: your story</span></a></p>');

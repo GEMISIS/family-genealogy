@@ -527,7 +527,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `/tree/pedigree/<slug>[/<slug>]`; `times` `/places` (`service` `/places/wars`, which lands on the wars);
     `journeys` `/journeys`; `journey-<id>` `/journeys/<id>`; `stories` `/stories`; `stories-places`
     `/stories/places`; `s-<slug>` `/stories/<slug>` (a story whose slug is `places`, `write` or `story`:
-    `/stories/story/<slug>`); `stories-write[-<id>]` `/stories/write[/<id>]`; `photos` `/photos`; `photo-<id>`
+    `/stories/story/<slug>`); `stories-write[-<id>]` `/stories/write[/<id>]`; `stories-edit-<slug>`
+    `/stories/<slug>/edit`; `photos` `/photos`; `photo-<id>`
     `/photos/<id>`; `photos-of-<id>` `/photos/of/<slug>`; `sources` `/sources`; `walls` `/trail`; `wall-<id>`
     `/trail/<id>`; `help` `/help`; `help-new` `/help/new`; `help-<id>` `/help/<id>`; `account[-<tab>]`
     `/account[/<tab>]`; `my-story[-<tab>]` `/my-story[/<tab>]`; `mine[-<tab>]` `/my-suggestions[/<tab>]`;
@@ -1979,7 +1980,8 @@ journeys, links to people and source marks `[^n]`. **The grammar is the header o
 `services/api/src/core/story-md.ts`**, which the server checks and the site's editor writes.
 
 `GET /api/stories` lists the chapters without their text, each with `minutes` (to read it, at about 220
-words a minute, at least 1) and `places` (the names on the maps of a research chapter, at most 12).
+words a minute, at least 1) and `places` (at most 12: the places of its place cards and of its map, from
+`story_place`; when it has neither, the towns of the places to visit that concern its people).
 `GET /api/stories/{slug}` → 
 
 ```
@@ -2013,16 +2015,32 @@ text (drafts the site's older form sends).
 sources?}` and `PUT /api/stories/{slug}` `{version, markdown, title?, kicker?, dek?, hero?, people?,
 summary?, sources?}`. An administrator's is published at once (change log, `updated_by`) →
 `{published: true, story}`; a member's becomes a waiting suggestion → `{published: false, suggestion}`
-(`summary` required; `sources` required for a new chapter). A field left out or empty stays. A stale
-`version` → `409 changed_since` with `currentVersion`.
+(`summary` required; `sources` required for a new chapter). A field left out stays; an empty `kicker`,
+`dek` or `hero` clears it (kept in a draft as `story.clear: ["kicker", …]`). A stale `version` →
+`409 changed_since` with `currentVersion`.
+
+**New pictures of a story** (`core/story-pictures.ts`). Both routes also take pictures that are not in the
+gallery yet: uploaded as any picture is (`POST /api/uploads`), written `![caption](upload:<upload id>)` in
+the text (or `hero: "upload:<upload id>"`), with what is known of each in `pictures: [{uploadId, caption?,
+date?, place?: "town"|{name, cc, rg?}, people?: [ids]}]` (all optional; at most 10 new ones at a time).
+`upload:` exists only in the request. Before anything is stored each upload is made a picture as one added
+on a person's page is: re-encoded without metadata, a row of `fh.media` with `review = 'pending'`, and the
+reference rewritten to `picture:<its id>`. An administrator's save keeps them in the transaction that
+publishes the story. A member's wait with the draft, in `proposed.pictures: [{id, caption?, date?, place?,
+people?, w, h}]`; the sender and the administrators open them at `/api/story/pictures/{id}/file`, nobody else
+can, and they are not in `GET /api/media`. Approving keeps those the approved text (or cover) shows and drops
+the others; withdrawing or removing the suggestion drops them; one turned down keeps them, for its writer to
+change and send again (`picture:<id>` of a waiting picture is accepted from the member whose draft holds it).
+An assistant cannot approve a story that brings new pictures (`needs_person`). Refusals: `400
+invalid_upload` (not the sender's, not whole, not a JPEG or PNG), `400 street_address`, `400 invalid_person`.
 
 **Deciding.** `POST /api/admin/suggestions/{id}/decision` `{decision: "approve", note?, story?,
 acceptCurrent?}` publishes the administrator's edited `story` when given, else the draft. A new chapter
 gets the slug made from its title (`-2`, `-3` … when taken) and goes after the others; a draft for an
 existing chapter replaces its text and keeps its place, and whatever the draft leaves unsaid. A new
 version whose `base` is no longer current is refused (`409 changed_since`) unless `acceptCurrent`.
-`story_person`, `story_place` and `story_journey` follow the text, in the same transaction; `body` is
-emptied. `GET /api/admin/suggestions/{id}/story-diff` → `{slug, replaces, baseVersion, currentVersion,
+`story_person`, `story_place` and `story_journey` follow the text, in the same transaction (the places of
+a chapter's older map stay while the text still names them); `body` is emptied. `GET /api/admin/suggestions/{id}/story-diff` → `{slug, replaces, baseVersion, currentVersion,
 stale, researchWaiting, diff: {fields: [{name, before, after}], blocks: [{op: "same"|"added"|"removed"|
 "changed", before?, after?}], words: {before, after}}}`, against the chapter as it stands.
 

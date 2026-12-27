@@ -59,6 +59,7 @@ export function routeToPath(route: string, names: PeopleNames = RAW_NAMES): stri
   if ((m = /^tree-(.+)$/.exec(r))) return '/tree/' + who(m[1]);
   if ((m = /^journey-(.+)$/.exec(r))) return '/journeys/' + seg(m[1]);
   if ((m = /^stories-write-(.+)$/.exec(r))) return '/stories/write/' + seg(m[1]);
+  if ((m = /^stories-edit-(.+)$/.exec(r))) return '/stories/' + (STORY_WORDS.indexOf(m[1]) >= 0 ? 'story/' : '') + seg(m[1]) + '/edit';
   if ((m = /^(?:s|story)-(.+)$/.exec(r))) return '/stories/' + (STORY_WORDS.indexOf(m[1]) >= 0 ? 'story/' : '') + seg(m[1]);
   if ((m = /^photos-of-(.+)$/.exec(r))) return '/photos/of/' + who(m[1]);
   if ((m = /^photo-(.+)$/.exec(r))) return '/photos/' + seg(m[1]);
@@ -110,6 +111,8 @@ export function pathToRoute(pathname: string, search: string, names: PeopleNames
       if (n === 2) return b === 'places' ? 'stories-places' : b === 'write' ? 'stories-write' : 's-' + b;
       if (n === 3 && b === 'write') return 'stories-write-' + c;
       if (n === 3 && b === 'story') return 's-' + c;
+      if (n === 3 && c === 'edit') return 'stories-edit-' + b;
+      if (n === 4 && b === 'story' && s[3] === 'edit') return 'stories-edit-' + c;
       return MISSING;
     case 'photos':
       if (n === 1) return 'photos';

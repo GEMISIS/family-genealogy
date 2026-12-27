@@ -30,7 +30,7 @@ import { personCard, placeCard } from './stories.ts';
 import { pictureSheet } from './story-pictures.ts';
 import type { ChosenPicture } from './story-pictures.ts';
 import { pictureSrc } from './story-api.ts';
-import { STORY_MAX, canonicalStory, parseStory, plainRuns, rewriteStory, storyRefs } from './story-md.ts';
+import { STORY_MAX, canonicalStory, parseStory, plainRuns, serialiseStory, storyRefs } from './story-md.ts';
 import { openSheet, sheetOpen } from './story-sheet.ts';
 import type { Sheet } from './story-sheet.ts';
 import type { RichEditor } from './richtext.ts';
@@ -165,7 +165,7 @@ v.storyEdit = (seq, slug) => {
 
 function open(seq: number, from: Start): void {
   const admin = !!st.user && st.user.isAdmin, { doc, old } = from, isNew = from.kind === 'new', waits = !!old && old.status === 'pending';
-  const was = doc.markdown ?? canonicalStory(textOf(doc)), key = keyFor(old ? 'draft:' + old.id : from.slug || 'new');
+  const was = doc.markdown ?? serialiseStory(textOf(doc)), key = keyFor(old ? 'draft:' + old.id : from.slug || 'new');
   const first: Kept = { title: doc.title, kicker: doc.kicker || '', dek: doc.dek || '', hero: doc.hero ? 'picture:' + doc.hero : '', md: was, version: from.version, pictures: [] };
   const back = kept(key);
   const added = new Map<string, NewPicture & { url: string }>();
@@ -182,10 +182,10 @@ function open(seq: number, from: Start): void {
     (old && old.note && !waits ? '<p class="admin-note"><b>Note from the administrator:</b> ' + esc(old.note) + '</p>' : '') + GUIDE +
     (back ? '<p class="flash se-back" role="status"><span>What you had written and not saved is back.</span> <button type="button" class="btn quiet small" id="se-undo">' + (isNew && !old ? 'Start again' : 'Go back to the saved story') + '</button></p>' : '') +
     '<form id="se-form" class="form se-form" novalidate>' + u.formTop() +
-    '<div class="se-cover" id="se-cover"></div>' +
-    u.field({ id: 'se-kicker', label: 'A line above the title', optional: true, value: now.kicker, hint: 'A few words: the family, a place or a year.', attrs: ' maxlength="80" autocomplete="off"' }) +
     u.field({ id: 'se-title', label: 'Title', required: true, value: now.title, attrs: ' maxlength="' + DRAFT_LIMITS.title + '" autocomplete="off"', cls: 'se-title' }) +
+    u.field({ id: 'se-kicker', label: 'A line above the title', optional: true, value: now.kicker, hint: 'A few words: the family, a place or a year.', attrs: ' maxlength="80" autocomplete="off"' }) +
     u.field({ id: 'se-dek', label: 'One line about it', optional: true, value: now.dek, hint: 'Shown under the title and in the list of stories.', attrs: ' maxlength="' + DRAFT_LIMITS.dek + '" autocomplete="off"' }) +
+    '<div class="se-cover" id="se-cover"></div>' +
     '<div class="field se-text"><span class="se-l" id="se-text-l">The story</span><div class="rt" id="se-text"><p class="rt-wait" role="status">Opening the editor…</p></div><p class="field-err" id="se-text-err" hidden></p></div></form>' +
     '<div class="se-bar"><span class="se-bar-s" id="se-state" role="status"></span><button type="button" class="btn quiet" id="se-no">Cancel</button><button type="submit" form="se-form" class="btn" id="se-save" disabled>' + (admin ? 'Save' : old ? 'Send it again…' : 'Send…') + '</button></div><p class="sr" id="se-live" role="status"></p></div>');
   u.title(title);
@@ -213,7 +213,7 @@ function open(seq: number, from: Start): void {
   function mediaOf(ref: string): { src: string; alt: string } | null {
     if (ref.startsWith('upload:')) { const p = added.get(ref.slice(7)); return p ? { src: p.url, alt: p.caption || 'The new picture' } : null; }
     const id = ref.slice(8), m: Media | undefined = st.M[id];
-    if (m) return { src: u.full(m), alt: m.caption || 'A picture' };
+    if (m) return { src: u.full(m) || '', alt: m.caption || 'A picture' };
     const w = (doc.waiting || {})[id];
     return w ? { src: pictureSrc(id), alt: w.caption || 'The new picture' } : null;
   }
@@ -519,13 +519,11 @@ function refsIn(md: string): string[] { return parseStory(md).flatMap((b) => (b.
 
 /* "How do you know?" as the source a suggestion is sent with */
 function plainSource(r: SourceRef, who: string, titles: Record<number, Source>): { title: string; url?: string; citation?: string } {
-  const x = r as { kind: string; n?: number; url?: string; title?: string; citation?: string; note?: string; quote?: string };
-  if (x.kind === 'link') return { title: x.title || x.url || '', url: x.url };
-  if (x.kind === 'citation') return { title: x.title || '', citation: x.citation };
-  if (x.kind === 'existing' || x.n) return { title: titles[Number(x.n)]?.title || 'Source ' + x.n + ' of the family record', citation: 'Source ' + x.n + ' of the family record' + (x.note ? ': ' + x.note : '') };
-  return { title: 'Told by ' + (who || 'the writer'), citation: x.note || 'From their own memory' };
+  if (r.kind === 'link') return { title: r.title, url: r.url };
+  if (r.kind === 'citation') return { title: r.title, citation: r.citation };
+  if (r.kind === 'existing') return { title: titles[r.n]?.title || 'Source ' + r.n + ' of the family record', citation: 'Source ' + r.n + ' of the family record' + (r.note ? ': ' + r.note : '') };
+  return { title: 'Told by ' + (who || 'the writer'), citation: r.note || 'From their own memory' };
 }
-void rewriteStory;
 
 if (st.api) {
   addRoute({ match: 'stories-write', view: (n) => { v.storyWrite(n); }, nav: 'stories' });

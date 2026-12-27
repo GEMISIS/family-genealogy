@@ -2,10 +2,16 @@
    (services/api/src/core/story-md.ts), which decides what is stored. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseStoryMd, storyMdRefs, storyMdText } from '../../services/api/src/core/story-md.ts';
 import { canonical, parse, serialise } from './md.ts';
 import { canonicalStory, parseStory, personOf, renderStory, rewriteStory, serialiseStory, storyRefs } from './story-md.ts';
 import type { StoryBlock, StoryDoc, StoryHooks } from './story-md.ts';
+
+/* the server's module is written for its own bundler: loaded by address, so that it is not type-checked as one of these */
+const { parseStoryMd, storyMdRefs, storyMdText } = await import(new URL('../../services/api/src/core/story-md.ts', import.meta.url).href) as {
+  parseStoryMd(md: string): { kind: string }[];
+  storyMdRefs(md: string): { people: string[]; media: string[]; visits: string[]; journeys: string[]; sources: number[]; words: number };
+  storyMdText(md: string): string;
+};
 
 const EVERYTHING = [
   '# A swarm, and the week after it',
