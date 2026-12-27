@@ -161,6 +161,15 @@ Migration 014 adds `general_sources` (`jsonb`: a list of source numbers, `source
 chapter draws on as a whole, which its text does not mark. The marked ones are read from `body_md`
 (`[^12]`). Null: none. Only publishing from the site writes it; the import leaves it as it is.
 
+Migration 016 adds `moved_to` (`text`): set, the row is no story but a former address of one, and this is the
+slug the story has now (`db/story-moves.ts`). `slug` being the key, a story whose address changes is written
+under the new one with every column, `story_person`, `story_place` and `story_journey` go with it, and the old
+row stays as the marker: hidden (`hidden_by`: the account whose text moved it, or `import`), without text,
+sources or `import_hash`, its `title` the one the story had there. A move points every marker of the story at
+the new slug, so one step is always enough. A marker keeps its slug from any other story; it goes when the
+story comes back to it. No foreign key. Anything that reads stories without asking for `hidden_at IS NULL` has
+to leave out rows with `moved_to`. Whoever stores a slug of its own resolves it with `currentStorySlug`.
+
 A block is `{"type": …}` with: `heading` (`text`); `text` (`text`, `src?`); `quote` (`text`, `source`,
 `n?`, `src?`); `figure` (`media`, `caption?`, `src?`); `person` (`id`, `note?`); `place` (`visit`, `note?`); `timeline`
 (`title?`, `items: [{date, text, src?}]`); `map` (`title?`, `places: [{name, cc?, rg?, year?, note?}]`).
