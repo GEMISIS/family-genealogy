@@ -674,11 +674,28 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `A.leadKids` and `A.stepKids` give the ids of `leadChildren` and `stepChildren`.
   - `A.everyone()` reads the whole index and all pictures in parts, once for all who ask, into `st.index`, `st.P`,
     `st.media` and `st.M`. A page that still needs them says so in its own module, `A.wholePage(<route word or
-    pattern>)`; every page of the record does for now. The account page, the sign-in pages, the setup before its later
-    steps, `/shared/…` and the redirects do not. A visit that opens at a whole page asks for everyone beside `meta`.
+    pattern>)`; most pages of the record do for now. The Tree pages (below), the account page, the sign-in
+    pages, the setup before its later steps, `/shared/…` and the redirects do not. A visit that opens at a whole page asks for everyone beside `meta`.
   - The router waits before it calls a page: for everyone when the page is whole, else for the people its address
     names (which is how a slug is resolved: until its person is held a slug passes through as it is, and a link to
     someone not held is `/people/<id>`). A page opened meanwhile is the one that is drawn (`src/page-turn.ts`).
+  - The Tree pages (`src/tree.ts`; what they ask for and how the pages of a line are joined is `src/tree-line.ts`) ask
+    for the people they draw and no one else, as the person whose tree it is sees them (`as=<that person>`):
+    - The shortcuts at the top: the member's husbands and wives, parents and children, and the trees looked at before.
+    - Canopy: `GET /api/people/{id}/ancestors` (`leads=1` while leads are shown). The chart is drawn from the first 400,
+      with the rings of every generation there will be. When there are more, a line at the foot of the chart says how
+      many of how many are shown and that the rest are being fetched; they are read 1,000 at a time and put in
+      together, in one further drawing. The chosen person, their card, the keyboard's place, the zoom and the page's scroll
+      stay as they are, the wedge the reader is on stays where it is on the screen, and nothing is laid out again
+      while a finger is on the chart or it is gliding. The list under the chart shows only whole generations until then.
+      If the rest cannot be fetched the line says so and offers "Try again". When the record changed between two pages
+      (another `rev`) the line is read again from the start, at most three times. The number of ancestors and generations in the
+      sentence above the chart, and of leads beside the switch, are the answer's `summary`; whether there are leads at
+      all is `anyLeads` of `/api/meta`.
+    - Pedigree: the nearest 30 ancestors of whoever is at the top, which is the four generations a box can look for,
+      so a change of width asks for nothing. Moved down to an ancestor, the trail back up comes from the line of the
+      person whose tree it is, read only as far as that ancestor, and not at all for someone who is not one.
+    - The read-only build reads the whole line from its files before the first drawing.
   - Freshness: once an answer with a higher `rev` has been seen, people held from an older record still show and are
     asked for again at the next `A.need`; everyone is read again behind the next whole page, which does not wait.
     `A.reloadIndex()`, after a page's own change, reads `meta` and the chapters again and marks everything out of date;
@@ -768,7 +785,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   The static build (for the artifact) may inject the title into `<title>`.
 - Must stay usable with 20,000+ people: list views render in pages or windows (never 20,000 DOM
   rows), search is debounced and in api mode can go to `/api/search`; the fan chart and pedigree
-  walk only the ancestors of the chosen root.
+  ask only for the ancestors of the person whose tree it is ("What is loaded, and when").
 - People search matches birth and married surnames; a "within the tree of …" control restricts to
   the ancestors, descendants or both of a chosen person.
 

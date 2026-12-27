@@ -14,8 +14,14 @@
    it (so Back steps through the trees, a reload keeps it, and it can be linked). The account's remembered
    starting person (start.ts), which Home, People and the rest count from, is not changed: while the page
    shows, start.ts counts from the page's person instead (A.lookFrom), so the relationships and the
-   numbers here are theirs. Everything comes from the people index the app already holds, so the page is
-   the same in the read-only build; the card's two lines of summary are asked of the store.
+   numbers here are theirs.
+
+   Nobody but the people drawn is asked for, each as the page's person sees them (`as`): that person's
+   ancestors, the few people the shortcuts name, and for a pedigree moved down the ancestors of whoever
+   is at its top (tree-line.ts has what is asked and how the pages are joined). The fan chart is drawn
+   from the nearest 400 and says that more are coming; the rest are put in once, when all of them are
+   here, without moving what the reader is looking at. The read-only build answers from its own files,
+   so there the whole line is here at once. The card's two lines of summary are asked of the store.
 
    The canvas cannot be read by a screen reader or reached with Tab on its own, so it holds a real
    button for every person (the canvas element's own content: not drawn, but focusable), in Ahnentafel
@@ -27,10 +33,13 @@ import { A, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
 import { create } from './canopy.ts';
+import { held } from './people-cache.ts';
 import { keepLeads } from './service.ts';
+import { FIRST, PED_UP, REST, added, between, parentsShown, readLine, shortcutIds, wholeGens, within } from './tree-line.ts';
 import type { Canopy, CanopyPerson, CanopyView } from './canopy.ts';
 import type { StartAncestor } from './start.ts';
-import type { LightPerson } from './types.ts';
+import type { AskLine, Line } from './tree-line.ts';
+import type { LightPerson, StoreError } from './types.ts';
 
 declare module './core.ts' {
   interface Views {
@@ -39,8 +48,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^tree(?:-.+)?$/);
 const esc = u.esc;
 /* the card is a sheet from the bottom below this width, and sits beside the chart from it up */
 const SHEET = '(max-width: 999px)';
@@ -53,15 +60,14 @@ function count(n: number, one: string, many: string): string { return n + ' ' + 
 function halfClass(ahn: number): string { return ahn < 2 ? 'side-r' : Math.floor(ahn / Math.pow(2, Math.floor(Math.log2(ahn)) - 1)) % 2 ? 'side-m' : 'side-p'; }
 /* a person's picture or initials, coloured by where they stand in this tree rather than by the side the record files them under */
 function face(p: LightPerson, side: string): string { return u.avatar({ name: p.name, photo: p.photo, side: side.replace('side-', '') }); }
-/* "name, years, relationship": what a person's button in the chart says, and their line in the list */
-function sub(p: LightPerson, lead?: boolean): string { return [lead ? 'unproven lead' : '', u.when(p), A.rel(p.id)].filter(Boolean).join(' · '); }
 
 /* ---------- whose tree: the page's own person, kept for the browser session ---------- */
 type TreeView = 'canopy' | 'pedigree';
 /* the signed-in member's own person; the tree the page starts from (theirs, else the record's first root) */
 function mineId(): string | null { const id = st.api && st.user ? st.user.personId : null; return id && st.P[id] ? id : null; }
-function baseId(): string | null { const r = st.ROOTS[0]; return mineId() || (r && st.P[r] ? r : null) || (st.index[0] ? st.index[0].id : null); }
+function baseId(): string | null { const r = st.ROOTS[0]; return mineId() || (r && st.P[r] ? r : null) || (A.hasEveryone() && st.index[0] ? st.index[0].id : null); }
 function treeHash(id: string, view: TreeView, up?: string | null): string { return view === 'canopy' ? 'tree-' + id : 'tree-pedigree-' + id + (up ? '/' + up : ''); }
+/* (whoever is kept may have left the record since: asked for before they are looked up) */
 interface Kept { id: string | null; recent: string[] }
 function keptKey(): string { return 'fh-tree' + (st.api && st.user ? ':' + st.user.sub : ''); }
 function isKept(x: unknown): x is { id?: unknown; recent?: unknown } { return typeof x === 'object' && x !== null; }
@@ -70,8 +76,8 @@ function kept(): Kept {
   try {
     const raw: unknown = JSON.parse(sessionStorage.getItem(keptKey()) || 'null');
     if (isKept(raw)) {
-      if (typeof raw.id === 'string' && st.P[raw.id]) k.id = raw.id;
-      if (Array.isArray(raw.recent)) k.recent = raw.recent.filter((x): x is string => typeof x === 'string' && !!st.P[x]);
+      if (typeof raw.id === 'string') k.id = raw.id;
+      if (Array.isArray(raw.recent)) k.recent = raw.recent.filter((x): x is string => typeof x === 'string');
     }
   } catch (e) { /* nothing kept */ }
   return k;
@@ -100,8 +106,8 @@ function picks(shown: string): Picks {
   (st.KIDS[base] || []).filter((k) => st.P[k] && !seen.has(k)).sort((x, y) => u.byBirth(st.P[x], st.P[y])).forEach((k) => { const q = st.P[k]; seen.add(k); kids.push({ id: q.id, label: A.firstName(q), word: word(q, 'son', 'daughter', 'child') }); });
   /* an only child is a chip among the others */
   const near = fam.slice(0, 3).concat(kids.length === 1 ? kids : []), listed = kids.length > 1 ? kids : [];
-  const before = kept().recent.find((id) => id !== shown && id !== base && !near.some((f) => f.id === id) && !listed.some((k) => k.id === id));
-  const others = before && st.P[before] ? near.concat([{ id: before, label: A.firstName(st.P[before]), word: '' }]) : near;
+  const before = kept().recent.find((id) => id !== shown && id !== base && !!st.P[id] && !near.some((f) => f.id === id) && !listed.some((k) => k.id === id));
+  const others = before ? near.concat([{ id: before, label: A.firstName(st.P[before]), word: '' }]) : near;
   /* without a person of the member's own (the read-only build) the words would be the root's: they are left out rather than say whose */
   const said = (x: Pick): Pick => ({ id: x.id, label: x.label, word: own ? x.word : '' });
   return { chips: [{ id: base, label: own ? 'You' : A.firstName(b), word: '' }].concat(others.map(said)), kids: listed.map(said) };
@@ -165,35 +171,42 @@ function clampLines(el: HTMLElement, text: string, lines: number): void {
   while (lo < hi) { const m = (lo + hi + 1) >> 1; el.textContent = words.slice(0, m).join(' ') + ' …'; if (el.scrollHeight <= limit) lo = m; else hi = m - 1; }
   el.textContent = words.slice(0, lo).join(' ').replace(/[\s,;:.–-]+$/, '') + ' …';
 }
-function canopy(seq: number): void {
+/* `got`: the person's ancestors as far as they were read before the first drawing; `ask` brings the rest */
+function canopy(seq: number, got: Line, ask: AskLine): void {
   cleanup();
   const first = A.start();
   if (!first) { u.problem('Tree', { message: 'No one is at the centre of the record yet.' }); return; }
   const start: LightPerson = first;
+  let line = got;
   /* the heading gives the proven count and its generations whatever the switch says; the chart and the list go as far as what is drawn */
-  const counted = A.ancestry(), anc = counted.list, gens = anc.reduce((g, a) => Math.max(g, a.gen), 0), me = A.startIsMe();
-  const leadsOn = anc.some((a) => a.lead), someLeads = leadsOn || st.index.some((p) => (p.leadParents || []).length > 0);
+  const me = A.startIsMe(), leadsOn = (): boolean => line.list.some((a) => a.lead), someLeads = leadsOn() || !!st.meta.anyLeads;
+  const again = (): Promise<boolean> => openCanopy(seq, start.id, u.$('cnp-more') ? u.el('cnp-more') : u.main);
   u.title(me ? 'Your tree' : start.name + '’s tree');
-  if (!anc.length) {
+  if (!line.list.length) {
     u.show('<div class="wrap tree-pg">' + tabs('canopy') + (someLeads ? '<p class="tree-opts">' + leadsSwitch() + '</p>' : '') + noParents(start) + '</div>');
     wireTop('canopy');
-    wireLeads(() => { canopy(seq); });
+    wireLeads(again);
     return;
   }
-  const ahn = new Map<string, StartAncestor>();
-  anc.forEach((a) => { ahn.set(a.id, a); });
-  const people: CanopyPerson[] = [{ id: start.id, ahn: 1, name: start.name, years: u.when(start), group: start.group, status: start.status }];
-  anc.forEach((a) => { const p = st.P[a.id]; people.push({ id: p.id, ahn: a.ahn, name: p.name, years: u.when(p), group: p.group, status: p.status, lead: !!a.lead }); });
-  const said = (p: LightPerson, lead?: boolean): string => [p.name, u.when(p), p.id === start.id ? (me ? 'you, at the centre' : 'at the centre') : A.rel(p.id), lead ? 'unproven lead' : ''].filter(Boolean).join(', ');
+  /* by id: where each stands, and what they are to the person at the centre, said once as they come (the page may be on its way out, and nobody looked from any more, while its card is still open) */
+  const ahn = new Map<string, StartAncestor>(), rels = new Map<string, string>();
+  const learn = (list: readonly StartAncestor[]): void => { list.forEach((a) => { ahn.set(a.id, a); rels.set(a.id, A.rel(a.id)); }); };
+  learn(line.list);
+  const people = (): CanopyPerson[] => [{ id: start.id, ahn: 1, name: start.name, years: u.when(start), group: start.group, status: start.status } as CanopyPerson]
+    .concat(line.list.map((a) => { const p = st.P[a.id]; return { id: p.id, ahn: a.ahn, name: p.name, years: u.when(p), group: p.group, status: p.status, lead: !!a.lead }; }));
+  const said = (p: LightPerson, lead?: boolean): string => [p.name, u.when(p), p.id === start.id ? (me ? 'you, at the centre' : 'at the centre') : rels.get(p.id), lead ? 'unproven lead' : ''].filter(Boolean).join(', ');
+  const buttons = (list: readonly LightPerson[]): string => list.map((p) => '<li><button type="button" data-id="' + esc(p.id) + '">' + esc(said(p, !!(ahn.get(p.id) || {}).lead)) + '</button></li>').join('');
+  const shownOf = (list: readonly StartAncestor[]): LightPerson[] => list.map((a) => st.P[a.id]);
+  const note = (): string => (me ? 'You are' : esc(start.name) + ' is') + ' at the centre, with ' + count(line.summary.ancestors, 'ancestor', 'ancestors') + ' in ' + count(line.summary.generations, 'generation', 'generations') + '. A gap is a parent not yet found.';
+  const label = (): string => 'Fan chart: ' + count(line.summary.ancestors, 'ancestor', 'ancestors') + ' of ' + start.name + (leadsOn() ? ', and ' + count(line.summary.leads, 'unproven lead', 'unproven leads') : '');
   const key = '<span><i style="background:var(--oak)"></i>Father’s side</span><span><i style="background:var(--autumn)"></i>Mother’s side</span><span><i style="background:var(--oak);opacity:.5"></i>Paler: probable, one record short</span>' +
     (someLeads ? '<span><i style="background:transparent;outline:1.5px dashed var(--oak);outline-offset:-1px"></i>Dashed: unproven lead</span>' : '');
   u.show('<div class="wrap tree-pg">' + tabs('canopy') +
-    '<section class="cnp" aria-label="Fan chart"><p class="note cnp-note">' + (me ? 'You are' : esc(start.name) + ' is') + ' at the centre, with ' + count(counted.ancestors, 'ancestor', 'ancestors') + ' in ' + count(counted.generations, 'generation', 'generations') +
-    '. A gap is a parent not yet found.</p>' +
-    '<div class="cnp-key">' + key + (someLeads ? leadsSwitch(counted.leads) : '') + '</div>' +
+    '<section class="cnp" aria-label="Fan chart"><p class="note cnp-note">' + note() + '</p>' +
+    '<div class="cnp-key">' + key + (someLeads ? leadsSwitch(line.summary.leads) : '') + '</div>' +
     '<div class="cnp-body"><div class="cnp-main"><button type="button" class="cnp-skip" id="cnp-skip">Skip the chart: read the same people as a list</button>' +
-    '<div class="cnp-stage" id="cnp-stage" tabindex="0" role="group" aria-label="Fan chart: ' + esc(count(counted.ancestors, 'ancestor', 'ancestors') + ' of ' + start.name + (leadsOn ? ', and ' + count(counted.leads, 'unproven lead', 'unproven leads') : '')) + '" aria-describedby="cnp-keys">' +
-    '<canvas id="cnp-canvas"><ul>' + [start].concat(anc.map((a) => st.P[a.id])).map((p) => '<li><button type="button" data-id="' + esc(p.id) + '">' + esc(said(p, !!(ahn.get(p.id) || {}).lead)) + '</button></li>').join('') + '</ul></canvas></div>' +
+    '<div class="cnp-stage" id="cnp-stage" tabindex="0" role="group" aria-label="' + esc(label()) + '" aria-describedby="cnp-keys">' +
+    '<canvas id="cnp-canvas"><ul>' + buttons([start].concat(shownOf(line.list))) + '</ul></canvas><div class="cnp-more" id="cnp-more"></div></div>' +
     '<p class="sr" id="cnp-keys">Arrow keys move the chart, plus and minus zoom, Home shows all of it. Tab goes through the people, nearest first; Enter opens a person’s card, Escape comes back to the chart.</p>' +
     '<div class="cnp-bar"><p class="hint" id="cnp-hint"><span class="cnp-touch">One finger scrolls the page; two fingers move and zoom the chart. Once you have zoomed in, one finger moves the chart: tap Fit to scroll the page with it again.</span>' +
     '<span class="cnp-mouse">Drag to move; double-click someone to zoom to them. The wheel scrolls the page until you click or zoom the chart, then it zooms.</span></p>' +
@@ -215,7 +228,7 @@ function canopy(seq: number): void {
     onPick: (id) => { if (id) show(id, null); else hide(false); },
     onView: (vw) => { zoomState(vw); }
   });
-  chart.setData(people);
+  chart.setData(people(), line.next ? line.summary.generations : 0);
 
   /* the zoom buttons say where the chart is: greyed (but still focusable) when there is nowhere further to go */
   const out = u.el('cnp-out'), inn = u.el('cnp-in'), fitB = u.el('cnp-fit');
@@ -236,7 +249,7 @@ function canopy(seq: number): void {
   function show(id: string, from: HTMLElement | null): void {
     const p = st.P[id];
     if (!p) return;
-    const a = ahn.get(id), isStart = id === start.id, rel = isStart ? (me ? 'You: the tree starts here' : 'The tree starts here') : A.rel(id);
+    const a = ahn.get(id), isStart = id === start.id, rel = isStart ? (me ? 'You: the tree starts here' : 'The tree starts here') : rels.get(id);
     open = id; back = from;
     const half = halfClass(a ? a.ahn : 1);
     card.className = 'cnp-card open ' + half;
@@ -303,36 +316,73 @@ function canopy(seq: number): void {
   canvas.addEventListener('click', (e) => { const b = personOf(e); if (b && b.dataset.id) show(b.dataset.id, b); });
   canvas.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !open && personOf(e)) { e.preventDefault(); stage.focus({ preventScroll: true }); } });
 
-  /* ---- the same people as a list (filled when it is first opened) ---- */
+  /* ---- the same people as a list (filled when it is first opened; while more are coming, as far as the generations that are whole) ---- */
+  let listed = 0;
   function fillList(): void {
-    const box = u.el('cnp-list-body');
-    if (box.childElementCount) return;
+    const box = u.el('cnp-list-body'), to = wholeGens(line), more = u.$('cnp-list-more');
+    if (more) more.remove();
     let html = '';
-    for (let g = 1; g <= gens; g++) {
-      const row = anc.filter((a) => a.gen === g);
+    for (let g = listed + 1; g <= to; g++) {
+      const row = line.list.filter((a) => a.gen === g);
       if (!row.length) continue;
       html += '<h3 class="h3">' + genName(g) + ' <span>' + (g <= 12 ? row.length + ' of ' + Math.pow(2, g) + ' found' : row.length + ' found') + '</span></h3><ul class="tree-ul">' +
-        row.map((a) => { const p = st.P[a.id]; return '<li><a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a><span>' + esc(sub(p, !!a.lead)) + '</span></li>'; }).join('') + '</ul>';
+        row.map((a) => { const p = st.P[a.id]; return '<li><a href="#p-' + esc(p.id) + '">' + esc(p.name) + '</a><span>' + esc([a.lead ? 'unproven lead' : '', u.when(p), rels.get(p.id)].filter(Boolean).join(' · ')) + '</span></li>'; }).join('') + '</ul>';
     }
-    box.innerHTML = html;
+    listed = Math.max(listed, to);
+    if (line.next) html += '<p class="note" id="cnp-list-more">The generations further back are not here yet.</p>';
+    /* added after what is there: whoever is reading the list keeps their place */
+    if (html) box.insertAdjacentHTML('beforeend', html);
   }
   list.addEventListener('toggle', () => { if (list.open) fillList(); });
   u.el('cnp-skip').addEventListener('click', () => { list.open = true; fillList(); const s = list.querySelector<HTMLElement>('summary'); if (s) { s.focus(); s.scrollIntoView({ block: 'start', behavior: 'auto' }); } });
 
-  wireLeads(() => { canopy(seq); });
+  /* ---- the rest of a long line: read behind the first drawing, and put in once ---- */
+  const more = u.el('cnp-more'), here = (): boolean => A.current(seq) && !!live && live.stage === stage && document.contains(stage);
+  function fetchRest(): void {
+    const few = line.list.length.toLocaleString('en-US') + ' of ' + line.total.toLocaleString('en-US') + ' people';
+    u.whileLoading(more, 'Showing the nearest ' + few + '. Fetching the rest…', readLine(ask, { from: line, enough: () => !here() }).then(fillIn), { shape: 'note', long: 'Showing the nearest ' + few + '. Still fetching the rest…' }).then(null, (e: StoreError) => {
+      if (!here() || e.code === 'signin') return;
+      more.innerHTML = '<p class="cnp-lost" role="status"><span>Only ' + few + ' could be fetched.</span> <button type="button" class="btn quiet small">Try again</button></p>';
+      const b = more.querySelector('button');
+      if (b) b.addEventListener('click', () => { more.innerHTML = ''; stage.focus({ preventScroll: true }); fetchRest(); });
+    });
+  }
+  async function fillIn(all: Line): Promise<void> {
+    if (!here() || all.next) return;
+    const was = line, on = added(was.list, all.list), ul = canvas.querySelector('ul');
+    line = all;
+    if (!on) { ahn.clear(); rels.clear(); }
+    learn(on || all.list);
+    await chart.fill(people());
+    if (!here()) return;
+    stage.setAttribute('aria-label', label());
+    u.main.querySelectorAll('.cnp-note').forEach((x) => { x.innerHTML = note(); });
+    if (on) { if (ul) ul.insertAdjacentHTML('beforeend', buttons(shownOf(on))); if (listed || list.open) fillList(); return; }
+    /* the record changed while it was read, and the first people are not those of the drawing: everything the page says of them is said again */
+    const at = document.activeElement instanceof HTMLElement && canvas.contains(document.activeElement) ? document.activeElement.dataset.id : '';
+    if (ul) ul.innerHTML = buttons([start].concat(shownOf(all.list)));
+    if (at) { const b = Array.from(canvas.querySelectorAll<HTMLElement>('button[data-id]')).find((x) => x.dataset.id === at); (b || stage).focus({ preventScroll: true }); }
+    if (listed || list.open) { u.el('cnp-list-body').innerHTML = ''; listed = 0; fillList(); }
+    if (open && open !== start.id && !ahn.has(open)) hide(false);
+  }
+
+  wireLeads(again);
   live = { stage, chart, off: () => { clearTimeout(timer); document.removeEventListener('keydown', onEsc); document.removeEventListener('pointerdown', onOutside, true); window.removeEventListener('resize', onResize); } };
+  if (line.next) fetchRest();
 }
-/* the leads switch draws the page again and keeps the keyboard on the switch */
-function wireLeads(again: () => void): void {
+/* the leads switch draws the page again (`again` says whether it did) and keeps the keyboard on the switch */
+function wireLeads(again: () => Promise<boolean>): void {
   const box = u.$('tree-leads', HTMLInputElement);
   if (!box) return;
   box.addEventListener('change', () => {
     keepLeads(box.checked);
     const y = window.scrollY;
-    again();
-    const now = u.$('tree-leads');
-    if (now) now.focus({ preventScroll: true });
-    window.scrollTo(0, y);
+    void again().then((drawn) => {
+      if (!drawn) return;
+      const now = u.$('tree-leads');
+      if (now) now.focus({ preventScroll: true });
+      window.scrollTo(0, y);
+    });
   });
 }
 
@@ -363,24 +413,24 @@ function couple(p: LightPerson): [LightPerson | null, LightPerson | null] {
   for (const id of u.par(p)) { const q = st.P[id]; if (!q) continue; if (q.sex === 'F' && !m) m = q; else if (!f) f = q; else if (!m) m = q; }
   return [f, m];
 }
-let pedWatch = false, pedUp: string | null = null;
-function pedigree(id: string | null, gens?: number): void {
+/* what the pedigree on the page was drawn from, for a change of width: `trail` is the way back up from someone it was
+   moved down to (null: they are not one of the ancestors) */
+interface Moved { seq: number; id: string | null; trail: string[] | null }
+let pedWatch = false, pedNow: Moved | null = null;
+function pedigree(of: Moved, gens?: number): void {
+  const id = of.id;
   cleanup();
   const first = A.start();
   if (!first) { u.problem('Tree', { message: 'No one is at the centre of the record yet.' }); return; }
   const start: LightPerson = first;
-  const focus = (id && st.P[id]) || start, moved = focus.id !== start.id, G = gens || pedGens(pedWidth()), anc = A.ancestors();
-  const someLeads = st.index.some((p) => (p.leadParents || []).length > 0);
+  const focus = (id && st.P[id]) || start, moved = focus.id !== start.id, G = gens || pedGens(pedWidth()), someLeads = !!st.meta.anyLeads;
   u.title((A.startIsMe() ? 'Your tree' : start.name + '’s tree') + ': pedigree');
   const moveTo = (q: LightPerson | null): string => treeHash(start.id, 'pedigree', q ? q.id : null);
 
   /* the trail back up: from the starting person to the child of the one the pedigree was moved down to */
   let trail = '';
   if (moved) {
-    const at = new Map<number, string>();
-    anc.forEach((a) => { at.set(a.ahn, a.id); });
-    const mine = anc.find((a) => a.id === focus.id), steps: LightPerson[] = [];
-    if (mine) for (let n = Math.floor(mine.ahn / 2); n > 1; n = Math.floor(n / 2)) { const q = st.P[at.get(n) || '']; if (q) steps.unshift(q); }
+    const mine = of.trail, steps = (mine || []).map((x) => st.P[x]).filter(Boolean);
     const link = (p: LightPerson, hash: string): string => '<li><a href="#' + esc(hash) + '">' + esc(p.name) + '</a></li>';
     /* a long way down: the middle of the trail folds away */
     const fold = steps.length > 5 ? steps.splice(1, steps.length - 3) : [];
@@ -429,11 +479,11 @@ function pedigree(id: string | null, gens?: number): void {
     const first = rest[0] ? rest[0].querySelector('a') : null;
     if (first) first.focus();
   });
-  pedUp = id;
-  wireLeads(() => { pedigree(id); });
+  pedNow = of;
+  wireLeads(() => openPedigree(of.seq, start.id, id));
   /* the width worked out beforehand was not the chart's own (a scrollbar, say): drawn again with the right number of rows */
   const fit = pedGens(pedWidth());
-  if (!gens && fit !== G) { pedigree(id, fit); return; }
+  if (!gens && fit !== G) { pedigree(of, fit); return; }
   alignRows();
   /* the type and the pictures arrive after the boxes: the rows are lined up again as they do */
   if (document.fonts) document.fonts.ready.then(alignRows, () => { /* the rows stay as drawn */ });
@@ -444,40 +494,99 @@ function pedigree(id: string | null, gens?: number): void {
     pedWatch = true;
     window.addEventListener('resize', u.debounce(() => {
       const t = u.$('pg-tree');
-      if (!t) return;
+      if (!t || !pedNow || !A.current(pedNow.seq)) return;
       if (t.classList.contains('pg-g' + pedGens(pedWidth()))) { alignRows(); return; }
       const y = window.scrollY;
-      pedigree(pedUp);
+      pedigree(pedNow);
       window.scrollTo(0, y);
     }, 160));
   }
 }
 
+/* ---------- what each view needs, asked for before it is drawn ---------- */
+/* the newest drawing asked for: an older one still waiting for its people is given up (another address, the leads switch) */
+let asked = 0;
+/* Draws once everything is here, unless something newer was asked for: → whether it did. `box` has the indicator
+   meanwhile; the page's own first one, when it is still up, stays until the page is drawn. */
+function whenHere<T>(seq: number, id: string, box: HTMLElement, words: string, coming: Promise<T>, draw: (x: T) => void): Promise<boolean> {
+  const n = ++asked, mine = (): boolean => n === asked && A.current(seq);
+  const up = box === u.main && !!u.main.querySelector(':scope > [data-ld]');
+  return (up ? coming : u.whileLoading(box, words, coming, box === u.main ? {} : { shape: 'note' })).then((x) => {
+    if (!mine()) return false;
+    A.lookFrom(id);
+    draw(x);
+    return true;
+  }, (e: StoreError) => {
+    if (mine() && e.code !== 'signin') u.problem('Tree', e, () => { A.route(); });
+    return false;
+  });
+}
+/* someone's ancestors as they themselves see them */
+function lineOf(id: string): AskLine { const leads = !!st.showLeads; return (after, limit) => store.ancestors(id, { leads, after, limit, as: id }); }
+/* The people the shortcuts name, and the possible parents of whoever has no others (`noParents`). Nothing is said of what
+   they are to the page's person, so they are asked for as the member sees them, which holds for every tree. */
+function around(id: string): Promise<void> {
+  const base = baseId(), p = st.P[id];
+  return A.need([...shortcutIds(base ? st.P[base] : null, base ? st.KIDS[base] : [], kept().recent), ...((p && p.leadParents) || [])], null);
+}
+function openCanopy(seq: number, id: string, box: HTMLElement): Promise<boolean> {
+  /* the read-only build has everyone already: nothing is gained by drawing twice */
+  const ask = lineOf(id), line = st.api ? readLine(ask, { first: FIRST, enough: () => true }) : readLine(ask);
+  return whenHere(seq, id, box, 'Opening the tree…', Promise.all([line, around(id)]), ([l]) => { canopy(seq, l, ask); });
+}
+function openPedigree(seq: number, id: string, up: string | null): Promise<boolean> {
+  const top = up || id, leads = !!st.showLeads;
+  const rows = store.ancestors(top, { leads, limit: within(PED_UP), as: id }).then((a) => { const p = st.P[top]; return p ? A.need(parentsShown(p, a.ancestors, leads, (x) => st.P[x]), id) : undefined; });
+  /* The way back up is in the line of the person whose tree it is, read as far as whoever is at the top, and only when
+     what they are to that person says that they are in it (their generation; without leads, their number). */
+  const trail = async (): Promise<string[] | null> => {
+    if (!up || up === id) return null;
+    await A.need([up], id);
+    const seen = held.seen(up, id);
+    if (seen && !((leads ? seen.gen || 0 : (seen.ahn || 0) - 1) > 0)) return null;
+    const line = await readLine(lineOf(id), { first: seen && seen.gen ? Math.min(REST, within(seen.gen)) : REST, enough: (l) => l.list.some((a) => a.id === up) });
+    const steps = between(line.list, up);
+    if (steps) await A.need(steps, id);
+    return steps;
+  };
+  return whenHere(seq, id, u.main, 'Opening the pedigree…', Promise.all([trail(), rows, around(id)]), ([t]) => { pedigree({ seq, id: up, trail: t }); });
+}
+
 /* ---------- the routes: whose tree, which view ---------- */
 let shownId: string | null = null;
-function treePage(n: number, view: TreeView, who: string | null, up: string | null): void {
-  let id = who && st.P[who] ? who : null;
-  if (!id) {
-    /* no one named (or no one by that id): the tree last shown in this session, else the member's own; the address then names them, so Back and a reload come here again */
-    id = kept().id || baseId();
-    if (!id) { u.problem('Tree', { message: 'No one is at the centre of the record yet.' }); return; }
+/* the person the address names (the router has asked for them); no one named, or no one by that name: the tree last shown in this session, else the member's own */
+async function whose(who: string | null): Promise<string | null> {
+  if (who && st.P[who]) return who;
+  const last = kept().id;
+  await A.need([last]);
+  return last && st.P[last] ? last : baseId();
+}
+async function treePage(n: number, view: TreeView, who: string | null, up: string | null): Promise<void> {
+  const id = await whose(who);
+  if (!A.current(n)) return;
+  if (!id) { u.problem('Tree', { message: 'No one is at the centre of the record yet.' }); return; }
+  if (id !== who) {
+    /* the address then names them, so Back and a reload come here again */
     up = null;
     try { nav.set(treeHash(id, view)); } catch (e) { /* the page still shows them */ }
   }
   keep(id);
-  A.lookFrom(id);
   const changed = shownId !== null && shownId !== id;
   shownId = id;
-  if (view === 'canopy') canopy(n); else pedigree(up && st.P[up] ? up : null);
+  const drawn = await (view === 'canopy' ? openCanopy(n, id, u.main) : openPedigree(n, id, up && st.P[up] ? up : null));
   /* another person's tree: the keyboard and the screen reader start at the heading that says whose (after the router's own focus) */
-  if (changed) setTimeout(() => { const h = u.$('tree-h'); if (h && A.current(n)) h.focus({ preventScroll: true }); }, 0);
+  if (changed && drawn) { const h = u.$('tree-h'); if (h) h.focus({ preventScroll: true }); }
+}
+/* the pages as the router calls them: a failure before anything is asked for the drawing is shown like any other */
+function openTree(n: number, view: TreeView, who: string | null, up: string | null): void {
+  treePage(n, view, who, up).catch((e: StoreError) => { if (A.current(n) && e.code !== 'signin') u.problem('Tree', e, () => { A.route(); }); });
 }
 /* leaving the page: the next visit to it is not a change of tree */
 nav.onChange(() => { if (!/^tree(-|$)/.test(nav.route())) shownId = null; });
 
-v.canopy = canopy;
-addRoute({ match: 'tree', view: (n) => { treePage(n, 'canopy', null, null); }, nav: 'tree', static: true });
-addRoute({ match: 'tree-pedigree', view: (n) => { treePage(n, 'pedigree', null, null); }, nav: 'tree', static: true });
-addRoute({ match: /^tree-pedigree-([^/]+)(?:\/(.+))?$/, view: (n, m) => { treePage(n, 'pedigree', m ? m[1] : null, m && m[2] ? m[2] : null); }, nav: 'tree', static: true });
+v.canopy = (n) => { openTree(n, 'canopy', null, null); };
+addRoute({ match: 'tree', view: (n) => { openTree(n, 'canopy', null, null); }, nav: 'tree', static: true });
+addRoute({ match: 'tree-pedigree', view: (n) => { openTree(n, 'pedigree', null, null); }, nav: 'tree', static: true });
+addRoute({ match: /^tree-pedigree-([^/]+)(?:\/(.+))?$/, view: (n, m) => { openTree(n, 'pedigree', m ? m[1] : null, m && m[2] ? m[2] : null); }, nav: 'tree', static: true });
 /* (an older address of this form was the pedigree moved up to that person: it now opens their tree) */
-addRoute({ match: /^tree-(.+)$/, view: (n, m) => { treePage(n, 'canopy', m ? m[1] : null, null); }, nav: 'tree', static: true });
+addRoute({ match: /^tree-(.+)$/, view: (n, m) => { openTree(n, 'canopy', m ? m[1] : null, null); }, nav: 'tree', static: true });

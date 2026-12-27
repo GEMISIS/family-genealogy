@@ -1439,6 +1439,12 @@ main:focus-visible { outline: none; }
 .cnp-stage.explore canvas { touch-action: none; }
 .cnp-stage canvas.pick { cursor: pointer; }
 .cnp-stage canvas.dragging { cursor: grabbing; }
+/* more of a long line is on its way, or could not be fetched: said at the foot of the chart, where the fan is open */
+.cnp-more { position: absolute; left: 8px; right: 8px; bottom: 6px; display: grid; justify-items: center; pointer-events: none; z-index: 1; }
+.cnp-more .ld { width: auto; }
+.cnp-more .ld .ld-say, .cnp-lost { background: color-mix(in srgb, var(--surface) 90%, transparent); border-radius: 14px; padding: 6px 14px; }
+.cnp-lost { display: flex; gap: 12px; align-items: center; justify-content: center; font: 14.5px/1.4 var(--ui); color: var(--ink); pointer-events: auto; }
+.cnp-lost .btn { flex: none; }
 .cnp-bar { display: flex; gap: 10px 18px; align-items: center; justify-content: space-between; margin-top: 10px; }
 .cnp-bar .hint { flex: 1 1 auto; min-width: 0; max-width: 70ch; }
 .cnp-touch { display: none; }
