@@ -19,7 +19,30 @@ async function world(o: Parameters<typeof makeApp>[0] = {}) {
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
   return { t, admin, bea, lee };
 }
+const decide = (admin: Client, id: string, body: Record<string, unknown> = {}) => admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve', ...body });
 describe('who hears what', () => {
+  it("keeps an administrator's note to the sender and the administrators", async () => {
+    const { t, admin, bea, lee } = await world();
+    const note = 'Between us: ask her brother.';
+    const report = (await bea.post('/api/actions/act-order-cert/report', { answers: ['x'], sources: goodSources })).body.suggestion.id;
+    await decide(admin, report, { note });
+    const wall = (await t.app.deps.tree.get()).wallById.keys().next().value as string;
+    const recheck = (await bea.post(`/api/walls/${wall}/recheck`, { outcome: 'nothing', result: 'Still nothing.', sources: goodSources })).body.suggestion.id;
+    await decide(admin, recheck, { note });
+    // a change to lee's page, sent by bea
+    const home = (await change(bea, 'lee', { op: 'life-add', item: { type: 'home', place: 'Harwell' } }, { sources: self })).body.change.id;
+    await decide(admin, home, { decision: 'reject', note });
+    for (const path of ['/api/actions/act-order-cert', `/api/walls/${wall}`]) {
+      const read = async (c: Client) => (await c.get(path)).body.reports as { note?: string }[];
+      expect((await read(lee)).map((r) => r.note), path).toEqual([undefined]);
+      for (const c of [bea, admin]) expect((await read(c)).map((r) => r.note), path).toEqual([note]);
+    }
+    const history = async (c: Client) => JSON.stringify((await c.get('/api/people/lee/profile/history')).body);
+    expect(await history(lee)).toContain('Not kept by an administrator');
+    expect(await history(lee)).not.toContain('Between us');
+    expect(await history(admin)).toContain('Between us');
+  });
+
   it("names the sender by the record, not by what they call their account", async () => {
     const { t, bea, lee } = await world();
     expect((await lee.patch('/api/me', { givenName: 'Mia', familyName: 'Voss' })).status).toBe(200);

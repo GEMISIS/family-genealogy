@@ -314,6 +314,8 @@ export function createActionService(deps: {
         const mine = s.by.sub === user.sub;
         if (!mine && !user.isAdmin && s.status !== 'approved') continue;
         const { by, ...rest } = ownerView(s);
+        // what an administrator wrote when deciding it is for the one who sent it
+        if (!mine && !user.isAdmin) delete rest.note;
         reports.push({ ...rest, by: by.name, mine });
       }
       const resource = action.resource ? (snap.actions?.resources.find((r) => r.id === action.resource) ?? null) : null;

@@ -3574,7 +3574,7 @@ words: "Kept by an administrator", "Not kept by an administrator: …", "Changed
 (`name-remove`, `life-remove`, `paragraph-remove`, `connection-remove`, and emptying About, where it is the
 change's `note`), absent when none was given. It is served to administrators, the page's person (or the parent answering for
 them), the sender and anyone asked to decide the change; other members reading history do not get it. It is not `note`,
-which is the decider's reason. A decided item's `before`/`after` are what it changed then. `Who = {person:
+which is the decider's reason, served to the sender, the administrators and whoever wrote it. A decided item's `before`/`after` are what it changed then. `Who = {person:
 PersonBrief | null, name, accountId?}`: `name` is the person's display name where the account is linked
 (else the account's names, marked "(name typed by the account holder)"; never an address); `accountId` for administrators only.
 
@@ -3583,7 +3583,7 @@ PersonBrief | null, name, accountId?}`: `name` is the person's display name wher
 first, 50 a page (`next` is the next `cursor`, null when no older change the caller may see remains; what
 the caller may not see is left out before the page is counted, so every page but the last is full). Administrators see everything; the person and a parent who
 answers for them everything but death reports about them; anyone else only what was applied, without
-declined changes or reasons (`note` left out); a death report is shown to administrators and its sender only.
+declined changes or reasons. A decider's `note` is for the sender and administrators only; a death report is shown to administrators and its sender only.
 `404 not_found` for a person not in the record.
 
 **Attribution beside each fact.** Every `Field`, name, life line, paragraph, connection and `facts` entry

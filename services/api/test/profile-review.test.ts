@@ -170,7 +170,11 @@ describe('reviewing suggested changes', () => {
     const queued = (await admin.get('/api/admin/suggestions')).body.suggestions.find((s: { id: string }) => s.id === id);
     expect(queued.profile).toMatchObject({ reason: why });
     await admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'reject', note: 'The register says otherwise.' });
-    expect(find((await bea.get('/api/people/bea/profile/history')).body.changes)).toMatchObject({ reason: why, note: 'The register says otherwise.' });
+    // the decider's words are for the sender and the administrators
+    const hers = find((await bea.get('/api/people/bea/profile/history')).body.changes);
+    expect(hers).toMatchObject({ reason: why, outcome: 'Not kept by an administrator' });
+    expect(hers).not.toHaveProperty('note');
+    expect(find((await admin.get('/api/people/bea/profile/history')).body.changes)).toMatchObject({ reason: why, note: 'The register says otherwise.' });
     // emptying About: the reason is the change's note
     await change(bea, 'bea', { op: { op: 'fields', fields: { about: 'My words.' }, was: { about: null } } });
     const emptied = await change(admin, 'bea', { op: { op: 'fields', fields: { about: null }, was: { about: 'My words.' } }, note: 'Not fit for the page.' });

@@ -2022,6 +2022,8 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
     const { before, after } = kept && r.status !== 'pending' ? kept : await beforeAfter(q, snap, personId, change.op);
     const made = isPlainObject(proposed.applied) && Array.isArray((proposed.applied as Record<string, unknown>).made) ? ((proposed.applied as Record<string, unknown>).made as string[]) : [];
     const where = keysOf(change.op as ProfileOp, made);
+    // what a decider wrote is for the sender, whoever decides with them (administrators) and the one who wrote it
+    const note = typeof r.note === 'string' && r.note && (viewer === undefined || opts.admin === true || viewer === author || viewer === r.decided_by) ? r.note : null;
     const decidedBy = r.status === 'pending' ? null : await who(r.decided_by as string | null, r.decided_role === 'admin' ? 'An administrator' : 'A member');
     const item: ProfileChangeItem = {
       key: where.keys[0] ?? '',
@@ -2031,7 +2033,7 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
       proposedBy: (await who(author)) as Who,
       agreedBy: await Promise.all(approvers.filter((a) => a.by).map(async (a) => ({ ...((await who(a.by)) as Who), role: a.role, side: briefById(snap, sideOf(a, personId)), at: a.at ?? null }))),
       decidedBy,
-      outcome: outcomeText(state, r.decided_role, typeof r.note === 'string' && r.note ? r.note : null, new Set(approvers.map((a) => sideOf(a, personId))).size),
+      outcome: outcomeText(state, r.decided_role, note, new Set(approvers.map((a) => sideOf(a, personId))).size),
       when: iso((r.decided_at ?? r.created_at) as Date) ?? '',
       id: String(r.id),
       personId,
@@ -2068,7 +2070,7 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
     }
     const why = removalReason(change);
     if (why) item.reason = why;
-    if (typeof r.note === 'string' && r.note) item.note = r.note;
+    if (note) item.note = note;
     if (typeof r.decided_role === 'string') item.decidedRole = r.decided_role;
     if (r.decided_at) item.decidedAt = iso(r.decided_at as Date) ?? undefined;
     out.push(item);
@@ -2418,7 +2420,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       if (snap) view.waitingOn = view.needs === 'admin' ? [] : [...new Set(approvers.filter((a) => !a.by && open.includes(sideOf(a, String(r.person_id ?? '')))).map((a) => a.personId))].map((p) => briefById(snap, p)).filter((b): b is PersonBrief => b !== null);
     }
     if (approvers.some((a) => a.by)) view.agreed = true;
-    if (typeof r.note === 'string' && r.note) view.note = r.note;
+    if (typeof r.note === 'string' && r.note && (user.isAdmin || r.author_id === user.sub)) view.note = r.note;
     if (typeof r.decided_role === 'string') view.decidedRole = r.decided_role;
     if (r.decided_at) view.decidedAt = iso(r.decided_at as Date) ?? undefined;
     return view;
