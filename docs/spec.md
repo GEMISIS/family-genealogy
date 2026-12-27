@@ -2203,7 +2203,9 @@ section is the detail. `docs/database.md` describes every table and query.
   when the hiding mark goes: the record's value; the rows beside it (names, homes, links that were turned down too,
   rival values, the citations with their notes); the value a site mark remembers; what suggestions kept of it (one
   about nothing else keeps its sender, dates and decision and reads "Removed for good by an administrator"; one still
-  waiting is closed); and what the change log kept, of every earlier wording. A person goes with their work, ties,
+  waiting is closed), with the scans sent with it, their stored files too, as `POST /api/admin/uploads/{id}/remove`
+  removes one (`detail.attachments` says how many; `attachmentsLeft` those the store did not give up, which stay hidden
+  and go with the next removal; a scan already filed under a source is a file of that source, and is removed as one); and what the change log kept, of every earlier wording. A person goes with their work, ties,
   rival values and end-of-line file, and from the lists of others. Kept: the audit entry, shared places
   and branches, and prose elsewhere. A value given to the field afterwards is new, and shown.
 - **The import** reads the audit entries of removals and leaves out what they name (each a line of its report), so

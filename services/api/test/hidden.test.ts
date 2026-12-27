@@ -468,6 +468,41 @@ describe('the kinds without a page', () => {
     expect(found(await storage(w), ['Zansuggested', 'zanscan'])).toEqual([]);
   });
 
+  it('the scans sent with a suggestion go with what it was about: their rows, every stored file, and nobody else’s', async () => {
+    const w = await world();
+    const send = async (c: Client, name: string, body: Record<string, unknown>) => {
+      const upload = await uploadFile(w.t, c, { name });
+      return { upload, id: ok(await c.post('/api/suggestions', { kind: 'correction', summary: 'Zansaid', details: 'Zansaid', sources: goodSources, attachments: [upload], ...body })).body.suggestion.id as string };
+    };
+    const waiting = await send(w.lee, 'zanwaiting.jpg', { personId: 'zed' });
+    const kept = await send(w.lee, 'zankept.pdf', { personId: 'zed' });
+    const work = await send(w.bea, 'zanwork.jpg', { personId: undefined, kind: 'fact', fact: { type: 'milestone', person: 'gus', kind: 'office', title: 'Zanmayor', date: '1951' } });
+    const other = await send(w.bea, 'other.jpg', { personId: 'gus' });
+    for (const x of [kept, work]) ok(await w.admin.post(`/api/admin/suggestions/${x.id}/decision`, { decision: 'approve' }));
+    const files = (upload: string) => [...w.t.blobs.files.keys()].filter((k) => k.includes(upload));
+    expect([waiting, kept, work, other].map((x) => files(x.upload).length)).toEqual([1, 2, 2, 1]);
+    expect((await w.bea.get(`/api/uploads/${kept.upload}/file`)).status).toBe(302);
+
+    // the store refuses at first: the file is closed to everyone but the administrators, and goes with the next removal
+    const { remove } = w.t.blobs;
+    w.t.blobs.remove = async (key: string) => { if (key.includes(kept.upload)) throw new Error('Refused'); return remove.call(w.t.blobs, key); };
+    const first = ok(await w.admin.post('/api/admin/remove', { kind: 'person', id: 'zed', reason: 'Asked by the family' })).body.removed;
+    expect(first.detail).toMatchObject({ attachments: 1, attachmentsLeft: 1 });
+    expect(files(waiting.upload)).toEqual([]);
+    for (const c of [w.bea, w.lee]) for (const x of [waiting, kept]) expect((await c.get(`/api/uploads/${x.upload}/file`)).status).toBe(404);
+    w.t.blobs.remove = remove;
+    const line = await eventId(w, "title = 'Zanmayor'");
+    expect(ok(await w.admin.post('/api/admin/remove', { kind: 'event', id: line, reason: 'x' })).body.removed).toMatchObject({ versions: 4, detail: { attachments: 2 } });
+    for (const x of [kept, work]) expect(files(x.upload)).toEqual([]);
+    // (the copy of an approved record's scan that was filed under its source is a file of that source, removed as one)
+    expect(found(await storage(w), ['zanwaiting', 'zankept', 'zanwork'])).toEqual(['source_file: zanwork']);
+    // each is in the audit, and the sender is told that a file went; what was sent about something else is as it was
+    expect(await row(w, "SELECT count(*) AS n FROM fh.change_log WHERE action = 'attachment-removed'")).toEqual({ n: 3 });
+    expect(await row(w, `SELECT attachments_removed AS n FROM fh.suggestion WHERE id = '${kept.id}'`)).toEqual({ n: 1 });
+    expect(files(other.upload)).toHaveLength(1);
+    expect((await w.bea.get(`/api/uploads/${other.upload}/file`)).status).toBe(302);
+  });
+
   it('the file of a hidden picture does not open, from the gallery or from where its sender sees it', async () => {
     const w = await world();
     const { mediaId } = ok(await change(w.lee, 'lee', { op: 'picture-add', uploadId: await uploadFile(w.t, w.lee), caption: 'Zancaption' })).body.change.op;

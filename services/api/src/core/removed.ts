@@ -44,7 +44,9 @@ export const REMOVED_WORDS = 'Removed for good by an administrator';
 /**
  * Blanks what suggestions kept of what `gone` names (keys of core/hidden-changes.ts). One that was about nothing
  * else keeps its sender, its dates and how it was decided; one still waiting is closed, for approving it would
- * bring the thing back. `near`: an id every such suggestion holds. `also`: others that hold it in another way.
+ * bring the thing back. The scans sent with it are of the same thing: nobody but an administrator opens them from
+ * here on, and they go once the change is written (`blankedFiles`).
+ * `near`: an id every such suggestion holds. `also`: others that hold it in another way.
  */
 async function blankChanges(q: Queryable, gone: ReadonlySet<string>, near: string, ctx: RemovalContext, opts: { also?: (r: Row) => boolean; drop?: ReadonlySet<string> } = {}): Promise<void> {
   const at = isoOf(ctx);
@@ -54,6 +56,7 @@ async function blankChanges(q: Queryable, gone: ReadonlySet<string>, near: strin
     const left = opts.also?.(r) ? null : without(r, (k) => gone.has(k));
     if (left === null) {
       await q.execute("UPDATE fh.suggestion SET summary = $2, details = '', proposed = NULL, sources = $3, patch = NULL, report = NULL, note = NULL, updated_at = $4 WHERE id = $1", [r.id, REMOVED_WORDS, [], at]);
+      await q.execute('UPDATE fh.attachment SET hidden_at = $2, hidden_by = $3, updated_at = $2 WHERE suggestion_id = $1 AND hidden_at IS NULL', [r.id, at, ctx.by]);
       if (r.status === 'pending') await q.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = 'admin', decided_via = 'web' WHERE id = $1", [r.id, at, ctx.by]);
       if (typeof r.batch_id === 'string') sets.add(r.batch_id);
       continue;
@@ -63,6 +66,13 @@ async function blankChanges(q: Queryable, gone: ReadonlySet<string>, near: strin
   }
   // a set says in a line of its own what its changes are about: when all of them are gone, so is that
   for (const id of sets) await q.execute('UPDATE fh.change_set SET summary = $2, target_name = NULL, updated_at = $3 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM fh.suggestion s WHERE s.batch_id = $1 AND s.proposed IS NOT NULL)', [id, REMOVED_WORDS, at]);
+}
+
+/** The files of every suggestion that was blanked: those just now, and any whose file the store would not give up then. */
+export async function blankedFiles(q: Queryable): Promise<string[]> {
+  const rows = await q.query<{ id: string; sources: unknown }>("SELECT a.id, s.sources FROM fh.attachment a JOIN fh.suggestion s ON s.id = a.suggestion_id WHERE s.summary = $1 AND s.details = '' AND s.proposed IS NULL AND s.patch IS NULL ORDER BY a.id", [REMOVED_WORDS]);
+  // (nothing is sent without a source, so a suggestion that merely says these words is none of them)
+  return rows.filter((r) => Array.isArray(r.sources) && !r.sources.length).map((r) => r.id);
 }
 
 // ---------------------------------------------------------------------------------------------
