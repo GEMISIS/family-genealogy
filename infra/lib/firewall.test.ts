@@ -4,14 +4,15 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { after, test } from 'node:test';
 import { App, Validations } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
+import { fromApiGatewayV2 } from '../../services/api/src/http';
+import { BLOCKED_HEADER } from '../../web/src/retry';
 import type { DeployConfig } from './config';
 import { FamilyHistoryStack } from './family-history-stack';
-import { ANONYMOUS_LIMIT, ANONYMOUS_RULE, FIREWALL_NAME, GENERAL_LIMIT, GENERAL_RULE, RATE_WINDOW_SEC } from './firewall';
-import { API_PATH_PATTERNS } from './site';
+import { ANONYMOUS_LIMIT, ANONYMOUS_PATHS, ANONYMOUS_RULE, BLOCK_HEADER, FIREWALL_NAME, GENERAL_LIMIT, GENERAL_RULE, RATE_WINDOW_SEC } from './firewall';
 
 const webDir = mkdtempSync(join(tmpdir(), 'fh-web-'));
 after(() => rmSync(webDir, { recursive: true, force: true }));
@@ -36,10 +37,10 @@ function synth(over: Partial<DeployConfig> = {}) {
   };
 }
 
-interface Match { ByteMatchStatement: { FieldToMatch: unknown; PositionalConstraint: string; SearchString: string; TextTransformations: { Type: string }[] } }
+interface Match { RegexMatchStatement: { FieldToMatch: unknown; RegexString: string; TextTransformations: { Priority: number; Type: string }[] } }
 interface Rule {
   Name: string;
-  Statement: { RateBasedStatement: { AggregateKeyType: string; Limit: number; EvaluationWindowSec: number; ScopeDownStatement: { OrStatement: { Statements: Match[] } } } };
+  Statement: { RateBasedStatement: { AggregateKeyType: string; Limit: number; EvaluationWindowSec: number; ScopeDownStatement?: { OrStatement: { Statements: Match[] } } } };
   Action: unknown;
   VisibilityConfig: unknown;
 }
@@ -48,11 +49,25 @@ const on = synth();
 const [[aclId, acl]] = on.only('AWS::WAFv2::WebACL');
 const rules = acl.Properties.Rules as Rule[];
 
-/** Whether a rule's conditions hold for a path, as WAF reads them once its transformations have been applied. */
-const counts = (name: string, path: string): boolean =>
-  rules.find((r) => r.Name === name)!.Statement.RateBasedStatement.ScopeDownStatement.OrStatement.Statements.some(({ ByteMatchStatement: m }) =>
-    m.PositionalConstraint === 'EXACTLY' ? path === m.SearchString : path.startsWith(m.SearchString),
-  );
+/** What AWS says each transformation does (developer guide, "Using text transformations in AWS WAF"). One the rules come to use has to be added here. */
+const decoded = (s: string): string => s.replace(/%([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+const TRANSFORM: Record<string, (s: string) => string> = {
+  LOWERCASE: (s) => s.toLowerCase(),
+  URL_DECODE: decoded,
+  // multiple slashes, self-references and back-references that are not at the beginning
+  NORMALIZE_PATH: (s) => posix.normalize(s),
+};
+/** Whether a rule counts a request for a path, as WAF reads it: each condition after its own transformations, in their order. */
+const counts = (name: string, path: string): boolean => {
+  const scope = rules.find((r) => r.Name === name)!.Statement.RateBasedStatement.ScopeDownStatement;
+  return !scope || scope.OrStatement.Statements.some(({ RegexMatchStatement: m }) => {
+    const seen = [...m.TextTransformations].sort((x, y) => x.Priority - y.Priority).reduce((v, t) => {
+      assert.ok(TRANSFORM[t.Type], t.Type);
+      return TRANSFORM[t.Type](v);
+    }, path);
+    return new RegExp(m.RegexString).test(seen);
+  });
+};
 
 test('one web ACL for CloudFront, attached to the distribution, that lets through whatever no rule blocks', () => {
   assert.equal(on.only('AWS::WAFv2::WebACL').length, 1);
@@ -72,44 +87,63 @@ test('two rate limits, each counted per client address over five minutes', () =>
       [GENERAL_RULE, 'IP', GENERAL_LIMIT, RATE_WINDOW_SEC],
     ],
   );
-  assert.deepEqual([ANONYMOUS_LIMIT, GENERAL_LIMIT, RATE_WINDOW_SEC], [150, 3000, 300]);
-  for (const r of rules) {
-    for (const { ByteMatchStatement: m } of r.Statement.RateBasedStatement.ScopeDownStatement.OrStatement.Statements) {
-      assert.deepEqual(m.FieldToMatch, { UriPath: {} });
-      assert.deepEqual(m.TextTransformations.map((t) => t.Type), ['URL_DECODE', 'NORMALIZE_PATH']);
-    }
-  }
+  assert.deepEqual([ANONYMOUS_LIMIT, GENERAL_LIMIT, RATE_WINDOW_SEC], [150, 3500, 300]);
   // one address at the general limit is a small part of the API's own bucket
-  assert.ok(GENERAL_LIMIT / RATE_WINDOW_SEC <= on.throttle.ThrottlingRateLimit / 5);
+  assert.ok(GENERAL_LIMIT / RATE_WINDOW_SEC <= on.throttle.ThrottlingRateLimit / 4);
 });
 
-test('the strict limit is on what needs no sign-in; the general one on everything the API answers', () => {
+test('the general limit is on every request there is; the strict one on what needs no sign-in', () => {
+  assert.equal(rules.find((r) => r.Name === GENERAL_RULE)!.Statement.RateBasedStatement.ScopeDownStatement, undefined);
   const anonymous = ['/api/auth/login', '/api/auth/register', '/api/auth/resend', '/api/auth/forgot', '/api/auth/mfa/code', '/api/auth/refresh', '/oauth/register', '/oauth/token', '/oauth/authorize', '/s/abc', '/s/abc/image'];
-  for (const p of anonymous) assert.deepEqual([counts(ANONYMOUS_RULE, p), counts(GENERAL_RULE, p)], [true, true], p);
-  const app = ['/api/me', '/api/people', '/api/media/file/a.jpg', '/api/health', '/api/authors', '/mcp', '/mcp/', '/oauth/revoke', '/oauth/connections', '/.well-known/oauth-authorization-server', '/robots.txt'];
-  for (const p of app) assert.deepEqual([counts(ANONYMOUS_RULE, p), counts(GENERAL_RULE, p)], [false, true], p);
-  // a path CloudFront is told to send to the API is never outside the general limit
-  for (const pattern of API_PATH_PATTERNS) assert.ok(counts(GENERAL_RULE, pattern.replace('*', 'x')), pattern);
+  for (const p of anonymous) assert.ok(counts(ANONYMOUS_RULE, p), p);
+  const other = ['/api/me', '/api/people', '/api/media/file/a.jpg', '/api/health', '/api/authors', '/mcp', '/mcp/', '/oauth/revoke', '/oauth/connections', '/.well-known/oauth-authorization-server', '/robots.txt',
+    '/', '/index.html', '/invite', '/dist/main.js', '/css/site.css', '/geo/countries-110m.json', '/photos', '/people/abel-rowan-1915', '/shared/abc', '/stories', '/sources', '/people/s/x', '/api/people/api/auth/x'];
+  for (const p of other) assert.ok(!counts(ANONYMOUS_RULE, p), p);
 });
 
-test('the static site is under neither limit', () => {
-  for (const p of ['/', '/index.html', '/invite', '/invite.html', '/dist/main.js', '/dist/share-card.png', '/css/site.css', '/js/config.js', '/img/favicon.svg', '/geo/countries-110m.json', '/photos', '/people/abel-rowan-1915', '/shared/abc', '/stories']) {
-    assert.deepEqual([counts(ANONYMOUS_RULE, p), counts(GENERAL_RULE, p)], [false, false], p);
+test('no way of writing a path keeps a request out of the count', () => {
+  for (const p of ['/api/x%2f..%2f..%2fphotos', '/oauth/x%2f..%2f..%2fphotos', '/.well-known/x%2f..%2f..%2fphotos', '/mcp%2f..%2fphotos']) assert.ok(counts(GENERAL_RULE, p), p);
+  for (const p of [
+    '/%2e/api/auth/login', '/api/auth/..%2fauth/login', '/api/AUTH/login', '/API/auth/login', '//api/auth/login', '/api//auth/login', '/api/auth/login/', '/api/auth/login;x=1', '/api/./auth/login', '/api/%61uth/login', '/api/auth%2flogin', '/api/auth%2Flogin',
+    '/x/../api/auth/login', '/x/%2e%2e/api/auth/login', '/api/auth/x%2f..%2f..%2f..%2fphotos', '/s/x%2f..%2f..%2fphotos', '//s/x%2f..%2f..%2fphotos', '/%73/x%2f..%2f..%2fphotos', '//%73//x%2f..%2f..%2fphotos', '/x/../%73/a%2f..%2f..%2fphotos', '/oauth/%72egister', '/oauth/register;x=1',
+  ]) assert.ok(counts(ANONYMOUS_RULE, p), p);
+});
+
+test('whatever the API would take for a path without a sign-in is under the strict limit, however it was written', () => {
+  // CloudFront sends the path on as it was written, and the gateway hands the function that or the decoded form; the function's own reading of it is `path`
+  const served = (raw: string): boolean => [raw, decoded(raw)].some((rawPath) => ANONYMOUS_PATHS.some((p) => fromApiGatewayV2({ rawPath, requestContext: { http: { method: 'GET' } } }).path.startsWith(p.replace(/\*$/, ''))));
+  let seed = 7;
+  const pick = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+  const hex = (c: string): string => `%${c.charCodeAt(0).toString(16)[pick(2) ? 'toUpperCase' : 'toLowerCase']().padStart(2, '0')}`;
+  const ways: ((s: string) => string)[] = [
+    (s) => { const i = pick(s.length - 1) + 1; return s[i] === '%' || /%.?$/.test(s.slice(0, i)) ? s : s.slice(0, i) + hex(s[i]) + s.slice(i + 1); },
+    (s) => { const at = [...s.matchAll(/\//g)].map((m) => m.index); const i = at[pick(at.length)]; return s.slice(0, i) + ['//', '/./', '/x/../', '/%2e/', '/x/%2e%2e/', '/x/..%2f'][pick(6)] + s.slice(i + 1); },
+    (s) => s + ['/', ';x=1', '%2f..%2f..%2f..%2fphotos', '/..%2f..%2fx', '//'][pick(5)],
+  ];
+  let checked = 0;
+  for (let n = 0; n < 40000; n++) {
+    let p = ['/api/auth/login', '/oauth/register', '/oauth/token', '/oauth/authorize', '/s/Zm9v-_x', '/s/Zm9v-_x/image'][pick(6)];
+    for (let k = pick(5); k >= 0; k--) p = ways[pick(ways.length)](p);
+    if (!served(p)) continue;
+    checked++;
+    assert.ok(counts(ANONYMOUS_RULE, p), p);
   }
+  assert.ok(checked > 5000, String(checked));
 });
 
 test('a blocked request gets 429 with plain words and when to come back', () => {
   for (const r of rules) {
-    assert.deepEqual(r.Action, { Block: { CustomResponse: { ResponseCode: 429, CustomResponseBodyKey: 'slow-down', ResponseHeaders: [{ Name: 'Retry-After', Value: '300' }] } } }, r.Name);
+    assert.deepEqual(r.Action, { Block: { CustomResponse: { ResponseCode: 429, CustomResponseBodyKey: 'slow-down', ResponseHeaders: [{ Name: 'Retry-After', Value: '300' }, { Name: 'X-FH-Blocked', Value: '1' }] } } }, r.Name);
   }
+  assert.equal(BLOCK_HEADER, BLOCKED_HEADER, 'the header the app looks for');
   const body = acl.Properties.CustomResponseBodies['slow-down'];
   assert.equal(body.ContentType, 'TEXT_PLAIN');
   assert.match(body.Content, /wait a few minutes and try again/);
   assert.doesNotMatch(body.Content, /</);
 });
 
-test('metrics on; only blocked requests are sampled, with cookies, tokens and query strings blanked', () => {
-  for (const r of rules) assert.deepEqual(r.VisibilityConfig, { CloudWatchMetricsEnabled: true, MetricName: r.Name, SampledRequestsEnabled: true });
+test('metrics on, and no request kept as a sample: the path of a share link is its secret', () => {
+  for (const r of rules) assert.deepEqual(r.VisibilityConfig, { CloudWatchMetricsEnabled: true, MetricName: r.Name, SampledRequestsEnabled: false });
   assert.deepEqual(acl.Properties.VisibilityConfig, { CloudWatchMetricsEnabled: true, MetricName: FIREWALL_NAME, SampledRequestsEnabled: false });
   assert.deepEqual(acl.Properties.DataProtectionConfig.DataProtections, [
     { Field: { FieldType: 'SINGLE_HEADER', FieldKeys: ['authorization', 'cookie'] }, Action: 'SUBSTITUTION' },
@@ -146,4 +180,13 @@ test('switched off: no web ACL, no alarm for it, the lower throttle, and the fin
   assert.match(off.cfr2[0], /burst 50 \/ 20 rps/);
   assert.match(off.cfr2[0], /one bucket for the whole API/);
   assert.match(off.cfr2[0], /one anonymous client can use it up and hold the site at 429/);
+});
+
+test('the function is given the key that CloudFront shows it, and it is written in no output', () => {
+  const key = { 'Fn::Select': [2, { 'Fn::Split': ['/', { Ref: 'AWS::StackId' }] }] };
+  const [api] = on.only('AWS::Lambda::Function').map(([, f]) => f.Properties).filter((p) => p.Environment?.Variables?.EDGE_KEY);
+  assert.deepEqual(api.Environment.Variables.EDGE_KEY, key);
+  const headers = (on.distribution.Origins as { OriginCustomHeaders?: { HeaderName: string; HeaderValue: unknown }[] }[]).flatMap((o) => o.OriginCustomHeaders ?? []);
+  assert.deepEqual(headers, [{ HeaderName: 'x-fh-edge', HeaderValue: key }]);
+  assert.ok(!JSON.stringify(on.template.toJSON().Outputs).includes('AWS::StackId'));
 });

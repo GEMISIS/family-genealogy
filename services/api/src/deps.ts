@@ -31,7 +31,7 @@ import type { ShareService } from './core/shares';
 import { createShareService } from './core/shares';
 import type { StoryService } from './core/story';
 import { createStoryService } from './core/story';
-import { ADMINS_GROUP, createSessionService, idTokensEndedBefore } from './core/session';
+import { ADMINS_GROUP, createSessionService, endIdTokens } from './core/session';
 import type { TreeService } from './core/snapshot';
 import { createTreeService } from './core/snapshot';
 import type { SuggestionService } from './core/suggestions';
@@ -74,6 +74,8 @@ export interface AppConfig {
   shareCard?: boolean;
   /** False only for the local dev server on plain http. */
   secureCookies: boolean;
+  /** What CloudFront puts on each request it sends on, so that its word on the viewer's address is believed (core/caller.ts). */
+  edgeKey?: string;
   /**
    * What a member adds about themselves (their own events, homes and pictures):
    * `approve-first` (default): shown to the member and to administrators at once, to the rest of
@@ -116,6 +118,8 @@ export interface BaseDeps {
   startCopies?: () => Promise<void>;
   /** How long a request waits for a notice to be handed to the mailer (default 3000 ms). */
   noticeTimeoutMs?: number;
+  /** Waits (an answer whose time must say nothing). Default: a timer. */
+  wait?: (ms: number) => Promise<void>;
 }
 
 export interface AppDeps {
@@ -134,6 +138,7 @@ export interface AppDeps {
   /** Saved source copies and scans; presigned links (with keys taken from the record), and removal for good by an admin. */
   archive?: BlobStore;
   now: () => number;
+  wait: (ms: number) => Promise<void>;
   log: Logger;
 
   /** Tree access: `await deps.tree.get()` is the current snapshot; use the pure functions of core/tree.ts and core/snapshot.ts on it. */
@@ -247,7 +252,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     log('account_provisioned', { sub: claims.sub, linked: personId !== null, ...(personId === null ? { reason } : { personId }) });
     return true;
   };
-  const sessions = createSessionService({ verifier: base.verifier, profiles, provision, endedBefore: (sub) => idTokensEndedBefore(kv, sub), adminRoleGone: (sub) => tokens.clearAdminRights(sub) });
+  const sessions = createSessionService({ verifier: base.verifier, profiles, provision, kv, now, renew: (token) => auth.refresh(token), adminRoleGone: (sub) => tokens.clearAdminRights(sub) });
   const research = createResearchService({ tree, profiles, now });
 
   // Accounts behind bearer tokens are re-read from the identity provider, briefly cached.
@@ -310,7 +315,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     log,
     timeoutMs: base.noticeTimeoutMs,
   });
-  const admin = createAdminService({ db, tree, auth, tokens, uploads, removeAttachment: (user, id, body) => suggestions.removeAttachment(user, id, body), blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
+  const admin = createAdminService({ db, tree, auth, tokens, endSessions: (sub) => endIdTokens(kv, sub, now()), uploads, removeAttachment: (user, id, body) => suggestions.removeAttachment(user, id, body), blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
 
   const mode = base.config.selfContributions ?? 'approve-first';
   const setup = createSetupService({ db, kv, docs, tree, profiles, admin, mode, now, log, forgetUser });
@@ -331,6 +336,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     images: base.images,
     archive: base.archive,
     now,
+    wait: base.wait ?? ((ms) => new Promise((go) => { setTimeout(go, ms); })),
     log,
     tree,
     profiles,

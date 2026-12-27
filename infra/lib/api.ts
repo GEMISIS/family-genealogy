@@ -15,7 +15,7 @@ export interface ApiProps {
 /**
  * The stage's throttle: one bucket for the whole API, whoever is asking.
  *
- * With the firewall one address is held to 10 requests a second on average, so the bucket can be roomier: a
+ * With the firewall one address is held to about 12 requests a second on average, so the bucket can be roomier: a
  * household's first load of a very large record (the page's own requests and about 50 parts of the people list
  * within seconds) does not empty it, and it takes several addresses together to fill it. It stays a ceiling on
  * what a crowd of addresses can cost: at most 50 requests a second, about 130 million a month. Without the

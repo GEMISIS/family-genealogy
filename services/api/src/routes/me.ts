@@ -13,7 +13,7 @@ import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
 import { AccessError, recordAdminRight, requireLending, setConnectionAdmin, signOutEverywhere } from '../core/accounts';
 import { clearSessionCookies } from '../core/session';
-import { TokenLimitError } from '../core/tokens';
+import { GrantEndedError, TokenLimitError } from '../core/tokens';
 import type { SessionUser } from '../core/types';
 import { asText, isId } from '../core/validate';
 import type { AppDeps } from '../deps';
@@ -200,13 +200,14 @@ export const meRoutes: Route[] = [
       const admin = body.admin === true;
       if (admin) requireLending(user);
       try {
-        const created = await deps.tokens.createPersonalToken(user.sub, label, { admin });
+        const created = await deps.tokens.createPersonalToken(user.sub, label, { admin, sessionEnded: () => deps.sessions.endedSince(req) });
         deps.log('token_created', { id: created.id });
         // a key to the family record was made in the holder's name: they hear of it, whoever made it
         await deps.notices.toAccount(user.sub, { kind: 'token-created' });
         if (admin) await recordAdminRight(deps, user.sub, { token: created.id }, true, created.label);
         return json(200, created);
       } catch (e) {
+        if (e instanceof GrantEndedError) return error(401, 'expired');
         if (e instanceof TokenLimitError) return error(409, 'token_limit', 'You have the maximum number of tokens. Delete one first.');
         throw e;
       }

@@ -1,10 +1,11 @@
-/* "Sign out everywhere": asked in one small dialog, on the account page for oneself and on the Accounts page by an
+/* "Sign out everywhere": asked in one small dialog, on the account page and the first setup page for oneself and on the Accounts page by an
    administrator for a member. It says plainly what happens; the tick (on unless it is taken off) ends the assistants
    and personal tokens as well. While it works nothing in it can be changed or left (hold.ts), and a refusal is said
    in the dialog, which stays as it was. */
 import './ui.ts';
-import { u } from './core.ts';
+import { A, u } from './core.ts';
 import { hold } from './hold.ts';
+import { store } from './store.ts';
 import type { StoreError } from './types.ts';
 
 export interface SignOutOptions {
@@ -18,6 +19,15 @@ export interface SignOutOptions {
   run(assistants: boolean): Promise<unknown>;
   /** it has been done, and the dialog is closed */
   done(assistants: boolean): void;
+}
+
+/** For oneself: `opener` asks. */
+export function signOutSelf(opener: HTMLElement): void {
+  opener.addEventListener('click', () => {
+    signOutDialog({ title: 'Sign out everywhere?', body: '<p>You will have to sign in again on every device, this one included, with your password and your second step.</p>',
+      tick: 'Also disconnect my assistants and personal tokens', opener, run: (assistants) => store.signOutEverywhere(assistants),
+      done: (assistants) => { A.signedOut(assistants ? 'You are signed out everywhere, and your assistants and personal tokens are disconnected.' : 'You are signed out everywhere. Your assistants and personal tokens still work.'); } });
+  });
 }
 
 export function signOutDialog(o: SignOutOptions): void {

@@ -20,6 +20,8 @@ export interface HttpReq {
   cookies: Record<string, string>;
   /** Raw body text (already base64-decoded), or null when there is none. */
   body: string | null;
+  /** The address API Gateway saw the request come from (CloudFront's, when it came through the site: core/caller.ts). Absent locally. */
+  source?: string;
 }
 
 export interface HttpRes {
@@ -225,6 +227,7 @@ export function fromApiGatewayV2(event: ApiGatewayV2Event): HttpReq {
     headers,
     cookies,
     body,
+    source: event.requestContext?.http?.sourceIp ?? 'unknown',
   };
 }
 

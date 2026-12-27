@@ -403,7 +403,7 @@ describe('an admin resets a member’s two-factor sign-in', () => {
     expect(reset.status).toBe(200);
     expect(reset.body).toEqual({ ok: true });
     expect(t.log.find((l) => l.event === 'mfa_reset')?.fields).toEqual({ target: user.sub, by: adminSub });
-    expect(await t.app.deps.profiles.get(user.sub, { fresh: true })).toMatchObject({ mfaResetAt: new Date(t.now()).toISOString(), mfaResetBy: adminSub, validAfter: Math.floor(t.now() / 1000) });
+    expect(await t.app.deps.profiles.get(user.sub, { fresh: true })).toMatchObject({ mfaResetAt: new Date(t.now()).toISOString(), mfaResetBy: adminSub });
     expect(await t.auth.factorsOf(user.sub)).toEqual([]);
 
     // the member's open session ends: the ID token is too old and the refresh token is revoked

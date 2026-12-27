@@ -94,8 +94,13 @@ export const setupRoutes: Route[] = [
     return json(200, ok);
   }),
   // links members made themselves (to confirm or undo) and requests from people who are not in the tree,
-  // each request with `candidates`: the entries already in the record it may be about (at most ten)
-  adminOnly('GET', '/api/admin/identity', async ({ deps }) => json(200, await deps.setup.identityQueue())),
+  // each request with `candidates`: the entries already in the record it may be about (at most ten); fifty requests at
+  // a time, `?after=<more>` for the next ones
+  adminOnly('GET', '/api/admin/identity', async ({ req, deps }) => {
+    const after = req.query.after;
+    if (after !== undefined && after !== '' && !isId(after)) return error(400, 'bad_request');
+    return json(200, await deps.setup.identityQueue(after || undefined));
+  }),
   // {decision: "approve", person: {name, …}, parents?: [ids], allowDuplicate?: true} | {decision: "approve", existingPersonId} | {decision: "decline", note?}
   // (making a person while one of the same full name is in the record: 409 namesake_exists {candidates} unless allowDuplicate)
   adminOnly('POST', '/api/admin/identity/requests/:id/decision', ({ req, params, user, deps }) => answering(async () => json(200, await deps.setup.decideRequest(user, params.id, readJsonBody(req))))),

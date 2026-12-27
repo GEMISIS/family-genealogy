@@ -8,16 +8,18 @@
  *  - metadata: the client_id is an https URL of a Client ID Metadata Document (oauth/cimd.ts).
  *
  * Registration is open to the internet by design (that is what dynamic registration is), so it is
- * bounded: small documents only, at most MAX_CLIENTS records, and when the table is full the
- * oldest registrations that were never approved make room, once they are a quarter of an hour old:
- * a flood of registrations must not push out the app a relative is connecting at that moment. A
- * table full of younger ones refuses new ones for a few minutes (429 with Retry-After) instead.
- * There is no limit per caller, because no address in a request can be trusted: the API answers at
- * its own address too, and whoever calls it there writes `X-Forwarded-For` as they like. A client
+ * bounded: small documents only, so many an hour and a day from one address (core/caller.ts says which
+ * address can be believed), and at most MAX_CLIENTS records. When the table is full, room is made first by
+ * whoever fills it: an address with more than KEPT_PER_ADDRESS registrations nobody approved loses its
+ * youngest. Then by the oldest that were never approved, once they are a quarter of an hour old: a flood
+ * of registrations must not push out the app a relative is connecting at that moment. A table full of
+ * younger ones refuses new ones for a few minutes (429 with Retry-After) instead. A client
  * record grants nothing by itself: tokens only ever come out of a signed-in family member pressing
  * Allow.
  */
 import { randomBytes } from 'node:crypto';
+import { callerAddress } from '../core/caller';
+import { allowWithin, windowLeft } from '../core/rate';
 import { asText } from '../core/validate';
 import type { AppDeps } from '../deps';
 import type { HttpReq, HttpRes } from '../http';
@@ -31,13 +33,17 @@ import {
   MAX_CLIENT_ID_CHARS,
   MAX_REDIRECT_URIS,
   MAX_REGISTRATION_BYTES,
+  KEPT_PER_ADDRESS,
   OAuthError,
+  REGISTRATIONS_PER_DAY,
+  REGISTRATIONS_PER_HOUR,
   SCOPE,
   contentType,
   fieldNames,
   knownValue,
   noStoreJson,
   nowSeconds,
+  sha256Hex,
 } from './common';
 import { isValidRedirectUri } from './redirects';
 
@@ -64,6 +70,8 @@ interface ClientItem extends KVItem {
   clientUri?: string;
   applicationType?: string;
   created: string;
+  /** Which address registered it, as `addressMark` writes it. */
+  by?: string;
   /** ISO time a family member last allowed this client, or it last exchanged a token. */
   usedAt?: string;
 }
@@ -74,14 +82,40 @@ const invalidMetadata = (description: string): never => {
   throw new OAuthError(400, 'invalid_client_metadata', description);
 };
 
+/** An address as it is kept: a hash that is of no use anywhere else. Null when there is none (the local server). */
+function addressMark(req: HttpReq, deps: AppDeps): string | null {
+  const address = callerAddress(req, deps.config.edgeKey);
+  return address === null ? null : sha256Hex(`${deps.config.edgeKey ?? ''}|${address}`).slice(0, 32);
+}
+
+/** Counts a registration by an address. 0, or how many seconds to wait when it has made as many as it may. */
+async function withinAllowance(deps: AppDeps, by: string): Promise<number> {
+  for (const [what, max, seconds] of [['hour', REGISTRATIONS_PER_HOUR, 3600], ['day', REGISTRATIONS_PER_DAY, 86400]] as const) {
+    if (!(await allowWithin(deps.kv, `oauth-register-${by}`, what, max, seconds, deps.now()))) return windowLeft(seconds, deps.now());
+  }
+  return 0;
+}
+
 /** Makes room when the table of registered clients is full. 0, or how many seconds to wait when there is none to be made. */
 async function makeRoom(deps: AppDeps): Promise<number> {
   const all = await deps.kv.queryIndex<ClientItem>(CLIENT_INDEX, { limit: 1000 });
   if (all.length < MAX_CLIENTS) return 0;
   // oldest first (the index is ordered by creation time); only ones no family member ever approved
-  const unused = all.filter((c) => !c.usedAt);
-  const excess = all.length - MAX_CLIENTS + 1;
+  let unused = all.filter((c) => !c.usedAt);
+  let excess = all.length - MAX_CLIENTS + 1;
   if (unused.length < excess) return 3600;
+  // first whoever fills the table: the address with the most of them, its youngest first
+  const crowd = new Map<string, ClientItem[]>();
+  for (const c of unused) if (c.by) crowd.set(c.by, [...(crowd.get(c.by) ?? []), c]);
+  const out: ClientItem[] = [];
+  for (; excess > 0; excess--) {
+    const most = [...crowd.values()].reduce<ClientItem[]>((a, b) => (b.length > a.length ? b : a), []);
+    if (most.length <= KEPT_PER_ADDRESS) break;
+    out.push(most.pop() as ClientItem);
+  }
+  await Promise.all(out.map((c) => deps.kv.delete(c.pk, c.sk)));
+  if (excess === 0) return 0;
+  unused = unused.filter((c) => !out.includes(c));
   // the youngest that would have to go says when there is room again
   const safeFor = Math.ceil((Date.parse(unused[excess - 1].created) - deps.now()) / 1000) + CLIENT_SAFE_SECONDS;
   if (safeFor > 0) return safeFor;
@@ -140,6 +174,12 @@ export async function registerClient(req: HttpReq, deps: AppDeps): Promise<HttpR
   if (typeof body.client_uri === 'string' && body.client_uri.length <= 300 && /^https:\/\/[^\s<>"]+$/.test(body.client_uri)) clientUri = body.client_uri;
   const applicationType = body.application_type === 'native' || body.application_type === 'web' ? body.application_type : undefined;
 
+  const by = addressMark(req, deps);
+  const early = by === null ? 0 : await withinAllowance(deps, by);
+  if (early > 0) {
+    deps.log('oauth_register', { ok: false, reason: 'address' });
+    throw new OAuthError(429, 'temporarily_unavailable', 'Too many registrations from your address. Try again later.', { 'retry-after': String(early) });
+  }
   const wait = await makeRoom(deps);
   if (wait > 0) {
     deps.log('oauth_register', { ok: false, reason: 'full' });
@@ -160,6 +200,7 @@ export async function registerClient(req: HttpReq, deps: AppDeps): Promise<HttpR
     gsi1pk: CLIENT_INDEX,
     gsi1sk: `${created}#${clientId}`,
   };
+  if (by !== null) item.by = by;
   if (name) item.name = name;
   if (clientUri) item.clientUri = clientUri;
   if (applicationType) item.applicationType = applicationType;

@@ -12,9 +12,10 @@
  *
  * `Secure` is dropped only by the local dev server (plain http://localhost).
  */
+import { createHash, randomBytes } from 'node:crypto';
 import type { HttpReq } from '../http';
 import type { AuthTokens, IdClaims, IdTokenVerifier, KV, KVItem } from '../ports';
-import { TokenExpiredError } from '../ports';
+import { AuthError, TokenExpiredError, TokenInvalidError } from '../ports';
 import type { Profile, ProfileService } from './profile';
 import { identitySettled, linkStatusOf, setupShown } from './profile';
 import type { SessionUser } from './types';
@@ -121,23 +122,37 @@ export function csrfOk(req: HttpReq, allowedOrigins: readonly string[]): boolean
 
 /** An ID token lives an hour; a mark that refuses older ones is kept a little longer. */
 const SIGNED_OUT_TTL = 2 * 3600;
+/**
+ * How far ahead of now the mark is written, in seconds. `iat` counts whole seconds and is read off the identity
+ * provider's clock: a token issued in this very second, or just before by a clock two seconds ahead, is refused too.
+ */
+export const ENDED_MARGIN = 3;
+/** For this long after a mark the account row is read again at every request: longer than a warm function trusts the one it holds (core/profile.ts). */
+const ROW_STALE_SEC = 40;
 const signedOutKey = (sub: string) => `SIGNEDOUT#${sub}`;
+const letInKey = (idToken: string) => `LETIN#${createHash('sha256').update(idToken, 'utf8').digest('hex')}`;
+
+/** `before`: tokens issued earlier (seconds) are refused. `mark` tells two marks of the same second apart. */
+interface EndedMark {
+  before: number;
+  mark: string;
+}
 
 /**
- * Refuses every ID token of an account issued up to now. The mark is in the key-value store and read with
- * a consistent read on every request, not in the account row, which each warm function trusts for half a
- * minute: "sign out everywhere" has to hold everywhere at once.
+ * Refuses every ID token of an account issued up to now: when its holder signs out everywhere, and when an
+ * administrator changes what it may do (role, person, two-factor sign-in, disabled, removed). The mark is in the
+ * key-value store and read with a consistent read on every request, not in the account row, which each warm
+ * function trusts for half a minute: it has to hold everywhere at once. Whoever may still sign in is not kept out
+ * by the margin: see `begin` below.
  */
 export async function endIdTokens(kv: KV, sub: string, nowMs: number): Promise<void> {
   const now = Math.floor(nowMs / 1000);
-  // `iat` counts whole seconds: one issued in this very second is refused as well
-  await kv.put({ pk: signedOutKey(sub), sk: 'META', type: 'signed-out', before: now + 1, ttl: now + SIGNED_OUT_TTL });
+  await kv.put({ pk: signedOutKey(sub), sk: 'META', type: 'signed-out', before: now + ENDED_MARGIN, mark: randomBytes(9).toString('base64url'), ttl: now + SIGNED_OUT_TTL });
 }
 
-/** ID tokens of this account issued before this time (seconds) are refused; 0 when there is no such mark. */
-export async function idTokensEndedBefore(kv: KV, sub: string): Promise<number> {
-  const mark = await kv.get<KVItem & { before?: number }>(signedOutKey(sub), 'META');
-  return typeof mark?.before === 'number' ? mark.before : 0;
+async function endedMark(kv: KV, sub: string): Promise<EndedMark | null> {
+  const m = await kv.get<KVItem & Partial<EndedMark>>(signedOutKey(sub), 'META');
+  return typeof m?.before === 'number' ? { before: m.before, mark: m.mark ?? '' } : null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -183,6 +198,16 @@ export interface SessionService {
    * change" rule does not apply to it (a disabled account is still refused).
    */
   fromIdToken(idToken: string, opts?: { justIssued?: boolean; fresh?: boolean }): Promise<SessionResult>;
+  /**
+   * The session of tokens the identity provider has just answered with (a sign-in or a refresh), and the tokens to
+   * put in the cookies. `refreshToken` is the one a refresh was made with, where the answer brought none.
+   */
+  begin(tokens: AuthTokens, refreshToken?: string): Promise<SessionResult & { tokens: AuthTokens }>;
+  /**
+   * Whether the session of a request that is being served has been ended since it was looked up. For what outlives
+   * the session (a personal token, an authorization code): asked once that is stored.
+   */
+  endedSince(req: HttpReq): Promise<boolean>;
 }
 
 export interface SessionDeps {
@@ -194,13 +219,23 @@ export interface SessionDeps {
    * Returns false when there was nothing it could do.
    */
   provision?: (claims: IdClaims) => Promise<boolean>;
-  /** `idTokensEndedBefore` over the app's store. */
-  endedBefore?: (sub: string) => Promise<number>;
+  /** Where the marks of `endIdTokens` are. Without it (tests) there are none. */
+  kv?: KV;
+  /** Milliseconds since the epoch. Default `Date.now`. */
+  now?: () => number;
+  /** Asks the identity provider for a new ID token. */
+  renew?: (refreshToken: string) => Promise<AuthTokens>;
   /** The account is no longer an administrator's: takes the administrator right from its assistants. */
   adminRoleGone?: (sub: string) => Promise<void>;
 }
 
 export function createSessionService(deps: SessionDeps): SessionService {
+  const { kv } = deps;
+  const markOf = async (sub: string): Promise<EndedMark | null> => (kv ? endedMark(kv, sub) : null);
+  /** Whether a token is one the mark refuses: issued before it, and not let in since (`begin`). */
+  const refused = async (claims: IdClaims, idToken: string, mark: EndedMark | null): Promise<boolean> =>
+    mark !== null && claims.iat < mark.before && (await kv?.get<KVItem & { mark?: string }>(signedOutKey(claims.sub), letInKey(idToken)))?.mark !== mark.mark;
+
   const fromIdToken = async (idToken: string, opts?: { justIssued?: boolean; fresh?: boolean }): Promise<SessionResult> => {
     let claims: IdClaims;
     try {
@@ -208,9 +243,12 @@ export function createSessionService(deps: SessionDeps): SessionService {
     } catch (e) {
       return { ok: false, reason: e instanceof TokenExpiredError ? 'expired' : 'invalid' };
     }
-    let [profile, ended] = await Promise.all([deps.profiles.get(claims.sub, { fresh: opts?.fresh }), opts?.justIssued ? 0 : (deps.endedBefore?.(claims.sub) ?? 0)]);
-    // signed out everywhere since this token was issued (its refresh token is dead too: the browser ends at the sign-in page)
-    if (claims.iat < ended) return { ok: false, reason: 'expired' };
+    let [profile, mark] = await Promise.all([deps.profiles.get(claims.sub, { fresh: opts?.fresh }), markOf(claims.sub)]);
+    // Ended since this token was issued. After "sign out everywhere" its refresh token is dead too and the browser
+    // ends at the sign-in page; after a change of role or person one renewal brings a token that says how things are.
+    if (!opts?.justIssued && (await refused(claims, idToken, mark))) return { ok: false, reason: 'expired' };
+    // something about the account changed a moment ago: the row this function holds may be from before
+    if (mark && !opts?.fresh && (deps.now ?? Date.now)() / 1000 < mark.before + ROW_STALE_SEC) profile = await deps.profiles.get(claims.sub, { fresh: true });
     // An identity without an account row has no access. The row is made at registration; for a user
     // made directly in the user pool it is made here, once, when a sign-in has just completed.
     // (An invited person who came in through the sign-in page with their emailed code, instead of the
@@ -224,12 +262,42 @@ export function createSessionService(deps: SessionDeps): SessionService {
       if (role === 'member') await deps.adminRoleGone?.(claims.sub);
       profile = await deps.profiles.patch(claims.sub, { role });
     }
-    // A role change stamps `validAfter`; older tokens must be refreshed to pick up the new groups.
+    // a row stamped before the marks above were used for this
     if (!opts?.justIssued && typeof profile.validAfter === 'number' && claims.iat < profile.validAfter) return { ok: false, reason: 'expired' };
     return { ok: true, user: userFromClaims(claims, profile), claims };
   };
   return {
     fromIdToken,
+    /**
+     * A token whose `iat` is inside the margin of a mark may have been issued just before it or just after: its time
+     * does not say. Asking the provider once more does: a refresh token that was ended is refused, and one that is
+     * still good, asked after the mark was read, brings a token that is newer than the mark and says what the account
+     * may do now. That one token is let in by name, for this mark only, so nobody waits and no browser goes round in circles.
+     */
+    async begin(tokens, refreshToken) {
+      try {
+        const { sub, iat } = await deps.verifier.verify(tokens.idToken);
+        const mark = await markOf(sub);
+        if (kv && mark && iat < mark.before) {
+          const held = tokens.refreshToken ?? refreshToken;
+          if (!held || !deps.renew) return { ok: false, reason: 'expired', tokens };
+          tokens = { ...tokens, ...(await deps.renew(held)) };
+          const renewed = await deps.verifier.verify(tokens.idToken);
+          if (renewed.iat < mark.before) await kv.put({ pk: signedOutKey(sub), sk: letInKey(tokens.idToken), type: 'let-in', mark: mark.mark, ttl: renewed.exp });
+        }
+      } catch (e) {
+        if (e instanceof AuthError && e.code === 'limit') throw e;
+        if (e instanceof AuthError || e instanceof TokenExpiredError || e instanceof TokenInvalidError) return { ok: false, reason: 'invalid', tokens };
+        throw e;
+      }
+      return { ...(await fromIdToken(tokens.idToken, { justIssued: true })), tokens };
+    },
+    async endedSince(req) {
+      const idToken = req.cookies[ID_COOKIE] ?? '';
+      const claims = await deps.verifier.verify(idToken).catch(() => null);
+      // (a token that ran out while the request was served was good when it began)
+      return claims !== null && refused(claims, idToken, await markOf(claims.sub));
+    },
     async fromRequest(req, opts) {
       const token = req.cookies[ID_COOKIE];
       if (!token) return { ok: false, reason: 'none' };

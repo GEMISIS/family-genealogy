@@ -15,7 +15,7 @@ import { changeCard, profileOf } from './change-card.ts';
 import './setup-api.ts'; /* what `User` says about the first-sign-in setup (settled, setup, unlinked) */
 import { factDraftHtml, isWithdrawn, journeyDraftHtml, proposeApi } from './propose.ts';
 import { againOf } from './send-dialog.ts';
-import { signOutDialog } from './sign-out-dialog.ts';
+import { signOutSelf } from './sign-out-dialog.ts';
 import { panelAttrs, tabOf, tabsHtml, tabsLast, tabsLive, tabsWire } from './tabs.ts';
 import type { Tabs, TabsDef } from './tabs.ts';
 import type { FormError } from './ui.ts';
@@ -346,7 +346,7 @@ const WEAK = 'That password is not strong enough. It needs at least 10 character
 /* The API refuses every unusable invite with the one answer `invite_invalid` (it does not say whether the code
    is unknown, expired, used or withdrawn), so the page names the possible reasons and what to do. A code that
    cannot be one at all (codes are 12 letters and digits, without 0, O, 1, I and L) gets its own wording. */
-const INVITE_REFUSED = 'That invite cannot be used. It may have expired, have been used already, be full, have been withdrawn, or be mistyped. Check it against the message you were sent; if it still does not work, ask the person who invited you for a new one.';
+const INVITE_REFUSED = 'That invite cannot be used. It may have expired, have been used already, be full, have been withdrawn, or be mistyped. Check it against the message you were sent; if it still does not work, ask the person who invited you for a new one. If you have begun to register already, finish in the browser you began in.';
 const INVITE_MALFORMED = 'That is not a complete invite code. A code has 12 letters and digits, and never 0, O, 1, I or L. Copy it again from the message you were sent, or open the link in that message; if it still does not work, ask the person who invited you for a new one.';
 /* what was typed or pasted: a bare code, or the whole invite link */
 function inviteCode(typed: string): string { const m = /(?:#register-|\/invite\/?#)([A-Za-z0-9-]{8,60})/.exec(typed); return (m ? m[1] : typed).trim(); }
@@ -395,7 +395,7 @@ v.register = () => {
 v.confirm = () => {
   const waiting = regWaiting(), email = waiting || recall('fh-email');
   authPage('Finish registering', 'Enter the code we emailed' + (waiting ? ' to <b>' + esc(waiting) + '</b>' : '') + ' and choose your password. The email can take a minute to arrive; check spam if it does not.</p>' +
-    '<p class="note" id="conf-same"><b>Use the same browser you registered in.</b> For your protection the code only counts in the browser, on the device, where the registration was made. If you have switched browser or device, or cleared your cookies since, <a href="#register">register again</a> here (your invite still works for you) and enter the newest code.',
+    '<p class="note" id="conf-same"><b>Use the same browser you registered in.</b> For your protection the code only counts in the browser, on the device, where the registration was made. If you have switched browser or device, or cleared your cookies since: with an invite made for you, <a href="#register">register again</a> here and enter the new code; with a link that was sent to a group, go back to the browser you began in, or register again a day later, or ask whoever invited you for an invite of your own.',
     '<p class="eyebrow">Step 2 of 2 · your code and your password</p>' +
     '<form id="f-conf" class="form" novalidate>' + u.formTop() +
     field({ id: 'conf-email', label: 'Email address', type: 'email', autocomplete: 'username', value: email, required: true, attrs: ' inputmode="email" spellcheck="false"' }) +
@@ -417,14 +417,14 @@ v.confirm = () => {
       st.flash = 'Your account is ready. Sign in with the password you just chose; then you set up two-factor sign-in.'; nav.go('login');
     }, (e: StoreError) => {
       u.busy(btn, false);
-      u.showErrors(form, e.code === 'invalid_code' ? [{ id: 'conf-code', msg: 'That code did not work. Enter the newest code we emailed, in the same browser you registered in. If you registered in another browser or on another device, or more than a day ago, register again. If this email address already has an account, sign in instead.' }] :
+      u.showErrors(form, e.code === 'invalid_code' ? [{ id: 'conf-code', msg: 'That code did not work. Enter the newest code we emailed, in the same browser you registered in. If you no longer have that browser, register again: with an invite made for you at once, with a link for a group a day after the code was sent (or ask whoever invited you for an invite of your own). If this email address already has an account, sign in instead.' }] :
         e.code === 'weak_password' ? [{ id: 'conf-password', msg: WEAK }] : errorFor(e));
     });
   });
   u.el('conf-resend').addEventListener('click', () => {
     const ee = emailErr(); if (ee) { u.showErrors(form, [ee]); return; }
     const btn = u.el('conf-resend'); u.busy(btn, true, 'Sending…');
-    store.resend(val('conf-email')).then(() => { u.busy(btn, false); u.clearErrors(form); u.okMsg(form, 'If you registered ' + val('conf-email') + ' in this browser, a new code is on its way (up to five a day). Only the newest code works.'); },
+    store.resend(val('conf-email')).then(() => { u.busy(btn, false); u.clearErrors(form); u.okMsg(form, 'If you registered ' + val('conf-email') + ' in this browser, a new code is on its way (a few are sent in a day at most). Only the newest code works.'); },
       (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
   });
   u.title('Finish registering');
@@ -530,12 +530,7 @@ v.account = (n, tab) => {
   /* "Make a token" (an assistant that cannot do the sign-in step): over to Advanced, at the box for the label */
   wireConnect(mcp, () => { shown.show('advanced', 'push'); u.el('tok-label').focus(); });
   u.el('ac-out').addEventListener('click', () => { A.signOut(); });
-  const outAll = u.el('ac-out-all');
-  outAll.addEventListener('click', () => {
-    signOutDialog({ title: 'Sign out everywhere?', body: '<p>You will have to sign in again on every device, this one included, with your password and your second step.</p>',
-      tick: 'Also disconnect my assistants and personal tokens', opener: outAll, run: (assistants) => store.signOutEverywhere(assistants),
-      done: (assistants) => { A.signedOut(assistants ? 'You are signed out everywhere, and your assistants and personal tokens are disconnected.' : 'You are signed out everywhere. Your assistants and personal tokens still work.'); } });
-  });
+  signOutSelf(u.el('ac-out-all'));
   drawMe();
   drawTokens();
   const tf = u.el('f-tok', HTMLFormElement);
