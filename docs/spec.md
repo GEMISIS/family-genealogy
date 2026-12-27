@@ -1149,7 +1149,7 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   never-approved registrations make room, and if there are none `429`. Registration documents over 8 kB are
   refused. A `client_id` that is an `https://` URL is a Client ID Metadata Document: the Lambda fetches it
   **only on behalf of a signed-in person** (never from the token or registration endpoints), over https port
-  443, to public addresses only, without following redirects, at most 10 kB in 4 s, and caches a valid one for
+  443, to public addresses only (for IPv6, global unicast only), without following redirects, at most 10 kB in 4 s, and caches a valid one for
   5 min–24 h. The Lambda therefore needs outbound internet access (it has it unless it is placed in a VPC
   without NAT; without it only registered clients work).
 - *Redirect URIs.* `https://…`, or `http://` on `localhost`, `127.0.0.1`, `[::1]`; no fragments, credentials or
