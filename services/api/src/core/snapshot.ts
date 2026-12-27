@@ -8,6 +8,8 @@
  * something was written. What one profile needs beyond that (biography, evidence, the timeline
  * with its citations, a chapter's text) is fetched when it is asked for.
  */
+import type { HiddenFields } from '../db/hidden';
+import { hides } from '../db/hidden';
 import type { HistoricalEvent } from '../db/notebooks';
 import type { Journey, JourneyBrief } from './journeys';
 import { journeyBrief } from './journeys';
@@ -106,6 +108,8 @@ export interface Snapshot {
   /** Across all sources: how many have a copy kept, and how many have a link but no copy. */
   copyCounts: { saved: number; linkOnly: number };
   overlays: { applied: number; skipped: number };
+  /** The fields an administrator has hidden. Nothing in the snapshot shows them; what reads the database beside it asks here (db/hidden.ts). Never serialized. */
+  hidden: HiddenFields;
   /** The serialized `/api/index` body, built on first use. */
   indexBody(): string;
 }
@@ -125,6 +129,7 @@ export interface SnapshotExtra {
   storiesOf?: Map<string, string[]>;
   journeys?: Journey[];
   namesOf?: Map<string, string[]>;
+  hidden?: HiddenFields;
   /** The words in each chapter and the places it is about, by slug (for the list of chapters). */
   storyStats?: Map<string, { words: number; places: string[] }>;
   /** The current year: a birth year after it is never shown as a lifespan. */
@@ -170,7 +175,7 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
       src: asArray<number>(p.src),
     };
     const lifespan = livingYears(p, extra.nowYear);
-    if (lifespan) copy.years = lifespan;
+    if (lifespan && !(extra.hidden && hides(extra.hidden, p.id, 'years'))) copy.years = lifespan;
     if (p.photo !== undefined) {
       const url = rewrite(p.photo);
       if (url) copy.photo = url;
@@ -320,6 +325,7 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
     files: extra.files ?? new Map(),
     copyCounts,
     overlays: { applied: merged.applied, skipped: merged.skipped.length },
+    hidden: extra.hidden ?? new Map(),
     indexBody() {
       indexBody ??= JSON.stringify({ etag, people: index.light });
       return indexBody;
@@ -680,6 +686,7 @@ export function createTreeService(deps: TreeServiceDeps): TreeService {
       journeys: loaded.journeys,
       namesOf: loaded.namesOf,
       storyStats: loaded.storyStats,
+      hidden: loaded.hidden,
       nowYear: new Date(deps.now()).getUTCFullYear(),
     });
     current = snapshot;

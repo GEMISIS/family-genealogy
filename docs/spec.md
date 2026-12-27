@@ -483,7 +483,8 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   tree version changes. `core/suggestions.ts`, `core/invites.ts`, `core/profile.ts` (accounts),
   `core/session.ts` (cookies, CSRF, token verify port), `core/setup.ts` (first sign-in, "Is this you?"),
   `core/story.ts` and `core/images.ts` (a member's own story and pictures), `core/admin.ts` and
-  `core/fact-admin.ts` (what an administrator does directly), `core/life.ts`, `core/times.ts`,
+  `core/fact-admin.ts` (what an administrator does directly), `core/removed.ts` and `core/hidden-changes.ts` with
+  `db/hidden.ts` (what hiding covers, and removing for good), `core/life.ts`, `core/times.ts`,
   `core/journeys.ts`, `core/facts.ts`, `core/blocks.ts`, `core/tags.ts` with `core/tag-people.ts` (someone not in the tree yet, named in a picture), `core/relative.ts` (the member pages).
 - `core/actions.ts` (the help-wanted list's live state, notes, reports through `suggestions.create`, proposals,
   the admin's controls), `core/walls.ts` (the list of ends of line, one wall with its re-check reports, filing a
@@ -1937,6 +1938,32 @@ section is the detail. `docs/database.md` describes every table and query.
   `hiddenBy` and `reason` (the reason given when it was hidden); `media` entries have `people: [{id, name}]`,
   `events` are `{id, personId, name, kind, date, place, text, origin}`.
   A hidden person, field, picture, event or source file is in no answer to a member (HTTP or MCP).
+- **What a hidden field covers** (`db/hidden.ts`, which every read asks; the record in memory carries the hidden
+  fields as `Snapshot.hidden`). It is the fact, wherever it is kept: `born`, `died` and `buried` with their rival
+  values (`alternates`), and with `born` or `died` hidden the line of years says only what the other gives; `aka`
+  with every other name (the research's files' and those added on the site); `lived` with every home, on the map
+  and in the year view too; `timeline` with every line of it, those the person added about themselves included
+  (an office, an election and the like are hidden on their own); `spouses` with the partnership on both partners'
+  pages; `parents` (foster parents too), `leadParents`, `adoptive` and `steps` with the link on the parent's page;
+  `media` with the person's name on each picture; `photo` with the crop. A field's sources go with it. A home
+  hidden on its own leaves the line of homes. Words written elsewhere that happen to say the same (a biography, a
+  chapter, a source's own title, a tag's label) are not the field: they are hidden or changed where they stand.
+- **The changes kept with a page** hold copies of what they changed. A member's history, inbox, suggestions, sets
+  and reports leave out what is hidden (`core/hidden-changes.ts`): a change of several fields keeps the others, any
+  other change goes whole, and one that itself took a thing off the site stays as the news that it went
+  ("Removed a journey"), without what the thing was. Administrators still see what is hidden.
+- **Removing for good** (`core/removed.ts`) takes away exactly what hiding hides, so nothing comes back into sight
+  when the hiding mark goes: the record's value; the rows beside it (names, homes, links that were turned down too,
+  rival values, the citations with their notes); the value a site mark remembers; what suggestions kept of it (one
+  about nothing else keeps its sender, dates and decision and reads "Removed for good by an administrator"; one still
+  waiting is closed); and what the change log kept, of every earlier wording. A person goes with their work, ties,
+  rival values and end-of-line file, and from the lists of others. Kept: the audit entry, shared places
+  and branches, and prose elsewhere. A value given to the field afterwards is new, and shown.
+- **The import** reads the audit entries of removals and leaves out what they name (each a line of its report), so
+  the research's files may go on saying it; a removed partnership is left out of both people's records. A hidden
+  line of the timeline or of the homes is followed by its words when the list changes (they are known by their
+  place), or by its date when it is reworded; a hidden milestone, work or enslaved record the research rewords
+  stays hidden. One that was *removed* and is then reworded is a new record, and comes in.
 - Change log: `GET /api/admin/changes?table=&row=&before=&limit=` → `{changes: [{id, at, by, actor, table, rowId,
   action, before, after, suggestionId, reason, undoneAt, undoes, canUndo}]}`; `POST /api/admin/changes/{id}/undo`
   `{force?, reason?}` → `{undone, table, rowId}` (`409 already_undone | not_undoable | changed_since`); the
@@ -3574,7 +3601,8 @@ PersonBrief | null, name, accountId?}`: `name` is the person's display name wher
 **History.** `GET /api/people/{id}/profile/history?cursor=` → `{changes: ProfileChangeItem[], next: string
 | null}`: the page's decided changes (applied, declined, withdrawn; links seen from either end), newest sent
 first, 50 a page (`next` is the next `cursor`, null when no older change the caller may see remains; what
-the caller may not see is left out before the page is counted, so every page but the last is full). Administrators see everything; the person and a parent who
+the caller may not see is left out before the page is counted, so every page but the last is full; what is hidden is
+left out for everyone but administrators, see "The changes kept with a page"). Administrators see everything; the person and a parent who
 answers for them everything but death reports about them; anyone else only what was applied, without
 declined changes or reasons (`note` left out); a death report is shown to administrators and its sender only.
 `404 not_found` for a person not in the record.

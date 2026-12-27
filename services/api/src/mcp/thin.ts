@@ -27,6 +27,7 @@ import { AGENT_KINDS } from '../core/actions';
 import type { Snapshot } from '../core/snapshot';
 import type { ConsentLink, TreeIndex } from '../core/tree';
 import { fold, queryWords, relationship, researchScope, searchText, squash, textMatches } from '../core/tree';
+import { alternateField, hides, linkShown, partnershipShown } from '../db/hidden';
 import { servedNarrative } from '../db/narrative';
 import { note, resolvePerson } from './args';
 import { PERSON_ID, ToolError, object, profileUrl } from './shared';
@@ -83,11 +84,7 @@ async function setsOf(ctx: ToolContext, snap: Snapshot): Promise<Sets> {
   const texts = await db.query<{ id: string; narrative: unknown; summary: unknown; biography: unknown }>(
     'SELECT id, narrative, summary, biography FROM fh.person WHERE hidden_at IS NULL AND (narrative IS NOT NULL OR summary IS NOT NULL OR biography IS NOT NULL)',
   );
-  const hidden = new Map<string, Set<string>>();
-  for (const h of await db.query<{ person_id: string; field: string }>("SELECT person_id, field FROM fh.hidden_field WHERE field IN ('summary', 'bio')")) {
-    (hidden.get(h.person_id) ?? hidden.set(h.person_id, new Set()).get(h.person_id)!).add(h.field);
-  }
-  const story = new Set(texts.filter((r) => servedNarrative(r.narrative, r.summary, r.biography, hidden.get(r.id)) !== undefined).map((r) => r.id));
+  const story = new Set(texts.filter((r) => servedNarrative(r.narrative, r.summary, r.biography, snap.hidden.get(r.id)) !== undefined).map((r) => r.id));
 
   // family links with no source, judged as core/life.ts `linkEvidence` judges one link
   const cites = await db.query<{ child_id: string | null; parent_id: string | null; partnership_id: string | null }>(
@@ -101,11 +98,11 @@ async function setsOf(ctx: ToolContext, snap: Snapshot): Promise<Sets> {
   };
   const bare = new Map<string, number>();
   const unsourced = (id: string) => bare.set(id, (bare.get(id) ?? 0) + 1);
-  for (const l of await db.query<{ child_id: string; parent_id: string }>("SELECT child_id, parent_id FROM fh.parent_link WHERE grade <> 'rejected' AND kind <> 'step'")) {
-    if (idx.pos.has(l.parent_id) && !citedLinks.has(`${l.child_id} ${l.parent_id}`) && !own(l.child_id).length) unsourced(l.child_id);
+  for (const l of await db.query<{ child_id: string; parent_id: string; kind: string; is_possible: boolean }>("SELECT child_id, parent_id, kind, is_possible FROM fh.parent_link WHERE grade <> 'rejected' AND kind <> 'step'")) {
+    if (linkShown(snap.hidden, l) && idx.pos.has(l.parent_id) && !citedLinks.has(`${l.child_id} ${l.parent_id}`) && !own(l.child_id).length) unsourced(l.child_id);
   }
-  for (const p of await db.query<{ id: string; person_a_id: string; person_b_id: string }>('SELECT id, person_a_id, person_b_id FROM fh.partnership')) {
-    if (!idx.pos.has(p.person_a_id) || !idx.pos.has(p.person_b_id) || citedPartnerships.has(p.id)) continue;
+  for (const p of await db.query<{ id: string; person_a_id: string; person_b_id: string }>("SELECT id, person_a_id, person_b_id FROM fh.partnership WHERE grade <> 'rejected'")) {
+    if (!partnershipShown(snap.hidden, p) || !idx.pos.has(p.person_a_id) || !idx.pos.has(p.person_b_id) || citedPartnerships.has(p.id)) continue;
     const theirs = new Set(own(p.person_b_id));
     if (own(p.person_a_id).some((n) => theirs.has(n))) continue;
     unsourced(p.person_a_id);
@@ -119,8 +116,8 @@ async function setsOf(ctx: ToolContext, snap: Snapshot): Promise<Sets> {
   for (const [id, entries] of snap.serviceByPerson) if (entries.some((e) => e.person === id)) records.add(id);
 
   const disputed = new Map<string, number>();
-  for (const r of await db.query<{ subject_id: string }>("SELECT subject_id FROM fh.alternate_fact WHERE subject_table = 'person' AND (grade IS NULL OR grade <> 'rejected')")) {
-    disputed.set(r.subject_id, (disputed.get(r.subject_id) ?? 0) + 1);
+  for (const r of await db.query<{ subject_id: string; field: string }>("SELECT subject_id, field FROM fh.alternate_fact WHERE subject_table = 'person' AND (grade IS NULL OR grade <> 'rejected')")) {
+    if (!hides(snap.hidden, r.subject_id, alternateField(r.field))) disputed.set(r.subject_id, (disputed.get(r.subject_id) ?? 0) + 1);
   }
 
   const help = new Map<string, string[]>();

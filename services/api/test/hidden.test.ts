@@ -1,0 +1,566 @@
+/**
+ * What an administrator hides is shown to nobody else, and what they remove for good is gone: one table of
+ * everything that can be hidden or removed, each checked against every route a member can read and every tool an
+ * assistant can call. A new GET route or read tool has to be named here (the first test says so), and a new thing
+ * that can be hidden has to have a case, so that a read which forgets the check is found.
+ *
+ * Every hidden value in the family below begins with "Zan", or is a date nothing else has.
+ */
+import { describe, expect, it } from 'vitest';
+import { MODERATED, PERSON_FIELDS } from '../src/core/admin';
+import type { Person, RawData } from '../src/core/types';
+import { TOOLS } from '../src/mcp/tools';
+import { routes } from '../src/router';
+import type { TestApp } from './fixtures';
+import { Client, fixtureActions, fixtureCopies, fixtureMedia, fixturePeople, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, goodSources, inviteFor, makeApp, reimport, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+
+const self = [{ kind: 'self', note: 'Zannote of how I know' }];
+const register = [{ kind: 'link', url: 'https://example.org/register', title: 'Register' }];
+
+/** The fixture family with something of every kind to hide. `later`: the same family after more research (every record has changed). */
+function family(later = false): RawData {
+  const raw = fixtureRaw();
+  const extra: Record<string, Partial<Person>> = {
+    gus: {
+      years: '1907 – 1989', rel: 'Zanrelation', side: 'zanside', group: 'zangroup',
+      born: { d: '7 Jul 1907', p: 'Zanbirth Town', cc: 'GB', rg: 'ENG' }, died: { d: '9 Nov 1989', p: 'Zandeath Town' }, buried: { p: 'Zanburial Cemetery', u: 'https://example.org/Zanmemorial' },
+      aka: ['Zanalias Alder'], evidence: 'Zanevidence of his birth.', summary: 'Zansummary.', bio: ['Zanbiography.'], wall: 'Zanwall.', changes: 'Zanchanges.',
+      lived: 'Zanhome (1961 census) → Zantown', timeline: [{ d: '1950', t: 'Moved to Leeds', s: [5] }, { d: '2 Feb 1971', t: 'Zanline one', s: [5] }, { d: '1972', t: 'Zanline two', s: [] }],
+      spouses: [{ id: 'ivy', m: 'Zanwedding, 1931' }], leadParents: ['nil'], adoptive: ['hal'], steps: [{ id: 'rex', via: 'ivy', kind: 'step' }], media: ['m-gus', 'm-zan'],
+    },
+    ivy: { spouses: [{ id: 'gus' }, { id: 'rex' }] },
+    otto: { media: ['m-zan'] },
+    zed: { name: 'Zandra Zanperson', evidence: 'Zanabout her.', summary: 'Zanlife of hers.', aka: ['Zanother'], timeline: [{ d: '1851', t: 'Zanevent of hers', s: [2] }], lived: 'Zanplace' },
+  };
+  raw.people = fixturePeople().map((p) => ({ ...p, ...extra[p.id], ...(later ? { prefix: 'Dr' } : {}) }));
+  raw.media = [...fixtureMedia(), { id: 'm-zan', file: 'p/zan111.jpg', w: 10, h: 12, people: ['gus', 'otto'], kind: 'photo', caption: 'Zanpicture', avatarFor: 'otto', avatar: 'p/zan222.jpg' }].map((m) => (later ? { ...m, credit: 'The family' } : m));
+  raw.sources = raw.sources.map((s) => (later ? { ...s, says: `${s.says} (read again)` } : s));
+  raw.service = fixtureService();
+  raw.service.entries = raw.service.entries.map((e) => (e.id === 's2' ? { ...e, unit: 'Zanunit' } : e));
+  raw.copies = fixtureCopies();
+  raw.visit = fixtureVisit();
+  raw.visit.entries[0].media = 'm-zan';
+  raw.stories[0].hero = 'm-zan';
+  raw.actions = fixtureActions();
+  raw.walls = fixtureWalls();
+  raw.walls.walls.push({ ...raw.walls.walls[0], id: 'zed', known: 'Zanknown of her.' });
+  raw.journeys = { journeys: [{ id: 'zan-voyage', title: 'Zanvoyage', kind: 'relocation', from: 'Zanport', to: 'York, England', depart: '1935', means: 'rail', grade: later ? 'confirmed' : 'probable', summary: 'Zanjourney told.', people: [{ id: 'gus' }, { id: 'otto', note: 'Zantraveller.' }], src: [2] }] };
+  raw.structured = {
+    milestones: [{ person_id: 'gus', kind: 'office', title: 'Zanoffice', date: '1940', year: 1940, note: 'Zanoffice held twice.', grade: 'confirmed', src: [1] }, { person_id: 'zed', kind: 'office', title: 'Zanpost of hers', date: '1852', year: 1852, grade: 'confirmed', src: [] }],
+    occupations: [{ person_id: 'zed', title: 'Zantrade', from: '1850', from_year: 1850, grade: 'confirmed', src: [1] }, { person_id: 'gus', title: 'Zanwork', from: '1941', from_year: 1941, grade: 'confirmed', src: [1] }],
+    associations: [{ person_id: 'zed', other_person_id: 'sam', other_name: 'Sam', kind: 'witness', note: 'Zantie.', src: [] }],
+    alternate_facts: [
+      { person_id: 'gus', field: 'birth_date', preferred: '7 Jul 1907', alternate: '8 Aug 1908', src: [2] }, { person_id: 'gus', field: 'death_date', preferred: '9 Nov 1989', alternate: '8 Dec 1988', src: [2] },
+      { person_id: 'gus', field: 'burial_place', alternate: 'Zanrival Cemetery', src: [2] }, { person_id: 'zed', field: 'birth_place', alternate: 'Zanrival of hers', src: [] },
+    ],
+    names: [{ person_id: 'gus', kind: 'married', full: 'Zanfile Name', src: [2] }, { person_id: 'zed', kind: 'title', full: 'Zantitle', src: [] }],
+  };
+  return raw;
+}
+
+interface World {
+  t: TestApp;
+  admin: Client;
+  bea: Client;
+  lee: Client;
+  /** An assistant of Lee's. */
+  token: string;
+}
+
+async function world(): Promise<World> {
+  const t = makeApp({ raw: family(), extras: true });
+  const admin = await signInAdmin(t);
+  const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
+  const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
+  return { t, admin, bea, lee, token: (await lee.post('/api/me/tokens', { label: 'Agent' })).body.token as string };
+}
+
+const ok = <T extends { status: number; body: unknown }>(r: T): T => {
+  expect(r.status, JSON.stringify(r.body).slice(0, 300)).toBeLessThan(300);
+  return r;
+};
+const change = (c: Client, personId: string, op: unknown, sources: unknown[] = self) => c.post(`/api/people/${personId}/profile/changes`, { op, sources });
+/** A change Lee asks for and an administrator keeps. */
+async function kept(w: World, personId: string, op: unknown, sources?: unknown[]): Promise<string> {
+  w.t.advance(1000);
+  const { id } = ok(await change(w.lee, personId, op, sources)).body.change;
+  ok(await w.admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve' }));
+  return id as string;
+}
+const row = async (w: World, sql: string) => (await w.t.db.query<Record<string, unknown>>(sql))[0];
+
+// ---------------------------------------------------------------------------------------------
+// everything a member can read
+// ---------------------------------------------------------------------------------------------
+
+/** What to put for each `:name` of a route, and what to ask of those that take a query. Null: about the caller's own account alone. */
+const READS: Record<string, ((people: string[]) => string[]) | null> = {
+  '/api/me/tokens': null, '/api/me/connections': null, '/api/shares/:token': null,
+  '/api/me': () => [''], '/api/me/start': () => [''], '/api/me/family': () => [''], '/api/setup': () => [''], '/api/actions/proposals': () => [''],
+  // (what an uploaded or a waiting picture's file says is not text: whether they open is asked in their own cases)
+  '/api/story/pictures/:id/file': null, '/api/uploads/:id/file': null, '/api/media/file/:name': null, '/api/sources/:n/files/:fileId': null, '/api/sources/:n/copy': null,
+  '/api/me/story': () => [''], '/api/me/approvals': () => [''], '/api/suggestions': () => [''], '/api/shares': () => [''], '/api/review/sets/:id': () => [],
+  '/api/meta': () => [''], '/api/index': () => [''], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': () => [''], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
+  '/api/media': () => [''], '/api/media/tags': () => [''], '/api/research/open': () => [''], '/api/journeys': () => [''], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
+  '/api/places': () => ['?scope=all'], '/api/places/births': () => [''], '/api/places/homes': () => [''], '/api/places/alive': () => [''],
+  '/api/people/:id': (p) => p, '/api/people/:id/life': (p) => p, '/api/people/:id/names': (p) => p, '/api/people/:id/links': (p) => p, '/api/people/:id/profile': (p) => p, '/api/people/:id/profile/history': (p) => p, '/api/walls/:id': (p) => p,
+  '/api/research/scope': (p) => p.map((x) => `?personId=${x}`), '/api/tree': (p) => p.map((x) => `?root=${x}&up=3&down=2&leads=1`), '/api/tree/relative': (p) => p.map((x) => `?from=${x}`), '/api/relationship': (p) => p.slice(1).map((x) => `?a=${p[0]}&b=${x}`),
+  '/api/search': () => ['?q=zan&limit=200', '?q=7%20Jul', '?limit=200'], '/api/sources': () => ['?limit=200'], '/api/sources/:n': () => ['1', '2', '5', '100001'], '/api/sources/:n/files': () => ['1', '2'],
+  '/api/media/:id': () => ['m-gus', 'm-zan'], '/api/stories/:slug': () => ['the-alders'], '/api/journeys/:id': () => ['zan-voyage'], '/api/actions/:id': () => ['act-order-cert'],
+  '/api/conflicts/:id': () => ['civil-war', 'world-war-2'], '/api/battles/:id': () => ['civil-war:shiloh'], '/api/enslaved/:id': () => ['none'], '/api/times': () => ['?year=1945', '?year=1965', '?year=1980', '?year=1864'],
+};
+/** The same for the tools that only read. */
+const TOOL_READS: Record<string, ((people: string[]) => Record<string, unknown>[]) | null> = {
+  search_people: () => [{ query: 'zan', limit: 50 }, { place: 'zan' }, { hasStory: true, limit: 50 }, { war: 'any' }], get_person: (p) => p.map((id) => ({ id, full: true })), get_person_records: (p) => p.map((id) => ({ id, sections: ['work', 'service', 'milestones', 'homes', 'events', 'journeys', 'names', 'disputed', 'ties', 'pictures', 'places', 'links', 'notes'] })),
+  get_person_for_update: (p) => p.map((id) => ({ id, full: true })), get_ancestors: (p) => p.map((id) => ({ id })), get_descendants: (p) => p.map((id) => ({ id })), list_highlights: () => [{ limit: 50 }, { kind: 'office' }, { kind: 'journey' }], find_relationship: (p) => p.slice(1).map((b) => ({ a: p[0], b })),
+  list_branches: () => [{}], search_sources: () => [{ query: 'zan' }, { query: 'census' }], list_open_questions: () => [{}], birthplaces: () => [{ scope: 'all' }], get_research_scope: (p) => [{ id: p[0] }], list_open_branches: () => [{}], list_journeys: () => [{}], get_journey: () => [{ id: 'zan-voyage' }],
+  list_my_suggestions: () => [{}], list_service: () => [{}], list_places_to_see: () => [{}], list_actions: () => [{}], get_action: () => [{ id: 'act-order-cert' }], list_walls: () => [{ limit: 50 }], get_wall: (p) => p.map((id) => ({ id })), get_story: () => [{ slug: 'the-alders' }], list_story_pitches: () => [{}], list_under_researched: () => [{ limit: 50 }],
+};
+
+/** Every answer a member's session and their assistant get, by what was asked. */
+async function readAll(w: World, people: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const [who, c] of [['Lee', w.lee], ['Bea', w.bea]] as const) {
+    for (const [path, asked] of Object.entries(READS)) {
+      for (const x of asked?.(people) ?? []) {
+        const url = path.includes('/:') ? path.replace(/:[a-z]+/i, x) : path + x;
+        out.set(`${who} ${url}`, JSON.stringify((await c.get(url)).body));
+      }
+    }
+  }
+  const headers = { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' };
+  for (const [name, asked] of Object.entries(TOOL_READS)) {
+    for (const args of asked?.(people) ?? []) {
+      const r = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers });
+      out.set(`tool ${name} ${JSON.stringify(args)}`, JSON.stringify(r.body));
+    }
+  }
+  // what a share link tells someone who is not signed in
+  const anon = new Client(w.t.app);
+  for (const id of people) {
+    const made = await w.lee.post('/api/shares', { kind: 'person', id });
+    if (made.status === 200) out.set(`share ${id}`, JSON.stringify([made.body, (await anon.get(new URL(made.body.url).pathname)).raw.body]));
+  }
+  return out;
+}
+
+/** Everything the database holds, by table. */
+async function storage(w: World): Promise<Map<string, string>> {
+  const tables = await w.t.db.query<{ table_name: string }>("SELECT table_name FROM information_schema.tables WHERE table_schema = 'fh'");
+  const out = new Map<string, string>();
+  for (const { table_name } of tables) out.set(table_name, JSON.stringify(await w.t.db.query(`SELECT * FROM fh.${table_name}`)));
+  return out;
+}
+
+const found = (texts: Map<string, string>, secrets: readonly string[]): string[] => [...texts].flatMap(([where, text]) => secrets.filter((s) => text.includes(s)).map((s) => `${where}: ${s}`));
+
+// ---------------------------------------------------------------------------------------------
+// everything that can be hidden or removed
+// ---------------------------------------------------------------------------------------------
+
+interface Case {
+  kind: string;
+  field?: string;
+  /** Whose pages are read. */
+  people: string[];
+  /** The words that must not be seen: each is seen before. */
+  secrets: string[];
+  /** Makes what is hidden, and copies of it; returns the id (default: the first of `people`). */
+  make?: (w: World) => Promise<string | void>;
+  /** For what is not words (who is whose parent): each thing still told, in words. Never empty before. */
+  told?: (w: World) => Promise<string[]>;
+  /** Tables that rightly still hold it, and why. */
+  stays?: Record<string, string>;
+  /** Hidden only: it is removed as something else. */
+  hideOnly?: true;
+}
+
+/** Where the link between these two is still told. */
+const linkTold = (a: string, b: string, words: string[]) => async (w: World): Promise<string[]> => {
+  const out: string[] = [];
+  for (const [x, y] of [[a, b], [b, a]]) {
+    const page = (await w.lee.get(`/api/people/${x}`)).body.person as Record<string, unknown>;
+    for (const f of ['parents', 'leadParents', 'adoptive', 'steps', 'spouses', 'unions']) if (words.includes(f) && JSON.stringify(page[f] ?? null).includes(`"${y}"`)) out.push(`${x}.${f}`);
+    if (JSON.stringify((await w.lee.get(`/api/people/${x}/links`)).body).includes(`"${y}"`)) out.push(`${x} links`);
+    const profile = (await w.lee.get(`/api/people/${x}/profile`)).body;
+    if (JSON.stringify(profile.connections).includes(`"id":"${y}"`)) out.push(`${x} connections`);
+    if (JSON.stringify(profile.facts).includes(`"id":"${y}"`)) out.push(`${x} facts`);
+  }
+  return out;
+};
+const fieldChange = (field: string, was: unknown, now: unknown) => ({ op: 'fields', fields: { [field]: now }, was: { [field]: was } });
+/** One of Lee's changes of the field kept, and another waiting. */
+const twice = (field: string, was: unknown, now: unknown, next: unknown, sources?: unknown[]) => async (w: World) => {
+  await kept(w, 'gus', fieldChange(field, was, now), sources);
+  ok(await change(w.lee, 'gus', fieldChange(field, now, next), sources));
+};
+
+const FIELDS: Case[] = [
+  {
+    kind: 'field', field: 'about', people: ['bea', 'gus'], secrets: ['Zanabout first', 'Zanabout second'],
+    make: async (w) => {
+      ok(await change(w.bea, 'bea', fieldChange('about', null, 'Zanabout first'), []));
+      w.t.advance(1000);
+      ok(await change(w.bea, 'bea', fieldChange('about', 'Zanabout first', 'Zanabout second'), []));
+    },
+  },
+  { kind: 'field', field: 'born', people: ['gus', 'tom'], secrets: ['7 Jul 1907', '8 Aug 1908', '9 Sep 1909', '10 Oct 1910', 'Zanbirth Town', '1907'], make: twice('born', { d: '7 Jul 1907' }, { d: '9 Sep 1909' }, { d: '10 Oct 1910' }), stays: { place: 'a place is everybody’s' } },
+  { kind: 'field', field: 'died', people: ['gus', 'tom'], secrets: ['9 Nov 1989', '8 Dec 1988', '7 Oct 1987', 'Zandeath Town', '1989'], make: twice('died', { d: '9 Nov 1989' }, { d: '7 Oct 1987' }, { d: '6 Sep 1986' }), stays: { place: 'a place is everybody’s' } },
+  { kind: 'field', field: 'buried', people: ['gus'], secrets: ['Zanburial Cemetery', 'Zanmemorial', 'Zanrival Cemetery', 'Zannew Cemetery'], make: twice('buried', { p: 'Zanburial Cemetery' }, { p: 'Zannew Cemetery' }, { p: 'Zanthird Cemetery' }), stays: { place: 'a place is everybody’s' } },
+  {
+    kind: 'field', field: 'lived', people: ['gus', 'bea'], secrets: ['Zanhome', 'Zantown', 'Zansite Town', 'Zanmoved'],
+    make: async (w) => {
+      await kept(w, 'gus', { op: 'life-add', item: { type: 'home', place: 'Zansite Town', fromYear: 1962 } });
+      await kept(w, 'gus', { op: 'life-edit', id: 'gus:r1', item: { type: 'home', place: 'Zanmoved', fromYear: 1975 } });
+    },
+    stays: { place: 'a place is everybody’s' },
+  },
+  { kind: 'field', field: 'aka', people: ['gus'], secrets: ['Zanalias', 'Zanfile Name', 'Zansite Name'], make: async (w) => void (await kept(w, 'gus', { op: 'name-add', name: { kind: 'alias', full: 'Zansite Name' } })) },
+  ...(['evidence', 'wall', 'changes'] as const).map((f): Case => ({ kind: 'field', field: f, people: ['gus'], secrets: [`Zan${f}`, `Zannew ${f}`], make: twice(f, { evidence: 'Zanevidence of his birth.', wall: 'Zanwall.', changes: 'Zanchanges.' }[f], `Zannew ${f}`, `Zanthird ${f}`, register) })),
+  { kind: 'field', field: 'summary', people: ['gus'], secrets: ['Zansummary', 'Zannew summary'], make: twice('summary', 'Zansummary.', 'Zannew summary', 'Zanthird summary', register) },
+  { kind: 'field', field: 'bio', people: ['gus'], secrets: ['Zanbiography', 'Zannew paragraph'], make: async (w) => void (await kept(w, 'gus', { op: 'paragraph-add', text: 'Zannew paragraph.' }, register)) },
+  {
+    kind: 'field', field: 'timeline', people: ['gus', 'bea'], secrets: ['Zanline one', 'Zanline two', 'Zanline edited'],
+    make: async (w) => void (await kept(w, 'gus', { op: 'life-edit', id: 'gus:t1', item: { type: 'event', kind: 'other', title: 'Zanline edited', date: '2 Feb 1971' } }, register)),
+  },
+  { kind: 'field', field: 'years', people: ['gus', 'ivy'], secrets: ['1907 – 1989'], make: async (w) => void (await w.admin.post('/api/admin/suggestions', {})) },
+  { kind: 'field', field: 'rel', people: ['gus', 'ivy'], secrets: ['Zanrelation'] },
+  { kind: 'field', field: 'side', people: ['gus', 'ivy'], secrets: ['zanside'] },
+  { kind: 'field', field: 'group', people: ['gus', 'ivy'], secrets: ['zangroup'], stays: { branch: 'a branch is a row of its own' } },
+  {
+    kind: 'field', field: 'spouses', people: ['gus', 'ivy'], secrets: ['Zanwedding', 'Zanchurch', 'Zanmarriage argument'],
+    make: async (w) => {
+      ok(await change(w.admin, 'gus', { op: 'connection-edit', relation: 'partner', otherId: 'ivy', was: { kind: 'marriage' }, start: { p: 'Zanchurch' } }));
+      await w.t.db.execute("UPDATE fh.partnership SET evidence = 'Zanmarriage argument' WHERE person_a_id = 'gus' AND person_b_id = 'ivy'");
+    },
+    told: linkTold('gus', 'ivy', ['spouses', 'unions']),
+  },
+  {
+    kind: 'field', field: 'parents', people: ['gus', 'ned'], secrets: ['Zanparent argument'],
+    make: async (w) => {
+      ok(await w.admin.post('/api/admin/links', { childId: 'gus', parentId: 'val', kind: 'foster', grade: 'probable', evidence: 'Zanparent argument' }));
+      ok(await w.admin.post('/api/admin/citations', { source: 2, childId: 'gus', parentId: 'val', note: 'Zanparent argument' }));
+    },
+    told: async (w) => [...(await linkTold('gus', 'ned', ['parents'])(w)), ...(await linkTold('gus', 'val', [])(w)), ...((await w.lee.get('/api/sources/2')).body.links as { childId: string }[]).filter((l) => l.childId === 'gus').map(() => 'source 2')],
+  },
+  { kind: 'field', field: 'leadParents', people: ['gus', 'nil'], secrets: [], told: linkTold('gus', 'nil', ['leadParents']) },
+  { kind: 'field', field: 'adoptive', people: ['gus', 'hal'], secrets: [], told: linkTold('gus', 'hal', ['adoptive']) },
+  { kind: 'field', field: 'steps', people: ['gus', 'rex'], secrets: [], told: async (w) => (((await w.lee.get('/api/people/gus')).body.person.steps ?? []) as unknown[]).map(() => 'gus.steps') },
+  { kind: 'field', field: 'src', people: ['gus'], secrets: [], told: async (w) => ((await w.lee.get('/api/people/gus')).body.person.src as number[]).map((n) => `source ${n}`) },
+  {
+    kind: 'field', field: 'media', people: ['gus'], secrets: [], hideOnly: true,
+    told: async (w) => {
+      const all = (await w.lee.get('/api/media')).body as { id: string; people: string[] }[];
+      const page = (await w.lee.get('/api/people/gus')).body;
+      return [...page.media.map((m: { id: string }) => `page ${m.id}`), ...all.filter((m) => m.people.includes('gus')).map((m) => `gallery ${m.id}`), ...(await w.lee.get('/api/media/m-zan')).body.tags.filter((x: { person: { id: string } }) => x.person.id === 'gus').map(() => 'tag')];
+    },
+  },
+  { kind: 'field', field: 'photo', people: ['gus'], secrets: ['a0b1c2.jpg'], hideOnly: true },
+];
+
+const eventId = async (w: World, where: string) => String((await row(w, `SELECT id FROM fh.event WHERE ${where}`)).id);
+const THINGS: Case[] = [
+  {
+    kind: 'person', people: ['zed', 'abe', 'sam'], secrets: ['Zandra', 'Zanperson', 'Zanabout', 'Zanlife', 'Zanother', 'Zanevent', 'Zanplace', 'Zanknown', 'Zanpost of hers', 'Zantrade', 'Zantie', 'Zanrival of hers', 'Zantitle', 'Zansaid of her'],
+    make: async (w) => {
+      await kept(w, 'zed', { op: 'life-add', item: { type: 'home', place: 'Zansaid of her' } }, register);
+      ok(await w.lee.post('/api/suggestions', { kind: 'correction', personId: 'zed', summary: 'Zansaid of her', details: 'Zansaid of her', sources: goodSources }));
+    },
+    // (the research's service notes keep the row until the next import; the row itself goes)
+    stays: { place: 'a place is everybody’s' },
+  },
+  { kind: 'event', people: ['gus'], secrets: ['Zanoffice'], make: (w) => eventId(w, "origin = 'milestone' AND person_id = 'gus'") },
+  {
+    kind: 'event', people: ['gus'], secrets: ['Zanline one', 'Zanline edited'],
+    make: async (w) => {
+      await kept(w, 'gus', { op: 'life-edit', id: 'gus:t1', item: { type: 'event', kind: 'other', title: 'Zanline edited', date: '2 Feb 1971' } }, register);
+      return 'gus:t1';
+    },
+  },
+  { kind: 'event', people: ['gus'], secrets: ['Zanhome'], make: async () => 'gus:r0', stays: { place: 'a place is everybody’s' } },
+  {
+    kind: 'event', people: ['bea'], secrets: ['Zantold', 'Zantold again'],
+    make: async (w) => {
+      const { id } = ok(await w.bea.post('/api/me/story/events', { kind: 'other', text: 'Zantold', date: '1999' })).body.event;
+      const c = (await w.admin.get('/api/admin/contributions')).body.contributions[0];
+      ok(await w.admin.post(`/api/admin/contributions/${c.id}/decision`, { decision: 'approve' }));
+      ok(await change(w.bea, 'bea', { op: 'life-edit', id, item: { type: 'event', kind: 'other', title: 'Zantold again', date: '1999' } }));
+      return id as string;
+    },
+  },
+  {
+    kind: 'event', people: ['gus'], secrets: ['Zanadded'],
+    make: async (w) => {
+      await kept(w, 'gus', { op: 'life-add', item: { type: 'event', kind: 'education', title: 'Zanadded', date: '1921' } });
+      return eventId(w, "title = 'Zanadded'");
+    },
+  },
+  {
+    kind: 'media', people: ['gus', 'otto'], secrets: ['Zanpicture', 'Zancaption', 'Zanlabel', 'zan111.jpg', 'zan222.jpg'],
+    make: async (w) => {
+      await kept(w, 'gus', { op: 'picture-edit', mediaId: 'm-zan', picture: { caption: 'Zancaption' }, was: { caption: 'Zanpicture' } });
+      ok(await w.lee.post('/api/media/m-zan/tags', { personId: 'ivy', label: 'Zanlabel' }));
+      return 'm-zan';
+    },
+  },
+  {
+    kind: 'journey', people: ['gus', 'otto'], secrets: ['Zanvoyage', 'Zanport', 'Zanjourney', 'Zantraveller', 'Zanvessel'],
+    make: async (w) => {
+      ok(await change(w.admin, 'gus', { op: 'journey-edit', id: 'zan-voyage', journey: { vessel: 'Zanvessel' }, was: { vessel: '' } }, register));
+      return 'zan-voyage';
+    },
+    stays: { place: 'a place is everybody’s' },
+  },
+];
+
+const nameOf = (c: Case, i: number) => `${c.kind}${c.field ? ` ${c.field}` : ''} (${i + 1})`;
+
+describe('the table covers everything', () => {
+  it('every route and every tool a member can read is asked', () => {
+    const paths = routes.filter((r) => r.method === 'GET' && r.access === 'session').map((r) => r.path).sort();
+    expect(paths.filter((p) => !(p in READS)), 'a new GET route: say in READS what to ask of it').toEqual([]);
+    expect(TOOLS.filter((x) => x.readOnly && !x.adminOnly && !(x.name in TOOL_READS)).map((x) => x.name), 'a new read tool: say in TOOL_READS what to ask of it').toEqual([]);
+  });
+
+  it('everything that can be hidden has a case', () => {
+    expect(PERSON_FIELDS.filter((f) => !FIELDS.some((c) => c.field === f))).toEqual([]);
+    // the files, uploads and suggestions have their own tests below; an account is disabled, not hidden
+    expect(MODERATED.filter((k) => ![...FIELDS, ...THINGS].some((c) => c.kind === k)).sort()).toEqual(['account', 'source-file', 'suggestion', 'upload']);
+  });
+});
+
+describe('hidden means absent, removed means gone', () => {
+  it.each([...FIELDS, ...THINGS].map((c, i) => [nameOf(c, i), c] as const))('%s', async (_name, c) => {
+    const w = await world();
+    const id = (await c.make?.(w)) || c.people[0];
+    const target = { kind: c.kind, id, ...(c.field ? { field: c.field } : {}) };
+    const told = async () => [...found(await readAll(w, c.people), c.secrets), ...((await c.told?.(w)) ?? [])];
+
+    const before = await told();
+    for (const s of c.secrets) expect(before.some((x) => x.endsWith(`: ${s}`)), `${s} is to be seen before`).toBe(true);
+    expect(before.length).toBeGreaterThan(0);
+
+    ok(await w.admin.post('/api/admin/hide', { ...target, reason: 'Private' }));
+    expect(await told(), 'hidden').toEqual([]);
+    // more research, with the thing still in it, hides nothing less
+    await reimport(w.t, family(true));
+    expect(await told(), 'hidden, after an import').toEqual([]);
+    ok(await w.admin.post('/api/admin/unhide', target));
+    expect((await told()).length, 'shown again').toBeGreaterThan(0);
+    if (c.hideOnly) return;
+
+    ok(await w.admin.post('/api/admin/hide', { ...target, reason: 'Private' }));
+    ok(await w.admin.post('/api/admin/remove', { ...target, reason: 'Asked by the family' }));
+    const gone = async () => found(new Map([...(await storage(w))].filter(([table]) => !(table in (c.stays ?? {})))), c.secrets);
+    expect(await told(), 'removed').toEqual([]);
+    expect(await gone(), 'removed from storage').toEqual([]);
+    await reimport(w.t, family());
+    expect(await told(), 'removed, after an import').toEqual([]);
+    expect(await gone(), 'removed from storage, after an import').toEqual([]);
+  });
+});
+
+describe('what is taken off a page by a change to it', () => {
+  it('a line of work, a service record and a link that were removed are nowhere, but for the news that they went', async () => {
+    const w = await world();
+    const work = String((await row(w, "SELECT id FROM fh.occupation WHERE person_id = 'gus'")).id);
+    const removed = ok(await change(w.admin, 'gus', { op: 'life-remove', id: work, reason: 'Another man.' }, [])).body.change.id;
+    ok(await change(w.admin, 'zed', { op: 'service-remove', id: 's2', reason: 'Another woman.' }, []));
+    ok(await change(w.admin, 'gus', { op: 'connection-remove', relation: 'partner', otherId: 'ivy', reason: 'Never married.' }, []));
+    const all = await readAll(w, ['gus', 'ivy', 'zed']);
+    expect(found(all, ['Zanwork', 'Zanunit'])).toEqual([]);
+    // (a link that is turned down is not hidden: the history says what it was)
+    expect(found(all, ['Zanwedding']).filter((x) => !x.includes('/profile/history'))).toEqual([]);
+    expect(await linkTold('gus', 'ivy', ['spouses', 'unions'])(w)).toEqual([]);
+    const history = (await w.bea.get('/api/people/gus/profile/history')).body.changes;
+    expect(history.find((x: { id: string }) => x.id === removed)).toMatchObject({ summary: 'Removed a line of the life', before: null, after: null, state: 'applied', decidedBy: { name: 'Mia Březina' } });
+  });
+});
+
+describe('the kinds without a page', () => {
+  it('a file of a source, removed for good, does not come back when the research changes its source', async () => {
+    const w = await world();
+    const files = async () => (await w.lee.get('/api/sources/1/files')).body.files.map((f: { id: string }) => f.id) as string[];
+    const [first, second] = await files();
+    ok(await w.admin.post('/api/admin/hide', { kind: 'source-file', id: second, reason: 'x' }));
+    ok(await w.admin.post('/api/admin/remove', { kind: 'source-file', id: first, reason: 'x' }));
+    await reimport(w.t, family(true));
+    expect((await w.lee.get('/api/sources?q=register')).body.sources[0].says).toContain('read again');
+    expect(await files()).not.toContain(first);
+    expect(await files()).not.toContain(second);
+    expect(Number((await row(w, `SELECT count(*) AS n FROM fh.source_file WHERE id = '${first}'`)).n)).toBe(0);
+  });
+
+  it('an upload and a suggestion', async () => {
+    const w = await world();
+    const upload = await uploadFile(w.t, w.lee, { name: 'zanscan.jpg' });
+    const { id } = ok(await w.lee.post('/api/suggestions', { kind: 'addition', personId: 'gus', summary: 'Zansuggested', details: 'x', sources: goodSources, attachments: [upload] })).body.suggestion;
+    expect(found(await readAll(w, ['gus']), ['zanscan']).length).toBeGreaterThan(0);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'upload', id: upload, reason: 'x' }));
+    expect(found(await readAll(w, ['gus']), ['zanscan'])).toEqual([]);
+    expect((await w.lee.get(`/api/uploads/${upload}/file`)).status).toBe(404);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'suggestion', id, reason: 'x' }));
+    expect(found(await readAll(w, ['gus']), ['Zansuggested'])).toEqual([]);
+    ok(await w.admin.post(`/api/admin/suggestions/${id}/remove`, { reason: 'x' }));
+    expect(found(await storage(w), ['Zansuggested', 'zanscan'])).toEqual([]);
+  });
+
+  it('the file of a hidden picture does not open, from the gallery or from where its sender sees it', async () => {
+    const w = await world();
+    const { mediaId } = ok(await change(w.lee, 'lee', { op: 'picture-add', uploadId: await uploadFile(w.t, w.lee), caption: 'Zancaption' })).body.change.op;
+    const file = `/api/story/pictures/${mediaId}/file`;
+    expect((await w.lee.get(file)).status).toBe(302);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'media', id: mediaId, reason: 'x' }));
+    expect((await w.lee.get(file)).status).toBe(404);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'media', id: 'm-zan', reason: 'x' }));
+    for (const name of ['zan111.jpg', 'zan222.jpg']) expect((await w.lee.get(`/api/media/file/${name}`)).status).toBe(404);
+  });
+});
+
+describe('the import keeps hidden what was hidden', () => {
+  it('a hidden line of the timeline or of the homes stays hidden when the lines around it move, or it is dated the same in other words', async () => {
+    const w = await world();
+    for (const id of ['gus:t1', 'gus:r0']) ok(await w.admin.post('/api/admin/hide', { kind: 'event', id, reason: 'x' }));
+    const raw = family(true);
+    const gus = raw.people.find((p) => p.id === 'gus') as Person;
+    gus.timeline = [{ d: '1949', t: 'Left school', s: [] }, ...(gus.timeline ?? [])];
+    gus.lived = `Harwell → ${gus.lived}`;
+    await reimport(w.t, raw);
+    const page = async () => (await w.lee.get('/api/people/gus')).body.person as Person;
+    expect((await page()).timeline?.map((x) => x.t)).toEqual(['Left school', 'Moved to Leeds', 'Zanline two']);
+    expect((await page()).lived).toBe('Harwell → Zantown');
+    expect(found(await readAll(w, ['gus']), ['Zanline one', 'Zanhome'])).toEqual([]);
+    // the hidden line in other words, further down
+    const again = family();
+    const later = again.people.find((p) => p.id === 'gus') as Person;
+    later.timeline = [{ d: '1949', t: 'Left school', s: [] }, { d: '1950', t: 'Moved to Leeds', s: [5] }, { d: '1951', t: 'Joined the band', s: [] }, { d: '2 Feb 1971', t: 'Zanline one, corrected', s: [5] }];
+    await reimport(w.t, again);
+    expect((await page()).timeline?.map((x) => x.t)).toEqual(['Left school', 'Moved to Leeds', 'Joined the band']);
+    ok(await w.admin.post('/api/admin/unhide', { kind: 'event', id: 'gus:t3' }));
+    expect((await page()).timeline?.map((x) => x.t)).toContain('Zanline one, corrected');
+  });
+
+  it('a hidden record of the structured file stays hidden when the research rewords it', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/admin/hide', { kind: 'event', id: await eventId(w, "title = 'Zanoffice'"), reason: 'x' }));
+    const raw = family();
+    (raw.structured as { milestones: Record<string, unknown>[] }).milestones[0].note = 'Zanoffice held three times.';
+    await reimport(w.t, raw);
+    expect((await row(w, "SELECT text FROM fh.event WHERE title = 'Zanoffice'")).text).toBe('Zanoffice held three times.');
+    expect(found(await readAll(w, ['gus']), ['Zanoffice'])).toEqual([]);
+  });
+});
+
+describe('the changes kept with a page', () => {
+  it('a change of several fields keeps the others; an administrator still sees what is hidden, and nobody what was removed', async () => {
+    const w = await world();
+    const id = await kept(w, 'gus', { op: 'fields', fields: { born: { d: '9 Sep 1909' }, evidence: 'Read in the register.' }, was: { born: { d: '7 Jul 1907' }, evidence: 'Zanevidence of his birth.' } }, register);
+    const of = async (c: Client) => (await c.get('/api/people/gus/profile/history')).body.changes.find((x: { id: string }) => x.id === id);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'gus', field: 'born', reason: 'x' }));
+    expect(await of(w.bea)).toMatchObject({ summary: 'Evidence: Read in the register.', keys: ['field:evidence'], before: { evidence: 'Zanevidence of his birth.' }, after: { evidence: 'Read in the register.' } });
+    expect((await of(w.bea)).after.born).toBeUndefined();
+    expect((await of(w.admin)).after.born).toEqual({ d: '9 Sep 1909' });
+    ok(await w.admin.post('/api/admin/remove', { kind: 'field', id: 'gus', field: 'born', reason: 'x' }));
+    for (const c of [w.bea, w.admin]) expect((await of(c)).after).toEqual({ evidence: 'Read in the register.' });
+  });
+
+  it('what is waiting about a removed thing is closed, and what is written there afterwards is shown', async () => {
+    const w = await world();
+    const { id } = ok(await change(w.lee, 'gus', fieldChange('born', { d: '7 Jul 1907' }, { d: '9 Sep 1909' }))).body.change;
+    ok(await w.admin.post('/api/admin/remove', { kind: 'field', id: 'gus', field: 'born', reason: 'x' }));
+    expect(await row(w, `SELECT status, summary, proposed, decided_role FROM fh.suggestion WHERE id = '${id}'`)).toEqual({ status: 'rejected', summary: 'Removed for good by an administrator', proposed: null, decided_role: 'admin' });
+    expect((await w.admin.get('/api/admin/suggestions')).body.suggestions).toEqual([]);
+    w.t.advance(1000);
+    const next = await kept(w, 'gus', fieldChange('born', { d: null }, { d: 'about 1910' }));
+    expect((await w.bea.get('/api/people/gus')).body.person).toMatchObject({ born: { d: 'about 1910' }, years: expect.stringContaining('1910') });
+    expect((await w.bea.get('/api/people/gus/profile/history')).body.changes.map((x: { id: string }) => x.id)).toEqual([next]);
+    await reimport(w.t, family(true));
+    expect((await w.bea.get('/api/people/gus')).body.person.born.d).toBe('about 1910');
+  });
+
+  it('someone asked to agree is not shown the hidden value beside it, nor its sender on taking it back', async () => {
+    const w = await world();
+    const { id } = ok(await change(w.lee, 'bea', fieldChange('born', { d: '12 Mar 1975' }, { d: '13 Mar 1975' }))).body.change;
+    expect((await w.bea.get('/api/me/approvals')).body.count).toBe(1);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'bea', field: 'born', reason: 'x' }));
+    expect((await w.bea.get('/api/me/approvals')).body).toMatchObject({ count: 0, waiting: [] });
+    expect((await w.bea.post(`/api/me/approvals/${id}`, { decision: 'approve' })).status).toBe(404);
+    expect(found(await readAll(w, ['bea']), ['Mar 1975'])).toEqual([]);
+    const back = await w.lee.post(`/api/suggestions/${id}/withdraw`);
+    expect(back.status, JSON.stringify(back.body)).toBeLessThan(500);
+    expect(JSON.stringify(back.body)).not.toContain('12 Mar 1975');
+  });
+
+  it('rows a removal left behind before it cleaned them are not read out either', async () => {
+    const w = await world();
+    await kept(w, 'gus', { op: 'life-add', item: { type: 'home', place: 'Zansite Town' } });
+    const id = await eventId(w, "place_text = 'Zansite Town'");
+    // as it was: the row and its audit entry, and nothing else
+    w.t.advance(1000);
+    await w.t.db.execute('DELETE FROM fh.citation WHERE event_id = $1', [id]);
+    await w.t.db.execute('DELETE FROM fh.event WHERE id = $1', [id]);
+    await w.t.db.execute("INSERT INTO fh.change_log (id, at, actor, table_name, row_id, action, reason) VALUES ('zzz', $1, 'account', 'event', $2, 'removed', 'x')", [new Date(w.t.now()).toISOString(), id]);
+    expect(found(await readAll(w, ['gus']), ['Zansite'])).toEqual([]);
+  });
+
+  it('the pages of the history are full past changes that may not be read', async () => {
+    const w = await world();
+    const ids: string[] = [];
+    for (let i = 0; i < 120; i++) {
+      const [field, value] = i % 2 ? ['about', `Zanabout ${i}`] : ['evidence', `Read ${i}`];
+      const id = `h${String(i).padStart(12, '0')}`;
+      if (field === 'evidence') ids.unshift(id);
+      await w.t.db.execute("INSERT INTO fh.suggestion (id, status, kind, person_id, summary, proposed, sources, author_id, decided_at, created_at) VALUES ($1, 'approved', 'profile', 'gus', $2, $3, '[]', 'someone', $4, $4)", [id, value, { change: { op: { op: 'fields', fields: { [field]: value }, was: {} }, sources: [] }, applied: { shown: { before: {}, after: { [field]: value } }, made: [], fields: [field] } }, new Date(w.t.now()).toISOString()]);
+    }
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'gus', field: 'about', reason: 'x' }));
+    const read: string[][] = [];
+    for (let next: string | null = null, n = 0; n < 5 && (n === 0 || next); n++) {
+      const body: { changes: { id: string }[]; next: string | null } = (await w.bea.get(`/api/people/gus/profile/history${next ? `?cursor=${next}` : ''}`)).body;
+      read.push(body.changes.map((x) => x.id));
+      next = body.next;
+    }
+    expect(read.map((x) => x.length)).toEqual([50, 10]);
+    expect(read.flat()).toEqual(ids);
+  });
+});
+
+describe('what follows from a hidden field', () => {
+  it('a member\'s own entries go with their timeline and their homes, from My story too, and come back with them', async () => {
+    const w = await world();
+    for (const [kind, extra] of [['other', { text: 'Zantold' }], ['residence', { place: 'Zanflat', fromYear: 1999 }]] as const) ok(await w.bea.post('/api/me/story/events', { kind, ...extra }));
+    ok(await w.admin.post(`/api/admin/contributions/${(await w.admin.get('/api/admin/contributions')).body.contributions[0].id}/decision`, { decision: 'approve' }));
+    const told = async () => found(await readAll(w, ['bea']), ['Zantold', 'Zanflat']);
+    expect((await told()).some((x) => x.startsWith('Bea /api/me/story'))).toBe(true);
+    for (const field of ['timeline', 'lived']) ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'bea', field, reason: 'x' }));
+    expect(await told()).toEqual([]);
+    for (const field of ['timeline', 'lived']) ok(await w.admin.post('/api/admin/unhide', { kind: 'field', id: 'bea', field }));
+    expect((await told()).length).toBeGreaterThan(0);
+  });
+
+  it('a parent who answers for a child is not named as one where the parents are hidden', async () => {
+    const w = await world();
+    const tom = await signUpRelative(w.t, await inviteFor(w.t, 'tom'), 'tom@family.test', 'Tom', 'Alder');
+    const sent = ok(await change(w.lee, 'kit', fieldChange('evidence', null, 'Read.'), register)).body.change;
+    expect(sent.waitingOn.map((p: { id: string }) => p.id)).toEqual(['tom']);
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'kit', field: 'parents', reason: 'x' }));
+    const seen = async () => JSON.stringify([(await w.lee.get('/api/people/kit/profile')).body, (await w.lee.get('/api/suggestions')).body, (await w.bea.get('/api/people/kit/profile/history')).body]);
+    expect(await seen()).not.toContain('Tom Alder');
+    ok(await tom.post(`/api/me/approvals/${sent.id}`, { decision: 'approve' }));
+    expect(await seen()).toContain('Read.');
+    expect(await seen()).not.toContain('Tom Alder');
+  });
+});
+
+describe('what is hidden is not told by a refusal', () => {
+  it('neither a birth year nor a marriage', async () => {
+    const w = await world();
+    const parent = () => change(w.lee, 'gus', { op: 'connection-add', relation: 'child', other: { personId: 'sam' } });
+    expect((await parent()).body).toMatchObject({ error: expect.any(String) });
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'gus', field: 'born', reason: 'x' }));
+    expect(JSON.stringify((await parent()).body)).not.toContain('1907');
+    const marry = () => change(w.admin, 'tom', { op: 'connection-add', relation: 'partner', other: { personId: 'uma' } });
+    expect(JSON.stringify((await marry()).body)).toContain('Ana Alder');
+    ok(await w.admin.post('/api/admin/hide', { kind: 'field', id: 'tom', field: 'spouses', reason: 'x' }));
+    expect(JSON.stringify((await marry()).body)).not.toContain('Ana Alder');
+  });
+});

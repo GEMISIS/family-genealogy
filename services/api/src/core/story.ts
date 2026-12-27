@@ -20,6 +20,7 @@
  * drops all metadata (core/images.ts), and the original is deleted.
  */
 import { randomBytes } from 'node:crypto';
+import { hiddenFieldsOf, lineShown } from '../db/hidden';
 import { normalisePlace, placeIdOf, placeName, yearIn } from '../db/records';
 import { planLifeEvent } from '../db/life-writer';
 import type { Actor } from '../db/sync';
@@ -288,9 +289,10 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const personId = me(user);
       const events = await db.query<Row>("SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.event x WHERE person_id = $1 AND origin = 'self' AND contributed_by = $2 AND hidden_at IS NULL ORDER BY year NULLS LAST, position", [personId, user.sub]);
       const pictures = await db.query<Row>("SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.media x WHERE origin = 'self' AND contributed_by = $1 AND hidden_at IS NULL ORDER BY taken_year NULLS LAST, created_at", [user.sub]);
+      const hidden = await hiddenFieldsOf(db, personId);
       const people = await peopleOf(db, pictures.map((p) => String(p.id)));
       const c = (await db.query<Row>('SELECT id, status, note FROM fh.contribution WHERE account_id = $1 ORDER BY created_at DESC LIMIT 1', [user.sub]))[0];
-      return { personId, events: events.map(eventView), pictures: pictures.map((p) => pictureView(p, people)), contribution: c ? { id: String(c.id), status: String(c.status), note: typeof c.note === 'string' ? c.note : '' } : null, mode };
+      return { personId, events: events.filter((e) => lineShown(hidden, e)).map(eventView), pictures: pictures.map((p) => pictureView(p, people)), contribution: c ? { id: String(c.id), status: String(c.status), note: typeof c.note === 'string' ? c.note : '' } : null, mode };
     },
 
     async addEvent(user, body) {

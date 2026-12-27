@@ -21,8 +21,10 @@ import type { Relation, SearchParams } from '../core/tree';
 import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, TREE_MAX_DOWN, TREE_MAX_UP, birthEvents, birthplaces, relationship, search, subtree, surnameCounts } from '../core/tree';
 import { intParam, isId } from '../core/validate';
 import type { SessionUser } from '../core/types';
+import { linkShown, partnershipShown } from '../db/hidden';
 import type { Chapter } from '../db/story-writer';
 import { loadChapter, publishStoryNow } from '../db/story-writer';
+import { selectIn } from '../db/sync';
 import type { AppDeps } from '../deps';
 import type { HttpReq, HttpRes } from '../http';
 import { MAX_LONG_BODY_BYTES, error, json, readJsonBody } from '../http';
@@ -329,7 +331,11 @@ export const treeRoutes: Route[] = [
     const row = (await deps.db.query<Record<string, unknown>>('SELECT held_by, reference, access, read_as, read_on, repository_id FROM fh.source WHERE id = $1', [id]))[0] ?? {};
     const repository = typeof row.repository_id === 'string' ? ((await deps.db.query<Record<string, unknown>>('SELECT id, name, kind, url FROM fh.repository WHERE id = $1', [row.repository_id]))[0] ?? null) : null;
     const cites = await deps.db.query<Record<string, unknown>>('SELECT person_id, event_id, partnership_id, child_id, parent_id, journey_id, occupation_id FROM fh.citation WHERE source_id = $1 ORDER BY position', [id]);
-    const partnerships = cites.some((c) => c.partnership_id !== null) ? await deps.db.query<Record<string, unknown>>('SELECT id, person_a_id, person_b_id FROM fh.partnership WHERE id IN (SELECT partnership_id FROM fh.citation WHERE source_id = $1)', [id]) : [];
+    // a link that was turned down, or is hidden, is not told here either
+    const childIds = cites.map((c) => c.child_id).filter(known);
+    const linkRows = childIds.length ? await selectIn<Record<string, unknown>>(deps.db, 'SELECT child_id, parent_id, kind, is_possible FROM fh.parent_link', 'child_id', [...new Set(childIds)], "AND grade <> 'rejected'") : [];
+    const links = new Set(linkRows.filter((l) => linkShown(snap.hidden, l)).map((l) => `${String(l.child_id)} ${String(l.parent_id)}`));
+    const partnerships = cites.some((c) => c.partnership_id !== null) ? await deps.db.query<Record<string, unknown>>("SELECT id, person_a_id, person_b_id FROM fh.partnership WHERE grade <> 'rejected' AND id IN (SELECT partnership_id FROM fh.citation WHERE source_id = $1)", [id]) : [];
     const occupations = cites.some((c) => c.occupation_id !== null) ? await deps.db.query<Record<string, unknown>>('SELECT id, person_id, title FROM fh.occupation WHERE hidden_at IS NULL AND id IN (SELECT occupation_id FROM fh.citation WHERE source_id = $1)', [id]) : [];
     const service = await deps.db.query<Record<string, unknown>>('SELECT r.id, r.person_id FROM fh.service_record_source x JOIN fh.service_record r ON r.id = x.service_record_id WHERE x.source_id = $1 AND r.hidden_at IS NULL', [id]);
     const count = async (table: string): Promise<number> => Number((await deps.db.query<{ n: number }>(`SELECT count(*) AS n FROM fh.${table} WHERE source_id = $1`, [id]))[0].n);
@@ -340,8 +346,8 @@ export const treeRoutes: Route[] = [
       citedCount: cited.length,
       files: (snap.files.get(n) ?? []).map((f) => ({ id: f.id, role: f.role, page: f.page, name: f.name ?? '', type: f.contentType ?? '', bytes: f.bytes })),
       // what else rests on it: only what is in the record for the reader
-      links: cites.filter((c) => known(c.child_id) && known(c.parent_id)).map((c) => ({ childId: c.child_id, parentId: c.parent_id })),
-      partnerships: partnerships.filter((p) => known(p.person_a_id) && known(p.person_b_id)).map((p) => ({ id: p.id, a: p.person_a_id, b: p.person_b_id })),
+      links: cites.filter((c) => known(c.child_id) && known(c.parent_id) && links.has(`${c.child_id} ${c.parent_id}`)).map((c) => ({ childId: c.child_id, parentId: c.parent_id })),
+      partnerships: partnerships.filter((p) => known(p.person_a_id) && known(p.person_b_id) && partnershipShown(snap.hidden, p)).map((p) => ({ id: p.id, a: p.person_a_id, b: p.person_b_id })),
       journeys: cites.map((c) => c.journey_id).filter((j): j is string => typeof j === 'string' && snap.journeyById.has(j)),
       occupations: occupations.filter((o) => known(o.person_id)).map((o) => ({ id: o.id, personId: o.person_id, title: o.title })),
       service: service.filter((r) => r.person_id === null || known(r.person_id)).map((r) => ({ id: r.id, personId: r.person_id })),

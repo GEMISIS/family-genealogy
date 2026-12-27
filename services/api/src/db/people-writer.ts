@@ -281,7 +281,10 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
   // what the person added about themselves from their account is theirs: writing the record leaves it alone
   // and so are the milestones recorded beside the record: only its own timeline and homes are rewritten
   const oldEvents = rows.events.filter((e) => changed.has(e.person_id) && (e.origin === 'timeline' || e.origin === 'lived'));
-  plan.diff(EVENT_SPEC, oldEvents, wantedEvents, { keep: (old, w) => ({ ...w, end_year: (old as EventRow).end_year ?? w.end_year, year: w.year ?? (old as EventRow).year }) });
+  // (a year given to a line on the site stays with its words: the row of a line taken out may hold the next one now)
+  const sameLine = (a: Row, b: Row) => (['date_text', 'text', 'place_text'] as const).every((k) => (a[k] ?? null) === (b[k] ?? null));
+  plan.diff(EVENT_SPEC, oldEvents, wantedEvents, { keep: (old, w) => (sameLine(old, w) ? { ...w, end_year: (old as EventRow).end_year ?? w.end_year, year: w.year ?? (old as EventRow).year } : w) });
+  planHiddenLines(plan, oldEvents, wantedEvents);
   const oldEventIds = new Set(oldEvents.map((e) => e.id));
   const allOldCitations = rows.allCitations.filter((c) => (c.person_id !== null && changed.has(String(c.person_id))) || (c.event_id !== null && oldEventIds.has(String(c.event_id))));
   // the sources the site made (the import did not bring them): their citations are not the import's to remove
@@ -319,6 +322,29 @@ export async function planPeople(q: Queryable, plan: Plan, people: readonly Pers
   });
   plan.diff(CITATION_SPEC, oldCitations, finalCitations, { keep: (old, w) => ({ ...w, note: (old as CitationRow).note ?? null }) });
   return result;
+}
+
+/**
+ * A line of the timeline or of the homes is known by its place in the list (`gus:t2`), so when the list changes
+ * a hidden one has another id. The mark follows its words; a line whose words were changed is still the one it
+ * was where the new line has its date, or stands in its place.
+ */
+function planHiddenLines(plan: Plan, old: readonly EventRow[], wanted: readonly EventRow[]): void {
+  const hidden = old.filter((e) => e.hidden_at !== null && e.hidden_at !== undefined);
+  if (!hidden.length) return;
+  const list = (e: EventRow) => `${e.person_id}|${e.origin}`;
+  const words = (e: EventRow) => canonical([list(e), e.date_text ?? null, e.text ?? null, e.place_text ?? null]);
+  const had = new Set(old.map(words));
+  const now = new Map<string, EventRow>();
+  const take = (h: EventRow, match: (w: EventRow) => boolean): boolean => {
+    const w = wanted.find((x) => list(x) === list(h) && !now.has(x.id) && match(x));
+    if (w) now.set(w.id, h);
+    return !!w;
+  };
+  for (const h of hidden) take(h, (w) => words(w) === words(h)) || take(h, (w) => !had.has(words(w)) && !!h.date_text && w.date_text === h.date_text) || take(h, (w) => !had.has(words(w)) && w.id === h.id);
+  const mark = (id: string, h: EventRow | null) => plan.statement('UPDATE fh.event SET hidden_at = $2, hidden_by = $3 WHERE id = $1', [id, h?.hidden_at ?? null, h?.hidden_by ?? null], 1);
+  for (const h of hidden) if (!now.has(h.id) && wanted.some((w) => w.id === h.id)) mark(h.id, null);
+  for (const [id, h] of now) if (id !== h.id) mark(id, h);
 }
 
 /** Which of these sources the site made (the import never wrote them: no import hash). */
@@ -373,6 +399,16 @@ export async function planDeletePerson(q: Queryable, plan: Plan, id: string): Pr
   run('DELETE FROM fh.media_person WHERE person_id = $1', counts.pictures);
   run('DELETE FROM fh.story_person WHERE person_id = $1', counts.chapters);
   run('DELETE FROM fh.person_name WHERE person_id = $1', 5);
+  // what is kept about them beside the record: work, rival values, ties, their end-of-line file
+  run('DELETE FROM fh.citation WHERE occupation_id IN (SELECT id FROM fh.occupation WHERE person_id = $1)', 5);
+  run('DELETE FROM fh.occupation WHERE person_id = $1', 5);
+  run("DELETE FROM fh.alternate_fact WHERE subject_table = 'person' AND subject_id = $1", 5);
+  run('DELETE FROM fh.association WHERE person_a_id = $1 OR person_b_id = $1', 5);
+  run("DELETE FROM fh.document WHERE kind = 'wall' AND id = $1", 1);
+  run('DELETE FROM fh.contribution WHERE person_id = $1', 1);
+  // a record of someone enslaved is that individual's: it stays, without the person who goes
+  for (const c of ['held_by_person_id', 'received_by_person_id', 'linked_person_id']) run(`UPDATE fh.enslaved_record SET ${c} = NULL WHERE ${c} = $1`, 2);
+  run('DELETE FROM fh.service_battle WHERE service_record_id IN (SELECT id FROM fh.service_record WHERE person_id = $1 OR via_person_id = $1)', counts.service);
   run('DELETE FROM fh.service_record_source WHERE service_record_id IN (SELECT id FROM fh.service_record WHERE person_id = $1 OR via_person_id = $1)', counts.service);
   run('DELETE FROM fh.service_record WHERE person_id = $1 OR via_person_id = $1', counts.service);
   run('DELETE FROM fh.place_to_visit_person WHERE person_id = $1', counts.placesToVisit);

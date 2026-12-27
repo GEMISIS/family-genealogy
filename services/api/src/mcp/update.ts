@@ -10,6 +10,7 @@
  * a refused set what is wrong with each change and how to put it right.
  */
 import type { SourceRef, ProfileEdit, SendOptions, SetResult, ChangeView, Outcome, LifeItem } from '../core/profile-changes';
+import { shownChanges } from '../core/hidden-changes';
 import { LIFE_EVENT_KINDS, MAX_SET_CHANGES, MAX_SOURCE_REFS, PROFILE_NAME_KINDS, ProfileError, stateOf } from '../core/profile-changes';
 import { JOURNEY_KINDS, JOURNEY_MEANS } from '../core/journeys';
 import { END_REASONS, PARENT_KINDS, PARTNER_KINDS, SIBLING_KINDS } from '../core/profile-links';
@@ -734,8 +735,9 @@ export async function mySets(ctx: ToolContext): Promise<{ sets: Record<string, u
   const total = Number((await db.query<{ n: number | string }>(`SELECT count(*) AS n ${mine}`, [ctx.user.sub]))[0]?.n ?? 0);
   if (!total) return { sets: [], total };
   const heads = await db.query<Row>(`SELECT c.id, c.target_kind, c.target_id, c.target_name, c.summary, c.via, c.created_at ${mine} ORDER BY c.created_at DESC, c.id DESC LIMIT ${SETS_SHOWN}`, [ctx.user.sub]);
-  const rows = await selectIn<Row>(db, 'SELECT id, kind, status, summary, note, author_id, decided_by, decided_role, batch_id, batch_seq FROM fh.suggestion', 'batch_id', heads.map((h) => String(h.id)), 'AND hidden_at IS NULL');
-  const sets = heads.map((h) => {
+  const rows = await shownChanges(db, await selectIn<Row>(db, 'SELECT * FROM fh.suggestion', 'batch_id', heads.map((h) => String(h.id)), 'AND hidden_at IS NULL'));
+  // (a set of which nothing may be shown any more says nothing itself either)
+  const sets = heads.filter((h) => rows.some((r) => r.batch_id === h.id)).map((h) => {
     const pieces = rows.filter((r) => r.batch_id === h.id).sort((a, b) => Number(a.batch_seq ?? 0) - Number(b.batch_seq ?? 0)).map((r) => lean({ id: r.id, what: r.summary, outcome: stateOf(r), note: r.note }));
     const n = (state: string) => pieces.filter((p) => p.outcome === state).length;
     const target = typeof h.target_id === 'string' ? h.target_id : '';

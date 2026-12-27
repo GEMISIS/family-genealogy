@@ -14,7 +14,8 @@
  *    another address: it is moved before anything else is looked at (db/story-moves.ts).
  *
  * Rows go in under Aurora DSQL's limits: db/sync.ts cuts the plan into transactions of at most
- * `TX_MAX_ROWS` rows. Places are de-duplicated by normalised name and get no coordinates here.
+ * `TX_MAX_ROWS` rows. What an administrator hid stays hidden and what they removed for good stays away,
+ * whatever the workspace still says (db/hidden.ts). Places are de-duplicated by normalised name and get no coordinates here.
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -33,6 +34,7 @@ import { importedStory, isTextMark, planNarrativeSweep, storyEdited } from './na
 import { isPartMark, planPartsSweep } from './name-parts';
 import { BRANCH_SPEC, PLACE_SPEC, comparable, planPeople } from './people-writer';
 import { planFact, readFact } from './facts';
+import { hides, removedForGood } from './hidden';
 import type { SiteMarks } from './site-fields';
 import { ALTERNATE_FIELD, fieldValue, marksOf, sameValue, setFieldValue } from './site-fields';
 import { loadPeopleFull } from './tree-store';
@@ -146,7 +148,13 @@ const tally = (total: number): Tally => ({ created: 0, updated: 0, unchanged: 0,
 export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions): Promise<ImportReport> {
   const plan = new Plan();
   const skipped: string[] = [];
-  const people = (Array.isArray(ws.people) ? ws.people : []).filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string');
+  // what an administrator removed for good does not come back with the files that still have it (each is a line of the report)
+  const removed = await removedForGood(db);
+  const stays = (gone: ReadonlySet<string>, what: string) => (x: { id: string }): boolean => {
+    if (gone.has(x.id)) skipped.push(`${what} ${x.id}: removed for good on the site; left out`);
+    return !gone.has(x.id);
+  };
+  const people = (Array.isArray(ws.people) ? ws.people : []).filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string').filter(stays(removed.people, 'person'));
   const sources = (Array.isArray(ws.sources) ? ws.sources : []).filter((s) => s && typeof s.n === 'number' && Number.isInteger(s.n));
   // A picture id must be unique. When the workspace lists one twice, the later record is kept under
   // `<id>--2` (nothing is lost) and the research is told, so the build can be put right.
@@ -162,7 +170,8 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
       duplicateMedia++;
       skipped.push(`picture ${m.id}: the workspace lists this id ${n} times; record ${n} is stored as ${m.id}--${n}`);
       return { ...m, id: `${m.id}--${n}` };
-    });
+    })
+    .filter(stays(removed.media, 'picture'));
   // the chapters under the addresses they have on the site: those that move are moved here, before anything else is read
   const placed = await placeStories(db, (Array.isArray(ws.stories) ? ws.stories : []).filter((s) => s && typeof s.slug === 'string'), { nowMs: opts.nowMs, actor: opts.actor ?? IMPORT_ACTOR, dryRun: opts.dryRun === true, skipped });
   const stories = placed.stories;
@@ -197,7 +206,7 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   const changedSources: Source[] = [];
   const sourceHash = (s: Source) => hashOf({ s, copies: copies[String(s.n)] ?? null });
   const filesOf = (s: Source): SourceFileRow[] =>
-    copyRows(s.n, copies[String(s.n)]).map((f) => {
+    copyRows(s.n, copies[String(s.n)]).filter((f) => !removed.files.has(f.id)).map((f) => {
       const facts = opts.fileFacts?.(f.s3_key);
       return facts ? { ...f, bytes: facts.bytes, sha256: facts.sha256 } : f;
     });
@@ -237,7 +246,8 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     // a record may not point at people or sources the workspace does not have
     const known = (id: unknown): id is string => typeof id === 'string' && personIds.has(id);
     const cited = (n: unknown): n is number => typeof n === 'number' && (sourceNumbers.has(n) || haveSources.has(sourceIdOf(n)));
-    const out: Person = { ...p, parents: (p.parents ?? []).filter(known), spouses: (p.spouses ?? []).filter((s) => s && known(s.id)), src: (p.src ?? []).filter(cited) };
+    // (partners removed for good are removed from both sides)
+    const out: Person = { ...p, parents: (p.parents ?? []).filter(known), spouses: (p.spouses ?? []).filter((s) => s && known(s.id) && !hides(removed.fields, p.id, 'spouses') && !hides(removed.fields, s.id, 'spouses')), src: (p.src ?? []).filter(cited) };
     if (p.leadParents) out.leadParents = p.leadParents.filter(known);
     if (p.adoptive) out.adoptive = p.adoptive.filter(known);
     if (p.steps) out.steps = p.steps.filter((s) => s && known(s.id));
@@ -267,7 +277,13 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
   const stored = marksById.size ? (await loadPeopleFull(db, [...marksById.keys()])).people : new Map<string, Person>();
   const alternates: { personId: string; key: string; research: unknown; site: unknown }[] = [];
   const storyRows = new Map(marked.map((r) => [r.id, r]));
-  const candidates = changedPeople.map((given) => {
+  const candidates = changedPeople.map((sent) => {
+    // a field removed for good is left out of what the research says; what the site has said since is marked, and kept below
+    const given: Person = { ...sent };
+    for (const f of removed.fields.get(sent.id) ?? []) {
+      if (f === 'parents' || f === 'spouses' || f === 'src') given[f] = [];
+      else delete (given as unknown as Record<string, unknown>)[f];
+    }
     const narrative = composeNarrative(given.summary, given.bio);
     const p: Person = { ...given };
     if (narrative) p.narrative = narrative;
@@ -642,6 +658,7 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     journeyEntries.forEach((raw, i) => {
       const entry = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
       const id = typeof entry.id === 'string' ? entry.id : '';
+      if (removed.journeys.has(id)) return void skipped.push(`journey ${id}: removed for good on the site; left out`);
       if (!id) return void skipped.push(`journey ${i + 1}: no id; left out`);
       if (seenJourneys.has(id)) return void skipped.push(`journey ${id}: listed twice; the second is left out`);
       try {
@@ -684,6 +701,7 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     resolve: opts.resolve,
     plannedPlaces,
     skipped,
+    removed,
   });
   Object.assign(serviceTally, { created: structured.service.created, updated: structured.service.updated, unchanged: structured.service.unchanged, total: structured.service.total, removed: structured.service.removed });
 
@@ -708,7 +726,7 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     for (const a of list) docs.push({ kind: 'action', id: a.id, body: a });
   }
   if (ws.walls && Array.isArray(ws.walls.walls)) {
-    const list = ws.walls.walls.filter((w) => w && typeof w.id === 'string');
+    const list = ws.walls.walls.filter((w) => w && typeof w.id === 'string' && !removed.people.has(w.id));
     const { walls: _walls, ...rest } = ws.walls;
     docs.push({ kind: 'wall-list', id: 'main', body: { ...rest, order: list.map((w) => w.id) } });
     for (const w of list) docs.push({ kind: 'wall', id: w.id, body: w });

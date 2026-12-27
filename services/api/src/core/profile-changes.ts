@@ -22,6 +22,7 @@ import type { FactType, ReadFact } from '../db/facts';
 import { FACTS, FactError, MILESTONE_KINDS, attachSources, factOut, loadFact, newFactId, organizationIndex, planDeleteFact, planFact, readFact } from '../db/facts';
 import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_SPEC } from '../db/importer';
 import { planLifeEvent } from '../db/life-writer';
+import { citationShown, hiddenFieldsOf, hides, lineShown } from '../db/hidden';
 import { PART_ROW_COLUMNS, derivedBirthOf, partMark, planNameParts, storedParts } from '../db/name-parts';
 import { planPeople } from '../db/people-writer';
 import { canonical, livedPlaces, mediaFileOf, placeIdOf, placeName, sourceIdOf, sourceRow, yearIn } from '../db/records';
@@ -50,6 +51,7 @@ import type { LikelyPerson } from './setup';
 import { TagError } from '../db/tag-writer';
 import type { NewPersonProposal } from '../db/tag-writer';
 import type { ConnectionOp, ConnectionRelation } from './profile-links';
+import { shownChanges } from './hidden-changes';
 import type { LifeOp } from './profile-life';
 import { LIFE_REMOVALS, derivedFacts, discardWaitingPicture, duplicateEntries, isLifeOp, lifeBeforeAfter, lifeFacts, lifeKeyOf, lifeNeedsAdmin, lifeNeedsSource, lifeSetsGrade, lifeSummary, lifeValueNow, picturePeople, planKeepPicture, planLifeRecord, prepareLifeOp, readLifeOp, sharedWith, storeWaitingPicture } from './profile-life';
 import type { Duplicate } from './profile-duplicates';
@@ -1083,8 +1085,9 @@ interface LifeRow {
   store: 'life' | 'milestone' | 'occupation';
 }
 
-/** The lines of a life a page lists, the research's included (they are not editable). */
+/** The lines of a life a page lists, the research's included (they are not editable). One an administrator has hidden, alone or with its field, is not there to show or to change. */
 export async function lifeRows(q: Queryable, personId: string, viewer: { sub: string; isAdmin: boolean }): Promise<LifeRow[]> {
+  const hidden = await hiddenFieldsOf(q, personId);
   const events = await q.query<Row>(
     "SELECT id, kind, date_text, year, end_year, place_text, text, origin, title, end_date_text, organization_id, import_hash, review, contributed_by, position, outcome, detail FROM fh.event WHERE person_id = $1 AND hidden_at IS NULL AND (review = 'approved' OR contributed_by = $2 OR $3) ORDER BY year NULLS LAST, position, id",
     [personId, viewer.sub, viewer.isAdmin],
@@ -1100,6 +1103,7 @@ export async function lifeRows(q: Queryable, personId: string, viewer: { sub: st
   const sourcesOf = (pick: (c: { event_id: string | null; occupation_id: string | null }) => boolean) => cites.filter(pick).map((c) => Number(String(c.source_id).slice(1)));
   const out: LifeRow[] = [];
   for (const e of events) {
+    if (!lineShown(hidden, e)) continue;
     const origin = String(e.origin);
     const sources = sourcesOf((c) => c.event_id === e.id);
     const base = { id: String(e.id), date: str(e.date_text), place: str(e.place_text), text: str(e.text), sources, fromYear: null as number | null, toYear: null as number | null, end: '', organization: '', title: '' };
@@ -1282,7 +1286,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     const read = readOldGiven(current, op.fields, op.was);
     if (read.fields !== op.fields) return planProfileChange(q, plan, snap, { ...change, op: { ...op, ...read } }, ctx);
   }
-  const hidden = new Set((await q.query<{ field: string }>('SELECT field FROM fh.hidden_field WHERE person_id = $1', [id])).map((r) => r.field));
+  const hidden = await hiddenFieldsOf(q, id);
   const result: Applied = { noop: false, fields: [], sources: [], made: [], shown: await beforeAfter(q, snap, id, op) };
   const statement = summaryOf(op, namesFor(snap, id));
   if (!ctx.sourceOptional && !change.sources.length && needsSource(op, current)) refuse(400, 'source_required', SOURCE_REQUIRED);
@@ -1973,6 +1977,9 @@ export function stateOf(r: Row): ProfileChangeItem['state'] {
   return r.decided_by === r.author_id && (r.kind === 'profile' ? !r.decided_role : r.note === WITHDRAWN_NOTE) ? 'withdrawn' : 'declined';
 }
 
+/** The approvers a page may name: not the parent of someone whose parents are hidden. */
+const namedApprovers = (snap: Snapshot, approvers: readonly Approver[], side0: string): Approver[] => approvers.filter((a) => a.role !== 'parent' || !hides(snap.hidden, sideOf(a, side0), 'parents'));
+
 const viaOf = (v: unknown): 'web' | 'mcp' => (v === 'mcp' ? 'mcp' : 'web');
 /** What both views of a change say of how it was sent and decided. */
 const sentOf = (r: Row, op: ProfileOp): Pick<ProfileChangeItem, 'setId' | 'via' | 'decidedVia' | 'removal'> => ({
@@ -1988,7 +1995,10 @@ export function pagesOf(r: Row): string[] {
   return [...new Set([r.person_id, r.other_person_id, ...people].filter((x): x is string => typeof x === 'string' && x !== ''))];
 }
 
-export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows: readonly Row[], viewer?: string, opts: { candidates?: boolean; admin?: boolean } = {}): Promise<ProfileChangeItem[]> {
+/** `viewer` without `admin` or `candidates`: a member, who is shown nothing that is hidden or was removed (core/hidden-changes.ts). */
+export async function describeProfileChanges(q: Queryable, snap: Snapshot, given: readonly Row[], viewer?: string, opts: { candidates?: boolean; admin?: boolean } = {}): Promise<ProfileChangeItem[]> {
+  const member = viewer !== undefined && opts.admin !== true && opts.candidates !== true;
+  const rows = member ? await shownChanges(q, given) : given;
   let accounts: Set<string> | null = null;
   const out: ProfileChangeItem[] = [];
   const persons = new Map<string, string | null>();
@@ -2000,6 +2010,7 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
     if (!change || !isPlainObject(change.op)) continue;
     const personId = String(r.person_id ?? '');
     const approvers = approversOf(r.approvals);
+    const named = member ? namedApprovers(snap, approvers, personId) : approvers;
     const author = String(r.author_id);
     if (!persons.has(author)) persons.set(author, (await q.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [author]))[0]?.person_id ?? null);
     const authorPerson = persons.get(author) ?? null;
@@ -2016,8 +2027,9 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
       ...(where.appearsIn ? { appearsIn: where.appearsIn } : {}),
       ...(where.position !== undefined ? { position: where.position } : {}),
       proposedBy: (await who(author)) as Who,
-      agreedBy: await Promise.all(approvers.filter((a) => a.by).map(async (a) => ({ ...((await who(a.by)) as Who), role: a.role, side: briefById(snap, sideOf(a, personId)), at: a.at ?? null }))),
-      decidedBy,
+      agreedBy: await Promise.all(named.filter((a) => a.by).map(async (a) => ({ ...((await who(a.by)) as Who), role: a.role, side: briefById(snap, sideOf(a, personId)), at: a.at ?? null }))),
+      // (nor is the parent who decided it named, where the parents are hidden)
+      decidedBy: member && r.decided_role === 'parent' && !named.some((a) => a.by === r.decided_by) ? null : decidedBy,
       outcome: outcomeText(state, r.decided_role, typeof r.note === 'string' && r.note ? r.note : null, new Set(approvers.map((a) => sideOf(a, personId))).size),
       when: iso((r.decided_at ?? r.created_at) as Date) ?? '',
       id: String(r.id),
@@ -2034,8 +2046,8 @@ export async function describeProfileChanges(q: Queryable, snap: Snapshot, rows:
       state,
       // own-page changes that wait (rule 1, or a self-confirmed link) have no people to ask: an administrator answers
       needs: needsNow(approvers, personId),
-      expected: approvers.map((a) => briefById(snap, a.personId)).filter((b): b is PersonBrief => b !== null),
-      agreed: agreedOf(approvers, snap),
+      expected: named.map((a) => briefById(snap, a.personId)).filter((b): b is PersonBrief => b !== null),
+      agreed: agreedOf(named, snap),
       critical: proposed.critical === true || (approvers.length === 0 && authorPerson === personId),
       unverified: proposed.unverified === true,
       deathReport: proposed.deathReport === true,
@@ -2387,11 +2399,11 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     // a waiting change is seen by its sender, by administrators, and by the person it is about (or the parent who answers for them)
     const all = user.isAdmin || (await pagesInMyCare(user)).includes(personId);
     const rows = await db.query<Row>(
-      "SELECT id, summary, proposed, sources, created_at, author_id, author_name, status, note, decided_role, decided_at, decided_by, approvals, person_id, batch_id, via, decided_via FROM fh.suggestion WHERE kind = 'profile' AND (person_id = $1 OR (proposed ->> 'people') LIKE $4) AND status = 'pending' AND hidden_at IS NULL AND (author_id = $2 OR $3) ORDER BY created_at, id LIMIT 200",
+      "SELECT id, kind, summary, proposed, sources, created_at, author_id, author_name, status, note, decided_role, decided_at, decided_by, approvals, person_id, other_person_id, batch_id, via, decided_via FROM fh.suggestion WHERE kind = 'profile' AND (person_id = $1 OR (proposed ->> 'people') LIKE $4) AND status = 'pending' AND hidden_at IS NULL AND (author_id = $2 OR $3) ORDER BY created_at, id LIMIT 200",
       [personId, user.sub, all, onPage(personId)],
     );
     // a report that someone has died is never shown to the person (nor to a parent answering for them): its sender and administrators only
-    return rows.filter((r) => user.isAdmin || r.author_id === user.sub || !(isPlainObject(r.proposed) && r.proposed.deathReport === true)).map((r) => viewOf(r, user, snap));
+    return (user.isAdmin ? rows : await shownChanges(db, rows)).filter((r) => user.isAdmin || r.author_id === user.sub || !(isPlainObject(r.proposed) && r.proposed.deathReport === true)).map((r) => viewOf(r, user, snap));
   }
 
   function viewOf(r: Row, user: SessionUser, snap?: Snapshot): ChangeView {
@@ -2403,7 +2415,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (state === 'waiting') {
       view.needs = needsNow(approvers, String(r.person_id ?? ''));
       const open = unsettledSides(approvers, String(r.person_id ?? ''));
-      if (snap) view.waitingOn = view.needs === 'admin' ? [] : [...new Set(approvers.filter((a) => !a.by && open.includes(sideOf(a, String(r.person_id ?? '')))).map((a) => a.personId))].map((p) => briefById(snap, p)).filter((b): b is PersonBrief => b !== null);
+      if (snap) view.waitingOn = view.needs === 'admin' ? [] : [...new Set(namedApprovers(snap, approvers, String(r.person_id ?? '')).filter((a) => !a.by && open.includes(sideOf(a, String(r.person_id ?? '')))).map((a) => a.personId))].map((p) => briefById(snap, p)).filter((b): b is PersonBrief => b !== null);
     }
     if (approvers.some((a) => a.by)) view.agreed = true;
     if (typeof r.note === 'string' && r.note) view.note = r.note;
@@ -2423,8 +2435,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const approval = mineOrAdmin ? null : await whoApproves(db, snap, personId);
     const can = authority(user, personId, approval);
     const editable = can.edit;
-    const hidden = new Set((await db.query<{ field: string }>('SELECT field FROM fh.hidden_field WHERE person_id = $1', [personId])).map((r) => r.field));
-    const fieldCites = await db.query<{ field: string; source_id: string }>('SELECT c.field, c.source_id FROM fh.citation c JOIN fh.source s ON s.id = c.source_id WHERE c.person_id = $1 AND c.field IS NOT NULL AND s.hidden_at IS NULL ORDER BY c.position', [personId]);
+    const hidden = await hiddenFieldsOf(db, personId);
+    const fieldCites = (await db.query<{ field: string; source_id: string }>('SELECT c.field, c.source_id FROM fh.citation c JOIN fh.source s ON s.id = c.source_id WHERE c.person_id = $1 AND c.field IS NOT NULL AND s.hidden_at IS NULL ORDER BY c.position', [personId])).filter((c) => citationShown(hidden, c.field));
     const citesOf = (field: string) => [...new Set(fieldCites.filter((c) => c.field === field).map((c) => Number(c.source_id.slice(1))))];
     const marked = (...keys: string[]) => {
       const at = keys.map((k) => current.marks[k]?.at).filter((x): x is string => typeof x === 'string').sort();
@@ -2482,16 +2494,14 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       : (await db.query<Row>("SELECT m.id, m.caption, m.avatar_s3_key, mp.is_profile_picture FROM fh.media_person mp JOIN fh.media m ON m.id = mp.media_id WHERE mp.person_id = $1 AND (mp.position >= 0 OR mp.is_profile_picture) AND m.hidden_at IS NULL AND m.review = 'approved' ORDER BY mp.person_position, m.id", [personId])).map((m) => ({
           mediaId: String(m.id),
           caption: typeof m.caption === 'string' ? m.caption : '',
-          photo: typeof m.avatar_s3_key === 'string' ? mediaFileOf(m.avatar_s3_key) : null,
-          chosen: m.is_profile_picture === true,
+          photo: typeof m.avatar_s3_key === 'string' && !(hidden.has('photo') && m.is_profile_picture === true) ? mediaFileOf(m.avatar_s3_key) : null,
+          chosen: m.is_profile_picture === true && !hidden.has('photo'),
           canBePortrait: typeof m.avatar_s3_key === 'string',
           // an address the page can show as it is (photo stays as Person.photo writes it)
-          url: typeof m.avatar_s3_key === 'string' ? `/api/media/file/${m.avatar_s3_key.slice(m.avatar_s3_key.lastIndexOf('/') + 1)}` : null,
+          url: typeof m.avatar_s3_key === 'string' && !(hidden.has('photo') && m.is_profile_picture === true) ? `/api/media/file/${m.avatar_s3_key.slice(m.avatar_s3_key.lastIndexOf('/') + 1)}` : null,
         }));
     const light = snap.index.light[snap.index.pos.get(personId) as number];
-    // what an administrator hid of the research's own lines stays hidden: its homes (lived) and its timeline
-    const lifeHidden = (l: LifeRow) => l.store === 'life' && l.item.origin === 'research' && hidden.has(l.item.type === 'home' ? 'lived' : 'timeline');
-    const shownLife = (await lifeRows(db, personId, { sub: user.sub, isAdmin: user.isAdmin })).filter((l) => !lifeHidden(l)).map((l) => {
+    const shownLife = (await lifeRows(db, personId, { sub: user.sub, isAdmin: user.isAdmin })).map((l) => {
       const ok = l.item.editable && editable;
       return { ...l.item, key: `life:${l.item.id}`, factOrigin: (l.item.origin === 'self' ? 'own' : l.item.origin) as FactOrigin, editable: ok, removable: ok, waiting: waitingOn.get(`life:${l.item.id}`) ?? [], ...lineOutcome(l.item.origin === 'research', l.item.sources) };
     });
@@ -2539,7 +2549,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const profile: ProfileEdit = {
       person: brief,
       mine,
-      can: { edit: can.edit, ...(can.why ? { why: can.why } : {}), outcome: can.outcome, ...(approval ? { approval: { needs: approval.needs, by: approval.approvers.map((a) => briefById(snap, a.personId)).filter((b): b is PersonBrief => b !== null) } } : {}) },
+      can: { edit: can.edit, ...(can.why ? { why: can.why } : {}), outcome: can.outcome, ...(approval ? { approval: { needs: approval.needs, by: namedApprovers(snap, approval.approvers, personId).map((a) => briefById(snap, a.personId)).filter((b): b is PersonBrief => b !== null) } } : {}) },
       header,
       about,
       born: { ...field('born', current.born, citesOf('born'), 'born', ['born.d', 'born.p'], { outcome: born.outcome }), ...(hidden.has('born') ? {} : { parts: born.parts }) },
@@ -2696,7 +2706,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         const turned: Record<ConnectionRelation, ConnectionRelation> = { parent: 'child', child: 'parent', partner: 'partner' };
         keys = [connectionKey(turned[cop.relation], String(r.person_id))];
       }
-      const a: Attribution = { proposedBy: (await who(String(r.author_id))) as Who, decidedBy: await who(r.decided_by as string | null, r.decided_role === 'admin' ? 'An administrator' : 'A member'), decidedRole: typeof r.decided_role === 'string' ? r.decided_role : 'admin', when: iso(r.decided_at as Date) ?? '', changeId: String(r.id) };
+      const a: Attribution = { proposedBy: (await who(String(r.author_id))) as Who, decidedBy: r.decided_role === 'parent' && !admin && hides(snap.hidden, personId, 'parents') ? null : await who(r.decided_by as string | null, r.decided_role === 'admin' ? 'An administrator' : 'A member'), decidedRole: typeof r.decided_role === 'string' ? r.decided_role : 'admin', when: iso(r.decided_at as Date) ?? '', changeId: String(r.id) };
       for (const k of keys) out.set(k, a);
       // a new name alone gives the first and middle names and the surname anew
       if (cop.op === 'fields' && 'name' in cop.fields && !NAME_PARTS.some((p) => p in cop.fields)) for (const p of ['given', 'middle', 'surname']) out.set(`field:${p}`, a);
@@ -2931,7 +2941,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     for (const r of [...(await selectIn<Row>(db, 'SELECT * FROM fh.suggestion', 'person_id', pages, tail)), ...(await selectIn<Row>(db, 'SELECT * FROM fh.suggestion', 'other_person_id', pages, tail)), ...shared]) byId.set(String(r.id), r);
     const open: Row[] = [];
     const agreed: Row[] = [];
-    for (const r of [...byId.values()].sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
+    for (const r of (await shownChanges(db, [...byId.values()])).sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
       if (r.author_id === user.sub) continue;
       const approvers = approversOf(r.approvals);
       const side0 = String(r.person_id ?? '');
@@ -2956,7 +2966,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const unsettled = unsettledSides(approvers, side0);
     // nobody answers their own proposal, and only someone it is waiting for sees it at all; each side answers once
     const mineAll = approvers.filter((a) => a.personId === user.personId && pages.includes(sideOf(a, side0)));
-    if (!row || !mineAll.length || row.author_id === user.sub) return refuse(404, 'not_found', 'No such change is waiting for you.');
+    if (!row || !mineAll.length || row.author_id === user.sub || !(await shownChanges(db, [row])).length) return refuse(404, 'not_found', 'No such change is waiting for you.');
     const me = mineAll.find((a) => unsettled.includes(sideOf(a, side0)));
     if (row.status !== 'pending' || !me) return refuse(409, 'already_decided', 'That has already been answered.');
     const nowMs = now();
@@ -3709,7 +3719,14 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         params.push(user.sub);
         where += ` AND (author_id = $${params.length} OR (proposed -> 'deathReport') IS DISTINCT FROM 'true'::jsonb)`;
       }
-      const rows = await db.query<Row>(`SELECT * FROM fh.suggestion WHERE ${where} ORDER BY id DESC LIMIT $2`, params);
+      // (what is hidden or was removed is known only from what each row says: more are read until the page is full)
+      const rows: Row[] = [];
+      for (let after: string | null = null; ; ) {
+        const got: Row[] = await db.query<Row>(`SELECT * FROM fh.suggestion WHERE ${where}${after === null ? '' : ` AND id < $${params.length + 1}`} ORDER BY id DESC LIMIT $2`, after === null ? params : [...params, after]);
+        rows.push(...(user.isAdmin ? got : await shownChanges(db, got)));
+        if (rows.length > HISTORY_PAGE || got.length <= HISTORY_PAGE) break;
+        after = String(got[got.length - 1].id);
+      }
       const page = rows.slice(0, HISTORY_PAGE);
       const items = await describeProfileChanges(db, snap, page, user.sub, { admin: user.isAdmin });
       if (!care) {

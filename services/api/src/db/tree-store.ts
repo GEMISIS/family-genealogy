@@ -17,14 +17,16 @@ import type { ActionsData, Media, Meta, Person, RawData, ServiceData, Source, St
 import type { HistoricalEvent, HistoricalEventRow } from './notebooks';
 import { HISTORICAL_EVENT_COLUMNS, PLACE_TO_VISIT_COLUMNS, SERVICE_RECORD_COLUMNS, historyOf, serviceEntryOf, visitEntryOf } from './notebooks';
 import type { EventRow, LinkRow, MediaPersonRow, MediaRow, PartnershipRow, PeopleRows, PersonNameRow, PersonRow, SourceFileRow, SourceRow, StoryRow } from './records';
-import { PERSON_COLUMNS, PERSON_HEAVY_COLUMNS, PERSON_NAME_COLUMNS, assemblePeople, copiesOf, mediaFileOf, mediaOf, partnershipIdOf, sourceOf, storyOf, yearIn } from './records';
+import { PERSON_COLUMNS, PERSON_HEAVY_COLUMNS, PERSON_NAME_COLUMNS, assemblePeople, copiesOf, livedPlaces, mediaFileOf, mediaOf, partnershipIdOf, sourceOf, storyOf, yearIn } from './records';
 import { storedMarkdown } from './story-writer';
 import { storyMdRefs } from '../core/story-md';
 import { selectIn } from './sync';
 import { servedNarrative } from './narrative';
 import { addDerivedBirthSurnames, addNameParts } from './name-parts';
 import type { Db, Queryable, Row } from './types';
-import { siteYears } from '../core/lifespan';
+import { lifespanOf, siteYears } from '../core/lifespan';
+import type { HiddenFields } from './hidden';
+import { hiddenFields, hiddenFieldsOf, hiddenOf, hides, partnershipShown } from './hidden';
 import { marksOf } from './site-fields';
 
 const HEAVY = new Set<string>(PERSON_HEAVY_COLUMNS);
@@ -91,6 +93,8 @@ export interface LoadedRecord {
   timelineCitations: [number, string][];
   /** Scans and saved copies of each source, in page order (hidden ones left out). */
   files: Map<number, SourceFileBrief[]>;
+  /** The fields an administrator has hidden: already left out of everything above; for what is read beside it. */
+  hidden: HiddenFields;
 }
 
 /** Document kinds the snapshot is built from (the live task state is read by core/actions.ts itself). */
@@ -99,16 +103,6 @@ export const NOTEBOOK_KINDS = ['meta', 'service', 'visit', 'action-list', 'actio
 export async function treeVersion(q: Queryable): Promise<number> {
   const rows = await q.query<{ version: number | string }>('SELECT version FROM fh.tree_version WHERE id = 1');
   return rows.length ? Number(rows[0].version) : 0;
-}
-
-function hiddenFieldMap(rows: { person_id: string; field: string }[]): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const r of rows) {
-    const set = out.get(r.person_id);
-    if (set) set.add(r.field);
-    else out.set(r.person_id, new Set([r.field]));
-  }
-  return out;
 }
 
 const END_WORD: Record<string, string> = { divorce: 'divorced', separation: 'separated', annulment: 'annulled', other: 'ended' };
@@ -156,10 +150,10 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
   return db.tx(async (q) => {
     const version = await treeVersion(q);
     const people = await q.query<PersonRow>(`SELECT ${LIGHT_COLUMNS.join(', ')}, site_fields FROM fh.person WHERE hidden_at IS NULL ORDER BY position, id`);
-    const hiddenFields = await q.query<{ person_id: string; field: string }>('SELECT person_id, field FROM fh.hidden_field');
+    const hidden = await hiddenFields(q);
     const names = await q.query<PersonNameRow>(`SELECT ${PERSON_NAME_COLUMNS.join(', ')} FROM fh.person_name`);
     const links = await q.query<LinkRow>('SELECT child_id, parent_id, kind, grade, is_possible, step_timing, via_parent_id, position, step_position, origin FROM fh.parent_link');
-    const partnerships = await q.query<PartnershipRow>('SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, end_date, end_year, end_reason, end_place, text_a, text_b, position_a, position_b, grade FROM fh.partnership');
+    const partnerships = (await q.query<PartnershipRow>('SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, end_date, end_year, end_reason, end_place, text_a, text_b, position_a, position_b, grade FROM fh.partnership')).filter((s) => partnershipShown(hidden, s));
     const sourceRows = await q.query<SourceRow>('SELECT id, number, title, kind, url, says, quote, checked, origin, dead_link, wayback_url, copy_kept, held_by, reference FROM fh.source WHERE hidden_at IS NULL ORDER BY position, number');
     const personCites = await q.query<{ person_id: string; source_id: string }>('SELECT person_id, source_id FROM fh.citation WHERE person_id IS NOT NULL AND field IS NULL ORDER BY person_id, position');
     const eventCites = await q.query<{ person_id: string; source_id: string }>(
@@ -167,9 +161,12 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
     );
     const fileRows = await q.query<SourceFileRow>('SELECT id, source_id, bucket, s3_key, role, page_number, content_type, bytes, original_name FROM fh.source_file WHERE hidden_at IS NULL ORDER BY source_id, page_number, id');
     const mediaRows = await q.query<MediaRow>("SELECT id, s3_key, avatar_s3_key, kind, caption, year, credit, page_url, rights, width, height, gallery_hidden, position, origin, place_text FROM fh.media WHERE hidden_at IS NULL AND review = 'approved' ORDER BY position, id");
-    const mediaPeople = await q.query<MediaPersonRow & { region_x: number | null; region_y: number | null; region_w: number | null; region_h: number | null; label: string | null; tag_order: number | null }>(
+    const mediaPeople = (await q.query<MediaPersonRow & { region_x: number | null; region_y: number | null; region_w: number | null; region_h: number | null; label: string | null; tag_order: number | null }>(
       'SELECT media_id, person_id, is_profile_picture, position, person_position, region_x, region_y, region_w, region_h, label, tag_order FROM fh.media_person',
-    );
+    ))
+      // someone whose pictures are hidden is in no picture, and one whose portrait is hidden is nobody's portrait
+      .filter((mp) => !hides(hidden, mp.person_id, 'media'))
+      .map((mp) => (mp.is_profile_picture && hides(hidden, mp.person_id, 'photo') ? { ...mp, is_profile_picture: false } : mp));
     const storyRows = await q.query<StoryRow>('SELECT slug, position, branch_id, side, kicker, title, dek, hero FROM fh.story WHERE hidden_at IS NULL ORDER BY position, slug');
     const storyMoved = await q.query<{ slug: string; moved_to: string }>('SELECT slug, moved_to FROM fh.story WHERE moved_to IS NOT NULL ORDER BY slug');
     const storyPeople = await q.query<{ story_slug: string; person_id: string; position: number; in_list: boolean | null }>('SELECT story_slug, person_id, position, in_list FROM fh.story_person ORDER BY story_slug, position');
@@ -261,17 +258,30 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
       personCitations: personCites.filter((c) => visibleSource.has(c.source_id)).map((c) => ({ person_id: c.person_id, number: numberOfSource(c.source_id) })),
       mediaOf: mediaOfMap,
       photoOf,
-      hiddenFields: hiddenFieldMap(hiddenFields),
+      hiddenFields: hidden,
       changedBySuggestion: changedPeople,
       names,
     };
     const peopleOut = assemblePeople(rows, { heavy: false });
     // the dates line follows a birth, a death or the living flag changed on the site (core/lifespan.ts)
     peopleOut.forEach((p, i) => {
-      if (rows.hiddenFields?.get(p.id)?.has('years')) return;
-      const years = siteYears(p, marksOf(people[i].site_fields));
+      const fields = hiddenOf(hidden, p.id);
+      if (fields.has('years')) return;
+      // with a date hidden the line says only what the other one gives
+      const years = fields.has('born') || fields.has('died') ? lifespanOf({ born: p.born?.d, died: p.died?.d, living: p.living === 1 }) : siteYears(p, marksOf(people[i].site_fields));
       if (years !== undefined) p.years = years;
     });
+    // a home hidden on its own is not in the line of homes either
+    const hiddenHomes = new Set((await q.query<{ id: string }>("SELECT id FROM fh.event WHERE origin = 'lived' AND hidden_at IS NOT NULL")).map((r) => r.id));
+    if (hiddenHomes.size) {
+      for (const p of peopleOut) {
+        const homes = livedPlaces(p.lived);
+        const shown = homes.filter((_h, i) => !hiddenHomes.has(`${p.id}:r${i}`));
+        if (shown.length === homes.length) continue;
+        if (shown.length) p.lived = shown.join(' → ');
+        else delete p.lived;
+      }
+    }
     // the names in parts (same order as the rows): what the index and the profile say beside the record
     peopleOut.forEach((p, i) => addNameParts(p, people[i]));
     addDerivedBirthSurnames(peopleOut, people, links);
@@ -279,7 +289,7 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
     // every name a person goes by is searched: those recorded beside the record's own "also known as" too
     const namesOf = new Map<string, string[]>();
     for (const n of names) {
-      if (n.origin === 'record' || n.kind === 'title' || !known.has(n.person_id)) continue;
+      if (n.origin === 'record' || n.kind === 'title' || !known.has(n.person_id) || hides(hidden, n.person_id, 'aka')) continue;
       const list = namesOf.get(n.person_id);
       if (!list) namesOf.set(n.person_id, [n.full_text]);
       else if (!list.includes(n.full_text)) list.push(n.full_text);
@@ -410,7 +420,7 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
 
     const homes = new Map<string, Home[]>();
     for (const h of homeRows) {
-      if (!isKnown(h.person_id)) continue;
+      if (!isKnown(h.person_id) || hides(hidden, h.person_id, 'lived')) continue;
       // a census says where someone was in its own year, not for how long
       const census = h.origin === 'milestone';
       const home: Home = { year: Number(h.year), endYear: census || h.end_year === null ? null : Number(h.end_year), place: h.name ?? h.place_text ?? '', cc: h.country, rg: h.region, lat: h.latitude === null ? null : Number(h.latitude), lon: h.longitude === null ? null : Number(h.longitude), basis: census ? 'census' : 'home' };
@@ -486,7 +496,7 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
       actions,
       walls,
     };
-    const timelineCitations: [number, string][] = eventCites.filter((c) => visibleSource.has(c.source_id) && isKnown(c.person_id)).map((c) => [numberOfSource(c.source_id), c.person_id]);
+    const timelineCitations: [number, string][] = eventCites.filter((c) => visibleSource.has(c.source_id) && isKnown(c.person_id) && !hides(hidden, c.person_id, 'timeline')).map((c) => [numberOfSource(c.source_id), c.person_id]);
     // The places each chapter's card names: those of its map and of its place cards (fh.story_place follows
     // the text, db/story-writer.ts), else those of the places to visit that concern its people.
     const visitById = new Map((visit?.entries ?? []).map((e) => [e.id, e]));
@@ -503,7 +513,7 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
     for (const r of await q.query<Row & { slug: string }>('SELECT slug, body, body_md FROM fh.story WHERE hidden_at IS NULL')) {
       storyStats.set(r.slug, { words: storyMdRefs(storedMarkdown(r)).words, places: placesOfStory(r.slug) });
     }
-    return { version, raw, timelineCitations, files, tags, homes, history: historyRows.map(historyOf), storiesOf, journeys, namesOf, storyStats };
+    return { version, raw, timelineCitations, files, tags, homes, history: historyRows.map(historyOf), storiesOf, journeys, namesOf, storyStats, hidden };
   });
 }
 
@@ -512,7 +522,7 @@ export async function loadPersonHeavy(q: Queryable, id: string): Promise<Pick<Pe
   const rows = await q.query<PersonRow>(`SELECT id, ${PERSON_HEAVY_COLUMNS.join(', ')} FROM fh.person WHERE id = $1 AND hidden_at IS NULL`, [id]);
   if (!rows.length) return null;
   const r = rows[0];
-  const hidden = new Set((await q.query<{ field: string }>('SELECT field FROM fh.hidden_field WHERE person_id = $1', [id])).map((h) => h.field));
+  const hidden = await hiddenFieldsOf(q, id);
   const events = await q.query<EventRow>("SELECT id, date_text, text, position FROM fh.event WHERE person_id = $1 AND origin = 'timeline' AND hidden_at IS NULL AND review = 'approved' ORDER BY position", [id]);
   const cites = await q.query<{ event_id: string; source_id: string }>(
     `SELECT c.event_id, c.source_id FROM fh.citation c JOIN fh.event e ON e.id = c.event_id JOIN fh.source s ON s.id = c.source_id

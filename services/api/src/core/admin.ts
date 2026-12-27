@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_FILE_SPEC, SOURCE_SPEC } from '../db/importer';
 import { loadJourneyRecords, planDeleteJourney, planJourney } from '../db/journey-writer';
 import { mergeNarrative } from './narrative';
-import { forgetStory, servedNarrative } from '../db/narrative';
+import { servedNarrative } from '../db/narrative';
 import { PART_COLUMNS, PART_ROW_COLUMNS, derivedBirthOf, isPartMark, partIsSet, partMark, planNameParts, storedColumns, storedParts } from '../db/name-parts';
 import { comparable, planDeletePerson, planPeople } from '../db/people-writer';
 import { marksOf } from '../db/site-fields';
@@ -39,6 +39,8 @@ import { validatePatch } from './overlays';
 import { PatchError, applyOps } from './patch';
 import { iso } from './profile';
 import type { NoticeService } from './notices';
+import type { RemovalContext } from './removed';
+import { forgetJourney, forgetPicture, removeEvent, removeField, removePerson, scrubLog } from './removed';
 import type { TreeService } from './snapshot';
 import { patchContext } from './suggestions';
 import type { TokenService } from './tokens';
@@ -232,11 +234,6 @@ export function createAdminService(deps: AdminDeps): AdminService {
     if (!key || stillUsed) return 0;
     if (!store) return refuse(503, 'unavailable', 'The file store is not available, so nothing was removed.');
     return store.remove(key);
-  }
-
-  /** Blanks what earlier change-log entries kept of a row that is being removed for good. */
-  async function scrubLog(q: Queryable, table: string, rowId: string): Promise<void> {
-    await q.execute('UPDATE fh.change_log SET before = NULL, after = NULL, updated_at = $3 WHERE table_name = $1 AND row_id = $2', [table, rowId, new Date(now()).toISOString()]);
   }
 
   /** Reads a journey from a request body, strictly: everything it points at must be in the record. */
@@ -922,6 +919,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
       let versions = 0;
       let detail: Record<string, number | boolean | string> = {};
       let target = id;
+      const ctx: RemovalContext = { actor: actorOf(admin), by: admin.sub, nowMs };
 
       if (kind === 'upload' || kind === 'suggestion') return refuse(400, 'invalid_input', 'Uploads and suggestions are removed with their own routes: /api/admin/uploads/{id}/remove and /api/admin/suggestions/{id}/remove.');
 
@@ -957,7 +955,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
             await q.execute('DELETE FROM fh.media_person WHERE media_id = $1', [id]);
             await q.execute('DELETE FROM fh.media_journey WHERE media_id = $1', [id]);
             await q.execute('DELETE FROM fh.media WHERE id = $1', [id]);
-            await scrubLog(q, 'media', id);
+            await forgetPicture(q, id, ctx);
             await bumpTreeVersion(q, at);
             await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason, detail: { versions } });
           }),
@@ -970,7 +968,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
             const plan = new Plan();
             planDeleteJourney(plan, id);
             await plan.applyIn(q, { actor: actorOf(admin), nowMs });
-            await scrubLog(q, 'journey', id);
+            await forgetJourney(q, id, ctx);
             await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason });
           }),
         );
@@ -978,8 +976,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
         // one line of a life (a timeline entry, a home, something a member added about themselves)
         await write(() =>
           db.tx(async (q) => {
-            await q.execute('DELETE FROM fh.citation WHERE event_id = $1', [id]);
-            if (!(await q.execute('DELETE FROM fh.event WHERE id = $1', [id]))) return notFound('entry');
+            if (!(await removeEvent(q, id, ctx))) return notFound('entry');
             await bumpTreeVersion(q, at);
             await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason });
           }),
@@ -993,7 +990,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
           db.tx(async (q) => {
             await q.execute('DELETE FROM fh.source_file WHERE id = $1', [id]);
             await noteCopyKept(q, String(row.source_id));
-            await scrubLog(q, 'source_file', id);
+            await scrubLog(q, 'source_file', [id], ctx);
             await bumpTreeVersion(q, at);
             await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason, detail: { versions } });
           }),
@@ -1005,47 +1002,19 @@ export function createAdminService(deps: AdminDeps): AdminService {
         const alone = await db.query<{ media_id: string }>('SELECT mp.media_id FROM fh.media_person mp WHERE mp.person_id = $1 AND NOT EXISTS (SELECT 1 FROM fh.media_person o WHERE o.media_id = mp.media_id AND o.person_id <> $1)', [id]);
         await write(() =>
           db.tx(async (q) => {
-            const plan = new Plan();
-            const counts = await planDeletePerson(q, plan, id);
-            detail = { ...counts, picturesShowingOnlyThem: alone.length };
-            await plan.applyIn(q, { actor: actorOf(admin), nowMs });
-            await scrubLog(q, 'person', id);
-            await scrubLog(q, 'person-names', id);
+            detail = { ...(await removePerson(q, id, ctx)), picturesShowingOnlyThem: alone.length };
             await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason, detail });
           }),
         );
       } else {
-        // one field of a person: the value goes from the row and from what the change log kept of it
+        // one field of a person: the value goes from the record and from everything that kept a copy of it
         const field = oneOf(body.field, PERSON_FIELDS, 'field');
         if (field === 'media' || field === 'photo') return refuse(400, 'invalid_input', 'Pictures are removed as pictures: {kind: "media", id}.');
         target = `${id}/${field}`;
         await write(() =>
           db.tx(async (q) => {
-            const { people } = await loadPeopleFull(q, [id]);
-            const person = people.get(id);
-            if (!person) return notFound('person');
-            const next = structuredClone(person) as unknown as Record<string, unknown>;
-            if (field === 'parents' || field === 'spouses' || field === 'src') next[field] = [];
-            else delete next[field];
-            const plan = new Plan();
-            await planPeople(q, plan, [next as unknown as Person], { log: false, siteEdit: { by: admin.sub, at, keepValues: false } });
-            await plan.applyIn(q, { actor: actorOf(admin), nowMs });
-            await q.execute('DELETE FROM fh.hidden_field WHERE person_id = $1 AND field = $2', [id, field]);
-            // the story's document holds the summary and the paragraphs, and so does the research's rival of it
-            const story = field === 'summary' || field === 'bio';
-            if (story) await forgetStory(q, id);
-            // earlier entries for this person lose the field too
-            const entries = await q.query<{ id: string; before: unknown; after: unknown }>("SELECT id, before, after FROM fh.change_log WHERE table_name = 'person' AND row_id = $1 AND (before IS NOT NULL OR after IS NOT NULL)", [id]);
-            for (const e of entries) {
-              const strip = (v: unknown): unknown => {
-                if (!isPlainObject(v)) return v;
-                const { [field]: _gone, ...rest } = v;
-                if (story) delete rest.narrative;
-                for (const k of ['kept', 'merged']) if (isPlainObject(rest[k])) rest[k] = strip(rest[k]);
-                return rest;
-              };
-              await q.execute('UPDATE fh.change_log SET before = $2, after = $3, updated_at = $4 WHERE id = $1', [e.id, strip(e.before) ?? null, strip(e.after) ?? null, at]);
-            }
+            if (!(await removeField(q, id, field, ctx))) return notFound('person');
+            await bumpTreeVersion(q, at);
             await writeAudit(q, nowMs, admin, { action: 'removed', kind, target, reason });
           }),
         );

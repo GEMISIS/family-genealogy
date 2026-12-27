@@ -19,6 +19,8 @@
 import { fold } from '../core/tree';
 import type { ServiceData, ServiceEntry, War } from '../core/types';
 import type { FactContext, FactType, ReadFact } from './facts';
+import type { Removed } from './hidden';
+import { alternateField, hides } from './hidden';
 import { ENDED_AS, FACTS, FactError, factRowId, factSpec, planDeleteFact, planFact, readFact } from './facts';
 import { SERVICE_RECORD_COLUMNS, SERVICE_RECORD_SPEC, SERVICE_SOURCE_SPEC, sameWarName, serviceRows, serviceSourceRows, serviceYears } from './notebooks';
 import type { PlaceResolver } from './records';
@@ -47,6 +49,8 @@ export interface StructuredEnv {
   /** Place rows the plan inserts already; and every place there is, with whether it has coordinates. */
   plannedPlaces: Set<string>;
   skipped: string[];
+  /** What was removed for good on the site: it is not made again. */
+  removed: Removed;
 }
 
 const slug = (s: string): string => fold(s).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
@@ -134,12 +138,16 @@ export async function planStructured(db: Db, plan: Plan, service: ServiceData | 
     const entries: unknown[] = Array.isArray(raw) ? raw : typeof raw === 'object' ? Object.entries(raw as Record<string, unknown>).flatMap(([person, list]) => (Array.isArray(list) ? list : [list]).map((e) => (e && typeof e === 'object' ? { person, ...(e as object) } : e))) : [];
     const spec = FACTS[type];
     const t = (report.sections[name] = tally());
-    const rows = await db.query<Row>(`SELECT ${spec.key.join(', ')}, import_hash, origin FROM fh.${spec.table}${spec.only ? ` WHERE ${spec.only}` : ''}`);
+    const canHide = spec.table === 'event' || spec.table === 'occupation' || spec.table === 'enslaved_record';
+    const rows = await db.query<Row>(`SELECT ${spec.key.join(', ')}, import_hash, origin${canHide ? ', hidden_at, hidden_by' : ''} FROM fh.${spec.table}${spec.only ? ` WHERE ${spec.only}` : ''}`);
     const stored = new Map(rows.map((r) => [factRowId(spec, r), r]));
     // the file's own rows: an organisation that was only made because a record named it is not one of them
     const mine = (r: Row) => r.import_hash !== null && (spec.table === 'event' || r.origin === 'import');
     const wanted = new Set<string>();
     const changed: { fact: ReadFact; hash: string }[] = [];
+    const fresh: Row[] = [];
+    // removed for good on the site, itself or with the field it is part of
+    const gone = (key: string, row: Row): boolean => (type === 'milestone' ? env.removed.events.has(key) : type === 'name' ? hides(env.removed.fields, row.person_id, 'aka') : type === 'alternate' && row.subject_table === 'person' && hides(env.removed.fields, row.subject_id, alternateField(row.field)));
     for (const [i, entry] of entries.entries()) {
       let fact: ReadFact;
       try {
@@ -161,7 +169,9 @@ export async function planStructured(db: Db, plan: Plan, service: ServiceData | 
       if (fact.dropped.length) env.skipped.push(`${name} entry ${i + 1}: points at ${fact.dropped.length} thing(s) the workspace does not have`);
       const hash = hashOf(entry);
       const old = stored.get(key);
-      if (!old) {
+      if (!old && gone(key, fact.row)) t.unchanged++;
+      else if (!old) {
+        fresh.push(fact.row);
         await planFact(db, plan, fact, { ...common, importHash: hash, position: i, stored: null });
         made(fact);
         t.created++;
@@ -176,6 +186,20 @@ export async function planStructured(db: Db, plan: Plan, service: ServiceData | 
       await planFact(db, plan, c.fact, { ...common, importHash: c.hash });
       made(c.fact);
       t.updated++;
+    }
+    // A record is known by what it says, so one the research has reworded is another record: when the one it
+    // takes the place of was hidden, so is it (the same person's, with the same title, or of the same kind and year).
+    const lost = canHide && fresh.length ? [...stored].filter(([key, old]) => !wanted.has(key) && mine(old) && old.hidden_at !== null).map(([key]) => key) : [];
+    if (lost.length) {
+      const person = (r: Row) => r.person_id ?? r.held_by_person_id ?? null;
+      const words = (r: Row) => fold(str(r.title) || str(r.name_as_written) || str(r.description));
+      const year = (r: Row) => r.year ?? r.from_year ?? r.record_year ?? null;
+      for (const old of await selectIn<Row>(db, `SELECT * FROM fh.${spec.table}`, 'id', lost)) {
+        for (const now of fresh) {
+          if (person(now) !== person(old) || !(words(now) === words(old) || (year(old) !== null && Number(year(now)) === Number(year(old)) && (now.kind ?? null) === (old.kind ?? null)))) continue;
+          plan.statement(`UPDATE fh.${spec.table} SET hidden_at = $2, hidden_by = $3 WHERE id = $1`, [now.id, old.hidden_at, old.hidden_by], 1);
+        }
+      }
     }
     for (const [key, old] of stored) {
       if (wanted.has(key) || !mine(old)) continue;
