@@ -152,7 +152,9 @@ async function storage(w: World): Promise<Map<string, string>> {
   return out;
 }
 
-const found = (texts: Map<string, string>, secrets: readonly string[]): string[] => [...texts].flatMap(([where, text]) => secrets.filter((s) => text.includes(s)).map((s) => `${where}: ${s}`));
+/** (a year alone is looked for as a word: a random id or a hash may hold any four digits) */
+const holds = (text: string, s: string): boolean => (/^\d{4}$/.test(s) ? new RegExp(`(?<![\\w-])${s}(?![\\w-])`).test(text) : text.includes(s));
+const found = (texts: Map<string, string>, secrets: readonly string[]): string[] => [...texts].flatMap(([where, text]) => secrets.filter((s) => holds(text, s)).map((s) => `${where}: ${s}`));
 
 // ---------------------------------------------------------------------------------------------
 // everything that can be hidden or removed
