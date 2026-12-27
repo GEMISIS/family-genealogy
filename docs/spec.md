@@ -143,9 +143,17 @@ push (README, "Before you push").
   every request; putting a user in the group (console, `scripts/make-admin.ts`, or the Users page) makes them an
   administrator, and nothing in the stack's configuration or environment names anyone. Custom attributes
   `custom:birth_surname` and `custom:person_id` (who the account is in the tree, when an administrator sets it
-  at creation; the app client's tokens can neither read nor write it). One app client, **no secret**, with only
+  at creation; the app client's tokens can neither read nor write it). One app client, **with a secret**, and only
   `ALLOW_ADMIN_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH` (so the browser never talks to Cognito; the
-  Lambda does, with IAM).
+  Lambda does, with IAM). Without a secret a member could take their own refresh token to Cognito's public API and
+  change their address or second factor there, or delete their user, with no notice and no audit entry. The Lambda
+  reads the secret with `DescribeUserPoolClient` at the first call that needs it and keeps it for the life of the
+  function; it is in no template, environment variable, output or log. Every call on the client proves it:
+  `SECRET_HASH` / `SecretHash` = base64(HMAC-SHA256(secret, username + client id)) over the username that call sends
+  (the address for the password, the reset and the emailed code; `USER_ID_FOR_SRP` for a challenge) and, for a
+  refresh, which sends none, over the user's `sub`; `RevokeToken` takes the secret itself. The refresh cookie
+  therefore holds `<sub>.<refresh token>` (`aws/cognito.ts`). A hash Cognito refuses is a `500` and an `error` line,
+  not "wrong password"; on a refresh it means the cookie was changed, and is an ordinary `401`.
   Token revocation on; ID token 1 h (renewed silently); refresh token 365 days; a sign-in may wait 15 minutes between the
   password and the second factor (`AuthSessionValidity`). Password: min 10, mixed case + digit. Account
   recovery: email first, phone second (never "email only", which Cognito does not combine with emailed
@@ -674,9 +682,9 @@ What infra grants (least privilege; ask before relying on anything else):
   Cognito `AdminCreateUser`, `AdminSetUserPassword`, `AdminInitiateAuth`, `AdminRespondToAuthChallenge`,
   `AdminSetUserMFAPreference`, `AdminDeleteSoftwareToken`, `AdminGetUser`, `AdminUpdateUserAttributes`,
   `AdminListGroupsForUser`, `AdminAddUserToGroup`, `AdminRemoveUserFromGroup`, `AdminDisableUser`,
-  `AdminEnableUser`, `AdminUserGlobalSignOut` and the others `infra/lib/auth.ts` lists, on this pool
+  `AdminEnableUser`, `AdminUserGlobalSignOut`, `DescribeUserPoolClient` (the app client's secret) and the others `infra/lib/auth.ts` lists, on this pool
   (`ConfirmSignUp`, `ResendConfirmationCode`, `ForgotPassword`, `ConfirmForgotPassword`, `RevokeToken`, and
-  `InitiateAuth` refresh are unauthenticated client APIs and need no IAM; the public `SignUp` is refused by the
+  `InitiateAuth` refresh are unauthenticated client APIs that need no IAM but, on this client, its secret; the public `SignUp` is refused by the
   pool). 1024 MB, 29 s timeout.
 - image: `GetObject`, `DeleteObject`, `DeleteObjectVersion` on `uploads/quarantine/*` (and `ListBucketVersions`
   on the bucket for that prefix), `GetObject`, `PutObject` on `media/*`, and `PutObject` only on
@@ -1700,7 +1708,9 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   of a second step (an authenticator app set up, with or without emailed codes as a backup, or emailed codes
   turned on), the first one and each after a reset (`/api/auth/mfa/setup/*`); an admin's "Reset two-factor" (it
   says the member will be asked to set it up again); admin rights given or removed; the account disabled,
-  enabled again (`/api/admin/users/{sub}/disable`, or `hide`/`unhide` with `kind: account`) or removed. Each
+  enabled again (`/api/admin/users/{sub}/disable`, or `hide`/`unhide` with `kind: account`) or removed; a personal
+  token made; an assistant given the administrator right, or an invite made by one; an administrator's "Sign out
+  everywhere". Each
   says what changed and when (UTC), "if this was you, there is nothing to do", and what to do if not (reset the
   password from the sign-in page, tell a family administrator), with one button to `/login`; never a password,
   code, IP address or anyone else's name. The look matches the Cognito emails (`infra/lib/email-templates.ts`),

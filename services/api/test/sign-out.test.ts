@@ -101,7 +101,7 @@ describe('a password reset ends nothing that is open; both providers agree', () 
   /** The adapter in front of a stand-in for Cognito that records what it is sent. */
   function cognito() {
     const sent: string[] = [];
-    const client = { send: async (c: { constructor: { name: string } }) => { sent.push(c.constructor.name); return {}; } };
+    const client = { send: async (c: { constructor: { name: string } }) => { if (c.constructor.name !== 'DescribeUserPoolClientCommand') sent.push(c.constructor.name); return {}; } };
     return { sent, auth: new CognitoAuthProvider('pool', 'client', client as never) };
   }
 

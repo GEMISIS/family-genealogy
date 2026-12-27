@@ -28,7 +28,8 @@ export interface AuthProps {
  * password is the registration code they type to prove the mailbox is theirs; it works for one day.
  *
  * The browser never talks to Cognito: the api Lambda calls it with IAM (AdminInitiateAuth), so the
- * single app client has no secret and only ADMIN_USER_PASSWORD_AUTH + REFRESH_TOKEN_AUTH.
+ * single app client allows only ADMIN_USER_PASSWORD_AUTH + REFRESH_TOKEN_AUTH, and it has a secret,
+ * which only that Lambda can read.
  *
  * MFA is ON (required) with the authenticator-app factor and, once the pool sends through SES, the
  * email-code factor. Everything here is the L2 construct: CloudFormation applies `EnabledMfas`
@@ -119,7 +120,12 @@ export class Auth extends Construct {
     });
 
     this.client = this.userPool.addClient('WebClient', {
-      generateSecret: false,
+      // A secret, although the browser never holds it: without one, anybody can call Cognito's public API on this
+      // client, and a member could take their own refresh token there and change their address or second factor, or
+      // delete their user, with no notice and no audit entry. The api function reads it from Cognito when it first
+      // needs it (DescribeUserPoolClient below): it is never in the template or in the function's environment.
+      // Changing this replaces the client: a new id, and everyone signs in again once.
+      generateSecret: true,
       // CDK adds ALLOW_REFRESH_TOKEN_AUTH whenever any flow is enabled; nothing else is allowed.
       authFlows: { adminUserPassword: true, userPassword: false, userSrp: false, custom: false, user: false },
       disableOAuth: true,
@@ -141,8 +147,8 @@ export class Auth extends Construct {
   }
 
   /**
-   * What the api Lambda does to Cognito with IAM, on this pool only. (Password reset, token refresh
-   * and token revocation are unauthenticated client APIs and need no IAM.)
+   * What the api Lambda does to Cognito with IAM, on this pool only. (Password reset and token
+   * revocation are unauthenticated client APIs: they need no IAM, but the client's secret.)
    */
   grantApiAccess(fn: iam.IGrantable): void {
     this.userPool.grant(
@@ -171,6 +177,8 @@ export class Auth extends Construct {
       'cognito-idp:AdminDeleteUser',
       'cognito-idp:ListUsers',
       'cognito-idp:ListUsersInGroup',
+      // the app client's secret, to prove itself on every call the client makes
+      'cognito-idp:DescribeUserPoolClient',
     );
   }
 }

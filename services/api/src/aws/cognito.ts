@@ -2,8 +2,19 @@
  * Cognito implementation of AuthProvider and IdTokenVerifier.
  *
  * The browser never talks to Cognito. Sign-in and refresh use AdminInitiateAuth with IAM
- * (ADMIN_USER_PASSWORD_AUTH / REFRESH_TOKEN_AUTH) on an app client without a secret; password reset
- * and token revocation are Cognito's unauthenticated client APIs.
+ * (ADMIN_USER_PASSWORD_AUTH / REFRESH_TOKEN_AUTH); password reset and token revocation are Cognito's
+ * unauthenticated client APIs.
+ *
+ * The app client has a secret, so that a member cannot take their own refresh token to Cognito's public
+ * API and change their address or their second factor there, behind the site's back. Every call on the
+ * client proves the secret: with `SECRET_HASH` / `SecretHash`, over the very username the call sends, or
+ * (RevokeToken) with the secret itself. A refresh sends no username, and Cognito then expects the hash
+ * over the user's `sub` (never the email address, in a pool that signs in by email). The browser has
+ * nothing but its refresh cookie at that point, so the refresh token this adapter hands out is
+ * `<sub>.<Cognito's token>`: `refresh` and `revoke` take it apart again. The `sub` in it is no secret, and
+ * one that was changed fits no hash.
+ * The secret is read from Cognito itself (DescribeUserPoolClient) at the first call that needs it and kept
+ * for the life of the function: it is in no template, environment variable or log line.
  *
  * Self sign-up is switched off in the pool (`AllowAdminCreateUserOnly`), so the public SignUp API
  * answers NotAuthorizedException to everyone and the only way a user comes to exist is
@@ -47,6 +58,7 @@ import {
   AdminUserGlobalSignOutCommand,
   AssociateSoftwareTokenCommand,
   CognitoIdentityProviderClient,
+  DescribeUserPoolClientCommand,
   ConfirmForgotPasswordCommand,
   ForgotPasswordCommand,
   ListUsersCommand,
@@ -58,7 +70,7 @@ import type { AttributeType, AuthenticationResultType } from '@aws-sdk/client-co
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
 import { JwtExpiredError } from 'aws-jwt-verify/error';
 import { ADMINS_GROUP } from '../core/session';
-import { randomInt } from 'node:crypto';
+import { createHmac, randomInt } from 'node:crypto';
 import type { AuthErrorCode, AuthProvider, AuthTokens, AuthUser, CreateUserResult, IdClaims, IdTokenVerifier, MfaFactor, NewUserInput, PendingSignIn } from '../ports';
 import { AuthError, TokenExpiredError, TokenInvalidError } from '../ports';
 
@@ -82,12 +94,37 @@ const CODES: Record<string, AuthErrorCode> = {
   CodeDeliveryFailureException: 'unknown',
 };
 
+/** Cognito's `SECRET_HASH`: base64 of HMAC-SHA256, keyed with the client's secret, over the username and the client id. */
+export function secretHash(username: string, clientId: string, secret: string): string {
+  return createHmac('sha256', secret).update(username + clientId, 'utf8').digest('base64');
+}
+
+/**
+ * "Unable to verify secret hash for client …" comes as the same NotAuthorizedException a wrong password does.
+ * It is this site's mistake and not the caller's, so it must show as an error and not as a wrong password.
+ */
+const secretRefused = (e: unknown): boolean => errorName(e) === 'NotAuthorizedException' && /secret ?hash|client secret/i.test(e instanceof Error ? e.message : '');
+
+/** `<sub>.<token>`, as this adapter hands a refresh token out, taken apart; null for anything else (a cookie from before the client had a secret). */
+function openRefresh(value: string): { sub: string; token: string } | null {
+  const m = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.(.+)$/i.exec(value);
+  return m ? { sub: m[1], token: m[2] } : null;
+}
+
+/** The `sub` of an ID token Cognito has just answered with (nothing to verify: it did not pass through anyone else). */
+function subOf(idToken: string): string {
+  const payload = JSON.parse(Buffer.from(idToken.split('.')[1] ?? '', 'base64url').toString('utf8')) as { sub?: unknown };
+  if (typeof payload.sub !== 'string') throw new Error('an ID token without a sub');
+  return payload.sub;
+}
+
 /**
  * Turns an SDK error into an AuthError when it is one of Cognito's "the caller got it wrong"
  * answers. Anything else (permissions, outages, bugs) is rethrown untouched so it surfaces as a
  * 500 and is not mistaken for a wrong password.
  */
 function fail(e: unknown, onInvalidParameter: AuthErrorCode = 'unknown'): never {
+  if (secretRefused(e)) throw e;
   const name = errorName(e);
   const code = CODES[name];
   if (code) throw new AuthError(code);
@@ -120,6 +157,7 @@ function nameList(json: string | undefined): string[] {
  * NotAuthorizedException or a relative of it: the session is used up or too old. Start again.
  */
 function failStep(e: unknown): never {
+  if (secretRefused(e)) throw e;
   const name = errorName(e);
   if (name === 'CodeMismatchException' || name === 'EnableSoftwareTokenMFAException') throw new AuthError('code');
   // "Your software token has already been used once": a code works one time, wait for the next
@@ -167,7 +205,34 @@ export class CognitoAuthProvider implements AuthProvider {
 
   private tokensOf(r: AuthenticationResultType | undefined): AuthTokens | null {
     if (!r?.IdToken || !r.RefreshToken) return null;
-    return { idToken: r.IdToken, refreshToken: r.RefreshToken, expiresIn: r.ExpiresIn ?? 3600 };
+    return { idToken: r.IdToken, refreshToken: `${subOf(r.IdToken)}.${r.RefreshToken}`, expiresIn: r.ExpiresIn ?? 3600 };
+  }
+
+  private secret: Promise<string | null> | undefined;
+
+  /** The app client's secret; null for a client that has none. Asked for once, and again only after a failure. */
+  private clientSecret(): Promise<string | null> {
+    this.secret ??= this.client.send(new DescribeUserPoolClientCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId })).then(
+      (out) => out.UserPoolClient?.ClientSecret ?? null,
+      (e: unknown) => {
+        this.secret = undefined;
+        // an error of its own: read as an answer to the caller's sign-in it would say "wrong password"
+        throw new Error(`the app client could not be read (${errorName(e) || 'unknown'})`);
+      },
+    );
+    return this.secret;
+  }
+
+  /** The proof of the secret for a call that names `username` (exactly as that call sends it); undefined without a secret. */
+  private async hash(username: string): Promise<string | undefined> {
+    const secret = await this.clientSecret();
+    return secret === null ? undefined : secretHash(username, this.clientId, secret);
+  }
+
+  /** Parameters of an authentication call or a challenge response, with the proof for the `USERNAME` in them (or for `username`, when none is sent). */
+  private async proved(parameters: Record<string, string>, username = parameters.USERNAME): Promise<Record<string, string>> {
+    const hash = await this.hash(username);
+    return hash === undefined ? parameters : { ...parameters, SECRET_HASH: hash };
   }
 
   /** Maps a Cognito challenge to a sign-in step. Anything this site does not support is refused. */
@@ -266,12 +331,12 @@ export class CognitoAuthProvider implements AuthProvider {
     let out;
     try {
       out = await this.client.send(
-        new AdminInitiateAuthCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId, AuthFlow: 'ADMIN_USER_PASSWORD_AUTH', AuthParameters: { USERNAME: email, PASSWORD: code } }),
+        new AdminInitiateAuthCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId, AuthFlow: 'ADMIN_USER_PASSWORD_AUTH', AuthParameters: await this.proved({ USERNAME: email, PASSWORD: code }) }),
       );
     } catch (e) {
       fail(e, 'code');
     }
-    if (out.AuthenticationResult?.RefreshToken) await this.revoke(out.AuthenticationResult.RefreshToken);
+    if (out.AuthenticationResult?.RefreshToken) await this.revokeToken(out.AuthenticationResult.RefreshToken);
     if (out.ChallengeName !== 'NEW_PASSWORD_REQUIRED') throw new AuthError('code');
     // 2. The password the person chose becomes the permanent one; the user becomes CONFIRMED.
     //    The sign-in begun in step 1 is simply left to run out: it never yields tokens.
@@ -311,7 +376,7 @@ export class CognitoAuthProvider implements AuthProvider {
           UserPoolId: this.userPoolId,
           ClientId: this.clientId,
           AuthFlow: 'ADMIN_USER_PASSWORD_AUTH',
-          AuthParameters: { USERNAME: email, PASSWORD: password },
+          AuthParameters: await this.proved({ USERNAME: email, PASSWORD: password }),
         }),
       );
     } catch (e) {
@@ -324,7 +389,7 @@ export class CognitoAuthProvider implements AuthProvider {
     // member with no second factor yet gets one-time tokens to enrol with. They are never a
     // session here: the refresh token is revoked at once and the access token is kept (server
     // side, for the few minutes enrolment takes) only to register the authenticator.
-    if (r.RefreshToken) await this.revoke(r.RefreshToken);
+    if (r.RefreshToken) await this.revokeToken(r.RefreshToken);
     const user = await this.find(email);
     if (!user || !r.AccessToken || (user.UserMFASettingList ?? []).length > 0) throw new AuthError('invalid');
     const factors: MfaFactor[] = this.options.emailCodes ? ['totp', 'email'] : ['totp'];
@@ -339,7 +404,7 @@ export class CognitoAuthProvider implements AuthProvider {
           UserPoolId: this.userPoolId,
           ClientId: this.clientId,
           ChallengeName: challenge as never,
-          ChallengeResponses: { USERNAME: pending.username, ...responses },
+          ChallengeResponses: await this.proved({ USERNAME: pending.username, ...responses }),
           Session: session,
         }),
       );
@@ -354,7 +419,7 @@ export class CognitoAuthProvider implements AuthProvider {
     let out;
     try {
       out = await this.client.send(
-        new AdminRespondToAuthChallengeCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId, ChallengeName: 'NEW_PASSWORD_REQUIRED', Session: pending.session, ChallengeResponses: { USERNAME: pending.username, NEW_PASSWORD: password } }),
+        new AdminRespondToAuthChallengeCommand({ UserPoolId: this.userPoolId, ClientId: this.clientId, ChallengeName: 'NEW_PASSWORD_REQUIRED', Session: pending.session, ChallengeResponses: await this.proved({ USERNAME: pending.username, NEW_PASSWORD: password }) }),
       );
     } catch (e) {
       const name = errorName(e);
@@ -366,7 +431,7 @@ export class CognitoAuthProvider implements AuthProvider {
     if (!r) return this.pendingOf(out, pending.username);
     // Tokens here would mean the pool let someone in on a password alone. They are never a session:
     // the refresh token is revoked and the access token only serves to enrol a second factor.
-    if (r.RefreshToken) await this.revoke(r.RefreshToken);
+    if (r.RefreshToken) await this.revokeToken(r.RefreshToken);
     if (!r.AccessToken) throw new AuthError('expired');
     const factors: MfaFactor[] = this.options.emailCodes ? ['totp', 'email'] : ['totp'];
     return { step: 'setup', username: pending.username, session: r.AccessToken, factors, via: 'token' };
@@ -481,6 +546,8 @@ export class CognitoAuthProvider implements AuthProvider {
   }
 
   async refresh(refreshToken: string): Promise<AuthTokens> {
+    const held = openRefresh(refreshToken);
+    if (!held) throw new AuthError('invalid');
     let out;
     try {
       out = await this.client.send(
@@ -488,22 +555,31 @@ export class CognitoAuthProvider implements AuthProvider {
           UserPoolId: this.userPoolId,
           ClientId: this.clientId,
           AuthFlow: 'REFRESH_TOKEN_AUTH',
-          AuthParameters: { REFRESH_TOKEN: refreshToken },
+          AuthParameters: await this.proved({ REFRESH_TOKEN: held.token }, held.sub),
         }),
       );
     } catch (e) {
+      // here a hash that does not fit is the caller's doing: the cookie names somebody else
+      if (secretRefused(e)) throw new AuthError('invalid');
       fail(e, 'invalid');
     }
     const r = out.AuthenticationResult;
     if (!r?.IdToken) throw new AuthError('invalid');
     const tokens: AuthTokens = { idToken: r.IdToken, expiresIn: r.ExpiresIn ?? 3600 };
-    if (r.RefreshToken) tokens.refreshToken = r.RefreshToken; // only when the pool rotates refresh tokens
+    if (r.RefreshToken) tokens.refreshToken = `${held.sub}.${r.RefreshToken}`; // only when the pool rotates refresh tokens
     return tokens;
   }
 
   async revoke(refreshToken: string): Promise<void> {
+    const held = openRefresh(refreshToken);
+    if (held) await this.revokeToken(held.token);
+  }
+
+  /** Revokes a refresh token as Cognito knows it. */
+  private async revokeToken(token: string): Promise<void> {
     try {
-      await this.client.send(new RevokeTokenCommand({ ClientId: this.clientId, Token: refreshToken }));
+      const secret = await this.clientSecret();
+      await this.client.send(new RevokeTokenCommand({ ClientId: this.clientId, ...(secret === null ? {} : { ClientSecret: secret }), Token: token }));
     } catch {
       // an unknown or already revoked token is fine
     }
@@ -514,7 +590,7 @@ export class CognitoAuthProvider implements AuthProvider {
     const user = await this.find(email);
     if (!user || (user.UserMFASettingList ?? []).some(isEmailName)) return;
     try {
-      await this.client.send(new ForgotPasswordCommand({ ClientId: this.clientId, Username: email }));
+      await this.client.send(new ForgotPasswordCommand({ ClientId: this.clientId, SecretHash: await this.hash(email), Username: email }));
     } catch (e) {
       fail(e);
     }
@@ -522,7 +598,7 @@ export class CognitoAuthProvider implements AuthProvider {
 
   async reset(email: string, code: string, password: string): Promise<void> {
     try {
-      await this.client.send(new ConfirmForgotPasswordCommand({ ClientId: this.clientId, Username: email, ConfirmationCode: code, Password: password }));
+      await this.client.send(new ConfirmForgotPasswordCommand({ ClientId: this.clientId, SecretHash: await this.hash(email), Username: email, ConfirmationCode: code, Password: password }));
     } catch (e) {
       fail(e, 'code');
     }
