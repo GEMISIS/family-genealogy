@@ -1,0 +1,345 @@
+/**
+ * What the forms and lists ask of the record a little at a time: who is already there by a name, which places it
+ * uses, the journeys in pages, and the chapters' covers and people. Each must say what the pages work out today
+ * from the whole record. Every person here is invented.
+ */
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { ancestorsOf } from '../../../web/src/ancestry.ts';
+import { sameName } from '../../../web/src/person-match.ts';
+import { countryNameOf, parsePlace, usStateName } from '../../../web/src/place-text.ts';
+import type { PlaceParts } from '../../../web/src/place-text.ts';
+import { namesakesOf } from '../src/core/lookup';
+import { buildSnapshot } from '../src/core/snapshot';
+import type { LightPerson, Media, Person, RawData } from '../src/core/types';
+import { VIEW_SHAPE } from '../src/core/viewer';
+import { readWorkspace } from '../src/db/importer';
+import type { TestApp } from './fixtures';
+import { Client, PASSWORD, fixtureRaw, inviteFor, makeApp, secondFactor, signInAdmin, signUpRelative } from './fixtures';
+import { inventedTree, seeded } from './invented';
+
+const idsOf = (list: { id: string }[]) => list.map((x) => x.id);
+
+/** Journeys as the research file holds them, enough of them for pages: the family's and others'. */
+function journeysFile(): { sources: Record<string, unknown>[]; journeys: Record<string, unknown>[] } {
+  const go = (id: string, depart: string, people: string[], more: Record<string, unknown> = {}) => ({ id, title: `Journey ${id}`, kind: 'relocation', from: 'Leeds, England', to: 'York, England', ...(depart ? { depart } : {}), means: 'rail', grade: 'probable', people: people.map((p) => ({ id: p })), ...more });
+  return {
+    sources: [],
+    journeys: [
+      go('crossing', '1885', ['abe', 'val'], { title: 'The Alders cross the sea', from: { place: 'Liverpool, England', cc: 'GB', rg: 'ENG' }, to: { place: 'Washington', cc: 'US', rg: 'DC' }, stops: [{ place: 'Cork, Ireland' }], vessel: 'SS Marlow' }),
+      go('rex-away', '1970', ['rex'], { to: { place: 'Zürich, Switzerland', cc: 'CH' } }),
+      go('nil-walks', '1888', ['nil'], { means: 'foot' }),
+      go('ned-moves', '1946', ['ned']),
+      go('cousins', '1983', ['lee', 'uma'], { vessel: 'unknown' }),
+      go('hal-goes', '1950', ['hal']),
+      go('ivy-marries', '1949', ['ivy']),
+      go('nobody-named', '1990', []),
+      go('eve-undated', '', ['eve']),
+      go('otto-undated', '', ['otto', 'kit']),
+    ],
+  };
+}
+
+async function world(raw: Partial<RawData> = {}, personId = 'bea'): Promise<{ t: TestApp; admin: Client; c: Client }> {
+  const t = makeApp({ raw: { ...fixtureRaw(), journeys: journeysFile(), ...raw } as RawData });
+  await t.db.execute(
+    "INSERT INTO fh.event (id, person_id, kind, year, place_id, place_text, origin, position) VALUES ('ned:h1', 'ned', 'residence', 1950, NULL, 'Millbrook, Ohio', 'self', 60), ('gus:h1', 'gus', 'residence', 1970, NULL, 'Spokane, Washington State', 'self', 61), ('gus:h2', 'gus', 'residence', 1980, NULL, 'an old mill', 'self', 62), ('bea:h1', 'bea', 'residence', 1999, NULL, 'Halifax, Nova Scotia', 'self', 63)",
+  );
+  const admin = await signInAdmin(t);
+  return { t, admin, c: await signUpRelative(t, await inviteFor(t, personId), 'rel@family.test') };
+}
+const index = async (c: Client) => (await c.get('/api/index')).body.people as LightPerson[];
+
+// ---------------------------------------------------------------------------------------------
+// namesakes
+// ---------------------------------------------------------------------------------------------
+
+/** Names to ask after: everyone's own, with accents, titles and nicknames, a first and last word only, and some nobody has. */
+function namesToTry(people: readonly { name: string }[]): string[] {
+  const rnd = seeded(31);
+  const some = people.length > 200 ? Array.from({ length: 200 }, () => people[Math.floor(rnd() * people.length)] as { name: string }) : [...people];
+  return [
+    ...some.flatMap((p) => {
+      const w = p.name.split(' ');
+      return [p.name, p.name.toUpperCase(), `Dr. ${p.name}`, `${w[0]} “Red” ${w.at(-1)}`, `${w[0]} Quentin ${w.at(-1)}`, `${w[0]}  ${w.at(-1)}`];
+    }),
+    'Ines Elvet', 'Inès Elvet', 'Alder', 'Nobody Atall', '', '  ', 'Jr. Sr.',
+  ];
+}
+
+describe('namesakes', () => {
+  it('finds exactly what the pages’ own check finds over everyone', () => {
+    const sample = readWorkspace(join(import.meta.dirname, '..', '..', '..', 'sample')).people;
+    const invented = inventedTree(2000, 10, 17);
+    // two names that differ by accents, a title and a middle name
+    invented.push({ id: 'zoe-1', name: 'Zoë Linden', parents: [], spouses: [], src: [] }, { id: 'zoe-2', name: 'Rev. Zoe May Linden', parents: [], spouses: [], src: [] }, { id: 'zoe-3', name: 'Zoe Linden', parents: [], spouses: [], src: [] });
+    let found = 0;
+    for (const people of [fixtureRaw().people, sample, invented] as Person[][]) {
+      const snap = buildSnapshot({ meta: {}, people, sources: [], media: [], stories: [] } as RawData, [], 'e');
+      const all = snap.index.light;
+      const excluded = new Set(idsOf(people.filter((_, i) => i % 7 === 0)));
+      for (const name of [...namesToTry(people), 'Zoe Linden']) {
+        for (const [limit, exclude] of [[4, new Set<string>()], [8, excluded], [20, new Set<string>()]] as const) {
+          const want = sameName(name, all.filter((p) => !exclude.has(p.id)), limit);
+          const got = namesakesOf(snap, name, limit, exclude, null);
+          expect(idsOf(got.people), name).toEqual(want.map((h) => h.person.id));
+          expect(got.whole, name).toEqual(want.filter((h) => h.whole).map((h) => h.person.id));
+          found += want.length;
+        }
+      }
+    }
+    expect(found).toBeGreaterThan(5000);
+  });
+
+  it('answers over the route, with the parents each line names', async () => {
+    const { c } = await world();
+    const r = (await c.get('/api/namesakes?name=bea%20ALDER')).body;
+    expect(r).toMatchObject({ as: 'bea', rev: expect.any(Number), whole: ['bea'], people: [{ id: 'bea', name: 'Bea Alder' }] });
+    expect(idsOf(r.cast)).toEqual(['gus', 'ivy']);
+    expect((await c.get('/api/namesakes?name=Bea%20Alder&exclude=bea,kit')).body).toMatchObject({ people: [], whole: [], cast: [] });
+    expect((await c.get('/api/namesakes?name=Bea')).body.people).toEqual([]);
+    const all = await index(c);
+    expect(idsOf((await c.get('/api/namesakes?name=Gus%20Alder&limit=8')).body.people)).toEqual(sameName('Gus Alder', all, 8).map((h) => h.person.id));
+    for (const bad of ['', `name=${'x'.repeat(201)}`, `name=a%20b&exclude=${Array.from({ length: 101 }, (_, i) => `x${i}`)}`]) expect((await c.get(`/api/namesakes?${bad}`)).status, bad).toBe(400);
+    const many = makeApp({ raw: { ...fixtureRaw(), people: [...fixtureRaw().people, ...Array.from({ length: 30 }, (_, i): Person => ({ id: `twin-${i}`, name: 'Tess Rowan', parents: [], spouses: [], src: [] }))] } });
+    const one = await signInAdmin(many);
+    expect((await one.get('/api/namesakes?name=Tess%20Rowan')).body.people).toHaveLength(5);
+    expect((await one.get('/api/namesakes?name=Tess%20Rowan&limit=999')).body.people).toHaveLength(20);
+  });
+
+  it('never names someone hidden', async () => {
+    const { admin, c } = await world();
+    expect((await admin.post('/api/admin/hide', { kind: 'person', id: 'gus', reason: 'Asked by the family' })).status).toBe(200);
+    for (const who of [c, admin]) {
+      expect((await who.get('/api/namesakes?name=Gus%20Alder')).body).toMatchObject({ people: [], whole: [] });
+      expect(idsOf((await who.get('/api/namesakes?name=Bea%20Alder')).body.cast)).toEqual(['ivy']);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// places
+// ---------------------------------------------------------------------------------------------
+
+/** What web/src/placefield.ts `loadPlaces` and `recordCountries` work out in the browser today, from the index, the homes and the journeys. */
+function browserPlaces(people: LightPerson[], homes: Record<string, { year: number; place: string; cc: string; rg: string }[]>, journeys: { from: JourneyPlace | null; to: JourneyPlace | null; via: JourneyPlace[] }[]) {
+  const seen: Record<string, { name: string; p: PlaceParts }> = {}, count: Record<string, number> = {};
+  people.forEach((p) => { if (p.bc) count[p.bc] = (count[p.bc] || 0) + 1; });
+  const add = (name: string, cc: string, rg: string): void => {
+    if (!name || seen[name]) return;
+    if (cc) count[cc] = (count[cc] || 0) + 1;
+    const p = parsePlace(name, cc ? { cc, rg } : null);
+    if (!p.older && p.town) seen[name] = { name, p };
+  };
+  people.forEach((x) => { if (x.bp) add(x.bp, x.bc || '', x.br || ''); });
+  Object.keys(homes).forEach((id) => { homes[id].forEach((h) => { add(h.place, h.cc, h.rg); }); });
+  // journeys-api.ts reads a place's name so
+  const said = (p: JourneyPlace): string => {
+    const name = p.name.trim().split(',').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean).join(', ');
+    return name === 'Washington' && p.cc === 'US' && (p.rg === 'WA' || p.rg === 'DC') ? usStateName(p.rg) : name;
+  };
+  const ends = (x: JourneyPlace | null): void => { if (x) add(said(x), x.cc, x.cc ? x.rg : ''); };
+  journeys.forEach((j) => { ends(j.from); ends(j.to); j.via.forEach(ends); });
+  const countries = Object.keys(count).filter((cc) => countryNameOf(cc)).sort((a, b) => count[b] - count[a] || countryNameOf(a).localeCompare(countryNameOf(b)));
+  return { known: Object.values(seen), countries: countries.map((cc) => [cc, count[cc]]) };
+}
+type JourneyPlace = { name: string; cc: string; rg: string };
+
+describe('GET /api/places/known', () => {
+  it('has the countries and the places the place field works out in the browser', async () => {
+    const { c } = await world();
+    const homes = (await c.get('/api/places/homes')).body.homes;
+    expect(Object.keys(homes).length).toBeGreaterThanOrEqual(3);
+    const want = browserPlaces(await index(c), homes, (await c.get('/api/journeys')).body.journeys);
+    const r = (await c.get('/api/places/known?limit=300')).body;
+    expect(r.countries).toEqual(want.countries);
+    expect(r.places.map((p: { name: string }) => p.name).sort()).toEqual(want.known.map((k) => k.name).sort());
+    for (const p of r.places as JourneyPlace[]) {
+      const known = want.known.find((k) => k.name === p.name)!;
+      expect([p.cc, p.rg], p.name).toEqual([known.p.cc, known.p.rg]);
+      // what the field reads back from the answer is what it read from the record
+      expect(parsePlace(p.name, p.cc ? { cc: p.cc, rg: p.rg } : null), p.name).toEqual(known.p);
+    }
+    // the towns of one country and region, in the order the field lists them
+    const towns = (list: { p: PlaceParts }[]) => list.map((x) => x.p.town).sort((a, b) => a.localeCompare(b));
+    const england = (await c.get('/api/places/known?cc=GB&rg=ENG')).body.places as JourneyPlace[];
+    expect(england.map((p) => parsePlace(p.name, p).town)).toEqual(towns(want.known.filter((k) => k.p.cc === 'GB' && k.p.rg === 'ENG')));
+  });
+
+  it('is narrowed by what is typed, the town typed first, and by country and region', async () => {
+    const { c } = await world();
+    const get = async (query: string) => (await c.get(`/api/places/known?${query}`)).body;
+    const names = async (query: string) => ((await get(query)).places as JourneyPlace[]).map((p) => p.name);
+    expect(await names('q=yor')).toEqual(['York, England']);
+    expect(await names('q=YORK&cc=GB')).toEqual(['York, England']);
+    expect(await names('q=zurich')).toEqual(['Zürich, Switzerland']);
+    expect(await names('cc=US&rg=WA')).toEqual(['Spokane, Washington State']);
+    expect(await names('q=an%20old')).toEqual([]);
+    expect(await names('cc=GB&rg=SCT')).toEqual([]);
+    expect(await names('limit=2')).toHaveLength(2);
+    expect((await get('q=yor&cc=CA')).countries).toEqual((await get('')).countries);
+    expect((await get('')).places.length).toBeLessThanOrEqual(20);
+    for (const bad of [`q=${'x'.repeat(101)}`, 'cc=gb', 'cc=GBR', 'rg=%3Cb%3E']) expect((await c.get(`/api/places/known?${bad}`)).status, bad).toBe(400);
+  });
+
+  it('leaves out what only someone hidden had', async () => {
+    const { admin, c } = await world({}, 'kit');
+    await admin.post('/api/admin/hide', { kind: 'person', id: 'bea', reason: 'Asked by the family' });
+    await admin.post('/api/admin/hide', { kind: 'person', id: 'ned', reason: 'Asked by the family' });
+    for (const who of [c, admin]) expect(JSON.stringify((await who.get('/api/places/known?limit=300')).body)).not.toMatch(/Halifax|Millbrook/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// journeys
+// ---------------------------------------------------------------------------------------------
+
+type Brief = { id: string; title: string; vessel: string; depart: { year: number | null }; arrive: { year: number | null }; from: JourneyPlace | null; to: JourneyPlace | null; via: JourneyPlace[]; people: string[] };
+
+/** web/src/journey.ts `startFamily`, over the index the browser holds. */
+function startFamily(people: LightPerson[], start: string, leads = false): Set<string> {
+  const P = Object.fromEntries(people.map((p) => [p.id, p]));
+  const KIDS: Record<string, string[]> = Object.fromEntries(people.map((p) => [p.id, []]));
+  people.forEach((p) => p.parents.forEach((id) => KIDS[id]?.push(p.id)));
+  const blood = new Set<string>([start]), queue = [start];
+  ancestorsOf(start, leads, (id) => P[id]).forEach((a) => { if (!a.lead && !blood.has(a.id)) { blood.add(a.id); queue.push(a.id); } });
+  for (let i = 0; i < queue.length; i++) (KIDS[queue[i]!] || []).forEach((k) => { if (!blood.has(k)) { blood.add(k); queue.push(k); } });
+  const all = new Set(blood);
+  people.forEach((p) => { (p.spouses || []).forEach((s) => { if (!s || !P[s.id]) return; if (blood.has(p.id)) all.add(s.id); if (blood.has(s.id)) all.add(p.id); }); });
+  return all;
+}
+/** web/src/journey.ts `norm` and `haystack`, over a brief as journeys-api.ts reads it. */
+const norm = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function haystack(j: Brief, P: Record<string, LightPerson>): string {
+  const said = (p: JourneyPlace) => (p.name === 'Washington' && p.cc === 'US' && (p.rg === 'WA' || p.rg === 'DC') ? usStateName(p.rg) : p.name);
+  return norm([j.title, j.vessel === 'unknown' ? '' : j.vessel, j.from ? said(j.from) : '', j.to ? said(j.to) : ''].concat(j.via.map(said), j.people.map((id) => P[id]?.name ?? '')).join(' | '));
+}
+
+describe('GET /api/journeys, a page at a time', () => {
+  it('answers as before when none of the new parameters is given', async () => {
+    const { c } = await world();
+    const r = (await c.get('/api/journeys?kind=relocation')).body;
+    expect(Object.keys(r)).toEqual(['total', 'journeys']);
+    expect(r.total).toBe(10);
+  });
+
+  it('is the page’s list: the family’s or everyone’s, searched, in order, with the counts it says', async () => {
+    const { c, admin } = await world();
+    const all = (await c.get('/api/journeys')).body.journeys as Brief[];
+    const people = await index(c);
+    const P = Object.fromEntries(people.map((p) => [p.id, p]));
+    for (const as of ['bea', 'kit', 'hal', 'nil', 'rex', 'lee']) {
+      const fam = startFamily(people, as);
+      const theirs = (j: Brief) => j.people.some((id) => fam.has(id));
+      const inFamily = all.filter(theirs).length;
+      for (const q of ['', 'alder', 'ALDER', 'washington state', 'washington, d.c.', 'marlow', 'cork', 'zurich', 'journey ned', 'unknown', 'nil stone', 'zzz']) {
+        for (const family of [false, true]) {
+          const everyone = !family || !inFamily;
+          const want = all.filter((j) => (everyone || theirs(j)) && (!q || haystack(j, P).includes(norm(q.trim()))));
+          const got: string[] = [];
+          const query = `as=${as}&q=${encodeURIComponent(q)}${family ? '&family=1' : ''}`;
+          for (let offset = 0; ; offset += 3) {
+            const r = (await c.get(`/api/journeys?${query}&limit=3&offset=${offset}`)).body;
+            expect(r, query).toMatchObject({ as, total: want.length, offset, all: all.length, inFamily, everyone });
+            const decades = want.reduce<[number | null, number][]>((out, j) => {
+              const y = j.depart.year ?? j.arrive.year, d = y === null ? null : Math.floor(y / 10) * 10;
+              if (out.length && out.at(-1)![0] === d) out.at(-1)![1]++;
+              else out.push([d, 1]);
+              return out;
+            }, []);
+            expect(r.decades, query).toEqual(decades);
+            expect(r.journeys).toEqual(want.slice(offset, offset + 3));
+            expect(idsOf(r.cast).sort()).toEqual([...new Set(r.journeys.flatMap((j: Brief) => j.people))].sort());
+            got.push(...idsOf(r.journeys));
+            if (offset + 3 >= r.total) break;
+          }
+          expect(got, query).toEqual(idsOf(want));
+        }
+      }
+    }
+    // by hand: rex is in bea's family as a husband of ivy's, as the page counts him; hal and nil are not
+    const own = (await c.get('/api/journeys?family=1')).body;
+    expect(idsOf(own.journeys)).toEqual(['crossing', 'ned-moves', 'ivy-marries', 'rex-away', 'cousins', 'eve-undated', 'otto-undated']);
+    expect(own).toMatchObject({ all: 10, inFamily: 7, everyone: false, decades: [[1880, 1], [1940, 2], [1970, 1], [1980, 1], [null, 2]] });
+    // the other filters narrow what is counted
+    expect((await c.get('/api/journeys?family=1&yearFrom=1940&yearTo=1949')).body).toMatchObject({ all: 2, inFamily: 2, total: 2 });
+    expect((await c.get('/api/journeys?person=nil&family=1')).body).toMatchObject({ all: 1, inFamily: 0, everyone: true, total: 1 });
+    // someone hidden is in nobody's cast and no search finds them
+    await admin.post('/api/admin/hide', { kind: 'person', id: 'ned', reason: 'Asked by the family' });
+    const after = (await admin.get('/api/journeys?limit=200')).body;
+    expect(idsOf(after.cast)).not.toContain('ned');
+    expect((await admin.get('/api/journeys?q=ned%20alder')).body.total).toBe(0);
+  });
+
+  it('refuses what it cannot read', async () => {
+    const { c } = await world();
+    expect((await c.get(`/api/journeys?q=${'x'.repeat(201)}`)).status).toBe(400);
+    expect((await c.get('/api/journeys?as=nobody')).status).toBe(404);
+    expect((await c.get('/api/journeys?limit=9999')).body.journeys).toHaveLength(10);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// stories
+// ---------------------------------------------------------------------------------------------
+
+describe('stories', () => {
+  it('list each with its cover picture’s record, and one with the people its text links', async () => {
+    const { c, admin } = await world();
+    const media = (await c.get('/api/media')).body as Media[];
+    const [row] = (await c.get('/api/stories')).body;
+    expect(row.hero).toBe('m-gus');
+    expect(row.heroMedia).toEqual(media.find((m) => m.id === 'm-gus'));
+    const current = (await c.get('/api/stories/the-alders')).body;
+    const put = await admin.put('/api/stories/the-alders', { version: current.version, markdown: 'Bees and [his father](person:ned), and [a stranger](person:nil).\n' });
+    expect(put.status).toBe(200);
+    const one = (await c.get('/api/stories/the-alders')).body;
+    expect(one).toMatchObject({ as: 'bea', rev: expect.any(Number), people: ['gus'], mentioned: ['ned', 'nil'] });
+    expect(idsOf(one.cast)).toEqual(['gus', 'ned', 'nil']);
+    expect(one.cast[1]).toMatchObject({ rel: 'Grandfather', slug: 'ned-alder-1920' });
+    expect((await c.get('/api/stories/the-alders?as=kit')).body.cast[1]).toMatchObject({ rel: 'Great-grandfather' });
+    await admin.post('/api/admin/hide', { kind: 'person', id: 'ned', reason: 'Asked by the family' });
+    expect(idsOf((await c.get('/api/stories/the-alders')).body.cast)).toEqual(['gus', 'nil']);
+    expect((await c.get('/api/stories/nothing')).status).toBe(404);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// every new answer
+// ---------------------------------------------------------------------------------------------
+
+const NEW = ['/api/namesakes?name=Gus%20Alder', '/api/places/known?q=y', '/api/journeys?family=1'];
+
+describe('every new answer', () => {
+  it('is closed to the signed-out and to an account whose identity is not settled', async () => {
+    const t = makeApp();
+    await signInAdmin(t);
+    const code = await inviteFor(t, 'bea');
+    const c = new Client(t.app);
+    const email = 'cousin@family.test';
+    await c.post('/api/auth/register', { email, password: PASSWORD, givenName: 'Cora', familyName: 'Alder', birthSurname: 'Fenn', inviteCode: code });
+    await c.post('/api/auth/confirm', { email, code: t.auth.lastCode(email), password: PASSWORD });
+    for (const url of NEW) expect((await c.get(url)).status, url).toBe(401);
+    await secondFactor(t, c, email, await c.post('/api/auth/login', { email, password: PASSWORD }));
+    for (const url of [...NEW, '/api/stories', '/api/stories/the-alders']) {
+      const r = await c.get(url);
+      expect([r.status, r.body.error], url).toEqual([403, 'identity_required']);
+    }
+  });
+
+  it('answers 304 until the record, the question or the view changes', async () => {
+    const { admin, c } = await world();
+    for (const url of NEW) {
+      const first = await c.get(url);
+      const etag = first.headers.etag;
+      expect(etag, url).toMatch(new RegExp(`^"k${VIEW_SHAPE}-v`));
+      expect(first.headers['cache-control']).toBe('private, no-cache');
+      const again = await c.get(url, { headers: { 'if-none-match': etag } });
+      expect([again.status, again.raw.body], url).toEqual([304, undefined]);
+    }
+    const tags = await Promise.all(NEW.map(async (u) => (await c.get(u)).headers.etag));
+    await admin.post('/api/admin/hide', { kind: 'person', id: 'nil', reason: 'Asked by the family' });
+    for (const [i, url] of NEW.entries()) expect((await c.get(url, { headers: { 'if-none-match': tags[i] as string } })).status, url).toBe(200);
+    expect((await c.get(`${NEW[0]}&rev=x`)).status).toBe(400);
+  });
+});

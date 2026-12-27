@@ -5,6 +5,7 @@ import { battleDetail, conflictDetail, conflictList, enslavedDetail, enslavedSea
 import { personPage } from '../core/person-page';
 import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_KINDS, journeyArcs, journeyDetail, journeysIn, listJourneys } from '../core/journeys';
+import { JOURNEYS_DEFAULT_LIMIT, JOURNEYS_MAX_LIMIT, journeyPage } from '../core/lookup';
 import { lifeOf, linkEvidence } from '../core/life';
 import { SHAPE } from '../core/parts';
 import { relativeView, viewerOf } from '../core/relative';
@@ -23,7 +24,7 @@ import type { Relation, SearchParams } from '../core/tree';
 import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, TREE_MAX_DOWN, TREE_MAX_UP, birthEvents, birthplaces, relationship, search, subtree, surnameCounts } from '../core/tree';
 import { intParam, isId } from '../core/validate';
 import type { Meta, SessionUser } from '../core/types';
-import { closeFamily, defaultView, personViews, tieBetween, whoIsWho } from '../core/viewer';
+import { closeFamily, defaultView, firstThatFit, personViews, tieBetween, whoIsWho } from '../core/viewer';
 import { linkShown, partnershipShown } from '../db/hidden';
 import type { Chapter } from '../db/story-writer';
 import { loadChapter, publishStoryNow } from '../db/story-writer';
@@ -31,7 +32,7 @@ import { selectIn } from '../db/sync';
 import type { AppDeps } from '../deps';
 import type { HttpReq, HttpRes } from '../http';
 import { MAX_LONG_BODY_BYTES, error, json, readJsonBody } from '../http';
-import { etagMatches, kept, recordFor, viewOf } from './record';
+import { etagMatches, kept, recordFor, shortHash, viewOf, viewTag } from './record';
 import { answering } from './suggestions';
 import type { Route } from './types';
 import { signedIn } from './types';
@@ -510,11 +511,21 @@ export const treeRoutes: Route[] = [
     return { status: 302, headers: { location: url, 'cache-control': 'private, max-age=3000', 'x-content-type-options': 'nosniff' } };
   }),
 
-  signedIn('GET', '/api/stories', async ({ deps }) => json(200, (await deps.tree.get()).storyList)),
+  // each chapter comes with its cover picture's record, so that the list needs no other picture
+  signedIn('GET', '/api/stories', async ({ deps }) => {
+    const snap = await deps.tree.get();
+    // (one that is not in the record, hidden or removed, is not named either)
+    return json(200, snap.storyList.map(({ hero, ...s }) => (hero && snap.mediaById.has(hero) ? { ...s, hero, heroMedia: snap.mediaById.get(hero) } : s)));
+  }),
 
-  signedIn('GET', '/api/stories/:slug', async ({ params, deps }) => {
+  // one chapter, with `cast`: the people it lists and its text links, as `as` sees them
+  signedIn('GET', '/api/stories/:slug', async ({ params, req, user, deps }) => {
+    const snap = await recordFor(req, deps);
+    const { as, me } = viewOf(req, snap, user);
     const story = isId(params.slug) ? await chapterView(deps, params.slug) : null;
-    return story ? json(200, story) : error(404, 'not_found');
+    if (!story) return error(404, 'not_found');
+    const cast = firstThatFit(snap, Object.keys(story.refs.people).flatMap((id) => snap.index.pos.get(id) ?? []), me);
+    return json(200, { ...story, rev: snap.rev, as, cast });
   }),
 
   // The site's editor. An administrator's save is published at once; a member's waits for an administrator.
@@ -566,8 +577,9 @@ export const treeRoutes: Route[] = [
   }),
 
   // Journeys: travelling from one place to another, with who travelled. Filters: person, kind,
-  // yearFrom/yearTo, fromCountry/fromRegion, toCountry/toRegion.
-  signedIn('GET', '/api/journeys', async ({ req, deps }) => {
+  // yearFrom/yearTo, fromCountry/fromRegion, toCountry/toRegion. With any of family, q, limit, offset, leads
+  // or as, the answer is one page of the list with the travellers on it (core/lookup.ts, `journeyPage`).
+  signedIn('GET', '/api/journeys', async ({ req, user, deps }) => {
     const q = req.query;
     const f: JourneyFilter = {};
     const year = (v: string | undefined): number | undefined | null => (v === undefined || v === '' ? undefined : /^\d{3,4}$/.test(v) ? Number(v) : null);
@@ -585,13 +597,17 @@ export const treeRoutes: Route[] = [
       if (!(JOURNEY_KINDS as readonly string[]).includes(q.kind)) return badRequest(`kind must be one of ${JOURNEY_KINDS.join(', ')}.`);
       f.kind = q.kind;
     }
-    const snap = await deps.tree.get();
+    const snap = await recordFor(req, deps);
     if (q.person !== undefined && q.person !== '') {
       if (!isId(q.person) || !snap.index.pos.has(q.person)) return noSuchPerson();
       f.person = q.person;
     }
     const journeys = listJourneys(snap, f);
-    return json(200, { total: journeys.length, journeys });
+    if (!['family', 'q', 'limit', 'offset', 'leads', 'as'].some((k) => q[k] !== undefined)) return json(200, { total: journeys.length, journeys });
+    if ((q.q ?? '').length > MAX_QUERY_CHARS) return badRequest('The search text is too long.');
+    const { as, me } = viewOf(req, snap, user);
+    const ask = { family: flag(q.family), leads: flag(q.leads), q: (q.q ?? '').trim(), offset: intParam(q.offset, 0, 0, 999_999_999), limit: intParam(q.limit, JOURNEYS_DEFAULT_LIMIT, 1, JOURNEYS_MAX_LIMIT) };
+    return kept(req, viewTag(snap, `journeys-${shortHash(JSON.stringify([f, ask]))}`, as), () => JSON.stringify({ rev: snap.rev, as, ...journeyPage(snap, journeys, ask, as, me) }));
   }),
 
   // every dated journey as a nameless arc by decade, for playing through without a request per frame

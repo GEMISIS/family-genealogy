@@ -140,7 +140,7 @@ export function personViews(snap: Snapshot, positions: Iterable<number>, me: Vie
 }
 
 /** The same, as many of the first as fit in `PEOPLE_MAX_BYTES` (one at least). */
-function firstThatFit(snap: Snapshot, positions: readonly number[], me: Viewer | null): PersonView[] {
+export function firstThatFit(snap: Snapshot, positions: readonly number[], me: Viewer | null): PersonView[] {
   const out: PersonView[] = [];
   let bytes = 0;
   for (const i of positions) {
@@ -150,6 +150,32 @@ function firstThatFit(snap: Snapshot, positions: readonly number[], me: Viewer |
     out.push(p);
   }
   return out;
+}
+
+/**
+ * A page of rows with the people each names (`cast`, each once): as many of the first rows as fit, with those
+ * people, in `PEOPLE_MAX_BYTES` (one row at least). An id that names nobody in the record is passed over.
+ */
+export function pageWithCast<T>(snap: Snapshot, rows: Iterable<T>, namedBy: (row: T) => Iterable<string>, me: Viewer | null): { rows: T[]; cast: PersonView[] } {
+  const out: T[] = [];
+  const cast = new Map<number, PersonView>();
+  let bytes = 0;
+  for (const row of rows) {
+    const more = new Map<number, PersonView>();
+    let size = Buffer.byteLength(JSON.stringify(row));
+    for (const id of namedBy(row)) {
+      const i = snap.index.pos.get(id);
+      if (i === undefined || cast.has(i) || more.has(i)) continue;
+      const p = personView(snap, i, me);
+      more.set(i, p);
+      size += Buffer.byteLength(JSON.stringify(p));
+    }
+    if (out.length && bytes + size > PEOPLE_MAX_BYTES) break;
+    bytes += size;
+    out.push(row);
+    for (const [i, p] of more) cast.set(i, p);
+  }
+  return { rows: out, cast: [...cast.values()] };
 }
 
 // ---------------------------------------------------------------------------------------------
