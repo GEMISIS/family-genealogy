@@ -34,14 +34,21 @@ function refold(live: Element, now: Element): Element {
   live.replaceWith(next);
   return next;
 }
+/* the part being read and where it stood: noted as the page comes to rest, for by the time a turned tablet says so the
+   page has its new width already */
+let reading: { part: Element; top: number } | null = null;
+const note = u.debounce(() => {
+  reading = null;
+  if (window.scrollY > 0) document.querySelectorAll('article.person .p-main > *, article.person .p-rail > *').forEach((part) => { const r = part.getBoundingClientRect(); if (!reading && r.height > 0 && r.top <= 140 && r.bottom > 140) reading = { part, top: r.top }; });
+}, 120);
+window.addEventListener('scroll', () => { note(); }, { passive: true });
 /** Puts the page as it stands into the other layout: nothing is drawn again, what was opened stays open, and the
     reader keeps the place and the focus they had. `now`: the page as it would be drawn in that layout. */
 export function rearrange(art: HTMLElement, now: string, at: Placed, ph: boolean): Placed {
   const main = art.querySelector('.p-main'), rail = art.querySelector('.p-rail'), t = document.createElement('template');
   if (!main || !rail) return at;
   t.innerHTML = now;
-  const had = document.activeElement, parts = Array.from(main.children).concat(Array.from(rail.children));
-  const read = parts.find((x) => { const r = x.getBoundingClientRect(); return r.height > 0 && r.top <= 140 && r.bottom > 140; }), top = read ? read.getBoundingClientRect().top : 0;
+  const had = document.activeElement, was = reading;
   const swap = (id: string): Element | null => { const live = art.querySelector('#' + id), to = t.content.querySelector('#' + id); return live && to ? refold(live, to) : null; };
   const out: Placed = { ...at }, sources = swap('ps-sources'), tree = swap('ps-line'), family = rail.querySelector('.fam');
   if (sources) out.sources = [sources];
@@ -50,7 +57,7 @@ export function rearrange(art: HTMLElement, now: string, at: Placed, ph: boolean
   inOrder(main, partsIn(ph).flatMap((k) => out[k] || []));
   if (had instanceof HTMLElement && had !== document.activeElement && had.isConnected) had.focus({ preventScroll: true });
   /* a part that was folded away has nothing left to keep in place */
-  if (read && read.isConnected && window.scrollY > 0) window.scrollBy({ top: read.getBoundingClientRect().top - top, behavior: 'instant' });
+  if (was && was.part.isConnected) window.scrollBy({ top: was.part.getBoundingClientRect().top - was.top, behavior: 'instant' });
   return out;
 }
 

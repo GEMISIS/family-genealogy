@@ -390,8 +390,11 @@ v.person = (id, seq, edit) => {
   const lp = P(id);
   /* the profile's own shape (portrait, name, text, family) waits in the page until the record is here */
   const words = lp ? 'Opening the record for ' + lp.name + '…' : 'Opening the record…';
+  /* on a phone the family stands above the story: its sources are waited for a moment, so that nothing moves under a reader */
+  const links = lp && phone() && lifeOn() ? v.linksAhead(id) : null;
+  const all = links ? record(id).then((r) => Promise.race([links, new Promise<void>((go) => { setTimeout(go, 800); })]).then(() => r)) : record(id);
   /* the names, rival values and other ties come with the answer in api mode (records.ts shows them) */
-  u.whileLoading(u.main, words, record(id), { shape: 'profile' }).then((r) => { if (A.current(seq)) { drawPerson(r, seq, !!edit); } },
+  u.whileLoading(u.main, words, all, { shape: 'profile' }).then((r) => { if (A.current(seq)) { drawPerson(r, seq, !!edit); } },
     (e: StoreError) => { if (!A.current(seq)) return; if (e.status === 404) notInRecord(id, e); else u.problem('This profile could not be opened', e, () => { A.route(); }); });
 };
 /* the record, and what its life story points at (life-story.ts) */
