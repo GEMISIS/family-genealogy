@@ -15,6 +15,9 @@ export type CopyFailure = (typeof COPY_FAILURES)[number];
 /** A page or a text may be this large; a PDF or a picture may be as large as the fetch allows. */
 export const MAX_PAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_FILE_BYTES = 15 * 1024 * 1024;
+/** Tags and runs of text one walk over a page reads before the page is given up as too large: what bounds the time
+    a page can take, whatever it is made of. A page of 5 MB written for readers has a fraction of this. */
+export const MAX_PAGE_PARTS = 600_000;
 /** Characters a reader sees on a page worth keeping, and bytes in a file worth keeping. */
 const MIN_TEXT = 200;
 const MIN_BYTES = 400;
@@ -66,16 +69,23 @@ const LINES = new Set(['br', 'li', 'tr', 'dt', 'dd', 'figcaption', 'caption', 'o
 const CELLS = new Set(['td', 'th']);
 const BLANK_LINES = new RegExp(`\\n[${SPACE}]*\\n[${SPACE}]*`, 'g');
 
+class TooManyParts extends Error {}
+
 function seen(html: string, unseen: ReadonlySet<string>, around: ReadonlySet<string>): { title: string; text: string } {
   const out: string[] = [];
   const title: string[] = [];
   let skip = 0;
   let pre = 0;
   let inTitle = false;
+  let parts = 0;
+  const count = () => {
+    if (++parts > MAX_PAGE_PARTS) throw new TooManyParts();
+  };
   const gone = (tag: string) => unseen.has(tag) || around.has(tag);
   try {
     tokenize(html, {
       start(tag) {
+        count();
         if (gone(tag)) skip++;
         if (tag === 'title') inTitle = !title.length;
         if (tag === 'pre') pre++;
@@ -85,17 +95,20 @@ function seen(html: string, unseen: ReadonlySet<string>, around: ReadonlySet<str
         else if (CELLS.has(tag)) out.push(' | ');
       },
       end(tag) {
+        count();
         if (gone(tag) && skip) skip--;
         if (tag === 'title') inTitle = false;
         if (tag === 'pre' && pre) pre--;
         if (!skip && BLOCKS.has(tag)) out.push('\n\n');
       },
       data(text) {
+        count();
         if (inTitle) title.push(text);
         else if (!skip) out.push(pre ? text : text.replace(/[\r\n]+/g, ' '));
       },
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof TooManyParts) throw e;
     // markup too broken to walk any further: the text found so far stands
   }
   const text = out.join('').replace(/[ \t\r\f\v\u00a0]+/g, ' ').replace(/ \n/g, '\n').replace(/(^|\n)[ |]+/g, '$1').replace(BLANK_LINES, '\n\n');
@@ -151,7 +164,13 @@ export function readWebFile(bytes: Uint8Array, asked: string, got: string): Read
   if (raw === null) return refused('unsupported');
   if (bytes.length > MAX_PAGE_BYTES) return refused('too-large');
   const isPage = /<(!doctype\s+html|html|head|title|meta|body|table|div|h1|p|pre)\b/i.test(raw.slice(0, 4096));
-  const page = isPage ? pageText(raw) : { title: '', text: trim(raw) };
+  let page: { title: string; text: string };
+  try {
+    page = isPage ? pageText(raw) : { title: '', text: trim(raw) };
+  } catch (e) {
+    if (e instanceof TooManyParts) return refused('too-large');
+    throw e;
+  }
   const why = pageRefusal({ html: isPage ? raw : '', ...page }, asked, got);
   if (why) return refused(why);
   return { ok: true, ext: isPage ? 'html' : 'txt', text: page.text, title: page.title };

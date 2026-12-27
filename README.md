@@ -106,6 +106,15 @@ A **workspace** is a folder of research files; `sample/` shows every part of the
   archive/                           a saved copy of every cited source (tools/archive.ts)
 ```
 
+A path written in one of these files (a picture's `file` or `src`) has to stay inside the workspace:
+`../`, an absolute path elsewhere and a link that leads out are refused. That includes a folder of
+the workspace that is itself a link to somewhere else; keep the files in the workspace.
+
+`tools/archive.ts`, `tools/archive-fallback.ts` and `tools/linkcheck.ts` fetch the addresses your
+sources cite. They refuse an address on your own machine or network, a redirect to one included.
+The browser pass of `archive-fallback.ts` checks only the first address: Chrome then follows
+redirects and loads what a page asks for by itself (`--no-browser` leaves it out).
+
 1. Make the workspace. The default private place is `family-history/` at the repo root, which
    git ignores entirely; anywhere else works with `--workspace <dir>` or `FH_WORKSPACE`.
 2. Copy `family.config.example.json` to `family.config.json` (git-ignored) and describe your family:
@@ -126,9 +135,9 @@ A **workspace** is a folder of research files; `sample/` shows every part of the
    | `basePhotos` | Pictures that came with the baseline tree |
    | `publicCheck.allow` | See "Before you push" |
 
-3. Put your tree into `research/_baseline/`. If it is a single self-contained HTML page of the
-   kind this project started from, `npx tsx tools/extract.ts <tree.html> <out dir>` extracts it;
-   a tree in any other form needs a small importer of your own that writes the two JSON files.
+3. Put your tree into `research/_baseline/`: the two JSON files, written by a small importer of your
+   own from whatever form your tree is in. An importer reads the other file as data and never runs
+   it: a web page's script run on your machine can do whatever you can, your AWS sign-in included.
 4. Build and look:
 
    ```sh

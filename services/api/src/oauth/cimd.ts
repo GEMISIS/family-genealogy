@@ -20,7 +20,7 @@ import { lookup as dnsLookup } from 'node:dns';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
 import type { Resolver } from '../core/public-address';
-import { ADDRESS_NOT_PUBLIC, PRIVATE_HOST_SUFFIXES, isPublicAddress, publicLookup } from '../core/public-address';
+import { ADDRESS_NOT_PUBLIC, PRIVATE_HOST_SUFFIXES, isGlobalAddress, isPublicAddress, publicLookup } from '../core/public-address';
 import { asText } from '../core/validate';
 import type { AppDeps } from '../deps';
 import type { KVItem } from '../ports';
@@ -231,7 +231,7 @@ export async function resolveMetadataClient(deps: AppDeps, clientId: string): Pr
 // ---------------------------------------------------------------------------------------------
 
 /** `dns.lookup` that refuses a name unless every address it resolves to is public. */
-const guardedLookup = publicLookup(dnsLookup as Resolver, isPublicAddress);
+const guardedLookup = publicLookup(dnsLookup as Resolver, isGlobalAddress);
 
 /** The real fetcher: one GET, no redirects, no cookies or credentials, bounded in size and time. */
 export const fetchClientMetadata: ClientMetadataFetcher = (clientId) =>

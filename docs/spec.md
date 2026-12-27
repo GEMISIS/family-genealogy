@@ -195,7 +195,8 @@ push (README, "Before you push").
   string issued by our OAuth server or created as a personal access token. Only a SHA-256 hash is
   stored. Bearer tokens are accepted only on `/mcp`.
 - Admin = member of Cognito group `admins` (claim `cognito:groups`).
-- Rate limits: API Gateway throttling (burst 50, rate 20/s); login/registration errors are generic; a sign-in
+- Rate limits: API Gateway throttling (burst 50, rate 20/s), one bucket for the whole API: one anonymous client can
+  use it up and hold the site at `429` for everyone (no WAF: a cost decision). Login/registration errors are generic; a sign-in
   ends after 5 wrong second-factor codes and an account may try 30 codes a day (`429 too_many_attempts`), on
   top of Cognito's own lockout.
 - Living people and children: shown in full like everyone else (family decisions, 24 Dec 2026; see the
@@ -706,7 +707,8 @@ What infra grants (least privilege; ask before relying on anything else):
 - Bundling: CDK `NodejsFunction` from the entry files above: esbuild, ESM (`index.mjs`), target node26,
   minified, `@aws-sdk/*` external (provided by the runtime), with a `createRequire` banner so CommonJS
   dependencies work — the same settings as `services/api/build.ts`; the image function carries the linux-arm64
-  build of sharp. Node 26, arm64, logs kept 1 month.
+  build of sharp, installed with `npm ci` from a copy of the root `package-lock.json` (the locked versions, each
+  checked against its hash; a test holds the range and the lock together). Node 26, arm64, logs kept 1 month.
   If an entry file is missing, synth stops with a message; `-c allowMissingApi=true` synthesizes
   503/reject stubs for review only.
 
@@ -975,11 +977,15 @@ kept" and the Internet Archive link.
 - **When.** The write only writes the source. After it, the api asks the copy function for a run (an
   asynchronous invocation, given 1.5 s; a failure is logged as `source_copies_not_started` and nothing else
   happens), and the schedule takes whatever is still wanted. One run: at most 40 addresses, none begun after 200 s, 10 s for
-  each, a second between two of one site, an address once for all the sources that cite it.
+  each, a second between two of one site, an address once for all the sources that cite it. A source that a run ended
+  on (left `trying`) is taken after all the others. The tree version moves with each copy kept, not at the end of the
+  run.
 - **What is kept.** What a file is comes from its bytes. A page (up to 5 MB): as it was served (`file`) and its readable
   text (`text`: the page's title, address and day, then what a reader sees, without menus). A PDF or a picture (up to 15 MB): the file
   (`file`). A plain text: `text`. In the archive bucket under `web/`, stored and handed over by the rule above: a saved page
   never runs as a page. The rows are in `fh.source_file` with `added_by = 'web'`, and `copy_kept` is set.
+- **How long.** Reading a page takes a bounded time whatever it is made of: one of more than 600,000 tags and runs of
+  text is `too-large`, and one the reader fails on is `unsupported`.
 - **What is not.** An error status, a "prove you are human" wall, a consent page, a login page (or being
   sent to one), a "page not found" served as a page, a page with fewer than 200 characters to read. Nothing of it is stored, only
   the reason (`fh.source_fetch.reason`): `bad-address` (only `https` is fetched), `not-public`, `unreachable`, `timeout`,
@@ -1165,7 +1171,7 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   never-approved registrations make room, and if there are none `429`. Registration documents over 8 kB are
   refused. A `client_id` that is an `https://` URL is a Client ID Metadata Document: the Lambda fetches it
   **only on behalf of a signed-in person** (never from the token or registration endpoints), over https port
-  443, to public addresses only, without following redirects, at most 10 kB in 4 s, and caches a valid one for
+  443, to public addresses only (for IPv6, global unicast only), without following redirects, at most 10 kB in 4 s, and caches a valid one for
   5 min–24 h. The Lambda therefore needs outbound internet access (it has it unless it is placed in a VPC
   without NAT; without it only registered clients work).
 - *Redirect URIs.* `https://…`, or `http://` on `localhost`, `127.0.0.1`, `[::1]`; no fragments, credentials or

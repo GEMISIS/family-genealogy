@@ -405,6 +405,33 @@ describe('one source, many runs', () => {
     expect(w.web.asked).toEqual([]);
   });
 
+  it('shows the copies it kept even when a later page ends the run', async () => {
+    const w = await world();
+    const version = async () => Number((await rows(w, 'SELECT version FROM fh.tree_version'))[0]!.version);
+    await cite(w, 'https://records.example/never', 'A page that ends the run');
+    const good = await cite(w, AT);
+    w.web.pages.set(AT, PAGE);
+    // never answers: to the run this is the function killed in the middle of the page
+    w.web.pages.set('https://records.example/never', () => new Promise<void>(() => {}));
+    const before = await version();
+    void w.copies.run();
+    await expect.poll(() => w.web.asked.length).toBe(2);
+    expect((await state(w, good))?.state).toBe('kept');
+    expect(await version()).toBeGreaterThan(before);
+  });
+
+  it('takes a page a run ended on after all the others', async () => {
+    const w = await world();
+    const bad = await cite(w, 'https://records.example/bad');
+    const other = await cite(w, AT);
+    const failed = 'INSERT INTO fh.source_fetch (source_id, url, state, attempts, next_at) VALUES ($1, $2, $3, 1, $4)';
+    await rows(w, failed, [`s${bad}`, 'https://records.example/bad', 'trying', new Date(w.t.now() - 2 * HOUR).toISOString()]);
+    await rows(w, failed, [`s${other}`, AT, 'waiting', new Date(w.t.now() - HOUR).toISOString()]);
+    w.web.pages.set(AT, PAGE);
+    await w.copies.run({ addresses: 1 });
+    expect(w.web.asked).toEqual([AT]);
+  });
+
   it('stops at its number of addresses and at its time, and leaves the rest for the next', async () => {
     const w = await world();
     for (let i = 0; i < 5; i++) {
