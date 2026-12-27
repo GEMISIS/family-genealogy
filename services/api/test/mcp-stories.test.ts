@@ -193,7 +193,9 @@ describe('reading a story', () => {
       pictures: [{ id: 'm-gus', caption: 'Gus with his hives' }],
       places: [{ id: 'v1', title: 'Grave of Gus Alder' }],
       journeys: [{ id: 'alder-crossing', title: 'The Alders cross' }],
-      sources: [{ n: 1, title: 'Parish register of Leeds' }, { n: 2, title: 'Census return' }, { n: 5, title: 'Café ledger' }],
+      // (the last came with the draft and no sentence marks it)
+      sources: [{ n: 1, title: 'Parish register of Leeds' }, { n: 2, title: 'Census return', cite: '[^2]', cited: 2 }, { n: 5, title: 'Café ledger' }, { n: 100001, title: 'Parish register', cited: 0 }],
+      generalSources: [100001],
     });
     expect(story.problem).toBeUndefined();
     const page = (await w.admin.get(`/api/stories/${slug}`)).body;
