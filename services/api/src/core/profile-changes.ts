@@ -22,7 +22,7 @@ import type { FactType, ReadFact } from '../db/facts';
 import { FACTS, FactError, MILESTONE_KINDS, attachSources, factOut, loadFact, newFactId, organizationIndex, planDeleteFact, planFact, readFact } from '../db/facts';
 import { JOURNEY_SOURCE_BASE as SITE_SOURCE_BASE, SOURCE_SPEC } from '../db/importer';
 import { planLifeEvent } from '../db/life-writer';
-import { derivedBirthOf, partMark, planNameParts, storedParts } from '../db/name-parts';
+import { PART_ROW_COLUMNS, derivedBirthOf, partMark, planNameParts, storedParts } from '../db/name-parts';
 import { planPeople } from '../db/people-writer';
 import { canonical, livedPlaces, mediaFileOf, placeIdOf, placeName, sourceIdOf, sourceRow, yearIn } from '../db/records';
 import { Plan, selectIn } from '../db/sync';
@@ -34,9 +34,9 @@ import type { BlobStore, Crop, ImageProcessor, KV } from '../ports';
 import type { NoticeService, ProfileMessage } from './notices';
 import { organizationsById } from './facts';
 import type { NameNow } from './name-fields';
-import { NAME_MAX, isNameKey, nameChange, namePartsSummary, nameWith, readNameFields } from './name-fields';
-import type { NameParts } from './name-parts';
-import { NAME_PARTS } from './name-parts';
+import { NAME_MAX, isBirthNameKey, isNameKey, nameChange, namePartsSummary, nameWith, readNameFields, readOldGiven } from './name-fields';
+import type { AnyNamePart, NameParts } from './name-parts';
+import { ALL_NAME_PARTS, NAME_PARTS, nameAtBirth } from './name-parts';
 import { NARRATIVE_MAX, composeNarrative, measureChange } from './narrative';
 import { StoryDraftError } from './blocks';
 import type { StoryDiff } from './story-md';
@@ -159,9 +159,12 @@ export interface ProfileFields {
   birthSurname?: string | null;
   /** The name in parts (core/name-fields.ts). Sent without `name`, they make it. */
   given?: string | null;
+  middle?: string | null;
   surname?: string | null;
   suffix?: string | null;
   nickname?: string | null;
+  /** The middle names at birth, beside `birthSurname` and by its rule. */
+  birthMiddle?: string | null;
   /** The person's own words; an administrator may only empty it, with a reason (`note`). */
   about?: string | null;
   born?: DatePlace;
@@ -227,6 +230,8 @@ export interface Field<T> {
   attribution?: Attribution;
   /** birthSurname with nothing recorded: the one derived from a parent's surname inside the name (saving a value records the real one). */
   derived?: string;
+  /** The name's parts: set on the site, or read from the display name (an empty one too). */
+  reading?: 'set' | 'derived';
 }
 
 /**
@@ -371,7 +376,12 @@ export interface ProfileEdit {
   header: {
     name: Field<string>;
     birthSurname: Field<string | null>;
+    /** The first name alone; `middle` the middle names in use now, `birthMiddle` those at birth. */
     given: Field<string | null>;
+    middle: Field<string | null>;
+    birthMiddle: Field<string | null>;
+    /** The whole name at birth, ready to show; null where it is the name in use now or is not known. */
+    nameAtBirth: string | null;
     surname: Field<string | null>;
     suffix: Field<string | null>;
     nickname: Field<string | null>;
@@ -705,7 +715,7 @@ export function validateProfileChange(body: unknown, nowMs: number, opts: { admi
       const f = raw.fields;
       const fields: Extract<ProfileOp, { op: 'fields' }>['fields'] = {};
       for (const k of Object.keys(f)) {
-        if (!['name', ...NAME_PARTS, 'sex', 'birthSurname', 'about', 'born', 'died', 'buried', 'living', 'narrative', ...TEXT_FIELDS, ...ADMIN_FIELDS].includes(k)) return invalid(`"${k.slice(0, 30)}" is not a field of the page that can be changed here.`);
+        if (!['name', ...ALL_NAME_PARTS, 'sex', 'birthSurname', 'about', 'born', 'died', 'buried', 'living', 'narrative', ...TEXT_FIELDS, ...ADMIN_FIELDS].includes(k)) return invalid(`"${k.slice(0, 30)}" is not a field of the page that can be changed here.`);
       }
       if ('name' in f) fields.name = asText(f.name, { min: 1, max: 200, noAngles: true }) ?? invalid('name must be 1 to 200 characters of plain text.');
       Object.assign(fields, readNameFields(f, invalid));
@@ -821,10 +831,11 @@ function needsSource(op: ProfileOp, current: CurrentFields | null): boolean {
       const f = op.fields;
       const partChanged = (k: 'born' | 'died' | 'buried') => f[k] !== undefined && current !== null && PART_FIELDS[k].some((x) => x in (f[k] as object) && !same((f[k] as Record<string, unknown>)[x], (current[k] as Record<string, unknown>)[x]));
       const surnameChanged = f.birthSurname !== undefined && f.birthSurname !== null && current !== null && !same(f.birthSurname, current.birthSurname);
+      const birthMiddleChanged = !!f.birthMiddle && current !== null && !same(f.birthMiddle, current.parts.birthMiddle);
       // the research's texts too: a correction of what the research wrote says where it comes from
       const textChanged = (['narrative', ...TEXT_FIELDS] as const).some((k) => f[k] !== undefined && current !== null && !alike(k, f[k], current[k]));
       const deathChanged = f.living === false && current !== null && current.living;
-      return partChanged('born') || partChanged('died') || partChanged('buried') || surnameChanged || textChanged || deathChanged;
+      return partChanged('born') || partChanged('died') || partChanged('buried') || surnameChanged || birthMiddleChanged || textChanged || deathChanged;
     }
     case 'name-add':
       return op.name.kind === 'birth' || op.name.kind === 'married' || op.name.kind === 'alias';
@@ -875,6 +886,7 @@ export function summaryOf(op: ProfileOp, names?: Names): string {
       if (inParts) parts.push(inParts);
       else if (f.name !== undefined) parts.push(`Name: ${f.name}`);
       if (f.birthSurname !== undefined) parts.push(f.birthSurname ? `Birth surname: ${f.birthSurname}` : 'Birth surname removed');
+      if (f.birthMiddle !== undefined) parts.push(f.birthMiddle ? `Middle names at birth: ${f.birthMiddle}` : 'Middle names at birth removed');
       if (f.sex !== undefined) parts.push(`Sex: ${f.sex}`);
       if (f.born !== undefined) parts.push(`Born: ${[f.born.d, f.born.p].filter(Boolean).join(', ') || '(removed)'}`);
       if (f.died !== undefined) parts.push(`Died: ${[f.died.d, f.died.p].filter(Boolean).join(', ') || '(removed)'}`);
@@ -927,7 +939,7 @@ export function namesFor(snap: Snapshot, personId: string): Names {
   };
   const i = snap.index.pos.get(personId);
   const p = i === undefined ? null : snap.index.people[i];
-  const self: NameNow | undefined = p ? { name: p.name, birthSurname: p.birthSurname ?? null, parts: { given: p.given ?? null, surname: p.surname ?? null, suffix: p.suffix ?? null, nickname: p.nickname ?? null } } : undefined;
+  const self: NameNow | undefined = p ? { name: p.name, birthSurname: p.birthSurname ?? null, parts: Object.fromEntries(ALL_NAME_PARTS.map((k) => [k, p[k] ?? null])) as NameParts } : undefined;
   return { page: who(personId)?.name ?? 'this person', who, pageLife: { died: p?.died }, ...(self ? { self } : {}) };
 }
 
@@ -985,7 +997,7 @@ export interface CurrentFields {
 
 /** The fields of a person as stored now (null: no such person). */
 export async function currentFields(q: Queryable, personId: string): Promise<CurrentFields | null> {
-  const r = (await q.query<Row>('SELECT display_name, given_names, surname, name_suffix, nickname, sex, birth_surname, about, about_by, birth_date, birth_place, birth_country, birth_region, death_date, death_place, burial_place, memorial_url, is_living, summary, evidence, research_note, change_note, grade, branch_id, biography, narrative, site_fields FROM fh.person WHERE id = $1 AND hidden_at IS NULL', [personId]))[0];
+  const r = (await q.query<Row>(`SELECT ${PART_ROW_COLUMNS}, sex, about, about_by, birth_date, birth_place, birth_country, birth_region, death_date, death_place, burial_place, memorial_url, is_living, summary, evidence, research_note, change_note, grade, branch_id, biography, narrative FROM fh.person WHERE id = $1 AND hidden_at IS NULL`, [personId]))[0];
   if (!r) return null;
   const s = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
   const derivedBirth = await derivedBirthOf(q, personId, r);
@@ -1052,9 +1064,11 @@ function fieldNow(current: CurrentFields, key: string): unknown {
     case 'sex':
       return current.sex;
     case 'given':
+    case 'middle':
     case 'surname':
     case 'suffix':
     case 'nickname':
+    case 'birthMiddle':
       return current.parts[key];
     default:
       return null;
@@ -1263,6 +1277,10 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
   const current = await currentFields(q, id);
   if (!current) return refuse(404, 'unknown_person', 'That person is not in the record.');
   refuseStreetAddresses(op);
+  if (op.op === 'fields') {
+    const read = readOldGiven(current, op.fields, op.was);
+    if (read.fields !== op.fields) return planProfileChange(q, plan, snap, { ...change, op: { ...op, ...read } }, ctx);
+  }
   const hidden = new Set((await q.query<{ field: string }>('SELECT field FROM fh.hidden_field WHERE person_id = $1', [id])).map((r) => r.field));
   const result: Applied = { noop: false, fields: [], sources: [], made: [], shown: await beforeAfter(q, snap, id, op) };
   const statement = summaryOf(op, namesFor(snap, id));
@@ -1373,7 +1391,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
     }
     if (naming) await planNameParts(q, plan, id, naming.parts, { name: naming.name ?? op.fields.name, written, by: ctx.accountId, at: ctx.at, suggestionId: ctx.suggestionId, reason: change.note });
     // each field changed is cited by the sources given (those of its earlier value go with it)
-    const CITED_AS: Record<string, string> = { born: 'born', died: 'died', living: 'died', buried: 'buried', name: 'name', given: 'name', surname: 'name', suffix: 'name', nickname: 'name', birthSurname: 'name', sex: 'sex', summary: 'summary', evidence: 'evidence', wall: 'wall', changes: 'changes', narrative: 'narrative' };
+    const CITED_AS: Record<string, string> = { born: 'born', died: 'died', living: 'died', buried: 'buried', name: 'name', given: 'name', middle: 'name', surname: 'name', suffix: 'name', nickname: 'name', birthSurname: 'name', birthMiddle: 'name', sex: 'sex', summary: 'summary', evidence: 'evidence', wall: 'wall', changes: 'changes', narrative: 'narrative' };
     const cited = todo.map((k) => CITED_AS[k]).filter((x): x is string => !!x);
     for (const field of [...new Set(cited)]) {
       const old: Row[] = [];
@@ -1564,7 +1582,7 @@ export async function planProfileChange(q: Queryable, plan: Plan, snap: Snapshot
 // ---------------------------------------------------------------------------------------------
 
 /** Fields of a page whose existing value an administrator checks before a member's change to it shows. */
-export const CRITICAL_FIELDS: ReadonlySet<string> = new Set(['name', ...NAME_PARTS, 'birthSurname', 'sex', 'born.d', 'born.p', 'died.d', 'died.p', 'buried.p', 'buried.u', 'living', 'narrative', 'summary', 'evidence', 'wall', 'changes', 'bio', 'status', 'group']);
+export const CRITICAL_FIELDS: ReadonlySet<string> = new Set(['name', ...ALL_NAME_PARTS, 'birthSurname', 'sex', 'born.d', 'born.p', 'died.d', 'died.p', 'buried.p', 'buried.u', 'living', 'narrative', 'summary', 'evidence', 'wall', 'changes', 'bio', 'status', 'group']);
 
 /**
  * Whether a member's change to a piece of their own page waits for an administrator. A field: when it
@@ -1587,12 +1605,16 @@ function hasValue(current: CurrentFields, field: string): boolean {
     // a part, even an empty one, is part of the name the page shows: changed by the same rule as the name
     case 'name':
     case 'given':
+    case 'middle':
     case 'surname':
     case 'suffix':
     case 'nickname':
       return !!current.name;
     case 'birthSurname':
       return !!current.birthSurname;
+    // as the surname at birth: one only read from the name is not on record yet
+    case 'birthMiddle':
+      return !!current.parts.birthMiddle && partMark('birthMiddle') in current.marks;
     case 'sex':
       return current.sex !== 'U';
     case 'born.d':
@@ -1813,6 +1835,8 @@ async function beforeAfter(q: Queryable, snap: Snapshot, personId: string, op: P
       return { before: null, after: { newPerson: op.person } };
     case 'fields': {
       const current = await currentFields(q, personId);
+      const read = current ? readOldGiven(current, op.fields, op.was) : op;
+      if (read.fields !== op.fields) return beforeAfter(q, snap, personId, { ...op, ...read });
       const before: Record<string, unknown> = {};
       const after: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(op.fields)) {
@@ -2267,7 +2291,7 @@ interface Prepared {
 
 /**
  * A `fields` change of several facts as one change each, so that a reviewer can keep one and not another:
- * the name and its parts stay together (with the birth surname, which says how they are read), the dates and
+ * the name and its parts stay together (with the name at birth, which says how they are read), the dates and
  * places of birth, death and burial are apart, and what the page says already is left out. Any other change
  * is one piece. Empty: nothing would change.
  */
@@ -2278,7 +2302,8 @@ export function splitPieces(change: ProfileChange, current: CurrentFields): Prof
   const out: ProfileChange[] = [];
   const piece = (fields: Record<string, unknown>) => out.push({ ...change, op: { op: 'fields', fields: fields as ProfileFields, was: Object.fromEntries(Object.keys(fields).map((k) => [k, op.was[k]])) } });
   const keys = Object.keys(sent);
-  const naming = keys.some(isNameKey) ? keys.filter((k) => isNameKey(k) || k === 'birthSurname') : [];
+  const named = keys.some(isNameKey);
+  const naming = keys.filter((k) => (named && isNameKey(k)) || isBirthNameKey(k));
   const differs = (k: string) => !alike(k, fieldNow(current, k), k === 'living' ? sent[k] === true : sent[k]);
   if (naming.some(differs)) piece(Object.fromEntries(naming.map((k) => [k, sent[k]])));
   for (const k of keys) {
@@ -2473,13 +2498,17 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const died = partsOf('died', reportsDeath);
     const buried = partsOf('buried', false);
     const adminOnly = { editable: user.isAdmin, outcome: { onChange: (user.isAdmin ? 'at-once' : 'admin') as Outcome } };
+    const part = (k: AnyNamePart): Field<string | null> => ({ ...field(k, current.parts[k], citesOf('name'), null, k === 'birthMiddle' ? [partMark(k)] : [partMark(k), 'name']), reading: partMark(k) in current.marks ? 'set' : 'derived' });
     const header = {
       name: field('name', current.name, citesOf('name'), null, ['name'], { removable: false }),
       birthSurname: { ...field('birthSurname', current.birthSurname, citesOf('name'), null, []), ...(current.derivedBirth ? { derived: current.derivedBirth } : {}) },
-      given: field('given', current.parts.given, citesOf('name'), null, [partMark('given'), 'name']),
-      surname: field('surname', current.parts.surname, citesOf('name'), null, [partMark('surname'), 'name']),
-      suffix: field('suffix', current.parts.suffix, citesOf('name'), null, [partMark('suffix'), 'name']),
-      nickname: field('nickname', current.parts.nickname, citesOf('name'), null, [partMark('nickname'), 'name']),
+      given: part('given'),
+      middle: part('middle'),
+      surname: part('surname'),
+      suffix: part('suffix'),
+      nickname: part('nickname'),
+      birthMiddle: part('birthMiddle'),
+      nameAtBirth: nameAtBirth(current.parts, current.birthSurname ?? current.derivedBirth, partMark('birthMiddle') in current.marks),
       sex: field('sex', current.sex, citesOf('sex'), null, ['sex'], { removable: false }),
       names,
       portrait: hidden.has('photo') ? null : (light.photo ?? null),
@@ -2560,10 +2589,12 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const fact = (label: string, op: string, f: Field<unknown>): FactView => ({ key: f.key, label, op, value: f.value, editable: f.editable, removable: f.removable, onChange: f.onChange, ...(f.alsoAdmin ? { alsoAdmin: true as const } : {}), sources: f.sources, origin: f.origin, waiting: f.waiting, ...(f.hidden ? { hidden: true as const } : {}) });
     profile.facts = [
       fact('Name', 'fields', header.name),
-      fact('Given names', 'fields', header.given),
+      fact('First name', 'fields', header.given),
+      fact('Middle names', 'fields', header.middle),
       fact('Surname', 'fields', header.surname),
       fact('Suffix', 'fields', header.suffix),
       fact('Nickname', 'fields', header.nickname),
+      fact('Middle names at birth', 'fields', header.birthMiddle),
       fact('Birth surname', 'fields', header.birthSurname),
       fact('Sex', 'fields', header.sex),
       portraitFact,
@@ -2615,7 +2646,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       const a = x.key ? attribution.get(x.key) : undefined;
       if (a) x.attribution = a;
     };
-    [header.name, header.given, header.surname, header.suffix, header.nickname, header.birthSurname, header.sex, about, profile.born, profile.died, profile.buried, profile.living, texts.narrative, texts.summary, texts.evidence, texts.wall, texts.changes, profile.status, profile.group].forEach(tag);
+    [header.name, ...ALL_NAME_PARTS.map((k) => header[k]), header.birthSurname, header.sex, about, profile.born, profile.died, profile.buried, profile.living, texts.narrative, texts.summary, texts.evidence, texts.wall, texts.changes, profile.status, profile.group].forEach(tag);
     [...names, ...shownLife, ...paragraphs, ...profile.connections, ...profile.facts].forEach(tag);
     return profile;
   }
@@ -2656,8 +2687,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       }
       const a: Attribution = { proposedBy: (await who(String(r.author_id))) as Who, decidedBy: await who(r.decided_by as string | null, r.decided_role === 'admin' ? 'An administrator' : 'A member'), decidedRole: typeof r.decided_role === 'string' ? r.decided_role : 'admin', when: iso(r.decided_at as Date) ?? '', changeId: String(r.id) };
       for (const k of keys) out.set(k, a);
-      // a new name alone gives the given names and the surname anew
-      if (cop.op === 'fields' && 'name' in cop.fields && !NAME_PARTS.some((p) => p in cop.fields)) for (const p of ['given', 'surname']) out.set(`field:${p}`, a);
+      // a new name alone gives the first and middle names and the surname anew
+      if (cop.op === 'fields' && 'name' in cop.fields && !NAME_PARTS.some((p) => p in cop.fields)) for (const p of ['given', 'middle', 'surname']) out.set(`field:${p}`, a);
     }
     return out;
   }
@@ -2703,9 +2734,10 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         const waits = !alike(key, fieldNow(current, key), key === 'living' ? value === true : value) && changeNeedsAdmin({ field: key, hasValue: hasValue(current, key) });
         put(waits ? later : now, key, value);
       }
-      // the parts of one name are decided together, unchanged ones and the birth surname (which says how it is read) with them
-      if (NAME_PARTS.some((k) => k in later)) {
-        for (const k of Object.keys(now).filter((k) => isNameKey(k) || k === 'birthSurname')) {
+      // the parts of one name are decided together, unchanged ones and the name at birth (which says how it is read) with them
+      const inParts = NAME_PARTS.some((k) => k in later);
+      if (inParts || Object.keys(later).some(isBirthNameKey)) {
+        for (const k of Object.keys(now).filter((k) => (inParts && isNameKey(k)) || isBirthNameKey(k))) {
           later[k] = now[k];
           delete now[k];
         }
@@ -3708,7 +3740,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       if (!isPlainObject(link) || !isId(link.personId)) return invalid('link is {relation, personId, kind?}: what the new person is to someone in the tree.');
       const { personId, ...relation } = link;
       // the link is the page's own `connection-add`, so who may, who is asked and what is refused are the same
-      const newPerson = Object.fromEntries(['name', ...NAME_PARTS, 'birthSurname', 'born', 'died', 'sex', 'living', 'note'].flatMap((k) => (body[k] === undefined ? [] : [[k, body[k]]])));
+      const newPerson = Object.fromEntries(['name', ...ALL_NAME_PARTS, 'birthSurname', 'born', 'died', 'sex', 'living', 'note'].flatMap((k) => (body[k] === undefined ? [] : [[k, body[k]]])));
       return submit(given, personId as string, {
         op: { ...relation, op: 'connection-add', other: { newPerson }, ...(body.allowDuplicate === true ? { allowDuplicate: true } : {}), ...(body.allowUnusual === true ? { allowUnusual: true } : {}) },
         sources: body.sources,

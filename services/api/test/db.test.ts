@@ -128,7 +128,7 @@ describe('migrations', () => {
       // (later migrations follow them)
       expect((await migrate(db)).applied.map((m) => m.slice(0, 3))).toEqual(expect.arrayContaining(['008', '009', '010', '011', '012']));
       // every row is as it was, with the new columns empty
-      const added: Record<string, string[]> = { person: ['about', 'about_by', 'site_fields', 'nickname', 'narrative', 'narrative_research'], parent_link: ['origin'], partnership: ['origin', 'end_place'], source: ['media_id'], citation: ['field'], suggestion: ['other_person_id', 'approvals', 'decided_role', 'batch_id', 'batch_seq', 'decided_via'] };
+      const added: Record<string, string[]> = { person: ['about', 'about_by', 'site_fields', 'nickname', 'narrative', 'narrative_research', 'middle_names', 'birth_middle_names'], parent_link: ['origin'], partnership: ['origin', 'end_place'], source: ['media_id'], citation: ['field'], suggestion: ['other_person_id', 'approvals', 'decided_role', 'batch_id', 'batch_seq', 'decided_via'] };
       for (const t of tables) {
         const after = await db.query<Row>(`SELECT * FROM fh.${t} ORDER BY 1, 2`);
         expect(after.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !added[t].includes(k)))), t).toEqual(before[t]);

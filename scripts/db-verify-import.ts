@@ -48,7 +48,7 @@ function firstDifference(a: unknown, b: unknown, path = ''): string | null {
 
 /** A person without the name parts: the database serves them beside the record, the built JSON holds the surname only. */
 function record<T>(v: T): T {
-  return JSON.parse(JSON.stringify(v), (k, x: unknown) => (['given', 'surname', 'suffix', 'nickname', 'birthSurname', 'birthSurnameDerived', 'surnameAtBirth', 'unions'].includes(k) ? undefined : x)) as T;
+  return JSON.parse(JSON.stringify(v), (k, x: unknown) => (['given', 'surname', 'suffix', 'nickname', 'birthSurname', 'birthSurnameDerived', 'surnameAtBirth', 'middle', 'middleDerived', 'birthMiddle', 'birthMiddleDerived', 'nameAtBirth', 'unions'].includes(k) ? undefined : x)) as T;
 }
 
 async function main(): Promise<number> {

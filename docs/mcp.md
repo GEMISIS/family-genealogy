@@ -141,6 +141,10 @@ several pieces found together sent as one **set** that is reviewed as a before-a
 2. `update_person` sends the set: a `summary` for the reviewer, the `sources`, and the `changes`. The
    changes are the site's own (`fields`, `name-add`, `life-add`, `life-edit`, `connection-add`,
    `journey-edit` and so on; the tool's description has the whole table). An edit names only what changes.
+   A name is changed in parts: `given` is the first name alone, `middle` the middle names in use now (a
+   surname at birth kept as one included, "Ann Sedge"), `surname`, `suffix`, `nickname`; the name at birth
+   is `birthMiddle` and `birthSurname`. `get_person` shows them under `names` (`middle`, `middleAtBirth`,
+   `nameAtBirth`), with `readFromName` naming those only read from the display name.
    Records that are not lines of the page yet (an office, military service, a rival birthplace, a tie to a
    neighbour, a record of someone a family enslaved) go in the same call as `records`.
 3. A set is all or nothing. If anything in it cannot be taken, nothing is sent and the answer lists each

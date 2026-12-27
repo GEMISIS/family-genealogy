@@ -151,7 +151,7 @@ function sourceRefs(v: unknown, where: string): SourceRef[] {
 // the changes
 // ---------------------------------------------------------------------------------------------
 
-const FIELDS = ['name', 'given', 'surname', 'suffix', 'nickname', 'birthSurname', 'sex', 'born', 'died', 'buried', 'living', 'about', 'narrative', 'evidence', 'wall', 'changes'];
+const FIELDS = ['name', 'given', 'middle', 'surname', 'suffix', 'nickname', 'birthMiddle', 'birthSurname', 'sex', 'born', 'died', 'buried', 'living', 'about', 'narrative', 'evidence', 'wall', 'changes'];
 const ADMIN_FIELDS = ['status', 'group'];
 /** The changes an assistant may send, with what each names. `picture-add` needs an upload, and the life story is one text. */
 const OPS: Record<string, readonly string[]> = {
@@ -185,7 +185,7 @@ const ITEM_KEYS: Record<string, readonly string[]> = {
 const OPS_HELP = [
   '| op | what it does | example |',
   '|---|---|---|',
-  '| fields | set header facts and texts: name, given, surname, suffix, nickname, birthSurname, sex (M, F, U), born and died {d, p}, buried {p, u: the grave\'s page}, living, narrative (the whole life story, see below), evidence, wall (what is still missing), changes (the research note), about (only on the family member\'s own page); an administrator also status and group | {"op":"fields","fields":{"born":{"d":"3 May 1850","p":"Marlow, Tarrow County"}}} |',
+  '| fields | set header facts and texts: name, given (the first name alone), middle, surname, suffix, nickname, birthMiddle, birthSurname, sex (M, F, U), born and died {d, p}, buried {p, u: the grave\'s page}, living, narrative (the whole life story, see below), evidence, wall (what is still missing), changes (the research note), about (only on the family member\'s own page); an administrator also status and group | {"op":"fields","fields":{"born":{"d":"3 May 1850","p":"Marlow, Tarrow County"}}} |',
   `| name-add / name-remove | another name (${PROFILE_NAME_KINDS.join(', ')}) | {"op":"name-add","name":{"kind":"married","full":"Ada Voss"}} |`,
   `| life-add / life-edit / life-remove | a home, an event (kind: ${LIFE_EVENT_KINDS.join(', ')}) or work; an edit names only what changes | {"op":"life-add","item":{"type":"home","place":"Marlow","fromYear":1870,"toYear":1881}} |`,
   `| connection-add | a parent, child (${PARENT_KINDS.join(', ')}), partner (${PARTNER_KINDS.join(', ')}; start {d, p}, end {d, reason: ${END_REASONS.join(', ')}}) or sibling (${SIBLING_KINDS.join(', ')}); someone on record, or "other":{"newPerson":{"name","born","died","sex"}} | {"op":"connection-add","relation":"parent","kind":"birth","other":{"personId":"given-surname-1820"}} |`,
@@ -195,6 +195,8 @@ const OPS_HELP = [
   `| service-edit / service-remove | conflict, side, unit, organization, rank, from, to, endedAs (${ENDED_AS.join(', ')}), ended, fate | {"op":"service-edit","id":"…","service":{"rank":"Corporal"}} |`,
   `| battle-edit / battle-remove | presence (${PRESENCE.join(', ')}), outcome, note; and for everyone who was there name, kind (${BATTLE_KINDS.join(', ')}), date, place | {"op":"battle-edit","id":"<service id>","battleId":"…","battle":{"outcome":"wounded"}} |`,
   '| portrait | which picture is the profile picture (own page, or an administrator) | {"op":"portrait","mediaId":"…"} |',
+  '- `middle` (in fields): the middle names in use now, a surname at birth kept as one included ("Ann Sedge").',
+  '- `birthMiddle` (in fields): the middle names at birth ("Ann"), beside `birthSurname`; the display name does not change with them.',
 ].join('\n');
 
 const STORY_HELP =
@@ -590,13 +592,14 @@ function form(ctx: ToolContext, snap: Snapshot, edit: ProfileEdit, scope: { open
   if (parts.includes('fields')) {
     const h = edit.header;
     const fields: [string, { value: unknown; sources: number[]; hidden?: true; editable: boolean; onChange: Outcome; waiting: string[]; alsoAdmin?: true }][] = [
-      ['name', h.name], ['given', h.given], ['surname', h.surname], ['suffix', h.suffix], ['nickname', h.nickname], ['birthSurname', h.birthSurname], ['sex', h.sex],
+      ['name', h.name], ['given', h.given], ['middle', h.middle], ['surname', h.surname], ['suffix', h.suffix], ['nickname', h.nickname], ['birthMiddle', h.birthMiddle], ['birthSurname', h.birthSurname], ['sex', h.sex],
       ['born', edit.born], ['died', edit.died], ['buried', edit.buried], ['living', edit.living], ['evidence', edit.texts.evidence], ['wall', edit.texts.wall], ['changes', edit.texts.changes],
       ...(edit.mine || edit.about.value ? ([['about', edit.about]] as [string, typeof edit.about][]) : []),
       ...(asAdmin ? ([['status', edit.status], ['group', edit.group]] as [string, typeof edit.status][]) : []),
     ];
     const blank = (v: unknown) => v === null || v === undefined || v === '' || (isPlainObject(v) && !Object.values(v).some((x) => x));
-    out.fields = Object.fromEntries(fields.filter(([k, f]) => !f.hidden && !blank(f.value) && !(k === 'living' && f.value === false)).map(([k, f]) => [k, { value: text(f.value), ...about(f, ['name', 'born', 'died', 'buried'].includes(k)) }]));
+    out.fields = Object.fromEntries(fields.filter(([k, f]) => !f.hidden && !blank(f.value) && !(k === 'living' && f.value === false)).map(([k, f]) => [k, { value: text(f.value), ...(k.toLowerCase().endsWith('middle') && 'reading' in f && f.reading === 'derived' ? { readFromName: true } : {}), ...about(f, ['name', 'born', 'died', 'buried'].includes(k)) }]));
+    if (h.nameAtBirth) out.nameAtBirth = h.nameAtBirth;
     out.empty = fields.filter(([k, f]) => !f.hidden && f.editable && blank(f.value) && !(edit.living.value && (k === 'died' || k === 'buried'))).map(([k]) => k);
   }
   if (parts.includes('story')) {
@@ -755,7 +758,7 @@ const UPDATE_PERSON: ToolDefinition = {
   run: updatePerson,
 };
 
-const PERSON_KEYS = ['name', 'given', 'surname', 'suffix', 'nickname', 'birthSurname', 'born', 'died', 'sex', 'living', 'note'] as const;
+const PERSON_KEYS = ['name', 'given', 'middle', 'surname', 'suffix', 'nickname', 'birthMiddle', 'birthSurname', 'born', 'died', 'sex', 'living', 'note'] as const;
 
 const ADD_PERSON: ToolDefinition = {
   name: 'add_person',
@@ -768,11 +771,13 @@ const ADD_PERSON: ToolDefinition = {
   inputSchema: object(
     {
       name: { type: 'string', maxLength: 120, description: 'Their full name, as the sources give it. Or give `given` and `surname`.' },
-      given: { type: 'string', maxLength: 120, description: 'Given names.' },
+      given: { type: 'string', maxLength: 120, description: 'First name.' },
+      middle: { type: 'string', maxLength: 120, description: 'Middle names in use now.' },
       surname: { type: 'string', maxLength: 120, description: 'Surname.' },
       suffix: { type: 'string', maxLength: 40, description: 'For example "Jr".' },
       nickname: { type: 'string', maxLength: 80, description: 'What they were called.' },
       birthSurname: { type: 'string', maxLength: 200, description: 'Surname at birth, when it is another.' },
+      birthMiddle: { type: 'string', maxLength: 120, description: 'Middle names at birth, when they were others.' },
       born: { type: 'string', maxLength: 120, description: 'Date of birth as written ("about 1850"). No place here.' },
       died: { type: 'string', maxLength: 120, description: 'Date of death as written.' },
       sex: { type: 'string', enum: ['M', 'F', 'U'], description: 'M, F or U (not recorded).' },

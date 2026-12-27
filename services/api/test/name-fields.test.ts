@@ -63,14 +63,16 @@ describe('the import fills the name parts', () => {
     expect((await change(admin, 'gus', { nickname: 'Bees' }, { nickname: null })).status).toBe(200);
     expect((await admin.patch('/api/admin/people/ned', { names: { given: 'Edward' } })).status).toBe(200);
     expect(await row(t, 'gus')).toMatchObject({ display_name: 'Gus "Bees" St Alder Marsh', surname: 'St Alder Marsh', nickname: 'Bees' });
-    expect(await marks(t, 'gus')).toEqual(['name', 'part.given', 'part.surname']);
+    // the first name is what the name says before that surname: it needs no mark
+    expect(await marks(t, 'gus')).toEqual(['name', 'part.surname']);
     expect(await marks(t, 'ned')).toEqual(['part.given']);
     const report = await reimport(t, { gus: { name: 'Augustus Alder', summary: 'A beekeeper and a joiner.' }, ned: { name: 'Ned Allder' } });
-    expect(await row(t, 'gus')).toMatchObject({ display_name: 'Gus "Bees" St Alder Marsh', given_names: 'Gus', surname: 'St Alder Marsh', nickname: 'Bees' });
+    expect(await row(t, 'gus')).toMatchObject({ display_name: 'Gus "Bees" St Alder Marsh', surname: 'St Alder Marsh', nickname: 'Bees' });
     // the research renamed ned: the given names typed on the site stay, the surname follows the name
     expect(await row(t, 'ned')).toMatchObject({ display_name: 'Ned Allder', given_names: 'Edward', surname: 'Allder' });
     expect(report.siteKept.fields).toBe(1);
-    expect((await admin.get('/api/people/gus')).body.person).toMatchObject({ surname: 'St Alder Marsh', summary: 'A beekeeper and a joiner.' });
+    expect((await admin.get('/api/people/gus')).body.person).toMatchObject({ given: 'Gus', surname: 'St Alder Marsh', summary: 'A beekeeper and a joiner.' });
+    expect((await admin.get('/api/people/gus')).body.person.middle).toBeUndefined();
   });
 
   it('keeps parts an administrator typed before they were marked (found in the change log)', async () => {
@@ -86,22 +88,22 @@ describe('the import fills the name parts', () => {
 describe('editing a name in parts', () => {
   it('a member\'s change on their own page waits, as a change of the name does, and makes the display name when applied', async () => {
     const { t, admin, bea } = await world();
-    const r = await change(bea, 'bea', { given: 'Beatrice May', surname: 'Alder' }, { given: 'Bea', surname: 'Alder' });
+    const r = await change(bea, 'bea', { given: 'Beatrice', middle: 'May', surname: 'Alder' }, { given: 'Bea', middle: null, surname: 'Alder' });
     expect(r.status).toBe(202);
-    expect(r.body.change.summary).toBe('Name: Beatrice May Alder (given names: Beatrice May; surname: Alder)');
+    expect(r.body.change.summary).toBe('Name: Beatrice May Alder (first name: Beatrice; middle names: May; surname: Alder)');
     const page = (await bea.get('/api/people/bea/profile')).body;
     expect(page.header.name.waiting).toEqual([r.body.change.id]);
     expect(page.header.given).toMatchObject({ value: 'Bea', onChange: 'admin', waiting: [r.body.change.id] });
     // one waiting change of the name at a time
     expect((await change(bea, 'bea', { name: 'Bee Alder' }, { name: 'Bea Alder' })).body.error).toBe('already_pending');
     const review = (await admin.get('/api/people/bea/profile')).body.review[0];
-    expect(review).toMatchObject({ key: 'field:name', before: { name: 'Bea Alder', given: 'Bea' }, after: { name: 'Beatrice May Alder', given: 'Beatrice May' }, critical: true });
+    expect(review).toMatchObject({ key: 'field:name', before: { name: 'Bea Alder', given: 'Bea', middle: null }, after: { name: 'Beatrice May Alder', given: 'Beatrice', middle: 'May' }, critical: true });
     expect((await decide(admin, r.body.change.id)).status).toBe(200);
     expect(await row(t, 'bea')).toMatchObject({ display_name: 'Beatrice May Alder', given_names: 'Beatrice May', surname: 'Alder' });
     expect(await marks(t, 'bea')).toEqual(['name']);
     const after = (await bea.get('/api/people/bea/profile')).body;
-    for (const fact of [after.header.name, after.header.given]) expect(fact).toMatchObject({ origin: 'site', attribution: { changeId: r.body.change.id } });
-    expect(after.facts.filter((f: { key: string }) => ['field:given', 'field:surname', 'field:suffix', 'field:nickname'].includes(f.key)).map((f: { label: string; value: string | null }) => [f.label, f.value])).toEqual([['Given names', 'Beatrice May'], ['Surname', 'Alder'], ['Suffix', null], ['Nickname', null]]);
+    for (const fact of [after.header.name, after.header.given, after.header.middle]) expect(fact).toMatchObject({ origin: 'site', attribution: { changeId: r.body.change.id } });
+    expect(after.facts.filter((f: { key: string }) => ['field:given', 'field:middle', 'field:surname', 'field:suffix', 'field:nickname'].includes(f.key)).map((f: { label: string; value: string | null }) => [f.label, f.value])).toEqual([['First name', 'Beatrice'], ['Middle names', 'May'], ['Surname', 'Alder'], ['Suffix', null], ['Nickname', null]]);
     const logged = await t.db.query<Row>("SELECT table_name, before, after FROM fh.change_log WHERE suggestion_id = $1 AND table_name IN ('person', 'person-names') ORDER BY table_name", [r.body.change.id]);
     expect(logged.map((l) => l.table_name)).toEqual(['person', 'person-names']);
   });
@@ -128,7 +130,9 @@ describe('editing a name in parts', () => {
     expect((await admin.get('/api/people/gus')).body.person.suffix).toBeUndefined();
     await change(admin, 'gus', { name: 'Gus Quill Alder', surname: 'Quill Alder', given: 'Gus' }, { name: 'Augustus Quill', surname: 'Quill', given: 'Augustus' });
     expect(await row(t, 'gus')).toMatchObject({ display_name: 'Gus Quill Alder', surname: 'Quill Alder' });
-    expect(await marks(t, 'gus')).toEqual(['name', 'part.given', 'part.surname']);
+    expect(await marks(t, 'gus')).toEqual(['name', 'part.surname']);
+    const gus = (await admin.get('/api/people/gus')).body.person;
+    expect([gus.given, gus.middle, gus.surname]).toEqual(['Gus', undefined, 'Quill Alder']);
   });
 
   it('on another member\'s page the person answers first, then an administrator', async () => {
@@ -161,7 +165,7 @@ describe('editing a name in parts', () => {
     await change(admin, 'ivy', { name: 'Ivy Rose Marsh Alder' }, { name: 'Ivy Alder' });
     await change(admin, 'ivy', { birthSurname: 'Marsh' }, { birthSurname: null });
     expect(await row(t, 'ivy')).toMatchObject({ given_names: 'Ivy Rose', surname: 'Alder' });
-    await change(admin, 'ivy', { given: 'Ivy' }, { given: 'Ivy Rose' });
+    await change(admin, 'ivy', { middle: 'Marsh' }, { middle: 'Rose Marsh' });
     expect(await row(t, 'ivy')).toMatchObject({ display_name: 'Ivy Marsh Alder', given_names: 'Ivy', surname: 'Alder' });
   });
 

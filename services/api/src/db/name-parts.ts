@@ -1,14 +1,18 @@
 /**
- * The name parts of a person row (`given_names`, `surname`, `name_suffix`, `nickname`).
+ * The name parts of a person row (`given_names`, `middle_names`, `surname`, `name_suffix`, `nickname`,
+ * `birth_middle_names`).
  *
  * A part is what the display name says (core/name-parts.ts), unless it was set on the site: then it
  * is marked in `fh.person.site_fields` as `part.<name>` and the stored column is what counts. So the
  * parts read right whether or not a row has been filled yet, and an import never loses one set here.
+ * An unmarked column is only a copy of what the name says, never read: `given_names` then holds all the
+ * given names together (as it did before first and middle names were told apart, so nobody's row
+ * changed for that) and the two columns of middle names nothing.
  * They are not part of the person *record* (core/types.ts `Person`): the record's writer keeps them
  * beside it, as it does the birth surname.
  */
-import type { NamePart, NameParts } from '../core/name-parts';
-import { NAME_PARTS, birthSurnameFromParents, parseName, sameName } from '../core/name-parts';
+import type { AnyNamePart, NameParts } from '../core/name-parts';
+import { ALL_NAME_PARTS, beforeSurname, birthMiddleOf, birthSurnameFromParents, firstAndMiddle, middleBeside, nameAtBirth, parseName, sameName } from '../core/name-parts';
 import type { ParentNames } from '../core/name-parts';
 import type { Person } from '../core/types';
 import { canonical } from './records';
@@ -17,11 +21,12 @@ import { marksOf } from './site-fields';
 import type { Plan } from './sync';
 import type { Queryable, Row } from './types';
 
-export const PART_COLUMNS = { given: 'given_names', surname: 'surname', suffix: 'name_suffix', nickname: 'nickname' } as const;
-export const partMark = (part: NamePart): string => `part.${part}`;
+export const PART_COLUMNS = { given: 'given_names', middle: 'middle_names', surname: 'surname', suffix: 'name_suffix', nickname: 'nickname', birthMiddle: 'birth_middle_names' } as const;
+const COLUMNS = Object.values(PART_COLUMNS);
+/** The columns the parts of a person are read from, for a query. */
+export const PART_ROW_COLUMNS = `display_name, birth_surname, ${COLUMNS.join(', ')}, site_fields`;
+export const partMark = (part: AnyNamePart): string => `part.${part}`;
 export const isPartMark = (key: string): boolean => key.startsWith('part.');
-
-const ROW_COLUMNS = 'id, display_name, birth_surname, given_names, surname, name_suffix, nickname, site_fields';
 
 const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 
@@ -31,20 +36,58 @@ const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ?
  */
 export function storedParts(row: Row, derived: string | null = null): NameParts {
   const marks = marksOf(row.site_fields);
-  const said = parseName(String(row.display_name), text(row.birth_surname) ?? derived);
-  const part = (p: NamePart): string | null => (marks[partMark(p)] ? text(row[PART_COLUMNS[p]]) : p === 'suffix' ? (text(row.name_suffix) ?? said.suffix) : said[p]);
-  return { given: part('given'), surname: part('surname'), suffix: part('suffix'), nickname: part('nickname') };
+  const birth = text(row.birth_surname) ?? derived;
+  const said = parseName(String(row.display_name), birth);
+  const set = (p: AnyNamePart): boolean => partMark(p) in marks;
+  const part = (p: AnyNamePart, else_: string | null): string | null => (set(p) ? text(row[PART_COLUMNS[p]]) : else_);
+  const surname = part('surname', said.surname);
+  const read = firstAndMiddle(beforeSurname(said, surname));
+  // a first name set on the site stands as it was typed, whatever words it holds: no middle name is read beside it
+  const middle = part('middle', set('given') ? null : read.middle);
+  return {
+    given: part('given', read.given),
+    middle,
+    surname,
+    suffix: part('suffix', text(row.name_suffix) ?? said.suffix),
+    nickname: part('nickname', said.nickname),
+    birthMiddle: part('birthMiddle', birthMiddleOf(middle, birth, surname)),
+  };
+}
+
+/** Whether a part of a stored row was set on the site (otherwise it is read from the display name). */
+export const partIsSet = (row: Row, part: AnyNamePart): boolean => partMark(part) in marksOf(row.site_fields);
+
+/** What an unmarked column holds: the name's own reading (see the top of this file). */
+const copied = (said: ReturnType<typeof parseName>): Record<AnyNamePart, string | null> => ({ given: said.given, middle: null, surname: said.surname, suffix: said.suffix, nickname: said.nickname, birthMiddle: null });
+
+/** The columns of a row as they are to be stored: a part set on the site as it is, the others copied from the name. */
+export function storedColumns(row: Row): NextParts['columns'] {
+  const from = copied(parseName(String(row.display_name), text(row.birth_surname)));
+  from.suffix = text(row.name_suffix) ?? from.suffix;
+  return Object.fromEntries(ALL_NAME_PARTS.map((p) => [PART_COLUMNS[p], partIsSet(row, p) ? text(row[PART_COLUMNS[p]]) : from[p]])) as NextParts['columns'];
+}
+
+/** Puts first and middle names, those at birth and the name at birth on a person served, each saying whether it was only read from the name. */
+function putNames(p: Person, row: Row, parts: NameParts, birth: string | null): void {
+  for (const k of ALL_NAME_PARTS) {
+    const v = parts[k];
+    if (v !== null) p[k] = v;
+    else delete p[k];
+  }
+  for (const [k, flag] of [['middle', 'middleDerived'], ['birthMiddle', 'birthMiddleDerived']] as const) {
+    if (parts[k] !== null && !partIsSet(row, k)) p[flag] = true;
+    else delete p[flag];
+  }
+  const born = nameAtBirth(parts, birth, partIsSet(row, 'birthMiddle'));
+  if (born) p.nameAtBirth = born;
+  else delete p.nameAtBirth;
 }
 
 /** Adds the parts to a person as the site serves them (the index and the profile; never a record that is written). */
 export function addNameParts(p: Person, row: Row): void {
   const parts = storedParts(row);
-  for (const k of NAME_PARTS) {
-    const v = parts[k];
-    if (v !== null) p[k] = v;
-    else delete p[k];
-  }
   const birth = text(row.birth_surname);
+  putNames(p, row, parts, birth);
   if (birth && !sameName(birth, parts.surname)) p.birthSurname = birth;
   const atBirth = birth ?? parts.surname;
   if (atBirth) p.surnameAtBirth = atBirth;
@@ -62,15 +105,16 @@ const holds = (names: unknown, surname: string): boolean => {
 
 /**
  * The surname at birth read from a parent for one row (core/name-parts.ts `birthSurnameFromParents`),
- * unless the site has set the given names or the surname so that they hold it: that is how a reading
- * that is wrong is put right without recording a birth surname.
+ * unless the site has set the first name, the middle names at birth or the surname so that they hold
+ * it: that is how a reading that is wrong is put right without recording a birth surname. (The middle
+ * names in use now say nothing against it: a surname at birth is often kept as one.)
  */
 function derivedBirth(row: Row, parents: readonly ParentNames[]): string | null {
   if (text(row.birth_surname)) return null;
   const found = birthSurnameFromParents(String(row.display_name), { sex: text(row.sex), status: text(row.grade) }, parents);
   if (!found) return null;
   const marks = marksOf(row.site_fields);
-  const kept = (['given', 'surname'] as const).some((p) => marks[partMark(p)] && holds(row[PART_COLUMNS[p]], found));
+  const kept = (['given', 'birthMiddle', 'surname'] as const).some((p) => marks[partMark(p)] && holds(row[PART_COLUMNS[p]], found));
   return kept ? null : found;
 }
 
@@ -91,10 +135,9 @@ export function addDerivedBirthSurnames(people: readonly Person[], rows: readonl
     if (!parents.length) return;
     const found = derivedBirth(rows[i], parents);
     if (!found) return;
-    const { given, surname } = storedParts(rows[i], found);
-    if (sameName(found, surname)) return;
-    if (given) p.given = given;
-    else delete p.given;
+    const parts = storedParts(rows[i], found);
+    if (sameName(found, parts.surname)) return;
+    putNames(p, rows[i], parts, found);
     p.birthSurname = found;
     p.birthSurnameDerived = true;
     p.surnameAtBirth = found;
@@ -107,7 +150,7 @@ export async function derivedBirthOf(q: Queryable, personId: string, row: Row): 
   if ((await q.query("SELECT 1 FROM fh.hidden_field WHERE person_id = $1 AND field = 'parents'", [personId])).length) return null;
   const own = (await q.query<Row>('SELECT sex, grade FROM fh.person WHERE id = $1', [personId]))[0];
   const parents = await q.query<Row>(
-    `SELECT p.display_name, p.birth_surname, p.given_names, p.surname, p.name_suffix, p.nickname, p.site_fields, p.sex, p.grade, l.grade AS link_grade
+    `SELECT ${PART_ROW_COLUMNS.replace(/(\w+)(,|$)/g, 'p.$1$2')}, p.sex, p.grade, l.grade AS link_grade
        FROM fh.parent_link l JOIN fh.person p ON p.id = l.parent_id
       WHERE l.child_id = $1 AND l.kind = 'birth' AND l.is_possible = FALSE AND p.hidden_at IS NULL ORDER BY l.position`,
     [personId],
@@ -119,14 +162,16 @@ export async function derivedBirthOf(q: Queryable, personId: string, row: Row): 
 }
 
 export interface NextParts {
-  /** The four columns as the row is to hold them. */
-  columns: Record<(typeof PART_COLUMNS)[NamePart], string | null>;
+  /** The columns as the row is to hold them. */
+  columns: Record<(typeof PART_COLUMNS)[AnyNamePart], string | null>;
   marks: SiteMarks;
 }
 
 /**
  * The columns and marks after a write. `set`: parts the site gives now. `keepMarks`: false when the
- * display name is changed on the site, so every part not given is read from the new name.
+ * display name is changed on the site, so every part not given is read from the new name (but the
+ * middle names at birth, which are no part of the name in use now). A first name given without
+ * middle names leaves those the name says beside it.
  * `recordSuffix`: a suffix the person record states itself.
  */
 export function nextParts(input: { name: string; birthSurname: string | null; derivedBirth?: string | null; row?: Row; marks: SiteMarks; set?: Partial<NameParts>; keepMarks: boolean; recordSuffix?: string | null; by?: string | null; at?: string | null }): NextParts {
@@ -134,20 +179,36 @@ export function nextParts(input: { name: string; birthSurname: string | null; de
   if (input.recordSuffix) said.suffix = input.recordSuffix;
   // what the page reads where a surname at birth is derived: a part given so needs no mark, and the column stays the name's own reading
   const read = input.derivedBirth && !input.birthSurname ? parseName(input.name, input.derivedBirth) : said;
+  const birth = input.birthSurname ?? input.derivedBirth ?? null;
   const marks: SiteMarks = { ...input.marks };
   const columns = {} as NextParts['columns'];
-  for (const p of NAME_PARTS) {
+  const copy = copied(said);
+  const set: Partial<NameParts> = { ...input.set };
+  // the parts as they will read; the surname first, since the others are read from what stands before it
+  const now = {} as NameParts;
+  const order: AnyNamePart[] = ['surname', ...ALL_NAME_PARTS.filter((p) => p !== 'surname')];
+  const readable: Record<AnyNamePart, () => string | null> = {
+    given: () => firstAndMiddle(beforeSurname(read, now.surname)).given,
+    middle: () => (partMark('given') in marks ? null : firstAndMiddle(beforeSurname(read, now.surname)).middle),
+    surname: () => read.surname,
+    suffix: () => said.suffix,
+    nickname: () => read.nickname,
+    birthMiddle: () => birthMiddleOf(now.middle, birth, now.surname),
+  };
+  for (const p of order) {
     const column = PART_COLUMNS[p];
     const key = partMark(p);
-    if (!input.keepMarks) delete marks[key];
-    const sent = input.set?.[p];
+    if (p === 'middle' && set.given !== undefined && set.middle === undefined) set.middle = middleBeside(set.given, beforeSurname(read, now.surname));
+    if (!input.keepMarks && p !== 'birthMiddle') delete marks[key];
+    const sent = set[p];
+    const derivable = readable[p]();
     if (sent !== undefined) {
-      const derivable = p === 'suffix' ? said.suffix : read[p];
-      columns[column] = sent === derivable ? said[p] : sent;
+      columns[column] = sent === derivable ? copy[p] : sent;
       if (sent === derivable) delete marks[key];
       // a part marked already and given again unchanged keeps who set it and when
       else if (!marks[key] || !input.row || text(input.row[column]) !== sent) marks[key] = { at: input.at ?? null, by: input.by ?? null, was: marks[key] ? marks[key].was : text(input.row?.[column]) };
-    } else columns[column] = marks[key] && input.row ? text(input.row[column]) : said[p];
+    } else columns[column] = marks[key] && input.row ? text(input.row[column]) : copy[p];
+    now[p] = marks[key] ? columns[column] : derivable;
   }
   return { columns, marks };
 }
@@ -173,7 +234,7 @@ export async function planNameParts(
   change: NamePartsIn,
   ctx: { name?: string; written?: boolean; by: string | null; at: string; suggestionId?: string | null; reason?: string | null },
 ): Promise<void> {
-  const row = (await q.query<Row>(`SELECT ${ROW_COLUMNS} FROM fh.person WHERE id = $1`, [personId]))[0];
+  const row = (await q.query<Row>(`SELECT ${PART_ROW_COLUMNS} FROM fh.person WHERE id = $1`, [personId]))[0];
   if (!row) return;
   const name = ctx.name ?? String(row.display_name);
   const stored = marksOf(row.site_fields);
@@ -184,31 +245,30 @@ export async function planNameParts(
   // read without the site's marks: a part set to overrule a derived surname at birth keeps its mark
   const derivedBirth = await derivedBirthOf(q, personId, { ...after, site_fields: null });
   const next = nextParts({ name, birthSurname, derivedBirth, row, marks: stored, set: change.set, keepMarks: name === row.display_name, recordSuffix: own, by: ctx.by, at: ctx.at });
-  const columns = Object.values(PART_COLUMNS);
   // as the page reads them, before and after
   const was = storedParts(row, await derivedBirthOf(q, personId, row));
   const written = { ...after, ...next.columns, site_fields: next.marks };
   const now = storedParts(written, await derivedBirthOf(q, personId, written));
-  const changed = NAME_PARTS.some((p) => was[p] !== now[p]);
-  if (!ctx.written && (columns.some((c) => text(row[c]) !== next.columns[c]) || canonical(next.marks) !== canonical(stored))) {
+  const changed = ALL_NAME_PARTS.some((p) => was[p] !== now[p]);
+  if (!ctx.written && (COLUMNS.some((c) => text(row[c]) !== next.columns[c]) || canonical(next.marks) !== canonical(stored))) {
     const all = next.marks;
     plan.statement(
-      `UPDATE fh.person SET ${columns.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${columns.length + 2}, updated_at = $${columns.length + 3} WHERE id = $1`,
-      [personId, ...columns.map((c) => next.columns[c]), Object.keys(all).length ? all : null, ctx.at],
+      `UPDATE fh.person SET ${COLUMNS.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${COLUMNS.length + 2}, updated_at = $${COLUMNS.length + 3} WHERE id = $1`,
+      [personId, ...COLUMNS.map((c) => next.columns[c]), Object.keys(all).length ? all : null, ctx.at],
       1,
     );
   }
   if (!changed) return;
-  const before = { ...Object.fromEntries(NAME_PARTS.map((p) => [PART_COLUMNS[p], was[p]])), part_marks: partMarks(stored) };
-  plan.log({ table: 'person-names', rowId: personId, action: 'update', before, after: { ...next.columns, part_marks: partMarks(next.marks) }, suggestionId: ctx.suggestionId ?? null, ...(ctx.reason ? { reason: ctx.reason } : {}) });
+  const logged = (parts: NameParts, marks: SiteMarks) => ({ ...Object.fromEntries(ALL_NAME_PARTS.map((p) => [PART_COLUMNS[p], parts[p]])), part_marks: partMarks(marks) });
+  plan.log({ table: 'person-names', rowId: personId, action: 'update', before: logged(was, stored), after: logged(now, next.marks), suggestionId: ctx.suggestionId ?? null, ...(ctx.reason ? { reason: ctx.reason } : {}) });
 }
 
 /**
  * The import's pass over every row the record's writer did not write: the columns are filled with
- * the parts as they read now (parts set on the site as they are). Returns how many rows changed.
+ * what the name says (parts set on the site as they are). Returns how many rows changed.
  */
 export async function planPartsSweep(q: Queryable, plan: Plan, written: ReadonlySet<string>, at: string): Promise<number> {
-  const rows = await q.query<Row>(`SELECT ${ROW_COLUMNS} FROM fh.person`);
+  const rows = await q.query<Row>(`SELECT id, ${PART_ROW_COLUMNS} FROM fh.person`);
   // parts an administrator typed before they were marked are found in the change log, and marked now
   const typed = new Map<string, { column: string; value: unknown; at: unknown; by: unknown }[]>();
   for (const e of await q.query<Row>("SELECT row_id, at, account_id, before, after FROM fh.change_log WHERE table_name = 'person-names' AND undone_at IS NULL ORDER BY id")) {
@@ -226,21 +286,19 @@ export async function planPartsSweep(q: Queryable, plan: Plan, written: Readonly
     const marks = marksOf(row.site_fields);
     let marked = false;
     for (const t of typed.get(id) ?? []) {
-      const part: NamePart = t.column === 'surname' ? 'surname' : 'given';
+      const part = t.column === 'surname' ? 'surname' : 'given';
       const said = parseName(String(row.display_name), text(row.birth_surname))[part];
       if (!marks[partMark(part)] && text(row[t.column]) === text(t.value) && text(t.value) !== said) {
         marks[partMark(part)] = { at: t.at instanceof Date ? t.at.toISOString() : null, by: typeof t.by === 'string' ? t.by : null };
         marked = true;
       }
     }
-    const parts = storedParts({ ...row, site_fields: marks });
-    const columns = Object.values(PART_COLUMNS);
-    const values = NAME_PARTS.map((p) => parts[p]);
-    if (!marked && columns.every((c, i) => text(row[c]) === values[i])) continue;
+    const columns = storedColumns({ ...row, site_fields: marks });
+    if (!marked && COLUMNS.every((c) => text(row[c]) === columns[c])) continue;
     filled++;
     plan.statement(
-      `UPDATE fh.person SET ${columns.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${columns.length + 2}, updated_at = $${columns.length + 3} WHERE id = $1`,
-      [id, ...values, Object.keys(marks).length ? marks : null, at],
+      `UPDATE fh.person SET ${COLUMNS.map((c, i) => `${c} = $${i + 2}`).join(', ')}, site_fields = $${COLUMNS.length + 2}, updated_at = $${COLUMNS.length + 3} WHERE id = $1`,
+      [id, ...COLUMNS.map((c) => columns[c]), Object.keys(marks).length ? marks : null, at],
       1,
     );
   }
