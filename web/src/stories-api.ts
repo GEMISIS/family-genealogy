@@ -17,6 +17,7 @@ import { lifeApi } from './life-api.ts';
 import { pictureSrc } from './story-api.ts';
 import { marksOf, parseStory, storyRefs as textRefs } from './story-md.ts';
 import type { SourceMark, StoryDoc as StoryText } from './story-md.ts';
+import { PERSON_LINK } from './inline.ts';
 import { draftSources } from './story-sources.ts';
 import type { DraftSource } from './story-sources.ts';
 import type { Run } from './md.ts';
@@ -351,7 +352,6 @@ export function toDoc(x: unknown): StoryDoc {
 // what a body refers to, and how long it takes to read
 // ---------------------------------------------------------------------------------------------
 
-const LINK = /\[\[([A-Za-z0-9_-]+)\|((?:[^[\]]|\[(?!\[))*)\]\]/g;
 /** The mark of a source in the words of a block. */
 export const BLOCK_MARK = /(?<!\\)\[\^(\d{1,9})\]/g;
 const marksIn = (t: string | undefined): number[] => (t ? Array.from(t.matchAll(BLOCK_MARK), (m) => Number(m[1])) : []);
@@ -424,7 +424,7 @@ export function marksOfDoc(doc: Pick<StoryDoc, 'body' | 'text'>): SourceMark[] {
 export function storyRefs(body: readonly StoryBlock[]): StoryRefs {
   const people: string[] = [], media: string[] = [], visits: string[] = [], journeys: string[] = [];
   const add = <T>(list: T[], x: T): void => { if (list.indexOf(x) < 0) list.push(x); };
-  const scan = (text: string | undefined): void => { if (text) for (const m of text.matchAll(LINK)) add(people, m[1]); };
+  const scan = (text: string | undefined): void => { if (text) for (const m of text.matchAll(PERSON_LINK)) add(people, m[1]); };
   body.forEach((b) => {
     switch (b.type) {
       case 'text': scan(b.text); break;
@@ -452,7 +452,7 @@ export function storyPeople(doc: Pick<StoryDoc, 'people' | 'body' | 'text'>): st
 export function readMinutes(doc: Pick<StoryDoc, 'body' | 'text'>): number {
   const { body } = doc;
   let words = doc.text ? textRefs(doc.text).words : 0;
-  const count = (t: string | undefined): void => { if (t) words += t.replace(BLOCK_MARK, '').replace(LINK, '$2').replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length; };
+  const count = (t: string | undefined): void => { if (t) words += t.replace(BLOCK_MARK, '').replace(PERSON_LINK, '$2').replace(/<[^<>]*>/g, ' ').split(/\s+/).filter(Boolean).length; };
   body.forEach((b) => {
     if (b.type === 'text' || b.type === 'heading' || b.type === 'quote') count(b.text);
     else if (b.type === 'figure') count(b.caption);

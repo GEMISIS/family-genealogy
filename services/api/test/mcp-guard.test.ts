@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { createGroupInvite } from '../src/core/invites';
 import type { TestApp } from './fixtures';
-import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, makeApp, signIn, signInAdmin, signUpRelative } from './fixtures';
+import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, signIn, signInAdmin, signUpRelative } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const structured = () => ({
@@ -27,7 +27,7 @@ async function world() {
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const tokenOf = async (c: Client) => (await c.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
   const w = { t, admin, bea, member: await tokenOf(bea), helper: await tokenOf(admin) };
-  expect((await admin.patch('/api/me', { assistantAdmin: true })).status).toBe(200);
+  await lendRights(admin);
   return w;
 }
 type World = Awaited<ReturnType<typeof world>>;
@@ -77,7 +77,7 @@ describe('research scope holds for everyone a change names', () => {
     const battle = (await w.t.db.query<any>('SELECT battle_id FROM fh.service_battle LIMIT 1'))[0].battle_id;
     await w.t.db.execute("UPDATE fh.service_record SET person_id = 'hal' WHERE id = 's2'");
     const base = { kind: 'fact', summary: 'He was at the battle', sources: goodSources, personId: 'sam' };
-    for (const c of [w.bea, w.admin]) expect((await c.post('/api/suggestions', { ...base, fact: { type: 'service-battle', service: 's2', battle } })).body).toMatchObject({ error: 'branch_closed', message: expect.stringContaining('Hal') });
+    for (const c of [w.bea, w.admin]) expect((await c.post('/api/suggestions', { ...base, fact: { type: 'service-battle', service: 's2', battle } })).body).toMatchObject({ error: 'branch_closed', message: expect.not.stringContaining('Hal') });
     expect((await w.bea.post('/api/suggestions', { ...base, fact: { type: 'service', id: 's2', person: 'sam', conflict: 'civil-war' } })).body).toMatchObject({ error: 'branch_closed' });
     expect((await w.bea.post('/api/suggestions', { ...base, fact: { type: 'service-battle', service: 's1', battle } })).status).toBe(200);
   });
@@ -162,7 +162,7 @@ describe('what takes something away waits for a person, however it is dressed', 
     const w = await world();
     const row = async () => (await w.t.db.query<any>("SELECT service_record_id, battle_id, presence, outcome, note, grade FROM fh.service_battle WHERE service_record_id = 's1'"))[0];
     const before = await row();
-    for (const fact of [{ service: 's1', battle: before.battle_id }, { service_record: 's1', battle_id: before.battle_id }]) {
+    for (const fact of [{ service: 's1', battle: before.battle_id }, { service_record: 's1', battle_id: before.battle_id }, { service: '', service_record_id: 's1', battle: null, battle_id: before.battle_id }]) {
       const made = await w.bea.post('/api/suggestions', { kind: 'fact', summary: 'He was at the battle', sources: goodSources, personId: 'sam', fact: { type: 'service-battle', ...fact } });
       expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: made.body.suggestion.id, decision: 'keep' }] })).results).toMatchObject([{ outcome: 'needs a person' }]);
     }
@@ -234,13 +234,21 @@ describe('the rest of a set is what was read of it', () => {
     const w = await world();
     const { set } = await tool(w, w.member, 'update_person', send('tom', home('Harwell'), { changes: [home('Harwell'), { op: 'fields', fields: { died: { d: '3 May 2026' } } }] }));
     const read = await tool(w, w.helper, 'get_review_set', { ref: set });
-    const death = read.items.find((i: any) => i.reportsADeath);
-    expect(death).toBeTruthy();
+    // what was sent with the report is the administrators' to look at as well (test/authz.test.ts)
+    expect(read.items.map((i: any) => i.reportsADeath)).toEqual([true, true]);
     const done = await tool(w, w.helper, 'decide_review', { rest: { setId: set, reading: read.reading, decision: 'keep' } });
-    expect(done).toMatchObject({ kept: 1, notDecided: 1 });
-    expect(done.results).toContainEqual({ id: death.id, outcome: 'left waiting', code: 'needs_own_answer', why: expect.stringContaining('someone has died') });
+    expect(done).toMatchObject({ kept: 0, notDecided: 2 });
+    for (const { id } of read.items) expect(done.results).toContainEqual({ id, outcome: 'left waiting', code: 'needs_own_answer', why: expect.stringContaining('someone has died') });
     // the site declines them with the rest, and so does an assistant
-    expect(await tool(w, w.helper, 'decide_review', { rest: { setId: set, reading: read.reading, decision: 'decline' } })).toMatchObject({ declined: 1 });
+    expect(await tool(w, w.helper, 'decide_review', { rest: { setId: set, reading: read.reading, decision: 'decline' } })).toMatchObject({ declined: 2 });
+
+    const again = { op: 'connection-add', relation: 'child', kind: 'birth', other: { newPerson: { name: 'Sam Alder', born: '1880' } }, allowDuplicate: true, allowUnusual: true };
+    const other = (await tool(w, w.member, 'update_person', send('abe', home('Marlow'), { changes: [home('Marlow'), again] }))).set;
+    const pieces = await tool(w, w.helper, 'get_review_set', { ref: other });
+    const namesake = pieces.items.find((i: any) => i.mayAlreadyBe);
+    const kept = await tool(w, w.helper, 'decide_review', { rest: { setId: other, reading: pieces.reading, decision: 'keep' } });
+    expect(kept).toMatchObject({ kept: 1, notDecided: 1 });
+    expect(kept.results).toContainEqual({ id: namesake.id, outcome: 'left waiting', code: 'needs_own_answer', why: expect.stringContaining('may be in the tree already') });
   });
 });
 
@@ -295,7 +303,9 @@ describe('nothing is carried out by an invite or by the server\'s own fetching',
     const own = (await w.admin.post('/api/admin/invites', { personId: 'fay', expiresDays: 7 })).body.invite;
     expect((await w.admin.post(`/api/admin/invites/${own.id}/link`, {})).body.error).toBe('link_shown');
     const { invites } = (await w.admin.get('/api/admin/invites')).body;
-    expect(invites.filter((i: any) => i.via).map((i: any) => [i.id, i.via])).toEqual([[made.id, 'assistant']]);
+    expect(invites.filter((i: any) => i.viaAssistant).map((i: any) => i.id)).toEqual([made.id]);
+    expect(invites).toHaveLength(3);
+    expect(JSON.stringify(w.t.outbox)).not.toMatch(new RegExp(`invite#|${first.code}|${second.code}`));
     expect(JSON.stringify(await tool(w, w.helper, 'list_invites'))).not.toContain(second.code);
   });
 

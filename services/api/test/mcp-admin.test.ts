@@ -170,7 +170,7 @@ describe('invites', () => {
     expect(JSON.stringify(made)).not.toMatch(/invite#|"code"|"link"/);
     const answer = await w.admin.post(`/api/admin/invites/${made.id}/link`, {});
     const code = answer.body.invite.code as string;
-    expect(answer.body.invite).toMatchObject({ id: made.id, personId: 'lee', status: 'unused', via: 'assistant' });
+    expect(answer.body.invite).toMatchObject({ id: made.id, personId: 'lee', status: 'unused', viaAssistant: true });
     const list = await tool(w, w.helper, 'list_invites', { status: 'unused' });
     expect(list.data.invites).toEqual([expect.objectContaining({ id: made.id, status: 'unused', note: 'For Lee', throughAssistant: true, person: expect.objectContaining({ id: 'lee' }) })]);
     expect(list.text).not.toContain(code);

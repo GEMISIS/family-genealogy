@@ -861,7 +861,7 @@ function showInvite(inv: Invite, forWhom: string): void {
       '<b>Invite for ' + esc(name) + '.</b> This is the only time the code is shown: send it to ' + esc(name) + ' now, and to nobody else. It works once and expires on ' + esc(inviteDate(inv.expiresAt)) + '.') + '</p>' +
     '<div class="copyrow"><label for="inv-new-link">Link</label><input id="inv-new-link" type="text" readonly value="' + esc(link) + '"><button type="button" class="btn" id="inv-new-copy-link">Copy the link</button></div>' +
     '<div class="copyrow"><label for="inv-new-code">Code</label><input id="inv-new-code" type="text" readonly value="' + esc(code) + '"><button type="button" class="btn quiet" id="inv-new-copy">Copy the code</button></div>' +
-    '<p class="note">The link opens the registration page with the code filled in, and shows a “You’re invited” preview in messages. The code alone is for typing in there.</p></div>';
+    '<p class="note">The link opens the registration page with the code filled in, and shows a “You’re invited” preview in messages. The code alone is for typing in there.' + (inv.viaAssistant ? ' “Get the link” makes a new link each time: the one before it stops working.' : '') + '</p></div>';
   u.el('inv-new-copy').addEventListener('click', () => { u.copy(u.el('inv-new-code', HTMLInputElement), u.el('inv-new-copy')); });
   u.el('inv-new-copy-link').addEventListener('click', () => { u.copy(u.el('inv-new-link', HTMLInputElement), u.el('inv-new-copy-link')); });
   u.el('inv-new-box').focus({ preventScroll: true });

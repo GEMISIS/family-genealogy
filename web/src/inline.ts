@@ -23,6 +23,10 @@ export function allowInline(text: string): string {
   return h;
 }
 
+/** `[[person-id|words]]`, a link to a person in a story's blocks. (The words end where the next `[[` begins, so that a
+    text of thousands left open is still read once: slow-text.test.ts.) */
+export const PERSON_LINK = /\[\[([A-Za-z0-9_-]+)\|((?:[^[\]]|\[(?!\[))*)\]\]/g;
+
 /** A profile's paragraphs, where the answer has no narrative. */
 export const bioParagraphs = (bio: readonly string[]): string => '<div class="prose" data-fact="bio">' + bio.map((x, i) => '<p data-para="' + i + '">' + allowInline(x) + '</p>').join('') + '</div>';
 /** "Where the paper runs out" on a profile. */

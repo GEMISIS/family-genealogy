@@ -99,11 +99,11 @@ const DONE_SHOWN = 100;
 /** A mark of exactly these pieces, whatever has been decided of them since. One more, or one fewer, and it is another. */
 export const readingOf = (ids: readonly string[]): string => `read-${createHash('sha256').update([...ids].sort().join(' ')).digest('hex').slice(0, 20)}`;
 
-/** Why a piece is not kept along with others: it says that someone has died, or adds someone who may be in the tree already (the site's rule: web/src/review-core.ts `needsOwnAnswer`). */
+/** Why a piece is not kept along with others: it says that someone has died (or came with such a report), or adds someone who may be in the tree already (the site's rule: web/src/review-core.ts `needsOwnAnswer`). */
 function ownAnswer(i: ReviewItem): string | null {
   if (i.kind !== 'profile') return null;
   const x = i as Extract<ReviewItem, { kind: 'profile' }>;
-  if (x.deathReport) return 'It says that someone has died, so it is not kept with the others. Check its source, and decide it by its id.';
+  if (x.deathReport) return 'It says that someone has died, or was sent with a report that they have, so it is not kept with the others. Check its source, and decide it by its id.';
   return x.candidates?.length ? 'It adds someone who may be in the tree already, so it is not kept with the others. Look at who that may be, and decide it by its id.' : null;
 }
 

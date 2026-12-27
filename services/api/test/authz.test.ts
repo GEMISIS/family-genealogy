@@ -221,7 +221,11 @@ describe('a proposal that names a record already there', () => {
     const make = async (person: string, title: string) => (await admin.post('/api/admin/facts/occupation', { fact: { person, title, note: 'In the directory.' } })).body.fact.id as string;
     const [theirs, hers] = [await make('fay', 'Judge'), await make('bea', 'Baker')];
     const send = (fact: Record<string, unknown>) => bea.post('/api/suggestions', { kind: 'fact', summary: 'My work', sources: goodSources, fact: { type: 'occupation', ...fact } });
-    expect((await send({ id: theirs, person: 'bea', title: 'Baker' })).body.error).toBe('invalid_fact');
+    // a closed branch comes first, and it is not said whose the record is; of somebody open, that it is not hers
+    const closed = await send({ id: theirs, person: 'bea', title: 'Baker' });
+    expect(closed.body.error).toBe('branch_closed');
+    expect(closed.body.message).not.toMatch(/Fay|someone else/);
+    expect((await send({ id: await make('sam', 'Smith'), person: 'bea', title: 'Baker' })).body.error).toBe('invalid_fact');
     // the person stays, and is in a branch nobody has opened
     expect((await send({ id: theirs, person: 'fay', title: 'Spy' })).body.error).toBe('branch_closed');
     expect((await send({ id: 'occ-nothing', person: 'bea', title: 'Baker' })).body.error).toBe('unknown_record');
@@ -255,7 +259,10 @@ describe('a proposal that names a record already there', () => {
     const make = async (title: string, people: string[]) => (await admin.post('/api/admin/journeys', { journey: { title, kind: 'relocation', from: 'York', to: 'Harwell', people: people.map((id) => ({ id })) } })).body.journey.id as string;
     const [theirs, shared, hers] = [await make('Fay moves', ['fay']), await make('Fay and Bea move', ['fay', 'bea']), await make('Bea moves', ['bea'])];
     const send = (id: string) => bea.post('/api/suggestions', { kind: 'journey', summary: 'My journey', sources: goodSources, journey: { id, title: 'I moved', kind: 'relocation', from: 'York', to: 'Tarrow', people: [{ id: 'bea' }] } });
-    expect((await send(theirs)).body.error).toBe('invalid_journey');
+    const closed = await send(theirs);
+    expect(closed.body.error).toBe('branch_closed');
+    expect(closed.body.message).not.toMatch(/Fay|other people/);
+    expect((await send(await make('Sam moves', ['sam']))).body.error).toBe('invalid_journey');
     expect((await send(shared)).body.error).toBe('branch_closed');
     expect((await send('no-such-journey')).body.error).toBe('unknown_record');
     expect((await send(hers)).status).toBe(200);

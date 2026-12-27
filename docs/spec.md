@@ -1986,7 +1986,7 @@ section is the detail. `docs/database.md` describes every table and query.
   1–30; `400 invalid_input`, `400 invalid_person`, `409 has_account`, and `409 not_marked_living` for someone the record
   has no death for but does not mark as living, until the page has asked and sends `livingConfirmed: true`; linking an
   account asks the same, and an assistant can do neither); `POST /api/admin/invites/{id}/link` → `{invite}` with its
-  `code`, for an invite made through an assistant (`via: 'assistant'` in the list; read from the audit trail), whose
+  `code`, for an invite made through an assistant (`viaAssistant` in the list; read from the audit trail), whose
   code nobody has been told: a new code each time, and the one before stops working (`409 link_shown` for an invite
   made on the site, `409 invite_used`; audited as `invite-link-made`); `DELETE /api/admin/invites/{id}`.
 - Accounts: `GET /api/admin/users` → one row per account: the earlier fields plus `personName`, `unlinked`,
@@ -2841,7 +2841,7 @@ longitude}` (coordinates null unless the place has them).
   must be in research scope (`403 branch_closed`), except the member's own person. Approving writes it (the administrator's edited
   `fact` when the decision carries one). With `fact.id` the proposal changes the record of that id, which has to be
   there (`404 unknown_record`) and about the same person (`400 invalid_fact`); the people of the record as it is
-  are asked about too. A battle on a service record is about the person of that record. The same goes for
+  are asked about too, and a closed branch is the answer before any of this (without saying whose the record is). A battle on a service record is about the person of that record. The same goes for
   `journey.id`: everyone on the journey now is asked about, and at least one of them stays on it. Whoever decides
   sees the one there as it is now (`replaces` in `GET /api/admin/suggestions`, `before` in a review set; kept as
   `proposed.replaced` once approved). An assistant never keeps such a proposal (`needs_person`). MCP: the
@@ -3857,7 +3857,7 @@ person asked to agree gets one email for the set.
 - Through an assistant `rest` covers only what it has read: `rest.reading` is the mark `get_review_set` gave
   (`readingOf`: a hash of the ids of the set's pieces, decided or not). Without it `400 reading_required`; when a
   piece has been added or taken away since, `409 set_changed` and nothing is decided. Keeping the rest leaves out what
-  the site's review leaves out too, a report of a death and someone new who may be in the tree already (`refused`,
+  the site's review leaves out too, a report of a death (with whatever was sent beside it) and someone new who may be in the tree already (`refused`,
   `needs_own_answer`). The site's page never sends `rest`: it names the pieces that were on the screen.
 
 `ProfileChangeItem` and `ChangeView` gain `setId: string | null`, `via: 'web' | 'mcp'`, `decidedVia?`, `removal:

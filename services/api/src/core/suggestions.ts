@@ -570,8 +570,13 @@ export async function replacedBy(q: Queryable, r: { kind: string; status: string
   if (!isPlainObject(sent)) return null;
   if (r.kind === 'journey') return typeof sent.id === 'string' && sent.id ? ((await replacedJourney(q, sent.id))?.before ?? null) : null;
   const spec = (PROPOSABLE_FACTS as readonly unknown[]).includes(sent.type) ? FACTS[sent.type as FactType] : null;
-  const key = spec?.type === 'service-battle' ? { service_record_id: sent.service ?? sent.service_record_id ?? sent.service_record, battle_id: sent.battle ?? sent.battle_id } : { id: sent.id };
-  return spec && Object.values(key).every((v) => typeof v === 'string' && v) ? ((await replacedFact(q, { spec, row: key }))?.before ?? null) : null;
+  if (!spec) return null;
+  // its key as `readFact` finds it, under any of the names a field goes by: an id, or for a battle the service and the battle
+  const key = Object.fromEntries(spec.key.map((k) => {
+    const col = spec.cols.find((c) => c.c === k);
+    return [k, (col ? [col.f, ...(col.also ?? []), col.c] : [k]).map((name) => sent[name]).find((v) => v !== undefined && v !== null && v !== '')];
+  }));
+  return Object.values(key).every((v) => typeof v === 'string') ? ((await replacedFact(q, { spec, row: key }))?.before ?? null) : null;
 }
 
 const NO_SUCH_RECORD = 'There is no such record. Leave `id` out to add a new one.';
@@ -898,14 +903,17 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       deps.log?.('story_picture_discard_failed', { name: e instanceof Error ? e.name : 'unknown' });
     }
   }
-  /** Everyone named must be open for research; what a member says about themselves needs nobody's consent. */
-  async function allOpen(user: SessionUser, snap: Snapshot, people: Iterable<string>): Promise<void> {
+  /**
+   * Everyone named must be open for research; what a member says about themselves needs nobody's consent. `found`:
+   * they were not named by the sender but found through the id of a record or a journey, so the refusal does not say who they are.
+   */
+  async function allOpen(user: SessionUser, snap: Snapshot, people: Iterable<string>, found = false): Promise<void> {
     let fresh = true;
     for (const p of new Set(people)) {
       if (p === user.personId) continue;
       const scope = await research.scope(p, { fresh });
       fresh = false;
-      if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', [briefById(snap, p)?.name, BRANCH_CLOSED_MESSAGE].filter(Boolean).join(': '));
+      if (!scope || !scope.open) throw new SuggestionError(403, 'branch_closed', [found ? null : briefById(snap, p)?.name, BRANCH_CLOSED_MESSAGE].filter(Boolean).join(': '));
     }
   }
   /** A change to a page with what the record holds in the place of what its sender said it holds (core/removals.ts `needsPerson`). */
@@ -918,13 +926,6 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       if (e instanceof ProfileError) throw new SuggestionError(e.status, e.code, e.message, e.extra);
       throw e;
     }
-  }
-  /** Whether a proposed record has the key of one on record though it gives no id: a battle's is its service and the battle. */
-  async function overwrites(item: SuggestionRow): Promise<boolean> {
-    const raw = item.kind === 'fact' ? item.proposed?.fact : undefined;
-    if (!isPlainObject(raw) || !(PROPOSABLE_FACTS as readonly unknown[]).includes(raw.type) || FACTS[raw.type as FactType].key.length === 1) return false;
-    const fact = checkedFact(raw, await tree.get(), await organizationIndex(db));
-    return (await loadFact(db, fact.spec, fact.row)) !== null;
   }
   const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
 
@@ -986,10 +987,12 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const snap = await tree.get();
         const { record, hints } = checkedJourney(body.journey, snap);
         if (!record.people.length) throw new SuggestionError(400, 'invalid_journey', 'people: say who travelled (at least one person in the record).');
+        // (whether research is allowed comes first, here and below: only then is it said what is there and whose it is)
+        await allOpen(user, snap, record.people.map((p) => p.id));
         // one that names a journey already there would replace it: those on it now are asked about too
         const there = record.id ? ((await replacedJourney(db, record.id)) ?? refuseRecord(404, 'unknown_record', 'There is no journey with that id. Leave `id` out to add a new one.')) : null;
+        await allOpen(user, snap, there?.people ?? [], true);
         if (there && !there.people.some((p) => record.people.some((x) => x.id === p))) refuseRecord(400, 'invalid_journey', 'That is a journey of other people. Leave `id` out to add a new one.');
-        await allOpen(user, snap, [...record.people.map((p) => p.id), ...(there?.people ?? [])]);
         input.proposed = { journey: record, places: Object.fromEntries(hints) };
       }
       // a proposed structured record travels in `fact`; everyone it names must be open for research
@@ -998,14 +1001,15 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         const snap = await tree.get();
         const fact = checkedFact(body.fact, snap, await organizationIndex(db));
         if (!fact.people.length && fact.spec.type !== 'service-battle') throw new SuggestionError(400, 'invalid_fact', 'The record must be about a person in the tree.');
+        await allOpen(user, snap, fact.people);
         // one that names a record already there would replace it: whose it is stays, and is asked about as well as who the new words name
         const named = fact.spec.key.length === 1 ? isPlainObject(body.fact) && body.fact.id !== undefined && body.fact.id !== null && body.fact.id !== '' : true;
         const there = named ? await replacedFact(db, fact) : null;
         const now = await peopleOfFact(db, fact);
         if (named && !there && fact.spec.key.length === 1) refuseRecord(404, 'unknown_record', NO_SUCH_RECORD);
         if (fact.spec.type === 'service-battle' && !now.of) refuseRecord(404, 'unknown_record', 'service: there is no such service record.');
+        await allOpen(user, snap, [...now.people, ...(there?.people ?? [])], true);
         if (there?.of && there.of !== now.of) refuseRecord(400, 'invalid_fact', NOT_THEIRS);
-        await allOpen(user, snap, [...fact.people, ...now.people, ...(there?.people ?? [])]);
         // kept as the writer sent it (it has passed the check): the approval reads it again against the record as it is then
         input.proposed = { fact: cleanJson(body.fact, 0) as Record<string, unknown> };
       }
@@ -1173,7 +1177,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         // a removal, a picture (or anything with a scan or photograph attached) is for a person to look at
         const empties = (v: unknown) => v === null || v === '' || (Array.isArray(v) && !v.length);
         const patched = (Array.isArray(input.patch) ? input.patch : [input.patch]).some((p) => isPlainObject(p) && isPlainObject(p.fields) && Object.values(p.fields).some(empties));
-        if (patched || needsPerson(await onRecord(item)) || (await replacedBy(db, item)) !== null || (await overwrites(item)) || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
+        if (patched || needsPerson(await onRecord(item)) || (await replacedBy(db, item)) !== null || (await db.query('SELECT 1 FROM fh.attachment WHERE suggestion_id = $1 LIMIT 1', [id])).length) {
           throw new SuggestionError(403, 'needs_person', 'Taking something out of the record, and every picture, is kept by a person on the site, not through an assistant. An assistant may turn it down.');
         }
       }
