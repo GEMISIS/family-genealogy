@@ -685,7 +685,8 @@ What infra grants (least privilege; ask before relying on anything else):
 - Bundling: CDK `NodejsFunction` from the entry files above: esbuild, ESM (`index.mjs`), target node26,
   minified, `@aws-sdk/*` external (provided by the runtime), with a `createRequire` banner so CommonJS
   dependencies work — the same settings as `services/api/build.ts`; the image function carries the linux-arm64
-  build of sharp. Node 26, arm64, logs kept 1 month.
+  build of sharp, installed with `npm ci` from a copy of the root `package-lock.json` (the locked versions, each
+  checked against its hash; a test holds the range and the lock together). Node 26, arm64, logs kept 1 month.
   If an entry file is missing, synth stops with a message; `-c allowMissingApi=true` synthesizes
   503/reject stubs for review only.
 
