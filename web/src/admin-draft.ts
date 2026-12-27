@@ -262,7 +262,7 @@ function factEditor(box: HTMLElement, s: Proposal, id: (k: string) => string): D
   fields.forEach((k) => { if (k.long || isPlace(k) || isDate(k)) { flush(); html += control(k); } else { pair.push(control(k)); if (pair.length === 2) flush(); } });
   flush();
   box.innerHTML = '<fieldset class="group de"><legend>' + esc(FACT_TITLE[type] || 'The record') + ', as it will be written</legend>' +
-    (who ? '<p class="note">About <b>' + esc(who) + '</b>. Whom a record is about is not changed here: reject the suggestion if it names the wrong person.</p>' : '') +
+    (who ? '<p class="note">About <b>' + esc(who) + '</b>. Whom a record is about is not changed here: choose Don’t keep if it names the wrong person.</p>' : '') +
     '<p class="hint">Change what should read differently; a field left empty is left out of the record.</p>' + html + '</fieldset>';
   const dateOn: Record<string, DateControl> = {}, placeAt: Record<string, { c: PlaceControl; open: PlaceValue }> = {};
   fields.forEach((k) => {

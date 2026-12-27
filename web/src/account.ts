@@ -18,6 +18,7 @@ import { panelAttrs, tabOf, tabsHtml, tabsLast, tabsLive, tabsWire } from './tab
 import type { Tabs, TabsDef } from './tabs.ts';
 import type { FormError } from './ui.ts';
 import type { OkAnswer, Relationship, ReportView, SignInStep, StoreError, Suggestion, SuggestionKind, User } from './types.ts';
+import { storyPitchCard } from './story-review.ts';
 
 /** A step of signing in as the API answers it: `SignInStep`, and "password" when the password just given was a
     temporary one (an account an administrator made): a new one is chosen before the second factor. */
@@ -696,6 +697,9 @@ A.statusWord = (s) => { return STATUS[s] || s; };
 A.suggestionBody = (s) => {
   const draft = draftOf(s), fields = Object.assign({}, s.proposed);
   if (draft) delete fields.story;
+  /* what the server keeps beside a story draft, and a story idea, are drawn as themselves, never as raw fields */
+  for (const k of ['base', 'newStory', 'pictures', 'pitchId', 'pitch']) delete (fields as Record<string, unknown>)[k];
+  const idea = (s.kind as string) === 'story-pitch' ? storyPitchCard(s as Suggestion) : '';
   /* a proposed journey reads as a journey, a proposed fact as a fact: not as their raw fields */
   const structured = journeyDraftHtml(s) || factDraftHtml(s);
   if (structured) { delete fields.journey; delete fields.places; delete fields.fact; }
@@ -706,7 +710,7 @@ A.suggestionBody = (s) => {
   if (s.wallId && s.recheck) report = '<p class="note">Re-check of <a href="#wall-' + esc(s.wallId) + '">where the trail stops for ' + esc(st.P[s.wallId]?.name || s.personName || s.wallId) + '</a></p><dl class="facts small answers">' + (s.recheck.what ? '<dt>Searched again</dt><dd>' + esc(s.recheck.what) + '</dd>' : '') + '<dt>Outcome</dt><dd>' + esc(OUTCOME[s.recheck.outcome] || s.recheck.outcome) + '</dd><dt>What it showed</dt><dd>' + esc(s.recheck.result) + '</dd></dl>';
   const extra = s.actionId || (s.wallId && s.recheck) ? s.reportNotes || '' : s.details || '';
   return report + (extra ? '<p class="sg-details">' + esc(extra) + '</p>' : '') + (A.attachmentList ? A.attachmentList(s.attachments) : '') +
-    (draft ? '<div class="sto-draft" data-story-draft="' + esc(s.id) + '"></div>' : '') + structured +
+    idea + (draft ? '<div class="sto-draft" data-story-draft="' + esc(s.id) + '"></div>' : '') + structured +
     (prop.length ? '<dl class="facts small">' + prop.map((p) => { return '<dt>' + esc(p[0]) + '</dt><dd>' + esc(p[1]) + '</dd>'; }).join('') + '</dl>' : '') +
     ((s.sources || []).length ? '<p class="fam-label">Sources</p><ol class="sg-srcs">' + s.sources.map((x) => { const url = u.safeUrl(x.url); return '<li>' + (url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(x.title || url) + '</a>' : esc(x.title || '')) + (x.citation ? '<span class="s">' + esc(x.citation) + '</span>' : '') + (url && x.title ? '<span class="s url">' + esc(url) + '</span>' : '') + (x.quote ? '<q>' + esc(x.quote) + '</q>' : '') + '</li>'; }).join('') + '</ol>' : '');
 };
@@ -806,6 +810,6 @@ function drawMine(root: HTMLElement, tabs: Tabs, said?: string): void {
   }, (e: StoreError) => { if (alive()) MINE_TABS.forEach(([t]) => { u.el('mine-c-' + t).innerHTML = '<p class="field-err">Your suggestions could not be loaded: ' + esc(e.message) + '</p>'; }); });
 }
 /* a journey and a fact are suggestions too */
-const KIND_WORD: Record<SuggestionKind | 'journey' | 'fact', string> = { correction: 'Correction', addition: 'Addition', 'new-person': 'Missing person', photo: 'Photograph or document', journey: 'Journey', fact: 'Fact', story: 'Family story', other: 'Other' };
+const KIND_WORD: Record<SuggestionKind | 'journey' | 'fact' | 'story-pitch', string> = { 'story-pitch': 'Story idea', correction: 'Correction', addition: 'Addition', 'new-person': 'Missing person', photo: 'Photograph or document', journey: 'Journey', fact: 'Fact', story: 'Family story', other: 'Other' };
 function kindWord(k: string | null | undefined): string { const w: Record<string, string> = KIND_WORD; return k ? w[k] || k : ''; }
 A.kindWord = kindWord;

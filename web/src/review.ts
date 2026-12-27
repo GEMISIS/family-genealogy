@@ -21,6 +21,7 @@ import type { ProfileChangeItem } from './profile-core.ts';
 import { decisionOf, decisionsOf, footOf, groupsOf, isPageItem, namesakesOf, needsOwnAnswer, pieceTitle, savedWords, sectionsOf, standsAlone } from './review-core.ts';
 import type { Decision, FootAction, OtherItem, Piece, ReviewGroup, ReviewItem, ReviewSet } from './review-core.ts';
 import type { StoreError, Suggestion } from './types.ts';
+import { storyCardBody, storyReviews } from './story-review.ts';
 
 declare module './core.ts' {
   interface App {
@@ -71,8 +72,11 @@ function suggestionOf(i: OtherItem, s: Suggestion | undefined): Suggestion {
 }
 /** What such a piece says, as HTML: the one place that draws it. (A proper before and after for a story goes here;
     `drawnOther` is called once it is on the page.) */
-function otherBody(i: OtherItem, s: Suggestion): string { return A.suggestionBody(s); }
-function drawnOther(el: HTMLElement, s: Suggestion): void { if (typeof v.storyDrafts === 'function') v.storyDrafts(el, [s]); }
+function otherBody(i: OtherItem, s: Suggestion): string { return storyCardBody(s) || A.suggestionBody(s); }
+function drawnOther(el: HTMLElement, s: Suggestion): void {
+  if (typeof v.storyDrafts === 'function') v.storyDrafts(el, [s]);
+  if (s.status === 'pending') storyReviews(el, [s]);
+}
 
 /* ---------- the dialog ---------- */
 export interface ReviewOptions {
