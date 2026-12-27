@@ -172,7 +172,7 @@ export function anchor(g: Graph, b: number): Anchor {
 }
 /* a married one of b's ancestors after the child in b's line was born: that ancestor and their generation
    (null: a is no step-ancestor) */
-function stepAncestor(g: Graph, a: number, to: Anchor): { at: number; gen: number } | null {
+function stepAncestor(g: Graph, a: number, to: Pick<Anchor, 'line'>): { at: number; gen: number } | null {
   let found: { at: number; gen: number } | null = null;
   for (const s of g.sp[a]) {
     const k = to.line.d[s];
@@ -235,6 +235,68 @@ export function relate(g: Graph, a: number, to: Anchor, toLead: () => Anchor | n
   if (sure) return sure;
   const second = toLead(), found = second && g.withLeads ? describe(g.withLeads, a, second) : null;
   return found ? { ...found, possible: true } : null;
+}
+
+/* ---------- the side of the family ---------- */
+/** 'p' the father's side, 'm' the mother's, 'r' the person's own line (and whoever is on both), 'n' neither. */
+export type Shade = 'p' | 'm' | 'r' | 'n';
+/* the fewest generations between one person and everyone who shares an ancestor with them (-1: nobody shared):
+   one walk down from all their ancestors at once (`line`), the nearest first */
+function bloodDistance(g: Graph, line: Line): Int32Array {
+  const d = new Int32Array(g.of.length).fill(-1), levels: number[][] = [];
+  for (const i of line.list) (levels[line.d[i]] ||= []).push(i);
+  for (let k = 0; k < levels.length; k++) {
+    for (const i of levels[k]) {
+      if (d[i] >= 0) continue;
+      d[i] = k;
+      for (const c of g.kids[i]) if (d[c] < 0) (levels[k + 1] ||= []).push(c);
+    }
+  }
+  return d;
+}
+/** Everyone's side as seen from one person, in one go (a list colours hundreds of chips). The definition is the
+    API's (`relativesOf` in services/api/src/core/tree.ts): the father's side is the father, his ancestors and
+    everyone descended from any of them, possible parents counted; the mother's likewise. Someone who married in
+    takes the side of the relative whom `describe` words them through, chosen in the same order. */
+export function sidesFrom(g: Graph, at: number): Shade[] {
+  const wide = g.withLeads || g, n = g.of.length;
+  const below = (tops: number[]): Uint8Array => {
+    const seen = new Uint8Array(n), list = tops.slice();
+    for (const i of list) seen[i] = 1;
+    for (let k = 0; k < list.length; k++) for (const c of wide.kids[list[k]]) if (!seen[c]) { seen[c] = 1; list.push(c); }
+    return seen;
+  };
+  const through = (sex: 'M' | 'F'): Uint8Array => {
+    const parent = wide.par[at].find((i) => g.of[i].sex === sex);
+    return below(parent === undefined ? [] : lineage(wide, parent).list);
+  };
+  const own = below([at]), paternal = through('M'), maternal = through('F');
+  const of = (i: number): Shade => (own[i] || (paternal[i] && maternal[i]) ? 'r' : paternal[i] ? 'p' : maternal[i] ? 'm' : 'n');
+  const out: (Shade | null)[] = new Array<Shade | null>(n).fill(null);
+  /* proven links first, then possible parents for whoever those did not reach, as the words do */
+  const pass = (f: Graph): void => {
+    const line = lineage(f, at), mine = bloodDistance(f, line), theirs = f.sp[at].map((t) => bloodDistance(f, lineage(f, t)));
+    for (let a = 0; a < n; a++) {
+      if (out[a]) continue;
+      if (a === at) { out[a] = 'r'; continue; }
+      if (f.sp[a].indexOf(at) >= 0) { out[a] = 'n'; continue; }
+      if (mine[a] >= 0) { out[a] = of(a); continue; }
+      let by = -1;
+      for (const s of f.sp[a]) if (mine[s] >= 0 && (by < 0 || mine[s] < mine[by])) by = s;
+      /* nearer through the starting person's own marriage: the husband's or wife's relative, on neither side */
+      if (theirs.some((d) => d[a] >= 0 && (by < 0 || d[a] < mine[by]))) out[a] = 'n';
+      else if (by >= 0) out[a] = of(by);
+      else {
+        for (const q of f.par[a]) {
+          const step = stepAncestor(f, q, { line });
+          if (step) { out[a] = of(step.at); break; }
+        }
+      }
+    }
+  };
+  pass(g);
+  if (g.withLeads) pass(g.withLeads);
+  return out.map((s) => s || 'n');
 }
 
 /* ---------- the route as a small tree ---------- */

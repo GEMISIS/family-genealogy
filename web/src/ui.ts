@@ -156,7 +156,7 @@ declare module './core.ts' {
     reduced(): boolean;
 
     initials(p: { name?: string }): string;
-    sideClass(p: { side?: string }): string;
+    sideClass(p: { id?: string; side?: string }): string;
     avatar(p: { name?: string; side?: string; photo?: string }, extra?: string): string;
     statusWord(s: string): string;
     pill(p: { status?: string }): string;
@@ -280,7 +280,9 @@ u.reduced = () => window.matchMedia && window.matchMedia('(prefers-reduced-motio
 
 /* ---------- people bits ---------- */
 u.initials = (p) => { const n = String(p.name || '?').replace(/[“"(][^”")]*[”")]/g, '').replace(/^(Dr\.|Rev\.|Capt\.|Judge|Gov\.)\s+/i, '').trim().split(/\s+/); return ((n[0] || '?')[0] + (n.length > 1 ? n[n.length - 1][0] : '')).toUpperCase(); };
-u.sideClass = (p) => 'side-' + (p.side || 'p');
+/* the side is the starting person's (start.ts A.side), so a cousin sees their own father's side; someone who is
+   not in the index keeps the side the record files them under */
+u.sideClass = (p) => 'side-' + ((p.id && typeof A.side === 'function' && A.side(p.id)) || p.side || 'p');
 u.avatar = (p, extra) => '<span class="avatar ' + u.sideClass(p) + (extra ? ' ' + extra : '') + '" aria-hidden="true">' + (p.photo ? '<img src="' + esc(p.photo) + '" alt="" loading="lazy">' : esc(u.initials(p))) + '</span>';
 const STATUS_WORD: Record<string, string> = { confirmed: 'Confirmed', probable: 'Probable', lead: 'Lead only', unknown: 'Name not yet found', rejected: 'Rejected' };
 u.statusWord = (s) => STATUS_WORD[s] || s;
