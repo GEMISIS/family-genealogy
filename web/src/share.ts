@@ -50,7 +50,7 @@ function patient<T>(p: Promise<T>): Promise<T> {
 function readyHtml(m: ShareMade): string {
   const p = m.preview, pics = previewPictures(m.url), phone = typeof navigator.share === 'function';
   return '<p class="sh-label" id="sh-as">How it looks in a message</p>' +
-    '<figure class="sh-card" aria-labelledby="sh-as"><div class="sh-pic' + (p.image ? ' own' : '') + '"><img src="' + esc(pics[0]) + '" data-next="' + esc(pics.slice(1).join(' ')) + '" alt=""><span class="sh-off" hidden>Preview ended</span></div>' +
+    '<figure class="sh-card" aria-labelledby="sh-as"><div class="sh-pic"><img src="' + esc(pics[0]) + '" data-next="' + esc(pics.slice(1).join(' ')) + '" alt=""><span class="sh-off" hidden>Preview ended</span></div>' +
     '<figcaption><b class="sh-title">' + esc(p.title) + '</b>' + (p.description ? '<span class="sh-desc">' + esc(p.description) + '</span>' : '') +
     '<span class="sh-site">' + esc(u.siteTitle() + ' · ' + location.host) + '</span></figcaption></figure>' +
     '<div class="sh-link"><label class="sr" for="sh-url">The link</label><input id="sh-url" type="text" readonly value="' + esc(m.url) + '">' +
@@ -127,7 +127,6 @@ function openShare(kind: ShareKind, id: string, back: HTMLElement): void {
     const img = body.querySelector<HTMLImageElement>('.sh-pic img')!;
     img.addEventListener('error', () => {
       const [next, ...rest] = (img.dataset.next || '').split(' ').filter(Boolean);
-      img.parentElement?.classList.remove('own');
       if (next) { img.dataset.next = rest.join(' '); img.src = next; } else img.remove();
     });
     const field = u.el('sh-url', HTMLInputElement);
