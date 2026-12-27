@@ -18,31 +18,18 @@
    Sides are worked out for everyone at once, the first time one is asked for. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
+import { ancestorsOf, ancestryTiers } from './ancestry.ts';
+import type { AncestryTiers, StartAncestor } from './ancestry.ts';
 import { anchor, bare, buildGraph, relate, sidesFrom, tieOf } from './kinship.ts';
 import type { Anchor, Graph, Shade, Tie, Words } from './kinship.ts';
 import { nav } from './nav.ts';
 import { readStart, writeStart } from './start-api.ts';
 import type { LightPerson, PersonLine } from './types.ts';
 
-/** One direct ancestor of the starting person. */
-export interface StartAncestor {
-  id: string;
-  /** generations above the starting person (1 = a parent) */
-  gen: number;
-  /** Ahnentafel number (the father of n is 2n, the mother 2n + 1; the smallest when someone is an ancestor twice) */
-  ahn: number;
-  /** reached only through a possible, unproven parent (drawn only while leads are switched on) */
-  lead?: true;
-}
+export type { StartAncestor } from './ancestry.ts';
+
 /** The starting person's ancestors, counted (see `A.ancestry`). */
-export interface Ancestry {
-  /** On the evidence: the ancestors reached by confirmed and probable links only, and how many generations
-      above the starting person they go (1 = parents only). These are the headline figures: leads never add to them. */
-  ancestors: number;
-  generations: number;
-  proven: StartAncestor[];
-  /** How many more are reached only through an unproven lead (counted whether or not the tree is showing them). */
-  leads: number;
+export interface Ancestry extends AncestryTiers {
   /** What the tree draws now: the proven ancestors, and the leads (marked `lead`) while their switch is on. */
   list: StartAncestor[];
 }
@@ -206,7 +193,7 @@ interface Memo {
   down: Map<string, number> | null;
   sides: Shade[] | null;
   anc: { leads: boolean; list: StartAncestor[] } | null;
-  tiers: Ancestry | null;
+  tiers: AncestryTiers | null;
 }
 let memo: Memo | null = null;
 function now(): Memo | null {
@@ -296,52 +283,21 @@ A.relBetween = (a, b) => {
   const to = anchor(g, ib);
   return bare(relate(g, ia, to, () => (g.withLeads ? anchor(g.withLeads, ib) : null)));
 };
-/* Everyone above one person, by Ahnentafel number. The same walk as the pedigree's (`u.par`): the parents to draw,
-   two at most; with `leads`, a possible parent stands where a proven one is missing, and whoever is reached only
-   through one is marked `lead`. */
-function ancestorsOf(start: string, leads: boolean): StartAncestor[] {
-  const ahn = new Map<string, number>(), lead = new Set<string>();
-  let fr: string[] = [start];
-  ahn.set(start, 1);
-  while (fr.length) {
-    const nx: string[] = [];
-    for (const id of fr) {
-      const p = st.P[id], at = ahn.get(id) || 1, viaLead = lead.has(id);
-      (leads && p.leadParents ? p.parents.concat(p.leadParents).slice(0, 2) : p.parents || []).filter((pid) => st.P[pid]).forEach((pid, i) => {
-        const q = st.P[pid];
-        if (!q || pid === start) return;
-        const n = at * 2 + (q.sex === 'F' ? 1 : q.sex === 'M' ? 0 : i), had = ahn.get(pid);
-        if (had !== undefined && had <= n) return;
-        ahn.set(pid, n);
-        if (viaLead || p.parents.indexOf(pid) < 0) lead.add(pid); else lead.delete(pid);
-        nx.push(pid);
-      });
-    }
-    fr = nx;
-  }
-  const list: StartAncestor[] = [];
-  ahn.forEach((n, id) => { if (id === start) return; const e: StartAncestor = { id, gen: Math.floor(Math.log2(n)), ahn: n }; if (lead.has(id)) e.lead = true; list.push(e); });
-  list.sort((x, y) => x.ahn - y.ahn);
-  return list;
-}
+/* one person of the index, for ancestry.ts */
+const personOf = (id: string): LightPerson | undefined => st.P[id];
 A.ancestors = () => {
   const m = now();
   if (!m) return [];
   const leads = !!st.showLeads;
   if (m.anc && m.anc.leads === leads) return m.anc.list;
-  const list = ancestorsOf(m.id, leads);
+  const list = ancestorsOf(m.id, leads, personOf);
   m.anc = { leads, list };
   return list;
 };
 A.ancestry = () => {
   const m = now(), list = A.ancestors();
   if (!m) return { ancestors: 0, generations: 0, proven: [], leads: 0, list };
-  if (!m.tiers) {
-    /* proven: reached by confirmed and probable links alone, and not themselves graded a lead or rejected */
-    const unproven = (id: string): boolean => { const p = st.P[id]; return !!p.possible || p.status === 'lead' || p.status === 'rejected'; };
-    const proven = ancestorsOf(m.id, false).filter((a) => !unproven(a.id)), sure = new Set(proven.map((a) => a.id));
-    m.tiers = { ancestors: proven.length, generations: proven.reduce((g, a) => Math.max(g, a.gen), 0), proven, leads: ancestorsOf(m.id, true).filter((a) => !sure.has(a.id)).length, list };
-  }
+  if (!m.tiers) m.tiers = ancestryTiers(m.id, personOf);
   return { ...m.tiers, list };
 };
 A.setStart = (id) => {

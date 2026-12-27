@@ -8,6 +8,7 @@ import { JOURNEY_KINDS, journeyArcs, journeyDetail, journeysIn, listJourneys } f
 import { lifeOf, linkEvidence } from '../core/life';
 import { SHAPE } from '../core/parts';
 import { relativeView, viewerOf } from '../core/relative';
+import { positionOf } from '../core/slugs';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { MEDIA_NAME_RE, SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT, briefById, markedTags, searchSources, storyView } from '../core/snapshot';
 import type { StoryView } from '../core/snapshot';
@@ -22,11 +23,13 @@ import type { Relation, SearchParams } from '../core/tree';
 import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, TREE_MAX_DOWN, TREE_MAX_UP, birthEvents, birthplaces, relationship, search, subtree, surnameCounts } from '../core/tree';
 import { intParam, isId } from '../core/validate';
 import type { Meta, SessionUser } from '../core/types';
+import { closeFamily, defaultView, personViews, tieBetween, whoIsWho } from '../core/viewer';
 import type { Chapter } from '../db/story-writer';
 import { loadChapter, publishStoryNow } from '../db/story-writer';
 import type { AppDeps } from '../deps';
 import type { HttpReq, HttpRes } from '../http';
 import { MAX_LONG_BODY_BYTES, error, json, readJsonBody } from '../http';
+import { etagMatches, kept, recordFor, viewOf } from './record';
 import { answering } from './suggestions';
 import type { Route } from './types';
 import { signedIn } from './types';
@@ -44,15 +47,6 @@ function flag(v: string | undefined): boolean {
   return v === '1' || v === 'true';
 }
 
-function etagMatches(req: HttpReq, etag: string): boolean {
-  const header = req.headers['if-none-match'];
-  if (!header) return false;
-  return header
-    .split(',')
-    .map((t) => t.trim().replace(/^W\//, '').replace(/^"|"$/g, ''))
-    .some((t) => t === etag || t === '*');
-}
-
 const badRequest = (message: string): HttpRes => error(400, 'bad_request', message);
 
 /**
@@ -63,18 +57,11 @@ const badRequest = (message: string): HttpRes => error(400, 'bad_request', messa
 async function onePart(req: HttpReq, deps: AppDeps, list: keyof Snapshot['parts']): Promise<HttpRes> {
   const { part = '', rev = '0' } = req.query;
   if (!/^\d{1,6}$/.test(part) || !/^\d{1,12}$/.test(rev)) return badRequest('part and rev are whole numbers, and parts are counted from 0.');
-  let snap = await deps.tree.get();
-  if (Number(rev) > snap.rev) {
-    deps.tree.invalidate();
-    snap = await deps.tree.get();
-  }
+  const snap = await recordFor(req, deps);
   const n = Number(part);
   const parts = snap.parts[list];
   if (n >= parts.count) return error(404, 'not_found', `There is no part ${n}: this list has ${parts.count}, counted from 0.`);
-  const tag = `k${SHAPE}-${snap.etag}-${list}-${n}`;
-  const headers = { etag: `"${tag}"`, 'cache-control': 'private, no-cache' };
-  if (etagMatches(req, tag)) return { status: 304, headers };
-  return { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff', ...headers }, body: parts.body(n) as string };
+  return kept(req, `k${SHAPE}-${snap.etag}-${list}-${n}`, () => parts.body(n) as string);
 }
 
 const noSuchPicture = (): HttpRes => error(404, 'not_found', 'That picture is not in the record.');
@@ -177,11 +164,13 @@ const noSuchPerson = (): HttpRes => error(404, 'not_found', 'That person is not 
 
 export const treeRoutes: Route[] = [
   // what the site is called and how big the record is; shortName is the data's own, else the deployment's
-  signedIn('GET', '/api/meta', async ({ deps }) => {
-    const { meta: whole } = await deps.tree.get();
+  // with who is asking, the people at its centre and whether it has possible parents: what a page needs before it asks for anyone
+  signedIn('GET', '/api/meta', async ({ req, user, deps }) => {
+    const snap = await recordFor(req, deps);
+    const whole = snap.meta;
     // the branches' research notes (summary, open questions, claims set aside) are not sent: no page reads
     // them, and they are most of the size. The assistant tools read them from the record itself.
-    const meta: Meta = { ...whole, branches: whole.branches?.map(({ summary: _summary, open: _open, rejected: _rejected, ...branch }) => branch) };
+    const meta: Meta = { ...whole, branches: whole.branches?.map(({ summary: _summary, open: _open, rejected: _rejected, ...branch }) => branch), rev: snap.rev, as: defaultView(snap, user.personId), ...whoIsWho(snap, user.personId) };
     const named = meta.shortName || !deps.config.siteShortName ? meta : { ...meta, shortName: deps.config.siteShortName };
     return json(200, deps.config.siteCredit ? { ...named, credit: deps.config.siteCredit } : named);
   }),
@@ -201,10 +190,17 @@ export const treeRoutes: Route[] = [
   // the surnames of the index, current and at birth, each person counted once per surname
   signedIn('GET', '/api/surnames', async ({ deps }) => json(200, surnameCounts((await deps.tree.get()).index))),
 
-  signedIn('GET', '/api/people/:id', async ({ params, user, deps }) => {
-    if (!isId(params.id)) return noSuchPerson();
-    const page = await personPage(deps, user, params.id);
-    return page ? json(200, page) : noSuchPerson();
+  // `:id` may be the word of the person's address. Beside the page: `cast`, the people its Family part and `tie`
+  // name, and `tie`, how the person is tied to whoever is looking (`as`).
+  signedIn('GET', '/api/people/:id', async ({ req, params, user, deps }) => {
+    const snap = await recordFor(req, deps);
+    const at = positionOf(snap.index, params.id);
+    if (at === undefined) return noSuchPerson();
+    const { as, me } = viewOf(req, snap, user);
+    const page = await personPage(deps, user, snap.index.people[at].id);
+    if (!page) return noSuchPerson();
+    const tied = as === null ? null : tieBetween(snap.index, at, snap.index.pos.get(as) as number);
+    return json(200, { ...page, rev: snap.rev, as, cast: personViews(snap, [...closeFamily(snap.index, at), ...(tied?.people ?? [])], me), tie: tied?.tie ?? null });
   }),
 
   // A life over time: the dated facts, homes and pictures of one person in year order, each with its
@@ -260,7 +256,7 @@ export const treeRoutes: Route[] = [
   }),
 
   // `side`, `ancestorsOnly` and the nearest-generation order count from the signed-in member's own person,
-  // as the pages do; with no person of theirs in the record, from the root children.
+  // as the pages do (or from `as`); with no person of theirs in the record, from the root children.
   signedIn('GET', '/api/search', async ({ req, user, deps }) => {
     const q = req.query;
     if ((q.q ?? '').length > MAX_QUERY_CHARS) return badRequest('The search text is too long.');
@@ -276,7 +272,8 @@ export const treeRoutes: Route[] = [
     if (q.order !== undefined && q.order !== '' && !['gen', 'name', 'born'].includes(q.order)) {
       return badRequest('order must be gen, name or born.');
     }
-    const snap = await deps.tree.get();
+    const snap = await recordFor(req, deps);
+    const { as, me } = viewOf(req, snap, user);
     const params: SearchParams = {
       q: q.q,
       group,
@@ -287,7 +284,7 @@ export const treeRoutes: Route[] = [
       photo: flag(q.photo),
       ancestorsOnly: flag(q.ancestorsOnly),
       order: (q.order || 'gen') as SearchParams['order'],
-      from: viewerOf(snap, user.personId) ?? undefined,
+      from: (q.as ? me : viewerOf(snap, user.personId)) ?? undefined,
       limit: intParam(q.limit, SEARCH_DEFAULT_LIMIT, 1, SEARCH_MAX_LIMIT),
       offset: intParam(q.offset, 0, 0, 10_000_000),
     };
@@ -296,7 +293,8 @@ export const treeRoutes: Route[] = [
       params.within = q.within;
       params.relation = (q.relation || 'both') as Relation;
     }
-    return json(200, search(snap.index, params));
+    const { total, people } = search(snap.index, params);
+    return json(200, { total, rev: snap.rev, as, people: personViews(snap, people.map((p) => snap.index.pos.get(p.id) as number), me) });
   }),
 
   signedIn('GET', '/api/tree', async ({ req, deps }) => {
@@ -322,11 +320,19 @@ export const treeRoutes: Route[] = [
     return { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff', ...headers }, body: view.body };
   }),
 
-  signedIn('GET', '/api/relationship', async ({ req, deps }) => {
+  // What `a` is to `b`. `tie` draws it, `b` being the one it is counted from; a link that holds only through a
+  // possible parent has no `label` (nor `path`): its words are in `possible`.
+  signedIn('GET', '/api/relationship', async ({ req, user, deps }) => {
     const { a, b } = req.query;
-    const snap = await deps.tree.get();
-    if (!isId(a) || !isId(b) || !snap.index.pos.has(a) || !snap.index.pos.has(b)) return noSuchPerson();
-    return json(200, relationship(snap.index, a, b));
+    const snap = await recordFor(req, deps);
+    const { pos } = snap.index;
+    if (!isId(a) || !isId(b) || !pos.has(a) || !pos.has(b)) return noSuchPerson();
+    const { as, me } = viewOf(req, snap, user);
+    const found = relationship(snap.index, a, b);
+    const [ia, ib] = [pos.get(a) as number, pos.get(b) as number];
+    const tied = tieBetween(snap.index, ia, ib);
+    const named = [ia, ib, ...(tied?.people ?? []), ...(found.path ?? []).map((id) => pos.get(id) as number)];
+    return json(200, { ...found, ...(tied && found.label === null ? { possible: tied.words } : {}), rev: snap.rev, as, tie: tied?.tie ?? null, people: personViews(snap, named, me) });
   }),
 
   signedIn('GET', '/api/sources', async ({ req, deps }) => {

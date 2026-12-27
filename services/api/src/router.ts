@@ -25,6 +25,7 @@ import { actionRoutes } from './routes/actions';
 import { adminRoutes } from './routes/admin';
 import { authRoutes } from './routes/auth';
 import { meRoutes } from './routes/me';
+import { peopleRoutes } from './routes/people';
 import { profileRoutes } from './routes/profile';
 import { setupRoutes } from './routes/setup';
 import { handleShareLink, shareRoutes } from './routes/shares';
@@ -36,7 +37,7 @@ import { open } from './routes/types';
 const healthRoutes: Route[] = [open('GET', '/api/health', async () => json(200, { ok: true }))];
 
 // `oauthSiteRoutes`: GET /api/auth/next (where to go after signing in; set by /oauth/authorize)
-export const routes: readonly Route[] = [...healthRoutes, ...authRoutes, ...oauthSiteRoutes, ...meRoutes, ...setupRoutes, ...treeRoutes, ...profileRoutes, ...suggestionRoutes, ...actionRoutes, ...shareRoutes, ...adminRoutes];
+export const routes: readonly Route[] = [...healthRoutes, ...authRoutes, ...oauthSiteRoutes, ...meRoutes, ...setupRoutes, ...treeRoutes, ...peopleRoutes, ...profileRoutes, ...suggestionRoutes, ...actionRoutes, ...shareRoutes, ...adminRoutes];
 
 interface Compiled {
   route: Route;

@@ -7,8 +7,11 @@
  * linear pass over an array of strings. That keeps search and tree calls in the low milliseconds
  * at 50,000 people (see test/tree-scale.test.ts).
  */
+import { anchor, bare, bloodFrom, lineage, relate, say } from '../../../../web/src/kinship.ts';
+import type { Blood, Graph, Line, Said, Seen } from '../../../../web/src/kinship.ts';
 import type { LightPerson, Person } from './types';
 
+export { endedWord, ordinal } from '../../../../web/src/kinship.ts';
 export { applyOverlays } from './overlays';
 
 export const SEARCH_DEFAULT_LIMIT = 50;
@@ -527,252 +530,28 @@ export function search(idx: TreeIndex, params: SearchParams = {}): SearchResult 
 // relationships
 // ---------------------------------------------------------------------------------------------
 
-export function ordinal(n: number): string {
-  const v = n % 100;
-  if (v >= 11 && v <= 13) return `${n}th`;
-  switch (n % 10) {
-    case 1:
-      return `${n}st`;
-    case 2:
-      return `${n}nd`;
-    case 3:
-      return `${n}rd`;
-    default:
-      return `${n}th`;
-  }
-}
+// The words are web/src/kinship.ts's, which the pages use too: one set of rules, read here over the index's own arrays.
 
-/** greats(0, 'grandfather') → grandfather; 1 → great-grandfather; 3 → 3rd great-grandfather. */
-function greats(n: number, base: string): string {
-  if (n <= 0) return base;
-  if (n === 1) return `great-${base}`;
-  return `${ordinal(n)} great-${base}`;
-}
+const graphs = new WeakMap<TreeIndex, Graph>();
 
-type Sex = 'M' | 'F' | 'U';
-function pick(sex: Sex, m: string, f: string, u: string): string {
-  return sex === 'M' ? m : sex === 'F' ? f : u;
-}
-function sexOf(p: Person): Sex {
-  return p.sex === 'M' || p.sex === 'F' ? p.sex : 'U';
-}
-
-type BloodKind = 'self' | 'parent' | 'ancestor' | 'child' | 'descendant' | 'sibling' | 'pibling' | 'nibling' | 'cousin';
-
-interface Blood {
-  /** Generations from the first person up to the nearest common ancestor. */
-  da: number;
-  /** Generations from the second person up to that ancestor. */
-  db: number;
-  kind: BloodKind;
-  half: boolean;
-  /** Positions from the first person, up to the common ancestor, down to the second. */
-  path: number[];
-}
-
-/** position → [depth, the position it was reached from] for every proven ancestor (and the start). */
-function lineage(idx: TreeIndex, start: number): Map<number, [number, number]> {
-  const seen = new Map<number, [number, number]>();
-  seen.set(start, [0, -1]);
-  let frontier = [start];
-  for (let d = 1; frontier.length; d++) {
-    const following: number[] = [];
-    for (const i of frontier) {
-      for (const par of idx.parents[i]) {
-        if (seen.has(par)) continue;
-        seen.set(par, [d, i]);
-        following.push(par);
-      }
+/** The family graph web/src/kinship.ts reads, over the arrays the index already has. */
+export function graphOf(idx: TreeIndex): Graph {
+  const had = graphs.get(idx);
+  if (had) return had;
+  const n = idx.people.length;
+  const g: Graph = { of: idx.light, ids: idx.people.map((p) => p.id), pos: idx.pos, par: idx.parents, lead: idx.leadParents, kids: idx.children, sp: idx.spouses, withLeads: null };
+  if (idx.leadParents.some((l) => l.length > 0)) {
+    // the same people with possible parents counted as parents: what "only possible" links are found in
+    const par: number[][] = new Array(n);
+    const kids: number[][] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      par[i] = idx.leadParents[i].length ? idx.parents[i].concat(idx.leadParents[i].filter((x) => !idx.parents[i].includes(x))) : idx.parents[i];
+      kids[i] = idx.leadChildren[i].length ? idx.children[i].concat(idx.leadChildren[i]) : idx.children[i];
     }
-    frontier = following;
+    g.withLeads = { ...g, par, kids, lead: par.map(() => []) };
   }
-  return seen;
-}
-
-function trail(line: Map<number, [number, number]>, from: number): number[] {
-  // from the common ancestor back down to the start of that lineage
-  const out: number[] = [];
-  let cur = from;
-  while (cur !== -1) {
-    out.push(cur);
-    cur = line.get(cur)?.[1] ?? -1;
-  }
-  return out;
-}
-
-function blood(idx: TreeIndex, a: number, b: number): Blood | null {
-  if (a === b) return { da: 0, db: 0, kind: 'self', half: false, path: [a] };
-  const la = lineage(idx, a);
-  const lb = lineage(idx, b);
-  const [small, large] = la.size <= lb.size ? [la, lb] : [lb, la];
-  let best = -1;
-  let bestDa = 0;
-  let bestDb = 0;
-  for (const i of small.keys()) {
-    if (!large.has(i)) continue;
-    const da = la.get(i)![0];
-    const db = lb.get(i)![0];
-    if (
-      best === -1 ||
-      da + db < bestDa + bestDb ||
-      (da + db === bestDa + bestDb && Math.min(da, db) < Math.min(bestDa, bestDb)) ||
-      (da + db === bestDa + bestDb && Math.min(da, db) === Math.min(bestDa, bestDb) && i < best)
-    ) {
-      best = i;
-      bestDa = da;
-      bestDb = db;
-    }
-  }
-  if (best === -1) return null;
-  const up = trail(la, best).reverse(); // a … common
-  const down = trail(lb, best); // common … b
-  const path = up.concat(down.slice(1));
-  const da = bestDa;
-  const db = bestDb;
-  let kind: BloodKind;
-  let half = false;
-  if (da === 0) kind = db === 1 ? 'parent' : 'ancestor';
-  else if (db === 0) kind = da === 1 ? 'child' : 'descendant';
-  else if (da === 1 && db === 1) {
-    kind = 'sibling';
-    const pa = idx.parents[a];
-    const pb = idx.parents[b];
-    const shared = pa.filter((x) => pb.includes(x)).length;
-    half = shared === 1 && pa.length >= 2 && pb.length >= 2;
-  } else if (da === 1) kind = 'pibling';
-  else if (db === 1) kind = 'nibling';
-  else kind = 'cousin';
-  return { da, db, kind, half, path };
-}
-
-/** What the first person is to the second, given the first person's sex. */
-function bloodLabel(r: Blood, sex: Sex): string {
-  const { da, db } = r;
-  switch (r.kind) {
-    case 'self':
-      return 'same person';
-    case 'parent':
-      return pick(sex, 'father', 'mother', 'parent');
-    case 'ancestor':
-      return greats(db - 2, pick(sex, 'grandfather', 'grandmother', 'grandparent'));
-    case 'child':
-      return pick(sex, 'son', 'daughter', 'child');
-    case 'descendant':
-      return greats(da - 2, pick(sex, 'grandson', 'granddaughter', 'grandchild'));
-    case 'sibling':
-      return (r.half ? 'half-' : '') + pick(sex, 'brother', 'sister', 'sibling');
-    case 'pibling':
-      return greats(db - 2, pick(sex, 'uncle', 'aunt', 'aunt or uncle'));
-    case 'nibling':
-      return greats(da - 2, pick(sex, 'nephew', 'niece', 'niece or nephew'));
-    case 'cousin': {
-      const degree = Math.min(da, db) - 1;
-      const removed = Math.abs(da - db);
-      const tail = removed === 0 ? '' : removed === 1 ? ' once removed' : removed === 2 ? ' twice removed' : ` ${removed} times removed`;
-      return `${ordinal(degree)} cousin${tail}`;
-    }
-  }
-}
-
-interface Described {
-  label: string;
-  path: number[];
-}
-
-function spouseWord(sex: Sex): string {
-  return pick(sex, 'husband', 'wife', 'spouse');
-}
-
-/**
- * The word put before a partner's role once the link has ended: "former ", or "late " when a death ended it.
- * `of`: the partner being worded; `to`: the other. "late" is never said of someone living, nor of the one who
- * survived: they stay "wife", "husband" or "partner".
- */
-export function endedWord(end: { reason: string | null; by?: string } | null | undefined, of: { died?: unknown; living?: unknown }, to: { died?: unknown }): '' | 'former ' | 'late ' {
-  if (!end) return '';
-  if (end.by !== 'death' && end.reason !== 'death') return 'former ';
-  return of.living === 1 || (!of.died && to.died) ? '' : 'late ';
-}
-
-/** A step-parent link recorded with no marriage to a parent (one derived from a marriage names it in `via`). */
-function stepOnItsOwn(idx: TreeIndex, child: number, parent: number): boolean {
-  const steps = idx.people[child].steps;
-  return Array.isArray(steps) && steps.some((s) => s && s.id === idx.people[parent].id && !s.via);
-}
-
-/**
- * What kind of step relation `spouse` is to `child` (a child of the person `spouse` married), as
- * the build derived it: "step" (married the parent after the child was born), "earlier" (an earlier
- * marriage of the parent), "other" (order unknown). Undefined when the record does not say.
- */
-function stepKind(idx: TreeIndex, child: number, spouse: number): string | undefined {
-  const steps = idx.people[child].steps;
-  if (!Array.isArray(steps)) return undefined;
-  const id = idx.people[spouse].id;
-  return steps.find((s) => s && s.id === id)?.kind;
-}
-
-/** What a husband, wife or partner is to the other: "wife", "former husband", "late partner". */
-function marriedWord(idx: TreeIndex, a: number, b: number): string {
-  const union = idx.people[a].unions?.find((u) => u.id === idx.people[b].id);
-  const ended = endedWord(union?.end, idx.people[a], idx.people[b]);
-  return `${ended}${ended && union?.kind === 'partnership' ? 'partner' : spouseWord(sexOf(idx.people[a]))}`;
-}
-
-/** A step link recorded on its own, either way round: what `a` is to `b`, and the generations `a` is above `b`. */
-function ownStep(idx: TreeIndex, a: number, b: number): { label: string; gen: number } | null {
-  const sa = sexOf(idx.people[a]);
-  if (stepOnItsOwn(idx, b, a)) return { label: pick(sa, 'stepfather', 'stepmother', 'step-parent'), gen: 1 };
-  if (stepOnItsOwn(idx, a, b)) return { label: pick(sa, 'stepson', 'stepdaughter', 'stepchild'), gen: -1 };
-  return null;
-}
-
-/** What person `a` is to person `b` (positions), or null when no link is on record. */
-function describe(idx: TreeIndex, a: number, b: number): Described | null {
-  const sa = sexOf(idx.people[a]);
-  if (a === b) return { label: 'same person', path: [a] };
-  if (idx.spouses[a].includes(b)) return { label: marriedWord(idx, a, b), path: [a, b] };
-
-  const direct = blood(idx, a, b);
-  if (direct) return { label: bloodLabel(direct, sa), path: direct.path };
-  const step = ownStep(idx, a, b);
-  if (step) return { label: step.label, path: [a, b] };
-
-  // a is married to a blood relative of b
-  let found: Described | null = null;
-  let foundLen = Infinity;
-  for (const s of idx.spouses[a]) {
-    const r = blood(idx, s, b);
-    if (!r || r.path.length >= foundLen) continue;
-    const ss = sexOf(idx.people[s]);
-    let label: string;
-    if (r.kind === 'child') label = pick(sa, 'son-in-law', 'daughter-in-law', 'child-in-law');
-    else if (r.kind === 'sibling') label = pick(sa, 'brother-in-law', 'sister-in-law', 'sibling-in-law');
-    else if (r.kind === 'parent' || r.kind === 'ancestor') {
-      // a married b's ancestor s. Whether that makes a step-relation depends on the order of
-      // events, which the build records on s's child in that line (`steps`).
-      const kind = stepKind(idx, r.path[1], a);
-      if (kind === 'step') label = r.kind === 'parent' ? pick(sa, 'stepfather', 'stepmother', 'step-parent') : `step-${bloodLabel(r, sa)}`;
-      else label = `${kind === 'earlier' ? 'earlier ' : ''}${spouseWord(sa)} of ${bloodLabel(r, ss)}`;
-    } else label = `${spouseWord(sa)} of ${bloodLabel(r, ss)}`;
-    found = { label, path: [a, ...r.path] };
-    foundLen = r.path.length;
-  }
-  // a is a blood relative of someone b is married to
-  for (const t of idx.spouses[b]) {
-    const r = blood(idx, a, t);
-    if (!r || r.path.length >= foundLen) continue;
-    const st = sexOf(idx.people[t]);
-    let label: string;
-    if (r.kind === 'parent') label = pick(sa, 'father-in-law', 'mother-in-law', 'parent-in-law');
-    else if (r.kind === 'sibling') label = pick(sa, 'brother-in-law', 'sister-in-law', 'sibling-in-law');
-    else if ((r.kind === 'child' || r.kind === 'descendant') && stepKind(idx, r.path[r.path.length - 2], b) === 'step') {
-      label = r.kind === 'child' ? pick(sa, 'stepson', 'stepdaughter', 'stepchild') : `step-${bloodLabel(r, sa)}`;
-    } else label = `${bloodLabel(r, sa)} of ${spouseWord(st)}`;
-    found = { label, path: [...r.path, b] };
-    foundLen = r.path.length;
-  }
-  return found;
+  graphs.set(idx, g);
+  return g;
 }
 
 export interface Relationship {
@@ -794,10 +573,13 @@ export function relationship(idx: TreeIndex, a: string, b: string): Relationship
   const ia = idx.pos.get(a);
   const ib = idx.pos.get(b);
   if (ia === undefined || ib === undefined) return { label: null };
-  const fwd = describe(idx, ia, ib);
+  const g = graphOf(idx);
+  const words = (x: number, y: number) => relate(g, x, anchor(g, y), () => null);
+  const fwd = words(ia, ib);
   if (!fwd) return { label: null };
-  const back = describe(idx, ib, ia);
-  return { label: fwd.label, inverse: back ? back.label : null, path: fwd.path.map((i) => idx.people[i].id) };
+  const back = words(ib, ia);
+  // bare() says nothing of someone to themselves
+  return { label: bare(fwd) || fwd.core, inverse: back ? bare(back) || back.core : null, path: fwd.path.map((i) => g.ids[i]) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -822,23 +604,9 @@ export interface Relative {
   proven: boolean;
 }
 
-/** The same people with possible parents counted as parents: what "only possible" links are found in. */
-function withLeads(idx: TreeIndex): TreeIndex {
-  const n = idx.people.length;
-  const parents: number[][] = new Array(n);
-  const children: number[][] = new Array(n);
-  for (let i = 0; i < n; i++) {
-    parents[i] = idx.leadParents[i].length ? idx.parents[i].concat(idx.leadParents[i].filter((x) => !idx.parents[i].includes(x))) : idx.parents[i];
-    children[i] = idx.leadChildren[i].length ? idx.children[i].concat(idx.leadChildren[i]) : idx.children[i];
-  }
-  return { ...idx, parents, children };
-}
-
-const leadViews = new WeakMap<TreeIndex, TreeIndex>();
-
-/** Everyone below any of `tops` (the tops included), following `children`. */
-function below(idx: TreeIndex, tops: Iterable<number>): Uint8Array {
-  const mask = new Uint8Array(idx.people.length);
+/** Everyone below any of `tops` (the tops included), following `kids`. */
+function below(g: Graph, tops: Iterable<number>): Uint8Array {
+  const mask = new Uint8Array(g.of.length);
   let frontier: number[] = [];
   for (const t of tops) {
     if (!mask[t]) {
@@ -849,7 +617,7 @@ function below(idx: TreeIndex, tops: Iterable<number>): Uint8Array {
   while (frontier.length) {
     const following: number[] = [];
     for (const i of frontier) {
-      for (const c of idx.children[i]) {
+      for (const c of g.kids[i]) {
         if (mask[c]) continue;
         mask[c] = 1;
         following.push(c);
@@ -862,32 +630,19 @@ function below(idx: TreeIndex, tops: Iterable<number>): Uint8Array {
 
 const capital = (label: string): string => label.charAt(0).toUpperCase() + label.slice(1);
 
-/** `blood(idx, i, target)` without its path: enough for the words, the generation and the step rule. */
-interface BloodBrief {
-  da: number;
-  db: number;
-  kind: BloodKind;
-  half: boolean;
-  /** The nearest common ancestor. */
-  common: number;
-  /** The person just below the common ancestor on the first person's own line (-1 when the first person is that ancestor). */
-  top: number;
-}
-
 /** How many equally near common ancestors are carried down a line (a tie beyond that is decided among these). */
 const TIES_KEPT = 8;
 
 /**
- * `blood(idx, i, target)` for every `i` at once. The target's ancestors are walked once; each
+ * What everyone is to `target` by blood, at once. The target's ancestors are walked once (`up`); each
  * person's nearest common ancestors with the target are then worked out from their parents', so
  * the whole table costs one pass over the tree instead of a walk per person. The choice among
- * several common ancestors is the one `blood` makes: the smallest number of steps in all, then
+ * several common ancestors is the one kinship.ts makes for two people: the smallest number of steps in all, then
  * the more direct link, then the earlier record.
  */
-function bloodTable(idx: TreeIndex, target: number): (BloodBrief | null)[] {
-  const n = idx.people.length;
-  const up = lineage(idx, target);
-  const depth = (a: number): number => (up.get(a) as [number, number])[0];
+function bloodTable(g: Graph, target: number, up: Line): (Blood | null)[] {
+  const n = g.of.length;
+  const depth = (a: number): number => up.d[a];
   // per person: [common ancestor, steps up to it, the person just below it on this line]
   type Candidate = [number, number, number];
   const sets: (Candidate[] | null)[] = new Array(n).fill(null);
@@ -902,7 +657,7 @@ function bloodTable(idx: TreeIndex, target: number): (BloodBrief | null)[] {
       if (state[i] === 0) {
         // parents first
         state[i] = 1;
-        for (const p of idx.parents[i]) if (state[p] === 0) stack.push(p);
+        for (const p of g.par[i]) if (state[p] === 0) stack.push(p);
         continue;
       }
       stack.pop();
@@ -923,8 +678,8 @@ function bloodTable(idx: TreeIndex, target: number): (BloodBrief | null)[] {
           same[2] = top;
         }
       };
-      if (up.has(i)) offer(i, 0, -1);
-      for (const p of idx.parents[i]) {
+      if (up.d[i] >= 0) offer(i, 0, -1);
+      for (const p of g.par[i]) {
         // a parent still in progress is a loop in the data: not followed
         if (state[p] !== 2) continue;
         for (const c of sets[p] ?? []) offer(c[0], c[1] + 1, c[1] === 0 ? i : c[2]);
@@ -936,153 +691,68 @@ function bloodTable(idx: TreeIndex, target: number): (BloodBrief | null)[] {
     }
   }
 
-  const out: (BloodBrief | null)[] = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const best = sets[i]?.[0];
-    if (!best) {
-      out[i] = null;
-      continue;
-    }
-    const da = best[1];
-    const db = depth(best[0]);
-    let kind: BloodKind;
-    let half = false;
-    if (i === target) kind = 'self';
-    else if (da === 0) kind = db === 1 ? 'parent' : 'ancestor';
-    else if (db === 0) kind = da === 1 ? 'child' : 'descendant';
-    else if (da === 1 && db === 1) {
-      kind = 'sibling';
-      const pa = idx.parents[i];
-      const pb = idx.parents[target];
-      half = pa.filter((x) => pb.includes(x)).length === 1 && pa.length >= 2 && pb.length >= 2;
-    } else if (da === 1) kind = 'pibling';
-    else if (db === 1) kind = 'nibling';
-    else kind = 'cousin';
-    out[i] = { da, db, kind, half, common: best[0], top: best[2] };
-  }
-  return out;
+  return sets.map((found, i) => (found ? bloodFrom(g, i, target, found[0][1], depth(found[0][0]), found[0][0], found[0][2]) : null));
 }
 
-const asBlood = (r: BloodBrief): Blood => ({ da: r.da, db: r.db, kind: r.kind, half: r.half, path: [] });
-
-interface Worded {
-  label: string;
-  gen: number;
-  anchor: number | null;
-}
-
-/**
- * `describe(idx, i, start)` for every `i`: the same rules in the same order, read from the tables
- * instead of walked pair by pair. Each entry: the words, the generation above the starting person,
- * and the blood relative the link runs through (-1: through the starting person's own marriage; null:
- * a step link recorded on its own, which runs through nobody and so says no side).
- */
-function describeAll(idx: TreeIndex, start: number): (Worded | null)[] {
-  const n = idx.people.length;
-  const toStart = bloodTable(idx, start);
-  const upFromStart = lineage(idx, start);
-  const partners = idx.spouses[start].map((t) => ({ t, st: sexOf(idx.people[t]), table: bloodTable(idx, t) }));
-  const out: (Worded | null)[] = new Array(n);
-  for (let a = 0; a < n; a++) {
-    const sa = sexOf(idx.people[a]);
-    if (a === start) {
-      out[a] = { label: 'same person', gen: 0, anchor: a };
-      continue;
-    }
-    if (idx.spouses[a].includes(start)) {
-      out[a] = { label: marriedWord(idx, a, start), gen: 0, anchor: -1 };
-      continue;
-    }
-    const direct = toStart[a];
-    if (direct) {
-      out[a] = { label: bloodLabel(asBlood(direct), sa), gen: direct.db - direct.da, anchor: a };
-      continue;
-    }
-    const step = ownStep(idx, a, start);
-    if (step) {
-      out[a] = { ...step, anchor: null };
-      continue;
-    }
-    let found: Worded | null = null;
-    let foundSteps = Infinity;
-    // a is married to a blood relative of the starting person
-    for (const s of idx.spouses[a]) {
-      const r = toStart[s];
-      if (!r || r.da + r.db >= foundSteps) continue;
-      const ss = sexOf(idx.people[s]);
-      const words = bloodLabel(asBlood(r), ss);
-      let label: string;
-      if (r.kind === 'child') label = pick(sa, 'son-in-law', 'daughter-in-law', 'child-in-law');
-      else if (r.kind === 'sibling') label = pick(sa, 'brother-in-law', 'sister-in-law', 'sibling-in-law');
-      else if (r.kind === 'parent' || r.kind === 'ancestor') {
-        // s is an ancestor: the step rule is recorded on s's child in the starting person's line
-        const kind = stepKind(idx, (upFromStart.get(s) as [number, number])[1], a);
-        if (kind === 'step') label = r.kind === 'parent' ? pick(sa, 'stepfather', 'stepmother', 'step-parent') : `step-${bloodLabel(asBlood(r), sa)}`;
-        else label = `${kind === 'earlier' ? 'earlier ' : ''}${spouseWord(sa)} of ${words}`;
-      } else label = `${spouseWord(sa)} of ${words}`;
-      found = { label, gen: r.db - r.da, anchor: s };
-      foundSteps = r.da + r.db;
-    }
-    // a is a blood relative of someone the starting person is married to
-    for (const { t, st, table } of partners) {
-      const r = table[a];
-      if (!r || r.da + r.db >= foundSteps) continue;
-      let label: string;
-      if (r.kind === 'parent') label = pick(sa, 'father-in-law', 'mother-in-law', 'parent-in-law');
-      else if (r.kind === 'sibling') label = pick(sa, 'brother-in-law', 'sister-in-law', 'sibling-in-law');
-      else if ((r.kind === 'child' || r.kind === 'descendant') && r.common === t && stepKind(idx, r.top, start) === 'step') {
-        label = r.kind === 'child' ? pick(sa, 'stepson', 'stepdaughter', 'stepchild') : `step-${bloodLabel(asBlood(r), sa)}`;
-      } else label = `${bloodLabel(asBlood(r), sa)} of ${spouseWord(st)}`;
-      found = { label, gen: r.db - r.da, anchor: -1 };
-      foundSteps = r.da + r.db;
-    }
-    out[a] = found;
-  }
-  return out;
+/** What everyone is to one person: the rules of kinship.ts (`say`), reading blood from the tables instead of walking pair by pair. */
+function sayAll(g: Graph, start: number): (Said | null)[] {
+  const table = (at: number, line: Line): Seen['blood'] => {
+    const found = bloodTable(g, at, line);
+    return (i) => found[i];
+  };
+  const line = lineage(g, start);
+  const to: Seen = { at: start, line, blood: table(start, line), spouses: g.sp[start].map((t) => ({ at: t, blood: table(t, lineage(g, t)) })) };
+  return g.of.map((_, a) => say(g, a, to));
 }
 
 /**
  * What everyone connected to one person is to that person: the bulk form of `relationship`, with
  * the same words. A person is connected when they are a blood relative, the husband or wife of
- * one, or a blood relative of the starting person's own husband or wife; anyone further off is
- * left out. Links through proven parents are looked for first; whoever is reached only through a
+ * one, a blood relative of the starting person's own husband or wife, a step-parent or stepchild,
+ * or the child of a step-ancestor; anyone further off is left out. Links through proven parents are looked for first; whoever is reached only through a
  * possible parent is marked `proven: false` and labelled "Possible …". Null for an unknown id.
  */
 export function relativesOf(idx: TreeIndex, startId: string): Map<string, Relative> | null {
   const start = idx.pos.get(startId);
   if (start === undefined) return null;
-  let leads = leadViews.get(idx);
-  if (!leads) leadViews.set(idx, (leads = withLeads(idx)));
-  const n = idx.people.length;
+  const out = new Map<string, Relative>();
+  eachRelative(idx, start, (i, r) => out.set(idx.people[i].id, r));
+  return out;
+}
+
+/** `relativesOf` by position, in the index's order, without the map. */
+export function eachRelative(idx: TreeIndex, start: number, tell: (position: number, r: Relative) => void): void {
+  const g = graphOf(idx);
+  const leads = g.withLeads ?? g;
 
   // sides, with possible parents counted, so that possible relatives have one too
-  const father = leads.parents[start].find((i) => sexOf(idx.people[i]) === 'M');
-  const mother = leads.parents[start].find((i) => sexOf(idx.people[i]) === 'F');
+  const through = (sex: 'M' | 'F') => {
+    const parent = leads.par[start].find((i) => idx.people[i].sex === sex);
+    return parent === undefined ? null : below(leads, lineage(leads, parent).list);
+  };
   const own = below(leads, [start]);
-  const paternal = father === undefined ? null : below(leads, lineage(leads, father).keys());
-  const maternal = mother === undefined ? null : below(leads, lineage(leads, mother).keys());
-  const sideOf = (anchor: number | null): RelativeSide | null => {
-    if (anchor === null) return null;
-    if (anchor < 0) return 's';
-    if (own[anchor]) return 'r';
-    const p = paternal?.[anchor] === 1;
-    const m = maternal?.[anchor] === 1;
+  const paternal = through('M');
+  const maternal = through('F');
+  const sideOf = (root: number | null): RelativeSide | null => {
+    if (root === null) return null;
+    if (root < 0) return 's';
+    if (own[root]) return 'r';
+    const p = paternal?.[root] === 1;
+    const m = maternal?.[root] === 1;
     return p && m ? 'b' : p ? 'p' : m ? 'm' : null;
   };
 
-  const proven = describeAll(idx, start);
+  const proven = sayAll(g, start);
   // the second pass is only needed where somebody was not reached and possible parents exist at all
-  const anyLeads = idx.leadParents.some((l) => l.length > 0);
-  const possible = anyLeads && proven.some((d) => d === null) ? describeAll(leads, start) : null;
-  const out = new Map<string, Relative>();
-  for (let i = 0; i < n; i++) {
+  const possible = g.withLeads && proven.includes(null) ? sayAll(g.withLeads, start) : null;
+  for (let i = 0; i < proven.length; i++) {
     const sure = proven[i];
     const found = sure ?? possible?.[i] ?? null;
     if (!found) continue;
-    const label = i === start ? 'Starting person' : sure ? capital(found.label) : `Possible ${found.label}`;
-    out.set(idx.people[i].id, { gen: found.gen, label, side: sideOf(found.anchor), proven: sure !== null });
+    const words = found.pre + found.core;
+    const label = i === start ? 'Starting person' : sure ? capital(words) : `Possible ${words}`;
+    tell(i, { gen: found.gen, label, side: sideOf(found.root), proven: sure !== null });
   }
-  return out;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1270,7 +940,7 @@ export interface PlacesOptions {
   /** `direct` (default): only direct ancestors (`ancestors`, else `gen > 0`). `all`: everyone. */
   scope?: 'direct' | 'all';
   /** Whose direct ancestors `direct` means, by id: a member's own, where they are not the root children's. */
-  ancestors?: ReadonlySet<string>;
+  ancestors?: Pick<ReadonlySet<string>, 'has'>;
   /** Only people born in or after / in or before this year. People without a birth year are left out when either is given. */
   from?: number;
   to?: number;

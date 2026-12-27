@@ -98,6 +98,23 @@ test('a link through a possible parent is marked at the unproven step', () => {
   assert.deepEqual(drawn('kit', 'gus'), { words: 'possible great-grandson', of: 'descendant', shared: [], arms: ['gus > ?abe > hal > kit'], wed: false });
 });
 
+test('a marriage that has ended, and a step link of its own', () => {
+  const ended = (id: string, reason: string, by: string, kind = 'marriage'): Partial<LightPerson> => ({ unions: [{ id, kind, start: null, end: { reason, d: null, year: null, by } }] } as Partial<LightPerson>);
+  const h = buildGraph([
+    person('abe', 'M', [], ['bea'], { ...ended('bea', 'death', 'death'), died: { d: '1950' } }), person('bea', 'F', [], ['abe'], ended('abe', 'death', 'death')),
+    person('tom', 'M', [], ['una'], ended('una', 'divorce', 'link')), person('una', 'F', [], ['tom'], ended('tom', 'divorce', 'link')),
+    person('sam', 'M', [], ['val'], ended('val', 'separation', 'link', 'partnership')), person('val', 'F', [], ['sam'], ended('sam', 'separation', 'link', 'partnership')),
+    person('pip', 'F', [], [], { steps: [{ id: 'tom' }] as LightPerson['steps'] }),
+  ]);
+  const w = (a: string, b: string): string => bare(relate(h, h.pos.get(a)!, anchor(h, h.pos.get(b)!), () => null));
+  assert.equal(w('abe', 'bea'), 'late husband');
+  assert.equal(w('bea', 'abe'), 'wife', 'the one who survived is a wife still');
+  assert.equal(w('una', 'tom'), 'former wife');
+  assert.equal(w('val', 'sam'), 'former partner');
+  assert.equal(w('tom', 'pip'), 'stepfather');
+  assert.equal(w('pip', 'tom'), 'stepdaughter');
+});
+
 test('someone with no link on record has no tree', () => {
   assert.equal(related('zed'), null);
 });

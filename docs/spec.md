@@ -324,7 +324,9 @@ Auth
 
 Tree
 - `GET /api/meta` → meta, its `branches` without `summary`, `open` and `rejected`: no page reads them and they are
-  most of its size. The assistant tools (`list_branches`) read them from the record.
+  most of its size. The assistant tools (`list_branches`) read them from the record. With `rev`, `as`,
+  `you: PersonView | null` (the member's own person), `roots: PersonView[]` (the people at the centre: `gen` 0, else
+  everyone on the root line; at most 50) and `anyLeads` (whether anyone in the record has a possible parent).
 - `GET /api/index` → `{etag, people:[light…]}` (send `ETag`; honour `If-None-Match` → 304). The app asks for it
   in parts (next).
 - **Lists read in parts.** A Lambda answers at most 6 MB (after gzip and base64), so no list that grows with the
@@ -341,18 +343,68 @@ Tree
   The app (`web/src/parts.ts`) asks for part 0, then the rest at most four at a time, and joins them in order; a
   part from another record (or one that is gone) starts the reading again, at most three times, after which it is a
   load failure. It keeps the index's ETags: when every part answers 304 nothing has changed.
+- **People a few at a time** (`src/core/viewer.ts`, `src/routes/people.ts`): what a page needs instead of everyone.
+  - `PersonView`: the light record without `q` and `nsrc`, and with
+    - `slug`: the word of their address, exactly what the browser builds from the whole index (`nav-core.ts`);
+    - `children: [id]`, all of them by proven links, in the record's order; `leadChildren?: [id]`, those who name them
+      only as a possible parent; `stepChildren?: [id]`, those their page lists as stepchildren;
+    - what they are to the person looking, in place of the stored `rel`, `gen` and `side`: `rel`, the words of
+      `/api/tree/relative` with a capital ("Possible …" included), `""` for someone not connected and for that person
+      themselves; `gen`, on that person's direct line **only** (possible parents counted; they 0, ancestors 1 and up,
+      descendants −1 and down); `side`, as `/api/tree/relative` gives it or `null`; `ahn?`, the Ahnentafel number of a
+      direct ancestor through proven links (1 for the person themselves); `proven?: false`, when the link holds only
+      through a possible parent.
+  - `as=<person>`, on every route here and on `/api/search`, `/api/people/{id}` and `/api/relationship`: whose view it
+    is, by id or address. Default: the member's own person, else the first root. Anyone in the record may be looked
+    from; anyone else is `404 not_found`, as their page is. The answer's `as` is the id used (`null` in a record with
+    neither).
+  - `rev` in an answer is the record's version number, and `rev=<number>` in a request works as it does with `part`,
+    here and on those three routes and `/api/meta` (`400 bad_request` when it is not a whole number).
+  - The three routes below send `ETag: "k<contract>-<etag>-<which answer>-<as>"` with `Cache-Control: private,
+    no-cache`; `If-None-Match` → 304. The contract number (`VIEW_SHAPE`) rises when a field changes.
+  - No list of people is let past about 850 kB of JSON, whatever the limit allows.
+  - People, fields and links an administrator has hidden are not in the record these read, so they are in no answer.
+  - `GET /api/people?ids=<word>,<word>` → `{rev, as, people: [PersonView], found: {"<word>": id}, missing: [word]}`.
+    1 to 100 words (else `400 bad_request`), each an id or the word of an address; `people` has each person once, in
+    the order first asked for; a word that names nobody, whatever it looks like, is in `missing`.
+  - `GET /api/people/{id}/ancestors?leads=1&after=&limit=` → `{rev, as, person, summary: {ancestors, generations,
+    leads, earliest}, total, ancestors: [{id, gen, ahn, lead?}], people: [PersonView], next}`. The person's direct
+    ancestors in Ahnentafel order: through proven links, or with `leads=1` with a possible parent standing where a
+    proven one is missing (`lead: true` for whoever is reached only so). `gen` and `ahn` in `ancestors` count from
+    `person`; `people` are the same ones, one for one, as `as` sees them. `summary` is what Home and the Tree say,
+    the same with and without leads: proven ancestors not themselves graded a lead or rejected, their generations,
+    how many more leads would add, and the earliest year of birth among the proven (0: none known). `limit` is 400
+    unless said, at most 1,000; a page may be shorter. `next` is the `after` of the next page (an id), `null` on the
+    last; an `after` that is not one of them is `400 bad_request`. `{id}` may be the word of an address. The code is
+    the browser's (`web/src/ancestry.ts`).
+  - `GET /api/home` → `{rev, as, person: PersonView, numbers, people: [PersonView], truncated, line: [number]}`.
+    `numbers`: `summary` above with `living` (relatives by blood or marriage who are living) and `pictures` (gallery
+    pictures that name the person or a relative). `people`: the person, six generations of ancestors through proven
+    links, then four of descendants with each one's partners, nearest first, at most 1,000 (`truncated: true` when
+    cut). `line`: the Ahnentafel numbers of every confirmed ancestor, at most 5,000, for counting those beyond the
+    ones drawn. In a record with nobody to start from, `person` and `numbers` are `null` and the lists empty.
 - `GET /api/people/{id}` → `{person, sources:[…sources cited by the person and their timeline], media:[…media records with url],
   service:[…service entries shown on this profile], visit:[…places to see that relate to this person],
-  actions:[{id,title,kind,value,question,cost,time,who,status}…open help-wanted actions that would settle this person]}`
+  actions:[{id,title,kind,value,question,cost,time,who,status}…open help-wanted actions that would settle this person]}`.
+  `{id}` may be the word of the person's address (here and on `/ancestors` only). With `rev`, `as`, `cast:
+  [PersonView]` and `tie`. `cast` is the person themselves, then everyone the page's Family part names: parents
+  (possible and adoptive ones too), step-parents and the parent each married, brothers and sisters (half and step),
+  husbands, wives and partners, children (possible ones too), the children's other parents, stepchildren; and
+  everyone in `tie`. `tie` is how the person is tied to `as`, as the page draws it, `null` when no link is on record:
+  `{of: "ancestor"|"descendant"|"other", shared: [id], arms: [[{id, by?: "child"|"married"|"step", unproven?}]], wed?}`
+  (`web/src/kinship.ts`, `Tie`).
 - `GET /api/search?q=&within=<personId>&relation=ancestors|descendants|both&group=&status=&side=&photo=1&ancestorsOnly=1&order=gen|name|born&limit=&offset=`
-  → `{total, people:[light…]}`. `q` matches every word against name, also-known-as names
+  → `{total, rev, as, people:[PersonView]}`. `q` matches every word against name, also-known-as names
   (birth and married surnames) and places, accent-insensitive. `within`+`relation` restricts to a sub-tree.
-  `side`, `ancestorsOnly` and the `gen` order count from the signed-in member: their father's or mother's side
+  `side`, `ancestorsOnly` and the `gen` order count from the signed-in member, or from `as`: their father's or mother's side
   (as `/api/tree/relative` gives it), their direct ancestors (possible parents counted), and their direct line
   nearest first, then everyone else by birth year and name. For a member whose person is not in the record they
-  count from the root children (the stored `side` and `gen`). The people returned keep their stored fields.
+  count from the root children (the stored `side` and `gen`).
 - `GET /api/tree?root=<id>&up=<n≤12>&down=<n≤6>` → `{root, people:[light… each with depth], truncated}`: `up` generations of ancestors and `down` of descendants; `depth` is signed generations from the root (ancestors positive, descendants negative). Lead-only parents are included when `leads=1`.
-- `GET /api/relationship?a=<id>&b=<id>` → `{label, inverse, path:[ids]}` (what a is to b, and b to a) or `{label:null}`
+- `GET /api/relationship?a=<id>&b=<id>` → `{label, inverse, path:[ids], rev, as, tie, people:[PersonView]}` (what a is to b,
+  and b to a). `tie` draws it (as above, counted from b) and `people` are a, b and everyone in `tie` and `path`. A
+  link that holds only through a possible parent has `label: null` with its words in `possible` ("possible
+  great-grandfather") and a `tie`; no link at all is `label: null` and `tie: null`.
 - `GET /api/sources?q=&kind=&opened=1&limit=&offset=` → `{total, sources:[… each with citedBy:[{id,name}] (max 8) and citedCount], saved, linkOnly}`
   (`saved` / `linkOnly` count the whole record, not the search: sources with a copy kept, and sources with a link but no copy).
   Wherever the API returns a source it carries `copy: ["text","file","pdf","wayback"]` (the kinds that can be opened; absent when none).
@@ -2101,7 +2153,8 @@ words back. Someone whose dates were never changed here has exactly the research
   {gen, label, side, proven}}}`. `from` defaults to the caller's own person (`400 from_required` when the
   account has none); `404 not_found` for an id that is not in the record. One entry for every person
   **connected** to the starting person, the starting person included: a blood relative, the husband or
-  wife of a blood relative, or a blood relative of the starting person's own husband or wife. Anyone
+  wife of a blood relative, a blood relative of the starting person's own husband or wife, a step-parent or
+  stepchild, or the child of a step-ancestor by another marriage ("Step-brother", "Step-great-aunt"). Anyone
   further off (an in-law's own family, someone with no link on record) is not in `people`.
   - `gen`: generations above the starting person, for everyone listed (not only the direct line). Parents 1, grandparents 2, children −1,
     grandchildren −2; brothers, sisters, cousins and spouses 0; a first cousin once removed is 1 or −1.
@@ -2117,10 +2170,12 @@ words back. Someone whose dates were never changed here has exactly the research
   - `proven`: `false` when the link holds only if a possible, unproven parent is the parent; the label
     then begins "Possible …". Proven links are looked for first.
   The answer is worked out in the in-memory index once for each starting person and kept until the
-  record changes (the 60 most recently used starting persons per record). It carries an `ETag`
+  record changes (the 60 most recently used starting persons per record, at well under 1 MB each for 50,000
+  people: what is said of each person is a two-byte entry in one table all the views share). It carries an `ETag`
   (`"<record etag>-rel-<person id>"`); send `If-None-Match` and expect `304`. About 150 kB for the
   whole tree from a root child, a few milliseconds to work out (one pass over the tree, not a walk per person).
-  A step link recorded with no marriage to a parent connects them too, with no `side`.
+  A step link recorded with no marriage to a parent connects them too, with no `side` of its own (that of the
+  relative they also married, when there is one).
   The stored root-relative values (`gen`, `rel`, `side` on each person) are unchanged and are what the
   static build uses. What the server itself says to a member about people (the assistants' tools) is read
   from this view (`core/relative.ts` `viewerOf`), except that `gen` is then given on their direct line only. For the configured root this route gives the same generation numbers; the words
@@ -3659,7 +3714,8 @@ is compared on the keys sent). An ended link is still a link: a former partner, 
 - **Role words.** `ConnectionFact.role`, a partner add's summary and `GET /api/relationship` between the two
   read "former husband | wife | partner" for a link ended otherwise than by a death, and "late …" when a death
   ended it and the one being named is the one who died (never said of someone living, or of the survivor,
-  who stays "wife"). Unended links are unchanged, and so are in-law labels and the stored `rel`.
+  who stays "wife"). The pages say the same: every wording, here and in the app, is the one set of rules in
+  `web/src/kinship.ts` (`say`). Unended links are unchanged, and so are in-law labels and the stored `rel`.
   `/api/tree/relative` words these as `GET /api/relationship` does. A `step` link with no marriage to a parent
   reads "stepfather | stepmother | step-parent" (and "stepson | stepdaughter | stepchild") in both, as in
   `connections`.

@@ -1003,8 +1003,8 @@ describe('reading the record', () => {
     expect((await c.get('/api/tree?root=nobody')).status).toBe(404);
     expect((await c.get('/api/tree')).status).toBe(404);
 
-    expect((await c.get('/api/relationship?a=lee&b=kit')).body).toEqual({ label: '1st cousin once removed', inverse: '1st cousin once removed', path: ['lee', 'ray', 'ned', 'gus', 'tom', 'kit'] });
-    expect((await c.get('/api/relationship?a=nil&b=kit')).body).toEqual({ label: null });
+    expect((await c.get('/api/relationship?a=lee&b=kit')).body).toMatchObject({ label: '1st cousin once removed', inverse: '1st cousin once removed', path: ['lee', 'ray', 'ned', 'gus', 'tom', 'kit'] });
+    expect((await c.get('/api/relationship?a=nil&b=kit')).body).toMatchObject({ label: null, tie: null });
     expect((await c.get('/api/relationship?a=nobody&b=kit')).status).toBe(404);
 
     const places = await c.get('/api/places');

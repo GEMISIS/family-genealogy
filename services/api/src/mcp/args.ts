@@ -5,8 +5,7 @@
  * instead of their id. What was read differently from how it was sent is said in the answer
  * (`argumentNotes`). Anything else is refused with what to send. The tools that write stay strict.
  */
-import { namesFor } from '../../../../web/src/nav-core.ts';
-import type { PeopleNames } from '../../../../web/src/nav-core.ts';
+import { slugsOf } from '../core/slugs';
 import type { Snapshot } from '../core/snapshot';
 import type { TreeIndex } from '../core/tree';
 import { fold, queryWords, squash, textMatches } from '../core/tree';
@@ -133,13 +132,6 @@ export function note(ctx: object, text: string): void {
 // ---------------------------------------------------------------------------------------------
 // a person, however they were named
 // ---------------------------------------------------------------------------------------------
-
-const slugTables = new WeakMap<TreeIndex, PeopleNames>();
-const slugsOf = (idx: TreeIndex): PeopleNames => {
-  let t = slugTables.get(idx);
-  if (!t) slugTables.set(idx, (t = namesFor(idx.light)));
-  return t;
-};
 
 /** The word of a page address that names the person, or the text as it is. */
 function fromAddress(v: string): string {
