@@ -81,9 +81,9 @@ export const adminRoutes: Route[] = [
       if (body.kind !== undefined && body.kind !== 'person') return error(400, 'invalid_input', `kind is "person" or "group" (at most ${GROUP_MAX_USES} places).`);
       for (const k of Object.keys(body)) {
         if (k === 'kind') continue;
-        if (!['personId', 'label', 'expiresDays'].includes(k)) return error(400, 'invalid_input', 'An invite takes a person, a note and a number of days. It works once.');
+        if (!['personId', 'label', 'expiresDays', 'livingConfirmed'].includes(k)) return error(400, 'invalid_input', 'An invite takes a person, a note and a number of days. It works once.');
       }
-      return answer(await invitePerson(deps, user, { personId: body.personId, label: body.label, expiresDays: body.expiresDays }));
+      return answer(await invitePerson(deps, user, { personId: body.personId, label: body.label, expiresDays: body.expiresDays, livingConfirmed: body.livingConfirmed }));
     }),
   ),
 
@@ -156,7 +156,7 @@ export const adminRoutes: Route[] = [
       const body = readJsonBody(req);
       if (body.set !== undefined) {
         if (body.confirm !== undefined || body.unlink !== undefined || body.personId !== undefined) return error(400, 'invalid_input', 'Send one of set, unlink or confirm.');
-        return json(200, { ok: true, ...(await linkAccount(deps, user, params.sub, { set: body.set })) });
+        return json(200, { ok: true, ...(await linkAccount(deps, user, params.sub, { set: body.set, livingConfirmed: body.livingConfirmed })) });
       }
       const unlink = body.unlink === true || body.confirm === false;
       if (!unlink && body.confirm !== true) return error(400, 'invalid_input', 'Send one of set, unlink or confirm.');

@@ -58,6 +58,18 @@ export function accountPerson(snap: Snapshot, personId: unknown): { id: string; 
   if (isPlainObject(person.died) || person.minor === 1) return null;
   return { id: person.id, name: person.name };
 }
+/**
+ * An account opens the family's record to whoever holds it, so the person it is for has to be living. Where the record
+ * only has no death for them (which many an ancestor has not) an assistant is refused, and an administrator on the
+ * site is asked: `sure` is their yes.
+ */
+function refuseUnlessLiving(snap: Snapshot, personId: string, how: How, sure: unknown): void {
+  const p = snap.index.people[snap.index.pos.get(personId) as number];
+  if (!p || p.living === 1 || (sure === true && !how.via)) return;
+  const known = `No death is recorded for ${p.name}${p.born?.d ? ` (born ${p.born.d})` : ''}, and they are not marked as living.`;
+  if (how.via) refuse(400, 'not_marked_living', `${known} Through an assistant only someone marked as living can be given an account: a person can do it on the site.`);
+  refuse(409, 'not_marked_living', `${known} An account is for someone living: is this the right person?`);
+}
 const nameOf = (snap: Snapshot, id: string | null): string | null => (id !== null && snap.index.pos.has(id) ? snap.index.people[snap.index.pos.get(id)!].name : null);
 
 /** Through an assistant, an administrator's account is left alone. */
@@ -80,7 +92,7 @@ export async function unverifiedAccounts(deps: AppDeps, only?: string): Promise<
   return new Set(rows.map((r) => r.id));
 }
 
-/** Through an assistant, nobody is told who such an account is: a person who can ask them decides it on the site. */
+/** An assistant does not say who such an account is: a person, who can ask them, decides it on the site. */
 async function refuseUnverified(deps: AppDeps, sub: string, how: How): Promise<void> {
   if (how.via && ((await joinedByGroup(deps.db, sub)) || (await unverifiedAccounts(deps, sub)).size)) refuse(403, 'needs_person', 'Nobody has verified whose account this is: they joined with a group link, which can be passed on to anyone, or are waiting for an administrator to say who they are. A person decides that on the site, on the Identity page, not an assistant.');
 }
@@ -141,11 +153,13 @@ async function creating<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** An invite for one named person: someone living who is not a child and has no account. It works once, and expires. */
-export async function invitePerson(deps: AppDeps, admin: By, input: { personId?: unknown; label?: unknown; expiresDays?: unknown }, how: How = {}): Promise<Invite & { code: string }> {
-  const person = accountPerson(await deps.tree.get(), input.personId) ?? refuse(400, 'invalid_person', 'Choose the person in the tree this invite is for: someone living who is not a child.');
+export async function invitePerson(deps: AppDeps, admin: By, input: { personId?: unknown; label?: unknown; expiresDays?: unknown; livingConfirmed?: unknown }, how: How = {}): Promise<Invite & { code: string }> {
+  const snap = await deps.tree.get();
+  const person = accountPerson(snap, input.personId) ?? refuse(400, 'invalid_person', 'Choose the person in the tree this invite is for: someone living who is not a child.');
   const days = input.expiresDays;
   if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > INVITE_MAX_DAYS) return refuse(400, 'invalid_input', `Say how many days the invite lasts: expiresDays, a whole number from 1 to ${INVITE_MAX_DAYS}. Every invite expires.`);
   if ((await deps.db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [person.id])).length) refuse(409, 'has_account', 'That person already has an account.');
+  refuseUnlessLiving(snap, person.id, how, input.livingConfirmed);
   if (how.via && !(await allowToday(deps.kv, admin.sub, 'assistant-invites', ASSISTANT_INVITES_PER_DAY, deps.now()))) refuse(429, 'too_many_invites', `At most ${ASSISTANT_INVITES_PER_DAY} invites a day can be made through assistants. More can be made on the site, on the Invites page.`);
   const invite = await creating(() => createInvite(deps.db, { personId: person.id, label: input.label, expiresDays: days }, admin.sub, deps.now()));
   await audit(deps, admin, how, { action: 'invite-created', target: invite.id, reason: '', detail: { days } });
@@ -222,12 +236,12 @@ async function accountOf(deps: AppDeps, sub: unknown): Promise<{ sub: string; pr
 }
 
 /** `personId` with `confirm` and `unlink`: who the caller saw the account linked to (refused when it has moved since). */
-export type LinkChange = { set: unknown } | { confirm: true; personId?: unknown } | { unlink: true; personId?: unknown };
+export type LinkChange = { set: unknown; livingConfirmed?: unknown } | { confirm: true; personId?: unknown } | { unlink: true; personId?: unknown };
 
 /**
  * Who an account is in the tree.
  *  - `set`: links or re-links the account to that person: someone living, not a child, who has no account
- *    (409 person_taken). An unlinked account becomes active; its member is asked "Is this you?" again.
+ *    (409 person_taken; 409 not_marked_living until `livingConfirmed`, for someone the record only has no death for). An unlinked account becomes active; its member is asked "Is this you?" again.
  *  - `unlink`: takes the person away: the account is unlinked, its research consent is off, its tokens are
  *    revoked, and it sees no family data.
  *  - `confirm`: a link the member made themselves becomes an administrator's (it can open their branch from now on).
@@ -243,7 +257,9 @@ export async function linkAccount(deps: AppDeps, admin: By, account: unknown, ch
   };
   try {
     if ('set' in change) {
-      const person = accountPerson(await deps.tree.get(), change.set) ?? refuse(400, 'invalid_person', 'Choose someone in the record who is living and not a child.');
+      const snap = await deps.tree.get();
+      const person = accountPerson(snap, change.set) ?? refuse(400, 'invalid_person', 'Choose someone in the record who is living and not a child.');
+      refuseUnlessLiving(snap, person.id, how, change.livingConfirmed);
       const saved = await deps.profiles.relink(sub, person.id, admin.sub);
       changed();
       // (on the site the account row itself keeps who linked it and when; what an assistant does is always in the audit trail)
@@ -254,6 +270,7 @@ export async function linkAccount(deps: AppDeps, admin: By, account: unknown, ch
     if (change.personId !== undefined && change.personId !== (current.personId ?? null)) refuse(409, 'link_changed', 'That account has been linked to someone else since the page was loaded. Reload and check again.');
     if (current.personId === null || current.personId === undefined) return refuse(409, 'no_link', 'That account is not linked to anyone in the tree.');
     if ('confirm' in change) {
+      if (how.via) refuseUnlessLiving(await deps.tree.get(), current.personId, how, false);
       if (current.linkStatus === 'pending') {
         await deps.db.execute("UPDATE fh.account SET link_state = 'confirmed', link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, new Date(deps.now()).toISOString(), admin.sub]);
         await audit(deps, admin, how, { action: 'link-confirmed', kind: 'account', target: sub, reason: '' });

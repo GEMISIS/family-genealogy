@@ -282,7 +282,7 @@ With the switch on:
 | `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. Refused for an account nobody has verified: who joined with a group link is decided on the site. |
 | `set_account_disabled` | Disable or re-enable an account, with a reason. |
 | `list_invites` | The invites and what became of each. Never their codes. |
-| `create_invite` | An invite for one named person, who is living, not a child and without an account; at most ten a day. Its link is shown once. |
+| `create_invite` | An invite for one named person, who is marked as living in the record, not a child and without an account; at most ten a day. Its link is shown once. |
 | `revoke_invite` | Withdraw an invite. |
 
 What an assistant does to invites, links and accounts goes through the same checks as the admin pages, and its

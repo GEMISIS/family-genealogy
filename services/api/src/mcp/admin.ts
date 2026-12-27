@@ -282,7 +282,7 @@ const ACCOUNTS: readonly ToolDefinition[] = [
     adminOnly: true,
     destructive: true,
     description:
-      'For an administrator\'s assistant. Who an account is in the tree. `action: "confirm"` confirms the person a member chose themselves; "link" ties the account to `personId` (someone living, not a child, without an account), and its member is asked "Is this you?" at their next visit; "unlink" takes the person away: the account then sees no family data, its research consent is off and its tokens are revoked. ' +
+      'For an administrator\'s assistant. Who an account is in the tree. `action: "confirm"` confirms the person a member chose themselves; "link" ties the account to `personId` (someone marked as living, not a child, without an account), and its member is asked "Is this you?" at their next visit; "unlink" takes the person away: the account then sees no family data, its research consent is off and its tokens are revoked. ' +
       'Who somebody is opens the family\'s private record to them and their branch to research: do this only when the administrator has said who the account belongs to, never from a name that merely matches. An account that joined with a group link, or whose request to be recognised still waits, is refused: a person decides who they are, on the site\'s Identity page. An administrator\'s account, your own included, cannot be changed here. The change is in the audit trail.',
     inputSchema: object(
       {
@@ -372,7 +372,7 @@ const INVITES: readonly ToolDefinition[] = [
     readOnly: false,
     adminOnly: true,
     description:
-      `For an administrator's assistant. Makes an invite for ONE named person in the tree: someone living, not a child, who has no account. It works once and expires after \`expiresDays\` (1 to ${INVITE_MAX_DAYS}). Whoever opens the link becomes that person's account and can read the family's private record, so make one only for someone the administrator has named, and give the \`link\` to the administrator alone: it is shown this once, and it is theirs to pass on. ` +
+      `For an administrator's assistant. Makes an invite for ONE named person in the tree: someone marked as living, not a child, who has no account. It works once and expires after \`expiresDays\` (1 to ${INVITE_MAX_DAYS}). Whoever opens the link becomes that person's account and can read the family's private record, so make one only for someone the administrator has named, and give the \`link\` to the administrator alone: it is shown this once, and it is theirs to pass on. ` +
       `At most ${ASSISTANT_INVITES_PER_DAY} a day through assistants. Group invites are made on the site only.`,
     inputSchema: object(
       { personId: PERSON_ID('Who the invite is for.'), expiresDays: { type: 'integer', minimum: 1, maximum: INVITE_MAX_DAYS, description: 'How many days it lasts.' }, note: { type: 'string', maxLength: 80, description: 'A note for the administrators\' list.' } },

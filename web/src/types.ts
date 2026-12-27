@@ -1246,7 +1246,8 @@ export interface Invite {
 }
 
 export type InviteInput =
-  | { kind?: 'person'; personId: string; label?: string; expiresDays?: number }
+  /** `livingConfirmed`: yes, they are, though the record does not say so (asked for by `409 not_marked_living`) */
+  | { kind?: 'person'; personId: string; label?: string; expiresDays?: number; livingConfirmed?: true }
   | { kind: 'group'; label: string; expiresDays: number; maxUses?: number };
 
 export interface OkAnswer {

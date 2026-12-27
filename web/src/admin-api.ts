@@ -356,7 +356,8 @@ export const adminApi = {
   accounts: (): Promise<AdminAccount[]> => api<AdminAccount[]>('GET', '/api/admin/users'),
   unlinked: (): Promise<UnlinkedAccount[]> => api<UnlinkedAccount[]>('GET', '/api/admin/users/unlinked'),
   /** Links or re-links: the member is asked "Is this you?" again and their research consent is switched off. */
-  link: (sub: string, personId: string): Promise<LinkAnswer> => api<LinkAnswer>('POST', user(sub) + '/link', { set: personId }),
+  /** `living`: yes, they are, though the record does not say so (asked for by `409 not_marked_living`). */
+  link: (sub: string, personId: string, living?: true): Promise<LinkAnswer> => api<LinkAnswer>('POST', user(sub) + '/link', { set: personId, ...(living ? { livingConfirmed: true } : {}) }),
   unlink: (sub: string): Promise<LinkAnswer> => api<LinkAnswer>('POST', user(sub) + '/link', { unlink: true }),
   /** Confirms a link the member made themselves. */
   confirmLink: (sub: string): Promise<LinkAnswer> => api<LinkAnswer>('POST', user(sub) + '/link', { confirm: true }),

@@ -1864,7 +1864,9 @@ section is the detail. `docs/database.md` describes every table and query.
 ### Routes: administrators (all `adminOnly`)
 
 - Invites: `GET /api/admin/invites`; `POST /api/admin/invites` `{personId, label?, expiresDays}` (**required**,
-  1–30; `400 invalid_input`, `400 invalid_person`, `409 has_account`); `DELETE /api/admin/invites/{id}`.
+  1–30; `400 invalid_input`, `400 invalid_person`, `409 has_account`, and `409 not_marked_living` for someone the record
+  has no death for but does not mark as living, until the page has asked and sends `livingConfirmed: true`; linking an
+  account asks the same, and an assistant can do neither); `DELETE /api/admin/invites/{id}`.
 - Accounts: `GET /api/admin/users` → one row per account: the earlier fields plus `personName`, `unlinked`,
   `lastSeenAt`, `invitedBy`, `settled` (the member has answered "Is this you?" with yes), `setup` (the step
   their first sign-in is at), `mfa` (`totp`, `email`, `totp+email` or null: as recorded when it was set up

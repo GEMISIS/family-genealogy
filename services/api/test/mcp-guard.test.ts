@@ -107,3 +107,26 @@ describe('who somebody is', () => {
     expect((await tool(w, w.helper, 'list_accounts', { status: 'active' })).accounts.filter((a: any) => a.notVerified)).toEqual([]);
   });
 });
+
+describe('an account is for someone living', () => {
+  it('an ancestor whose death is not on record is neither invited nor linked through an assistant; the site asks first', async () => {
+    const w = await world();
+    await w.t.db.execute("UPDATE fh.person SET death_date = NULL, death_place = NULL, is_living = false WHERE id = 'abe'");
+    await w.t.db.execute('UPDATE fh.tree_version SET version = version + 1');
+    w.t.app.deps.tree.invalidate();
+    const spare = await signUpRelative(w.t, await inviteFor(w.t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
+    const account = (await spare.get('/api/me')).body.user.sub as string;
+    expect((await tool(w, w.helper, 'create_invite', { personId: 'abe', expiresDays: 7 })).refused).toMatch(/not_marked_living\): No death is recorded for Abe Alder/);
+    expect((await tool(w, w.helper, 'link_account', { account, action: 'link', personId: 'abe' })).refused).toContain('not_marked_living');
+    // the site: a question, and the answer is the administrator's
+    const invite = { personId: 'abe', expiresDays: 7 };
+    expect((await w.admin.post('/api/admin/invites', invite)).body).toMatchObject({ error: 'not_marked_living', message: expect.stringContaining('No death is recorded for Abe Alder') });
+    expect(await w.t.db.query("SELECT 1 FROM fh.invite WHERE person_id = 'abe'")).toEqual([]);
+    expect((await w.admin.post('/api/admin/invites', { ...invite, livingConfirmed: true })).status).toBe(200);
+    expect((await w.admin.post(`/api/admin/users/${account}/link`, { set: 'abe' })).status).toBe(409);
+    expect((await w.admin.post(`/api/admin/users/${account}/link`, { set: 'abe', livingConfirmed: true })).status).toBe(200);
+    // confirming a link somebody made themselves is the same question
+    await w.t.db.execute("UPDATE fh.account SET link_state = 'self-confirmed' WHERE id = $1", [account]);
+    expect((await tool(w, w.helper, 'link_account', { account, action: 'confirm', personId: 'abe' })).refused).toContain('not_marked_living');
+  });
+});

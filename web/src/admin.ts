@@ -66,6 +66,17 @@ export function buttons(root: ParentNode, selector: string): HTMLButtonElement[]
 export function safeId(s: unknown): string { return String(s).replace(/[^A-Za-z0-9_-]/g, ''); }
 /* What to say for a refusal: plain words for the codes a page expects, the API's own sentence otherwise. */
 export function say(e: StoreError, words?: Record<string, string>): string { return (words && words[e.code]) || e.message || 'Something went wrong. Try again.'; }
+/** Sends what gives somebody an account, and asks first where the record has no death for them and does not mark them
+    as living either: many an ancestor has no death on record. */
+export function askingIfLiving<T>(send: (living?: true) => Promise<T>): Promise<T> {
+  return send().catch((e: StoreError) => {
+    if (e.code !== 'not_marked_living') throw e;
+    return u.ask({ title: 'Is this someone living?', body: '<p>' + esc(e.message) + '</p>', ok: 'Yes, they are living', cancel: 'Go back' }).then((yes) => {
+      if (yes) return send(true);
+      throw Object.assign(new Error('Nothing was done. Choose someone who is living.'), { status: e.status, code: 'invalid_person_chosen' });
+    });
+  });
+}
 /* a day with the time of day: the change log and the notices have several things on one day */
 export function stamp(s: string | null | undefined): string {
   if (!s) return '';
@@ -894,7 +905,7 @@ v.adminInvites = (seq) => {
       forWhom = person.name;
     }
     const btn = u.el('inv-go'); busy(btn, true, 'Creating…');
-    store.admin.createInvite(body).then((inv) => {
+    askingIfLiving((living) => store.admin.createInvite(living && 'personId' in body ? { ...body, livingConfirmed: living } : body)).then((inv) => {
       busy(btn, false); u.el('inv-label', HTMLInputElement).value = ''; u.el('inv-glabel', HTMLInputElement).value = ''; who2.set(null);
       const code = inv.code || '', link = inviteLinkOf(code), group = inv.kind === 'group';
       const name = group ? inv.label || forWhom : inv.personName || forWhom;
@@ -908,7 +919,7 @@ v.adminInvites = (seq) => {
       u.el('inv-new-copy-link').addEventListener('click', () => { u.copy(u.el('inv-new-link', HTMLInputElement), u.el('inv-new-copy-link')); });
       u.el('inv-new-box').focus({ preventScroll: true });
       drawInvites(seq);
-    }, (e: StoreError) => { busy(btn, false); u.showErrors(form, [{ id: e.code === 'invalid_person' || e.code === 'has_account' ? 'inv-who' : '', msg: say(e, INVITE_REFUSED) }]); });
+    }, (e: StoreError) => { busy(btn, false); u.showErrors(form, [{ id: e.code === 'invalid_person' || e.code === 'invalid_person_chosen' || e.code === 'has_account' ? 'inv-who' : '', msg: say(e, INVITE_REFUSED) }]); });
   });
   drawInvites(seq);
   u.title('Admin · invites');
