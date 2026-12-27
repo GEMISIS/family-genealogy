@@ -327,6 +327,7 @@ details summary { cursor: pointer; font: 500 14px var(--ui); }
 .dlg form { display: grid; gap: 14px; }
 .dlg h2 { font-size: 26px; }
 .dlg #dlg-b { font-size: 16px; }
+.dlg #dlg-b p + p { margin-top: 10px; }
 .dlg .actions { justify-content: flex-end; }
 @media (max-width: 420px) { .top { padding-left: 12px; padding-right: 12px; } .mark { font-size: 19px; } .p-head { grid-template-columns: 1fr; } }
 
@@ -3264,9 +3265,6 @@ html.pd-lock, html.pd-lock body { overflow: hidden; }
 /* on a page of cards there is room: the reasons wrap (the photo viewer's card scrolls them sideways) */
 .cc .pv-chips { flex-wrap: wrap; overflow: visible; }
 .cc .pv-chip { flex: 0 1 auto; white-space: normal; }
-.cc-moved { display: grid; gap: 8px; padding: 10px 12px; border-left: 3px solid var(--autumn); background: var(--autumn-wash); border-radius: 0 8px 8px 0; font: 14.5px/1.5 var(--ui); }
-.cc-moved p { margin: 0; overflow-wrap: anywhere; }
-.cc-moved[hidden] { display: none; }
 .ap-empty { padding: 12px 0; }
 .adm-cc .rm-box { margin-top: 4px; }
 @media (max-width: 600px) {
@@ -3286,27 +3284,14 @@ html.pd-lock, html.pd-lock body { overflow: hidden; }
    small dialog (change-card.ts) and the queue's list of pages (admin.ts) ---------- */
 .pr-count { align-self: center; font: 600 14px/1.35 var(--ui); color: var(--ink); }
 .pr-count[hidden] { display: none; }
-.pr-last { margin: 0; padding: 6px 12px; border-left: 3px solid var(--oak); background: var(--oak-wash); border-radius: 0 8px 8px 0; font: 600 14px/1.45 var(--ui); }
 .pr-why { display: grid; gap: 8px; }
-.pr-why[hidden], .pr-moved[hidden], .pr-acts[hidden] { display: none; }
 .pr-why label { font: 600 15px/1.3 var(--ui); }
-.pr-why textarea { width: 100%; min-height: 56px; font-size: 16px; }
+.pr-why textarea { width: 100%; min-height: 56px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); color: var(--ink); font: 16px/1.45 var(--body); }
+.pr-why textarea:focus-visible { outline: 2px solid var(--acorn); outline-offset: 1px; }
 .pr-why .field-err, .pr-why .hint { margin: 0; }
 .pr-why .pv-chips { flex-wrap: wrap; overflow: visible; }
 .pr-why .pv-chip { min-height: 40px; flex: 0 1 auto; white-space: normal; }
 .pr-why .pv-chip[aria-pressed="true"] { border-color: var(--oak); background: var(--oak-wash); box-shadow: 0 0 0 1px var(--oak); }
-.pr-moved { display: grid; gap: 8px; padding: 12px; border-left: 3px solid var(--autumn); background: var(--autumn-wash); border-radius: 0 8px 8px 0; font: 15px/1.5 var(--ui); }
-.pr-moved p { margin: 0; overflow-wrap: anywhere; }
-.pe-dlg .pr-moved { margin-bottom: 16px; }
-/* "Already in the tree?": the namesakes of someone new */
-.pe-dlg .cc-cands { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--acorn); border-radius: 10px; background: var(--acorn-wash); font: 14.5px/1.45 var(--ui); }
-.pe-dlg .cc-cands p { margin: 0; font-weight: 600; }
-.pe-dlg .cc-cands ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.pe-dlg .cc-cands li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; overflow-wrap: anywhere; }
-.pe-dlg .cc-cands .btn { min-height: 44px; }
-.pr-acts { align-items: stretch; }
-.pr-acts .btn { min-height: 48px; }
-.pr-acts .btn[hidden] { display: none; }
 .pr-about { margin: 0; font: 600 16px/1.4 var(--ui); overflow-wrap: anywhere; }
 .pr-dlg .cc-acts .btn, .pr-dlg .pv-dec .btn { min-height: 48px; }
 .pr-dlg .pv-chips { flex-wrap: wrap; overflow: visible; }
@@ -3322,7 +3307,6 @@ html.pd-lock, html.pd-lock body { overflow: hidden; }
 .pr-h-who { list-style: none; margin: 0; padding: 0; font: 13.5px/1.5 var(--ui); color: var(--muted); }
 .pr-h-who li:last-child { color: var(--ink); font-weight: 600; }
 .pr-h-why { margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--acorn-wash); font: 14px/1.45 var(--ui); }
-.pr-queue { margin: 0 0 22px; }
 .pr-pages { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .pr-pages li { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); }
 .pr-pg { flex: 1 1 auto; min-width: 0; display: grid; gap: 6px; font: 15px/1.45 var(--ui); overflow-wrap: anywhere; }
@@ -3342,12 +3326,8 @@ html.pd-lock, html.pd-lock body { overflow: hidden; }
 /* where the dialog is a full-height sheet */
 @media (max-width: 700px) {
   /* the decision buttons stay at its foot, so they do not move from one change to the next */
-  .pe-dlg .pd-body:has(> .pr-acts) { display: flex; flex-direction: column; }
-  .pe-dlg .pd-body:has(> .pr-acts) > * { flex: none; }
   /* the body has 14px of padding here: the footer reaches its edges and no further, so nothing slides sideways */
-  .pe-dlg .pd-body > .pr-acts { margin: auto -14px 0; }
   .pe-dlg .pd-body > .pr-foot { margin-left: -14px; margin-right: -14px; }
-  .pr-acts .btn { flex: 1 1 40%; justify-content: center; }
 }
 
 /* ---------- family links (profile-edit.ts): a waiting link's chip on the relative's card, over its edge so the card
@@ -3529,3 +3509,119 @@ li.pe-anchor > .pe-abs.ple-dup { inset: -9px 8px auto auto; margin: 0; z-index: 
 /* the dialogs' Close is as tall as anything else a finger taps */
 @media (max-width: 700px), (pointer: coarse) { .pd-x { min-height: 44px; } }
 @media (max-width: 700px), (pointer: coarse) { .pe-dlg input[type="file"], .pd-back .linkish { min-height: 44px; } }
+
+/* ---- reviewing what waits on a page (review.ts): every piece at once, before and after, under the page's own headings.
+   A piece's buttons, its reason and what became of it share one row of one height, and the foot of the dialog keeps
+   its height, so nothing moves when something is chosen ---- */
+@media (min-width: 701px) { .rv-dlg { width: min(880px, 94vw); } .rv-dlg:not(.rv-lone) { height: min(90vh, 880px); } .rv-dlg2 { width: min(760px, 94vw); } }
+.rv-body { gap: 26px; scroll-padding: 12px; }
+.rv-g { display: grid; gap: 10px; min-width: 0; }
+.rv-g + .rv-g { padding-top: 22px; border-top: 1px solid var(--rule); }
+.rv-gh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.rv-gh h3 { font: 600 16px/1.35 var(--ui); overflow-wrap: anywhere; }
+.rv-gh .note { flex: 1 1 100%; margin: 0; }
+.rv-when { font-weight: 400; color: var(--muted); }
+.rv-sum { flex: 1 1 100%; margin: 0; font: italic 17px/1.45 var(--body); overflow-wrap: anywhere; }
+.rv-sec { margin: 12px 0 0; font: 600 12px/1.3 var(--ui); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.rv-p { min-width: 0; display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--rule); border-left: 4px solid var(--rule); border-radius: 10px; background: var(--surface); scroll-margin: 12px; }
+.rv-p.is-keep { border-left-color: var(--oak); background: color-mix(in srgb, var(--oak-wash) 55%, var(--surface)); }
+.rv-p.is-drop { border-left-color: var(--autumn); background: color-mix(in srgb, var(--autumn-wash) 45%, var(--surface)); }
+.rv-p.is-done .rv-in { opacity: .62; }
+.rv-p.rv-at { box-shadow: 0 0 0 2px var(--acorn); }
+.rv-in { display: grid; gap: 8px; min-width: 0; }
+.rv-in > * { min-width: 0; margin: 0; }
+.rv-ph { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.rv-t { margin: 0; font: 600 15px/1.4 var(--ui); overflow-wrap: anywhere; }
+.rv-rows { display: grid; gap: 8px; }
+/* one line of change: its name is the piece's own heading already */
+.rv-one .cc-row { display: block; }
+.rv-one dt { display: none; }
+.rv-off .cc-gone { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); }
+.rv-in .cc-mark { border-radius: 14px; }
+.rv-rows .cc-row { grid-template-columns: minmax(0, 8.5em) minmax(0, 1fr); gap: 4px 12px; }
+/* all of it is new: its heading says so, not each of its lines */
+.rv-add:not(.rv-one) .cc-new { display: none; }
+.rv-pick[data-foot-only] { display: none; }
+.rv-act:has([data-foot-only]) { height: 26px; }
+.rv-rows p, .rv-in .cc-reason { margin: 0; }
+.rv-in .cc-reason { font: 14.5px/1.5 var(--ui); overflow-wrap: anywhere; }
+.rv-in .cc-src { font: 14px/1.45 var(--ui); }
+.cc-fold summary { width: fit-content; min-height: 32px; display: flex; align-items: center; gap: 6px; cursor: pointer; color: var(--muted); }
+.cc-fold summary::before { content: ""; width: 6px; height: 6px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); }
+.cc-fold[open] summary::before { transform: rotate(45deg) translate(-1px, -1px); }
+.cc-fold summary::-webkit-details-marker { display: none; }
+.cc-fold summary:hover { color: var(--ink); }
+.cc-fold summary:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; border-radius: 4px; }
+.cc-fold ul { padding: 4px 0 4px 18px; }
+.rv-other { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.rv-other > * { margin: 0; min-width: 0; }
+.rv-more .linkish { min-height: 32px; font: 500 14px/1.4 var(--ui); }
+.rv-who { margin: 0; padding: 8px 12px 10px; border: 1px solid var(--acorn); border-radius: 10px; background: var(--acorn-wash); display: grid; gap: 2px; font: 14.5px/1.45 var(--ui); }
+.rv-who legend { float: left; width: 100%; padding: 0; font-weight: 600; }
+.rv-who.rv-need { box-shadow: 0 0 0 2px var(--autumn); }
+.rv-o { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; overflow-wrap: anywhere; }
+.rv-o input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--oak); }
+.rv-o small { color: var(--muted); }
+.rv-act { display: flex; align-items: center; gap: 8px; height: 44px; min-width: 0; }
+/* with room, the choices stand beside what they are about, and the reason has its place under them from the start */
+@media (min-width: 701px) {
+  .rv-p { grid-template-columns: minmax(0, 1fr) 232px; column-gap: 22px; }
+  .rv-in { grid-column: 1; }
+  .rv-act { grid-column: 2; grid-row: 1; align-self: start; flex-direction: column; align-items: stretch; height: 92px; }
+  .rv-act:has([data-foot-only]) { height: auto; }
+  .rv-act .rv-fate { padding-top: 4px; }
+  .rv-pick { justify-content: space-between; }
+  .rv-moved, .rv-err { grid-column: 1 / -1; }
+}
+.rv-act[hidden], .rv-pick[hidden], .rv-why[hidden], .rv-fate[hidden], .rv-moved[hidden] { display: none; }
+.rv-pick { flex: none; display: flex; gap: 8px; }
+.rv-b { height: 44px; padding: 0 16px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--rule); border-radius: 22px; background: var(--paper); color: var(--ink); font: 500 15px/1 var(--ui); white-space: nowrap; cursor: pointer; }
+.rv-b:hover { border-color: var(--ink); }
+.rv-b:focus-visible, .rv-why:focus-visible { outline: 2px solid var(--acorn); outline-offset: 2px; }
+/* the mark has its place before it shows, so a button chosen keeps its width */
+.rv-b::before { content: ""; width: 12px; height: 12px; border: 1.5px solid var(--muted); border-radius: 50%; }
+.rv-yes[aria-pressed="true"] { background: var(--oak); border-color: var(--oak); color: var(--on-tone); }
+.rv-no[aria-pressed="true"] { background: var(--autumn); border-color: var(--autumn); color: var(--on-tone); }
+.rv-b[aria-pressed="true"]::before { border-color: currentColor; background: currentColor; box-shadow: inset 0 0 0 2.5px var(--oak); }
+.rv-no[aria-pressed="true"]::before { box-shadow: inset 0 0 0 2.5px var(--autumn); }
+.rv-why { flex: 1 1 0; min-width: 0; min-height: 40px; max-height: 44px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); color: var(--ink); font: 16px/1.3 var(--body); }
+.rv-why::placeholder { color: var(--muted); opacity: 1; }
+.rv-why[aria-invalid="true"] { border-color: var(--autumn); box-shadow: 0 0 0 1px var(--autumn); }
+.rv-fate { margin: 0; font: 600 14.5px/1.35 var(--ui); color: var(--muted); }
+.rv-fate.rv-good { color: var(--oak); }
+.rv-err { margin: 0; }
+.rv-moved { display: grid; gap: 8px; padding: 12px; border-left: 3px solid var(--autumn); background: var(--autumn-wash); border-radius: 0 8px 8px 0; font: 15px/1.5 var(--ui); }
+.rv-moved p { margin: 0; overflow-wrap: anywhere; }
+.rv-foot { display: grid; gap: 8px; }
+.rv-line { margin: 0; font: 600 15px/1.35 var(--ui); overflow-wrap: anywhere; }
+.rv-line.rv-bad { color: var(--autumn); }
+.rv-btns { display: flex; flex-wrap: wrap; gap: 10px; }
+.rv-foot .btn { min-height: 44px; }
+.rv-room { min-height: 1.4em; }
+.rv-dlg2 .rv-form > .card { margin: 0; border: 0; padding: 0; background: none; box-shadow: none; }
+/* the dialog's own title says what it is */
+.rv-form .card-h h2, .rv-form .card-h .status { display: none; }
+.rv-queue .rv-qs { overflow-wrap: anywhere; }
+.rv-qsaid { margin: 0 0 14px; font: 15px/1.45 var(--ui); color: var(--muted); outline: none; }
+.rv-qsaid b { color: var(--oak); font-weight: 600; }
+.ac-act { display: grid; gap: 10px; margin: 0; padding-top: 18px; border-top: 1px solid var(--rule); }
+.ac-act-say { display: grid; gap: 8px; }
+.ac-act-say p { margin: 0; font: 15px/1.5 var(--ui); }
+@media (max-width: 700px) {
+  .rv-body { gap: 22px; }
+  .rv-p { padding: 10px 12px; }
+  .rv-pick { gap: 6px; }
+  .rv-b { padding: 0 12px; }
+  /* two rows whatever is offered (two buttons one under the other, or two beside each other over a third), so the foot keeps its height */
+  .rv-foot { gap: 6px; }
+  .rv-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .rv-dlg:not(.rv-lone) .rv-btns { grid-template-rows: 46px 46px; }
+  .rv-foot .btn { width: 100%; height: 46px; padding: 0 10px; font-size: 14px; line-height: 1.2; text-wrap: balance; grid-column: 1 / -1; }
+  .rv-btns:has(> :nth-child(3)) .btn:not(:last-child) { grid-column: auto; }
+  .rv-dlg:not(.rv-lone) .rv-btns > :only-child { grid-row: 2; }
+  .rv-dlg:not(.rv-lone) .rv-line { min-height: 2.7em; display: flex; align-items: center; }
+  .rv-line { font-size: 14px; }
+  /* while the reason is being typed it has the whole row */
+  .rv-act:focus-within .rv-why:focus { flex-basis: 100%; }
+  .rv-act:has(.rv-why:focus) .rv-pick { width: 0; overflow: hidden; margin-right: -8px; }
+}

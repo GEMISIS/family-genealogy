@@ -127,8 +127,8 @@ function stepsHtml(p: Product, url: string): string {
       '<button type="button" class="btn quiet small" id="cx-to-tokens">Make a token</button></div></details>' : '');
 }
 
-/** The card's inner HTML, less the steps (drawn by `wireConnect`). */
-export function connectHtml(): string {
+/** The card's inner HTML, less the steps (drawn by `wireConnect`). `admin`: an administrator may allow more, further down (account.ts). */
+export function connectHtml(admin: boolean): string {
   const now = chosen();
   return '<p>Let an AI assistant such as Claude or ChatGPT look things up in the family record for you.</p>' +
     '<div class="cx-pick" role="group" aria-label="Which assistant do you use?"><p class="cx-ask" aria-hidden="true">Which assistant do you use?</p><div class="cx-row">' +
@@ -136,7 +136,7 @@ export function connectHtml(): string {
     '<div id="cx-steps" class="cx-steps"></div>' +
     '<div class="cx-can">' +
     '<div><h3 class="cx-h">What it can do</h3><ul><li>Search the family</li><li>Read profiles and their sources</li><li>Explain how two people are related</li><li>Send suggestions, which an administrator checks first</li></ul></div>' +
-    '<div><h3 class="cx-h">What it cannot do</h3><ul><li>Change the record by itself</li><li>See anything you cannot see</li></ul></div></div>' +
+    '<div><h3 class="cx-h">What it cannot do</h3><ul><li>Change the record by itself' + (admin ? ', unless you allow it below' : '') + '</li><li>See anything you cannot see</li></ul></div></div>' +
     '<section class="cx-conn" aria-labelledby="cx-conn-h"><h3 class="cx-h" id="cx-conn-h">Connected assistants</h3><div id="cx-conn-list"></div><p class="note" id="cx-conn-said" role="status"></p></section>';
 }
 

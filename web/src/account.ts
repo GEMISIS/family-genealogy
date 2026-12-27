@@ -497,7 +497,7 @@ v.account = (n, tab) => {
       '<p>You sign in as <b>' + esc(me.email || '') + '</b>, with your password and then a code from your authenticator app or your email.</p>' +
       '<div class="ac-actions"><a class="btn quiet" href="#forgot">Change my password</a><button type="button" class="btn quiet" id="ac-out">Sign out</button></div>' +
       more('Lost your phone, or forgot your password?', '<p>To change a forgotten password, choose <b>Change my password</b>: we email you a code to set a new one.</p><p>' + esc(LOST) + '</p><p><b>Sign out</b> ends your session on this browser only.</p>')) +
-    card('ac-ai', 'Connect an AI assistant', connectHtml()) +
+    card('ac-ai', 'Connect an AI assistant', connectHtml(!!me.isAdmin) + (me.isAdmin ? '<section class="ac-act" aria-labelledby="ac-act-h"><h3 class="cx-h" id="ac-act-h">What your assistants may do</h3><div id="me-act-box"></div></section>' : '')) +
     card('ac-res', 'What your assistant may research', '<div id="me-consent-box"></div>' +
       more('More about this', '<p id="me-consent-more"></p><h3 class="ac-sub" id="ac-open-h">Where research is welcome now</h3><p>Suggestions, from you or an assistant, can be sent about these parts of the family. Everything else stays closed until someone in that branch switches this on.</p><div id="open-branches" aria-labelledby="ac-open-h"></div>')) +
     card('ac-adv', 'Advanced',
@@ -519,6 +519,7 @@ v.account = (n, tab) => {
     store.updateMe(f).then((user) => { u.busy(btn, false); if (user) st.user = user; A.drawHeader(); u.okMsg(form, 'Saved.'); }, (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
   });
   drawConsent();
+  drawActing();
   drawOpen();
   /* "Make a token" (an assistant that cannot do the sign-in step): over to Advanced, at the box for the label */
   wireConnect(mcp, () => { shown.show('advanced', 'push'); u.el('tok-label').focus(); });
@@ -567,6 +568,36 @@ function drawConsent(): void {
     }, (e: StoreError) => {
       cb.disabled = false; cb.checked = !on;
       u.showErrors(cf, [{ id: '', msg: e.code === 'link_required' ? 'Your account is not linked to anyone in the tree yet. Ask an administrator to link it, then switch this on.' : 'Your choice was not saved: ' + (e.message || 'try again.') }]);
+    });
+  });
+}
+/* an administrator's own choice: the assistants they connect may use their rights. Turning it on is asked twice */
+const ACT_CAN = 'With this on, an assistant connected from this account can add to pages and change them at once, read what waits for review and decide it, send invitations to named people, and link or disable accounts.';
+const ACT_CANNOT = 'Anything that takes something away, and any picture, still waits for a person on the site. An assistant can never make or remove administrators, or delete accounts.';
+function drawActing(): void {
+  const box = u.$('me-act-box'); if (!box) return;
+  const on = !!(st.user && st.user.assistantAdmin);
+  box.innerHTML = '<form id="f-act" class="form" novalidate>' + u.formTop() +
+    '<label class="switch" for="me-act"><input type="checkbox" role="switch" id="me-act" aria-describedby="me-act-can me-act-state"' + (on ? ' checked' : '') + '><span>Let my assistants act as an administrator</span></label>' +
+    '<div class="ac-act-say" id="me-act-can"><p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>It is off unless you turn it on, and you can turn it off at any time.</p></div>' +
+    '<p class="note" id="me-act-state" role="status">Currently <b>' + (on ? 'on' : 'off') + '</b>.</p></form>';
+  const f = u.el('f-act', HTMLFormElement), cb = u.el('me-act', HTMLInputElement);
+  const save = (to: boolean): void => {
+    cb.disabled = true; u.clearErrors(f);
+    store.updateMe({ assistantAdmin: to }).then((user) => {
+      st.user = user || (st.user && Object.assign({}, st.user, { assistantAdmin: to }));
+      drawActing();
+      u.el('me-act').focus({ preventScroll: true });
+      /* said in the line that is there already: nothing moves */
+      u.el('me-act-state').innerHTML = to ? 'Saved. Currently <b>on</b>: your assistants may act as an administrator.' : 'Saved. Currently <b>off</b>: your assistants cannot act as an administrator.';
+    }, (e: StoreError) => { cb.disabled = false; cb.checked = !to; u.showErrors(f, [{ id: '', msg: 'Your choice was not saved: ' + (e.message || 'try again.') }]); });
+  };
+  cb.addEventListener('change', () => {
+    if (!cb.checked) { save(false); return; }
+    /* it shows as on only once it is */
+    cb.checked = false;
+    u.ask({ title: 'Let your assistants act as an administrator?', body: '<p>' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p><p>You can turn it off at any time.</p>', ok: 'Turn it on', cancel: 'Leave it off' }).then((yes) => {
+      if (yes) { cb.checked = true; save(true); } else cb.focus({ preventScroll: true });
     });
   });
 }

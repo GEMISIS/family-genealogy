@@ -3253,10 +3253,12 @@ person asked to agree gets one email for the set.
   'profile'`, or for another kind `{id, kind, summary, details, before: null, after: <proposed>, sources,
   created, by, state, removal, setId, via, decidedVia?, note?}`. The summary of a set that reports a death is
   not shown to the person.
-- `POST /api/admin/review/decisions` `{decisions?: [{id, decision: 'keep' | 'decline', note?, acceptCurrent?}],
-  rest?: {setId, decision, note?}}` → `{results: DecisionOutcome[], set: {id, counts} | null}`: the pieces named,
+- `POST /api/admin/review/decisions` `{decisions?: [{id, decision: 'keep' | 'decline', note?, acceptCurrent?,
+  allowDuplicate?, existingPersonId?}], rest?: {setId, decision, note?}}` → `{results: DecisionOutcome[], set: {id, counts} | null}`: the pieces named,
   of any kind, then whatever of the set still waits; at most 100. Decided in the order they were sent, each on
   its own, answered in the order asked. `set` is null when the decisions were about no set or several.
+  `allowDuplicate` (someone else of the same name) and `existingPersonId` (this very person) are what the single
+  decision takes for someone new; they are not read from an assistant.
 - `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member.
 - The sender gets one email per set and call (how many were kept and not, and the reasons); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
