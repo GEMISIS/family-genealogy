@@ -29,9 +29,10 @@ export const SHARE_TITLE: Record<ShareKind, string> = { person: 'Share this page
     a whole number of hours is still that number. */
 export function spanWords(ms: number): string {
   const min = Math.max(1, Math.round(ms / 60000));
-  if (min >= 90) { const h = Math.round(min / 60); return (Math.abs(min - h * 60) > 5 ? 'about ' : '') + h + ' hours'; }
+  /* a number is not left at the end of a line without its word (no-break spaces) */
+  if (min >= 90) { const h = Math.round(min / 60); return (Math.abs(min - h * 60) > 5 ? 'about ' : '') + h + '\u00a0hours'; }
   if (min >= 55) return (Math.abs(min - 60) > 5 ? 'about ' : '') + 'an hour';
-  return min === 1 ? 'a minute' : min + ' minutes';
+  return min === 1 ? 'a minute' : min + '\u00a0minutes';
 }
 /** "7:45 PM", or "1:30 AM tomorrow" when it is another day. `locale` is the reader's own unless a test says. */
 export function clockWords(end: Date, now: Date, locale?: string): string {

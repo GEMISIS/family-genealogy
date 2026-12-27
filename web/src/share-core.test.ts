@@ -11,14 +11,15 @@ const at = (ms: number): string => new Date(NOW.getTime() + ms).toISOString();
 const plain = (s: string): string => s.replace(/\u00a0/g, ' ');
 
 test('how long the preview has left, in words', () => {
-  assert.equal(spanWords(4 * HOUR), '4 hours');
-  assert.equal(spanWords(4 * HOUR - 40000), '4 hours', 'a moment to make it does not show');
-  assert.equal(spanWords(4 * HOUR - 9 * MIN), 'about 4 hours');
-  assert.equal(spanWords(90 * MIN), 'about 2 hours');
-  assert.equal(spanWords(70 * MIN), 'about an hour');
-  assert.equal(spanWords(60 * MIN), 'an hour');
-  assert.equal(spanWords(25 * MIN), '25 minutes');
-  assert.equal(spanWords(20000), 'a minute');
+  const spanSaid = (ms: number): string => plain(spanWords(ms));
+  assert.equal(spanWords(4 * HOUR), '4\u00a0hours', 'the number stays with its word');
+  assert.equal(spanSaid(4 * HOUR - 40000), '4 hours', 'a moment to make it does not show');
+  assert.equal(spanSaid(4 * HOUR - 9 * MIN), 'about 4 hours');
+  assert.equal(spanSaid(90 * MIN), 'about 2 hours');
+  assert.equal(spanSaid(70 * MIN), 'about an hour');
+  assert.equal(spanSaid(60 * MIN), 'an hour');
+  assert.equal(spanSaid(25 * MIN), '25 minutes');
+  assert.equal(spanSaid(20000), 'a minute');
 });
 
 test('the time it ends, saying so when that is another day', () => {
