@@ -266,8 +266,15 @@ describe('dynamic client registration', () => {
       expect((await register(t)).status).toBe(201);
     }
     expect(await t.kv.queryIndex('OAUTHCLIENT', { limit: 1000 })).toHaveLength(MAX_CLIENTS);
-    // the oldest registration nobody approved goes
-    t.advance(1);
+    // a flood pushes nobody out: the app someone is connecting right now is still there, and the next one waits
+    t.advance(1000);
+    const flooded = await register(t);
+    expect([flooded.status, flooded.body.error]).toEqual([429, 'temporarily_unavailable']);
+    expect(Number(flooded.headers['retry-after'])).toBeGreaterThan(890);
+    expect(Number(flooded.headers['retry-after'])).toBeLessThanOrEqual(900);
+    expect(await t.kv.get(`OAUTHCLIENT#${first}`, 'META')).not.toBeNull();
+    // after the time it was told, there is room: the oldest registration nobody approved goes, and only that one
+    t.advance(Number(flooded.headers['retry-after']) * 1000);
     expect((await register(t)).status).toBe(201);
     expect(await t.kv.queryIndex('OAUTHCLIENT', { limit: 1000 })).toHaveLength(MAX_CLIENTS);
     expect(await t.kv.get(`OAUTHCLIENT#${first}`, 'META')).toBeNull();

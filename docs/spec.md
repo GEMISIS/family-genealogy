@@ -1142,7 +1142,10 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   else is registered as `none`, and a token request carrying a client secret or an `Authorization` header is
   `401 invalid_client`. Registered client ids are `mcp_…`; at most 500 exist; a registration nobody has approved
   on the consent page expires after 24 h, an approved one 90 days after its last use; when full, the oldest
-  never-approved registrations make room, and if there are none `429`. Registration documents over 8 kB are
+  never-approved registrations make room, but never one younger than 15 minutes (someone may be connecting it
+  right now): a table full of younger or approved ones answers `429` with `Retry-After`. There is no limit per
+  caller, because no address in the request can be trusted (the API also answers at its own address, where a caller
+  writes `X-Forwarded-For` as they like). Registration documents over 8 kB are
   refused. A `client_id` that is an `https://` URL is a Client ID Metadata Document: the Lambda fetches it
   **only on behalf of a signed-in person** (never from the token or registration endpoints), over https port
   443, to public addresses only, without following redirects, at most 10 kB in 4 s, and caches a valid one for
