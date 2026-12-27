@@ -191,7 +191,7 @@ describe('a scan with a finding', () => {
   it("holds back an administrator's own record, which would otherwise apply at once", async () => {
     const w = await world();
     await w.switchOn();
-    const records = [{ type: 'occupation', title: 'Beekeeper' }, { type: 'occupation', title: 'Miller', scans: [{ url: DEED, description: 'The deed' }] }];
+    const records = [{ type: 'occupation', title: 'Beekeeper' }, { type: 'occupation', title: 'Thatcher', scans: [{ url: DEED, description: 'The deed' }] }];
     const call = { personId: 'gus', summary: 'The deed book', sources: goodSources, records };
     expect((await tool(w, w.helper, 'update_person', { ...call, dry_run: true })).data).toMatchObject({ applied: 1, waiting: 1 });
     const { data } = await tool(w, w.helper, 'update_person', call);
