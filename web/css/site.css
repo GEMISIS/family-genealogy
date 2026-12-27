@@ -2245,7 +2245,7 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 .cx-next { padding-top: 12px; border-top: 1px solid var(--rule); }
 .cx-can { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; }
 .cx-can ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
-.cx-conn { margin: 0; }
+.cx-conn { margin: 0 0 22px; }
 .cx-act-say { display: grid; gap: 8px; margin: 8px 0 12px; }
 .cx-act-say p { margin: 0; font: 15px/1.5 var(--ui); }
 .cx-conns { margin: 6px 0 0; }

@@ -154,15 +154,16 @@ export function wireRight(box: HTMLInputElement, name: string, save: (on: boolea
 export function connectHtml(admin: boolean): string {
   const now = chosen();
   return '<p>Let an AI assistant such as Claude or ChatGPT look things up in the family record for you.</p>' +
+    /* the assistants already connected come first: whoever has some comes here for them, not to connect another */
+    '<section class="cx-conn" aria-labelledby="cx-conn-h"><h3 class="cx-h" id="cx-conn-h">Connected assistants</h3>' +
+    (admin ? '<div class="cx-act-say"><p>Each has a switch, <b>May act as an administrator</b>. It is off until you turn it on, for that assistant alone. ' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p></div>' : '') +
+    '<div id="cx-conn-list"></div><p class="note" id="cx-conn-said" role="status"></p></section>' +
     '<div class="cx-pick" role="group" aria-label="Which assistant do you use?"><p class="cx-ask" aria-hidden="true">Which assistant do you use?</p><div class="cx-row">' +
     PRODUCTS.map((p) => '<button type="button" class="cx-opt" data-cx="' + esc(p.id) + '" aria-pressed="' + (p === now ? 'true' : 'false') + '" aria-controls="cx-steps">' + esc(p.name) + '</button>').join('') + '</div></div>' +
     '<div id="cx-steps" class="cx-steps"></div>' +
     '<div class="cx-can">' +
     '<div><h3 class="cx-h">What it can do</h3><ul><li>Search the family</li><li>Read profiles and their sources</li><li>Explain how two people are related</li><li>Send suggestions, which an administrator checks first</li></ul></div>' +
-    '<div><h3 class="cx-h">What it cannot do</h3><ul><li>Change the record by itself' + (admin ? ', unless you allow it below' : '') + '</li><li>See anything you cannot see</li></ul></div></div>' +
-    '<section class="cx-conn" aria-labelledby="cx-conn-h"><h3 class="cx-h" id="cx-conn-h">Connected assistants</h3>' +
-    (admin ? '<div class="cx-act-say"><p>Each has a switch, <b>May act as an administrator</b>. It is off until you turn it on, for that assistant alone. ' + ACT_CAN + '</p><p>' + ACT_CANNOT + '</p></div>' : '') +
-    '<div id="cx-conn-list"></div><p class="note" id="cx-conn-said" role="status"></p></section>';
+    '<div><h3 class="cx-h">What it cannot do</h3><ul><li>Change the record by itself' + (admin ? ', unless you turn on its switch above' : '') + '</li><li>See anything you cannot see</li></ul></div></div>';
 }
 
 /* The assistants this account has connected, each with its name, when it was last used, its switch (an
