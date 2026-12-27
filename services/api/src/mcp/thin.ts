@@ -29,8 +29,8 @@ import { viewerOf } from '../core/relative';
 import type { ConsentLink, TreeIndex } from '../core/tree';
 import { fold, queryWords, researchScope, searchText, squash, textMatches } from '../core/tree';
 import { alternateField, hides, linkShown, partnershipShown } from '../db/hidden';
-import { servedNarrative } from '../db/narrative';
 import { note, resolvePerson } from './args';
+import { withStory } from './find';
 import { PERSON_ID, ToolError, object, profileUrl } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 
@@ -82,10 +82,7 @@ async function setsOf(ctx: ToolContext, snap: Snapshot): Promise<Sets> {
   const { db } = ctx.deps;
   const idx = snap.index;
 
-  const texts = await db.query<{ id: string; narrative: unknown; summary: unknown; biography: unknown }>(
-    'SELECT id, narrative, summary, biography FROM fh.person WHERE hidden_at IS NULL AND (narrative IS NOT NULL OR summary IS NOT NULL OR biography IS NOT NULL)',
-  );
-  const story = new Set(texts.filter((r) => servedNarrative(r.narrative, r.summary, r.biography, snap.hidden.get(r.id)) !== undefined).map((r) => r.id));
+  const story = await withStory(ctx, snap);
 
   // family links with no source, judged as core/life.ts `linkEvidence` judges one link
   const cites = await db.query<{ child_id: string | null; parent_id: string | null; partnership_id: string | null }>(
@@ -327,10 +324,10 @@ async function run(args: Record<string, unknown>, ctx: ToolContext): Promise<Rec
   const round = (x: number) => Math.round(x * 100) / 100;
   for (let i = 0; i < idx.people.length; i++) {
     if (!tests.every((t) => t(i))) continue;
-    const reasons = reasonsOf(snap, sets, i, sourceCount[i]!);
-    if (!reasons.length || !wanted.every((c) => reasons.some((r) => r.code === c))) continue;
     const inScope = researchScope(idx, consents, idx.people[i]!.id)!.open;
     if (inScopeOnly && !inScope) continue;
+    const reasons = reasonsOf(snap, sets, i, sourceCount[i]!);
+    if (!reasons.length || !wanted.every((c) => reasons.some((r) => r.code === c))) continue;
     const gaps = reasons.reduce((sum, r) => sum + r.weight, 0);
     const f = rank.factor(i);
     const survival = survivalOf(eraOf(idx, i));

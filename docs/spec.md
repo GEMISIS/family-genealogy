@@ -977,6 +977,9 @@ API surface for scope:
   `{directLine: true, branches:[{personId, name, since}]}` (the linked people whose branches are open).
 - MCP tools `get_research_scope {personId}` and `list_open_branches {}`; the `update_person`
   description states the rule so agents check scope before doing the research.
+- Who the consents open is worked out for everybody at once, for a record and a list of consents (`openedBy` in
+  `core/tree.ts`), and each question is then a look: `list_under_researched` asks it of everybody it may list
+  (`test/research-scope.test.ts` holds it to the rule as asked of one person at a time).
 - `PATCH /api/me {researchConsent}` requires `personId` to be linked first (400 `link_required` otherwise);
   the link may still be pending. `PATCH /api/me {personId}` sets `linkStatus` to `pending` (`confirmed`
   for an admin's own link; unchanged when the same person is sent again); `(admin) POST
