@@ -49,6 +49,9 @@ export const STORY_MAX_BLOCKS = 200;
 export const STORY_MAX_BYTES = 200_000;
 export const BLOCK_LIST_MAX = 12;
 
+export const CLEARABLE = ['kicker', 'dek', 'hero'] as const;
+export type ClearableField = (typeof CLEARABLE)[number];
+
 /** A chapter as a member or an agent drafts it, and as an administrator publishes it (checked in core/story-md.ts). */
 export interface StoryDraft {
   /** Names an existing chapter to replace its text, or the address of a new one. Made from the title when absent. */
@@ -60,6 +63,8 @@ export interface StoryDraft {
   side?: string;
   /** A picture id shown at the head of the chapter. */
   hero?: string;
+  /** Of an existing chapter: lines beside the text that publishing empties (a field merely left out stays as it is). */
+  clear?: ClearableField[];
   /** The people the chapter is about, in order (those only named in the text are found from the blocks). */
   people?: string[];
   /** The text: one markdown document (core/story-md.ts). */

@@ -13,12 +13,11 @@
  * module can serve them. The admin routes that list hidden things read the tables themselves.
  */
 import type { Journey, JourneyPlace } from '../core/journeys';
-import type { ActionsData, Media, Meta, Person, RawData, ServiceData, Source, Story, Union, VisitData, WallsData } from '../core/types';
+import type { ActionsData, Media, Meta, Person, RawData, ServiceData, Source, Story, Union, VisitData, VisitEntry, WallsData } from '../core/types';
 import type { HistoricalEvent, HistoricalEventRow } from './notebooks';
 import { HISTORICAL_EVENT_COLUMNS, PLACE_TO_VISIT_COLUMNS, SERVICE_RECORD_COLUMNS, historyOf, serviceEntryOf, visitEntryOf } from './notebooks';
 import type { EventRow, LinkRow, MediaPersonRow, MediaRow, PartnershipRow, PeopleRows, PersonNameRow, PersonRow, SourceFileRow, SourceRow, StoryRow } from './records';
 import { PERSON_COLUMNS, PERSON_HEAVY_COLUMNS, PERSON_NAME_COLUMNS, assemblePeople, copiesOf, mediaFileOf, mediaOf, partnershipIdOf, sourceOf, storyOf, yearIn } from './records';
-import { convertLegacyBody, storyRefs } from '../core/blocks';
 import { storedMarkdown } from './story-writer';
 import { storyMdRefs } from '../core/story-md';
 import { selectIn } from './sync';
@@ -86,7 +85,7 @@ export interface LoadedRecord {
   journeys: Journey[];
   /** Names recorded beside each person's own record (married names, spellings, nicknames), for search. */
   namesOf: Map<string, string[]>;
-  /** For the list of chapters: the words in each (its reading time) and the places its maps name, by slug. */
+  /** For the list of chapters: the words in each (its reading time) and the places it is about, by slug. */
   storyStats: Map<string, { words: number; places: string[] }>;
   /** (source number, person id) for every citation made on a line of someone's timeline. */
   timelineCitations: [number, string][];
@@ -483,12 +482,21 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
       walls,
     };
     const timelineCitations: [number, string][] = eventCites.filter((c) => visibleSource.has(c.source_id) && isKnown(c.person_id)).map((c) => [numberOfSource(c.source_id), c.person_id]);
+    // The places each chapter's card names: those of its map and of its place cards (fh.story_place follows
+    // the text, db/story-writer.ts), else those of the places to visit that concern its people.
+    const visitById = new Map((visit?.entries ?? []).map((e) => [e.id, e]));
+    const townOfVisit = (e: VisitEntry | undefined): string => (e?.town ? [e.town, e.region || e.country].filter(Boolean).join(', ') : '');
+    const placeLinks = await q.query<{ story_slug: string; place_to_visit_id: string | null; name: string | null }>('SELECT sp.story_slug, sp.place_to_visit_id, p.name FROM fh.story_place sp LEFT JOIN fh.place p ON p.id = sp.place_id ORDER BY sp.story_slug, sp.position');
+    const placesOfStory = (slug: string): string[] => {
+      const own = placeLinks.filter((l) => l.story_slug === slug).map((l) => l.name ?? townOfVisit(visitById.get(String(l.place_to_visit_id))));
+      const about = new Set(storyPeople.filter((sp) => sp.story_slug === slug).map((sp) => sp.person_id));
+      const names = own.some(Boolean) ? own : (visit?.entries ?? []).map((e) => ({ e, n: e.people.filter((p) => about.has(p.id)).length })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).map((x) => townOfVisit(x.e));
+      return [...new Set(names.filter(Boolean))].slice(0, 12);
+    };
     // the chapters' texts are read once for what the list says of each, and not kept
     const storyStats = new Map<string, { words: number; places: string[] }>();
     for (const r of await q.query<Row & { slug: string }>('SELECT slug, body, body_md FROM fh.story WHERE hidden_at IS NULL')) {
-      // the places of a map are only in the research's blocks; the words are the document's
-      const found = storyRefs(convertLegacyBody(r.body as never));
-      storyStats.set(r.slug, { words: storyMdRefs(storedMarkdown(r)).words, places: [...new Set(found.places.map((p) => p.name))].slice(0, 12) });
+      storyStats.set(r.slug, { words: storyMdRefs(storedMarkdown(r)).words, places: placesOfStory(r.slug) });
     }
     return { version, raw, timelineCitations, files, tags, homes, history: historyRows.map(historyOf), storiesOf, journeys, namesOf, storyStats };
   });

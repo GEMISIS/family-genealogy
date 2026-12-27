@@ -61,6 +61,9 @@ import { iso } from './profile';
 import type { ResearchService } from './research';
 import { BRANCH_CLOSED_MESSAGE } from './research';
 import { needsPerson } from './removals';
+import { planKeepPicture } from './profile-life';
+import type { DraftPicture } from './story-pictures';
+import { draftPictures, dropDraftPictures, shows } from './story-pictures';
 import type { LikelyPerson } from './setup';
 import type { Snapshot, TreeService } from './snapshot';
 import type { ProfileChange, ProfileChangeItem } from './profile-changes';
@@ -313,7 +316,7 @@ export function validateSuggestionInput(body: unknown, opts: { tag?: boolean; pr
   const reworded = kind === 'story' && typeof body.base === 'string' && isPlainObject(body.story) && (body.sources === undefined || (Array.isArray(body.sources) && !body.sources.length));
   const sources = opts.tag || reworded ? [] : opts.profile ? profileSources(body.sources) : cleanSources(body.sources);
   // what `create` and `decide` write in a chapter draft's `proposed` is not the sender's to write
-  if (kind === 'story' && proposed) for (const k of ['base', 'newStory', 'pitchId']) delete proposed[k];
+  if (kind === 'story' && proposed) for (const k of ['base', 'newStory', 'pitchId', 'pictures']) delete proposed[k];
 
   // Adding a parent must say what kind of parent: only a biological/legal parent becomes a parent
   // link; step-parents are derived from marriages and adoptive parents are recorded separately.
@@ -409,12 +412,12 @@ export function validateDecisionInput(body: unknown): DecisionInput {
   return out;
 }
 
-/** What a chapter draft may point at, given the current snapshot. */
-export function storyContext(snap: Snapshot): StoryContext {
+/** What a chapter draft may point at, given the current snapshot (and the pictures that wait with it). */
+export function storyContext(snap: Snapshot, waiting?: ReadonlySet<string>): StoryContext {
   const branches = new Set((snap.meta.branches ?? []).map((b) => b.id));
   return {
     hasPerson: (id) => snap.index.pos.has(id),
-    hasMedia: (id) => snap.mediaById.has(id),
+    hasMedia: (id) => snap.mediaById.has(id) || waiting?.has(id) === true,
     hasVisit: (id) => snap.visitById.has(id),
     hasSource: (n) => snap.sourceByN.has(n),
     hasBranch: (id) => branches.has(id),
@@ -422,9 +425,9 @@ export function storyContext(snap: Snapshot): StoryContext {
   };
 }
 
-function checkedDraft(raw: unknown, snap: Snapshot): StoryDraft {
+function checkedDraft(raw: unknown, snap: Snapshot, pictures: readonly DraftPicture[] = []): StoryDraft {
   try {
-    return validateStoryDraft(raw, storyContext(snap));
+    return validateStoryDraft(raw, storyContext(snap, new Set(pictures.map((p) => p.id))));
   } catch (e) {
     if (e instanceof StoryDraftError) throw new SuggestionError(400, 'invalid_story', e.message);
     throw e;
@@ -562,10 +565,12 @@ export interface SuggestionService {
    * Throws SuggestionError: 400 invalid_suggestion / anchor_required, 404 unknown_person,
    * 403 branch_closed, 429 too_many_pending.
    *
+   * `pictures`: new pictures of a story, stored waiting already (core/story-pictures.ts).
+   *
    * `batchId`: the change set (made by the same account: core/profile-changes.ts `openSet`, `submitSet`) it
    * belongs to. Rows of a set do not count against `MAX_PENDING_PER_USER`. 400 unknown_set, 429 set_full.
    */
-  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore; batchId?: string }): Promise<Suggestion>;
+  create(user: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; action?: ActionReport; wall?: WallRecheck; tag?: TagRequest; profile?: ProfileStore; batchId?: string; pictures?: DraftPicture[] }): Promise<Suggestion>;
   /**
    * The sender takes back a suggestion that is still waiting: it is closed as `rejected` with the note
    * "Withdrawn by its sender", and nothing of it joins the record. To revise one, withdraw it and send it again.
@@ -632,6 +637,8 @@ export interface SuggestionServiceDeps {
   tagDeclined?: (authorId: string, what: { mediaId: string; reason: string }) => Promise<void>;
   /** A change to a page that will not be kept (turned down, withdrawn, removed): what was stored for it goes. */
   profileDiscarded?: (change: Record<string, unknown>) => Promise<void>;
+  /** Drops one waiting picture of a story: its files and rows. */
+  pictureDiscarded?: (mediaId: string) => Promise<void>;
   /** Tells the sender of a change to a page that an administrator approved it or turned it down (and why). Must not throw. */
   profileDecided?: (authorId: string, what: { approved: boolean; line: string; reason?: string }) => Promise<void>;
 }
@@ -753,12 +760,21 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
     return list;
   }
   /** Cleans up after a change to a page that will not be kept (a picture waiting for it). */
-  async function discarded(row: { kind: string; proposed: Record<string, unknown> | null }): Promise<void> {
+  async function discarded(row: { id: string; author_id: string; kind: string; proposed: Record<string, unknown> | null }): Promise<void> {
+    if (row.kind === 'story') return dropPictures(row, draftPictures(row.proposed).map((p) => p.id));
     if (row.kind !== 'profile' || !isPlainObject(row.proposed?.change)) return;
     try {
       await deps.profileDiscarded?.(row.proposed.change);
     } catch (e) {
       deps.log?.('profile_discard_failed', { name: e instanceof Error ? e.name : 'unknown' });
+    }
+  }
+  /** Waiting pictures of a story that it will not show (core/story-pictures.ts). Never throws. */
+  async function dropPictures(row: { id: string; author_id: string }, ids: readonly string[]): Promise<void> {
+    try {
+      if (deps.pictureDiscarded) await dropDraftPictures(db, deps.pictureDiscarded, row, ids);
+    } catch (e) {
+      deps.log?.('story_picture_discard_failed', { name: e instanceof Error ? e.name : 'unknown' });
     }
   }
   const one = async (q: Queryable, id: string): Promise<SuggestionRow | null> => (await q.query<SuggestionRow>('SELECT * FROM fh.suggestion WHERE id = $1', [id]))[0] ?? null;
@@ -787,8 +803,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       // a chapter draft travels in `story`, checked block by block against the record as it is now
       if (isPlainObject(body) && body.story !== undefined && body.story !== null) {
         if (input.kind !== 'story') throw new SuggestionError(400, 'invalid_suggestion', 'Only a suggestion of kind "story" can carry a chapter.');
-        const draft = checkedDraft(body.story, await tree.get());
+        const draft = checkedDraft(body.story, await tree.get(), opts?.pictures);
         input.proposed = { story: draft };
+        if (opts?.pictures?.length) input.proposed.pictures = opts.pictures;
         // `base`: the version of the chapter a new version of it was written against
         if (body.base !== undefined && body.base !== null) {
           const current = draft.slug ? await loadChapter(db, draft.slug) : null;
@@ -1017,11 +1034,13 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       // what an approval publishes as it stands: a chapter draft, or a picture tag
       let draft: StoryDraft | null = null;
       let slug = '';
+      // its new pictures, which wait with it: approving keeps those the text shows
+      const pictures = item.kind === 'story' ? draftPictures(item.proposed) : [];
       // set for a new version of a chapter: the version it was written against
       const base = item.kind === 'story' && typeof item.proposed?.base === 'string' ? item.proposed.base : null;
       if (input.decision === 'approve' && item.kind === 'story' && (input.story !== undefined || item.proposed?.story !== undefined)) {
         const snap = await tree.get();
-        draft = checkedDraft(input.story ?? item.proposed?.story, snap);
+        draft = checkedDraft(input.story ?? item.proposed?.story, snap, pictures);
         slug = draft.slug ?? slugOf(draft.title);
         if (!slug) throw new SuggestionError(400, 'invalid_story', 'Give the chapter an address (slug): its title has no letters or digits to make one from.');
         // a new version of a chapter is of that chapter, whatever an edited version says
@@ -1198,6 +1217,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
                 const now = await loadChapter(q, slug);
                 if (now?.version !== base) throw new SuggestionError(409, 'changed_since', 'The chapter has changed since this was written. Look at what publishing it would change, then send {acceptCurrent: true} to publish it anyway, or turn it down.', { currentVersion: now?.version ?? null });
               }
+              for (const p of pictures.filter((x) => shows(draft as StoryDraft)(x.id))) await planKeepPicture(q, plan, p.id, { at: decidedAt, suggestionId: id, about: { story: slug } });
               await planPublishStory(q, plan, draft, slug, { authorId: item.author_id, suggestionId: id, at: decidedAt });
               if (typeof item.proposed?.pitchId === 'string') await markPitchWritten(q, item.proposed.pitchId, { slug, suggestionId: id, adminId: admin.sub, at: decidedAt });
               // the suggestion keeps the chapter as it was published, under the address it got
@@ -1260,7 +1280,9 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           if (filed) tree.invalidate();
         }
       }
-      if (status === 'rejected') await discarded(item);
+      // (a story turned down keeps its pictures: its writer may change it and send it again)
+      if (status === 'rejected' && item.kind !== 'story') await discarded(item);
+      if (draft) await dropPictures(item, pictures.map((p) => p.id).filter((x) => !shows(draft as StoryDraft)(x)));
       // the sender of a change to a page is told how it was decided (a change they applied themselves is not "decided")
       if (item.kind === 'profile' && deps.profileDecided && item.author_id !== admin.sub && !opts?.quiet) {
         try {

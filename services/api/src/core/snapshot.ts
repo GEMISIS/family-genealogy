@@ -69,7 +69,7 @@ export interface Snapshot {
   /** Every file name the snapshot refers to; the only names `/api/media/file/{name}` serves. */
   mediaFiles: Set<string>;
   stories: Story[];
-  /** The chapters without their text: with the minutes each takes to read and the places its maps and place cards name. */
+  /** The chapters without their text: with the minutes each takes to read and the places it is about (its map's, its place cards', else its people's places to visit). */
   storyList: (Omit<Story, 'body'> & { minutes: number; places: string[] })[];
   storyBySlug: Map<string, Story>;
   /** Service by war, joined to the current people and sources; null when the data build predates it. */
@@ -123,7 +123,7 @@ export interface SnapshotExtra {
   storiesOf?: Map<string, string[]>;
   journeys?: Journey[];
   namesOf?: Map<string, string[]>;
-  /** The words in each chapter and the places its maps name, by slug (for the list of chapters). */
+  /** The words in each chapter and the places it is about, by slug (for the list of chapters). */
   storyStats?: Map<string, { words: number; places: string[] }>;
   /** The current year: a birth year after it is never shown as a lifespan. */
   nowYear?: number;

@@ -11,10 +11,10 @@
  * The importer and the publishing of a draft both come through here, so a chapter's links never
  * say something its text does not.
  */
-import type { StoryDraft, StoryRefs } from '../core/blocks';
+import type { ClearableField, StoryDraft, StoryRefs } from '../core/blocks';
 import { slugOf } from '../core/blocks';
 import type { StoryDiff } from '../core/story-md';
-import { blocksToStoryMd, storyDiff, storyMdRefs, withMarkdown } from '../core/story-md';
+import { blocksToStoryMd, storyDiff, storyMdRefs, storyMdText, withMarkdown } from '../core/story-md';
 import type { Story } from '../core/types';
 import { PLACE_SPEC } from './people-writer';
 import { STORY_COLUMNS, canonical, normalisePlace, placeIdOf, placeName, sha256, storyRow } from './records';
@@ -214,7 +214,8 @@ export async function planPublishStory(q: Queryable, plan: Plan, draft: StoryDra
 
   if (existing) {
     // new text for a chapter that is there: its place in the list stays, and so does what the draft leaves unsaid
-    const row = storyRow({ ...story, order: Number(existing.position), branch: story.branch ?? (existing.branch_id as string | null) ?? undefined, side: story.side ?? (existing.side as string | null) ?? undefined, kicker: story.kicker ?? (existing.kicker as string | null) ?? undefined, dek: story.dek ?? (existing.dek as string | null) ?? undefined, hero: story.hero ?? (existing.hero as string | null) ?? undefined });
+    const kept = (k: ClearableField): string | undefined => story[k] ?? (draft.clear?.includes(k) ? undefined : ((existing[k] as string | null) ?? undefined));
+    const row = storyRow({ ...story, order: Number(existing.position), branch: story.branch ?? (existing.branch_id as string | null) ?? undefined, side: story.side ?? (existing.side as string | null) ?? undefined, kicker: kept('kicker'), dek: kept('dek'), hero: kept('hero') });
     // `site_edited_at` keeps a later import of the research from writing over this text (db/importer.ts)
     plan.update(STORY_SPEC, row, { ...written, site_edited_at: opts.at });
     const { hidden_at: _hidden, ...before } = existing;
@@ -232,6 +233,16 @@ export async function planPublishStory(q: Queryable, plan: Plan, draft: StoryDra
   }
   const oldPeople = existing ? await q.query<Row>('SELECT story_slug, person_id, position, in_list FROM fh.story_person WHERE story_slug = $1', [slug]) : [];
   const oldPlaces = existing ? await q.query<Row>('SELECT story_slug, target, place_to_visit_id, place_id, position FROM fh.story_place WHERE story_slug = $1', [slug]) : [];
+  // The document has no map: the places of the chapter's older map stay while its text still names them.
+  const mapped = oldPlaces.filter((r) => r.place_id !== null && !links.mapPlaces.has(String(r.place_id)));
+  if (mapped.length) {
+    const said = storyMdText(draft.markdown);
+    const names = new Map((await q.query<{ id: string; name: string }>(`SELECT id, name FROM fh.place WHERE id IN (${mapped.map((_r, i) => `$${i + 1}`).join(', ')})`, mapped.map((r) => r.place_id))).map((p) => [p.id, p.name]));
+    for (const r of mapped.sort((a, b) => Number(a.position) - Number(b.position))) {
+      const name = names.get(String(r.place_id));
+      if (name && said.includes(name)) links.places.push({ ...r, position: links.places.length });
+    }
+  }
   // a chapter that replaces another keeps its own list of people unless the draft gives one
   const wantedPeople = existing && !draft.people ? keepListed(oldPeople, links.people) : links.people;
   plan.diff(STORY_PERSON_SPEC, oldPeople, wantedPeople);
@@ -260,8 +271,8 @@ function keepListed(old: readonly Row[], fromBlocks: readonly Row[]): Row[] {
   return out;
 }
 
-/** An administrator's own save from the site: the chapter is written at once, with no suggestion. `base`: the version an existing chapter's new text was written against. */
-export async function publishStoryNow(db: Db, draft: StoryDraft, opts: { adminId: string; nowMs: number; base?: string }): Promise<{ slug: string } | { stale: string | null }> {
+/** An administrator's own save from the site: the chapter is written at once, with no suggestion. `base`: the version an existing chapter's new text was written against. `also`: what goes with it in the same transaction (its new pictures). */
+export async function publishStoryNow(db: Db, draft: StoryDraft, opts: { adminId: string; nowMs: number; base?: string; also?: (q: Queryable, plan: Plan, slug: string) => Promise<void> }): Promise<{ slug: string } | { stale: string | null }> {
   return db.tx(async (q) => {
     let slug = draft.slug ?? slugOf(draft.title);
     if (opts.base === undefined) slug = await freeSlug(q, slug);
@@ -270,7 +281,9 @@ export async function publishStoryNow(db: Db, draft: StoryDraft, opts: { adminId
       if (current?.version !== opts.base) return { stale: current?.version ?? null };
     }
     const plan = new Plan();
-    await planPublishStory(q, plan, draft, slug, { authorId: opts.adminId, suggestionId: null, at: new Date(opts.nowMs).toISOString() });
+    const at = new Date(opts.nowMs).toISOString();
+    await opts.also?.(q, plan, slug);
+    await planPublishStory(q, plan, draft, slug, { authorId: opts.adminId, suggestionId: null, at });
     await plan.applyIn(q, { actor: { accountId: opts.adminId, kind: 'account', label: opts.adminId }, nowMs: opts.nowMs });
     return { slug };
   });

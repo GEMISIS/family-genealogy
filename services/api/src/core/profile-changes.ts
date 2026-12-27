@@ -2951,7 +2951,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         picture = await preparePicture({ db, images }, upload, undefined as Crop | undefined, refuse);
     }, commit: async (c) => {
       const { uploadId, mediaId: _sent, asPortrait, op: _op, ...words } = op;
-      const mediaId = await storeWaitingPicture(db, personId, { ...picture, uploadId }, words, { accountId: user.sub, origin: applies ? 'admin' : 'self', nowMs, portrait: asPortrait === true });
+      const mediaId = await storeWaitingPicture(db, [personId], { ...picture, uploadId }, words, { accountId: user.sub, origin: applies ? 'admin' : 'self', nowMs, portrait: asPortrait === true });
       const made: ProfileChange = { ...change, op: { ...op, mediaId } };
       const authorName = authorNameOf(user, snap);
       const at = new Date(nowMs).toISOString();

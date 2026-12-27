@@ -66,7 +66,9 @@ export function isRemoval(x: ProfileOp | RowLike): boolean {
 /** Whether a change brings a picture onto the site. */
 export function isPicture(x: ProfileOp | RowLike): boolean {
   if ('op' in x) return x.op === 'picture-add';
-  return x.kind === 'photo' || read(x).op?.op === 'picture-add';
+  // a story that brings new pictures with it (core/story-pictures.ts)
+  const pictures = x.kind === 'story' && isPlainObject(x.proposed) ? x.proposed.pictures : undefined;
+  return x.kind === 'photo' || read(x).op?.op === 'picture-add' || (Array.isArray(pictures) && pictures.length > 0);
 }
 
 /** Whether only a person on the site may keep a suggestion: a removal (emptying anything counts here), or a picture. */

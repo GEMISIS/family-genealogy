@@ -133,7 +133,8 @@ function town(v: unknown, what: string): PictureWords['place'] {
   return out;
 }
 
-function pictureWords(raw: Record<string, unknown>): PictureWords {
+/** A picture's caption, date and place as sent. Throws ProfileError. */
+export function pictureWords(raw: Record<string, unknown>): PictureWords {
   const out: PictureWords = {};
   const caption = words(raw.caption, 400, 'caption');
   const date = words(raw.date, 80, 'date');
@@ -525,6 +526,16 @@ async function placeRow(q: Queryable, plan: Plan, place: PictureWords['place']):
   return { id, text: where.name };
 }
 
+const PICTURE_GONE = 'That picture is not there any more. Send it again.';
+
+/** A picture stored waiting (`storeWaitingPicture`) becomes one of the gallery: of a page's change, or of a story (core/story-pictures.ts). */
+export async function planKeepPicture(q: Queryable, plan: Plan, mediaId: string, how: { at: string; suggestionId: string | null; reason?: PlanLifeContext['reason']; about?: Record<string, unknown> }): Promise<void> {
+  const media = (await q.query<Row>(`${MEDIA_READ} WHERE id = $1 AND hidden_at IS NULL`, [mediaId]))[0];
+  if (!media) return refuse(404, 'not_found', PICTURE_GONE);
+  plan.statement("UPDATE fh.media SET review = 'approved', updated_at = $2 WHERE id = $1", [mediaId, how.at], 1);
+  plan.log({ table: 'media', rowId: mediaId, action: 'create', before: null, after: { id: mediaId, ...how.about, ...pictureValue(media) }, suggestionId: how.suggestionId, reason: how.reason });
+}
+
 /**
  * Plans one of these changes on `personId`'s page, against the record as it is now. `noop`: the record
  * holds it already (the entry is gone). Throws ProfileError.
@@ -561,10 +572,8 @@ export async function planLifeRecord(q: Queryable, plan: Plan, snap: Snapshot, p
   }
 
   if (op.op === 'picture-add') {
-    const media = op.mediaId ? (await q.query<Row>(`${MEDIA_READ} WHERE id = $1 AND hidden_at IS NULL`, [op.mediaId]))[0] : undefined;
-    if (!media || !op.mediaId) return refuse(404, 'not_found', 'That picture is not there any more. Send it again.');
-    plan.statement("UPDATE fh.media SET review = 'approved', updated_at = $2 WHERE id = $1", [op.mediaId, ctx.at], 1);
-    log('media', op.mediaId, 'create', null, { id: op.mediaId, personId, ...pictureValue(media) });
+    if (!op.mediaId) return refuse(404, 'not_found', PICTURE_GONE);
+    await planKeepPicture(q, plan, op.mediaId, { at: ctx.at, suggestionId: ctx.suggestionId, reason: ctx.reason, about: { personId } });
     if (op.asPortrait) {
       // one portrait a person: every other picture of theirs stops being it
       const count = Number((await q.query<{ n: number | string }>('SELECT count(*) AS n FROM fh.media_person WHERE person_id = $1', [personId]))[0]?.n ?? 0);
@@ -720,9 +729,9 @@ export interface PreparedPicture {
 
 /**
  * Stores a prepared picture as waiting (`review = 'pending'`: the family cannot open it) and tags the
- * person in it. The change that was asked for approves it. Returns its id.
+ * people in it. The change that was asked for approves it. Returns its id.
  */
-export async function storeWaitingPicture(db: Db, personId: string, picture: PreparedPicture, words: PictureWords, by: { accountId: string; origin: 'self' | 'admin'; nowMs: number; portrait: boolean }): Promise<string> {
+export async function storeWaitingPicture(db: Db, people: readonly string[], picture: PreparedPicture, words: PictureWords, by: { accountId: string; origin: 'self' | 'admin'; nowMs: number; portrait: boolean }): Promise<string> {
   const id = `${by.origin === 'self' ? 'self' : 'site'}-${by.nowMs.toString(36)}${randomBytes(5).toString('hex')}`;
   const at = new Date(by.nowMs).toISOString();
   const place = words.place ? (typeof words.place === 'string' ? { name: words.place } : words.place) : null;
@@ -736,7 +745,7 @@ export async function storeWaitingPicture(db: Db, personId: string, picture: Pre
        VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'pending', $15, $16, $16, $14)`,
       [id, picture.imageKey, picture.avatarKey, by.portrait ? 'portrait' : 'photo', words.caption ?? null, words.date ?? null, yearIn(words.date ?? undefined), picture.width, picture.height, placeId, place?.name ?? null, 100000 + (by.nowMs % 100000), by.origin, by.accountId, picture.crop, at],
     );
-    await q.execute('INSERT INTO fh.media_person (media_id, person_id, is_profile_picture, position, person_position, created_at, updated_at) VALUES ($1, $2, false, 0, $3, $4, $4)', [id, personId, 100000 + (by.nowMs % 100000), at]);
+    for (let i = 0; i < people.length; i++) await q.execute('INSERT INTO fh.media_person (media_id, person_id, is_profile_picture, position, person_position, created_at, updated_at) VALUES ($1, $2, false, $3, $4, $5, $5)', [id, people[i], i, 100000 + (by.nowMs % 100000), at]);
     await q.execute('DELETE FROM fh.attachment WHERE id = $1', [picture.uploadId]);
   });
   return id;

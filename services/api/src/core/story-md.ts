@@ -23,6 +23,10 @@
  * supports), and a backslash before any ASCII punctuation. There is no raw HTML (angle brackets are
  * text), and there are no tables or code.
  *
+ * The site's editor sends a new picture as `![caption](upload:<upload id>)`; it is made a picture of
+ * the record, and the reference rewritten, before a story is stored (core/story-pictures.ts), so no
+ * stored story holds one, and a document that still does is refused.
+ *
  * Limits: at most 60,000 characters; at least one paragraph; every person, picture, place to visit,
  * journey and source number named must be in the record. A line starting `::` or `![` that is not
  * one of the above is refused, as is a picture inside other text.
@@ -32,7 +36,7 @@
  */
 import { isId, isPlainObject } from './validate';
 import type { StoryContext, StoryDraft, StoryRefs } from './blocks';
-import { bad, convertLegacyBody, optional, plain, validateStoryBlocks } from './blocks';
+import { CLEARABLE, bad, convertLegacyBody, optional, plain, validateStoryBlocks } from './blocks';
 import { CONTROL, blocksOf, escapeInline, lines, paragraphToMarkdown, parseInline } from './narrative';
 
 export const STORY_MD_MAX = 60_000;
@@ -152,7 +156,7 @@ function inlineOf(src: string): { words: string; people: string[]; sources: numb
   const read = parseInline(bare, linkable);
   const people: string[] = [];
   for (const x of read) if (x.href?.startsWith(PERSON_HREF) && !people.includes(x.href.slice(PERSON_HREF.length))) people.push(x.href.slice(PERSON_HREF.length));
-  const picture = [...bare.matchAll(/\\.|!\[[^\]\n]*\]\(picture:/g)].some((m) => m[0].startsWith('!'));
+  const picture = [...bare.matchAll(/\\.|!\[[^\]\n]*\]\((?:picture|upload):/g)].some((m) => m[0].startsWith('!'));
   return { words: read.map((x) => x.c).join(''), people, sources, picture };
 }
 
@@ -365,6 +369,11 @@ export function validateStoryDraft(input: unknown, ctx: StoryContext): StoryDraf
     if (!isId(input.hero) || !ctx.hasMedia(input.hero)) return bad('hero must be the id of a picture in the record.');
     draft.hero = input.hero;
   }
+  if (Array.isArray(input.clear)) {
+    const asked = input.clear;
+    const clear = CLEARABLE.filter((k) => asked.includes(k) && draft[k] === undefined);
+    if (clear.length) draft.clear = clear;
+  }
   if (input.people !== undefined && input.people !== null) {
     if (!Array.isArray(input.people) || input.people.length > 60) return bad('people is a list of at most 60 person ids.');
     const people: string[] = [];
@@ -421,7 +430,8 @@ function paired(removed: readonly StoryMdBlock[], added: readonly StoryMdBlock[]
 /**
  * What publishing `after` over `before` changes, block by block (a longest common subsequence; a
  * block that moved shows as removed and added). `before` null: a new chapter, everything added.
- * A field `after` does not give is kept by publishing (db/story-writer.ts), so it is no change.
+ * A field `after` does not give is kept by publishing (db/story-writer.ts), so it is no change, unless
+ * `clear` names it.
  */
 export function storyDiff(before: StoryDraft | null, after: StoryDraft): StoryDiff {
   const a = before ? parseStoryMd(before.markdown) : [];
@@ -458,6 +468,10 @@ export function storyDiff(before: StoryDraft | null, after: StoryDraft): StoryDi
   for (const name of DIFF_FIELDS) {
     const now = after[name];
     const old = before?.[name];
+    if (old?.length && (after.clear as readonly string[] | undefined)?.includes(name)) {
+      fields.push({ name, before: old, after: null });
+      continue;
+    }
     if (!now?.length || JSON.stringify(now) === JSON.stringify(old)) continue;
     fields.push({ name, before: old ?? null, after: now });
   }
