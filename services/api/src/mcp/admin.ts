@@ -11,6 +11,7 @@
  * administrator, removing an account, resetting a second factor, hiding or removing content, merging people.
  */
 import type { ReviewItem, ReviewSet } from '../core/change-sets';
+import { readingOf } from '../core/change-sets';
 import { ASSISTANT_INVITES_PER_DAY, AccessError, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, unverifiedAccounts, withdrawInvite } from '../core/accounts';
 import { AdminError } from '../core/admin';
 import { INVITE_MAX_DAYS } from '../core/invites';
@@ -150,7 +151,7 @@ const REVIEW: readonly ToolDefinition[] = [
     readOnly: true,
     adminOnly: true,
     description:
-      'For an administrator\'s assistant. One entry of list_review_queue, piece by piece in the order of the page: its `id`, what it does (`what`), the page now (`before`) and as it would be (`after`), its sources, whether it is a `removal`, its state, and who else has to agree (`waitsFor`). `onlyTheirWord` marks what rests on someone\'s word alone, and `mayAlreadyBe` lists people on record a new person may be. ' +
+      'For an administrator\'s assistant. One entry of list_review_queue, piece by piece in the order of the page: its `id`, what it does (`what`), the page now (`before`) and as it would be (`after`), its sources, whether it is a `removal`, its state, and who else has to agree (`waitsFor`). `onlyTheirWord` marks what rests on someone\'s word alone, and `mayAlreadyBe` lists people on record a new person may be. `reading` (of a set) stands for exactly these pieces: decide_review asks for it with `rest`. ' +
       `Check the sources and the person's page (get_person, get_person_records) before deciding with decide_review. Texts over ${TEXT_SHOWN} characters are shortened unless \`full\`. ${OTHERS_WORDS}`,
     inputSchema: object(
       { ref: { type: 'string', maxLength: 200, description: 'The `ref` of an entry of list_review_queue (a set\'s id, or for example "page:<person id>").' }, full: { type: 'boolean', description: 'true: nothing shortened.' } },
@@ -162,7 +163,7 @@ const REVIEW: readonly ToolDefinition[] = [
       if (!found) throw new ToolError('Nothing waits under that ref. list_review_queue gives the refs.');
       const cut = { any: false };
       const items = found.items.map((i) => itemView(i, args.full === true, cut));
-      return { ...setView(ctx, found.set), items, ...(cut.any ? { note: 'Long texts are shortened. Ask again with full: true before judging a change to one.' } : {}) };
+      return { ...setView(ctx, found.set), ...(found.set.id ? { reading: readingOf(found.items.map((i) => i.id)) } : {}), items, ...(cut.any ? { note: 'Long texts are shortened. Ask again with full: true before judging a change to one.' } : {}) };
     },
   },
   {
@@ -172,7 +173,7 @@ const REVIEW: readonly ToolDefinition[] = [
     adminOnly: true,
     destructive: true,
     description:
-      'For an administrator\'s assistant. Decide pieces of the review queue in the administrator\'s name: `decisions` by piece id, and `rest` for whatever else of a set still waits. Keeping applies the piece to the record at once; declining closes it, and the sender is told, with the `note` when there is one. ' +
+      'For an administrator\'s assistant. Decide pieces of the review queue in the administrator\'s name: `decisions` by piece id, and `rest` for whatever else still waits of a set you have read, with the `reading` get_review_set gave you. If anything was added to the set since, the whole call is refused (set_changed): read it again. Keeping the rest leaves out a reported death and a new person who may be on record already: those are decided by id. Keeping applies the piece to the record at once; declining closes it, and the sender is told, with the `note` when there is one. ' +
       'Read the pieces with get_review_set first, and decide only what the administrator has asked you to decide. A removal, a picture, a story (a new one or a new version) and anything with a file attached can be declined here but NOT kept: those come back as "needs a person", with the page where the administrator decides them. ' +
       `At most ${MAX_BULK} pieces a call; each is decided on its own and reported. ${OTHERS_WORDS}`,
     inputSchema: object({
@@ -193,9 +194,9 @@ const REVIEW: readonly ToolDefinition[] = [
       },
       rest: {
         type: 'object',
-        description: 'Everything else of one set that still waits: {"setId", "decision", "note"?}. Only for a set (a ref that begins "set-").',
-        properties: { setId: { type: 'string', maxLength: 80 }, decision: { type: 'string', enum: ['keep', 'decline'] }, note: { type: 'string', maxLength: 300 } },
-        required: ['setId', 'decision'],
+        description: 'Everything else that still waits of one set you have read: {"setId", "reading", "decision", "note"?}. Only for a set (a ref that begins "set-").',
+        properties: { setId: { type: 'string', maxLength: 80 }, reading: { type: 'string', maxLength: 80, description: 'As get_review_set gave it with the set.' }, decision: { type: 'string', enum: ['keep', 'decline'] }, note: { type: 'string', maxLength: 300 } },
+        required: ['setId', 'reading', 'decision'],
         additionalProperties: false,
       },
     }),
@@ -205,7 +206,7 @@ const REVIEW: readonly ToolDefinition[] = [
       const decisions = (args.decisions ?? []) as unknown[];
       for (const d of [...decisions, ...(args.rest ? [args.rest] : [])]) {
         if (!d || typeof d !== 'object' || Array.isArray(d)) throw new ToolError('Each decision is {"id", "decision": "keep" or "decline", "note"?}.');
-        only(d as Args, d === args.rest ? ['setId', 'decision', 'note'] : ['id', 'decision', 'note']);
+        only(d as Args, d === args.rest ? ['setId', 'reading', 'decision', 'note'] : ['id', 'decision', 'note']);
         oneOf(d as Args, 'decision', ['keep', 'decline']);
       }
       if (!decisions.length && !args.rest) throw new ToolError('Send `decisions`, `rest`, or both.');
@@ -224,7 +225,7 @@ const REVIEW: readonly ToolDefinition[] = [
         notDecided: results.length - n('applied') - n('declined'),
         results: results.map((r) => ({
           id: r.id,
-          outcome: r.outcome === 'applied' ? 'kept' : r.code === 'needs_person' ? 'needs a person' : r.outcome,
+          outcome: r.outcome === 'applied' ? 'kept' : r.code === 'needs_person' ? 'needs a person' : r.code === 'needs_own_answer' ? 'left waiting' : r.outcome,
           ...(r.code === 'needs_person' ? { why: 'It takes something out of the record, replaces a record, publishes a story, or has a picture or file: a person decides it on the site.', url: pages.get(r.id) } : lean({ code: r.code, why: r.message, now: r.now })),
         })),
         ...(set ? { set: { id: set.id, counts: set.counts } } : {}),

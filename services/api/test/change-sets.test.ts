@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ProfileError, SetResult } from '../src/core/profile-changes';
 import { MAX_SETS_WAITING, MAX_SET_CHANGES, SETS_PER_DAY } from '../src/core/profile-changes';
+import { readingOf } from '../src/core/change-sets';
 import { isRemoval, needsPerson } from '../src/core/removals';
 import type { SessionUser } from '../src/core/types';
 import type { Client, TestApp } from './fixtures';
@@ -421,7 +422,7 @@ describe('reviewing sets', () => {
     const { set, results } = await edits.submitSet(asLee, 'gus', { summary: SUMMARY, sources: [register], changes: [home('Harwell'), { op: { op: 'picture-add', uploadId } }, fields({ died: { p: null } })] }, mcp);
     const [added, picture, emptied] = results.map((r) => r.id);
     await expect(suggestions.decide(asLee, added, { decision: 'approve' }, { via: 'mcp' })).rejects.toMatchObject({ code: 'forbidden' });
-    const kept = await review.decide(user, { rest: { setId: set.id, decision: 'keep' } }, { via: 'mcp' });
+    const kept = await review.decide(user, { rest: { setId: set.id, reading: readingOf(results.map((r) => r.id)), decision: 'keep' } }, { via: 'mcp' });
     expect(kept.results).toMatchObject([{ id: added, outcome: 'applied' }, { id: picture, outcome: 'refused', code: 'needs_person' }, { id: emptied, outcome: 'refused', code: 'needs_person' }]);
     expect(kept.set?.counts).toMatchObject({ waiting: 2, applied: 1 });
     expect((await review.decide(user, { decisions: [{ id: emptied, decision: 'decline' }] }, { via: 'mcp' })).results).toEqual([{ id: emptied, outcome: 'declined' }]);

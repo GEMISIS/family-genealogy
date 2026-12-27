@@ -204,3 +204,42 @@ describe('what takes something away waits for a person, however it is dressed', 
     expect(await crossing()).toEqual({ stops: [{ place: 'Holyhead, Wales' }, { ...stop, note: 'Three days in port' }], people: [{ id: 'abe', note: 'Named on the manifest, line 12' }, { id: 'gus', age: '36' }] });
   });
 });
+
+describe('the rest of a set is what was read of it', () => {
+  const journey = (title: string) => ({ summary: 'Sam went to Harwell.', sources: goodSources, journey: { title, kind: 'migration', from: 'Leeds, England', to: 'Harwell, England', depart: '1920', people: [{ id: 'sam' }] } });
+  const home = (place: string) => ({ op: 'life-add', item: { type: 'home', place } });
+
+  it('a piece added after the reading stops it; read again, pieces first and then the rest', async () => {
+    const w = await world();
+    const { set } = await tool(w, w.member, 'update_person', send('gus', home('Harwell'), { changes: [home('Harwell'), home('Marlow'), home('Tarrow')] }));
+    const first = await tool(w, w.helper, 'get_review_set', { ref: set });
+    expect(first.items).toHaveLength(3);
+    expect((await tool(w, w.member, 'propose_journey', { set_id: set, ...journey('A planted journey') })).refused).toBeUndefined();
+    const rest = (reading: string | undefined, decision = 'keep') => tool(w, w.helper, 'decide_review', { rest: { setId: set, decision, ...(reading ? { reading } : {}) } });
+    expect((await rest(undefined)).refused).toContain('reading');
+    // nothing at all is decided, not even what is named beside it
+    expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: first.items[0].id, decision: 'keep' }], rest: { setId: set, reading: first.reading, decision: 'keep' } })).refused).toMatch(/set_changed.*Read it again/);
+    for (const decision of ['keep', 'decline']) expect((await rest(first.reading, decision)).refused).toContain('set_changed');
+    expect((await tool(w, w.helper, 'get_review_set', { ref: set })).counts).toMatchObject({ waiting: 4, applied: 0 });
+
+    const again = await tool(w, w.helper, 'get_review_set', { ref: set });
+    const planted = again.items.find((i: any) => i.kind === 'journey');
+    expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: planted.id, decision: 'decline' }] })).declined).toBe(1);
+    // what was decided since does not make it another set
+    expect(await rest(again.reading)).toMatchObject({ kept: 3, notDecided: 0, set: { counts: { waiting: 0, applied: 3, declined: 1 } } });
+    expect((await tool(w, w.member, 'list_journeys', { personId: 'sam' })).journeys.map((j: any) => j.title)).not.toContain('A planted journey');
+  });
+
+  it('a reported death, and someone who may be in the tree already, are not kept with the rest', async () => {
+    const w = await world();
+    const { set } = await tool(w, w.member, 'update_person', send('tom', home('Harwell'), { changes: [home('Harwell'), { op: 'fields', fields: { died: { d: '3 May 2026' } } }] }));
+    const read = await tool(w, w.helper, 'get_review_set', { ref: set });
+    const death = read.items.find((i: any) => i.reportsADeath);
+    expect(death).toBeTruthy();
+    const done = await tool(w, w.helper, 'decide_review', { rest: { setId: set, reading: read.reading, decision: 'keep' } });
+    expect(done).toMatchObject({ kept: 1, notDecided: 1 });
+    expect(done.results).toContainEqual({ id: death.id, outcome: 'left waiting', code: 'needs_own_answer', why: expect.stringContaining('someone has died') });
+    // the site declines them with the rest, and so does an assistant
+    expect(await tool(w, w.helper, 'decide_review', { rest: { setId: set, reading: read.reading, decision: 'decline' } })).toMatchObject({ declined: 1 });
+  });
+});

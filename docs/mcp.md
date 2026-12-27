@@ -277,7 +277,7 @@ With the switch on:
 |---|---|
 | `list_review_queue` | What waits for an administrator: sets and single suggestions, who sent them, and how many pieces are left. |
 | `get_review_set` | One of them, piece by piece: before, after, sources, and whether it is a removal. |
-| `decide_review` | Keep or decline pieces, or the rest of a set, with a note for the sender. A removal, a picture, a story, a record sent to replace one, and anything with a file attached can be declined but not kept: the answer gives the page where a person decides it. |
+| `decide_review` | Keep or decline pieces, or the rest of a set the assistant has read, with a note for the sender. For the rest it sends back the `reading` that came with the set: if a piece was added since, nothing is decided and it has to read the set again. A reported death, and a new person who may be on record already, are never kept with the rest: each is decided by its id. A removal, a picture, a story, a record sent to replace one, and anything with a file attached can be declined but not kept: the answer gives the page where a person decides it. |
 | `list_accounts` | Who has an account, whom it is linked to, its status and when it was last used. Never a password, second factor or token; an email address only for an account without a confirmed link. An account nobody has verified (it joined with a group link, or its request waits) is marked: its name is only what the person typed. |
 | `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. Refused for an account nobody has verified: who joined with a group link is decided on the site. |
 | `set_account_disabled` | Disable or re-enable an account, with a reason. |

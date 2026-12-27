@@ -3670,6 +3670,11 @@ person asked to agree gets one email for the set.
 - Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
   grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
   attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
+- Through an assistant `rest` covers only what it has read: `rest.reading` is the mark `get_review_set` gave
+  (`readingOf`: a hash of the ids of the set's pieces, decided or not). Without it `400 reading_required`; when a
+  piece has been added or taken away since, `409 set_changed` and nothing is decided. Keeping the rest leaves out what
+  the site's review leaves out too, a report of a death and someone new who may be in the tree already (`refused`,
+  `needs_own_answer`). The site's page never sends `rest`: it names the pieces that were on the screen.
 
 `ProfileChangeItem` and `ChangeView` gain `setId: string | null`, `via: 'web' | 'mcp'`, `decidedVia?`, `removal:
 boolean`; a `Suggestion` gains `setId?` and `decidedVia?`. `GET /api/admin/profile-changes/pages` counts a

@@ -102,7 +102,7 @@ describe('the review queue', () => {
       { id: of(/Born/).id, outcome: 'kept' },
       { id: of(/Ivy/).id, outcome: 'needs a person', why: expect.stringContaining('a person decides it on the site'), url: `${ORIGIN}/people/gus` },
     ]);
-    const rest = (await tool(w, w.helper, 'decide_review', { rest: { setId: id, decision: 'keep' } })).data;
+    const rest = (await tool(w, w.helper, 'decide_review', { rest: { setId: id, reading: read.reading, decision: 'keep' } })).data;
     expect(rest).toMatchObject({ kept: 1, notDecided: 1, set: { counts: { waiting: 1, applied: 2 } } });
     const gus = (await w.admin.get('/api/people/gus')).body.person;
     expect(gus).toMatchObject({ born: { d: '4 May 1950' }, spouses: [expect.objectContaining({ id: 'ivy' })] });
