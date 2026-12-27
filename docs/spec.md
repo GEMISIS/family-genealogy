@@ -2962,7 +2962,8 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
   the editor shows the section again with the current value. A key the page already holds as asked is
   skipped; if nothing is left the change is stored as applied and changes nothing. `life-edit` may carry
   `was` (the line as shown: `type, kind, title, date, end, fromYear, toYear, place, text, organization`);
-  any key that differs gives `409 changed_since` with `now` (the line now).
+  any key that differs gives `409 changed_since` with `now` (the line now). `was` is held to a size (60,000
+  characters for one text, 120,000 in all) before anything of it is read: `400 invalid_change`.
 - **Sources.** Required (`400 source_required`) for: a change of date or place of birth; a birth surname
   or middle names at birth set; a name of kind birth, married or alias; a home; a life event or work with a date. Invited for the
   display name, sex, a nickname or spelling, the portrait; none for About. "I know this myself" counts.

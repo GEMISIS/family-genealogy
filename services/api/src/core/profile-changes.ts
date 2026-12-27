@@ -485,6 +485,9 @@ export const WAITING_PER_PERSON = 5;
 export const MAX_SET_CHANGES = 40;
 export const MAX_SETS_WAITING = 10;
 export const SETS_PER_DAY = 30;
+/** What the page showed, as a change says it back (`was`): the longest one text of it, and all of it as JSON. */
+const WAS_TEXT_MAX = 60_000;
+const WAS_MAX = 120_000;
 const REASON_MIN = 3;
 const REASON_MAX = 300;
 const SOURCE_KIND_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -697,6 +700,12 @@ function lifeStorySources(text: string, was: unknown, sent: readonly SourceRef[]
   return out;
 }
 
+/** Refuses what no page can have shown: `was` is the sender's word for it, and is held to a size like everything sent. */
+function boundedWas(was: unknown): void {
+  const long = (v: unknown): boolean => (typeof v === 'string' ? v.length > WAS_TEXT_MAX : v !== null && typeof v === 'object' && Object.values(v).some(long));
+  if (was !== undefined && (long(was) || JSON.stringify(was).length > WAS_MAX)) invalid('was is longer than anything a page shows: send the values as the page showed them.');
+}
+
 /** Checks the shape of a change. Throws ProfileError(400). What it points at is checked when it is planned. `shared`: the sources of the set it is in, used when it brings none. */
 export function validateProfileChange(body: unknown, nowMs: number, opts: { admin?: boolean; shared?: readonly SourceRef[] } = {}): ProfileChange {
   if (!isPlainObject(body) || !isPlainObject(body.op)) return invalid('Send {op: {op: "fields" | "name-add" | …, …}, sources: […]}.');
@@ -707,6 +716,8 @@ export function validateProfileChange(body: unknown, nowMs: number, opts: { admi
     return asText(v, { min: 1, max: REASON_MAX, multiline: true, noAngles: true }) ?? refuse(400, 'invalid_change', `The reason is plain text of at most ${REASON_MAX} characters.`);
   };
   const raw = body.op;
+  // before anything of it is read: it is compared, and a life story's is parsed
+  boundedWas(raw.was);
   let sources = sourceRefs(body.sources);
   const note = optText(body.note, 600, 'note', true);
   let op: ProfileOp;
