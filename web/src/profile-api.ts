@@ -7,7 +7,7 @@
      GET  /api/sources?q=                    → "A source already in the record"
      GET  /api/sources/{n}                   → one source
      GET  /api/me/approvals                  → changes waiting for the member's answer ({waiting, agreed, count})
-     POST /api/me/approvals/{id}             → the member agrees, or turns it down with a reason
+     GET  /api/admin/review/sets, GET /api/review/sets/{ref}, POST …/decisions → the review (review.ts)
      GET  /api/me                            → `approvalsWaiting`, the count on the member's menu
 
    A refusal comes as the store's StoreError ({status, code, message, body}); `body` is the whole
@@ -15,6 +15,7 @@
 import { api, enc, store } from './store.ts';
 import { st } from './core.ts';
 import type { ChangeAnswer, ProfileChange, ProfileChangeItem, ProfileEdit } from './profile-core.ts';
+import type { Decision, ReviewItem, ReviewSet } from './review-core.ts';
 import type { Source, SourcesResult } from './types.ts';
 
 export * from './profile-core.ts';
@@ -26,8 +27,6 @@ export const profileApi = {
   findSources: (q: string): Promise<SourcesResult> => api<SourcesResult>('GET', '/api/sources?q=' + enc(q) + '&limit=8'),
   source: (n: number): Promise<Source | null> => api<{ source?: Source }>('GET', '/api/sources/' + enc(n)).then((j) => (j && j.source ? j.source : null), () => null),
   approvals: (): Promise<Approvals> => api<Approvals>('GET', '/api/me/approvals').then((j) => { setCount(j.count); return j; }),
-  answer: (id: string, body: { decision: 'approve' | 'reject'; note?: string; acceptCurrent?: true }): Promise<ProfileChangeItem> =>
-    api<{ change: ProfileChangeItem }>('POST', '/api/me/approvals/' + enc(id), body).then((j) => j.change),
   /** How many changes wait for the member's answer (cached for a minute; `fresh` reads it again). */
   waiting(fresh?: boolean): Promise<number> {
     if (!fresh && countAt && Date.now() - countAt < 60000) return Promise.resolve(count);
@@ -41,20 +40,20 @@ export const profileApi = {
     }, () => { asking = null; return count; });
     return asking;
   },
-  /** Decisions on suggested changes, several at once: an administrator's (`keep | decline`) or the person's (`approve | reject`). */
-  decideAdmin: (decisions: { id: string; decision: 'keep' | 'decline'; note?: string; acceptCurrent?: true }[]): Promise<DecisionResult[]> =>
-    api<{ results: DecisionResult[] }>('POST', '/api/admin/profile-changes/decisions', { decisions }).then((j) => j.results || []),
-  decideMine: (decisions: { id: string; decision: 'approve' | 'reject'; note?: string; acceptCurrent?: true }[]): Promise<DecisionResult[]> =>
+  /** Everything that waits for an administrator, newest first: what was sent together, and what waits on its own, page by page. */
+  reviewSets: (): Promise<ReviewSet[]> => api<{ sets: ReviewSet[] }>('GET', '/api/admin/review/sets?state=waiting').then((j) => j.sets || []),
+  /** One of them with its pieces, before and after (a member: only the pieces waiting for their own answer). */
+  reviewSet: (ref: string): Promise<{ set: ReviewSet; items: ReviewItem[] }> => api<{ set: ReviewSet; items: ReviewItem[] }>('GET', '/api/review/sets/' + enc(ref)),
+  /** Decisions, several at once: an administrator's, about anything that waits, or a member's, about what waits for their answer. */
+  decide: (decisions: Decision[]): Promise<DecisionResult[]> => api<{ results: DecisionResult[] }>('POST', '/api/admin/review/decisions', { decisions }).then((j) => j.results || []),
+  decideMine: (decisions: Decision[]): Promise<DecisionResult[]> =>
     api<{ results: DecisionResult[] }>('POST', '/api/me/approvals/decisions', { decisions }).then((j) => { profileApiCount(); return j.results || []; }),
   history: (personId: string, cursor?: string | null): Promise<{ changes: ProfileChangeItem[]; next: string | null }> =>
     api<{ changes: ProfileChangeItem[]; next: string | null }>('GET', '/api/people/' + enc(personId) + '/profile/history' + (cursor ? '?cursor=' + enc(cursor) : '')),
-  /** The pages with changes waiting, for the administrators' queue. */
-  pages: (): Promise<WaitingPage[]> => api<{ pages: WaitingPage[] }>('GET', '/api/admin/profile-changes/pages').then((j) => j.pages || []),
   /** Calls `fn` with the count whenever it is read. */
   onCount(fn: (n: number) => void): void { listeners.push(fn); },
 };
 export interface DecisionResult { id: string; outcome: 'applied' | 'declined' | 'changed_since' | 'already_decided' | 'refused' | 'waiting'; code?: string; message?: string; now?: unknown }
-export interface WaitingPage { personId: string; person: { id: string; name: string; years?: string } | null; waiting: number; from: { name: string; person: { id: string; name: string } | null }[]; oldest: string; deathReport: boolean; newPerson: boolean; forAdmin: number }
 function profileApiCount(): void { setTimeout(() => { profileApi.waiting(true); }, 0); }
 export interface Approvals { waiting: ProfileChangeItem[]; agreed: ProfileChangeItem[]; count: number }
 let count = 0, countAt = 0, asking: Promise<number> | null = null;
