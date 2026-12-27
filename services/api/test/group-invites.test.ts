@@ -249,15 +249,20 @@ describe('an account that joined with a group invite and picks itself', () => {
     expect((await c.get('/api/index')).body.error).not.toBeUndefined();
   });
 
-  it('person invites, and accounts an administrator made, still claim at once', async () => {
+  it('so does a person invite\'s member who said "No, that is not me" and then finds themselves', async () => {
     const t = makeApp();
-    // a person invite's member who answered "No, that is not me" and then found themselves
+    const admin = await signInAdmin(t);
     const c = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder', { confirmIdentity: false });
     expect((await c.post('/api/setup/identity', { confirm: false })).status).toBe(200);
-    expect((await c.get('/api/setup')).body.identity.approvalFirst).toBeUndefined();
+    expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'find', approvalFirst: true });
+    // a living relative with no birth year on record is not offered on the name alone: that would say who is living
+    expect((await c.post('/api/setup/identity/search', { name: 'Uma Alder', born: '1980' })).body.candidates).toEqual([]);
     const claimed = await pickBea(c);
-    expect(claimed.body).toMatchObject({ settled: true });
-    expect((await c.get('/api/index')).status).toBe(200);
+    expect(claimed.body).toMatchObject({ settled: false, identity: { mode: 'waiting', request: { kind: 'claim' } } });
+    expect((await c.get('/api/index')).body.error).toBe('unlinked');
     expect(await t.db.query('SELECT 1 FROM fh.invite_use')).toEqual([]);
+    const [request] = (await admin.get('/api/admin/identity')).body.requests;
+    expect((await admin.post(`/api/admin/identity/requests/${request.id}/decision`, { decision: 'approve' })).body).toMatchObject({ personId: 'bea', settled: true });
+    expect((await c.get('/api/index')).status).toBe(200);
   });
 });

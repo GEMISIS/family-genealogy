@@ -220,8 +220,8 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
 /* ================= identity: links members made themselves, and requests to be added ================= */
 v.adminIdentity = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-identity') + '<div id="idn-flash"></div>' +
-    '<section class="panel idn-claims" aria-labelledby="idn-claim-h"><h2 class="h3" id="idn-claim-h">Joined with a group link: is this them?</h2>' +
-    '<p class="note">A group link can be passed on, so when someone who joined with one picks themselves in the tree, nothing opens for them until you say it is them. If you are not sure, ask them, or ask a relative.</p><div id="idn-claim"></div></section>' +
+    '<section class="panel idn-claims" aria-labelledby="idn-claim-h"><h2 class="h3" id="idn-claim-h">Is this them?</h2>' +
+    '<p class="note">A group link can be passed on, so when someone who joined with one picks themselves in the tree, nothing opens for them until you say it is them. The same goes for someone who said they are not the person you invited. If you are not sure, ask them, or ask a relative.</p><div id="idn-claim"></div></section>' +
     '<section class="panel" aria-labelledby="idn-self-h"><h2 class="h3" id="idn-self-h">Links members made themselves</h2>' +
     '<p class="note">An account that arrived without a person asks its member who they are. When they find themselves in the tree the link counts for them at once, but it opens no branch for research until an administrator has confirmed it.</p><div id="idn-self"></div></section>' +
     '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. Their account sees no family data until you have decided and, when you link it to a person, until they have answered “Is this you?” about that person.</p><div id="idn-req"></div></div>');

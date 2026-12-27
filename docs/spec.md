@@ -1596,9 +1596,16 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   (`{decision:"approve"}`) links the account, confirmed by the administrator and settled (the member said it is
   them); an administrator may instead link someone else (`existingPersonId`), who is then put to the member as
   "Is this you?". "Not them" (`{decision:"decline"}`) leaves the account unlinked; the member may search again.
-  Accounts made for a named person (a person invite, or made by an administrator in the user pool, with or
-  without `custom:person_id`) keep the immediate self-claim described under "Accounts": an administrator made
-  each of them for one known address. Tests: `test/group-invites.test.ts`.
+  An account made in the user pool without a person keeps the immediate self-claim described under "Accounts":
+  an administrator made it for one known address. Tests: `test/group-invites.test.ts`.
+- **What an administrator decided about an account, its member cannot undo.** Two more kinds of account are held
+  the same way (`claimRule` in `core/setup.ts`). One that was invited or made as a particular person and answered
+  "No, that is not me": it may search, but is offered only people whose recorded birth year is the one typed, never
+  someone on the name alone (that would say who is living), and "Yes, this is me" waits for an administrator. One
+  whose link an administrator took away, or whose request one declined: it has no search at all
+  (`403 ask_administrator`; `identity.askOnly: true`) and tells the administrators who it is, and a choice it was
+  offered earlier waits like any other claim. (A group link's member may search again after "Not them": every claim
+  of theirs waits.)
 - **The invite link has its own preview card.** `/invite` serves the app shell (`invite.html`, made at synth from
   `web/index.html` by `infra/lib/site.ts` `renderInviteHtml`; the CloudFront viewer-request function maps
   `/invite` to it and redirects `/invite/` to `/invite`) with the title "You're invited · <site title>", a
@@ -1780,7 +1787,7 @@ section is the detail. `docs/database.md` describes every table and query.
 
 - `GET /api/setup` → `{state, steps: [{id, status: "todo"|"current"|"done"|"skipped"}], settled, identity,
   selfContributions}`. `identity` is one of `{mode: "confirm", person: {name, birthYear, parents: [names]}}`
-  (the account is tied to a person: ask), `{mode: "find", lastRequest?}` (unlinked: ask who they are),
+  (the account is tied to a person: ask), `{mode: "find", lastRequest?, approvalFirst?, askOnly?}` (unlinked: ask who they are),
   `{mode: "waiting", request: {id, status, note, created, decidedAt, details}}` (a request is with the admins;
   `details` is what the member sent, as they typed it, so any browser of theirs can show it), `{mode: "settled"}`.
 - `POST /api/setup/identity` `{confirm: true|false}` → the status. Yes settles identity (`state: "details"`).
@@ -1794,8 +1801,10 @@ section is the detail. `docs/database.md` describes every table and query.
   Quill" does not; no typos, case, accents and Jr/Sr aside). A parent's name, when given, ranks within each
   group (`birthYear: null` shows as "year of birth not on record"). `name` needs a first name and a surname and
   `born` a year (`400 invalid_input`); 6 searches a day per account (`429 too_many_attempts`); each is logged
-  as counts. `ref` is an opaque handle (15 minutes, this account, single use), never a person id.
-- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`. For an account that joined with a group invite: the status, not settled, `identity.mode: "waiting"` with
+  as counts. `ref` is an opaque handle (15 minutes, this account, single use), never a person id. An account that
+  said "No, that is not me" gets the first group only; one an administrator unlinked or declined gets
+  `403 ask_administrator`.
+- `POST /api/setup/identity/claim` `{ref}` → the status, settled, `linkStatus: "pending"`. For an account that joined with a group invite, or that an administrator has decided about: the status, not settled, `identity.mode: "waiting"` with
   `request.kind: "claim"` (nothing is linked until an administrator approves; `409 already_requested` while one waits).
   `GET /api/setup` says `identity.approvalFirst: true` for such an account while it is choosing.
   `400 invalid_choice` (unknown or used handle), `409 person_taken` ("That person is already linked to an

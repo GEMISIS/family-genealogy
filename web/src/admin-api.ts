@@ -124,7 +124,7 @@ export interface IdentityRequest {
   created: string | null;
   /** Likely existing entries, closest first, at most ten. */
   candidates?: IdentityCandidate[];
-  /** `claim`: someone who joined with a group link picked themselves in the tree, and waits for you to approve it. */
+  /** `claim`: someone picked themselves in the tree and waits for you to approve it (they joined with a group link, or are not the person their account was made for). */
   kind?: 'claim' | 'request';
   /** With `claim`: who they say they are. */
   claim?: { personId: string; name: string | null; birthYear: number | null; parents: string[]; hasAccount: boolean };

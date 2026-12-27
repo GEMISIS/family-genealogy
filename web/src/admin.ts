@@ -266,7 +266,7 @@ function noticeText(n: AdminNotice, accounts: Map<string, AdminAccount> | null):
   if (n.type === 'identity-declined') return name + ' answered “No, that is not me” when asked whether they are ' + (person || 'the person their account was made for') + '. The account was unlinked: it sees no family data until you link it to the right person.';
   if (n.type === 'identity-self-confirmed') return name + ' found themselves in the tree' + (person ? ' as ' + person : '') + '. Check the link and confirm it, or remove it.';
   if (n.type === 'identity-request') return name + ' could not find themselves in the tree and asked to be added.';
-  if (n.type === 'identity-claim') return name + ' joined with a group link and says they are ' + (person || 'someone in the tree') + '. Approve it, or say it is not them, on the Identity page.';
+  if (n.type === 'identity-claim') return name + ' says they are ' + (person || 'someone in the tree') + '. Approve it, or say it is not them, on the Identity page.';
   if (n.type === 'contribution') return name + ' added to their own story' + (person ? ' (' + person + ')' : '') + '. It is in the contributions for you to look at.';
   if (n.type === 'profile-applied') return name + ' changed their own page' + (person ? ' (' + person.replace(/>[^<]*</, '>open it<') + ')' : '') + '. It shows already; each change is in the change log, where it can be undone.';
   return 'Something needs a look on the account of ' + name + ' (' + esc(n.type) + ').';

@@ -397,6 +397,11 @@ export async function joinedByGroup(q: Queryable, accountId: string): Promise<bo
   }
 }
 
+/** Whether an account registered with a person invite: an administrator said who it is, whatever its link says now. */
+export async function invitedAsPerson(q: Queryable, accountId: string): Promise<boolean> {
+  return (await q.query('SELECT 1 FROM fh.invite WHERE used_by = $1', [accountId])).length > 0;
+}
+
 /** The emailed code of a group registration was entered (or the account signed in): it can no longer be withdrawn as abandoned. */
 export async function confirmGroupUse(q: Queryable, accountIds: string[], nowMs: number): Promise<number> {
   let n = 0;
