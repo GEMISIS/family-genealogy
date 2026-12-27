@@ -39,6 +39,7 @@ import type { NameNow } from './name-fields';
 import { NAME_MAX, isBirthNameKey, isNameKey, nameChange, namePartsSummary, nameWith, readNameFields, readOldGiven } from './name-fields';
 import type { AnyNamePart, NameParts } from './name-parts';
 import { ALL_NAME_PARTS, NAME_PARTS, nameAtBirth } from './name-parts';
+import { planCopyNote } from './audit';
 import { NARRATIVE_MAX, composeNarrative, measureChange } from './narrative';
 import { StoryDraftError } from './blocks';
 import type { StoryDiff } from './story-md';
@@ -78,6 +79,7 @@ import type { SuggestionService, SuggestionSource } from './suggestions';
 import { MAX_SET_ROWS, WITHDRAWN_NOTE, storyContext } from './suggestions';
 import type { Person, SessionUser, Source } from './types';
 import { asHttpUrl, asText, isId, isPlainObject } from './validate';
+import { LONG_SOURCE, longSource } from './web-files';
 
 // ---------------------------------------------------------------------------------------------
 // shapes
@@ -640,6 +642,7 @@ function sourceRefs(v: unknown): SourceRef[] {
     const quote = present(raw.quote) ? (asText(raw.quote, { max: 3000, multiline: true }) ?? bad('A quote can be at most 3000 characters.')) : undefined;
     switch (kind) {
       case 'link': {
+        if (longSource(raw.url)) bad(LONG_SOURCE);
         const url = asHttpUrl(raw.url) ?? bad('A link must be an http(s) address.');
         const title = asText(raw.title, { min: 1, max: 300, noAngles: true }) ?? bad('Give the link a title (at most 300 characters).');
         const citation = present(raw.citation) ? (asText(raw.citation, { max: 2000, multiline: true, noAngles: true }) ?? bad('A citation can be at most 2000 characters.')) : undefined;
@@ -1205,6 +1208,7 @@ export async function planSources(q: Queryable, plan: Plan, refs: readonly Sourc
     const s: Source = { ...source, n } as Source;
     plan.insert(SOURCE_SPEC, sourceRow(s, () => false), { position: n, ...extra });
     plan.log({ table: 'source', rowId: sourceIdOf(n), action: 'create', before: null, after: s, suggestionId: ctx.suggestionId });
+    await planCopyNote(q, plan, s.url, ctx);
     return n;
   };
   for (const r of refs) {

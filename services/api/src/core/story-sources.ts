@@ -19,6 +19,7 @@ import { sourceIdOf, sourceRow } from '../db/records';
 import type { Plan } from '../db/sync';
 import { selectIn } from '../db/sync';
 import type { Queryable } from '../db/types';
+import { planCopyNote } from './audit';
 import { numberKeys, storyMdRefs } from './story-md';
 import type { SuggestionSource } from './suggestions';
 import type { Source } from './types';
@@ -117,6 +118,7 @@ export async function planStorySources(q: Queryable, plan: Plan, markdown: strin
       const source: Source = { n, title: s.title, url: s.url ?? '', kind: 'other', checked: 'suggested', from: 'site', ...(s.citation ? { says: s.citation } : {}), ...(s.quote ? { quote: s.quote } : {}) };
       plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: n });
       plan.log({ table: 'source', rowId: sourceIdOf(n), action: 'create', before: null, after: source, suggestionId: about.suggestionId, detail: { story: about.slug, author: about.authorId } });
+      await planCopyNote(q, plan, source.url, { accountId: about.authorId, suggestionId: about.suggestionId });
       // listed twice, it is still one source
       known.add({ number: n, title: s.title, url: s.url ?? '', says: s.citation ?? '' });
     }

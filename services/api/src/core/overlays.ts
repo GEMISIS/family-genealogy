@@ -13,6 +13,7 @@
 import type { Snapshot } from './snapshot';
 import type { Overlay, PatchOp, Person, Source } from './types';
 import { asHttpUrl, asText, isPlainObject, neutralizeAngles } from './validate';
+import { LONG_SOURCE, longSource } from './web-files';
 
 export const MAX_PATCH_OPS = 20;
 
@@ -360,6 +361,7 @@ function cleanAddSource(op: Record<string, unknown>, ctx: PatchContext): PatchOp
         source[k] = plain(v, 3000, `source ${k}`, true);
         break;
       case 'url': {
+        if (longSource(v)) bad(`addSource: ${LONG_SOURCE}`);
         const u = asHttpUrl(v);
         if (!u) bad('addSource: url must be an http(s) address.');
         source.url = u;

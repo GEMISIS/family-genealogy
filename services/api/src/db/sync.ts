@@ -43,6 +43,8 @@ export interface ChangeEntry {
   detail?: Record<string, unknown> | null;
   /** The change-log entry this one takes back. */
   undoes?: string | null;
+  /** The account it is about, where that is not who the plan is written for. */
+  by?: string;
 }
 
 export interface Actor {
@@ -113,9 +115,9 @@ export class Plan {
     this.entries.push(entry);
   }
 
-  /** Gives every entry planned so far that has no reason of its own this one (why an administrator took a change back). */
+  /** Gives every entry planned so far that has no reason of its own this one (why an administrator took a change back); not one about someone else (`by`). */
   reasonForAll(reason: string): void {
-    for (const e of this.entries) if (!e.reason) e.reason = reason;
+    for (const e of this.entries) if (!e.reason && e.by === undefined) e.reason = reason;
   }
 
   /**
@@ -254,6 +256,7 @@ export class Plan {
         reason: e.reason ?? null,
         detail: e.detail ?? null,
         undoes: e.undoes ?? null,
+        account_id: e.by ?? null,
       }));
       steps.push({
         rows: rows.length,
@@ -263,7 +266,7 @@ export class Plan {
             q,
             'fh.change_log',
             ['id', 'at', 'account_id', 'actor', 'table_name', 'row_id', 'action', 'before', 'after', 'suggestion_id', 'reason', 'detail', 'undoes', 'created_at', 'updated_at'],
-            rows.map((r) => ({ ...r, at: nowIso, account_id: actor.accountId, actor: actor.kind, created_at: nowIso, updated_at: nowIso })),
+            rows.map((r) => ({ ...r, at: nowIso, account_id: r.account_id ?? actor.accountId, actor: actor.kind, created_at: nowIso, updated_at: nowIso })),
           );
         },
       });

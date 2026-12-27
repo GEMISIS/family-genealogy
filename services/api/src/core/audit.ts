@@ -7,6 +7,7 @@
  * and flags. Changes to the tree that can be undone are in the same table with their content
  * (db/sync.ts); `listAudit` shows the content-free kind.
  */
+import type { Plan } from '../db/sync';
 import { changeId } from '../db/sync';
 import type { Queryable, Row } from '../db/types';
 import { iso } from './profile';
@@ -71,6 +72,18 @@ export async function noteWebFetch(q: Queryable, nowMs: number, member: Pick<Ses
   return async (outcome) => {
     await q.execute('UPDATE fh.change_log SET detail = $2 WHERE id = $1', [id, detail(outcome)]);
   };
+}
+
+/**
+ * Plans the same for a page that a new source cites: the site will ask for a copy of it (core/web-copies.ts), once the
+ * plan is written. Who cited it, by their assistant or not, and the host alone. The copy is fetched later, by a function
+ * that may not write here: how it went is in fh.source_fetch, for the administrators' list of pages without a copy.
+ * With `suggestionId` the way it was sent is read from the suggestion.
+ */
+export async function planCopyNote(q: Queryable, plan: Plan, url: string | undefined, by: { accountId: string; suggestionId?: string | null; via?: 'web' | 'mcp' }): Promise<void> {
+  if (!url || !/^https?:/i.test(url) || !URL.canParse(url)) return;
+  const via = by.via ?? (by.suggestionId ? (await q.query<{ via: string }>('SELECT via FROM fh.suggestion WHERE id = $1', [by.suggestionId]))[0]?.via : undefined);
+  plan.log({ table: 'web-file', rowId: new URL(url).hostname, action: 'web-copy-wanted', by: by.accountId, detail: { via: via === 'mcp' ? 'assistant' : 'site', outcome: 'to-copy' } });
 }
 
 function kindOf(action: AuditAction): string {

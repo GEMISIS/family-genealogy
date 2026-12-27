@@ -1115,8 +1115,12 @@ kept" and the Internet Archive link.
   removed). `POST /api/admin/source-copies/{n}/retry` → `{ok, state}` starts its tries again (`409 has_copy`, `no_address`,
   `research_source`). On the page **Admin → Sources**: "Web pages without a saved copy", with **Try again**.
 - The only request that leaves the site is the `GET` of the cited address, through `deps.web` (`WebFetcher`, which refuses what is
-  not public). The log has counts and reasons (`source_copies`), never an address or a title. The copies are not
-  written to the change log: `fh.source_fetch` says when and what.
+  not public). The log has counts and reasons (`source_copies`), never an address or a title. That the site will ask a host
+  for a copy is in the change log from the moment a member's or an assistant's source is made (`web-copy-wanted`, the
+  host alone); the copies themselves are not: `fh.source_fetch` says when and what.
+- **How long an address may be.** A source cited by a member or an assistant has an address of at most 500 characters
+  (`MAX_ADDRESS`, as for a picture; `400 invalid_source` or `invalid_suggestion`), for the page is fetched. The research's
+  own come in through the import at any length, and an administrator's editor of sources takes 2,000.
 
 **In the app.** *In uniform* (`#service`): a scale from the first war to the present, a button per war, then
 the wars in order, each with the people who served (grouped by side where `sides` is present): name linked to
@@ -1571,8 +1575,10 @@ then with "(name typed by the account holder)" after it (`core/author-name.ts`).
     `web-file`, action `web-file-fetched`, the member's account, `rowId` the host and never the path or query, and
     `fetch: {outcome, via: 'assistant'}` in `GET /api/admin/changes`. `outcome` is `fetched`, or the code of the
     fault (`fetch_status`, `fetch_timeout`, `wrong_file_type`, …), or `asked` when the server was stopped before it
-    knew. `GET /api/admin/audit` leaves them out. (A page cited as a source is fetched later, for its copy: the source
-    and its whole address are in the record, and `GET /api/admin/source-copies` says how that went.)
+    knew. `GET /api/admin/audit` leaves them out. A page cited as a source is fetched later, for its copy, by a function
+    that may not write there: the entry is made when the source is, action `web-copy-wanted`, the account that cited it,
+    `rowId` the host, `fetch: {outcome: 'to-copy', via: 'assistant' | 'site'}`. `GET /api/admin/source-copies` says how
+    it went.
   - *Log.* `web_file_fetched {type, size, scan}`, `web_file_refused {code, scan}`: never an address, a host or a word
     of what was sent.
   - *Hints.* Every tool that takes a web address anywhere (a source, a picture, a scan, a picture's page) is listed

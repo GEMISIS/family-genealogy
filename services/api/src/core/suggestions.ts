@@ -50,7 +50,7 @@ import { Plan, selectIn } from '../db/sync';
 import { loadPeopleFull } from '../db/tree-store';
 import type { Db, Queryable, Row } from '../db/types';
 import { sqlState } from '../db/types';
-import { auditReason, writeAudit } from './audit';
+import { auditReason, planCopyNote, writeAudit } from './audit';
 import { authorNameOf } from './author-name';
 import type { StoryContext, StoryDraft } from './blocks';
 import { StoryDraftError, slugOf } from './blocks';
@@ -77,6 +77,7 @@ import { ProfileError, asOnRecord, describeProfileChanges, newPersonIn, planProf
 import { candidatesFor, linkedPeople, planTagRequest, refuseNamesake, validateNewPerson } from './tag-people';
 import type { Attachment, PatchOp, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
+import { LONG_SOURCE, longSource } from './web-files';
 import { asHttpUrl, asText, isId, isPlainObject } from './validate';
 
 /** Moved to core/overlays.ts (core/tag-people.ts uses it too); kept here for the modules that import it from here. */
@@ -275,6 +276,7 @@ function readSources(v: readonly unknown[], story: boolean): SuggestionSource[] 
     if (title === null) invalid('Each source needs a title (at most 300 characters).');
     const source: SuggestionSource = { ...(ref !== undefined ? { ref: ref as string } : {}), title: title as string };
     if (!blank(s.url)) {
+      if (longSource(s.url)) invalid(LONG_SOURCE);
       const url = asHttpUrl(s.url);
       if (!url) invalid('Source links must be http(s) addresses.');
       source.url = url as string;
@@ -1379,6 +1381,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
                 if (sent.quote) source.quote = sent.quote;
                 plan.insert(SOURCE_SPEC, sourceRow(source, () => false), { position: source.n });
                 plan.log({ table: 'source', rowId: sourceIdOf(source.n), action: 'create', before: null, after: source, suggestionId: id });
+                await planCopyNote(q, plan, source.url, { accountId: item.author_id, suggestionId: id });
                 cited.push(source.n);
               }
               if (journey) for (const n of cited) if (!journey.record.src.includes(n)) journey.record.src.push(n);
@@ -1436,6 +1439,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
           for (const s of result.sources) {
             plan.insert(SOURCE_SPEC, sourceRow(s, () => false), { position: s.n });
             plan.log({ table: 'source', rowId: sourceIdOf(s.n), action: 'create', before: null, after: s, suggestionId: id });
+            // (an administrator adds this one, in place of what was sent)
+            await planCopyNote(q, plan, s.url, { accountId: admin.sub, via });
           }
           await planPeople(q, plan, result.people, { suggestionId: id, siteEdit: { by: admin.sub, at: decidedAt } });
           await plan.applyIn(q, { actor: { accountId: admin.sub, kind: 'account', label: admin.sub }, nowMs });

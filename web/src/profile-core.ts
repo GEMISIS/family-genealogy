@@ -7,6 +7,7 @@
 import { lifeChangeRows, lifeChangeWords } from './profile-life-core.ts';
 /* the server's own reading and putting together of names: pure, with no imports of its own */
 import { birthMiddleOf, composeName, holdsWords, nameAtBirth, parseName, sameName, wordsBefore } from '../../services/api/src/core/name-parts.ts';
+import { LONG_LINK, SOURCE_LIMITS } from './story-sources.ts';
 import type { LightPerson, Media, Source, VisitEntry } from './types.ts';
 
 /* ---------- the shapes ---------- */
@@ -1047,7 +1048,8 @@ export function sourceOf(d: SourceDraft): { ref: SourceRef | null; problems: Sou
   if (d.choice === 'link') {
     const url = d.url.trim();
     if (!url) problems.push({ part: 'url', msg: 'Paste the address of the page, starting with https://.' });
-    else if (!/^https?:\/\/[^\s/$.?#][^\s]*$/i.test(url) || url.length > 2000) problems.push({ part: 'url', msg: 'That does not look like a web address. It should start with https://.' });
+    else if (!/^https?:\/\/[^\s/$.?#][^\s]*$/i.test(url)) problems.push({ part: 'url', msg: 'That does not look like a web address. It should start with https://.' });
+    else if (url.length > SOURCE_LIMITS.url) problems.push({ part: 'url', msg: LONG_LINK });
     const title = text('linkTitle', d.linkTitle, 'A title for the page', 300, true);
     const quote = text('quote', d.quote, 'The quote', 3000, false);
     return { ref: problems.length ? null : { kind: 'link', url, title, ...(quote ? { quote } : {}) }, problems };

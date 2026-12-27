@@ -91,7 +91,7 @@ export interface ChangeView {
   undoes: string | null;
   /** Whether `POST /api/admin/changes/{id}/undo` can take it back. */
   canUndo: boolean;
-  /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, and that an assistant asked. */
+  /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, and that an assistant asked. Of a page they cited, which is to be fetched: 'to-copy', and 'assistant' or 'site'. */
   fetch?: { outcome: string; via: string };
 }
 

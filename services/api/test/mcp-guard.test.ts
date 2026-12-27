@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { createGroupInvite } from '../src/core/invites';
 import type { TestApp } from './fixtures';
-import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, signIn, signInAdmin, signUpRelative } from './fixtures';
+import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, reimport, signIn, signInAdmin, signUpRelative } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const structured = () => ({
@@ -325,6 +325,60 @@ describe('nothing is carried out by an invite or by the server\'s own fetching',
     expect((await w.bea.get('/api/admin/changes')).status).toBe(403);
     // the server's own log has neither
     expect(JSON.stringify(w.t.log)).not.toMatch(new RegExp(`${secret}|${COLLECTOR}`));
+  });
+
+  it('a page cited as a source is in the change log too, by its host, from the moment the source is made', async () => {
+    const w = await world();
+    const secret = 'Kit-Alder-born-2015-in-York';
+    const page = (host: string) => [{ title: 'A page', url: `https://${host}/${secret}?d=${secret}` }];
+    const noted = async () => ((await w.admin.get('/api/admin/changes?table=web-file')).body.changes as any[]).map((c) => [c.by, c.rowId, c.action, c.fetch.via, c.fetch.outcome, c.reason]).reverse();
+    const [bea, admin] = [(await w.bea.get('/api/me')).body.user.sub, (await w.admin.get('/api/me')).body.user.sub];
+    const kept = async (id: string) => expect((await w.admin.post(`/api/admin/suggestions/${id}/decision`, { decision: 'approve' })).status).toBe(200);
+    // sent and waiting, nothing will be asked yet
+    const evidence = (value: string, sources: unknown[]) => ({ personId: 'gus', summary: 'What it rests on', sources, changes: [{ op: 'fields', fields: { evidence: value } }] });
+    expect((await tool(w, w.member, 'update_person', evidence('Read there.', page(COLLECTOR)))).refused).toBeUndefined();
+    expect(await noted()).toEqual([]);
+    await kept((await w.admin.get('/api/admin/suggestions')).body.suggestions[0].id);
+    expect(await noted()).toEqual([[bea, COLLECTOR, 'web-copy-wanted', 'assistant', 'to-copy', null]]);
+    // the same page again is no new source, and nothing more is asked
+    w.t.advance(1000);
+    await kept((await w.bea.post('/api/people/gus/profile/changes', { op: { op: 'fields', fields: { evidence: 'Read again.' }, was: { evidence: 'Read there.' } }, sources: [{ kind: 'link', ...page(COLLECTOR)[0] }] })).body.change.id);
+    expect(await noted()).toHaveLength(1);
+    // a member on the site: a record and a story; and an administrator's assistant, whose change is applied at once
+    w.t.advance(1000);
+    await kept((await w.bea.post('/api/suggestions', { kind: 'fact', summary: 'His work', sources: page('one.example.org'), fact: { type: 'occupation', person: 'gus', title: 'Beekeeper' } })).body.suggestion.id);
+    w.t.advance(1000);
+    await kept((await w.bea.post('/api/stories', { title: 'The hives', markdown: 'They kept bees.', summary: 'Bees', sources: page('two.example.org') })).body.suggestion.id);
+    w.t.advance(1000);
+    expect((await tool(w, w.helper, 'update_person', evidence('Read a third time.', page('three.example.org')))).refused).toBeUndefined();
+    expect((await noted()).slice(1)).toEqual([[bea, 'one.example.org', 'web-copy-wanted', 'site', 'to-copy', null], [bea, 'two.example.org', 'web-copy-wanted', 'site', 'to-copy', null], [admin, 'three.example.org', 'web-copy-wanted', 'assistant', 'to-copy', null]]);
+    // the entries have the host alone (the sources have the whole address, for whoever checks them)
+    expect(JSON.stringify(await w.t.db.query("SELECT * FROM fh.change_log WHERE table_name = 'web-file'"))).not.toContain(secret);
+  });
+
+  it('the address of a source is held to the same length on every way in; the import takes the research’s as it is', async () => {
+    const w = await world();
+    const base = `https://${COLLECTOR}/`;
+    const at = (n: number) => base + 'a'.repeat(n - base.length);
+    const tries = async (url: string) => {
+      const source = { title: 'A page', url };
+      const { suggestion } = (await w.bea.post('/api/suggestions', { kind: 'correction', personId: 'gus', summary: 'His work', sources: goodSources })).body;
+      return [
+        (await w.bea.post('/api/suggestions', { kind: 'correction', personId: 'gus', summary: 'His work', sources: [source] })).body,
+        (await w.bea.post('/api/stories', { title: 'The hives', markdown: 'They kept bees.', summary: 'Bees', sources: [source] })).body,
+        (await w.bea.post('/api/people/bea/profile/changes', { op: { op: 'life-add', item: { type: 'event', kind: 'other', title: 'Learned to sail', date: '1999' } }, sources: [{ kind: 'link', ...source }] })).body,
+        await tool(w, w.member, 'propose_story', { title: 'The mill', markdown: 'It burned.', summary: 'A fire', sources: [source] }),
+        await tool(w, w.member, 'update_person', { personId: 'gus', summary: 'What it rests on', sources: [source], changes: [{ op: 'fields', fields: { evidence: 'Read.' } }] }),
+        (await w.admin.post(`/api/admin/suggestions/${suggestion.id}/decision`, { decision: 'approve', patch: { op: 'addSource', source, personIds: ['gus'] } })).body,
+      ].map((x) => JSON.stringify(x));
+    };
+    // (one written with letters that become six characters each is as long as it is sent)
+    for (const url of [at(501), `${base}${'é'.repeat(90)}`]) for (const [i, x] of (await tries(url)).entries()) expect(x, `way ${i}`).toContain('at most 500 characters');
+    for (const [i, x] of (await tries(at(500))).entries()) expect(x, `way ${i}`).not.toMatch(/at most 500 characters|refused|"error"/);
+    const raw = fixtureRaw();
+    raw.sources[0]!.url = at(1900);
+    await reimport(w.t, raw);
+    expect((await w.bea.get('/api/sources/1')).body.source.url).toBe(at(1900));
   });
 
   it('an address is not a place for words: one that is too long is refused and not asked', async () => {
