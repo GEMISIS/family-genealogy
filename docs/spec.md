@@ -2238,6 +2238,10 @@ section is the detail. `docs/database.md` describes every table and query.
   and reports leave out what is hidden (`core/hidden-changes.ts`): a change of several fields keeps the others, any
   other change goes whole, and one that itself took a thing off the site stays as the news that it went
   ("Removed a journey"), without what the thing was. Administrators still see what is hidden.
+- **Naming someone hidden.** An id sent in a change (a traveller, someone in a picture, a link, a card, a relative) is
+  checked against what the site shows, and only then is put back what the sender was not shown: someone hidden is
+  answered for as an id nobody has, on that journey, in that picture or linked to that person or not. A list sent back
+  without them takes none of them off.
 - **What a story shows and names** (`core/unseen.ts`). A story and a life story point at pictures, people and journeys
   by id, and a picture's id is made from its file name. Wherever such a text is handed out (the story, its version,
   `get_story`, the page, the profile editor, `get_person_for_update`, the changes kept with a page) a picture or a card

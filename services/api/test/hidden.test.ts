@@ -796,6 +796,57 @@ describe('what follows from a hidden field', () => {
     expect(JSON.stringify([sent.body, (await w.lee.get('/api/people/gus/profile')).body, (await w.lee.get('/api/suggestions')).body])).not.toContain('"otto"');
   });
 
+  it('naming someone hidden is answered as naming someone who does not exist, whatever it is in, and says nothing of where they are', async () => {
+    const w = await world();
+    const mine = async (people: string[]) => ok(await w.lee.post('/api/me/story/pictures', { uploadId: await uploadFile(w.t, w.lee), caption: 'A walk', people })).body.picture.id as string;
+    const picture = await mine(['otto']);
+    // otto is on the journey, in the pictures, and ivy's child; nil is on none of it; nobody-1900 does not exist
+    for (const id of ['otto', 'nil']) ok(await w.admin.post('/api/admin/hide', { kind: 'person', id, reason: 'x' }));
+    ok(await w.admin.post('/api/admin/hide', { kind: 'media', id: 'm-zan', reason: 'x' }));
+    ok(await w.lee.patch('/api/me', { researchConsent: true }));
+    const headers = { accept: 'application/json', authorization: `Bearer ${w.token}`, 'mcp-protocol-version': '2025-11-25' };
+    const tool = (name: string, args: Record<string, unknown>) => new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers });
+    const story = (more: Record<string, unknown>) => ({ kind: 'story', summary: 'A story', details: '', sources: goodSources, story: { title: 'The walk', markdown: 'They walked.', ...more } });
+    const journey = (people: unknown[], more: Record<string, unknown> = {}) => ({ op: 'journey-edit', id: 'zan-voyage', journey: { people, ...more }, was: {} });
+    const naming: Record<string, (id: string) => Promise<{ status: number; body: unknown }>> = {
+      'a traveller': (id) => change(w.lee, 'gus', journey([{ id: 'gus' }, { id }]), register),
+      'a traveller with a note': (id) => change(w.lee, 'gus', journey([{ id: 'gus' }, { id, note: 'Seen aboard' }]), register),
+      'a traveller, and something else that is wrong': (id) => change(w.lee, 'gus', journey([{ id: 'gus' }, { id }], { from: '12 High Street' }), register),
+      'a traveller, by an administrator': (id) => change(w.admin, 'gus', journey([{ id: 'gus' }, { id }]), register),
+      'a traveller, through an assistant': (id) => tool('update_person', { personId: 'gus', summary: 'What it says', sources: goodSources, changes: [{ op: 'journey-edit', id: 'zan-voyage', journey: { people: [{ id: 'gus' }, { id }] } }] }),
+      'a new journey': (id) => w.lee.post('/api/suggestions', { kind: 'journey', summary: 'A journey', details: '', sources: goodSources, journey: { title: 'To York', kind: 'relocation', from: 'Leeds', to: 'York', people: [{ id: 'gus' }, { id }] } }),
+      'a link of a story': (id) => w.lee.post('/api/suggestions', story({ markdown: `With [someone](person:${id}).` })),
+      'a card of a story': (id) => w.lee.post('/api/suggestions', story({ markdown: `They walked.\n\n::person ${id}` })),
+      'the people of a story': (id) => w.lee.post('/api/suggestions', story({ people: ['gus', id] })),
+      'a new version of a story': (id) => w.lee.post('/api/suggestions', { ...story({ slug: 'the-alders', title: 'The Alders', markdown: `Bees, and [someone](person:${id}).` }), base: 'x' }),
+      'a life story': (id) => change(w.lee, 'gus', { op: 'fields', fields: { narrative: `With [someone](person:${id}).` }, was: { narrative: null } }, register),
+      'an idea for a story': (id) => tool('pitch_story', { pitch: 'They set out and one of them did not walk back.', why: 'Nobody has said who it was, and it is a good read.', people: ['gus', id] }),
+      'the people of one\'s picture': (id) => w.lee.patch(`/api/me/story/pictures/${picture}`, { people: ['lee', id] }),
+      'a tag': (id) => w.lee.post('/api/media/m-gus/tags', { op: 'add', personId: id }),
+      'a tag taken off': (id) => w.lee.send('DELETE', `/api/media/m-gus/tags/${id}`, { reason: 'Not them' }),
+      'a picture added': async (id) => change(w.lee, 'gus', { op: 'picture-add', uploadId: await uploadFile(w.t, w.lee), people: [id] }),
+      'a child linked': (id) => change(w.lee, 'ivy', { op: 'connection-add', relation: 'child', other: { personId: id } }, register),
+      'a child\'s other parent': (id) => change(w.lee, 'ivy', { op: 'connection-add', relation: 'child', other: { newPerson: { name: 'Quin Rowan' } }, coParentId: id }, register),
+      'a link changed': (id) => change(w.lee, 'ivy', { op: 'connection-edit', relation: 'child', otherId: id, kind: 'adoptive', was: {} }, register),
+      'a link removed': (id) => change(w.lee, 'ivy', { op: 'connection-remove', relation: 'child', otherId: id, reason: 'Not hers' }, register),
+      'a picture shown in a story': (id) => w.lee.post('/api/suggestions', story({ markdown: `They walked.\n\n![there](picture:${id === 'otto' ? 'm-zan' : id})` })).then((r) => ({ ...r, status: r.status, body: JSON.parse(JSON.stringify(r.body).replaceAll('m-zan', id)) })),
+      'a record of a tie': (id) => w.lee.post('/api/suggestions', { kind: 'fact', summary: 'A tie', details: '', sources: goodSources, fact: { type: 'association', person: 'gus', other: id, kind: 'witness' } }),
+    };
+    const wrong: string[] = [];
+    for (const [what, name] of Object.entries(naming)) {
+      const [none, there, elsewhere] = await Promise.all(['nobody-1900', 'otto', 'nil'].map(async (id) => { const r = await name(id); return JSON.stringify([r.status, r.body]).replaceAll(id, 'ID'); }));
+      if (none === undefined || /^\[20[12]/.test(none) || (none.startsWith('[200') && !none.includes('"isError":true'))) wrong.push(`${what}: accepted: ${none}`);
+      if (there !== none || elsewhere !== none) wrong.push(`${what}: ${none} / ${there} / ${elsewhere}`);
+    }
+    expect(wrong).toEqual([]);
+    // and a list sent back without them takes none of them off, nor changes what is said of them
+    const at = async () => [(await row(w, "SELECT note FROM fh.journey_person WHERE journey_id = 'zan-voyage' AND person_id = 'otto'"))?.note, Number((await row(w, "SELECT count(*) AS n FROM fh.media_person WHERE person_id = 'otto' AND media_id LIKE 'self-%'")).n)];
+    expect(await at()).toEqual(['Zantraveller.', 1]);
+    await kept(w, 'gus', journey([{ id: 'gus', note: 'Of the party' }, { id: 'zed' }]), register);
+    ok(await w.lee.patch(`/api/me/story/pictures/${picture}`, { people: ['lee', 'gus'], caption: 'A long walk' }));
+    expect(await at()).toEqual(['Zantraveller.', 1]);
+  });
+
   it('a member\'s own entries go with their timeline and their homes, from My story too, and come back with them', async () => {
     const w = await world();
     for (const [kind, extra] of [['other', { text: 'Zantold' }], ['residence', { place: 'Zanflat', fromYear: 1999 }]] as const) ok(await w.bea.post('/api/me/story/events', { kind, ...extra }));

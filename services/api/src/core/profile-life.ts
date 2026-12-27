@@ -513,12 +513,16 @@ function checkWas(ctx: PlanLifeContext, was: Record<string, unknown>, now: Recor
   if (Object.keys(was).some((k) => k in now && canonical(plainValue(now[k])) !== canonical(plainValue(was[k])))) refuse(409, 'changed_since', 'This entry has changed since you opened the page. Look at it again.', { now });
 }
 
-/** The journey as it would be, checked by the journeys module. What it points at already stays allowed. */
+/**
+ * The journey as it would be, checked by the journeys module. What it points at already stays allowed, but for a list of
+ * travellers that is sent: it is checked against the people the site shows, so someone hidden is answered for as
+ * someone who does not exist, on this journey or not. Those the sender was not shown are put back after that.
+ */
 function editedJourney(snap: Snapshot, stored: JourneyRecord, changes: Record<string, unknown>, personId: string): { record: JourneyRecord; hints: ReturnType<typeof validateJourney>['hints'] } {
   const base = journeyContext(snap);
   const kept = <T>(list: T[], has: (x: T) => boolean) => (x: T) => has(x) || list.includes(x);
   const ctx: JourneyContext = {
-    hasPerson: kept(stored.people.map((p) => p.id), base.hasPerson),
+    hasPerson: Array.isArray(changes.people) ? base.hasPerson : kept(stored.people.map((p) => p.id), base.hasPerson),
     hasMedia: kept(stored.media, base.hasMedia),
     hasVisit: kept(stored.places_to_visit, base.hasVisit),
     hasStory: kept(stored.stories, base.hasStory),
@@ -528,9 +532,7 @@ function editedJourney(snap: Snapshot, stored: JourneyRecord, changes: Record<st
   const input: Record<string, unknown> = { ...stored, ...changes };
   if (Array.isArray(changes.people)) {
     // what a traveller's entry does not say stays as it was
-    const sent = changes.people.map((p) => ({ ...stored.people.find((x) => isPlainObject(p) && x.id === p.id), ...(p as object) }) as Record<string, unknown>);
-    // a hidden traveller is not on the page's list, and is not taken off by its absence
-    input.people = [...sent, ...stored.people.filter((x) => !base.hasPerson(x.id) && !sent.some((p) => p.id === x.id))];
+    input.people = changes.people.map((p) => ({ ...stored.people.find((x) => isPlainObject(p) && x.id === p.id && base.hasPerson(x.id)), ...(p as object) }));
   }
   let checked: ReturnType<typeof validateJourney>;
   try {
@@ -540,6 +542,8 @@ function editedJourney(snap: Snapshot, stored: JourneyRecord, changes: Record<st
     throw e;
   }
   const { record, hints } = checked;
+  // a hidden traveller is not on the page's list, and is not taken off by its absence
+  if (Array.isArray(changes.people)) record.people.push(...stored.people.filter((x) => !base.hasPerson(x.id)));
   if (!record.people.some((p) => p.id === personId)) invalid('This person stays on the journey here: to take them off it, use journey-leave.');
   // a year given by hand stays while its date is left alone
   if (!('depart' in changes) && stored.departYear !== undefined) record.departYear = stored.departYear;
