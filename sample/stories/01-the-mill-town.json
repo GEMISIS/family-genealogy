@@ -15,7 +15,7 @@
  "body": [
   {
    "t": "p",
-   "html": "When [[jonas-rowan|Jonas Rowan]] hung his sign on Mill Street in 1900, the town had one mill and two churches."
+   "html": "When [[jonas-rowan|Jonas Rowan]] hung his sign on Mill Street in 1900, the town had one mill and two churches.[^old:7]"
   },
   {
    "t": "h",
@@ -23,12 +23,25 @@
   },
   {
    "t": "p",
-   "html": "His son [[abel-rowan|Abel]] came home in 1945 and married the next year."
+   "html": "His son [[abel-rowan|Abel]] came home in 1945[^_supplements:V1] and married the next year."
   },
   {
    "t": "fig",
    "media": "supplements--abel-rowan-headstone",
-   "caption": "A placeholder picture stands in for the headstone."
+   "caption": "A placeholder picture stands in for the headstone.[^R2]"
+  },
+  {
+   "t": "q",
+   "text": "Edith Rowan, widow, of this town",
+   "cite": "The marriage register, 1958[^R1]"
+  },
+  {
+   "t": "p",
+   "html": "The family still has the ledger of the hardware shop.",
+   "src": [
+    "R4",
+    "R2"
+   ]
   },
   {
    "t": "people",
