@@ -4103,6 +4103,10 @@ person asked to agree gets one email for the set.
 - Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, a change that would take anything out of the
   record as it is at that moment (`takesAway`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
   attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
+- A piece an administrator has hidden is decided by nobody until it is shown again: `409 hidden` on the site (`refused`,
+  `hidden` in a list of decisions); to an assistant, to its sender and to whoever was asked it is `404 not_found`, as an
+  id that does not exist. It is in no list or `reading`, and does not count against its sender's limits or as
+  `already_pending`.
 - `rest` covers only what was read, on the site's routes as through an assistant: `rest.reading` is the mark
   `GET /api/review/sets/{id}` and `get_review_set` give with a set (`readingOf`: a hash of the ids of the set's pieces, decided or not). Without it `400 reading_required`; when a
   piece has been added or taken away since, `409 set_changed` and nothing is decided. Keeping the rest leaves out what

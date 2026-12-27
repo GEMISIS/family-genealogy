@@ -672,7 +672,7 @@ async function openPitch(q: Queryable, user: SessionUser, id: unknown): Promise<
 
 /** A draft written from a pitch has been published: the pitch says so (and, if it was still waiting, is thereby accepted). */
 async function markPitchWritten(q: Queryable, pitchId: string, what: { slug: string; suggestionId: string; adminId: string; at: string }): Promise<void> {
-  const row = (await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE id = $1 AND kind = 'story-pitch'", [pitchId]))[0];
+  const row = (await q.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE id = $1 AND kind = 'story-pitch' AND hidden_at IS NULL", [pitchId]))[0];
   if (!row || !isPlainObject(row.proposed?.pitch)) return;
   await q.execute('UPDATE fh.suggestion SET proposed = $2, updated_at = $3 WHERE id = $1', [pitchId, { ...row.proposed, pitch: { ...row.proposed.pitch, writtenAs: what.slug, writtenBy: what.suggestionId } }, what.at]);
   await q.execute("UPDATE fh.suggestion SET status = 'approved', decided_at = $2, decided_by = $3 WHERE id = $1 AND status = 'pending'", [pitchId, what.at, what.adminId]);
@@ -722,7 +722,8 @@ export interface SuggestionService {
    * Admin only (the caller checks): records a decision; an approval with a patch changes the record,
    * in the same transaction. Throws SuggestionError: 400 invalid_decision / invalid_patch /
    * reason_required (a picture tag turned down without a reason) / invalid_person, 404 not_found,
-   * 409 already_decided / conflict / namesake_exists.
+   * 409 already_decided / conflict / namesake_exists / hidden (one an administrator has hidden: through an
+   * assistant 404, as an id nobody has).
    *
    * `via: 'mcp'`: the administrator's assistant decides. Needs `assistantAdmin` (403 forbidden),
    * and never keeps a removal or a picture (403 needs_person: a person on the site decides those); it may turn
@@ -1022,7 +1023,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
         if (held >= MAX_SET_ROWS) throw new SuggestionError(429, 'set_full', `One set holds at most ${MAX_SET_ROWS} changes. Send the rest as another.`);
       }
       // (a set has limits of its own: how many an account may have waiting, and send in a day; a journey in one joined it later, and counts)
-      const pending = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending' AND (batch_id IS NULL OR kind = 'journey')", [user.sub]))[0]?.n ?? 0);
+      const pending = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending' AND hidden_at IS NULL AND (batch_id IS NULL OR kind = 'journey')", [user.sub]))[0]?.n ?? 0);
       if (pending >= MAX_PENDING_PER_USER && !atOnce && (batchId === null || opts?.joins)) {
         throw new SuggestionError(429, 'too_many_pending', 'You have many suggestions waiting for review. Please wait for some to be decided.');
       }
@@ -1117,7 +1118,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const item = isId(id) ? await one(db, id) : null;
       if (!item || item.author_id !== user.sub || item.hidden_at !== null) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
       const at = new Date(now()).toISOString();
-      const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = 'sender', decided_via = $5, note = $4, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, WITHDRAWN_NOTE, opts?.via ?? 'web']);
+      const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = 'sender', decided_via = $5, note = $4, updated_at = $2 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, at, user.sub, WITHDRAWN_NOTE, opts?.via ?? 'web']);
       if (!done) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
       await discarded(item);
       const row = (await one(db, id)) as SuggestionRow;
@@ -1133,7 +1134,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
     async pendingTags(mediaId, authorId) {
       const rows = authorId
         ? await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'tag' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 ORDER BY created_at, id LIMIT 200", [authorId])
-        : await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'tag' AND status = 'pending' ORDER BY created_at, id LIMIT 500");
+        : await db.query<SuggestionRow>("SELECT * FROM fh.suggestion WHERE kind = 'tag' AND status = 'pending' AND hidden_at IS NULL ORDER BY created_at, id LIMIT 500");
       const out: { id: string; by: string; tag: TagRequest; created: string }[] = [];
       for (const r of rows) {
         const tag = r.proposed?.tag as TagRequest | undefined;
@@ -1171,7 +1172,12 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       const input = validateDecisionInput(body);
       if (!isId(id)) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
       const sent = await one(db, id);
+      // what an administrator hid is decided by nobody until it is shown again: an assistant is not told that it is there
+      const hidden = (): never => {
+        throw via === 'mcp' ? new SuggestionError(404, 'not_found', 'That suggestion does not exist.') : new SuggestionError(409, 'hidden', 'This is hidden. Show it again first (Admin, “Hidden”), then decide it.');
+      };
       if (!sent) throw new SuggestionError(404, 'not_found', 'That suggestion does not exist.');
+      if (sent.hidden_at !== null) hidden();
       // a draft for a story that has moved since is for the story where it is now
       const item = (await followStoryMoves(db, [sent]))[0]!;
       if (item.status !== 'pending') throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
@@ -1327,7 +1333,8 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       try {
         await db.tx(async (q) => {
           // One admin wins: only a suggestion that is still pending can be decided.
-          const locked = await q.execute("UPDATE fh.suggestion SET status = $2, decided_at = $3, decided_by = $4, note = $5, patch = $6, decided_via = $7, updated_at = $3 WHERE id = $1 AND status = 'pending'", [id, status, decidedAt, admin.sub, input.note ?? null, patch ?? null, via]);
+          const locked = await q.execute("UPDATE fh.suggestion SET status = $2, decided_at = $3, decided_by = $4, note = $5, patch = $6, decided_via = $7, updated_at = $3 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, status, decidedAt, admin.sub, input.note ?? null, patch ?? null, via]);
+          if (!locked && ((await one(q, id))?.hidden_at ?? null) !== null) hidden();
           if (!locked) throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
           if (item.kind === 'profile') await q.execute("UPDATE fh.suggestion SET decided_role = 'admin' WHERE id = $1", [id]);
           // who turned it down, and why if they said, go to the audit trail with the decision

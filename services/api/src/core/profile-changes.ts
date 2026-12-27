@@ -2326,7 +2326,7 @@ export interface DecisionEntry {
 export async function decideInOrder(db: Db, entries: readonly DecisionEntry[], decide: (entry: DecisionEntry, row: Row | undefined) => Promise<DecisionOutcome>): Promise<DecisionOutcome[]> {
   if (entries.length > MAX_BULK) return refuse(400, 'invalid_decision', `Decide at most ${MAX_BULK} changes in one go.`);
   const ids = [...new Set(entries.map((e) => e.id).filter(isId))];
-  const rows = ids.length ? inSentOrder(await selectIn<Row>(db, 'SELECT id, kind, summary, batch_id, batch_seq, created_at, author_id FROM fh.suggestion', 'id', ids)) : [];
+  const rows = ids.length ? inSentOrder(await selectIn<Row>(db, 'SELECT id, kind, summary, batch_id, batch_seq, created_at, author_id, hidden_at FROM fh.suggestion', 'id', ids)) : [];
   const place = new Map(rows.map((r, i) => [String(r.id), i]));
   const turn = entries.map((e, at) => ({ e, at })).sort((a, b) => (place.get(a.e.id) ?? Infinity) - (place.get(b.e.id) ?? Infinity) || a.at - b.at);
   const out: DecisionOutcome[] = [];
@@ -2811,7 +2811,8 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
   async function attributionsOf(personId: string, snap: Snapshot, admin: boolean): Promise<Map<string, Attribution>> {
     const who = whoReader(db, snap, admin);
     const out = new Map<string, Attribution>();
-    const rows = await db.query<Row>("SELECT * FROM fh.suggestion WHERE kind = 'profile' AND status = 'approved' AND (person_id = $1 OR other_person_id = $1 OR (proposed ->> 'people') LIKE $2) ORDER BY decided_at, id", [personId, onPage(personId)]);
+    // (who made one that is hidden is an administrator's to know)
+    const rows = await db.query<Row>(`SELECT * FROM fh.suggestion WHERE kind = 'profile' AND status = 'approved'${admin ? '' : ' AND hidden_at IS NULL'} AND (person_id = $1 OR other_person_id = $1 OR (proposed ->> 'people') LIKE $2) ORDER BY decided_at, id`, [personId, onPage(personId)]);
     for (const r of rows) {
       const proposed = isPlainObject(r.proposed) ? r.proposed : {};
       const change = isPlainObject(proposed.change) ? (proposed.change as unknown as ProfileChange) : null;
@@ -2967,7 +2968,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     if (memberNeedsSource(op) && !change.sources.length) return refuse(400, 'source_required', SOURCE_REQUIRED);
     // "I know this myself" about someone else is allowed, and marked for the person or an administrator to verify
     const unverified = change.sources.length > 0 && change.sources.every((r) => r.kind === 'self' || (r.kind === 'existing' && snap.sourceByN.get(r.n)?.kind === FAMILY_STATEMENT_KIND));
-    const waitingHere = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2 AND batch_id IS NULL", [user.sub, personId]))[0]?.n ?? 0);
+    const waitingHere = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 AND person_id = $2 AND batch_id IS NULL", [user.sub, personId]))[0]?.n ?? 0);
     if (!how.inSet && waitingHere >= WAITING_PER_PERSON) return refuse(429, 'too_many_pending', `You have ${WAITING_PER_PERSON} changes to this page waiting already. Wait for some to be decided.`);
     if (!how.inSet && !(await allowToday(deps.kv, user.sub, 'profile-others', OTHERS_CHANGES_PER_DAY, nowMs))) return refuse(429, 'too_many_changes', 'That is a great many changes to other pages for one day. Carry on tomorrow.');
     const parts = await splitByRule(personId, change, snap, user.sub);
@@ -2984,7 +2985,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const ctxFor = (suggestionId: string): ApplyContext => ({ personId, role: 'admin', authorPersonId: user.personId, accountId: user.sub, authorName, at, suggestionId, sourceOptional: false, inSet: how.inSet, ...(suggestionId === 'check' ? { check: true as const } : {}) });
     // each part is checked now against the page as it is (it is checked again when it is decided)
     await db.tx(async (q) => {
-      const mine = await q.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2", [user.sub, personId]);
+      const mine = await q.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 AND person_id = $2", [user.sub, personId]);
       for (const piece of pieces) {
         const checked = await planProfileChange(q, new Plan(), snap, piece.change, ctxFor('check'));
         if (how.inSet) {
@@ -3142,17 +3143,17 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     // what was new information when it was sent may by now change what an administrator has recorded: the rule is asked of the page as it is
     const critical = proposed.critical === true || (body.decision === 'approve' && isPlainObject(change?.op) && (await criticalNow(row, change, snap)));
     if (body.decision === 'reject') {
-      const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, me.role, note, agreed]);
+      const done = await db.execute("UPDATE fh.suggestion SET status = 'rejected', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, at, user.sub, me.role, note, agreed]);
       if (!done) return refuse(409, 'already_decided', 'That has already been answered.');
       if (!quiet) await tell(String(row.author_id), { kind: 'declined', line, reason: note as string, by: { role: 'member', via: 'web' } });
     } else if (!allSettled(agreed, side0) || critical) {
       // this side agrees; the other side still has to (a family link), or an administrator decides as well (rule 1, rule 3)
-      const done = await db.execute("UPDATE fh.suggestion SET approvals = $2, updated_at = $3, proposed = $4 WHERE id = $1 AND status = 'pending'", [id, agreed, at, critical ? { ...proposed, critical } : proposed]);
+      const done = await db.execute("UPDATE fh.suggestion SET approvals = $2, updated_at = $3, proposed = $4 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, agreed, at, critical ? { ...proposed, critical } : proposed]);
       if (!done) return refuse(409, 'already_decided', 'That has already been answered.');
     } else {
       const author = (await db.query<{ person_id: string | null }>('SELECT person_id FROM fh.account WHERE id = $1', [row.author_id]))[0]?.person_id ?? null;
       await db.tx(async (q) => {
-        const locked = await q.execute("UPDATE fh.suggestion SET status = 'approved', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending'", [id, at, user.sub, role, note, agreed]);
+        const locked = await q.execute("UPDATE fh.suggestion SET status = 'approved', decided_at = $2, decided_by = $3, decided_role = $4, decided_via = 'web', note = $5, approvals = $6, updated_at = $2 WHERE id = $1 AND status = 'pending' AND hidden_at IS NULL", [id, at, user.sub, role, note, agreed]);
         if (!locked) refuse(409, 'already_decided', 'That has already been answered.');
         const plan = new Plan();
         const out = await planProfileChange(q, plan, snap, change, { personId: String(row.person_id), role: 'admin', authorPersonId: author, accountId: String(row.author_id), authorName: (author && briefById(snap, author)?.name) || String(row.author_name ?? ''), at, suggestionId: id, sourceOptional: false, inSet: typeof row.batch_id === 'string', acceptCurrent: body.acceptCurrent === true });
@@ -3244,7 +3245,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     // "I know this myself" is enough from one of the two people when the other agrees; otherwise it is to be verified
     const otherAnswers = otherId !== null && approvers.some((a) => a.side === otherId && a.personId !== user.personId);
     const unverified = statementOnly && !(sides.includes(user.personId as string) && otherAnswers);
-    const waitingHere = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2 AND batch_id IS NULL", [user.sub, personId]))[0]?.n ?? 0);
+    const waitingHere = Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 AND person_id = $2 AND batch_id IS NULL", [user.sub, personId]))[0]?.n ?? 0);
     if (!how.inSet && waitingHere >= WAITING_PER_PERSON) return refuse(429, 'too_many_pending', `You have ${WAITING_PER_PERSON} changes to this page waiting already. Wait for some to be decided.`);
     if (!how.inSet && !(await allowToday(deps.kv, user.sub, 'profile-others', OTHERS_CHANGES_PER_DAY, nowMs))) return refuse(429, 'too_many_changes', 'That is a great many changes to other pages for one day. Carry on tomorrow.');
     const authorName = authorNameOf(user, snap);
@@ -3256,7 +3257,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
         return;
       }
       const wanted = new Set(targetsOf(op));
-      for (const r of await q.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2", [user.sub, personId])) {
+      for (const r of await q.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 AND person_id = $2", [user.sub, personId])) {
         const other = isPlainObject(r.proposed) && isPlainObject(r.proposed.change) ? (r.proposed.change as unknown as ProfileChange) : null;
         if (other && targetsOf(other.op).some((t) => wanted.has(t))) refuse(409, 'already_pending', `A change of yours to this ${o.meta.link ? 'link' : 'entry'} is waiting already. Withdraw it first to send another.`);
       }
@@ -3321,7 +3322,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const people = [...new Set([personId, ...picturePeople(op.people ?? [], (id) => snap.index.pos.has(id))])];
     const upload = how.toCome ? null : await findPictureUpload({ db, blobs }, user.sub, op.uploadId, refuse);
     if (!user.isAdmin) {
-      if (!how.inSet && !mine && Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2 AND batch_id IS NULL", [user.sub, personId]))[0]?.n ?? 0) >= WAITING_PER_PERSON) return refuse(429, 'too_many_pending', `You have ${WAITING_PER_PERSON} changes to this page waiting already. Wait for some to be decided.`);
+      if (!how.inSet && !mine && Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 AND person_id = $2 AND batch_id IS NULL", [user.sub, personId]))[0]?.n ?? 0) >= WAITING_PER_PERSON) return refuse(429, 'too_many_pending', `You have ${WAITING_PER_PERSON} changes to this page waiting already. Wait for some to be decided.`);
       if (!how.inSet && !(await allowToday(deps.kv, user.sub, mine ? 'profile-own' : 'profile-others', mine ? OWN_CHANGES_PER_DAY : OTHERS_CHANGES_PER_DAY, nowMs))) return refuse(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
       if (Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.media WHERE contributed_by = $1 AND origin = 'self'", [user.sub]))[0].n) >= MAX_STORY_PICTURES) return refuse(429, 'too_many', 'That is a great many pictures. Remove some first.');
     }
@@ -3566,7 +3567,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
           if (checked.noop) refuse(400, 'nothing_changes', NOTHING_CHANGES);
           return;
         }
-        const mine = await q.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2", [user.sub, personId]);
+        const mine = await q.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 AND person_id = $2", [user.sub, personId]);
         const wanted = new Set(targetsOf(waits.op));
         for (const r of mine) {
           const other = isPlainObject(r.proposed) && isPlainObject(r.proposed.change) ? (r.proposed.change as unknown as ProfileChange) : null;
@@ -3706,7 +3707,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
 
   /** An account's allowance of sets. Counted once the set can be taken (`dry`: looked at, not counted). */
   async function allowSet(user: SessionUser, nowMs: number, dry = false): Promise<void> {
-    const waiting = Number((await db.query<{ n: number | string }>("SELECT count(DISTINCT batch_id) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending' AND batch_id IS NOT NULL", [user.sub]))[0]?.n ?? 0);
+    const waiting = Number((await db.query<{ n: number | string }>("SELECT count(DISTINCT batch_id) AS n FROM fh.suggestion WHERE author_id = $1 AND status = 'pending' AND hidden_at IS NULL AND batch_id IS NOT NULL", [user.sub]))[0]?.n ?? 0);
     if (waiting >= MAX_SETS_WAITING) refuse(429, 'too_many_sets', `You have ${MAX_SETS_WAITING} sets of changes waiting already. Wait for some to be decided.`);
     if (!dry && !(await allowToday(deps.kv, user.sub, 'change-sets', SETS_PER_DAY, nowMs))) refuse(429, 'too_many_sets', `That is ${SETS_PER_DAY} sets of changes today. Carry on tomorrow.`);
   }
@@ -3752,7 +3753,7 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
     const reports = saying.size > 0 || (opts.death === true && !user.isAdmin && user.personId !== personId);
     const howFor = (x: unknown): Sending => (saying.has(x) || (reports && shared.length > 0 && !(isPlainObject(x) && Array.isArray(x.sources) && x.sources.length)) ? { ...how, death: true } : how);
     // what this account has waiting on this page already, from another set or on its own
-    const taken = new Set((await db.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND author_id = $1 AND person_id = $2", [user.sub, personId])).flatMap((r) => (isPlainObject(r.proposed) && isPlainObject(r.proposed.change) ? targetsOf((r.proposed.change as unknown as ProfileChange).op) : [])).filter((t) => !t.endsWith(':new')));
+    const taken = new Set((await db.query<Row>("SELECT proposed FROM fh.suggestion WHERE kind = 'profile' AND status = 'pending' AND hidden_at IS NULL AND author_id = $1 AND person_id = $2", [user.sub, personId])).flatMap((r) => (isPlainObject(r.proposed) && isPlainObject(r.proposed.change) ? targetsOf((r.proposed.change as unknown as ProfileChange).op) : [])).filter((t) => !t.endsWith(':new')));
     const seen = new Map<string, number>();
     const errors: SetError[] = [];
     const ready: { index: number; op: ProfileOp; prepared: Prepared }[] = [];

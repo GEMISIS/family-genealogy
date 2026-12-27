@@ -276,7 +276,8 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
       const told: DecidedRow[] = [];
       const touched = new Set<string>(rest ? [rest.setId] : []);
       const results = await decideInOrder(db, entries, async ({ id, raw }, row) => {
-        if (!row || (opts?.profileOnly && row.kind !== 'profile')) return { id, outcome: 'refused', code: 'not_found', message: opts?.profileOnly ? 'No such change to a page.' : 'No such suggestion.' };
+        // (one that is hidden is to an assistant as an id nobody has)
+        if (!row || (via === 'mcp' && row.hidden_at !== null) || (opts?.profileOnly && row.kind !== 'profile')) return { id, outcome: 'refused', code: 'not_found', message: opts?.profileOnly ? 'No such change to a page.' : 'No such suggestion.' };
         const batchId = typeof row.batch_id === 'string' ? row.batch_id : null;
         if (batchId) touched.add(batchId);
         const decision = raw.decision === 'keep' || raw.decision === 'approve' ? 'approve' : raw.decision === 'decline' || raw.decision === 'reject' ? 'reject' : null;
