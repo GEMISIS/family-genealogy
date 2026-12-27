@@ -7,6 +7,11 @@
  *  - The browser is only ever sent to (a) a redirect URI that matched the client's registration,
  *    or (b) this site's own `/#login`. Anything wrong with the client or the redirect URI ends on
  *    an error page, never in a redirect.
+ *  - Anyone may register an app, so a redirect URI that matches a registration proves nothing about who is
+ *    behind it. Until this person has approved something, an error ends on this site's own page as well:
+ *    otherwise a link to this site with a mistake in it would lead straight to a stranger's page. Only an app on
+ *    this device, or one this person has allowed before, is told of the error by a redirect. (Deny is the
+ *    person's own answer, on a page that names where they go next: it goes back to the app.)
  *  - PKCE with S256 is mandatory; there is no way to get a code without a challenge.
  *  - This is the only cookie-authenticated part of the OAuth server. The consent form is protected
  *    by a one-time token bound to the signed-in person and to the exact request shown, by the
@@ -209,6 +214,20 @@ function errorRedirect(deps: AppDeps, redirectUri: string, error: string, descri
   return sendBack(withParams(redirectUri, { error, error_description: description, state: stateOk(state) && !blank(state) ? state : undefined, iss: issuer(deps) }), afterForm);
 }
 
+/**
+ * An error found before the person has approved anything: told to the app only when it is on this device or this
+ * person has a connection with it, and otherwise shown here (our own words, never the request's).
+ */
+async function earlyError(deps: AppDeps, checked: { client: OAuthClient | null; redirectUri: string }, session: SessionResult, p: RawParams, problem: { error: string; description: string }): Promise<HttpRes> {
+  // which rule the request broke, in our own words: what makes a refusal diagnosable
+  deps.log('oauth_authorize_refused', { error: problem.error, why: problem.description });
+  const { client, redirectUri } = checked;
+  const known = async (): Promise<boolean> => session.ok && client !== null && (await deps.tokens.listOAuthGrants(session.user.sub)).some((g) => g.clientId === client.clientId);
+  // (without a client its redirect URI has not been checked against anything yet)
+  if (client !== null && (redirectTarget(redirectUri).loopback || (await known()))) return errorRedirect(deps, redirectUri, problem.error, problem.description, p.state, false);
+  return errorPage(400, 'This app cannot be connected', `${BAD_REQUEST} ${problem.description}`);
+}
+
 function displayName(user: SessionUser): string {
   return `${user.givenName} ${user.familyName}`.trim() || user.email;
 }
@@ -325,20 +344,11 @@ export async function authorizeGet(req: HttpReq, deps: AppDeps): Promise<HttpRes
   const checked = await checkClient(deps, p, session.ok);
   if (!checked.ok) return checked.page;
   const problem = requestProblem(deps, p);
-  if (problem) {
-    // an unverified redirect URI (client metadata not read yet) is never redirected to
-    // which rule the request broke (our own words, never the app's values): what makes a refusal diagnosable
-    deps.log('oauth_authorize_refused', { error: problem.error, why: problem.description });
-    if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_REQUEST);
-    return errorRedirect(deps, checked.redirectUri, problem.error, problem.description, p.state, false);
-  }
+  if (problem) return earlyError(deps, checked, session, p, problem);
 
   if (!session.ok) {
     const res = await toLogin(deps, `${PATHS.authorize}?${new URLSearchParams(fields(p)).toString()}`);
-    if (res) return res;
-    if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_REQUEST);
-    deps.log('oauth_authorize_refused', { error: 'invalid_request', why: 'The request is too long.' });
-    return errorRedirect(deps, checked.redirectUri, 'invalid_request', 'The request is too long.', p.state, false);
+    return res ?? earlyError(deps, checked, session, p, { error: 'invalid_request', description: 'The request is too long.' });
   }
   if (!checked.client) return errorPage(400, 'This app cannot be connected', BAD_METADATA); // not reachable: a signed-in lookup fetches
 

@@ -397,7 +397,8 @@ MCP and OAuth (same Lambda, same domain; details under "API implementation notes
   remembered (`fh_next` cookie, read through `GET /api/auth/next`); with one, show a small consent page ("Allow
   <client> to read the family record and send suggestions as <name>?") served by the Lambda;
   `POST /oauth/authorize` (the consent form) redirects to the client with `code` (Allow) or `error=access_denied` (Deny).
-  PKCE with `S256` is mandatory. The browser is only ever redirected to a registered redirect URI or to `/login`.
+  PKCE with `S256` is mandatory. The browser is only ever redirected to a registered redirect URI or to `/login`,
+  and before the person has approved the app, not to the redirect URI either ("Authorization responses" below).
 - `POST /oauth/token` (authorization_code + PKCE S256, refresh_token; form-encoded), `POST /oauth/revoke` (RFC 7009)
 - `GET /oauth/connections` — a Lambda-served page listing the apps the signed-in person has allowed, each
   with a "Remove access" button (`POST /oauth/connections`). The account page should link to it.
@@ -1153,7 +1154,12 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   section 4.1.1 requires this for native apps). `redirect_uri` is optional at the token endpoint (OAuth 2.1
   clients omit it) and must match when sent.
 - *Authorization responses* carry `iss` (RFC 9207) as well as `code`/`error` and `state`. Problems with the
-  client or the redirect URI end on an error page (400), never in a redirect. After the consent form the
+  client or the redirect URI end on an error page (400), never in a redirect. So does any other error found
+  before the person has approved anything (a bad `response_type`, no PKCE, a wrong `resource`, a request too
+  long to remember): anyone may register an app, so redirecting would let a stranger's link to this site lead
+  straight to the stranger's page. Two kinds of app are told by a redirect with `error`: one whose redirect URI
+  is on the person's own device (loopback), and one the signed-in person has a connection with already. Deny is
+  the person's own answer and goes back to the app (`access_denied`). After the consent form the
   answer is a `303` for an `https` redirect URI, but for an `http` loopback redirect URI it is a `200` page
   that moves on by itself (`<meta http-equiv="refresh">` plus a "Continue to the app" link): the site CSP's
   `upgrade-insecure-requests` makes browsers rewrite a form submission's redirects to `https`, which a native

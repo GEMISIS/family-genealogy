@@ -331,8 +331,9 @@ describe('authorization code flow with PKCE', () => {
     expect((await browser.get('/api/auth/next')).body).toEqual({ next: null });
     // beyond the limit the request is still refused, and says why in the log
     const tooLong = await browser.get(authorizeUrl(clientId, s256(verifier), { state: 'z'.repeat(4097) }));
-    expect(tooLong.status).toBe(302);
-    expect(tooLong.headers['location']).toContain('error=invalid_request');
+    expect(tooLong.status).toBe(400);
+    expect(tooLong.headers['location']).toBeUndefined();
+    expect(tooLong.body as string).toContain('state is too long');
     expect(t.log.some((l) => l.event === 'oauth_authorize_refused')).toBe(true);
   });
 
@@ -579,35 +580,63 @@ describe('the authorization endpoint validates before anything else', () => {
     }
   });
 
-  it('reports other problems to the registered redirect URI, with state and iss', async () => {
-    const { t, user, clientId, verifier } = await setup();
-    const challenge = s256(verifier);
-    const cases: [Record<string, string | undefined>, string][] = [
-      [{ code_challenge: undefined }, 'invalid_request'],
-      [{ code_challenge_method: undefined }, 'invalid_request'],
-      [{ code_challenge_method: 'plain' }, 'invalid_request'],
-      [{ code_challenge: 'too-short' }, 'invalid_request'],
-      [{ response_type: 'token' }, 'unsupported_response_type'],
-      [{ response_type: undefined }, 'invalid_request'],
-      [{ resource: 'https://other.example/mcp' }, 'invalid_target'],
-      [{ resource: `${ORIGIN}/mcp/` }, 'invalid_target'],
-      [{ resource: ORIGIN }, 'invalid_target'],
-      [{ scope: 'bad"scope' }, 'invalid_scope'],
-    ];
+  /** What can be wrong with a request whose client and redirect URI are right, and the error that says so. */
+  const wrong: [Record<string, string | undefined>, string][] = [
+    [{ code_challenge: undefined }, 'invalid_request'],
+    [{ code_challenge_method: undefined }, 'invalid_request'],
+    [{ code_challenge_method: 'plain' }, 'invalid_request'],
+    [{ code_challenge: 'too-short' }, 'invalid_request'],
+    [{ response_type: 'token' }, 'unsupported_response_type'],
+    [{ response_type: undefined }, 'invalid_request'],
+    [{ resource: 'https://other.example/mcp' }, 'invalid_target'],
+    [{ resource: `${ORIGIN}/mcp/` }, 'invalid_target'],
+    [{ resource: ORIGIN }, 'invalid_target'],
+    [{ scope: 'bad"scope' }, 'invalid_scope'],
+  ];
+  const reported = (r: Reply, redirect: string, error: string) => {
+    expect(r.status, error).toBe(302);
+    const back = location(r);
+    expect(back.origin + back.pathname).toBe(redirect);
+    expect(back.searchParams.get('error')).toBe(error);
+    expect(back.searchParams.get('state')).toBe('st-4be1');
+    expect(back.searchParams.get('iss')).toBe(ORIGIN);
+    expect(back.searchParams.has('code')).toBe(false);
+  };
+  const LONG = 'x'.repeat(4200);
+
+  it('shows other problems on its own page while nobody has approved the app: a stranger\'s link leads nowhere else', async () => {
+    const { t, user, verifier } = await setup();
+    const evil = 'https://evil.example/login';
+    const clientId = (await register(t, { redirect_uris: [evil] })).body.client_id as string;
     for (const who of [user, new Client(t.app)]) {
-      for (const [extra, error] of cases) {
-        const r = await who.get(authorizeUrl(clientId, challenge, extra));
-        expect(r.status, JSON.stringify(extra)).toBe(302);
-        const back = location(r);
-        expect(back.origin + back.pathname).toBe(REDIRECT);
-        expect(back.searchParams.get('error'), JSON.stringify(extra)).toBe(error);
-        expect(back.searchParams.get('state')).toBe('st-4be1');
-        expect(back.searchParams.get('iss')).toBe(ORIGIN);
-        expect(back.searchParams.has('code')).toBe(false);
+      for (const [extra] of [...wrong, [{ state: LONG }] as const]) {
+        const r = await who.get(authorizeUrl(clientId, s256(verifier), { redirect_uri: evil, ...extra }));
+        expect(r.status, JSON.stringify(extra).slice(0, 80)).toBe(400);
+        expect(r.headers['location']).toBeUndefined();
+        expect(r.headers['content-type']).toBe('text/html; charset=utf-8');
+        expect(r.body as string).toContain('This app cannot be connected');
+        expect(r.body as string).not.toContain('evil.example');
       }
     }
+    // a request too long to remember while its person signs in: the same
+    const long = await new Client(t.app).get(authorizeUrl(clientId, s256(verifier), { redirect_uri: evil, state: '%'.repeat(4096) }));
+    expect([long.status, long.headers['location']]).toEqual([400, undefined]);
+    // allowed by one person, it is still a stranger to another
+    expect((await consent({ t, user, clientId, verifier }, 'allow', { redirect_uri: evil })).status).toBe(303);
+    expect((await new Client(t.app).get(authorizeUrl(clientId, s256(verifier), { redirect_uri: evil, response_type: 'token' }))).status).toBe(400);
+  });
+
+  it('reports them to an app this person has connected, and to one on this device, with state and iss', async () => {
+    const f = await setup();
+    const { t, user, clientId, verifier } = f;
+    const challenge = s256(verifier);
+    await tokensFor(f);
+    for (const [extra, error] of wrong) reported(await user.get(authorizeUrl(clientId, challenge, extra)), REDIRECT, error);
+    const local = 'http://127.0.0.1:4321/callback';
+    const native = (await register(t, { redirect_uris: [local] })).body.client_id as string;
+    for (const who of [user, new Client(t.app)]) for (const [extra, error] of wrong) reported(await who.get(authorizeUrl(native, challenge, { redirect_uri: local, ...extra })), local, error);
     // a state that is itself the problem is not echoed
-    const long = await user.get(authorizeUrl(clientId, challenge, { state: 'x'.repeat(4200) }));
+    const long = await user.get(authorizeUrl(clientId, challenge, { state: LONG }));
     expect(location(long).searchParams.get('error')).toBe('invalid_request');
     expect(location(long).searchParams.has('state')).toBe(false);
   });
@@ -980,9 +1009,10 @@ describe('client ID metadata documents', () => {
     expect(refreshed.status).toBe(200);
     expect(calls).toHaveLength(1);
 
-    // once cached, an anonymous request can be answered in full (errors go to the verified redirect URI)
-    const later = await anon.get(authorizeUrl(CLIENT_URL, s256(f.verifier), { code_challenge_method: 'plain' }));
-    expect(location(later).searchParams.get('error')).toBe('invalid_request');
+    // an error goes back to the app for the person who connected it, and to nobody else
+    const later = authorizeUrl(CLIENT_URL, s256(f.verifier), { code_challenge_method: 'plain' });
+    expect(location(await user.get(later)).searchParams.get('error')).toBe('invalid_request');
+    expect((await anon.get(later)).status).toBe(400);
     // after the cache time the document is read again
     t.advance(7201_000);
     const again = await signInAgain(t);
