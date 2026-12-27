@@ -130,7 +130,7 @@ push (README, "Before you push").
   counters, personal and OAuth tokens, OAuth clients and codes. Nothing of the record, no accounts, no invites.
 - **Three Lambda functions** (Node 26, arm64): `api` (the site API, MCP and OAuth; 1024 MB, 29 s; keeps the tree
   in memory), `image` (re-encodes an uploaded picture with sharp, strips all metadata, and rewrites an attached
-  picture without its metadata, and makes the picture card of a share link's preview; 1536 MB, 60 s; invoked by
+  picture without its metadata, and draws the card of a share link's preview; 1536 MB, 60 s; invoked by
   `api` only) and `export` (the nightly export; 512 MB, 120 s; an EventBridge rule at 08:15 UTC).
 - **Cognito user pool**: email sign-in, **two-factor sign-in required** (MFA `ON`:
   authenticator app, and emailed codes once the pool sends through SES; see "Two-factor sign-in and
@@ -3761,21 +3761,49 @@ Server: `core/shares.ts` (the rules; `PREVIEW_HOURS` is the one place the time i
 | `place` | name | where it is, as on its card, and the first sentence of `what` | its picture |
 
 - With no line of its own, any kind says "On the <short name> family site" (the record's `shortName`, else the
-  deployment's; with neither, "On the family site"). With no picture of its own, any kind has the site's card.
-- Every picture is a card of 1200×630, the size of the site's own: the whole picture in the middle, as large as
-  fits (a small one enlarged at most 1.5 times), on itself blurred and darkened (`previewImage` in `core/images.ts`).
+  deployment's; with neither, "On the family site"). With no picture of its own, any kind has a card of words alone.
+- The picture is shown on **a card** ("The card", below), which carries the same title and line.
 - The words are plain: no tags, no marks (emphasis, links, people, source marks), no web addresses, one line, cut
   at a word. They are escaped where they are written into the page (`headTags`).
 - Everything is read from the record as the family sees it at that moment, so nothing hidden, nothing that waits
   for review and no picture the family cannot see yet is ever shown. The version of the record is checked anew
   for each preview, not every 10 seconds as elsewhere.
 
+### The card
+
+1200×630, JPEG, at most 300 kB, drawn by the image function (`core/share-card.ts`) on the background of the site's
+own card: the oak photograph under its veil. Most people see it about 300 pixels wide, so nothing on it is small.
+
+- **On the left the words**: the site's name (as the page header has it, else its title), the title in the face of
+  the site's headings, the gold rule, and the preview's line. The title takes at most three lines, smaller when it
+  is long (92 to 44 pixels), a person's years kept together; the line at most four. What does not fit ends in an
+  ellipsis after a whole word; only a word wider than the column is broken.
+- **On the right the picture**, whole and never cropped, on a border of paper with a soft shadow: at most 500×480,
+  a square 440, a small one enlarged at most 1.5 times.
+- **Without a picture** the words take the card, larger. A picture the family cannot see (hidden, or waiting for
+  review) makes the same card to the byte as none at all.
+- **The type** is two fonts in the repository, `services/api/assets/card/fonts`: IM Fell English for titles and
+  Source Serif 4 for the rest, the site's own faces, each under the SIL Open Font License with its text beside it.
+  The letters are read from the files and drawn as shapes (`core/font-outline.ts`), not as SVG text: that would
+  need fonts installed on the machine, and Lambda has none. Latin, Greek and Cyrillic are covered; a character
+  neither font has is left out, and a title in another script altogether is left off the card (it is still in the
+  message, from `og:title`).
+- **The files** (the fonts, and the photograph at the size of a card) are deployed beside the function's bundle, in
+  `card/` (`assets` in `infra/lib/service-function.ts`); nothing is fetched. A starting instance logs `card_files`:
+  the file names, how many characters each font has, and `words`, false when a font could not be read. Cards are then
+  the picture alone in the middle; one that would have neither fails, and the site's own card is shown. `preview_made`
+  logs how many `lines` of text were drawn, never the words.
+
+`scripts/share-card.ts` makes the site's own two cards from the same files (`core/card-art.ts`), so all of them match
+on every machine. `services/api/assets/card/oaks.jpg` is `web/img/oaks.jpg` cut to 1200×630: make it anew when that
+picture changes.
+
 ### Without a sign-in
 
 - `GET /s/<token>` → always `200`, a small HTML page: `<title>` and the Open Graph and Twitter tags, a meta refresh
   and a link to `/shared/<token>` (a page of the app, which asks for a sign-in). No script, no style.
-- `GET /s/<token>/image` → while the preview is open and the target has a picture: `200 image/jpeg`, 1200×630, at
-  most 300 kB, without metadata. Otherwise `302` to the site's card,
+- `GET /s/<token>/image` → while the preview is open: `200 image/jpeg`, the card, without metadata. Otherwise (and
+  when the card cannot be made) `302` to the site's card,
   `/dist/share-card.png` (`404` in a deployment without a card).
 - Headers on both: `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer`,
   `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none';
@@ -3796,7 +3824,7 @@ deployment writes the tags of its sign-in page and the API writes these with the
 The browser session only: a bearer token gets `401`, and there is no MCP tool.
 
 - `POST /api/shares` `{kind: "person"|"story"|"place", id}` → `201 {id, url, previewUntil, preview: {title,
-  description, image}}`. `url` holds the token, given this once; `image: false` means the site's card. `400
+  description, image}}`. `url` holds the token, given this once; `image: false` means a card of words alone. `400
   bad_request`, `404 not_found` (not in the record), `429 too_many_shares` (more than 30 in a day, UTC, for an
   account). Each call makes a new link; earlier ones go on working.
 - `POST /api/shares/{id}/stop` → `{id, previewUntil}`: ends the preview now. The maker or an administrator; for
@@ -3816,8 +3844,9 @@ token, a title or an id. API Gateway's access log keeps no path for the same rea
 
 CloudFront sends `/s/*` to the API uncached, with a response-headers policy of its own (`ShareHeaders`), because the
 site's policy replaces the headers the API sends. `/robots.txt` allows `/s/`, for the apps that ask before they
-draw a preview; the pages themselves say noindex. The picture is made by the image function when it is asked for
-(`{kind: "preview", sourceKey}`, answered as base64) and stored nowhere.
+draw a preview; the pages themselves say noindex. The card is made by the image function when it is asked for and
+stored nowhere: `{kind: "preview", sourceKey: "media/<name>.jpg" | null, words?: {site, title, description}}` →
+`{bytes, lines, data}` (`data` base64; `PreviewJob` in `src/ports.ts`).
 
 ## Still planned
 

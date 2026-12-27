@@ -118,11 +118,24 @@ CloudFront distribution and the DNS-validated certificate. Outputs are saved to
 **The link preview.** Pasting the site's address into iMessage, WhatsApp or Slack shows a card with the
 family name and a line saying it is a private record. The deploy makes it from `infra/config.json`:
 `scripts/share-card.ts` draws `web/dist/share-card.png` (1200×630: the oak picture darkened, the
-`siteShortName`, or the `siteTitle` without one, in a serif face), and the stack fills the title and
+`siteShortName`, or the `siteTitle` without one, in the face of the site's headings, from the fonts in
+`services/api/assets/card/fonts`), and the stack fills the title and
 the Open Graph tags into the `index.html` it uploads, pointing at `/dist/share-card.png`. It shows
 only the name and generic words, nothing from behind the sign-in. Chat apps keep a card for a while;
 to see a change at once, paste the address with `?v=2` on the end. Without the image (an offline
 synth) the tags that need it are left out.
+
+**The card of a share link** (`docs/spec.md`, "Share links") is drawn by the image function, from fonts and a photograph
+deployed with it. To see that a deployed function draws its words, ask it for a card of invented ones:
+
+```
+aws lambda invoke --function-name <ImageFunctionName from infra/cdk-outputs.json> --cli-binary-format raw-in-base64-out \
+  --payload '{"kind":"preview","sourceKey":null,"words":{"site":"Test","title":"Fonts on Lambda","description":"If this can be read, the words are drawn."}}' card.json
+node -e 'const r=JSON.parse(fs.readFileSync("card.json"));console.log(r.lines);fs.writeFileSync("card.jpg",Buffer.from(r.data,"base64"))'
+```
+
+It prints `3`, and `card.jpg` has the three lines on it. Without its fonts the function answers an error instead, and its
+log has `"words":false` in the line `card_files`.
 
 What the stack creates for the data: an Aurora DSQL cluster for the tree, accounts, invites and
 suggestions (empty after the deploy); a DynamoDB table for things that expire (tokens, OAuth codes,

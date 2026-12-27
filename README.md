@@ -19,7 +19,9 @@ for it in the tests, the local server and the screenshots.
 > **Licence: MIT.** See [LICENSE](LICENSE). The code, the invented sample family in `sample/`, the
 > public reference data in `db/seed/` and the home-page image `web/img/oaks.jpg` (a generated image,
 > made with Muse by the project's author) are all covered by it. No family's own records are in
-> this repository.
+> this repository. The two fonts in `services/api/assets/card/fonts`, which the link-preview cards are
+> drawn with (IM Fell English by Igino Marini, Source Serif 4 by Adobe), are not: they are under the
+> SIL Open Font License 1.1, whose text is beside each.
 
 ## What is here
 
