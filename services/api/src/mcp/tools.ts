@@ -531,7 +531,7 @@ const DEFINED: readonly ToolDefinition[] = [
     description:
       'What is still unknown. For a branch: the open questions and next records to look for (`open`), the claims that were examined and rejected, with the reason (`rejected`: do not send these again without new evidence), and the people whose line stops at a brick wall (`brickWalls`, each with the note saying what is known and what is missing). ' +
       `Without arguments you get an overview of every branch: its first ${OVERVIEW_OPEN_MAX} open questions with the totals (\`openTotal\`, \`rejectedTotal\`, \`brickWallTotal\`) and the first ${OVERVIEW_WALLS_MAX} brick walls overall. Pass \`branch\` (a branch id from list_branches) for one branch in full: up to ${BRANCH_OPEN_MAX} open questions, ${BRANCH_REJECTED_MAX} rejected claims and ${WALLS_MAX} brick walls. \`truncated: true\` means something was left out. ` +
-      'Before researching any of these, call get_research_scope for the person: only the direct lines and opened branches accept findings.',
+      'Before researching any of these, call get_research_scope for the person: only the direct lines, opened branches and people not attached to the living family\'s tree accept findings.',
     inputSchema: object({ branch: { type: 'string', description: 'A branch id from list_branches, for that branch in full. Omit for the overview of all branches.', maxLength: 80 } }),
     async run(args, ctx) {
       only(args, ['branch']);
@@ -616,8 +616,8 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Check whether research on a person is open',
     readOnly: true,
     description:
-      'Whether changes to a person\'s page and other findings about them are accepted. Call this BEFORE researching someone; for several people send them all at once as `personIds` (up to 50) instead of one call each. The family\'s rule: research is always open on the direct ancestral lines (a direct ancestor of the children at the root of the tree, the husband or wife of one, or a deceased brother or sister of one), and otherwise only in a branch that one of its own members has opened: they register on the site, link themselves to their entry in the tree, an administrator confirms that link, and they switch on research consent. ' +
-      'Returns `open` (true or false), `reason` ("direct-line", "consented" or "closed"), `explanation`, and for a consented branch `openedBy` (the person whose consent opened it); with `personIds`, `results` with the same for each. If it is closed, do not research that person or their branch: tell the family member that a relative in that branch has to open it. Nobody, including administrators, can bypass this. Follow with get_person (its `gaps` say what to look for).',
+      'Whether changes to a person\'s page and other findings about them are accepted. Call this BEFORE researching someone; for several people send them all at once as `personIds` (up to 50) instead of one call each. The family\'s rule: research is always open on the direct ancestral lines (a direct ancestor of the children at the root of the tree, the husband or wife of one, or a deceased brother or sister of one) and on people not attached to the living family\'s tree (neither they nor anyone connected to them by family links, even possible ones, is living), and otherwise only in a branch that one of its own members has opened: they register on the site, link themselves to their entry in the tree, an administrator confirms that link, and they switch on research consent. ' +
+      'Returns `open` (true or false), `reason` ("direct-line", "consented", "unattached" or "closed"), `explanation`, and for a consented branch `openedBy` (the person whose consent opened it); with `personIds`, `results` with the same for each. If it is closed, do not research that person or their branch: tell the family member that a relative in that branch has to open it. Nobody, including administrators, can bypass this. Follow with get_person (its `gaps` say what to look for).',
     inputSchema: object({
       personId: PERSON_ID('The person you want to research or whose page you want to update. Give this or `personIds`.'),
       personIds: { type: 'array', maxItems: SCOPE_MAX, items: { type: 'string', maxLength: 80 }, description: 'Several people at once.' },
@@ -659,7 +659,7 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List where research is welcome',
     readOnly: true,
     description:
-      'Where findings are accepted right now. The direct ancestral lines are always open (`directLine: true`). `branches` lists the family members who have switched on research consent (and whose link to their entry in the tree an administrator has confirmed): for each, findings are accepted about that person, their ancestors, their descendants, and the husbands and wives of any of those. Everything else is closed until someone in that branch opens it. Use get_research_scope to check one particular person.',
+      'Where findings are accepted right now. The direct ancestral lines are always open (`directLine: true`). `branches` lists the family members who have switched on research consent (and whose link to their entry in the tree an administrator has confirmed): for each, findings are accepted about that person, their ancestors, their descendants, and the husbands and wives of any of those. People not attached to the living family\'s tree are open too (`unattachedRule`). Everything else is closed until someone in that branch opens it. Use get_research_scope to check one particular person.',
     inputSchema: object({}),
     async run(args, ctx) {
       only(args, []);
@@ -671,6 +671,7 @@ const DEFINED: readonly ToolDefinition[] = [
         directLineRule: 'Always open: direct ancestors of the children at the root of the tree (including ancestors that are only leads), the husband or wife of a direct ancestor, and a direct ancestor\'s deceased brothers and sisters.',
         branches,
         branchRule: 'Each person listed has opened their branch: themselves, their ancestors, their descendants, and the husbands and wives of any of those.',
+        unattachedRule: 'Always open: people not attached to the living family\'s tree, meaning neither they nor anyone connected to them through any number of family links (even possible ones) is living, since no branch has a say over them.',
         truncated: open.branches.length > branches.length,
       };
     },
@@ -770,7 +771,7 @@ const DEFINED: readonly ToolDefinition[] = [
       '\n' +
       'The rules, which the server enforces:\n' +
       '1. Sources are required. `sources` must hold at least one source with a `title` and either a `url` or a `citation` (the passenger list, the manifest, the land-entry record, the census pair that brackets a move). Put source numbers the record already has in `journey.src`.\n' +
-      '2. Everyone in `journey.people` must be a person in the record and in research scope: on a direct ancestral line or in a branch a family member has opened. Call get_research_scope first when unsure. If the server answers branch_closed, stop and tell the user why.\n' +
+      '2. Everyone in `journey.people` must be a person in the record and in research scope: on a direct ancestral line, in a branch a family member has opened, or not attached to the living family\'s tree. Call get_research_scope first when unsure. If the server answers branch_closed, stop and tell the user why.\n' +
       '3. Places are towns or villages, never street addresses. Dates are given as the documents give them; leave out what is not known.\n' +
       'To have it reviewed together with changes you sent with update_person, give that call\'s set id as `set_id`. Returns the suggestion id and its status ("pending").',
     inputSchema: object(

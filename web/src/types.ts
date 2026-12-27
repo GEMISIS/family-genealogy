@@ -930,10 +930,10 @@ export interface RecheckInput {
 // a profile
 // ---------------------------------------------------------------------------------------------
 
-/** Whether a branch is open for research (a direct line, or a member of it consented). */
+/** Whether a person is open for research (a direct line, a member of their branch consented, or they are in no branch). */
 export interface ResearchScope {
   open: boolean;
-  reason: 'direct-line' | 'consented' | 'closed';
+  reason: 'direct-line' | 'consented' | 'unattached' | 'closed';
   /** The linked person whose consent opened the branch. Never an account or an email. */
   via?: { personId: string; name: string };
 }

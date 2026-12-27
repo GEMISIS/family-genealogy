@@ -131,6 +131,8 @@ export interface TreeIndex {
   leadChildren: number[][];
   /** 1 for everyone on the always-open direct lines (see `directLineMask`). */
   directLine: Uint8Array;
+  /** 1 for everyone who belongs to nobody's branch (see `unattachedMask`). */
+  unattached: Uint8Array;
   /** Spouse links, made symmetric. */
   spouses: number[][];
   /** Internal search text per person (folded, plus a punctuation-free copy when it differs). */
@@ -246,8 +248,10 @@ export function buildIndex(people: Person[], moreNames?: Map<string, string[]>):
     bornYear,
     orders: { gen: byGen, name: byName, born: byBorn },
     directLine: new Uint8Array(0),
+    unattached: new Uint8Array(0),
   };
   idx.directLine = directLineMask(idx);
+  idx.unattached = unattachedMask(idx);
   return idx;
 }
 
@@ -1017,7 +1021,7 @@ export function relativesOf(idx: TreeIndex, startId: string): Map<string, Relati
 // research scope (docs/spec.md, "Research scope and consent")
 // ---------------------------------------------------------------------------------------------
 
-/** Not deceased, as far as the record says. Used only by scope rule 1 ("a deceased child of an ancestor"). */
+/** Not deceased, as far as the record says. Used only by research scope: "a deceased child of an ancestor", and the unattached. */
 function isLiving(p: Person): boolean {
   return p.living === 1 || p.minor === 1;
 }
@@ -1074,6 +1078,41 @@ export function directLineMask(idx: TreeIndex, rootIds?: string[]): Uint8Array {
   return mask;
 }
 
+/**
+ * People who belong to nobody's branch: not attached to the living family's tree. Everyone tied to one
+ * another by family links, through any number of steps, is one group, and a group with no living person or
+ * child in it (`isLiving`: `living` or `minor`) is unattached, all of it. So research that finds a wife or a
+ * child for someone on their own does not shut their page; a tie to anyone who reaches the living does.
+ * A family link is any tie to another person of the record, read in both directions: a parent, a possible
+ * (unproven) parent, an adoptive parent, a step relation (`steps`) or a husband, wife or partner (`spouses`).
+ * A lead counts: it may yet put the group in someone's branch. An id that is not in the record ties nobody,
+ * and neither do associations (witness, guardian and the like), which are not family.
+ */
+export function unattachedMask(idx: TreeIndex): Uint8Array {
+  const n = idx.people.length;
+  // union-find: each group is named by one of its people
+  const head = Int32Array.from({ length: n }, (_, i) => i);
+  const find = (i: number) => {
+    while (head[i] !== i) {
+      head[i] = head[head[i]];
+      i = head[i];
+    }
+    return i;
+  };
+  for (let i = 0; i < n; i++) {
+    const p = idx.people[i];
+    // the index keeps no arrays for these two, as nothing walks them
+    const adoptive = link(p.adoptive, idx.pos, i);
+    const steps = Array.isArray(p.steps) ? link(p.steps.map((s) => s?.id), idx.pos, i) : [];
+    for (const list of [idx.parents[i], idx.leadParents[i], idx.spouses[i], adoptive, steps]) {
+      for (const j of list) head[find(i)] = find(j);
+    }
+  }
+  const alive = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (isLiving(idx.people[i])) alive[find(i)] = 1;
+  return Uint8Array.from({ length: n }, (_, i) => (alive[find(i)] ? 0 : 1));
+}
+
 /** One registered person's consent: "I am `personId`, and my branch may be researched". */
 export interface ConsentLink {
   personId: string;
@@ -1083,7 +1122,7 @@ export interface ConsentLink {
 
 export interface ResearchScope {
   open: boolean;
-  reason: 'direct-line' | 'consented' | 'closed';
+  reason: 'direct-line' | 'consented' | 'unattached' | 'closed';
   /** The linked person whose consent opened the branch. Never an account or an email. */
   via?: { personId: string; name: string };
 }
@@ -1111,15 +1150,18 @@ export function openBranches(idx: TreeIndex, consents: ConsentLink[]): OpenBranc
  * Whether suggestions anchored on a person are accepted. Pure function of the snapshot and the
  * consent list; there is no bypass for anyone.
  *
- * Open when the person is on the direct lines, or when a consenting member has linked themselves
+ * Open when the person is on the direct lines; when a consenting member has linked themselves
  * to L and the person is L, an ancestor of L (proven or possible), a descendant of L, or the spouse
- * of any of those. Null for an unknown id.
+ * of any of those; or when the person is unattached, so that no branch has a say over them. The reason
+ * given is the first of these that applies. Null for an unknown id.
  */
 export function researchScope(idx: TreeIndex, consents: ConsentLink[], personId: string): ResearchScope | null {
   const start = idx.pos.get(personId);
   if (start === undefined) return null;
   if (idx.directLine[start]) return { open: true, reason: 'direct-line' };
-  if (!consents.length) return { open: false, reason: 'closed' };
+  // where neither the direct lines nor a consent opens them
+  const otherwise = (): ResearchScope => (idx.unattached[start] ? { open: true, reason: 'unattached' } : { open: false, reason: 'closed' });
+  if (!consents.length) return otherwise();
 
   const linked = new Map<number, string>();
   for (const c of consents) {
@@ -1128,7 +1170,7 @@ export function researchScope(idx: TreeIndex, consents: ConsentLink[], personId:
     const seen = linked.get(i);
     if (seen === undefined || c.since < seen) linked.set(i, c.since);
   }
-  if (!linked.size) return { open: false, reason: 'closed' };
+  if (!linked.size) return otherwise();
 
   // Everyone whose consent would open this person: for the person and each spouse x, x itself,
   // x's proven ancestors (x is their descendant) and x's descendants, following possible-parent
@@ -1148,7 +1190,7 @@ export function researchScope(idx: TreeIndex, consents: ConsentLink[], personId:
     for (const i of walk(x, (j) => idx.parents[j], Infinity).keys()) consider(i);
     for (const i of walk(x, down, Infinity).keys()) consider(i);
   }
-  if (best === -1) return { open: false, reason: 'closed' };
+  if (best === -1) return otherwise();
   return { open: true, reason: 'consented', via: { personId: idx.people[best].id, name: idx.people[best].name } };
 }
 

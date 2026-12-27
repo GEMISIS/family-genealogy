@@ -240,6 +240,19 @@ describe('update_person', () => {
     expect(await stored(w)).toEqual({ rows: 0, sets: 0 });
   });
 
+  it('takes changes about someone not attached to the living family, unless they are living', async () => {
+    // nil has no parent, child or partner on record, and nobody has consented to anything
+    const w = await world();
+    expect((await tool(w, w.member, 'get_research_scope', { personId: 'nil' })).data).toMatchObject({ open: true, reason: 'unattached', explanation: expect.stringContaining('not attached to the living family') });
+    expect((await tool(w, w.member, 'get_person_for_update', { id: 'nil' })).data.canUpdate).toBe(true);
+    expect((await tool(w, w.member, 'update_person', send([home('Harwell')], { personId: 'nil' }))).data).toMatchObject({ applied: 0, waiting: 1 });
+    const living = raw();
+    living.people.find((p: any) => p.id === 'nil').living = 1;
+    const shut = await world(living);
+    expect((await tool(shut, shut.member, 'update_person', send([home('Harwell')], { personId: 'nil' }))).text).toContain('branch_closed');
+    expect(await stored(shut)).toEqual({ rows: 0, sets: 0 });
+  });
+
   it('with the switch on, an administrator\'s assistant adds and changes at once; whatever takes something out waits', async () => {
     const w = await world();
     await w.switchOn();

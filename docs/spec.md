@@ -699,6 +699,13 @@ suggestion is accepted for review only if the anchor is **in scope**:
    of L, a descendant of L, or the spouse of any of those. Consent given by one member opens that branch to **every** signed-in
    relative and their agents; switching it off closes it again for new submissions (pending ones
    stay in the queue for the admin to decide).
+3. **Unattached people.** The anchor is **not attached to the living family's tree**: take everyone
+   connected to them through any number of family links (parent or child, possible (lead) ones
+   included, adoptive or step relation, spouse or partner, in either direction); **nobody in that group
+   is `living` or `minor`**. Such a group belongs to nobody's branch, so there is nobody to ask: a
+   relative whose parents are not yet known, and the wife and children that research finds for them,
+   all stay open. Anyone connected, however distantly, to a living person (everyone in the main tree)
+   is decided by rules 1 and 2 alone, so a living person or child is never open by this rule.
 **A link counts only once an admin has confirmed it.** "This is me" is self-declared: any registered
 user can pick any living adult from the tree. So the link is *pending* until an admin, who knows who
 the account belongs to, confirms it on the Users page (`linkStatus: "none" | "pending" | "confirmed"`
@@ -732,8 +739,9 @@ Regardless of scope: nothing joins the record until an admin approves it, and so
 see "Living people and children" at the end.)
 
 API surface for scope:
-- `GET /api/people/{id}` adds `research: {open: boolean, reason: "direct-line"|"consented"|"closed", via?: {personId, name}}`
-  (`via` = the linked person whose consent opened it; never the account's email).
+- `GET /api/people/{id}` adds `research: {open: boolean, reason: "direct-line"|"consented"|"unattached"|"closed", via?: {personId, name}}`
+  (`via` = the linked person whose consent opened it; never the account's email). Where several rules
+  apply, the reason is the first of direct line, consent, unattached.
 - `GET /api/research/scope?personId=` → the same object; `GET /api/research/open` →
   `{directLine: true, branches:[{personId, name, since}]}` (the linked people whose branches are open).
 - MCP tools `get_research_scope {personId}` and `list_open_branches {}`; the `update_person`

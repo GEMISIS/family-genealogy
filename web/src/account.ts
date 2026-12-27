@@ -610,6 +610,7 @@ function drawOpen(): void {
     const list = (r && r.branches) || [];
     const box = u.$('open-branches'); if (!box) return;
     box.innerHTML = '<ul class="plain">' + (notFalse(r.directLine) ? '<li><b>The direct lines</b> of ' + esc(u.rootsAnd()) + ': every ancestor, their spouses, and their brothers and sisters who have died.</li>' : '') +
+      '<li><b>People not attached to the living family’s tree yet</b>: nobody connected to them is living, so no branch has a say over them.</li>' +
       list.map((b) => { return '<li>The branch of <a href="#p-' + esc(b.personId) + '">' + esc(b.name || st.P[b.personId]?.name || b.personId) + '</a>' + (b.since ? ' <span class="note">(open since ' + esc(u.date(b.since)) + ')</span>' : '') + ': them, their ancestors and descendants, and the spouses of those.</li>'; }).join('') + '</ul>' +
       (list.length ? '' : '<p class="note">No relative has opened a branch beyond the direct lines yet.</p>');
   }, (e: StoreError) => { const box = u.$('open-branches'); if (box) box.innerHTML = '<p class="field-err">The open branches could not be loaded: ' + esc(e.message) + '</p>'; });

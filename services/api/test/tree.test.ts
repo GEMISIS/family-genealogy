@@ -16,6 +16,7 @@ import {
   subtree,
   toLight,
 } from '../src/core/tree';
+import type { Person } from '../src/core/types';
 import { fixturePeople } from './fixtures';
 
 const idx = buildIndex(fixturePeople());
@@ -284,7 +285,7 @@ describe('research scope', () => {
   });
 
   it('keeps everything else closed until someone in the branch consents', () => {
-    for (const id of ['bea', 'lee', 'fay', 'uma', 'pip', 'roo', 'hal', 'nil', 'kit', 'wren']) {
+    for (const id of ['bea', 'lee', 'fay', 'uma', 'pip', 'roo', 'hal', 'kit', 'wren']) {
       expect(open(id), id).toEqual({ open: false, reason: 'closed' });
     }
     expect(open('nobody')).toBeNull();
@@ -295,19 +296,55 @@ describe('research scope', () => {
     for (const id of ['lee', 'fay', 'hal', 'pip', 'roo', 'uma']) {
       expect(open(id, lee), id).toEqual({ open: true, reason: 'consented', via });
     }
-    // not in Lee's line: his cousin's sister, an unrelated person, the root children
-    for (const id of ['bea', 'nil', 'kit', 'wren']) expect(open(id, lee), id).toEqual({ open: false, reason: 'closed' });
+    // not in Lee's line: his cousin's sister, the root children
+    for (const id of ['bea', 'kit', 'wren']) expect(open(id, lee), id).toEqual({ open: false, reason: 'closed' });
+    // and someone not attached to the living family is in nobody's line
+    expect(open('nil', lee)).toEqual({ open: true, reason: 'unattached' });
     // direct-line people stay "direct-line"
     expect(open('ned', lee)).toEqual({ open: true, reason: 'direct-line' });
   });
 
   it('follows possible parents upwards for a consented branch too', () => {
     const tree = buildIndex([
-      { id: 'c', name: 'C', parents: [], leadParents: ['maybe'], spouses: [], src: [] },
+      { id: 'c', name: 'C', parents: [], leadParents: ['maybe'], spouses: [], src: [], living: 1 },
       { id: 'maybe', name: 'Maybe', parents: [], spouses: [], src: [] },
     ]);
     expect(researchScope(tree, [], 'maybe')).toEqual({ open: false, reason: 'closed' });
     expect(researchScope(tree, [{ personId: 'c', since: '2026-01-01' }], 'maybe')?.open).toBe(true);
+  });
+
+  const one = (id: string, extra: Partial<Person> = {}): Person => ({ id, name: id, parents: [], spouses: [], src: [], ...extra });
+
+  it('opens a whole group that nobody living is connected to', () => {
+    const group = (child: Partial<Person> = {}) => buildIndex([
+      one('rowan', { spouses: [{ id: 'linden' }] }), one('linden'), one('voss', { parents: ['rowan', 'linden'], ...child }),
+      // on their own, and ids that are not in the record, or their own, tie nobody
+      one('sedge'), one('thorne', { parents: ['gone'], leadParents: ['thorne'], spouses: [{ id: 'gone' }], adoptive: ['gone'] }),
+    ]);
+    for (const id of ['rowan', 'linden', 'voss', 'sedge', 'thorne']) expect(researchScope(group(), [], id), id).toEqual({ open: true, reason: 'unattached' });
+    // one living person or child closes everyone connected to them, and nobody else
+    for (const living of [{ living: 1 }, { minor: 1 }] as Partial<Person>[]) {
+      for (const id of ['rowan', 'linden', 'voss']) expect(researchScope(group(living), [], id), id).toEqual({ open: false, reason: 'closed' });
+      expect(researchScope(group(living), [], 'sedge')?.reason).toBe('unattached');
+    }
+    // consent still opens a living person, and is the reason given wherever it applies
+    for (const tree of [group(), group({ living: 1 })]) expect(researchScope(tree, [{ personId: 'voss', since: '2026-01-01' }], 'voss')).toMatchObject({ open: true, reason: 'consented' });
+  });
+
+  it('counts every kind of family link, through any number of steps, towards the living', () => {
+    // a chain from the one living person, each link written on one of the two only
+    const tree = buildIndex([
+      one('alder', { living: 1 }),
+      one('rowan', { leadParents: ['alder'] }),
+      one('linden', { spouses: [{ id: 'rowan' }] }),
+      one('voss', { parents: ['linden'] }),
+      one('sedge', { adoptive: ['voss'] }),
+      one('thorne', { steps: [{ id: 'sedge' }] }),
+    ]);
+    for (const id of ['rowan', 'linden', 'voss', 'sedge', 'thorne']) expect(researchScope(tree, [], id), id).toEqual({ open: false, reason: 'closed' });
+    // and one marriage to somebody dead in the main tree attaches a person to it
+    const main = buildIndex([...fixturePeople(), one('rowan', { spouses: [{ id: 'hal' }] })]);
+    expect(researchScope(main, [], 'rowan')).toEqual({ open: false, reason: 'closed' });
   });
 
   it('ignores consents linked to people who are not in the record, and lists open branches', () => {

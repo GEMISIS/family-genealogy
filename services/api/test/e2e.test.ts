@@ -738,7 +738,7 @@ describe('research consent gates suggestions', () => {
   it('refuses a closed cousin branch with 403 branch_closed and the explanation', async () => {
     const { other, cousin, t } = await family();
     // having an account in a branch opens nothing: its member has to say so (bea is other's own entry: below)
-    for (const id of ['lee', 'hal', 'pip', 'fay', 'uma', 'nil', 'kit']) {
+    for (const id of ['lee', 'hal', 'pip', 'fay', 'uma', 'kit']) {
       const r = await other.post('/api/suggestions', suggestion(id));
       expect(r.status, id).toBe(403);
       expect(r.body).toEqual(closed);
@@ -784,7 +784,7 @@ describe('research consent gates suggestions', () => {
     }
     expect(JSON.stringify((await other.get('/api/people/hal')).body.research)).not.toContain('@');
     // other branches stay closed
-    for (const id of ['nil', 'kit']) expect((await other.post('/api/suggestions', suggestion(id))).body, id).toEqual(closed);
+    for (const id of ['wren', 'kit']) expect((await other.post('/api/suggestions', suggestion(id))).body, id).toEqual(closed);
 
     // switching it off closes the branch for the next submission at once; what is pending stays for the admin
     t.advance(1000);
