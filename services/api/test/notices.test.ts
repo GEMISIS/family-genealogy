@@ -200,6 +200,7 @@ describe('what a notice looks like', () => {
     { kind: 'email-changed-new' },
     { kind: 'admin-granted' },
     { kind: 'admin-removed' },
+    { kind: 'assistant-admin-on' },
     { kind: 'account-disabled' },
     { kind: 'account-enabled' },
     { kind: 'account-removed' },

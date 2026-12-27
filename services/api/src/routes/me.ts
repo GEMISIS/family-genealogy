@@ -11,6 +11,7 @@ import type { ProfilePatch } from '../core/profile';
 import { linkStatusOf, openBranchOf, setupShown } from '../core/profile';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
+import { writeAudit } from '../core/audit';
 import { TokenLimitError } from '../core/tokens';
 import type { SessionUser } from '../core/types';
 import { asText, isId } from '../core/validate';
@@ -38,6 +39,8 @@ export function userView(user: SessionUser, snap: Snapshot): SessionUser {
     // settled: "Is this you?" answered with yes (false: only the setup is open). setup: the step the first-sign-in setup is at.
     ...(user.settled !== undefined ? { settled: user.settled, setup: user.setup } : {}),
     isAdmin: user.isAdmin,
+    // the administrator's switch "my assistants may act with my administrator rights" (always false for a member)
+    assistantAdmin: user.assistantAdmin,
     researchConsent: linked && user.researchConsent,
     researchConsentAt: user.researchConsentAt,
   };
@@ -58,7 +61,7 @@ async function startOf(deps: { db: import('../db/types').Db }, user: SessionUser
   return { start: chosen ?? own, chosen: chosen !== null, own, recent };
 }
 
-const EDITABLE = new Set(['givenName', 'familyName', 'birthSurname', 'researchConsent']);
+const EDITABLE = new Set(['givenName', 'familyName', 'birthSurname', 'researchConsent', 'assistantAdmin']);
 
 /**
  * Saves a member's names and research consent: the one path both the account page (`PATCH /api/me`) and
@@ -108,6 +111,17 @@ export async function saveAccount(
   return { ok: true, user: updated, snap };
 }
 
+/** The administrator's switch for their own assistants. Bearer callers see it at their next request here, elsewhere within the user cache's minute. */
+async function setAssistantAdmin(deps: AppDeps, user: SessionUser, on: boolean): Promise<void> {
+  const was = (await deps.profiles.get(user.sub, { fresh: true })).assistantAdmin === true;
+  if (was === on) return;
+  await deps.profiles.patch(user.sub, { assistantAdmin: on, assistantAdminAt: new Date(deps.now()).toISOString() });
+  deps.forgetUser(user.sub);
+  await writeAudit(deps.db, deps.now(), user, { action: 'assistant-admin-changed', target: user.sub, reason: '', detail: { on } });
+  deps.log('assistant_admin', { on });
+  if (on) await deps.notices.toAccount(user.sub, { kind: 'assistant-admin-on' });
+}
+
 export const meRoutes: Route[] = [
   // approvalsWaiting: changes to the member's page (or their account-less children's) waiting for their answer (the badge)
   signedIn('GET', '/api/me', async ({ user, deps }) => json(200, { user: userView(user, await deps.tree.get()), approvalsWaiting: user.settled === false || !user.personId ? 0 : await deps.profileEdits.approvalsWaiting(user) })),
@@ -141,10 +155,15 @@ export const meRoutes: Route[] = [
     if (body.researchConsent !== undefined && typeof body.researchConsent !== 'boolean') {
       return error(400, 'invalid_input', 'researchConsent must be true or false.');
     }
+    if (body.assistantAdmin !== undefined) {
+      if (typeof body.assistantAdmin !== 'boolean') return error(400, 'invalid_input', 'assistantAdmin must be true or false.');
+      if (!user.isAdmin) return error(403, 'forbidden', 'Only an administrator has administrator rights to lend to an assistant.');
+    }
 
     const done = await saveAccount(deps, user, names, body.researchConsent as boolean | undefined);
     if (!done.ok) return done.res;
-    return json(200, { user: userView(done.user, done.snap) });
+    if (typeof body.assistantAdmin === 'boolean') await setAssistantAdmin(deps, user, body.assistantAdmin);
+    return json(200, { user: userView({ ...done.user, assistantAdmin: typeof body.assistantAdmin === 'boolean' ? body.assistantAdmin : done.user.assistantAdmin }, done.snap) });
   }),
 
   // The person the member sees the family from, and their recent choices.

@@ -138,6 +138,7 @@ export function userFromClaims(claims: IdClaims, profile: Profile): SessionUser 
     ...(profile.exists === true ? { settled: identitySettled(profile), setup: setupShown(profile) } : {}),
     // the admins group of the identity provider is the one source of truth, read from the verified token
     isAdmin: claims.groups.includes(ADMINS_GROUP),
+    assistantAdmin: claims.groups.includes(ADMINS_GROUP) && profile.assistantAdmin === true,
     researchConsent: profile.researchConsent === true,
     researchConsentAt: profile.researchConsentAt ?? null,
   };
@@ -180,9 +181,10 @@ export function createSessionService(deps: SessionDeps): SessionService {
     // registration page, is past their code as well: `provision` makes their waiting account active.)
     if ((profile.exists !== true || profile.status === 'pending') && opts?.justIssued && deps.provision && (await deps.provision(claims))) profile = await deps.profiles.get(claims.sub, { fresh: true });
     if (profile.exists !== true || profile.disabled === true || profile.status === 'pending') return { ok: false, reason: 'invalid' };
-    // the admins group of the identity provider decides; the account row is kept in step with it
+    // the admins group of the identity provider decides; the account row is kept in step with it (and the
+    // switch for the account's assistants goes with the role, so that it is not on again should the role come back)
     const role = claims.groups.includes(ADMINS_GROUP) ? 'admin' : 'member';
-    if (opts?.justIssued && profile.role !== role) profile = await deps.profiles.patch(claims.sub, { role });
+    if (opts?.justIssued && profile.role !== role) profile = await deps.profiles.patch(claims.sub, { role, ...(role === 'member' && profile.assistantAdmin ? { assistantAdmin: false, assistantAdminAt: new Date(claims.iat * 1000).toISOString() } : {}) });
     // A role change stamps `validAfter`; older tokens must be refreshed to pick up the new groups.
     if (!opts?.justIssued && typeof profile.validAfter === 'number' && claims.iat < profile.validAfter) return { ok: false, reason: 'expired' };
     return { ok: true, user: userFromClaims(claims, profile), claims };

@@ -37,6 +37,8 @@ export type Notice =
   | { kind: 'email-changed-new' }
   | { kind: 'admin-granted' }
   | { kind: 'admin-removed' }
+  /** The account holder let their connected assistants act with their administrator rights. */
+  | { kind: 'assistant-admin-on' }
   | { kind: 'account-disabled' }
   | { kind: 'account-enabled' }
   | { kind: 'account-removed' };
@@ -205,6 +207,8 @@ function specOf(n: Notice): Spec {
       return { subject: 'You are now an administrator', heading: 'You are now an administrator', what: 'Administrator rights given', lead: 'A family administrator gave your account on {site} administrator rights. They take effect the next time you sign in or reload the site.', who: 'admin' };
     case 'admin-removed':
       return { subject: 'Your administrator rights were removed', heading: 'Your administrator rights were removed', what: 'Administrator rights removed', lead: 'A family administrator removed the administrator rights of your account on {site}. You can still sign in as a member.', who: 'admin' };
+    case 'assistant-admin-on':
+      return { subject: 'Your assistants may now act as an administrator', heading: 'Your assistants may now act as an administrator', what: 'Assistants allowed your administrator rights', lead: 'On your account page on {site}, the AI assistants you have connected were allowed to act with your administrator rights.', more: ['They can now add to and change the family record, and keep what relatives suggest. Taking something out of the record, and every picture, still waits for a person on the site. You can switch this off on your account page at any time.'], who: 'own' };
     case 'account-disabled':
       return { subject: 'Your account was disabled', heading: 'Your account was disabled', what: 'Account disabled by an administrator', lead: 'A family administrator disabled your account on {site}. You were signed out everywhere and cannot sign in until it is enabled again.', who: 'final' };
     case 'account-enabled':
@@ -240,7 +244,9 @@ export function renderTagDeclined(site: NoticeSite, what: { mediaId: string; rea
 export type ProfileMessage =
   | { kind: 'proposed'; who: string; line: string }
   | { kind: 'approved'; line: string }
-  | { kind: 'declined'; line: string; reason: string };
+  | { kind: 'declined'; line: string; reason: string }
+  /** Several changes sent together, decided in one go: how many were kept and not, and the reasons given (one line each). */
+  | { kind: 'set-decided'; line: string; kept: number; declined: number; notes: string[] };
 
 /**
  * Not a security notice: a relative suggested a change to the reader's page (or to their child's), or the
@@ -250,17 +256,19 @@ export type ProfileMessage =
 export function renderProfileMessage(site: NoticeSite, m: ProfileMessage): { subject: string; html: string; text: string } {
   const title = oneLine(site.siteTitle);
   const line = oneLine(m.line).slice(0, 200);
-  const heading = m.kind === 'proposed' ? 'A relative suggested a change to a page' : m.kind === 'approved' ? 'Your suggested change was approved' : 'Your suggested change was not accepted';
+  const heading = m.kind === 'proposed' ? 'A relative suggested a change to a page' : m.kind === 'approved' ? 'Your suggested change was approved' : m.kind === 'set-decided' ? 'Your suggested changes were looked at' : 'Your suggested change was not accepted';
   const href = `${origin(site)}${m.kind === 'proposed' ? '/changes-to-my-page' : '/my-suggestions'}`;
   const lead =
     m.kind === 'proposed'
       ? `${oneLine(m.who).slice(0, 120)} suggested a change on ${title}. It shows once you agree to it (or an administrator does).`
       : m.kind === 'approved'
         ? `The change you suggested on ${title} was approved and shows on the page now.`
-        : m.reason.trim()
-          ? `The change you suggested on ${title} was looked at and not accepted. The page is as it was.`
-          : `Not kept by an administrator: the change you suggested on ${title} was looked at and not kept. The page is as it was.`;
-  const reason = m.kind === 'declined' ? m.reason.trim() : '';
+        : m.kind === 'set-decided'
+          ? `Of the changes you sent together on ${title}, ${m.kept} ${m.kept === 1 ? 'was' : 'were'} kept and ${m.declined} ${m.declined === 1 ? 'was' : 'were'} not.`
+          : m.reason.trim()
+            ? `The change you suggested on ${title} was looked at and not accepted. The page is as it was.`
+            : `Not kept by an administrator: the change you suggested on ${title} was looked at and not kept. The page is as it was.`;
+  const reason = m.kind === 'declined' ? m.reason.trim() : m.kind === 'set-decided' ? m.notes.map((n) => n.trim()).filter(Boolean).join('\n') : '';
   const rows: [string, string][] = [['What', escapeHtml(line)]];
   if (reason) rows.push(['Why', escapeHtml(reason).replace(/\n/g, '<br>')]);
   const action = m.kind === 'proposed' ? 'Look at it' : 'Open My suggestions';

@@ -327,7 +327,9 @@ active, disabled, unlinked), names, `research_consent`, `research_consent_at`, `
 `link_state` (confirmed: an administrator's; self-confirmed: the member found themselves),
 `link_decided_at`/`link_decided_by`, `identity_settled_at` ("Is this you?" answered yes),
 `setup_state` (confirm-identity, details, picture, life, done), `setup_skipped`, `valid_after`, `mfa`,
-`mfa_set_at`, `mfa_reset_at`/`mfa_reset_by`, `last_seen_at`.
+`mfa_set_at`, `mfa_reset_at`/`mfa_reset_by`, `last_seen_at`. Migration 012 adds `assistant_admin` ("my
+assistants may act with my administrator rights"; null or false: off) and `assistant_admin_at`; it counts only
+while the user pool says the account is an administrator's, and is cleared when that stops.
 `start_person_id` (the person the member chose to see the family from; null: their own) and
 `recent_starts` (`jsonb`: their earlier choices, newest first), both from migration 004.
 
@@ -365,6 +367,15 @@ Migration 008 adds `other_person_id` (the second person of a change that joins t
 an administrator only), `decided_role` (`self`: the person's own change, applied at once; `admin`;
 `subject` and `sender` from phase 2), and indexes (`person_id`, `status`) and (`other_person_id`, `status`).
 A change applied at once is stored already `approved`, in the transaction that applies it.
+Migration 012 adds, for every kind, `batch_id` (the change set it was sent in; null: on its own; no foreign
+key), `batch_seq` (its place in the set from 0: the order the set is decided in), `decided_via` (`web` or
+`mcp`; null for what was decided before) and the index (`batch_id`, `status`). A withdrawal is written with
+`decided_role = 'sender'` from here on, for every kind.
+
+**`change_set`** (migration 012) — several suggestions sent and reviewed together: `id` (`set-…`,
+time-ordered), `author_id`, `author_name`, `via` (web, mcp), `target_kind` (person, new-person, journey,
+story), `target_id` (no foreign key; null for something not made yet), `target_name` (as it was when sent),
+`summary`. What became of a set is read from its rows; one that holds none is never shown.
 
 **`identity_request`** — someone who signed in and is not in the tree: what they told us, for an
 administrator to decide. `person_id` is the person an approval linked; for a claim (`details.claim`,

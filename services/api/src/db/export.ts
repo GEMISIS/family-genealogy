@@ -55,6 +55,7 @@ export const EXPORT_TABLES: readonly { table: string; key: readonly string[] }[]
   { table: 'group_invite', key: ['code_hash'] },
   { table: 'invite_use', key: ['account_id'] },
   { table: 'suggestion', key: ['id'] },
+  { table: 'change_set', key: ['id'] },
   { table: 'attachment', key: ['id'] },
   { table: 'identity_request', key: ['id'] },
   { table: 'contribution', key: ['id'] },

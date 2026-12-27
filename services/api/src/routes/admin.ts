@@ -243,8 +243,9 @@ export const adminRoutes: Route[] = [
       if (e instanceof AuthError) return error(404, 'not_found');
       throw e;
     }
-    // Tokens issued before now carry the old groups: make them refresh.
-    await deps.profiles.patch(params.sub, { validAfter: Math.floor(deps.now() / 1000), role: body.isAdmin ? 'admin' : 'member' });
+    // Tokens issued before now carry the old groups: make them refresh. An account that stops being an
+    // administrator loses the switch for its assistants too: it is not on again should the role come back.
+    await deps.profiles.patch(params.sub, { validAfter: Math.floor(deps.now() / 1000), role: body.isAdmin ? 'admin' : 'member', ...(body.isAdmin ? {} : { assistantAdmin: false, assistantAdminAt: new Date(deps.now()).toISOString() }) });
     deps.forgetUser(params.sub);
     await writeAudit(deps.db, deps.now(), user, { action: 'role-changed', target: params.sub, reason: '', detail: { admin: body.isAdmin } });
     deps.log('admin_changed', { target: params.sub, isAdmin: body.isAdmin, by: user.sub });
