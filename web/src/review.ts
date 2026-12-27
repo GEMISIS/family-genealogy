@@ -403,7 +403,7 @@ function show(o: ReviewOptions, groups: ReviewGroup[], known: Map<string, Sugges
       if (r.outcome === 'refused') {
         /* its answer is still to be given; what was marked stays marked, with what is wrong */
         p.choice = was;
-        errAt(p, r.code === 'namesake_exists' ? 'Someone of that name is in the tree by now. Say whether this is the same person.' : r.message || 'That could not be decided.');
+        errAt(p, r.code === 'namesake_exists' ? 'Someone of that name is in the tree by now. Say whether this is the same person.' : r.code === 'too_many_parents' ? 'They have two birth parents on record already, so this cannot be added as a birth parent here. Choose Don’t keep; it can be sent again as an adoptive, step or foster tie.' : r.message || 'That could not be decided.');
         if (r.code === 'namesake_exists') { p.choice = null; p.who = undefined; }
       } else {
         changed = true;
@@ -416,7 +416,10 @@ function show(o: ReviewOptions, groups: ReviewGroup[], known: Map<string, Sugges
   /* the page says something else by now: what, and the choice */
   function moved(p: Piece, now: string): void {
     const m = u.el(idOf(p.item.id) + '-m');
-    m.innerHTML = '<p>This part of the page has changed since it was suggested.' + (now ? ' The page now says <b>' + esc(now) + '</b>.' : '') + '</p><p>Apply the suggestion anyway, in place of what is there now? Or leave it, and nothing changes.</p><div class="cc-acts"><button type="button" class="btn" data-rv="anyway">Apply anyway</button><button type="button" class="btn quiet" data-rv="leave">Leave it</button></div>';
+    const story = !isPageItem(p.item) && p.item.kind === 'story';
+    m.innerHTML = (story
+      ? '<p>This story has been changed since this was suggested.</p><p>Applying it anyway replaces the whole story with the suggested text, so what was changed in the meantime is lost. Or leave it, and nothing changes.</p>'
+      : '<p>This part of the page has changed since it was suggested.' + (now ? ' The page now says <b>' + esc(now) + '</b>.' : '') + '</p><p>Apply the suggestion anyway, in place of what is there now? Or leave it, and nothing changes.</p>') + '<div class="cc-acts"><button type="button" class="btn" data-rv="anyway">Apply anyway</button><button type="button" class="btn quiet" data-rv="leave">Leave it</button></div>';
     m.hidden = false;
   }
   /* what is still to be looked at is shown as the page is by now */

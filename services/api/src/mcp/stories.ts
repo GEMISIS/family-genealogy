@@ -247,7 +247,7 @@ export const proposeStory: ToolDefinition = {
   title: 'Propose a story',
   readOnly: false,
   description:
-    'Send the full draft of a NEW story to the family site in the name of the signed-in family member. THIS DOES NOT PUBLISH ANYTHING: the draft waits for an administrator, who may edit it, publishes it or declines it, whoever you are. Say so to the user in plain words. ' +
+    'Send the full draft of a NEW story to the family site in the name of the signed-in family member. THIS DOES NOT PUBLISH ANYTHING: the draft waits for an administrator, who publishes it or declines it, whoever you are (once published, it can be edited on the site). Say so to the user in plain words. ' +
     'To change a story that exists, use update_story instead. When the draft comes from a pitch, give `pitchId` (list_story_pitches).\n' +
     STORY_MD_HELP +
     '\nRules the server enforces or the administrator checks:\n' +
