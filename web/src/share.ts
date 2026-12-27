@@ -102,7 +102,7 @@ function openShare(kind: ShareKind, id: string, back: HTMLElement): void {
     pushed = false;
     if (held) step(); else close();
   }
-  const stopNav = nav.onChange(() => { last = null; close(true); });
+  const stopNav = nav.onChange(() => { close(true); });
   open = { close };
 
   /* said to a screen reader; emptied first, so that the same words are said again */
@@ -159,7 +159,9 @@ function openShare(kind: ShareKind, id: string, back: HTMLElement): void {
 
   function copy(btn: HTMLButtonElement): void {
     const field = u.el('sh-url', HTMLInputElement);
+    /* (the clipboard answers later: the popup may have been closed meanwhile) */
     const done = (): void => {
+      if (gone) return;
       btn.textContent = 'Copied';
       say('Copied');
       setTimeout(() => { btn.textContent = 'Copy link'; }, 2500);
@@ -167,6 +169,7 @@ function openShare(kind: ShareKind, id: string, back: HTMLElement): void {
     };
     /* without the clipboard API (or refused by it): the old way, from the selected field; else it is left selected */
     const byHand = (): void => {
+      if (gone) return;
       field.focus({ preventScroll: true }); field.select(); field.setSelectionRange(0, field.value.length);
       let ok = false;
       try { ok = document.execCommand('copy'); } catch { /* not allowed here */ }
@@ -223,6 +226,8 @@ function openShare(kind: ShareKind, id: string, back: HTMLElement): void {
 }
 
 if (st.api) {
+  /* another page shown: the next "Share" asks for a link of its own (opening and closing the popup is not another page) */
+  nav.onChange(() => { last = null; });
   document.addEventListener('click', (e) => {
     const b = u.hit(e, 'button[data-share]');
     const kind = b ? b.dataset.share : '';
