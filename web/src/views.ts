@@ -10,7 +10,7 @@ import { nav, slugSearch } from './nav.ts';
 import { shareButton } from './share.ts';
 import { folded, pageBody, treeTitle } from './person-parts.ts';
 import type { Parts } from './person-parts.ts';
-import { followSource, onColumn, phone, placed, rearrange, sourceArrived } from './person-layout.ts';
+import { followSource, inPlace, onColumn, phone, placed, rearrange, sourceArrived } from './person-layout.ts';
 import type { Placed } from './person-layout.ts';
 import { extrasOf } from './life-api.ts';
 import { aboutHeading, ownOf, partnerLines, partnersHeading, promptWords, statementOnly, bornWords } from './profile-core.ts';
@@ -650,7 +650,7 @@ function setEditing(on: boolean): void {
   if (!drawn || !art || !head) return;
   drawn.editing = on;
   if (closeEditor) { closeEditor(); closeEditor = null; }
-  const bar = u.$('pe-bar'); if (bar) bar.remove();
+  const bar = u.$('pe-bar'); if (bar) inPlace(() => { bar.remove(); });
   editButton();
   if (!on) return;
   head.insertAdjacentHTML('afterend', '<section class="pe-bar" id="pe-bar" aria-label="Editing this page"><div class="pe-bar-in"><p class="pe-lede" id="pe-lede">Opening the page for editing…</p><p class="pe-toast" id="pe-toast" hidden></p><div class="pe-bar-b">' +
@@ -666,12 +666,15 @@ function editButton(): void {
 /* "Done": one step back when editing was entered from the page as read, else the address is changed in place */
 function stopEditing(): void {
   if (!drawn) return;
-  const id = drawn.id, y = window.scrollY, state: unknown = history.state;
+  const id = drawn.id, state: unknown = history.state;
+  let y = window.scrollY;
   if (state && typeof state === 'object' && 'peIn' in state) {
     window.addEventListener('popstate', () => { window.scrollTo(0, y); requestAnimationFrame(() => { window.scrollTo(0, y); }); }, { once: true });
     nav.skipNext(600); history.back();
   } else nav.set('p-' + id);
   setEditing(false);
+  /* a phone's page is shorter read than edited: where it stands now is the place to keep */
+  y = window.scrollY;
   /* the button that was pressed went with the bar: focus goes to the one that opens it again, the page staying put */
   u.$('p-edit')?.focus({ preventScroll: true });
 }

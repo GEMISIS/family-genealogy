@@ -61,6 +61,14 @@ export function rearrange(art: HTMLElement, now: string, at: Placed, ph: boolean
   return out;
 }
 
+/** Changes something above what is being read without moving that (on a phone, the family is shorter read than edited). */
+export function inPlace(change: () => void): void {
+  const at = phone() && window.scrollY > 0 ? Array.from(document.querySelectorAll('article.person .p-main > *, article.person .p-rail > .fam > *, #ps-line')).find((x) => { const r = x.getBoundingClientRect(); return r.height > 0 && r.bottom > 140; }) : undefined;
+  const top = at ? at.getBoundingClientRect().top : 0;
+  change();
+  if (at && at.isConnected) window.scrollBy({ top: at.getBoundingClientRect().top - top, behavior: 'instant' });
+}
+
 /* ---------- a source number and back ----------
    As with a life story's own sources (story-cites.ts): the number opens the list and moves to its entry, one step of
    the history, so that Back returns to the number; the entry itself offers the same way back. */
