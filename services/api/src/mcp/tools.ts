@@ -2,11 +2,13 @@
  * The MCP tools. Each one reads the snapshot through the same pure functions the HTTP routes use
  * (core/tree.ts, core/snapshot.ts) or goes through the same services (`deps.suggestions`,
  * `deps.research`), so the rules are enforced in one place:
- *  - `suggest_change` is `deps.suggestions.create(user, body, {via:'mcp'})`: sources and research
- *    scope are checked by the service, for every caller, with no bypass;
+ *  - `update_person` and `add_person` (mcp/update.ts) are `deps.profileEdits.submitSet` and `addPerson` with
+ *    `{via:'mcp'}`: sources and research scope are checked by the service, for every caller, with no bypass;
  *  - `report_action` is `deps.actions.report(user, id, body, {via:'mcp'})`, which files the same kind of
  *    suggestion through the same service; `take_action` is `deps.actions.take`;
- *  - the caller is always the account behind the bearer token and never an admin.
+ *  - the caller is always the account behind the bearer token, an ordinary relative: `isAdmin` is never true
+ *    here. Only for an administrator who lets their assistants act with their rights (`user.assistantAdmin`)
+ *    does `update_person` say so on the call (`asAdmin`), and are the tools of mcp/admin.ts listed and answered.
  *
  * Results are returned as they are in the record; nothing is added and no one is filtered out.
  * What this file adds is shape: the profile URL on every person, names beside ids, plain text
@@ -19,25 +21,27 @@ import type { ActionView } from '../core/actions';
 import { AGENT_KINDS } from '../core/actions';
 import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_FORMAT_HELP, JOURNEY_KINDS, journeyDetail, listJourneys } from '../core/journeys';
-import { ASSOCIATION_KINDS, DISPOSITIONS, ENDED_AS, MILESTONE_KINDS, NAME_KINDS, OUTCOMES, PRESENCE, PROPOSABLE_FACTS } from '../db/facts';
 import type { Snapshot } from '../core/snapshot';
 import { searchSources } from '../core/snapshot';
-import { SUGGESTION_KINDS, SuggestionError } from '../core/suggestions';
+import { SuggestionError } from '../core/suggestions';
 import type { Relation, TreePerson } from '../core/tree';
 import { TREE_MAX_DOWN, TREE_MAX_UP, fold, relationship, squash, subtree } from '../core/tree';
 import { ACTION_KINDS, ACTION_STATUSES, ACTION_VALUES, SEARCH_RESULTS, WALL_VERDICTS } from '../core/types';
 import { listWalls } from '../core/walls';
+import type { SessionUser } from '../core/types';
 import { isId } from '../core/validate';
 import type { AppDeps } from '../deps';
+import { ADMIN_TOOLS } from './admin';
 import { forgiving, note, resolvePerson } from './args';
 import { searchFiltered, SEARCH_FILTER_SCHEMA, SEARCH_FILTERS } from './find';
 import { HIGHLIGHT_KINDS, listHighlights } from './highlights';
 import { PERSON_BUDGET, SCOPE_EXPLANATION, SECTIONS, personAnswer, recordsAnswer } from './person';
 import type { Section } from './person';
 import { getStory, listStoryPitches, pitchStory, proposeStory, updateStory } from './stories';
-import { PERSON_ID, ToolError, brief, object, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
+import { PERSON_ID, ToolError, brief, object, only, plain, profileUrl, ref, shorten, siteUrl, sourceView } from './shared';
 import type { ToolContext, ToolDefinition } from './shared';
 import { UNDER_RESEARCHED_TOOL } from './thin';
+import { UPDATE_TOOLS, mySets } from './update';
 
 export { ToolError } from './shared';
 export type { ToolContext, ToolDefinition } from './shared';
@@ -84,12 +88,6 @@ const HIGHLIGHTS_MAX = 40;
 // ---------------------------------------------------------------------------------------------
 
 type Args = Record<string, unknown>;
-
-function only(args: Args, allowed: readonly string[]): void {
-  for (const k of Object.keys(args)) {
-    if (!allowed.includes(k)) throw new ToolError(`Unknown argument "${k.slice(0, 40)}". This tool takes: ${allowed.length ? allowed.join(', ') : 'no arguments'}. Send it again without "${k.slice(0, 40)}".`);
-  }
-}
 
 function text(args: Args, key: string, max: number): string | undefined {
   const v = args[key];
@@ -302,7 +300,7 @@ const DEFINED: readonly ToolDefinition[] = [
     readOnly: true,
     description:
       'The structured records on one person\'s page, which get_person only counts: `work` (occupations), `service` (military records with their battles), `milestones` (offices, elections, court cases, land, censuses, schooling and so on), `homes`, `events` (marriages and their endings, entries they added themselves; with the section asked for by name, the timeline too), `journeys`, `names` (every name and spelling), `disputed` (records that disagree with what the family record keeps), `ties` (guardians, witnesses, executors and other links), `enslaved` (records of people they held in slavery, or of their own enslavement), `pictures`, `places` (places to see), `links` (the sources behind each family link) and `notes`. Returns the sources those cite. ' +
-      'Read this before propose_fact, so you do not send what is already there. Ask for some `sections` to keep the answer short or to see more of a long list.',
+      'Read this before you send anything with update_person, so you do not send what is already there. Ask for some `sections` to keep the answer short or to see more of a long list.',
     inputSchema: object(
       { id: PERSON_ID('Whose records.'), sections: { type: 'array', maxItems: SECTIONS.length, items: { type: 'string', enum: [...SECTIONS] }, description: 'Only these sections. Omit for everything on record.' } },
       ['id'],
@@ -320,6 +318,8 @@ const DEFINED: readonly ToolDefinition[] = [
       return recordsAnswer(ctx, id, sections);
     },
   },
+
+  UPDATE_TOOLS.read,
 
   {
     name: 'get_ancestors',
@@ -529,9 +529,9 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List open research questions',
     readOnly: true,
     description:
-      'What is still unknown. For a branch: the open questions and next records to look for (`open`), the claims that were examined and rejected, with the reason (`rejected`: do not suggest these again without new evidence), and the people whose line stops at a brick wall (`brickWalls`, each with the note saying what is known and what is missing). ' +
+      'What is still unknown. For a branch: the open questions and next records to look for (`open`), the claims that were examined and rejected, with the reason (`rejected`: do not send these again without new evidence), and the people whose line stops at a brick wall (`brickWalls`, each with the note saying what is known and what is missing). ' +
       `Without arguments you get an overview of every branch: its first ${OVERVIEW_OPEN_MAX} open questions with the totals (\`openTotal\`, \`rejectedTotal\`, \`brickWallTotal\`) and the first ${OVERVIEW_WALLS_MAX} brick walls overall. Pass \`branch\` (a branch id from list_branches) for one branch in full: up to ${BRANCH_OPEN_MAX} open questions, ${BRANCH_REJECTED_MAX} rejected claims and ${WALLS_MAX} brick walls. \`truncated: true\` means something was left out. ` +
-      'Before researching any of these, call get_research_scope for the person: only the direct lines and opened branches accept suggestions.',
+      'Before researching any of these, call get_research_scope for the person: only the direct lines and opened branches accept findings.',
     inputSchema: object({ branch: { type: 'string', description: 'A branch id from list_branches, for that branch in full. Omit for the overview of all branches.', maxLength: 80 } }),
     async run(args, ctx) {
       only(args, ['branch']);
@@ -616,10 +616,10 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'Check whether research on a person is open',
     readOnly: true,
     description:
-      'Whether suggestions about a person are accepted. Call this BEFORE researching someone; for several people send them all at once as `personIds` (up to 50) instead of one call each. The family\'s rule: research is always open on the direct ancestral lines (a direct ancestor of the children at the root of the tree, the husband or wife of one, or a deceased brother or sister of one), and otherwise only in a branch that one of its own members has opened: they register on the site, link themselves to their entry in the tree, an administrator confirms that link, and they switch on research consent. ' +
+      'Whether changes to a person\'s page and other findings about them are accepted. Call this BEFORE researching someone; for several people send them all at once as `personIds` (up to 50) instead of one call each. The family\'s rule: research is always open on the direct ancestral lines (a direct ancestor of the children at the root of the tree, the husband or wife of one, or a deceased brother or sister of one), and otherwise only in a branch that one of its own members has opened: they register on the site, link themselves to their entry in the tree, an administrator confirms that link, and they switch on research consent. ' +
       'Returns `open` (true or false), `reason` ("direct-line", "consented" or "closed"), `explanation`, and for a consented branch `openedBy` (the person whose consent opened it); with `personIds`, `results` with the same for each. If it is closed, do not research that person or their branch: tell the family member that a relative in that branch has to open it. Nobody, including administrators, can bypass this. Follow with get_person (its `gaps` say what to look for).',
     inputSchema: object({
-      personId: PERSON_ID('The person you want to research or suggest a change about. Give this or `personIds`.'),
+      personId: PERSON_ID('The person you want to research or whose page you want to update. Give this or `personIds`.'),
       personIds: { type: 'array', maxItems: SCOPE_MAX, items: { type: 'string', maxLength: 80 }, description: 'Several people at once.' },
     }),
     async run(args, ctx) {
@@ -659,7 +659,7 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List where research is welcome',
     readOnly: true,
     description:
-      'Where suggestions are accepted right now. The direct ancestral lines are always open (`directLine: true`). `branches` lists the family members who have switched on research consent (and whose link to their entry in the tree an administrator has confirmed): for each, suggestions are accepted about that person, their ancestors, their descendants, and the husbands and wives of any of those. Everything else is closed until someone in that branch opens it. Use get_research_scope to check one particular person.',
+      'Where findings are accepted right now. The direct ancestral lines are always open (`directLine: true`). `branches` lists the family members who have switched on research consent (and whose link to their entry in the tree an administrator has confirmed): for each, findings are accepted about that person, their ancestors, their descendants, and the husbands and wives of any of those. Everything else is closed until someone in that branch opens it. Use get_research_scope to check one particular person.',
     inputSchema: object({}),
     async run(args, ctx) {
       only(args, []);
@@ -676,81 +676,7 @@ const DEFINED: readonly ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'suggest_change',
-    title: 'Suggest a change to the record',
-    readOnly: false,
-    description:
-      'Send a suggestion to the family site in the name of the signed-in family member: a correction, an addition, a new person, a photograph, a story or a general note. THIS DOES NOT CHANGE THE RECORD. The suggestion waits in a queue, and nothing is added until an administrator of the site has reviewed and approved it. Tell the family member that when you submit. ' +
-      'The rules, which the server enforces:\n' +
-      '1. Sources are required. `sources` must hold at least one source with a `title` and either a `url` or a `citation` (a full reference to a book, certificate or archive record). Add the `quote` that supports the claim when you have it. Details must come with sources: a suggestion without one is refused.\n' +
-      '2. Research scope. `personId` is the anchor: the person the suggestion is about, or for kind "new-person" the existing person the new one attaches to. The anchor must be on a direct ancestral line or in a branch a family member has opened. Call get_research_scope for the anchor FIRST; if it is closed the suggestion is refused, and you should not research that branch.\n' +
-      '3. Only the kinds "story" and "other" may be sent without `personId`, and then `proposed` must be left out.\n' +
-      '4. A suggestion that adds a parent must say what kind: `proposed.relation` is "parent" (biological or legally recorded), "step-parent" or "adoptive-parent".\n' +
-      'For living people and children, use published obituaries, public records and what the family supplies. Never submit street addresses, phone numbers, or material from people-search or social-media sites.\n' +
-      'Write `summary` as one sentence saying what should change, and `details` as the reasoning: what each source says and how it supports the change. Mark uncertainty honestly; a lead is welcome as a lead. Returns the suggestion id with status "pending".',
-    inputSchema: object(
-      {
-        personId: PERSON_ID('The anchor person: who the suggestion is about, or for "new-person" the existing person the new one attaches to. Required except for kinds "story" and "other".'),
-        kind: { type: 'string', enum: SUGGESTION_KINDS.filter((k) => k !== 'story-pitch'), description: 'correction = fix something recorded; addition = add facts to an existing person; new-person = someone not yet in the record; photo; story; other.' },
-        summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: what should change.' },
-        details: { type: 'string', maxLength: 10000, description: 'The reasoning: what each source says and how it supports the change, and how sure you are.' },
-        proposed: {
-          type: 'object',
-          description:
-            'Optional structured fields for the administrator, free-form, for example {"born": {"d": "3 May 1850", "p": "Town, County, State"}} or for a new person {"name": "...", "relation": "parent", "born": {...}}. Needs `personId`. When it adds a parent, include "relation": "parent" | "step-parent" | "adoptive-parent".',
-        },
-        sources: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 20,
-          description: 'The evidence. At least one source must have a title and a url or a citation.',
-          items: {
-            type: 'object',
-            properties: {
-              title: { type: 'string', maxLength: 300, description: 'What the source is, for example "1850 US census, Tarrow County, household 212".' },
-              url: { type: 'string', maxLength: 2000, description: 'An http(s) link to the source.' },
-              citation: { type: 'string', maxLength: 2000, description: 'A full reference when there is no link (book and page, certificate number, archive and call number).' },
-              quote: { type: 'string', maxLength: 3000, description: 'The words in the source that support the claim.' },
-            },
-            required: ['title'],
-            additionalProperties: false,
-          },
-        },
-      },
-      ['kind', 'summary', 'details', 'sources'],
-    ),
-    async run(args, ctx) {
-      only(args, ['personId', 'kind', 'summary', 'details', 'proposed', 'sources']);
-      const body: Record<string, unknown> = {
-        personId: args.personId,
-        kind: args.kind,
-        summary: args.summary,
-        details: args.details,
-        sources: args.sources,
-      };
-      if (args.proposed !== undefined && args.proposed !== null) body.proposed = args.proposed;
-      try {
-        const made = await ctx.deps.suggestions.create(ctx.user, body, { via: 'mcp' });
-        return {
-          id: made.id,
-          status: made.status,
-          kind: made.kind,
-          person: made.personId ? { id: made.personId, name: made.personName, url: profileUrl(ctx.deps, made.personId) } : null,
-          message:
-            'The suggestion is saved and is waiting for review. Nothing has been added to the family record: an administrator of the site must approve it first. The family member can follow it under "My suggestions" on the site, or with list_my_suggestions.',
-        };
-      } catch (e) {
-        if (!(e instanceof SuggestionError)) throw e;
-        if (e.code === 'branch_closed') {
-          throw new ToolError(
-            `Refused (branch_closed): ${e.message} Nothing was submitted. Do not research this branch further and do not send this again. Tell the family member that research here has to be opened by someone in that branch; nobody, including administrators, can bypass this. list_open_branches shows where research is welcome.`,
-          );
-        }
-        throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was submitted.`);
-      }
-    },
-  },
+  ...UPDATE_TOOLS.write,
 
   proposeStory,
   updateStory,
@@ -846,12 +772,13 @@ const DEFINED: readonly ToolDefinition[] = [
       '1. Sources are required. `sources` must hold at least one source with a `title` and either a `url` or a `citation` (the passenger list, the manifest, the land-entry record, the census pair that brackets a move). Put source numbers the record already has in `journey.src`.\n' +
       '2. Everyone in `journey.people` must be a person in the record and in research scope: on a direct ancestral line or in a branch a family member has opened. Call get_research_scope first when unsure. If the server answers branch_closed, stop and tell the user why.\n' +
       '3. Places are towns or villages, never street addresses. Dates are given as the documents give them; leave out what is not known.\n' +
-      'Returns the suggestion id and its status ("pending").',
+      'To have it reviewed together with changes you sent with update_person, give that call\'s set id as `set_id`. Returns the suggestion id and its status ("pending").',
     inputSchema: object(
       {
         journey: { type: 'object', description: 'The journey (see the format above).' },
         summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: who went from where to where, and when.' },
         details: { type: 'string', maxLength: 10000, description: 'The reasoning: what each source says and how sure the identification of the travellers is.' },
+        set_id: { type: 'string', maxLength: 80, description: 'A set this family member sent with update_person, which the journey joins.' },
         sources: {
           type: 'array',
           minItems: 1,
@@ -873,72 +800,19 @@ const DEFINED: readonly ToolDefinition[] = [
       ['journey', 'summary', 'sources'],
     ),
     async run(args, ctx) {
-      only(args, ['journey', 'summary', 'details', 'sources']);
+      only(args, ['journey', 'summary', 'details', 'set_id', 'sources']);
+      const batchId = text(args, 'set_id', 80);
       try {
-        const made = await ctx.deps.suggestions.create(ctx.user, { kind: 'journey', summary: args.summary, details: args.details ?? '', sources: args.sources, journey: args.journey ?? {} }, { via: 'mcp' });
+        const made = await ctx.deps.suggestions.create(ctx.user, { kind: 'journey', summary: args.summary, details: args.details ?? '', sources: args.sources, journey: args.journey ?? {} }, { via: 'mcp', ...(batchId ? { batchId } : {}) });
         const j = (made.proposed?.journey ?? {}) as { title?: string; people?: unknown[] };
         return {
           id: made.id,
           status: made.status,
           kind: made.kind,
+          ...(batchId ? { set: batchId } : {}),
           journey: j.title ?? '',
           travellers: Array.isArray(j.people) ? j.people.length : 0,
           message: 'The journey is saved and is waiting for review. Nothing has been added to the family record: an administrator of the site must approve it first. The family member can follow it under "My suggestions" on the site.',
-        };
-      } catch (e) {
-        if (!(e instanceof SuggestionError)) throw e;
-        if (e.code === 'branch_closed') throw new ToolError(`Refused (branch_closed): ${e.message} Nothing was submitted. Do not research this branch further and do not send this again.`);
-        throw new ToolError(`Refused (${e.code}): ${e.message} Nothing was submitted.`);
-      }
-    },
-  },
-
-  {
-    name: 'propose_fact',
-    title: 'Propose a structured record about a person',
-    readOnly: false,
-    description:
-      'Send one structured record about a person to the family site in the name of the signed-in family member: work, a life milestone, military service, a battle, a name, a record of someone a family enslaved, a rival value for a fact, or a tie to another person. Read what is already on record with get_person_records first. THIS DOES NOT CHANGE THE RECORD. It waits as a suggestion of kind "fact"; an administrator checks it and adds it or declines it.\n' +
-      '`fact` is an object with a `type` and that type\'s fields. Dates are given as the documents give them ("about 1850", "1736/7", "between 1849 and 1855"); places are towns, never street addresses; `src` and `source` are source numbers the record already has.\n' +
-      '- occupation: person, title, sector, organization (a name), place, from, to, note, grade, src.\n' +
-      `- milestone: person, kind (${MILESTONE_KINDS.join(' | ')}), title, date, end, place, organization, outcome, detail (for an election: {"office","party","opponent","votes"}), text, grade, src.\n` +
-      `- service: person, conflict (a conflict id), side (a side id), organization (the unit), unit, rank, from, to, ended_as (${ENDED_AS.join(' | ')}), ended (in the record's words), sequence, grade. A man who changed sides is two service records in order, each with its own side.\n` +
-      `- service-battle: service (a service record id), battle (a battle id), presence (${PRESENCE.join(' | ')}), outcome (${OUTCOMES.join(' | ')}), note, grade.\n` +
-      `- name: person, kind (${NAME_KINDS.join(' | ')}), given, surname, full, from_year, source.\n` +
-      `- enslaved: name (as the record writes it) and/or description, sex, age, est_birth_year, held_by (a person id), record (which document), date, place, valuation, disposition (${DISPOSITIONS.join(' | ')}), disposition_text (the record's own words), received_by (a person id) or received_by_name, note, source. Write what the record says, in its words; do not infer.\n` +
-      `- alternate: subject (a person id), field (birth_date, birth_place, death_date, parents, name, …), value (the rival value), preferred (what the record holds), note, source.\n` +
-      `- association: person, other (a person id) or other_name, kind (${ASSOCIATION_KINDS.join(' | ')}: what the other was to the person), date, note, source.\n` +
-      'The rules, which the server enforces: `sources` must hold at least one source with a `title` and a `url` or a `citation`; every person the record names must be in the record and in research scope (branch_closed otherwise: stop and tell the user). Returns the suggestion id and its status ("pending").',
-    inputSchema: object(
-      {
-        fact: { type: 'object', description: `The record: {"type": ${PROPOSABLE_FACTS.join(' | ')}, …that type's fields}.` },
-        summary: { type: 'string', minLength: 3, maxLength: 300, description: 'One sentence: what the record says about whom.' },
-        details: { type: 'string', maxLength: 10000, description: 'The reasoning: what each source says and how sure the identification is.' },
-        sources: {
-          type: 'array',
-          minItems: 1,
-          maxItems: 20,
-          description: 'The evidence. At least one source must have a title and a url or a citation.',
-          items: {
-            type: 'object',
-            properties: { title: { type: 'string', maxLength: 300 }, url: { type: 'string', maxLength: 2000 }, citation: { type: 'string', maxLength: 2000 }, quote: { type: 'string', maxLength: 3000 } },
-            required: ['title'],
-            additionalProperties: false,
-          },
-        },
-      },
-      ['fact', 'summary', 'sources'],
-    ),
-    async run(args, ctx) {
-      only(args, ['fact', 'summary', 'details', 'sources']);
-      try {
-        const made = await ctx.deps.suggestions.create(ctx.user, { kind: 'fact', summary: args.summary, details: args.details ?? '', sources: args.sources, fact: args.fact ?? {} }, { via: 'mcp' });
-        return {
-          id: made.id,
-          status: made.status,
-          kind: made.kind,
-          type: (made.proposed?.fact as { type?: string } | undefined)?.type ?? '',
-          message: 'The record is saved and is waiting for review. Nothing has been added to the family record: an administrator of the site must approve it first.',
         };
       } catch (e) {
         if (!(e instanceof SuggestionError)) throw e;
@@ -953,16 +827,19 @@ const DEFINED: readonly ToolDefinition[] = [
     title: 'List my suggestions',
     readOnly: true,
     description:
-      `The suggestions this family member has sent (through the site or through an assistant), newest first, with their status: "pending" (waiting for an administrator), "approved" or "rejected", and the administrator's note when there is one. At most ${MY_SUGGESTIONS_MAX} are returned; \`truncated: true\` means there are older ones. Check here before sending a suggestion again.`,
+      `What this family member has sent, on the site or through an assistant, and what became of it. \`sets\`: changes sent together (update_person), newest first, each with its summary, the page it is about, how many pieces were applied, wait or were declined, and every piece with its outcome and the reviewer's note. \`suggestions\`: what was sent on its own, with its status: "pending" (waiting), "approved" or "rejected", and the note when there is one. At most ${MY_SUGGESTIONS_MAX} suggestions are returned; \`truncated: true\` means there are older ones (\`setsTotal\` counts the sets). Check here before sending something again.`,
     inputSchema: object({}),
     async run(args, ctx) {
       only(args, []);
-      const all = await ctx.deps.suggestions.listMine(ctx.user);
+      const all = (await ctx.deps.suggestions.listMine(ctx.user)).filter((s) => !s.setId);
+      const { sets, total: setsTotal } = await mySets(ctx);
       const shown = all.slice(0, MY_SUGGESTIONS_MAX);
       return {
         total: all.length,
         returned: shown.length,
         truncated: all.length > shown.length,
+        setsTotal,
+        sets,
         suggestions: shown.map((s) => {
           const v: Record<string, unknown> = { id: s.id, status: s.status, kind: s.kind, summary: s.summary, created: s.created, via: s.via };
           if (s.personId) v.person = { id: s.personId, name: s.personName, url: profileUrl(ctx.deps, s.personId) };
@@ -1199,7 +1076,7 @@ const DEFINED: readonly ToolDefinition[] = [
     readOnly: false,
     description:
       'Send what came back from an action, in the name of the signed-in family member. THIS DOES NOT CHANGE THE RECORD: the report is a suggestion that waits in the queue until an administrator of the site has reviewed and approved it. Say that plainly when you submit. ' +
-      'The rules, which the server enforces exactly as for suggest_change:\n' +
+      'The rules, which the server enforces as for every finding:\n' +
       '1. Sources are required: `sources` needs at least one source with a `title` and a `url` or a full `citation` (for a certificate that came by post: the office, the certificate number and the date). Quote the words that matter.\n' +
       '2. `answers` answer the action\'s `bringBack` items in order (see get_action); leave an item out by sending an empty string. Record names, dates and places exactly as written in the document, and say what could not be read. `details` is for anything else.\n' +
       '3. Research scope: the report is anchored on `personId`, which must be one of the people the action concerns (default: the first). If that person\'s branch is closed the report is refused; get_action shows `scope`.\n' +
@@ -1383,10 +1260,16 @@ const DEFINED: readonly ToolDefinition[] = [
       }
     },
   },
+
+  // for an administrator's assistant only: see `toolsFor`
+  ...ADMIN_TOOLS,
 ];
 
 /** The tools as they are called: the read tools read their arguments leniently (args.ts); the write tools are strict. */
 export const TOOLS: readonly ToolDefinition[] = DEFINED.map(forgiving);
+
+/** The tools a caller is offered: an administrator's own only to an assistant that may act as one. */
+export const toolsFor = (user: SessionUser): readonly ToolDefinition[] => TOOLS.filter((t) => !t.adminOnly || user.assistantAdmin);
 
 export const TOOL_BY_NAME: ReadonlyMap<string, ToolDefinition> = new Map(TOOLS.map((t) => [t.name, t]));
 
@@ -1399,6 +1282,6 @@ export function describeTool(t: ToolDefinition): Record<string, unknown> {
     inputSchema: t.inputSchema,
     annotations: t.readOnly
       ? { title: t.title, readOnlyHint: true, openWorldHint: false }
-      : { title: t.title, readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      : { title: t.title, readOnlyHint: false, destructiveHint: t.destructive === true, idempotentHint: false, openWorldHint: false },
   };
 }

@@ -414,16 +414,25 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
 - `list_walls {verdict?, branch?, openOnly?, stale?, query?, limit?, offset?}` / `get_wall {id}` /
   `report_recheck {id, item?, outcome?, result, details?, sources}` — see "Where the trail stops"
 - `get_research_scope {personId}` / `list_open_branches {}` — see "Research scope and consent"
-- `suggest_change {personId?, kind, summary, details, proposed?, sources:[…]}` — `deps.suggestions.create(user, body,
-  {via:"mcp"})`, so the same validation and research-scope rule as the HTTP route; sources required; returns the
-  pending suggestion id and says an admin must approve it. A refusal is a tool result with `isError: true`
-  carrying the service's code and message (`branch_closed` with the full explanation).
+- `get_person_for_update {id, sections?, full?}` — the pieces of a page as `ProfileEditService.get` gives them, with their
+  ids, sources, what a change does for this caller, and the changes waiting; about 15 kB, shortened when longer
+- `update_person {personId, summary, sources, changes?, records?, dry_run?}` — a set of `ProfileOp`s without `was`
+  (`submitSet(…, {via: "mcp", asAdmin?, dryRun?})`), and structured records (`fact` suggestions) in the same set. A
+  `life-edit` names only what changes. Not offered: `picture-add`, the `paragraph-…` ops. A refusal is a tool result with
+  `isError: true` carrying the service's code and message (`branch_closed` with the full explanation; `invalid_set` with
+  each fault by its index and how to correct it)
+- `add_person {name | given, surname, …, relation: {personId, relation, …}, sources, allowDuplicate?}` — `addPerson`; a
+  namesake on record is answered with `candidates` and nothing is sent
+- for an account with `assistantAdmin` only: `list_review_queue`, `get_review_set`, `decide_review`, `list_accounts`,
+  `link_account`, `set_account_disabled`, `list_invites`, `create_invite`, `revoke_invite` — see "Change sets, and what an
+  assistant may do"
 - `pitch_story {pitch, why, people?, draws_on?, opening?, related_story?}` / `list_story_pitches {}` /
   `propose_story {title, markdown, summary, sources, pitchId?, …}` / `update_story {slug, version, summary,
-  markdown | edits:[{old_text, new_text}], title?, …}` — story ideas and chapters; each write waits for an administrator
-- `list_journeys {…}` / `get_journey {id}` / `propose_journey {journey, summary, sources}`, `propose_fact {fact, summary,
-  sources}` — journeys and the structured records; each proposal is a suggestion an administrator decides
-- `list_my_suggestions {}`
+  markdown | edits:[{old_text, new_text}], title?, …}` — story ideas and stories as one markdown document; each write
+  waits for an administrator
+- `list_journeys {…}` / `get_journey {id}` / `propose_journey {journey, summary, sources, set_id?}` — journeys; each
+  proposal is a suggestion an administrator decides
+- `list_my_suggestions {}` — sets with what became of each piece, and single suggestions
   Server `instructions` tell the client: this is a private family record; cite source numbers; never
   present leads as proven; suggestions need sources and are reviewed by an admin; check research scope first;
   for living people and children use published obituaries, public records and what the family supplies, and
@@ -669,7 +678,7 @@ far as first and second cousins of the two parents at the root (each cousin reco
 themselves plus one generation around; no in-law ancestry).
 
 **A branch is open for submissions when someone in it has approved research.** Every suggestion
-(HTTP `POST /api/suggestions` and MCP `suggest_change`) names an anchor person: `personId` — the
+(HTTP `POST /api/suggestions`, and what is sent through MCP) names an anchor person: `personId` — the
 person it is about, or for `kind:"new-person"` the existing person the new one attaches to. The
 suggestion is accepted for review only if the anchor is **in scope**:
 
@@ -718,7 +727,7 @@ API surface for scope:
   (`via` = the linked person whose consent opened it; never the account's email).
 - `GET /api/research/scope?personId=` → the same object; `GET /api/research/open` →
   `{directLine: true, branches:[{personId, name, since}]}` (the linked people whose branches are open).
-- MCP tools `get_research_scope {personId}` and `list_open_branches {}`; the `suggest_change`
+- MCP tools `get_research_scope {personId}` and `list_open_branches {}`; the `update_person`
   description states the rule so agents check scope before doing the research.
 - `PATCH /api/me {researchConsent}` requires `personId` to be linked first (400 `link_required` otherwise);
   the link may still be pending. `PATCH /api/me {personId}` sets `linkStatus` to `pending` (`confirmed`
@@ -1455,8 +1464,10 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
 ### Only administrators invite
 
 - **The rule.** Nobody joins without an invite, and only an administrator can make one. The three invite routes
-  are `adminOnly` (`403` for a signed-in member, `401` signed out), no other route and no MCP tool creates, lists,
-  extends or revokes an invite, and the only registration route is `POST /api/auth/register`, which needs an
+  are `adminOnly` (`403` for a signed-in member, `401` signed out) and no other route creates, lists,
+  extends or revokes an invite. An administrator who has let their assistants act with their rights may also have them
+  invite one named person at a time (at most ten a day), list and revoke invites ("Change sets, and what an assistant
+  may do"). And the only registration route is `POST /api/auth/register`, which needs an
   unused invite. Tests: `test/e2e.test.ts` "only administrators invite", `test/invites.test.ts`.
 - **An invite is for one named person in the tree**, works once and expires: `expiresDays` is required, a whole
   number from 1 to 30. The admin picks the person (in the record, living, not a child, without an account); the
@@ -2411,7 +2422,7 @@ longitude}` (coordinates null unless the place has them).
   association. Sources are required; the record is checked (`400 invalid_fact`); everyone it names
   must be in research scope (`403 branch_closed`), except the member's own person. Approving writes it (the administrator's edited
   `fact` when the decision carries one; with `fact.id` naming an existing record the proposal changes
-  that record). MCP: `propose_fact`.
+  that record). MCP: the `records` of `update_person`.
 - The scans of an approved record. When the proposal sent exactly **one** source, its attachments are
   filed under that source (the source the record now cites: the one with the same link, else the one the
   approval made) as `POST /api/admin/sources/{n}/files` files one: the clean copy (a picture without its
@@ -3215,6 +3226,13 @@ only while the account is in the `admins` group and the switch is on; losing the
 caller's `isAdmin` stays false: the switch does nothing by itself, and code that acts as the administrator
 says so on each call (`{via: 'mcp', asAdmin: true}`).
 
+**The administrator's tools** (`mcp/admin.ts`) are in `tools/list`, and answered, only while `assistantAdmin`
+is true: the review queue, invites for one person, and accounts (list, link, confirm, unlink, disable, enable).
+Invites and accounts go through `core/accounts.ts`, as the admin routes do; through an assistant the audit entry
+has `detail.via: 'assistant'`, at most 10 invites a day are made, and no administrator's account is changed
+(`cannot_change_self`, `needs_person`). Not offered: group invites, the administrator role, removing accounts,
+second factors, hiding, removing, merging.
+
 **What an assistant's change does** (`via: 'mcp'`), on every path (one's own page, someone else's, a family
 link, a shared journey, someone new, a picture):
 
@@ -3225,7 +3243,8 @@ link, a shared journey, someone new, a picture):
 
 A removal is `name-`, `life-`, `paragraph-`, `connection-`, `journey-`, `picture-`, `service-` or
 `battle-remove`, `journey-leave`, `picture-untag`, a `fields` change that empties a value (sex to `U`
-included; `living: false` is a report, not a removal), and a `journey-edit` that leaves a traveller out.
+included; `living: false` is a report, not a removal), and a `journey-edit` that leaves a traveller out. With
+`asAdmin`, an edit that empties a part of an entry or grades it `rejected` waits as a removal does (`emptiesPart`).
 A source is always needed (as for a member on someone else's page; About and the choice of portrait excepted),
 a removal always needs its reason, and a page outside research scope is refused (`403 branch_closed`, no
 exception for administrators; one's own page is one's own).
@@ -3240,6 +3259,9 @@ waiting on already, and the codes of a single change). A change applied at once 
 applied before it waits for an administrator instead. Rows of a set do not count against the limits of single
 changes; an account may have 10 sets with anything waiting and send 30 a day (`429 too_many_sets`). Each
 person asked to agree gets one email for the set.
+
+`submitSet(…, {dryRun: true})` checks a set and answers what would happen (ids empty), writing nothing. Each of
+`results` has its `summary`, and `takesOut` when it is, or amounts to, a removal.
 
 **Reviewing.**
 - `GET /api/admin/review/sets?state=waiting|done` (administrators) → `{sets: [{id, ref, summary, via, author:
@@ -3260,7 +3282,8 @@ person asked to agree gets one email for the set.
 - `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member.
 - The sender gets one email per set and call (how many were kept and not, and the reasons); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
-- Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, a picture, or anything with a file
+- Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
+  grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record, a picture, or anything with a file
   attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
 
 `ProfileChangeItem` and `ChangeView` gain `setId: string | null`, `via: 'web' | 'mcp'`, `decidedVia?`, `removal:
@@ -3462,12 +3485,12 @@ the page showed. `name` and `birthSurname` are unchanged.
   the workspace names repositories yet, so `repository` is null.
 - Enforcing `visibility` (the mark and the one function that reads it are there; it lets everything
   through).
-- MCP read tools for conflicts, battles and the enslaved records (the routes exist; `propose_fact`
-  is the only new tool for them).
+- MCP read tools for conflicts, battles and the enslaved records (the routes exist; the `records` of
+  `update_person` are the only tool for them).
 - Dates for the homes the research lists without one (until then `/api/times` falls back to the birthplace).
 - Editing or hiding a chapter, a service record, a place to visit or a shared-timeline event from the
   admin pages; undo for chapter and tag changes (they are in the change log, not yet in "undo").
 - Passkeys.
 - Edit profile, phases 2 to 4: other people's pages with the subject's or an administrator's approval,
   died and buried, moves, scans and pictures as sources, family connections, the subject's inbox and
-  emails, `propose_profile_change` for assistants, and folding My story and Suggest a change into it.
+  emails, and folding My story and Suggest a change into it.

@@ -44,6 +44,49 @@ function opRemoves(op: ProfileOp, whatever: boolean): boolean {
   return false;
 }
 
+const there = (v: unknown): boolean => !empty(v) && !(Array.isArray(v) && !v.length);
+/** Whether a value sent as null or empty takes away one the page showed (`was` without the key: it counts as there). */
+const blanks = (sent: Record<string, unknown>, was: Record<string, unknown>): boolean => Object.entries(sent).some(([k, v]) => v !== undefined && !there(v) && (!(k in was) || there(was[k])));
+
+/**
+ * Whether an edit of one entry (a line of the life, a link, a journey, a picture, a service record, a battle)
+ * empties a part of it, or whether a change marks someone or something as rejected: the entry stays, so it is
+ * not shown as a removal (`isRemoval`), but something goes from the record all the same, and through an
+ * assistant that waits for a person.
+ */
+export function emptiesPart(op: ProfileOp): boolean {
+  switch (op.op) {
+    case 'fields':
+      return op.fields.status === 'rejected';
+    case 'life-edit': {
+      // a line is sent whole: what is left out is emptied, but for what an edit keeps unless it is named
+      const was = isPlainObject(op.was) ? op.was : {};
+      const { item } = op;
+      if (blanks({ ...('outcome' in item ? { outcome: item.outcome } : {}), ...('detail' in item ? { detail: item.detail } : {}), ...('sector' in item ? { sector: item.sector } : {}) }, was)) return true;
+      const home = item.type === 'home';
+      const years = item.fromYear !== undefined || item.toYear !== undefined;
+      return (home ? (['fromYear', 'toYear', 'date', 'text'] as const) : (['date', 'end', 'place', 'text', 'organization'] as const)).some((k) => {
+        if (k === 'date' && home && years) return false;
+        // of a line that is one sentence, the page gives it as the title and the text
+        if (k === 'text' && was.text === was.title) return false;
+        return there(was[k]) && !there(item[k]);
+      });
+    }
+    case 'connection-edit':
+      return (['start', 'end'] as const).some((k) => op[k] !== undefined && blanks(op[k] as Record<string, unknown>, isPlainObject(op.was[k]) ? (op.was[k] as Record<string, unknown>) : k in op.was ? { d: null, p: null, reason: null } : {}));
+    case 'picture-edit':
+      return blanks(op.picture as Record<string, unknown>, op.was);
+    case 'service-edit':
+      return blanks(op.service as Record<string, unknown>, op.was);
+    case 'battle-edit':
+      return op.battle.grade === 'rejected' || blanks(op.battle as Record<string, unknown>, op.was);
+    case 'journey-edit':
+      return op.journey.grade === 'rejected' || blanks(op.journey, op.was) || (Array.isArray(op.journey.stops) && (!Array.isArray(op.was.stops) || op.journey.stops.length < op.was.stops.length));
+    default:
+      return false;
+  }
+}
+
 /** A suggestion as far as this module reads it (a row of fh.suggestion, or a `Suggestion`). */
 export interface RowLike {
   kind: string;
@@ -69,8 +112,15 @@ export function isPicture(x: ProfileOp | RowLike): boolean {
   return x.kind === 'photo' || read(x).op?.op === 'picture-add';
 }
 
-/** Whether only a person on the site may keep a suggestion: a removal (emptying anything counts here), or a picture. */
+/** A proposed record or journey that names one already on record replaces it whole, and may leave out what it holds. */
+function replaces(row: RowLike): boolean {
+  const proposed = isPlainObject(row.proposed) ? row.proposed : {};
+  const sent = row.kind === 'fact' ? proposed.fact : row.kind === 'journey' ? proposed.journey : null;
+  return isPlainObject(sent) && !empty(sent.id);
+}
+
+/** Whether only a person on the site may keep a suggestion: a removal (emptying anything counts here), a record sent to replace one, or a picture. */
 export function needsPerson(row: RowLike): boolean {
   const { op } = read(row);
-  return isRemoval(row) || isPicture(row) || (op !== null && opRemoves(op, true));
+  return isRemoval(row) || isPicture(row) || replaces(row) || (op !== null && (opRemoves(op, true) || emptiesPart(op)));
 }

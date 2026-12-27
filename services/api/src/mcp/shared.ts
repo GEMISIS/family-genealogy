@@ -9,7 +9,10 @@ import type { AppDeps } from '../deps';
 
 export interface ToolContext {
   deps: AppDeps;
-  /** The account behind the bearer token. `isAdmin` is always false here. */
+  /**
+   * The account behind the bearer token. `isAdmin` is always false here. `assistantAdmin` says that it is an
+   * administrator's who lets their assistants act with their rights: the only sign of it a tool may go by.
+   */
   user: SessionUser;
 }
 
@@ -18,8 +21,12 @@ export interface ToolDefinition {
   title: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  /** False for the tools that write: `suggest_change`, `take_action`, `report_action`, `report_recheck`. */
+  /** False for the tools that send, take or change something. */
   readOnly: boolean;
+  /** Listed for, and answered to, an administrator's assistant only (`user.assistantAdmin`): mcp/admin.ts. */
+  adminOnly?: true;
+  /** It can take away access or turn something down: the client is told (`destructiveHint`), so that it can ask first. */
+  destructive?: true;
   run(args: Record<string, unknown>, ctx: ToolContext): Promise<Record<string, unknown>>;
 }
 
@@ -43,6 +50,21 @@ export function siteUrl(deps: AppDeps, route: string): string {
 
 export function profileUrl(deps: AppDeps, id: string): string {
   return siteUrl(deps, `p-${id}`);
+}
+
+/** Refuses an argument the tool does not have, saying which it has. */
+export function only(args: Record<string, unknown>, allowed: readonly string[]): void {
+  for (const k of Object.keys(args)) {
+    if (!allowed.includes(k)) throw new ToolError(`Unknown argument "${k.slice(0, 40)}". This tool takes: ${allowed.length ? allowed.join(', ') : 'no arguments'}. Send it again without "${k.slice(0, 40)}".`);
+  }
+}
+
+/** Takes what is empty out of an object made for an answer, and returns it. */
+export function lean<T extends Record<string, unknown>>(o: T): T {
+  for (const [k, v] of Object.entries(o)) {
+    if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) delete o[k];
+  }
+  return o;
 }
 
 /** Id, name and profile URL: how a person is named inside another record. Unknown ids keep their id. */

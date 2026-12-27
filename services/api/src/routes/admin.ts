@@ -3,76 +3,29 @@
  * citations, hiding and removing, the change log with undo). The review queue is in
  * routes/suggestions.ts.
  *
- * KEY RULE: only an administrator can invite. Every invite route is declared `adminOnly`, nothing
- * else in the API (and no MCP tool) creates, lists, extends or revokes one, and the only way to
- * register is `POST /api/auth/register` with an unused, unexpired invite (routes/auth.ts). An invite
+ * KEY RULE: only an administrator can invite. Every invite route is declared `adminOnly`; the only
+ * other way to make, list or revoke one is an administrator's own assistant, once they have allowed
+ * their assistants to act as an administrator (mcp/admin.ts: for one named person, ten a day). Both
+ * go through core/accounts.ts, as linking and disabling an account do. The only way to register is `POST /api/auth/register` with an unused, unexpired invite (routes/auth.ts). An invite
  * always expires: the admin says after how many days, at most 30. It is for one named person, or for
  * a group (a label and at most 50 places; whoever joins with it is approved by an administrator when
  * they say who they are).
  *
  * Every route here is `adminOnly`: a signed-in member gets 403, an MCP bearer token never reaches
- * `/api/*` at all, and bearer callers are never admins.
+ * `/api/*` at all, and `isAdmin` is never true for a bearer caller.
  */
 import { AdminError } from '../core/admin';
 import { FactAdminError, isFactType } from '../core/fact-admin';
+import { AccessError, inviteGroup, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, withdrawInvite } from '../core/accounts';
 import { writeAudit } from '../core/audit';
-import type { Invite } from '../core/invites';
-import { GROUP_MAX_USES, INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteStatus, listInvites, revokeInvite } from '../core/invites';
-import { AccountError, identitySettled, linkStatusOf } from '../core/profile';
-import type { Snapshot } from '../core/snapshot';
+import { GROUP_MAX_USES } from '../core/invites';
 import { search } from '../core/tree';
-import { intParam, isId, isPlainObject, isSub } from '../core/validate';
+import { intParam, isSub } from '../core/validate';
 import type { HttpReq, HttpRes } from '../http';
 import { error, json, readJsonBody } from '../http';
 import { AuthError } from '../ports';
 import type { Route } from './types';
 import { adminOnly } from './types';
-
-/** An account belongs to someone who can use it: a person in the record who is alive and not a child. */
-function accountPerson(snap: Snapshot, personId: unknown): { id: string; name: string } | null {
-  if (!isId(personId) || !snap.index.pos.has(personId)) return null;
-  const person = snap.index.people[snap.index.pos.get(personId)!];
-  if (isPlainObject(person.died) || person.minor === 1) return null;
-  return { id: person.id, name: person.name };
-}
-
-/** An invite as the admin pages see it. The code is left out: it is shown once, in the answer that creates it. */
-function inviteView(invite: Invite, snap: Snapshot, nowMs: number): Record<string, unknown> {
-  const nameOf = (id: string | null): string | null => (id !== null && snap.index.pos.has(id) ? snap.index.people[snap.index.pos.get(id)!].name : null);
-  if (invite.kind === 'group') {
-    return {
-      id: invite.id,
-      kind: 'group',
-      personId: null,
-      personName: null,
-      label: invite.label,
-      status: inviteStatus(invite, nowMs),
-      expiresAt: invite.expiresAt,
-      created: invite.created,
-      createdBy: invite.createdBy,
-      usedBy: null,
-      usedAt: null,
-      revokedAt: invite.revokedAt,
-      maxUses: invite.maxUses,
-      uses: invite.uses,
-      joined: (invite.joined ?? []).map((j) => ({ ...j, personName: nameOf(j.personId), claimPersonName: nameOf(j.claimPersonId) })),
-    };
-  }
-  return {
-    id: invite.id,
-    kind: 'person',
-    personId: invite.personId,
-    personName: nameOf(invite.personId),
-    label: invite.label,
-    status: inviteStatus(invite, nowMs),
-    expiresAt: invite.expiresAt,
-    created: invite.created,
-    createdBy: invite.createdBy,
-    usedBy: invite.usedBy,
-    usedAt: invite.usedAt,
-    revokedAt: invite.revokedAt,
-  };
-}
 
 /** Runs an admin service call, turning its refusals into the API's error shape. */
 async function facting(run: () => Promise<HttpRes>): Promise<HttpRes> {
@@ -88,6 +41,7 @@ async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
   try {
     return await run();
   } catch (e) {
+    if (e instanceof AccessError) return e.code === 'not_found' ? error(404, 'not_found') : error(e.status, e.code, e.message);
     if (e instanceof AdminError) return error(e.status, e.code, e.message);
     throw e;
   }
@@ -106,106 +60,42 @@ function reasonOf(req: HttpReq): { reason?: string } {
 
 export const adminRoutes: Route[] = [
   adminOnly('GET', '/api/admin/invites', async ({ deps }) => {
-    const [invites, snap] = await Promise.all([listInvites(deps.db), deps.tree.get()]);
-    return json(200, { invites: invites.map((i) => inviteView(i, snap, deps.now())) });
+    const { list, snap } = await invites(deps);
+    return json(200, { invites: list.map((i) => inviteView(i, snap, deps.now())) });
   }),
 
   // An invite is for one named person in the tree, works once, and expires: `expiresDays` is
   // required (1 to 30). There is no permanent invite. `{kind: "group", label, expiresDays, maxUses?}`
   // makes a group invite instead: up to `maxUses` people (1 to 50, 10 when left out) may join with it.
-  adminOnly('POST', '/api/admin/invites', async ({ req, user, deps }) => {
-    const body = readJsonBody(req);
-    if (body.kind === 'group') {
+  // The answer is the one time the code leaves the server.
+  adminOnly('POST', '/api/admin/invites', ({ req, user, deps }) =>
+    answering(async () => {
+      const body = readJsonBody(req);
+      const answer = async (invite: Awaited<ReturnType<typeof invitePerson>>) => json(200, { invite: { ...inviteView(invite, await deps.tree.get(), deps.now()), code: invite.code } });
+      if (body.kind === 'group') {
+        for (const k of Object.keys(body)) {
+          if (!['kind', 'label', 'expiresDays', 'maxUses'].includes(k)) return error(400, 'invalid_input', 'A group invite takes a name, a number of days and a number of places.');
+        }
+        return answer(await inviteGroup(deps, user, { label: body.label, expiresDays: body.expiresDays, maxUses: body.maxUses }));
+      }
+      if (body.kind !== undefined && body.kind !== 'person') return error(400, 'invalid_input', `kind is "person" or "group" (at most ${GROUP_MAX_USES} places).`);
       for (const k of Object.keys(body)) {
-        if (!['kind', 'label', 'expiresDays', 'maxUses'].includes(k)) return error(400, 'invalid_input', 'A group invite takes a name, a number of days and a number of places.');
+        if (k === 'kind') continue;
+        if (!['personId', 'label', 'expiresDays'].includes(k)) return error(400, 'invalid_input', 'An invite takes a person, a note and a number of days. It works once.');
       }
-      try {
-        const invite = await createGroupInvite(deps.db, { label: body.label, expiresDays: body.expiresDays, maxUses: body.maxUses }, user.sub, deps.now());
-        await writeAudit(deps.db, deps.now(), user, { action: 'invite-created', target: invite.id, reason: '', detail: { days: Number(body.expiresDays), group: true, places: invite.maxUses ?? 0 } });
-        deps.log('invite_created', { invite: invite.id, group: true, places: invite.maxUses, by: user.sub });
-        return json(200, { invite: { ...inviteView(invite, await deps.tree.get(), deps.now()), code: invite.code } });
-      } catch (e) {
-        if (e instanceof InviteError) return error(e.code === 'exists' ? 409 : 400, e.code === 'exists' ? 'invite_exists' : 'invalid_input', e.message);
-        throw e;
-      }
-    }
-    if (body.kind !== undefined && body.kind !== 'person') return error(400, 'invalid_input', `kind is "person" or "group" (at most ${GROUP_MAX_USES} places).`);
-    for (const k of Object.keys(body)) {
-      if (k === 'kind') continue;
-      if (!['personId', 'label', 'expiresDays'].includes(k)) return error(400, 'invalid_input', 'An invite takes a person, a note and a number of days. It works once.');
-    }
-    const snap = await deps.tree.get();
-    const person = accountPerson(snap, body.personId);
-    if (!person) return error(400, 'invalid_person', 'Choose the person in the tree this invite is for: someone living who is not a child.');
-    if (typeof body.expiresDays !== 'number' || !Number.isInteger(body.expiresDays) || body.expiresDays < 1 || body.expiresDays > INVITE_MAX_DAYS) {
-      return error(400, 'invalid_input', `Say how many days the invite lasts: expiresDays, a whole number from 1 to ${INVITE_MAX_DAYS}. Every invite expires.`);
-    }
-    if ((await deps.db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [person.id])).length) return error(409, 'has_account', 'That person already has an account.');
-    try {
-      const invite = await createInvite(deps.db, { personId: person.id, label: body.label, expiresDays: body.expiresDays }, user.sub, deps.now());
-      await writeAudit(deps.db, deps.now(), user, { action: 'invite-created', target: invite.id, reason: '', detail: { days: body.expiresDays } });
-      deps.log('invite_created', { invite: invite.id, personId: person.id, by: user.sub });
-      // the one time the code leaves the server
-      return json(200, { invite: { ...inviteView(invite, snap, deps.now()), code: invite.code } });
-    } catch (e) {
-      if (e instanceof InviteError) return error(e.code === 'exists' ? 409 : 400, e.code === 'exists' ? 'invite_exists' : 'invalid_input', e.message);
-      throw e;
-    }
-  }),
+      return answer(await invitePerson(deps, user, { personId: body.personId, label: body.label, expiresDays: body.expiresDays }));
+    }),
+  ),
 
-  adminOnly('DELETE', '/api/admin/invites/:id', async ({ params, user, deps }) => {
-    if (!/^[0-9a-f]{16}$/.test(params.id)) return error(404, 'not_found');
-    try {
-      await revokeInvite(deps.db, params.id, user.sub, deps.now());
-    } catch (e) {
-      if (e instanceof InviteError) return e.code === 'used' ? error(409, 'invite_used', e.message) : error(404, 'not_found');
-      throw e;
-    }
-    await writeAudit(deps.db, deps.now(), user, { action: 'invite-revoked', target: params.id, reason: '' });
-    deps.log('invite_revoked', { invite: params.id, by: user.sub });
-    return json(200, { ok: true });
-  }),
+  adminOnly('DELETE', '/api/admin/invites/:id', ({ params, user, deps }) =>
+    answering(async () => {
+      await withdrawInvite(deps, user, params.id);
+      return json(200, { ok: true });
+    }),
+  ),
 
   // One row per account (every account belongs to a person), with what the identity provider says of it.
-  adminOnly('GET', '/api/admin/users', async ({ deps }) => {
-    const [accounts, users, snap] = await Promise.all([deps.profiles.list(), deps.auth.listUsers({ limit: 2000 }), deps.tree.get()]);
-    const identity = new Map(users.map((u) => [u.sub, u]));
-    return json(
-      200,
-      accounts.map((p) => {
-        const u = identity.get(p.sub);
-        const personId = typeof p.personId === 'string' && snap.index.pos.has(p.personId) ? p.personId : null;
-        return {
-          sub: p.sub,
-          email: p.email ?? u?.email ?? '',
-          name: `${p.givenName ?? u?.givenName ?? ''} ${p.familyName ?? u?.familyName ?? ''}`.trim(),
-          birthSurname: p.birthSurname ?? u?.birthSurname ?? '',
-          // DISABLED, PENDING (registered, the emailed code not entered yet) or the provider's own status
-          status: p.status === 'disabled' || u?.enabled === false ? 'DISABLED' : p.status === 'pending' ? 'PENDING' : p.status === 'unlinked' ? 'UNLINKED' : (u?.status ?? 'CONFIRMED'),
-          // the admins group of the user pool decides; the account's own copy is only a fallback for display
-          isAdmin: u ? u.isAdmin : p.role === 'admin',
-          created: p.created ?? u?.created ?? '',
-          personId,
-          personName: personId !== null ? snap.index.people[snap.index.pos.get(personId)!].name : null,
-          // made in the user pool without saying who it is, and not linked by an administrator yet
-          unlinked: p.status === 'unlinked',
-          linkStatus: personId !== null ? linkStatusOf(p) : 'none',
-          // settled: the member has answered "Is this you?" with yes; setup: the step their first sign-in is at
-          settled: identitySettled(p),
-          setup: p.setupState ?? 'confirm-identity',
-          researchConsent: personId !== null && p.researchConsent === true,
-          researchConsentAt: p.researchConsentAt ?? null,
-          // two-factor sign-in as recorded at enrolment or, for a factor set up in the user pool, at its first use (null: not set up yet, or reset)
-          mfa: p.mfa ?? null,
-          mfaSetAt: p.mfaSetAt ?? null,
-          mfaResetAt: p.mfaResetAt ?? null,
-          // the last time the account signed in or renewed its session (to the quarter hour)
-          lastSeenAt: p.lastSeenAt ?? null,
-          invitedBy: p.invitedBy ?? null,
-        };
-      }),
-    );
-  }),
+  adminOnly('GET', '/api/admin/users', async ({ deps }) => json(200, await listAccounts(deps))),
 
   // Accounts that are not linked to a person yet (made directly in the user pool): they see no
   // family data until one of these is linked with POST /api/admin/users/{sub}/link {set}.
@@ -260,53 +150,19 @@ export const adminRoutes: Route[] = [
   //                        who has no account (`409 person_taken`). An unlinked account becomes active.
   //   {unlink: true}       (or the older {confirm: false}) takes the person away: the account is
   //                        unlinked, its research consent is off, and it sees no family data.
-  //   {confirm: true}      answered for older clients: a linked account's link is an administrator's already.
-  adminOnly('POST', '/api/admin/users/:sub/link', async ({ req, params, user, deps }) => {
-    const body = readJsonBody(req);
-    if (!isSub(params.sub)) return error(404, 'not_found');
-    const current = await deps.profiles.get(params.sub, { fresh: true });
-    if (current.exists !== true) return error(404, 'not_found');
-    const changed = () => {
-      deps.research.invalidate();
-      deps.forgetUser(params.sub);
-    };
-    try {
+  //   {confirm: true}      a link the member made themselves becomes an administrator's.
+  adminOnly('POST', '/api/admin/users/:sub/link', ({ req, params, user, deps }) =>
+    answering(async () => {
+      const body = readJsonBody(req);
       if (body.set !== undefined) {
         if (body.confirm !== undefined || body.unlink !== undefined || body.personId !== undefined) return error(400, 'invalid_input', 'Send one of set, unlink or confirm.');
-        const person = accountPerson(await deps.tree.get(), body.set);
-        if (!person) return error(400, 'invalid_person', 'Choose someone in the record who is living and not a child.');
-        const saved = await deps.profiles.relink(params.sub, person.id, user.sub);
-        changed();
-        deps.log('link_set', { target: params.sub, personId: person.id, by: user.sub });
-        return json(200, { ok: true, personId: person.id, linkStatus: linkStatusOf(saved) });
+        return json(200, { ok: true, ...(await linkAccount(deps, user, params.sub, { set: body.set })) });
       }
       const unlink = body.unlink === true || body.confirm === false;
       if (!unlink && body.confirm !== true) return error(400, 'invalid_input', 'Send one of set, unlink or confirm.');
-      if (body.personId !== undefined && body.personId !== (current.personId ?? null)) {
-        return error(409, 'link_changed', 'That account has been linked to someone else since the page was loaded. Reload and check again.');
-      }
-      if (current.personId === null || current.personId === undefined) return error(409, 'no_link', 'That account is not linked to anyone in the tree.');
-      if (!unlink) {
-        // confirming: a link the member made themselves becomes an administrator's (it can open their branch from now on)
-        if (current.linkStatus === 'pending') {
-          await deps.db.execute("UPDATE fh.account SET link_state = 'confirmed', link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [params.sub, new Date(deps.now()).toISOString(), user.sub]);
-          await writeAudit(deps.db, deps.now(), user, { action: 'link-confirmed', kind: 'account', target: params.sub, reason: '' });
-          changed();
-        }
-        return json(200, { ok: true, personId: current.personId, linkStatus: 'confirmed' });
-      }
-      await deps.profiles.unlink(params.sub, user.sub);
-      // what the account could reach by token goes with its access to the record
-      await deps.tokens.revokeAllForUser(params.sub);
-      changed();
-      await writeAudit(deps.db, deps.now(), user, { action: 'link-removed', kind: 'account', target: params.sub, reason: '' });
-      deps.log('link_removed', { target: params.sub, by: user.sub });
-      return json(200, { ok: true, personId: null, linkStatus: 'none' });
-    } catch (e) {
-      if (e instanceof AccountError) return e.code === 'person_taken' ? error(409, 'person_taken', 'That person already has an account. One account per person.') : error(404, 'not_found');
-      throw e;
-    }
-  }),
+      return json(200, { ok: true, ...(await linkAccount(deps, user, params.sub, { ...(unlink ? { unlink: true as const } : { confirm: true as const }), personId: body.personId })) });
+    }),
+  ),
 
   // "Reset two-factor": for a member who lost their phone (or who signs in with emailed codes and
   // forgot their password). Removes every second factor and signs the member out everywhere; the
@@ -340,14 +196,7 @@ export const adminRoutes: Route[] = [
       const body = readJsonBody(req);
       if (!isSub(params.sub)) return error(404, 'not_found');
       if (typeof body.disabled !== 'boolean') return error(400, 'invalid_input', 'disabled must be true or false.');
-      if (params.sub === user.sub) return error(400, 'cannot_change_self', 'You cannot disable your own account.');
-      try {
-        await deps.admin.hide(user, { kind: 'account', id: params.sub, reason: typeof body.reason === 'string' && body.reason.trim() ? body.reason : 'Disabled on the Users page' }, body.disabled);
-      } catch (e) {
-        if (e instanceof AuthError) return error(404, 'not_found');
-        throw e;
-      }
-      deps.log('user_disabled', { target: params.sub, disabled: body.disabled, by: user.sub });
+      await setAccountDisabled(deps, user, params.sub, body.disabled, body.reason);
       return json(200, { ok: true });
     }),
   ),

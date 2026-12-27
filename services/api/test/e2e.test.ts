@@ -507,8 +507,10 @@ describe('only administrators invite', () => {
 
     const inviteRoutes = routes.filter((r) => /invite/i.test(r.path));
     expect(inviteRoutes.map((r) => `${r.method} ${r.path} ${r.access}`).sort()).toEqual(['DELETE /api/admin/invites/:id admin', 'GET /api/admin/invites admin', 'POST /api/admin/invites admin']);
-    // no tool an assistant can call knows the word
-    expect(JSON.stringify(TOOLS)).not.toMatch(/invite/i);
+    // no tool a relative's assistant is offered makes, lists or revokes one; an administrator's may, for one person,
+    // once they have allowed it (test/mcp-admin.test.ts)
+    expect(TOOLS.filter((x) => !x.adminOnly && /invite/i.test(x.name + JSON.stringify(x.inputSchema)))).toEqual([]);
+    expect(TOOLS.filter((x) => x.adminOnly && /invite/.test(x.name)).map((x) => x.name)).toEqual(['list_invites', 'create_invite', 'revoke_invite']);
 
     for (const [method, path, body] of [
       ['GET', '/api/admin/invites', undefined],
@@ -878,9 +880,12 @@ describe('research consent gates suggestions', () => {
     await cousin.patch('/api/me', { researchConsent: true });
     const made = await deps.suggestions.create(adminUser, suggestion('hal'), { via: 'mcp' });
     expect(made).toMatchObject({ status: 'pending', via: 'mcp', personId: 'hal' });
-    // no tool approves, invites, hides, removes or edits the record directly
+    // no tool a relative's assistant is offered approves, decides, invites or touches an account; and none at all, an
+    // administrator's included, hides, removes, merges or undoes anything, or answers for someone's consent
     const names = TOOLS.map((tool) => tool.name);
-    for (const word of ['approve', 'decide', 'invite', 'admin', 'hide', 'remove', 'delete', 'merge', 'undo', 'consent']) expect(names.filter((n) => n.includes(word)), word).toEqual([]);
+    const ordinary = TOOLS.filter((tool) => !tool.adminOnly).map((tool) => tool.name);
+    for (const word of ['approve', 'decide', 'review', 'invite', 'admin', 'account']) expect(ordinary.filter((n) => n.includes(word)), word).toEqual([]);
+    for (const word of ['approve', 'admin', 'hide', 'remove', 'delete', 'merge', 'undo', 'consent']) expect(names.filter((n) => n.includes(word)), word).toEqual([]);
   });
 
   it('a hidden person is outside every scope: nothing can be suggested about someone members cannot see', async () => {

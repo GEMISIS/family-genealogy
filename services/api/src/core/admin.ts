@@ -121,7 +121,8 @@ export interface AdminService {
   addCitation(admin: SessionUser, body: unknown): Promise<Record<string, unknown>>;
   deleteCitation(admin: SessionUser, id: string, body?: unknown): Promise<void>;
   // hide, unhide, remove for good
-  hide(admin: SessionUser, body: unknown, hidden: boolean): Promise<{ kind: Moderated; id: string; hidden: boolean }>;
+  /** `via`: an account disabled or enabled through an administrator's assistant is marked so in the audit trail. */
+  hide(admin: SessionUser, body: unknown, hidden: boolean, opts?: { via?: 'assistant' }): Promise<{ kind: Moderated; id: string; hidden: boolean }>;
   remove(admin: SessionUser, body: unknown): Promise<{ kind: Moderated; id: string; versions: number; detail: Record<string, number | boolean | string> }>;
   hidden(): Promise<Record<string, unknown>>;
   // change log
@@ -828,7 +829,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
       );
     },
 
-    async hide(admin, body, hidden) {
+    async hide(admin, body, hidden, opts) {
       if (!isPlainObject(body)) return refuse(400, 'invalid_input', 'Say what: {kind, id, field?, reason}.');
       const kind = oneOf(body.kind, MODERATED, 'kind');
       const id = typeof body.id === 'string' && body.id.length <= 200 ? body.id : refuse(400, 'invalid_input', 'id is missing.');
@@ -852,7 +853,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
         if (hidden) await deps.tokens.revokeAllForUser(id);
         else await db.execute("UPDATE fh.account SET status = 'active', updated_at = $2 WHERE id = $1 AND status = 'disabled'", [id, at]);
         deps.forgetUser(id);
-        await writeAudit(db, nowMs, admin, { action: hidden ? 'account-disabled' : 'account-enabled', kind: 'account', target: id, reason: reason ?? '' });
+        await writeAudit(db, nowMs, admin, { action: hidden ? 'account-disabled' : 'account-enabled', kind: 'account', target: id, reason: reason ?? '', ...(opts?.via ? { detail: { via: opts.via } } : {}) });
         if (was && was.enabled === hidden) await deps.notices?.send(was.email || (await deps.notices.addressOf(id)), { kind: hidden ? 'account-disabled' : 'account-enabled' });
         return { kind, id, hidden };
       }

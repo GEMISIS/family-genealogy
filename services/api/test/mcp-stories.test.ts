@@ -95,8 +95,7 @@ describe('the guide', () => {
     for (const name of ['pitch_story', 'propose_story', 'update_story']) expect(TOOL_BY_NAME.get(name)!.description, name).toContain(STORY_GUIDE);
     for (const name of ['pitch_story', 'propose_story', 'update_story']) expect(TOOL_BY_NAME.get(name)!.description, name).toContain('waits for an administrator');
     expect(TOOL_BY_NAME.get('get_story')!.description).not.toContain('one per branch');
-    const kinds = (TOOL_BY_NAME.get('suggest_change')!.inputSchema.properties as { kind: { enum: string[] } }).kind.enum;
-    expect(kinds).not.toContain('story-pitch');
+    expect(TOOL_BY_NAME.has('suggest_change')).toBe(false);
   });
 });
 

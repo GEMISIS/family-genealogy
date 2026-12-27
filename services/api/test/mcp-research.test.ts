@@ -289,8 +289,9 @@ describe('arguments as clients send them', () => {
     expect((await tool(w, 'list_journeys', { yearFrom: '1990' })).data.total).toBe(0);
     expect((await tool(w, 'search_people', { query: 'alder', religion: 'quaker' })).text).toContain('Send it again without "religion"');
     const src = [{ title: 'Register', url: 'https://example.org/r' }];
-    expect((await tool(w, 'suggest_change', { personId: 'Gus Alder', kind: 'correction', summary: 'A change', details: 'd', sources: src })).isError).toBe(true);
-    expect((await tool(w, 'suggest_change', { personId: 'gus', kind: 'correction', summary: 'A change', details: 'd', sources: src, page: 1 })).text).toContain('Unknown argument "page"');
+    const body = { personId: 'gus', summary: 'A change', sources: src, changes: [{ op: 'life-add', item: { type: 'home', place: 'Harwell' } }] };
+    expect((await tool(w, 'update_person', { ...body, personId: 'Gus Alder' })).isError).toBe(true);
+    expect((await tool(w, 'update_person', { ...body, page: 1 })).text).toContain('Unknown argument "page"');
   });
 
   it('is the same for any relative, with nothing only an administrator sees', async () => {
