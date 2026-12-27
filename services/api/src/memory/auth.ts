@@ -350,10 +350,11 @@ export class MemoryAuthProvider implements AuthProvider {
 
   // --- AuthProvider ---------------------------------------------------------------------------
 
-  async createUser(input: NewUserInput): Promise<CreateUserResult> {
+  async createUser(input: NewUserInput, maySend?: () => Promise<boolean>): Promise<CreateUserResult> {
     const email = input.email.toLowerCase();
     const existing = this.users.get(email);
     if (existing) return existing.status === 'CONFIRMED' ? { outcome: 'exists' } : { outcome: 'pending', sub: existing.sub };
+    if (maySend && !(await maySend())) return { outcome: 'held' };
     // no password yet: the one in the record is random and never told to anyone
     const user = this.newUser({ ...input, email, password: randomBytes(24).toString('base64url') });
     user.confirmCode = this.send('confirm', email);

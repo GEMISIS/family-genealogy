@@ -1213,13 +1213,20 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
 **Registration and sessions**
 - Registration checks the invite before it touches Cognito, so without a valid invite nothing can be
   learned about which emails have accounts. Registering an email that already has a confirmed account
-  answers exactly like a new registration (`{next:"confirm"}`) and changes nothing. A registration that
-  was never confirmed is replaced by the next one for the same email (the newest password wins).
+  answers exactly like a new registration (`{next:"confirm"}`) and changes nothing. What becomes of a
+  registration that was never confirmed when its address is registered again is the table under "Routes:
+  registration and sign-in".
+- **Accepted: an invite can be spent to learn whether one address has an account.** Whoever holds a person invite can
+  register address A with it and then address B of their own: when A had an account the invite is still theirs and B
+  gets its code; when it had none the invite was spent on A and B gets nothing. The answers could be made alike, but
+  not whether the email arrives, short of ending an invite at the first mistyped address. It costs the invite (an
+  administrator made it for one named person, and sees what became of it), it tells of one address, and an address
+  without an account gets an email it did not ask for.
 - **A confirmation only counts in the browser that registered.** `register` sets
   `fh_reg` (`HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=86400`) and stores its hash in
   `PENDINGREG#<sha256(email)>`/`META` (ttl 24 h); `confirm` needs both to match, else `400 invalid_code`.
   This stops someone pre-registering a relative's (or an admin-list) email with a password they know and
-  having the real owner confirm it. The app tells people to enter the code in the same browser, or to register again.
+  having the real owner confirm it. The app tells people to enter the code in the same browser, and what to do without it.
 - Error codes: login `401 invalid_credentials` (one answer for wrong password / unknown email / disabled),
   `403 not_confirmed` (only with the right password); second factor `400 invalid_code`, `401 signin_expired`
   (no sign-in waiting, or it ran out: start again), `409 setup_required | not_in_setup | email_code_unavailable`,
@@ -1516,7 +1523,7 @@ amount otherwise, a cost that states none last), then the order of the file.
 | `action-proposal` / `<pid>` | a proposal `{id, status:"pending"|"approved"|"declined", action, why, by, created, decidedAt?, decidedBy?, note?}`; a decision updates it only while it is pending (one administrator wins) |
 | a report | a suggestion whose `action_id` is the action: no pointer is kept |
 | `fh.attachment` | `{id, s3_key, approved_s3_key?, name, content_type, bytes, uploaded_by, status:"new"|"attached"|"approved"|"rejected", suggestion_id?, expires_at?}`; one attached to nothing is forgotten after 2 days; `s3_key` is under `uploads/attached/` once a suggestion was sent with it |
-| DynamoDB `RATE#<sub>`/`<what>#<yyyy-mm-dd>` | `{n, max, expires}` (ttl a day later): a daily allowance moved by one conditional write |
+| DynamoDB `RATE#<sub>`/`<what>#<yyyy-mm-dd>`, or `RATE#<key>`/`<what>#<seconds>#<n>` for another length of time | `{n, max, expires}` (ttl a day later): an allowance moved by one conditional write |
 
 A few set-based queries give the whole list its state; it is cached for 10 s per Lambda instance and
 re-read before every write. The **status** shown is `taken` when the stored status is `open` and someone holds
@@ -1823,10 +1830,10 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   registration takes a place (one conditional `UPDATE … SET uses = uses + 1 WHERE … AND uses < max_uses` in the
   registration's transaction, so two racing for the last place cannot both have it) until the link expires, is
   revoked or is full; an email that already has an account takes no place, and an abandoned registration (its
-  code never entered) gives its place back when the same address registers again. The list shows its label,
+  code never entered) gives its place back when it is replaced. The list shows its label,
   expiry, places used of the total and who joined (email, and the person once settled or claimed). Revoking it
   stops the link; the accounts made with it stay. Every failure, unknown, full, expired or revoked, is the same
-  `400 invite_invalid` "That invite code is not valid or has expired."; nothing is looked up before registration
+  `400 invite_invalid` "That invite code is not valid or has expired. …"; nothing is looked up before registration
   is submitted.
 - **A group link can be forwarded, so joining with one opens nothing by itself.** The account is made unlinked.
   At first sign-in its member searches for themselves as any unlinked account does, but "Yes, this is me" links
@@ -2001,18 +2008,31 @@ section is the detail. `docs/database.md` describes every table and query.
   code), and in one transaction spends the invite and creates the account for the invite's person.
   `password`, when sent, is only checked against the policy (`400 weak_password`); it is not kept.
   `400 invite_invalid` for a missing, wrong, expired, revoked or used invite, and for a person who already
-  has an account. The same email may register again with the same invite until its code is entered (a
-  new code is sent). Under another valid invite it replaces the registration that waits only when that one is
-  the caller's own (made in the same browser, the `fh_reg` cookie; or with the same group link) or when its code
-  has run out (24 h). Otherwise, and for a user an administrator made in the user pool who has not signed in yet,
-  nothing changes: the answer is the usual one, no invite is spent and no code is sent
-  (`register_address_waiting` in the log).
+  has an account. Registering an address that a registration is waiting on (its code not entered yet):
+
+  | the caller | what waits was made | outcome |
+  |---|---|---|
+  | the same browser (its `fh_reg` cookie) | anyhow | replaced |
+  | any browser | over 24 h ago: its code has run out | replaced |
+  | another browser, a person invite | with a group link | replaced |
+  | any browser, the very person invite what waits was made with | with that invite | the same registration, a new code |
+  | another browser, another person invite | with a person invite | stays |
+  | another browser, a group link (that one or another) | anyhow | stays |
+
+  Replaced: it is withdrawn, its invite or place is free again and a new code is sent. Stays, as does a user an
+  administrator made in the user pool who has not signed in yet: nothing changes, the answer is the usual one, no
+  invite is spent and no code is sent (`register_address_waiting` in the log). A full group link answers
+  `400 invite_invalid` to all but the browser that began. **Codes:** an address is sent at most 6 a day, by registering
+  and by `resend` together, at most 4 of them for registrations with a group link, so that links cannot use up what
+  an invited person needs; it is counted before anything is withdrawn, and beyond it the newest code still works
+  (`register_code_limit`). One group link puts one address in waiting at most 3 times a week
+  (`register_hold_limit`). So a relative with a group link who changes browser half way goes back to the first one,
+  waits a day, or asks for an invite of their own; the page and the messages say so.
 - `POST /api/auth/confirm` `{email, code, password}` → `{ok: true}`. **`password` is required here**: the
   emailed code proves the mailbox and the password becomes the account's password. Only in the browser
   that registered (`fh_reg`). `400 invalid_code`, `400 weak_password`.
 - `POST /api/auth/resend` `{email}` → `{ok: true}` always; sends a new code to a registration in waiting, for the
-  browser that made it only (`fh_reg`), and at most five times a day per address (starting over counts too):
-  each new code ends the one before.
+  browser that made it only (`fh_reg`), within the address's codes for the day: each new code ends the one before.
 - `POST /api/auth/login` `{email, password}` → the next step, never a session:
   `{next: "password"}` (**new**: the password was a temporary one; choose a new one),
   `{next: "setup", factors}` or `{next: "code", factor, sentTo?, canEmail}`. An unconfirmed registration

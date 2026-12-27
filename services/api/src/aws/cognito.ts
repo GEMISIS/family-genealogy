@@ -293,12 +293,13 @@ export class CognitoAuthProvider implements AuthProvider {
     }
   }
 
-  async createUser(input: NewUserInput): Promise<CreateUserResult> {
+  async createUser(input: NewUserInput, maySend?: () => Promise<boolean>): Promise<CreateUserResult> {
     const existing = await this.find(input.email);
     if (existing) {
       if (existing.UserStatus !== 'FORCE_CHANGE_PASSWORD') return { outcome: 'exists' };
       return { outcome: 'pending', sub: attr(existing.UserAttributes, 'sub') || (existing.Username ?? '') };
     }
+    if (maySend && !(await maySend())) return { outcome: 'held' };
     const attributes: AttributeType[] = [
       { Name: 'email', Value: input.email },
       { Name: 'given_name', Value: input.givenName },

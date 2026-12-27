@@ -23,15 +23,16 @@
  *  - login failures are one generic 401;
  *  - registering an email that already has an account answers exactly like a new registration, and so
  *    does one that somebody else's registration (or a user an administrator made) is still waiting on:
- *    knowing an address is not enough to withdraw what waits for it;
+ *    knowing an address is not enough to withdraw what waits for it (who may is the table at `mayReplace`);
  *  - forgot/resend always answer `{ok:true}`;
  *  - a confirmation only counts in the browser that registered (the `fh_reg` cookie), so nobody can
  *    pre-register someone else's email and have the real owner confirm an account they control.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { UsableInvite } from '../core/invites';
 import { confirmGroupUse, findInvite, releaseGroupUse, spendGroupInvite, spendInvite } from '../core/invites';
 import { insertAccount } from '../core/profile';
-import { allowToday } from '../core/rate';
+import { allowToday, allowWithin } from '../core/rate';
 import {
   REFRESH_COOKIE,
   REGISTRATION_COOKIE,
@@ -57,15 +58,20 @@ import { open } from './types';
 import { userView } from './me';
 
 const WEAK_PASSWORD = 'Use at least 10 characters with upper and lower case letters and a number.';
-const BAD_CODE = 'That code did not work. Enter the newest code in the browser you registered with, or register again.';
-const BAD_INVITE = 'That invite code is not valid or has expired.';
+const BAD_CODE = 'That code did not work. Enter the newest code in the browser you registered with. If you no longer have that browser, register again: with an invite of your own now, with a link for a group a day after the code was sent (or ask whoever invited you for an invite of your own).';
+const BAD_INVITE = 'That invite code is not valid or has expired. If you have begun to register already, finish in the browser you began in.';
 
 /** The invite was spent, revoked or ran out between the check and the write. */
 class InviteLost extends Error {}
 const TOO_MANY = 'Too many attempts. Wait a few minutes and try again.';
 
-/** Registration codes one address is sent in a day after the first: each one replaces the one before. */
-const MAX_RESENDS_PER_DAY = 5;
+/** Registration codes one address is sent in a day, by registering and by asking for a new one together: each replaces the one before. */
+const CODES_PER_DAY = 6;
+/** Of those, how many for registrations with a group link, which anybody may hold: the rest are left for a person invite. */
+const GROUP_CODES_PER_DAY = 4;
+/** How often in a week one group link may put one address in waiting (starting over in the same browser is not counted). */
+const GROUP_HOLDS_PER_WEEK = 3;
+const WEEK_SEC = 7 * 24 * 3600;
 /** How long an emailed registration code works (the pool's temporary passwords: infra/lib/auth.ts). */
 const REGISTRATION_CODE_MS = 24 * 3600_000;
 
@@ -86,14 +92,60 @@ async function madeRegistration(req: HttpReq, deps: AppDeps, email: string): Pro
   return typeof pending?.nonceHash === 'string' && sameHash(sha256(nonce), pending.nonceHash);
 }
 
+const addressKey = (email: string) => `register-${sha256(email).slice(0, 32)}`;
+
+/** Whether an address may be sent one more registration code today, and counts it. Asked before anything is changed for the sake of a new code. */
+async function maySendCode(deps: AppDeps, email: string, byGroup: boolean): Promise<boolean> {
+  const ok = (!byGroup || (await allowToday(deps.kv, addressKey(email), 'group-code', GROUP_CODES_PER_DAY, deps.now()))) && (await allowToday(deps.kv, addressKey(email), 'code', CODES_PER_DAY, deps.now()));
+  if (!ok) deps.log('register_code_limit');
+  return ok;
+}
+
+/** Whether a group link may put this address in waiting once more this week, and counts it. */
+async function mayHold(deps: AppDeps, email: string, inviteId: string): Promise<boolean> {
+  const ok = await allowWithin(deps.kv, addressKey(email), `hold-${inviteId}`, GROUP_HOLDS_PER_WEEK, WEEK_SEC, deps.now());
+  if (!ok) deps.log('register_hold_limit');
+  return ok;
+}
+
+/** A registration that waits for its code: the account it made, with a group link's mark if that is how. */
+interface Waiting {
+  id: string;
+  byGroup: boolean;
+  lapsed: boolean;
+}
+const WAITING = `SELECT a.id, a.updated_at, u.account_id AS joined FROM fh.account a LEFT JOIN fh.invite_use u ON u.account_id = a.id
+  WHERE a.email = $1 AND (a.status = 'pending' OR (a.status = 'unlinked' AND a.last_seen_at IS NULL AND u.account_id IS NOT NULL AND u.confirmed_at IS NULL))`;
+async function waitingFor(deps: AppDeps, email: string): Promise<Waiting | null> {
+  const a = (await deps.db.query<{ id: string; updated_at: Date | string; joined: string | null }>(WAITING, [email]))[0];
+  return a ? { id: a.id, byGroup: a.joined !== null, lapsed: new Date(a.updated_at).getTime() < deps.now() - REGISTRATION_CODE_MS } : null;
+}
+
+/**
+ * Whether a registration in waiting makes way for the caller's, which has a valid invite. Whoever holds any invite can
+ * type any address, and a group link may have gone anywhere, so:
+ *
+ *   the caller                                           what waits was made      outcome
+ *   the same browser (its `fh_reg` cookie)               anyhow                   replaced
+ *   any browser                                          over a day ago (lapsed)  replaced
+ *   another browser, a person invite                     with a group link        replaced
+ *   another browser, a person invite                     with a person invite     stays
+ *   another browser, a group link (that one or another)  anyhow                   stays
+ *
+ * "Replaced": it is withdrawn, its invite or place is free again, and a new code goes out. "Stays": nothing changes,
+ * nothing is sent, and the answer is the usual one. Two rules come first. A person invite that is spent on what waits
+ * is in its one holder's hands: the same address with it again gets a new code in whatever browser it is. And nothing
+ * is replaced without a code left to send (`maySendCode`), nor by a group link beyond its share (`mayHold`).
+ */
+function mayReplace(own: boolean, invite: UsableInvite, waiting: Waiting): boolean {
+  return own || waiting.lapsed || (invite.kind === 'person' && waiting.byGroup);
+}
+
 /** Emails a registration in waiting its next code, as often as a day allows; beyond that the newest one sent still works. */
 async function resendCode(deps: AppDeps, email: string): Promise<void> {
-  if (!(await allowToday(deps.kv, `register-${sha256(email).slice(0, 32)}`, 'resend', MAX_RESENDS_PER_DAY, deps.now()))) {
-    deps.log('register_resend_limit');
-    return;
-  }
+  if (!(await maySendCode(deps, email, (await waitingFor(deps, email))?.byGroup === true))) return;
   await deps.auth.resend(email);
-  // the registration is as fresh as its code: see `lapsed` in the register route
+  // the registration is as fresh as its code: see `lapsed` above
   await deps.db.execute("UPDATE fh.account SET updated_at = $2 WHERE email = $1 AND (status = 'pending' OR (status = 'unlinked' AND last_seen_at IS NULL))", [email, new Date(deps.now()).toISOString()]);
 }
 
@@ -268,8 +320,8 @@ export const authRoutes: Route[] = [
     };
 
     // Spent already (a person invite), or a group link whose places are all taken. The one case that may
-    // go on: the same person starting over before they have entered their code (a lost email, another
-    // browser). They get a fresh code; nothing else changes.
+    // go on: the same person starting over before they have entered their code (a lost email; with a person
+    // invite also in another browser). They get a fresh code; nothing else changes.
     const startingOver = async (sub: string | null): Promise<HttpRes> => {
       const account = sub ? await deps.profiles.get(sub, { fresh: true }) : null;
       if (!account || account.exists !== true || account.email !== email) return error(400, 'invite_invalid', BAD_INVITE);
@@ -287,37 +339,46 @@ export const authRoutes: Route[] = [
       return account.status === 'pending' ? startingOver(invite.usedBy) : error(400, 'invite_invalid', BAD_INVITE);
     }
     if (invite.kind === 'group' && invite.full) {
-      // only a registration of this very address with this link that has not been finished yet
-      const mine = await deps.db.query<{ account_id: string }>('SELECT u.account_id FROM fh.invite_use u JOIN fh.account a ON a.id = u.account_id WHERE u.invite_id = $1 AND u.confirmed_at IS NULL AND a.last_seen_at IS NULL AND a.email = $2 LIMIT 1', [invite.id, email]);
-      return startingOver(mine[0]?.account_id ?? null);
+      // only a registration of this very address with this link that has not been finished yet, and by the rules above
+      const waiting = await waitingFor(deps, email);
+      const here = waiting !== null && (await deps.db.query('SELECT 1 FROM fh.invite_use WHERE account_id = $1 AND invite_id = $2', [waiting.id, invite.id])).length > 0;
+      const own = here && (await madeRegistration(req, deps, email));
+      return startingOver(here && mayReplace(own, invite, waiting) && (own || (await mayHold(deps, email, invite.id))) ? waiting.id : null);
     }
     // one account per person: an invite for someone who already has one admits nobody
     if (invite.personId !== null && (await deps.db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [invite.personId])).length) return error(400, 'invite_invalid', BAD_INVITE);
 
+    const byGroup = invite.kind === 'group';
     let created: CreateUserResult;
     try {
-      created = await deps.auth.createUser({ email, givenName, familyName, birthSurname });
+      created = await deps.auth.createUser({ email, givenName, familyName, birthSurname }, async () => (!byGroup || (await mayHold(deps, email, invite.id))) && (await maySendCode(deps, email, byGroup)));
     } catch (e) {
       const res = failed(e);
       if (res) return res;
       throw e;
     }
     if (created.outcome === 'pending') {
-      // Somebody with this address has not entered their code yet. Whoever holds any valid invite can type
-      // any address, so the one that waits is withdrawn (its invite or place is free again, and this one
-      // starts afresh) only when it is the caller's own: made in this browser, or with this very group link;
-      // or when its code has run out, so that nobody can finish it any more.
+      // Somebody with this address has not entered their code yet: `mayReplace` says whether that makes way.
+      // What stays, stays exactly as it is: someone else's registration, an account past its code, or a user an
+      // administrator made in the pool who has not signed in yet (it has no row).
       const stale = created.sub;
       const own = await madeRegistration(req, deps, email);
-      const lapsed = new Date(nowMs - REGISTRATION_CODE_MS).toISOString();
+      const waiting = await waitingFor(deps, email);
+      if (!waiting || waiting.id !== stale || !mayReplace(own, invite, waiting)) {
+        deps.log('register_address_waiting');
+        return answer(false);
+      }
+      if (byGroup && !own && !(await mayHold(deps, email, invite.id))) return answer(false);
+      // before anything is withdrawn: without a code left to send, what waits is worth more than nothing
+      if (!(await maySendCode(deps, email, byGroup))) return answer(own);
       const gone = await deps.db.tx(async (q) => {
         // a person invite's waiting account, or a group invite's that never got past its code (it is unlinked, as
-        // every account made with a group invite is, and has not signed in): either gives its invite or place back
+        // every account made with a group invite is, and has not signed in): either gives its invite or place back.
+        // Asked again here: its code may have been entered a moment ago.
         const n = await q.execute(
-          `DELETE FROM fh.account WHERE id = $1 AND (
-             (status = 'pending' AND ($2 OR updated_at < $3))
-             OR (status = 'unlinked' AND last_seen_at IS NULL AND id IN (SELECT account_id FROM fh.invite_use WHERE account_id = $1 AND confirmed_at IS NULL AND ($2 OR updated_at < $3 OR invite_id = $4))))`,
-          [stale, own, lapsed, invite.id],
+          `DELETE FROM fh.account WHERE id = $1 AND (status = 'pending'
+             OR (status = 'unlinked' AND last_seen_at IS NULL AND id IN (SELECT account_id FROM fh.invite_use WHERE account_id = $1 AND confirmed_at IS NULL)))`,
+          [stale],
         );
         if (n) {
           await q.execute('UPDATE fh.invite SET used_at = NULL, used_by = NULL, updated_at = $2 WHERE used_by = $1', [stale, new Date(nowMs).toISOString()]);
@@ -325,12 +386,7 @@ export const authRoutes: Route[] = [
         }
         return n;
       });
-      // Nothing was the caller's to withdraw: someone else's registration, an account past its code, or a user an
-      // administrator made in the pool who has not signed in yet (it has no row). It stays exactly as it is.
-      if (!gone) {
-        deps.log('register_address_waiting');
-        return answer(false);
-      }
+      if (!gone) return answer(false);
       deps.profiles.forget(stale);
       try {
         await deps.auth.deleteUser(stale);
@@ -341,7 +397,7 @@ export const authRoutes: Route[] = [
         throw e;
       }
     }
-    // An email that already has an account: left exactly as it was, and this invite is not spent.
+    // An email that already has an account, or has had its share of codes: left exactly as it was, and this invite is not spent.
     if (created.outcome !== 'created') return answer(false);
 
     // The invite is spent (a group invite: one of its places taken) and the account is made, tied to the
