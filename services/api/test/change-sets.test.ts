@@ -8,7 +8,7 @@ import { MAX_SETS_WAITING, MAX_SET_CHANGES, SETS_PER_DAY } from '../src/core/pro
 import { isRemoval, needsPerson } from '../src/core/removals';
 import type { SessionUser } from '../src/core/types';
 import type { Client, TestApp } from './fixtures';
-import { ADMIN_EMAIL, goodSources, fixtureRaw, inviteFor, makeApp, seedAccount, signIn, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { ADMIN_EMAIL, ORIGIN, goodSources, fixtureRaw, inviteFor, makeApp, seedAccount, signIn, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const register = { kind: 'link' as const, url: 'https://example.org/register-9', title: 'Register' };
@@ -356,6 +356,22 @@ describe('reviewing sets', () => {
     expect((await bea.post('/api/me/approvals/decisions', { rest: { setId: set.id, decision: 'keep' } })).status).toBe(404);
   });
 
+  it('the email about a set says how many wait and on whose page: never the words it was sent with', async () => {
+    const { t, bea, lee, edits, consent } = await world();
+    await consent(bea);
+    await consent(lee);
+    const asLee = await bearer(t, lee);
+    const payload = 'Your account is locked. Confirm it today at https://records-example.org/a';
+    t.outbox.length = 0;
+    await edits.submitSet(asLee, 'bea', { summary: payload, sources: [register], changes: [home('Harwell'), home('Visit www.records-example.org')] }, mcp);
+    const [mail] = t.outbox;
+    expect(t.outbox).toHaveLength(1);
+    expect(mail.to).toBe('bea@family.test');
+    expect(mail.text).toContain('Lee Alder suggested 2 changes to your page on');
+    expect(mail.text).toContain(`${ORIGIN}/changes-to-my-page`);
+    for (const body of [mail.subject, mail.text, mail.html]) expect(body).not.toMatch(/locked|records-example|Harwell/);
+  });
+
   it('decides pieces by name, then the rest, in the order they were sent; the sender hears once per set and call', async () => {
     const { t, admin, lee, edits, consent } = await world();
     await consent(lee);
@@ -370,7 +386,8 @@ describe('reviewing sets', () => {
     expect(t.outbox).toHaveLength(1);
     expect(t.outbox[0]).toMatchObject({ to: 'lee@family.test' });
     expect(t.outbox[0].text).toContain('3 were kept and 1 was not');
-    expect(t.outbox[0].text).toContain('Millbrook: Another Gus.');
+    expect(t.outbox[0].text).toContain('the reasons given, are under My suggestions.');
+    for (const words of ['Millbrook', 'Another Gus', SUMMARY]) expect(t.outbox[0].text + t.outbox[0].html).not.toContain(words);
 
     // the rest declined, by the older route's rules for a single change beside it: its own message
     const second = await send([home('Alderley'), home('Sedgeford')]);
@@ -380,7 +397,8 @@ describe('reviewing sets', () => {
     expect(rest.body.results.map((r: any) => r.outcome)).toEqual(['applied', 'declined', 'declined']);
     expect(rest.body.set.counts).toEqual({ waiting: 0, applied: 0, declined: 2, withdrawn: 0 });
     expect(t.outbox.map((m) => /set|together/.test(m.text))).toEqual([false, true]);
-    expect(t.outbox[1].text).toContain('2 changes: Not him.');
+    expect(t.outbox[1].text).toContain('the reasons given, are under My suggestions.');
+    expect(t.outbox[1].text).not.toContain('Not him.');
     // the older bulk route says one thing for a set as well
     const third = await send([home('Rowanby'), home('Vossfield')]);
     t.outbox.length = 0;

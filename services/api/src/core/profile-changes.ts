@@ -3629,11 +3629,10 @@ export function createProfileEditService(deps: ProfileEditDeps): ProfileEditServ
       if (sent.applied && r.op.op.startsWith('connection-')) moved = true;
     }
     tree.invalidate();
-    // each person asked hears of the set once (a report of a death is never theirs to hear of, nor then the set's own words)
-    const reported = ready.some((r) => r.op.op === 'fields' && ('died' in r.op.fields || r.op.fields.living === false));
+    // each person asked hears of the set once, and only how many wait for them: never the set's own words (core/notices.ts)
     for (const [person, lines] of asked) {
       const account = (await db.query<{ id: string }>("SELECT id FROM fh.account WHERE person_id = $1 AND status = 'active'", [person]))[0];
-      if (account) await tell(account.id, { kind: 'proposed', who: authorName, line: lines.length === 1 ? lines[0] : reported ? `${lines.length} changes` : `${lines.length} changes: ${summary}` });
+      if (account) await tell(account.id, { kind: 'proposed', who: authorName, from: briefById(snap, user.personId as string)?.name, count: lines.length, page: person === personId ? null : target.name });
     }
     deps.log?.('change_set_sent', { via: how.via, asAdmin: how.via === 'mcp' && user.isAdmin, sent: list.length, applied: results.filter((r) => r.outcome === 'applied').length, waiting: results.filter((r) => r.outcome === 'waiting').length });
     return { set: { id, target, summary }, results };

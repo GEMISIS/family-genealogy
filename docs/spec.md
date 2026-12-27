@@ -3112,9 +3112,19 @@ entries carry the approver's account and the reason "Proposed by account …; ag
 
 **Emails** (core/notices.ts `profileMessage`; not security notices; never failing the request; nothing
 sent to an account that is not active, nor to anyone without an account): to each person who may agree,
-once per change, "A relative suggested a change to a page" with who and the one-line summary and a link to
-`/me/approvals`; to the sender when the person, a parent or an administrator decides: approved, or not
-accepted with the reason, with a link to `/suggestions`. No email when only administrators answer.
+once per change, "A relative suggested a change to a page" with who, how many changes wait and, for a set,
+on whose page, and a link to `/changes-to-my-page`; to the sender when the person, a parent or an
+administrator decides: approved, or not accepted (saying whether a reason was given), with a link to
+`/my-suggestions`. No email when only administrators answer.
+
+**No email carries words a member or an assistant wrote**: not the change in words, not a set's summary, not
+a reason for turning one down (a relative's, or an assistant's for an administrator). Any of them could be a
+warning of the sender's own invention with a web address, arriving from the site's address. They are read on
+the site. A name is the record's for a linked person; where only what the account holder typed is to hand, it
+reads "A relative who gives their name as “…”", cut to 40 characters. Every name in such an email loses
+anything that reads as an address (a scheme, `www.`, `@`, a path, a domain, numbers with dots), and a typed
+one its figures too. The one exception is the reason an administrator types on the site for turning down a
+tag on a picture, which no assistant can decide.
 
 **Contract fixes.** `GET /api/people/{id}`: `sources` also holds the sources that `fieldSources`, and the
 names and lines added on the site, cite. `header.pictures[].url` in `ProfileEdit`: an address the page
@@ -3567,7 +3577,8 @@ it was then (`proposed.applied.shown = {before, after}`, written when it applies
 
 **An administrator's "don't keep" needs no reason.** `POST /api/admin/suggestions/{id}/decision` with
 `reject` on a `profile` suggestion takes an optional `note` (at most 300 characters); the sender reads "Not
-kept by an administrator" (or "…: <reason>"), in My suggestions (`profile.outcome`) and by email. The
+kept by an administrator" (or "…: <reason>"), in My suggestions (`profile.outcome`); the email says only that
+it was not kept, and whether a reason was given. The
 person's own turn-down in their inbox still needs a reason (3 to 300 characters): it goes to a relative,
 who should learn why their suggestion about that person was refused. Tag requests keep their required reason.
 
@@ -3684,7 +3695,7 @@ person asked to agree gets one email for the set.
   `allowDuplicate` (someone else of the same name) and `existingPersonId` (this very person) are what the single
   decision takes for someone new; they are not read from an assistant.
 - `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member.
-- The sender gets one email per set and call (how many were kept and not, and the reasons); a change outside a
+- The sender gets one email per set and call (how many were kept and not, and whether reasons were given); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
 - Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
   grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record, a picture, or anything with a file

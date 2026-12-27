@@ -38,7 +38,7 @@ describe("someone else's page", () => {
     expect(r.body.change).toMatchObject({ state: 'waiting', needs: 'subject', waitingOn: [expect.objectContaining({ id: 'bea' })], canWithdraw: true });
     expect(mails(t, 'A relative suggested a change')).toHaveLength(1);
     expect(mails(t, 'A relative suggested a change')[0]).toMatchObject({ to: 'bea@family.test' });
-    expect(mails(t, 'A relative suggested a change')[0].text).toContain('Lee Alder suggested a change');
+    expect(mails(t, 'A relative suggested a change')[0].text).toContain('A relative who gives their name as “Lee Alder” suggested a change');
     // her inbox, and the count the app reads at start
     expect((await bea.get('/api/me')).body.approvalsWaiting).toBe(1);
     const inbox = (await bea.get('/api/me/approvals')).body;
@@ -80,7 +80,7 @@ describe("someone else's page", () => {
     expect((await lee.get('/api/suggestions')).body.suggestions[0]).toMatchObject({ id: r.body.change.id, status: 'approved', profile: { state: 'applied', by: { mine: true } } });
   });
 
-  it('turning one down takes a reason, which the sender reads and is emailed; a waiting one can be withdrawn', async () => {
+  it('turning one down takes a reason, which the sender reads on the site and is told of by email; a waiting one can be withdrawn', async () => {
     const { t, bea, lee } = await world();
     const r = await change(lee, 'bea', home('Harwell'));
     expect((await bea.post(`/api/me/approvals/${r.body.change.id}`, { decision: 'reject' })).body.error).toBe('reason_required');
@@ -88,7 +88,9 @@ describe("someone else's page", () => {
     const no = await bea.post(`/api/me/approvals/${r.body.change.id}`, { decision: 'reject', note: 'I never lived there.' });
     expect(no.body.change).toMatchObject({ state: 'declined', note: 'I never lived there.', decidedRole: 'subject' });
     expect((await lee.get('/api/suggestions')).body.suggestions[0]).toMatchObject({ status: 'rejected', note: 'I never lived there.' });
-    expect(mails(t, 'Your suggested change was not accepted')[0].text).toContain('Why: I never lived there.');
+    /* a relative wrote the reason: it is read on the site, not in the email */
+    expect(mails(t, 'Your suggested change was not accepted')[0].text).toContain('The reason given, and which change it was, are under My suggestions.');
+    expect(mails(t, 'Your suggested change was not accepted')[0].text).not.toContain('I never lived there.');
     expect((await bea.post(`/api/me/approvals/${r.body.change.id}`, { decision: 'approve' })).status).toBe(409);
     // withdrawn: it leaves her inbox
     const again = await change(lee, 'bea', home('Tarrow'));
@@ -163,11 +165,12 @@ describe("someone else's page", () => {
     expect(mails(t, 'A relative suggested a change')).toEqual([]);
     const queue = (await admin.get('/api/admin/suggestions?status=pending')).body.suggestions.filter((s: { kind: string }) => s.kind === 'profile');
     expect(queue.map((s: { profile: { needs: string } }) => s.profile.needs)).toEqual(['admin', 'admin']);
-    // an administrator's "don't keep" needs no reason: the sender reads "Not kept by an administrator"; a reason given is emailed
+    // an administrator's "don't keep" needs no reason: the sender reads "Not kept by an administrator"; a reason given is said to be on the site
     expect((await admin.post(`/api/admin/suggestions/${queue[0].id}/decision`, { decision: 'reject' })).status).toBe(200);
     expect(mails(t, 'Your suggested change was not accepted')[0].text).toContain('Not kept by an administrator');
     await admin.post(`/api/admin/suggestions/${queue[1].id}/decision`, { decision: 'reject', note: 'Not this town.' });
-    expect(mails(t, 'Your suggested change was not accepted')[1].text).toContain('Why: Not this town.');
+    expect(mails(t, 'Your suggested change was not accepted')[1].text).toContain('The reason given');
+    expect(mails(t, 'Your suggested change was not accepted')[1].text).not.toContain('Not this town.');
   });
 
   it('a disabled account neither answers nor is emailed', async () => {
