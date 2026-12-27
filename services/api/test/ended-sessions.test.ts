@@ -198,3 +198,14 @@ describe('what a session made while it was being ended is worth nothing', () => 
     expect(r.raw.body).not.toContain('fhc_');
   });
 });
+
+it('an account that has not answered "Is this you?" can sign out everywhere, and do nothing else', async () => {
+  const t = makeApp();
+  const c = await signUpRelative(t, await inviteFor(t, 'bea'), EMAIL, 'Bea', 'Alder', { confirmIdentity: false });
+  const old = sameCookies(c, new Client(t.app));
+  expect((await c.post('/api/me/sign-out-everywhere', {}, { csrf: false })).status).toBe(403);
+  expect((await c.post('/api/me/tokens', { label: 'x' })).body.error).toBe('identity_required');
+  expect((await c.post('/api/me/sign-out-everywhere')).body).toEqual({ ok: true });
+  expect((await old.get('/api/me')).status).toBe(401);
+  expect((await old.post('/api/auth/refresh')).status).toBe(401);
+});

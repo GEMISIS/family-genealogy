@@ -1989,8 +1989,8 @@ section is the detail. `docs/database.md` describes every table and query.
   `custom:person_id`, the Users page), `pending` (the member found themselves: `self-confirmed`, not yet
   confirmed by an admin; it opens no branch for research), `none` (unlinked).
 - **No family data before identity is settled.** `user.settled` is true once the account has a person and
-  its member has answered "Is this you?" with yes. Until then every route except `GET /api/me` and
-  `/api/setup/*` answers `403 identity_required` (or `403 unlinked` when there is no person), bearer tokens
+  its member has answered "Is this you?" with yes. Until then every route except `GET /api/me`,
+  `POST /api/me/sign-out-everywhere` and `/api/setup/*` answers `403 identity_required` (or `403 unlinked` when there is no person), bearer tokens
   are not accepted, and the OAuth pages treat the account as signed out. An admin in that state also has
   `/api/admin/*`.
 

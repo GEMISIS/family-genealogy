@@ -15,7 +15,7 @@ import { changeCard, profileOf } from './change-card.ts';
 import './setup-api.ts'; /* what `User` says about the first-sign-in setup (settled, setup, unlinked) */
 import { factDraftHtml, isWithdrawn, journeyDraftHtml, proposeApi } from './propose.ts';
 import { againOf } from './send-dialog.ts';
-import { signOutDialog } from './sign-out-dialog.ts';
+import { signOutSelf } from './sign-out-dialog.ts';
 import { panelAttrs, tabOf, tabsHtml, tabsLast, tabsLive, tabsWire } from './tabs.ts';
 import type { Tabs, TabsDef } from './tabs.ts';
 import type { FormError } from './ui.ts';
@@ -530,12 +530,7 @@ v.account = (n, tab) => {
   /* "Make a token" (an assistant that cannot do the sign-in step): over to Advanced, at the box for the label */
   wireConnect(mcp, () => { shown.show('advanced', 'push'); u.el('tok-label').focus(); });
   u.el('ac-out').addEventListener('click', () => { A.signOut(); });
-  const outAll = u.el('ac-out-all');
-  outAll.addEventListener('click', () => {
-    signOutDialog({ title: 'Sign out everywhere?', body: '<p>You will have to sign in again on every device, this one included, with your password and your second step.</p>',
-      tick: 'Also disconnect my assistants and personal tokens', opener: outAll, run: (assistants) => store.signOutEverywhere(assistants),
-      done: (assistants) => { A.signedOut(assistants ? 'You are signed out everywhere, and your assistants and personal tokens are disconnected.' : 'You are signed out everywhere. Your assistants and personal tokens still work.'); } });
-  });
+  signOutSelf(u.el('ac-out-all'));
   drawMe();
   drawTokens();
   const tf = u.el('f-tok', HTMLFormElement);
