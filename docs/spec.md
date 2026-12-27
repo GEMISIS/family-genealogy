@@ -1751,12 +1751,17 @@ section is the detail. `docs/database.md` describes every table and query.
   `password`, when sent, is only checked against the policy (`400 weak_password`); it is not kept.
   `400 invite_invalid` for a missing, wrong, expired, revoked or used invite, and for a person who already
   has an account. The same email may register again with the same invite until its code is entered (a
-  new code is sent); a newer registration of the same email under another valid invite replaces the older
-  one.
+  new code is sent). Under another valid invite it replaces the registration that waits only when that one is
+  the caller's own (made in the same browser, the `fh_reg` cookie; or with the same group link) or when its code
+  has run out (24 h). Otherwise, and for a user an administrator made in the user pool who has not signed in yet,
+  nothing changes: the answer is the usual one, no invite is spent and no code is sent
+  (`register_address_waiting` in the log).
 - `POST /api/auth/confirm` `{email, code, password}` → `{ok: true}`. **`password` is required here**: the
   emailed code proves the mailbox and the password becomes the account's password. Only in the browser
   that registered (`fh_reg`). `400 invalid_code`, `400 weak_password`.
-- `POST /api/auth/resend` `{email}` → `{ok: true}` always; sends a new code to a registration in waiting.
+- `POST /api/auth/resend` `{email}` → `{ok: true}` always; sends a new code to a registration in waiting, for the
+  browser that made it only (`fh_reg`), and at most five times a day per address (starting over counts too):
+  each new code ends the one before.
 - `POST /api/auth/login` `{email, password}` → the next step, never a session:
   `{next: "password"}` (**new**: the password was a temporary one; choose a new one),
   `{next: "setup", factors}` or `{next: "code", factor, sentTo?, canEmail}`. An unconfirmed registration
