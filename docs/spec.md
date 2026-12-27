@@ -426,7 +426,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   `life-edit` names only what changes. Not offered: `picture-add`, the `paragraph-…` ops. A refusal is a tool result with
   `isError: true` carrying the service's code and message (`branch_closed` with the full explanation; `invalid_set` with
   each fault by its index and how to correct it)
-- `add_person {name | given, surname, …, relation: {personId, relation, …}, sources, allowDuplicate?}` — `addPerson`; a
+- `add_person {name | given, middle, surname, …, relation: {personId, relation, …}, sources, allowDuplicate?}` — `addPerson`; a
   namesake on record is answered with `candidates` and nothing is sent
 - for an account with `assistantAdmin` only: `list_review_queue`, `get_review_set`, `decide_review`, `list_accounts`,
   `link_account`, `set_account_disabled`, `list_invites`, `create_invite`, `revoke_invite` — see "Change sets, and what an
@@ -1813,10 +1813,10 @@ section is the detail. `docs/database.md` describes every table and query.
   (`decided` is its id), and `remaining` entries go on waiting under `id`; when none remain, `id` itself is
   decided. In the queue an entry an administrator has hidden has `hidden: true`.
 - People: `GET /api/admin/people?q=&limit=` → `{total, people: [{id, name, years, rel, living, minor, died}]}`;
-  `GET /api/admin/people/{id}` → `{person, names: {given, surname, birthSurname}, hidden, hiddenFields,
+  `GET /api/admin/people/{id}` → `{person, names: {given, middle, surname, birthMiddle, birthSurname}, hidden, hiddenFields,
   parentLinks, childLinks, partnerships, linkCitations, account}`; `POST /api/admin/people` `{person: {name, …},
-  reason?}` → `{person}`; `PATCH /api/admin/people/{id}` `{fields?: {…}, names?: {given?, surname?,
-  birthSurname?}, reason?}` → `{person, names}`; a part of `born`, `died` or `buried` sent as `null` (or `""`)
+  reason?}` → `{person}`; `PATCH /api/admin/people/{id}` `{fields?: {…}, names?: {given?, middle?, surname?,
+  birthMiddle?, birthSurname?}, reason?}` → `{person, names}`; a part of `born`, `died` or `buried` sent as `null` (or `""`)
   is cleared and the rest of the field kept (`{fields: {born: {p: null}}}` keeps the date; the field goes when
   its last part does). `GET /api/admin/people/{id}` also has `media: [{id, caption, kind, origin, hidden}]`, the
   pictures the person is in. `POST /api/admin/people/{id}/merge` `{into, reason}` → `{merged: {into, removed,
@@ -2683,7 +2683,7 @@ moves, scans and pictures as sources, connections, the inbox, emails, the MCP to
 ### New information and critical pieces (owner, 25 Dec 2026: "for new information yes, for editing existing requires admin on critical pieces")
 
 On a member's own page (one function: `changeNeedsAdmin` in `core/profile-changes.ts`):
-- **Critical fields:** display name, birth surname, sex, born (the date and the place each on its own),
+- **Critical fields:** display name, middle names and surname at birth, sex, born (the date and the place each on its own),
   died, buried, living. Setting one that is empty (sex `U` counts as empty) is new information and applies
   at once; changing or emptying one that has a value waits for an administrator.
 - **Critical lines:** a name, home, life event or work that the research wrote, or that rests on a
@@ -2728,7 +2728,8 @@ interface ProfileEdit {
   can: { edit: boolean; why?: 'not_own_page' | 'link_unconfirmed'; outcome: 'at-once' | 'admin' };
   header: {
     name: Field<string>; birthSurname: Field<string | null>; sex: Field<'M' | 'F' | 'U'>;
-    given: Field<string | null>; surname: Field<string | null>; suffix: Field<string | null>; nickname: Field<string | null>;  // "Names in parts"
+    given, middle, surname, suffix, nickname, birthMiddle: Field<string | null> & { reading: 'set' | 'derived' };  // "Names in parts"
+    nameAtBirth: string | null;
     names: { id: string; kind: string; full: string; fromYear: number | null; sources: number[]; origin: string; editable: boolean; onChange: 'at-once' | 'admin' }[];
     portrait: string | null;           // as Person.photo ("p/<file>.jpg")
     pictures: { mediaId: string; caption: string; photo: string | null; chosen: boolean; canBePortrait: boolean }[];
@@ -2831,7 +2832,7 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
   `was` (the line as shown: `type, kind, title, date, end, fromYear, toYear, place, text, organization`);
   any key that differs gives `409 changed_since` with `now` (the line now).
 - **Sources.** Required (`400 source_required`) for: a change of date or place of birth; a birth surname
-  set; a name of kind birth, married or alias; a home; a life event or work with a date. Invited for the
+  or middle names at birth set; a name of kind birth, married or alias; a home; a life event or work with a date. Invited for the
   display name, sex, a nickname or spelling, the portrait; none for About. "I know this myself" counts.
   An administrator may apply without one. `upload` and `picture` kinds: `400 invalid_source` (phase 2).
 - **What a source becomes.** A link: the source with that URL if there is one, else a new source. A
@@ -2840,7 +2841,7 @@ A waiting change is withdrawn with the existing `POST /api/suggestions/{id}/with
   `family-statement`, `checked: 'statement'`, `access: 'private'`, titled "Family statement by Bea Alder,
   1 June 2026", made once per author per day; the citation's `note` holds what was stated and the "how
   you know" words. New sources are numbered above 100,000.
-- **Where sources are cited.** On `born`, `name` (also for the birth surname) and `sex` as field citations
+- **Where sources are cited.** On `born`, `name` (also for its parts and the name at birth) and `sex` as field citations
   (`citation.field`; a field's earlier citations are replaced); on a home as event citations; on a name,
   milestone or work as that record's sources.
 - **Grade.** Everything a page writes is graded `probable` at most (a family statement never makes
@@ -2983,10 +2984,12 @@ fields editable". So every fact the profile page draws has an op behind it, and 
 | Fact on the page | Key | Op | Notes |
 |---|---|---|---|
 | Name | `field:name` | `fields.name` | critical; cannot be emptied |
-| Given names | `field:given` | `fields.given` | part of the name: the rules of `name` (see "Names in parts") |
-| Surname | `field:surname` | `fields.surname` | as given names |
-| Suffix (Jr., III) | `field:suffix` | `fields.suffix` | as given names |
-| Nickname | `field:nickname` | `fields.nickname` | as given names |
+| First name | `field:given` | `fields.given` | part of the name: the rules of `name` (see "Names in parts") |
+| Middle names | `field:middle` | `fields.middle` | as the first name |
+| Surname | `field:surname` | `fields.surname` | as the first name |
+| Suffix (Jr., III) | `field:suffix` | `fields.suffix` | as the first name |
+| Nickname | `field:nickname` | `fields.nickname` | as the first name |
+| Middle names at birth | `field:birthMiddle` | `fields.birthMiddle` | critical when set (one only read from the name is not) |
 | Birth surname | `field:birthSurname` | `fields.birthSurname` | critical when set |
 | Sex | `field:sex` | `fields.sex` | critical when recorded (U is empty); cannot be emptied |
 | Other names ("Also recorded as") | `name:<id>` | `name-add`, `name-remove` | record names removed after an administrator's check; titles and the structured files' names read-only |
@@ -3319,7 +3322,7 @@ side nobody can answer for and a new person end with an administrator, and when 
 (`decided_role: 'members'`). Each of those pages finds the change (`proposed.people`): pending, inbox,
 history and `attribution`.
 
-**Someone on their own: `POST /api/people`** `{name?, given?, surname?, suffix?, nickname?, birthSurname?,
+**Someone on their own: `POST /api/people`** `{name?, given?, middle?, surname?, suffix?, nickname?, birthMiddle?, birthSurname?,
 born?, died?, sex?, living?, note?, sources?, link?: {relation, personId, kind?, coParentId?,
 sharedParentIds?, start?, end?}, allowDuplicate?, allowUnusual?}`. `name` or `given`/`surname`; parts given
 are kept as parts ("Names in parts"), and `connection-add`'s `newPerson` takes them too. `born`, `died` are
@@ -3463,7 +3466,7 @@ exception for administrators; one's own page is one's own).
 
 **A set** is 1 to 40 changes to one page with a `summary` (3 to 300 characters) and `sources` used for any
 change that brings none. `was` may be left out. A `fields` change of several facts is stored in pieces: the
-name and its parts (with the birth surname) together, every other field and each date and place on its own,
+name and its parts (with the name at birth) together, every other field and each date and place on its own,
 unchanged ones left out. All of it is checked against the page as it stands first; if anything cannot be
 taken nothing is written: `400 invalid_set` with `errors: [{index, code, message, …}]` (`nothing_changes`,
 `duplicate_in_set` for the same part of the page twice, `already_pending` for a part this account has a change
@@ -3620,73 +3623,108 @@ research changes a person:
 
 ## Names in parts
 
-Every person has a name in parts, so it can be edited as given names and surname and so that surnames
-connect people. The display name stays the record's; the parts are read from it by one pure parser
-(`services/api/src/core/name-parts.ts`, used by the API, the import and the data build).
+Every person has a name in parts, so it can be edited as first name, middle names and surname, so that surnames
+connect people, and so that a page can say both names of someone whose name changed. The display name stays the
+record's; the parts are read from it by one pure parser (`services/api/src/core/name-parts.ts`, used by the API,
+the import and the data build).
 
-**The parts.** `given`, `surname`, `suffix` (Jr., Sr., II–V, Esq.; an epithet such as "the younger" or
-"of Harwell"), `nickname` (quoted or bracketed). Surname particles stay with the surname ("van der
-Berg", "de la Cruz", "Mac Donald"). A title ("Capt.", "Mrs.") is no part and is kept when the name is put
-together again. A known birth surname is recognised inside the name ("Nora Jane Alder Hale", born
-Alder: given "Nora Jane", surname "Hale"); without one, everything before the surname is given names.
-A birth surname is only recorded by a person or an administrator. A single word is a given name (a surname after a title); a
-placeholder ("Unknown", "Not yet found", "Daughter of …") has no parts; "Sarah Unknown" has no surname.
+**The parts.** `given` (the first name), `middle` (the middle name or names in use now), `surname`, `suffix`
+(Jr., Sr., II–V, Esq.; an epithet such as "the younger" or "of Harwell"), `nickname` (quoted or bracketed).
+Surname particles stay with the surname ("van der Berg", "de la Cruz", "Mac Donald"). A title ("Capt.", "Mrs.")
+is no part and is kept when the name is put together again. For the name at birth: `birthSurname`, and
+`birthMiddle`, the middle name or names then. There is no first name at birth: a whole other name is one of the
+"other names" (`name-add`, kind birth). A birth surname is only recorded by a person or an administrator. A
+single word is a first name (a surname after a title); a placeholder ("Unknown", "Not yet found", "Daughter of
+…") has no parts; "Sarah Unknown" has no surname.
 
-**Storage** (`009_name_parts.sql` adds `person.nickname`; `given_names`, `surname`, `name_suffix` and
-`birth_surname` are there since 001). A part is what the display name says unless it was set on the
-site: then `site_fields` holds the mark `part.given`, `part.surname`, `part.suffix` or `part.nickname`
-and the column counts. The API reads parts that way, so nothing has to be backfilled after the
-migration. The import writes the columns of everyone (`ImportReport.namePartsFilled` counts the rows it
-filled beside the people it created or updated) and never overwrites a marked part; given names and
-surname typed in the administrator's editor before the marks existed are found in the change log and
-marked. The parts are not fields of the person record, and the import ignores `surname` and
-`surnameAtBirth` in the built `people.json`.
+**First and middle names in a name nobody has split** (`splitGiven`). The first word is the first name; the
+other words before the surname are middle names, initials included ("Abel J. Rowan": J.). Kept together as
+the first name: a particle and the word after it ("La Verne", "De Witt", "St. Clair"; not "Van" or "Mac", which
+are first names too), a child nobody named ("Infant Son", "Baby Girl") and two readings of one name ("Ann or
+Anna"). Nicknames, titles and suffixes are taken out before, and particles before the surname are the
+surname's. A first name of two words ("Mary Ann") cannot be told from a first and a middle name: whoever knows
+sets it. No word is lost or moved: the two together are the words before the surname, so no display name changes.
 
-**A surname at birth read from a parent** (never stored). For someone with no recorded birth surname:
-where a birth parent's surname (father first, then mother; their recorded birth surname or their
-surname) stands as whole words inside the person's own name before the final surname ("First Maiden
-Married", a parent being "… Maiden"), it is their surname at birth. `surnameAtBirth` and `birthSurname`
-carry it with `birthSurnameDerived: true`, `given` leaves it out, `/api/surnames` counts it and search
-matches it. Nothing is read where the name does not hold the parent's surname. Nor: for a man (there it
-is a middle name); where the final surname is a parent's own (born with it); from step, adoptive, foster
-or possible parents, or a link graded lead, alternative or rejected; for or from a person who is a lead
-or rejected; where the parents are hidden; where the site has set the given names or surname to hold the
-word (the way to say the reading is wrong). A recorded birth surname always wins. In
-`GET /api/people/{id}/profile`, `header.birthSurname` stays `value: null`, editable, with
-`derived: "<surname>"`; saving a value records it. The data build derives the same into `people.json`.
+**A surname at birth inside the name** ("Mary Ann Sedge Rowan", born Sedge, recorded or read from a parent as
+below) is one of the middle names in use now: `middle` "Ann Sedge". Where the middle names end with it, those
+before it are the middle names at birth: `birthMiddle` "Ann". Nothing else is supposed: for "Mary Ann Rowan",
+born Sedge, whether Ann was a middle name at birth is not said, and `birthMiddle` is empty until someone sets it.
+
+**The name at birth** (`nameAtBirth`, "Mary Ann Sedge") is the first name, `birthMiddle` and the surname at
+birth. It is served where it differs from the name in use now and is known whole: `birthMiddle` was set, or the
+name says it as above, or there is no middle name now. Otherwise a page has `surnameAtBirth` alone.
+
+**Storage** (`009_name_parts.sql` adds `person.nickname`, `017_middle_names.sql` `person.middle_names` and
+`person.birth_middle_names`; `given_names`, `surname`, `name_suffix` and `birth_surname` are there since 001). A
+part is what the display name says unless it was set on the site: then `site_fields` holds the mark
+`part.<name>` (`given`, `middle`, `surname`, `suffix`, `nickname`, `birthMiddle`) and the column counts.
+Unmarked, `given_names` is a copy of all the given names and the columns of middle names are null, so rows from
+before 017 are as they should be. A first name set on the site stands as typed, "Nora Jane" too: it is never
+split, and no middle name is read beside it. The API reads parts that way, so nothing has to be backfilled after
+the migration. The import writes the columns of everyone (`ImportReport.namePartsFilled` counts the rows it
+filled beside the people it created or updated) and never overwrites a marked part; given names and surname
+typed in the administrator's editor before the marks existed are found in the change log and marked. The parts
+are not fields of the person record, and the import ignores `surname` and `surnameAtBirth` in the built
+`people.json`.
+
+**A surname at birth read from a parent** (never stored). For someone with no recorded birth surname: where a
+birth parent's surname (father first, then mother; their recorded birth surname or their surname) stands as
+whole words inside the person's own name before the final surname ("First Maiden Married", a parent being "…
+Maiden"), it is their surname at birth. `surnameAtBirth` and `birthSurname` carry it with `birthSurnameDerived:
+true`, `/api/surnames` counts it and search matches it. Nothing is read where the name does not hold the
+parent's surname. Nor: for a man (there it is a middle name); where the final surname is a parent's own (born
+with it); from step, adoptive, foster or possible parents, or a link graded lead, alternative or rejected; for
+or from a person who is a lead or rejected; where the parents are hidden; where the site has set the first name,
+the middle names at birth or the surname to hold the word (the way to say the reading is wrong). A recorded
+birth surname always wins. In `GET /api/people/{id}/profile`, `header.birthSurname` stays `value: null`,
+editable, with `derived: "<surname>"`; saving a value records it. The data build derives the same into
+`people.json`.
 
 **Served.**
 - `GET /api/index` (and every light person record): `surname`, `suffix`, `birthSurname` (only where it
   differs from the surname) and `surnameAtBirth` (the birth surname where recorded, otherwise the
   surname; ready to show). Each is absent when empty: a person with no surname has no `surnameAtBirth`.
-- `GET /api/people/{id}`: `person` has those and `given`, `nickname`.
+- `GET /api/people/{id}`: `person` has those and `given`, `middle`, `nickname`, `birthMiddle`, `nameAtBirth`;
+  `middleDerived: true` and `birthMiddleDerived: true` where the part is read from the name, not set.
 - The built `people.json` (static site): `surname` and `surnameAtBirth`, read from the name (the build
   knows no birth surnames).
 - `GET /api/surnames` (the index's access rule) → `[{surname, count}]`: current and birth surnames, each
   person once per surname, spellings differing in case or accents together, most first.
-- Search (`/api/search`, and `q` of the light record) finds a person by either surname.
+- Search (`/api/search`, and `q` of the light record) finds a person by either surname and
+  by a middle name, now or at birth.
 
-**Editing** (`POST /api/people/{id}/profile/changes`, `op: 'fields'`): `given` (≤ 120), `surname`
-(≤ 100), `suffix` (≤ 40), `nickname` (≤ 80), plain text, `null` or `''` empties; `was.<part>` is the value
-the page showed. `name` and `birthSurname` are unchanged.
-- Parts without `name`: the display name is put together from the parts as they then are (title, given
-  names, "nickname", birth surname where the name held it, surname, suffix), at most 200 characters and
+**Editing** (`POST /api/people/{id}/profile/changes`, `op: 'fields'`): `given` and `middle` (≤ 120 each),
+`surname` (≤ 100), `suffix` (≤ 40), `nickname` (≤ 80), `birthMiddle` (≤ 120), plain text, `null` or `''`
+empties; `was.<part>` is the value the page showed. `name` and `birthSurname` are unchanged.
+- Parts without `name`: the display name is put together from the parts as they then are (title, first
+  and middle names, "nickname", birth surname where the name held it, surname, suffix), at most 200 characters and
   never empty (`400 invalid_change`). Where that reads the same as before, the name is left as written.
 - `name` alone: every part is read again from the new name (parts set on the site before are dropped).
   Parts sent with a `name` are kept as sent.
-- The rules are those of `name`: a member's change to any part (an empty one too: it changes the name
-  shown) waits as a change of the name does, and the parts of one save, with its `birthSurname`, wait
-  together; an administrator's applies at once. A `birthSurname` sent alone follows its own rule and the
-  parts not set on the site are read with it. One waiting change per sender covers the name and its parts
-  (`409 already_pending`). A change of parts is a change of `field:name` too (`keys`, `waiting`,
-  `attribution`); sources are invited, as for the name, and cited on `name`.
+- `middle` holds the surname at birth where that is a middle name now: left out of a new `middle`, it leaves
+  the display name. A `given` sent alone that ends with the present middle names has taken them over ("Mary" to
+  "Mary Ann", beside "Ann"): they are not said twice.
+- `birthMiddle` is no part of the display name and follows the rule of `birthSurname`: setting it where none was
+  set is new information (sources required), changing or emptying one that was set waits. Middle names at birth
+  that the page shows stay, set, when a change of the name in use now would stop it saying them ("Mary Ann Sedge
+  Rowan" to "Mary Sedge Rowan" is still born "Mary Ann Sedge").
+- A change written before first and middle names were told apart (its `was.given` holds both) is read as a change
+  of both.
+- The rules are those of `name`: a member's change to any part (an empty one too: it changes the name shown)
+  waits as a change of the name does, and the parts of one save, with its `birthSurname` and `birthMiddle`, wait
+  together; an administrator's applies at once. A `birthSurname` sent alone follows its own rule and the parts
+  not set on the site are read with it. One waiting change per sender covers the name and its parts (`409
+  already_pending`). A change of parts is a change of `field:name` too (`keys`, `waiting`, `attribution`);
+  sources are invited, as for the name, and cited on `name`.
 - Change log: the record's entry (table `person`) when the display name changes, and the parts as table
-  `person-names` (`{given_names, surname, name_suffix, nickname, part_marks}`), which an administrator can
-  undo.
-- `GET /api/people/{id}/profile`: `header.given`, `header.surname`, `header.suffix`, `header.nickname`
-  (`Field<string | null>`) and the facts "Given names", "Surname", "Suffix", "Nickname" after "Name".
-- `ProfileChangeItem`: the summary reads "Name: Abel James Alder (given names: Abel James; surname:
-  Alder)"; `before` and `after` hold the parts and, when `name` was not sent, the display name.
+  `person-names` (`{given_names, middle_names, surname, name_suffix, nickname, birth_middle_names, part_marks}`,
+  as the page read them), which an administrator can undo.
+- `GET /api/people/{id}/profile`: `header.given`, `.middle`, `.surname`, `.suffix`, `.nickname`, `.birthMiddle`
+  (`Field<string | null>`, with `reading: 'set' | 'derived'`), `header.nameAtBirth` (`string | null`), and the
+  facts "First name", "Middle names", "Surname", "Suffix", "Nickname", "Middle names at birth" after "Name".
+- `ProfileChangeItem`: the summary reads "Name: Abel James Alder (first name: Abel; middle names: James;
+  surname: Alder)", or "Middle names at birth: Ann"; `before` and `after` hold the parts and, when `name` was
+  not sent, the display name.
 
 ## Still planned
 
