@@ -15,7 +15,7 @@ import { Mail } from './email';
 import { Monitoring } from './monitoring';
 import { addNagSuppressions } from './nag';
 import { serviceFunction } from './service-function';
-import { Site } from './site';
+import { Site, hasShareCard } from './site';
 import { EXPORT_PREFIX, Storage } from './storage';
 
 export interface FamilyHistoryStackProps extends StackProps {
@@ -38,6 +38,7 @@ export class FamilyHistoryStack extends Stack {
     super(scope, id, props);
     const { config } = props;
     const siteOrigin = `https://${config.domainName}`;
+    const webDir = props.webDir ?? join(REPO_ROOT, 'web');
 
     // --- DNS zone -------------------------------------------------------------------------------
     // Offline (CI / no credentials): placeholder zone so synth needs no AWS calls. Never deploy that.
@@ -87,6 +88,9 @@ export class FamilyHistoryStack extends Stack {
         SITE_ORIGIN: siteOrigin,
         SITE_TITLE: config.siteTitle,
         ...(config.siteShortName ? { SITE_SHORT_NAME: config.siteShortName } : {}),
+        // what the site's own link preview says and whether it has a card: a share link (/s/*) whose preview is over says the same
+        ...(config.siteTagline ? { SITE_TAGLINE: config.siteTagline } : {}),
+        SHARE_CARD: hasShareCard(webDir) ? '1' : '0',
         // one line for the foot of the signed-in pages (the public sign-in page does not carry it)
         ...(config.siteCredit ? { SITE_CREDIT: config.siteCredit } : {}),
         // '1': the pool can email sign-in codes, so the site offers them as a second factor
@@ -198,7 +202,7 @@ export class FamilyHistoryStack extends Stack {
       siteTitle: config.siteTitle,
       siteShortName: config.siteShortName,
       siteTagline: config.siteTagline,
-      webDir: props.webDir ?? join(REPO_ROOT, 'web'),
+      webDir,
       apiOriginDomain: api.originDomain,
       dataBucket: storage.dataBucket,
     });

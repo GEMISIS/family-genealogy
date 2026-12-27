@@ -10,9 +10,15 @@ import * as targets from 'aws-cdk-lib/aws-route53-targets';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import { Construct } from 'constructs';
+// the title and preview tags are written by one function here and in the API, whose share links (/s/*) fall back to them
+import { SHARE_CARD_PATH, SHARE_DESCRIPTION, SHARE_PAGE_CSP, headTags, siteTags, type HeadTags } from '../../services/api/src/core/share-tags';
+
+export { SHARE_CARD_PATH, SHARE_DESCRIPTION };
 
 /** CloudFront paths served by the API (everything else is the static app shell). */
-export const API_PATH_PATTERNS = ['/api/*', '/mcp', '/mcp/', '/oauth/*', '/.well-known/*', '/robots.txt'] as const;
+export const API_PATH_PATTERNS = ['/api/*', '/mcp', '/mcp/', '/oauth/*', '/.well-known/*', '/robots.txt', '/s/*'] as const;
+/** Of those, the share links: read without a sign-in, with headers of their own (`ShareHeaders`). */
+export const SHARE_PATH_PATTERN = '/s/*';
 
 /**
  * Never uploaded to the site bucket: family data lives only in the private data bucket.
@@ -26,10 +32,11 @@ export const WEB_EXCLUDES = [
 
 /**
  * First path segments that are never the app's pages: the API's (sent to the API by their own behaviours, listed
- * so that a bare /api is not answered with the shell), the shell's asset folders, and the invite page. Kept in step
- * with RESERVED_PREFIXES in web/src/nav-core.ts.
+ * so that a bare /api is not answered with the shell), the shell's asset folders, the invite page and the share links
+ * (/s/<token>; where they lead, /shared/<token>, is a page of the app). Kept in step with RESERVED_PREFIXES in
+ * web/src/nav-core.ts.
  */
-export const RESERVED_PATH_PREFIXES = ['api', 'oauth', 'mcp', '.well-known', 'dist', 'css', 'img', 'js', 'geo', 'data', 'p', 'invite'] as const;
+export const RESERVED_PATH_PREFIXES = ['api', 'oauth', 'mcp', '.well-known', 'dist', 'css', 'img', 'js', 'geo', 'data', 'p', 'invite', 's'] as const;
 
 /**
  * The viewer-request function of the static behaviour. /invite is the invite links' page (its own preview card);
@@ -64,13 +71,6 @@ export function absoluteAssets(html: string): string {
   return html.replace(/(<(?:link|script|img)\b[^>]*?\s(?:href|src)=")(?![a-z][a-z0-9+.-]*:|\/|#)([^"]+")/gi, (_m, a: string, b: string) => `${a}/${b}`);
 }
 
-const escapeHtml = (s: string): string =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-
-/** Where the share card is served (scripts/share-card.ts writes web/dist/share-card.png; dist/ is uploaded as it is). */
-export const SHARE_CARD_PATH = 'dist/share-card.png';
-export const SHARE_DESCRIPTION =
-  'A private family record: the family tree, stories, photographs and the places they lived. Relatives join by invitation.';
 /** The invite links' own card (scripts/share-card.ts writes it beside the main one). */
 export const INVITE_CARD_PATH = 'dist/share-card-invite.png';
 /**
@@ -92,9 +92,7 @@ export function inviteDescription(title: string, shortName?: string): string {
  * Without an image (CI has none) the card tags are left out.
  */
 export function renderIndexHtml(html: string, opts: { title: string; origin: string; withImage: boolean; tagline?: string }): string {
-  // the deployment's own line about itself, when it gives one, then how people join
-  const description = opts.tagline && opts.tagline.trim() ? `${opts.tagline.trim().replace(/\.$/, '')}. Relatives join by invitation.` : SHARE_DESCRIPTION;
-  return renderShell(html, { pageTitle: opts.title, siteTitle: opts.title, description, url: opts.origin + '/', image: opts.withImage ? `${opts.origin}/${SHARE_CARD_PATH}` : null, imageAlt: opts.title });
+  return renderShell(html, siteTags(opts));
 }
 
 /**
@@ -106,40 +104,13 @@ export function renderInviteHtml(html: string, opts: { title: string; shortName?
   return renderShell(html, { pageTitle, siteTitle: opts.title, description: inviteDescription(opts.title, opts.shortName), url: opts.origin + '/invite', image: opts.withImage ? `${opts.origin}/${INVITE_CARD_PATH}` : null, imageAlt: pageTitle });
 }
 
-function renderShell(html: string, opts: { pageTitle: string; siteTitle: string; description: string; url: string; image: string | null; imageAlt: string }): string {
-  const t = escapeHtml(opts.pageTitle);
-  const site = escapeHtml(opts.siteTitle);
-  const url = escapeHtml(opts.url);
-  const d = escapeHtml(opts.description);
-  const meta = (attr: string, k: string, v: string): string => `<meta ${attr}="${k}" content="${v}">`;
-  const tags = [
-    meta('name', 'description', d),
-    meta('property', 'og:type', 'website'),
-    meta('property', 'og:site_name', site),
-    meta('property', 'og:title', t),
-    meta('property', 'og:description', d),
-    meta('property', 'og:url', url),
-  ];
-  if (opts.image) {
-    const img = escapeHtml(opts.image);
-    tags.push(
-      meta('property', 'og:image', img),
-      meta('property', 'og:image:width', '1200'),
-      meta('property', 'og:image:height', '630'),
-      meta('property', 'og:image:alt', escapeHtml(opts.imageAlt)),
-      meta('name', 'twitter:card', 'summary_large_image'),
-      meta('name', 'twitter:title', t),
-      meta('name', 'twitter:description', d),
-      meta('name', 'twitter:image', img),
-    );
-  } else {
-    tags.push(meta('name', 'twitter:card', 'summary'), meta('name', 'twitter:title', t), meta('name', 'twitter:description', d));
-  }
-  // function replacers: the values may contain "$"
-  return absoluteAssets(html)
-    .replace(/<title>[^<]*<\/title>/, () => `<title>${t}</title>`)
-    .replace(/<\/title>/, () => `</title>\n${tags.join('\n')}`);
+function renderShell(html: string, tags: HeadTags): string {
+  // a function replacer: the values may contain "$"
+  return absoluteAssets(html).replace(/<title>[^<]*<\/title>/, () => headTags(tags));
 }
+
+/** Whether the link-preview card has been made (scripts/share-card.ts, before every deploy; CI has none). The API is told the same (`SHARE_CARD`). */
+export const hasShareCard = (webDir: string): boolean => existsSync(join(webDir, SHARE_CARD_PATH));
 
 export interface SiteProps {
   domainName: string;
@@ -209,8 +180,8 @@ export class Site extends Construct {
       'upgrade-insecure-requests',
     ].join('; ');
 
-    const headers = new cloudfront.ResponseHeadersPolicy(this, 'SecurityHeaders', {
-      comment: 'Family history security headers',
+    const securityHeaders = (comment: string, referrerPolicy: cloudfront.HeadersReferrerPolicy, contentSecurityPolicy: string): cloudfront.ResponseHeadersPolicyProps => ({
+      comment,
       securityHeadersBehavior: {
         strictTransportSecurity: {
           accessControlMaxAge: Duration.days(730),
@@ -219,8 +190,8 @@ export class Site extends Construct {
         },
         contentTypeOptions: { override: true },
         frameOptions: { frameOption: cloudfront.HeadersFrameOption.DENY, override: true },
-        referrerPolicy: { referrerPolicy: cloudfront.HeadersReferrerPolicy.SAME_ORIGIN, override: true },
-        contentSecurityPolicy: { contentSecurityPolicy: csp, override: true },
+        referrerPolicy: { referrerPolicy, override: true },
+        contentSecurityPolicy: { contentSecurityPolicy, override: true },
       },
       customHeadersBehavior: {
         customHeaders: [
@@ -230,6 +201,10 @@ export class Site extends Construct {
       },
       removeHeaders: ['Server'],
     });
+    const headers = new cloudfront.ResponseHeadersPolicy(this, 'SecurityHeaders', securityHeaders('Family history security headers', cloudfront.HeadersReferrerPolicy.SAME_ORIGIN, csp));
+    // Share links: the address is the secret, so no page is told it (no-referrer), and the page needs nothing but its
+    // own words. A policy of its own because these headers replace the ones the API sends.
+    const shareHeaders = new cloudfront.ResponseHeadersPolicy(this, 'ShareHeaders', securityHeaders('Family history share links', cloudfront.HeadersReferrerPolicy.NO_REFERRER, SHARE_PAGE_CSP));
 
     // --- SPA fallback -----------------------------------------------------------------------
     // Done with a viewer-request function on the static behaviour only. CloudFront custom error
@@ -277,7 +252,7 @@ export class Site extends Construct {
         compress: true,
         functionAssociations: [{ function: spaFallback, eventType: cloudfront.FunctionEventType.VIEWER_REQUEST }],
       },
-      additionalBehaviors: Object.fromEntries(API_PATH_PATTERNS.map((p) => [p, apiBehavior])),
+      additionalBehaviors: Object.fromEntries(API_PATH_PATTERNS.map((p) => [p, p === SHARE_PATH_PATTERN ? { ...apiBehavior, responseHeadersPolicy: shareHeaders } : apiBehavior])),
     });
 
     // --- DNS ----------------------------------------------------------------------------------
@@ -296,7 +271,7 @@ export class Site extends Construct {
     // (infra/lib/site.ts renderIndexHtml) so that bots which run no JavaScript can read them.
     const indexPath = join(props.webDir, 'index.html');
     const hasIndex = hasWeb && existsSync(indexPath);
-    const hasCard = hasWeb && existsSync(join(props.webDir, SHARE_CARD_PATH));
+    const hasCard = hasWeb && hasShareCard(props.webDir);
     const hasInviteCard = hasWeb && existsSync(join(props.webDir, INVITE_CARD_PATH));
     const shell = hasWeb
       ? s3deploy.Source.asset(props.webDir, { exclude: hasIndex ? [...WEB_EXCLUDES, 'index.html', INVITE_PAGE_KEY] : WEB_EXCLUDES })

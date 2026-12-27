@@ -12,7 +12,7 @@ export interface ApiProps {
 
 /**
  * HTTP API in front of the single api Lambda. Every route ($default) goes to the Lambda, which
- * routes by path. Reached by browsers only through CloudFront (/api/*, /mcp, /oauth/*, /.well-known/*).
+ * routes by path. Reached by browsers only through CloudFront (/api/*, /mcp, /oauth/*, /.well-known/*, /s/*).
  */
 export class Api extends Construct {
   readonly httpApi: apigwv2.HttpApi;
@@ -44,14 +44,14 @@ export class Api extends Construct {
       throttle: { burstLimit: 50, rateLimit: 20 },
       accessLogSettings: {
         destination: new apigwv2.LogGroupLogDestination(accessLogs),
-        // no query strings or headers in the log: they can carry codes and tokens
+        // no query strings, headers or paths in the log: they can carry codes and tokens (a share link's token
+        // is its path, /s/<token>). The Lambda logs each request's route pattern, status and time.
         format: AccessLogFormat.custom(
           JSON.stringify({
             requestId: '$context.requestId',
             time: '$context.requestTime',
             ip: '$context.identity.sourceIp',
             method: '$context.httpMethod',
-            path: '$context.path',
             status: '$context.status',
             latency: '$context.responseLatency',
             integrationError: '$context.integrationErrorMessage',
