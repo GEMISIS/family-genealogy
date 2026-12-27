@@ -7,7 +7,7 @@ export type ShareKind = 'person' | 'story' | 'place';
 export interface SharePreview {
   title: string;
   description: string;
-  /** the page has a picture of its own; without one the outsider sees the site's generic card */
+  /** the page has a picture of its own, shown beside the words on the card; without one the card is words alone */
   image: boolean;
 }
 export interface ShareMade {
@@ -51,7 +51,7 @@ export function lastsWords(previewUntil: string, now: Date, locale?: string): st
 
 /* ---------- the picture ---------- */
 /** The pictures to show in the popup's preview, first choice first; the next is taken when one cannot be had.
-    First what a messaging app fetches, `<link>/image`: the page's own picture, or the site's card. Then the
+    First what a messaging app fetches, `<link>/image`: the card of this page, or the site's own. Then the
     photograph that card is made from, which every copy of the site has (a build without the card). Paths: the
     picture comes from the site the page is on, whatever address the link was written with. */
 export function previewPictures(url: string): string[] {

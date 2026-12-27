@@ -192,6 +192,7 @@ for (const e of Array.isArray(deploy.adminEmails) ? (deploy.adminEmails as unkno
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
 const EMAIL_OK = /@(?:[a-z0-9-]+\.)*(?:example\.(?:org|com|net|test)|[a-z0-9-]+\.(?:test|example|invalid)|test|invalid|localhost|users\.noreply\.github\.com|noreply\.github\.com)$|^noreply@anthropic\.com$|^git@github\.com$/i;
 const ACCOUNT = /(?<![\w.-])\d{12}(?![\w-])/g;
+const FONT_LICENCE = /^services\/api\/assets\/card\/fonts\/[A-Za-z0-9]+-OFL\.txt$/;
 const ACCOUNT_OK = /^(\d)\1{11}$|^123456789012$|^(?:19|20)\d{10}$/;
 const ID = /[a-z0-9]+(?:-[a-z0-9]+)+/g;
 const BINARY = /\.(jpe?g|png|gif|webp|avif|ico|pdf|woff2?|ttf|otf|zip|gz)$/i;
@@ -233,7 +234,8 @@ for (const file of files) {
     const lower = L.toLowerCase();
     // of an account id, as of a secret, only the first six characters are printed
     for (const [term, kind] of literal) if (lower.includes(term)) hit(file, i + 1, kind, kind === 'account' ? mask(term) : term);
-    for (const m of L.matchAll(EMAIL)) if (!EMAIL_OK.test(m[0]) && !literal.has(m[0].toLowerCase())) hit(file, i + 1, 'email', m[0]);
+    // (a font's licence has to be kept as it is, its author's address included)
+    if (!FONT_LICENCE.test(file)) for (const m of L.matchAll(EMAIL)) if (!EMAIL_OK.test(m[0]) && !literal.has(m[0].toLowerCase())) hit(file, i + 1, 'email', m[0]);
     const secrets = findSecrets(file, L);
     for (const s of secrets) hit(file, i + 1, 'secret', `${s.what} ${s.shown}`);
     // (the account id of an ARN was reported with it)

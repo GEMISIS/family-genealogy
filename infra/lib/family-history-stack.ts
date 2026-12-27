@@ -141,6 +141,7 @@ export class FamilyHistoryStack extends Stack {
     // other bucket: it reads one upload from quarantine, writes the re-encoded picture and its
     // portrait crop under media/ (or, for a picture attached to a suggestion, the same picture
     // without its metadata under uploads/attached/), and deletes the upload in every stored version.
+    // It also draws the card of a share link's preview, from files deployed with it and a picture under media/.
     const imageFn = serviceFunction(this, 'ImageFn', {
       entry: 'services/api/src/imageHandler.ts',
       description: 'Family history: re-encodes uploaded pictures (strips metadata, resizes, cuts the portrait)',
@@ -148,6 +149,7 @@ export class FamilyHistoryStack extends Stack {
       timeout: Duration.seconds(60),
       environment: { DATA_BUCKET: storage.dataBucket.bucketName },
       sharp: true,
+      assets: 'services/api/assets/card', // the photograph and the fonts of a link preview's card
     });
     imageFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:GetObject', 's3:DeleteObject', 's3:DeleteObjectVersion'], resources: [dataObjects('uploads/quarantine/*')] }));
     imageFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['s3:GetObject', 's3:PutObject'], resources: [dataObjects('media/*')] }));

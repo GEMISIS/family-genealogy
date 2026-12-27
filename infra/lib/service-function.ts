@@ -20,6 +20,8 @@ export interface ServiceFunctionProps {
    * Lambda platform (Linux, arm64), whatever machine the stack is synthesized on.
    */
   sharp?: boolean;
+  /** A folder, relative to the repo root, copied whole beside the bundle under its own name (services/api/assets/card → card/). */
+  assets?: string;
 }
 
 /**
@@ -80,6 +82,10 @@ export function serviceFunction(scope: Construct, id: string, props: ServiceFunc
     tracing: lambda.Tracing.DISABLED,
   };
 
+  // checked here, where it can be said plainly: a function deployed without them only does less, quietly
+  if (props.assets && !existsSync(join(REPO_ROOT, props.assets))) throw new Error(`Files for function ${id} not found: ${props.assets}`);
+  const withAssets = (outputDir: string): string[] => (props.assets ? [`cp -R "${join(REPO_ROOT, props.assets)}" "${outputDir}"`] : []);
+
   const entry = join(REPO_ROOT, props.entry);
   if (!existsSync(entry)) {
     if (scope.node.tryGetContext('allowMissingApi') !== 'true' && scope.node.tryGetContext('allowMissingApi') !== true) {
@@ -135,19 +141,18 @@ export function serviceFunction(scope: Construct, id: string, props: ServiceFunc
       externalModules: EXTERNAL_MODULES,
       forceDockerBundling: false,
       environment: bundlingEnv,
-      ...(props.sharp
-        ? {
-            // not bundled (it loads a native binary): installed into the asset with npm, and then
-            // its Linux/arm64 binaries are fetched explicitly, because npm on a Mac or on x86 would
-            // otherwise leave only the binaries of the machine that runs the synth
-            nodeModules: ['sharp'],
-            commandHooks: {
-              beforeBundling: () => [],
-              beforeInstall: () => [],
-              afterBundling: (_inputDir: string, outputDir: string) => [`cd "${outputDir}" && npm install --no-save --no-audit --no-fund --os=linux --cpu=arm64 --libc=glibc sharp`],
-            },
-          }
-        : {}),
+      // sharp is not bundled (it loads a native binary): installed into the asset with npm, and then
+      // its Linux/arm64 binaries are fetched explicitly, because npm on a Mac or on x86 would
+      // otherwise leave only the binaries of the machine that runs the synth
+      ...(props.sharp ? { nodeModules: ['sharp'] } : {}),
+      commandHooks: {
+        beforeBundling: () => [],
+        beforeInstall: () => [],
+        afterBundling: (_inputDir: string, outputDir: string) => [
+          ...(props.sharp ? [`cd "${outputDir}" && npm install --no-save --no-audit --no-fund --os=linux --cpu=arm64 --libc=glibc sharp`] : []),
+          ...withAssets(outputDir),
+        ],
+      },
     },
   });
 }

@@ -4,10 +4,12 @@
  * one, and that neither the logs nor the database ever hold the token.
  */
 import sharp from 'sharp';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ApiGatewayV2Event } from '../src/http';
 import { fromApiGatewayV2, gzipResult, toApiGatewayV2 } from '../src/http';
-import { PREVIEW_MAX_BYTES, previewImage } from '../src/core/images';
+import { cardBackground, cardFiles, cardType } from '../src/core/card-art';
+import { previewImage, runPreviewJob } from '../src/core/images';
+import { PREVIEW_MAX_BYTES } from '../src/core/share-card';
 import { DESCRIPTION_MAX, PREVIEW_HOURS, SHARES_PER_DAY, cutAtWord, firstSentence, plainWords } from '../src/core/shares';
 import { SHARE_DESCRIPTION, headTags, siteTags } from '../src/core/share-tags';
 import { hashToken } from '../src/core/tokens';
@@ -116,10 +118,9 @@ describe('what a preview says', () => {
     expect(plain.preview).toEqual({ title: 'Tom & "Ann" Alder', description: 'On the Alder family site', image: false });
     const html = String((await anon.get(plain.path)).raw.body);
     expect(tag(html, 'og:title')).toBe('Tom &amp; &quot;Ann&quot; Alder');
-    // the site's own card, by the address the site's own pages give it; every picture is stated at one size
-    expect([tag(html, 'og:image'), tag(html, 'og:image:width'), tag(html, 'og:image:height')]).toEqual([CARD, '1200', '630']);
-    // and its picture address is no dead end either
-    expect((await anon.get(`${plain.path}/image`)).headers.location).toBe(CARD);
+    // without a picture of its own it has a card all the same, of its words alone; every card is stated at one size
+    expect([tag(html, 'og:image'), tag(html, 'og:image:width'), tag(html, 'og:image:height')]).toEqual([`${plain.url}/image`, '1200', '630']);
+    expect((await anon.get(`${plain.path}/image`)).headers['content-type']).toBe('image/jpeg');
   });
 
   it('a place to visit: its name, where it is and the first sentence of what it is, its picture', async () => {
@@ -168,40 +169,108 @@ describe('what a preview says', () => {
   });
 });
 
-describe('the card a picture is made into', () => {
-  /** A plain amber picture; the card's background is the same colour, darker, so the picture's edges can be found. */
-  const plain = (width: number, height: number) => sharp({ create: { width, height, channels: 3, background: '#f08020' } }).jpeg({ quality: 95 });
-  /** The box of the bright picture on its darker background, read along the middle row and the middle column. */
-  async function box(card: Buffer): Promise<{ left: number; top: number; width: number; height: number }> {
-    const { data, info } = await sharp(card).raw().toBuffer({ resolveWithObject: true });
-    expect([info.width, info.height]).toEqual([1200, 630]);
-    const bright = (x: number, y: number) => data[(y * info.width + x) * info.channels] > 200;
-    const xs = [...Array(1200).keys()].filter((x) => bright(x, 315));
-    const ys = [...Array(630).keys()].filter((y) => bright(600, y));
-    return { left: xs[0], top: ys[0], width: xs.length, height: ys.length };
-  }
-  const near = (got: Record<string, number>, want: Record<string, number>) => {
-    for (const k of Object.keys(want)) expect(Math.abs(got[k] - want[k]), `${k}: ${got[k]}, not ${want[k]}`).toBeLessThanOrEqual(3);
-  };
+describe('the card', () => {
+  /** A plain magenta picture: a colour nothing else on a card has, so that its edges can be found. */
+  const plain = (width: number, height: number) => sharp({ create: { width, height, channels: 3, background: '#e010d0' } }).jpeg({ quality: 95 });
+  const WORDS = { site: 'The Alder family', title: 'Abel Rowan (1915 – 1955)', description: 'Kept bees above the mill, and mended every clock in the valley.' };
+  type Box = { left: number; top: number; width: number; height: number };
 
-  it('holds the whole picture in the middle, whatever its shape: small and square, wide, tall, or lying on its side', async () => {
-    // a small square portrait: enlarged one and a half times, no more
-    near(await box(await previewImage(await plain(200, 200).toBuffer())), { left: 450, top: 165, width: 300, height: 300 });
-    // one that would need less than that to fit fills the height
-    near(await box(await previewImage(await plain(500, 500).toBuffer())), { left: 285, top: 0, width: 630, height: 630 });
-    // a wide cover, a tall picture
-    near(await box(await previewImage(await plain(2000, 500).toBuffer())), { left: 0, top: 165, width: 1200, height: 300 });
-    near(await box(await previewImage(await plain(600, 1800).toBuffer())), { left: 495, top: 0, width: 210, height: 630 });
-    // stored on its side with a tag that turns it upright: tall again, and enlarged by its upright size
-    near(await box(await previewImage(await plain(300, 100).withMetadata({ orientation: 6 }).toBuffer())), { left: 525, top: 90, width: 150, height: 450 });
+  /** Where the pixels are that `is` picks out, or null when there are none; `within`: columns looked at. */
+  async function find(card: Buffer, is: (r: number, g: number, b: number, at: number) => boolean, within: [number, number] = [0, 1200]): Promise<Box | null> {
+    const { data, info } = await sharp(card).raw().toBuffer({ resolveWithObject: true });
+    expect([info.width, info.height, info.channels]).toEqual([1200, 630, 3]);
+    let [l, t, r, b] = [1200, 630, -1, -1];
+    for (let y = 0; y < 630; y++) for (let x = within[0]; x < within[1]; x++) {
+      const i = (y * 1200 + x) * 3;
+      if (is(data[i], data[i + 1], data[i + 2], i)) [l, t, r, b] = [Math.min(l, x), Math.min(t, y), Math.max(r, x), Math.max(b, y)];
+    }
+    return r < 0 ? null : { left: l, top: t, width: r - l + 1, height: b - t + 1 };
+  }
+  const picture = (card: Buffer): Promise<Box | null> => find(card, (r, g, b) => r > 170 && g < 90 && b > 150);
+  /** The bright letters: brighter than anything the darkened photograph has. */
+  const letters = (card: Buffer, to = 1200): Promise<Box | null> => find(card, (r, g, b) => r > 185 && g > 185 && b > 170, [0, to]);
+  const near = (got: Box | null, want: Partial<Box>) => {
+    for (const [k, v] of Object.entries(want)) expect(Math.abs((got?.[k as keyof Box] ?? -999) - v), `${k} of ${JSON.stringify(got)}, not ${v}`).toBeLessThanOrEqual(3);
+  };
+  const jpeg = async (input: Buffer | null, words: typeof WORDS | null = WORDS): Promise<Buffer> => (await previewImage(input, words)).jpeg;
+
+  it('has the whole picture on the right, whatever its shape, on its paper, and the words clear of it on the left', async () => {
+    for (const [w, h, want] of [
+      [900, 900, { left: 679, top: 95, width: 440, height: 440 }], // a portrait
+      [2000, 1000, { left: 619, top: 190, width: 500, height: 250 }], // a wide cover
+      [600, 1800, { left: 898, top: 75, width: 160, height: 480 }], // a tall document, in the middle of its column
+      [150, 150, { left: 866, top: 203, width: 225, height: 225 }], // a small one: half as large again, no more
+    ] as const) {
+      const card = await jpeg(await plain(w, h).toBuffer());
+      near(await picture(card), want);
+      const words = await letters(card, want.left - 9 - 40);
+      near(words, { left: 72 });
+      expect(words!.height).toBeGreaterThan(150);
+      // the space between the two is the photograph alone
+      expect(await letters((await sharp(card).composite([{ input: { create: { width: want.left - 9 - 40, height: 630, channels: 3, background: '#000' } }, left: 0, top: 0 }]).jpeg({ quality: 95 }).toBuffer()), want.left - 15)).toBeNull();
+      // the paper around it
+      const { data } = await sharp(card).extract({ left: want.left - 6, top: 315, width: 1, height: 1 }).raw().toBuffer({ resolveWithObject: true });
+      expect(Math.min(...data)).toBeGreaterThan(200);
+    }
+    // stored on its side with a tag that turns it upright: tall, and enlarged by its upright size
+    near(await picture(await jpeg(await plain(300, 100).withMetadata({ orientation: 6 }).toBuffer())), { width: 150, height: 450 });
+  });
+
+  it('has the words alone when there is no picture, and the picture alone when there are no words', async () => {
+    const words = await jpeg(null);
+    near(await letters(words), { left: 100 });
+    expect((await letters(words))!.width).toBeGreaterThan(500);
+    near(await picture(await jpeg(await plain(900, 900).toBuffer(), null)), { left: 380, top: 95, width: 440, height: 440 });
+    await expect(jpeg(null, null)).rejects.toThrow('NothingToDraw');
+  });
+
+  it('is drawn on the photograph of the site’s own card', async () => {
+    const card = await sharp(await jpeg(null)).raw().toBuffer();
+    const { data } = await cardBackground();
+    // along the bottom, where no words are
+    let off = 0;
+    for (let i = 600 * 1200 * 3; i < data.length; i++) off += Math.abs(card[i] - data[i]);
+    expect(off / (30 * 1200 * 3)).toBeLessThan(6);
+  });
+
+  it('wraps and shortens what is long, always inside the margins', async () => {
+    const long = { site: 'The Rowan, Linden, Thorne, Sedge, Voss and Alder family history, with all their cousins', title: 'What the ledger says and what it leaves out, being forty years of a shop as told by all of the people who swept it', description: 'Every debt was written down, and every debt forgiven was written down twice. '.repeat(3) };
+    const square = await plain(900, 900).toBuffer();
+    const { jpeg: card, lines } = await previewImage(square, long);
+    expect(lines).toBe(8); // the site, three of the title, four of the text
+    const b = (await letters(card, 660))!;
+    near(b, { left: 72 });
+    expect(b.left + b.width).toBeLessThanOrEqual(612);
+    expect([b.top > 40, b.top + b.height < 590]).toEqual([true, true]);
+    // one word longer than the card
+    const word = (await letters(await jpeg(square, { site: 'x', title: 'Ab'.repeat(60), description: 'y'.repeat(200) }), 660))!;
+    expect(word.left + word.width).toBeLessThanOrEqual(612);
+  });
+
+  it('draws accents, marks and other alphabets, and leaves out what its fonts lack without failing', async () => {
+    const { display } = cardType()!;
+    expect(display.drawable('Łucja Žofie Ångström & Søn')).toBe('Łucja Žofie Ångström & Søn');
+    expect(display.drawable('Tom "Tam" O\'Voss')).toBe('Tom “Tam” O’Voss');
+    expect(display.drawable('Анна Ελένη')).toBe('Анна Ελένη');
+    expect(display.drawable('李 Voss 🌳\u0000\ud800')).toBe('Voss');
+    expect(display.drawable('李明 (1890 – 1960)')).toBe('');
+    // an accented letter is drawn with its accent, a letter is not drawn as nothing
+    expect(display.path('é', 0, 0, 100).length).toBeGreaterThan(display.path('e', 0, 0, 100).length);
+    for (const title of ['<b>&"\'</b>', '李明', '\u0000\ud800', 'e\u0301\u0302\u0303', '']) {
+      const { jpeg: card, lines } = await previewImage(await plain(300, 300).toBuffer(), { ...WORDS, title });
+      expect((await sharp(card).metadata()).format).toBe('jpeg');
+      expect(lines).toBeGreaterThanOrEqual(3);
+    }
+    // nothing at all that can be drawn, and no picture: the site's own card says more (routes/shares.ts)
+    await expect(jpeg(null, { site: '', title: '李明', description: '' })).rejects.toThrow('NothingToDraw');
   });
 
   it('takes grey pictures and see-through ones, and stays under 300 kB even for the busiest', async () => {
     const grey = await sharp({ create: { width: 90, height: 60, channels: 3, background: '#808080' } }).greyscale().jpeg().toBuffer();
     const clear = await sharp({ create: { width: 90, height: 60, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
-    for (const input of [grey, clear]) expect((await sharp(await previewImage(input)).metadata()).width).toBe(1200);
-    const noise = await sharp({ create: { width: 1200, height: 630, channels: 3, background: '#000', noise: { type: 'gaussian', mean: 128, sigma: 60 } } }).jpeg({ quality: 95 }).toBuffer();
-    expect((await previewImage(noise)).length).toBeLessThanOrEqual(PREVIEW_MAX_BYTES);
+    for (const input of [grey, clear]) expect((await sharp(await jpeg(input)).metadata()).width).toBe(1200);
+    const noise = await sharp({ create: { width: 1200, height: 1000, channels: 3, background: '#000', noise: { type: 'gaussian', mean: 128, sigma: 90 } } }).jpeg({ quality: 95 }).toBuffer();
+    expect((await jpeg(noise)).length).toBeLessThanOrEqual(PREVIEW_MAX_BYTES);
   });
 
   it('of a person is made from the whole picture the portrait was cut from, else from the portrait', async () => {
@@ -209,12 +278,53 @@ describe('the card a picture is made into', () => {
     await t.blobs.putBytes('media/abc123.jpg', await plain(600, 1800).toBuffer(), 'image/jpeg');
     await t.blobs.putBytes('media/a0b1c2.jpg', await plain(200, 200).toBuffer(), 'image/jpeg');
     const s = await make(member, 'person', 'gus');
-    const card = async () => box(Buffer.from((await anon.get(`${s.path}/image`)).raw.bytes as Uint8Array));
-    near(await card(), { width: 210, height: 630 });
+    const card = async () => picture(Buffer.from((await anon.get(`${s.path}/image`)).raw.bytes as Uint8Array));
+    near(await card(), { width: 160, height: 480 });
     // the whole picture is not one the site can serve
     await t.db.execute("UPDATE fh.media SET s3_key = 'media/not servable.png' WHERE id = 'm-gus'");
     await t.db.execute('UPDATE fh.tree_version SET version = version + 1');
     near(await card(), { width: 300, height: 300 });
+  });
+
+  it('says what the preview says: the image function is given the site’s name and the preview’s own words', async () => {
+    const { t, member, anon } = await world();
+    const jobs: unknown[] = [];
+    const s = await make(member, 'person', 'gus');
+    const plain = await make(member, 'person', 'tom');
+    const real = t.app.deps.images!.preview;
+    t.app.deps.images!.preview = (job) => (jobs.push(job), real(job));
+    await anon.get(`${s.path}/image`);
+    await anon.get(`${plain.path}/image`);
+    expect(jobs).toEqual([
+      { kind: 'preview', sourceKey: 'media/abc123.jpg', words: { site: 'Alder', title: s.preview.title, description: s.preview.description } },
+      { kind: 'preview', sourceKey: null, words: { site: 'Alder', title: 'Tom Alder', description: 'On the Alder family site' } },
+    ]);
+    // the key is checked by the function as well
+    await expect(runPreviewJob(t.blobs, { kind: 'preview', sourceKey: 'uploads/quarantine/x.jpg' })).rejects.toThrow('BadImageJob');
+  });
+
+  it('finds its photograph and both fonts, and reports them by file name and number alone', () => {
+    expect(cardFiles()).toEqual({ photo: true, fonts: [{ file: 'fonts/IMFellEnglish-Regular.ttf', characters: 352 }, { file: 'fonts/SourceSerif4-Regular.ttf', characters: 920 }], words: true });
+  });
+
+  it('without a font it is the picture on the background', async () => {
+    vi.resetModules();
+    vi.doMock('node:fs', async (original) => {
+      const real = await original<typeof import('node:fs')>();
+      return { ...real, existsSync: (p: string) => !p.endsWith('.ttf') && real.existsSync(p) };
+    });
+    try {
+      const { previewImage: bare } = await import('../src/core/images');
+      const { cardFiles: found } = await import('../src/core/card-art');
+      expect(found()).toMatchObject({ photo: true, words: false });
+      const { jpeg: card, lines } = await bare(await plain(900, 900).toBuffer(), WORDS);
+      expect(lines).toBe(0);
+      near(await picture(card), { left: 380, width: 440 });
+      expect(await letters(card, 360)).toBeNull();
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
   });
 });
 
@@ -284,14 +394,17 @@ describe('a link that shows nothing', () => {
     expect(await shares.preview(s.token)).toBeNull();
   });
 
-  it('a picture that waits for review, or is hidden, is never shown: the preview has the card', async () => {
+  it('a picture that waits for review, or is hidden, is never shown: the card is the one of a person who has none', async () => {
     const { t, member, anon } = await world();
     const s = await make(member, 'person', 'gus');
+    const image = async (): Promise<Buffer> => Buffer.from((await anon.get(`${s.path}/image`)).raw.bytes as Uint8Array);
+    const { jpeg: without } = await previewImage(null, { site: 'Alder', title: 'Gus Alder (1950 – 2015)', description: 'A beekeeper.' });
+    expect((await image()).equals(without)).toBe(false);
     for (const set of ["review = 'pending'", "review = 'approved', hidden_at = now()"]) {
       await t.db.execute(`UPDATE fh.media SET ${set} WHERE id = 'm-gus'`);
       await t.db.execute('UPDATE fh.tree_version SET version = version + 1');
-      expect(tag(String((await anon.get(s.path)).raw.body), 'og:image')).toBe(CARD);
-      expect((await anon.get(`${s.path}/image`)).headers.location).toBe(CARD);
+      // to the byte: nothing tells that there is a picture the family cannot see
+      expect((await image()).equals(without)).toBe(true);
       expect((await make(member, 'person', 'gus')).preview.image).toBe(false);
     }
   });
