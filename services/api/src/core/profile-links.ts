@@ -15,7 +15,7 @@
  * them alone. A link the research made is never deleted from the site: removing it grades it `rejected`
  * (the record cannot express a rejected link, so no writer brings it back).
  */
-import { hiddenFields, hiddenFieldsOf, linkShown, partnershipShown } from '../db/hidden';
+import { hiddenFields, hiddenFieldsOf, linkShown, partnershipShown, partnershipsShown } from '../db/hidden';
 import type { LinkRow, PartnershipRow } from '../db/records';
 import { LINK_COLUMNS, PARTNERSHIP_COLUMNS, parseDate, partnershipIdOf, sourceIdOf } from '../db/records';
 import type { Plan, TableSpec } from '../db/sync';
@@ -253,7 +253,7 @@ export interface ConnectionRow {
 export async function connectionsOf(q: Queryable, personId: string): Promise<ConnectionRow[]> {
   const hidden = await hiddenFields(q);
   const links = (await q.query<LinkRow>(`SELECT ${LINK_COLUMNS.join(', ')}, origin FROM fh.parent_link WHERE (child_id = $1 OR parent_id = $1) AND grade <> 'rejected' ORDER BY position, child_id, parent_id`, [personId])).filter((l) => linkShown(hidden, l));
-  const partners = (await q.query<PartnershipRow>(`SELECT ${PARTNERSHIP_COLUMNS.join(', ')}, origin FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected' ORDER BY id`, [personId])).filter((s) => partnershipShown(hidden, s));
+  const partners = partnershipsShown(hidden, await q.query<PartnershipRow>(`SELECT ${PARTNERSHIP_COLUMNS.join(', ')}, origin FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected' ORDER BY id`, [personId]));
   const cites = await q.query<Row>(
     `SELECT source_id, child_id, parent_id, partnership_id FROM fh.citation WHERE (child_id = $1 OR parent_id = $1)
         OR partnership_id IN (SELECT id FROM fh.partnership WHERE person_a_id = $1 OR person_b_id = $1) ORDER BY position`,

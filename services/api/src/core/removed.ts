@@ -10,7 +10,7 @@
  *
  * Everything here runs inside the caller's transaction.
  */
-import { PARENT_FIELDS, alternateField, lineField, parentField } from '../db/hidden';
+import { NO_END, PARENT_FIELDS, alternateField, forgetPlace, joinedTo, lineField, parentField } from '../db/hidden';
 import { forgetStory } from '../db/narrative';
 import { planDeletePerson, planPeople } from '../db/people-writer';
 import { livedPlaces } from '../db/records';
@@ -119,6 +119,8 @@ export async function removeField(q: Queryable, id: string, field: string, ctx: 
   const { people } = await loadPeopleFull(q, [id]);
   const person = people.get(id);
   if (!person) return false;
+  const joins = field === 'spouses' || (PARENT_FIELDS as readonly string[]).includes(field);
+  const joinedBefore = joins ? await joinedNow(q) : null;
   const story = field === 'summary' || field === 'bio';
   // the line of years says the year of a birth and of a death as well
   const dated = field === 'born' || field === 'died';
@@ -192,6 +194,16 @@ export async function removeField(q: Queryable, id: string, field: string, ctx: 
       }
     }
   }
+  if (field === 'died') {
+    // the marriages their death ended say its date too (one that gives the partner's own is the partner's)
+    const ended = await q.query<Row>("SELECT s.id, s.end_date, p.death_date FROM fh.partnership s JOIN fh.person p ON p.id = CASE WHEN s.person_a_id = $1 THEN s.person_b_id ELSE s.person_a_id END WHERE (s.person_a_id = $1 OR s.person_b_id = $1)", [id]);
+    for (const s of ended) {
+      const theirs = (end: unknown): boolean => typeof end === 'string' && end === s.death_date;
+      if (!theirs(s.end_date)) await q.execute("UPDATE fh.partnership SET end_date = NULL, end_year = NULL, end_qualifier = NULL, end_reason = NULL, end_place = NULL WHERE id = $1 AND end_reason = 'death'", [s.id]);
+      await q.execute('UPDATE fh.citation SET note = NULL WHERE partnership_id = $1', [s.id]);
+      await rewriteRecords(q, [String(s.id)], (r) => (r.end_reason === 'death' && !theirs(r.end_date) ? { ...r, ...NO_END } : r), ctx, 'partnership');
+    }
+  }
   // a step-parent is one by a marriage to a parent, and says both
   if (field === 'spouses') await removeSteps(q, 'parent_id = $1 OR via_parent_id = $1', id, ctx);
   if (field === 'parents') await removeSteps(q, 'child_id = $1', id, ctx);
@@ -204,6 +216,16 @@ export async function removeField(q: Queryable, id: string, field: string, ctx: 
       await q.execute('DELETE FROM fh.event WHERE id = $1', [line]);
     }
     await scrubRows(q, ['event'], id, (v) => v.person_id === id && lineField(v) === field, ctx);
+  }
+  if (joinedBefore) {
+    // whoever was joined to the root children by these links alone is nothing to them now
+    const now = await joinedNow(q);
+    const lost = [...joinedBefore].filter((x) => !now.has(x));
+    const apart = lost.length ? [...(await loadPeopleFull(q, lost)).people.values()].map((p) => structuredClone(p)) : [];
+    apart.forEach(forgetPlace);
+    const places = new Plan();
+    await planPeople(q, places, apart, { log: false, siteEdit: { by: ctx.by, at, keepValues: false } });
+    await places.applyIn(q, { actor: ctx.actor, nowMs: ctx.nowMs });
   }
   // what was said to support it, and the values that rival it
   await q.execute('DELETE FROM fh.citation WHERE person_id = $1 AND field = $2', [id, field]);
@@ -218,6 +240,9 @@ export async function removeField(q: Queryable, id: string, field: string, ctx: 
   await q.execute('DELETE FROM fh.hidden_field WHERE person_id = $1 AND field = $2', [id, field]);
   return true;
 }
+
+const joinedNow = async (q: Queryable): Promise<Set<string>> =>
+  joinedTo((await q.query<{ id: string }>('SELECT id FROM fh.person WHERE generation = 0')).map((r) => r.id), await q.query<Row>('SELECT child_id, parent_id, kind, grade, origin FROM fh.parent_link'), await q.query<Row>('SELECT person_a_id, person_b_id, grade FROM fh.partnership'));
 
 /** Step links that name the marriage they come from: the research's go, one recorded on the site stays without it. */
 async function removeSteps(q: Queryable, where: string, id: string, ctx: RemovalContext): Promise<void> {

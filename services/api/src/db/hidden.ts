@@ -10,6 +10,7 @@
  * Words written elsewhere that happen to say the same (a biography that names the birth year) are fields of
  * their own and are hidden on their own.
  */
+import type { Person } from '../core/types';
 import type { Queryable, Row } from './types';
 
 /** Person id → the names of their hidden fields (core/admin.ts PERSON_FIELDS). */
@@ -40,6 +41,46 @@ export const parentField = (l: { kind?: unknown; is_possible?: unknown }): (type
 export const linkShown = (hidden: HiddenFields, l: { child_id?: unknown; kind?: unknown; is_possible?: unknown }): boolean => !hides(hidden, l.child_id, parentField(l));
 /** A partnership is both partners': hidden when either has their partners hidden. */
 export const partnershipShown = (hidden: HiddenFields, s: { person_a_id?: unknown; person_b_id?: unknown }): boolean => !hides(hidden, s.person_a_id, 'spouses') && !hides(hidden, s.person_b_id, 'spouses');
+
+/** A partnership that ended by a death says when that was: such an end is hidden with the death of either partner. */
+const endHidden = (hidden: HiddenFields, s: Row): boolean => s.end_reason === 'death' && (hides(hidden, s.person_a_id, 'died') || hides(hidden, s.person_b_id, 'died'));
+export const NO_END = { end_date: null, end_year: null, end_qualifier: null, end_reason: null, end_place: null } as const;
+/** Partnerships as they may be read: the hidden ones left out, and of the others an end that is hidden. */
+export const partnershipsShown = <T extends Row>(hidden: HiddenFields, rows: readonly T[]): T[] => rows.filter((s) => partnershipShown(hidden, s)).map((s) => (endHidden(hidden, s) ? { ...s, ...NO_END } : s));
+
+/**
+ * Everyone joined to the root children by these links: their ancestors, all the descendants of those, and the
+ * partners of either. The research wrote what each person is to the root children (`rel`, `gen`, `side`,
+ * `possible`, `stepGen`) with every link in view; for someone who is joined to them only by a link that is hidden
+ * or removed, those words tell of it, and go (`forgetPlace`).
+ */
+export function joinedTo(roots: readonly string[], links: readonly Row[], partnerships: readonly Row[]): Set<string> {
+  const [parents, children, partners] = [new Map<string, string[]>(), new Map<string, string[]>(), new Map<string, string[]>()];
+  const add = (to: Map<string, string[]>, a: unknown, b: unknown) => void (to.get(String(a)) ?? to.set(String(a), []).get(String(a))!).push(String(b));
+  for (const l of links) {
+    // a step-parent the research has by a marriage is reached through that marriage
+    if (l.grade === 'rejected' || (l.kind === 'step' && l.origin !== 'site')) continue;
+    add(parents, l.child_id, l.parent_id);
+    add(children, l.parent_id, l.child_id);
+  }
+  for (const s of partnerships) {
+    if (s.grade === 'rejected') continue;
+    add(partners, s.person_a_id, s.person_b_id);
+    add(partners, s.person_b_id, s.person_a_id);
+  }
+  // (a set takes what is added to it while it is walked)
+  const walk = (from: Iterable<string>, by: Map<string, string[]>): Set<string> => {
+    const seen = new Set(from);
+    for (const id of seen) for (const x of by.get(id) ?? []) seen.add(x);
+    return seen;
+  };
+  const family = walk(walk(roots, parents), children);
+  return new Set([...family].flatMap((id) => [id, ...(partners.get(id) ?? [])]));
+}
+export function forgetPlace(p: Person): void {
+  for (const k of ['rel', 'side', 'possible', 'stepGen'] as const) delete p[k];
+  p.gen = null;
+}
 
 /** The field a line of a life (a row of fh.event) is part of; null for a milestone, which is hidden on its own. */
 export const lineField = (e: { origin?: unknown; kind?: unknown }): 'lived' | 'timeline' | null => (e.origin === 'milestone' ? null : e.origin === 'lived' || e.kind === 'residence' ? 'lived' : 'timeline');

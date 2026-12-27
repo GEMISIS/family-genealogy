@@ -80,7 +80,9 @@ function opTouches(op: ProfileOp, r: Row): string[] {
       const other = (added ? otherOf(op) : op.otherId) ?? made[0];
       const also = added ? [op.coParentId, ...(op.sharedParentIds ?? [])] : [];
       const people = [other, ...also].filter(isText).map((id) => `person:${id}`);
-      if (op.relation === 'partner') return [...people, field(page, 'spouses'), ...(other ? [field(other, 'spouses')] : []), ...newPersonFields(made[0], newPersonIn(op))];
+      // (a marriage that ended by a death says when that was)
+      const byDeath = op.relation === 'partner' && ['end' in op ? op.end : null, before.end, after.end].some((e) => obj(e).reason === 'death');
+      if (op.relation === 'partner') return [...people, ...[page, other].filter(isText).flatMap((id) => [field(id, 'spouses'), ...(byDeath ? [field(id, 'died')] : [])]), ...newPersonFields(made[0], newPersonIn(op))];
       const child = op.relation === 'parent' ? page : other;
       const kind = 'kind' in op && op.kind ? op.kind : (before.kind ?? after.kind);
       // which kind of parent it was is not always kept with an older change: then it may be any of them

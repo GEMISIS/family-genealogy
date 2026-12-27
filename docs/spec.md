@@ -2131,7 +2131,11 @@ section is the detail. `docs/database.md` describes every table and query.
   `media` with the person's name on each picture; `photo` with the crop. A field's sources go with it. A step-parent
   the research has by a marriage (`steps[].via`) is left out with the person they married, that marriage, or the
   child's parents (one recorded on the site stays, without `via`), and `relVia` with the person it names or the
-  marriage to them: in the index, whole and in parts, and on the person's page. A home
+  marriage to them: in the index, whole and in parts, and on the person's page. With `died` goes the end of a
+  marriage that death ended, on both pages. What the research wrote a person is to the root children (`rel`, `gen`,
+  `side`, `possible`, `stepGen`) goes where only a hidden link joins them. What people are to whoever is looking,
+  their ancestors, Home's numbers and the words of addresses ("People a few at a time") are worked out from what is
+  left, so they need no rule of their own. An id is not changed, though it may have been made from a year. A home
   hidden on its own leaves the line of homes. Words written elsewhere that happen to say the same (a biography, a
   chapter, a source's own title, a tag's label) are not the field: they are hidden or changed where they stand.
 - **The changes kept with a page** hold copies of what they changed. A member's history, inbox, suggestions, sets

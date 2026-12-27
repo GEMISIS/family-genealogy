@@ -4,7 +4,7 @@
  * about a person, a field, an event or a picture an administrator has hidden.
  */
 
-import { hiddenFieldsOf, lineShown, linkShown, partnershipShown } from '../db/hidden';
+import { hiddenFieldsOf, lineShown, linkShown, partnershipsShown } from '../db/hidden';
 import { yearIn } from '../db/records';
 import { selectIn } from '../db/sync';
 import type { Queryable, Row } from '../db/types';
@@ -259,7 +259,7 @@ export async function lifeOf(q: Queryable, snap: Snapshot, id: string, viewer?: 
   // marriages and partnerships that have a date or a place, from the links themselves, so that what is
   // changed on a link shows here; the research's line about the same marriage is the same entry
   if (!hidden.has('spouses')) {
-    const unions = await q.query<Row>("SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, text_a, text_b, end_date, end_year, end_reason, end_place, origin FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected' ORDER BY position_a, id", [id]).then((rows) => rows.filter((u) => partnershipShown(snap.hidden, u)));
+    const unions = await q.query<Row>("SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, text_a, text_b, end_date, end_year, end_reason, end_place, origin FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected' ORDER BY position_a, id", [id]).then((rows) => partnershipsShown(snap.hidden, rows));
     const cited = unions.length ? await selectIn<Row>(q, 'SELECT c.partnership_id, c.source_id FROM fh.citation c JOIN fh.source s ON s.id = c.source_id', 'c.partnership_id', unions.map((u) => u.id), 'AND s.hidden_at IS NULL ORDER BY c.position') : [];
     for (const u of unions) {
       const partnerId = String(u.person_a_id === id ? u.person_b_id : u.person_a_id);
@@ -342,7 +342,7 @@ export async function linkEvidence(q: Queryable, snap: Snapshot, id: string): Pr
   const known = (pid: unknown): pid is string => typeof pid === 'string' && snap.index.pos.has(pid);
   const nameOf = (pid: string) => snap.index.people[snap.index.pos.get(pid) as number].name;
   const links = (await q.query<Row>("SELECT child_id, parent_id, kind, grade, is_possible, evidence, position FROM fh.parent_link WHERE (child_id = $1 OR parent_id = $1) AND grade <> 'rejected' AND kind <> 'step' ORDER BY position", [id])).filter((l) => linkShown(snap.hidden, l));
-  const partnerships = (await q.query<Row>("SELECT * FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected'", [id])).filter((s) => partnershipShown(snap.hidden, s));
+  const partnerships = partnershipsShown(snap.hidden, await q.query<Row>("SELECT * FROM fh.partnership WHERE (person_a_id = $1 OR person_b_id = $1) AND grade <> 'rejected'", [id]));
   const cites = await q.query<Row>(
     `SELECT c.child_id, c.parent_id, c.partnership_id, c.source_id FROM fh.citation c JOIN fh.source s ON s.id = c.source_id
       WHERE s.hidden_at IS NULL AND (c.child_id = $1 OR c.parent_id = $1 OR c.partnership_id IN (SELECT id FROM fh.partnership WHERE person_a_id = $1 OR person_b_id = $1))
