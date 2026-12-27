@@ -20,7 +20,7 @@ declare module './core.ts' {
     wf?: WallFilter;
   }
   interface Views {
-    /** the two tabs that head "Open questions" and "Where the trail stops"; cur is the page shown */
+    /** the tabs that head "Where the trail stops" (none at present); cur is the page shown */
     unknownTabs(cur: string): string;
     /** on a profile: "The trail stops here", with the help-wanted steps that concern the person */
     wallBlock(w: PersonWall, actions?: ActionBrief[] | null): string;
@@ -47,8 +47,8 @@ function tried(w: WallBrief): string { return w.searched ? plural(w.searched, 's
 /* how a record can be reached, in words (the file's own word when it is not one of ours) */
 function access(a: string | undefined): string | undefined { return (a && ACCESS[a]) || a; }
 
-/* Open questions and this view were two tabs of one section. Open questions is put away for now, so there is
-   nothing to switch between and no tab bar; `cur` stays so that both pages keep calling this as they did. */
+/* Open questions and this view were two tabs of one section. Open questions has been taken out, so there is
+   nothing to switch between and no tab bar; `cur` stays for the page that calls this. */
 v.unknownTabs = (_cur) => '';
 
 /* ---------- on a profile: "The trail stops here" ---------- */
@@ -67,8 +67,11 @@ v.walls = (seq) => {
 };
 function drawList(d: WallsData): void {
   const blank: WallFilter = { verdict: '', branch: '', open: false, stale: false }, f = st.wf = Object.assign(blank, st.wf || {}), all = d.walls, c: Partial<WallCounts> = d.counts || {};
+  /* the store reads so many pages and no more (store.ts): the page says when lines were left out */
+  const whole = Math.max(d.total || 0, all.length);
   const branches = (st.meta.branches || []).filter((b) => all.some((w) => w.group === b.id));
-  show('<div class="wrap"><div class="page-h"><h1>Where the trail stops</h1><p>' + (all.length ? plural(all.length, 'line ends', 'lines end') + ' at someone whose parents are not known. Each has a file: what is known, which records exist for that place and time, exactly what has been searched and what it showed, including the searches that found nothing, a verdict, and a short list to check again when new material goes online. ' + (c.open || 0) + (c.open === 1 ? ' is' : ' are') + ' still open.' : 'A file is being written for every person at the top of a line: what is known, what has been searched and what it showed. None has been published yet.') + '</p></div>' + v.unknownTabs('walls') +
+  show('<div class="wrap"><div class="page-h"><h1>Where the trail stops</h1><p>' + (all.length ? plural(whole, 'line ends', 'lines end') + ' at someone whose parents are not known. Each has a file: what is known, which records exist for that place and time, exactly what has been searched and what it showed, including the searches that found nothing, a verdict, and a short list to check again when new material goes online. ' + (c.open || 0) + (c.open === 1 ? ' is' : ' are') + ' still open.' : 'A file is being written for every person at the top of a line: what is known, what has been searched and what it showed. None has been published yet.') + '</p></div>' + v.unknownTabs('walls') +
+    (whole > all.length ? '<p class="note">This list is cut short: it shows the first ' + all.length + ' of ' + whole + ' ends of line, and the filters search only those.</p>' : '') +
     (all.length ? '<div class="vd-chips" role="group" aria-label="Verdict"><button type="button" class="vd-btn" data-vd="" aria-pressed="' + !f.verdict + '">All <b>' + all.length + '</b></button>' + VERDICTS.map((k) => '<button type="button" class="vd-btn ' + k + '" data-vd="' + k + '" aria-pressed="' + (f.verdict === k) + '">' + esc(VERDICT[k]) + ' <b>' + ((c.verdict || {})[k] || 0) + '</b></button>').join('') + '</div>' +
       '<div class="filters"><label class="sr" for="wf-b">Branch of the family</label><select id="wf-b"><option value="">Every branch</option>' + branches.map((b) => '<option value="' + esc(b.id) + '"' + (b.id === f.branch ? ' selected' : '') + '>' + esc(b.label) + ' (' + ((c.branch || {})[b.id] || 0) + ')</option>').join('') + '</select>' +
       '<label class="ck" for="wf-o"><input type="checkbox" id="wf-o"' + (f.open ? ' checked' : '') + '> Open only</label><label class="ck" for="wf-s"><input type="checkbox" id="wf-s"' + (f.stale ? ' checked' : '') + '> Not checked for six months <span class="seg-n">' + (c.stale || 0) + '</span></label></div>' : '') +

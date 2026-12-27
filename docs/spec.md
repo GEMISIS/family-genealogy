@@ -308,8 +308,24 @@ Auth
   the caller's own authorizations is `404 not_found`. The usual CSRF rule of `/api` writes applies.
 
 Tree
-- `GET /api/meta` → meta
-- `GET /api/index` → `{etag, people:[light…]}` (send `ETag`; honour `If-None-Match` → 304)
+- `GET /api/meta` → meta, its `branches` without `summary`, `open` and `rejected`: no page reads them and they are
+  most of its size. The assistant tools (`list_branches`) read them from the record.
+- `GET /api/index` → `{etag, people:[light…]}` (send `ETag`; honour `If-None-Match` → 304). The app asks for it
+  in parts (next).
+- **Lists read in parts.** A Lambda answers at most 6 MB (after gzip and base64), so no list that grows with the
+  family is fetched whole. `GET /api/index?part=N` → `{etag, rev, part, parts, total, people}`: the whole list cut,
+  in its order, into parts of at most 1,000 people (`src/core/parts.ts`). `GET /api/media?part=N` is the same with
+  `media` (1,000 pictures a part) and `GET /api/media/tags?part=N` with `tags` (500 pictures a part, in the
+  pictures' id order). `etag` and `rev` name the record every part was cut from, `rev` being its version number,
+  which only goes up; `total` counts the whole list; parts are counted from 0 and an empty list is one empty part.
+  Each part has its own `ETag` header, `"k<contract>-<etag>-<index|media|tags>-<part>"` (the contract number rises
+  when the shape or the cut of a part changes), with `Cache-Control: private, no-cache`; `If-None-Match` → 304.
+  `rev=<number>` with `part` says the newest record the asker has seen: an instance holding an older one reads the
+  record again before answering. A `part` or `rev` that is not a whole number is `400 bad_request`, a part past the
+  last `404 not_found`. Without `part` the three routes answer as above, whole.
+  The app (`web/src/parts.ts`) asks for part 0, then the rest at most four at a time, and joins them in order; a
+  part from another record (or one that is gone) starts the reading again, at most three times, after which it is a
+  load failure. It keeps the index's ETags: when every part answers 304 nothing has changed.
 - `GET /api/people/{id}` → `{person, sources:[…sources cited by the person and their timeline], media:[…media records with url],
   service:[…service entries shown on this profile], visit:[…places to see that relate to this person],
   actions:[{id,title,kind,value,question,cost,time,who,status}…open help-wanted actions that would settle this person]}`
@@ -379,7 +395,8 @@ Help wanted and attachments (details under "Help wanted")
 Where the trail stops (details under that heading)
 - `GET /api/walls?verdict=&branch=&open=1&stale=1&q=&limit=&offset=` → `{built, counts, total, walls:[brief…]}`;
   `GET /api/walls/{personId}` → `{wall, reports, actions}`; `POST /api/walls/{personId}/recheck`
-  `{item?, outcome?, result, details?, sources:[…], attachments?}` → `{suggestion}`
+  `{item?, outcome?, result, details?, sources:[…], attachments?}` → `{suggestion}`. The list is at most 1,000 a
+  request: the app reads on by `offset` until `total`, up to 20,000, and the page says when it stops short.
 - `GET /api/people/{id}/profile` and `POST /api/people/{id}/profile/changes`: a page as its editor reads it, and a change
   to it ("Edit profile", below). `GET /api/people/{id}` also carries `about` and `fieldSources` (same section).
 - `GET /api/people/{id}` also carries `wall` (brief, or null); `GET /api/actions/{id}` also carries `walls:[{id,name,verdict}]`
@@ -521,11 +538,11 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   answers from memory; api mode calls the routes above (with `X-FH: 1`, refresh-and-retry on 401).
 - Views: overview with fan chart, pedigree, people, person, places, in uniform (`#service`), places to see
   (`#visit`), help wanted (`#help`, `#help-<action id>`, and in api mode `#help-new`), stories, gallery, sources,
-  open questions, where the trail stops (`#walls`, `#wall-<person id>`) (`src/views.ts`, `src/places.ts`, `src/service.ts`,
+  where the trail stops (`#walls`, `#wall-<person id>`; `#research`, once "Open questions", leads there) (`src/views.ts`, `src/places.ts`, `src/service.ts`,
   `src/actions.ts`, `src/walls.ts`, and the newer member pages beside them).
 - Header: the browsing pages (Overview, Pedigree, People, Places, In uniform, Places to see, Help wanted, Stories, Gallery)
   are a row that scrolls sideways when it must (a fade marks the cut edge; the current page is scrolled into
-  view); everything else (Sources, Open questions, Where the trail stops and, in api mode, Suggest a change, My
+  view); everything else (Sources, Where the trail stops and, in api mode, Suggest a change, My
   suggestions, Admin, Account) is under a **More** menu button that never scrolls away (`aria-expanded`, arrow keys, Escape; marked
   when one of its pages is open). Addresses: see below. From 1260 px up the name,
   the row and the search box share one line; below that the row has a line of its own.
@@ -1533,8 +1550,8 @@ admins, and to everyone once approved). Other refusals: `404 not_found` (no wall
 Approval does not change the built file: approved re-checks come down with the export of the `suggestion` table
 (`npx tsx scripts/db-export.ts --to <private dir>`), and research logs each with `tools/recheck.ts --mark`.
 
-**Web.** "Where the trail stops" is in the **More** menu beside Open questions, and the two pages share one tab
-strip ("Open questions, branch by branch" | "Where the trail stops"), so they read as one section. The list
+**Web.** "Where the trail stops" is in the **More** menu (the "Open questions" page that stood beside it has been
+taken out, and its address leads here). The list
 groups walls by branch, then by area; verdict chips with counts filter by verdict; further filters: branch,
 "Open only", "Not checked for six months"; a row shows name, years and relationship, place, verdict, how many
 searches are logged and how many found nothing, and when it was last checked. A wall's page (`#wall-<person id>`)

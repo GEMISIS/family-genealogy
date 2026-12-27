@@ -338,7 +338,7 @@ export async function closeDatabases(): Promise<void> {
 }
 
 /** `extras`: also publish service by war, places to see and the saved-copy list (a current data build). */
-export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review'; mailer?: Mailer; noticeTimeoutMs?: number; startCopies?: () => Promise<void> } = {}): TestApp {
+export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review'; mailer?: Mailer; noticeTimeoutMs?: number; startCopies?: () => Promise<void>; partSizes?: { index?: number; media?: number; tags?: number }; treeRevalidateMs?: number } = {}): TestApp {
   let clock = START;
   const now = () => clock;
   const given = opts.raw ?? fixtureRaw();
@@ -395,7 +395,8 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
     noticeTimeoutMs: opts.noticeTimeoutMs,
     startCopies: opts.startCopies,
     // tests look at what they just wrote: no trusting a loaded tree for a while
-    treeRevalidateMs: 0,
+    treeRevalidateMs: opts.treeRevalidateMs ?? 0,
+    treePartSizes: opts.partSizes,
   });
   const app: App = {
     deps: inner.deps,
