@@ -699,12 +699,13 @@ suggestion is accepted for review only if the anchor is **in scope**:
    of L, a descendant of L, or the spouse of any of those. Consent given by one member opens that branch to **every** signed-in
    relative and their agents; switching it off closes it again for new submissions (pending ones
    stay in the queue for the admin to decide).
-3. **An unattached person.** The anchor is **not living** (neither `living` nor `minor`) and has **no
-   family link of any kind**: no parent, child, possible (lead) parent or child, adoptive or step
-   relation, or spouse or partner, in either direction. They belong to nobody's branch, so there is
-   nobody to ask. (Typically a relative whose parents are not yet known, whom nothing in the data ties
-   to their family.) Once a link to them is on record, rules 1 and 2 alone decide. A living person or
-   child with no link stays closed unless rule 2 opens them.
+3. **Unattached people.** The anchor is **not attached to the living family's tree**: take everyone
+   connected to them through any number of family links (parent or child, possible (lead) ones
+   included, adoptive or step relation, spouse or partner, in either direction); **nobody in that group
+   is `living` or `minor`**. Such a group belongs to nobody's branch, so there is nobody to ask: a
+   relative whose parents are not yet known, and the wife and children that research finds for them,
+   all stay open. Anyone connected, however distantly, to a living person (everyone in the main tree)
+   is decided by rules 1 and 2 alone, so a living person or child is never open by this rule.
 **A link counts only once an admin has confirmed it.** "This is me" is self-declared: any registered
 user can pick any living adult from the tree. So the link is *pending* until an admin, who knows who
 the account belongs to, confirms it on the Users page (`linkStatus: "none" | "pending" | "confirmed"`

@@ -27,7 +27,7 @@ const GAPS_MAX = 40;
 export const SCOPE_EXPLANATION: Record<string, string> = {
   'direct-line': 'Open. This person is on the direct ancestral lines of the family (a direct ancestor, the husband or wife of one, or a deceased brother or sister of one), which are always open for research.',
   consented: 'Open. A family member in this branch has switched on research consent, which opens it for every signed-in relative.',
-  unattached: 'Open. This person is not living and is not attached to any family in the tree, so no branch has a say over them. Once a family link to them is on record, the usual rule applies.',
+  unattached: 'Open. This person is not attached to the living family\'s tree: neither they nor anyone connected to them by family links is living, so no branch has a say over them. Once a link ties them to the living family, the usual rule applies.',
   closed: BRANCH_CLOSED_MESSAGE,
 };
 

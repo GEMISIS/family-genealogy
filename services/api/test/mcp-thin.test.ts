@@ -136,7 +136,7 @@ describe('list_under_researched', () => {
     const w = await world();
     const open = (await tool(w, all)).data;
     expect(ids(open)).not.toContain('hal');
-    // attached to no family: in nobody's branch, so in scope
+    // not attached to the living family: in nobody's branch, so in scope
     expect(row(open, 'nil').inScope).toBe(true);
     expect(open.people.every((p: { inScope: boolean }) => p.inScope)).toBe(true);
     const everyone = (await tool(w, { in_scope_only: false, ...all })).data;

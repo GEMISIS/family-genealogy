@@ -8,6 +8,6 @@ export function researchLineHtml(r: (Pick<ResearchScope, 'open'> & Partial<Resea
   if (!r.open) return '<p class="research closed"><b>Closed:</b> no one in this branch has approved research yet. A relative in this branch who has an account (an administrator invites them) can switch on research consent on their account page.</p>';
   const why = r.reason === 'consented' && r.via ? ' — opened by <a href="#p-' + esc(r.via.personId) + '">' + esc(r.via.name || r.via.personId) + '</a>'
     : r.reason === 'direct-line' ? ' — a direct line of the family'
-      : r.reason === 'unattached' ? ' — not attached to a family in the tree yet' : '';
+      : r.reason === 'unattached' ? ' — not attached to the living family’s tree yet' : '';
   return '<p class="research open"><b>Open for research</b>' + why + '</p>';
 }

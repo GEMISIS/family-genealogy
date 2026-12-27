@@ -240,10 +240,10 @@ describe('update_person', () => {
     expect(await stored(w)).toEqual({ rows: 0, sets: 0 });
   });
 
-  it('takes changes about someone attached to no family, unless they are living', async () => {
+  it('takes changes about someone not attached to the living family, unless they are living', async () => {
     // nil has no parent, child or partner on record, and nobody has consented to anything
     const w = await world();
-    expect((await tool(w, w.member, 'get_research_scope', { personId: 'nil' })).data).toMatchObject({ open: true, reason: 'unattached', explanation: expect.stringContaining('not attached to any family') });
+    expect((await tool(w, w.member, 'get_research_scope', { personId: 'nil' })).data).toMatchObject({ open: true, reason: 'unattached', explanation: expect.stringContaining('not attached to the living family') });
     expect((await tool(w, w.member, 'get_person_for_update', { id: 'nil' })).data.canUpdate).toBe(true);
     expect((await tool(w, w.member, 'update_person', send([home('Harwell')], { personId: 'nil' }))).data).toMatchObject({ applied: 0, waiting: 1 });
     const living = raw();

@@ -1079,26 +1079,38 @@ export function directLineMask(idx: TreeIndex, rootIds?: string[]): Uint8Array {
 }
 
 /**
- * People who belong to nobody's branch: not living (`isLiving`: neither `living` nor `minor`) and with no
- * family link. A family link is any tie to another person of the record, read in both directions: a parent,
- * a possible (unproven) parent, an adoptive parent, a step relation (`steps`) or a husband, wife or partner
- * (`spouses`). So the child, possible child, adopted child or step-parent at the other end is linked too.
- * A lead counts: it may yet put the person in someone's branch. An id that is not in the record ties nobody,
+ * People who belong to nobody's branch: not attached to the living family's tree. Everyone tied to one
+ * another by family links, through any number of steps, is one group, and a group with no living person or
+ * child in it (`isLiving`: `living` or `minor`) is unattached, all of it. So research that finds a wife or a
+ * child for someone on their own does not shut their page; a tie to anyone who reaches the living does.
+ * A family link is any tie to another person of the record, read in both directions: a parent, a possible
+ * (unproven) parent, an adoptive parent, a step relation (`steps`) or a husband, wife or partner (`spouses`).
+ * A lead counts: it may yet put the group in someone's branch. An id that is not in the record ties nobody,
  * and neither do associations (witness, guardian and the like), which are not family.
  */
 export function unattachedMask(idx: TreeIndex): Uint8Array {
   const n = idx.people.length;
-  const tied = new Uint8Array(n);
+  // union-find: each group is named by one of its people
+  const head = Int32Array.from({ length: n }, (_, i) => i);
+  const find = (i: number) => {
+    while (head[i] !== i) {
+      head[i] = head[head[i]];
+      i = head[i];
+    }
+    return i;
+  };
   for (let i = 0; i < n; i++) {
     const p = idx.people[i];
     // the index keeps no arrays for these two, as nothing walks them
     const adoptive = link(p.adoptive, idx.pos, i);
     const steps = Array.isArray(p.steps) ? link(p.steps.map((s) => s?.id), idx.pos, i) : [];
     for (const list of [idx.parents[i], idx.leadParents[i], idx.spouses[i], adoptive, steps]) {
-      for (const j of list) tied[i] = tied[j] = 1;
+      for (const j of list) head[find(i)] = find(j);
     }
   }
-  return tied.map((t, i) => (t || isLiving(idx.people[i]) ? 0 : 1));
+  const alive = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (isLiving(idx.people[i])) alive[find(i)] = 1;
+  return Uint8Array.from({ length: n }, (_, i) => (alive[find(i)] ? 0 : 1));
 }
 
 /** One registered person's consent: "I am `personId`, and my branch may be researched". */
