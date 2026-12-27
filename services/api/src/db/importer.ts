@@ -250,7 +250,11 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     const out: Person = { ...p, parents: (p.parents ?? []).filter(known), spouses: (p.spouses ?? []).filter((s) => s && known(s.id) && !hides(removed.fields, p.id, 'spouses') && !hides(removed.fields, s.id, 'spouses')), src: (p.src ?? []).filter(cited) };
     if (p.leadParents) out.leadParents = p.leadParents.filter(known);
     if (p.adoptive) out.adoptive = p.adoptive.filter(known);
-    if (p.steps) out.steps = p.steps.filter((s) => s && known(s.id));
+    // (a step-parent by a marriage, or to a parent, that was removed for good is none)
+    const gone = (via: string | undefined, s: string) => !!via && (removed.people.has(via) || hides(removed.fields, p.id, 'parents') || hides(removed.fields, via, 'spouses') || hides(removed.fields, s, 'spouses'));
+    if (p.steps) out.steps = p.steps.filter((s) => s && known(s.id) && !gone(s.via, s.id));
+    const wed = (p.spouses ?? []).some((s) => s && s.id === p.relVia) && (hides(removed.fields, p.id, 'spouses') || hides(removed.fields, p.relVia, 'spouses'));
+    if (p.relVia && (removed.people.has(p.relVia) || wed)) delete out.relVia;
     if (p.timeline) out.timeline = p.timeline.map((t) => ({ ...t, s: (t.s ?? []).filter(cited) }));
     const dropped = (p.parents ?? []).length - out.parents.length + ((p.spouses ?? []).length - out.spouses.length) + ((p.src ?? []).length - out.src.length);
     if (dropped) skipped.push(`person ${p.id}: ${dropped} reference(s) to people or sources the workspace does not have`);

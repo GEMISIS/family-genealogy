@@ -184,7 +184,17 @@ export async function removeField(q: Queryable, id: string, field: string, ctx: 
     // the same marriage in the partner's own record
     partners.push(...person.spouses.map((s) => s.id));
     await rewriteRecords(q, [...new Set(partners)], (r) => (Array.isArray(r.spouses) ? { ...r, spouses: r.spouses.filter((s) => !isPlainObject(s) || s.id !== id) } : r), ctx);
+    // someone said to be related through a partner is said to be married to them
+    for (const other of new Set(partners)) {
+      for (const [one, via] of [[id, other], [other, id]]) {
+        await q.execute('UPDATE fh.person SET relation_via_id = NULL WHERE id = $1 AND relation_via_id = $2', [one, via]);
+        await rewriteRecords(q, [one], ({ relVia, ...r }) => (relVia === undefined || relVia === via ? r : { ...r, relVia }), ctx);
+      }
+    }
   }
+  // a step-parent is one by a marriage to a parent, and says both
+  if (field === 'spouses') await removeSteps(q, 'parent_id = $1 OR via_parent_id = $1', id, ctx);
+  if (field === 'parents') await removeSteps(q, 'child_id = $1', id, ctx);
   if (field === 'lived' || field === 'timeline') {
     // hidden with the field were the lines and homes added on the site too
     const lines = (await q.query<Row>('SELECT id, origin, kind FROM fh.event WHERE person_id = $1', [id])).filter((e) => lineField(e) === field).map((e) => String(e.id));
@@ -207,6 +217,21 @@ export async function removeField(q: Queryable, id: string, field: string, ctx: 
   // nothing is left for the mark to hide
   await q.execute('DELETE FROM fh.hidden_field WHERE person_id = $1 AND field = $2', [id, field]);
   return true;
+}
+
+/** Step links that name the marriage they come from: the research's go, one recorded on the site stays without it. */
+async function removeSteps(q: Queryable, where: string, id: string, ctx: RemovalContext): Promise<void> {
+  const rows = await q.query<Row>(`SELECT child_id, parent_id, kind, origin FROM fh.parent_link WHERE via_parent_id IS NOT NULL AND (${where})`, [id]);
+  for (const l of rows) {
+    const ends = [l.child_id, l.parent_id];
+    if (l.kind === 'step' && l.origin !== 'site') {
+      await q.execute('DELETE FROM fh.citation WHERE child_id = $1 AND parent_id = $2', ends);
+      await q.execute('DELETE FROM fh.parent_link WHERE child_id = $1 AND parent_id = $2', ends);
+    } else await q.execute('UPDATE fh.parent_link SET via_parent_id = NULL WHERE child_id = $1 AND parent_id = $2', ends);
+  }
+  const gone = new Set(rows.map((l) => `${String(l.child_id)} ${String(l.parent_id)}`));
+  await scrubRows(q, ['parent_link'], id, (v) => gone.has(`${String(v.child_id)} ${String(v.parent_id)}`) && isPlainObject(v) && typeof v.via_parent_id === 'string', ctx);
+  for (const child of new Set(rows.map((l) => String(l.child_id)))) await rewriteRecords(q, [child], (r) => (Array.isArray(r.steps) ? { ...r, steps: r.steps.filter((s) => !isPlainObject(s) || !s.via || !gone.has(`${child} ${String(s.id)}`)) } : r), ctx);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -239,7 +264,7 @@ export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext)
   }
   await q.execute('DELETE FROM fh.citation WHERE event_id = $1', [id]);
   await q.execute('DELETE FROM fh.event WHERE id = $1', [id]);
-  await scrubLog(q, 'event', [id], ctx);
+  await scrubLog(q, 'event', await earlierIds(q, id), ctx);
   await scrubRows(q, ['citation'], id, (v) => v.event_id === id, ctx);
   await blankChanges(q, new Set([`line:${id}`]), id, ctx);
   return true;
@@ -265,6 +290,18 @@ async function wordingsOf(q: Queryable, personId: string, line: Line): Promise<L
     if (!now.some((t) => isLine(t, earlier))) out.push(earlier);
   }
   return out;
+}
+
+/** An entry of My story changed while it waited was sent again under a new id (core/story.ts): the ids it had before, and this one. */
+async function earlierIds(q: Queryable, id: string): Promise<string[]> {
+  const ids = [id];
+  for (let at = 0; at < ids.length; at++) {
+    const made = (await q.query<Row>("SELECT at, account_id FROM fh.change_log WHERE table_name = 'event' AND row_id = $1 AND action = 'create' ORDER BY id LIMIT 1", [ids[at]]))[0];
+    if (!made) continue;
+    // one request takes the old one out and puts the new one in
+    for (const e of await q.query<Row>("SELECT row_id FROM fh.change_log WHERE table_name = 'event' AND action = 'delete' AND at = $1 AND account_id = $2", [made.at, made.account_id])) if (!ids.includes(String(e.row_id))) ids.push(String(e.row_id));
+  }
+  return ids;
 }
 
 /** A record without one line of its timeline or one of its homes. */

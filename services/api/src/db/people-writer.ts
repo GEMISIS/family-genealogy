@@ -417,6 +417,9 @@ export async function planDeletePerson(q: Queryable, plan: Plan, id: string): Pr
   run('DELETE FROM fh.hidden_field WHERE person_id = $1', 1);
   run('DELETE FROM fh.invite WHERE person_id = $1', counts.invites);
   run('UPDATE fh.person SET relation_via_id = NULL WHERE relation_via_id = $1', 1);
+  // a step-parent the research has by a marriage to them is one no more; one recorded on the site stays, without the marriage
+  run("DELETE FROM fh.citation WHERE EXISTS (SELECT 1 FROM fh.parent_link l WHERE l.child_id = fh.citation.child_id AND l.parent_id = fh.citation.parent_id AND l.via_parent_id = $1 AND l.kind = 'step' AND (l.origin IS NULL OR l.origin <> 'site'))", 1);
+  run("DELETE FROM fh.parent_link WHERE via_parent_id = $1 AND kind = 'step' AND (origin IS NULL OR origin <> 'site')", 1);
   run('UPDATE fh.parent_link SET via_parent_id = NULL WHERE via_parent_id = $1', 1);
   run('UPDATE fh.suggestion SET person_id = NULL, person_name = NULL WHERE person_id = $1', 1);
   run('DELETE FROM fh.person WHERE id = $1', 1);

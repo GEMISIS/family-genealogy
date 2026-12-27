@@ -153,7 +153,8 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
     const hidden = await hiddenFields(q);
     const names = await q.query<PersonNameRow>(`SELECT ${PERSON_NAME_COLUMNS.join(', ')} FROM fh.person_name`);
     const links = await q.query<LinkRow>('SELECT child_id, parent_id, kind, grade, is_possible, step_timing, via_parent_id, position, step_position, origin FROM fh.parent_link');
-    const partnerships = (await q.query<PartnershipRow>('SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, end_date, end_year, end_reason, end_place, text_a, text_b, position_a, position_b, grade FROM fh.partnership')).filter((s) => partnershipShown(hidden, s));
+    const allPartnerships = await q.query<PartnershipRow>('SELECT id, person_a_id, person_b_id, kind, start_date, start_year, start_place, end_date, end_year, end_reason, end_place, text_a, text_b, position_a, position_b, grade FROM fh.partnership');
+    const partnerships = allPartnerships.filter((s) => partnershipShown(hidden, s));
     const sourceRows = await q.query<SourceRow>('SELECT id, number, title, kind, url, says, quote, checked, origin, dead_link, wayback_url, copy_kept, held_by, reference FROM fh.source WHERE hidden_at IS NULL ORDER BY position, number');
     const personCites = await q.query<{ person_id: string; source_id: string }>('SELECT person_id, source_id FROM fh.citation WHERE person_id IS NOT NULL AND field IS NULL ORDER BY person_id, position');
     const eventCites = await q.query<{ person_id: string; source_id: string }>(
@@ -271,6 +272,23 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
       const years = fields.has('born') || fields.has('died') ? lifespanOf({ born: p.born?.d, died: p.died?.d, living: p.living === 1 }) : siteYears(p, marksOf(people[i].site_fields));
       if (years !== undefined) p.years = years;
     });
+    // A step-parent of the research's is one by a marriage to a parent (`via`), and a relation may be through someone
+    // (`relVia`): neither names a person who is hidden, nor a marriage or a parent that is. (As core/viewer.ts has it.)
+    const hiddenPairs = new Set(allPartnerships.filter((s) => !partnershipShown(hidden, s)).map((s) => s.id));
+    const recorded = new Set(links.filter((l) => l.origin === 'site').map((l) => `${l.child_id} ${l.parent_id}`));
+    for (const p of peopleOut) {
+      if (p.steps) {
+        const steps = p.steps.flatMap((s) => {
+          if (!s.via || (isKnown(s.via) && !hides(hidden, p.id, 'parents') && !hiddenPairs.has(partnershipIdOf(s.id, s.via)))) return [s];
+          // one recorded on the site is a link of its own, whoever they married
+          const { via: _via, ...own } = s;
+          return recorded.has(`${p.id} ${s.id}`) ? [own] : [];
+        });
+        if (steps.length) p.steps = steps;
+        else delete p.steps;
+      }
+      if (p.relVia && (!isKnown(p.relVia) || hiddenPairs.has(partnershipIdOf(p.id, p.relVia)))) delete p.relVia;
+    }
     // a home hidden on its own is not in the line of homes either
     const hiddenHomes = new Set((await q.query<{ id: string }>("SELECT id FROM fh.event WHERE origin = 'lived' AND hidden_at IS NOT NULL")).map((r) => r.id));
     if (hiddenHomes.size) {

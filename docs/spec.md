@@ -2055,7 +2055,10 @@ section is the detail. `docs/database.md` describes every table and query.
   and in the year view too; `timeline` with every line of it, those the person added about themselves included
   (an office, an election and the like are hidden on their own); `spouses` with the partnership on both partners'
   pages; `parents` (foster parents too), `leadParents`, `adoptive` and `steps` with the link on the parent's page;
-  `media` with the person's name on each picture; `photo` with the crop. A field's sources go with it. A home
+  `media` with the person's name on each picture; `photo` with the crop. A field's sources go with it. A step-parent
+  the research has by a marriage (`steps[].via`) is left out with the person they married, that marriage, or the
+  child's parents (one recorded on the site stays, without `via`), and `relVia` with the person it names or the
+  marriage to them: in the index, whole and in parts, and on the person's page. A home
   hidden on its own leaves the line of homes. Words written elsewhere that happen to say the same (a biography, a
   chapter, a source's own title, a tag's label) are not the field: they are hidden or changed where they stand.
 - **The changes kept with a page** hold copies of what they changed. A member's history, inbox, suggestions, sets
