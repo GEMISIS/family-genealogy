@@ -106,6 +106,10 @@ A **workspace** is a folder of research files; `sample/` shows every part of the
   archive/                           a saved copy of every cited source (tools/archive.ts)
 ```
 
+A path written in one of these files (a picture's `file` or `src`) has to stay inside the workspace:
+`../`, an absolute path elsewhere and a link that leads out are refused. That includes a folder of
+the workspace that is itself a link to somewhere else; keep the files in the workspace.
+
 1. Make the workspace. The default private place is `family-history/` at the repo root, which
    git ignores entirely; anywhere else works with `--workspace <dir>` or `FH_WORKSPACE`.
 2. Copy `family.config.example.json` to `family.config.json` (git-ignored) and describe your family:
