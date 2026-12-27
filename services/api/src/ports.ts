@@ -397,6 +397,21 @@ export interface StripResult {
   bytes: number;
 }
 
+/** A picture of the site at the size a link preview wants (core/images.ts `previewImage`); the answer is the bytes, nothing is stored. */
+export interface PreviewJob {
+  kind: 'preview';
+  /** `media/<name>.jpg`. */
+  sourceKey: string;
+}
+
+/** What the image function answers a PreviewJob: JSON is all an invocation can carry, so the bytes are base64. */
+export interface PreviewResult {
+  width: number;
+  height: number;
+  bytes: number;
+  data: string;
+}
+
 /**
  * Re-encodes an uploaded picture before it is ever served: decoded, turned upright, every piece of
  * metadata dropped (camera, date, GPS position), made no larger than it needs to be, written as
@@ -410,6 +425,8 @@ export interface StripResult {
 export interface ImageProcessor {
   process(job: ImageJob): Promise<ImageResult>;
   strip(job: StripJob): Promise<StripResult>;
+  /** A stored picture made small for a link preview (JPEG, no metadata). Nothing is written. */
+  preview(job: PreviewJob): Promise<Uint8Array>;
 }
 
 // ---------------------------------------------------------------------------------------------

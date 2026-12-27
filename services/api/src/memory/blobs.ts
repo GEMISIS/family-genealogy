@@ -195,7 +195,8 @@ export class FileBlobStore implements BlobStore {
   async getBytes(key: string): Promise<Uint8Array> {
     const file = this.uploadFile(key) ?? this.localMedia(key);
     if (!file) throw new Error('NoSuchKey');
-    return readFile(file);
+    // a picture nobody added here is one of the research's, built beside the data (site/p)
+    return readFile(key.startsWith('media/') && !existsSync(file) ? join(this.dataDir, '..', 'p', key.slice('media/'.length)) : file);
   }
 
   async putBytes(key: string, bytes: Uint8Array): Promise<void> {

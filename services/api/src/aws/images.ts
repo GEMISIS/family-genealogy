@@ -1,6 +1,6 @@
 /** The image function, invoked from the API function (`lambda:InvokeFunction` on that one function). */
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
-import type { ImageJob, ImageProcessor, ImageResult, StripJob, StripResult } from '../ports';
+import type { ImageJob, ImageProcessor, ImageResult, PreviewJob, PreviewResult, StripJob, StripResult } from '../ports';
 import { ImageError } from '../ports';
 
 export class LambdaImageProcessor implements ImageProcessor {
@@ -13,7 +13,7 @@ export class LambdaImageProcessor implements ImageProcessor {
     this.client = client ?? new LambdaClient({});
   }
 
-  private async invoke<T>(job: ImageJob | StripJob): Promise<T> {
+  private async invoke<T>(job: ImageJob | StripJob | PreviewJob): Promise<T> {
     const out = await this.client.send(new InvokeCommand({ FunctionName: this.functionName, InvocationType: 'RequestResponse', Payload: Buffer.from(JSON.stringify(job)) }));
     if (out.FunctionError || !out.Payload) throw new Error('ImageFunctionFailed');
     const result = JSON.parse(Buffer.from(out.Payload).toString('utf8')) as T | { error?: string };
@@ -27,5 +27,9 @@ export class LambdaImageProcessor implements ImageProcessor {
 
   strip(job: StripJob): Promise<StripResult> {
     return this.invoke<StripResult>(job);
+  }
+
+  async preview(job: PreviewJob): Promise<Uint8Array> {
+    return Buffer.from((await this.invoke<PreviewResult>(job)).data, 'base64');
   }
 }
