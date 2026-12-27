@@ -11,6 +11,7 @@
  * their own and are hidden on their own.
  */
 import type { Person } from '../core/types';
+import { isPlainObject } from '../core/validate';
 import type { Queryable, Row } from './types';
 
 /** Person id → the names of their hidden fields (core/admin.ts PERSON_FIELDS). */
@@ -108,10 +109,18 @@ export interface Removed {
   journeys: ReadonlySet<string>;
   events: ReadonlySet<string>;
   files: ReadonlySet<string>;
+  /** Records of the structured file an administrator deleted, by table and id (`event|ms-…`): one taken back is not among them. */
+  records: ReadonlySet<string>;
+  /** What is kept of such records, and of milestones removed for good, to know them again in other words (db/likeness.ts). */
+  likes: readonly string[];
 }
 
+/** Nothing was removed. */
+export const NOTHING_REMOVED: Removed = { people: new Set(), fields: new Map(), media: new Set(), journeys: new Set(), events: new Set(), files: new Set(), records: new Set(), likes: [] };
+
 export async function removedForGood(q: Queryable): Promise<Removed> {
-  const rows = await q.query<Row>("SELECT table_name, row_id FROM fh.change_log WHERE action = 'removed'");
+  const rows = await q.query<Row>("SELECT table_name, row_id, detail FROM fh.change_log WHERE action = 'removed'");
+  const deleted = (await q.query<Row>("SELECT table_name, row_id, detail FROM fh.change_log WHERE action = 'delete' AND actor = 'account' AND undone_at IS NULL AND detail IS NOT NULL")).filter((r) => isPlainObject(r.detail) && typeof r.detail.type === 'string');
   const of = (kind: string) => new Set(rows.filter((r) => r.table_name === kind).map((r) => String(r.row_id)));
   const fields = new Map<string, Set<string>>();
   for (const target of of('field')) {
@@ -119,5 +128,5 @@ export async function removedForGood(q: Queryable): Promise<Removed> {
     const id = target.slice(0, at);
     (fields.get(id) ?? fields.set(id, new Set()).get(id)!).add(target.slice(at + 1));
   }
-  return { people: of('person'), fields, media: of('media'), journeys: of('journey'), events: of('event'), files: of('source-file') };
+  return { people: of('person'), fields, media: of('media'), journeys: of('journey'), events: of('event'), files: of('source-file'), records: new Set(deleted.map((r) => `${String(r.table_name)}|${String(r.row_id)}`)), likes: [...rows, ...deleted].flatMap((r) => (isPlainObject(r.detail) && typeof r.detail.like === 'string' ? [r.detail.like] : [])) };
 }

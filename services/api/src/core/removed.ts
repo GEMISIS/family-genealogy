@@ -10,6 +10,7 @@
  *
  * Everything here runs inside the caller's transaction.
  */
+import { likeOf } from '../db/likeness';
 import { NO_END, PARENT_FIELDS, alternateField, forgetPlace, joinedTo, lineField, parentField } from '../db/hidden';
 import { forgetStory } from '../db/narrative';
 import { planDeletePerson, planPeople } from '../db/people-writer';
@@ -273,10 +274,10 @@ async function removeSteps(q: Queryable, where: string, id: string, ctx: Removal
 // one line of a life
 // ---------------------------------------------------------------------------------------------
 
-/** False when there is no such line. */
-export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext): Promise<boolean> {
-  const e = (await q.query<Row>('SELECT id, person_id, origin, kind, date_text, text, place_text FROM fh.event WHERE id = $1', [id]))[0];
-  if (!e) return false;
+/** Null when there is no such line. `like`: what the audit entry keeps of a milestone, so that the import knows it again in other words. */
+export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext): Promise<{ like?: string } | null> {
+  const e = (await q.query<Row>('SELECT id, person_id, origin, kind, title, year, date_text, text, place_text FROM fh.event WHERE id = $1', [id]))[0];
+  if (!e) return null;
   const personId = String(e.person_id);
   const line: Line = e.origin === 'lived' ? { said: String(e.place_text ?? '') } : { said: String(e.text ?? ''), date: String(e.date_text ?? '') };
   if ((e.origin === 'timeline' || e.origin === 'lived') && (await removeRecordLine(q, personId, e.origin, line, ctx))) {
@@ -290,7 +291,7 @@ export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext)
     for (const a of tells) await q.execute('DELETE FROM fh.alternate_fact WHERE id = $1', [a]);
     await scrubLog(q, 'alternate_fact', tells, ctx);
     await blankChanges(q, new Set(), personId, ctx, { also: (r) => r.person_id === personId && touchesOf(r).some((k) => k.startsWith('line:')) && words.some((said) => JSON.stringify(r.proposed).includes(JSON.stringify(said).slice(1, -1))) });
-    return true;
+    return {};
   }
   // a home of the research's that was changed on the site became this line: its earlier words are this one's too
   for (const r of await q.query<Row>("SELECT * FROM fh.suggestion WHERE person_id = $1 AND kind = 'profile' AND (proposed #>> '{}') LIKE $2", [personId, holding(id)])) {
@@ -302,7 +303,8 @@ export async function removeEvent(q: Queryable, id: string, ctx: RemovalContext)
   await scrubLog(q, 'event', await earlierIds(q, id), ctx);
   await scrubRows(q, ['citation'], id, (v) => v.event_id === id, ctx);
   await blankChanges(q, new Set([`line:${id}`]), id, ctx);
-  return true;
+  const like = e.origin === 'milestone' ? likeOf('milestone', e) : undefined;
+  return like ? { like } : {};
 }
 
 /** A line of the record's own as it is written: a line of the timeline has a date, a home has none. */

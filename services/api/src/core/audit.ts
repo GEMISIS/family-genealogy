@@ -106,7 +106,11 @@ export async function listAudit(q: Queryable, nowMs: number, month?: string): Pr
   const rows = await q.query<Row>(`SELECT at, account_id, table_name, row_id, action, reason, detail FROM fh.change_log WHERE at >= $1 AND at < $2 AND action IN (${marks}) ORDER BY at DESC, id DESC LIMIT 200`, [from, to, ...AUDIT_ACTIONS]);
   return rows.map((r) => {
     const entry: AuditEntry = { at: iso(r.at as Date) ?? '', by: String(r.account_id ?? ''), action: r.action as AuditAction, kind: String(r.table_name), target: String(r.row_id), reason: typeof r.reason === 'string' ? r.reason : '' };
-    if (r.detail && typeof r.detail === 'object') entry.detail = r.detail as AuditEntry['detail'];
+    if (r.detail && typeof r.detail === 'object') {
+      // (what the import knows a removed record by is for the import alone: db/likeness.ts)
+      const { like: _like, ...detail } = r.detail as NonNullable<AuditEntry['detail']>;
+      if (Object.keys(detail).length) entry.detail = detail;
+    }
     return entry;
   });
 }

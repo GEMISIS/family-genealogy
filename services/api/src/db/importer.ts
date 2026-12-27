@@ -760,6 +760,20 @@ export async function importWorkspace(db: Db, ws: RawData, opts: ImportOptions):
     const id = `${opts.nowMs.toString(36).padStart(9, '0')}${randomBytes(4).toString('hex')}`;
     plan.insert(DOCUMENT_SPEC, { kind: 'admin-notice', id, body: { id, at, type: 'import-kept', accountId: '', counts: siteKept } });
   }
+  // and of what it held back because it may be something they removed, in other words (how many of each kind): once, until
+  // it is something else that is held
+  const held = Object.entries(structured.held).map(([section, list]) => ({ section, ids: list.map((x) => x.id).sort() }));
+  const state = { held };
+  const [before] = await db.query<{ body: unknown }>("SELECT body FROM fh.document WHERE kind = 'import-held' AND id = 'main'");
+  if (canonical(before?.body ?? { held: [] }) !== canonical(state)) {
+    if (before) plan.update(DOCUMENT_SPEC, { kind: 'import-held', id: 'main', body: state });
+    else plan.insert(DOCUMENT_SPEC, { kind: 'import-held', id: 'main', body: state });
+    if (held.length) {
+      const at = new Date(opts.nowMs).toISOString();
+      const id = `${opts.nowMs.toString(36).padStart(9, '0')}${randomBytes(4).toString('hex')}`;
+      plan.insert(DOCUMENT_SPEC, { kind: 'admin-notice', id, body: { id, at, type: 'import-held', accountId: '', held: Object.fromEntries(held.map((h) => [h.section, h.ids.length])) } });
+    }
+  }
   const report: ImportReport = {
     people: peopleTally,
     sources: sourceTally,

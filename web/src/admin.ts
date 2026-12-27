@@ -271,7 +271,13 @@ function who(s: { by?: Author }): string {
 const NOTICE_PAGE: Record<string, readonly [string, string]> = {
   'identity-declined': ['admin-users', 'Accounts'], 'identity-self-confirmed': ['admin-identity', 'Identity'], 'identity-request': ['admin-identity', 'Identity'], 'identity-claim': ['admin-identity', 'Identity'], contribution: ['admin-contributions', 'Contributions'], 'profile-applied': ['admin-changes', 'Change log'],
 };
+/* the sections of the research's file, in words: one, and more */
+const HELD_WORD: Record<string, readonly [string, string]> = { milestones: ['office or other milestone', 'offices or other milestones'], occupations: ['line of work', 'lines of work'], enslaved: ['record of someone enslaved', 'records of people enslaved'] };
 function noticeText(n: AdminNotice, accounts: Map<string, AdminAccount> | null): string {
+  if (n.type === 'import-held') {
+    const all = Object.entries(n.held || {}), one = all.reduce((s, x) => s + x[1], 0) === 1;
+    return 'The import of the research held back ' + esc(all.map(([k, many]) => many + ' ' + (HELD_WORD[k] || [k, k])[many === 1 ? 0 : 1]).join(' and ')) + ': ' + (one ? 'it' : 'each') + ' may be something that was removed for good here, in other words. Nothing of ' + (one ? 'it' : 'them') + ' is on the site. If ' + (one ? 'it belongs' : 'one belongs') + ' in the record, add it on the person’s page.';
+  }
   const a = accounts ? accounts.get(n.accountId) : undefined, name = '<b>' + esc(a ? a.name || a.email : 'An account that has since been removed') + '</b>';
   const person = n.personId ? '<a href="#p-' + esc(n.personId) + '">' + esc(personName(n.personId, a && a.personId === n.personId ? a.personName : null)) + '</a>' : '';
   if (n.type === 'identity-declined') return name + ' answered “No, that is not me” when asked whether they are ' + (person || 'the person their account was made for') + '. The account was unlinked: it sees no family data until you link it to the right person.';

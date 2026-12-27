@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { MODERATED, PERSON_FIELDS } from '../src/core/admin';
 import type { Person, RawData } from '../src/core/types';
+import { importWorkspace } from '../src/db/importer';
 import { TOOLS } from '../src/mcp/tools';
 import { routes } from '../src/router';
 import type { TestApp } from './fixtures';
@@ -546,6 +547,72 @@ describe('the import keeps hidden what was hidden', () => {
     await reimport(w.t, raw);
     expect((await row(w, "SELECT text FROM fh.event WHERE title = 'Zanoffice'")).text).toBe('Zanoffice held three times.');
     expect(found(await readAll(w, ['gus']), ['Zanoffice'])).toEqual([]);
+  });
+});
+
+describe('the import knows again what was removed, in other words', () => {
+  type File = { milestones: Record<string, unknown>[]; occupations: Record<string, unknown>[] };
+  const reworded = (change: (file: File) => void): RawData => {
+    const raw = family();
+    change(raw.structured as File);
+    return raw;
+  };
+  const stored = async (w: World) => [...(await w.t.db.query<{ title: string }>("SELECT title FROM fh.event WHERE origin = 'milestone' AND person_id = 'gus' ORDER BY title")), ...(await w.t.db.query<{ title: string }>("SELECT title FROM fh.occupation WHERE person_id = 'gus' ORDER BY title"))].map((r) => r.title);
+  const notices = async (w: World) => (await w.admin.get('/api/admin/notices')).body.notices.filter((n: { type: string }) => n.type === 'import-held').map((n: { held: unknown }) => n.held);
+  const run = (w: World, raw: RawData) => {
+    w.t.advance(1000);
+    return importWorkspace(w.t.db, raw, { nowMs: w.t.now() });
+  };
+
+  it('an office removed for good and a line of work deleted do not come in under another id: they are held, counted and told', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/admin/remove', { kind: 'event', id: await eventId(w, "title = 'Zanoffice'"), reason: 'x' }));
+    const work = String((await row(w, "SELECT id FROM fh.occupation WHERE title = 'Zanwork'")).id);
+    ok(await w.admin.post(`/api/admin/facts/occupation/${work}/delete`, { reason: 'x' }));
+    // as they were: neither comes back, and there is nothing to tell
+    const same = await run(w, family());
+    expect([same.structured.held, await stored(w), await notices(w)]).toEqual([{}, [], []]);
+    // the note reworded; the title spelt otherwise and in another year; another title in the same year
+    const other = reworded((f) => {
+      f.milestones[0].note = 'Zanoffice held three times.';
+      f.occupations[1] = { ...f.occupations[1], title: 'ZANWORK!', from: '1944', from_year: 1944 };
+      f.milestones.push({ ...f.milestones[0], title: 'Zanoffice of the parish', note: undefined }, { ...f.milestones[0], title: 'Zanchurchwarden', date: '1951', year: 1951, note: undefined });
+    });
+    const report = await run(w, other);
+    expect(report.structured.held).toEqual({ occupations: [{ id: expect.any(String), entry: 2 }], milestones: [{ id: expect.any(String), entry: 1 }, { id: expect.any(String), entry: 3 }] });
+    expect(report.skipped.filter((x) => x.includes('Held for an administrator'))).toHaveLength(3);
+    expect(report.skipped.join(' ')).not.toMatch(/zan/i);
+    // what is like neither comes in as ever
+    expect(await stored(w)).toEqual(['Zanchurchwarden']);
+    expect(await notices(w)).toEqual([{ milestones: 2, occupations: 1 }]);
+    // once told, it is not told again until something else is held
+    const [{ id }] = (await w.admin.get('/api/admin/notices')).body.notices.filter((n: { type: string }) => n.type === 'import-held');
+    ok(await w.admin.post(`/api/admin/notices/${id}/dismiss`, {}));
+    const again = await run(w, other);
+    expect([Object.keys(again.structured.held).length, again.applied, await notices(w)]).toEqual([2, null, []]);
+    // someone else's office of the same name and year is another
+    await run(w, reworded((f) => void f.milestones.push({ ...f.milestones[0], person_id: 'ivy', note: undefined })));
+    expect(await row(w, "SELECT count(*) AS n FROM fh.event WHERE origin = 'milestone' AND person_id = 'ivy'")).toEqual({ n: 1 });
+  });
+
+  it('nothing of the removed words is kept to know it by, and no list gives out what is', async () => {
+    const w = await world();
+    ok(await w.admin.post('/api/admin/remove', { kind: 'event', id: await eventId(w, "title = 'Zanoffice'"), reason: 'x' }));
+    const [entry] = await w.t.db.query<{ detail: { like: string } }>("SELECT detail FROM fh.change_log WHERE action = 'removed'");
+    expect(entry.detail.like).toMatch(/^[0-9a-f]{12}(\.[0-9a-f]{24}){2}$/);
+    expect(found(await storage(w), ['Zanoffice'])).toEqual([]);
+    for (const path of ['/api/admin/audit', '/api/admin/changes', '/api/admin/changes?table=event']) expect(JSON.stringify((await w.admin.get(path)).body)).not.toContain(entry.detail.like.slice(0, 12));
+  });
+
+  it('a deletion that is taken back is forgotten, and the record is the research’s again', async () => {
+    const w = await world();
+    const work = String((await row(w, "SELECT id FROM fh.occupation WHERE title = 'Zanwork'")).id);
+    ok(await w.admin.post(`/api/admin/facts/occupation/${work}/delete`, { reason: 'x' }));
+    const [entry] = (await w.admin.get('/api/admin/changes?table=occupation')).body.changes;
+    ok(await w.admin.post(`/api/admin/changes/${entry.id}/undo`, { reason: 'x' }));
+    const report = await run(w, reworded((f) => { f.occupations[1] = { ...f.occupations[1], title: 'Zanwork' , note: 'Read again.' }; }));
+    expect(report.structured.held).toEqual({});
+    expect(await stored(w)).toContain('Zanwork');
   });
 });
 

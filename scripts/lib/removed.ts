@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Removed } from '../../services/api/src/db/hidden';
-import { removedForGood } from '../../services/api/src/db/hidden';
+import { NOTHING_REMOVED, removedForGood } from '../../services/api/src/db/hidden';
 import { removedKeys } from '../../services/api/src/db/removed-files';
 import type { Db } from '../../services/api/src/db/types';
 import { sqlState } from '../../services/api/src/db/types';
@@ -33,7 +33,7 @@ export async function askRemoved(open: () => Db, dryRun: boolean, say: (line: st
     db = open();
     return await removedForGood(db);
   } catch (e) {
-    if (NO_TABLES.has(sqlState(e) ?? '')) return { people: new Set(), fields: new Map(), media: new Set(), journeys: new Set(), events: new Set(), files: new Set() };
+    if (NO_TABLES.has(sqlState(e) ?? '')) return NOTHING_REMOVED;
     const why = e instanceof Error ? e.message : String(e);
     if (!dryRun) throw new RemovedUnknown(why);
     say(`warning: the database could not be reached (${why}). What was removed for good on the site is not known, so what follows may name files that a real run would leave out. A real run stops here.`);

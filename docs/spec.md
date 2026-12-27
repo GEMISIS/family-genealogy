@@ -2125,7 +2125,7 @@ section is the detail. `docs/database.md` describes every table and query.
   administrators get an `identity-declined` notice; the person row stays for them to deal with.)
   A notice goes when the request or contribution it announced has been decided.
   `GET /api/admin/notices` → `{notices: [{id, at, type, accountId, personId?, refId?}]}` (`type`:
-  identity-declined, identity-self-confirmed, identity-request, contribution);
+  identity-declined, identity-self-confirmed, identity-request, contribution, and `import-held` with `held`);
   `POST /api/admin/notices/{id}/dismiss`. Notices are shown on the admin pages; nothing is emailed.
 - Contributions: `GET /api/admin/contributions?status=pending|approved|declined` → `{contributions: [{id, status,
   note, created, decidedAt, by: {sub, name, email}, personId, personName, events, pictures}]}`;
@@ -2215,7 +2215,14 @@ section is the detail. `docs/database.md` describes every table and query.
   the research's files may go on saying it; a removed partnership is left out of both people's records. A hidden
   line of the timeline or of the homes is followed by its words when the list changes (they are known by their
   place), or by its date when it is reworded; a hidden milestone, work or enslaved record the research rewords
-  stays hidden. One that was *removed* and is then reworded is a new record, and comes in.
+  stays hidden. One that was *removed* and is then reworded has a new id (it is made from the words), and is held: the
+  audit entry of the removal has a `like` (`db/likeness.ts`), salted hashes of the person with the title as it is
+  compared (lower case, no accents or punctuation) and of the person with the kind and the year, and an entry of the file that is new and like
+  one of them is not made. It is counted by kind in the import's report (`structured.held`, with its place in the file)
+  and in an admin notice, `import-held` `{held: {milestones: 1}}`, once for the same entries. An administrator who wants
+  it adds it on the person's page. The same holds for a record deleted with `/api/admin/facts/{type}/{id}/delete`
+  (work, for one), until that is taken back: it does not come back by its id either. One reworded in its title *and* its
+  year or kind is not known again.
 - Change log: `GET /api/admin/changes?table=&row=&before=&limit=` → `{changes: [{id, at, by, actor, table, rowId,
   action, before, after, suggestionId, reason, undoneAt, undoes, canUndo}]}`; `POST /api/admin/changes/{id}/undo`
   `{force?, reason?}` → `{undone, table, rowId}` (`409 already_undone | not_undoable | changed_since`); the

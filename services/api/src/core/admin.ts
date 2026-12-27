@@ -980,9 +980,9 @@ export function createAdminService(deps: AdminDeps): AdminService {
         // one line of a life (a timeline entry, a home, something a member added about themselves)
         await write(() =>
           db.tx(async (q) => {
-            if (!(await removeEvent(q, id, ctx))) return notFound('entry');
+            const kept = (await removeEvent(q, id, ctx)) ?? notFound('entry');
             await bumpTreeVersion(q, at);
-            await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason });
+            await writeAudit(q, nowMs, admin, { action: 'removed', kind, target: id, reason, ...(kept.like ? { detail: { like: kept.like } } : {}) });
           }),
         );
       } else if (kind === 'source-file') {

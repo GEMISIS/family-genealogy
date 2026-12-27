@@ -23,6 +23,7 @@ import type { Removed } from './hidden';
 import { alternateField, hides } from './hidden';
 import { ENDED_AS, FACTS, FactError, factRowId, factSpec, planDeleteFact, planFact, readFact } from './facts';
 import { SERVICE_RECORD_COLUMNS, SERVICE_RECORD_SPEC, SERVICE_SOURCE_SPEC, sameWarName, serviceRows, serviceSourceRows, serviceYears } from './notebooks';
+import { LIKENED, isLike, sameRecord } from './likeness';
 import type { PlaceResolver } from './records';
 import { hashOf, parseDate } from './records';
 import type { Plan, TableSpec } from './sync';
@@ -94,6 +95,11 @@ export interface StructuredReport {
   service: SectionTally;
   battles: { links: number; ownBattles: number; ownConflicts: number; ownSides: number };
   sections: Record<string, SectionTally>;
+  /**
+   * Entries that may be a record an administrator removed, in other words: not made, for an administrator to look at.
+   * By section: the ids they would have had, and their places in the file (from 1).
+   */
+  held: Record<string, { id: string; entry: number }[]>;
 }
 
 /** The sections of the structured file, in the order they are written, with the kind of record each holds. */
@@ -111,7 +117,7 @@ export async function planStructured(db: Db, plan: Plan, service: ServiceData | 
   const file = structuredFile && typeof structuredFile === 'object' && !Array.isArray(structuredFile) ? (structuredFile as Record<string, unknown>) : null;
   const have = await known(db);
   for (const id of env.plannedPlaces) if (!have.places.has(id)) have.places.set(id, false);
-  const report: StructuredReport = { service: tally(), battles: { links: 0, ownBattles: 0, ownConflicts: 0, ownSides: 0 }, sections: {} };
+  const report: StructuredReport = { service: tally(), battles: { links: 0, ownBattles: 0, ownConflicts: 0, ownSides: 0 }, sections: {}, held: {} };
   const ctx: FactContext = {
     hasPerson: (id) => env.knownPerson(id),
     hasSource: env.hasSource,
@@ -147,7 +153,7 @@ export async function planStructured(db: Db, plan: Plan, service: ServiceData | 
     const changed: { fact: ReadFact; hash: string }[] = [];
     const fresh: Row[] = [];
     // removed for good on the site, itself or with the field it is part of
-    const gone = (key: string, row: Row): boolean => (type === 'milestone' ? env.removed.events.has(key) : type === 'name' ? hides(env.removed.fields, row.person_id, 'aka') : type === 'alternate' && row.subject_table === 'person' && hides(env.removed.fields, row.subject_id, alternateField(row.field)));
+    const gone = (key: string, row: Row): boolean => env.removed.records.has(`${spec.table}|${key}`) || (type === 'milestone' ? env.removed.events.has(key) : type === 'name' ? hides(env.removed.fields, row.person_id, 'aka') : type === 'alternate' && row.subject_table === 'person' && hides(env.removed.fields, row.subject_id, alternateField(row.field)));
     for (const [i, entry] of entries.entries()) {
       let fact: ReadFact;
       try {
@@ -170,7 +176,12 @@ export async function planStructured(db: Db, plan: Plan, service: ServiceData | 
       const hash = hashOf(entry);
       const old = stored.get(key);
       if (!old && gone(key, fact.row)) t.unchanged++;
-      else if (!old) {
+      else if (!old && LIKENED.includes(type) && env.removed.likes.some((like) => isLike(type, fact.row, like))) {
+        // reworded, it has another id: it does not come in by that alone
+        (report.held[name] ??= []).push({ id: key, entry: i + 1 });
+        env.skipped.push(`${name} entry ${i + 1}: may be a record that was removed for good on the site, in other words. Held for an administrator.`);
+        t.unchanged++;
+      } else if (!old) {
         fresh.push(fact.row);
         await planFact(db, plan, fact, { ...common, importHash: hash, position: i, stored: null });
         made(fact);
@@ -188,15 +199,12 @@ export async function planStructured(db: Db, plan: Plan, service: ServiceData | 
       t.updated++;
     }
     // A record is known by what it says, so one the research has reworded is another record: when the one it
-    // takes the place of was hidden, so is it (the same person's, with the same title, or of the same kind and year).
+    // takes the place of was hidden, so is it (db/likeness.ts).
     const lost = canHide && fresh.length ? [...stored].filter(([key, old]) => !wanted.has(key) && mine(old) && old.hidden_at !== null).map(([key]) => key) : [];
     if (lost.length) {
-      const person = (r: Row) => r.person_id ?? r.held_by_person_id ?? null;
-      const words = (r: Row) => fold(str(r.title) || str(r.name_as_written) || str(r.description));
-      const year = (r: Row) => r.year ?? r.from_year ?? r.record_year ?? null;
       for (const old of await selectIn<Row>(db, `SELECT * FROM fh.${spec.table}`, 'id', lost)) {
         for (const now of fresh) {
-          if (person(now) !== person(old) || !(words(now) === words(old) || (year(old) !== null && Number(year(now)) === Number(year(old)) && (now.kind ?? null) === (old.kind ?? null)))) continue;
+          if (!sameRecord(type, now, old)) continue;
           plan.statement(`UPDATE fh.${spec.table} SET hidden_at = $2, hidden_by = $3 WHERE id = $1`, [now.id, old.hidden_at, old.hidden_by], 1);
         }
       }

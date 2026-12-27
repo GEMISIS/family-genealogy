@@ -57,6 +57,8 @@ run(async () => {
     for (const [table, n] of Object.entries(report.tables)) console.log(`    ${table.padEnd(18)} +${n.insert} ~${n.update} -${n.delete}`);
     // counts only: what the workspace says about people is not printed
     if (report.skipped.length) console.log(`  ${report.skipped.length} reference(s) to things the workspace does not have were left out`);
+    // (which entries: their places in the structured file, for whoever keeps it)
+    for (const [section, list] of Object.entries(report.structured.held)) console.log(`  ${section}: ${list.length} held back, for each may be a record that was removed for good on the site, in other words (${list.length === 1 ? 'entry' : 'entries'} ${list.map((x) => x.entry).join(', ')} of the section). An administrator is told; what belongs in the record is added on the person's page.`);
     if (report.duplicateMedia) console.log(`  warning: ${report.duplicateMedia} picture record(s) share an id with another and were stored as <id>--<n>; the build should make picture ids unique (tools/photos.ts)`);
     if (report.placesTidied) console.log(`  ${report.placesTidied} place name(s) put right (no space before a comma, initials with their full stop)`);
     if (report.namePartsFilled) console.log(`  ${report.namePartsFilled} person(s) had their name parts (given names, surname, suffix, nickname) filled`);

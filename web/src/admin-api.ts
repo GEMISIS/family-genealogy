@@ -161,7 +161,7 @@ export interface IdentityDecided {
   settled?: boolean;
 }
 
-export type NoticeType = 'identity-declined' | 'identity-self-confirmed' | 'identity-request' | 'identity-claim' | 'contribution';
+export type NoticeType = 'identity-declined' | 'identity-self-confirmed' | 'identity-request' | 'identity-claim' | 'contribution' | 'import-held';
 
 /** Something an administrator should look at. Nothing is emailed: the admin pages show these. */
 export interface AdminNotice {
@@ -171,6 +171,8 @@ export interface AdminNotice {
   accountId: string;
   personId?: string;
   refId?: string;
+  /** of `import-held`: how many of each kind */
+  held?: Record<string, number>;
 }
 
 // ---------------------------------------------------------------------------------------------
