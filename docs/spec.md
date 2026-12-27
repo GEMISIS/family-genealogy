@@ -28,7 +28,7 @@ family-history/     the PRIVATE workspace: research, stories, photographs, archi
                     nothing in the repository depends on it being there. A workspace has this shape:
   research/         _baseline/{people,sources}.json (the first tree), <branch>/findings*.json, _supplements/ (hand-checked
                     additions; and journeys.json and structured.json, which the database import reads), _walls/, _actions.json
-  stories/          one JSON per chapter
+  stories/          one JSON per chapter; it cites the research's sources by their keys ("Citing sources in a chapter")
   photos/           originals, and p/*.jpg + manifest.json once tools/photos.ts has run
   site/data/*.json  built data (people, sources, media, stories, meta, places, service, visit, actions, walls) — rebuilt;
                     the static site reads it, and it is what the database import loads
@@ -218,7 +218,8 @@ as they are. On AWS nothing reads them at run time: `scripts/import-workspace.ts
   `sources/<file>`, or `cache/<branch>/<file>.txt` for page text a researcher saved by hand
 - `data/media.json` — `[{id,file:"p/abc.jpg",w,h,people:[ids],kind,caption,year?,credit?,page_url?,rights?,hidden?,avatarFor?,avatar?}]`
 - `data/stories.json` — `[{slug,order,branch,side,kicker,title,dek,hero,people:[ids],body:[blocks]}]` (the build's
-  blocks are `{t:"h"|"p"|"fig"|"q"|"people"}`; the import converts them to typed blocks and to one markdown document: "Chapters as one markdown document")
+  blocks are `{t:"h"|"p"|"fig"|"q"|"people"}`; the import converts them to typed blocks and to one markdown document: "Chapters as one markdown document";
+  a citation is `[^n]` in a block's words or `src: [n]` on the block, `n` the source's number)
 - `media/<name>.jpg` in the data bucket — the files named by `media[].file` / `avatar` (key = `media/` + basename),
   uploaded by `scripts/publish-data.ts`
 
@@ -2382,6 +2383,45 @@ in the text), a qualifier, and a second year. `"c. 1435"` → about; `"bef. 1790
   and `via_person_id`); what cannot be read is left out and counted in the import's notes. The import
   is idempotent, updates a changed entry in place, and removes an entry the file no longer has
   (records made on the site are never touched).
+
+#### Citing sources in a chapter
+
+A chapter (`stories/NN-slug.json`) cites the research's own sources, by the `key` each has in a
+research file. Its `branch` says whose keys a bare id means.
+
+```json
+{ "slug": "the-mill-town", "branch": "rowan-thorne", "title": "The mill town", "body": [
+  { "t": "p", "html": "Abel came home in 1945.[^R2]" },
+  { "t": "q", "text": "We came by the early train.", "cite": "A letter[^_supplements:V1]" },
+  { "t": "p", "html": "The family still has the shop ledger.", "src": ["R4", "linden-voss:L1"] }
+] }
+```
+
+- **One sentence**: `[^id]` straight after it, in a block's `html`, `text`, `caption` or `cite` (and a
+  dated line's `text`). One source to a mark; two sources are two marks, `[^R1][^R2]`.
+- **A whole block**: `"src": [ids]` on a `p`, `q` or `fig` block (or a dated line): the block rests on
+  these, and the marks are put after it. Not on `h` or `people` blocks, which show no sources.
+
+| Id | Means |
+|---|---|
+| `R1` | that key in the chapter's branch: `findings.json`'s, else the one in `leads.json`, `kin.json` or a `passN.json` |
+| `pass4:R1` | that file of the chapter's branch (`findings`, `leads`, `kin`, `pass4`, `pass5-dates`, …) |
+| `linden-voss:L1` | another branch, looked up the same way; `linden-voss/pass4:L1` one file of it |
+| `_family:F1` | `research/_family/findings.json` |
+| `_supplements:V1` | a file of `research/_supplements/`; `_supplements/service-and-places:V1` one of them |
+| `old:7`, `7` | source 7 of the first tree (`_baseline/sources.json`), or number 7 of the record |
+
+`findings.json` goes first, so a later round that uses a key again takes no citation away from a
+chapter already written; a source of that round then needs its file (`pass4:R1`). A key that two files
+give to different sources, neither of them `findings.json`, is refused until the file is named. A key
+made of digits only needs its file too (`findings:12`). The sources of `journeys.json` cannot be cited.
+Numbers of the record can move between builds, keys do not: cite by key.
+
+The build (`tools/cite.ts`) writes the record's numbers into `site/data/stories.json` (`[^n]`,
+`src: [n]`) and keeps every cited source in `sources.json`, whether or not a profile cites it. A
+citation that names no source is left out of the chapter, never failing the build, with a line in
+`research/_merge-report.txt`: `stories/01-the-mill-town.json: [^R9] left out: unknown source`.
+`\[^R1]` stays as written.
 
 ### Routes (signed in, identity settled)
 

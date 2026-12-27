@@ -266,7 +266,11 @@ export interface StoryBlock {
   text?: string;
   media?: string;
   caption?: string;
+  /** who a quote is from */
+  cite?: string;
   ids?: string[];
+  /** the sources the whole block rests on: ids in a chapter's file, the record's numbers once built (tools/cite.ts) */
+  src?: SourceKey[];
   [more: string]: unknown;
 }
 export interface Story {
