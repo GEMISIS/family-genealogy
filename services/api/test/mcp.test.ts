@@ -54,7 +54,7 @@ const CHALLENGE = `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protect
 interface World {
   t: TestApp;
   admin: Client;
-  /** A personal access token of the admin (an ordinary relative's, until they let their assistants act as one). */
+  /** A personal access token of the admin (an ordinary relative's, until it is let act as one). */
   token: string;
 }
 
@@ -180,13 +180,13 @@ describe('who may call /mcp', () => {
     expect((await w.admin.get('/api/me')).body.user.isAdmin).toBe(true);
     const req = { method: 'POST', path: '/mcp', query: {}, headers: { authorization: `Bearer ${w.token}` }, cookies: {}, body: null };
     expect((await w.t.app.deps.bearerUser(req))?.isAdmin).toBe(false);
-    // an administrator's token, without the switch: no administrator's tool is listed or answered, nobody may ask to
+    // an administrator's token without the right: no administrator's tool is listed or answered, nobody may ask to
     // act as one, and a closed branch is as closed as for anyone
     const listed = (await modern(w, 'tools/list')).body.result.tools.map((t: { name: string }) => t.name);
     expect(listed.filter((n: string) => /admin|approve|invite|account|review|decide/i.test(n))).toEqual([]);
     const adminOnly = TOOLS.filter((t) => t.adminOnly).map((t) => t.name);
     expect(adminOnly.length).toBeGreaterThan(0);
-    for (const name of adminOnly) expect(await tool(w, name, {}), name).toMatchObject({ isError: true, text: expect.stringContaining('Let my assistants act as an administrator') });
+    for (const name of adminOnly) expect(await tool(w, name, {}), name).toMatchObject({ isError: true, text: expect.stringContaining('"May act as an administrator" is off for this assistant') });
     const change = { personId: 'gus', summary: 'Something about Gus', sources: goodSources, changes: [{ op: 'life-add', item: { type: 'home', place: 'Harwell' } }] };
     for (const key of ['asAdmin', 'as_admin', 'via']) expect((await tool(w, 'update_person', { ...change, [key]: true })).text).toContain('Unknown argument');
     const closed = await tool(w, 'update_person', { ...change, personId: 'hal' });

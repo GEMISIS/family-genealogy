@@ -1,5 +1,5 @@
 /**
- * Change sets and assistants: the administrator's switch, several changes sent and checked together, what an
+ * Change sets and assistants: the administrator right of one assistant, several changes sent and checked together, what an
  * assistant may and may not make happen at once, and reviewing a set as one thing.
  */
 import { describe, expect, it } from 'vitest';
@@ -30,7 +30,7 @@ async function world() {
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
   const { profileEdits: edits, suggestions, review } = t.app.deps;
-  /** The administrator's assistant, with the switch on. */
+  /** An assistant the administrator lets act as one. */
   const helper = async () => {
     const { token } = (await admin.post('/api/me/tokens', { label: 'assistant' })).body;
     await lendRights(admin);
@@ -46,47 +46,71 @@ const fields = (f: Record<string, unknown>, extra: Record<string, unknown> = {})
 const home = (place: string) => ({ op: { op: 'life-add', item: { type: 'home', place } } });
 const outcomes = (r: SetResult) => r.results.map((x) => [x.index, x.outcome, x.needs ?? null]);
 
-describe('the switch: my assistants may act with my administrator rights', () => {
-  it('is an administrator\'s only; a bearer caller never has isAdmin, and assistantAdmin only for a real administrator with it on', async () => {
+describe('the administrator right of one assistant', () => {
+  it('a bearer caller never has isAdmin, and assistantAdmin only for a connection an administrator gave it to; there is no switch for the whole account', async () => {
     const { t, admin, lee } = await world();
-    expect((await admin.get('/api/me')).body.user).toMatchObject({ isAdmin: true, assistantAdmin: false });
-    for (const on of [true, false]) expect((await lee.patch('/api/me', { assistantAdmin: on })).status).toBe(403);
-    expect((await admin.patch('/api/me', { assistantAdmin: 'yes' })).status).toBe(400);
-    const { token } = (await admin.post('/api/me/tokens', { label: 'assistant' })).body;
-    expect(await again(t, token)).toMatchObject({ isAdmin: false, assistantAdmin: false });
+    expect((await admin.get('/api/me')).body.user).not.toHaveProperty('assistantAdmin');
+    for (const who of [admin, lee]) expect((await who.patch('/api/me', { assistantAdmin: true })).status).toBe(400);
+    const made = (await admin.post('/api/me/tokens', { label: 'assistant' })).body;
+    expect(await again(t, made.token)).toMatchObject({ isAdmin: false, assistantAdmin: false });
 
-    expect((await admin.patch('/api/me', { assistantAdmin: true })).body.user).toMatchObject({ isAdmin: true, assistantAdmin: true });
-    expect((await admin.get('/api/me')).body.user.assistantAdmin).toBe(true);
-    // the switch is the account's; a connection made before it, or without it, still has no rights
-    expect(await again(t, token)).toMatchObject({ isAdmin: false, assistantAdmin: false });
-    // logged, audited, and told to the account once
-    await admin.patch('/api/me', { assistantAdmin: true });
-    expect(t.log.filter((l) => l.event === 'assistant_admin').map((l) => l.fields)).toEqual([{ on: true }]);
-    expect(await t.db.query("SELECT detail FROM fh.change_log WHERE action = 'assistant-admin-changed'")).toEqual([{ detail: { on: true } }]);
-    expect(t.outbox.filter((m) => /assistants may now act/i.test(m.subject)).map((m) => m.to)).toEqual([ADMIN_EMAIL]);
-
-    await lendRights(admin);
-    expect(await again(t, token)).toMatchObject({ isAdmin: false, assistantAdmin: true });
-    // the mark on the row alone gives a member nothing
-    await t.db.execute("UPDATE fh.account SET assistant_admin = true WHERE person_id = 'lee'");
+    // the old switch is still in the row of some accounts: it neither gives the right nor stands in its way
+    const old = async (on: boolean | null) => {
+      await t.db.execute('UPDATE fh.account SET assistant_admin = $1', [on]);
+      t.app.deps.forgetUser((await admin.get('/api/me')).body.user.sub);
+    };
+    await old(true);
+    expect(await again(t, made.token)).toMatchObject({ isAdmin: false, assistantAdmin: false });
     expect(await bearer(t, lee)).toMatchObject({ isAdmin: false, assistantAdmin: false });
+    await lendRights(admin);
+    for (const on of [true, false, null]) {
+      await old(on);
+      expect(await again(t, made.token)).toMatchObject({ isAdmin: false, assistantAdmin: true });
+    }
+    // logged, on record with the assistant's name, and told to the account: once, however often it is said
+    await lendRights(admin);
+    expect(t.log.filter((l) => l.event === 'assistant_admin_connection').map((l) => l.fields)).toEqual([{ on: true, kind: 'token' }]);
+    expect(await t.db.query("SELECT detail FROM fh.change_log WHERE action = 'assistant-admin-changed'")).toEqual([{ detail: { on: true, token: made.id, name: 'assistant' } }]);
+    expect(t.outbox.filter((m) => /assistant may now act/i.test(m.subject)).map((m) => m.to)).toEqual([ADMIN_EMAIL]);
 
-    expect((await admin.patch('/api/me', { assistantAdmin: false })).body.user.assistantAdmin).toBe(false);
-    expect(await again(t, token)).toMatchObject({ isAdmin: false, assistantAdmin: false });
+    await lendRights(admin, false);
+    expect(await again(t, made.token)).toMatchObject({ isAdmin: false, assistantAdmin: false });
   });
 
-  it('goes when the administrator role does, and is not on again when the role comes back', async () => {
+  it('goes when the administrator role does, whichever way, and is not back when the role is', async () => {
     const { t, admin } = await world();
     const sub = await seedAccount(t, { email: 'fay@family.test', personId: 'fay', admin: true });
     const fay = new (admin.constructor as any)(t.app) as Client;
-    await signIn(t, fay, 'fay@family.test');
+    // (a code works once: the next sign-in waits for the next code)
+    const enter = async () => {
+      t.advance(60_000);
+      expect((await signIn(t, fay, 'fay@family.test')).status).toBe(200);
+    };
+    await enter();
     const { token } = (await fay.post('/api/me/tokens', { label: 'assistant' })).body;
+    const stored = () => t.kv.query(`TOKENADMIN#${sub}`);
+    const role = async (isAdmin: boolean) => expect((await admin.post(`/api/admin/users/${sub}/admin`, { isAdmin })).status).toBe(200);
     await lendRights(fay);
     expect((await again(t, token)).assistantAdmin).toBe(true);
-    expect((await admin.post(`/api/admin/users/${sub}/admin`, { isAdmin: false })).status).toBe(200);
+    await role(false);
     expect((await again(t, token)).assistantAdmin).toBe(false);
-    expect((await admin.post(`/api/admin/users/${sub}/admin`, { isAdmin: true })).status).toBe(200);
+    expect(await stored()).toEqual([]);
+    await role(true);
     expect((await again(t, token)).assistantAdmin).toBe(false);
+    // the connection itself was never ended, and can be given the right anew
+    await enter();
+    await lendRights(fay);
+    expect((await again(t, token)).assistantAdmin).toBe(true);
+    // said again of someone who is an administrator already, it takes nothing away
+    await role(true);
+    expect((await again(t, token)).assistantAdmin).toBe(true);
+
+    // the role taken away at the identity provider: the tools go with it, and what was stored at the next sign-in
+    await t.auth.setAdmin(sub, false);
+    t.app.deps.forgetUser(sub);
+    expect((await again(t, token)).assistantAdmin).toBe(false);
+    await enter();
+    expect(await stored()).toEqual([]);
   });
 });
 
@@ -401,8 +425,10 @@ describe('reviewing sets', () => {
     expect(t.outbox).toHaveLength(1);
     expect(t.outbox[0]).toMatchObject({ to: 'lee@family.test' });
     expect(t.outbox[0].text).toContain('3 were kept and 1 was not');
-    expect(t.outbox[0].text).toContain('the reasons given, are under My suggestions.');
-    for (const words of ['Millbrook', 'Another Gus', SUMMARY]) expect(t.outbox[0].text + t.outbox[0].html).not.toContain(words);
+    // the administrator typed the reason on the site: it is told, and nothing the sender's assistant wrote is
+    expect(t.outbox[0].text).toContain('\nThe administrator wrote, about 1 of them: “Another Gus.”\n');
+    expect(t.outbox[0].text).toContain('Which changes they were is under My suggestions.');
+    for (const words of ['Millbrook', SUMMARY]) expect(t.outbox[0].text + t.outbox[0].html).not.toContain(words);
 
     // the rest declined, by the older route's rules for a single change beside it: its own message
     const second = await send([home('Alderley'), home('Sedgeford')]);
@@ -412,8 +438,7 @@ describe('reviewing sets', () => {
     expect(rest.body.results.map((r: any) => r.outcome)).toEqual(['applied', 'declined', 'declined']);
     expect(rest.body.set.counts).toEqual({ waiting: 0, applied: 0, declined: 2, withdrawn: 0 });
     expect(t.outbox.map((m) => /set|together/.test(m.text))).toEqual([false, true]);
-    expect(t.outbox[1].text).toContain('the reasons given, are under My suggestions.');
-    expect(t.outbox[1].text).not.toContain('Not him.');
+    expect(t.outbox[1].text.match(/The administrator wrote: “Not him.”/g)).toHaveLength(1);
     // the older bulk route says one thing for a set as well
     const third = await send([home('Rowanby'), home('Vossfield')]);
     t.outbox.length = 0;
@@ -423,6 +448,32 @@ describe('reviewing sets', () => {
     for (const body of [{}, { decisions: [] }, { rest: { setId: 'x y', decision: 'keep' } }]) expect((await admin.post('/api/admin/review/decisions', body)).status).toBe(400);
     expect((await admin.post('/api/admin/review/decisions', { rest: { setId: 'set-none', decision: 'keep' } })).status).toBe(404);
     expect((await lee.post('/api/admin/review/decisions', { rest: { setId: third.set.id, decision: 'keep' } })).status).toBe(403);
+  });
+
+  it('a reason in the email is only ever one an administrator typed on the site: not their assistant\'s, not a relative\'s', async () => {
+    const { t, bea, lee, edits, review, helper, consent } = await world();
+    await consent(lee);
+    await consent(bea);
+    const asLee = await bearer(t, lee);
+    const act = await helper();
+    const note = 'Written by someone else.';
+    const send = async (who: string, places: string[]) => edits.submitSet(asLee, who, { summary: SUMMARY, sources: [register], changes: places.map(home) }, mcp);
+    const said = async (run: () => Promise<unknown>) => {
+      t.outbox.length = 0;
+      await run();
+      expect(t.outbox.map((m) => m.to)).toEqual(['lee@family.test']);
+      const [mail] = t.outbox;
+      for (const body of [mail.subject, mail.text, mail.html]) expect(body).not.toMatch(/Written by|administrator wrote/);
+      expect(mail.text).toMatch(/reasons? given, .*under My suggestions/);
+    };
+    // an administrator's assistant: a set, and a change by itself
+    const byAssistant = await send('gus', ['Harwell', 'Tarrow']);
+    await said(() => review.decide(act, { decisions: byAssistant.results.map((r) => ({ id: r.id, decision: 'decline', note })) }, mcp));
+    const single = await edits.submit(asLee, 'gus', { ...home('Fairholt'), sources: [register] }, mcp);
+    await said(() => review.decide(act, { decisions: [{ id: single.change.id, decision: 'decline', note }] }, mcp));
+    // the person it is about, answering a set
+    const byBea = await send('bea', ['Harwell', 'Tarrow']);
+    await said(async () => expect((await bea.post('/api/me/approvals/decisions', { rest: { setId: byBea.set.id, decision: 'decline', note } })).status).toBe(200));
   });
 
   it('someone new whose name is in the tree: someone else, or that very person, said with the decision; the sender still hears once', async () => {

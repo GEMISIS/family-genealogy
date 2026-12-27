@@ -13,7 +13,7 @@ export interface ToolContext {
   deps: AppDeps;
   /**
    * The account behind the bearer token. `isAdmin` is always false here. `assistantAdmin` says that it is an
-   * administrator's who lets their assistants act with their rights: the only sign of it a tool may go by.
+   * administrator's who lets this very connection act with their rights: the only sign of it a tool may go by.
    */
   user: SessionUser;
 }

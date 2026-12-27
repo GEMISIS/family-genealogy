@@ -43,7 +43,7 @@ const set = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe('who is offered them', () => {
-  it('nobody but an administrator with the switch on; the list and the answers follow the switch', async () => {
+  it('nobody but an assistant an administrator has let act as one; the list and the answers follow its switch', async () => {
     const w = await world(false);
     expect(TOOLS.filter((t) => t.adminOnly).map((t) => t.name)).toEqual(ADMIN_TOOLS);
     const ordinary = TOOLS.filter((t) => !t.adminOnly).map((t) => t.name);
@@ -52,23 +52,24 @@ describe('who is offered them', () => {
       for (const name of ADMIN_TOOLS) {
         const r = await tool(w, token, name, { personId: 'lee', expiresDays: 7 });
         expect(r.isError, name).toBe(true);
-        expect(r.text, name).toContain('switched on "Let my assistants act as an administrator"');
+        expect(r.text, name).toContain('"May act as an administrator" is off for this assistant');
       }
     }
-    // a member cannot switch it on, whatever their row says
-    expect((await w.bea.patch('/api/me', { assistantAdmin: true })).status).toBe(403);
-    await w.t.db.execute("UPDATE fh.account SET assistant_admin = true WHERE person_id = 'bea'");
+    // a member cannot switch it on, and whatever is stored about them gives them nothing
+    const { id } = (await w.bea.get('/api/me/tokens')).body[0];
+    expect((await w.bea.patch(`/api/me/tokens/${id}`, { admin: true })).status).toBe(403);
+    await w.t.db.execute("UPDATE fh.account SET assistant_admin = true, role = 'admin' WHERE person_id = 'bea'");
+    expect(await w.t.app.deps.tokens.setAdminRight(w.beaSub, { token: id }, true)).toEqual({ was: false });
     w.t.app.deps.forgetUser(w.beaSub);
     expect(await listed(w.t, w.member)).toEqual(ordinary);
+    expect((await tool(w, w.member, 'list_accounts')).isError).toBe(true);
+    expect((await w.bea.get('/api/me/tokens')).body).toMatchObject([{ id, admin: false }]);
 
-    // the account's switch gives no connection anything by itself
-    await w.admin.patch('/api/me', { assistantAdmin: true });
-    expect(await listed(w.t, w.helper)).toEqual(ordinary);
     await lendRights(w.admin);
     expect(await listed(w.t, w.helper)).toEqual([...ordinary, ...ADMIN_TOOLS]);
     const tools = (await rpc(w.t, w.helper, 'tools/list', {})).tools;
     for (const name of ['decide_review', 'link_account', 'set_account_disabled', 'revoke_invite']) expect(tools.find((x: any) => x.name === name).annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: true });
-    await w.admin.patch('/api/me', { assistantAdmin: false });
+    await lendRights(w.admin, false);
     expect(await listed(w.t, w.helper)).toEqual(ordinary);
     expect((await tool(w, w.helper, 'list_accounts')).isError).toBe(true);
     expect(await w.t.db.query("SELECT 1 FROM fh.invite WHERE person_id = 'lee'")).toEqual([]);

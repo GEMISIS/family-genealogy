@@ -595,15 +595,13 @@ export async function claim(who: Client, personId: string): Promise<void> {
 }
 
 /**
- * Lets an administrator's assistants act as an administrator: the account's switch, and then each personal
- * token they have made so far (a token made later needs `admin: true`, or this again).
+ * Lets each personal token an administrator has made so far act as one (a token made later needs `admin: true`,
+ * or this again); `on` false takes it away from them all.
  */
-export async function lendRights(admin: Client): Promise<void> {
-  const on = await admin.patch('/api/me', { assistantAdmin: true });
-  if (on.status !== 200) throw new Error(`the switch is not on: ${on.status}`);
+export async function lendRights(admin: Client, on = true): Promise<void> {
   for (const { id } of (await admin.get('/api/me/tokens')).body as { id: string }[]) {
-    const r = await admin.patch(`/api/me/tokens/${id}`, { admin: true });
-    if (r.status !== 200) throw new Error(`the token has no rights: ${r.status}`);
+    const r = await admin.patch(`/api/me/tokens/${id}`, { admin: on });
+    if (r.status !== 200) throw new Error(`the token's right was not set: ${r.status}`);
   }
 }
 

@@ -95,7 +95,7 @@ export interface ConsentView {
   /** Hidden fields of the form, in order. */
   fields: [name: string, value: string][];
   formAction: string;
-  /** An administrator whose assistants may act with their rights: offer that for this app (a tick, off). */
+  /** An administrator is asking: offer that this app acts as one too (a tick, off). */
   offerAdmin: boolean;
 }
 

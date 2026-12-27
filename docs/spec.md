@@ -301,11 +301,11 @@ Auth
   before they had to sign in (the `fh_next` cookie, read once and cleared). The app calls it after a
   successful sign-in (and when it lands on `/login` with a session that is still good) and navigates there
   only if it is a same-origin path that is exactly `/oauth/authorize` (plus query) or `/oauth/connections`.
-- `GET /api/me` → `{user:{sub,email,givenName,familyName,birthSurname,personId,linkStatus,settled,setup,unlinked?,isAdmin,assistantAdmin,researchConsent,researchConsentAt}}`
+- `GET /api/me` → `{user:{sub,email,givenName,familyName,birthSurname,personId,linkStatus,settled,setup,unlinked?,isAdmin,researchConsent,researchConsentAt}}`
   (`linkStatus`: `"none"` for an account no administrator has linked to a person, `"pending"` when the member
   found themselves and no administrator has confirmed it, `"confirmed"` otherwise; `settled`: the member has
   answered "Is this you?" with yes, and until then only `GET /api/me` and `/api/setup/*` answer)
-- `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean,assistantAdmin?:boolean}` → `{user}` (`assistantAdmin`: "Change sets, and what an assistant may do"; `researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
+- `PATCH /api/me` `{givenName?,familyName?,birthSurname?,researchConsent?:boolean}` → `{user}` (`researchConsent` = "you may research my branch of the family", **false by default**, stored on the account with the time it was last changed, or the time the member answered "Not now" to the setup's research question; it opens the branch only while the link is confirmed, see "Research scope and consent". Who an account is in the tree is not the member's to set here: `personId` answers `410 link_by_admin`)
 - `POST /api/me/sign-out-everywhere` `{assistants?: boolean}` → `{ok:true}` and the session cookies cleared: ends every browser session of the account on every device, this one included, and (unless `assistants` is `false`) every connected assistant and personal token. See "Signing out everywhere" below
 - `GET /api/me/start`, `PUT /api/me/start`, `GET /api/me/family`, `GET /api/me/story` and its writes: under "The member pages" and "Routes: a member's own story"
 - `GET /api/me/tokens` → `[{id,label,admin,created,lastUsed,expires}]`; `POST /api/me/tokens` `{label, admin?}` → `{id,label,admin,token}` (shown once; the account is told by email); `PATCH /api/me/tokens/{id}` `{admin: boolean}`; `DELETE /api/me/tokens/{id}`. `admin`: the administrator right of this one token ("Change sets, and what an assistant may do")
@@ -569,7 +569,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   each fault by its index and how to correct it)
 - `add_person {name | given, middle, surname, …, relation: {personId, relation, …}, sources, allowDuplicate?}` — `addPerson`; a
   namesake on record is answered with `candidates` and nothing is sent
-- for an account with `assistantAdmin` only: `list_review_queue`, `get_review_set`, `decide_review`, `list_accounts`,
+- for a connection with `assistantAdmin` only: `list_review_queue`, `get_review_set`, `decide_review`, `list_accounts`,
   `link_account`, `set_account_disabled`, `list_invites`, `create_invite`, `revoke_invite` — see "Change sets, and what an
   assistant may do"
 - `pitch_story {pitch, why, people?, draws_on?, opening?, related_story?}` / `list_story_pitches {}` /
@@ -1751,7 +1751,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
 
 - **The rule.** Nobody joins without an invite, and only an administrator can make one. The three invite routes
   are `adminOnly` (`403` for a signed-in member, `401` signed out) and no other route creates, lists,
-  extends or revokes an invite. An administrator who has let their assistants act with their rights may also have them
+  extends or revokes an invite. An administrator who has let an assistant act with their rights may also have it
   invite one named person at a time (at most ten a day), list and revoke invites ("Change sets, and what an assistant
   may do"). And the only registration route is `POST /api/auth/register`, which needs an
   unused invite. Tests: `test/e2e.test.ts` "only administrators invite", `test/invites.test.ts`.
@@ -2607,7 +2607,7 @@ same in `pending` for the picture. Members never get `candidates`.
   The reason is kept on the suggestion (`note`), shown to the member in `GET /api/suggestions` (status
   `rejected`, `note`) and in `declined` of `GET /api/media/{id}`, written to the audit trail
   (`change_log`: `action: "tag-request-declined"`, `table_name: "suggestion"`, `row_id` the suggestion,
-  `reason` the note), and emailed to the member once (below).
+  `reason` the note), and emailed to the member once (below; without the note when an assistant wrote it).
 - `existingPersonId` or `person` on anything but the approval of a request naming someone new:
   `400 invalid_decision`. Other errors as before: `404 not_found`, `409 already_decided`, `409 conflict`
   (the tag can no longer be applied as asked, e.g. the person to replace is no longer tagged).
@@ -3393,17 +3393,21 @@ entries carry the approver's account and the reason "Proposed by account …; ag
 sent to an account that is not active, nor to anyone without an account): to each person who may agree,
 once per change, "A relative suggested a change to a page" with who, how many changes wait and, for a set,
 on whose page, and a link to `/changes-to-my-page`; to the sender when the person, a parent or an
-administrator decides: approved, or not accepted (saying whether a reason was given), with a link to
+administrator decides: approved, or not accepted (with the reason when an administrator typed it, else saying whether one was given), with a link to
 `/my-suggestions`. No email when only administrators answer.
 
 **No email carries words a member or an assistant wrote**: not the change in words, not a set's summary, not
-a reason for turning one down (a relative's, or an assistant's for an administrator). Any of them could be a
+a reason for turning one down that a relative typed about their own page, or that an administrator's assistant wrote. Any of them could be a
 warning of the sender's own invention with a web address, arriving from the site's address. They are read on
 the site. A name is the record's for a linked person; where only what the account holder typed is to hand, it
 reads "A relative who gives their name as “…”", cut to 40 characters. Every name in such an email loses
 anything that reads as an address (a scheme, `www.`, `@`, a path, a domain, numbers with dots), and a typed
-one its figures too. The one exception is the reason an administrator types on the site for turning down a
-tag on a picture, which no assistant can decide.
+one its figures too. **The one exception is a reason that an administrator typed on the site** for turning
+something down (a change to a page, changes of a set, a tag on a picture): it stands on a line of its own as "The
+administrator wrote: “…”" ("Why: …" for a tag), escaped, without line breaks, cut to 300 characters, at most five of
+them for a set (each once, with how many of the changes it is about). Every decision tells the message who decided and how
+(`DecidedBy`: `{role: 'admin' | 'member', via: 'web' | 'mcp'}`); only `admin` with `web` lets the words through, and
+otherwise the email says that the reason is under My suggestions.
 
 **Contract fixes.** `GET /api/people/{id}`: `sources` also holds the sources that `fieldSources`, and the
 names and lines added on the site, cite. `header.pictures[].url` in `ProfileEdit`: an address the page
@@ -3859,8 +3863,8 @@ it was then (`proposed.applied.shown = {before, after}`, written when it applies
 
 **An administrator's "don't keep" needs no reason.** `POST /api/admin/suggestions/{id}/decision` with
 `reject` on a `profile` suggestion takes an optional `note` (at most 300 characters); the sender reads "Not
-kept by an administrator" (or "…: <reason>"), in My suggestions (`profile.outcome`); the email says only that
-it was not kept, and whether a reason was given. The
+kept by an administrator" (or "…: <reason>"), in My suggestions (`profile.outcome`), and in the email
+when it was typed on the site. The
 person's own turn-down in their inbox still needs a reason (3 to 300 characters): it goes to a relative,
 who should learn why their suggestion about that person was refused. Tag requests keep their required reason.
 
@@ -3915,24 +3919,26 @@ Several changes to one page are sent, checked and reviewed together. Server: `co
 (`submitSet`, `openSet`), `core/change-sets.ts` (the review), `core/removals.ts` (`isRemoval`, `needsPerson`).
 Migration `012_change_sets.sql`.
 
-**The switch.** An administrator may let their own assistants act with their rights: `PATCH /api/me
-{assistantAdmin: true}` (`403 forbidden` for anyone else; off by default; logged, in the audit trail as
-`assistant-admin-changed`, and emailed to the account when turned on). `assistantAdmin` on the user is true
-only while the account is in the `admins` group and the switch is on; losing the role clears it. A bearer
-caller's `isAdmin` stays false: the switch does nothing by itself, and code that acts as the administrator
-says so on each call (`{via: 'mcp', asAdmin: true}`).
-
-**One connection at a time.** The switch is the master: off, no assistant has the rights. On, only a connection that
-was given the right has them: a bearer caller's `assistantAdmin` is true when the account is an administrator's now,
-the switch is on, and this authorization or personal token has the right (`verifyBearer`, which then reads the
+**The right belongs to one connection.** An administrator may let an assistant act with their rights, one at a time;
+there is no switch for all of them. A bearer caller's `assistantAdmin` is true exactly when the account is an
+administrator's now and this authorization or personal token has the right (`verifyBearer`, which then reads the
 account row afresh). It is given by an explicit choice only: a switch on the consent page that is off and is shown to
-an administrator with the master switch on; `admin: true` when a personal token is made; or `PATCH
-/api/me/connections/{id}` / `/api/me/tokens/{id}` `{admin: true}` from the account page (`403 forbidden` for a member,
-`409 assistant_admin_off` while the master switch is off; taking it away always works). A connection made before this
-existed has no right until it is given. The right is a record of its own (`TOKENADMIN#<sub>`/`grant#<grantId>` or
+every administrator; `admin: true` when a personal token is made; or `PATCH /api/me/connections/{id}` /
+`/api/me/tokens/{id}` `{admin: true}` from the account page (`403 forbidden` for a member; taking it away always works).
+A member is shown no such switch, and `admin` reads false in their lists whatever is stored. A bearer caller's `isAdmin`
+stays false: the right does nothing by itself, and code that acts as the administrator says so on each call
+(`{via: 'mcp', asAdmin: true}`).
+
+**When the role goes, the rights go.** Making an administrator a member (`POST /api/admin/users/{sub}/admin`) removes the
+stored right of every connection of theirs, and so does the next sign-in or refresh after the role was taken away at the
+identity provider (the tools are gone within a minute in any case). Giving somebody the role on the site clears whatever
+might be stored as well, so a new or returning administrator starts with every switch off. The connections themselves
+stay. A tick on the consent page counts for nothing if the role has gone before the app fetches its tokens. The right is a record of its own (`TOKENADMIN#<sub>`/`grant#<grantId>` or
 `pat#<token id>`), so a renewal keeps it, revoking the connection removes it, and taking it away holds from the next
-request. Each change is in the audit trail (`assistant-admin-changed` with `detail.connection` or `detail.token`),
-and giving it is emailed to the account.
+request. Each change is in the audit trail (`assistant-admin-changed` with `detail.connection` or `detail.token`, and
+`detail.name`, what the app calls itself or the token's label; `right: {on, one, name}` in `GET /api/admin/changes`), and
+giving it is emailed to the account. Older entries have no name, and those with neither id are of the account-wide choice
+there once was.
 
 **The administrator's tools** (`mcp/admin.ts`) are in `tools/list`, and answered, only while `assistantAdmin`
 is true: the review queue, invites for one person, and accounts (list, link, confirm, unlink, disable, enable).
@@ -3999,7 +4005,7 @@ person asked to agree gets one email for the set.
   `allowDuplicate` (someone else of the same name) and `existingPersonId` (this very person) are what the single
   decision takes for someone new; they are not read from an assistant.
 - `POST /api/me/approvals/decisions` takes the same `rest`, for the pieces of a set that wait for that member.
-- The sender gets one email per set and call (how many were kept and not, and whether reasons were given); a change outside a
+- The sender gets one email per set and call (how many were kept and not, and the reasons an administrator typed); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
 - Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, an edit that empties a part of an entry or
   grades it `rejected` (`emptiesPart`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file

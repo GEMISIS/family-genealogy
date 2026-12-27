@@ -212,25 +212,24 @@ export async function withdrawInvite(deps: AppDeps, admin: By, id: unknown, how:
 // an administrator's assistants
 // ---------------------------------------------------------------------------------------------
 
-/** One connection of an administrator was given the administrator right, or lost it: in the log, in the audit trail and, when given, emailed to them. */
-export async function recordAdminRight(deps: AppDeps, sub: string, ref: ConnectionRef, on: boolean): Promise<void> {
-  await writeAudit(deps.db, deps.now(), { sub }, { action: 'assistant-admin-changed', target: sub, reason: '', detail: { on, ...('grant' in ref ? { connection: ref.grant } : { token: ref.token }) } });
+/** One connection of an administrator was given the administrator right, or lost it: in the log, in the audit trail (by the connection's `name`, which is what a reader can place) and, when given, emailed to them. */
+export async function recordAdminRight(deps: AppDeps, sub: string, ref: ConnectionRef, on: boolean, name: string | null | undefined): Promise<void> {
+  await writeAudit(deps.db, deps.now(), { sub }, { action: 'assistant-admin-changed', target: sub, reason: '', detail: { on, ...('grant' in ref ? { connection: ref.grant } : { token: ref.token }), ...(name ? { name } : {}) } });
   deps.log('assistant_admin_connection', { on, kind: 'grant' in ref ? 'app' : 'token' });
   if (on) await deps.notices.toAccount(sub, { kind: 'assistant-admin-connection' });
 }
 
-/** Gives one of the administrator's own connections their rights, or takes them away. It counts only while the account's switch is on, so it is only given then. */
-export async function setConnectionAdmin(deps: AppDeps, user: SessionUser, ref: ConnectionRef, on: unknown): Promise<void> {
+/** Gives one of the administrator's own connections their rights, or takes them away. `nameOf` is asked only when something changed. */
+export async function setConnectionAdmin(deps: AppDeps, user: SessionUser, ref: ConnectionRef, on: unknown, nameOf: () => Promise<string | null | undefined>): Promise<void> {
   if (typeof on !== 'boolean') return refuse(400, 'invalid_input', 'admin must be true or false.');
   if (on) requireLending(user);
   const done = (await deps.tokens.setAdminRight(user.sub, ref, on)) ?? refuse(404, 'not_found', 'That connection is not there any more.');
-  if (done.was !== on) await recordAdminRight(deps, user.sub, ref, on);
+  if (done.was !== on) await recordAdminRight(deps, user.sub, ref, on, await nameOf());
 }
 
 /** Refuses anyone who has no administrator rights to lend to an assistant at the moment. */
 export function requireLending(user: SessionUser): void {
   if (!user.isAdmin) refuse(403, 'forbidden', 'Only an administrator has administrator rights to lend to an assistant.');
-  if (!user.assistantAdmin) refuse(409, 'assistant_admin_off', 'Switch on “Let my assistants act as an administrator” first.');
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -93,6 +93,8 @@ export interface ChangeView {
   canUndo: boolean;
   /** Of a file fetched from the web for a member (`table` 'web-file', `rowId` the host): how it went, and that an assistant asked. */
   fetch?: { outcome: string; via: string };
+  /** Of `assistant-admin-changed`: given or taken away; `one`: of one connection (entries from before that were about a whole account), by its name where that was kept. */
+  right?: { on: boolean; one: boolean; name: string | null };
 }
 
 export interface AdminService {
@@ -1081,6 +1083,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
         undoes: (r.undoes as string | null) ?? null,
         canUndo: r.actor !== 'import' && (UNDOABLE.has(String(r.table_name)) || (isPlainObject(r.detail) && isFactType(r.detail.type))) && r.undone_at === null && r.action !== 'merge' && r.action !== 'undo' && (r.before !== null || r.after !== null),
         ...(r.table_name === 'web-file' && isPlainObject(r.detail) ? { fetch: { outcome: String(r.detail.outcome), via: String(r.detail.via) } } : {}),
+        // which assistant was given the administrator right, or lost it, by its name (an older entry has none to say)
+        ...(r.action === 'assistant-admin-changed' && isPlainObject(r.detail) ? { right: { on: r.detail.on === true, one: 'connection' in r.detail || 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null } } : {}),
       }));
     },
 

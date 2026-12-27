@@ -15,7 +15,7 @@
  * One notice here is not about security: `tagDeclined`, which tells a member that an administrator turned
  * down their suggestion of a name for a photograph, and why. It is kept beside the security notices as a
  * small sibling (`renderTagDeclined`, `NoticeService.tagDeclined`) because it shares the layout and the
- * sending rules below; it carries the administrator's reason and a link to the picture, and nobody's name.
+ * sending rules below; it carries a link to the picture, the reason when an administrator typed it, and nobody's name.
  *
  * Sending never fails or holds up the request that caused it: `send` catches every error, waits
  * at most `timeoutMs`, and logs one line (`notice_sent` / `notice_failed`) with the notice's kind
@@ -37,9 +37,7 @@ export type Notice =
   | { kind: 'email-changed-new' }
   | { kind: 'admin-granted' }
   | { kind: 'admin-removed' }
-  /** The account holder switched on that assistants of their choosing may act with their administrator rights. */
-  | { kind: 'assistant-admin-on' }
-  /** One connected assistant, or one personal token, was given those rights. */
+  /** The account holder let one connected assistant, or one personal token, act with their administrator rights. */
   | { kind: 'assistant-admin-connection' }
   /** An assistant used them to make an invite. */
   | { kind: 'assistant-invite' }
@@ -214,8 +212,6 @@ function specOf(n: Notice): Spec {
       return { subject: 'You are now an administrator', heading: 'You are now an administrator', what: 'Administrator rights given', lead: 'A family administrator gave your account on {site} administrator rights. They take effect the next time you sign in or reload the site.', who: 'admin' };
     case 'admin-removed':
       return { subject: 'Your administrator rights were removed', heading: 'Your administrator rights were removed', what: 'Administrator rights removed', lead: 'A family administrator removed the administrator rights of your account on {site}. You can still sign in as a member.', who: 'admin' };
-    case 'assistant-admin-on':
-      return { subject: 'Your assistants may now act as an administrator', heading: 'Your assistants may now act as an administrator', what: 'Assistants allowed your administrator rights', lead: 'On your account page on {site}, the AI assistants you choose were allowed to act with your administrator rights.', more: ['It holds for each assistant you give the rights to, in the list of connected assistants or when it connects, and for no other. Those can add to and change the family record, and keep what relatives suggest. Taking something out of the record, and every picture, still waits for a person on the site. You can switch this off on your account page at any time.'], who: 'own' };
     case 'assistant-admin-connection':
       return { subject: 'An assistant may now act as an administrator', heading: 'An assistant may now act as an administrator', what: 'One assistant given your administrator rights', lead: 'One of the AI assistants or access tokens connected to your account on {site} was given your administrator rights.', more: ['It can change the family record at once, decide what relatives have sent, see and disable accounts, and make invites. Your account page shows which assistants have these rights, and you can switch each off there at any time.'], who: 'own' };
     case 'assistant-invite':
@@ -233,26 +229,37 @@ function specOf(n: Notice): Spec {
   }
 }
 
+/** Who decided a suggestion, and how. A message about it has to be told: whose words the reason is cannot be read off it. */
+export interface DecidedBy {
+  /** `admin`: an administrator deciding as one; `member`: someone answering a change about themselves or their child. */
+  role: 'admin' | 'member';
+  /** `mcp`: their assistant did it, and wrote what was written. */
+  via: 'web' | 'mcp';
+}
+
+/** Only what an administrator typed on the site may stand in an email in their own words. */
+const typedByAdmin = (by: DecidedBy): boolean => by.role === 'admin' && by.via === 'web';
+
 /**
  * Not a security notice (see the top of the file): a member's suggested name for a photograph was turned
- * down. The reason is the administrator's own words; the button opens the photograph. No names. Pure.
+ * down. The reason is there when it is the administrator's own words; the button opens the photograph. No names. Pure.
  */
-export function renderTagDeclined(site: NoticeSite, what: { mediaId: string; reason: string }): { subject: string; html: string; text: string } {
+export function renderTagDeclined(site: NoticeSite, what: { mediaId: string; reason: string; by: DecidedBy }): { subject: string; html: string; text: string } {
   const title = oneLine(site.siteTitle);
   const heading = 'Your name suggestion for a photograph was not accepted';
   const href = `${origin(site)}/photos/${encodeURIComponent(what.mediaId)}`;
-  const reason = what.reason.trim();
+  const reason = typedByAdmin(what.by) ? what.reason.trim() : '';
   const lead = `A family administrator looked at the name you suggested for someone in a photograph on ${title}, and did not accept it. The photograph is as it was.`;
-  const after = 'If you know more, you are welcome to suggest it again from the photograph, or to tell an administrator.';
+  const after = (reason || !what.reason.trim() ? '' : 'The reason given is under My suggestions. ') + 'If you know more, you are welcome to suggest it again from the photograph, or to tell an administrator.';
   const inner = [
     p(escapeHtml(lead)),
-    facts([['Why', escapeHtml(reason).replace(/\n/g, '<br>')]]),
+    ...(reason ? [facts([['Why', escapeHtml(reason).replace(/\n/g, '<br>')]])] : []),
     p(escapeHtml(after)),
     button(href, 'Open the photograph'),
     p('This is an automatic message about a suggestion you sent. Replies to it are not read.', `font-size:14px;color:${MUTED};margin:8px 0 0;`),
   ].join('\n');
-  const text = [title, '', heading, '', lead, '', `Why: ${reason}`, '', after, '', `The photograph: ${href}`, '', 'This is an automatic message about a suggestion you sent. Replies to it are not read.', '', `${title} · ${plainAddress(site)}`].join('\n');
-  return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, `Not accepted: ${oneLine(reason)}`.slice(0, 120), heading, inner), text };
+  const text = [title, '', heading, '', lead, '', ...(reason ? [`Why: ${reason}`, ''] : []), after, '', `The photograph: ${href}`, '', 'This is an automatic message about a suggestion you sent. Replies to it are not read.', '', `${title} · ${plainAddress(site)}`].join('\n');
+  return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, (reason ? `Not accepted: ${oneLine(reason)}` : lead).slice(0, 120), heading, inner), text };
 }
 
 /**
@@ -260,16 +267,37 @@ export function renderTagDeclined(site: NoticeSite, what: { mediaId: string; rea
  * words (`line`, a set's own summary), and the reason for turning one down (`reason`, `notes`: a relative's, or an
  * assistant's acting for an administrator) may hold anything, an invented warning and a web address among it, and
  * would arrive from the site's own address. A message says what happened and links to where the rest is read. The
- * callers may still pass those words; they are only ever counted.
+ * callers may still pass those words; they are only ever counted. The one exception is a reason that an administrator
+ * typed on the site (`by`), which is what the sender most wants to know.
  */
 export type ProfileMessage =
   /** `from`: the sender's name in the record; without one, `who` is shown as a name they typed. `count`: how many
       changes wait (1). `page`: whose, by their name in the record; null: the reader's own; left out: not known. */
   | { kind: 'proposed'; who: string; from?: string; count?: number; page?: string | null; line?: string }
   | { kind: 'approved'; line?: string }
-  | { kind: 'declined'; line?: string; reason: string }
-  /** Several changes sent together, decided in one go: how many were kept and not, and whether reasons were given. */
-  | { kind: 'set-decided'; line?: string; kept: number; declined: number; notes: string[] };
+  | { kind: 'declined'; line?: string; reason: string; by: DecidedBy }
+  /** Several changes sent together, decided in one go: how many were kept and not, and the reasons given, each once, with how
+      many of the changes it is about. */
+  | { kind: 'set-decided'; line?: string; kept: number; declined: number; notes: { note: string; about: number }[]; by: DecidedBy };
+
+/** The longest reason, and the most of them, that one email carries. The rest is on the site. */
+const WORDS_MAX = 300;
+const NOTES_MAX = 5;
+
+/** What an administrator wrote, as one line of an email: no line breaks, no unseen characters, cut to `WORDS_MAX`. */
+function adminWords(reason: string): string {
+  const s = reason.replace(/\s+/g, ' ').replace(/\p{C}/gu, '').trim();
+  const chars = [...s];
+  return chars.length > WORDS_MAX ? `${chars.slice(0, WORDS_MAX - 1).join('').trimEnd()}…` : s;
+}
+
+/** The lines of a message that say what the administrator wrote; none when nobody typed anything on the site as one. */
+function wordsOf(m: ProfileMessage): string[] {
+  if ((m.kind !== 'declined' && m.kind !== 'set-decided') || !typedByAdmin(m.by)) return [];
+  const all = m.kind === 'set-decided' ? m.kept + m.declined : 1;
+  const notes = (m.kind === 'declined' ? [{ note: m.reason, about: 1 }] : m.notes).map((n) => ({ note: adminWords(n.note), about: n.about })).filter((n) => n.note);
+  return notes.slice(0, NOTES_MAX).map((n) => `The administrator wrote${n.about < all ? `, about ${n.about} of them` : ''}: “${n.note}”`);
+}
 
 /* anything a mail program could turn into a link or an address: with a scheme, "www.", an "@", a path, a name with
    a dot before an ending ("example.org", also with the dots of other scripts), or numbers with dots */
@@ -320,22 +348,25 @@ export function renderProfileMessage(site: NoticeSite, m: ProfileMessage): { sub
           : m.reason.trim()
             ? `The change you suggested on ${title} was looked at and not accepted. The page is as it was.`
             : `Not kept by an administrator: the change you suggested on ${title} was looked at and not kept. The page is as it was.`;
+  const words = wordsOf(m);
+  // reasons there are and the email does not show: a relative's, an assistant's, or more than it has room for
+  const unsaid = m.kind === 'declined' ? !words.length && !!m.reason.trim() : m.kind === 'set-decided' && m.notes.filter((n) => n.note.trim()).length > words.length;
   const more =
     m.kind === 'approved'
       ? 'Which change it was is under My suggestions.'
       : m.kind === 'declined'
-        ? m.reason.trim()
+        ? unsaid
           ? 'The reason given, and which change it was, are under My suggestions.'
           : 'Which change it was is under My suggestions.'
         : m.kind === 'set-decided'
-          ? m.notes.some((n) => n.trim())
+          ? unsaid
             ? 'Which changes, and the reasons given, are under My suggestions.'
             : 'Which changes they were is under My suggestions.'
           : '';
   const action = m.kind === 'proposed' ? 'Look at it' : 'Open My suggestions';
   const foot = m.kind === 'proposed' ? 'This is an automatic message about a change suggested to a page you look after. Replies to it are not read.' : 'This is an automatic message about a change you suggested. Replies to it are not read.';
-  const inner = [p(escapeHtml(lead)), ...(more ? [p(escapeHtml(more))] : []), button(href, action), p(foot, `font-size:14px;color:${MUTED};margin:8px 0 0;`)].join('\n');
-  const text = [title, '', heading, '', lead, '', ...(more ? [more, ''] : []), `${action}: ${href}`, '', foot, '', `${title} · ${plainAddress(site)}`].join('\n');
+  const inner = [p(escapeHtml(lead)), ...words.map((w) => p(escapeHtml(w))), ...(more ? [p(escapeHtml(more))] : []), button(href, action), p(foot, `font-size:14px;color:${MUTED};margin:8px 0 0;`)].join('\n');
+  const text = [title, '', heading, '', lead, '', ...words.flatMap((w) => [w, '']), ...(more ? [more, ''] : []), `${action}: ${href}`, '', foot, '', `${title} · ${plainAddress(site)}`].join('\n');
   return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, lead.slice(0, 120), heading, inner), text };
 }
 
@@ -424,7 +455,7 @@ export interface NoticeService {
   /** `addressOf` then `send`. */
   toAccount(sub: string, notice: Notice): Promise<void>;
   /** Not a security notice: tells a member their name for a photograph was turned down, and why. Never throws. */
-  tagDeclined(sub: string, what: { mediaId: string; reason: string }): Promise<void>;
+  tagDeclined(sub: string, what: { mediaId: string; reason: string; by: DecidedBy }): Promise<void>;
   /** Not a security notice: a change to a page was suggested to the reader, or the reader's suggestion was decided. Never throws. */
   profileMessage(sub: string, message: ProfileMessage): Promise<void>;
 }

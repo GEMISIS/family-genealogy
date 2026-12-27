@@ -4,7 +4,7 @@
  *
  * Entries are rows of `fh.change_log` with `before` and `after` left empty: `row_id` is an opaque id
  * (a suggestion id, an upload id, a person id), `reason` what the admin wrote, `detail` only counts
- * and flags. Changes to the tree that can be undone are in the same table with their content
+ * and flags (and what an assistant calls itself, where an entry is about one). Changes to the tree that can be undone are in the same table with their content
  * (db/sync.ts); `listAudit` shows the content-free kind.
  */
 import { changeId } from '../db/sync';

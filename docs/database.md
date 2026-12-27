@@ -360,9 +360,10 @@ active, disabled, unlinked), names, `research_consent`, `research_consent_at`, `
 `link_state` (confirmed: an administrator's; self-confirmed: the member found themselves),
 `link_decided_at`/`link_decided_by`, `identity_settled_at` ("Is this you?" answered yes),
 `setup_state` (confirm-identity, details, picture, life, done), `setup_skipped`, `valid_after`, `mfa`,
-`mfa_set_at`, `mfa_reset_at`/`mfa_reset_by`, `last_seen_at`. Migration 012 adds `assistant_admin` ("my
-assistants may act with my administrator rights"; null or false: off) and `assistant_admin_at`; it counts only
-while the user pool says the account is an administrator's, and is cleared when that stops.
+`mfa_set_at`, `mfa_reset_at`/`mfa_reset_by`, `last_seen_at`. `assistant_admin` and
+`assistant_admin_at` (migration 012) are **unused**: they held a switch for all of an administrator's assistants at
+once. Nothing reads or writes them any more, whatever they say; the right belongs to one connection and is kept in the
+key-value store (`TOKENADMIN#<sub>`, see `docs/spec.md`, "Change sets, and what an assistant may do").
 `start_person_id` (the person the member chose to see the family from; null: their own) and
 `recent_starts` (`jsonb`: their earlier choices, newest first), both from migration 004.
 

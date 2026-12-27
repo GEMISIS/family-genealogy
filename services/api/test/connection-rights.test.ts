@@ -58,21 +58,13 @@ async function rights(t: TestApp, token: string): Promise<string[]> {
   return (r.body.result.tools as { name: string }[]).map((x) => x.name).filter((n) => ADMIN_TOOLS.includes(n));
 }
 const connections = async (c: Client) => (await c.get('/api/me/connections')).body as { id: string; admin: boolean }[];
-const master = async (c: Client, on: boolean) => expect((await c.patch('/api/me', { assistantAdmin: on })).status).toBe(200);
 const mails = (t: TestApp, subject: RegExp) => t.outbox.filter((m) => subject.test(m.subject)).length;
 
 describe('the administrator right belongs to one connection', () => {
-  it('is given on the consent page by a tick that is off, offered to an administrator with the switch on, and the page says what is given', async () => {
+  it('is given on the consent page by a tick that is off, offered to every administrator, and the page says what is given', async () => {
     const t = makeApp();
     const admin = await signInAdmin(t);
-    // the switch is off: no tick, and one that is sent all the same gives nothing
-    const before = await connect(t, admin, { admin: 'yes' });
-    expect(before.page).not.toContain(TICK);
-    expect(before.page).toContain('has no administrator rights.');
-    await master(admin, true);
-    expect(await rights(t, before.access)).toEqual([]);
-
-    // the switch is on: the tick is there, not ticked, with what it means; without it the app gets nothing
+    // the tick is there, not ticked, with what it means; without it the app gets nothing
     const plain = await connect(t, admin);
     const tick = /<input type="checkbox"[^>]*>/.exec(plain.page)![0];
     expect(tick).toContain(TICK);
@@ -86,19 +78,38 @@ describe('the administrator right belongs to one connection', () => {
     const ticked = await connect(t, admin, { admin: 'yes' });
     expect((await rights(t, ticked.access)).sort()).toEqual([...ADMIN_TOOLS].sort());
     expect((await mcp(t, ticked.access, 'tools/call', { name: 'list_accounts', arguments: {} })).body.result.isError).toBe(false);
-    // the others are as they were, and the holder hears of the one that was given the right
-    for (const a of [before, plain]) expect(await rights(t, a.access)).toEqual([]);
+    // the other is as it was, and the holder hears of the one that was given the right
+    expect(await rights(t, plain.access)).toEqual([]);
     expect(mails(t, /An assistant may now act/)).toBe(1);
 
     // a member is never offered it, and a tick of their own making counts for nothing
     const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
     const theirs = await connect(t, bea, { admin: 'yes' });
     expect(theirs.page).not.toContain(TICK);
+    expect(theirs.page).toContain('has no administrator rights.');
     expect(await rights(t, theirs.access)).toEqual([]);
     expect((await connections(bea)).map((c) => c.admin)).toEqual([false]);
+    // nor does a right that is stored for a member all the same show or count anywhere
+    const { sub } = (await bea.get('/api/me')).body.user;
+    await t.app.deps.tokens.setAdminRight(sub, { grant: (await connections(bea))[0].id }, true);
+    expect(await rights(t, theirs.access)).toEqual([]);
+    expect((await connections(bea)).map((c) => c.admin)).toEqual([false]);
+    expect((await bea.get('/oauth/connections')).body).not.toContain('may act as an administrator');
   });
 
-  it('is switched on and off for one connection in the list, without connecting again; the account\'s switch stands above it', async () => {
+  it('a tick counts for nothing when the role has gone before the app fetched its tokens', async () => {
+    const t = makeApp();
+    const admin = await signInAdmin(t);
+    const s = await start(t, admin);
+    const code = await s.allow({ admin: 'yes' });
+    const { sub } = (await admin.get('/api/me')).body.user;
+    await t.auth.setAdmin(sub, false);
+    expect((await s.exchange(code)).status).toBe(200);
+    expect(await t.kv.query(`TOKENADMIN#${sub}`)).toEqual([]);
+    expect(mails(t, /An assistant may now act/)).toBe(0);
+  });
+
+  it('is switched on and off for one connection in the list, without connecting again; the change log says which by its name', async () => {
     const t = makeApp();
     const admin = await signInAdmin(t);
     const [one, two] = [await connect(t, admin), await connect(t, admin)];
@@ -107,9 +118,6 @@ describe('the administrator right belongs to one connection', () => {
     const id = (await admin.get('/api/me/connections')).body.find((c: any) => c.lastUsedAt).id as string;
     const set = (path: string, on: unknown, who = admin) => who.patch(path, { admin: on });
 
-    // not while the account's own switch is off
-    expect((await set(`/api/me/connections/${id}`, true)).body.error).toBe('assistant_admin_off');
-    await master(admin, true);
     for (const token of [one.access, two.access, pat.token]) expect(await rights(t, token)).toEqual([]);
 
     expect((await set(`/api/me/connections/${id}`, true)).body).toEqual({ ok: true });
@@ -120,13 +128,14 @@ describe('the administrator right belongs to one connection', () => {
     expect((await admin.get('/api/me/tokens')).body).toMatchObject([{ id: pat.id, admin: true }]);
     expect(await rights(t, pat.token)).toHaveLength(ADMIN_TOOLS.length);
     const kept = (await t.db.query<any>("SELECT detail FROM fh.change_log WHERE action = 'assistant-admin-changed' ORDER BY id")).map((r) => r.detail);
-    expect(kept).toEqual(expect.arrayContaining([{ on: true }, { on: true, connection: id }, { on: true, token: pat.id }]));
+    expect(kept).toEqual([{ on: true, connection: id, name: 'Helper' }, { on: true, token: pat.id, name: 'Agent' }]);
 
-    // the account's switch off: nobody has it, whatever is set below; on again: as it was set
-    await master(admin, false);
-    for (const token of [one.access, pat.token]) expect(await rights(t, token)).toEqual([]);
-    await master(admin, true);
-    expect(await rights(t, one.access)).toHaveLength(ADMIN_TOOLS.length);
+    // the log's reader gets the name; an entry from when there was one switch for the account can still be read
+    const { sub } = (await admin.get('/api/me')).body.user;
+    await t.db.execute("INSERT INTO fh.change_log (id, at, account_id, actor, table_name, row_id, action, reason, detail, created_at, updated_at) SELECT '0', at, account_id, actor, table_name, row_id, action, reason, $1, created_at, updated_at FROM fh.change_log WHERE action = 'assistant-admin-changed' LIMIT 1", [{ on: true }]);
+    const log = (await admin.get(`/api/admin/changes?table=account&row=${sub}`)).body.changes.filter((c: any) => c.action === 'assistant-admin-changed').map((c: any) => c.right);
+    expect(log).toHaveLength(3);
+    expect(log).toEqual(expect.arrayContaining([{ on: true, one: true, name: 'Helper' }, { on: true, one: true, name: 'Agent' }, { on: true, one: false, name: null }]));
 
     // a renewal keeps the setting, on and off
     const renewed = (await renew(t, one)).body;
@@ -153,8 +162,6 @@ describe('the administrator right belongs to one connection', () => {
   it('a personal token gets it only when that is asked for, and its owner hears of every token', async () => {
     const t = makeApp();
     const admin = await signInAdmin(t);
-    expect((await admin.post('/api/me/tokens', { label: 'Agent', admin: true })).body.error).toBe('assistant_admin_off');
-    await master(admin, true);
     expect((await admin.post('/api/me/tokens', { label: 'Agent', admin: 'yes' })).status).toBe(400);
     const plain = (await admin.post('/api/me/tokens', { label: 'Plain' })).body;
     const strong = (await admin.post('/api/me/tokens', { label: 'Strong', admin: true })).body;
@@ -183,7 +190,7 @@ describe('the administrator right belongs to one connection', () => {
     // the link is the administrator's to get, on the site; neither the assistant nor the email has it
     const { code } = (await admin.post(`/api/admin/invites/${list.find((i) => i.viaAssistant)!.id}/link`)).body.invite as { code: string };
     for (const said of [made, t.outbox]) expect(JSON.stringify(said)).not.toMatch(new RegExp(`invite#|${code}`));
-    await master(admin, false);
+    await lendRights(admin, false);
     const bea = await signUpRelative(t, code, 'bea@family.test', 'Bea', 'Alder');
     expect((await bea.get('/api/me')).body.user.personId).toBe('bea');
   });

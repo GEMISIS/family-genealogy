@@ -1,9 +1,8 @@
 /**
  * What an administrator's assistant may do for them: the review queue, invites for one person, and accounts.
  *
- * Listed for and answered to `user.assistantAdmin` only (mcp/index.ts): a real administrator who has switched
- * on "Let my assistants act as an administrator" on their Account page and has given the right to this very
- * connection (core/tokens.ts `verifyBearer`). `isAdmin` is never true here. The
+ * Listed for and answered to `user.assistantAdmin` only (mcp/index.ts): the account is an administrator's
+ * now, and they have let this very connection act as one (core/tokens.ts `verifyBearer`). `isAdmin` is never true here. The
  * rules are the site's own: decisions go through `deps.review.decide(…, {via: 'mcp'})`, which never keeps a
  * removal or a picture (`needs_person`), and invites and accounts through core/accounts.ts with `via:
  * 'assistant'`, which marks the audit trail, counts invites and leaves administrators' accounts alone.
@@ -24,7 +23,7 @@ import { queueUrl } from './update';
 
 type Args = Record<string, unknown>;
 
-export const ADMIN_REFUSED = 'This tool is for an administrator who has switched on "Let my assistants act as an administrator" on their Account page of the site and has let this assistant do so, in the list of connected assistants there. This account is not one, or the switch or this assistant\'s own is off. Nothing was done.';
+export const ADMIN_REFUSED = 'This tool is for an assistant that an administrator has let act as an administrator. Either this account is not an administrator\'s, or "May act as an administrator" is off for this assistant: its switch is beside its name in the list of connected assistants on the administrator\'s Account page of the site (for a personal access token, beside the token there, under Advanced). Nothing was done.';
 
 const LIST_DEFAULT = 25;
 const LIST_MAX = 100;

@@ -253,7 +253,7 @@ describe('update_person', () => {
     expect(await stored(shut)).toEqual({ rows: 0, sets: 0 });
   });
 
-  it('with the switch on, an administrator\'s assistant adds and changes at once; whatever takes something out waits', async () => {
+  it('let act as one, an administrator\'s assistant adds and changes at once; whatever takes something out waits', async () => {
     const w = await world();
     await w.switchOn();
     const { data } = await tool(w, w.helper, 'update_person', send([
@@ -271,7 +271,7 @@ describe('update_person', () => {
     expect(now.spouses).toEqual([expect.objectContaining({ id: 'ivy' })]);
     expect((await tool(w, w.member, 'get_journey', { id: 'alder-crossing' })).data.vessel).toBe('SS Marlow');
     // and off again, the same account's assistant is an ordinary member
-    await w.admin.patch('/api/me', { assistantAdmin: false });
+    await lendRights(w.admin, false);
     expect((await tool(w, w.helper, 'update_person', send([home('Tarrow')]))).data).toMatchObject({ applied: 0, waiting: 1 });
   });
 
