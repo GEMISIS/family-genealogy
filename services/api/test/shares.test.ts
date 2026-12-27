@@ -169,7 +169,7 @@ describe('what a preview says', () => {
 });
 
 describe('the card a picture is made into', () => {
-  /** A plain orange picture; the card's background is the same colour, darker, so the picture's edges can be found. */
+  /** A plain amber picture; the card's background is the same colour, darker, so the picture's edges can be found. */
   const plain = (width: number, height: number) => sharp({ create: { width, height, channels: 3, background: '#f08020' } }).jpeg({ quality: 95 });
   /** The box of the bright picture on its darker background, read along the middle row and the middle column. */
   async function box(card: Buffer): Promise<{ left: number; top: number; width: number; height: number }> {
