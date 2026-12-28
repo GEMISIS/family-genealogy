@@ -61,8 +61,8 @@ Ask these together, in one message, and wait for the answers. Leave out what the
 - **Never weaken a setting to get past an error.** When `npm run serve` refuses an unsafe configuration, or the deploy's checks stop it,
   the refusal is right: explain it and ask. That goes for `ALLOW_PLAIN_HTTP`, `ALLOW_PUBLIC_PROXY_RANGES`, `PROXY_ADDRESSES`, a backup with
   `--unencrypted`, and `--skip-checks`.
-- **Never give `scripts/db-migrate.ts` a flag you have not read about in the file.** It works on the live database and ignores what it does not
-  know. Only a bare `--dry-run`, as the last word, holds it back: `--dry-run=true`, `--help` and `--local` without a folder do not.
+- **`scripts/db-migrate.ts` works on the live database.** It takes three forms only: nothing (migrate), `--dry-run` (list, change nothing) and
+  `--local <dir>` (a local database); anything else it refuses before it connects. Run `--dry-run` first and show the person what it lists.
 - **No Docker.** The project does not use it, and nothing here needs it.
 - **Before any commit** in this repository: `npx tsx scripts/check-public.ts`. It finds private data that is about to be committed.
 - **Delete nothing you did not make**, and no cloud resource at all, without a yes.

@@ -1,5 +1,5 @@
 {
-  "_readme": "Copy to infra/config.json (git-ignored) and fill in. Keys starting with _ are ignored. The first administrator is not set here, and no email address of anyone's is needed in this file: see docs/first-run.md, \"The first administrator\". Every field is in README.md, \"The settings\".",
+  "_readme": "Copy to infra/config.json (git-ignored) and fill in. Keys starting with _ are ignored. The first administrator is not set here, and no email address of anyone's is needed in this file: see docs/first-run.md, \"The first administrator\". Every field is in docs/first-run.md, \"The settings\".",
   "awsProfile": "default",
   "account": "123456789012",
   "region": "us-east-1",

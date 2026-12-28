@@ -24,8 +24,15 @@ import { connect, parseFlags, run } from './db-lib';
 import { seedConflictsFrom, seedFrom } from './db-seed';
 import { need } from './lib/common.ts';
 import { firstAdministrator } from './lib/next';
+import { MIGRATE_USAGE, migrateRefusal } from './lib/migrate-args.ts';
 
 run(async () => {
+  const no = migrateRefusal(process.argv.slice(2));
+  if (no) {
+    console.error(`${no}\nNothing was done.\n${MIGRATE_USAGE}`);
+    process.exitCode = 2;
+    return;
+  }
   const { flags } = parseFlags(process.argv.slice(2));
   const { db, where, outputs, config } = connect(flags);
   console.log(`migrating ${where}`);
