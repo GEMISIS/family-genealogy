@@ -741,7 +741,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `A.leadKids` and `A.stepKids` give the ids of `leadChildren` and `stepChildren`.
   - `A.everyone()` reads the whole index and all pictures in parts, once for all who ask, into `st.index`, `st.P`,
     `st.media` and `st.M`. A page that still needs them says so in its own module, `A.wholePage(<route word or
-    pattern>)`, and the router reads everyone before it calls one. The Tree pages (below), the account page, the
+    pattern>)`, and the router reads everyone before it calls one. The Tree pages and the administrators' pages (both below), the account page, the
     sign-in pages, the setup, `/shared/…` and the redirects never do. A visit that opens at a whole page asks for
     everyone beside `meta`.
   - The journeys, "Where the trail stops", "Help wanted" and My suggestions hold only who they draw: each asks with
@@ -775,6 +775,19 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       so a change of width asks for nothing. Moved down to an ancestor, the trail back up comes from the line of the
       person whose tree it is, read only as far as that ancestor, and not at all for someone who is not one.
     - The read-only build reads the whole line from its files before the first drawing.
+  - The administrators' pages (`src/admin*.ts`) and the review of changes (`src/review.ts`) ask for the people and
+    pictures their own data names (notices, cards, contributions, the change log, a record's relatives, a review's
+    pieces and the links inside its texts) and draw once they are here (`src/admin-names.ts`): `A.need` as any member
+    does, then `GET /api/admin/names` for whom that leaves out, so that an administrator sees someone hidden from
+    members by name (the change log leads to their admin page). The invite side and family line of a parent come from
+    the administrators' own person route, which gives what the record stores. A form's ids are looked up before it is
+    saved.
+    - An administrator linked to nobody has no member route. Everything they read comes from the administrators'
+      routes: names, pictures (`/api/admin/pictures`), sources (`/api/admin/sources`) and a set of changes
+      (`/api/admin/review/sets/{ref}`). They see no picture thumbnails, open no file of a source and have no suggestions of
+      places from the record; a story draft in their queue lacks what only the member routes give.
+    - A list or a review that holds a story as it was drafted still reads everyone, since the story pages' code draws it
+      from the whole record.
   - Freshness: once an answer with a higher `rev` has been seen, people held from an older record still show and are
     asked for again at the next `A.need`; everyone is read again behind the next whole page, which does not wait.
     `A.reloadIndex()`, after a page's own change, reads `meta` and the chapters again and marks everything out of date;
@@ -2471,6 +2484,13 @@ section is the detail. `docs/database.md` describes every table and query.
   it adds it on the person's page. The same holds for a record deleted with `/api/admin/facts/{type}/{id}/delete`
   (work, for one), until that is taken back: it does not come back by its id either. One reworded in its title *and* its
   year or kind is not known again.
+- What the admin pages read by id (never to members or assistants): `GET /api/admin/names?people=&pictures=` (at
+  most 100 of each, ids separated by commas) → `{people: [{id, name, hidden, years?, living?, born?: {d}}], pictures:
+  [{id, caption, hidden}], branches: [{id, label}]}`. Someone hidden from members is named, with `hidden: true` and
+  nothing else; an id that names nobody (removed for good) is left out. For an administrator linked to nobody:
+  `GET /api/admin/pictures?q=&ids=&limit=&offset=` → `{total, offset, pictures}` (those members can see, searched as
+  `GET /api/pictures?all=1`); `GET /api/admin/sources?q=&limit=&offset=` (as `GET /api/sources`) and
+  `GET /api/admin/sources/{n}` → `{source (with heldBy, reference), citedBy (the first 100), citedCount, files}`.
 - Change log: `GET /api/admin/changes?table=&row=&before=&limit=` → `{changes: [{id, at, by, actor, table, rowId,
   action, before, after, suggestionId, reason, undoneAt, undoes, canUndo}]}`; `POST /api/admin/changes/{id}/undo`
   `{force?, reason?}` → `{undone, table, rowId}` (`409 already_undone | not_undoable | changed_since`); the
@@ -4287,6 +4307,8 @@ person asked to agree gets one email for the set.
   newest first (`done`: the last 100). `waiting` also has what waits outside any set, of every kind of
   suggestion, with `id: null`: one entry per page it touches (a link is on both people's; a shared journey on
   each traveller's), one per new person, one per anything without a page. `url` is a path on the site, or null.
+- `GET /api/admin/review/sets/{ref}` (administrators): the same answer, for one who is linked to nobody and so has no
+  member route.
 - `GET /api/review/sets/{ref}` → `{set, items, reading?}`: for an administrator the whole set (`ref` is the id, or for
   an entry with `id: null` its `ref`, percent-encoded); for a member the pieces that wait for their own answer
   and nothing of the rest, else `404`. `items` in the order of the page: a `ProfileChangeItem` with `kind:

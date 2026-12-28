@@ -3,7 +3,10 @@
 
    The change log is one table on the server: changes to the record with the row before and after, and the
    audit entries (hidden, removed, disabled, invited…) which never carry content. A removal for good also
-   empties what earlier entries kept of the removed thing: those say "content removed". */
+   empties what earlier entries kept of the removed thing: those say "content removed".
+
+   The log names people and pictures by id: each page of it asks for them before it is drawn (log-refs.ts,
+   admin-names.ts). Someone hidden from members is still named here, and leads to their admin page. */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
@@ -13,7 +16,10 @@ import { fetchWords } from './fetch-words.ts';
 import type { Fetched } from './fetch-words.ts';
 import { storiesApi } from './stories-api.ts';
 import type { AdminAccount, Change, HiddenList, HiddenStamp, ModerationTarget } from './admin-api.ts';
-import { accountsBySub, busy, buttons, flashAt, part, personName, plural, reasonForm, say, stamp, whoIs } from './admin.ts';
+import { accountsBySub, busy, buttons, flashAt, part, plural, reasonForm, say, stamp, whoIs } from './admin.ts';
+import { linked, named, needLinks, needNames, pictureCaption } from './admin-names.ts';
+import { recordApi } from './admin-record-api.ts';
+import { logRefs } from './log-refs.ts';
 import type { StoreError } from './types.ts';
 
 declare module './core.ts' {
@@ -25,8 +31,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^admin-(?:hidden|changes(?:\?.*)?)$/);
 const esc = u.esc;
 type Accounts = Map<string, AdminAccount> | null;
 
@@ -78,7 +82,9 @@ v.adminHidden = (seq) => {
   u.title('Admin · hidden');
 };
 function drawHidden(seq: number, said?: string): void {
-  u.whileLoading(u.el('hid-list'), 'Fetching what is hidden…', Promise.all([adminApi.hidden(), accountsBySub().then((m) => m, () => null)]), { shape: 'rows', count: 4 }).then((r) => {
+  /* the list names everyone itself; those who are not hidden are asked for so that their links read as their names */
+  const asked = Promise.all([adminApi.hidden(), accountsBySub().then((m) => m, () => null)]).then((r) => needLinks([...r[0].fields.map((x) => x.personId), ...r[0].events.map((x) => x.personId), ...r[0].media.flatMap((x) => x.people.map((p) => p.id))]).then(() => r));
+  u.whileLoading(u.el('hid-list'), 'Fetching what is hidden…', asked, { shape: 'rows', count: 4 }).then((r) => {
     if (!A.current(seq)) return;
     const box = u.el('hid-list'), accounts: Accounts = r[1], sections = hiddenSections(r[0]).filter((s) => s.rows.length), rows: HiddenRow[] = [];
     box.innerHTML = sections.length ? sections.map((s) => '<section class="panel"><h2 class="h3">' + s.title + ' (' + s.rows.length + ')</h2>' + (s.note ? '<p class="note">' + s.note + '</p>' : '') +
@@ -180,16 +186,21 @@ function sourceTitles(box: HTMLElement): void {
   const fill = (): void => { spans.forEach((s) => { const t = srcTitle.get(+(s.dataset.srcTitle || 0)); if (t && s.isConnected) s.textContent = ': ' + t; }); };
   const wanted = Array.from(new Set(spans.map((s) => +(s.dataset.srcTitle || 0)))).filter((n) => n > 0 && !srcTitle.has(n));
   if (!wanted.length) { fill(); return; }
-  storiesApi.sources(wanted).then((found) => { wanted.forEach((n) => { if (found[n]) srcTitle.set(n, found[n].title); }); fill(); }, () => { /* the numbers stand alone */ });
+  /* (an administrator linked to nobody has no member route to a source: the administrators' own) */
+  const found = linked() ? storiesApi.sources(wanted) : Promise.all(wanted.map((n) => recordApi.source(n))).then((l) => Object.fromEntries(l.flatMap((d) => (d ? [[d.source.n, d.source]] : []))));
+  found.then((got) => { wanted.forEach((n) => { if (got[n]) srcTitle.set(n, got[n].title); }); fill(); }, () => { /* the numbers stand alone */ });
 }
 interface Said { html: string; text: string }
-/* the row an entry is about, as HTML and as text: in words wherever the row, or the record the page holds, says
+/* the names an entry needs (rowName), asked for before the entries are drawn */
+function namesFor(list: Change[]): Promise<Change[]> { const r = logRefs(list); return needNames(r.people, r.pictures).then(() => list); }
+/* the row an entry is about, as HTML and as text: in words wherever the row, or the record, says
    who or what it is; the id alone only when nothing else is known */
 function rowName(c: Change, accounts: Accounts): Said {
   const row = isRecord(c.after) ? c.after : isRecord(c.before) ? c.before : {}, str = (...keys: string[]): string => { for (const k of keys) { const x = row[k]; if (typeof x === 'string' && x) return x; } return ''; };
-  const person = (id: string): string => (st.P[id] ? '<a href="#p-' + esc(id) + '">' + esc(st.P[id].name) + '</a>' : '<code>' + esc(id) + '</code>');
-  const plain = (id: string, known?: string): string => personName(id, known);
-  if (c.table === 'person' || c.table === 'person-names') return { html: st.P[c.rowId] ? person(c.rowId) : esc(str('name') || '') + ' <code>' + esc(c.rowId) + '</code>', text: plain(c.rowId, str('name')) };
+  /* a hidden person has no page to lead to: their admin page does */
+  const person = (id: string): string => { const x = named(id); return !x ? '<code>' + esc(id) + '</code>' : x.hidden ? '<a href="#admin-person-' + esc(id) + '">' + esc(x.line.name) + '</a> <span class="note">(hidden)</span>' : '<a href="#p-' + esc(id) + '">' + esc(x.line.name) + '</a>'; };
+  const plain = (id: string, known?: string): string => named(id)?.line.name || known || id;
+  if (c.table === 'person' || c.table === 'person-names') return { html: named(c.rowId) ? person(c.rowId) : esc(str('name') || '') + ' <code>' + esc(c.rowId) + '</code>', text: plain(c.rowId, str('name')) };
   if (c.table === 'field') { const i = c.rowId.lastIndexOf('/'), id = c.rowId.slice(0, i), f = c.rowId.slice(i + 1), word = FIELD_WORD[f] || f; return { html: esc(word) + ' of ' + person(id), text: word + ' of ' + plain(id) }; }
   if (c.table === 'parent_link') { const ids = c.rowId.split('|'); if (ids.length === 2) return { html: person(ids[0]) + ', child of ' + person(ids[1]), text: plain(ids[0]) + ', child of ' + plain(ids[1]) }; }
   const both = (a: string, b: string, how: string): Said => ({ html: person(a) + how + person(b), text: plain(a) + how + plain(b) });
@@ -212,16 +223,16 @@ function rowName(c: Change, accounts: Accounts): Said {
   }
   /* who is in a picture: the tag's id is the picture and the person ("picture~person") */
   if (c.table === 'media_person') {
-    const ids = c.rowId.split('~'), mid = str('media_id') || ids[0] || '', pid = str('person_id') || ids[1] || '', m = st.M[mid], pic = m && m.caption ? '“' + m.caption + '”' : '';
+    const ids = c.rowId.split('~'), mid = str('media_id') || ids[0] || '', pid = str('person_id') || ids[1] || '', caption = pictureCaption(mid), pic = caption ? '“' + caption + '”' : '';
     if (pid) return { html: person(pid) + ' in the picture ' + (pic ? esc(pic) : '<code>' + esc(mid) + '</code>'), text: plain(pid) + ' in the picture ' + (pic || mid) };
   }
-  if (c.table === 'media') { const m = st.M[c.rowId], cap = str('caption') || (m ? m.caption || '' : ''); if (cap) return { html: esc(cap), text: cap }; }
+  if (c.table === 'media') { const cap = str('caption') || pictureCaption(c.rowId); if (cap) return { html: esc(cap), text: cap }; }
   if (c.table === 'account') { const a = accounts ? accounts.get(c.rowId) : undefined, name = a ? a.name || a.email : whoIs(accounts, c.rowId), mine = !!st.user && c.rowId === st.user.sub; return { html: esc(name) + (mine && a ? ' <span class="note">(you)</span>' : ''), text: name }; }
   if (c.table === 'story' && str('title')) return { html: esc(str('title')), text: str('title') };
   /* any other row: what it calls itself, and whose it is when it says */
   const what = str('title', 'text', 'name', 'label', 'caption'), whose = str('person_id', 'personId', 'person');
-  if (what || (whose && st.P[whose])) {
-    const of = whose && st.P[whose] ? { html: person(whose), text: plain(whose) } : null;
+  if (what || (whose && named(whose))) {
+    const of = whose && named(whose) ? { html: person(whose), text: plain(whose) } : null;
     /* a row named after its person (a service record's man) is that person, said once */
     if (of && (!what || what === of.text)) return of;
     return { html: esc(what) + (of ? ' of ' + of.html : ''), text: what + (of ? ' of ' + of.text : '') };
@@ -270,7 +281,7 @@ function drawLog(seq: number, filter: { table: string; row: string }, said?: str
     if (older) older.addEventListener('click', () => {
       busy(older, true, 'Loading…');
       const first = entries.length;
-      page(entries[entries.length - 1].id).then((next) => {
+      page(entries[entries.length - 1].id).then(namesFor).then((next) => {
         if (!A.current(seq)) return;
         add(next);
         /* the focus goes to the first of the older entries, not back to the top */
@@ -318,7 +329,7 @@ function drawLog(seq: number, filter: { table: string; row: string }, said?: str
       done: () => { store.invalidate(); A.reloadIndex(); drawLog(seq, filter, 'Undone: the change of ' + stamp(c.at) + ' to ' + name + '. The undo is in the log as an entry of its own, with your reason.'); },
     });
   }
-  u.whileLoading(u.el('log-list'), 'Fetching the change log…', Promise.all([page(), accountsBySub().then((m) => m, () => null)]), { shape: 'cards', count: 4 }).then((r) => {
+  u.whileLoading(u.el('log-list'), 'Fetching the change log…', Promise.all([page().then(namesFor), accountsBySub().then((m) => m, () => null)]), { shape: 'cards', count: 4 }).then((r) => {
     if (!A.current(seq)) return;
     accounts = r[1];
     box.innerHTML = r[0].length ? '' : '<p class="note">' + (filtered ? 'The log has nothing for this filter.' : 'The log is empty.') + '</p>';

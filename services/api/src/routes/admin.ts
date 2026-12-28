@@ -15,14 +15,17 @@
  * `/api/*` at all, and `isAdmin` is never true for a bearer caller.
  */
 import { AdminError } from '../core/admin';
+import { ADMIN_NAMES_MAX, adminNames, adminPictures, adminSource, adminSources } from '../core/admin-reads';
 import { FactAdminError, isFactType } from '../core/fact-admin';
 import { AccessError, inviteGroup, inviteLink, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, signOutEverywhere, withdrawInvite } from '../core/accounts';
 import { writeAudit } from '../core/audit';
 import { GROUP_MAX_USES } from '../core/invites';
 import { sendResetAgain } from '../core/reset-codes';
 import { endIdTokens } from '../core/session';
+import { SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT } from '../core/snapshot';
 import { search } from '../core/tree';
 import { intParam, isSub } from '../core/validate';
+import { PICTURES_DEFAULT_LIMIT, PICTURES_MAX_LIMIT } from '../core/pictures';
 import type { HttpReq, HttpRes } from '../http';
 import { error, json, readJsonBody } from '../http';
 import { AuthError } from '../ports';
@@ -59,6 +62,9 @@ function reasonOf(req: HttpReq): { reason?: string } {
   const body = readJsonBody(req);
   return typeof body.reason === 'string' ? { reason: body.reason } : {};
 }
+
+/** Ids separated by commas, each once. */
+const idList = (v: string | undefined): string[] => [...new Set((v ?? '').split(',').map((w) => w.trim()).filter((w) => w !== '' && w.length <= 200))];
 
 export const adminRoutes: Route[] = [
   adminOnly('GET', '/api/admin/invites', async ({ deps }) => {
@@ -228,6 +234,32 @@ export const adminRoutes: Route[] = [
       return json(200, { ok: true });
     }),
   ),
+
+  // --- what the admin pages name and read by id (core/admin-reads.ts) -------------------------------------
+  // The people and pictures a list or the change log mentions, hidden ones included: {people, pictures, branches}.
+  adminOnly('GET', '/api/admin/names', async ({ req, deps }) => {
+    const people = idList(req.query.people);
+    const pictures = idList(req.query.pictures);
+    if (people.length > ADMIN_NAMES_MAX || pictures.length > ADMIN_NAMES_MAX) return error(400, 'bad_request', `At most ${ADMIN_NAMES_MAX} people and ${ADMIN_NAMES_MAX} pictures at a time.`);
+    return json(200, await adminNames(deps.db, await deps.tree.get(), people, pictures));
+  }),
+  // The member routes `/api/pictures`, `/api/sources` and `/api/sources/:n`, for an administrator linked to nobody.
+  adminOnly('GET', '/api/admin/pictures', async ({ req, deps }) => {
+    const q = (req.query.q ?? '').trim();
+    if (q.length > 200) return error(400, 'bad_request', 'The search text is too long.');
+    const ids = req.query.ids === undefined ? null : idList(req.query.ids);
+    if (ids && ids.length > PICTURES_MAX_LIMIT) return error(400, 'bad_request', `At most ${PICTURES_MAX_LIMIT} pictures at a time.`);
+    return json(200, adminPictures(await deps.tree.get(), { q, ids, limit: intParam(req.query.limit, PICTURES_DEFAULT_LIMIT, 1, PICTURES_MAX_LIMIT), offset: intParam(req.query.offset, 0, 0, 999_999_999) }));
+  }),
+  adminOnly('GET', '/api/admin/sources', async ({ req, deps }) => {
+    const q = req.query.q ?? '';
+    if (q.length > 200) return error(400, 'bad_request', 'The search text is too long.');
+    return json(200, adminSources(await deps.tree.get(), { q, limit: intParam(req.query.limit, SOURCES_DEFAULT_LIMIT, 1, SOURCES_MAX_LIMIT), offset: intParam(req.query.offset, 0, 0, 10_000_000) }));
+  }),
+  adminOnly('GET', '/api/admin/sources/:n', async ({ params, deps }) => {
+    const found = /^\d{1,7}$/.test(params.n ?? '') ? await adminSource(deps.db, await deps.tree.get(), Number(params.n)) : null;
+    return found ? json(200, found) : error(404, 'not_found', 'That source is not in the record.');
+  }),
 
   // --- the record: people ------------------------------------------------------------------------------
   // GET: the whole record with what members do not see (hidden marks, link grades, the account).

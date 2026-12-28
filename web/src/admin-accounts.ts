@@ -9,7 +9,9 @@ import { store } from './store.ts';
 import { adminApi } from './admin-api.ts';
 import { signOutDialog } from './sign-out-dialog.ts';
 import type { AdminAccount, IdentityCandidate, IdentityDecision, IdentityRequest, NewPersonInput, SelfConfirmedLink, UnlinkedAccount } from './admin-api.ts';
-import { accountsBySub, askingIfLiving, busy, buttons, flashAt, part, personName, personPicker, reasonForm, refreshTabs, safeId, say, stamp, whoIs } from './admin.ts';
+import { accountsBySub, askingIfLiving, busy, buttons, flashAt, part, personPicker, reasonForm, refreshTabs, safeId, say, stamp, whoIs } from './admin.ts';
+import { familyLines, familyLinesReady, needLinks, needNames, personName } from './admin-names.ts';
+import { recordApi } from './admin-record-api.ts';
 import type { FormError } from './ui.ts';
 import type { StoreError } from './types.ts';
 
@@ -22,8 +24,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^admin-(?:users|identity)$/);
 const esc = u.esc, field = u.field, val = u.val;
 
 const STATUS_WORD: Record<string, string> = {
@@ -59,7 +59,9 @@ v.adminUsers = (seq) => {
 
 function drawAccounts(seq: number, said?: string): void {
   const none: UnlinkedAccount[] = [];
-  u.whileLoading(u.el('acc-list'), 'Fetching the accounts…', Promise.all([accountsBySub(true), adminApi.unlinked().then((l) => l, () => none)]), { shape: 'rows', count: 5 }).then((r) => {
+  /* who an unlinked account was made for is named by id alone */
+  const asked = Promise.all([accountsBySub(true), adminApi.unlinked().then((l) => l, () => none)]).then((r) => Promise.all([needNames(r[1].map((x) => x.suggestedPersonId)), needLinks(Array.from(r[0].values(), (x) => x.personId))]).then(() => r));
+  u.whileLoading(u.el('acc-list'), 'Fetching the accounts…', asked, { shape: 'rows', count: 5 }).then((r) => {
     if (!A.current(seq)) return;
     const accounts = r[0], me = st.user ? st.user.sub : '', box = u.el('acc-list');
     const list = Array.from(accounts.values()).sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
@@ -239,7 +241,10 @@ v.adminIdentity = (seq) => {
 };
 function drawIdentity(seq: number, said?: string, after?: string): void {
   /* the two lists come in one answer: each waits in its own box */
-  const both = Promise.all([adminApi.identity(after), accountsBySub().then((m) => m, () => null)]);
+  const both = Promise.all([adminApi.identity(after), accountsBySub().then((m) => m, () => null), familyLinesReady()]).then((r) => {
+    const q = r[0];
+    return needLinks([...q.selfConfirmed.map((x) => x.personId), ...q.requests.flatMap((x) => [x.claim?.personId, ...(x.candidates || []).map((c) => c.personId)])]).then(() => r);
+  });
   u.whileLoading(u.el('idn-claim'), 'Fetching the group-link claims…', u.whileLoading(u.el('idn-self'), 'Fetching the links members made…', both, { shape: 'rows', count: 2 }), { shape: 'rows', count: 2 }).then((r) => {
     if (!A.current(seq)) return;
     const q = r[0], accounts = r[1], selfBox = u.el('idn-self'), reqBox = u.el('idn-req');
@@ -383,7 +388,7 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
       const id = (k: string): string => 'idn-n-' + rid + '-' + k, names = u.sideNames();
       const sides: [string, string][] = [['p', 'Father’s side' + (names.p ? ' (' + names.p + ')' : '')], ['m', 'Mother’s side' + (names.m ? ' (' + names.m + ')' : '')], ['r', 'Root']];
       const lines: [string, string][] = [['', 'Not set']];
-      (st.meta.branches || []).forEach((b) => { lines.push([b.id, b.label]); });
+      familyLines().forEach((b) => { lines.push([b.id, b.label]); });
       box.innerHTML = '<form class="form" novalidate>' + u.formTop() +
         '<div class="two">' + field({ id: id('name'), label: 'Name', value: d.name, required: true, hint: 'As it should read in the tree.', attrs: ' maxlength="200"' }) + field({ id: id('sex'), label: 'Sex', options: SEX, value: 'U' }) + '</div>' +
         '<div class="two">' + field({ id: id('born'), label: 'Born', optional: true, value: d.born, hint: 'The date as written: “3 May 1961”, “about 1961”.', attrs: ' maxlength="120"' }) + field({ id: id('place'), label: 'Birthplace', optional: true, hint: 'Town, region, country.', attrs: ' maxlength="200"' }) + '</div>' +
@@ -396,14 +401,26 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
       const side = u.el(id('side'), HTMLSelectElement), line = u.el(id('group'), HTMLSelectElement);
       let chosen = false;
       side.addEventListener('change', () => { chosen = true; }); line.addEventListener('change', () => { chosen = true; });
+      /* the lookup of the parent chosen last: a save waits for it */
+      let parentSide: Promise<void> = Promise.resolve();
       const p1 = personPicker(u.el(id('p1') + '-box'), {
         id: id('p1'), label: 'A parent', optional: true, hint: 'If they are in the tree.',
-        /* the child of someone in a line belongs to that line, unless the admin has said otherwise */
-        onChange: (p) => { const lp = p ? st.P[p.id] : undefined; if (!lp || chosen) return; if (lp.side) side.value = lp.side; if (lp.group && lines.some((l) => l[0] === lp.group)) line.value = lp.group; },
+        /* the child of someone in a line belongs to that line, unless the admin has said otherwise. The side and the
+           line are those the record holds (a person fetched for a page does not carry them). */
+        onChange: (p) => {
+          parentSide = !p ? Promise.resolve() : recordApi.person(p.id).then(({ person }) => {
+            if (chosen || p1.get()?.id !== p.id) return;
+            if (person.side) side.value = person.side;
+            if (person.group && lines.some((l) => l[0] === person.group)) line.value = person.group;
+          }, () => { /* the two lists keep what they show */ });
+        },
       });
       const p2 = personPicker(u.el(id('p2') + '-box'), { id: id('p2'), label: 'The other parent', optional: true, hint: 'If they are in the tree.' });
-      form.addEventListener('submit', (e) => {
+      form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        busy(go, true, 'Adding…');
+        await parentSide;
+        busy(go, false);
         const name = val(id('name')), a = p1.get(), b = p2.get(), errs: FormError[] = [];
         if (!name) errs.push({ id: id('name'), msg: 'Give the name the tree should show.' });
         if (a && b && a.id === b.id) errs.push({ id: id('p2'), msg: 'The two parents are the same person. Choose someone else, or leave this one empty.' });

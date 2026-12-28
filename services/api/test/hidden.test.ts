@@ -410,6 +410,22 @@ describe('the table covers everything', () => {
     expect(TOOLS.filter((x) => x.readOnly && !x.adminOnly && !(x.name in TOOL_READS)).map((x) => x.name), 'a new read tool: say in TOOL_READS what to ask of it').toEqual([]);
   });
 
+  // the administrators' reads that name people or pictures by id, hidden ones included (core/admin-reads.ts): no
+  // member and no assistant of one reaches them
+  it('the administrators’ reads by id are theirs alone', async () => {
+    const theirs = ['/api/admin/names', '/api/admin/pictures', '/api/admin/sources', '/api/admin/sources/:n', '/api/admin/review/sets/:id'];
+    const w = await world();
+    ok(await w.admin.post('/api/admin/hide', { kind: 'person', id: 'zed', reason: 'x' }));
+    for (const path of theirs) {
+      expect(routes.find((r) => r.method === 'GET' && r.path === path)?.access, path).toBe('admin');
+      const url = path.replace(':n', '1').replace(':id', 'page:gus') + (path === '/api/admin/names' ? '?people=zed&pictures=m-zan' : '');
+      for (const c of [w.bea, w.lee]) expect((await c.get(url)).status, url).toBe(403);
+      expect((await new Client(w.t.app).get(url)).status, url).toBe(401);
+    }
+    // the administrator is told who is hidden by name, and nothing else about them
+    expect((await w.admin.get('/api/admin/names?people=zed')).body.people).toEqual([{ id: 'zed', name: 'Zandra Zanperson', hidden: true }]);
+  });
+
   it('everything that can be hidden has a case', () => {
     expect(PERSON_FIELDS.filter((f) => !FIELDS.some((c) => c.field === f))).toEqual([]);
     // the files, uploads and suggestions have their own tests below; an account is disabled, not hidden

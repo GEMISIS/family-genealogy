@@ -1,13 +1,15 @@
 /* The record as an administrator edits it: the shapes the API answers with and the typed calls (api mode
-   only; every route here is `adminOnly` except the three reads at the end, which any member has).
+   only; every route here is `adminOnly` except the reads at the end, which are the members' own for an
+   administrator who is linked to someone in the tree and the administrators' for one linked to nobody).
 
    The shapes are those of services/api/src/core/admin.ts (`getPerson`, `linkView`, `partnershipView`,
    `unsourcedLinks`, `hidden`, `remove`, …) and the routes are those of services/api/src/routes/admin.ts.
    A person patch goes through the same gate as a suggestion's (`validatePatch` in core/overlays.ts): the
    fields it may set are the keys of `PersonFields` below. */
+import { st } from './core.ts';
 import { api, enc, qs } from './store.ts';
 import type { HiddenList } from './admin-api.ts';
-import type { Person, Source, SourceView, StoreError, Suggestion } from './types.ts';
+import type { Media, Person, Source, SourceView, StoreError, Suggestion } from './types.ts';
 
 // ---------------------------------------------------------------------------------------------
 // people
@@ -335,6 +337,27 @@ export type HiddenMarks = Pick<HiddenList, 'people' | 'fields' | 'media' | 'sour
 // calls
 // ---------------------------------------------------------------------------------------------
 
+/* The reads members have, at the members' address for an account that has the record open, else the
+   administrators' own (core/admin-reads.ts): an administrator linked to nobody is refused the member routes. */
+const read = (path: string): string => (st.loaded ? '/api/' : '/api/admin/') + path;
+/** Picture ids of one request: they are long, and the gateway takes about 10 kB of address. */
+const PICTURES_AT_ONCE = 40;
+
+/* every picture of these ids that members can see, in the order asked (hidden and unknown ones are left out) */
+function picturesById(ids: readonly string[]): Promise<Media[]> {
+  const out: Media[] = [];
+  const next = (at: number, offset: number): Promise<Media[]> => {
+    const some = ids.slice(at, at + PICTURES_AT_ONCE);
+    if (!some.length) return Promise.resolve(out);
+    return api<{ total: number; pictures: Media[] }>('GET', read('pictures') + qs({ ids: some.join(','), limit: PICTURES_AT_ONCE, offset })).then((r) => {
+      out.push(...r.pictures);
+      /* an answer cut short is followed to its end */
+      return r.pictures.length && offset + r.pictures.length < r.total ? next(at, offset + r.pictures.length) : next(at + PICTURES_AT_ONCE, 0);
+    });
+  };
+  return next(0, 0);
+}
+
 const link = (child: string, parent: string): string => '/api/admin/links/' + enc(child) + '/' + enc(parent);
 /* a reason goes with a write only when one was given */
 function withReason<T extends object>(body: T, reason?: string): T & { reason?: string } { return reason ? { ...body, reason } : body; }
@@ -390,10 +413,15 @@ export const recordApi = {
   /** The approved suggestions: their attachments are the uploads that may become a scan of a source. */
   approvedSuggestions: (): Promise<Suggestion[]> => api<{ suggestions?: Suggestion[] }>('GET', '/api/admin/suggestions?status=approved').then((j) => j.suggestions || []),
   sources: (q: string, limit: number): Promise<{ total: number; sources: HeldSource[] }> =>
-    api<{ total?: number; sources?: HeldSource[] }>('GET', '/api/sources' + qs({ q, limit })).then((j) => ({ total: j.total || 0, sources: j.sources || [] })),
+    api<{ total?: number; sources?: HeldSource[] }>('GET', read('sources') + qs({ q, limit })).then((j) => ({ total: j.total || 0, sources: j.sources || [] })),
   /** One source by its number, with the files members can see in page order (hidden ones are in
       `hidden().sourceFiles`); null when the record has no source of that number. */
-  source: (n: number): Promise<SourceDetail | null> => api<SourceDetail>('GET', '/api/sources/' + enc(n)).then(null, (e: StoreError) => { if (e.status === 404) return null; throw e; }),
-  /** Where a file of a source downloads from (a five-minute link, always an attachment). */
-  fileHref: (n: number, fileId: string): string => '/api/sources/' + enc(n) + '/files/' + enc(fileId),
+  source: (n: number): Promise<SourceDetail | null> => api<SourceDetail>('GET', read('sources/' + enc(n))).then(null, (e: StoreError) => { if (e.status === 404) return null; throw e; }),
+  /** Where a file of a source downloads from (a five-minute link, always an attachment); '' for an account with
+      no record access, which cannot open one. */
+  fileHref: (n: number, fileId: string): string => (st.loaded ? '/api/sources/' + enc(n) + '/files/' + enc(fileId) : ''),
+
+  // --- the pictures members can see (`GET /api/pictures?all=1`)
+  findPictures: (q: string, limit: number): Promise<Media[]> => api<{ pictures: Media[] }>('GET', read('pictures') + qs({ all: true, q, limit })).then((r) => r.pictures),
+  picturesById,
 };

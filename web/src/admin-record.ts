@@ -9,23 +9,25 @@
 
    Nothing here is kept between a write and the next drawing: after every write the page draws what the API
    answers (the saved person from the answer of the save itself, everything else by reading the record again).
+   The people and pictures a record mentions are asked for by id before it is drawn (admin-names.ts), so these
+   pages load neither the index nor the pictures.
    Removing a link, a partnership or a citation asks for a reason, which the change log keeps.
    The calls and their shapes are in admin-record-api.ts. */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
+import { personPicker } from './admin.ts';
+import { familyLines, familyLinesReady, linked, named, needLinks, needNames, personName } from './admin-names.ts';
 import { nav } from './nav.ts';
 import { store } from './store.ts';
 import type { FormError, Picker } from './ui.ts';
 import type { Media, Person, PersonLine, StoreError, Suggestion } from './types.ts';
 import { dateControl, dateField, dateWire } from './datefield.ts';
 import type { DateControl } from './datefield.ts';
-import { placeField, placeWire } from './placefield.ts';
+import { placeField, placesReady, placeWire } from './placefield.ts';
 import type { PlaceControl } from './placefield.ts';
 import { LINK_GRADES, LINK_KINDS, recordApi } from './admin-record-api.ts';
 import type { AdminLink, AdminPartnership, AdminPersonRecord, AdminPicture, CitationTarget, CopyFailure, HeldSource, HiddenMarks, LinkCitation, LinkGrade, LinkInput, LinkKind, MergePreview, MissingCopy, ModeratedKind, NewPerson, PartnershipInput, PersonFields, PersonPatch, RemovedAnswer, SourceFile, SourceInput } from './admin-record-api.ts';
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^admin-(?:people|person-.+|sources(?:\?.*)?|unsourced)$/);
 const esc = u.esc, field = u.field, val = u.val;
 type Options = readonly (readonly [string, string])[];
 
@@ -78,7 +80,10 @@ function gradePill(g: LinkGrade): string { return '<span class="pill ' + esc(g) 
 function size(bytes: number | null): string { return bytes == null ? '' : bytes < 1024 ? bytes + ' bytes' : bytes < 1048576 ? Math.round(bytes / 1024) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB'; }
 /* an option list that always holds the value the record has now */
 function withCurrent(options: Options, value: string): Options { return !value || options.some((o) => o[0] === value) ? options : options.concat([[value, value]]); }
-function branches(): Options { const none: [string, string][] = [['', 'Not set']]; return none.concat((st.meta.branches || []).map((b): [string, string] => [b.id, b.label])); }
+function branches(): Options { const none: [string, string][] = [['', 'Not set']]; return none.concat(familyLines().map((b): [string, string] => [b.id, b.label])); }
+/* what a page with a form waits for before it is drawn, so that no list fills in afterwards: the countries of the
+   record's places (placefield.ts), or, for an account with no record access, the family lines; null when nothing is */
+function formsReady(): Promise<unknown> | null { return linked() ? placesReady()?.catch(() => undefined) || null : familyLinesReady(); }
 function check(id: string, label: string, on?: boolean): string { return '<label class="ar-ck" for="' + id + '"><input type="checkbox" id="' + id + '"' + (on ? ' checked' : '') + '> <span>' + label + '</span></label>'; }
 const REASON_ATTRS = ' maxlength="500"';
 
@@ -226,6 +231,11 @@ function removeForm(box: HTMLElement, opener: HTMLElement, o: Moderate): void {
    People: find, the hidden ones, add
    ==================================================================================================== */
 function adminPeople(seq: number): void {
+  const wait = formsReady();
+  if (wait) void u.whileLoading(u.main, 'Opening the record…', wait, { shape: 'lines', count: 6 }).then(() => { if (A.current(seq)) drawPeople(seq); });
+  else drawPeople(seq);
+}
+function drawPeople(seq: number): void {
   let limit = 20, n = 0;
   u.show('<div class="wrap">' + head('admin-people') + carriedFor('admin-people') +
     '<section class="panel" aria-labelledby="ap-h"><h2 id="ap-h" class="h3">Find a person</h2><p class="note">Open someone to edit their names and fields, their parents, children and partners, to hide or remove them, or to merge two rows that are one person.</p>' +
@@ -243,7 +253,7 @@ function adminPeople(seq: number): void {
   const q = u.el('ap-q', HTMLInputElement), box = u.el('ap-list'), count = u.el('ap-n');
   function find(): void {
     const mine = ++n, text = q.value.trim();
-    u.whileLoading(box, 'Finding the people…', recordApi.people(text, limit), { shape: 'rows', count: 6 }).then((r) => {
+    u.whileLoading(box, 'Finding the people…', recordApi.people(text, limit).then((r) => needLinks(r.people.map((p) => p.id)).then(() => r)), { shape: 'rows', count: 6 }).then((r) => {
       if (!A.current(seq) || mine !== n) return;
       count.textContent = r.total ? (r.people.length < r.total ? 'Showing ' + r.people.length + ' of ' + r.total : plural(r.total, 'person', 'people')) + (text ? ' matching “' + text + '”' : ', by name') + '.' : '';
       box.innerHTML = r.people.length ? '<table class="tbl"><caption class="sr">People</caption><thead><tr><th scope="col">Name</th><th scope="col">Years</th><th scope="col">Relation</th><th scope="col">Marked</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' +
@@ -296,14 +306,14 @@ interface Ctx {
   rec: AdminPersonRecord;
   /** Everything hidden now; null when that list could not be read. */
   hidden: HiddenMarks | null;
-  /** Names of the people this record links to who are not in the index (hidden people). */
-  names: Record<string, string>;
+  /** The pictures members can see that this person is in, by id. */
+  pictures: ReadonlyMap<string, Media>;
 }
 /** Where the page goes back to after a write: the section, what to say there, what to focus. */
 interface After { section: string; flash?: string; focus?: string }
 
-function nameOf(ctx: Ctx, id: string): string { const p = st.P[id]; return p ? p.name : ctx.names[id] || id; }
-function lineOf(ctx: Ctx, id: string): PersonLine { return st.P[id] || { id, name: nameOf(ctx, id) }; }
+function nameOf(id: string): string { return personName(id); }
+function lineOf(id: string): PersonLine { return named(id)?.line || { id, name: id }; }
 function relatedIds(rec: AdminPersonRecord): string[] {
   const ids = new Set<string>();
   rec.parentLinks.forEach((l) => { ids.add(l.parentId); });
@@ -311,6 +321,13 @@ function relatedIds(rec: AdminPersonRecord): string[] {
   rec.partnerships.forEach((s) => { ids.add(s.a); ids.add(s.b); });
   ids.delete(rec.person.id);
   return Array.from(ids);
+}
+/* Who and what this record mentions: relatives, whom a step tie runs through, "Related through", and who else is in
+   their pictures. → those pictures */
+function lookUp(rec: AdminPersonRecord): Promise<Map<string, Media>> {
+  const ids = [...relatedIds(rec), ...rec.parentLinks.concat(rec.childLinks).map((l) => l.via), rec.person.relVia];
+  const shown = rec.media.filter((m) => !m.hidden).map((m) => m.id);
+  return (shown.length ? recordApi.picturesById(shown) : Promise.resolve([])).then((list) => needNames(ids.concat(list.flatMap((m) => m.people || []))).then(() => new Map(list.map((m): [string, Media] => [m.id, m]))));
 }
 
 function adminPerson(seq: number, id: string, after?: After): void {
@@ -320,15 +337,14 @@ function adminPerson(seq: number, id: string, after?: After): void {
   if (!after) { u.show('<div class="wrap">' + head('admin-people') + '<div id="ar-wait"></div></div>'); box = u.el('ar-wait'); }
   const stop = box ? u.wait(box, 'Opening the record…', { shape: 'lines', count: 6 }) : (): Promise<void> => Promise.resolve();
   Promise.all([recordApi.person(id), recordApi.hidden().then((h): HiddenMarks | null => h, (): HiddenMarks | null => null)]).then(([rec, hidden]) => {
-    const strangers = relatedIds(rec).filter((x) => !st.P[x]), numbers = Array.from(new Set(rec.linkCitations.map((c) => c.source)));
+    const numbers = Array.from(new Set(rec.linkCitations.map((c) => c.source)));
     return Promise.all([
-      Promise.all(strangers.map((x) => recordApi.person(x).then((r): [string, string] => [x, r.person.name], (): [string, string] => [x, x]))),
+      lookUp(rec),
       Promise.all(numbers.map((n) => sourceByNumber(n).then(null, () => null))),
-    ]).then(([named]) => stop().then(() => {
+      formsReady(),
+    ]).then(([pictures]) => stop().then(() => {
       if (!A.current(seq)) return;
-      const names: Record<string, string> = {};
-      named.forEach((x) => { names[x[0]] = x[1]; });
-      drawPerson({ seq, id, rec, hidden, names }, after);
+      drawPerson({ seq, id, rec, hidden, pictures }, after);
     }));
   }).catch((e: StoreError) => stop().then(() => {
     if (!A.current(seq)) return;
@@ -483,7 +499,7 @@ function wireEdit(ctx: Ctx): void {
   const dates: Record<string, { c: DateControl; what: string; max: number }> = {}, places: Record<string, { c: PlaceControl; what: string }> = {};
   ([['ed-born-d', 'the date of birth'], ['ed-died-d', 'the date of death']] as const).forEach(([k, what]) => { dateWire(k); dates[k] = { c: dateControl(k), what, max: 120 }; });
   ([['ed-born-p', 'the birthplace'], ['ed-died-p', 'the place of death'], ['ed-buried-p', 'the burial place']] as const).forEach(([k, what]) => { places[k] = { c: placeWire(k), what }; });
-  const via = u.picker(u.el('ed-relvia-box'), { id: 'ed-relvia', label: 'Related through', optional: true, hint: 'The person through whom the relation runs. Choose someone else to change it.', value: init['ed-relvia'] ? lineOf(ctx, String(init['ed-relvia'])) : null });
+  const via = personPicker(u.el('ed-relvia-box'), { id: 'ed-relvia', label: 'Related through', optional: true, hint: 'The person through whom the relation runs. Choose someone else to change it.', value: init['ed-relvia'] ? lineOf(String(init['ed-relvia'])) : null });
   function read(errs: FormError[]): Values {
     const out: Values = {};
     Object.keys(init).forEach((k) => {
@@ -504,7 +520,7 @@ function wireEdit(ctx: Ctx): void {
     setTimeout(() => {
       Object.keys(dates).forEach((k) => { dates[k].c.set(String(init[k])); });
       Object.keys(places).forEach((k) => { places[k].c.set(String(init[k])); });
-      via.set(init['ed-relvia'] ? lineOf(ctx, String(init['ed-relvia'])) : null);
+      via.set(init['ed-relvia'] ? lineOf(String(init['ed-relvia'])) : null);
     }, 0);
   });
   form.addEventListener('submit', (e) => {
@@ -518,7 +534,7 @@ function wireEdit(ctx: Ctx): void {
     if (why) r.patch.reason = why;
     /* the answer is the person and the names as they are now: the page is drawn from it, and only what the
        rest of the app holds of the record (the index) is read again */
-    send(form, btn, 'Saving…', () => recordApi.editPerson(ctx.id, r.patch).then((saved) => refresh().then(() => {
+    send(form, btn, 'Saving…', () => recordApi.editPerson(ctx.id, r.patch).then((saved) => refresh().then(() => needNames([saved.person.relVia])).then(() => {
       if (!A.current(ctx.seq)) return;
       closeSlot();
       drawPerson({ ...ctx, rec: { ...ctx.rec, person: saved.person, names: saved.names } }, { section: 'ar-edit', flash: 'Saved: ' + plural(r.changed, 'field', 'fields') + ' changed. The form shows the record as it is now.' });
@@ -538,9 +554,9 @@ function targets(ctx: Ctx): Target[] {
     .concat(r.partnerships.map((pair, i): Target => ({ type: 'pair', key: 'pt-' + i, pair, other: pair.a === me ? pair.b : pair.a })));
 }
 function rowHtml(ctx: Ctx, t: Target): string {
-  const name = nameOf(ctx, t.other), other = st.P[t.other], cites = citesOf(ctx, t), grade = t.type === 'link' ? t.link.grade : t.pair.grade, evidence = t.type === 'link' ? t.link.evidence : t.pair.evidence;
+  const name = nameOf(t.other), x = named(t.other), other = x && !x.hidden ? x.line : null, cites = citesOf(ctx, t), grade = t.type === 'link' ? t.link.grade : t.pair.grade, evidence = t.type === 'link' ? t.link.evidence : t.pair.evidence;
   const what = t.type === 'link' ? 'link' : 'partnership';
-  const facts = t.type === 'link' ? '<span class="ar-tag">' + esc(KIND_WORD[t.link.kind] || t.link.kind) + '</span>' + (t.link.possible ? '<span class="ar-tag warn">Possible: an unproven lead</span>' : '') + (t.link.via ? '<span class="note">through ' + esc(nameOf(ctx, t.link.via)) + '</span>' : '')
+  const facts = t.type === 'link' ? '<span class="ar-tag">' + esc(KIND_WORD[t.link.kind] || t.link.kind) + '</span>' + (t.link.possible ? '<span class="ar-tag warn">Possible: an unproven lead</span>' : '') + (t.link.via ? '<span class="note">through ' + esc(nameOf(t.link.via)) + '</span>' : '')
     : '<span class="ar-tag">' + esc(cap(t.pair.kind || 'marriage')) + '</span>' + ([t.pair.startDate || t.pair.startPlace ? 'from ' + [t.pair.startDate, t.pair.startPlace].filter(Boolean).join(', ') : '', t.pair.endDate || t.pair.endReason ? 'ended ' + [t.pair.endDate, t.pair.endReason].filter(Boolean).join(', ') : ''].filter(Boolean).map((x) => '<span class="note">' + esc(x) + '</span>').join(''));
   const b = (actName: string, label: string, tail: string): string => '<button type="button" class="btn quiet small" id="' + t.key + '-' + actName + '" data-act="' + actName + '" data-key="' + t.key + '" aria-expanded="false" aria-controls="' + t.key + '-slot">' + label + '<span class="sr"> ' + tail + '</span></button>';
   return '<li id="' + t.key + '"><div class="ar-row-h"><b><a href="#admin-person-' + esc(t.other) + '">' + esc(name) + '</a></b>' + (other && u.when(other) ? '<span class="note">' + esc(u.when(other)) + '</span>' : !other ? '<span class="ar-tag warn">Hidden from members</span>' : '') + gradePill(grade) + facts +
@@ -568,7 +584,7 @@ function linkForm(ctx: Ctx, box: HTMLElement, opener: HTMLElement, mode: { add: 
     field({ id: 'lk-evidence', label: 'Evidence', optional: true, textarea: true, rows: 3, value: old ? old.evidence : '', hint: EVIDENCE_HINT, attrs: ' maxlength="4000"' }) +
     field({ id: 'lk-why', label: 'Reason', optional: true, hint: LOG_HINT, attrs: REASON_ATTRS }) + slotActions(adding ? 'Add the ' + adding : 'Save the link', 'lk-go') + '</form>');
   let who: Picker | null = null;
-  if (adding) who = u.picker(u.el('lk-who-box'), { id: 'lk-who', label: adding === 'parent' ? 'The parent of ' + name : 'The child of ' + name, hint: 'Find them in the record. Someone who is not in it yet is added on the People page first; someone hidden from members has to be unhidden first.' });
+  if (adding) who = personPicker(u.el('lk-who-box'), { id: 'lk-who', label: adding === 'parent' ? 'The parent of ' + name : 'The child of ' + name, hint: 'Find them in the record. Someone who is not in it yet is added on the People page first; someone hidden from members has to be unhidden first.' });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const kind = kindOf(val('lk-kind')), grade = gradeOf(val('lk-grade')), possible = u.el('lk-possible', HTMLInputElement).checked, evidence = tidy(val('lk-evidence')), why = val('lk-why'), body: LinkInput = {};
@@ -580,7 +596,7 @@ function linkForm(ctx: Ctx, box: HTMLElement, opener: HTMLElement, mode: { add: 
     if (old && !Object.keys(body).length) { u.clearErrors(form); u.okMsg(form, 'Nothing to save: the link is as the record has it.'); return; }
     if (why) body.reason = why;
     if (old) {
-      const t = 'edit' in mode ? mode.edit : null, other = t ? nameOf(ctx, t.other) : '';
+      const t = 'edit' in mode ? mode.edit : null, other = t ? nameOf(t.other) : '';
       send(form, u.el('lk-go'), 'Saving…', () => recordApi.editLink(old.childId, old.parentId, body), () => { again(ctx, { section, flash: 'The link with ' + esc(other) + ' was changed.', focus: t ? t.key + '-edit' : undefined }); });
       return;
     }
@@ -600,7 +616,7 @@ function pairForm(ctx: Ctx, box: HTMLElement, opener: HTMLElement, t: Extract<Ta
     field({ id: 'pr-reason', label: 'How it ended', optional: true, value: old ? old.endReason : '', hint: 'For example “death” or “divorce”. Free text (up to 60 characters): the record keeps no fixed list.', attrs: ' maxlength="60"' }) +
     field({ id: 'pr-evidence', label: 'Evidence', optional: true, textarea: true, rows: 3, value: old ? old.evidence : '', hint: EVIDENCE_HINT, attrs: ' maxlength="4000"' }) +
     field({ id: 'pr-why', label: 'Reason', optional: true, hint: LOG_HINT, attrs: REASON_ATTRS }) + slotActions(old ? 'Save the partnership' : 'Add the partnership', 'pr-go') + '</form>');
-  const who = old ? null : u.picker(u.el('pr-who-box'), { id: 'pr-who', label: 'The partner of ' + ctx.rec.person.name, hint: 'Find them in the record.' });
+  const who = old ? null : personPicker(u.el('pr-who-box'), { id: 'pr-who', label: 'The partner of ' + ctx.rec.person.name, hint: 'Find them in the record.' });
   dateWire('pr-start'); dateWire('pr-end');
   const startOn = dateControl('pr-start'), endOn = dateControl('pr-end'), startAt = placeWire('pr-place');
   form.addEventListener('submit', (e) => {
@@ -622,7 +638,7 @@ function pairForm(ctx: Ctx, box: HTMLElement, opener: HTMLElement, t: Extract<Ta
     if (!old || grade !== old.grade) body.grade = grade;
     if (old && !Object.keys(body).length) { u.clearErrors(form); u.okMsg(form, 'Nothing to save: the partnership is as the record has it.'); return; }
     if (why) body.reason = why;
-    if (old && t) { send(form, u.el('pr-go'), 'Saving…', () => recordApi.editPartnership(old.id, body), () => { again(ctx, { section: 'ar-partners', flash: 'The partnership with ' + esc(nameOf(ctx, t.other)) + ' was changed.', focus: t.key + '-edit' }); }); return; }
+    if (old && t) { send(form, u.el('pr-go'), 'Saving…', () => recordApi.editPartnership(old.id, body), () => { again(ctx, { section: 'ar-partners', flash: 'The partnership with ' + esc(nameOf(t.other)) + ' was changed.', focus: t.key + '-edit' }); }); return; }
     const person = who ? who.get() : null;
     if (u.showErrors(form, person ? [] : [{ id: 'pr-who', msg: 'Search for the person and choose them from the list.' }]) || !person) return;
     send(form, u.el('pr-go'), 'Adding…', () => recordApi.addPartnership(ctx.id, person.id, body), () => { again(ctx, { section: 'ar-partners', flash: 'The partnership with ' + esc(person.name) + ' was added. Cite a source for it when you have one.', focus: 'add-partner' }); }, (err) => (err.code === 'invalid_person' ? 'pr-who' : ''));
@@ -630,7 +646,7 @@ function pairForm(ctx: Ctx, box: HTMLElement, opener: HTMLElement, t: Extract<Ta
   (who ? who.input : u.el('pr-kind')).focus();
 }
 function citeForm(ctx: Ctx, box: HTMLElement, opener: HTMLElement, t: Target): void {
-  const section = t.type === 'pair' ? 'ar-partners' : t.link.childId === ctx.id ? 'ar-parents' : 'ar-children', other = nameOf(ctx, t.other);
+  const section = t.type === 'pair' ? 'ar-partners' : t.link.childId === ctx.id ? 'ar-parents' : 'ar-children', other = nameOf(t.other);
   const form = openSlot(box, opener, '<form class="form" novalidate>' + u.formTop() + '<div class="field" id="ct-src-box"></div>' +
     field({ id: 'ct-note', label: 'What it shows', optional: true, textarea: true, rows: 2, hint: 'For example “names him as her father”. Members see it with the source.', attrs: ' maxlength="1000"' }) +
     '<p class="hint">A source that is not in the record yet is added on the <a href="#admin-sources">Sources and files</a> page first.</p>' + slotActions('Cite the source', 'ct-go') + '</form>');
@@ -657,7 +673,7 @@ function wireLinks(ctx: Ctx): void {
     b.addEventListener('click', () => {
       const t = all.find((x) => x.key === b.dataset.key), what = b.dataset.act;
       if (!t) return;
-      const box = u.el(t.key + '-slot'), other = nameOf(ctx, t.other), cites = citesOf(ctx, t).length;
+      const box = u.el(t.key + '-slot'), other = nameOf(t.other), cites = citesOf(ctx, t).length;
       if (what !== 'remove' && slot && slot.box === box && slot.opener === b) { closeSlot(true); return; }
       if (what === 'edit') { if (t.type === 'link') linkForm(ctx, box, b, { edit: t }); else pairForm(ctx, box, b, t); return; }
       if (what === 'cite') { citeForm(ctx, box, b, t); return; }
@@ -689,7 +705,7 @@ function wireLinks(ctx: Ctx): void {
     b.addEventListener('click', () => {
       const t = all.find((x) => x.key === b.dataset.key), n = b.dataset.n || '';
       if (!t) return;
-      const section = t.type === 'pair' ? 'ar-partners' : t.link.childId === ctx.id ? 'ar-parents' : 'ar-children', thing = t.type === 'link' ? 'link' : 'partnership', other = nameOf(ctx, t.other), box = u.el(t.key + '-slot');
+      const section = t.type === 'pair' ? 'ar-partners' : t.link.childId === ctx.id ? 'ar-parents' : 'ar-children', thing = t.type === 'link' ? 'link' : 'partnership', other = nameOf(t.other), box = u.el(t.key + '-slot');
       if (slot && slot.box === box && slot.opener === b) { closeSlot(true); return; }
       const form = openSlot(box, b, '<form class="form" novalidate>' + u.formTop() +
         '<p class="hint">Source ' + esc(n) + ' stays in the record; it is only no longer cited for this ' + thing + ' with ' + esc(other) + '.</p>' +
@@ -709,22 +725,26 @@ function wireLinks(ctx: Ctx): void {
 }
 
 /* ---------- pictures: the ones this person is in (the record's own list, hidden ones included), and finding another ---------- */
-function matchPictures(q: string): Media[] { const words = q.toLowerCase().split(/\s+/).filter(Boolean); return words.length ? st.media.filter((m) => { const text = (m.id + ' ' + (m.caption || '') + ' ' + (m.people || []).map((x) => (st.P[x] ? st.P[x].name : x)).join(' ')).toLowerCase(); return words.every((w) => text.indexOf(w) >= 0); }).slice(0, 12) : []; }
+/* the first 12 pictures members can see that match what is typed, with the names of those in them */
+function matchPictures(q: string): Promise<Media[]> {
+  return q ? recordApi.findPictures(q, 12).then((list) => needNames(list.flatMap((m) => m.people || [])).then(() => list)) : Promise.resolve([]);
+}
 const PIC_ORIGIN: Record<string, string> = { self: 'added by a member', record: 'from the research' };
-/* a picture members can see, from what the app holds of it (found by the search under "Find another picture") */
+/* a picture members can see (found by the search under "Find another picture") */
 function pictureRow(m: Media): string {
-  const who = (m.people || []).map((x) => (st.P[x] ? st.P[x].name : x)).join(', ');
-  return pictureItem(m.id, m.caption || '', [m.year ? String(m.year) : '', who ? 'shows ' + who : 'shows nobody in the record', 'id ' + m.id], false);
+  const who = (m.people || []).map((x) => personName(x)).join(', ');
+  return pictureItem(m.id, m.caption || '', [m.year ? String(m.year) : '', who ? 'shows ' + who : 'shows nobody in the record', 'id ' + m.id], false, m);
 }
 /* a picture this person is in, as their record lists it */
 function ownPicture(ctx: Ctx, p: AdminPicture): string {
-  const m = st.M[p.id], mark = p.hidden && ctx.hidden ? ctx.hidden.media.find((x) => x.id === p.id) : undefined;
-  const others = mark ? mark.people.filter((x) => x.id !== ctx.id).map((x) => x.name) : m ? (m.people || []).filter((x) => x !== ctx.id).map((x) => nameOf(ctx, x)) : [];
+  const m = ctx.pictures.get(p.id), mark = p.hidden && ctx.hidden ? ctx.hidden.media.find((x) => x.id === p.id) : undefined;
+  const others = mark ? mark.people.filter((x) => x.id !== ctx.id).map((x) => x.name) : m ? (m.people || []).filter((x) => x !== ctx.id).map((x) => nameOf(x)) : [];
   return pictureItem(p.id, p.caption, [m && m.year ? String(m.year) : '', PIC_ORIGIN[p.origin] || '', others.length ? 'also shows ' + others.join(', ') : '', 'id ' + p.id,
-    mark ? 'hidden ' + u.date(mark.hiddenAt) + (mark.reason ? ': ' + mark.reason : '') : ''], p.hidden);
+    mark ? 'hidden ' + u.date(mark.hiddenAt) + (mark.reason ? ': ' + mark.reason : '') : ''], p.hidden, m);
 }
-function pictureItem(id: string, caption: string, notes: string[], hidden: boolean): string {
-  const m = st.M[id], src = !hidden && m ? u.img(m) : '', label = caption || id;
+function pictureItem(id: string, caption: string, notes: string[], hidden: boolean, m: Media | undefined): string {
+  /* an account with no record access cannot open the picture itself: its place is kept */
+  const src = !hidden && m && linked() ? u.img(m) : '', label = caption || id;
   const b = (actName: string, text: string, opens: boolean): string => '<button type="button" class="btn quiet small" data-pic-act="' + actName + '"' + (opens ? ' aria-expanded="false"' : '') + '>' + text + '<span class="sr">: the picture “' + esc(label) + '”</span></button>';
   return '<li data-pic="' + esc(id) + '" data-label="' + esc(label) + '">' + (src ? '<img src="' + esc(src) + '" alt="" loading="lazy" width="88" height="66">' : '<span class="ar-nopic" aria-hidden="true"></span>') + '<div class="ar-pic-t"><span><b>' + esc(label) + '</b></span>' + (hidden ? '<span><span class="ar-tag warn">Hidden from members</span></span>' : '') + '<span class="note">' + esc(notes.filter(Boolean).join(' · ')) + '</span>' +
     '<div class="actions">' + (hidden ? b('unhide', 'Unhide', false) : b('hide', 'Hide', true)) + b('remove', 'Remove for good', true) + '</div><div class="ar-slot" hidden></div></div></li>';
@@ -738,11 +758,16 @@ function picturesHtml(ctx: Ctx): string {
 }
 function wirePictures(ctx: Ctx): void {
   const sec = u.el('ar-pictures'), q = u.el('pic-q', HTMLInputElement), found = u.el('pic-found'), count = u.el('pic-n');
+  let latest = 0;
   q.addEventListener('input', u.debounce(() => {
-    const hits = matchPictures(q.value.trim());
-    closeSlot();
-    found.innerHTML = hits.map(pictureRow).join('');
-    count.textContent = q.value.trim() ? (hits.length ? plural(hits.length, 'picture', 'pictures') + (hits.length === 12 ? ' (the first 12: type more to narrow it)' : '') : 'No picture members can see matches that.') : '';
+    const text = q.value.trim(), mine = ++latest;
+    /* (what was found stays until the answer to what is typed now is here) */
+    matchPictures(text).then((hits) => {
+      if (mine !== latest || !found.isConnected) return;
+      closeSlot();
+      found.innerHTML = hits.map(pictureRow).join('');
+      count.textContent = text ? (hits.length ? plural(hits.length, 'picture', 'pictures') + (hits.length === 12 ? ' (the first 12: type more to narrow it)' : '') : 'No picture members can see matches that.') : '';
+    }, (e: StoreError) => { if (mine === latest) count.textContent = e.message; });
   }, 200));
   sec.addEventListener('click', (e) => {
     const b = u.hit<HTMLButtonElement>(e, '[data-pic-act]'), row = b ? b.closest<HTMLElement>('[data-pic]') : null;
@@ -812,8 +837,8 @@ function mergePreview(ctx: Ctx, pv: MergePreview): string {
   const both = (d?: string, p?: string): string => [d, p].filter(Boolean).join(', ');
   const short = (x: string): string => (x.length > 160 ? x.slice(0, 157) + '…' : x);
   const facts: [string, string][] = [['Name', a.name], ['Other names', (a.aka || []).join('; ')], ['Years', u.when(a)], ['Born', both(born.d, born.p)], ['Died', both(died.d, died.p)], ['Buried', buried.p || ''], ['Where they lived', a.lived || ''],
-    ['Parents', (a.parents || []).map((x) => nameOf(ctx, x)).join(', ')], ['Partners', (a.spouses || []).map((x) => nameOf(ctx, x.id)).join(', ')], ['Summary', short(a.summary || '')], ['Evidence note', short(a.evidence || '')]];
-  return '<div class="ar-preview"><p><b>Disappears:</b> ' + esc(b.name) + ' <span class="note">(id ' + esc(b.id) + ')</span><br><b>Kept:</b> <a href="#admin-person-' + esc(pv.into) + '">' + esc(nameOf(ctx, pv.into)) + '</a> <span class="note">(id ' + esc(pv.into) + ')</span></p>' +
+    ['Parents', (a.parents || []).map((x) => nameOf(x)).join(', ')], ['Partners', (a.spouses || []).map((x) => nameOf(x.id)).join(', ')], ['Summary', short(a.summary || '')], ['Evidence note', short(a.evidence || '')]];
+  return '<div class="ar-preview"><p><b>Disappears:</b> ' + esc(b.name) + ' <span class="note">(id ' + esc(b.id) + ')</span><br><b>Kept:</b> <a href="#admin-person-' + esc(pv.into) + '">' + esc(nameOf(pv.into)) + '</a> <span class="note">(id ' + esc(pv.into) + ')</span></p>' +
     '<p class="fam-label">Moves to the kept record</p>' + (moved.length ? '<ul>' + moved.map((x) => '<li>' + x + '</li>').join('') + '</ul>' : '<p class="note">No rows: this row has no links, citations, life entries, pictures or anything else to move.</p>') +
     '<p class="fam-label">The kept record after the merge</p><dl class="facts small">' + facts.filter((x) => x[1]).map((x) => '<dt>' + x[0] + '</dt><dd>' + esc(x[1]) + '</dd>').join('') + '</dl>' +
     '<p class="note">Where the two rows say different things, the kept record’s own value stays; it takes from this row only what it lacks, and this row’s name is remembered among its other names.</p>' +
@@ -829,14 +854,14 @@ const MERGE_REFUSED: Record<string, string> = {
 function wireMerge(ctx: Ctx): void {
   const form = u.el('f-mg', HTMLFormElement), box = u.el('mg-preview'), go = u.el('mg-go', HTMLButtonElement), name = ctx.rec.person.name;
   let keep: PersonLine | null = null, n = 0;
-  const who = u.picker(u.el('mg-who-box'), { id: 'mg-who', label: 'The person to keep', hint: 'The row that stays. What is on this page moves to it.',
+  const who = personPicker(u.el('mg-who-box'), { id: 'mg-who', label: 'The person to keep', hint: 'The row that stays. What is on this page moves to it.',
     onChange: (p) => {
       const mine = ++n;
       keep = null; go.disabled = true; go.textContent = 'Merge…'; u.clearErrors(form);
       if (!p) { box.innerHTML = ''; return; }
       if (p.id === ctx.id) { box.innerHTML = '<p class="field-err">That is this same row. Choose the other row for this person.</p>'; return; }
       box.innerHTML = '<p class="note" role="status">Asking what the merge would move…</p>';
-      recordApi.mergePreview(ctx.id, p.id).then((pv) => {
+      recordApi.mergePreview(ctx.id, p.id).then((pv) => needNames([pv.into, ...(pv.person.parents || []), ...(pv.person.spouses || []).map((x) => x.id)]).then(() => pv)).then((pv) => {
         if (mine !== n || !A.current(ctx.seq)) return;
         box.innerHTML = mergePreview(ctx, pv);
         keep = p; go.disabled = false; go.textContent = 'Merge ' + name + ' into ' + p.name + '…';
@@ -1022,7 +1047,8 @@ function drawSource(seq: number, s: HeldSource, files: SourceFile[], hidden: Hid
     '<h3 class="h3" id="sf-h" tabindex="-1">Files, in page order (' + files.length + ')</h3>' +
     (files.length ? '<table class="tbl" id="sf-tbl"><caption class="sr">Files of source ' + n + '</caption><thead><tr><th scope="col">Page</th><th scope="col">File</th><th scope="col">What it is</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' + files.map((f) => {
       const i = scans.indexOf(f), label = esc(fileName(f));
-      return '<tr data-file="' + esc(f.id) + '"><td data-th="Page">' + f.page + '</td><td data-th="File"><div><a href="' + esc(recordApi.fileHref(n, f.id)) + '" target="_blank" rel="noopener">' + label + '</a><span class="note"> ' + esc([f.type, size(f.bytes)].filter(Boolean).join(' · ')) + '</span></div></td><td data-th="What it is">' + esc(ROLE_WORD[f.role] || f.role) + '</td>' +
+      const href = recordApi.fileHref(n, f.id);
+      return '<tr data-file="' + esc(f.id) + '"><td data-th="Page">' + f.page + '</td><td data-th="File"><div>' + (href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener">' + label + '</a>' : '<span>' + label + '</span>') + '<span class="note"> ' + esc([f.type, size(f.bytes)].filter(Boolean).join(' · ')) + '</span></div></td><td data-th="What it is">' + esc(ROLE_WORD[f.role] || f.role) + '</td>' +
         '<td class="acts">' + (i >= 0 ? '<button type="button" class="btn quiet small" data-move="-1"' + (i === 0 ? ' disabled' : '') + '>Move up<span class="sr">: ' + label + '</span></button><button type="button" class="btn quiet small" data-move="1"' + (i === scans.length - 1 ? ' disabled' : '') + '>Move down<span class="sr">: ' + label + '</span></button>' : '') +
         '<button type="button" class="btn quiet small" data-file-act="hide" aria-expanded="false">Hide<span class="sr">: ' + label + '</span></button><button type="button" class="btn quiet small" data-file-act="remove" aria-expanded="false">Remove for good<span class="sr">: ' + label + '</span></button><div class="ar-slot" hidden></div></td></tr>';
     }).join('') + '</tbody></table>' + (scans.length > 1 ? '<p class="hint">“Move up” and “Move down” change the order of the scans, which are then numbered from page 1. Saved copies of a web page keep their place.</p>' : '')
