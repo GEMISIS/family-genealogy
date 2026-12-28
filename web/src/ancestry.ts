@@ -67,6 +67,17 @@ export function ancestorsOf(start: string, leads: boolean, of: PersonOf): StartA
   return list;
 }
 
+/** Everyone one person comes down from, themselves included: by proven links, or through any possible parent as well. */
+export function above(start: string, leads: boolean, of: PersonOf): Set<string> {
+  const seen = new Set<string>([start]), queue = [start];
+  for (let i = 0; i < queue.length; i++) {
+    const p = of(queue[i]);
+    if (!p) continue;
+    (p.parents || []).concat(leads ? p.leadParents || [] : []).forEach((x) => { if (!seen.has(x)) { seen.add(x); queue.push(x); } });
+  }
+  return seen;
+}
+
 /** The two tiers. Proven: reached by confirmed and probable links alone, and not themselves graded a lead or rejected. */
 export function ancestryTiers(start: string, of: PersonOf): AncestryTiers {
   const unproven = (id: string): boolean => { const p = of(id); return !!p && (!!p.possible || p.status === 'lead' || p.status === 'rejected'); };

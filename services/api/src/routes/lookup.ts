@@ -17,8 +17,8 @@ export const lookupRoutes: Route[] = [
     const snap = await recordFor(req, deps);
     const { as, me } = viewOf(req, snap, user);
     const limit = intParam(req.query.limit, NAMESAKES_DEFAULT_LIMIT, 1, NAMESAKES_MAX_LIMIT);
-    // (`2`: with the other names people go by; a browser that kept an answer from before them reads again)
-    return kept(req, viewTag(snap, `namesakes2-${shortHash(JSON.stringify([name, limit, exclude]))}`, as), () => JSON.stringify({ rev: snap.rev, as, ...namesakesOf(snap, name, limit, new Set(exclude), me) }));
+    // (`3`: with the other names people go by and the names they were born with; a browser that kept an answer from before them reads again)
+    return kept(req, viewTag(snap, `namesakes3-${shortHash(JSON.stringify([name, limit, exclude]))}`, as), () => JSON.stringify({ rev: snap.rev, as, ...namesakesOf(snap, name, limit, new Set(exclude), me) }));
   }),
 
   signedIn('GET', '/api/places/known', async ({ req, deps }) => {

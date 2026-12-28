@@ -7,6 +7,7 @@ import { storiesApi } from './stories-api.ts';
 import { arrived, citesFrom, foldedSources } from './story-cites.ts';
 import { drawHooks, drawJourneys, journeysNamed } from './story-draw.ts';
 import type { Drawing } from './story-draw.ts';
+import { needDrawing } from './story-needs.ts';
 import { marksOf, parseStory, storyRefs } from './story-md.ts';
 import { narrativeBlock, narrativeOf } from './life-md.ts';
 import type { Media, Person, PersonDetail, Source } from './types.ts';
@@ -27,19 +28,23 @@ declare module './core.ts' {
 interface Read { id: string; sources: Record<number, Source>; places: Drawing['places']; journeys: Drawing['journeys']; pictures: Record<string, Media> }
 const nothing = (id: string): Read => ({ id, sources: {}, places: [], journeys: {}, pictures: {} });
 let read = nothing('');
+/* The people and pictures its text and its cards name, asked for first (story-needs.ts). The page opens without those that
+   could not be read: a link stands, and a card is filled in when it can be. */
+const drawable = (words: string): Promise<void> => needDrawing([words], { places: read.places, journeys: read.journeys, pictures: read.pictures }).catch(() => undefined);
 let now: Drawing | null = null;
 const wired = new WeakSet<Element>();
 
 v.lifeStory = {
   ready(r) {
     read = nothing(r.person.id);
-    const came = r.lifeStory && r.lifeStory.refs;
-    if (came) { read = { id: r.person.id, sources: came.sources, places: Object.values(came.visits).map((entry) => ({ entry })), journeys: came.journeys as Drawing['journeys'], pictures: came.media }; return Promise.resolve(); }
-    const refs = storyRefs(parseStory(narrativeOf(r.person) || '')), have = new Set((r.sources || []).map((s) => s.n));
+    const came = r.lifeStory && r.lifeStory.refs, words = narrativeOf(r.person) || '', refs = storyRefs(parseStory(words));
+    if (came) { read = { id: r.person.id, sources: came.sources, places: Object.values(came.visits).map((entry) => ({ entry })), journeys: came.journeys as Drawing['journeys'], pictures: came.media }; return drawable(words); }
+    const have = new Set((r.sources || []).map((s) => s.n));
     const missing = refs.sources.filter((n) => !have.has(n));
-    if (!missing.length && !refs.visits.length && !refs.journeys.length) return Promise.resolve();
+    if (!missing.length && !refs.visits.length && !refs.journeys.length) return drawable(words);
     return Promise.all([missing.length ? storiesApi.sources(missing) : {}, refs.visits.length ? storiesApi.visit() : null, journeysNamed(refs.journeys)]).then(([sources, visit, journeys]) => {
       read = { ...nothing(r.person.id), sources, places: (visit ? visit.entries : []).filter((e) => refs.visits.includes(e.id)).map((entry) => ({ entry })), journeys };
+      return drawable(words);
     });
   },
   html(p, sources, today) {

@@ -11,7 +11,7 @@ import { BLOCKED_WORDS, isBlocked, patiently } from './retry.ts';
 import { localPeople } from './local-people.ts';
 import type { LocalPeople } from './local-people.ts';
 import { nav } from './nav.ts';
-import { nameWords, sameName } from './person-match.ts';
+import { birthName, nameWords, sameName } from './person-match.ts';
 import type { NamesakesAnswer } from './person-match.ts';
 import { knownPlaces, placesLike, recordCountries } from './place-known.ts';
 import type { KnownPlacesAnswer, KnownPlacesAsk } from './place-known.ts';
@@ -350,7 +350,7 @@ function localPlaces(): Promise<ReturnType<typeof knownPlaces>> {
 }
 const local: Reading = {
   namesakes: (name, o = {}) => (nobodys(name) ? Promise.resolve(NOBODY) : load().then((d) => {
-    const not = new Set(o.exclude || []), hits = sameName(name, d.L.filter((p) => !not.has(p.id)).map((p) => ({ id: p.id, name: p.name, aka: d.full[p.id].aka })), Math.min(o.limit || 5, 20)), ids = hits.map((h) => h.person.id);
+    const not = new Set(o.exclude || []), hits = sameName(name, d.L.filter((p) => !not.has(p.id)).map((p) => ({ id: p.id, name: p.name, aka: (d.full[p.id].aka || []).concat(birthName(d.full[p.id]) || []) })), Math.min(o.limit || 5, 20)), ids = hits.map((h) => h.person.id);
     const seen = answersOf(d).people(ids, o.as), up = [...new Set(seen.people.flatMap((p) => p.parents))].filter((id) => ids.indexOf(id) < 0);
     return { rev: 0, as: seen.as ?? null, people: seen.people, whole: hits.filter((h) => h.whole).map((h) => h.person.id), also: Object.fromEntries(hits.flatMap((h) => (h.also ? [[h.person.id, h.also]] : []))), cast: answersOf(d).people(up, o.as).people };
   })),

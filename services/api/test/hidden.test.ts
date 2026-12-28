@@ -123,7 +123,7 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
   '/api/story/pictures/:id/file': null, '/api/uploads/:id/file': null, '/api/media/file/:name': null, '/api/sources/:n/files/:fileId': null, '/api/sources/:n/copy': null,
   '/api/me/story': () => [''], '/api/me/approvals': () => [''], '/api/suggestions': () => [''], '/api/shares': () => [''], '/api/review/sets/:id': () => [],
   '/api/meta': () => [''], '/api/home': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/people': (p) => ['', ...p.map((x) => `&as=${x}`)].map((as) => `?ids=${EVERYONE}${as}`), '/api/index': () => ['', '?part=0', '?part=1'], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': () => [''], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
-  '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': (p) => ['', '?limit=50', '?q=zan', '?q=1935', ...p.flatMap((x) => [`?family=1&as=${x}`, `?family=1&leads=1&as=${x}`])], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
+  '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': (p) => ['', '?limit=50', '?q=zan', '?q=1935', ...p.flatMap((x) => [`?person=${x}`, `?family=1&as=${x}`, `?family=1&leads=1&as=${x}`])], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
   '/api/pictures': (p) => ['', '?all=1', '?q=zan', '?all=1&q=zan', '?ids=m-gus,m-zan', ...p.flatMap((x) => [`?person=${x}`, `?person=${x}&order=profile`, `?line=ancestors&leads=1&as=${x}`, `?first=${x}`])],
   '/api/namesakes': () => ['Gus Alder', 'Zandra Zanperson', 'Ivy Alder', 'Zanalias Alder', 'Zanfile Name', 'Zansite Name'].map((n) => `?name=${encodeURIComponent(n)}`), '/api/places/known': () => ['', '?limit=300', '?q=zan&limit=300'], '/api/places/near': () => ['?lat=54.5&lon=-1.5&limit=10', '?lat=54.51&lon=-1.52&year=1961&limit=10'],
   '/api/places': () => ['?scope=all'], '/api/places/births': () => [''], '/api/places/homes': () => [''], '/api/places/alive': () => [''],
@@ -1322,6 +1322,25 @@ describe('pictures, namesakes, places and journeys a page at a time', () => {
     const { people, cast } = await get(w, '/api/namesakes?name=Gus%20Alder');
     expect(people[0]).toMatchObject({ id: 'gus', slug: 'gus-alder', parents: [], spouses: [] });
     expect([people[0].born, cast]).toEqual([undefined, []]);
+  });
+
+  it('a name at birth that is hidden, or was read from a parent who is, matches nobody', async () => {
+    const w = await world();
+    const asked = (n: string) => get(w, `/api/namesakes?name=${encodeURIComponent(n)}`);
+    const add = (n: string) => w.admin.post('/api/people', { name: n });
+    ok(await change(w.admin, 'gus', { op: 'fields', fields: { birthSurname: 'Zanborn' }, was: { birthSurname: null } }));
+    expect(await asked('Gus Zanborn')).toMatchObject({ whole: ['gus'], also: { gus: 'Gus Zanborn' } });
+    expect((await add('Gus Zanborn')).body).toMatchObject({ error: 'namesake_exists', candidates: [{ personId: 'gus', also: 'Gus Zanborn' }] });
+    // it is one of the other names somebody goes by, and is hidden with them
+    await hide(w, { kind: 'field', id: 'gus', field: 'aka' });
+    expect(plain(await asked('Gus Zanborn'))).toEqual(plain(await asked('Nobody Nonsense')));
+    expect((await add('Gus Zanborn')).status).toBe(200);
+    // one read from a parent's surname goes with the link to that parent
+    const made = ok(await w.admin.post('/api/people', { name: 'Mia Alder Zanwed', sex: 'F' })).body.person.id as string;
+    ok(await change(w.admin, made, { op: 'connection-add', relation: 'parent', other: { personId: 'gus' }, kind: 'birth' }));
+    expect(await asked('Mia Alder')).toMatchObject({ whole: [made], also: { [made]: 'Mia Alder' } });
+    await hide(w, { kind: 'field', id: made, field: 'parents' });
+    expect(plain(await asked('Mia Alder'))).toEqual(plain(await asked('Nobody Nonsense')));
   });
 
   it('a place known only from something hidden is not suggested, nor its country counted', async () => {
