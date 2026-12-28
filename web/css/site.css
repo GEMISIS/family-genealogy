@@ -19,6 +19,8 @@
   --caps: "IM Fell English SC", "IM Fell English", Georgia, serif;
   --body: "Source Serif 4", "Iowan Old Style", Georgia, serif;
   --ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* a dropdown's chevron, in the colour of its words (a background image cannot take currentColor) */
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='m1 1 4 4 4-4' fill='none' stroke='%231d2820' stroke-width='1.8'/%3E%3C/svg%3E");
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -27,6 +29,7 @@
     --oak: #7cc096; --autumn: #e59062; --acorn: #d9b657;
     --oak-wash: #1f3327; --autumn-wash: #3a2619; --acorn-wash: #332c14; --on-tone: #131915;
     --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .35);
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='m1 1 4 4 4-4' fill='none' stroke='%23e4e9dd' stroke-width='1.8'/%3E%3C/svg%3E");
     color-scheme: dark;
   }
 }
@@ -35,6 +38,7 @@
   --oak: #7cc096; --autumn: #e59062; --acorn: #d9b657;
   --oak-wash: #1f3327; --autumn-wash: #3a2619; --acorn-wash: #332c14; --on-tone: #131915;
   --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .35);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='m1 1 4 4 4-4' fill='none' stroke='%23e4e9dd' stroke-width='1.8'/%3E%3C/svg%3E");
   color-scheme: dark;
 }
 
@@ -251,6 +255,15 @@ a.badge { text-decoration: none; } a.badge:hover { color: var(--ink); border-col
 .field input, .field select, .field textarea, .picker input, .copyrow input { width: 100%; font: 15px/1.35 var(--ui); padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); min-width: 0; }
 .field textarea { resize: vertical; font-family: var(--body); font-size: 16px; line-height: 1.5; }
 .field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible, .picker input:focus-visible, .filters input:focus-visible, .filters select:focus-visible, .find input:focus-visible { outline: 2px solid var(--acorn); outline-offset: 1px; border-color: var(--acorn); }
+/* every dropdown: its own chevron, 12px in from the border. The browser's arrow sits where the browser likes (hard
+   against the edge on a phone) and takes no heed of padding. The room kept for the chevron is padding, so a choice too
+   long for its box ends in an ellipsis before it. (The tree page's list of children draws its own: .tree-kids.) */
+:is(.field, .filters, .pf-f, .tm-warsel) select:not([multiple]) { -webkit-appearance: none; appearance: none; padding-right: 28px; background-image: var(--chevron); background-repeat: no-repeat; background-position: right 12px center; background-size: 10px 6px; text-overflow: ellipsis; }
+/* each box as tall as the browser's own dropdown made it, which gave its words a line of its own height */
+.field select:not([multiple]) { line-height: 21px; }
+.filters select:not([multiple]) { line-height: 20px; }
+/* forced colours repaint everything but an image, which could vanish into the new background: the browser's arrow, in the reader's colours */
+@media (forced-colors: active) { :is(.field, .filters, .pf-f, .tm-warsel) select:not([multiple]) { -webkit-appearance: auto; appearance: auto; padding-right: 12px; background-image: none; } }
 [aria-invalid="true"] { border-color: var(--autumn) !important; box-shadow: 0 0 0 1px var(--autumn); }
 .field-err { font: 600 13px/1.4 var(--ui); color: var(--autumn); }
 .form-err { border: 2px solid var(--autumn); border-radius: 10px; padding: 12px 14px; font: 14px/1.5 var(--ui); background: var(--autumn-wash); }
@@ -2172,8 +2185,6 @@ a.jr-trav:hover { border-color: var(--tone, var(--ink)); }
 }
 
 /* e2e fixes (second run) */
-/* a choice too long for its box ends in an ellipsis instead of being cut mid-letter */
-.field select { text-overflow: ellipsis; }
 /* at phone width, lines that are pressed get the height of a thumb: "Files" under a source or a fact, and
    "Attach to a source" beside an approved file */
 @media (max-width: 700px) {
