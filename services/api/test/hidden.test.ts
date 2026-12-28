@@ -80,6 +80,9 @@ interface World {
 
 async function world(): Promise<World> {
   const t = makeApp({ raw: family(), extras: true });
+  // (its places are on the map: `GET /api/places/near`)
+  await t.db.execute("UPDATE fh.place SET latitude = 54.5, longitude = -1.5 WHERE name LIKE 'Zan%'");
+  t.app.deps.tree.invalidate();
   const admin = await signInAdmin(t);
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const lee = await signUpRelative(t, await inviteFor(t, 'lee'), 'lee@family.test', 'Lee', 'Alder');
@@ -122,7 +125,7 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
   '/api/meta': () => [''], '/api/home': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/people': (p) => ['', ...p.map((x) => `&as=${x}`)].map((as) => `?ids=${EVERYONE}${as}`), '/api/index': () => ['', '?part=0', '?part=1'], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': () => [''], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
   '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': (p) => ['', '?limit=50', '?q=zan', '?q=1935', ...p.flatMap((x) => [`?person=${x}`, `?family=1&as=${x}`, `?family=1&leads=1&as=${x}`])], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
   '/api/pictures': (p) => ['', '?all=1', '?q=zan', '?all=1&q=zan', '?ids=m-gus,m-zan', ...p.flatMap((x) => [`?person=${x}`, `?person=${x}&order=profile`, `?line=ancestors&leads=1&as=${x}`, `?first=${x}`])],
-  '/api/namesakes': () => ['Gus Alder', 'Zandra Zanperson', 'Ivy Alder', 'Zanalias Alder', 'Zanfile Name', 'Zansite Name'].map((n) => `?name=${encodeURIComponent(n)}`), '/api/places/known': () => ['', '?limit=300', '?q=zan&limit=300'],
+  '/api/namesakes': () => ['Gus Alder', 'Zandra Zanperson', 'Ivy Alder', 'Zanalias Alder', 'Zanfile Name', 'Zansite Name'].map((n) => `?name=${encodeURIComponent(n)}`), '/api/places/known': () => ['', '?limit=300', '?q=zan&limit=300'], '/api/places/near': () => ['?lat=54.5&lon=-1.5&limit=10', '?lat=54.51&lon=-1.52&year=1961&limit=10'],
   '/api/places': () => ['?scope=all'], '/api/places/births': () => [''], '/api/places/homes': () => [''], '/api/places/alive': () => [''],
   '/api/people/:id': (p) => [...p, ...p.slice(1).map((x) => `${p[0]}?as=${x}`)], '/api/people/:id/ancestors': (p) => p.flatMap((x) => [x, `${x}?leads=1&as=${p[0]}`]), '/api/people/:id/life': (p) => p, '/api/people/:id/names': (p) => p, '/api/people/:id/links': (p) => p, '/api/people/:id/profile': (p) => p, '/api/people/:id/profile/history': (p) => p, '/api/walls/:id': (p) => p,
   '/api/research/scope': (p) => p.map((x) => `?personId=${x}`), '/api/tree': (p) => p.map((x) => `?root=${x}&up=3&down=2&leads=1`), '/api/tree/relative': (p) => p.map((x) => `?from=${x}`), '/api/relationship': (p) => p.slice(1).flatMap((x) => [`?a=${p[0]}&b=${x}`, `?a=${x}&b=${p[0]}&as=${x}`]),
@@ -408,6 +411,22 @@ describe('the table covers everything', () => {
     const paths = routes.filter((r) => r.method === 'GET' && r.access === 'session').map((r) => r.path).sort();
     expect(paths.filter((p) => !(p in READS)), 'a new GET route: say in READS what to ask of it').toEqual([]);
     expect(TOOLS.filter((x) => x.readOnly && !x.adminOnly && !(x.name in TOOL_READS)).map((x) => x.name), 'a new read tool: say in TOOL_READS what to ask of it').toEqual([]);
+  });
+
+  // the administrators' reads that name people or pictures by id, hidden ones included (core/admin-reads.ts): no
+  // member and no assistant of one reaches them
+  it('the administrators’ reads by id are theirs alone', async () => {
+    const theirs = ['/api/admin/names', '/api/admin/pictures', '/api/admin/sources', '/api/admin/sources/:n', '/api/admin/review/sets/:id'];
+    const w = await world();
+    ok(await w.admin.post('/api/admin/hide', { kind: 'person', id: 'zed', reason: 'x' }));
+    for (const path of theirs) {
+      expect(routes.find((r) => r.method === 'GET' && r.path === path)?.access, path).toBe('admin');
+      const url = path.replace(':n', '1').replace(':id', 'page:gus') + (path === '/api/admin/names' ? '?people=zed&pictures=m-zan' : '');
+      for (const c of [w.bea, w.lee]) expect((await c.get(url)).status, url).toBe(403);
+      expect((await new Client(w.t.app).get(url)).status, url).toBe(401);
+    }
+    // the administrator is told who is hidden by name, and nothing else about them
+    expect((await w.admin.get('/api/admin/names?people=zed')).body.people).toEqual([{ id: 'zed', name: 'Zandra Zanperson', hidden: true }]);
   });
 
   it('everything that can be hidden has a case', () => {
@@ -1343,6 +1362,21 @@ describe('pictures, namesakes, places and journeys a page at a time', () => {
     const count = (list: [string, number][], cc: string) => list.find(([x]) => x === cc)?.[1] ?? 0;
     // gus's birth, and the name of its place
     expect(count(before.countries, 'GB') - count((await known()).countries, 'GB')).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a place on the map known only from something hidden is not among the nearest', async () => {
+    const w = await world();
+    const near = async () => ((await get(w, '/api/places/near?lat=54.51&lon=-1.49&limit=10')) as { places: { name: string }[] }).places.map((p) => p.name).sort();
+    expect(await near()).toEqual(['Zanhome, England', 'Zanport, England']);
+    // a birthplace is not where a picture was taken: only homes and journeys are looked at
+    await hide(w, { kind: 'journey', id: 'zan-voyage' });
+    expect(await near()).toEqual(['Zanhome, England']);
+    for (const target of [{ kind: 'event', id: 'gus:r0' }, { kind: 'field', id: 'gus', field: 'lived' }, { kind: 'person', id: 'gus' }]) {
+      const one = await world();
+      await hide(one, { kind: 'journey', id: 'zan-voyage' });
+      await hide(one, target);
+      for (const c of [one.lee, one.admin]) expect((await c.get('/api/places/near?lat=54.5&lon=-1.5&limit=10')).body.places, target.kind).toEqual([]);
+    }
   });
 
   it('a hidden journey is in no list, count or decade; the family of a list follows the links that may be seen', async () => {

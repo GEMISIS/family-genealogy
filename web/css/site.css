@@ -1123,6 +1123,8 @@ main:focus-visible { outline: none; }
 .sto-place.rel-context { background: transparent; border: 1px dashed var(--rule); }
 .sto-place-img { display: block; padding: 0; border: 0; background: var(--paper); cursor: zoom-in; }
 .sto-place-img img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; }
+/* its frame while the picture is read (story-draw.ts) */
+span.sto-place-img { aspect-ratio: 16 / 10; cursor: auto; }
 .sto-place-b { display: grid; gap: 8px; align-content: start; min-width: 0; padding: 14px 16px 16px; overflow-wrap: anywhere; }
 .sto-place h3, .sto-place h4 { font: 400 23px/1.15 var(--display); margin: 0; }
 .sto-place-rel::before { content: "· "; }

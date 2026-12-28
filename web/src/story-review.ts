@@ -1,7 +1,8 @@
 /* What an administrator reads of a story that waits: the draft as it would read (`storyDraftPreview`), what a new
    version changes (`storyDiffView`, from `GET /api/admin/suggestions/{id}/story-diff`), and an idea for a story
    (`storyPitchCard`). The three give HTML and touch nothing. `storyReviews` puts the differences into the cards of
-   the queue. Everything a member or an assistant wrote is escaped. */
+   the queue. Everything a member or an assistant wrote is escaped. The people and pictures they name are asked for by
+   id (story-needs.ts): before a comparison is drawn, or, for a card built at once, into places left for them. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
 import { api } from './store.ts';
@@ -9,6 +10,7 @@ import { shortAddress, drawnSize, sizeAttrs } from './profile-life-core.ts';
 import { addressLine, linkReview } from './review-links.ts';
 import { draftOf, proposedOf, storiesApi, waitingPictures } from './stories-api.ts';
 import { previewOf } from './stories.ts';
+import { nameSlot, needDrawing, pictureOf, pictureSlot } from './story-needs.ts';
 import { parseStory, renderStory } from './story-md.ts';
 import type { SourceMark, StoryHooks } from './story-md.ts';
 import { asSource, citedSources, draftSources, lineOf, onlyGeneral, withoutTwins } from './story-sources.ts';
@@ -65,6 +67,11 @@ const FIELD: Record<string, string> = { title: 'Title', kicker: 'The line above 
 const CARD: Record<string, string> = { person: 'Card of a person', place: 'Card of a place to visit', journey: 'Card of a journey' };
 /** A picture as a change shows it, small. */
 export const picture = (m: Media | undefined, caption: string): string => (m ? '<figure class="sd-pic"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy">' + (caption ? '<figcaption>' + caption + '</figcaption>' : '') + '</figure>' : '<p class="note">A picture that is not there any more</p>');
+/** The same for a picture by its id: `found` is what came with the change, else it is the record's. */
+export const pictureBy = (id: string, caption: string, found: (id: string) => Media | undefined): string => {
+  const m = found(id);
+  return m ? picture(m, caption) : pictureSlot(id, (got) => picture(got, caption));
+};
 
 /** Whose a new picture is and where it was found, when it came from the web: what an administrator judges it by. */
 export const originOf = (m: Media | undefined): string => {
@@ -82,10 +89,10 @@ export function picturesFrom(list: unknown): string {
     open yet. */
 export function sideHooks(list: readonly CitedSource[], titleOf: (m: SourceMark) => string, media: (id: string) => Media | undefined, unseen?: (id: string, caption: string) => string): StoryHooks {
   return {
-    person: (id) => (st.P[id] ? '#p-' + id : ''),
+    person: (id) => (A.absent(id) ? '' : '#p-' + id),
     sources: (marks) => '&#8288;<sup class="sto-refs">' + marks.map((m) => { const c = list.find((x) => x.mark === m); return '<span title="' + esc(titleOf(m)) + '"><span class="sr">source </span>' + (c ? c.no : '') + '</span>'; }).join(', ') + '</sup>',
-    picture: (ref, caption) => { const id = ref.replace(/^picture:/, ''); return (unseen && unseen(id, caption)) || picture(media(id), caption); },
-    card: (kind, id, note) => '<p class="sd-card"><b>' + CARD[kind] + '</b> ' + esc(kind === 'person' ? st.P[id]?.name || id : id.replace(/[-_]+/g, ' ')) + (note ? ': ' + esc(note) : '') + '</p>',
+    picture: (ref, caption) => { const id = ref.replace(/^picture:/, ''); return (unseen && unseen(id, caption)) || pictureBy(id, caption, media); },
+    card: (kind, id, note) => '<p class="sd-card"><b>' + CARD[kind] + '</b> ' + (kind === 'person' ? nameSlot(id) : esc(id.replace(/[-_]+/g, ' '))) + (note ? ': ' + esc(note) : '') + '</p>',
   };
 }
 /** One part of a change, named. */
@@ -111,17 +118,17 @@ export function storyDiffView(r: StoryReview, pictures?: unknown, known: Record<
   const srcs = sourcesOf(r, known), fresh = draftSources(r.newSources);
   const sourceOf = (m: SourceMark): Source | null => { if (typeof m === 'number') return known[m] || null; const d = fresh.find((x) => x.ref === m); return d ? asSource(d) : null; };
   const titleOf = (m: SourceMark): string => sourceOf(m)?.title || (typeof m === 'number' ? 'Source ' + m + ' of the family record' : 'A new source');
-  const waiting = waitingPictures(pictures), media = (id: string): Media | undefined => st.M[id] || waiting[id];
+  const waiting = waitingPictures(pictures), media = (id: string): Media | undefined => pictureOf(id) || waiting[id];
   /* the blocks of each side, together, are the whole of its text */
   const whole = (side: 'before' | 'after'): string => r.diff.blocks.map((b) => b[side]).filter((x) => x !== undefined).join('\n\n');
   const links = linkReview(whole('before'), whole('after'));
   const text = (md: string | undefined, side: 'before' | 'after'): string => '<div class="sd-text">' + renderStory(parseStory(md || ''), { ...sideHooks(srcs[side].list, titleOf, media), link: links[side] }) + '</div>';
   const value = (name: string, val: string | string[] | null): string => {
     if (!val || !val.length) return '<p class="note">Nothing</p>';
-    if (name === 'hero') return picture(media(String(val)), '');
+    if (name === 'hero') return pictureBy(String(val), '', media);
     if (name === 'branch') return '<p>' + esc(st.GROUP[String(val)]?.label || String(val)) + '</p>';
     if (name === 'side') return '<p>' + esc(u.sideNames()[String(val)] || String(val)) + '</p>';
-    return '<p>' + esc(Array.isArray(val) ? val.map((id) => st.P[id]?.name || id).join(', ') : val) + '</p>';
+    return '<p>' + (Array.isArray(val) ? val.map((id) => nameSlot(id)).join(', ') : esc(val)) + '</p>';
   };
   const sources = sourceChanges(srcs.before, srcs.after, sourceOf, titleOf);
   const { blocks, words } = r.diff, fields = r.diff.fields.filter((f) => f.name !== 'generalSources');
@@ -157,7 +164,7 @@ export function storyPitchCard(s: { proposed?: Record<string, unknown> }): strin
   const on: unknown = Reflect.get(x, 'drawsOn'), draws = Array.isArray(on) ? on.filter((d): d is string => typeof d === 'string') : [];
   return '<div class="sp-card"><p class="sp-idea">' + esc(get('pitch')) + '</p><dl class="sp-facts">' +
     row('Why it is a good read', esc(get('why'))) +
-    row('Who is in it', who.map((id) => (st.P[id] ? '<a href="#p-' + esc(id) + '">' + esc(st.P[id].name) + '</a>' : esc(id))).join(', ')) +
+    row('Who is in it', who.map((id) => nameSlot(id, true)).join(', ')) +
     row('What it would draw on', draws.length ? '<ul>' + draws.map((d) => '<li>' + esc(d) + '</li>').join('') + '</ul>' : esc(get('drawsOn'))) + row('How it might begin', esc(get('opening'))) +
     row('Beside the story', slug ? '<a href="#s-' + esc(slug) + '">' + esc(related ? related.title : slug) + '</a>' : '') +
     row('Written as', wrote ? '<a href="#s-' + esc(wrote) + '">' + esc(st.stories.find((y) => y.slug === wrote)?.title || wrote) + '</a>' : '') + '</dl></div>';
@@ -174,6 +181,11 @@ export function storyCardBody(s: Suggestion): string {
   const fresh = s.status === 'pending' && !changes ? linkReview('', String((draftOf(s) as { markdown?: unknown }).markdown || '')).words : '';
   return (fresh ? '<p class="lk-sum">' + esc(fresh) + '.</p>' : '') + from + (changes ? '<div class="sd-wait" data-story-diff="' + esc(s.id) + '"><p class="note" role="status">Looking at what it changes…</p></div><details class="sd-whole"><summary>The whole story as it would read</summary>' + A.suggestionBody(s) + '</details>' : A.suggestionBody(s));
 }
+/* everyone and every picture a comparison names, before it is drawn */
+function needsOf(r: StoryReview, pictures: unknown): Promise<void> {
+  const texts = r.diff.blocks.flatMap((b) => [b.before, b.after]), sides = r.diff.fields.flatMap((f) => [f.before, f.after].map((val) => (f.name === 'people' && Array.isArray(val) ? { people: val } : f.name === 'hero' && typeof val === 'string' ? { hero: val } : null)));
+  return needDrawing([...texts, ...sides], { waiting: waitingPictures(pictures) });
+}
 /** Fills the places `storyCardBody` left under `root` with what each new version changes. */
 export function storyReviews(root: ParentNode, list: readonly Suggestion[]): void {
   root.querySelectorAll<HTMLElement>('[data-story-diff]').forEach((box) => {
@@ -181,7 +193,7 @@ export function storyReviews(root: ParentNode, list: readonly Suggestion[]): voi
     if (!s) return;
     api<StoryReview>('GET', '/api/admin/suggestions/' + encodeURIComponent(s.id) + '/story-diff').then((got) => {
       const r: StoryReview = { ...got, newSources: got.newSources ?? draftSources(proposedOf(s).newSources) };
-      return storiesApi.sources(reviewSources(r)).then((known) => { if (box.isConnected) box.innerHTML = storyDiffView(r, s.proposed ? s.proposed.pictures : null, known); });
+      return Promise.all([storiesApi.sources(reviewSources(r)), needsOf(r, s.proposed ? s.proposed.pictures : null)]).then(([known]) => { if (box.isConnected) box.innerHTML = storyDiffView(r, s.proposed ? s.proposed.pictures : null, known); });
     }).then(null,
       (e: Error) => { if (box.isConnected) box.innerHTML = '<p class="field-err">What it changes could not be read: ' + esc(e.message) + '</p>'; });
   });

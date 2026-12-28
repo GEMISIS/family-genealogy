@@ -518,6 +518,13 @@ Tree
     (`web/src/place-known.ts`). `countries` is every country of them, the most used first, whatever is asked.
     `places` are those whose town holds `q` (accents aside), in the country `cc` and region `rg` when given: the
     town typed first, then by town. `limit` is 20 unless said, at most 300.
+  - `GET /api/places/near?lat=&lon=&year=&limit=` → `{rev, places: [{name, lat, lon}]}`: the places of dated homes and
+    of the ends and stops of journeys that have coordinates, within 31 km of the position, nearest first
+    (`web/src/place-near.ts`); a name that reads as a street address is never one of them. `year` (optional) only
+    chooses between several names of one spot: the one used nearest to it. `limit` is 3 unless said, at most 10.
+    `400 bad_request` without a readable position. The picture forms ask it about a photo that says where it was taken
+    ("Taken near …?"): they send the position rounded to two decimals, about a kilometre, and measure again from the
+    exact one, which stays in the browser; within 30 km the place is offered.
 - `GET /api/stories` → list without `body`, each with `heroMedia` (the cover picture's media record, when it has
   one; without it `hero` is left out of the row too); `GET /api/stories/{slug}` → full story, with `rev`, `as` and `cast: [PersonView]` (the people it lists and
   its text links)
@@ -743,8 +750,9 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `A.leadKids` and `A.stepKids` give the ids of `leadChildren` and `stepChildren`.
   - `A.everyone()` reads the whole index and all pictures in parts, once for all who ask, into `st.index`, `st.P`,
     `st.media` and `st.M`. A page that still needs them says so in its own module, `A.wholePage(<route word or
-    pattern>)`, and the router reads everyone before it calls one. Home, People, Sources, "Changes to your page" and
-    the Tree pages (all below), the account page, the sign-in pages, the setup, `/shared/…` and the redirects never do. A visit that opens at a whole page asks for
+    pattern>)`, and the router reads everyone before it calls one. Home, People, Sources, "Changes to your page", the
+    Tree, the Photos, the Stories and the administrators' pages (all below), My story, the account page, the sign-in
+    pages, the setup, `/shared/…` and the redirects never do. A visit that opens at a whole page asks for
     everyone beside `meta`.
   - The journeys, "Where the trail stops", "Help wanted" and My suggestions hold only who they draw: each asks with
     `A.need` for the people its own data names (travellers, ends of line, whom a step concerns, whom a suggestion
@@ -788,16 +796,69 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   - A person's page (`p-<id>`, and `edit-<id>`, which is the same page in edit mode) asks for `GET /api/people/{id}`, whose
     `cast` and `tie` hold everyone in its Family part and in the tree of how they are related, and then, only for whoever
     is not held by then, `/api/people?ids=`: the possible parents of a child, those a link of the record names beside the
-    family (`/links`), those its service entries, its other ties and the records of enslaved people name, the first four who travelled on each journey of the life, and the people a life story links to or has
-    a card of. "Your line" beside a child is `A.descentFrom(child)`, from the child's own `ahn` and `gen`. With leads
+    family (`/links`), those its service entries, its other ties and the records of enslaved people name, the first four
+    who travelled on each journey of the life, and the people a life story links to or has a card of. "Your line" beside a child is `A.descentFrom(child)`, from the child's own `ahn` and `gen`. With leads
     shown, the Ahnentafel number of someone who is an ancestor only if a lead holds is read from the list the Tree draws
     (`/ancestors?leads=1`), as far as it is needed. Entering edit mode also asks for the record's countries
     (`placesReady`), for the other end of each family link, waiting ones included, and for everyone who travelled on the
     person's journeys; a save asks again before the page is drawn. The short list of journeys stands online only where the
-    life over time could not be read, and then asks for that person's alone (`GET /api/journeys?person=`). The page is still declared whole, because of the
-    blocks other modules draw in it.
+    life over time could not be read, and then asks for that person's alone (`GET /api/journeys?person=`).
+    The page is still declared whole, because of the blocks other modules draw in it.
   - "Changes to your page" (`src/approvals.ts`) asks for the member's own children, whom they may answer for, before its first
     words are drawn, and before the cards are for whose page each change is and the people a changed life story links to.
+  - The administrators' pages (`src/admin*.ts`) and the review of changes (`src/review.ts`) ask for the people and
+    pictures their own data names (notices, cards, contributions, the change log, a record's relatives, a review's
+    pieces and the links inside its texts) and draw once they are here (`src/admin-names.ts`): `A.need` as any member
+    does, then `GET /api/admin/names` for whom that leaves out, so that an administrator sees someone hidden from
+    members by name (the change log leads to their admin page). The invite side and family line of a parent come from
+    the administrators' own person route, which gives what the record stores. A form's ids are looked up before it is
+    saved.
+    - An administrator linked to nobody has no member route. Everything they read comes from the administrators'
+      routes: names, pictures (`/api/admin/pictures`), sources (`/api/admin/sources`) and a set of changes
+      (`/api/admin/review/sets/{ref}`). They see no picture thumbnails, open no file of a source and have no suggestions of
+      places from the record; a story draft in their queue lacks what only the member routes give.
+    - A list or a review that holds a story as it was drafted still reads everyone, since the story pages' code draws it
+      from the whole record.
+  - The Photos pages (`src/photos.ts`; how the pages of a list are held together is `src/picture-list.ts`) ask for
+    pictures with `GET /api/pictures`, 60 at a time, and for nobody else than the people named in them, who come with them:
+    - The grid shows what has been asked for and "Show more pictures (N left)", counted from `total`; the next pictures
+      go in under those there. Going back to the page draws as many as it was left with, and asks for nothing while the
+      record is the same.
+    - A picture's own address asks for the page of the list that has it (`around=`). The viewer goes both ways through
+      the whole list, round its ends too: four pictures before the end of what is held it asks for the next 60, and a
+      reader who is there sooner sees the loading indicator over the picture, which stays.
+    - Every further page is asked for with one picture that is held already. When that one is not where it was, or
+      the list is not as long, the record has changed: the list is read again, and the viewer finds the picture it
+      shows in it.
+    - The pictures of a person's page (`v.personPictures`) are the first 12 of `order=profile`, with `total` for "All N
+      pictures". Given the `media` of the person's own answer it keeps their room in the page until they are here.
+    - A picture opened from another page (a story, a life, a journey) is asked about with `ids=`, together with those
+      near it in the same list, for its marks and the people in it, unless the server has said already. Its names are
+      drawn when those people are here. That answer also says whether it is a picture of the record, which has an
+      address and can be tagged, or one that only its page holds (it waits for an administrator). What is known of each picture is
+      kept for the visit (`src/picture-cache.ts`; `pictureOf(id)`, `pictureAbsent(id)` and `needPictures(ids)` of
+      `src/photos-api.ts`, for any page).
+    - Who is in a picture is what the server says: someone hidden is in no answer. `GET /api/media/{id}`, read as each
+      picture is shown, puts right marks that changed since the list was read.
+  - Stories (`src/stories.ts`, the writing page `src/story-edit.ts` and its desk `src/story-desk.ts`, a review's
+    before and after `src/story-review.ts`, a change to a life story `src/story-card.ts`, `src/story.ts` for My story)
+    need people and pictures only by id:
+    - One function lists what a text names (`src/story-named.ts`: the story's own people and cover, links and person
+      cards, pictures, and the same in the older blocks). Everything is asked for before it is drawn
+      (`src/story-needs.ts`, `needDrawing`): the people with `A.need`, with those on the cards of places and journeys,
+      and the pictures from the story's own answer (`refs.media`) or `GET /api/pictures?ids=`, with whoever is in them
+      (the viewer names them). A link is taken off only
+      when `A.absent` says there is nobody by that id (online the server has already left out what may not be seen).
+    - A caller that builds its HTML at once (a card of the review queue, a card or a pasted picture in the editor), or
+      that did not ask first for a card's person, travellers or place picture (a life story on a person's page, a
+      journey's places to see), gets a place, which is filled when what it shows has arrived.
+    - The list of stories draws each cover from its row's `heroMedia` and asks for nothing.
+    - Places to visit asks for the people it names while they are at most 400, so that each link carries the person's
+      name; with more, the links are by id (`/people/<id>`), which opens the same page.
+    - The editor's picture chooser is `GET /api/pictures?q=&first=<the story's people>&limit=24`; "Pictures of the
+      people in this story first" is said when the first of them names one.
+    - My story asks for the member's own person, those in their pictures and those on their moves, and calls
+      `placesReady()` before its forms.
   - Freshness: once an answer with a higher `rev` has been seen, people held from an older record still show and are
     asked for again at the next `A.need`; everyone is read again behind the next whole page, which does not wait.
     `A.reloadIndex()`, after a page's own change, reads `meta` and the chapters again and marks everything out of date;
@@ -2494,6 +2555,13 @@ section is the detail. `docs/database.md` describes every table and query.
   it adds it on the person's page. The same holds for a record deleted with `/api/admin/facts/{type}/{id}/delete`
   (work, for one), until that is taken back: it does not come back by its id either. One reworded in its title *and* its
   year or kind is not known again.
+- What the admin pages read by id (never to members or assistants): `GET /api/admin/names?people=&pictures=` (at
+  most 100 of each, ids separated by commas) → `{people: [{id, name, hidden, years?, living?, born?: {d}}], pictures:
+  [{id, caption, hidden}], branches: [{id, label}]}`. Someone hidden from members is named, with `hidden: true` and
+  nothing else; an id that names nobody (removed for good) is left out. For an administrator linked to nobody:
+  `GET /api/admin/pictures?q=&ids=&limit=&offset=` → `{total, offset, pictures}` (those members can see, searched as
+  `GET /api/pictures?all=1`); `GET /api/admin/sources?q=&limit=&offset=` (as `GET /api/sources`) and
+  `GET /api/admin/sources/{n}` → `{source (with heldBy, reference), citedBy (the first 100), citedCount, files}`.
 - Change log: `GET /api/admin/changes?table=&row=&before=&limit=` → `{changes: [{id, at, by, actor, table, rowId,
   action, before, after, suggestionId, reason, undoneAt, undoes, canUndo}]}`; `POST /api/admin/changes/{id}/undo`
   `{force?, reason?}` → `{undone, table, rowId}` (`409 already_undone | not_undoable | changed_since`); the
@@ -2806,7 +2874,8 @@ anywhere: a tag exists only because somebody chose a person.
   1..200|null}` adds a tag (for someone already tagged: sets what is given).
   `PATCH /api/media/{id}/tags/{personId}` `{region?, label?, order?}` moves it (at least one field;
   `null` clears). `DELETE /api/media/{id}/tags/{personId}` removes it.
-  An administrator's request applies at once: `200 {applied: true, media, tags, pending}`. A member's
+  An administrator's request applies at once: `200 {applied: true, rev, media, tags, pending}` (`rev`: the record's
+  version after it, so that what the page asks for next is read from no older one). A member's
   becomes a suggestion of kind `tag`: `202 {applied: false, suggestionId, media, tags, pending}`, the
   tag unchanged and the request in `pending`. Errors: `400 invalid_tag` (a region not inside the
   picture or narrower than 0.5 %, a label with markup, a bad order, nothing to change), `404 not_found`
@@ -3359,7 +3428,7 @@ earlier are written in where those routes are described; the rest is here.
   or the individual themselves (`404` for someone not in the record). `q`, `place` and `holder` as before.
 - **Pictures.** `Media` has `place` (a town) when somebody has said where it was taken.
   `GET /api/media/tags` → `{tags: {"<mediaId>": [{personId, region, label, order}]}}`: every tag that says more
-  than "is in it", at once. `DELETE /api/media/{id}/tags/{personId}?reason=` keeps the reason with the change.
+  than "is in it", at once (the site reads them with the pictures, `GET /api/pictures`). `DELETE /api/media/{id}/tags/{personId}?reason=` keeps the reason with the change.
 - **Where people were living.** `GET /api/places/homes` → `{homes: {"<personId>": [{year, endYear, place, cc, rg,
   lat, lon, basis}]}}`: every dated place of living of everyone in the record, at town level, in year order, so
   a page can move everyone through time without a request per year. `basis` is `home` (a home on record that
@@ -4310,6 +4379,8 @@ person asked to agree gets one email for the set.
   newest first (`done`: the last 100). `waiting` also has what waits outside any set, of every kind of
   suggestion, with `id: null`: one entry per page it touches (a link is on both people's; a shared journey on
   each traveller's), one per new person, one per anything without a page. `url` is a path on the site, or null.
+- `GET /api/admin/review/sets/{ref}` (administrators): the same answer, for one who is linked to nobody and so has no
+  member route.
 - `GET /api/review/sets/{ref}` → `{set, items, reading?}`: for an administrator the whole set (`ref` is the id, or for
   an entry with `id: null` its `ref`, percent-encoded); for a member the pieces that wait for their own answer
   and nothing of the rest, else `404`. `items` in the order of the page: a `ProfileChangeItem` with `kind:

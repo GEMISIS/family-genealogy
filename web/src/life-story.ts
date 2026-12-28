@@ -2,11 +2,12 @@
    away right after it (story-cites.ts). What it points at comes with the person's answer (`lifeStory`); the read-only
    build looks it up, before the page is drawn (`ready`), so that nothing on it moves. Both modes; nothing here writes. */
 import './ui.ts';
-import { A, u, v } from './core.ts';
+import { u, v } from './core.ts';
 import { storiesApi } from './stories-api.ts';
 import { arrived, citesFrom, foldedSources } from './story-cites.ts';
 import { drawHooks, drawJourneys, journeysNamed } from './story-draw.ts';
 import type { Drawing } from './story-draw.ts';
+import { needDrawing } from './story-needs.ts';
 import { marksOf, parseStory, storyRefs } from './story-md.ts';
 import { narrativeBlock, narrativeOf } from './life-md.ts';
 import type { Media, Person, PersonDetail, Source } from './types.ts';
@@ -27,23 +28,23 @@ declare module './core.ts' {
 interface Read { id: string; sources: Record<number, Source>; places: Drawing['places']; journeys: Drawing['journeys']; pictures: Record<string, Media> }
 const nothing = (id: string): Read => ({ id, sources: {}, places: [], journeys: {}, pictures: {} });
 let read = nothing('');
-/* whoever its links and cards name: a link to somebody who is not in the record is drawn as its words alone, so they are
-   asked for first */
-const namedIn = (people: readonly string[]): string[] => [...people, ...read.places.flatMap((x) => (x.entry.people || []).map((q) => q.id)), ...Object.values(read.journeys).flatMap((j) => j.people)];
+/* The people and pictures its text and its cards name, asked for first (story-needs.ts). The page opens without those that
+   could not be read: a link stands, and a card is filled in when it can be. */
+const drawable = (words: string): Promise<void> => needDrawing([words], { places: read.places, journeys: read.journeys, pictures: read.pictures }).catch(() => undefined);
 let now: Drawing | null = null;
 const wired = new WeakSet<Element>();
 
 v.lifeStory = {
   ready(r) {
     read = nothing(r.person.id);
-    const came = r.lifeStory && r.lifeStory.refs, refs = storyRefs(parseStory(narrativeOf(r.person) || ''));
-    if (came) { read = { id: r.person.id, sources: came.sources, places: Object.values(came.visits).map((entry) => ({ entry })), journeys: came.journeys as Drawing['journeys'], pictures: came.media }; return A.need(namedIn(refs.people)); }
+    const came = r.lifeStory && r.lifeStory.refs, words = narrativeOf(r.person) || '', refs = storyRefs(parseStory(words));
+    if (came) { read = { id: r.person.id, sources: came.sources, places: Object.values(came.visits).map((entry) => ({ entry })), journeys: came.journeys as Drawing['journeys'], pictures: came.media }; return drawable(words); }
     const have = new Set((r.sources || []).map((s) => s.n));
     const missing = refs.sources.filter((n) => !have.has(n));
-    if (!missing.length && !refs.visits.length && !refs.journeys.length) return A.need(refs.people);
+    if (!missing.length && !refs.visits.length && !refs.journeys.length) return drawable(words);
     return Promise.all([missing.length ? storiesApi.sources(missing) : {}, refs.visits.length ? storiesApi.visit() : null, journeysNamed(refs.journeys)]).then(([sources, visit, journeys]) => {
       read = { ...nothing(r.person.id), sources, places: (visit ? visit.entries : []).filter((e) => refs.visits.includes(e.id)).map((entry) => ({ entry })), journeys };
-      return A.need(namedIn(refs.people));
+      return drawable(words);
     });
   },
   html(p, sources, today) {

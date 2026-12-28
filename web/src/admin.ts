@@ -8,11 +8,15 @@
 
    Every page here is redrawn from the API after a write: the lists are read again and a line at the top says
    what was done. None of them needs the family record in memory (an administrator whose own account is not
-   linked yet gets the admin pages), so names come from the API's answers and `st.P` is only a bonus. */
+   linked yet gets the admin pages): each asks for the people its own data names before it draws them
+   (admin-names.ts). */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { adminApi } from './admin-api.ts';
+import { recordApi } from './admin-record-api.ts';
+import { familyLines, named, namesOnCards, needLinks, needNames, personName } from './admin-names.ts';
+import { nav } from './nav.ts';
 import type { AdminAccount, AdminNotice, Contribution, ContributionChoice, ContributionEvent, ContributionPicture, ContributionStatus, EditedDecision, ModerationTarget } from './admin-api.ts';
 import { draftEditor, editKindOf } from './admin-draft.ts';
 import { changeCard, profileOf } from './change-card.ts';
@@ -47,8 +51,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^admin(?:-contributions|-invites)?$/);
 const esc = u.esc, field = u.field, val = u.val;
 
 /* ================= what the admin pages share ================= */
@@ -123,9 +125,6 @@ export function whoIs(map: Map<string, AdminAccount> | null | undefined, sub: st
   if (a) return a.name || a.email;
   return /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(sub) ? 'an account that has since been removed' : sub;
 }
-/* the name of a person: from the record in memory, else what the caller knows, else the id */
-export function personName(id: string, known?: string | null): string { const p = st.P[id]; return (p && p.name) || known || id; }
-
 /* Find a person: the ordinary picker over the family record, or, for an administrator whose own account is not
    linked yet (the record is closed to them, and not in memory), the same control over the administrators' own
    search. */
@@ -292,7 +291,7 @@ function noticeText(n: AdminNotice, accounts: Map<string, AdminAccount> | null):
 }
 function drawNotices(seq: number, said?: string): void {
   /* no indicator of its own: there are usually no notices, and a line that came and went would move the queue under it */
-  Promise.all([adminApi.notices(), accountsBySub().then((m) => m, () => null)]).then((r) => {
+  Promise.all([adminApi.notices(), accountsBySub().then((m) => m, () => null)]).then((r) => needNames(r[0].map((n) => ('personId' in n ? n.personId : null))).then(() => r)).then((r) => {
     const box = u.$('adm-notices');
     if (!A.current(seq) || !box) return;
     const list = r[0], accounts = r[1];
@@ -329,14 +328,15 @@ function drawQueue(seq: number, said?: string): void {
   const status = st.adminStatus || 'pending';
   /* proposed help-wanted actions wait in the same queue, above the suggestions ("rejected" there is "declined") */
   const pstatus: ProposalStatus = status === 'rejected' ? 'declined' : status;
-  store.admin.proposals(pstatus).then((list) => {
+  store.admin.proposals(pstatus).then((list) => needLinks(list.flatMap((p) => (p.action.settles || []).map((q) => q.id))).then(() => list)).then((list) => {
     const box = u.$('q-props');
     if (!A.current(seq) || !box) return;
     box.innerHTML = list.length ? '<h2 class="h3">Proposed help-wanted actions (' + list.length + ')</h2>' : '';
     list.forEach((p) => { box.appendChild(proposalCard(p, pstatus, seq)); });
   }, () => { });
   if (status === 'pending') { drawWaiting(seq, said); return; }
-  u.whileLoading(u.el('q-list'), 'Fetching the suggestions…', store.admin.suggestions(status), { shape: 'cards', count: 3 }).then((list) => {
+  const asked = store.admin.suggestions(status).then((l) => namesOnCards(l).then(() => l));
+  u.whileLoading(u.el('q-list'), 'Fetching the suggestions…', asked, { shape: 'cards', count: 3 }).then((list) => {
     if (!A.current(seq)) return;
     list = list.slice().sort((a, b) => { return String(b.decidedAt || b.created || '').localeCompare(String(a.decidedAt || a.created || '')); });
     const box = u.el('q-list');
@@ -453,12 +453,16 @@ function card(s: Suggestion, status: SuggestionStatus, seq: number, after: After
     if (cbx.checked && !editor) editor = patchEditor(box, s, sid);
     label();
   });
-  function decide(decision: 'approve' | 'reject', btn: HTMLElement): void {
+  async function decide(decision: 'approve' | 'reject', btn: HTMLElement): Promise<void> {
     const body: DecisionInput = { decision: decision }, note = val('dc-note-' + sid);
     if (note) body.note = note;
     if (decision === 'approve' && cbx.checked) {
       if (!editor) return; /* the box is ticked only through the change above, which makes the editor */
-      const r = editor.build(), patch = finished(r.patch);
+      /* the ids typed are looked up first, with the button locked */
+      busy(btn, true, 'Saving…');
+      try { await editor.ready(); } catch (e) { busy(btn, false); u.showErrors(form, [{ id: '', msg: (e as StoreError).message }]); return; }
+      busy(btn, false);
+      const r = editor.build(true), patch = finished(r.patch);
       if (r.errors.length || !patch) { u.showErrors(form, r.errors); return; }
       body.patch = patch;
     }
@@ -487,9 +491,9 @@ function card(s: Suggestion, status: SuggestionStatus, seq: number, after: After
       u.showErrors(form, [own && mine ? mine.refusal(e) : { id: '', msg: e.message }]);
     });
   }
-  form.addEventListener('submit', (e) => { e.preventDefault(); decide('approve', okBtn); });
+  form.addEventListener('submit', (e) => { e.preventDefault(); void decide('approve', okBtn); });
   noBtn.addEventListener('click', () => {
-    u.ask({ title: 'Don’t keep this suggestion?', body: '<p>“' + esc(s.summary) + '” will be marked as not accepted' + (val('dc-note-' + sid) ? ', with your note' : '; you can add a note first so the sender knows why') + '.</p>', ok: 'Don’t keep it', cancel: 'Go back', danger: true }).then((yes) => { if (yes) decide('reject', noBtn); });
+    u.ask({ title: 'Don’t keep this suggestion?', body: '<p>“' + esc(s.summary) + '” will be marked as not accepted' + (val('dc-note-' + sid) ? ', with your note' : '; you can add a note first so the sender knows why') + '.</p>', ok: 'Don’t keep it', cancel: 'Go back', danger: true }).then((yes) => { if (yes) void decide('reject', noBtn); });
   });
   removeBox(el, s, sid, after);
   return el;
@@ -574,7 +578,12 @@ interface PatchDraft {
   personIds?: string[];
   person?: Record<string, unknown>;
 }
-interface PatchEditor { build(): { patch: PatchDraft; errors: FormError[] } }
+interface PatchEditor {
+  /** what has to be here before `build(true)` can check the ids typed */
+  ready(): Promise<void>;
+  /** the change as the form stands; `check`: with the ids typed looked up (after `ready`) */
+  build(check?: boolean): { patch: PatchDraft; errors: FormError[] };
+}
 /* a field row of the editor: name, value and the number its ids carry */
 type KvRow = [key: string, value: string, i: string];
 interface KvRows { read(): KvRow[] }
@@ -592,8 +601,13 @@ function finished(d: PatchDraft): PatchOp | null {
 function rowNumbers(box: ParentNode, selector: string): string[] {
   return Array.from(box.querySelectorAll(selector)).map((r) => (r instanceof HTMLElement ? r.dataset.i : undefined) || '');
 }
+/* whether the record has someone of this id who is not hidden (asked for first: `needNames`). An address is not an id. */
+function inRecord(id: string): boolean {
+  if (!st.loaded) { const x = named(id); return !!x && !x.hidden; }
+  return !A.absent(id) && nav.personId(id) === id;
+}
 function patchEditor(box: HTMLElement, s: Suggestion, sid: string): PatchEditor {
-  const p = s.personId && st.P[s.personId], prop: Record<string, unknown> = Object.assign({}, s.proposed || {});
+  const about = s.personId ? named(s.personId) : null, p = about && !about.hidden ? about.line : null, prop: Record<string, unknown> = Object.assign({}, s.proposed || {});
   const src0: Partial<SuggestionSource> = (s.sources || [])[0] || {};
   let n = 0;
   /* proposed.relation says what kind of parent is meant; it is not a field of the record */
@@ -636,14 +650,15 @@ function patchEditor(box: HTMLElement, s: Suggestion, sid: string): PatchEditor 
     else {
       const name = prop.name ? String(prop.name) : '', rest = A.flat(prop).filter((x) => { return x[0] !== 'name'; });
       h = '<div class="two">' + field({ id: id('name'), label: 'Name', value: name }) + field({ id: id('pid'), label: 'Id', value: slug(name), hint: 'Lower case letters, digits and dashes; must be new.' }) + '</div>' +
-        '<div class="three">' + field({ id: id('sex'), label: 'Sex', options: SEX, value: 'U' }) + field({ id: id('side'), label: 'Side', options: SIDE, value: (p && p.side) || 'p' }) + field({ id: id('status'), label: 'Evidence', options: STATUS, value: 'probable' }) + '</div>' +
-        '<div class="two">' + field({ id: id('group'), label: 'Family line', options: (st.meta.branches || []).map((x): [string, string] => { return [x.id, x.label]; }), value: (p && p.group) || '' }) + field({ id: id('years'), label: 'Years', optional: true, value: prop.years ? String(prop.years) : '' }) + '</div>' +
+        '<div class="three">' + field({ id: id('sex'), label: 'Sex', options: SEX, value: 'U' }) + field({ id: id('side'), label: 'Side', options: SIDE, value: stored?.side || 'p' }) + field({ id: id('status'), label: 'Evidence', options: STATUS, value: 'probable' }) + '</div>' +
+        '<div class="two">' + field({ id: id('group'), label: 'Family line', options: familyLines().map((x): [string, string] => { return [x.id, x.label]; }), value: stored?.group || '' }) + field({ id: id('years'), label: 'Years', optional: true, value: prop.years ? String(prop.years) : '' }) + '</div>' +
         field({ id: id('parents'), label: 'Parents', optional: true, value: '', hint: 'Person ids, separated by commas.' }) +
         '<p class="fam-label">More fields</p><div id="' + id('kv') + '"></div>';
       more = rest;
     }
     b.innerHTML = h;
     pick = null;
+    if (op === 'addPerson') { touched.clear(); ['side', 'group'].forEach((k) => { u.el(id(k)).addEventListener('change', () => { touched.add(k); }); }); }
     if (op === 'set' || op === 'note') pick = personPicker(u.el(id('who')), { id: id('person'), label: 'Person', value: p || null, onChange: preview });
     if (op === 'set') rows = kvRows(u.el(id('kv')), A.flat(prop));
     else if (op === 'addPerson') rows = kvRows(u.el(id('kv')), more);
@@ -661,7 +676,20 @@ function patchEditor(box: HTMLElement, s: Suggestion, sid: string): PatchEditor 
     });
     return o;
   }
-  function build(): { patch: PatchDraft; errors: FormError[] } {
+  /* The side and the line of whom it is about, as the record holds them: a person fetched for a page does not carry
+     them. They go into the two lists when they arrive, unless the administrator has chosen meanwhile. */
+  let stored: { side?: string; group?: string } | null = null;
+  const touched = new Set<string>();
+  const settled: Promise<void> = s.kind === 'new-person' && s.personId ? recordApi.person(s.personId).then((r) => {
+    stored = r.person;
+    ([['side', stored.side], ['group', stored.group]] as const).forEach(([k, value]) => { const at = u.$(id(k), HTMLSelectElement); if (at && value && !touched.has(k)) at.value = value; });
+    preview();
+  }, () => { /* the lists keep what they show */ }) : Promise.resolve();
+  function ready(): Promise<void> {
+    const d = build(false).patch, typed = d.op === 'addSource' ? d.personIds || [] : d.op === 'addPerson' && d.person ? [d.person.id, ...(Array.isArray(d.person.parents) ? d.person.parents : [])] : [];
+    return Promise.all([settled, needNames(typed.map(String).filter((x) => /^[^\s,]{1,200}$/.test(x)))]).then(() => undefined);
+  }
+  function build(check = false): { patch: PatchDraft; errors: FormError[] } {
     const errors: FormError[] = [], patch: PatchDraft = { op: op };
     const chosen = (k: string): string => u.el(id(k), HTMLSelectElement).value;
     if (op === 'set' || op === 'note') {
@@ -687,7 +715,7 @@ function patchEditor(box: HTMLElement, s: Suggestion, sid: string): PatchEditor 
       if (src.url && !u.safeUrl(src.url)) errors.push({ id: id('url'), msg: 'The web address should start with https:// or http://.' });
       const personIds = ids(val(id('pids')));
       patch.source = src; patch.personIds = personIds;
-      personIds.forEach((x) => { if (!st.P[x]) errors.push({ id: id('pids'), msg: 'No one in the record has the id “' + x + '”.' }); });
+      personIds.forEach((x) => { if (check && !inRecord(x)) errors.push({ id: id('pids'), msg: 'No one in the record has the id “' + x + '”.' }); });
     } else {
       const person: Record<string, unknown> = { id: val(id('pid')), name: val(id('name')), sex: chosen('sex'), side: chosen('side'), status: chosen('status'), parents: ids(val(id('parents'))), spouses: [], src: [] };
       if (chosen('group')) person.group = chosen('group');
@@ -698,8 +726,8 @@ function patchEditor(box: HTMLElement, s: Suggestion, sid: string): PatchEditor 
       const pid = person.id, parents = person.parents;
       if (typeof person.name !== 'string' || !person.name) errors.push({ id: id('name'), msg: 'Give the new person a name.' });
       if (typeof pid !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(pid)) errors.push({ id: id('pid'), msg: 'The id must be lower case letters, digits and dashes.' });
-      else if (st.P[pid]) errors.push({ id: id('pid'), msg: 'Someone in the record already has the id “' + pid + '”.' });
-      if (Array.isArray(parents)) parents.forEach((x: unknown) => { if (!st.P[String(x)]) errors.push({ id: id('parents'), msg: 'No one in the record has the id “' + String(x) + '”.' }); });
+      else if (check && inRecord(pid)) errors.push({ id: id('pid'), msg: 'Someone in the record already has the id “' + pid + '”.' });
+      if (check && Array.isArray(parents)) parents.forEach((x: unknown) => { if (!inRecord(String(x))) errors.push({ id: id('parents'), msg: 'No one in the record has the id “' + String(x) + '”.' }); });
       patch.person = person;
     }
     return { patch: patch, errors: errors };
@@ -708,7 +736,7 @@ function patchEditor(box: HTMLElement, s: Suggestion, sid: string): PatchEditor 
   u.el(id('op')).addEventListener('change', draw);
   box.addEventListener('input', u.debounce(preview, 200));
   draw();
-  return { build: build };
+  return { ready, build };
 }
 
 /* ================= members' own contributions: decided whole or entry by entry; an entry can also be hidden or removed ================= */
@@ -733,7 +761,9 @@ v.adminContributions = (seq) => {
 };
 function drawContributions(seq: number, said?: string): void {
   const status = st.adminContrib || 'pending';
-  u.whileLoading(u.el('ct-list'), 'Fetching the contributions…', adminApi.contributions(status), { shape: 'cards', count: 3 }).then((r) => {
+  /* a picture can show others than the member, whose name the contribution carries */
+  const asked = adminApi.contributions(status).then((l) => needNames(l.flatMap((c) => [c.personId, ...c.pictures.flatMap((p) => p.people)])).then(() => l));
+  u.whileLoading(u.el('ct-list'), 'Fetching the contributions…', asked, { shape: 'cards', count: 3 }).then((r) => {
     if (!A.current(seq)) return;
     const box = u.el('ct-list'), list = r.slice();
     /* waiting: oldest first, as the API lists them; decided: the latest decision first */
@@ -948,7 +978,12 @@ function joinedList(i: Invite): string {
   }).join('') + '</ul>';
 }
 function drawInvites(seq: number, said?: string): void {
-  u.whileLoading(u.el('inv-list'), 'Fetching the invites…', Promise.all([store.admin.invites(), accountsBySub().then((m) => m, () => null)]), { shape: 'rows', count: 4 }).then((r) => {
+  /* whoever joined with a group link is named by the answer, or else is asked for */
+  const asked = Promise.all([store.admin.invites(), accountsBySub().then((m) => m, () => null)]).then((r) => {
+    const joined = r[0].flatMap((i) => i.joined || []);
+    return Promise.all([needLinks(r[0].map((i) => (i.personName ? i.personId : null))), needNames(joined.flatMap((j) => [j.personId, j.claimPersonId]))]).then(() => r);
+  });
+  u.whileLoading(u.el('inv-list'), 'Fetching the invites…', asked, { shape: 'rows', count: 4 }).then((r) => {
     if (!A.current(seq)) return;
     const box = u.el('inv-list'), list = r[0], accounts = r[1];
     /* for each invite: whether it has been used (by whom, when) or how many have joined, and the day it stops or stopped working */

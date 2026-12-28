@@ -80,15 +80,9 @@ declare module './core.ts' {
   }
 }
 
-/* A person's page, read and edited, asks for everyone it names itself; it still needs everyone (people-cache.ts) for the
-   blocks other modules draw in it, until those ask for theirs:
-     photos.ts        the pictures (`v.personPictures`: `picturesOf` goes through every picture of the record), and the
-                      viewer that a portrait or a picture of the life opens (`v.lightbox`: it names who is in each)
-     story-draw.ts    a life story with pictures or places to visit (`mediaOf`, `placeCard`: `st.M`)
-     story-desk.ts, story-pictures.ts, story-card.ts, story-review.ts, profile-story.ts   editing a life story, and
-                      reviewing a change to one (`st.M`, `st.media`)
-   The other blocks read nobody who is not here (stories.ts `storiesOf`, journey.ts `journeysOf`, walls.ts, actions.ts,
-   service.ts). Take the line away when those are converted: nothing else of the page is behind it. */
+/* A person's page, read and edited, asks for everyone it names itself, and the blocks other modules draw in it (the
+   pictures, the stories and the life story, the journeys, service, places to see, help wanted) ask for theirs: with this
+   line taken away nothing on it reads anybody it did not ask for. */
 A.wholePage(/^(?:p|edit)-.+$/);
 const esc = u.esc, show = u.show, avatar = u.avatar, chip = u.chip, pill = u.pill, sideClass = u.sideClass, byBirth = u.byBirth;
 function P(id: string): LightPerson | undefined { return st.P[id]; }
@@ -571,7 +565,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
   /* into editing and back: the page stays as it is, only the address changes (a click with a modifier is the browser's) */
   const into = once('#p-edit');
   if (into) into.addEventListener('click', (e) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); if (drawn && drawn.editing) stopEditing(); else { nav.set('edit-' + p.id, { push: true, state: { peIn: 1 } }); setEditing(true); } });
-  const picBox = u.$('person-pictures'); if (picBox && picBox !== had.pics && typeof drawPictures === 'function') drawPictures.call(v, p.id, picBox);
+  const picBox = u.$('person-pictures'); if (picBox && picBox !== had.pics && typeof drawPictures === 'function') drawPictures.call(v, p.id, picBox, media);
   if (withLinks && again) again(u.$('p-life'), u.$('p-fam'), { person: p, sources: S, cites, seq: shown, fallback });
   else if (withLinks) {
     v.life(u.el('p-life'), { person: p, cites, seq: shown, fallback });

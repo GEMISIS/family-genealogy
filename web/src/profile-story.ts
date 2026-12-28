@@ -12,7 +12,8 @@
    It is there only where the server's answer has `texts.narrative` (profile-edit.ts asks `served`); else the
    page has its summary and paragraphs, edited as before. What is sent is life-md.ts `lifeStoryChange`. */
 import './ui.ts';
-import { st, u } from './core.ts';
+import { u } from './core.ts';
+import { needDrawing, pictureOf } from './story-needs.ts';
 import { nav } from './nav.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { profileApi } from './profile-api.ts';
@@ -152,13 +153,16 @@ export function storyEditing(host: StoryHost): { served(): boolean; canAdd(): bo
   /* "It has changed since": what the page reads now; their own words to copy, or to carry on from the new ones */
   function movedOn(o: Open, e: StoreError): void {
     const said = (e.body as { now?: { narrative?: unknown } } | undefined)?.now?.narrative;
-    profileApi.get(host.id).then((p) => { host.take(p); }, () => undefined).then(() => {
+    /* what it reads now, with the people and pictures it names */
+    const reads = (): string | null => (typeof said === 'string' || said === null ? said : field()?.value ?? null);
+    profileApi.get(host.id).then((p) => { host.take(p); }, () => undefined)
+      .then(() => needDrawing([reads()], { pictures: host.profile()?.lifeStory?.refs.media }).then(null, () => undefined)).then(() => {
       if (!host.alive() || !o.form.isConnected) return;
       host.stale();
-      const now = typeof said === 'string' || said === null ? said : field()?.value ?? null;
+      const now = reads();
       const box = u.el('rt-moved'), save = u.el('pe-save', HTMLButtonElement), { ed, desk } = o, doc = parseStory(now || '');
       box.innerHTML = '<p><b>The life story was changed somewhere else while you had it open, so yours is not saved.</b> This is what the page reads now:</p>' +
-        '<div class="rt-now p-story" tabindex="0">' + (doc.length ? renderLife(doc, sideHooks(citedSources(doc), (m) => (desk ? desk.book.title(m) : ''), (id) => st.M[id])) : '<p><i>Nothing: it was taken away.</i></p>') + '</div>' +
+        '<div class="rt-now p-story" tabindex="0">' + (doc.length ? renderLife(doc, sideHooks(citedSources(doc), (m) => (desk ? desk.book.title(m) : ''), pictureOf)) : '<p><i>Nothing: it was taken away.</i></p>') + '</div>' +
         '<div class="cc-acts">' + (ed ? '<button type="button" class="btn" data-moved="copy">Copy my text</button>' : '') +
         '<button type="button" class="btn quiet" data-moved="on">' + (ed ? 'Carry on from the new one' : 'Remove this one all the same') + '</button></div><p class="rt-moved-said" role="status"></p>';
       box.hidden = false;
@@ -227,7 +231,7 @@ export function storyEditing(host: StoryHost): { served(): boolean; canAdd(): bo
     o.src = u.$('pe-src-box') ? sourceWire('pe-src') : null;
     const desk: Desk = o.desk = storyDesk({
       words: lifeWording(host.admin(), f.onChange === 'at-once'), max: NARRATIVE_MAX, label: 'The life story', box, list: u.el('pe-srcs-b'),
-      was: o.was || '', now: draft ? draft.md : o.was || '', known: host.profile()?.lifeStory?.refs.sources || {}, fresh: draft ? draft.fresh : [], general: [], pictures: draft ? draft.pictures : [], tagged: [host.id],
+      was: o.was || '', now: draft ? draft.md : o.was || '', known: host.profile()?.lifeStory?.refs.sources || {}, fresh: draft ? draft.fresh : [], general: [], pictures: draft ? draft.pictures : [], tagged: [host.id], gallery: host.profile()?.lifeStory?.refs.media,
       people: () => [host.id, ...storyRefs(parseStory(desk.markdown())).people.filter((id) => id !== host.id)],
       alive: () => host.alive() && box.isConnected, say: host.say, changed: () => { if (o.ed && o.form.isConnected) follow(o); },
     });
@@ -249,6 +253,9 @@ export function storyEditing(host: StoryHost): { served(): boolean; canAdd(): bo
       e.preventDefault();
       if (!o.ed || save.disabled || !o.ed.settle()) return;
       const md = desk.markdown(), errs: FormError[] = [];
+      /* a picture pasted into the text may not have been looked up yet: then it is, and Save is pressed again */
+      const unread = desk.lookUp(md);
+      if (unread) { unread.then(() => { if (o.form.isConnected) o.form.requestSubmit(); }, () => { if (o.form.isConnected) u.showErrors(o.form, [{ id: '', msg: 'Its pictures could not be checked. Try again.' }]); }); return; }
       /* a story left as it was reads back exactly as saved: nothing is sent (a new source nothing cites would be lost: that is asked) */
       if (sameStory(md, o.was)) { if (desk.book.fresh().length) host.leave(); else host.close('Nothing had changed.'); return; }
       if (!md) errs.push({ id: '', msg: 'To take the life story away, choose “Remove…”.' });

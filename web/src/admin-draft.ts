@@ -12,7 +12,8 @@
 
    What the forms do not show of a proposal (ids, pictures, sources by number, place hints) travels unchanged. */
 import './ui.ts';
-import { st, u, v } from './core.ts';
+import { u, v } from './core.ts';
+import { named, personName } from './admin-names.ts';
 import { DRAFT_LIMITS, draftOf } from './stories-api.ts';
 import type { StoryBlock } from './stories-api.ts';
 import { ALT_FIELDS, MEANS_OPTIONS, NAME_KINDS, TOWN_ONLY, journeyRefusal, placeHintOf } from './propose.ts';
@@ -92,7 +93,9 @@ function journeyEditor(box: HTMLElement, s: Proposal, id: (k: string) => string,
   const was = { from: placeOf(j.from), to: placeOf(j.to), fromCodes: codesOf(j.from, placeOf(j.from)), toCodes: codesOf(j.to, placeOf(j.to)) };
   let people: Traveller[] = (Array.isArray(j.people) ? j.people : []).filter(isRecord).map((x) => ({ id: str(x.id), role: roleOf(str(x.role)), age: str(x.age), note: str(x.note) })).filter((x) => x.id);
   let n = 0;
-  const name = (pid: string): string => { const q = st.P[pid]; return q ? q.name : pid; };
+  /* the names of travellers added in the form; the others were asked for before the form was opened (admin-names.ts) */
+  const added = new Map<string, string>();
+  const name = (pid: string): string => added.get(pid) || personName(pid);
   box.innerHTML = '<fieldset class="group de"><legend>The journey, as it will be written</legend>' +
     '<p class="hint">Change what should read differently; the rest is written as it was sent. Places are towns or cities, never street addresses.</p>' +
     field({ id: id('title'), label: 'Title', required: true, value: str(j.title), hint: 'What the journey is filed under: who went from where to where.', attrs: ' maxlength="200"' }) +
@@ -137,6 +140,7 @@ function journeyEditor(box: HTMLElement, s: Proposal, id: (k: string) => string,
     onChange: (x) => {
       if (!x) return;
       keep();
+      added.set(x.id, x.name);
       if (!people.some((t) => t.id === x.id)) people.push({ id: x.id, role: 'traveller', age: '', note: '' });
       who.set(null); drawPeople(); who.input.focus();
     },
@@ -247,7 +251,7 @@ function factEditor(box: HTMLElement, s: Proposal, id: (k: string) => string): D
     if (k === 'type' || REFS.indexOf(k) >= 0 || PLACE_CODES.indexOf(k) >= 0 || fields.some((y) => y.f === k) || (typeof x !== 'string' && typeof x !== 'number')) return;
     fields.push({ f: k, label: k.charAt(0).toUpperCase() + k.slice(1).replace(/[_-]+/g, ' '), long: LONG.test(k), int: INTS.test(k) });
   });
-  const about = str(f.person) || str(f.subject), who = about && st.P[about] ? st.P[about].name : about;
+  const about = str(f.person) || str(f.subject), who = about && named(about) ? personName(about) : about;
   const isPlace = (k: FactField): boolean => k.f === 'place', isDate = (k: FactField): boolean => DATE_FIELDS.indexOf(k.f) >= 0 && !k.options && !k.int;
   const control = (k: FactField): string => {
     const value = str(f[k.f]);

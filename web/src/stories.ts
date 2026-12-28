@@ -10,7 +10,8 @@
    understand and never prints one raw: what it does not know is left out.
 
    Both modes: the read-only build draws the same pages from data/stories.json, data/visit.json and the
-   people index. Nothing here writes: story-edit.ts does. */
+   people index. Online, the list draws its covers from the list itself, and every other page asks for the people and
+   pictures it names, by id, before it draws them (story-needs.ts). Nothing here writes: story-edit.ts does. */
 import './ui.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import './start.ts';
@@ -24,7 +25,8 @@ import { BLOCK_MARK, draftOf, marksOfDoc, placesOfStory, proposedOf, readMinutes
 import { withoutTwins } from './story-sources.ts';
 import { arrived, citesFrom, marksHtml, sourcesHtml } from './story-cites.ts';
 import type { Cites } from './story-cites.ts';
-import { REL, cap, drawHooks, drawJourneys, figureOf, globeLeft, journeysNamed, mediaOf, pairs, personCard, placeCard, relOf, storyHref, whereOf } from './story-draw.ts';
+import { REL, cap, concerned, drawHooks, drawJourneys, figureOf, globeLeft, journeysNamed, mediaOf, pairs, personCard, placeCard, relOf, storyHref, whereOf } from './story-draw.ts';
+import { canDraw, needDrawing, pictureOf } from './story-needs.ts';
 import type { Drawing, Relevance } from './story-draw.ts';
 import { isWithdrawn } from './propose.ts';
 import { renderStory } from './story-md.ts';
@@ -63,8 +65,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^(?:stories|stories-places|s-.+)$/);
 const esc = u.esc, show = u.show;
 function P(id: string): LightPerson | undefined { return st.P[id]; }
 function known<T>(x: T | null | undefined): x is T { return x != null; }
@@ -73,7 +73,7 @@ function plural(n: number, one: string, many: string): string { return n + ' ' +
 /* ---------- inline markup: <b>, <i>, <em>, <strong> and [[person-id|words]], and nothing else ---------- */
 /* the three tags and no other markup (inline.ts), then the links to people */
 function inline(text: string): string {
-  return allowInline(text).replace(PERSON_LINK, (_m, id: string, words: string) => (P(id) ? '<a href="#p-' + id + '">' + words + '</a>' : words));
+  return allowInline(text).replace(PERSON_LINK, (_m, id: string, words: string) => (A.absent(id) ? words : '<a href="#p-' + id + '">' + words + '</a>'));
 }
 /* the same text with the markup taken out, for an alt text or a label */
 function plain(text: string | undefined): string { return String(text || '').replace(BLOCK_MARK, '').replace(PERSON_LINK, '$2').replace(/<\/?(?:b|i|em|strong)>/gi, ''); }
@@ -154,7 +154,7 @@ function bodyHtml(ctx: Ctx): string {
       }
       case 'figure': {
         /* figures in a row: two that fit side by side share the measure (and stack on a phone) */
-        const m = st.M[b.media], nx = body[i + 1], m2 = nx && nx.type === 'figure' ? st.M[nx.media] : undefined;
+        const m = mediaOf(ctx, b.media), nx = body[i + 1], m2 = nx && nx.type === 'figure' ? mediaOf(ctx, nx.media) : undefined;
         /* the marks of one that is not drawn are counted all the same */
         if (!m) { cited(ctx, esc(b.caption || ''), b.src); break; }
         if (nx && nx.type === 'figure' && m2 && pairs(m) && pairs(m2)) { html += '<div class="sto-pair">' + figure(ctx, m, b.caption, '', b.src) + figure(ctx, m2, nx.caption, '', nx.src) + '</div>'; i++; }
@@ -229,8 +229,10 @@ function citesOfDoc(doc: StoryDoc, known: Record<number, Source>, preview: boole
 }
 function gather(doc: StoryDoc, preview: boolean): Promise<Ctx> {
   const refs = refsOf(doc);
-  return Promise.all([storiesApi.visit(), doc.sources ? Promise.resolve(doc.sources) : storiesApi.sources(refs.sources.concat(doc.general || [])), journeysNamed(refs.journeys)]).then((r): Ctx =>
-    ({ doc, visit: r[0], cites: citesOfDoc(doc, r[1], preview), places: placesOfStory(doc, r[0]), waiting: doc.waiting, figs: [], maps: [], globes: 0, preview, journeys: r[2] }));
+  return Promise.all([storiesApi.visit(), doc.sources ? Promise.resolve(doc.sources) : storiesApi.sources(refs.sources.concat(doc.general || [])), journeysNamed(refs.journeys)]).then((r) => {
+    const ctx: Ctx = { doc, visit: r[0], cites: citesOfDoc(doc, r[1], preview), places: placesOfStory(doc, r[0]), waiting: doc.waiting, figs: [], maps: [], globes: 0, preview, journeys: r[2] };
+    return needDrawing([doc], { places: ctx.places, journeys: ctx.journeys, pictures: doc.gallery, waiting: doc.waiting }).then(() => ctx);
+  });
 }
 /* the clicks of an article: a picture opens the shared lightbox, "and N more" goes to the people at the end */
 function wire(root: HTMLElement, ctx: Ctx, alive: () => boolean): void {
@@ -374,8 +376,12 @@ v.storyPreview = (story, box, newStory) => {
       if (art) wire(art, ctx, alive);
     } catch { box.innerHTML = '<p class="note">This draft could not be drawn as a story.</p>'; }
   };
-  draw(atOnce(doc));
-  gather(doc, true).then((ctx) => { if (ctx.places.length || Object.keys(ctx.cites.known).length || Object.keys(ctx.journeys).length) draw(ctx); }, () => { });
+  /* at once when everyone and every picture it names are here; else they are read first */
+  const beside = { pictures: doc.gallery, waiting: doc.waiting }, ready = canDraw([doc], beside);
+  if (ready) draw(atOnce(doc));
+  else box.innerHTML = '<p class="note" role="status">Reading the draft…</p>';
+  (ready ? Promise.resolve() : needDrawing([doc], beside).then(null, () => { }).then(() => { draw(atOnce(doc)); }))
+    .then(() => gather(doc, true)).then((ctx) => { if (ctx.places.length || Object.keys(ctx.cites.known).length || Object.keys(ctx.journeys).length) draw(ctx); }, () => { });
 };
 v.storyDrafts = (root, list) => {
   const me = st.user ? st.user.sub : '';
@@ -420,7 +426,7 @@ function tabPage(tab: Tab, body: string): HTMLElement {
 
 /* ---------- every story ---------- */
 function storyCard(s: Story): string {
-  const m = s.hero ? st.M[s.hero] : undefined, filed = filedUnder(s);
+  const m = s.heroMedia || (s.hero ? pictureOf(s.hero) : undefined), filed = filedUnder(s);
   /* online the list says how long a read it is and which places are on its maps */
   const about = [s.minutes ? s.minutes + ' min read' : ''].concat((s.places || []).slice(0, 3).map((x) => townOf(x))).filter(Boolean).join(' · ');
   return '<a class="sto-card side-' + esc(s.side || 'p') + '" href="' + storyHref(s.slug) + '">' +
@@ -450,7 +456,8 @@ v.storiesPlaces = (seq) => {
   const panel = tabPage('places', '');
   u.title('Places to visit');
   sweep();
-  u.whileLoading(panel, 'Finding the places to visit…', Promise.all([storiesApi.visit(), storiesApi.all().then((d) => d, (): StoryDoc[] => [])]), { shape: 'cards', count: 4 }).then((r) => {
+  const read = Promise.all([storiesApi.visit(), storiesApi.all().then((d) => d, (): StoryDoc[] => [])]).then((r) => forPlaces(r[0]).then(() => r));
+  u.whileLoading(panel, 'Finding the places to visit…', read, { shape: 'cards', count: 4 }).then((r) => {
     if (!A.current(seq)) return;
     if (!r[0]) { tabPage('places', '<p class="note sto-empty">The places to visit are not part of this copy of the family record yet.</p>'); return; }
     drawPlaces(r[0], r[1]);
@@ -460,6 +467,16 @@ v.storiesPlaces = (seq) => {
     u.el('sto-retry').addEventListener('click', () => { A.route(); });
   });
 };
+/* The pictures of the places, and the people they name: a name is a link by the id the record of places has, so the
+   page reads and works without them; they are asked for so that each link carries the person's name, while that is a
+   few requests (the burial grounds of a large family name thousands). A failure leaves the links by id. */
+const NAMES_ASKED = 400;
+function forPlaces(d: VisitData | null): Promise<void> {
+  if (!d) return Promise.resolve();
+  const buried = (d.graves || []).flatMap((g) => g.people.map((q) => q.id)), entries = d.entries || [];
+  const named = buried.length + entries.reduce((n, e) => n + (e.people || []).length, 0);
+  return needDrawing([{ people: named > NAMES_ASKED ? [] : buried }], { places: entries.map((entry) => ({ entry: named > NAMES_ASKED ? { media: entry.media } : entry })) }).then(null, () => { });
+}
 function drawPlaces(d: VisitData, docs: StoryDoc[]): void {
   const regions = d.regions || [], graves = d.graves || [], entries = d.entries || [], figs: Media[] = [];
   /* the stories each place belongs to (the same rule the story page uses) */
@@ -474,7 +491,7 @@ function drawPlaces(d: VisitData, docs: StoryDoc[]): void {
     '<div class="sto-filter"><p class="sto-filter-l" id="sto-rel-l">Which places to show</p><div class="sto-chips" role="group" aria-labelledby="sto-rel-l">' +
     REL.map((r) => '<button type="button" class="sto-chip" data-rel="' + r[0] + '" aria-pressed="' + shown[r[0]] + '" title="' + esc(r[2]) + '"' + (count(r[0]) ? '' : ' disabled') + '>' + r[1] + ' <span>' + count(r[0]) + '</span></button>').join('') + '</div>' +
     '<p class="note" id="sto-n" aria-live="polite"></p></div><div id="sto-places"></div>');
-  const people = (g: Grave): string => g.people.map((q) => (P(q.id) ? '<a href="#p-' + esc(q.id) + '">' + esc(q.name) + '</a>' : esc(q.name))).join(', ');
+  const people = (g: Grave): string => g.people.map(concerned).join(', ');
   /* the burial grounds of a region, folded away until asked for (they name ancestors: shown with that choice) */
   function gravesOf(list: Grave[], label: string): string {
     if (!list.length || !shown.names) return '';
