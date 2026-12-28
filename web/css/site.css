@@ -3063,18 +3063,22 @@ li.pe-anchor > .pe-abs { top: 8px; right: -28px; }
 .pe-wait-b { position: absolute; top: 2px; left: -16px; z-index: 3; display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; padding: 0; border: 0; border-radius: 999px; background: var(--acorn); color: var(--paper); cursor: pointer; }
 .pe-wait-b::after { content: ""; position: absolute; inset: -12px -8px -12px -12px; }
 .pe-waiting { outline: 1px dashed var(--acorn); outline-offset: 1px; border-radius: 4px; }
-/* narrow pages: the row itself is what is tapped, and the pencil is a small mark in the margin beside it. Links and
-   buttons in the row stay above it. */
+/* narrow pages: the row itself is what is tapped, and the pencil is a small mark beside it. Links and buttons in the
+   row stay above it. The page's margin is too narrow to hold a mark and keep it off the edge of the screen, so while
+   it is edited the page makes room of its own: the marks end where the page's words end when it is read (--pe-g is
+   that room, the mark's width and a little air). */
 @media (max-width: 900px) {
-  :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs { inset: -6px -16px -6px 0; margin: 0; display: block; }
+  body.pe-mode .person { --pe-g: 18px; padding-right: var(--pe-g); }
+  .pe-anchor > .pe-abs { right: calc(-1 * var(--pe-g, 0px)); }
+  :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs { inset: -6px calc(-1 * var(--pe-g, 16px)) -6px 0; margin: 0; display: block; }
   dd.pe-anchor > .pe-abs { top: -9px; bottom: -9px; }
   li.pe-anchor > .pe-abs { top: 1px; bottom: 0; }
-  :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs > .pe-pen { position: static; float: right; width: 14px; height: 100%; max-height: 40px; margin-right: 2px; border: 0; background: none; color: var(--muted); }
+  :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs > .pe-pen { position: static; float: right; width: 14px; height: 100%; max-height: 40px; border: 0; background: none; color: var(--muted); }
   :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs > .pe-pen::after { inset: 0; }
   :is(h1, p, dd, li, .p-tags).pe-anchor > .pe-abs svg { width: 14px; height: 14px; }
   :is(h1, p, dd, li, .p-tags).pe-anchor :is(a, button, summary):not(.pe-pen, .pe-wait-b) { position: relative; z-index: 2; }
   /* a card or a box is itself a link or words: its mark is beside it, and is tapped from the margin */
-  .fam-link.pe-anchor > .pe-abs, .wallbox.pe-anchor > .pe-abs { top: 4px; right: -15px; }
+  .fam-link.pe-anchor > .pe-abs, .wallbox.pe-anchor > .pe-abs { top: 4px; right: calc(-1 * var(--pe-g, 15px)); }
   :is(.fam-link, .wallbox).pe-anchor > .pe-abs > .pe-pen { width: 14px; height: 40px; border: 0; background: none; color: var(--muted); }
   :is(.fam-link, .wallbox).pe-anchor > .pe-abs > .pe-pen::after { inset: 0 -1px 0 -10px; }
   :is(.fam-link, .wallbox).pe-anchor > .pe-abs svg { width: 14px; height: 14px; }
@@ -3574,8 +3578,8 @@ li.pe-anchor > .pe-abs.ple-dup { inset: -9px 8px auto auto; margin: 0; z-index: 
   .p-story.pe-anchor > .pe-abs { top: auto; right: auto; left: 100%; bottom: calc((1lh - 28px) / 2); margin-left: 6px; }
 }
 @media (max-width: 900px) {
-  .p-story.pe-anchor > .pe-abs { inset: -6px -16px -6px 0; margin: 0; display: block; }
-  .p-story.pe-anchor > .pe-abs > .pe-pen { position: static; float: right; width: 14px; height: 100%; max-height: 40px; margin-right: 2px; border: 0; background: none; color: var(--muted); }
+  .p-story.pe-anchor > .pe-abs { inset: -6px calc(-1 * var(--pe-g, 16px)) -6px 0; margin: 0; display: block; }
+  .p-story.pe-anchor > .pe-abs > .pe-pen { position: static; float: right; width: 14px; height: 100%; max-height: 40px; border: 0; background: none; color: var(--muted); }
   .p-story.pe-anchor > .pe-abs > .pe-pen::after { inset: 0; }
   .p-story.pe-anchor > .pe-abs svg { width: 14px; height: 14px; }
   .p-story.pe-anchor a { position: relative; z-index: 2; }
