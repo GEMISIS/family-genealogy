@@ -10,7 +10,8 @@ import './ui.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { st, u } from './core.ts';
 import { parentsLine, peopleReady, personPicker } from './personfield.ts';
-import { canDraw, later, lookedUp, needDrawing, needPictures, pictureOf } from './story-needs.ts';
+import { needPictures, pictureOf, pictureSaid } from './photos-api.ts';
+import { canDraw, later, needDrawing } from './story-needs.ts';
 import type { Beside } from './story-needs.ts';
 import { namedBy } from './story-named.ts';
 import { store } from './store.ts';
@@ -123,7 +124,7 @@ export function storyDesk(o: DeskOptions): Desk {
     if (m) return { src: u.full(m) || '', alt: m.caption || 'A picture' };
     const w = (o.waiting || {})[id];
     if (w) return { src: pictureSrc(id), alt: w.caption || 'The new picture' };
-    if (lookedUp(id)) return null;
+    if (pictureSaid(id)) return null;
     /* pasted in: it keeps its place, and is put there when it has been read */
     const held = HOLD + encodeURIComponent(id);
     needPictures([id]).then(() => {
@@ -136,7 +137,7 @@ export function storyDesk(o: DeskOptions): Desk {
     return { src: held, alt: 'A picture' };
   }
   const lookUp = (md: string, cover?: string): Promise<void> | null => {
-    const ids = namedBy(md, { hero: cover }).media.filter((id) => !lookedUp(id) && !(o.waiting || {})[id]);
+    const ids = namedBy(md, { hero: cover }).media.filter((id) => !pictureSaid(id) && !(o.waiting || {})[id]);
     return ids.length ? needPictures(ids) : null;
   };
   const pictureFor = (title: string, ok: string, closed: () => void, chosen: (p: ChosenPicture) => void): void => {

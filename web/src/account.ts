@@ -21,7 +21,8 @@ import type { Tabs, TabsDef } from './tabs.ts';
 import type { FormError } from './ui.ts';
 import type { OkAnswer, Relationship, ReportView, SignInStep, StoreError, Suggestion, SuggestionKind, User } from './types.ts';
 import { storyPitchCard } from './story-review.ts';
-import { suggestionPeople } from './suggestion-people.ts';
+import { needDrafts } from './stories.ts';
+import { peopleNamed } from './suggestion-people.ts';
 
 /** A step of signing in as the API answers it: `SignInStep`, and "password" when the password just given was a
     temporary one (an account an administrator made): a new one is chosen before the second factor. */
@@ -730,9 +731,8 @@ v.mine = (seq, tab) => {
   u.title('My suggestions');
   return false;
 };
-/* Who the cards name. A story as it was drafted is drawn by the story pages' code (stories.ts), which looks its people
-   and pictures up among all of the record's: a list with one in it reads everyone first. */
-function namedOn(list: Suggestion[]): Promise<void> { return list.some((s) => draftOf(s)) ? A.everyone() : A.need(list.flatMap(suggestionPeople)); }
+/* Who the cards name, and what the stories among them, as they were drafted, show */
+function namedOn(list: Suggestion[]): Promise<unknown> { return Promise.all([A.need(peopleNamed(list)), needDrafts(list)]); }
 /* reads the list (again) and draws it into the page's panels (`root`, while it is on the screen); `said` is what was just done */
 function drawMine(root: HTMLElement, tabs: Tabs, said?: string): void {
   const alive = (): boolean => root.isConnected;

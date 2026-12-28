@@ -12,7 +12,8 @@ import type { JourneyBrief } from './journey.ts';
 import { shareButton } from './share.ts';
 import { marksHtml } from './story-cites.ts';
 import type { Cites } from './story-cites.ts';
-import { later, lookedUp, needPictures, personSlot, pictureOf } from './story-needs.ts';
+import { needPictures, pictureOf, pictureSaid } from './photos-api.ts';
+import { later, personSlot } from './story-needs.ts';
 import { held, looking } from './people-cache.ts';
 import type { StoryHooks } from './story-md.ts';
 import type { Media, VisitEntry } from './types.ts';
@@ -92,7 +93,7 @@ export const concerned = (q: { id: string; name: string }): string => (A.absent(
 function placePicture(figs: Media[], e: VisitEntry, id: string): string {
   const button = (i: number, m: Media): string => '<button type="button" class="sto-place-img" data-fig="' + i + '" aria-label="Enlarge: ' + esc(m.caption || e.title) + '"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy"></button>';
   const m = pictureOf(id);
-  if (m || lookedUp(id)) return m ? button(figs.push(m) - 1, m) : '';
+  if (m || pictureSaid(id)) return m ? button(figs.push(m) - 1, m) : '';
   const i = figs.push({ id, file: '' }) - 1;
   return later(needPictures([id]), () => { const got = pictureOf(id); if (!got) return ''; figs[i] = got; return button(i, got); }, (mark) => '<span class="sto-place-img" ' + mark + '></span>');
 }
@@ -153,10 +154,10 @@ export function drawHooks(ctx: Drawing): StoryHooks {
     },
   };
 }
-/** The journeys a text names, by id: read only for one that names some. */
-export function journeysNamed(ids: readonly string[]): Promise<Record<string, JourneyBrief>> {
+/** The journeys a text names, by id: only those are read, unless they came with it (`came`). */
+export function journeysNamed(ids: readonly string[], came?: Record<string, unknown>): Promise<Record<string, JourneyBrief>> {
   if (!ids.length) return Promise.resolve({});
-  return journeysApi.list().then((l) => Object.fromEntries(l.filter((j) => ids.includes(j.id)).map((j) => [j.id, j])), () => ({}));
+  return journeysApi.named(ids, came).then((l) => Object.fromEntries(l.map((j) => [j.id, j])), () => ({}));
 }
 /** The routes on the cards of journeys, once they are on the page. */
 export function drawJourneys(root: ParentNode, ctx: Pick<Drawing, 'journeys'>, alive: () => boolean): void { drawRoutes(root, journeyPlans(Object.values(ctx.journeys)), alive); }

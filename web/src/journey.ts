@@ -24,6 +24,7 @@ import { groupsOf, jumpsOf, listingOf } from './journey-list.ts';
 import { yearIn } from './year.ts';
 import type { Journey, JourneyBrief, JourneyListing, JourneyQuestion, JourneyDate, JourneyKind, JourneyMeans, JourneyPerson, JourneyPlace, JourneyRecord, JourneyRole } from './journeys-api.ts';
 import { ANCHOR, ccOf, geometry, globeModule, placeSaid, stateOf, townOf } from './places.ts';
+import { needDrawing } from './story-needs.ts';
 import type { Globe, GlobeTarget, LonLat } from './globe.ts';
 import type { LightPerson, Media, StoreError } from './types.ts';
 
@@ -382,12 +383,10 @@ function journeyHtml(j: Journey, pictures: Media[]): string {
     '</div>';
 }
 
-/* What a journey's page reads of the record beyond the journey itself: its travellers and whom its places to see
-   concern. The cards of those places (story-draw.ts) and the picture viewer (photos.ts) still look their pictures up
-   among all of the record's, so a journey with pictures reads everyone and every picture first. */
+/* What a journey's page reads of the record beyond the journey itself: its travellers, whom its places to see concern
+   and the pictures of those places, and who is in the pictures, for the viewer. */
 function ready(j: Journey): Promise<void> {
-  if (j.pictures.length || j.visits.some((e) => e.media)) return A.everyone();
-  return A.need(j.people.map((t) => t.person.id).concat(...j.visits.map((e) => (e.people || []).map((q) => q.id))));
+  return needDrawing([{ people: j.people.map((t) => t.person.id) }, ...j.pictures.map((m) => ({ hero: m.id }))], { places: j.visits.map((entry) => ({ entry })), pictures: Object.fromEntries(j.pictures.map((m) => [m.id, m])) });
 }
 
 v.journey = (id, seq) => {

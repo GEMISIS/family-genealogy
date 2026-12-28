@@ -4,7 +4,7 @@
 import './ui.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
-import { suggestionPeople } from './suggestion-people.ts';
+import { peopleNamed } from './suggestion-people.ts';
 import type { FormError } from './ui.ts';
 import type { Action, ActionBase, ActionBrief, ActionDetail, ActionReportInput, ActionResource, ActionsData, ActionWhere, Attachment, PersonRef, ProposalInput, StoreError, SuggestionSource } from './types.ts';
 
@@ -304,7 +304,7 @@ function sourceRows(box: HTMLElement, prefix: string): SourceRows {
 /* ---------- one action ---------- */
 /* one action, with everyone its page draws: whom it concerns, and whoever the reports so far name */
 function readAction(id: string): Promise<ActionDetail> {
-  return store.action(id).then((d) => A.need([...(d.action.settles || []).map((q) => q.id), ...(d.reports || []).flatMap(suggestionPeople)]).then(() => d));
+  return store.action(id).then((d) => A.need([...(d.action.settles || []).map((q) => q.id), ...peopleNamed(d.reports || [])]).then(() => d));
 }
 v.helpAction = (id, seq) => {
   u.whileLoading(u.main, 'Opening the step…', readAction(id), { shape: 'lines', count: 6 }).then((d) => { if (A.current(seq)) drawAction(d, seq); },

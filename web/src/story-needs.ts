@@ -2,71 +2,26 @@
    browser holds neither whole, so a page asks first (`needDrawing`) and then draws; a link is taken off only when the
    server knows nobody by that id (`A.absent`), never because somebody has not been asked for.
 
-   Pictures: those that came with a story or a life story (`refs.media`), else `GET /api/pictures?ids=`. The read-only
-   build holds every picture, and nothing here asks for anything there.
+   Pictures: those that came with a story or a life story (`refs.media`), else `GET /api/pictures?ids=`, kept in the one
+   place every page looks (photos-api.ts). The read-only build holds every picture, and nothing here asks for anything there.
 
    Some HTML is built at once, by a caller that does not wait (a card of the review queue, a card in the editor):
    `later` leaves a place in it, which is filled when what it shows has arrived. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
 import { held, looking } from './people-cache.ts';
-import { api } from './store.ts';
+import { needPictures, pictureHeard, pictureOf, pictureSaid } from './photos-api.ts';
 import { namedBy } from './story-named.ts';
 import type { Named, Nameable } from './story-named.ts';
 import type { LightPerson, Media } from './types.ts';
 
 const esc = u.esc;
-/* one request's ids: the server's own limit, and what the gateway takes of an address */
-const AT_ONCE = 200, LENGTH = 4000;
-const ID = /^[A-Za-z0-9_.-]{1,200}$/;
+/* An administrator linked to nobody reads the stories that wait, but the record itself is closed to them: nothing is
+   asked for, links go by id, and what has no name or picture here is left out. */
+const closed = (): boolean => !!st.api && !st.loaded;
 
-/* what has been asked for and read (null: the record has no such picture), of the record as it was when the list of
-   stories was read: a change of the record reads that again, and these with it */
-let of: unknown = null;
-const shelved = new Map<string, Media | null>(), coming = new Map<string, Promise<void>>();
-function shelf(): Map<string, Media | null> {
-  if (of !== st.stories) { of = st.stories; shelved.clear(); coming.clear(); }
-  return shelved;
-}
-export function learnPictures(list: Record<string, Media> | readonly Media[] | null | undefined): void {
-  const at = shelf();
-  if (list) Object.values(list).forEach((m) => { if (m && m.id) at.set(m.id, m); });
-}
-/** A picture of the record, when it is here. */
-export function pictureOf(id: string): Media | undefined { return shelf().get(id) || (A.hasEveryone() ? st.M[id] : undefined); }
-/** Whether there is nothing to ask about a picture. */
-export const lookedUp = (id: string): boolean => !st.api || !ID.test(id) || shelf().has(id) || !!(A.hasEveryone() && st.M[id]);
-
-/** Resolves when each of these is here, or the record has been found not to have it. */
-export function needPictures(ids: readonly string[]): Promise<void> {
-  const waits = new Set<Promise<void>>(), ask: string[] = [];
-  for (const id of new Set(ids)) {
-    if (lookedUp(id)) continue;
-    const had = coming.get(id);
-    if (had) waits.add(had); else ask.push(id);
-  }
-  for (let i = 0; i < ask.length;) {
-    const part: string[] = [];
-    for (let length = 0; i < ask.length && part.length < AT_ONCE && (!part.length || length + ask[i].length < LENGTH); i++) { part.push(ask[i]); length += ask[i].length + 1; }
-    const p = fetchPictures(part);
-    part.forEach((id) => { coming.set(id, p); });
-    const over = (): void => { part.forEach((id) => { if (coming.get(id) === p) coming.delete(id); }); };
-    p.then(over, over);
-    waits.add(p);
-  }
-  return waits.size ? Promise.all(waits).then(() => undefined) : Promise.resolve();
-}
-/* an answer stops at a size as well as a count: followed until all of it is read */
-async function fetchPictures(ids: string[]): Promise<void> {
-  const at = shelf();
-  for (let offset = 0; ;) {
-    const r = await api<{ total: number; pictures: Media[] }>('GET', '/api/pictures?limit=' + AT_ONCE + (offset ? '&offset=' + offset : '') + '&rev=' + (held.rev() || '') + '&ids=' + ids.map(encodeURIComponent).join(','));
-    r.pictures.forEach((m) => { at.set(m.id, m); });
-    offset += r.pictures.length;
-    if (!r.pictures.length || offset >= r.total) break;
-  }
-  ids.forEach((id) => { if (!at.has(id)) at.set(id, null); });
-}
+/** Pictures that came with a story or a life story (`refs.media`): they are not asked for again. */
+export function learnPictures(list: Record<string, Media> | null | undefined): void { if (list) pictureHeard(Object.values(list).filter((m) => m && m.id)); }
 
 /** What else is drawn beside a text: the places to visit and the journeys on its cards, and pictures that came with it. */
 export interface Beside {
@@ -89,11 +44,12 @@ const inThem = (ids: readonly string[]): string[] => ids.flatMap((id) => { const
 /** Whether all of it can be drawn now. */
 export function canDraw(docs: readonly (string | Nameable | null | undefined)[], beside: Beside = {}): boolean {
   const named = all(docs, beside);
-  return held.ready(named.people, looking.as) && named.media.every(lookedUp) && held.ready(inThem(named.media), looking.as);
+  return closed() || held.ready(named.people, looking.as) && named.media.every(pictureSaid) && held.ready(inThem(named.media), looking.as);
 }
 /** Resolves when everyone and every picture these texts name, and those beside them, are here, with who is in the pictures. */
 export function needDrawing(docs: readonly (string | Nameable | null | undefined)[], beside: Beside = {}): Promise<void> {
   const named = all(docs, beside);
+  if (closed()) return Promise.resolve();
   return Promise.all([A.need(named.people), needPictures(named.media).then(() => A.need(inThem(named.media)))]).then(() => undefined);
 }
 
@@ -113,13 +69,13 @@ export function later(ready: Promise<void>, draw: () => string, frame = (mark: s
 /** Someone, drawn by `draw` once it is known whether the record has them (undefined: it does not). */
 export function personSlot(id: string, draw: (p: LightPerson | undefined) => string): string {
   const now = held.P[id];
-  if (now || held.ready([id], looking.as)) return draw(now);
+  if (now || closed() || held.ready([id], looking.as)) return draw(now);
   return later(A.need([id]), () => draw(held.P[id]));
 }
 /** A picture, the same way. */
 export function pictureSlot(id: string, draw: (m: Media | undefined) => string): string {
   const now = pictureOf(id);
-  if (now || lookedUp(id)) return draw(now);
+  if (now || closed() || pictureSaid(id)) return draw(now);
   return later(needPictures([id]), () => draw(pictureOf(id)));
 }
 /** Someone's name in a line, a link with `link`; their id when the record has nobody by it. */

@@ -26,7 +26,8 @@ import { withoutTwins } from './story-sources.ts';
 import { arrived, citesFrom, marksHtml, sourcesHtml } from './story-cites.ts';
 import type { Cites } from './story-cites.ts';
 import { REL, cap, concerned, drawHooks, drawJourneys, figureOf, globeLeft, journeysNamed, mediaOf, pairs, personCard, placeCard, relOf, storyHref, whereOf } from './story-draw.ts';
-import { canDraw, needDrawing, pictureOf } from './story-needs.ts';
+import { pictureOf } from './photos-api.ts';
+import { canDraw, needDrawing } from './story-needs.ts';
 import type { Drawing, Relevance } from './story-draw.ts';
 import { isWithdrawn } from './propose.ts';
 import { renderStory } from './story-md.ts';
@@ -81,7 +82,6 @@ function plain(text: string | undefined): string { return String(text || '').rep
 /* ---------- what one article is drawn from ---------- */
 interface Ctx extends Drawing {
   doc: StoryDoc;
-  visit: VisitData | null;
   /** the places of each map block, in order */
   maps: StoryMapPlace[][];
   /** a draft shown for review, not a page of its own: no way to other stories */
@@ -229,8 +229,8 @@ function citesOfDoc(doc: StoryDoc, known: Record<number, Source>, preview: boole
 }
 function gather(doc: StoryDoc, preview: boolean): Promise<Ctx> {
   const refs = refsOf(doc);
-  return Promise.all([storiesApi.visit(), doc.sources ? Promise.resolve(doc.sources) : storiesApi.sources(refs.sources.concat(doc.general || [])), journeysNamed(refs.journeys)]).then((r) => {
-    const ctx: Ctx = { doc, visit: r[0], cites: citesOfDoc(doc, r[1], preview), places: placesOfStory(doc, r[0]), waiting: doc.waiting, figs: [], maps: [], globes: 0, preview, journeys: r[2] };
+  return Promise.all([storiesApi.placesOf(doc), doc.sources ? Promise.resolve(doc.sources) : storiesApi.sources(refs.sources.concat(doc.general || [])), st.api && !st.loaded ? {} : journeysNamed(refs.journeys, doc.journeys)]).then((r) => {
+    const ctx: Ctx = { doc, cites: citesOfDoc(doc, r[1], preview), places: r[0], waiting: doc.waiting, figs: [], maps: [], globes: 0, preview, journeys: r[2] };
     return needDrawing([doc], { places: ctx.places, journeys: ctx.journeys, pictures: doc.gallery, waiting: doc.waiting }).then(() => ctx);
   });
 }
@@ -358,11 +358,20 @@ v.story = (slug, seq) => {
 /* A draft, or any chapter, drawn into a box of another page (the review queue). Drawn at once from what
    is in memory; the places to visit and the sources it cites are added when they arrive. */
 let previews = 0;
-const atOnce = (doc: StoryDoc): Ctx => ({ doc, visit: null, cites: citesOfDoc(doc, doc.sources || {}, true), places: [], waiting: doc.waiting, figs: [], maps: [], globes: 0, preview: true, journeys: {} });
+const atOnce = (doc: StoryDoc): Ctx => ({ doc, cites: citesOfDoc(doc, doc.sources || {}, true), places: [], waiting: doc.waiting, figs: [], maps: [], globes: 0, preview: true, journeys: {} });
 /** The same as HTML, from what is in memory (story-review.ts `storyDraftPreview`). */
 export function previewOf(story: unknown): string {
   try { return articleHtml(atOnce(toDoc(story))); }
   catch { return '<p class="note">This draft could not be drawn as a story.</p>'; }
+}
+/* The stories of a long list of suggestions are not all read before any is drawn: from this many on, each reads what it
+   shows when it is drawn. */
+const DRAFTS_AT_ONCE = 20;
+/** What the stories among some suggestions, as they were drafted, show: whoever draws their cards asks first, and each
+    draft is then drawn at once. */
+export function needDrafts(list: readonly { kind?: string; proposed?: Record<string, unknown> }[]): Promise<void> {
+  const docs = st.loaded ? list.filter((s) => draftOf(s)).slice(0, DRAFTS_AT_ONCE).map((s) => toDoc(proposedOf(s))) : [];
+  return docs.length ? needDrawing(docs, { waiting: Object.assign({}, ...docs.map((d) => d.waiting)) as Record<string, Media> }).catch(() => undefined) : Promise.resolve();
 }
 v.storyPreview = (story, box, newStory) => {
   const doc = toDoc(story), n = String(++previews);

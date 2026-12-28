@@ -1,5 +1,5 @@
 /* The record's places nearest a position, for the question "Taken near …?" of a picture form (photo-hints.ts). The API
-   works them out for `GET /api/places/near` (services/api/src/core/lookup.ts) over the dated homes and the ends and
+   works them out for `POST /api/places/near` (services/api/src/core/lookup.ts) over the dated homes and the ends and
    stops of journeys that have coordinates; the browser picks among the few it is sent. Pure: no page, so it runs under Node. */
 import { placeSaid } from './place-known.ts';
 import { looksLikeStreetAddress } from './place-text.ts';

@@ -8,8 +8,7 @@
 import './ui.ts';
 import { A, st, u } from './core.ts';
 import { held } from './people-cache.ts';
-import { api } from './store.ts';
-import { learnPictures } from './story-needs.ts';
+import { picturesHeard } from './photos-api.ts';
 import { dateControl, dateField, dateWire } from './datefield.ts';
 import { personPicker } from './personfield.ts';
 import { photoHints } from './photo-hints.ts';
@@ -33,8 +32,8 @@ export interface ChosenPicture { ref: string; caption: string; added?: NewPictur
 /* one page of the gallery, those of `first` first, with the names of the people in it */
 interface Found { total: number; pictures: Shown[] }
 function findPage(typed: string, first: readonly string[]): Promise<Found> {
-  return api<Found>('GET', '/api/pictures?limit=' + SHOWN + (typed ? '&q=' + encodeURIComponent(typed) : '') + (first.length ? '&first=' + first.join(',') : '') + '&rev=' + (held.rev() || ''))
-    .then((r) => A.need(r.pictures.flatMap((m) => m.people || [])).then(() => { learnPictures(r.pictures); return r; }));
+  return picturesHeard('/api/pictures?limit=' + SHOWN + (typed ? '&q=' + encodeURIComponent(typed) : '') + (first.length ? '&first=' + first.join(',') : '') + '&rev=' + (held.rev() || ''))
+    .then((r) => A.need(r.pictures.flatMap((m) => m.people || [])).then(() => r));
 }
 /* how long the dialog waits for its pictures, to open with them already there */
 const PATIENCE = 400;

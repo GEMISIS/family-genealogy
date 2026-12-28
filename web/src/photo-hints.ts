@@ -3,14 +3,15 @@
 
    No map service is asked: the position, rounded to about a kilometre, goes to the family's own site, which answers
    with the few places nearest to it among those the record already has with coordinates (the dated homes, and the
-   ends and stops of journeys: GET /api/places/near, place-near.ts). The nearest one within NEAR_KM is offered as a
+   ends and stops of journeys: POST /api/places/near, place-near.ts). It is sent in the body of the request, never in
+   its address: addresses are kept in logs and in a browser's history. The nearest one within NEAR_KM is offered as a
    question the person answers with one tap; with none that near, nothing is said about the place. */
 import './ui.ts';
 import { u } from './core.ts';
 import { readPhotoFacts } from './exif.ts';
 import { dateText, dateValueSet, dateValueText } from './datefield.ts';
 import { NEAR_KM, km } from './place-near.ts';
-import { api, qs } from './store.ts';
+import { api } from './store.ts';
 import type { DateParts } from './datefield.ts';
 import type { PlaceControl } from './placefield.ts';
 
@@ -25,7 +26,7 @@ export const SCAN = 'If this is a scan of an older picture, put the year it was 
     when the picture was taken, which says which name to give a town that has had several. */
 export function nearestPlace(lat: number, lon: number, year?: number): Promise<string | null> {
   /* two decimals: about a kilometre. The exact position stays here, and picks among the places that come back */
-  return api<{ places: { name: string; lat: number; lon: number }[] }>('GET', '/api/places/near' + qs({ lat: lat.toFixed(2), lon: lon.toFixed(2), year })).then((r) => {
+  return api<{ places: { name: string; lat: number; lon: number }[] }>('POST', '/api/places/near', { lat: Number(lat.toFixed(2)), lon: Number(lon.toFixed(2)), ...(year ? { year } : {}) }).then((r) => {
     let best: string | null = null, gap = NEAR_KM;
     r.places.forEach((k) => { const d = km(lat, lon, k.lat, k.lon); if (best === null ? d <= gap : d < gap) { gap = d; best = k.name; } });
     return best;

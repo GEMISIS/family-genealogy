@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decisionOf, decisionsOf, footOf, groupsOf, hasStoryDraft, needsOwnAnswer, peopleNamed, pieceTitle, sectionsOf, setTitle, waitingOnPage } from './review-core.ts';
+import { decisionOf, decisionsOf, footOf, groupsOf, needsOwnAnswer, pieceTitle, sectionsOf, setTitle, waitingOnPage } from './review-core.ts';
 import type { Choice, Fate, OtherItem, PageItem, Piece, ReviewSet } from './review-core.ts';
 
 const by = (name: string) => ({ name, person: { id: name.toLowerCase(), name }, mine: false });
@@ -83,26 +83,4 @@ test('the count on a page, and the rows of the queue', () => {
   assert.equal(setTitle(set({ target: { kind: 'new-person', id: null, name: 'Orla Finch', url: null } })), 'Someone new: Orla Finch');
   assert.equal(setTitle(set({ target: { kind: 'journey', id: null, name: 'To Ohio', url: null } })), 'A new journey: To Ohio');
   assert.equal(setTitle(set({ target: { kind: 'other', id: null, name: null, url: null } })), 'From the register');
-});
-
-test('whom a review names: the person each piece is about, and those inside the changes', () => {
-  assert.deepEqual(peopleNamed([item('life:new'), free('other')]), ['abel']);
-  /* a life story: the links of both sides, of its paragraphs, and whom a new picture shows */
-  const story = item('field:narrative', {
-    before: { narrative: 'With [Gus](person:gus).' }, after: { narrative: 'With [Kit](person:kit) and [Kit](person:kit).' },
-    lifeStory: { blocks: [{ op: 'changed', before: '[Hal](person:hal)', after: '[Ned](person:ned)' }], refs: { people: { val: {} } }, newPictures: [{ id: 'p1', people: ['tom'] }] },
-  } as unknown as Partial<PageItem>);
-  assert.deepEqual(peopleNamed([story]), ['abel', 'gus', 'kit', 'hal', 'ned', 'val', 'tom']);
-});
-
-test('whom a suggestion names: a journey, a fact, an idea for a story, what it replaces, a change to a page', () => {
-  assert.deepEqual(peopleNamed([{ ...free('journey'), after: { journey: { people: [{ id: 'bea' }, {}] } } }, { personId: 'ivy', wallId: 'sam', proposed: { fact: { type: 'occupation', person: 'mia' } }, replaces: { subject: 'tom' } }]), ['bea', 'ivy', 'sam', 'mia', 'tom']);
-  assert.deepEqual(peopleNamed([{ proposed: { pitch: { people: ['gus', 7] } } }, { kind: 'profile', profile: { personId: 'kit', before: { narrative: '[Hal](person:hal)' } } }]), ['gus', 'kit', 'hal']);
-  assert.deepEqual(peopleNamed([{ proposed: { journey: 'soon', born: { d: '1872' } }, replaces: null }, { personId: null }]), []);
-});
-
-test('a story draft is told apart, since the story pages draw it', () => {
-  assert.ok(hasStoryDraft([free('other'), { proposed: { story: { markdown: 'Once.' } } }]));
-  assert.ok(hasStoryDraft([{ ...free('story'), after: { story: { body: [] } } }]));
-  assert.ok(!hasStoryDraft([free('story-pitch'), { proposed: { pitch: {} } }, { proposed: { story: { title: 'x' } } }]));
 });

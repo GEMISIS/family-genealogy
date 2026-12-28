@@ -11,7 +11,8 @@ import { waitingPictures } from './stories-api.ts';
 import { parseStory } from './story-md.ts';
 import type { SourceMark } from './story-md.ts';
 import { originOf, part, picture, sideHooks, sourceChanges } from './story-review.ts';
-import { pictureOf, pictureSlot } from './story-needs.ts';
+import { pictureOf } from './photos-api.ts';
+import { pictureSlot } from './story-needs.ts';
 import { asSource, citedSources, draftSources } from './story-sources.ts';
 import type { Media, Source } from './types.ts';
 

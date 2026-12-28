@@ -57,6 +57,7 @@ const BODIES: Record<string, unknown[]> = {
   'POST /api/setup/step': each({ step: 'details', action: 'done' }, ['step', 'action']),
   'POST /api/setup/research': each({}, ['consent']),
   'POST /api/uploads': each({ name: 'a.jpg', type: 'image/jpeg', size: 10 }, ['name', 'type']),
+  'POST /api/places/near': each({ lat: 40, lon: -80 }, ['lat', 'lon', 'year', 'limit']),
   'POST /api/shares': each({ kind: 'person', id: 'gus' }, ['kind', 'id', 'note', 'title']),
   'POST /api/media/:id/tags': each({ personId: 'gus' }, ['personId', 'label', 'reason', 'name', 'text']),
   'PATCH /api/media/:id/tags/:personId': each({}, ['label', 'reason', 'name', 'text']),
