@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { MEDIA_NAME_RULE } from '../services/api/src/core/media-name.ts';
 import {
   actionsOf, BUILT_NAME, chooseWorkspace, describePlan, MEDIA_PREFIX, nextStep, OLD_RECORD_PREFIX, planPublish, PublishRefusal, readPictures, remoteListing, SERVED_NAME,
 } from './lib/pictures.ts';
@@ -128,7 +129,7 @@ test('what the operator is shown', () => {
     '  ? media/4444444.jpg',
     '  ? media/a4444444.jpg',
     '  3 other objects under media/ did not come from a build (pictures members added on the site): never touched',
-    '  2 files in the folder are not a picture the site serves (<name>.jpg, lower-case letters and digits): skipped',
+    `  2 files in the folder are not a picture the site serves (${MEDIA_NAME_RULE}): skipped`,
     '  ! Scan.PNG',
     '  ! notes.txt',
     'old record: 3 files under data/ from earlier deploys; nothing reads them any more (kept; list them with --prune-old-record --dry-run, delete them with --prune-old-record)',
