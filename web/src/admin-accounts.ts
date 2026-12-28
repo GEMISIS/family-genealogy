@@ -73,7 +73,7 @@ function drawAccounts(seq: number, said?: string): void {
           (x.researchConsent ? '<br><span class="note">Research consent on' + (waits ? ' (opens nothing until the link is confirmed)' : '') + '</span>' : '') : '<span class="status rejected">Not linked</span>';
         /* `mfa` is the second factor on record: written when it is set up here or, for one set up in the sign-in
            service, the first time it is used. None on record: never signed in, or reset and not set up again. */
-        const twoFactor = x.mfa ? 'Two-factor: ' + (MFA_WORD[x.mfa] || x.mfa) : x.mfaResetAt ? 'Two-factor: reset ' + u.date(x.mfaResetAt) + ', not set up again yet' : 'Two-factor: none on record yet';
+        const twoFactor = x.mfa ? 'Two-factor: ' + (MFA_WORD[x.mfa] || x.mfa) : x.mfaResetAt ? 'Helped to sign in again on ' + u.date(x.mfaResetAt) + ', not back yet' : 'Two-factor: none on record yet';
         const invited = x.invitedBy ? whoIs(accounts, x.invitedBy) : '';
         return '<tr><td data-th="Name"><div>' + esc(x.name || '—') + (x.sub === me ? ' <span class="note">(you)</span>' : '') + (x.birthSurname ? '<br><span class="note">born ' + esc(x.birthSurname) + '</span>' : '') +
           (invited ? '<br><span class="note">Invited by ' + esc(invited) + '</span>' : '') + '</div></td>' +
@@ -154,12 +154,12 @@ function drawUnlinked(seq: number, list: UnlinkedAccount[]): void {
 /* an email address in a table: it may go onto a second line after the "@" or before a full stop, never in the middle of a word */
 function mail(s: string): string { return '<span class="acc-mail">' + esc(s).replace('@', '@<wbr>').replace(/\./g, '<wbr>.') + '</span>'; }
 /* How an account came to be linked to its person, and what is still owed. Three states: an administrator's link
-   the member has agreed to, an administrator's link the member has not yet answered "Is this you?" about, and a
+   that stands (the member said yes, or came with an invitation the site emailed and was told), an administrator's link the member has not yet answered "Is this you?" about, and a
    link the member found themselves, which waits for an administrator. */
 function linkSaid(x: AdminAccount): string {
   if (x.linkStatus === 'pending') return '<span class="status pending">Found by the member</span><br><span class="note">Waiting for an administrator to confirm</span>';
   if (!x.settled) return '<span class="status pending">Linked by an administrator</span><br><span class="note">Waiting for the member to answer “Is this you?”</span>';
-  return '<span class="note">Linked by an administrator, confirmed by the member</span>';
+  return '<span class="note">Linked by an administrator</span>';
 }
 function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
   const self = !!st.user && x.sub === st.user.sub, name = x.name || x.email, off = x.status === 'DISABLED', pid = safeId(x.sub);
@@ -167,12 +167,12 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
   const btn = (act: string, label: string, cls?: string): string => '<button type="button" class="btn ' + (cls === undefined ? 'quiet ' : cls) + 'small" data-do="' + act + '">' + label + '</button>';
   const group = (title: string, text: string, acts: string): string => '<div class="acc-group"><h3 class="fam-label">' + title + '</h3><p class="note">' + text + '</p><div class="actions">' + acts + '</div></div>';
   let h = group('In the tree', x.personId ? (waits ? esc(name) + ' found themselves in the tree as ' + esc(pname) + '. Until you confirm it, the link opens no branch for research.' :
-    x.settled ? 'Linked to ' + esc(pname) + ' by an administrator; ' + esc(name) + ' has confirmed it.' : 'Linked to ' + esc(pname) + ' by an administrator. ' + esc(name) + ' has not answered “Is this you?” yet: until they answer yes, they see no family data.') : 'Not linked to anyone: this account sees no family data.',
+    x.settled ? 'Linked to ' + esc(pname) + ' by an administrator.' : 'Linked to ' + esc(pname) + ' by an administrator. ' + esc(name) + ' has not answered “Is this you?” yet: until they answer yes, they see no family data.') : 'Not linked to anyone: this account sees no family data.',
     (x.personId && waits ? btn('confirm', 'Confirm the link', '') : '') + btn('link', x.personId ? 'Link to someone else' : 'Link to a person') + (x.personId && !self ? btn('unlink', 'Unlink') : ''));
-  if (self) h += '<div class="acc-group"><h3 class="fam-label">Your own account</h3><p class="note">Another administrator changes your role, resets your two-factor sign-in, and disables or removes this account: you cannot do those to yourself.</p></div>';
+  if (self) h += '<div class="acc-group"><h3 class="fam-label">Your own account</h3><p class="note">Another administrator changes your role, helps you when you cannot sign in, and disables or removes this account: you cannot do those to yourself.</p></div>';
   else {
     h += group('Role', x.isAdmin ? 'An administrator: member of the <code>admins</code> group of the user pool.' : 'A member. Administrators decide suggestions, which changes the record, and manage accounts.', btn('role', x.isAdmin ? 'Remove administrator rights' : 'Make administrator'));
-    h += group('Sign-in', off ? 'Disabled: this account cannot sign in.' : 'Sign out everywhere when a device is lost; two-factor sign-in can be reset when the phone with the app is. Disabling signs the account out and keeps it out.', (off ? '' : btn('out', 'Sign out everywhere') + btn('mfa', 'Reset two-factor')) + btn(off ? 'enable' : 'disable', off ? 'Enable the account' : 'Disable the account'));
+    h += group('Sign-in', off ? 'Disabled: this account cannot sign in.' : '“Help them sign in again” is for a forgotten password or a lost phone. Sign out everywhere when a device is lost. Disabling signs the account out and keeps it out.', (off ? '' : btn('mfa', 'Help them sign in again') + btn('out', 'Sign out everywhere')) + btn(off ? 'enable' : 'disable', off ? 'Enable the account' : 'Disable the account'));
     h += group('Remove', 'Deletes the account and its sign-in for good. The person stays in the tree.', btn('remove', 'Remove the account'));
   }
   cell.innerHTML = '<div class="acc-panel" role="group" aria-label="Manage the account of ' + esc(name) + '">' + h + '</div><p class="field-err" id="acc-e-' + pid + '" role="alert" hidden></p><div class="acc-form" id="acc-f-' + pid + '" hidden></div>';
@@ -202,8 +202,14 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
       else if (act === 'role') ask(b, x.isAdmin ? { title: 'Remove administrator rights from ' + name + '?', body: '<p>' + esc(name) + ' is taken out of the <code>admins</code> group of the user pool and no longer sees the admin pages. It takes effect at once.</p>', ok: 'Remove administrator rights', danger: true } :
         { title: 'Make ' + name + ' an administrator?', body: '<p>' + esc(name) + ' is added to the <code>admins</code> group of the user pool. Administrators decide suggestions, which changes the record, see every account, and can invite, hide and remove.</p>', ok: 'Make administrator' },
         () => adminApi.setAdmin(x.sub, !x.isAdmin), x.isAdmin ? name + ' is no longer an administrator.' : name + ' is now an administrator.', ACCOUNT_REFUSED);
-      else if (act === 'mfa') ask(b, { title: 'Reset two-factor sign-in for ' + name + '?', body: '<p>Use this when ' + esc(name) + ' has lost or replaced the phone with their authenticator app, or signs in with emailed codes and has forgotten their password.</p><p>Their authenticator app and emailed codes stop working, they are signed out of every browser, and the next time they sign in with their password they set two-factor sign-in up again. Their assistants stay connected: “Sign out everywhere” ends those. <b>Be sure the request really comes from them</b> (speak to them): until they have set it up again, the password alone is enough to do so.</p><p>The reset is recorded with your name and the time.</p>', ok: 'Reset two-factor', danger: true },
-        () => adminApi.resetMfa(x.sub), 'Two-factor sign-in was reset for ' + name + '. They set it up again at their next sign-in.', ACCOUNT_REFUSED);
+      /* one press for whatever keeps them out; the server knows whether codes are emailed here, and what to tell them */
+      else if (act === 'mfa') {
+        formBox.hidden = true; formBox.innerHTML = '';
+        signOutDialog({ title: 'Help ' + name + ' sign in again?', body: '<p>For a forgotten password or a lost phone. <b>Be sure it is really ' + esc(name) + ' who is asking</b>: speak to them first.</p><p>They are signed out everywhere, an authenticator app they had stops working, and an email to <b>' + esc(x.email) + '</b> tells them what to do next.</p>',
+          tick: 'Also disconnect their assistants and personal tokens', ok: 'Help them sign in again', busy: 'One moment…', opener: b,
+          run: (assistants) => adminApi.resetMfa(x.sub, assistants).then((r) => { if (r.sent === false) throw Object.assign(new Error('Their second step is cleared, but the email to them could not be sent just now. Press the button again in a minute.'), { code: 'mail_failed', status: 502 }); }),
+          done: (assistants) => { done('We have emailed ' + name + ' what to do next' + (assistants ? ', and disconnected their assistants and personal tokens' : '') + '. If it does not arrive, ask them to look in their spam folder.')(); } });
+      }
       else if (act === 'out') {
         formBox.hidden = true; formBox.innerHTML = '';
         signOutDialog({ title: 'Sign ' + name + ' out everywhere?', body: '<p>' + esc(name) + ' is signed out of this site at once, on every device, and has to sign in again on each. Their password and two-factor sign-in stay as they are, and they are told by email.</p>',

@@ -46,13 +46,13 @@ describe('authenticator codes (RFC 6238)', () => {
 
 describe('first sign-in: setting up the second factor', () => {
   it('authenticator app: key → first code → signed in; no session cookie at any earlier step', async () => {
-    const t = makeApp();
+    const t = makeApp({ auth: { emailCodes: false } });
     const user = seed(t);
     const c = new Client(t.app);
 
     const first = await password(c);
     expect(first.status).toBe(200);
-    expect(first.body).toEqual({ next: 'setup', factors: ['totp', 'email'] });
+    expect(first.body).toEqual({ next: 'setup', factors: ['totp'] });
     expect(first.setCookies).toHaveLength(1);
     expect(first.setCookies[0]).toMatch(/^fh_mfa=[A-Za-z0-9_-]{43}; HttpOnly; Secure; SameSite=Strict; Path=\/api\/auth; Max-Age=900$/);
     await expectSignedOut(c);
@@ -99,51 +99,11 @@ describe('first sign-in: setting up the second factor', () => {
     expect((await password(again)).body).toEqual({ next: 'code', factor: 'totp', canEmail: false });
   });
 
-  it('emailed codes instead: the choice is recorded, and the first code arrives at the next sign-in', async () => {
-    const t = makeApp();
-    const user = seed(t);
-    const c = new Client(t.app);
-    await password(c);
-    const chosen = await c.post('/api/auth/mfa/setup/email');
-    expect(chosen.status).toBe(200);
-    expect(chosen.body).toEqual({ next: 'signin' });
-    expect(hasSession(chosen)).toBe(false);
-    await expectSignedOut(c);
-    expect(await t.app.deps.profiles.get(user.sub, { fresh: true })).toMatchObject({ mfa: 'email' });
-    expect(t.auth.lastCode(EMAIL)).toBeUndefined(); // nothing was sent yet
-
-    const first = await password(c);
-    expect(first.body).toEqual({ next: 'code', factor: 'email', sentTo: 'r***@f***', canEmail: false });
-    await expectSignedOut(c);
-    const done = await c.post('/api/auth/mfa/code', { code: t.auth.lastCode(EMAIL) });
-    expect(done.status).toBe(200);
-    expect(hasSession(done)).toBe(true);
-    expect(done.body.user.email).toBe(EMAIL);
-    expect((await c.get('/api/me')).status).toBe(200);
-  });
-
-  it('authenticator app with emailed codes as a backup: later sign-ins may use either', async () => {
-    const t = makeApp();
-    const user = seed(t);
-    const c = new Client(t.app);
-    await password(c);
-    const key = await c.post('/api/auth/mfa/setup/totp');
-    const done = await c.post('/api/auth/mfa/setup/verify', { code: totpNow(key.body.secret, t.now()), emailBackup: true });
-    expect(done.status).toBe(200);
-    expect(await t.auth.factorsOf(user.sub)).toEqual(['totp', 'email']);
-    expect(await t.app.deps.profiles.get(user.sub, { fresh: true })).toMatchObject({ mfa: 'totp+email' });
-    t.advance(60_000);
-    expect((await password(new Client(t.app))).body).toEqual({ next: 'code', factor: 'totp', canEmail: true });
-  });
-
   it('a site without SES offers the authenticator app only', async () => {
     const t = makeApp({ auth: { emailCodes: false } });
     const user = seed(t);
     const c = new Client(t.app);
     expect((await password(c)).body).toEqual({ next: 'setup', factors: ['totp'] });
-    const refused = await c.post('/api/auth/mfa/setup/email');
-    expect(refused.status).toBe(409);
-    expect(refused.body.error).toBe('email_code_unavailable');
     const key = await c.post('/api/auth/mfa/setup/totp');
     // asking for the backup changes nothing where it cannot exist
     expect((await c.post('/api/auth/mfa/setup/verify', { code: totpNow(key.body.secret, t.now()), emailBackup: true })).status).toBe(200);
@@ -152,11 +112,11 @@ describe('first sign-in: setting up the second factor', () => {
   });
 
   it('a provider that hands out one-time tokens after the password still gets no cookie set: enrol, then sign in again', async () => {
-    const t = makeApp({ auth: { firstSignIn: 'tokens' } });
+    const t = makeApp({ auth: { firstSignIn: 'tokens', emailCodes: false } });
     seed(t);
     const c = new Client(t.app);
     const first = await password(c);
-    expect(first.body).toEqual({ next: 'setup', factors: ['totp', 'email'] });
+    expect(first.body).toEqual({ next: 'setup', factors: ['totp'] });
     await expectSignedOut(c);
     const key = await c.post('/api/auth/mfa/setup/totp');
     const enrolled = await c.post('/api/auth/mfa/setup/verify', { code: totpNow(key.body.secret, t.now()) });
@@ -276,7 +236,7 @@ describe('signing in with a second factor', () => {
     await password(c);
     const code = t.auth.totpCode(EMAIL);
     const stranger = new Client(t.app);
-    for (const path of ['/api/auth/mfa/code', '/api/auth/mfa/email', '/api/auth/mfa/setup/totp', '/api/auth/mfa/setup/verify', '/api/auth/mfa/setup/email']) {
+    for (const path of ['/api/auth/mfa/code', '/api/auth/mfa/email', '/api/auth/mfa/setup/totp', '/api/auth/mfa/setup/verify']) {
       const r = await stranger.post(path, { code });
       expect(r.status, path).toBe(401);
       expect(r.body.error).toBe('signin_expired');
@@ -340,7 +300,7 @@ describe('limits on code attempts', () => {
   });
 
   it('wrong codes while enrolling count the same way', async () => {
-    const t = makeApp();
+    const t = makeApp({ auth: { emailCodes: false } });
     seed(t);
     const c = new Client(t.app);
     await password(c);
@@ -389,7 +349,7 @@ describe('limits on code attempts', () => {
 
 describe('an admin resets a member’s two-factor sign-in', () => {
   it('signs the member out, puts them back into enrolment, and records who did it and when', async () => {
-    const t = makeApp();
+    const t = makeApp({ auth: { emailCodes: false } });
     const admin = await signInAdmin(t);
     const user = seed(t, 'totp');
     const member = new Client(t.app);
@@ -401,7 +361,7 @@ describe('an admin resets a member’s two-factor sign-in', () => {
     const adminSub = (await t.auth.listUsers()).find((u) => u.email === ADMIN_EMAIL)!.sub;
     const reset = await admin.post(`/api/admin/users/${user.sub}/mfa-reset`);
     expect(reset.status).toBe(200);
-    expect(reset.body).toEqual({ ok: true });
+    expect(reset.body).toEqual({ ok: true, sent: true });
     expect(t.log.find((l) => l.event === 'mfa_reset')?.fields).toEqual({ target: user.sub, by: adminSub });
     expect(await t.app.deps.profiles.get(user.sub, { fresh: true })).toMatchObject({ mfaResetAt: new Date(t.now()).toISOString(), mfaResetBy: adminSub });
     expect(await t.auth.factorsOf(user.sub)).toEqual([]);
@@ -413,7 +373,7 @@ describe('an admin resets a member’s two-factor sign-in', () => {
     // the next sign-in is enrolment again, with a new key; the old authenticator is worth nothing
     t.advance(60_000);
     const first = await password(member);
-    expect(first.body).toEqual({ next: 'setup', factors: ['totp', 'email'] });
+    expect(first.body).toEqual({ next: 'setup', factors: ['totp'] });
     const key = await member.post('/api/auth/mfa/setup/totp');
     const done = await member.post('/api/auth/mfa/setup/verify', { code: totpNow(key.body.secret, t.now()) });
     expect(done.status).toBe(200);
@@ -442,7 +402,7 @@ describe('an admin resets a member’s two-factor sign-in', () => {
 });
 
 describe('password reset and the second factor', () => {
-  it('sends no reset code to a mailbox that is also the second factor, until an admin has reset it', async () => {
+  it('sends no reset code to a mailbox that is also the second factor, not even once an administrator has helped', async () => {
     const t = makeApp();
     const admin = await signInAdmin(t);
     const byApp = seed(t, 'totp', 'app@family.test');
@@ -455,14 +415,11 @@ describe('password reset and the second factor', () => {
     expect(t.auth.lastCode('both@family.test')).toBeUndefined();
     expect(byApp.sub).not.toBe(both.sub);
 
+    // an administrator helps (test/second-step.test.ts), and even then asking for a code sends none: the way in is the link they were sent
     expect((await admin.post(`/api/admin/users/${byMail.sub}/mfa-reset`)).status).toBe(200);
+    t.advance(6 * 60_000);
     await anon.post('/api/auth/forgot', { email: 'mail@family.test' });
-    const code = t.auth.lastCode('mail@family.test')!;
-    expect((await anon.post('/api/auth/reset', { email: 'mail@family.test', code, password: 'Brand-New-Pass-2' })).body).toEqual({ ok: true });
-    // and the new password leads to enrolment, not to a session
-    const c = new Client(t.app);
-    expect((await c.post('/api/auth/login', { email: 'mail@family.test', password: 'Brand-New-Pass-2' })).body.next).toBe('setup');
-    await expectSignedOut(c);
+    expect(t.auth.lastCode('mail@family.test')).toBeUndefined();
   });
 });
 
@@ -474,10 +431,11 @@ describe('what is written down', () => {
     const c = new Client(t.app);
     await password(c);
     const handle = c.cookie('fh_mfa')!;
-    const key = await c.post('/api/auth/mfa/setup/totp');
+    await c.post('/api/auth/mfa/code', { code: t.auth.lastCode(EMAIL) });
+    const key = await c.post('/api/auth/app/setup');
     const code = totpNow(key.body.secret, t.now());
-    await c.post('/api/auth/mfa/setup/verify', { code: wrong(code) });
-    await c.post('/api/auth/mfa/setup/verify', { code, emailBackup: true });
+    await c.post('/api/auth/app/verify', { code: wrong(code) });
+    await c.post('/api/auth/app/verify', { code, emailBackup: true });
     t.advance(60_000);
     const again = new Client(t.app);
     await password(again);
@@ -498,8 +456,12 @@ describe('the in-memory provider on its own', () => {
       auth.seedUser({ email: `${mfa ?? 'none'}@family.test`, password: PASSWORD, givenName: 'A', familyName: 'B', mfa });
       const step = await auth.login(`${mfa ?? 'none'}@family.test`, PASSWORD);
       expect(Object.keys(step)).not.toContain('idToken');
-      expect(step.step).toBe(mfa === undefined ? 'setup' : mfa === 'both' ? 'choose' : mfa);
+      // (nothing set up: a code by email, where one can be sent)
+      expect(step.step).toBe(mfa === undefined ? 'email' : mfa === 'both' ? 'choose' : mfa);
     }
+    const without = new MemoryAuthProvider({ emailCodes: false });
+    without.seedUser({ email: 'none@family.test', password: PASSWORD, givenName: 'A', familyName: 'B' });
+    expect((await without.login('none@family.test', PASSWORD)).step).toBe('setup');
   });
 
   it('uses each session once and refuses a step that does not belong to it', async () => {

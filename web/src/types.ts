@@ -1206,6 +1206,12 @@ export interface User {
   /** Api mode: how many suggested changes to the member's page (or their account-less child's) wait for their answer. */
   approvalsWaiting?: number;
   isAdmin: boolean;
+  /** The second step they sign in with; absent until one has been used. */
+  mfa?: 'totp' | 'email' | 'totp+email';
+  /** They have just proved their mailbox and not said yet how they want to sign in from now on (own-sign-in.ts asks). */
+  choose?: true;
+  /** The site can email codes to anybody: codes by email and another address are on offer. */
+  emailCodes?: true;
   /** "You may research my branch of the family". */
   researchConsent: boolean;
   /** ISO time the consent switch was last changed; null if it never was. */
@@ -1321,6 +1327,11 @@ export interface Invite {
   usedBy: string | null;
   usedAt: string | null;
   revokedAt: string | null;
+  /** Where the site sent it, and when last (ISO); null for one whose link somebody passes on. */
+  email?: string | null;
+  sentAt?: string | null;
+  /** It was opened, and the code of the first sign-in (or of the registration) has not been entered yet. */
+  waiting?: boolean;
   /** An administrator's AI assistant made it, and was not given the link: `inviteLink` makes one. */
   viaAssistant?: boolean;
   /** Group invites: places, places taken, and who joined. */
@@ -1335,6 +1346,9 @@ export type InviteInput =
   /** `livingConfirmed`: yes, they are, though the record does not say so (asked for by `409 not_marked_living`) */
   | { kind?: 'person'; personId: string; label?: string; expiresDays?: number; livingConfirmed?: true }
   | { kind: 'group'; label: string; expiresDays: number; maxUses?: number };
+
+/** An invitation the site sends by email, for one person. */
+export interface InvitationInput { personId: string; email: string; expiresDays: number; message?: string; livingConfirmed?: true }
 
 export interface OkAnswer {
   ok: true;

@@ -15,6 +15,8 @@ import './walls.ts';
 import './places.ts';
 import './propose.ts';
 import './account.ts';
+import './invitation.ts';
+import './own-sign-in.ts';
 import './admin.ts';
 import './admin-accounts.ts';
 import './admin-log.ts';

@@ -1,4 +1,4 @@
-/* "Sign out everywhere": asked in one small dialog, on the account page and the first setup page for oneself and on the Accounts page by an
+/* "Sign out everywhere", and an administrator's "Help them sign in again", which does that too: asked in one small dialog, on the account page and the first setup page for oneself and on the Accounts page by an
    administrator for a member. It says plainly what happens; the tick (on unless it is taken off) ends the assistants
    and personal tokens as well. While it works nothing in it can be changed or left (hold.ts), and a refusal is said
    in the dialog, which stays as it was. */
@@ -14,6 +14,9 @@ export interface SignOutOptions {
   body: string;
   /** the words beside the tick */
   tick: string;
+  /** the button that does it, and what it says meanwhile; without them it is "Sign out everywhere" */
+  ok?: string;
+  busy?: string;
   /** where the focus goes back to when it is left */
   opener: HTMLElement;
   run(assistants: boolean): Promise<unknown>;
@@ -36,7 +39,7 @@ export function signOutDialog(o: SignOutOptions): void {
     '<div id="so-b">' + o.body + '</div>' +
     '<label class="so-check" for="so-all"><input type="checkbox" id="so-all" checked><span>' + u.esc(o.tick) + '</span></label>' +
     '<p class="field-err" id="so-err" role="alert"></p>' +
-    '<div class="actions"><button type="button" class="btn quiet" id="so-no">Cancel</button><button type="submit" class="btn danger" id="so-ok">Sign out everywhere</button></div></form></dialog>');
+    '<div class="actions"><button type="button" class="btn quiet" id="so-no">Cancel</button><button type="submit" class="btn' + (o.ok ? '' : ' danger') + '" id="so-ok">' + u.esc(o.ok || 'Sign out everywhere') + '</button></div></form></dialog>');
   const d = u.el('so-dlg') as HTMLDialogElement, all = u.el('so-all', HTMLInputElement), err = u.el('so-err');
   let busy = false;
   const close = (): void => { if (d.open) d.close(); d.remove(); };
@@ -47,7 +50,7 @@ export function signOutDialog(o: SignOutOptions): void {
     e.preventDefault();
     if (busy) return;
     busy = true; err.textContent = '';
-    const assistants = all.checked, release = hold(d, u.el('so-ok'), 'Signing out…');
+    const assistants = all.checked, release = hold(d, u.el('so-ok'), o.busy || 'Signing out…');
     o.run(assistants).then(() => { release(); close(); o.done(assistants); },
       (x: StoreError) => { busy = false; release(); err.textContent = 'That did not work: ' + (x.message || 'try again.'); u.el('so-ok').focus({ preventScroll: true }); });
   });

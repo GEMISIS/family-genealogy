@@ -33,7 +33,7 @@ const TABLE: Array<[string, string]> = [
   ['admin-person-abel', '/admin/people/abel-rowan-1915'], ['admin-unsourced', '/admin/unsourced'], ['admin-contributions', '/admin/contributions'], ['admin-invites', '/admin/invites'],
   ['admin-changes', '/admin/changes'], ['admin-changes?table=person&row=abel', '/admin/changes?table=person&row=abel'],
   ['admin-sources', '/admin/sources'], ['admin-sources?upload=u1', '/admin/sources?upload=u1'],
-  ['login', '/login'], ['register', '/register'], ['forgot', '/forgot-password'], ['reset', '/reset-password'], ['confirm', '/confirm'],
+  ['login', '/login'], ['register', '/register'], ['forgot', '/forgot-password'], ['reset', '/reset-password'], ['confirm', '/confirm'], ['join', '/join'], ['helped', '/new-password'], ['authenticator', '/authenticator'], ['second-step', '/second-step'], ['change-address', '/change-address'], ['address-back', '/address-back'],
   ['signin-code', '/login/code'], ['signin-setup', '/login/setup'], ['signin-password', '/login/password'],
 ];
 

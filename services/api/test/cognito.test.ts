@@ -19,7 +19,7 @@ const RESULT = { IdToken: jwt({ sub: SUB, email: EMAIL }), RefreshToken: 'cognit
 const refused = (message: string) => Object.assign(new Error(message), { name: 'NotAuthorizedException' });
 
 /** `answers`: what each command is answered with, by its name; an Error is thrown. `secret` null: a client without one. */
-function world(answers: Record<string, any> = {}, first: string | null = SECRET) {
+function world(answers: Record<string, any> = {}, first: string | null = SECRET, emailCodes = false) {
   let secret = first, clock = 0;
   const log: { event: string; fields?: Record<string, unknown> }[] = [];
   const sent: { name: string; input: any }[] = [];
@@ -44,7 +44,7 @@ function world(answers: Record<string, any> = {}, first: string | null = SECRET)
       return answer ?? {};
     },
   };
-  return { sent, auth: new CognitoAuthProvider(POOL, CLIENT, client as never, { emailCodes: true, now: () => clock, log: (event, fields) => log.push({ event, fields }) }), log, change: (to: string) => { secret = to; }, advance: (ms: number) => { clock += ms; }, of: (name: string) => sent.filter((s) => s.name === name).map((s) => s.input) };
+  return { sent, auth: new CognitoAuthProvider(POOL, CLIENT, client as never, { emailCodes, now: () => clock, log: (event, fields) => log.push({ event, fields }) }), log, change: (to: string) => { secret = to; }, advance: (ms: number) => { clock += ms; }, of: (name: string) => sent.filter((s) => s.name === name).map((s) => s.input) };
 }
 const USER = { Username: SUB, UserStatus: 'CONFIRMED', Enabled: true, UserAttributes: [{ Name: 'sub', Value: SUB }, { Name: 'email', Value: EMAIL }] };
 
@@ -206,7 +206,7 @@ describe('every call on the app client proves the secret', () => {
     expect(w.of('AdminInitiateAuth')[0].AuthParameters).toEqual({ USERNAME: EMAIL, PASSWORD: 'Temp-Code-123', SECRET_HASH: hashOver(EMAIL) });
     const setup = await w.auth.newPassword(await w.auth.login(EMAIL, 'Temp-Code-123'), PASSWORD);
     const { pending } = await w.auth.beginTotp(setup);
-    expect(await w.auth.finishTotp(pending, '123456', { emailBackup: false })).toMatchObject({ refreshToken: `${SUB}.cognito.refresh.token` });
+    expect(await w.auth.finishTotp(pending, '123456')).toMatchObject({ refreshToken: `${SUB}.cognito.refresh.token` });
     expect(w.of('AdminRespondToAuthChallenge').map((i) => [i.ChallengeName, i.Session, i.ChallengeResponses.SECRET_HASH])).toEqual([['NEW_PASSWORD_REQUIRED', 's1', hashOver(SUB)], ['MFA_SETUP', 's4', hashOver(SUB)]]);
   });
 
@@ -214,5 +214,117 @@ describe('every call on the app client proves the secret', () => {
     const w = world({ AdminInitiateAuth: { AuthenticationResult: RESULT }, AdminGetUser: USER });
     expect(await w.auth.login(EMAIL, PASSWORD)).toMatchObject({ step: 'setup', via: 'token' });
     expect(w.of('RevokeToken')).toEqual([{ ClientId: CLIENT, ClientSecret: SECRET, Token: 'cognito.refresh.token' }]);
+  });
+});
+
+describe('a pool that sends sign-in codes by email', () => {
+  const MAIL = { SoftwareTokenMfaSettings: { Enabled: false, PreferredMfa: false }, EmailMfaSettings: { Enabled: true, PreferredMfa: true } };
+  const named = (w: ReturnType<typeof world>) => w.sent.map((s) => s.name).filter((n) => n !== 'DescribeUserPoolClient');
+  const code = { ChallengeName: 'EMAIL_OTP', Session: 's9', ChallengeParameters: { USER_ID_FOR_SRP: SUB, CODE_DELIVERY_DESTINATION: 'b***@e***' } };
+  const setup = { ChallengeName: 'MFA_SETUP', Session: 's2', ChallengeParameters: { USER_ID_FOR_SRP: SUB, MFAS_CAN_SETUP: '["SOFTWARE_TOKEN_MFA"]' } };
+
+  it('a registration that is finished has them chosen before its first sign-in: what Cognito does without a preference is not left to chance', async () => {
+    const w = world({ AdminInitiateAuth: { ChallengeName: 'NEW_PASSWORD_REQUIRED', Session: 's1', ChallengeParameters: { USER_ID_FOR_SRP: SUB } } }, SECRET, true);
+    await w.auth.confirm(EMAIL, 'Temp-Code-123', PASSWORD);
+    expect(named(w)).toEqual(['AdminInitiateAuth', 'AdminSetUserPassword', 'AdminUpdateUserAttributes', 'AdminSetUserMFAPreference']);
+    expect(w.of('AdminSetUserMFAPreference')[0]).toEqual({ UserPoolId: POOL, Username: EMAIL, ...MAIL });
+  });
+
+  it('an invited person: made without an email from Cognito, with their password, the address verified, and codes by email; or not at all', async () => {
+    const missing = Object.assign(new Error('no'), { name: 'UserNotFoundException' });
+    const made = { AdminGetUser: missing, AdminCreateUser: { User: { Username: SUB, Attributes: [{ Name: 'sub', Value: SUB }] } } };
+    const input = { email: EMAIL, givenName: 'Bea', familyName: 'Alder' };
+    const w = world(made, SECRET, true);
+    expect(await w.auth.createInvited(input, PASSWORD)).toEqual({ outcome: 'created', sub: SUB });
+    expect(named(w)).toEqual(['AdminGetUser', 'AdminCreateUser', 'AdminSetUserPassword', 'AdminSetUserMFAPreference']);
+    expect(w.of('AdminCreateUser')[0]).toMatchObject({ MessageAction: 'SUPPRESS', UserAttributes: expect.arrayContaining([{ Name: 'email_verified', Value: 'true' }]) });
+    expect(w.of('AdminCreateUser')[0].TemporaryPassword).not.toBe(PASSWORD);
+    expect(w.of('AdminSetUserPassword')[0]).toMatchObject({ Username: SUB, Password: PASSWORD, Permanent: true });
+
+    const weak = world({ ...made, AdminSetUserPassword: Object.assign(new Error('no'), { name: 'InvalidPasswordException' }) }, SECRET, true);
+    await expect(weak.auth.createInvited(input, PASSWORD)).rejects.toMatchObject({ code: 'password' });
+    expect(named(weak).at(-1)).toBe('AdminDeleteUser');
+
+    const there = world({ AdminGetUser: USER }, SECRET, true);
+    expect(await there.auth.createInvited(input, PASSWORD)).toEqual({ outcome: 'exists' });
+    expect(named(there)).toEqual(['AdminGetUser']);
+  });
+
+  it('a sign-in that Cognito sends to set something up gets them there and then; one with an authenticator is left alone', async () => {
+    let asked = 0;
+    const w = world({ AdminInitiateAuth: () => (asked++ ? code : setup) }, SECRET, true);
+    expect(await w.auth.login(EMAIL, PASSWORD)).toMatchObject({ step: 'email', sentTo: 'b***@e***' });
+    expect(named(w)).toEqual(['AdminInitiateAuth', 'AdminSetUserMFAPreference', 'AdminInitiateAuth']);
+
+    const app = world({ AdminInitiateAuth: { ChallengeName: 'SOFTWARE_TOKEN_MFA', Session: 's2', ChallengeParameters: { USER_ID_FOR_SRP: SUB } } }, SECRET, true);
+    expect((await app.auth.login(EMAIL, PASSWORD)).step).toBe('totp');
+    expect(named(app)).toEqual(['AdminInitiateAuth']);
+
+  });
+
+  it('a code by email is not offered to somebody with an authenticator only because they have an address', async () => {
+    const select = { ChallengeName: 'SELECT_MFA_TYPE', Session: 's2', ChallengeParameters: { USER_ID_FOR_SRP: SUB, MFAS_CAN_SELECT: '["SOFTWARE_TOKEN_MFA","EMAIL_OTP"]' } };
+    for (const [list, factors] of [[undefined, ['totp']], [['SOFTWARE_TOKEN_MFA'], ['totp']], [['SOFTWARE_TOKEN_MFA', 'EMAIL_OTP'], ['totp', 'email']]] as const) {
+      const w = world({ AdminInitiateAuth: select, AdminGetUser: { ...USER, UserMFASettingList: list } }, SECRET, true);
+      expect((await w.auth.login(EMAIL, PASSWORD)).factors).toEqual(factors);
+      expect(w.of('AdminSetUserMFAPreference')).toEqual([]);
+    }
+  });
+
+  it('a new password for a temporary one: only when Cognito itself says that nothing is set up, never over an authenticator the site has no record of', async () => {
+    let asked = 0;
+    const temporary = { ChallengeName: 'NEW_PASSWORD_REQUIRED', Session: 's1', ChallengeParameters: { USER_ID_FOR_SRP: SUB } };
+    const w = world({ AdminInitiateAuth: () => (asked++ ? code : temporary), AdminRespondToAuthChallenge: setup }, SECRET, true);
+    expect((await w.auth.newPassword(await w.auth.login(EMAIL, 'Temp-Code-123'), PASSWORD)).step).toBe('email');
+    expect(named(w)).toEqual(['AdminInitiateAuth', 'AdminRespondToAuthChallenge', 'AdminSetUserMFAPreference', 'AdminInitiateAuth']);
+    const app = world({ AdminInitiateAuth: temporary, AdminRespondToAuthChallenge: { ChallengeName: 'SOFTWARE_TOKEN_MFA', Session: 's2', ChallengeParameters: { USER_ID_FOR_SRP: SUB } } }, SECRET, true);
+    expect((await app.auth.newPassword(await app.auth.login(EMAIL, 'Temp-Code-123'), PASSWORD)).step).toBe('totp');
+    expect(app.of('AdminSetUserMFAPreference')).toEqual([]);
+  });
+
+  it('a preference Cognito refuses ends the sign-in, and helping somebody in changes nothing', async () => {
+    const no = { AdminSetUserMFAPreference: Object.assign(new Error('no'), { name: 'InvalidParameterException' }) };
+    const w = world({ AdminInitiateAuth: setup, ...no }, SECRET, true);
+    await expect(w.auth.login(EMAIL, PASSWORD)).rejects.toMatchObject({ code: 'no_factor' });
+    expect(w.log).toEqual([{ event: 'email_codes_not_set', fields: { name: 'InvalidParameterException' } }]);
+    await expect(w.auth.resetMfa(SUB)).rejects.toMatchObject({ code: 'no_factor' });
+    expect(named(w)).not.toContain('AdminDeleteSoftwareToken');
+    expect(named(w)).not.toContain('AdminUserGlobalSignOut');
+    // set, and Cognito still asks for a setup: the same
+    await expect(world({ AdminInitiateAuth: setup }, SECRET, true).auth.login(EMAIL, PASSWORD)).rejects.toMatchObject({ code: 'no_factor' });
+    // one-time tokens to enrol with are no way round it either
+    await expect(world({ AdminInitiateAuth: { AuthenticationResult: RESULT }, AdminGetUser: USER, ...no }, SECRET, true).auth.login(EMAIL, PASSWORD)).rejects.toMatchObject({ code: 'no_factor' });
+  });
+
+  it('a refresh cookie acts on the account it is said to be for, and on nothing when the token is another\'s', async () => {
+    const other = '1f1e2d3c-4b5a-4968-8776-655443322110';
+    const answers = { AdminInitiateAuth: { AuthenticationResult: { ...RESULT, AccessToken: 'access-1' } }, AssociateSoftwareToken: { SecretCode: 'KEY' }, VerifySoftwareToken: { Status: 'SUCCESS' } };
+    const held = `${SUB}.cognito.refresh.token`;
+    const w = world(answers, SECRET, true);
+    for (const run of [() => w.auth.beginApp(other, held), () => w.auth.finishApp(other, held, '123456', { emailBackup: false }), () => w.auth.changePassword(other, held, PASSWORD, PASSWORD), () => w.auth.checkPassword(other, held, PASSWORD)]) await expect(run()).rejects.toMatchObject({ code: 'invalid' });
+    for (const name of ['AssociateSoftwareToken', 'VerifySoftwareToken', 'ChangePassword', 'AdminSetUserMFAPreference']) expect(w.of(name), name).toEqual([]);
+    // and should Cognito take a cookie whose name was changed, whose token it is counts
+    const lax = world(answers, null, true);
+    await expect(lax.auth.refresh(`${other}.cognito.refresh.token`)).rejects.toMatchObject({ code: 'invalid' });
+    expect(await lax.auth.checkPassword(SUB, held, PASSWORD)).toBe(true);
+    expect(lax.of('ChangePassword')).toEqual([{ AccessToken: 'access-1', PreviousPassword: PASSWORD, ProposedPassword: PASSWORD }]);
+  });
+
+  it('an app added to an account that is signed in: with the session\'s own access token, and the preference said in so many words', async () => {
+    const w = world({ AdminInitiateAuth: { AuthenticationResult: { ...RESULT, AccessToken: 'access-1' } }, AssociateSoftwareToken: { SecretCode: 'KEY' }, VerifySoftwareToken: { Status: 'SUCCESS' } }, SECRET, true);
+    const held = `${SUB}.cognito.refresh.token`;
+    expect(await w.auth.beginApp(SUB, held)).toEqual({ secret: 'KEY' });
+    await w.auth.finishApp(SUB, held, '123456', { emailBackup: false });
+    expect(w.of('AssociateSoftwareToken')).toEqual([{ AccessToken: 'access-1' }]);
+    expect(w.of('VerifySoftwareToken')[0]).toMatchObject({ AccessToken: 'access-1', UserCode: '123456' });
+    expect(w.of('AdminSetUserMFAPreference')).toEqual([{ UserPoolId: POOL, Username: SUB, SoftwareTokenMfaSettings: { Enabled: true, PreferredMfa: true }, EmailMfaSettings: { Enabled: false, PreferredMfa: false } }]);
+    await expect(w.auth.beginApp(SUB, 'nonsense')).rejects.toMatchObject({ code: 'invalid' });
+  });
+
+  it('helping somebody in again: the authenticator goes and codes by email are what is left', async () => {
+    const w = world({}, SECRET, true);
+    await w.auth.resetMfa(SUB);
+    expect(w.of('AdminSetUserMFAPreference')).toEqual([{ UserPoolId: POOL, Username: SUB, ...MAIL }]);
+    expect(named(w)).toEqual(['AdminSetUserMFAPreference', 'AdminDeleteSoftwareToken', 'AdminUserGlobalSignOut']);
   });
 });

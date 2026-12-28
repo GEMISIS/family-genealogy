@@ -97,6 +97,8 @@ export interface ChangeView {
   right?: { on: boolean; one: boolean; name: string | null; to?: string; host?: string };
   /** Of `assistant-connected`: an app (what it calls itself, and the host it sends people to) or a personal token that can read as this account from then on. `to`: as in oauth/sent-to.ts. */
   connected?: { token: boolean; name: string | null; to?: string; host?: string };
+  /** Of an invitation the site emailed: for whom, and to which address (null once its account was removed for good). */
+  invited?: { personId: string; to: string | null };
 }
 
 export interface AdminService {
@@ -173,6 +175,19 @@ export interface EditorNames {
 async function editorNames(q: Queryable, id: string, row: Row): Promise<EditorNames> {
   const parts = storedParts(row, await derivedBirthOf(q, id, row));
   return { given: parts.given ?? '', middle: parts.middle ?? '', surname: parts.surname ?? '', birthMiddle: parts.birthMiddle ?? '', birthSurname: typeof row.birth_surname === 'string' ? row.birth_surname : '' };
+}
+
+/** An account removed for good takes its address with it: off the invitation it came with, and out of what the log says of that. */
+async function forgetAddress(q: Queryable, sub: string, at: string): Promise<void> {
+  for (const { id, email } of await q.query<{ id: string; email?: string | null }>('SELECT * FROM fh.invite WHERE used_by = $1', [sub])) {
+    if (!email) continue;
+    await q.execute('UPDATE fh.invite SET email = NULL, updated_at = $2 WHERE id = $1', [id, at]);
+    for (const e of await q.query<Row>("SELECT id, detail FROM fh.change_log WHERE table_name = 'invite' AND row_id = $1", [id])) {
+      if (!isPlainObject(e.detail) || !('to' in e.detail)) continue;
+      const { to: _to, ...rest } = e.detail;
+      await q.execute('UPDATE fh.change_log SET detail = $2, updated_at = $3 WHERE id = $1', [e.id, rest, at]);
+    }
+  }
 }
 
 /** Where a connected app sends people, as the audit entry kept it: the host alone. */
@@ -947,15 +962,17 @@ export function createAdminService(deps: AdminDeps): AdminService {
         if (!(await db.query('SELECT 1 FROM fh.account WHERE id = $1', [id])).length) return notFound('account');
         // the address the notice goes to, read while the identity still exists
         const address = (await deps.notices?.addressOf(id)) ?? null;
-        // sessions and agent tokens end first, then the identity, then the row; the person row stays
+        // sessions and agent tokens end first; then the row and the identity together, the identity last and inside the
+        // transaction: should either fail, both are still there (disabled) and it can be done again. The person row stays.
         await db.execute("UPDATE fh.account SET status = CASE WHEN person_id IS NULL THEN status ELSE 'disabled' END, updated_at = $2 WHERE id = $1", [id, at]);
         await deps.endSessions(id);
         await deps.auth.setDisabled(id, true).catch(() => undefined);
         await deps.tokens.revokeAllForUser(id);
-        await deps.auth.deleteUser(id);
         await db.tx(async (q) => {
           await q.execute('DELETE FROM fh.account WHERE id = $1', [id]);
+          await forgetAddress(q, id, at);
           await writeAudit(q, nowMs, admin, { action: 'account-removed', kind: 'account', target: id, reason });
+          await deps.auth.deleteUser(id);
         });
         deps.forgetUser(id);
         deps.log?.('admin_removed', { kind, by: admin.sub });
@@ -1115,6 +1132,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
         // which assistant was given the administrator right, or lost it, by its name (an older entry has none to say)
         ...(r.action === 'assistant-admin-changed' && isPlainObject(r.detail) ? { right: { on: r.detail.on === true, one: 'connection' in r.detail || 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null, ...sendsTo(r.detail) } } : {}),
         ...(r.action === 'assistant-connected' && isPlainObject(r.detail) ? { connected: { token: 'token' in r.detail, name: typeof r.detail.name === 'string' ? r.detail.name : null, ...sendsTo(r.detail) } } : {}),
+        ...(r.table_name === 'invite' && isPlainObject(r.detail) && typeof r.detail.person === 'string' ? { invited: { personId: r.detail.person, to: typeof r.detail.to === 'string' ? r.detail.to : null } } : {}),
       }));
     },
 

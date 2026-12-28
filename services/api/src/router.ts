@@ -8,7 +8,7 @@
  *   3. unless the route is declared `public`: a valid session (401 `unauthorized` / `expired`);
  *   4. `admin` routes: membership of the admins group (403);
  *   5. an account whose identity is not settled (not linked to a person, or "Is this you?" not yet
- *      answered): nothing but `GET /api/me`, signing out everywhere and `/api/setup/*` (403 `unlinked` /
+ *      answered): nothing but `GET /api/me`, signing out everywhere, how they sign in (`/api/auth/*`) and `/api/setup/*` (403 `unlinked` /
  *      `identity_required`), and for an admin the admin routes.
  * `/s/*` (share links) is read without a sign-in and looks at no cookie or header (routes/shares.ts).
  * `/mcp`, `/oauth/*` and `/.well-known/*` go to their own modules, which do their own
@@ -24,6 +24,7 @@ import { handleOAuth, oauthSiteRoutes } from './oauth/index';
 import { actionRoutes } from './routes/actions';
 import { adminRoutes } from './routes/admin';
 import { authRoutes } from './routes/auth';
+import { ownSignInRoutes } from './routes/own-sign-in';
 import { lookupRoutes } from './routes/lookup';
 import { meRoutes } from './routes/me';
 import { peopleRoutes } from './routes/people';
@@ -39,7 +40,7 @@ import { open } from './routes/types';
 const healthRoutes: Route[] = [open('GET', '/api/health', async () => json(200, { ok: true }))];
 
 // `oauthSiteRoutes`: GET /api/auth/next (where to go after signing in; set by /oauth/authorize)
-export const routes: readonly Route[] = [...healthRoutes, ...authRoutes, ...oauthSiteRoutes, ...meRoutes, ...setupRoutes, ...treeRoutes, ...peopleRoutes, ...pictureRoutes, ...lookupRoutes, ...profileRoutes, ...suggestionRoutes, ...actionRoutes, ...shareRoutes, ...adminRoutes];
+export const routes: readonly Route[] = [...healthRoutes, ...authRoutes, ...ownSignInRoutes, ...oauthSiteRoutes, ...meRoutes, ...setupRoutes, ...treeRoutes, ...peopleRoutes, ...pictureRoutes, ...lookupRoutes, ...profileRoutes, ...suggestionRoutes, ...actionRoutes, ...shareRoutes, ...adminRoutes];
 
 interface Compiled {
   route: Route;
@@ -105,8 +106,8 @@ export function createApp(base: BaseDeps): App {
     // An administrator who is not linked yet reviews what members sent from the admin pages, and
     // so may open a member's picture (the route itself shows a waiting picture to its author and to administrators only).
     const adminReview = session.user.isAdmin && route.method === 'GET' && route.path === '/api/story/pictures/:id/file';
-    // Signing out everywhere shows nothing and is theirs to do whoever they turn out to be.
-    const own = (route.path === '/api/me' && route.method === 'GET') || route.path === '/api/me/sign-out-everywhere';
+    // Signing out everywhere, and how they sign in (routes/own-sign-in.ts), show nothing and are theirs to do whoever they turn out to be.
+    const own = (route.path === '/api/me' && route.method === 'GET') || route.path === '/api/me/sign-out-everywhere' || route.path.startsWith('/api/auth/');
     if (session.user.settled === false && route.access !== 'admin' && !adminReview && !own && !route.path.startsWith('/api/setup')) {
       // (the app does not ask in this state: a browser that does held the record until a moment ago)
       const res = session.user.unlinked

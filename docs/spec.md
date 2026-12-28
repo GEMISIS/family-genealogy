@@ -162,8 +162,8 @@ push (README, "Before you push").
   Deletion protection on; `RETAIN` on stack delete.
 - Stateful things (the database cluster, buckets with data, table, user pool) use `RemovalPolicy.RETAIN`.
 - **Cost and failure watch** (`infra/lib/monitoring.ts`): a monthly AWS Budgets budget (`budgetUsd`) and alarms on
-  the API's errors and the nightly export, emailed to `alertEmail` when one is set; with an `alertEmail` and the web
-  firewall on, a third alarm on the requests the firewall blocks.
+  the API's errors, the nightly export and what becomes of the account's mail, emailed to `alertEmail` when one is set; with an `alertEmail` and the web
+  firewall on, one more on the requests the firewall blocks.
 - `infra/config.json`: `{ "awsProfile": "default", "account": "…", "region": "us-east-1",
   "domainName": "family.example.org", "hostedZoneName": "family.example.org",
   "siteTitle": "Family history", "siteShortName": "", "emailFrom": "", "emailViaSes": false, "dbRecoveryDays": 7, "budgetUsd": 10,
@@ -172,7 +172,7 @@ push (README, "Before you push").
   `webFirewall` (default `true`) puts the web firewall in front of the distribution ("Sessions and security model").
   `emailFrom` (default `no-reply@<domainName>`; its domain must be inside the hosted zone) is the sender of the
   pool's emails; `emailViaSes` switches the pool from Cognito's built-in sender to SES and turns emailed
-  sign-in codes on (leave it `false` until SES has verified the domain and granted production access). The site is served at the apex of
+  sign-in codes and emailed invitations on (leave it `false` until SES has verified the domain and granted production access). The site is served at the apex of
   the hosted zone. `selfContributions` says whether what a member adds about themselves is shown to the family
   at once (`publish-then-review`) or after an administrator's approval (`approve-first`); a picture waits for that
   approval in either mode. **There is no
@@ -186,7 +186,10 @@ push (README, "Before you push").
   and no custom MAIL FROM domain are created or changed. With `emailViaSes: false` the pool keeps sending with
   the default Cognito sender (about 50 emails/day, which cannot carry sign-in codes); with `true` the pool's
   `EmailConfiguration` points at the identity (`From: "<siteTitle>" <emailFrom>`) and `EMAIL_OTP` joins
-  `SOFTWARE_TOKEN_MFA` in `EnabledMfas`. Stack outputs `EmailIdentity`, `EmailFrom`.
+  `SOFTWARE_TOKEN_MFA` in `EnabledMfas`. The API's own mail carries a configuration set (`EMAIL_CONFIGURATION_SET`): Amazon
+  stops writing to an address that bounced or complained, and each of those is told to the alert topic when there is an
+  `alertEmail`. Two alarms watch the account's bounce and complaint rates, which count all of its mail. Stack outputs
+  `EmailIdentity`, `EmailFrom`.
 
 ## Sessions and security model
 
@@ -245,7 +248,12 @@ assistant sends counts as its member's own. An administrator's own changes to a 
 | Looking for oneself in the setup | 6 | three candidates | `FIND_ATTEMPTS_PER_DAY` |
 | Codes asked for again while registering (by address) | 5 | | `MAX_RESENDS_PER_DAY` |
 | Second-factor codes tried (by address) | 30 | 5 wrong ones end a sign-in | `MAX_CODES_PER_DAY` |
+| Sign-in codes emailed to one address | 30 | 10 an hour; a right password only | `SIGN_IN_MAILS_PER_HOUR` |
+| Passwords chosen with one emailed invitation | 6 | | `CODES_PER_DAY` |
+| Changes of one's email address asked for | 5 | five tries a code, half an hour | `ADDRESS_ASKS_PER_DAY` |
 | Invites an administrator's assistant makes | 10 | | `ASSISTANT_INVITES_PER_DAY` |
+| Invitations one administrator sends by email, those sent again included | 20 | | `INVITATIONS_PER_DAY` |
+| Invitations one address is sent, by all administrators together | 3 | 8 in thirty days | `INVITATIONS_PER_ADDRESS`, `INVITATIONS_PER_ADDRESS_IN_30_DAYS` |
 
 Not by the day: 50 suggestions waiting (`MAX_PENDING_PER_USER`), 10 proposed help-wanted steps waiting, 10 personal
 access tokens, 200 entries and 100 pictures in My story.
@@ -325,18 +333,22 @@ Auth
   unused invite an administrator made (or a group invite with a place left); creates the user and the account of
   the invite's person, or an unlinked account for a group invite (details and errors under "Routes: registration
   and sign-in")
+- `POST /api/auth/invitation` `{code}` and `POST /api/auth/join` `{code,password}`: an invitation the site emailed ("Invitations the site emails")
+- `POST /api/auth/new-password-link` `{link,password}`: a new password with an administrator's help ("Two-factor sign-in")
+- `POST /api/auth/password` `{current,password}` (signed in) → `{ok:true}`; `400 wrong_password | weak_password`; the holder is told by email
+- `POST /api/auth/app/setup` `{current?}` → `{secret, account, issuer, canEmail}` and `POST /api/auth/app/verify` `{code, emailBackup?}` → `{ok:true, mfa}`; `POST /api/auth/second-step` `{choice:"email", current?}` → `{ok:true, mfa:"email"}` (signed in, also before "Is this you?" is settled): where the codes of one's sign-in come from ("How somebody signs in from now on")
+- `POST /api/auth/address` `{email, current}` → `{ok:true}`, `POST /api/auth/address/confirm` `{code}` → `{ok:true, email}` (signed in) and `POST /api/auth/address-back` `{link}` (public): another email address ("Changing the address")
 - `POST /api/auth/confirm` `{email,code,password}` → `{ok:true}`: the emailed code proves the mailbox, `password` becomes the password
 - `POST /api/auth/resend` `{email}` → `{ok:true}`
 - `POST /api/auth/login` `{email,password}` → checks the password and answers with the next step; sets only
   `fh_mfa`, never a session: `{next:"password"}` (the password was a temporary one from the user pool: choose a new
   one with `POST /api/auth/new-password` `{password}`), `{next:"code", factor:"totp"|"email", sentTo?, canEmail}` or
-  `{next:"setup", factors:["totp","email"?]}`
+  `{next:"setup", factors:["totp"]}` (only where codes cannot be emailed); `429 too_many_codes`, `502 no_code` ("Two-factor sign-in")
 - `GET /api/auth/mfa` → the same answer again for the sign-in this browser has waiting (`404 no_signin`)
 - `POST /api/auth/mfa/code` `{code}` → `{user}` and the session cookies; `400 invalid_code`
 - `POST /api/auth/mfa/email` → "use an emailed code instead" (only when `canEmail`): sends it, `{next:"code", factor:"email", sentTo}`
 - `POST /api/auth/mfa/setup/totp` → `{secret, account, issuer}`: the authenticator key (base32), in this response body only
-- `POST /api/auth/mfa/setup/verify` `{code, emailBackup?}` → `{user}` and the session cookies (or `{next:"signin"}` / a further step)
-- `POST /api/auth/mfa/setup/email` → emailed codes become the second factor; `{next:"signin"}` (the first code is sent at the next sign-in)
+- `POST /api/auth/mfa/setup/verify` `{code}` → `{user}` and the session cookies (or `{next:"signin"}` / a further step)
 - `POST /api/auth/refresh` → resets `fh_id`, `{user}` (401 if no/invalid refresh cookie)
 - `POST /api/auth/logout` → clears cookies, revokes refresh token (a revoke that did not go through is in the log as
   `revoke_failed`, with the error's name; the cookies are cleared all the same). Needs `X-FH` but no valid session: it must
@@ -555,9 +567,9 @@ Suggestions
   — approve with a `patch` changes the rows of the record in the same transaction (and writes the change log);
   approve without one just records the decision. A chapter draft, a journey, a structured record or a picture
   tag is published by its approval as it stands (`story?`, `journey?`, `fact?` carry an edited version).
-- `(admin) GET /api/admin/invites` → `{invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, viaAssistant, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
+- `(admin) GET /api/admin/invites` → `{canEmail, invites:[{id, kind:"person"|"group", personId, personName, label, status:"unused"|"used"|"expired"|"revoked"|"open"|"full", expiresAt, created, createdBy, usedBy, usedAt, revokedAt, viaAssistant, maxUses?, uses?, joined?:[{accountId, email, at, confirmed, personId, personName, claimPersonId, claimPersonName}]}]}` (never a code); `POST /api/admin/invites` `{personId, label?, expiresDays:number (required, 1 to 30)}` → `{invite}` with its `code`, the one time it is shown (`400 invalid_person` unless the person is in the record, living and not a child; `409 has_account` when the person has an account; a missing or out-of-range `expiresDays` and any other key are `400 invalid_input`); `POST /api/admin/invites` `{kind:"group", label, expiresDays (1 to 30), maxUses? (1 to 50, default 10)}` makes a group invite; `DELETE /api/admin/invites/{id}` revokes an unused person invite (`409 invite_used`) or a group invite (at any time; again is a no-op)
 - `(admin) GET /api/admin/users` → `[{sub,email,name,birthSurname,status,isAdmin,created,personId,linkStatus,researchConsent,researchConsentAt}]`; `POST /api/admin/users/{sub}/admin` `{isAdmin:boolean}`; `POST /api/admin/users/{sub}/disable` `{disabled:boolean}`; the list also carries `mfa` (`"totp"|"email"|"totp+email"|null`), `mfaSetAt`, `mfaResetAt`
-- `(admin) POST /api/admin/users/{sub}/mfa-reset` → `{ok:true}`: "Reset two-factor". Removes the account's second factors, signs it out everywhere and puts it back into enrolment at the next sign-in; logged as `mfa_reset {target, by}` and stamped on the profile (`mfaResetAt`, `mfaResetBy`). Not on one's own account (`400 cannot_change_self`).
+- `(admin) POST /api/admin/users/{sub}/mfa-reset` `{assistants?}` → `{ok:true, sent}`: "Help them sign in again". Removes the account's second factors, signs it out everywhere and emails its holder what to do (`sent`: whether that email went out): where codes are emailed they become the second factor and the email has a link for a new password, otherwise the next sign-in is enrolment; logged as `mfa_reset {target, by}` and stamped on the profile (`mfaResetAt`, `mfaResetBy`). `assistants` (default `true`): their assistants and personal tokens end too, and the email says which it was. `502 no_code`: Cognito would not take codes by email, and nothing was changed. Not on one's own account (`400 cannot_change_self`).
 - `(admin) POST /api/admin/users/{sub}/sign-out` `{assistants?: boolean}` → `{ok:true}`: the same for a member, who is told by email. Not on one's own account (`400 cannot_change_self`: the account page does that).
 - `(admin) POST /api/admin/users/{sub}/link` `{set:"<personId>"}` → `{ok:true, personId, linkStatus:"confirmed"}`: says who the
   account is in the tree (any account, the admin's own included; `400 invalid_person` unless living and not a child,
@@ -978,7 +990,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   linked it, research consent, MCP connection instructions and personal tokens), "Suggest a change" on every
   profile (sources required), "My suggestions", and admin pages (review queue with approve/reject and an optional
   patch editor, invites (one person each, an expiry of at most 30 days, shown once), users with who each account
-  is in the tree, their second factor and "Reset two-factor", and the record, change-log and moderation pages).
+  is in the tree, their second factor and "Help them sign in again", and the record, change-log and moderation pages).
 - The shell must not contain family names. Title and root names come from `meta` after login.
   The static build (for the artifact) may inject the title into `<title>`.
 - Must stay usable with 20,000+ people: list views render in pages or windows (never 20,000 DOM
@@ -1033,7 +1045,7 @@ database transaction (`UPDATE … WHERE used_at IS NULL AND revoked_at IS NULL A
 
 DynamoDB keys (only what expires by itself): `SIGNIN#<sha256(handle)>`/`META` (ttl 15 min: a sign-in between the
 password and the second factor: `{email, pending:{step, username, session, factors, sentTo?, via?}, wrong, secret?}`);
-`PENDINGREG#…` (a registration waiting for its emailed code); `IDFIND#…` (attempts at "find me in the tree"); `IDREQUEST#…` (a request to the administrators being stored);
+`PENDINGREG#…` (a registration waiting for its emailed code); `SIGNINHELP#…` (the hash of a link for a new password: three days); `APPSETUP#…` (an authenticator app being set up, by whoever proved they may: 15 minutes); `NEWADDRESS#…` (a change of address waiting for its code: half an hour); `ADDRESSBACK#…` (the hash of the link that undoes one: a week); `SESSIONSKEPT#…` (the sessions that outlived a change of address: a year); `IDFIND#…` (attempts at "find me in the tree"); `IDREQUEST#…` (a request to the administrators being stored);
 `RATE#signin-<sha256(email)…>`/`code#<yyyy-mm-dd>` (the daily allowance of code attempts, and the other daily
 allowances); `TOKEN#<sha256>`/`META` (ttl; `gsi1pk=USERTOK#<sub>`); `OAUTHCLIENT#<id>`/`META`
 (ttl; `gsi1pk=OAUTHCLIENT`, `gsi1sk=<created>#<id>`); `OAUTHCODE#<sha256>`/`META` (ttl 60 s);
@@ -2123,6 +2135,47 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   (`403 ask_administrator`; `identity.askOnly: true`) and tells the administrators who it is, and a choice it was
   offered earlier waits like any other claim. (A group link's member may search again after "Not them": every claim
   of theirs waits.)
+- **Invitations the site emails** (`core/invitations.ts`), where `emailViaSes` is on. `POST /api/admin/invites/email`
+  `{personId, email, expiresDays, message?, label?, livingConfirmed?}` → `{invite}`, without a code: nobody is shown the
+  link. The checks on the person are those of any person invite; `409 address_has_account` for an address the Accounts page
+  shows, `409 mail_off` where the site cannot email strangers, `429 too_many_to_address | too_many_invites`, `502 mail_failed`
+  (nothing is left behind). `message` is at most 300 characters of the administrator's own, escaped, in the email only.
+  `GET /api/admin/invites` says `canEmail`, and per invite `email`, `sentAt` and `waiting` (opened, the first sign-in not
+  finished). `POST /api/admin/invites/{id}/send` `{message?}` sends it again: a new code, the one before ends, and it lasts as
+  long again; also for one that ran out, or was opened and left. A new invitation of the same person at another address ends
+  what was emailed before. Only an administrator's own session gets here: no tool leads to it, `list_invites` leaves
+  the address out, and `create_invite` emails nobody but the administrator.
+  - *The code* is 24 characters (about 119 bits), stored as its hash like any other, in the fragment of
+    `/invite#<code>`; its length is how the page knows it. The address is in `fh.invite.email` (migration 020) and in the
+    change log's entry (`detail.to`, shown to administrators as `invited: {personId, to}`), and goes from both when the
+    account is removed for good.
+  - *Taking it up.* `POST /api/auth/invitation` `{code}` → `{invitation: {person, invitedBy, sentTo (masked), expiresAt}}`.
+    `POST /api/auth/join` `{code, password}` → the next step of a sign-in (`{next:"code", factor:"email"}`): the
+    address is the invite's and nothing in the request can say another; `POST /api/auth/register` refuses such a code. Every link that
+    cannot be used, for whatever reason, an account or a user at the address included, gets one `400 invite_invalid`, from both routes. An
+    address with such an invitation waiting joins with that alone: `register` with any other invite gives its usual answer
+    and does nothing (`register_address_invited`), and `join` has its own count, by invitation, so nobody without the link uses it up.
+  - *The proofs of the mailbox*: the link arrived there, and the code of the first sign-in goes there. There is no registration code
+    between them. The second proof is not left out, and could not be (Cognito requires it): it is what makes a forwarded or
+    stolen link worth nothing. Until it has been given the account is `pending`, opens nothing, and the same link can be used
+    again with another password; a sign-in that began with a password that no longer holds cannot finish. What decides is the account's own row
+    (`core/invites.ts`): each choice of a password moves its `updated_at` on, before and after the password is set, and the
+    statement that makes the account active asks for the time read before the password was checked. Should a choice and the finish
+    meet all the same, the account keeps its owner and loses its password: they are emailed a link to choose another.
+  - *The account* is linked, `confirmed` and settled from the start (`setup_state: details`; audited as `identity-confirmed` with
+    `how: "emailed-invitation"`), so everything a confirmed member may do is open at once and no administrator is waited for.
+    `GET /api/setup` says `identity: {mode:"settled", welcome:true, person}` while its member is at the first step: the page
+    says whose page is theirs, and "This is not me" (`POST /api/setup/identity {confirm:false}`) unlinks, ends what the
+    session and its tokens could reach, and tells the administrators.
+  - *Whoever sent it is told* by email when somebody has joined with it: as whom, at which address, and how to disable the account if that is
+    not who was meant. The Invites page asks for the address twice, the second time with the person's name beside it.
+  - *Without migration 020* nothing else is affected: `canEmail` is false, and the columns are named only where there is an address.
+  - *An address or person with an account in use* is never touched. A registration at the address that was never finished makes way;
+    a user somebody made in the user pool does not.
+  - Tests: `test/invitations.test.ts`.
+- **A link sent by hand still asks "Is this you?" first.** The link of a person invite is confirmed from the start as well, and no
+  administrator is waited for; but the site does not know who was sent it, so its member answers one question before anything
+  of the family opens. An emailed invitation does not need to: an administrator said whose mailbox it is.
 - **The invite link has its own preview card.** `/invite` serves the app shell (`invite.html`, made at synth from
   `web/index.html` by `infra/lib/site.ts` `renderInviteHtml`; the CloudFront viewer-request function maps
   `/invite` to it and redirects `/invite/` to `/invite`) with the title "You're invited · <site title>", a
@@ -2140,7 +2193,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   emailed code then proves the mailbox, and the password is chosen when the code is entered.
 - **Accounts can also be made, and made administrators, directly in Cognito.** An administrator may create a
   user in the pool (the console, or `scripts/create-account.ts`); Cognito emails a temporary password, and the
-  first sign-in is "choose a new password", then two-factor enrolment. The account row is made at that first
+  first sign-in is "choose a new password", then the second step (a code by email, or enrolment). The account row is made at that first
   sign-in: linked to `custom:person_id` when the administrator set it, otherwise **unlinked** (no family data
   until an administrator links it or the member finds themselves and it is confirmed; "Accounts" below).
   **The pool's `admins` group is the source of truth for admin rights**: adding a user to it in the console, with
@@ -2149,7 +2202,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
 - **Members do not choose who they are.** The account page shows the linked person and says to ask an
   administrator if it is wrong; `PATCH /api/me` with `personId` answers `410 link_by_admin`. An administrator
   changes a link on the Users page (`{set}`), including their own. At first sign-in every member is asked "Is
-  this you?" once ("Routes: first-sign-in setup").
+  this you?" once ("Routes: first-sign-in setup"), except one who came with an invitation the site emailed.
 - **The first administrator** is made in the user pool, not in any configuration: docs/deploy.md, "Become the
   first admin" (`scripts/create-account.ts`, or the console, then `scripts/db-bootstrap-admin.ts`). There is no
   `adminEmails` and no `ADMIN_EMAILS`.
@@ -2157,11 +2210,43 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
 ### Two-factor sign-in
 
 - **Required for everyone** (`MfaConfiguration: ON`). Factors: an authenticator app (TOTP), and, when the pool
-  sends through SES (`emailViaSes`), a code sent by email. A member has one of: authenticator only; emailed codes
-  only; authenticator with emailed codes as a backup (their choice, a checkbox at enrolment).
+  sends through SES (`emailViaSes`, `EMAIL_CODES=1`), a code sent by email. A member has one of: emailed codes
+  only; authenticator only; authenticator with emailed codes as a backup (their choice, a checkbox).
+- **Emailed codes are the default where they can be sent.** Nobody chooses or installs anything: an account without a second
+  factor gets them, and the answer to its password is "we have emailed you a code". That holds for a registration (`confirm` goes straight on to the code), an account an operator made with a temporary
+  password, an emailed invitation, and after an administrator's help. An account that has a factor keeps it. Where the pool cannot
+  send them everything is as before: an authenticator app, set up at the first sign-in. The adapter sets the preference in
+  so many words before the sign-in that needs it, because what Cognito does for a user with an address and no
+  preference depends on the pool's recovery settings; and only for a user who certainly has no factor (just made, or answered
+  with `MFA_SETUP`), since `UserMFASettingList` is not known to name every authenticator. **Closed when in doubt:** if Cognito
+  does not take the preference, nobody goes on: the sign-in, the joining or the help ends in `502 no_code`, and there is no way to
+  a session, nor to setting something up, with the password alone.
+- **Codes are counted by address**: 10 an hour, 30 a day, only for right passwords. Beyond that the password is not looked at and no code
+  sent: `429 too_many_codes`, "use the latest one", and the sign-in that waits goes on.
+- **How somebody signs in from now on** (`routes/own-sign-in.ts`, `web/src/own-sign-in.ts`). First the mailbox is proved, by the first
+  emailed code, whatever way the account was made; then one page, `/second-step`, asks: an authenticator app, or codes by email.
+  Two equal answers; beside the second, in an ordinary line, that a forgotten password then needs an administrator. Until it is
+  answered the account's `mfa` is `choosing` and `GET /api/me` says `mfa:"email", choose:true`: codes by email *are* the second factor
+  meanwhile, at Cognito too, so whoever closes the page comes back to it after password and code, never after a password alone.
+  "Email" is then only written down; the app is `app/setup` and `app/verify`, and nothing has changed until its first code. The
+  same page changes it later, from the account page. Where codes cannot be emailed there is no choice: enrolment, as below.
+- **An open session is not enough** for any of that. `app/setup`, and `second-step` for whoever has an app, want the password they have
+  now (`current`; `403 password_needed`, on which the page asks for it in its own place; `400 wrong_password`), unless the
+  sign-in itself (`auth_time`, which a renewal keeps) is under 15 minutes old. `app/verify` goes on only from a setup begun in the same
+  browser. `password` and `address` always want it. Without this a browser left open could put another app on the account, and
+  with that open "Forgot your password?". Each acts on the account of the verified session, and refuses a refresh token of another.
+- **Changing the address** (`core/address-change.ts`), where codes are emailed. The new address and the password; a code to the
+  new address, a notice to the old one; the code typed in; only then does it change, and other sessions end (`core/session.ts`
+  `keepOnly`), this one goes on and assistants stay connected. An address somebody has, or is invited at, gets the usual answer in
+  the usual time and no email. The old address then has a link, `/address-back#<account>.<secret>`, for a week: pressed on its page
+  it puts the old address back, makes codes to it the one second factor, signs everybody out and ends assistants and tokens. It
+  leaves the password alone: a mailbox somebody has given up must not open the account. The email with the code says nothing of whose
+  account it is; the notices to the old address show the new one as `g•••@e•••.org`. There is no change of a member's address by an
+  administrator. Tests: `test/address.test.ts`.
 - **The flow** (BFF; the browser never talks to Cognito). `AdminInitiateAuth` answers a correct password with a
   challenge, which `aws/cognito.ts` maps to a step: `SOFTWARE_TOKEN_MFA` → enter the authenticator code;
-  `EMAIL_OTP` → enter the emailed code; `SELECT_MFA_TYPE` (both factors, none preferred) → the authenticator code
+  `EMAIL_OTP` → enter the emailed code; `SELECT_MFA_TYPE` (both factors, none preferred; the email one counts only for a
+  member who has it on) → the authenticator code
   is asked for and "Use an emailed code instead" answers the challenge with the email factor, which sends the
   code; `MFA_SETUP` → enrolment. If Cognito ever answers the password with tokens (it may hand a member without
   a factor one-time tokens), they are not a session: the refresh token is revoked at once and the access token is
@@ -2170,20 +2255,25 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   draws it as a QR code itself (`web/src/qr.ts`, written for this: no library, nothing fetched, the key in no URL
   and no log) and shows it as text; the first code goes to `VerifySoftwareToken`, and answering `MFA_SETUP` with
   the session it returns completes the sign-in. The key is kept in the pending sign-in item (15 minutes) so a
-  reloaded page shows the same one. Emailed codes instead: `AdminSetUserMFAPreference` makes email the member's
-  factor and the member signs in again, which sends the first code (Cognito has no in-flow enrolment for email).
-- **Lost phone, and forgotten passwords.** An admin's "Reset two-factor" (Users page) removes the member's
-  factors (`AdminSetUserMFAPreference`, `AdminDeleteSoftwareToken`), signs them out everywhere and is recorded
-  with who and when; the next sign-in is enrolment again. Cognito never sends a password-reset code to a mailbox
+  reloaded page shows the same one.
+- **Lost phone, and forgotten passwords.** Cognito never sends a password-reset code to a mailbox
   that is also the member's second factor, and the API refuses the same itself (`forgot` sends nothing to an
-  account with the email factor): such a member asks an admin to reset their two-factor sign-in, then uses
-  "Forgot your password?". Members with the authenticator only reset their password by email as before.
+  account with the email factor): the mailbox alone must not open an account. Members with the authenticator only reset
+  their password by email. Everyone else is helped by an administrator: **"Help them sign in again"** (Accounts page, one
+  press; `mfa-reset`) removes the member's factors (`AdminSetUserMFAPreference`, `AdminDeleteSoftwareToken`), signs them out
+  everywhere and is recorded with who and when. Where codes are emailed they are the second factor from then on, and one
+  email says what to do, with a link `/new-password#<account>.<secret>` (`core/sign-in-help.ts`): it lets them choose a new
+  password once, for three days, after which the sign-in goes on to its code (`400 link_invalid` for any other link). Only its
+  hash is kept, a newer one ends it, and so does signing in. Where codes are not emailed the next sign-in is enrolment, as
+  before. The forgot-password page tells everyone the same, whatever they typed: if no email comes, ask the person who
+  invited you. Whoever is signed in and knows their password changes it on the account page. Tests: `test/second-step.test.ts`.
 - **Limits.** 5 wrong codes end a sign-in; 30 code attempts per account per day; an authenticator code works once.
 - **MCP and OAuth** inherit all of it: `/oauth/authorize` rides the site session, which does not exist before the
   second factor (test: `test/oauth.test.ts` "inherits two-factor sign-in"). Bearer tokens are unaffected.
 - **Locally and in tests** the in-memory provider (`memory/auth.ts`) asks for the same steps and checks real TOTP
-  codes (`core/totp.ts`). The dev server prints emailed codes (`[local] sign-in code for …`); its seeded admin
-  uses emailed codes, or starts without a factor with `FH_DEV_MFA=setup`. `FH_DEV_INVITE_FOR=<person id>` chooses
+  codes (`core/totp.ts`). The dev server emails codes by default, as a family's site does: it prints them
+  (`[local] sign-in code for …`), and the link of an invitation or of a new password. `FH_DEV_EMAIL_CODES=0` is a site that
+  cannot send them (an authenticator app for everyone, invites as links only). `FH_DEV_INVITE_FOR=<person id>` chooses
   who the seeded invite is for. A file named by its web address is not fetched there:
   `https://files.example.org/<file>` answers with that file of the workspace's pictures, and `FH_DEV_WEB=1`
   fetches from the real internet.
@@ -2194,10 +2284,10 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
 - **Security notices.** After something important about an account has changed, the API itself emails the
   account's own address a short notice (`core/notices.ts`, through the `Mailer` port: SES v2 `SendEmail` from
   `emailFrom` in AWS, kept in memory in tests, one printed line on the dev server). Sent once, after the change
-  succeeded, never for an ordinary sign-in: a password reset completed (`POST /api/auth/reset`); every enrolment
-  of a second step (an authenticator app set up, with or without emailed codes as a backup, or emailed codes
-  turned on), the first one and each after a reset (`/api/auth/mfa/setup/*`); an admin's "Reset two-factor" (it
-  says the member will be asked to set it up again); admin rights given or removed; the account disabled,
+  succeeded, never for an ordinary sign-in: a password reset completed (`POST /api/auth/reset`, or with the link of an
+  administrator's help) or changed on the account page; every authenticator app set up, with or without emailed codes as a backup
+  (emailed codes by default are nobody's change, and nothing is sent); an admin's "Help them sign in again" (it
+  says what to do next); admin rights given or removed; the account disabled,
   enabled again (`/api/admin/users/{sub}/disable`, or `hide`/`unhide` with `kind: account`) or removed; a personal
   token made; an assistant given the administrator right, or an invite made by one; an administrator's "Sign out
   everywhere". Each
@@ -2205,9 +2295,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   password from the sign-in page, tell a family administrator), with one button to `/login`; never a password,
   code, IP address or anyone else's name. The look matches the Cognito emails (`infra/lib/email-templates.ts`),
   with a plain-text part. Sending never fails the request or holds it longer than 3 s; a failure is one log
-  line (`notice_failed`, with the notice's kind and no address). Templates for a password changed from the
-  account page, emailed codes turned off and a changed address (the old address hears of the new one masked,
-  `g•••@example.org`) exist, but no route makes those changes yet.
+  line (`notice_failed`, with the notice's kind and no address). The template for emailed codes turned off exists, but no route sends it yet.
 - **Passkeys** are not built. They can coexist with required MFA: a passkey with user verification satisfies it
   as the first factor when the pool's `WebAuthnConfiguration.FactorConfiguration` is
   `MULTI_FACTOR_WITH_USER_VERIFICATION` (a passkey is never a second factor after a password).
@@ -2308,8 +2396,9 @@ section is the detail. `docs/database.md` describes every table and query.
 - `POST /api/auth/new-password` `{password}` (**new**) → the next step (`setup` or `code`), no session.
   `400 weak_password` (may be tried again), `409 not_expected`, `401 signin_expired`. While a sign-in is at
   the `password` step the `/api/auth/mfa/*` routes answer `409 password_required`.
+- `POST /api/auth/confirm` where codes are emailed also begins the sign-in: `{ok:true, next:"code", factor:"email", …}`.
 - Unchanged: `GET /api/auth/mfa`, `POST /api/auth/mfa/code`, `/mfa/email`, `/mfa/setup/totp`,
-  `/mfa/setup/verify`, `/mfa/setup/email`, `/refresh`, `/logout`, `/forgot`, `/reset`, `GET /api/auth/next`.
+  `/mfa/setup/verify`, `/refresh`, `/logout`, `/forgot`, `/reset`, `GET /api/auth/next`.
 - `GET /api/me` → `{user}` with, besides the earlier fields, `settled: boolean`, `setup:
   "confirm-identity"|"details"|"research"|"picture"|"life"|"done"` (`research` while the research question is
   owed, below) and, only for an unlinked account, `unlinked: true`.
@@ -2438,7 +2527,8 @@ section is the detail. `docs/database.md` describes every table and query.
 
 ### Routes: administrators (all `adminOnly`)
 
-- Invites: `GET /api/admin/invites`; `POST /api/admin/invites` `{personId, label?, expiresDays}` (**required**,
+- Invites: `GET /api/admin/invites`; `POST /api/admin/invites/email` and `…/{id}/send` ("Invitations the site emails");
+  `POST /api/admin/invites` `{personId, label?, expiresDays}` (**required**,
   1–30; `400 invalid_input`, `400 invalid_person`, `409 has_account`, and `409 not_marked_living` for someone the record
   has no death for but does not mark as living, until the page has asked and sends `livingConfirmed: true`; linking an
   account asks the same, and an assistant can do neither); `POST /api/admin/invites/{id}/link` → `{invite}` with its

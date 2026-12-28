@@ -363,11 +363,14 @@ function drawPerson(ctx: Ctx, after?: After): void {
     rec.account ? '<span class="ar-tag">Has an account: ' + esc(rec.account.email) + (rec.account.status !== 'active' ? ' (' + esc(rec.account.status) + ')' : '') + '</span>' : ''].filter(Boolean).join('');
   u.show('<div class="wrap">' + head('admin-people') + '<p class="act-back"><a href="#admin-people">← People</a></p>' +
     '<header class="ar-head"><h2 class="ar-name" id="ar-top" tabindex="-1">' + esc(p.name) + '</h2><p class="note">' + esc([u.when(p), p.rel, 'id ' + p.id].filter(Boolean).join(' · ')) + '</p>' + (tags ? '<p class="ar-tags">' + tags + '</p>' : '') +
-    '<p class="actions">' + (rec.hidden ? '<span class="note">The public profile does not open while the person is hidden.</span>' : '<a class="btn quiet" href="#p-' + esc(p.id) + '">Open the public profile</a>') + '</p>' +
+    '<p class="actions">' + (rec.hidden ? '<span class="note">The public profile does not open while the person is hidden.</span>' : '<a class="btn quiet" href="#p-' + esc(p.id) + '">Open the public profile</a>') +
+      /* somebody who can hold an account and has none */
+      (!rec.hidden && !rec.account && p.living && !p.minor && !p.died ? '<button type="button" class="btn quiet" id="ar-invite">Invite to the site</button>' : '') + '</p>' +
     '<nav class="ar-jump" aria-label="On this page">' + SECTIONS.map((s) => '<button type="button" class="btn quiet small" data-jump="' + s[0] + '">' + s[1] + '</button>').join('') + '</nav></header>' +
     carriedFor('admin-person-' + ctx.id) +
     editHtml(ctx) + linksHtml(ctx) + picturesHtml(ctx) + hideHtml(ctx) + mergeHtml(ctx) + removeHtml(ctx) + '</div>');
   u.main.querySelectorAll<HTMLElement>('[data-jump]').forEach((b) => { b.addEventListener('click', () => { const h = u.el(b.dataset.jump + '-h'); h.scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' }); h.focus({ preventScroll: true }); }); });
+  const inv = u.$('ar-invite'); if (inv) inv.addEventListener('click', () => { st.inviteFor = { id: p.id, name: p.name, ...(p.years ? { years: p.years } : {}) }; nav.go('admin-invites'); });
   wireEdit(ctx); wireLinks(ctx); wirePictures(ctx); wireHide(ctx); wireMerge(ctx); wireRemove(ctx);
   u.title('Admin · ' + p.name);
   if (!after) return;

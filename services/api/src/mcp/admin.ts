@@ -8,7 +8,7 @@
  * no decision it could make) and never keeps a removal or a picture (`needs_person`), and invites and accounts through core/accounts.ts with `via:
  * 'assistant'`, which marks the audit trail, counts invites and leaves administrators' accounts alone.
  *
- * Not offered, on purpose (docs/mcp.md, "For administrators"): group invites, making or unmaking an
+ * Not offered, on purpose (docs/mcp.md, "For administrators"): group invites, invitations by email, making or unmaking an
  * administrator, removing an account, resetting a second factor, hiding or removing content, merging people.
  */
 import type { ReviewItem, ReviewSet } from '../core/change-sets';

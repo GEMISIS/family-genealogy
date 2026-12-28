@@ -24,7 +24,8 @@ import type { Route } from './types';
 import { signedIn } from './types';
 
 /** The `user` object of the API. A person link that is no longer in the record reads as null. */
-export function userView(user: SessionUser, snap: Snapshot): Omit<SessionUser, 'assistantAdmin'> {
+/** `emailCodes`: the site can email codes to anybody (config.emailCodes), so that the app offers them. */
+export function userView(user: SessionUser, snap: Snapshot, emailCodes: boolean): Omit<SessionUser, 'assistantAdmin'> & { emailCodes?: true } {
   const linked = user.personId !== null && snap.index.pos.has(user.personId);
   return {
     sub: user.sub,
@@ -40,6 +41,10 @@ export function userView(user: SessionUser, snap: Snapshot): Omit<SessionUser, '
     // settled: "Is this you?" answered with yes (false: only the setup is open). setup: the step the first-sign-in setup is at.
     ...(user.settled !== undefined ? { settled: user.settled, setup: user.setup } : {}),
     isAdmin: user.isAdmin,
+    // the second step they sign in with, for their account page (absent until one is on record)
+    ...(user.mfa ? { mfa: user.mfa } : {}),
+    ...(user.choose ? { choose: true as const } : {}),
+    ...(emailCodes ? { emailCodes: true as const } : {}),
     researchConsent: linked && user.researchConsent,
     researchConsentAt: user.researchConsentAt,
   };
@@ -122,7 +127,7 @@ async function answering(run: () => Promise<HttpRes>): Promise<HttpRes> {
 
 export const meRoutes: Route[] = [
   // approvalsWaiting: changes to the member's page (or their account-less children's) waiting for their answer (the badge)
-  signedIn('GET', '/api/me', async ({ user, deps }) => json(200, { user: userView(user, await deps.tree.get()), approvalsWaiting: user.settled === false || !user.personId ? 0 : await deps.profileEdits.approvalsWaiting(user) })),
+  signedIn('GET', '/api/me', async ({ user, deps }) => json(200, { user: userView(user, await deps.tree.get(), deps.config.emailCodes === true), approvalsWaiting: user.settled === false || !user.personId ? 0 : await deps.profileEdits.approvalsWaiting(user) })),
 
   signedIn('PATCH', '/api/me', async ({ req, user, deps }) => {
     const body = readJsonBody(req);
@@ -156,7 +161,7 @@ export const meRoutes: Route[] = [
 
     const done = await saveAccount(deps, user, names, body.researchConsent as boolean | undefined);
     if (!done.ok) return done.res;
-    return json(200, { user: userView(done.user, done.snap) });
+    return json(200, { user: userView(done.user, done.snap, deps.config.emailCodes === true) });
   }),
 
   // The person the member sees the family from, and their recent choices.

@@ -18,6 +18,10 @@
  *  (a) An account that arrives tied to a person (an invite, `custom:person_id`, an admin's link) is
  *      shown that person's name, birth year and parents' names, and asked. Yes settles it. No
  *      removes the link and tells the administrators; the member goes on as unlinked.
+ *      EXCEPT an account made with an invitation the site emailed (core/invitations.ts): an administrator said whose
+ *      mailbox it is and only that mailbox could use it, so it arrives settled and is not asked. While it is at its
+ *      first step ("Your details") its member is told whose page is theirs (`identity.welcome`) and may still say
+ *      "This is not me", which does what "No" does.
  *  (b) An unlinked account types its own name and birth date. The server looks for people whose
  *      name is the same or close AND whose birth year is the same, and, since most living people
  *      have no birth year on record, also for living people with no birth year whose name matches
@@ -59,7 +63,7 @@ import type { DocStore } from '../db/documents';
 import { splitName, yearIn } from '../db/records';
 import type { Db, Row } from '../db/types';
 import { isDuplicate } from '../db/types';
-import { invitedAsPerson, joinedByGroup } from './invites';
+import { invitedAsPerson, invitedByEmail, joinedByGroup } from './invites';
 import type { KV } from '../ports';
 import type { AdminService } from './admin';
 import { writeAudit } from './audit';
@@ -148,6 +152,8 @@ export interface SetupStatus {
   identity: {
     mode: 'confirm' | 'find' | 'waiting' | 'settled';
     person?: PersonCard;
+    /** With `settled`: they came with an emailed invitation and were not asked: `person` is who they are, and `{confirm: false}` is still taken. */
+    welcome?: true;
     request?: IdentityRequestView;
     lastRequest?: IdentityRequestView;
     /** With `find`: picking yourself waits for an administrator (see `claimRule`). */
@@ -382,7 +388,7 @@ function typedIn(details: unknown): { name: string; birthSurname: string; born: 
   return { name: text(d.name), birthSurname: text(d.birthSurname), born: text(d.born), parents: text(d.parents) };
 }
 
-export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree: TreeService; profiles: ProfileService; admin: AdminService; mode: 'approve-first' | 'publish-then-review'; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void; forgetUser(sub: string): void }): SetupService {
+export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree: TreeService; profiles: ProfileService; admin: AdminService; mode: 'approve-first' | 'publish-then-review'; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void; forgetUser(sub: string): void; /** The account is nobody any more: what it could reach the record with goes. */ declined?: (sub: string) => Promise<void> }): SetupService {
   const { db, kv, docs, tree, profiles, now } = deps;
   const nowIso = () => new Date(now()).toISOString();
 
@@ -459,9 +465,16 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         if (user.isAdmin) identity.addSelf = (await db.query('SELECT 1 FROM fh.person LIMIT 1')).length ? 'missing' : 'first';
       }
     }
+    if (await mayDecline(user.sub, profile)) {
+      const person = card(await tree.get(), String(profile.personId));
+      if (person) Object.assign(identity, { person, welcome: true });
+    }
     const root = settled && (await db.query('SELECT 1 FROM fh.person WHERE id = $1 AND generation = 0', [profile.personId])).length > 0;
     return { state: owed ? 'research' : state, steps, settled, identity, selfContributions: deps.mode, ...(root ? { root: true as const } : {}) };
   }
+
+  /** Settled by an emailed invitation, and still at the first step: they were told who they are and not asked. */
+  const mayDecline = async (sub: string, profile: Profile): Promise<boolean> => identitySettled(profile) && profile.setupState === 'details' && !profile.setupSkipped?.length && (await invitedByEmail(db, sub));
 
   const done = async (user: SessionUser): Promise<SetupStatus> => {
     deps.forgetUser(user.sub);
@@ -515,7 +528,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       const answer = isPlainObject(body) ? body.confirm : undefined;
       if (typeof answer !== 'boolean') return refuse(400, 'invalid_input', 'Answer with {confirm: true} or {confirm: false}.');
       const profile = await profiles.get(user.sub, { fresh: true });
-      if (identitySettled(profile)) return status(user);
+      if (identitySettled(profile) && (answer || !(await mayDecline(user.sub, profile)))) return status(user);
       if (typeof profile.personId !== 'string' || !profile.personId) return refuse(409, 'no_link', 'Your account is not tied to anyone yet. Tell us who you are instead.');
       const personId = profile.personId;
       if (answer) {
@@ -529,6 +542,7 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       } else {
         // "No, that is not me": the link goes, and the administrators hear of it
         await profiles.unlink(user.sub, user.sub);
+        if (identitySettled(profile)) await deps.declined?.(user.sub);
         await writeAudit(db, now(), user, { action: 'identity-declined', kind: 'account', target: user.sub, reason: '' });
         await notify({ type: 'identity-declined', accountId: user.sub, personId });
         deps.log?.('identity_declined', { sub: user.sub });

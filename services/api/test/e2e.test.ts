@@ -7,6 +7,7 @@ import { BRANCH_CLOSED_MESSAGE } from '../src/core/research';
 import { hashToken } from '../src/core/tokens';
 import { TOOLS } from '../src/mcp/tools';
 import { routes } from '../src/router';
+import { totpNow } from '../src/core/totp';
 import type { TestApp } from './fixtures';
 import { ADMIN_EMAIL, Client, ORIGIN, PASSWORD, claim, fixturePeople, fixtureRaw, goodSources, inviteFor, makeApp, reimport, secondFactor, signIn, signInAdmin, signUpRelative, withStory } from './fixtures';
 
@@ -48,12 +49,14 @@ describe('the whole journey', () => {
     expect(wrong.status).toBe(400);
     const conf = await c.post('/api/auth/confirm', { email, code: t.auth.lastCode(email), password: PASSWORD });
     expect(conf.status).toBe(200);
-    expect(conf.body).toEqual({ ok: true });
+    // the sign-in goes straight on to its code: no session yet
+    expect(conf.body).toEqual({ ok: true, next: 'code', factor: 'email', sentTo: 'c***@f***', canEmail: false });
+    expect(c.cookie('fh_id')).toBeUndefined();
 
-    // the password alone is not a session: it leads to setting up the second factor
+    // the password alone is not a session: it leads to the second factor
     const password = await c.post('/api/auth/login', { email: 'Cousin@Family.Test', password: PASSWORD });
     expect(password.status).toBe(200);
-    expect(password.body).toEqual({ next: 'setup', factors: ['totp', 'email'] });
+    expect(password.body).toEqual({ next: 'code', factor: 'email', sentTo: 'c***@f***', canEmail: false });
     expect(c.cookie('fh_id')).toBeUndefined();
     expect((await c.get('/api/me')).status).toBe(401);
 
@@ -196,14 +199,17 @@ describe('deny by default', () => {
         'GET /api/auth/mfa',
         'GET /api/auth/next',
         'GET /api/health',
+        'POST /api/auth/address-back',
         'POST /api/auth/confirm',
+        'POST /api/auth/invitation',
+        'POST /api/auth/join',
+        'POST /api/auth/new-password-link',
         'POST /api/auth/forgot',
         'POST /api/auth/login',
         'POST /api/auth/logout',
         'POST /api/auth/mfa/code',
         'POST /api/auth/new-password',
         'POST /api/auth/mfa/email',
-        'POST /api/auth/mfa/setup/email',
         'POST /api/auth/mfa/setup/totp',
         'POST /api/auth/mfa/setup/verify',
         'POST /api/auth/refresh',
@@ -396,6 +402,11 @@ describe('auth answers give nothing away', () => {
   it('always says ok to forgot and resend, and resets a password only with the emailed code', async () => {
     const { t, code } = await world();
     await signUpRelative(t, code, 'rel@family.test');
+    // (with an authenticator app: a mailbox that is the second step as well gets no reset code)
+    const app = new Client(t.app);
+    await signIn(t, app, 'rel@family.test');
+    const key = await app.post('/api/auth/app/setup');
+    await app.post('/api/auth/app/verify', { code: totpNow(key.body.secret, t.now()) });
     const anon = new Client(t.app);
     for (const email of ['rel@family.test', 'nobody@family.test', 'garbage', undefined]) {
       expect((await anon.post('/api/auth/forgot', { email })).body).toEqual({ ok: true });
@@ -510,8 +521,8 @@ describe('only administrators invite', () => {
     const relative = await signUpRelative(t, code, 'rel@family.test');
     const made = (await admin.post('/api/admin/invites', { personId: 'lee', expiresDays: 7 })).body.invite;
 
-    const inviteRoutes = routes.filter((r) => /invite/i.test(r.path));
-    expect(inviteRoutes.map((r) => `${r.method} ${r.path} ${r.access}`).sort()).toEqual(['DELETE /api/admin/invites/:id admin', 'GET /api/admin/invites admin', 'POST /api/admin/invites admin', 'POST /api/admin/invites/:id/link admin']);
+    const inviteRoutes = routes.filter((r) => /invite/i.test(r.path) && r.access !== 'public');
+    expect(inviteRoutes.map((r) => `${r.method} ${r.path} ${r.access}`).sort()).toEqual(['DELETE /api/admin/invites/:id admin', 'GET /api/admin/invites admin', 'POST /api/admin/invites admin', 'POST /api/admin/invites/:id/link admin', 'POST /api/admin/invites/:id/send admin', 'POST /api/admin/invites/email admin']);
     // no tool a relative's assistant is offered makes, lists or revokes one; an administrator's may, for one person,
     // once they have allowed it (test/mcp-admin.test.ts)
     expect(TOOLS.filter((x) => !x.adminOnly && /invite/i.test(x.name + JSON.stringify(x.inputSchema)))).toEqual([]);
@@ -522,6 +533,8 @@ describe('only administrators invite', () => {
       ['POST', '/api/admin/invites', { personId: 'lee', expiresDays: 7 }],
       ['POST', '/api/admin/invites', { personId: 'lee', expiresDays: 365 }],
       ['POST', `/api/admin/invites/${made.id}/link`, {}],
+      ['POST', '/api/admin/invites/email', { personId: 'lee', email: 'lee@example.org', expiresDays: 7 }],
+      ['POST', `/api/admin/invites/${made.id}/send`, {}],
       ['DELETE', `/api/admin/invites/${made.id}`, undefined],
       ['PATCH', `/api/admin/invites/${made.id}`, { expiresDays: 365 }],
       ['PUT', `/api/admin/invites/${made.id}`, { expiresDays: 365 }],

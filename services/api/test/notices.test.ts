@@ -4,7 +4,7 @@
  * sent when the change fails; a mail service that fails or hangs never changes the route's answer.
  */
 import { describe, expect, it } from 'vitest';
-import { mailName, maskEmail, renderNotice, renderProfileMessage, renderTagDeclined, whenUtc } from '../src/core/notices';
+import { mailName, maskEmail, maskWhole, renderNotice, renderProfileMessage, renderTagDeclined, whenUtc } from '../src/core/notices';
 import type { Notice, ProfileMessage } from '../src/core/notices';
 import { totpNow } from '../src/core/totp';
 import type { Mailer } from '../src/ports';
@@ -113,7 +113,7 @@ describe('password reset (the forgot-password flow)', () => {
 
 describe('the second step of signing in', () => {
   it('authenticator app set up: one notice once the first code proved it', async () => {
-    const t = makeApp();
+    const t = makeApp({ auth: { emailCodes: false } });
     seed(t);
     const c = new Client(t.app);
     await c.post('/api/auth/login', { email: EMAIL, password: PASSWORD });
@@ -122,19 +122,23 @@ describe('the second step of signing in', () => {
     const wrong = totpNow(key.body.secret, t.now()) === '000000' ? '111111' : '000000';
     expect((await c.post('/api/auth/mfa/setup/verify', { code: wrong })).status).toBe(400);
     expect(t.outbox).toHaveLength(0);
-    expect((await c.post('/api/auth/mfa/setup/verify', { code: totpNow(key.body.secret, t.now()), emailBackup: true })).status).toBe(200);
+    expect((await c.post('/api/auth/mfa/setup/verify', { code: totpNow(key.body.secret, t.now()) })).status).toBe(200);
     expect(subjects(t)).toEqual(['An authenticator app was set up for your account · Test family']);
-    expect(t.outbox[0].text).toContain('Authenticator app set up, emailed codes on');
+    expect(t.outbox[0].text).toContain('What: Authenticator app set up\n');
     expect(t.outbox[0].text).not.toContain(key.body.secret);
   });
 
-  it('emailed codes turned on at enrolment: one notice', async () => {
+  it('emailed codes that nobody had to choose: the first sign-in sends nothing but its code; an app added beside them is told of', async () => {
     const t = makeApp();
     seed(t);
     const c = new Client(t.app);
-    await c.post('/api/auth/login', { email: EMAIL, password: PASSWORD });
-    expect((await c.post('/api/auth/mfa/setup/email')).status).toBe(200);
-    expect(subjects(t)).toEqual(['Emailed sign-in codes were turned on · Test family']);
+    expect((await signIn(t, c, EMAIL)).status).toBe(200);
+    expect(t.outbox).toHaveLength(0);
+    const key = await c.post('/api/auth/app/setup');
+    expect((await c.post('/api/auth/app/verify', { code: totpNow(key.body.secret, t.now()), emailBackup: true })).status).toBe(200);
+    expect(subjects(t)).toEqual(['An authenticator app was set up for your account · Test family']);
+    expect(t.outbox[0].text).toContain('Authenticator app set up, emailed codes on');
+    expect(t.outbox[0].text).not.toContain(key.body.secret);
   });
 
   it('an ordinary sign-in sends nothing', async () => {
@@ -146,7 +150,7 @@ describe('the second step of signing in', () => {
   });
 
   it('an administrator’s reset: one notice saying it will be set up again; none when the reset is refused', async () => {
-    const t = makeApp();
+    const t = makeApp({ auth: { emailCodes: false } });
     const admin = await signInAdmin(t);
     const user = seed(t, 'totp');
     const adminSub = (await t.auth.listUsers()).find((u) => u.email === ADMIN_EMAIL)!.sub;
@@ -215,12 +219,13 @@ describe('a mail service that fails', () => {
         throw Object.assign(new Error(`Email address is not verified. The following identities failed the check: ${EMAIL}`), { name: 'MessageRejected' });
       },
     };
-    const t = makeApp({ mailer: failing });
+    const t = makeApp({ mailer: failing, auth: { emailCodes: false } });
     const admin = await signInAdmin(t);
     const user = seed(t, 'totp');
     const reset = await admin.post(`/api/admin/users/${user.sub}/mfa-reset`);
     expect(reset.status).toBe(200);
-    expect(reset.body).toEqual({ ok: true });
+    // (the one answer that says so: the administrator can press the button again)
+    expect(reset.body).toEqual({ ok: true, sent: false });
     expect((await admin.post(`/api/admin/users/${user.sub}/admin`, { isAdmin: true })).body).toEqual({ ok: true });
 
     const anon = new Client(t.app);
@@ -238,7 +243,7 @@ describe('a mail service that fails', () => {
 
   it('a mailer that hangs holds the request no longer than the notice timeout', async () => {
     const hanging: Mailer = { send: () => new Promise<void>(() => undefined) };
-    const t = makeApp({ mailer: hanging, noticeTimeoutMs: 50 });
+    const t = makeApp({ mailer: hanging, noticeTimeoutMs: 50, auth: { emailCodes: false } });
     const admin = await signInAdmin(t);
     const user = seed(t, 'totp');
     const started = Date.now();
@@ -257,7 +262,6 @@ describe('what a notice looks like', () => {
     { kind: 'email-codes-on' },
     { kind: 'email-codes-off' },
     { kind: 'second-step-reset' },
-    { kind: 'email-changed-old', newAddress: 'gardener.new@example.org' },
     { kind: 'email-changed-new' },
     { kind: 'admin-granted' },
     { kind: 'admin-removed' },
@@ -293,9 +297,12 @@ describe('what a notice looks like', () => {
 
   it('the old address hears of a new one only masked', () => {
     const newAddress = 'gardener.new@example.org';
-    const { subject, html, text } = renderNotice(SITE, { kind: 'email-changed-old', newAddress }, 0);
+    const { subject, html, text } = renderNotice(SITE, { kind: 'email-changed-old', newAddress, link: 'a.b', days: 7 }, 0);
     expect(maskEmail(newAddress)).toBe('g•••@example.org');
-    expect(html).toContain('g•••@example.org');
+    // (the host as well: whoever typed the address chose it, and it must say nothing to whoever reads this)
+    expect(html).toContain('g•••@e•••.org');
+    expect(html).not.toContain('@example.org');
+    expect(maskWhole('x@your-account-is-locked.example.org')).toBe('x•••@y•••.org');
     for (const s of [subject, html, text]) {
       expect(s).not.toContain(newAddress);
       expect(s).not.toContain('gardener');

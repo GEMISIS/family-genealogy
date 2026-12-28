@@ -53,10 +53,11 @@ export interface Profile {
   researchConsentAt?: string | null;
   /** The admin whose invite this account registered with. */
   invitedBy?: string | null;
-  /** Second factor the member set up, as the site recorded it at enrolment: authenticator app, emailed codes or both. */
-  mfa?: 'totp' | 'email' | 'totp+email' | null;
+  /** Second factor the member set up, as the site recorded it at enrolment: authenticator app, emailed codes or both.
+      `choosing`: they signed in with an emailed code, which is their second step for the time being, and have not said yet whether it is to stay. */
+  mfa?: 'totp' | 'email' | 'totp+email' | 'choosing' | null;
   mfaSetAt?: string | null;
-  /** ISO time and admin id of the last "Reset two-factor". */
+  /** ISO time and admin id of the last "Help them sign in again". */
   mfaResetAt?: string | null;
   mfaResetBy?: string | null;
   /** Set by an admin: every session of this account is refused. */
@@ -115,7 +116,7 @@ export function profileOf(r: AccountRow): Profile {
     researchConsent: r.research_consent === true,
     researchConsentAt: iso(r.research_consent_at),
     invitedBy: r.invited_by,
-    mfa: r.mfa === 'totp' || r.mfa === 'email' || r.mfa === 'totp+email' ? r.mfa : null,
+    mfa: r.mfa === 'totp' || r.mfa === 'email' || r.mfa === 'totp+email' || r.mfa === 'choosing' ? r.mfa : null,
     mfaSetAt: iso(r.mfa_set_at),
     mfaResetAt: iso(r.mfa_reset_at),
     mfaResetBy: r.mfa_reset_by,
@@ -212,9 +213,10 @@ export interface NewAccount {
   invitedBy?: string | null;
   /**
    * true: the account starts past "Is this you?" and the rest of the setup (accounts made by
-   * scripts and tests). Default: it starts at the first step, without access to the record.
+   * scripts and tests). `details`: past "Is this you?" only, with the later steps still to come (an invitation the
+   * site emailed: core/invitations.ts). Default: it starts at the first step, without access to the record.
    */
-  settled?: boolean;
+  settled?: boolean | 'details';
 }
 
 /** Inserts an account row inside a transaction the caller holds (registration does it with the invite). */
@@ -222,7 +224,7 @@ export async function insertAccount(q: Queryable, a: NewAccount, nowIso: string)
   await q.execute(
     `INSERT INTO fh.account (id, person_id, email, role, status, given_name, family_name, birth_surname, invited_by, link_decided_at, link_decided_by, created_at, updated_at, link_state, identity_settled_at, setup_state)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15)`,
-    [a.id, a.personId, a.email, a.role ?? 'member', a.personId === null ? 'unlinked' : (a.status ?? 'pending'), a.givenName || null, a.familyName || null, a.birthSurname || null, a.invitedBy ?? null, a.personId === null ? null : nowIso, a.personId === null ? null : (a.invitedBy ?? null), nowIso, a.personId === null ? null : 'confirmed', a.settled && a.personId !== null ? nowIso : null, a.settled && a.personId !== null ? 'done' : 'confirm-identity'],
+    [a.id, a.personId, a.email, a.role ?? 'member', a.personId === null ? 'unlinked' : (a.status ?? 'pending'), a.givenName || null, a.familyName || null, a.birthSurname || null, a.invitedBy ?? null, a.personId === null ? null : nowIso, a.personId === null ? null : (a.invitedBy ?? null), nowIso, a.personId === null ? null : 'confirmed', a.settled && a.personId !== null ? nowIso : null, a.settled && a.personId !== null ? (a.settled === 'details' ? 'details' : 'done') : 'confirm-identity'],
   );
 }
 

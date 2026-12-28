@@ -20,7 +20,9 @@ import { FactAdminError, isFactType } from '../core/fact-admin';
 import { AccessError, inviteGroup, inviteLink, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, signOutEverywhere, withdrawInvite } from '../core/accounts';
 import { writeAudit } from '../core/audit';
 import { GROUP_MAX_USES } from '../core/invites';
+import { canInviteByEmail, inviteByEmail, sendAgain } from '../core/invitations';
 import { sendResetAgain } from '../core/reset-codes';
+import { HELP_DAYS, makeHelpLink } from '../core/sign-in-help';
 import { endIdTokens } from '../core/session';
 import { SOURCES_DEFAULT_LIMIT, SOURCES_MAX_LIMIT } from '../core/snapshot';
 import { search } from '../core/tree';
@@ -69,7 +71,8 @@ const idList = (v: string | undefined): string[] => [...new Set((v ?? '').split(
 export const adminRoutes: Route[] = [
   adminOnly('GET', '/api/admin/invites', async ({ deps }) => {
     const { list, snap } = await invites(deps);
-    return json(200, { invites: list.map((i) => inviteView(i, snap, deps.now())) });
+    // canEmail: the site can send an invitation itself (else its administrators pass links on by hand)
+    return json(200, { invites: list.map((i) => inviteView(i, snap, deps.now())), canEmail: await canInviteByEmail(deps) });
   }),
 
   // An invite is for one named person in the tree, works once, and expires: `expiresDays` is
@@ -93,6 +96,21 @@ export const adminRoutes: Route[] = [
       }
       return answer(await invitePerson(deps, user, { personId: body.personId, label: body.label, expiresDays: body.expiresDays, livingConfirmed: body.livingConfirmed }));
     }),
+  ),
+
+  // The site emails the invitation itself (core/invitations.ts): {personId, email, expiresDays, message?, label?, livingConfirmed?}. Neither
+  // this answer nor any other has the link. No assistant gets here: a bearer token never reaches /api/admin.
+  adminOnly('POST', '/api/admin/invites/email', ({ req, user, deps }) =>
+    answering(async () => {
+      const body = readJsonBody(req);
+      for (const k of Object.keys(body)) if (!['personId', 'email', 'expiresDays', 'message', 'label', 'livingConfirmed'].includes(k)) return error(400, 'invalid_input', 'An invitation takes a person, their email address, a number of days, and a few words of your own.');
+      const invite = await inviteByEmail(deps, user, body);
+      return json(200, { invite: inviteView(invite, await deps.tree.get(), deps.now()) });
+    }),
+  ),
+  // Sends it again: {message?}. A new link, and the one before stops working.
+  adminOnly('POST', '/api/admin/invites/:id/send', ({ req, params, user, deps }) =>
+    answering(async () => json(200, { invite: inviteView(await sendAgain(deps, user, params.id, { message: readJsonBody(req).message }), await deps.tree.get(), deps.now()) })),
   ),
 
   // The link of an invite an assistant made: it was given to nobody. Each time a new one, and the one before stops working.
@@ -182,18 +200,26 @@ export const adminRoutes: Route[] = [
     }),
   ),
 
-  // "Reset two-factor": for a member who lost their phone (or who signs in with emailed codes and
-  // forgot their password). Removes every second factor and signs the member out everywhere; the
-  // next sign-in, with the password, starts enrolment again. Check that the request really comes
-  // from the member before doing this: until they enrol again, the password alone opens enrolment.
-  adminOnly('POST', '/api/admin/users/:sub/mfa-reset', async ({ params, user, deps }) => {
+  // "Help them sign in again": for a member who lost their phone, or who signs in with emailed codes and
+  // forgot their password. Removes every second factor and signs the member out everywhere.
+  // Where codes are emailed they are the second factor from here on, and one email tells the member what to do, with a link
+  // for choosing a new password (core/sign-in-help.ts); `sent`: whether that email went out (if not, this can be done again).
+  // Where they are not, the next sign-in, with the password, starts enrolment again, and until they
+  // enrol the password alone opens enrolment.
+  // Their assistants and personal tokens go as well unless `assistants` is false, and the email says which it was.
+  // Either way: check that the request really comes from the member before doing this.
+  adminOnly('POST', '/api/admin/users/:sub/mfa-reset', async ({ req, params, user, deps }) => {
+    const { assistants: tick } = readJsonBody(req);
     if (!isSub(params.sub)) return error(404, 'not_found');
+    if (tick !== undefined && typeof tick !== 'boolean') return error(400, 'invalid_input', 'assistants must be true or false.');
+    const assistants = tick !== false;
     if (params.sub === user.sub) return error(400, 'cannot_change_self', 'You cannot reset your own two-factor sign-in. Ask another admin.');
     const target = await deps.auth.getUser(params.sub);
     if (!target) return error(404, 'not_found');
     try {
       await deps.auth.resetMfa(params.sub);
     } catch (e) {
+      if (e instanceof AuthError && e.code === 'no_factor') return error(502, 'no_code', 'That could not be done just now. Nothing was changed: try again in a little while.');
       if (e instanceof AuthError) return error(404, 'not_found');
       throw e;
     }
@@ -202,13 +228,14 @@ export const adminRoutes: Route[] = [
     await endIdTokens(deps.kv, params.sub, nowMs);
     await deps.profiles.patch(params.sub, { mfa: null, mfaSetAt: null, mfaResetAt: new Date(nowMs).toISOString(), mfaResetBy: user.sub });
     deps.forgetUser(params.sub);
-    await writeAudit(deps.db, nowMs, user, { action: 'two-factor-reset', target: params.sub, reason: '' });
+    if (assistants) await deps.tokens.revokeAllForUser(params.sub);
+    await writeAudit(deps.db, nowMs, user, { action: 'two-factor-reset', target: params.sub, reason: '', detail: { assistants } });
     deps.log('mfa_reset', { target: params.sub, by: user.sub });
     // ("Forgot your password?" sent them nothing while their mailbox was the second step: they may ask again at once)
     await sendResetAgain(deps, target.email);
     // until they enrol again the password alone opens enrolment: the holder must know at once
-    await deps.notices.send(target.email, { kind: 'second-step-reset' });
-    return json(200, { ok: true });
+    const sent = await deps.notices.send(target.email, deps.config.emailCodes ? { kind: 'sign-in-help', link: await makeHelpLink(deps, params.sub), days: HELP_DAYS, assistants } : { kind: 'second-step-reset', assistants });
+    return json(200, { ok: true, sent });
   }),
 
   // "Sign out everywhere" for a member (a lost laptop, say): every browser at once and, unless `assistants` is false,

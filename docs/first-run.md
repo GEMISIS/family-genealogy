@@ -185,9 +185,11 @@ The database needs nothing from you: the site makes the account's row there at t
 
 1. Open `https://<your domain>/login`, and sign in with your email address and the temporary password. The site
    asks for a password of your own: at least 10 characters with a capital, a small letter and a digit.
-2. Set up the second step. Scan the square code with an authenticator app on your phone (Google Authenticator, Microsoft
+2. The second step. On a new site it is an authenticator app: scan the square code with one on your phone (Google Authenticator, Microsoft
    Authenticator, 1Password, Authy and the like all do) and type the six digits it shows. Everyone who uses the site
-   does this. Codes by email in place of the app can be offered later: see [Email](#email).
+   does this, until its mail goes out from your own domain ([Email](#email)). From then on it is two short pages: type in
+   the code that was emailed to you, and say how you want to sign in from now on, with an app or with codes by email. If you had switched
+   that on before this first sign-in, you get those two as well.
 3. **Start your family tree**: the site sees that there is nobody in it and asks for your name.
 
 Keep the phone. If you are the only administrator and lose it, the way back is by the AWS command line
@@ -206,7 +208,9 @@ Keep the phone. If you are the only administrator and lose it, the way back is b
    fact the page asks how you know; "I know this myself" is an answer.
 4. **Invite a relative**: add them to the tree first, then **Admin** → **Invites**, choose them, and send them the link. It works once,
    for that person, for as many days as you say. They choose a password, set up their own second step, and are asked
-   "Is this you?".
+   "Is this you?". Once the site's mail goes out from your own domain ([Email](#email)) it is easier still: type their email address and
+   the site sends the invitation. They choose a password, type in one emailed code, say how they want to sign in from then on, and are in as themselves, with nothing for you to
+   approve. You get an email when they have joined.
 
 Home's tree draws everyone you enter. If you load research files one day ([deploy.md](deploy.md#if-you-keep-research-files)),
 it draws only people the research has confirmed from then on.
@@ -217,15 +221,17 @@ the pages you change yourself: an administrator can edit every page at any time.
 
 ## Email
 
-Three kinds of mail leave the site. On a new AWS account they behave differently:
+Four kinds of mail leave the site. On a new AWS account they behave differently:
 
 | Mail | Sent by | On the first day |
 | --- | --- | --- |
 | Invitations, registration codes, password resets | Cognito's own sender, an address at `verificationemail.com` | works, for anyone, about 50 a day. Check the spam folder |
 | Notices ("your password was changed") | Amazon SES, from your domain | only to addresses you have verified; the others are dropped, and nothing depends on them |
-| Sign-in codes by email, as the second step | Amazon SES, from your domain | not offered until you switch it on; everyone uses an authenticator app |
+| Sign-in codes by email, as the second step | Amazon SES, from your domain | not sent until you switch it on; everyone uses an authenticator app |
+| Invitations the site sends itself | Amazon SES, from your domain | not sent until you switch it on; you copy a link and send it yourself |
 
-So the site works without doing anything here. To have all mail come from your own domain, and to offer codes by email:
+So the site works without doing anything here. To have all mail come from your own domain, with codes by email and
+invitations sent by the site:
 
 **1. Is the domain verified?** The deploy made the *domain identity* in SES and wrote its three DKIM records into your
 hosted zone, so this happens by itself, usually within minutes. Look in the console under **Amazon SES** → **Configuration** →
@@ -238,14 +244,21 @@ production access**. Give
 - mail type: **Transactional**;
 - website URL: your site's address;
 - where there is room for words: "An invite-only family history site with a few dozen members. It sends sign-in codes,
-  registration codes, password resets and security notices, each to one member who has just asked for it. No marketing, no
-  lists. Members are invited by name by an administrator; a bounce or complaint is looked at by hand and the account is
-  removed."
+  registration codes, password resets and security notices, each to one member who has just asked for it, and invitations that an
+  administrator sends to one relative at a time. No marketing, no lists. Addresses that bounce or complain are suppressed, and an
+  administrator is told of each."
 
 AWS promises a first answer within 96 hours; the author of this project waited about a day. They may write back with a question:
 answer it in the same case.
 
 **3. Switch it on.** Set `"emailViaSes": true` in `infra/config.json` and run `npm run deploy`. It checks both of the above first.
+From then on everyone new proves their mailbox with an emailed code and then chooses: an authenticator app, or codes by email from then on.
+Whoever has an app keeps it, and anyone can change over on their account page (and change their email address there). Then go through
+[the first real invitation](deploy.md#the-first-real-invitation) once. One thing to know: somebody with codes by email only cannot reset a forgotten password alone, because the
+same mailbox would open both locks. You help them with one button (**Admin** → **Accounts** → **Manage** → **Help them sign in again**).
+
+**When mail comes back** (a mistyped address), Amazon wants you to notice. Set `alertEmail` and you are told of each:
+[deploy.md](deploy.md#mail-that-comes-back).
 
 **Before production access** you can already use SES for yourself by verifying your own address: **Amazon SES** → **Configuration** →
 **Identities** → **Create identity** → **Email address**, then follow the link in the email from AWS. Do the same for each

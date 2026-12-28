@@ -103,12 +103,14 @@ export class FamilyHistoryStack extends Stack {
         SHARE_CARD: hasShareCard(webDir) ? '1' : '0',
         // one line for the foot of the signed-in pages (the public sign-in page does not carry it)
         ...(config.siteCredit ? { SITE_CREDIT: config.siteCredit } : {}),
-        // '1': the pool can email sign-in codes, so the site offers them as a second factor
+        // '1': mail goes out from the site's own domain, to anyone: sign-in codes by email are the second factor unless
+        // somebody chooses an app, and the site can send invitations itself
         EMAIL_CODES: config.emailViaSes ? '1' : '0',
         // how what members add about themselves is published (approve-first | publish-then-review)
         SELF_CONTRIBUTIONS: config.selfContributions,
         // the security notices (password reset, second step, admin rights, account disabled …) come from here
         EMAIL_FROM: mail.fromAddress,
+        EMAIL_CONFIGURATION_SET: mail.configurationSet.configurationSetName,
         EDGE_KEY: edgeKey,
       },
     });
@@ -146,7 +148,7 @@ export class FamilyHistoryStack extends Stack {
     // grantRead's s3:List*). These prefixes only: not exports/, and nothing else in either bucket.
     allow(['s3:DeleteObject', 's3:DeleteObjectVersion'], [dataObjects('uploads/*'), dataObjects('media/*'), archiveObjects('sources/*'), archiveObjects('cache/*'), archiveObjects('web/*')]);
     auth.grantApiAccess(apiFn);
-    // security notices: ses:SendEmail from the site's own address on its verified domain identity, nothing else
+    // security notices and invitations: ses:SendEmail from the site's own address on its verified domain identity, nothing else
     mail.grantSend(apiFn);
 
     // --- image Lambda: re-encodes every picture a member uploads, before it is ever served ----------
@@ -229,13 +231,15 @@ export class FamilyHistoryStack extends Stack {
     const firewall = config.webFirewall ? new Firewall(this, 'Firewall') : undefined;
 
     // --- budget and error alarms ---------------------------------------------------------------------
-    new Monitoring(this, 'Monitoring', {
+    const monitoring = new Monitoring(this, 'Monitoring', {
       budgetUsd: config.budgetUsd,
       alertEmail: config.alertEmail,
       apiFn,
       exportFn,
       blockedRequests: firewall?.blockedRequests(Duration.minutes(5)),
     });
+    // an invitation to an address that does not exist, or one reported as spam, is told of at once
+    if (monitoring.topic) mail.tellOf(monitoring.topic);
     if (!config.alertEmail) {
       Annotations.of(this).addInfo('infra/config.json has no alertEmail: the cost budget and the error alarms are created, and nobody is emailed by them.');
     }

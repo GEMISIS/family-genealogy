@@ -4,7 +4,8 @@
  *
  * Entries are rows of `fh.change_log` with `before` and `after` left empty: `row_id` is an opaque id
  * (a suggestion id, an upload id, a person id), `reason` what the admin wrote, `detail` only counts
- * and flags (and what an assistant calls itself, where an entry is about one). Changes to the tree that can be undone are in the same table with their content
+ * and flags (and what an assistant calls itself, where an entry is about one; and the person and the address of an
+ * invitation the site emailed, which only administrators read). Changes to the tree that can be undone are in the same table with their content
  * (db/sync.ts); `listAudit` shows the content-free kind.
  */
 import type { Plan } from '../db/sync';
@@ -17,7 +18,7 @@ import { asText } from './validate';
 
 export const AUDIT_ACTIONS = [
   'suggestion-removed', 'attachment-removed', 'two-factor-reset', 'hidden', 'unhidden', 'removed',
-  'account-removed', 'account-disabled', 'account-enabled', 'signed-out-everywhere', 'role-changed', 'assistant-admin-changed', 'assistant-connected', 'invite-created', 'invite-link-made', 'invite-revoked',
+  'account-removed', 'account-disabled', 'account-enabled', 'signed-out-everywhere', 'address-changed', 'address-put-back', 'role-changed', 'assistant-admin-changed', 'assistant-connected', 'invite-created', 'invite-link-made', 'invite-sent-again', 'invite-revoked',
   'identity-confirmed', 'identity-declined', 'identity-self-confirmed', 'identity-claimed', 'identity-request-approved', 'identity-request-declined', 'link-confirmed', 'link-removed',
   'contribution-approved', 'contribution-declined', 'tag-request-declined', 'profile-change-declined',
   'share-created', 'share-stopped',

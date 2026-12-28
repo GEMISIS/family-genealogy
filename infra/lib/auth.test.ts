@@ -39,3 +39,46 @@ test('one role may read it, on this pool only', () => {
   assert.deepEqual(may[0].resource, { 'Fn::GetAtt': [pool, 'Arn'] });
   assert.match(may[0].id, /^Api/);
 });
+
+// --- with the site's own mail (emailViaSes) ---------------------------------------------------------------
+const mailing = (over: Partial<DeployConfig>) => {
+  const c = { ...config, emailViaSes: true, ...over };
+  return Template.fromStack(new FamilyHistoryStack(new App({ context: { 'aws:cdk:bundling-stacks': [] } }), 'T', { config: c, webDir, env: { account: c.account, region: c.region } }));
+};
+const poolOf = (t: Template) => Object.entries(t.findResources('AWS::Cognito::UserPool'))[0];
+
+test('emailed codes: the pool has what Cognito asks for them, and is the same pool', () => {
+  const [offId, off] = poolOf(template), [onId, on] = poolOf(mailing({}));
+  assert.deepEqual([...on.Properties.EnabledMfas].sort(), ['EMAIL_OTP', 'SOFTWARE_TOKEN_MFA']);
+  assert.equal(on.Properties.MfaConfiguration, 'ON');
+  assert.equal(on.Properties.UserPoolTier, 'ESSENTIALS');
+  assert.equal(on.Properties.EmailConfiguration.EmailSendingAccount, 'DEVELOPER');
+  // never by email alone, which Cognito does not combine with codes by email
+  assert.deepEqual(on.Properties.AccountRecoverySetting.RecoveryMechanisms.map((m: { Name: string }) => m.Name), ['verified_email', 'verified_phone_number']);
+  // a pool that is replaced takes every account with it: the same logical id, kept on deletion, and what cannot be changed in place unchanged
+  assert.equal(onId, offId);
+  for (const k of ['UsernameAttributes', 'AliasAttributes', 'UsernameConfiguration', 'Schema', 'UserPoolName']) assert.deepEqual(on.Properties[k], off.Properties[k], k);
+  assert.deepEqual([on.DeletionPolicy, on.UpdateReplacePolicy, on.Properties.DeletionProtection], ['Retain', 'Retain', 'ACTIVE']);
+});
+
+test('what comes back: the api sends with a configuration set, may use no other, and the alert topic hears of bounces and complaints', () => {
+  const quiet = mailing({}), told = mailing({ alertEmail: 'alerts@family.example' });
+  for (const t of [quiet, told]) {
+    const [[set, { Properties }]] = Object.entries(t.findResources('AWS::SES::ConfigurationSet'));
+    assert.deepEqual([...Properties.SuppressionOptions.SuppressedReasons].sort(), ['BOUNCE', 'COMPLAINT']);
+    const env = Object.values(t.findResources('AWS::Lambda::Function')).map((f) => f.Properties.Environment?.Variables ?? {}).filter((v) => v.EMAIL_CONFIGURATION_SET);
+    assert.deepEqual(env.map((v) => v.EMAIL_CONFIGURATION_SET), [{ Ref: set }]);
+    const may = Object.values(t.findResources('AWS::IAM::Policy')).flatMap((p) => p.Properties.PolicyDocument.Statement as { Action: string; Resource: unknown; Condition?: unknown }[]).filter((s) => s.Action === 'ses:SendEmail');
+    assert.equal(may.length, 1);
+    assert.equal((may[0].Resource as unknown[]).length, 2);
+    assert.ok(JSON.stringify(may[0].Resource).includes(`configuration-set/","${set}"`) || JSON.stringify(may[0].Resource).includes(set));
+    assert.deepEqual(may[0].Condition, { StringEquals: { 'ses:FromAddress': 'no-reply@family.example' } });
+    assert.deepEqual(Object.values(t.findResources('AWS::CloudWatch::Alarm')).map((a) => a.Properties.MetricName).filter((m) => /Reputation/.test(m ?? '')).sort(), ['Reputation.BounceRate', 'Reputation.ComplaintRate']);
+  }
+  assert.equal(Object.keys(quiet.findResources('AWS::SES::ConfigurationSetEventDestination')).length, 0);
+  const [destination] = Object.values(told.findResources('AWS::SES::ConfigurationSetEventDestination'));
+  assert.deepEqual(destination.Properties.EventDestination.MatchingEventTypes, ['bounce', 'complaint']);
+  const statements = Object.values(told.findResources('AWS::SNS::TopicPolicy'))[0].Properties.PolicyDocument.Statement as { Principal: { Service?: string }; Condition?: Record<string, Record<string, unknown>> }[];
+  const ses = statements.find((s) => s.Principal.Service === 'ses.amazonaws.com');
+  assert.ok(ses?.Condition?.StringEquals['aws:SourceArn']);
+});

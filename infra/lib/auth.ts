@@ -11,8 +11,8 @@ export interface AuthProps {
   /** The site's origin (https://<domainName>): the emails link to its sign-in pages. */
   siteUrl: string;
   /**
-   * Send the pool's email through this verified SES domain and offer emailed sign-in codes as a
-   * second factor. Without it the pool uses Cognito's built-in sender, which cannot carry sign-in
+   * Send the pool's email through this verified SES domain, with emailed sign-in codes as the
+   * second factor of whoever does not choose an authenticator app. Without it the pool uses Cognito's built-in sender, which cannot carry sign-in
    * codes, and the authenticator app is the only second factor.
    */
   sesEmail?: { fromAddress: string; domain: string };
@@ -43,7 +43,7 @@ export class Auth extends Construct {
   constructor(scope: Construct, id: string, props: AuthProps) {
     super(scope, id);
     const stack = Stack.of(this);
-    const site = { siteTitle: props.siteTitle, siteUrl: props.siteUrl };
+    const site = { siteTitle: props.siteTitle, siteUrl: props.siteUrl, emailCodes: props.sesEmail !== undefined };
     const invitation = invitationEmail(site);
     const verification = verificationEmail(site);
 
@@ -79,7 +79,9 @@ export class Auth extends Construct {
       // Email first, phone second. "Email only" cannot be combined with emailed sign-in codes:
       // Cognito never sends the password-reset code and the sign-in code to the same mailbox, so a
       // member who signs in with emailed codes has no self-service password reset (nobody has a
-      // phone number here) and asks an admin to reset their two-factor sign-in instead.
+      // phone number here) and asks an administrator to help them sign in again instead. That mailbox
+      // being the recovery address too, Cognito is not left to choose a factor for anyone: the api
+      // sets each member's preference itself (services/api/src/aws/cognito.ts).
       accountRecovery: cognito.AccountRecovery.EMAIL_AND_PHONE_WITHOUT_MFA,
       // The email a new member gets when the api registers them. Cognito requires both
       // placeholders in the body: {username} is their email address, {####} the temporary password.
@@ -159,7 +161,7 @@ export class Auth extends Construct {
       'cognito-idp:AdminSetUserPassword',
       'cognito-idp:AdminInitiateAuth',
       // two-factor sign-in: answer the challenge, record a member's choice of factor, and the
-      // admin's "Reset two-factor" (AssociateSoftwareToken and VerifySoftwareToken take the
+      // admin's "Help them sign in again" (AssociateSoftwareToken and VerifySoftwareToken take the
       // sign-in session, not IAM)
       'cognito-idp:AdminRespondToAuthChallenge',
       'cognito-idp:AdminSetUserMFAPreference',

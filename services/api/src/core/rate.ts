@@ -2,7 +2,7 @@
  * A per-person daily allowance, counted in the table: `RATE#<sub>`/`<what>#<yyyy-mm-dd>` with a counter
  * that one conditional write moves (the same `consume` the invite counter uses), and a ttl a day later.
  */
-import type { KV } from '../ports';
+import type { KV, KVItem } from '../ports';
 
 /**
  * The same allowance over a longer or a shorter time than a day: `RATE#<key>`/`<what>#<seconds>#<n>`, where `n` counts
@@ -16,6 +16,12 @@ export async function allowWithin(kv: KV, key: string, what: string, max: number
   const sk = `${what}#${seconds}#${n}`;
   await kv.put({ pk, sk, type: 'rate', n: 0, max, expires: ends, ttl: ends + 86400 }, { ifNotExists: true });
   return (await kv.consume(pk, sk, { counter: 'n', max: 'max', expires: 'expires', now })) !== null;
+}
+
+/** Whether an allowance of `allowWithin` has anything left, without counting: for asking before it is known whether this is a use at all. */
+export async function leftWithin(kv: KV, key: string, what: string, seconds: number, nowMs: number): Promise<boolean> {
+  const it = await kv.get<KVItem & { n?: number; max?: number }>(`RATE#${key}`, `${what}#${seconds}#${Math.floor(Math.floor(nowMs / 1000) / seconds)}`);
+  return !it || Number(it.n ?? 0) < Number(it.max ?? 0);
 }
 
 /** Seconds until the window of `allowWithin` that is open now closes. */

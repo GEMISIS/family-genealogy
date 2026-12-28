@@ -55,8 +55,8 @@ declare module './core.ts' {
   }
 }
 
-/* The pages a signed-out person may open. signin-password, signin-code and signin-setup are the later steps of signing in (account.ts) */
-const PUBLIC = ['login', 'register', 'confirm', 'forgot', 'reset', 'signin-code', 'signin-setup', 'signin-password'] as const;
+/* The pages a signed-out person may open. signin-password, signin-code and signin-setup are the later steps of signing in (account.ts); join, helped and address-back are the pages behind links the site emailed (invitation.ts, own-sign-in.ts) */
+const PUBLIC = ['login', 'register', 'confirm', 'forgot', 'reset', 'signin-code', 'signin-setup', 'signin-password', 'join', 'helped', 'address-back'] as const;
 type PublicPage = (typeof PUBLIC)[number];
 function isPublic(h: string): h is PublicPage { return PUBLIC.some((p) => p === h); }
 let seq = 0;
@@ -65,6 +65,12 @@ A.current = (n) => n === seq;
    unlinked); the app does not ask in the first place. */
 function gated(): boolean { return st.api && !!st.user && st.user.settled === false; }
 A.gated = gated;
+/* Straight after the first emailed code there is one question before everything else: how they want to sign in from now on
+   (own-sign-in.ts). True when a visit to `h` leads there: always until the record is open, and later (a page that was asked
+   for by its address opens as usual) at the next visit to Home. */
+function choiceFirst(h: string): boolean {
+  return st.api && !!st.user && st.user.choose === true && h !== 'second-step' && h !== 'authenticator' && h !== 'address-back' && (!st.loaded || !h || h === 'home' || h === 'setup' || isPublic(h));
+}
 /* the first-sign-in setup has steps left (identity, or the later ones a member may skip) */
 /* an administrator tied to nobody who chose "Skip for now" on "Who are you?" (setup.ts): their landing page is the admin pages */
 function adminSkipped(): boolean { return gated() && !!st.user && st.user.isAdmin && st.user.unlinked === true && setupSkip.has(st.user.sub); }
@@ -76,7 +82,7 @@ A.drawHeader = () => {
   const mark = u.el('mark'), name = u.shortName();
   mark.innerHTML = '<span class="mark-t">' + u.esc(name) + '</span>';
   if (name !== u.siteTitle()) mark.setAttribute('aria-label', u.siteTitle() + ', home'); else mark.removeAttribute('aria-label');
-  const signed = !st.api || !!st.user, gate = gated(), admin = !!(st.api && st.user && st.user.isAdmin);
+  const signed = !st.api || !!st.user, asking = !!(st.user && st.user.choose) && !st.loaded, gate = gated() || asking, admin = !!(st.api && st.user && st.user.isAdmin) && !asking;
   document.body.classList.toggle('signed-out', !signed);
   /* before identity is settled: no way into the record from the header (no sections, no search). An
      administrator keeps their own menu, with the admin pages and the way back to the setup in it. */
@@ -129,10 +135,13 @@ function inviteLink(hsh: string): boolean {
   try { sessionStorage.setItem('fh-invite', m[1]); } catch (e) { }
   return true;
 }
+/* An invitation the site emailed has a page of its own (invitation.ts). Its code is twice as long as one that may have to be typed
+   (services/api/src/core/invites.ts EMAILED_CODE_LENGTH), which is how it is known before anything is asked of the server. */
+function emailed(): boolean { try { return /^[A-Z2-9]{24}$/.test(sessionStorage.getItem('fh-invite') || ''); } catch (e) { return false; } }
 /* On to the registration page, with the code taken out of the address (and of the history): from /invite#<code>
    back to the site's own address, without loading the page again. */
 function toRegister(): void {
-  if (nav.api) { nav.go('register', { replace: true }); return; }
+  if (nav.api) { nav.go(emailed() ? 'join' : 'register', { replace: true }); return; }
   if (atInvitePath()) { history.replaceState(null, '', location.pathname.replace(/invite\/?$/, '') + '#register'); route(); return; }
   nav.go('register', { replace: true });
 }
@@ -155,6 +164,8 @@ function route(): void {
     if (!isPublic(hsh)) { if (hsh && hsh !== 'home' && hsh !== 'login' && hsh !== MISSING) remember(hsh); nav.go('login', { replace: true }); return; }
     v[hsh](n); setNav(''); focusMain(); return;
   }
+  if (choiceFirst(hsh)) { nav.go('second-step', { replace: true }); return; }
+  if (hsh === 'address-back') { v[hsh](n); setNav(''); focusMain(); return; } /* whoever is signed in here: the link says whose account it is about */
   const isAdmin = !!(st.user && st.user.isAdmin);
   /* The gate: identity is not settled. Only the setup (the page registered `open`) and, for an administrator,
      the admin pages (registered `admin`); every other hash goes to the setup. No view of the record runs, so
@@ -165,7 +176,7 @@ function route(): void {
     if (hsh !== 'setup') nav.go(adminSkipped() ? 'admin' : 'setup', { replace: true });
     return;
   }
-  if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password')) { nav.go('home', { replace: true }); return; }
+  if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password' || hsh === 'join' || hsh === 'helped')) { nav.go('home', { replace: true }); return; }
   /* The people first: whoever the address names (a slug can only be read once its person is held), or everyone for a
      page that still needs them. The page being left stays until they are here, or the indicator does; a page opened
      meanwhile is the one that is drawn. An admin page asks for nothing when it is about to be refused. */
@@ -362,12 +373,19 @@ store.onAuthRequired(() => {
   st.flash = takeSaid();
   /* a person opening their invite link has no session yet: the link leads to the registration page, not to sign-in */
   if (inviteLink(h)) { toRegister(); return; }
-  if (h && !isPublic(h) && h !== 'home' && h !== MISSING) remember(h);
-  if (nav.route() === 'login') route(); else nav.go('login', { replace: true });
+  /* a page for somebody signed out that was opened by its address (a link in an email, or a reload half way) is that page */
+  if (isPublic(h)) { route(); return; }
+  if (h && h !== 'home' && h !== MISSING) remember(h);
+  nav.go('login', { replace: true });
 });
 function toSetup(): void { if (nav.route() === 'setup') route(); else nav.go('setup', { replace: true }); }
 A.signedIn = (user, fresh) => {
   st.user = user;
+  /* the question that comes first, and a reload of its pages: neither needs the record */
+  const at = nav.route();
+  if (user.choose && (at === 'second-step' || at === 'authenticator')) { A.drawHeader(); route(); return; }
+  if (user.choose && (fresh || gated() || !at || at === 'home' || at === 'setup' || (isPublic(at) && at !== 'address-back'))) { A.drawHeader(); nav.go('second-step', { replace: true }); return; }
+  if (at === 'address-back') { A.drawHeader(); route(); return; }
   /* identity not settled: the setup and nothing else. The record is not asked for. */
   if (gated()) {
     /* the page that was asked for (fh-next) is kept: the setup goes there when it is over */
