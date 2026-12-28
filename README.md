@@ -21,23 +21,23 @@ in your own AWS account, open only to the relatives you invite.
   </tr>
   <tr>
     <td><img src="docs/screenshots/places-times.png" alt="Places and times: a globe showing where the family lived in a chosen year, above a timeline of family events and history"><br><sub><b>Places and times.</b> Where everyone was in any year, and what was happening around them.</sub></td>
-    <td><img src="docs/screenshots/story.png" alt="A story with a picture, numbered marks that lead to its sources, and a map of the journey it tells"><br><sub><b>Stories.</b> Written by relatives, with their sources, pictures and maps.</sub></td>
+    <td><img src="docs/screenshots/story.png" alt="A story with its cover picture, the text with small numbers that lead to its sources, and a card for a person it is about"><br><sub><b>Stories.</b> Written by relatives, with their sources, pictures and the people in them.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/photos.png" alt="The photographs page: portraits, groups, headstones and documents in a grid"><br><sub><b>Photos.</b> Portraits, groups, headstones, papers, and who is in them.</sub></td>
+    <td><img src="docs/screenshots/photos.png" alt="A family photograph open in the viewer, with a box and a name on each face and the list of who is who beside it"><br><sub><b>Photos.</b> Portraits, groups, headstones, papers, and a name on every face.</sub></td>
     <td><img src="docs/screenshots/review.png" alt="The review page: a suggested change shown as before and after, with its sources and buttons to accept or decline each part"><br><sub><b>Review.</b> What a relative suggests, before and after, with where it comes from.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/assistant.png" alt="An AI assistant answering a question about the family from the record, with links to the people it names"><br><sub><b>Assistants.</b> A relative's own AI assistant can read the record and propose what it finds.</sub></td>
-    <td><img src="docs/screenshots/dark.png" alt="A page of the site in dark colours"><br><sub><b>Dark</b>, when your computer is.</sub></td>
+    <td><img src="docs/screenshots/assistant.png" alt="The account page's AI assistant tab: two assistants connected, each with where it sends you and its own switch, and the steps to connect another"><br><sub><b>Assistants.</b> A relative's own AI assistant can read the record and propose what it finds.</sub></td>
+    <td><img src="docs/screenshots/dark.png" alt="The home page with its tree, in dark colours"><br><sub><b>Dark</b>, when your computer is.</sub></td>
   </tr>
 </table>
 
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/person.png" alt="A person's page: portrait, dates, life story, a line of their life over time, sources, and their family at the side"><br><sub><b>A person.</b> Their life, their family, and the source behind each statement.</sub></td>
-    <td width="25%"><img src="docs/screenshots/person-phone.png" alt="A person's page on a phone"><br><sub>On a phone.</sub></td>
-    <td width="25%"><img src="docs/screenshots/edit-phone.png" alt="Changing a date on a person's page on a phone, with the question: how do you know?"><br><sub>Adding a fact: how do you know?</sub></td>
+    <td width="25%"><img src="docs/screenshots/person-phone.png" alt="A person's page on a phone, with the folded family tree opened to show how they are related to you"><br><sub>On a phone: how you are related.</sub></td>
+    <td width="25%"><img src="docs/screenshots/edit-phone.png" alt="Changing the date and place of a birth on a phone, in a dialog of its own"><br><sub>Fixing a fact, anywhere.</sub></td>
   </tr>
 </table>
 
