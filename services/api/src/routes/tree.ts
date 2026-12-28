@@ -5,7 +5,8 @@ import { battleDetail, conflictDetail, conflictList, enslavedDetail, enslavedSea
 import { personPage } from '../core/person-page';
 import type { JourneyFilter } from '../core/journeys';
 import { JOURNEY_KINDS, journeyArcs, journeyDetail, journeysIn, listJourneys } from '../core/journeys';
-import { JOURNEYS_DEFAULT_LIMIT, JOURNEYS_MAX_LIMIT, VISIT_MAX_IDS, journeyPage, visitsAsked } from '../core/lookup';
+import { GROUNDS_DEFAULT_LIMIT, JOURNEYS_DEFAULT_LIMIT, JOURNEYS_MAX_LIMIT, VISIT_DEFAULT_LIMIT, VISIT_MAX_IDS, VISIT_MAX_LIMIT, isSection, journeyPage, visitGrounds, visitListing, visitSearch, visitsAsked } from '../core/lookup';
+import type { VisitAsk } from '../core/lookup';
 import { lifeOf, linkEvidence } from '../core/life';
 import { SHAPE } from '../core/parts';
 import { relativeView, viewerOf } from '../core/relative';
@@ -44,6 +45,33 @@ const MAX_QUERY_CHARS = 200;
 function filter(v: string | undefined): string | undefined | null {
   if (v === undefined || v === '') return undefined;
   return TOKEN_RE.test(v) ? v : null;
+}
+
+/** One page of the places to visit (core/lookup.ts): the parameters are read and checked here. */
+function visitPageOf(req: HttpReq, user: SessionUser, snap: Snapshot): HttpRes {
+  const q = req.query;
+  if ((q.q ?? '').length > MAX_QUERY_CHARS) return badRequest('The search text is too long.');
+  if (q.order !== undefined && q.order !== 'page') return badRequest('order must be page.');
+  const rg = filter(q.rg);
+  if (rg === null) return badRequest('A filter value is not valid.');
+  if (q.person !== undefined && q.person !== '' && (!isId(q.person) || !snap.index.pos.has(q.person))) return noSuchPerson();
+  const kinds = q.rel === undefined ? ['names', 'unit', 'context'] : q.rel.split(',').filter(Boolean);
+  if (kinds.some((k) => !['names', 'unit', 'context'].includes(k))) return badRequest('rel: names, unit or context, separated by commas.');
+  const first = q.first === undefined || q.first === '' ? [] : idList(q.first, VISIT_MAX_IDS);
+  if (!first) return badRequest(`first: up to ${VISIT_MAX_IDS} ids, separated by commas.`);
+  if (q.graves !== undefined && !isSection(q.graves)) return badRequest('graves: the id of a section of the page.');
+  const ask: VisitAsk = {
+    q: (q.q ?? '').trim(), rg: rg ?? '', person: q.person ?? '', first,
+    shown: { names: kinds.includes('names'), unit: kinds.includes('unit'), context: kinds.includes('context') },
+    ...(q.cast === '0' ? { bare: true } : {}),
+    offset: intParam(q.offset, 0, 0, 999_999_999),
+    limit: intParam(q.limit, q.graves === undefined ? VISIT_DEFAULT_LIMIT : GROUNDS_DEFAULT_LIMIT, 1, VISIT_MAX_LIMIT),
+  };
+  const { as, me } = viewOf(req, snap, user);
+  const key = shortHash(JSON.stringify([ask, q.order ?? '', q.graves ?? '']));
+  return kept(req, viewTag(snap, `visitpage-${key}`, as), () =>
+    JSON.stringify({ rev: snap.rev, as, ...(q.graves !== undefined ? visitGrounds(snap, ask, q.graves) : q.order ? visitListing(snap, ask, me) : visitSearch(snap, ask, me)) }),
+  );
 }
 
 /** A list of ids separated by commas, each once. Null when one of them is no id, or there are more than `most`. */
@@ -584,7 +612,9 @@ export const treeRoutes: Route[] = [
 
   // Journeys: travelling from one place to another, with who travelled. Filters: person, kind,
   // yearFrom/yearTo, fromCountry/fromRegion, toCountry/toRegion, ids. With any of ids, family, q, limit, offset,
-  // leads or as, the answer is one page of the list with the travellers on it (core/lookup.ts, `journeyPage`).
+  // leads, as, first or match, the answer is one page of the list with the travellers on it (core/lookup.ts, `journeyPage`).
+  // `match=words`: every word of `q` somewhere in the journey's words or years; `first=`: these people's journeys first;
+  // `cast=0`: no `cast` (a picker names nobody).
   signedIn('GET', '/api/journeys', async ({ req, user, deps }) => {
     const q = req.query;
     const f: JourneyFilter = {};
@@ -611,10 +641,13 @@ export const treeRoutes: Route[] = [
       f.person = q.person;
     }
     const journeys = listJourneys(snap, f).filter((j) => !ids || ids.includes(j.id));
-    if (!['ids', 'family', 'q', 'limit', 'offset', 'leads', 'as'].some((k) => q[k] !== undefined)) return json(200, { total: journeys.length, journeys });
+    if (!['ids', 'family', 'q', 'limit', 'offset', 'leads', 'as', 'first', 'match', 'cast'].some((k) => q[k] !== undefined)) return json(200, { total: journeys.length, journeys });
     if ((q.q ?? '').length > MAX_QUERY_CHARS) return badRequest('The search text is too long.');
+    if (q.match !== undefined && q.match !== 'words') return badRequest('match must be words.');
+    const first = q.first === undefined || q.first === '' ? [] : idList(q.first, VISIT_MAX_IDS);
+    if (!first) return badRequest(`first: up to ${VISIT_MAX_IDS} ids, separated by commas.`);
     const { as, me } = viewOf(req, snap, user);
-    const ask = { family: flag(q.family), leads: flag(q.leads), q: (q.q ?? '').trim(), offset: intParam(q.offset, 0, 0, 999_999_999), limit: intParam(q.limit, JOURNEYS_DEFAULT_LIMIT, 1, JOURNEYS_MAX_LIMIT) };
+    const ask = { family: flag(q.family), leads: flag(q.leads), q: (q.q ?? '').trim(), offset: intParam(q.offset, 0, 0, 999_999_999), limit: intParam(q.limit, JOURNEYS_DEFAULT_LIMIT, 1, JOURNEYS_MAX_LIMIT), ...(q.match ? { words: true } : {}), ...(first.length ? { first } : {}), ...(q.cast === '0' ? { bare: true } : {}) };
     return kept(req, viewTag(snap, `journeys-${shortHash(JSON.stringify([f, ids, ask]))}`, as), () => JSON.stringify({ rev: snap.rev, as, ...journeyPage(snap, journeys, ask, as, me) }));
   }),
 
@@ -638,7 +671,9 @@ export const treeRoutes: Route[] = [
     return service ? json(200, service) : error(404, 'not_found', 'The service record has not been published yet.');
   }),
 
-  // with `ids` or `people`, only those places to see (core/lookup.ts, `visitsAsked`): what one story shows
+  // With `ids` or `people`, only those places to see (core/lookup.ts, `visitsAsked`): what one story shows. With any of
+  // limit, offset, q, rg, person, rel, first, order or graves, one page of them: `order=page` as "Places to visit" lays
+  // them out, with its counts (`visitListing`); `graves=<section>`, the burial grounds of one section; else a search.
   signedIn('GET', '/api/visit', async ({ req, user, deps }) => {
     const q = req.query;
     const some = q.ids ?? q.people;
@@ -646,7 +681,10 @@ export const treeRoutes: Route[] = [
     if (some !== undefined && !named?.length) return badRequest(`ids (of places to see) or people: up to ${VISIT_MAX_IDS} ids, separated by commas.`);
     const snap = await recordFor(req, deps);
     if (!snap.visit) return error(404, 'not_found', 'The places to see have not been published yet.');
-    if (!named) return json(200, snap.visit);
+    if (!named) {
+      if (!['limit', 'offset', 'q', 'rg', 'person', 'rel', 'first', 'order', 'graves'].some((k) => q[k] !== undefined)) return json(200, snap.visit);
+      return visitPageOf(req, user, snap);
+    }
     const { as, me } = viewOf(req, snap, user);
     return kept(req, viewTag(snap, `visit-${shortHash(JSON.stringify([q.ids === undefined, named]))}`, as), () => JSON.stringify({ rev: snap.rev, as, ...visitsAsked(snap, named, q.ids === undefined, me) }));
   }),

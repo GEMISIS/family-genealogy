@@ -89,7 +89,7 @@ export interface LoadedRecord {
   /** Names recorded beside each person's own record (married names, spellings, nicknames), for search. */
   namesOf: Map<string, string[]>;
   /** For the list of chapters: the words in each (its reading time) and the places it is about, by slug. */
-  storyStats: Map<string, { words: number; places: string[] }>;
+  storyStats: Map<string, { words: number; places: string[]; cards: string[]; about: string[] }>;
   /** (source number, person id) for every citation made on a line of someone's timeline. */
   timelineCitations: [number, string][];
   /** Scans and saved copies of each source, in page order (hidden ones left out). */
@@ -535,9 +535,12 @@ export async function loadRecord(db: Db): Promise<LoadedRecord> {
       return [...new Set(names.filter(Boolean))].slice(0, 12);
     };
     // the chapters' texts are read once for what the list says of each, and not kept
-    const storyStats = new Map<string, { words: number; places: string[] }>();
+    const storyStats = new Map<string, { words: number; places: string[]; cards: string[]; about: string[] }>();
     for (const r of await q.query<Row & { slug: string }>('SELECT slug, body, body_md FROM fh.story WHERE hidden_at IS NULL')) {
-      storyStats.set(r.slug, { words: storyMdRefs(storedMarkdown(r)).words, places: placesOfStory(r.slug) });
+      const refs = storyMdRefs(storedMarkdown(r));
+      // whom it is about, for which places to visit are its own (`GET /api/visit?order=page`): its list, its cards, its links
+      const about = [...new Set([...storyPeople.filter((sp) => sp.story_slug === r.slug && isKnown(sp.person_id)).map((sp) => sp.person_id), ...refs.people])];
+      storyStats.set(r.slug, { words: refs.words, places: placesOfStory(r.slug), cards: refs.visits, about });
     }
     return { version, raw, timelineCitations, files, tags, homes, history: historyRows.map(historyOf), storiesOf, journeys, namesOf, storyStats, hidden };
   });

@@ -491,6 +491,23 @@ Tree
     these ids, in the order asked, or the six that concern any of these people the most (`web/src/visit-rank.ts`, the
     rule for a story that names no place itself). At most 200 ids, else `400 bad_request`; `cast` is everyone they
     concern; more in `total` than in `entries` says the answer was cut short by its size (about 850 kB).
+  - **A page at a time.** With any of `order`, `limit`, `offset`, `q`, `rg`, `person`, `rel`, `first` or `graves` (and
+    neither `ids` nor `people`): `{rev, as, total, offset, …}` with an `ETag`, `q` at most 200 characters. `limit` is
+    24 unless said, at most 200; a page may be shorter (about 850 kB with its people). The filters: `q`, words that
+    each have to be in the title, keeper, town, region or country, accents aside; `rg`, one region; `person`, what
+    concerns them (`404 not_found` as their page); `rel`, the kinds shown (`names,unit,context`). `cast=0` leaves
+    `cast` empty, for a picker that names nobody.
+    - As a search: `{…, entries, cast}`, in the record's order, or with `first=` (at most 200 ids) those concerning
+      most of those people first.
+    - `order=page`, the page "Places to visit": `entries` in its order (near home first, what names an ancestor before
+      context; then region by region; then what no region names: `web/src/visit-list.ts`, which the page uses too),
+      with `all`, `counts: {names, unit, context}` (of every place that answers, whichever kinds are shown),
+      `regions`, `unplaced`, `buried` (people in the burial grounds), `sections: [{key, places, grounds, buried}]`
+      (`key`: a region's id, `~near` or `~else`; grounds are counted only while "names" is shown) and `stories`
+      (by place, the chapters it belongs to). With `offset=0`, when the burial grounds name no more than 400 people,
+      `graves` holds them all and `cast` their people too.
+    - `graves=<section key>`: `{total, offset, graves}`, the burial grounds of one section, 40 unless `limit` says.
+      Their people go by the ids and names the record of places has.
 - `GET /api/media` → `[media with url]`; `GET /api/media/file/{name}` → 302 to a presigned URL
   (`Cache-Control: private, max-age=3000`; sign with a time bucket so the URL is stable for ~1 h).
   In JSON responses every media record carries `url` = `/api/media/file/<basename>` and people
@@ -873,15 +890,22 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       and the pictures from the story's own answer (`refs.media`) or `GET /api/pictures?ids=`, with whoever is in them
       (the viewer names them). Of the places to visit and the journeys only its own are read (`storiesApi.placesOf`,
       `journeysNamed`): those its cards name came with it (`refs.visits`, `refs.journeys`), or for a draft are asked for by
-      id, and for a story that names no place `GET /api/visit?people=` picks them. The editor reads both lists whole, to
-      choose from. A link is taken off only
+      id, and for a story that names no place `GET /api/visit?people=` picks them. The editor reads the places and
+      journeys on the cards of the text by id (a pasted one when it is pasted), and its "Add a place" and "Add a
+      journey" tools search the record as the writer types, 200 ms after the typing pauses, 40 at a time, showing only
+      the answer to what is typed (`GET /api/visit?q=&first=` and `GET /api/journeys?q=&first=&match=words`, `first`
+      the story's people, so that what concerns them is offered before anything is typed). A link is taken off only
       when `A.absent` says there is nobody by that id (online the server has already left out what may not be seen).
     - A caller that builds its HTML at once (a card of the review queue, a card or a pasted picture in the editor), or
       that did not ask first for a card's person, travellers or place picture (a life story on a person's page), gets a
       place, which is filled when what it shows has arrived.
     - The list of stories draws each cover from its row's `heroMedia` and asks for nothing.
-    - Places to visit asks for the people it names while they are at most 400, so that each link carries the person's
-      name; with more, the links are by id (`/people/<id>`), which opens the same page.
+    - Places to visit asks for `GET /api/visit?order=page&limit=24`. A record that fits in that answer is then laid
+      out in the browser and its choices need nothing more. A larger one is read a page at a time: each section's
+      heading says how many it has, "Show more places" puts the next in under what is there, the burial grounds of a
+      section are asked for when it is opened, a changed choice asks for its first page, and a shared place further
+      down is read up to. Where the names on a page are by id (`/people/<id>`) the link opens the same page. The
+      read-only build draws it whole from `data/visit.json`.
     - The editor's picture chooser is `GET /api/pictures?q=&first=<the story's people>&limit=24`; "Pictures of the
       people in this story first" is said when the first of them names one.
     - My story asks for the member's own person, those in their pictures and those on their moves, and calls
@@ -2598,7 +2622,10 @@ section is the detail. `docs/database.md` describes every table and query.
   as `?reason=` or a JSON body `{reason}`; the citations that go with a link or a partnership are kept with the
   entry and come back when the removal is undone, where their sources are still in the record); `POST /api/admin/partnerships` `{a, b, kind?, startDate?, startPlace?,
   endDate?, endReason?, grade?, evidence?}`; `PATCH`/`DELETE /api/admin/partnerships/{id}`;
-  `GET /api/admin/links/unsourced` → `{parentLinks, partnerships, totals}`.
+  `GET /api/admin/links/unsourced` → `{parentLinks, partnerships, totals}`: the first 2000 of each, by name; with
+  `limit` (100 unless said, at most 200), `offset` or `list=parentLinks|partnerships`, that many of each list from
+  there, or of the one named (the other empty). `totals` always counts all. The page reads 100 of each and more of
+  either with "Show more".
 - Sources: `POST /api/admin/sources` `{title, url?, kind?, says?, quote?, checked?, heldBy?, reference?}`;
   `PATCH /api/admin/sources/{n}`; `POST /api/admin/sources/{n}/files` `{uploadId, page?}` (an **approved** upload
   becomes a scan of the source; `409 not_approved`); `PATCH /api/admin/source-files/{id}` `{page}`;
@@ -3195,8 +3222,8 @@ grade, people: [person ids], event}`.
   `{total, journeys: [JourneyBrief]}`, dated ones in order of time (a journey is placed at the year it
   left, else the year it arrived), then the undated. A range of years takes every journey under way in
   it and none without a year. `400 bad_request` for a bad filter, `404 not_found` for an unknown person.
-  - **A page at a time.** With any of `ids`, `family=1`, `q`, `limit`, `offset`, `leads` or `as` (without them the answer
-    is as above) → `{rev, as, total, offset, all, inFamily, everyone, decades: [[decade|null, count]], journeys:
+  - **A page at a time.** With any of `ids`, `family=1`, `q`, `limit`, `offset`, `leads`, `as`, `first`, `match` or
+    `cast` (without them the answer is as above) → `{rev, as, total, offset, all, inFamily, everyone, decades: [[decade|null, count]], journeys:
     [JourneyBrief], cast: [PersonView]}`, in the same order and with its `ETag`.
     - `family=1`: those with a traveller in the family of `as`: that person, their direct ancestors through proven
       links, everyone descended from any of those, and the husbands and wives of them all. When none is theirs,
@@ -3204,6 +3231,8 @@ grade, people: [person ids], event}`.
       the reader has possible parents switched on.
     - `ids`: only these journeys (at most 200 ids, else `400 bad_request`): what the cards of one story name.
     - `q`: the words, together, must be in the title, the ship, a place or a traveller's name, accents aside.
+      `match=words` (the story editor): each word somewhere in those or in the years.
+    - `first=` (at most 200 ids): those most of these people travelled on come first. `cast=0`: nobody in `cast`.
     - `all` counts the journeys the other filters leave, `inFamily` how many of those are the family's, `total` what
       the list holds; `decades` counts the whole list by decade, in its order (`null`: no year).
     - `cast` is everyone who travelled on those sent. `limit` is 100 unless said, at most 200; a page may be

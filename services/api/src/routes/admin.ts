@@ -341,7 +341,13 @@ export const adminRoutes: Route[] = [
   adminOnly('POST', '/api/admin/facts/:type/:id/delete', ({ req, params, user, deps }) => facting(async () => (isFactType(params.type) ? json(200, { deleted: await deps.facts.remove(user, params.type, params.id, readJsonBody(req)) }) : error(404, 'not_found')))),
 
   // --- parent links and partnerships ---------------------------------------------------------------------
-  adminOnly('GET', '/api/admin/links/unsourced', async ({ deps }) => json(200, await deps.admin.unsourcedLinks())),
+  // with `limit`, `offset` or `list`, a page of each list (or of one): without, the first 2000 of each, as before
+  adminOnly('GET', '/api/admin/links/unsourced', async ({ req, deps }) => {
+    const q = req.query;
+    if (q.limit === undefined && q.offset === undefined && q.list === undefined) return json(200, await deps.admin.unsourcedLinks());
+    if (q.list !== undefined && q.list !== 'parentLinks' && q.list !== 'partnerships') return error(400, 'bad_request', 'list must be parentLinks or partnerships.');
+    return json(200, await deps.admin.unsourcedLinks({ limit: intParam(q.limit, 100, 1, 200), offset: intParam(q.offset, 0, 0, 10_000_000), list: q.list }));
+  }),
   adminOnly('POST', '/api/admin/links', ({ req, user, deps }) => answering(async () => json(200, { link: await deps.admin.putLink(user, readJsonBody(req)) }))),
   adminOnly('PATCH', '/api/admin/links/:child/:parent', ({ req, params, user, deps }) =>
     answering(async () => json(200, { link: await deps.admin.putLink(user, readJsonBody(req), { childId: params.child, parentId: params.parent }) })),

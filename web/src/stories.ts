@@ -30,6 +30,8 @@ import { REL, cap, concerned, drawHooks, drawJourneys, figureOf, globeLeft, jour
 import { pictureOf } from './photos-api.ts';
 import { canDraw, needDrawing } from './story-needs.ts';
 import type { Drawing, Relevance } from './story-draw.ts';
+import { ELSEWHERE, NEAR, inPageOrder } from './visit-list.ts';
+import type { PlaceListing } from './stories-api.ts';
 import { isWithdrawn } from './propose.ts';
 import { renderStory } from './story-md.ts';
 import { PERSON_LINK, allowInline } from './inline.ts';
@@ -461,87 +463,250 @@ v.stories = () => {
 /* ---------- every place to visit ---------- */
 const shown: Record<Relevance, boolean> = { names: true, unit: true, context: true };
 function isRelevance(s: string | undefined): s is Relevance { return s === 'names' || s === 'unit' || s === 'context'; }
+const allShown = (): boolean => shown.names && shown.unit && shown.context;
+/* places drawn at a time, online, when the record has more than these; and how many a search for one place asks for */
+const PLACES_AT_ONCE = 24, PLACES_AT_MOST = 200;
+
+/* one section of the page (visit-list.ts), by what it holds */
+interface SectionCount { key: string; places: number; grounds: number; buried: number }
+/* The places as they are shown with one choice of kinds. `entries` is what has been read of them, in the page's order:
+   all of them at once for a small record and the read-only build; for a large one online, a page at a time (`more`). */
+interface PlacesView {
+  total: number;
+  buried: number;
+  sections: SectionCount[];
+  entries: VisitEntry[];
+  stories(id: string): readonly { slug: string; title: string }[] | undefined;
+  /** the next of them, added to `entries` and ready to be drawn */
+  more(limit: number): Promise<void>;
+  /** the burial grounds of a section: those here at once, or a page of them from `offset` */
+  grounds(key: string): Grave[] | null;
+  groundsFrom(key: string, offset: number): Promise<{ total: number; graves: Grave[] }>;
+}
+/* the record of places as the page knows it: what does not change with the choice of kinds */
+interface PlacesRecord {
+  all: number;
+  counts: Record<Relevance, number>;
+  regions: VisitData['regions'];
+  unplaced: number;
+  view(): PlacesView | Promise<PlacesView>;
+}
+
+/* The pictures of the places, and the people they name: a name is a link by the id the record of places has, so the
+   page reads and works without them; they are asked for so that each link carries the person's name, while that is a
+   few requests (the burial grounds of a large family name thousands). A failure leaves the links by id. */
+const NAMES_ASKED = 400;
+function drawable(entries: readonly VisitEntry[], graves: readonly Grave[]): Promise<void> {
+  const buried = graves.flatMap((g) => g.people.map((q) => q.id));
+  const named = buried.length + entries.reduce((n, e) => n + (e.people || []).length, 0);
+  return needDrawing([{ people: named > NAMES_ASKED ? [] : buried }], { places: entries.map((entry) => ({ entry: named > NAMES_ASKED ? { media: entry.media } : entry })) }).then(null, () => { });
+}
+/* everything is here: the choice of kinds only lays it out again */
+function wholeRecord(d: VisitData, stories: (id: string) => readonly { slug: string; title: string }[] | undefined): PlacesRecord {
+  const entries = d.entries || [], graves = d.graves || [];
+  const count = (rel: Relevance): number => entries.filter((e) => e.relevance === rel).length;
+  return {
+    all: entries.length, counts: { names: count('names'), unit: count('unit'), context: count('context') }, regions: d.regions || [], unplaced: d.unplaced || 0,
+    view: () => {
+      const sections = inPageOrder<VisitEntry, Grave>({ regions: d.regions, entries, graves }, shown), list = sections.flatMap((x) => x.entries);
+      return {
+        total: list.length, buried: graves.reduce((n, g) => n + g.people.length, 0), entries: list, stories,
+        sections: sections.map((x) => ({ key: x.key, places: x.entries.length, grounds: x.grounds.length, buried: x.grounds.reduce((n, g) => n + g.people.length, 0) })),
+        more: () => Promise.resolve(), grounds: (key) => sections.find((x) => x.key === key)?.grounds || [], groundsFrom: () => Promise.resolve({ total: 0, graves: [] }),
+      };
+    },
+  };
+}
+/* online, more than one answer holds: each choice of kinds is read from its first page on. `first`: the page read already, of every kind */
+function pagedRecord(first: PlaceListing): PlacesRecord {
+  const known: Record<string, { slug: string; title: string }[]> = {};
+  const rel = (): string | undefined => (allShown() ? undefined : REL.map((r) => r[0]).filter((k) => shown[k]).join(','));
+  const viewOf = (from: PlaceListing): PlacesView => {
+    const entries: VisitEntry[] = [];
+    const take = (a: PlaceListing): void => { Object.assign(known, a.stories); entries.push(...a.entries); view.total = a.total; };
+    const view: PlacesView = {
+      total: from.total, buried: from.buried, sections: from.sections, entries, stories: (id) => known[id],
+      more: (limit) => storiesApi.placeListing({ offset: entries.length, limit, rel: rel() }).then((a) => {
+        if (!a) return;
+        return drawable(a.entries, []).then(() => { take(a); if (!a.entries.length) view.total = entries.length; });
+      }),
+      grounds: (key) => (first.graves ? inPageOrder<VisitEntry, Grave>({ regions: first.regions, entries: [], graves: first.graves }, shown).find((x) => x.key === key)?.grounds || [] : null),
+      groundsFrom: (key, offset) => storiesApi.placeGrounds(key, offset),
+    };
+    take(from);
+    return view;
+  };
+  return {
+    all: first.all, counts: first.counts, regions: first.regions, unplaced: first.unplaced,
+    view: () => {
+      if (allShown()) return drawable(first.entries, first.graves || []).then(() => viewOf(first));
+      return storiesApi.placeListing({ offset: 0, limit: PLACES_AT_ONCE, rel: rel() }).then((a) => { const x = a || { ...first, total: 0, entries: [], sections: [] }; return drawable(x.entries, []).then(() => viewOf(x)); });
+    },
+  };
+}
+/* The places to visit, ready to be drawn; null when this copy of the record has none. Online one answer brings the first
+   of them in the page's order, with everything when the record is small; the read-only build has them all in memory. */
+function readPlaces(): Promise<PlacesRecord | null> {
+  if (!st.api) {
+    return Promise.all([storiesApi.visit(), storiesApi.all().then((d) => d, (): StoryDoc[] => [])]).then(([d, docs]) => {
+      if (!d) return null;
+      /* the stories each place belongs to (the same rule the story page uses) */
+      const inStories = new Map<string, { slug: string; title: string }[]>();
+      docs.forEach((doc) => { placesOfStory(doc, d).forEach((sp) => { const l = inStories.get(sp.entry.id); if (l) l.push(doc); else inStories.set(sp.entry.id, [doc]); }); });
+      return drawable(d.entries || [], d.graves || []).then(() => wholeRecord(d, (id) => inStories.get(id)));
+    });
+  }
+  return storiesApi.placeListing({ offset: 0, limit: PLACES_AT_ONCE }).then((a) => {
+    if (!a) return null;
+    if (a.entries.length < a.all || !a.graves) return drawable(a.entries, a.graves || []).then(() => pagedRecord(a));
+    return drawable(a.entries, a.graves).then(() => wholeRecord({ regions: a.regions, entries: a.entries, graves: a.graves || [], unplaced: a.unplaced }, (id) => a.stories[id]));
+  });
+}
+
 v.storiesPlaces = (seq) => {
   /* the heading and the tabs at once; the places wait in the panel under them */
   const panel = tabPage('places', '');
   u.title('Places to visit');
   sweep();
-  const read = Promise.all([storiesApi.visit(), storiesApi.all().then((d) => d, (): StoryDoc[] => [])]).then((r) => forPlaces(r[0]).then(() => r));
-  u.whileLoading(panel, 'Finding the places to visit…', read, { shape: 'cards', count: 4 }).then((r) => {
+  /* (the choice of kinds as it was left is applied when the page is drawn) */
+  const read = readPlaces().then((r) => (r ? Promise.resolve(r.view()).then((first) => ({ r, first })) : null));
+  u.whileLoading(panel, 'Finding the places to visit…', read, { shape: 'cards', count: 4 }).then((got) => {
     if (!A.current(seq)) return;
-    if (!r[0]) { tabPage('places', '<p class="note sto-empty">The places to visit are not part of this copy of the family record yet.</p>'); return; }
-    if (!r[0].entries.length && grownOnSite(st.meta)) { tabPage('places', '<p class="note sto-empty">There are no places to visit yet. The list comes from research files, when a family keeps them; graves and homes are on each person’s page, and on <a href="#times">Places and times</a>.</p>'); return; }
-    drawPlaces(r[0], r[1]);
+    if (!got) { tabPage('places', '<p class="note sto-empty">The places to visit are not part of this copy of the family record yet.</p>'); return; }
+    if (!got.r.all && grownOnSite(st.meta)) { tabPage('places', '<p class="note sto-empty">There are no places to visit yet. The list comes from research files, when a family keeps them; graves and homes are on each person’s page, and on <a href="#times">Places and times</a>.</p>'); return; }
+    drawPlaces(got.r, got.first, seq);
   }, (e: StoreError) => {
     if (!A.current(seq) || !panel.isConnected) return;
     panel.innerHTML = '<p class="field-err" role="alert">The places to visit could not be read: ' + esc(e.message) + ' <button type="button" class="btn quiet small" id="sto-retry">Try again</button></p>';
     u.el('sto-retry').addEventListener('click', () => { A.route(); });
   });
 };
-/* The pictures of the places, and the people they name: a name is a link by the id the record of places has, so the
-   page reads and works without them; they are asked for so that each link carries the person's name, while that is a
-   few requests (the burial grounds of a large family name thousands). A failure leaves the links by id. */
-const NAMES_ASKED = 400;
-function forPlaces(d: VisitData | null): Promise<void> {
-  if (!d) return Promise.resolve();
-  const buried = (d.graves || []).flatMap((g) => g.people.map((q) => q.id)), entries = d.entries || [];
-  const named = buried.length + entries.reduce((n, e) => n + (e.people || []).length, 0);
-  return needDrawing([{ people: named > NAMES_ASKED ? [] : buried }], { places: entries.map((entry) => ({ entry: named > NAMES_ASKED ? { media: entry.media } : entry })) }).then(null, () => { });
-}
-function drawPlaces(d: VisitData, docs: StoryDoc[]): void {
-  const regions = d.regions || [], graves = d.graves || [], entries = d.entries || [], figs: Media[] = [];
-  /* the stories each place belongs to (the same rule the story page uses) */
-  const inStories = new Map<string, { slug: string; title: string }[]>();
-  docs.forEach((doc) => { placesOfStory(doc, d).forEach((sp) => { const l = inStories.get(sp.entry.id); if (l) l.push(doc); else inStories.set(sp.entry.id, [doc]); }); });
-  const nearIds = new Set(regions.filter((r) => r.near).map((r) => r.id)), nearNames = regions.filter((r) => r.near).map((r) => r.label);
+function drawPlaces(rec: PlacesRecord, initial: PlacesView, seq: number): void {
+  const regions = rec.regions, figs: Media[] = [];
+  const nearNames = regions.filter((r) => r.near).map((r) => r.label);
   const nearText = nearNames.length > 1 ? nearNames.slice(0, -1).join(', ') + ' and ' + nearNames[nearNames.length - 1] : nearNames[0] || '';
-  const isNear = (x: { near_home?: 1; rg: string }): boolean => !!x.near_home || nearIds.has(x.rg);
-  const count = (rel: Relevance): number => entries.filter((e) => e.relevance === rel).length;
-  const nGraves = graves.reduce((t, g) => t + g.people.length, 0);
+  const count = (rel: Relevance): number => rec.counts[rel];
   tabPage('places',
     '<div class="sto-filter"><p class="sto-filter-l" id="sto-rel-l">Which places to show</p><div class="sto-chips" role="group" aria-labelledby="sto-rel-l">' +
     REL.map((r) => '<button type="button" class="sto-chip" data-rel="' + r[0] + '" aria-pressed="' + shown[r[0]] + '" title="' + esc(r[2]) + '"' + (count(r[0]) ? '' : ' disabled') + '>' + r[1] + ' <span>' + count(r[0]) + '</span></button>').join('') + '</div>' +
-    '<p class="note" id="sto-n" aria-live="polite"></p></div><div id="sto-places"></div>');
+    '<p class="note" id="sto-n" aria-live="polite"></p></div><div id="sto-places"></div><div id="sto-more"></div>');
+  const box = u.el('sto-places'), foot = u.el('sto-more');
+  const alive = (): boolean => A.current(seq) && box.isConnected;
+  let view = initial, turn = 0, reading = false, sought = '';
   const people = (g: Grave): string => g.people.map(concerned).join(', ');
-  /* the burial grounds of a region, folded away until asked for (they name ancestors: shown with that choice) */
-  function gravesOf(list: Grave[], label: string): string {
-    if (!list.length || !shown.names) return '';
-    const n = list.reduce((t, g) => t + g.people.length, 0);
-    return '<details class="sto-graves"><summary>' + (label === 'Elsewhere' ? 'Family graves not yet sorted into a state' : 'Family graves in ' + esc(label)) + ': ' + plural(n, 'person', 'people') + ' in ' + plural(list.length, 'burial ground', 'burial grounds') + '</summary><ul>' +
-      list.map((g) => '<li><b>' + esc(g.place) + '</b><span>' + people(g) + '</span></li>').join('') + '</ul></details>';
+  const ground = (g: Grave): string => '<li><b>' + esc(g.place) + '</b><span>' + people(g) + '</span></li>';
+  const labelOf = (key: string): string => (key === NEAR ? nearText || 'the places near home' : key === ELSEWHERE ? 'Elsewhere' : regions.find((r) => r.id === key)?.label || key);
+  /* the burial grounds of a section, folded away until asked for (they name ancestors: shown with that choice) */
+  function gravesOf(s: SectionCount): string {
+    if (!s.grounds) return '';
+    const label = labelOf(s.key), here = view.grounds(s.key);
+    return '<details class="sto-graves" data-graves="' + esc(s.key) + '"><summary>' + (label === 'Elsewhere' ? 'Family graves not yet sorted into a state' : 'Family graves in ' + esc(label)) + ': ' + plural(s.buried, 'person', 'people') + ' in ' + plural(s.grounds, 'burial ground', 'burial grounds') + '</summary><ul>' +
+      (here ? here.map(ground).join('') : '') + '</ul>' + (here ? '' : '<div class="sto-graves-more"></div>') + '</details>';
   }
-  const card = (e: VisitEntry): string => placeCard({ figs }, e, { stories: inStories.get(e.id), share: true });
+  /* a section's frame: its heading says how many it has, whether or not they are all here yet */
+  function frame(s: SectionCount, k: number): string {
+    const cards = s.places ? '<div class="sto-places"></div>' : '';
+    if (s.key === NEAR) return '<section class="sto-near" data-sec="' + k + '"><div class="sto-sec-h"><h2>Near home</h2><p class="note">Within a day’s drive' + (nearText ? ': ' + esc(nearText) : '') + ' · ' + plural(s.places, 'place', 'places') + '</p></div>' + (cards || '<p class="note">Nothing near home matches this choice.</p>') + '</section>';
+    const r = regions.find((x) => x.id === s.key);
+    const name = s.key === ELSEWHERE || !r ? 'Elsewhere' : esc(r.label) + (r.country !== r.label && r.country !== 'United States' ? ', ' + esc(r.country) : '');
+    return '<section class="sto-region" data-sec="' + k + '"><h3>' + name + ' <span>' + (s.places ? plural(s.places, 'place', 'places') : 'graves only') + '</span></h3>' + cards + '</section>';
+  }
+  /* Lays out what has been read and is not on the page yet, at the end of what is there: nothing above moves. A section's
+     graves follow once all its places have come. */
+  function lay(): void {
+    const sections = view.sections, have = view.entries.length;
+    let start = 0;
+    for (let k = 0; k < sections.length; k++) {
+      const s = sections[k];
+      if (s.places && start >= have) break;
+      let sec = box.querySelector<HTMLElement>('[data-sec="' + k + '"]');
+      if (!sec) {
+        if (s.key !== NEAR && !box.querySelector('.sto-far')) box.insertAdjacentHTML('beforeend', '<div class="sto-sec-h sto-far"><h2>Further afield</h2><p class="note">By state, then other countries</p></div>');
+        box.insertAdjacentHTML('beforeend', frame(s, k));
+        sec = box.lastElementChild as HTMLElement;
+      }
+      const cards = sec.querySelector<HTMLElement>(':scope > .sto-places');
+      if (cards) cards.insertAdjacentHTML('beforeend', view.entries.slice(start + cards.childElementCount, Math.min(start + s.places, have)).map((e) => placeCard({ figs }, e, { stories: view.stories(e.id)?.slice(), share: true })).join(''));
+      start += s.places;
+      if (start > have) break;
+      if (!sec.dataset.whole) { sec.dataset.whole = '1'; sec.insertAdjacentHTML('beforeend', gravesOf(s)); }
+    }
+    if (have >= view.total && rec.unplaced && shown.names && !box.querySelector('.sto-foot')) box.insertAdjacentHTML('beforeend', '<p class="note sto-foot">“Elsewhere” holds ' + plural(rec.unplaced, 'burial place', 'burial places') + ' whose wording names no state or country and that nothing else in the record places; each is on the person’s own page under “Buried”.</p>');
+    more();
+  }
+  function more(failed?: string): void {
+    const left = view.total - view.entries.length;
+    foot.innerHTML = left > 0 ? '<p class="actions">' + (failed ? '<span class="note" role="alert">' + esc(failed) + '</span><br>' : '') + '<button type="button" class="btn quiet" id="sto-more-b">Show more places (' + left + ' left)</button></p>' : '';
+    const b = u.$('sto-more-b'); if (b) b.addEventListener('click', () => { grow(b); });
+  }
+  /* the next page goes in under what is there, and the focus to the first of it */
+  function grow(btn: HTMLElement): void {
+    if (reading) return;
+    const t = turn, from = view.entries.length;
+    reading = true;
+    u.busy(btn, true, 'Fetching more places…');
+    view.more(PLACES_AT_ONCE).then(() => {
+      if (t !== turn || !alive()) return;
+      reading = false;
+      lay();
+      const next = box.querySelectorAll<HTMLElement>('article.sto-place')[from]; if (next) { next.tabIndex = -1; next.focus({ preventScroll: true }); }
+    }, (e: StoreError) => { if (t === turn && alive()) { reading = false; if (e.code !== 'signin') more(e.message); } });
+  }
+  /* a place that was shared is read up to, when it is not among those drawn yet (share.ts asks for it) */
+  function seek(): void {
+    if (!sought || reading || !alive()) return;
+    if (view.entries.some((e) => e.id === sought) || view.entries.length >= view.total) { sought = ''; return; }
+    const t = turn, had = view.entries.length;
+    reading = true;
+    view.more(PLACES_AT_MOST).then(() => { if (t !== turn || !alive()) return; reading = false; lay(); if (view.entries.length > had) seek(); }, () => { if (t === turn) { reading = false; sought = ''; more(); } });
+  }
   function draw(): void {
     figs.length = 0;
-    const order: Record<string, number> = { names: 0, unit: 1, context: 2 };
-    const list = entries.filter((e) => !isRelevance(e.relevance) || shown[e.relevance]);
-    /* near home is one list: what names an ancestor first, context last (the sort is stable) */
-    const near = list.filter(isNear).sort((a, b) => (order[a.relevance] ?? 3) - (order[b.relevance] ?? 3)), nearGraves = graves.filter(isNear);
-    let html = '';
-    if (nearIds.size || near.length || nearGraves.length) {
-      const g = gravesOf(nearGraves, nearText || 'the places near home');
-      html += '<section class="sto-near"><div class="sto-sec-h"><h2>Near home</h2><p class="note">Within a day’s drive' + (nearText ? ': ' + esc(nearText) : '') + ' · ' + plural(near.length, 'place', 'places') + '</p></div>' +
-        (near.length ? '<div class="sto-places">' + near.map(card).join('') + '</div>' : '<p class="note">Nothing near home matches this choice.</p>') + g + '</section>';
-    }
-    const far = regions.filter((r) => !r.near).map((r) => {
-      const cards = list.filter((e) => e.rg === r.id && !isNear(e)), g = gravesOf(graves.filter((x) => x.rg === r.id && !isNear(x)), r.label);
-      if (!cards.length && !g) return '';
-      return '<section class="sto-region"><h3>' + esc(r.label) + (r.country !== r.label && r.country !== 'United States' ? ', ' + esc(r.country) : '') + ' <span>' + (cards.length ? plural(cards.length, 'place', 'places') : 'graves only') + '</span></h3>' +
-        (cards.length ? '<div class="sto-places">' + cards.map(card).join('') + '</div>' : '') + g + '</section>';
-    }).join('');
-    /* nothing is lost to a region the list of regions does not name */
-    const ids = new Set(regions.map((r) => r.id)), strayCards = list.filter((e) => !ids.has(e.rg) && !isNear(e)), strayGraves = gravesOf(graves.filter((x) => !ids.has(x.rg) && !isNear(x)), 'Elsewhere');
-    const stray = strayCards.length || strayGraves ? '<section class="sto-region"><h3>Elsewhere <span>' + (strayCards.length ? plural(strayCards.length, 'place', 'places') : 'graves only') + '</span></h3>' + (strayCards.length ? '<div class="sto-places">' + strayCards.map(card).join('') + '</div>' : '') + strayGraves + '</section>' : '';
-    if (far || stray) html += '<div class="sto-sec-h"><h2>Further afield</h2><p class="note">By state, then other countries</p></div>' + far + stray;
-    if (d.unplaced && shown.names) html += '<p class="note sto-foot">“Elsewhere” holds ' + plural(d.unplaced, 'burial place', 'burial places') + ' whose wording names no state or country and that nothing else in the record places; each is on the person’s own page under “Buried”.</p>';
-    if (!shown.names && !shown.unit && !shown.context) html = '';
-    u.el('sto-places').innerHTML = html || '<p class="note">Nothing is chosen. Choose at least one of the three above.</p>';
-    u.el('sto-n').textContent = 'Showing ' + list.length + ' of ' + plural(entries.length, 'place', 'places') + (nGraves ? ', and the burial grounds of ' + plural(nGraves, 'more person', 'more people') + (shown.names ? '' : ' (shown with “Names an ancestor”)') : '') + '.';
+    box.innerHTML = '';
+    const nothing = !shown.names && !shown.unit && !shown.context;
+    if (nothing || !view.sections.length) { box.innerHTML = '<p class="note">Nothing is chosen. Choose at least one of the three above.</p>'; foot.innerHTML = ''; }
+    else lay();
+    u.el('sto-n').textContent = 'Showing ' + (nothing ? 0 : view.total) + ' of ' + plural(rec.all, 'place', 'places') + (view.buried ? ', and the burial grounds of ' + plural(view.buried, 'more person', 'more people') + (shown.names ? '' : ' (shown with “Names an ancestor”)') : '') + '.';
+  }
+  /* the graves of a section, when it is opened: read a page at a time */
+  function openGraves(d: HTMLDetailsElement): void {
+    const at = d.querySelector<HTMLElement>(':scope > .sto-graves-more'), ul = d.querySelector('ul');
+    if (!at || !ul || !d.open || d.dataset.read) return;
+    d.dataset.read = '1';
+    const read = (offset: number): void => {
+      u.whileLoading(at, 'Reading the burial grounds…', view.groundsFrom(d.dataset.graves || '', offset), { shape: 'rows', count: 3 }).then((r) => {
+        if (!d.isConnected) return;
+        ul.insertAdjacentHTML('beforeend', r.graves.map(ground).join(''));
+        const left = r.total - ul.childElementCount;
+        at.innerHTML = left > 0 && r.graves.length ? '<p class="actions"><button type="button" class="btn quiet small">Show more burial grounds (' + left + ' left)</button></p>' : '';
+        const b = at.querySelector('button'); if (b) b.addEventListener('click', () => { u.busy(b, true, 'Reading more…'); read(ul.childElementCount); });
+      }, (e: StoreError) => {
+        if (!d.isConnected || e.code === 'signin') return;
+        at.innerHTML = '<p class="field-err" role="alert">' + esc(e.message) + ' <button type="button" class="btn quiet small">Try again</button></p>';
+        at.querySelector('button')?.addEventListener('click', () => { at.innerHTML = ''; read(offset); });
+      });
+    };
+    read(0);
   }
   u.main.querySelectorAll<HTMLButtonElement>('.sto-chip').forEach((b) => {
-    b.addEventListener('click', () => { const rel = b.dataset.rel; if (!isRelevance(rel)) return; shown[rel] = !shown[rel]; b.setAttribute('aria-pressed', String(shown[rel])); draw(); });
+    b.addEventListener('click', () => {
+      const rel = b.dataset.rel; if (!isRelevance(rel)) return;
+      shown[rel] = !shown[rel]; b.setAttribute('aria-pressed', String(shown[rel]));
+      const t = ++turn, got = rec.view();
+      reading = false;
+      /* a small record is laid out again at once; a large one is asked for, and the list is as tall as it was meanwhile */
+      if (!('then' in got)) { view = got; draw(); return; }
+      foot.innerHTML = '';
+      u.whileLoading(box, 'Finding the places to visit…', got, { shape: 'cards', count: 4, height: box.offsetHeight }).then((next) => {
+        if (t !== turn || !alive()) return;
+        view = next; draw(); seek();
+      }, (e: StoreError) => { if (t === turn && alive() && e.code !== 'signin') box.innerHTML = '<p class="field-err" role="alert">The places to visit could not be read: ' + esc(e.message) + '</p>'; });
+    });
   });
-  u.el('sto-places').addEventListener('click', (e) => { const f = u.hit(e, '[data-fig]'); if (f) v.lightbox(figs, Number(f.dataset.fig)); });
+  box.addEventListener('click', (e) => { const f = u.hit(e, '[data-fig]'); if (f) v.lightbox(figs, Number(f.dataset.fig)); });
+  /* (`toggle` does not bubble: caught on the way down) */
+  box.addEventListener('toggle', (e) => { if (e.target instanceof HTMLDetailsElement) openGraves(e.target); }, true);
+  box.addEventListener('sto-find', (e) => { if (!sought && e instanceof CustomEvent && typeof e.detail === 'string') { sought = e.detail; seek(); } });
   draw(); u.title('Places to visit');
 }
 
