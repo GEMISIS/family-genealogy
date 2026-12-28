@@ -18,14 +18,15 @@
    Drawing: every limb is sampled once; a frame projects the samples (perspective, a slow turn about the
    vertical, a slight look down), sorts the pieces of limb, the leaves and the markers far to near, and fills
    each piece as a tapered outline with a lit edge, a shadowed edge and engraved bark lines on the thick
-   ones. Farther pieces fade toward the ground colour. Names are written last, never overlapping: the trunk,
-   then the grove (nearest generations first), then the few people nearest the viewer.
+   ones. Farther pieces fade toward the ground colour. Names are written last, never overlapping, not even while
+   one comes and another goes: the trunk, then the grove (nearest generations first), then the few people
+   nearest the viewer, a nearer generation before a further one where two would cross.
 
    Like the globe and the canopy it knows nothing about the record (views.ts hands it people), runs its
    loop only while something moves, stops when the page is hidden or the canvas is off screen, and does
    not turn by itself under prefers-reduced-motion. The shape and the screen maths are in tree3d-shape.ts
    (no DOM; tested in tree3d.test.ts). */
-import { TRUNK_HEIGHT as H, TRUNK_RADIUS as TR0, buildTree, confirmedAncestors, genOf, hashStr, hitTest, placeBoxes, project, rng, sureOf, yawToFront } from './tree3d-shape.ts';
+import { TRUNK_HEIGHT as H, TRUNK_RADIUS as TR0, SEEN, buildTree, confirmedAncestors, fadeLabels, genOf, hashStr, hitTest, placeBoxes, project, rng, sureOf, yawToFront } from './tree3d-shape.ts';
 import { buildGrove, buildMesh } from './tree3d-mesh.ts';
 import { createTreeGl } from './tree3d-gl.ts';
 import type { GlAcorn, GlColours, TreeGl } from './tree3d-gl.ts';
@@ -469,7 +470,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     const n = model.nodes[i], p = nodeP[i], big = n.kind === 'self';
     if (nameW[i] < 0) {
       ctx.font = nameFont(n); nameW[i] = ctx.measureText(short(n.name)).width + 2;
-      ctx.font = subFont(n); nameW[i] = Math.max(nameW[i], ctx.measureText(subOf(n)).width + 2);
+      ctx.font = subFont(n); nameW[i] = Math.max(nameW[i], ctx.measureText(subOf(n)).width + 10); /* (with its backing) */
     }
     const w = nameW[i], h = big ? 36 : n.kind === 'more' || n.kind === 'grove' || n.kind === 'acorn' ? 17 : 30, r = markR(i) + 3;
     let all: Box[];
@@ -490,31 +491,40 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     const lit = (i: number): boolean => i === hoverIdx || model.nodes[i].id === focusId;
     /* the trunk first, then the grove by generation (the children's trees and acorns, the marker, the grandchildren's …), then the ancestors nearest */
     const rank = (n: TreeNode): number => n.kind === 'self' ? -50 : n.kind === 'more' ? -41 : n.kind === 'grove' || n.kind === 'acorn' ? -46 + (-n.gen - 1) * 4 + (n.kind === 'acorn' ? 1 : 0) : 0;
-    const want = (i: number): number => { const n = model.nodes[i]; return (lit(i) ? -100 : rank(n)) + (nodeP[i].z - cam.dist) / size + (n.kind === 'anc' ? n.gen * 0.08 : 0); };
+    /* one already named keeps its place against one only a little better: names do not swap to and fro as it turns */
+    const held = (i: number): boolean => labelA[i] > 0.5;
+    const want = (i: number): number => { const n = model.nodes[i]; return (lit(i) ? -100 : rank(n)) + (nodeP[i].z - cam.dist) / size + (n.kind === 'anc' ? n.gen * 0.08 : 0) - (held(i) ? 0.3 : 0); };
+    /* where two ancestors' names would cross, the nearer generation is named */
+    const gen = (i: number): number => { const n = model.nodes[i]; return lit(i) || n.kind === 'self' ? -100 : n.kind === 'anc' ? n.gen : -50; };
     /* people: only the near half of the tree is named; whoever is pointed at or in focus has the page's card instead (or, with no card, a name of their own) */
-    const shown = (i: number): boolean => { const n = model.nodes[i]; return n.kind === 'anc' ? nodeP[i].z < cam.dist + size * 0.1 : !(crowded && n.gen <= -3 && (n.kind === 'grove' || n.kind === 'acorn')); };
+    const shown = (i: number): boolean => { const n = model.nodes[i]; return n.kind === 'anc' ? nodeP[i].z < cam.dist + size * (held(i) ? 0.2 : 0.1) : !(crowded && n.gen <= -3 && (n.kind === 'grove' || n.kind === 'acorn')); };
     const cand = all.filter((i) => grown(i) && (lit(i) ? !o.onHover : shown(i))).sort((x, y) => want(x) - want(y));
     const keep = new Set<number>();
-    for (const [k, a] of placeBoxes(cand.map(boxes), cw, ch, max, keepTop())) {
+    for (const [k, a] of placeBoxes(cand.map(boxes), cw, ch, max, keepTop(), cand.map(gen))) {
       const i = cand[k], kind = model.nodes[i].kind;
       if (a && (kind === 'acorn' || kind === 'grove')) { const list = [0, 1], was = alt[i], order = was ? [was].concat(list.filter((x) => x !== was)) : list; alt[i] = order[a]; }
       keep.add(i);
     }
-    let fading = false;
-    const k = reduced() ? 1 : 1 - Math.exp(-dt / 200);
+    const fading = fadeLabels(labelA, keep, box, reduced() ? 0 : dt);
     ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
     for (const i of all) {
-      const goal = keep.has(i) ? 1 : 0;
-      labelA[i] += (goal - labelA[i]) * (dt ? k : 1);
-      if (Math.abs(goal - labelA[i]) > 0.01) fading = true; else labelA[i] = goal;
-      if (labelA[i] < 0.02) continue;
+      if (labelA[i] < SEEN) continue;
       const n = model.nodes[i], bx = box(i), big = n.kind === 'self', sm = small(n);
       ctx.globalAlpha = labelA[i];
       ctx.font = nameFont(n); ctx.lineWidth = sm ? 3.5 : 4; ctx.strokeStyle = pal.halo; ctx.fillStyle = n.kind === 'more' ? pal.muted : pal.ink;
       const x = bx.x + bx.w / 2, y1 = bx.y + (big ? 17 : n.kind === 'more' ? 13 : sm ? 12.5 : 14);
       ctx.strokeText(short(n.name), x, y1); ctx.fillText(short(n.name), x, y1);
       const sub = subOf(n);
-      if (sub) { const dy = sm ? 11.5 : 14; ctx.font = subFont(n); ctx.lineWidth = 3.5; ctx.fillStyle = pal.muted; ctx.strokeText(sub, x, y1 + dy); ctx.fillText(sub, x, y1 + dy); }
+      if (sub) {
+        const dy = sm ? 11.5 : 14;
+        ctx.font = subFont(n);
+        /* the years stand on a quiet backing: an outline round each mark lets a branch through the spaces, and beside
+           a dash between two years it then reads as a line struck through them */
+        const half = ctx.measureText(sub).width / 2 + 5, r = 7, mid = y1 + dy - 4;
+        ctx.beginPath(); ctx.arc(x - half + r, mid, r, Math.PI / 2, Math.PI * 1.5); ctx.arc(x + half - r, mid, r, -Math.PI / 2, Math.PI / 2); ctx.closePath();
+        ctx.fillStyle = pal.halo; ctx.fill();
+        ctx.fillStyle = pal.muted; ctx.fillText(sub, x, y1 + dy);
+      }
     }
     ctx.globalAlpha = 1;
     return fading;

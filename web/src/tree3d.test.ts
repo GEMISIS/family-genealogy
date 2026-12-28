@@ -3,7 +3,7 @@
    Every person here is invented. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTree, confirmedAncestors, genOf, hitTest, placeBoxes, placeLabels, project, yawToFront } from './tree3d-shape.ts';
+import { SEEN, buildTree, confirmedAncestors, fadeLabels, genOf, hitTest, placeBoxes, placeLabels, project, yawToFront } from './tree3d-shape.ts';
 import { planGrove } from './tree3d-grove.ts';
 import type { DescIn } from './tree3d-grove.ts';
 import type { Camera, LinePerson, TreeAncestor, TreeData, V3 } from './tree3d-shape.ts';
@@ -220,3 +220,45 @@ test('placeBoxes: a label takes the first clear place offered; nothing above the
   assert.deepEqual(placeBoxes([[a]], 400, 300, 9, 60), [], 'under the caption');
 });
 
+
+test('placeBoxes: where two ancestors’ names would cross, the nearer generation is named and the further one waits', () => {
+  const at = (x: number, y = 50) => [{ x, y, w: 100, h: 30 }];
+  /* the further back is wanted first (it is nearer the viewer), and gives way all the same */
+  assert.deepEqual(placeBoxes([at(10), at(60)], 400, 300, 9, 2, [4, 2]), [[1, 0]]);
+  assert.deepEqual(placeBoxes([at(10), at(60)], 400, 300, 9, 2, [2, 4]), [[0, 0]]);
+  assert.deepEqual(placeBoxes([at(10), at(60)], 400, 300, 9, 2, [3, 3]), [[0, 0]], 'of one generation, the one wanted more');
+  /* it takes the room of all in its way only when every one of them is further back */
+  assert.deepEqual(placeBoxes([at(10), at(200), at(105)], 400, 300, 9, 2, [5, 1, 3]), [[0, 0], [1, 0]]);
+  assert.deepEqual(placeBoxes([at(10), at(200), at(105)], 400, 300, 9, 2, [5, 4, 3]), [[2, 0]]);
+  /* the count of names is still kept: one past it comes in only in another's room */
+  assert.deepEqual(placeBoxes([at(10), at(200), at(60)], 400, 300, 1, 2, [4, 4, 2]), [[2, 0]]);
+  assert.deepEqual(placeBoxes([at(10), at(200)], 400, 300, 1, 2, [4, 2]), [[0, 0]]);
+});
+
+test('fadeLabels: no two names that are seen ever lie over one another, and a newcomer waits for its room', () => {
+  const boxes = [{ x: 0, y: 0, w: 100, h: 30 }, { x: 50, y: 10, w: 100, h: 30 }], alpha = new Float32Array([1, 0]);
+  const over = () => alpha[0] >= SEEN && alpha[1] >= SEEN;
+  /* the second is wanted where the first stands: the first goes, quickly, and only then does the second come */
+  let frames = 0, gone = 0, last = 1;
+  while (fadeLabels(alpha, new Set([1]), (i) => boxes[i], 16) && frames < 500) {
+    frames++;
+    assert.ok(!over(), `both seen at frame ${frames}`);
+    assert.ok(alpha[0] <= last, 'it does not come back');
+    last = alpha[0];
+    if (!gone && alpha[0] < SEEN) gone = frames;
+  }
+  assert.deepEqual([alpha[0], alpha[1]], [0, 1]);
+  assert.ok(gone > 1 && gone < 20, `gone after ${gone} frames: a fade, not a long wait`);
+});
+
+test('fadeLabels: a name that leaves and would cross one already there is not drawn over it', () => {
+  const boxes = [{ x: 0, y: 0, w: 100, h: 30 }, { x: 60, y: 0, w: 100, h: 30 }], alpha = new Float32Array([1, 1]);
+  fadeLabels(alpha, new Set([0]), (i) => boxes[i], 16);
+  assert.deepEqual([alpha[0], alpha[1]], [1, 0]);
+  /* clear of the others it fades as it did, and a single drawing (no time passed) is at once as it should be */
+  const apart = new Float32Array([1, 1]);
+  fadeLabels(apart, new Set([0]), (i) => ({ x: i * 200, y: 0, w: 100, h: 30 }), 16);
+  assert.ok(apart[1] > 0.8 && apart[1] < 1);
+  fadeLabels(apart, new Set([1]), (i) => ({ x: i * 200, y: 0, w: 100, h: 30 }), 0);
+  assert.deepEqual([apart[0], apart[1]], [0, 1]);
+});
