@@ -84,15 +84,17 @@ function all(docs: readonly (string | Nameable | null | undefined)[], beside: Be
     media: named.media.concat(places.flatMap((x) => x.entry.media || [])).filter((id) => !(beside.waiting || {})[id]),
   };
 }
+/* who is in these pictures: the viewer names them when one is enlarged */
+const inThem = (ids: readonly string[]): string[] => ids.flatMap((id) => { const m = pictureOf(id); return m ? [...(m.people || []), ...(m.avatarFor ? [m.avatarFor] : [])] : []; });
 /** Whether all of it can be drawn now. */
 export function canDraw(docs: readonly (string | Nameable | null | undefined)[], beside: Beside = {}): boolean {
   const named = all(docs, beside);
-  return held.ready(named.people, looking.as) && named.media.every(lookedUp);
+  return held.ready(named.people, looking.as) && named.media.every(lookedUp) && held.ready(inThem(named.media), looking.as);
 }
-/** Resolves when everyone and every picture these texts name, and those beside them, are here. */
+/** Resolves when everyone and every picture these texts name, and those beside them, are here, with who is in the pictures. */
 export function needDrawing(docs: readonly (string | Nameable | null | undefined)[], beside: Beside = {}): Promise<void> {
   const named = all(docs, beside);
-  return Promise.all([A.need(named.people), needPictures(named.media)]).then(() => undefined);
+  return Promise.all([A.need(named.people), needPictures(named.media).then(() => A.need(inThem(named.media)))]).then(() => undefined);
 }
 
 /* ---------- places left in HTML built at once ---------- */

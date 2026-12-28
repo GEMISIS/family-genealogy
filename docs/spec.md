@@ -747,7 +747,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     - One function lists what a text names (`src/story-named.ts`: the story's own people and cover, links and person
       cards, pictures, and the same in the older blocks). Everything is asked for before it is drawn
       (`src/story-needs.ts`, `needDrawing`): the people with `A.need`, with those on the cards of places and journeys,
-      and the pictures from the story's own answer (`refs.media`) or `GET /api/pictures?ids=`. A link is taken off only
+      and the pictures from the story's own answer (`refs.media`) or `GET /api/pictures?ids=`, with whoever is in them
+      (the viewer names them). A link is taken off only
       when `A.absent` says there is nobody by that id (online the server has already left out what may not be seen).
     - A caller that builds its HTML at once (a card of the review queue, a card or a pasted picture in the editor), or
       that did not ask first for a card's person, travellers or place picture (a life story on a person's page, a
