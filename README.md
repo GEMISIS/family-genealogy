@@ -157,12 +157,12 @@ The last command makes you the first administrator, and AWS emails you a tempora
 
 ### What it costs
 
-An estimate for a small family (up to about 200,000 requests a month), from Amazon's public prices for us-east-1 as read on 27 December
-2026. They change: look at the pages linked here before you rely on them.
+An estimate for a small family (up to about 200,000 requests a month), from Amazon's public prices for us-east-1 as read on
+December 27th, 2026. They change: look at the pages linked here before you rely on them.
 
 | | A month |
 | --- | --- |
-| [Web firewall](https://aws.amazon.com/waf/pricing/) (`webFirewall: false` leaves it out) | about $7.10 (about $7.40 from February 2027) |
+| [Web firewall](https://aws.amazon.com/waf/pricing/) (`webFirewall: false` leaves it out) | about $7.10 (about $7.40 from February 1st, 2027) |
 | [Route 53](https://aws.amazon.com/route53/pricing/), the hosted zone | $0.50 |
 | [Database](https://aws.amazon.com/rds/aurora/dsql/pricing/) (Aurora DSQL) | the first 100,000 units of work and 1 GB are free every month; its backups are billed by size |
 | [Sign-in](https://aws.amazon.com/cognito/pricing/) (Cognito) | free up to 10,000 people a month |
