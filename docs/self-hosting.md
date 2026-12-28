@@ -13,6 +13,8 @@ What you take on in exchange for having no monthly bill:
   and invite links you pass on yourself.
 - One machine is one machine: when it is down, the site is.
 
+An AI coding agent can set this up with you: point it at [AGENTS.md](../AGENTS.md).
+
 (`npm run dev` is something else: the developers' server with an invented family, all in memory and gone when it stops.)
 
 1. [What you need](#what-you-need)

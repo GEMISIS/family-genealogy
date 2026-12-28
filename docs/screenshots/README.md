@@ -14,7 +14,7 @@ folder outside the repository:
 - about 430 drawn pictures, a longer life story for Abel Rowan, and the story "The mill town", both with sources.
 
 That workspace is not in the repository, so new screenshots will show other people. A plain invented tree gives the
-same pages (README.md, "Run it locally with the sample family"):
+same pages ([development.md](../development.md)):
 
 ```sh
 npx tsx scripts/invent-tree.ts --people 5000 --seed 4 --out /tmp/invented

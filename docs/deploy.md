@@ -161,7 +161,7 @@ rate counters, sign-ins waiting for their second factor); a data bucket (picture
 exports) and an archive bucket (saved copies of sources).
 
 **The stack in numbers.** One stack, `FamilyHistoryStack`: **65 resources** and 19 outputs in the
-template of an offline synth (27 December 2026, `alertEmail` empty, `webFirewall` on). By kind: 1 Aurora DSQL
+template of an offline synth (December 27th, 2026, `alertEmail` empty, `webFirewall` on). By kind: 1 Aurora DSQL
 cluster, 1 DynamoDB table, 3 S3 buckets (site, data, archive) with their 3 bucket policies, 1
 Cognito user pool with 1 app client and 1 group, 1 SES email identity with 1 configuration set, 1 CloudFront distribution
 with 1 function, 1 origin access control and 2 response-headers policies, 1 web ACL (the firewall), 1 ACM certificate, 4
@@ -403,7 +403,7 @@ all: type a relative's address with care. What the stack does:
 ## If you keep research files
 
 **Optional.** Most sites never need this: their tree is made on the site. It is for a family whose research is already in files, in
-the shape of a *workspace* (README, "If you already keep research files"). The scripts here say so and stop when there is no workspace.
+the shape of a *workspace* ([research-files.md](research-files.md)). The scripts here say so and stop when there is no workspace.
 
 The tree goes into the database; pictures and saved sources go to S3. Run the migration (step 5) first: it loads the
 general history that the import ties the family's service records to.
@@ -575,7 +575,7 @@ is over one. A crowd of addresses gets a count each, and 43 or more can still fi
 **The site has no IPv6 address, because of these limits.** AWS WAF counts each IPv6 address by itself. Its
 developer guide lists what a rate-based rule can count by (the source address, an address in a header, the network
 operator's number, a label, headers, cookies, the path …) and a part of an address is not among
-them. (Read on 27 December 2026; the guide's document history was last updated on 23 December 2026, and its newest
+them. (Read on December 27th, 2026; the guide's document history was last updated on December 23rd, 2026, and its newest
 entry on what these rules count by is of June 2025.) One home line has 2^64 IPv6 addresses or more, so a limit per
 address would limit nobody. The distribution therefore has IPv6 switched off (`enableIpv6: false` in
 `infra/lib/site.ts`) and there is no AAAA record. A visitor whose network is IPv6 only, as some phone networks are,
@@ -598,11 +598,11 @@ The CloudWatch metric is `AWS/WAFV2` `BlockedRequests` (dimensions `WebACL=Famil
 `Rule=ALL` or a rule's name), in us-east-1. There is no request log: that would be one more thing to
 pay for.
 
-**What it costs.** These are AWS's published prices as read on 27 December 2026; check the
+**What it costs.** These are AWS's published prices as read on December 27th, 2026; check the
 [AWS WAF pricing page](https://aws.amazon.com/waf/pricing/) before relying on them, since AWS has
-announced that they change on 1 February 2027.
+announced that they change on February 1st, 2027.
 
-| | Through 31 January 2027 | From 1 February 2027 |
+| | Through January 31st, 2027 | From February 1st, 2027 |
 | --- | --- | --- |
 | Fixed, per month | $5 web ACL + 2 rules × $1 = $7.00 | $0.01 an hour for the one distribution ≈ $7.30 |
 | Requests | $0.60 a million | $0.60 a million |
@@ -616,7 +616,7 @@ month after that.
 
 **What a flood can cost.** The throttle is the ceiling: 500 requests a second, day and night for 30 days, are 1.3 billion
 requests. Nobody small gets there by accident, and the budget alert is sent within a day; but this is the worst a
-month could come to, at the public prices of us-east-1 as read on 27 December 2026 (check the pages:
+month could come to, at the public prices of us-east-1 as read on December 27th, 2026 (check the pages:
 [API Gateway](https://aws.amazon.com/api-gateway/pricing/), [Lambda](https://aws.amazon.com/lambda/pricing/),
 [CloudFront](https://aws.amazon.com/cloudfront/pricing/), [WAF](https://aws.amazon.com/waf/pricing/),
 [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/)), free tiers left out:
@@ -813,7 +813,7 @@ its two Lambda triggers are removed; nobody's account or password is touched, an
 signed in stay signed in until their session runs out (at most a year). The database is new and
 empty, so migrate it (step 5) and import the record straight after this deploy: until then the site cannot show the tree.
 
-**The deploy that gives the app client a secret** (the first one after 27 December 2026). A client's secret can only
+**The deploy that gives the app client a secret** (the first one after December 27th, 2026). A client's secret can only
 be set when it is made, so CloudFormation replaces the app client: it makes a new one, points the api function at it
 (`USER_POOL_CLIENT_ID`) and deletes the old one at the end, all in the one deploy. There is nothing to configure and
 no migration, and the secret appears nowhere: the function reads it from Cognito itself. What changes for people:
