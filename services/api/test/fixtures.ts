@@ -20,8 +20,9 @@ import { PgliteDb } from '../src/db/pglite';
 import { hashOf } from '../src/db/records';
 import { totpNow } from '../src/core/totp';
 import type { WallsData } from '../src/core/types';
-import type { ActionsData, Media, Meta, Person, RawData, ServiceData, Source, SourceCopies, Story, VisitData } from '../src/core/types';
-import type { HttpReq, HttpRes } from '../src/http';
+import type { ActionsData, Media, Meta, Person, RawData, ServiceData, SessionUser, Source, SourceCopies, Story, VisitData } from '../src/core/types';
+import { lambdaHandler } from '../src/handler';
+import type { ApiGatewayV2Event, ApiGatewayV2Result, HttpReq, HttpRes } from '../src/http';
 import type { MemoryAuthOptions } from '../src/memory/auth';
 import { MemoryAuthProvider } from '../src/memory/auth';
 import { MemoryBlobStore } from '../src/memory/blobs';
@@ -412,6 +413,17 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
 }
 
 /**
+ * The app behind the function's own handler, which refuses what did not come through CloudFront: the way to test that.
+ * (`t.app` itself, as the local server, refuses nobody.) `lines` is what the handler wrote to the log.
+ */
+export function behindTheDoor(t: TestApp, edgeKey: string | undefined = EDGE_KEY): { call: (event: ApiGatewayV2Event) => Promise<ApiGatewayV2Result>; lines: string[]; built: () => number } {
+  const lines: string[] = [];
+  let built = 0;
+  const call = lambdaHandler(() => { built++; return t.app; }, { edgeKey, now: t.now, log: (line) => lines.push(line) });
+  return { call, lines, built: () => built };
+}
+
+/**
  * Replaces the record with another build of it, as a new import would (people, sources, pictures,
  * chapters and notebooks that changed are updated in place).
  */
@@ -606,6 +618,16 @@ export async function lendRights(admin: Client, on = true): Promise<void> {
     const r = await admin.patch(`/api/me/tokens/${id}`, { admin: on });
     if (r.status !== 200) throw new Error(`the token's right was not set: ${r.status}`);
   }
+}
+
+/** Who a request with this token is, as a tool or a route that takes one is told. */
+export const bearerOf = async (t: TestApp, token: string): Promise<SessionUser> => (await t.app.deps.bearerUser({ method: 'POST', path: '/mcp', query: {}, headers: { authorization: `Bearer ${token}` }, cookies: {}, body: null }))!;
+/** One change to a page as the holder of this token sends it to wait, with nothing filled in or refused by the tool's own reading. Its id. */
+export async function sentToWait(t: TestApp, token: string, personId: string, op: Record<string, unknown>): Promise<string> {
+  const { change } = await t.app.deps.profileEdits.submit(await bearerOf(t, token), personId, { op, sources: [{ kind: 'link', url: 'https://example.org/a', title: 'A register' }] }, { via: 'mcp' });
+  const [{ status }] = await t.db.query<{ status: string }>('SELECT status FROM fh.suggestion WHERE id = $1', [change.id]);
+  if (status !== 'pending') throw new Error(`the change did not wait: ${status}`);
+  return change.id;
 }
 
 export const goodSources = [{ title: 'Parish register', url: 'https://example.org/register/12' }];

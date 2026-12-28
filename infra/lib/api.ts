@@ -31,7 +31,8 @@ export const THROTTLE = {
 /**
  * HTTP API in front of the single api Lambda. Every route ($default) goes to the Lambda, which
  * routes by path. Reached by browsers only through CloudFront (/api/*, /mcp, /oauth/*, /.well-known/*, /s/*).
- * Its own execute-api address also answers, past the firewall; nothing publishes that address.
+ * Its own execute-api address is outside the firewall: the Lambda refuses what comes that way (services/api/src/handler.ts),
+ * though each such request still counts against the throttle. Nothing publishes that address.
  */
 export class Api extends Construct {
   readonly httpApi: apigwv2.HttpApi;

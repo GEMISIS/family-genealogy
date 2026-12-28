@@ -216,7 +216,10 @@ push (README, "Before you push").
   1,000, rate 500/s), one bucket for everyone: three dozen addresses at their limit leave a sixth of it to the family. The
   config's optional `apiMaxConcurrency` (not set by default) caps how many requests the api function works on at once. With `webFirewall: false` there are no per-address limits and the throttle
   is burst 50, rate 20/s: one anonymous client can use it up and hold the site at `429` for everyone. The API's own
-  `execute-api` address is outside the firewall (docs/deploy.md, "The firewall"). Login/registration errors are generic; a sign-in
+  `execute-api` address is outside the firewall, so the function refuses whatever comes that way: with `EDGE_KEY` set, a
+  request whose `x-fh-edge` is not that value (compared in constant time) gets `403`, `text/plain` `Forbidden`,
+  `cache-control: no-store`, before its path, cookies or body are looked at and before the app is built
+  (`services/api/src/handler.ts`; docs/deploy.md, "The firewall"). Without `EDGE_KEY`, as on the local server, nothing is refused. Login/registration errors are generic; a sign-in
   ends after 5 wrong second-factor codes and an account may try 30 codes a day (`429 too_many_attempts`), on
   top of Cognito's own lockout.
 - Living people and children: shown in full like everyone else (family decisions, 24 Dec 2026; see the
@@ -1609,9 +1612,9 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   right now) unless its address has more than 10 of them waiting: the youngest of the address with the most go first.
   A table full of younger or approved ones answers `429` with `Retry-After`. One address registers at most 15 an hour
   and 40 a day (`429` too). **Which address** (`core/caller.ts`): CloudFront sends the API a header, `x-fh-edge`, whose
-  value only the stack and the function know (`EDGE_KEY`, the random part of the stack's id; CloudFront writes over one a
+  value only the stack and the function know (`EDGE_KEY`, the last part of the stack's id; CloudFront writes over one a
   viewer sends). With it, the address is the last entry of `X-Forwarded-For` that is not API Gateway's own peer: the one
-  CloudFront saw, whatever the viewer wrote before it. Without it, as at the API's own address, it is only what API
+  CloudFront saw, whatever the viewer wrote before it. Without it (a function that was given no key: one that has it refuses the request) it is only what API
   Gateway saw (`requestContext.http.sourceIp`), and no header is believed. An IPv6 address counts as its /64; kept is a
   hash. Registration documents over 8 kB are
   refused. A `client_id` that is an `https://` URL is a Client ID Metadata Document: the Lambda fetches it

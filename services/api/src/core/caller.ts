@@ -8,6 +8,9 @@
  *    CloudFront's own address after that. So the viewer is the last entry that is not the gateway's peer.
  *  - At the API's own `execute-api` address, or with no such header or a wrong one: only the address the gateway itself
  *    saw (`requestContext.http.sourceIp`). Every header there is the caller's own invention.
+ *
+ * The second way is closed where the function has the key: handler.ts answers such a request before anything here is
+ * asked. It is still told apart here for a function that was given no key.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -16,6 +19,12 @@ import type { HttpReq } from '../http';
 export const EDGE_HEADER = 'x-fh-edge';
 
 const digest = (s: string) => createHash('sha256').update(s, 'utf8').digest();
+
+/**
+ * Whether a request carries what CloudFront adds to everything it sends on. Compared as two digests in constant time, so
+ * neither the length nor the beginning of a guess can be told from how long the answer took.
+ */
+export const fromTheSite = (shown: string | undefined, edgeKey: string): boolean => !!shown && timingSafeEqual(digest(shown), digest(edgeKey));
 
 /** One line in the counters: an IPv4 address, or the /64 of an IPv6 one (the least a single home is given). */
 function network(address: string): string {
@@ -34,8 +43,7 @@ function network(address: string): string {
 /** Null when the request did not come over a network at all (tests, the local server). */
 export function callerAddress(req: HttpReq, edgeKey: string | undefined): string | null {
   if (req.source === undefined) return null;
-  const shown = req.headers[EDGE_HEADER];
-  if (edgeKey && shown && timingSafeEqual(digest(shown), digest(edgeKey))) {
+  if (edgeKey && fromTheSite(req.headers[EDGE_HEADER], edgeKey)) {
     const hops = (req.headers['x-forwarded-for'] ?? '').split(',').map((h) => h.trim()).filter(Boolean);
     if (hops[hops.length - 1] === req.source) hops.pop();
     const viewer = hops.pop();
