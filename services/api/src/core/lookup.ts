@@ -11,6 +11,7 @@ import { foldSearch, knownPlaces, placesLike as placesIn, recordCountries } from
 import type { KnownPlace } from '../../../../web/src/place-known.ts';
 import { NEAR_KM, nearPlaces, placedNames } from '../../../../web/src/place-near.ts';
 import type { PlaceUse, PlacedName } from '../../../../web/src/place-near.ts';
+import { placesConcerning } from '../../../../web/src/visit-rank.ts';
 import { listJourneys } from './journeys';
 import type { JourneyBrief } from './journeys';
 import type { Viewer } from './relative';
@@ -18,6 +19,7 @@ import { otherNames } from './snapshot';
 import type { Snapshot } from './snapshot';
 import { ancestryOf, firstThatFit, pageWithCast, personViews } from './viewer';
 import type { PersonView } from './viewer';
+import type { VisitEntry } from './types';
 
 // ---------------------------------------------------------------------------------------------
 // who is already in the record by a name
@@ -191,4 +193,26 @@ export function journeyPage(snap: Snapshot, journeys: readonly JourneyBrief[], a
   }
   const page = pageWithCast(snap, list.slice(ask.offset, ask.offset + ask.limit), (j) => j.people, me);
   return { total: list.length, offset: ask.offset, all: journeys.length, inFamily, everyone, decades, journeys: page.rows, cast: page.cast };
+}
+
+// ---------------------------------------------------------------------------------------------
+// some of the places to visit: those a story shows
+// ---------------------------------------------------------------------------------------------
+
+/** Ids of one request. */
+export const VISIT_MAX_IDS = 200;
+
+export interface VisitPage {
+  /** How many answer the question: more than are here only when they were cut short by their size. */
+  total: number;
+  entries: VisitEntry[];
+  /** Everyone they concern. */
+  cast: PersonView[];
+}
+
+/** The places of these ids, in the order asked, or (`people`) the few that concern any of these people the most (web/src/visit-rank.ts). */
+export function visitsAsked(snap: Snapshot, named: readonly string[], people: boolean, me: Viewer | null): VisitPage {
+  const list = people ? placesConcerning(snap.visit?.entries ?? [], new Set(named)).map((x) => x.entry) : named.flatMap((id) => snap.visitById.get(id) ?? []);
+  const page = pageWithCast(snap, list, (e) => e.people.map((p) => p.id), me);
+  return { total: list.length, entries: page.rows, cast: page.cast };
 }

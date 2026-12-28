@@ -7,6 +7,7 @@
    A person patch goes through the same gate as a suggestion's (`validatePatch` in core/overlays.ts): the
    fields it may set are the keys of `PersonFields` below. */
 import { st } from './core.ts';
+import { needPictures, pictureOf, picturesHeard } from './photos-api.ts';
 import { api, enc, qs } from './store.ts';
 import type { HiddenList } from './admin-api.ts';
 import type { Media, Person, Source, SourceView, StoreError, Suggestion } from './types.ts';
@@ -340,16 +341,18 @@ export type HiddenMarks = Pick<HiddenList, 'people' | 'fields' | 'media' | 'sour
 /* The reads members have, at the members' address for an account that has the record open, else the
    administrators' own (core/admin-reads.ts): an administrator linked to nobody is refused the member routes. */
 const read = (path: string): string => (st.loaded ? '/api/' : '/api/admin/') + path;
-/** Picture ids of one request: they are long, and the gateway takes about 10 kB of address. */
+/** Picture ids of one request of the administrators' route: they are long, and the gateway takes about 10 kB of address. */
 const PICTURES_AT_ONCE = 40;
 
 /* every picture of these ids that members can see, in the order asked (hidden and unknown ones are left out) */
 function picturesById(ids: readonly string[]): Promise<Media[]> {
+  /* with the record open, what every page knows of them (photos-api.ts) */
+  if (st.loaded) return needPictures(ids).then(() => ids.flatMap((id) => pictureOf(id) || []));
   const out: Media[] = [];
   const next = (at: number, offset: number): Promise<Media[]> => {
     const some = ids.slice(at, at + PICTURES_AT_ONCE);
     if (!some.length) return Promise.resolve(out);
-    return api<{ total: number; pictures: Media[] }>('GET', read('pictures') + qs({ ids: some.join(','), limit: PICTURES_AT_ONCE, offset })).then((r) => {
+    return api<{ total: number; pictures: Media[] }>('GET', '/api/admin/pictures' + qs({ ids: some.join(','), limit: PICTURES_AT_ONCE, offset })).then((r) => {
       out.push(...r.pictures);
       /* an answer cut short is followed to its end */
       return r.pictures.length && offset + r.pictures.length < r.total ? next(at, offset + r.pictures.length) : next(at + PICTURES_AT_ONCE, 0);
@@ -422,6 +425,9 @@ export const recordApi = {
   fileHref: (n: number, fileId: string): string => (st.loaded ? '/api/sources/' + enc(n) + '/files/' + enc(fileId) : ''),
 
   // --- the pictures members can see (`GET /api/pictures?all=1`)
-  findPictures: (q: string, limit: number): Promise<Media[]> => api<{ pictures: Media[] }>('GET', read('pictures') + qs({ all: true, q, limit })).then((r) => r.pictures),
+  findPictures: (q: string, limit: number): Promise<Media[]> => {
+    const path = read('pictures') + qs({ all: true, q, limit });
+    return (st.loaded ? picturesHeard(path) : api<{ pictures: Media[] }>('GET', path)).then((r) => r.pictures);
+  },
   picturesById,
 };

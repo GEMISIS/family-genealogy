@@ -7,8 +7,9 @@
    - An administrator linked to nobody has no member route at all, so everything is asked of that route. */
 import './ui.ts';
 import { A, st } from './core.ts';
-import { hasStoryDraft, peopleNamed } from './review-core.ts';
 import { api, qs } from './store.ts';
+import { needDrafts } from './stories.ts';
+import { peopleNamed } from './suggestion-people.ts';
 import type { Branch, LightPerson, PersonLine } from './types.ts';
 
 interface AdminName { id: string; name: string; hidden: boolean; years?: string; living?: number | boolean; born?: { d?: string } }
@@ -82,10 +83,8 @@ export const pictureCaption = (id: string): string => captions.get(id)?.caption 
 export function familyLinesReady(): Promise<void> { return linked() || lines ? Promise.resolve() : ask([], []).catch(() => undefined); }
 export const familyLines = (): FamilyLine[] => (linked() ? st.meta.branches || [] : lines || []);
 
-/** Who the cards of these suggestions (or pieces of a review) name, before any is drawn. A story as it was drafted is
-    drawn by the story pages' code (stories.ts), which looks its people and pictures up among all of the record's: a
-    list with one in it reads everyone first. */
+/** Who the cards of these suggestions (or pieces of a review) name, and what the stories among them, as they were
+    drafted, show: asked for before any is drawn. */
 export function namesOnCards(list: readonly object[]): Promise<void> {
-  const all = linked() && hasStoryDraft(list) ? A.everyone() : Promise.resolve();
-  return all.then(() => needNames(peopleNamed(list)));
+  return Promise.all([needNames(peopleNamed(list)), needDrafts(list)]).then(() => undefined);
 }

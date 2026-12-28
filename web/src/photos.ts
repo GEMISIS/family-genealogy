@@ -343,7 +343,7 @@ function ask(m: Media): Promise<void> | null {
   if (!st.api || !bare(m)) return null;
   const ids = [m.id];
   for (let d = 1; d < NEAR && ids.length < NEAR; d++) [V.list.at(V.i + d), V.list.at(V.i - d)].forEach((x) => { if (bare(x)) ids.push(x.id); });
-  return needPictures(ids);
+  return needPictures(ids, true);
 }
 function ready(m: Media): Promise<void> | null {
   const p = ask(m);

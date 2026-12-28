@@ -1,7 +1,6 @@
 /* The review of what waits on a page, without a page: the shapes the API answers with, how the pieces are grouped
    and ordered, what the foot of the dialog says and offers, and what is sent. The dialog itself is review.ts. */
 import { changeRows } from './profile-core.ts';
-import { parseStory, storyRefs } from './story-md.ts';
 import type { PersonBrief, ProfileChangeItem } from './profile-core.ts';
 
 /** Changes sent together, or (`id: null`) what waits on its own about one page. */
@@ -196,46 +195,4 @@ export function setTitle(s: ReviewSet): string {
   if (s.target.kind === 'journey') return (s.target.url ? 'Journey' : 'A new journey') + (name ? ': ' + name : '');
   if (s.target.kind === 'story') return (s.target.url ? 'Story' : 'A new story') + (name ? ': ' + name : '');
   return s.summary || 'A suggestion';
-}
-
-/* ---------- whom a review, or a queue of suggestions, names ---------- */
-const record = (x: unknown): Record<string, unknown> => (typeof x === 'object' && x !== null && !Array.isArray(x) ? (x as Record<string, unknown>) : {});
-const listOf = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
-
-/** Everyone these pieces of a review (or suggestions of the queue) name by id, each once, as their cards draw them:
-    whom each is about, and whom a change names inside it. The page asks for them (`needNames`) before it draws.
-    A story as it was drafted is not read here (`hasStoryDraft`): the story pages' code draws it. */
-export function peopleNamed(list: readonly object[]): string[] {
-  const out = new Set<string>(), add = (id: unknown): void => { if (typeof id === 'string' && id) out.add(id); };
-  const links = (side: unknown): void => { const t = record(side).narrative; if (typeof t === 'string') storyRefs(parseStory(t)).people.forEach(add); };
-  const look = (x: Record<string, unknown>): void => {
-    add(x.personId);
-    add(x.wallId);
-    /* a change to a life story: the links of both sides, and whoever a new picture is said to show */
-    const story = record(x.lifeStory);
-    links(x.before); links(x.after);
-    listOf(story.blocks).forEach((b) => { links({ narrative: record(b).before }); links({ narrative: record(b).after }); });
-    Object.keys(record(record(story.refs).people)).forEach(add);
-    listOf(story.newPictures).forEach((p) => { listOf(record(p).people).forEach(add); });
-    /* a journey's travellers and whom a fact is about, as proposed and as the record has it now (a piece of a review
-       carries what is proposed as `after`) */
-    const proposed = record(x.proposed ?? x.after);
-    for (const d of [proposed.journey, proposed.fact, x.replaces].map(record)) {
-      listOf(d.people).forEach((p) => { add(record(p).id); });
-      add(d.person);
-      add(d.subject);
-    }
-    /* who an idea for a story is about */
-    listOf(record(proposed.pitch).people).forEach(add);
-    if (x.profile) look(record(x.profile));
-  };
-  list.forEach((x) => { look(record(x)); });
-  return [...out];
-}
-/** One of these carries a story as it was drafted, which the story pages' code draws from the whole record. */
-export function hasStoryDraft(list: readonly object[]): boolean {
-  return list.some((x) => {
-    const story = record(record(record(x).proposed ?? record(x).after).story);
-    return typeof story.markdown === 'string' || Array.isArray(story.body);
-  });
 }

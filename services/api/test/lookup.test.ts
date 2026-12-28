@@ -15,7 +15,7 @@ import type { LightPerson, Media, Person, RawData } from '../src/core/types';
 import { VIEW_SHAPE } from '../src/core/viewer';
 import { readWorkspace } from '../src/db/importer';
 import type { TestApp } from './fixtures';
-import { Client, PASSWORD, fixtureRaw, inviteFor, makeApp, secondFactor, signInAdmin, signUpRelative } from './fixtures';
+import { Client, PASSWORD, fixtureRaw, fixtureVisit, inviteFor, makeApp, secondFactor, signInAdmin, signUpRelative } from './fixtures';
 import { inventedTree, seeded } from './invented';
 
 const idsOf = (list: { id: string }[]) => list.map((x) => x.id);
@@ -41,7 +41,7 @@ function journeysFile(): { sources: Record<string, unknown>[]; journeys: Record<
 }
 
 async function world(raw: Partial<RawData> = {}, personId = 'bea'): Promise<{ t: TestApp; admin: Client; c: Client }> {
-  const t = makeApp({ raw: { ...fixtureRaw(), journeys: journeysFile(), ...raw } as RawData });
+  const t = makeApp({ raw: { ...fixtureRaw(), journeys: journeysFile(), ...raw } as RawData, extras: raw.visit !== undefined });
   await t.db.execute(
     "INSERT INTO fh.event (id, person_id, kind, year, place_id, place_text, origin, position) VALUES ('ned:h1', 'ned', 'residence', 1950, NULL, 'Millbrook, Ohio', 'self', 60), ('gus:h1', 'gus', 'residence', 1970, NULL, 'Spokane, Washington State', 'self', 61), ('gus:h2', 'gus', 'residence', 1980, NULL, 'an old mill', 'self', 62), ('bea:h1', 'bea', 'residence', 1999, NULL, 'Halifax, Nova Scotia', 'self', 63)",
   );
@@ -240,7 +240,7 @@ describe('GET /api/places/known', () => {
   });
 });
 
-describe('GET /api/places/near', () => {
+describe('POST /api/places/near', () => {
   const placedWorld = async () => {
     const w = await world();
     const put = (name: string, lat: number, lon: number) => w.t.db.execute("INSERT INTO fh.place (id, name, normalised_name, latitude, longitude) VALUES ($1, $2, $1, $3, $4)", [`pl-${name.toLowerCase()}`, name, lat, lon]);
@@ -256,15 +256,26 @@ describe('GET /api/places/near', () => {
   };
   it('answers with the few places of homes and journeys nearest a position, nearest first, and none too far away', async () => {
     const { c } = await placedWorld();
-    const near = async (q: string) => (await c.get(`/api/places/near?${q}`)).body.places as { name: string; lat: number; lon: number }[];
-    expect(await near('lat=40.01&lon=-80')).toEqual([{ name: 'Millbrook', lat: 40, lon: -80 }, { name: 'Tarrow', lat: 40.1, lon: -80 }]);
-    expect((await near('lat=40.09&lon=-80&year=1950')).map((p) => p.name)).toEqual(['Tarrow', 'Millbrook']);
-    expect(await near('lat=40.01&lon=-80&limit=1')).toHaveLength(1);
-    expect(await near('lat=-40&lon=80')).toEqual([]);
+    const near = async (q: Record<string, unknown>) => (await c.post('/api/places/near', q)).body.places as { name: string; lat: number; lon: number }[];
+    expect(await near({ lat: 40.01, lon: -80 })).toEqual([{ name: 'Millbrook', lat: 40, lon: -80 }, { name: 'Tarrow', lat: 40.1, lon: -80 }]);
+    expect((await near({ lat: 40.09, lon: -80, year: 1950 })).map((p) => p.name)).toEqual(['Tarrow', 'Millbrook']);
+    expect(await near({ lat: 40.01, lon: -80, limit: 1 })).toHaveLength(1);
+    expect(await near({ lat: -40, lon: 80 })).toEqual([]);
   });
   it('refuses what is no position or no year', async () => {
     const { c } = await world();
-    for (const bad of ['', 'lat=40', 'lat=91&lon=0', 'lat=0&lon=181', 'lat=x&lon=0', 'lat=1e1&lon=0', 'lat=0&lon=0&year=19']) expect((await c.get(`/api/places/near?${bad}`)).status, bad).toBe(400);
+    const at = { lat: 0, lon: 0 };
+    for (const bad of [{}, { lat: 40 }, { lat: 91, lon: 0 }, { lat: 0, lon: 181 }, { lat: '1', lon: 0 }, { ...at, year: 19 }, { ...at, year: 1850.5 }, { ...at, limit: 0 }, { ...at, limit: 11 }, { ...at, note: 'x'.repeat(1100) }]) expect([400, 413], JSON.stringify(bad)).toContain((await c.post('/api/places/near', bad)).status);
+  });
+  it('takes the position in the body alone, from the site alone, and nothing keeps a note of it', async () => {
+    const { t, c } = await placedWorld();
+    expect((await c.get('/api/places/near?lat=40.01&lon=-80')).status).toBe(405);
+    expect((await c.post('/api/places/near', { lat: 40.01, lon: -80 }, { csrf: false })).status).toBe(403);
+    t.log.length = 0;
+    expect((await c.post('/api/places/near', { lat: 40.0123, lon: -80 })).status).toBe(200);
+    await c.post('/api/places/near', { lat: 40.0123, lon: 'x' });
+    expect(t.log.filter((l) => l.event === 'request').map((l) => l.fields)).toEqual([expect.objectContaining({ method: 'POST', route: '/api/places/near' }), expect.objectContaining({ status: 400 })]);
+    expect(JSON.stringify(t.log)).not.toContain('40.01');
   });
 });
 
@@ -383,10 +394,44 @@ describe('stories', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// what one story shows: a few places to visit and journeys
+// ---------------------------------------------------------------------------------------------
+
+describe('places to visit and journeys by id', () => {
+  const placeOf = (id: string, people: string[], relevance: string) => ({ id, title: `Place ${id}`, institution: '', town: 'Harwell', region: 'Ohio', country: 'United States', rg: 'US-OH', kind: 'marker', relevance, people: people.map((p) => ({ id: p, name: p })), what: '', catalogue: '', url: '', visit_note: '' });
+  const visit = { built: '2026-01-01', updated: '2026-01-01', entries: [placeOf('p1', ['gus'], 'context'), placeOf('p2', ['gus', 'nil'], 'context'), placeOf('p3', ['nil'], 'names'), ...Array.from({ length: 9 }, (_, i) => placeOf(`q${i}`, ['ned'], 'unit'))], graves: [], regions: [] };
+  it('answers with the places asked for, or the few that concern some people the most, and whom they concern', async () => {
+    const { admin, c } = await world({ visit } as unknown as Partial<RawData>);
+    const all = (await c.get('/api/visit')).body.entries as { id: string }[];
+    const some = (await c.get('/api/visit?ids=p3,nothing,p1')).body;
+    expect(some.entries).toEqual([all[2], all[0]]);
+    expect([some.total, idsOf(some.cast).sort()]).toEqual([2, ['gus', 'nil']]);
+    expect(idsOf((await c.get('/api/visit?people=gus,nil')).body.entries)).toEqual(['p2', 'p3', 'p1']);
+    expect((await c.get('/api/visit?people=ned')).body).toMatchObject({ total: 6 });
+    expect((await c.get('/api/visit?people=kit')).body).toMatchObject({ total: 0, entries: [], cast: [] });
+    await admin.post('/api/admin/hide', { kind: 'person', id: 'nil', reason: 'Asked by the family' });
+    expect(idsOf((await c.get('/api/visit?people=nil')).body.entries)).toEqual([]);
+    expect(idsOf((await c.get('/api/visit?ids=p2')).body.cast)).toEqual(['gus']);
+  });
+  it('answers with the journeys asked for, and who travelled', async () => {
+    const { c } = await world();
+    const all = (await c.get('/api/journeys')).body.journeys as { id: string }[];
+    const some = (await c.get('/api/journeys?ids=nil-walks,crossing,nothing')).body;
+    expect(some.journeys).toEqual(all.filter((j) => ['nil-walks', 'crossing'].includes(j.id)));
+    expect(idsOf(some.cast).sort()).toEqual(['abe', 'nil', 'val']);
+  });
+  it('refuses too many ids, none, and what is no id', async () => {
+    const { c } = await world({ visit } as unknown as Partial<RawData>);
+    const many = Array.from({ length: 201 }, (_, i) => `x${i}`).join(',');
+    for (const url of ['/api/visit?ids=', '/api/visit?people=', `/api/visit?ids=${many}`, `/api/visit?people=${many}`, '/api/visit?ids=a%20b', '/api/journeys?ids=', `/api/journeys?ids=${many}`, '/api/journeys?ids=%3Cb%3E']) expect((await c.get(url)).status, url.slice(0, 40)).toBe(400);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 // every new answer
 // ---------------------------------------------------------------------------------------------
 
-const NEW = ['/api/namesakes?name=Gus%20Alder', '/api/places/known?q=y', '/api/places/near?lat=40&lon=-80', '/api/journeys?family=1'];
+const NEW = ['/api/namesakes?name=Gus%20Alder', '/api/places/known?q=y', '/api/journeys?family=1', '/api/journeys?ids=nil-walks', '/api/visit?people=gus'];
 
 describe('every new answer', () => {
   it('is closed to the signed-out and to an account whose identity is not settled', async () => {
@@ -398,15 +443,18 @@ describe('every new answer', () => {
     await c.post('/api/auth/register', { email, password: PASSWORD, givenName: 'Cora', familyName: 'Alder', birthSurname: 'Fenn', inviteCode: code });
     await c.post('/api/auth/confirm', { email, code: t.auth.lastCode(email), password: PASSWORD });
     for (const url of NEW) expect((await c.get(url)).status, url).toBe(401);
+    const near = () => c.post('/api/places/near', { lat: 40, lon: -80 });
+    expect((await near()).status).toBe(401);
     await secondFactor(t, c, email, await c.post('/api/auth/login', { email, password: PASSWORD }));
     for (const url of [...NEW, '/api/stories', '/api/stories/the-alders']) {
       const r = await c.get(url);
       expect([r.status, r.body.error], url).toEqual([403, 'identity_required']);
     }
+    expect((await near()).status).toBe(403);
   });
 
   it('answers 304 until the record, the question or the view changes', async () => {
-    const { admin, c } = await world();
+    const { admin, c } = await world({ visit: fixtureVisit() });
     for (const url of NEW) {
       const first = await c.get(url);
       const etag = first.headers.etag;

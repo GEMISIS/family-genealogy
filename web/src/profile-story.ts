@@ -13,7 +13,8 @@
    page has its summary and paragraphs, edited as before. What is sent is life-md.ts `lifeStoryChange`. */
 import './ui.ts';
 import { u } from './core.ts';
-import { needDrawing, pictureOf } from './story-needs.ts';
+import { pictureOf } from './photos-api.ts';
+import { needDrawing } from './story-needs.ts';
 import { nav } from './nav.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { profileApi } from './profile-api.ts';

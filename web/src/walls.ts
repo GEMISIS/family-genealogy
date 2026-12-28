@@ -4,7 +4,7 @@
 import './ui.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
-import { suggestionPeople } from './suggestion-people.ts';
+import { peopleNamed } from './suggestion-people.ts';
 import type { FormError } from './ui.ts';
 import type { ActionBrief, Branch, PersonWall, RecheckInput, StoreError, WallBrief, WallCounts, WallDetail, WallsData, WallWhere } from './types.ts';
 
@@ -108,7 +108,7 @@ function drawList(d: WallsData): void {
 /* ---------- one wall: the whole file ---------- */
 v.wall = (id, seq) => {
   /* whose file it is, the line down from them, and whoever the re-checks reported here name */
-  const asked = store.wall(id).then((d) => A.need([d.wall.id, ...(d.wall.via || []).map((q) => q.id), ...(d.reports || []).flatMap(suggestionPeople)]).then(() => d));
+  const asked = store.wall(id).then((d) => A.need([d.wall.id, ...(d.wall.via || []).map((q) => q.id), ...peopleNamed(d.reports || [])]).then(() => d));
   u.whileLoading(u.main, 'Opening the file…', asked, { shape: 'lines', count: 6 }).then((d) => { if (A.current(seq)) drawWall(d); },
     (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'No file for this person' : 'This file could not be opened', e.status === 404 ? { message: 'There is no end-of-line file for that person: either their parents are known, or the file has not been written yet.' } : e, e.status === 404 ? null : () => { A.route(); }); });
 };

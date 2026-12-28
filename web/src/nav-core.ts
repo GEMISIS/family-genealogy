@@ -217,6 +217,8 @@ export interface HeldNames extends PeopleNames {
 }
 export function heldNames(): HeldNames {
   let slugs = new Map<string, string>(), bySlug = new Map<string, string>();
+  /* the addresses people had earlier in this visit (a name or a year of birth was corrected): Back leads to them still */
+  const former = new Map<string, string>();
   const drop = (id: string): void => { const s = slugs.get(id); if (s === undefined) return; slugs.delete(id); if (bySlug.get(s) === id) bySlug.delete(s); };
   return {
     slug: (id) => slugs.get(id) || id,
@@ -226,10 +228,10 @@ export function heldNames(): HeldNames {
       if (at) return at;
       if (slugs.has(w)) return w;
       let d = w; try { d = decodeURIComponent(w); } catch { /* as it is */ }
-      return bySlug.get(d) || (slugs.has(d) ? d : w);
+      return bySlug.get(d) || (slugs.has(d) ? d : former.get(d) || w);
     },
-    all: (list) => { slugs = new Map(list); bySlug = new Map(); slugs.forEach((s, id) => { bySlug.set(s, id); }); },
-    put: (id, s) => { if (slugs.get(id) === s) return; drop(id); slugs.set(id, s); bySlug.set(s, id); },
+    all: (list) => { if (!list.size) former.clear(); else slugs.forEach((s, id) => { if (list.has(id) && list.get(id) !== s) former.set(s, id); }); slugs = new Map(list); bySlug = new Map(); slugs.forEach((s, id) => { bySlug.set(s, id); }); },
+    put: (id, s) => { const was = slugs.get(id); if (was === s) return; if (was) former.set(was, id); drop(id); slugs.set(id, s); bySlug.set(s, id); },
     drop,
   };
 }
@@ -240,6 +242,9 @@ export function peopleIn(route: string): string[] {
   m = /^(?:p|edit|photos-of|admin-person|tree|suggest)-(.+)$/.exec(route);
   return m && !(route.startsWith('suggest-') && SUGGEST_TABS.indexOf(m[1]) >= 0) ? [m[1]] : [];
 }
+/** The name in a slug that has a year in it (`abel-rowan` of `abel-rowan-1915`), or null: whom an address meant whose
+    year of birth has been corrected since. */
+export function slugName(word: string): string | null { return /^([a-z0-9-]*[a-z][a-z0-9-]*?)-(?:1\d|20)\d\d(?:-[a-z0-9]{1,8})?$/.exec(word)?.[1] || null; }
 /** The words a slug that matched nobody is made of, for the search box of "Not in the record": no year, no tag. */
 export function slugSearch(word: string): string {
   let w = word; try { w = decodeURIComponent(word); } catch { /* as it is */ }

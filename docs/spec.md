@@ -471,6 +471,10 @@ Tree
 - `GET /api/sources/{n}/copy?kind=file|text|pdf|wayback` → `302` to a five-minute presigned link into the archive bucket
   (`404 not_found` unknown source, `404 no_copy` no copy of that kind, `400 bad_request` any other kind)
 - `GET /api/service` → service by war; `GET /api/visit` → places to see (both `404 not_found` while the published data predates them)
+  - `GET /api/visit?ids=` or `?people=` → `{rev, as, total, entries: [VisitEntry], cast: [PersonView]}`: only the places of
+    these ids, in the order asked, or the six that concern any of these people the most (`web/src/visit-rank.ts`, the
+    rule for a story that names no place itself). At most 200 ids, else `400 bad_request`; `cast` is everyone they
+    concern; more in `total` than in `entries` says the answer was cut short by its size (about 850 kB).
 - `GET /api/media` → `[media with url]`; `GET /api/media/file/{name}` → 302 to a presigned URL
   (`Cache-Control: private, max-age=3000`; sign with a time bucket so the URL is stable for ~1 h).
   In JSON responses every media record carries `url` = `/api/media/file/<basename>` and people
@@ -518,13 +522,14 @@ Tree
     (`web/src/place-known.ts`). `countries` is every country of them, the most used first, whatever is asked.
     `places` are those whose town holds `q` (accents aside), in the country `cc` and region `rg` when given: the
     town typed first, then by town. `limit` is 20 unless said, at most 300.
-  - `GET /api/places/near?lat=&lon=&year=&limit=` → `{rev, places: [{name, lat, lon}]}`: the places of dated homes and
+  - `POST /api/places/near` `{lat, lon, year?, limit?}` → `{rev, places: [{name, lat, lon}]}`: the places of dated homes and
     of the ends and stops of journeys that have coordinates, within 31 km of the position, nearest first
     (`web/src/place-near.ts`); a name that reads as a street address is never one of them. `year` (optional) only
     chooses between several names of one spot: the one used nearest to it. `limit` is 3 unless said, at most 10.
     `400 bad_request` without a readable position. The picture forms ask it about a photo that says where it was taken
     ("Taken near …?"): they send the position rounded to two decimals, about a kilometre, and measure again from the
-    exact one, which stays in the browser; within 30 km the place is offered.
+    exact one, which stays in the browser; within 30 km the place is offered. It only reads, and is a `POST` so that the
+    position travels in the body: an address is kept in logs and in a browser's history. Nothing logs a body.
 - `GET /api/stories` → list without `body`, each with `heroMedia` (the cover picture's media record, when it has
   one; without it `hero` is left out of the row too); `GET /api/stories/{slug}` → full story, with `rev`, `as` and `cast: [PersonView]` (the people it lists and
   its text links)
@@ -760,10 +765,10 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     /api/journeys?family=1&q=&limit=&offset=`): 100 rows, then "Show the next …" under them; the headings by decade
     and the century buttons count the whole list, and pressing a century further down reads on to it. The read-only
     build works the same answer out from its files (`src/journey-list.ts`) and shows every row.
-  - Before the setup's picture and life steps are drawn it asks for the record's places (`placesReady()`), and before
-    the life step for the people the member's moves and pictures name.
-  - Two things still read everyone, because they are drawn by code that looks pictures up among all of the record's:
-    the page of a journey that has pictures, and My suggestions when a story draft is among them.
+    Whom a suggestion names is one function for every page that draws one, the administrators' too
+    (`src/suggestion-people.ts`, `peopleNamed`); what a story draft among them shows is `needDrafts` of `src/stories.ts`. The
+    page of a journey asks for the pictures of its places to see as a story does (`needDrawing`, below).
+  - The setup's picture and life steps are drawn by My story's code (`src/story.ts`), which asks for what they need.
   - The router waits before it calls a page: for everyone when the page is whole, else for the people its address
     names (which is how a slug is resolved: until its person is held a slug passes through as it is, and a link to
     someone not held is `/people/<id>`). A page opened meanwhile is the one that is drawn (`src/page-turn.ts`).
@@ -817,8 +822,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       routes: names, pictures (`/api/admin/pictures`), sources (`/api/admin/sources`) and a set of changes
       (`/api/admin/review/sets/{ref}`). They see no picture thumbnails, open no file of a source and have no suggestions of
       places from the record; a story draft in their queue lacks what only the member routes give.
-    - A list or a review that holds a story as it was drafted still reads everyone, since the story pages' code draws it
-      from the whole record.
+    - Before a list or a review that holds stories as they were drafted is drawn, the people and pictures those name are
+      asked for too (`needDrafts`; the first 20 of a long list, the others as each is drawn).
   - The Photos pages (`src/photos.ts`; how the pages of a list are held together is `src/picture-list.ts`) ask for
     pictures with `GET /api/pictures`, 60 at a time, and for nobody else than the people named in them, who come with them:
     - The grid shows what has been asked for and "Show more pictures (N left)", counted from `total`; the next pictures
@@ -836,8 +841,10 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       near it in the same list, for its marks and the people in it, unless the server has said already. Its names are
       drawn when those people are here. That answer also says whether it is a picture of the record, which has an
       address and can be tagged, or one that only its page holds (it waits for an administrator). What is known of each picture is
-      kept for the visit (`src/picture-cache.ts`; `pictureOf(id)`, `pictureAbsent(id)` and `needPictures(ids)` of
-      `src/photos-api.ts`, for any page).
+      kept for the visit in one place for every page (`src/picture-cache.ts`; `pictureOf(id)`, `pictureAbsent(id)` and
+      `needPictures(ids)` of `src/photos-api.ts`): the photo pages, the stories, a journey and the administrators' pages ask
+      for no picture another has learnt of. Requests made together go out together. A picture that came with a story
+      (`refs.media`) says nothing of its marks: it is drawn as it is, and asked about when it is opened.
     - Who is in a picture is what the server says: someone hidden is in no answer. `GET /api/media/{id}`, read as each
       picture is shown, puts right marks that changed since the list was read.
   - Stories (`src/stories.ts`, the writing page `src/story-edit.ts` and its desk `src/story-desk.ts`, a review's
@@ -847,11 +854,14 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       cards, pictures, and the same in the older blocks). Everything is asked for before it is drawn
       (`src/story-needs.ts`, `needDrawing`): the people with `A.need`, with those on the cards of places and journeys,
       and the pictures from the story's own answer (`refs.media`) or `GET /api/pictures?ids=`, with whoever is in them
-      (the viewer names them). A link is taken off only
+      (the viewer names them). Of the places to visit and the journeys only its own are read (`storiesApi.placesOf`,
+      `journeysNamed`): those its cards name came with it (`refs.visits`, `refs.journeys`), or for a draft are asked for by
+      id, and for a story that names no place `GET /api/visit?people=` picks them. The editor reads both lists whole, to
+      choose from. A link is taken off only
       when `A.absent` says there is nobody by that id (online the server has already left out what may not be seen).
     - A caller that builds its HTML at once (a card of the review queue, a card or a pasted picture in the editor), or
-      that did not ask first for a card's person, travellers or place picture (a life story on a person's page, a
-      journey's places to see), gets a place, which is filled when what it shows has arrived.
+      that did not ask first for a card's person, travellers or place picture (a life story on a person's page), gets a
+      place, which is filled when what it shows has arrived.
     - The list of stories draws each cover from its row's `heroMedia` and asks for nothing.
     - Places to visit asks for the people it names while they are at most 400, so that each link carries the person's
       name; with more, the links are by id (`/people/<id>`), which opens the same page.
@@ -937,7 +947,10 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     digits, else 6 base-36 characters of its FNV-1a hash: so adding a person changes no one's address but a new
     namesake's pair (and the rare person whose slug is the new person's id). The server says each person's with
     the person (`slug`); the browser works them out itself only when it holds everyone. `/people/<id>` and the old `#p-<id>` always resolve and are replaced by the
-    slug form; a slug that matches nobody (a name corrected since, or a pair of namesakes that split) shows "Not in
+    slug form. When a name or a year of birth is corrected the slug changes with it: a page that is open goes to the new
+    address at once (no history step), and for the rest of the visit the old one leads there. A slug with a year that
+    matches nobody (`abel-rowan-1915`, the year put right since) leads to the one person of that very name in the record,
+    when there is just one. Any other that matches nobody (another name, or a pair of namesakes that split) shows "Not in
     the record" with a search box filled with the slug's words. Journeys and photos keep their ids; a story's
     slug follows its title, and a former one is replaced by the current ("The address of a story").
   - **Old addresses**: loading any old hash form (`/#photos`, `/#p-<id>`, `/#account-signin`) shows the page and
@@ -3072,13 +3085,14 @@ grade, people: [person ids], event}`.
   `{total, journeys: [JourneyBrief]}`, dated ones in order of time (a journey is placed at the year it
   left, else the year it arrived), then the undated. A range of years takes every journey under way in
   it and none without a year. `400 bad_request` for a bad filter, `404 not_found` for an unknown person.
-  - **A page at a time.** With any of `family=1`, `q`, `limit`, `offset`, `leads` or `as` (without them the answer
+  - **A page at a time.** With any of `ids`, `family=1`, `q`, `limit`, `offset`, `leads` or `as` (without them the answer
     is as above) → `{rev, as, total, offset, all, inFamily, everyone, decades: [[decade|null, count]], journeys:
     [JourneyBrief], cast: [PersonView]}`, in the same order and with its `ETag`.
     - `family=1`: those with a traveller in the family of `as`: that person, their direct ancestors through proven
       links, everyone descended from any of those, and the husbands and wives of them all. When none is theirs,
       everyone's are listed, as the page does, and `everyone` is `true` (as it is without `family`). `leads=1` says
       the reader has possible parents switched on.
+    - `ids`: only these journeys (at most 200 ids, else `400 bad_request`): what the cards of one story name.
     - `q`: the words, together, must be in the title, the ship, a place or a traveller's name, accents aside.
     - `all` counts the journeys the other filters leave, `inFamily` how many of those are the family's, `total` what
       the list holds; `decades` counts the whole list by decade, in its order (`null`: no year).

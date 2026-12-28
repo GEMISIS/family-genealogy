@@ -15,7 +15,7 @@ import { FH } from './core.ts';
 import { MISSING, RAW_NAMES, clickTarget, isInviteWord, isRoute, pathToRoute, routeToPath } from './nav-core.ts';
 import type { PeopleNames } from './nav-core.ts';
 
-export { MISSING, slugSearch } from './nav-core.ts';
+export { MISSING, slugName, slugSearch, slugWords } from './nav-core.ts';
 
 const API = FH.mode === 'api';
 let names: PeopleNames = RAW_NAMES;

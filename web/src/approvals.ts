@@ -17,6 +17,7 @@ import { held } from './people-cache.ts';
 import { profileApi } from './profile-api.ts';
 import { changeCard } from './change-card.ts';
 import { loadMine, openReview } from './review.ts';
+import { peopleNamed } from './suggestion-people.ts';
 import { panelAttrs, tabOf, tabsHtml, tabsLast, tabsLive, tabsWire } from './tabs.ts';
 import type { Tabs, TabsDef } from './tabs.ts';
 import type { Approvals } from './profile-api.ts';
@@ -64,7 +65,7 @@ function hasChildren(): boolean { return myKids().some((k) => { const p = st.P[k
 function draw(n: number, tabs: Tabs, said?: string): Promise<void> {
   /* the children again (their names head the reviews: the record may have changed since the page was opened), and
      whoever the changes link to */
-  const root = u.el('ap-list'), asked = profileApi.approvals().then((d) => A.need(myKids().concat(peopleIn(d.waiting.concat(d.agreed)))).then(() => d));
+  const root = u.el('ap-list'), asked = profileApi.approvals().then((d) => A.need(myKids().concat(peopleNamed(d.waiting.concat(d.agreed)))).then(() => d));
   let data: Approvals = { waiting: [], agreed: [], count: 0 };
   const read = said === undefined ? TABS.map(([t]) => u.whileLoading(u.el('ap-c-' + t), 'Fetching the suggested changes…', asked, { shape: 'cards', count: 2 })) : [asked];
   const done = Promise.all(read).then(([d]) => {
@@ -99,7 +100,7 @@ function draw(n: number, tabs: Tabs, said?: string): Promise<void> {
     const one = here(data.waiting)[0], name = one ? (reviewPage(one, me) || { name: '' }).name : '';
     openReview({
       title: pid === me ? 'Changes to your page' : 'Changes to ' + name + '’s page', admin: false, ...(at ? { at } : {}),
-      load: () => profileApi.approvals().then((d) => A.need(peopleIn(d.waiting)).then(() => loadMine(here(d.waiting)))),
+      load: () => profileApi.approvals().then((d) => A.need(peopleNamed(d.waiting)).then(() => loadMine(here(d.waiting)))),
       back: () => [document.querySelector<HTMLElement>('#ap-review button'), document.querySelector<HTMLElement>('[data-cc-open]'), u.$('ap-h-waiting')],
       /* a link that applied changed the tree: who is held is read again */
       done: (r) => (r.kept ? (store.invalidate(), A.reloadIndex()) : Promise.resolve()).then(() => draw(n, tabs, r.words)),
@@ -112,9 +113,6 @@ function draw(n: number, tabs: Tabs, said?: string): Promise<void> {
   };
   return done;
 }
-/* whom the cards link to: whose page each change is for, and the people the text of a changed life story names, before
-   and after (story-review.ts) */
-const peopleIn = (items: readonly ProfileChangeItem[]): string[] => items.flatMap((x) => [x.personId, ...(x.lifeStory ? Object.keys(x.lifeStory.refs.people) : [])]).filter(Boolean);
 /* the page a waiting change is reviewed on: its own, when the reader answers for it (their own, or their child's);
    a family link suggested on the other person's page is answered from the reader's end of it */
 function reviewPage(x: ProfileChangeItem, me: string | null): { id: string; name: string } | null {

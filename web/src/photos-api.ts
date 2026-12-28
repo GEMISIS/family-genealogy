@@ -34,7 +34,7 @@ import { A, st } from './core.ts';
 import { api, enc, qs, store } from './store.ts';
 import { held } from './people-cache.ts';
 import { profileOrder, shownPictures } from './photo-kinds.ts';
-import { pictureCache } from './picture-cache.ts';
+import { pictureCache, pictureNeeds } from './picture-cache.ts';
 import type { PicturePage } from './picture-list.ts';
 import type { NewPersonProposal, NewPersonRelation } from './person-match.ts';
 import type { Media, Suggestion } from './types.ts';
@@ -285,9 +285,11 @@ function pictureFile(a: PictureAsk, o: { offset?: number; around?: string; limit
   return { rev: 0, total: list.length, offset, inRecord: st.media.length, pictures: list.slice(offset, offset + o.limit) };
 }
 
-/* what the server has said about each picture (picture-cache.ts), whichever page asked */
+/* what the server has said about each picture (picture-cache.ts), whichever page asked: the photo pages and the viewer,
+   the stories (story-needs.ts), a journey, the administrators' pages */
 const cache = pictureCache<Photo>(() => ({ who: st.user ? st.user.sub : '', rev: held.rev(), mark: held.mark() }));
-function heard(path: string, asked?: readonly string[]): Promise<PicturePage<Photo>> {
+/** An answer of `GET /api/pictures`, its pictures kept for whoever needs one next. `asked`: the ids it was asked for. */
+export function picturesHeard(path: string, asked?: readonly string[]): Promise<PicturePage<Photo>> {
   const mark = held.mark();
   return api<PicturePage<Photo>>('GET', path).then((p) => {
     /* (an answer cut short by its size says nothing of the ids after its last picture) */
@@ -301,22 +303,20 @@ function heard(path: string, asked?: readonly string[]): Promise<PicturePage<Pho
 export function pictureOf(id: string): Photo | undefined { return (store.mode === 'static' ? undefined : cache.get(id)) || (A.hasEveryone() ? st.M[id] : undefined); }
 /** The server said that the record as it is now has no picture of this id (one that waits for an administrator, or was hidden). */
 export function pictureAbsent(id: string): boolean { return store.mode === 'static' ? !st.M[id] : cache.absent(id) && !cache.wanted([id]).length; }
-/** Resolves once the server has said of each of these pictures what the record has; the people in them come too. */
-export function needPictures(ids: readonly string[]): Promise<void> {
-  const want = store.mode === 'static' ? [] : cache.wanted(ids), part: string[] = [];
-  if (!want.length) return Promise.resolve();
-  let length = 0;
-  for (const id of want) { if (part.length && (part.length >= 100 || length + enc(id).length > 3500)) break; part.push(id); length += enc(id).length + 1; }
-  return heard('/api/pictures?ids=' + part.map(enc).join(',') + qs({ limit: part.length, rev: held.rev() || '' }).replace('?', '&'), part)
-    /* the rest, and whatever this answer left open; one that brought nothing new ends it */
-    .then(() => { const left = cache.wanted(want); return left.length && left.length < want.length ? needPictures(left) : undefined; });
-}
+/** There is nothing to ask about a picture: it is here (without its marks, maybe), or the record has none of this id. */
+export const pictureSaid = (id: string): boolean => store.mode === 'static' || !cache.wanted([id]).length || !!(A.hasEveryone() && st.M[id]);
+/** Pictures that came with a story: known from now on, until the server says more of them. */
+export function pictureHeard(list: readonly Media[]): void { if (store.mode !== 'static') cache.hear(list); }
+const ask = pictureNeeds(cache.wanted, (ids) => picturesHeard('/api/pictures?ids=' + ids.map(enc).join(',') + qs({ limit: ids.length, rev: held.rev() || '' }).replace('?', '&'), ids), held.mark);
+/** Resolves once the server has said of each of these pictures what the record has; the people in them come too.
+    `marked`: with who is marked where in them, which a picture that came with a story does not say (the viewer). */
+export function needPictures(ids: readonly string[], marked?: boolean): Promise<void> { return store.mode === 'static' ? Promise.resolve() : ask(ids.filter((id) => marked || !pictureSaid(id)), marked); }
 
 export const photosApi = {
   /** → one page of a list of pictures (picture-list.ts holds the pages together) */
   pictures: (a: PictureAsk, o: { offset?: number; around?: string; limit: number }): Promise<PicturePage<Photo>> =>
     (store.mode === 'static' ? Promise.resolve().then(() => pictureFile(a, o))
-      : heard('/api/pictures' + qs({ person: a.person, line: a.ancestors ? 'ancestors' : '', leads: a.ancestors && st.showLeads, kind: a.kind, order: a.profile ? 'profile' : '', around: o.around || a.keep, offset: o.offset, limit: o.limit, rev: held.rev() || '' }))),
+      : picturesHeard('/api/pictures' + qs({ person: a.person, line: a.ancestors ? 'ancestors' : '', leads: a.ancestors && st.showLeads, kind: a.kind, order: a.profile ? 'profile' : '', around: o.around || a.keep, offset: o.offset, limit: o.limit, rev: held.rev() || '' }))),
   /** → the tags that wait for an administrator, by picture: the caller's own; for an administrator, everyone's */
   waiting: (user: { sub: string; isAdmin: boolean }): Promise<Record<string, PendingTag[]>> =>
     (user.isAdmin ? api<{ suggestions?: Suggestion[] }>('GET', '/api/admin/suggestions' + qs({ status: 'pending' })).then((j) => j.suggestions || []) : store.mySuggestions()).then((list) => {

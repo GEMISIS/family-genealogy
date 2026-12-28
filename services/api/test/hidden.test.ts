@@ -80,7 +80,7 @@ interface World {
 
 async function world(): Promise<World> {
   const t = makeApp({ raw: family(), extras: true });
-  // (its places are on the map: `GET /api/places/near`)
+  // (its places are on the map: `POST /api/places/near`)
   await t.db.execute("UPDATE fh.place SET latitude = 54.5, longitude = -1.5 WHERE name LIKE 'Zan%'");
   t.app.deps.tree.invalidate();
   const admin = await signInAdmin(t);
@@ -115,17 +115,21 @@ const row = async (w: World, sql: string) => (await w.t.db.query<Record<string, 
 /** Every id of the family, asked for at once: someone hidden is then `missing`, as an id nobody has. */
 const EVERYONE = fixturePeople().map((p) => p.id).join(',');
 
-/** What to put for each `:name` of a route, and what to ask of those that take a query. Null: about the caller's own account alone. */
+/**
+ * What to put for each `:name` of a route, and what to ask of those that take a query. Null: about the caller's own
+ * account alone. A POST that only reads (what is asked may not stand in an address) is here as well, under
+ * "POST <path>", with the bodies to send it: nothing tells one from a POST that writes, so whoever adds one lists it.
+ */
 const READS: Record<string, ((people: string[]) => string[]) | null> = {
   '/api/me/tokens': null, '/api/me/connections': null, '/api/shares/:token': null,
   '/api/me': () => [''], '/api/me/start': () => [''], '/api/me/family': () => [''], '/api/setup': () => [''], '/api/actions/proposals': () => [''],
   // (what an uploaded or a waiting picture's file says is not text: whether they open is asked in their own cases)
   '/api/story/pictures/:id/file': null, '/api/uploads/:id/file': null, '/api/media/file/:name': null, '/api/sources/:n/files/:fileId': null, '/api/sources/:n/copy': null,
   '/api/me/story': () => [''], '/api/me/approvals': () => [''], '/api/suggestions': () => [''], '/api/shares': () => [''], '/api/review/sets/:id': () => [],
-  '/api/meta': () => [''], '/api/home': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/people': (p) => ['', ...p.map((x) => `&as=${x}`)].map((as) => `?ids=${EVERYONE}${as}`), '/api/index': () => ['', '?part=0', '?part=1'], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': () => [''], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
-  '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': (p) => ['', '?limit=50', '?q=zan', '?q=1935', ...p.flatMap((x) => [`?person=${x}`, `?family=1&as=${x}`, `?family=1&leads=1&as=${x}`])], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
+  '/api/meta': () => [''], '/api/home': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/people': (p) => ['', ...p.map((x) => `&as=${x}`)].map((as) => `?ids=${EVERYONE}${as}`), '/api/index': () => ['', '?part=0', '?part=1'], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': (p) => ['', '?ids=v1,v2', ...p.map((x) => `?people=${x}`)], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
+  '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': (p) => ['', '?limit=50', '?q=zan', '?q=1935', '?ids=zan-voyage', ...p.flatMap((x) => [`?person=${x}`, `?family=1&as=${x}`, `?family=1&leads=1&as=${x}`])], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
   '/api/pictures': (p) => ['', '?all=1', '?q=zan', '?all=1&q=zan', '?ids=m-gus,m-zan', ...p.flatMap((x) => [`?person=${x}`, `?person=${x}&order=profile`, `?line=ancestors&leads=1&as=${x}`, `?first=${x}`])],
-  '/api/namesakes': () => ['Gus Alder', 'Zandra Zanperson', 'Ivy Alder', 'Zanalias Alder', 'Zanfile Name', 'Zansite Name'].map((n) => `?name=${encodeURIComponent(n)}`), '/api/places/known': () => ['', '?limit=300', '?q=zan&limit=300'], '/api/places/near': () => ['?lat=54.5&lon=-1.5&limit=10', '?lat=54.51&lon=-1.52&year=1961&limit=10'],
+  '/api/namesakes': () => ['Gus Alder', 'Zandra Zanperson', 'Ivy Alder', 'Zanalias Alder', 'Zanfile Name', 'Zansite Name'].map((n) => `?name=${encodeURIComponent(n)}`), '/api/places/known': () => ['', '?limit=300', '?q=zan&limit=300'], 'POST /api/places/near': () => ['{"lat":54.5,"lon":-1.5,"limit":10}', '{"lat":54.51,"lon":-1.52,"year":1961,"limit":10}'],
   '/api/places': () => ['?scope=all'], '/api/places/births': () => [''], '/api/places/homes': () => [''], '/api/places/alive': () => [''],
   '/api/people/:id': (p) => [...p, ...p.slice(1).map((x) => `${p[0]}?as=${x}`)], '/api/people/:id/ancestors': (p) => p.flatMap((x) => [x, `${x}?leads=1&as=${p[0]}`]), '/api/people/:id/life': (p) => p, '/api/people/:id/names': (p) => p, '/api/people/:id/links': (p) => p, '/api/people/:id/profile': (p) => p, '/api/people/:id/profile/history': (p) => p, '/api/walls/:id': (p) => p,
   '/api/research/scope': (p) => p.map((x) => `?personId=${x}`), '/api/tree': (p) => p.map((x) => `?root=${x}&up=3&down=2&leads=1`), '/api/tree/relative': (p) => p.map((x) => `?from=${x}`), '/api/relationship': (p) => p.slice(1).flatMap((x) => [`?a=${p[0]}&b=${x}`, `?a=${x}&b=${p[0]}&as=${x}`]),
@@ -147,6 +151,10 @@ async function readAll(w: World, people: string[]): Promise<Map<string, string>>
   for (const [who, c] of [['Lee', w.lee], ['Bea', w.bea]] as const) {
     for (const [path, asked] of Object.entries(READS)) {
       for (const x of asked?.(people) ?? []) {
+        if (path.startsWith('POST ')) {
+          out.set(`${who} ${path} ${x}`, JSON.stringify(ok(await c.post(path.slice(5), JSON.parse(x))).body));
+          continue;
+        }
         const [word, query] = x.split(/(?=\?)/);
         const url = path.includes('/:') ? path.replace(/:[a-z]+/i, word) + (query ?? '') : path + x;
         const { body } = await c.get(url);
@@ -410,6 +418,7 @@ describe('the table covers everything', () => {
   it('every route and every tool a member can read is asked', () => {
     const paths = routes.filter((r) => r.method === 'GET' && r.access === 'session').map((r) => r.path).sort();
     expect(paths.filter((p) => !(p in READS)), 'a new GET route: say in READS what to ask of it').toEqual([]);
+    expect(Object.keys(READS).filter((p) => p.startsWith('POST ') && !routes.some((r) => r.method === 'POST' && r.path === p.slice(5)))).toEqual([]);
     expect(TOOLS.filter((x) => x.readOnly && !x.adminOnly && !(x.name in TOOL_READS)).map((x) => x.name), 'a new read tool: say in TOOL_READS what to ask of it').toEqual([]);
   });
 
@@ -1366,7 +1375,7 @@ describe('pictures, namesakes, places and journeys a page at a time', () => {
 
   it('a place on the map known only from something hidden is not among the nearest', async () => {
     const w = await world();
-    const near = async () => ((await get(w, '/api/places/near?lat=54.51&lon=-1.49&limit=10')) as { places: { name: string }[] }).places.map((p) => p.name).sort();
+    const near = async () => (ok(await w.lee.post('/api/places/near', { lat: 54.51, lon: -1.49, limit: 10 })).body as { places: { name: string }[] }).places.map((p) => p.name).sort();
     expect(await near()).toEqual(['Zanhome, England', 'Zanport, England']);
     // a birthplace is not where a picture was taken: only homes and journeys are looked at
     await hide(w, { kind: 'journey', id: 'zan-voyage' });
@@ -1375,7 +1384,7 @@ describe('pictures, namesakes, places and journeys a page at a time', () => {
       const one = await world();
       await hide(one, { kind: 'journey', id: 'zan-voyage' });
       await hide(one, target);
-      for (const c of [one.lee, one.admin]) expect((await c.get('/api/places/near?lat=54.5&lon=-1.5&limit=10')).body.places, target.kind).toEqual([]);
+      for (const c of [one.lee, one.admin]) expect((await c.post('/api/places/near', { lat: 54.5, lon: -1.5, limit: 10 })).body.places, target.kind).toEqual([]);
     }
   });
 

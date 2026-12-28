@@ -7,7 +7,7 @@ import { reloadIfUpdated } from './fresh.ts';
 import { bioParagraphs, wallNote } from './inline.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
-import { nav, slugSearch } from './nav.ts';
+import { nav, slugName, slugSearch, slugWords } from './nav.ts';
 import { shareButton } from './share.ts';
 import { folded, pageBody, treeHeading, treeTitle } from './person-parts.ts';
 import { tieHtml } from './kin-draw.ts';
@@ -344,7 +344,7 @@ v.person = (id, seq, edit) => {
   const all = links ? read.then((r) => Promise.race([links, new Promise<void>((go) => { setTimeout(go, 800); })]).then(() => r)) : read;
   /* the names, rival values and other ties come with the answer in api mode (records.ts shows them) */
   u.whileLoading(u.main, words, all, { shape: 'profile' }).then((r) => { if (A.current(seq)) { drawPerson(r, seq, !!edit); } },
-    (e: StoreError) => { if (!A.current(seq)) return; if (e.status === 404) notInRecord(id, e); else u.problem('This profile could not be opened', e, () => { A.route(); }); });
+    (e: StoreError) => { if (!A.current(seq)) return; if (e.status === 404) elsewhere(id).then((to) => { if (!A.current(seq)) return; if (to) nav.go((edit ? 'edit-' : 'p-') + to, { replace: true }); else notInRecord(id, e); }); else u.problem('This profile could not be opened', e, () => { A.route(); }); });
 };
 /* the record, everyone its page names (whoever its service entries are about, and other ties to people, included), and what its life story points
    at (life-story.ts) */
@@ -375,6 +375,9 @@ async function leadNumber(id: string): Promise<void> {
 type DrawAgain = Awaited<ReturnType<typeof v.lifeAgain>>;
 function drawPerson(r: PersonDetail, seq: number, edit: boolean, again?: DrawAgain): void {
   renderPerson(r.person, r.sources || [], r.media || [], r.research || ('research' in r.person && isScope(r.person.research) ? r.person.research : null), r.service || [], r.visit || [], r.actions || [], r.wall || null, seq, st.api ? extrasOf(r) : null, st.api ? ownOf(r) : null, edit, again);
+  /* a name or a year of birth corrected since the address was made (by the page itself, or by somebody else) is a new
+     address: the page goes there, without a step in the history */
+  nav.tidy(nav.route());
 }
 /* in editing, after a save: the record, the life and the links read again, and what changed drawn where it stands, all
    at once (`before` runs just ahead of it: the editor takes its pencils off) */
@@ -385,6 +388,13 @@ function redrawPerson(id: string, seq: number, before: () => void): Promise<void
     before();
     drawPerson(r, seq, true, again);
   });
+}
+/* An address nobody has any more may be of someone whose year of birth was corrected since the link was made: the one
+   person of that very name in the record, if there is just one. */
+function elsewhere(word: string): Promise<string | null> {
+  const name = nav.api ? slugName(word) : null, most = 20;
+  if (!name) return Promise.resolve(null);
+  return store.search({ q: name.replace(/-/g, ' '), limit: most }).then((r) => { const same = r.people.filter((p) => slugWords(p.name) === name); return r.total <= most && same.length === 1 ? same[0].id : null; }, () => null);
 }
 /* nobody has this address: a name corrected since the link was made, say. The words of the address are in a search box. */
 function notInRecord(word: string, e: StoreError): void {
@@ -654,7 +664,7 @@ function stopEditing(): void {
   const id = drawn.id, state: unknown = history.state;
   let y = window.scrollY;
   if (state && typeof state === 'object' && 'peIn' in state) {
-    window.addEventListener('popstate', () => { window.scrollTo(0, y); requestAnimationFrame(() => { window.scrollTo(0, y); }); }, { once: true });
+    window.addEventListener('popstate', () => { nav.tidy(nav.route()); window.scrollTo(0, y); requestAnimationFrame(() => { window.scrollTo(0, y); }); }, { once: true });
     nav.skipNext(600); history.back();
   } else nav.set('p-' + id);
   setEditing(false);
@@ -668,6 +678,8 @@ nav.first(() => {
   const m = /^(p|edit)-(.+)$/.exec(nav.route()), art = u.main.querySelector('article.person');
   if (!m || !drawn || !art || drawn.id !== m[2] || !A.current(drawn.seq) || !u.$('p-edit') || drawn.editing === (m[1] === 'edit')) return false;
   setEditing(m[1] === 'edit');
+  /* (the address may be the one they had before a correction) */
+  nav.tidy(nav.route());
   return true;
 });
 /* edit mode: profile-edit.ts, loaded the first time it is needed */

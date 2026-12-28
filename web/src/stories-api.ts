@@ -19,6 +19,8 @@ import { marksOf, parseStory, storyRefs as textRefs } from './story-md.ts';
 import type { SourceMark, StoryDoc as StoryText } from './story-md.ts';
 import { PERSON_LINK } from './inline.ts';
 import { draftSources } from './story-sources.ts';
+import { held } from './people-cache.ts';
+import { placesConcerning } from './visit-rank.ts';
 import type { DraftSource } from './story-sources.ts';
 import type { Run } from './md.ts';
 import type { Media, Source, Story, Suggestion, VisitData, VisitEntry } from './types.ts';
@@ -118,6 +120,9 @@ export interface StoryDoc {
   waiting?: Record<string, Media>;
   /** the pictures of the record the chapter shows, when it came with them (`refs.media` of the API) */
   gallery?: Record<string, Media>;
+  /** the places to visit and the journeys its cards name, by id, when it came with them (`refs` of the API) */
+  places?: Record<string, VisitEntry>;
+  journeys?: Record<string, unknown>;
   body: StoryBlock[];
   /** the API's own count of the minutes it takes to read (a draft and the read-only build have none: readMinutes) */
   minutes?: number;
@@ -346,6 +351,8 @@ export function toDoc(x: unknown): StoryDoc {
   const refs = isRecord(s.refs) ? s.refs.sources : undefined, all = Array.isArray(s.sources) ? s.sources : isRecord(refs) ? Object.values(refs) : null;
   if (all) doc.sources = Object.fromEntries(all.filter(isSource).map((x) => [x.n, x]));
   if (isRecord(s.refs) && isRecord(s.refs.media)) doc.gallery = s.refs.media as Record<string, Media>;
+  if (isRecord(s.refs) && isRecord(s.refs.visits)) doc.places = s.refs.visits as Record<string, VisitEntry>;
+  if (isRecord(s.refs) && isRecord(s.refs.journeys)) doc.journeys = s.refs.journeys;
   const fresh = draftSources(s.newSources);
   if (Array.isArray(s.generalSources)) doc.general = numbers(s.generalSources) || [];
   if (fresh.length) doc.fresh = fresh;
@@ -479,9 +486,6 @@ export interface StoryPlace {
   overlap: number;
 }
 
-export const PLACES_PER_STORY = 6;
-const REL_ORDER: Record<string, number> = { names: 0, unit: 1, context: 2 };
-
 /* THE RULE. A place to visit belongs to a story when
      1. the story has a `place` block that names it (all of them, in the order of the blocks); or,
      2. for a story that carries no `place` block at all (every chapter written before the blocks existed),
@@ -490,7 +494,7 @@ const REL_ORDER: Record<string, number> = { names: 0, unit: 1, context: 2 };
         how closely the place touches the family (names an ancestor, their community, context), then
         near home first, and the first six are kept.
    Rule 2 stops applying to a story the day it gets its first `place` block: its writer then decides. */
-export function placesOfStory(doc: Pick<StoryDoc, 'people' | 'body' | 'text'>, visit: VisitData | null): StoryPlace[] {
+export function placesOfStory(doc: Pick<StoryDoc, 'people' | 'body' | 'text'>, visit: Pick<VisitData, 'entries'> | null): StoryPlace[] {
   if (!visit) return [];
   const byId = new Map<string, VisitEntry>();
   visit.entries.forEach((e) => { byId.set(e.id, e); });
@@ -506,13 +510,7 @@ export function placesOfStory(doc: Pick<StoryDoc, 'people' | 'body' | 'text'>, v
     named.push(sp);
   });
   if (hasBlock) return named;
-  const mine = new Set(storyPeople(doc));
-  return visit.entries
-    .map((entry, i) => ({ entry, i, overlap: (entry.people || []).filter((q) => mine.has(q.id)).length }))
-    .filter((x) => x.overlap > 0)
-    .sort((a, b) => b.overlap - a.overlap || (REL_ORDER[a.entry.relevance] ?? 3) - (REL_ORDER[b.entry.relevance] ?? 3) || (b.entry.near_home || 0) - (a.entry.near_home || 0) || a.i - b.i)
-    .slice(0, PLACES_PER_STORY)
-    .map((x) => ({ entry: x.entry, overlap: x.overlap }));
+  return placesConcerning(visit.entries, new Set(storyPeople(doc)));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -521,9 +519,9 @@ export function placesOfStory(doc: Pick<StoryDoc, 'people' | 'body' | 'text'>, v
 
 /* Chapters with their text, kept while the list of chapters in memory is the same one (the router
    replaces `st.stories` whenever the record is read again). */
-let kept: { of: Story[]; docs: Map<string, Promise<StoryDoc>>; all: Promise<StoryDoc[]> | null } | null = null;
+let kept: { of: Story[]; docs: Map<string, Promise<StoryDoc>>; all: Promise<StoryDoc[]> | null; places: Map<string, Promise<VisitEntry[] | null>> } | null = null;
 function cache(): NonNullable<typeof kept> {
-  if (!kept || kept.of !== st.stories) kept = { of: st.stories, docs: new Map(), all: null };
+  if (!kept || kept.of !== st.stories) kept = { of: st.stories, docs: new Map(), all: null, places: new Map() };
   return kept;
 }
 
@@ -555,6 +553,34 @@ function all(): Promise<StoryDoc[]> {
 /** The places to visit; null when this copy of the record has none, or they could not be read. */
 function visit(): Promise<VisitData | null> {
   return store.visit().then((d) => d, () => null);
+}
+
+/* What the server takes of ids at once, and what the gateway takes of an address. A story that names more reads every
+   place of the record, as the read-only build does. */
+const NAMED_AT_ONCE = 200, NAMED_LENGTH = 4000, ID = /^[A-Za-z0-9_-]{1,80}$/;
+/* the entries of these ids, or (`people`) those that concern any of these people the most; null when they cannot be had so */
+function placesAsked(by: 'ids' | 'people', ids: readonly string[]): Promise<VisitEntry[] | null> {
+  /* (anything else is the id of nothing) */
+  const named = ids.filter((id) => ID.test(id));
+  if (!named.length) return Promise.resolve([]);
+  const list = named.join(','), c = cache(), path = '/api/visit?' + by + '=' + list, had = c.places.get(path);
+  if (had) return had;
+  if (named.length > NAMED_AT_ONCE || list.length > NAMED_LENGTH) return Promise.resolve(null);
+  const p = api<{ total: number; entries: VisitEntry[] }>('GET', path + '&rev=' + (held.rev() || '')).then((r) => (r.entries.length < r.total ? null : r.entries));
+  c.places.set(path, p);
+  p.catch(() => { if (c.places.get(path) === p) c.places.delete(path); });
+  return p;
+}
+/** The places to visit that belong to a story (placesOfStory). Online only those are read: the ones its cards name came
+    with it, or are asked for by id (a draft); for a story that names none, the server picks them by its people. */
+function placesOf(doc: StoryDoc): Promise<StoryPlace[]> {
+  const whole = (): Promise<StoryPlace[]> => visit().then((d) => placesOfStory(doc, d));
+  if (!st.api) return whole();
+  /* (an administrator linked to nobody, at a draft: the record is closed to them) */
+  if (!st.loaded) return Promise.resolve([]);
+  const own = refsOf(doc).visits, came = doc.places;
+  return (own.length && came ? Promise.resolve(own.flatMap((id) => came[id] || [])) : own.length ? placesAsked('ids', own) : placesAsked('people', storyPeople(doc)))
+    .then((entries) => (entries ? placesOfStory(doc, { entries }) : whole()), () => []);
 }
 
 /** The source records behind some numbers: one request for each (`GET /api/sources/{n}`); the read-only build
@@ -593,4 +619,4 @@ export function draftOf(s: { kind?: string; proposed?: Record<string, unknown> }
   return isRecord(story) && (typeof story.markdown === 'string' || Array.isArray(story.body)) ? story : null;
 }
 
-export const storiesApi = { story, fresh, all, visit, sources, save };
+export const storiesApi = { story, fresh, all, visit, placesOf, sources, save };

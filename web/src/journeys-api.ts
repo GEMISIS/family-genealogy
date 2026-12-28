@@ -5,6 +5,7 @@
 
      journeysApi.list()          every journey in brief, dated ones in order of time, then the undated
      journeysApi.page(ask)       online: one page of that list, narrowed, with its counts (the read-only build has no pages)
+     journeysApi.named(ids)      those of these ids, in brief (online only they are read, not the whole list)
      journeysApi.get(id)         one journey in full (null when it is not in the record)
      journeysApi.ofPerson(id)    the journeys one person made, in the same order
      journeysApi.arcs()          the nameless arcs by decade, for playing through
@@ -360,6 +361,8 @@ function file(): Promise<Built> {
 
 let briefs: Promise<JourneyBrief[]> | null = null, known: JourneyBrief[] | null = null, arcsP: Promise<JourneyArcs> | null = null;
 const details = new Map<string, Promise<Journey | null>>();
+/* some journeys asked for by id: what the server takes at once, and what the gateway takes of an address */
+const asked = new Map<string, Promise<JourneyBrief[]>>(), NAMED_AT_ONCE = 200, NAMED_LENGTH = 4000;
 
 /** The same arcs GET /api/journeys/arcs gives, worked out from the list (services/api/src/core/journeys.ts, `journeyArcs`). */
 export function arcsOf(journeys: readonly JourneyBrief[]): JourneyArcs {
@@ -401,6 +404,21 @@ export const journeysApi = {
   /** One page of the list (online only). The answer brings the travellers on it (`cast`), and the store keeps them. */
   page(ask: JourneyQuestion): Promise<JourneyListing> {
     return api<Record<string, unknown>>('GET', '/api/journeys' + qs({ family: ask.family, leads: ask.leads, q: ask.q, offset: ask.offset, limit: ask.limit })).then(listingFrom);
+  },
+  /** The journeys of these ids that are in the record, in brief. `came`: the same as an answer already gave them, by id. */
+  named(named: readonly string[], came?: Record<string, unknown>): Promise<JourneyBrief[]> {
+    /* (anything else is the id of nothing) */
+    const ids = named.filter((id) => /^[A-Za-z0-9_-]{1,80}$/.test(id));
+    if (!ids.length) return Promise.resolve([]);
+    const from = (l: readonly JourneyBrief[]): JourneyBrief[] => l.filter((j) => ids.includes(j.id));
+    if (came) return Promise.resolve(ids.flatMap((id) => briefOf(came[id]) || []));
+    if (STATIC || known || ids.length > NAMED_AT_ONCE || ids.join(',').length > NAMED_LENGTH) return journeysApi.list().then(from);
+    const key = ids.join(','), had = asked.get(key);
+    if (had) return had;
+    const p = api<Record<string, unknown>>('GET', '/api/journeys?ids=' + ids.join(',') + '&limit=' + ids.length).then((j) => from(listingFrom(j).journeys));
+    asked.set(key, p);
+    p.catch(() => { asked.delete(key); });
+    return p;
   },
   /** The journeys one person made, in the order of the list. */
   ofPerson(personId: string): Promise<JourneyBrief[]> {
@@ -453,5 +471,5 @@ export const journeysApi = {
     return p;
   },
   /** After the record changed (a journey was approved): ask again next time. */
-  forget(): void { theirs.clear(); theirsNow.clear(); briefs = null; known = null; arcsP = null; built = null; details.clear(); },
+  forget(): void { theirs.clear(); theirsNow.clear(); briefs = null; known = null; arcsP = null; built = null; details.clear(); asked.clear(); },
 };
