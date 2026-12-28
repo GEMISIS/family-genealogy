@@ -284,7 +284,7 @@ function facts(p: Person, fieldMark?: (field: string) => string): string {
   if (p.lived) rows.push(['Lived', p.lived, undefined, 'lived']);
   (p.spouses || []).forEach((s) => { const q = P(s.id); if (s.m && q) rows.push(['Married', '<a href="#p-' + esc(s.id) + '">' + esc(q.name) + '</a>, ' + esc(s.m), 1, 'married:' + s.id]); });
   if (p.evidence) rows.push(['Evidence', p.evidence, undefined, 'evidence']);
-  return rows.length ? '<dl class="facts">' + rows.map((r) => '<dt' + (r[3] ? ' data-fact="' + r[3] + '"' : '') + '>' + r[0] + '</dt><dd' + (r[3] ? ' data-fact-v="' + r[3] + '"' : '') + '>' + (r[2] ? r[1] : esc(r[1])) + '</dd>').join('') + '</dl>' : '';
+  return rows.length ? '<dl class="facts">' + rows.map((r) => '<dt' + (r[3] ? ' data-fact="' + esc(r[3]) + '"' : '') + '>' + r[0] + '</dt><dd' + (r[3] ? ' data-fact-v="' + esc(r[3]) + '"' : '') + '>' + (r[2] ? r[1] : esc(r[1])) + '</dd>').join('') + '</dl>' : '';
 }
 /* The saved copy of a source. Online, each kind that exists opens through the API ("Text", "As saved", "PDF",
    the downloaded Internet Archive capture); a source with a link and no copy says "Link only" so the gaps show.

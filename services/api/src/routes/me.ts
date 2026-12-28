@@ -11,8 +11,8 @@ import type { ProfilePatch } from '../core/profile';
 import { linkStatusOf, openBranchOf, setupShown } from '../core/profile';
 import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
-import { AccessError, recordAdminRight, requireLending, setConnectionAdmin, signOutEverywhere } from '../core/accounts';
-import { clearSessionCookies } from '../core/session';
+import { AccessError, recordAdminRight, recordConnection, requireLending, setConnectionAdmin, signOutEverywhere } from '../core/accounts';
+import { FORGET_COPIES, clearSessionCookies } from '../core/session';
 import { GrantEndedError, TokenLimitError } from '../core/tokens';
 import type { SessionUser } from '../core/types';
 import { asText, isId } from '../core/validate';
@@ -203,8 +203,8 @@ export const meRoutes: Route[] = [
         const created = await deps.tokens.createPersonalToken(user.sub, label, { admin, sessionEnded: () => deps.sessions.endedSince(req) });
         deps.log('token_created', { id: created.id });
         // a key to the family record was made in the holder's name: they hear of it, whoever made it
-        await deps.notices.toAccount(user.sub, { kind: 'token-created' });
-        if (admin) await recordAdminRight(deps, user.sub, { token: created.id }, true, created.label);
+        await recordConnection(deps, user.sub, { token: created.id }, {});
+        if (admin) await recordAdminRight(deps, user.sub, { token: created.id }, true, { name: created.label });
         return json(200, created);
       } catch (e) {
         if (e instanceof GrantEndedError) return error(401, 'expired');
@@ -217,7 +217,7 @@ export const meRoutes: Route[] = [
   // {admin: true | false}: whether what uses this token may act as an administrator
   signedIn('PATCH', '/api/me/tokens/:id', ({ req, params, user, deps }) =>
     answering(async () => {
-      await setConnectionAdmin(deps, user, { token: params.id }, readJsonBody(req).admin, async () => (await deps.tokens.listPersonalTokens(user.sub)).find((t) => t.id === params.id)?.label);
+      await setConnectionAdmin(deps, user, { token: params.id }, readJsonBody(req).admin, async () => ({ name: (await deps.tokens.listPersonalTokens(user.sub)).find((t) => t.id === params.id)?.label }));
       return json(200, { ok: true });
     }),
   ),
@@ -234,7 +234,7 @@ export const meRoutes: Route[] = [
     const { assistants } = readJsonBody(req);
     if (assistants !== undefined && typeof assistants !== 'boolean') return error(400, 'invalid_input', 'assistants must be true or false.');
     await signOutEverywhere(deps, user, user.sub, assistants !== false);
-    return json(200, { ok: true }, { cookies: clearSessionCookies(deps.config.secureCookies) });
+    return json(200, { ok: true }, { cookies: clearSessionCookies(deps.config.secureCookies), headers: FORGET_COPIES });
   }),
 
   // The assistants (OAuth apps) the account has connected: the same list as the Connected apps page
@@ -242,7 +242,7 @@ export const meRoutes: Route[] = [
   signedIn('GET', '/api/me/connections', async ({ user, deps }) =>
     json(
       200,
-      (await listConnections(deps, user.sub)).map((c) => ({ id: c.id, name: c.name, host: c.host, connectedAt: c.connectedAt, lastUsedAt: c.lastUsedAt, admin: c.admin && user.isAdmin })),
+      (await listConnections(deps, user.sub)).map((c) => ({ id: c.id, name: c.name, host: c.host, connectedAt: c.connectedAt, lastUsedAt: c.lastUsedAt, admin: c.admin && user.isAdmin, to: c.to })),
     ),
   ),
 
@@ -251,7 +251,7 @@ export const meRoutes: Route[] = [
     answering(async () => {
       await setConnectionAdmin(deps, user, { grant: params.id }, readJsonBody(req).admin, async () => {
         const c = (await listConnections(deps, user.sub)).find((x) => x.id === params.id);
-        return c?.name ?? c?.host;
+        return { name: c?.name ?? c?.host, to: c?.to };
       });
       return json(200, { ok: true });
     }),

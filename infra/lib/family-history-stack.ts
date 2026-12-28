@@ -84,6 +84,7 @@ export class FamilyHistoryStack extends Stack {
       memorySize: 1024, // keeps the tree in memory between requests
       // a cold start loads the tree from the database; API Gateway gives up at 30 s
       timeout: Duration.seconds(29),
+      maxConcurrency: config.apiMaxConcurrency,
       environment: {
         TABLE_NAME: storage.table.tableName,
         DATA_BUCKET: storage.dataBucket.bucketName,

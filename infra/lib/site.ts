@@ -16,6 +16,28 @@ import { SHARE_CARD_PATH, SHARE_DESCRIPTION, SHARE_PAGE_CSP, headTags, siteTags,
 
 export { SHARE_CARD_PATH, SHARE_DESCRIPTION };
 
+/** The Content-Security-Policy of the app's pages. `storage`: the data bucket's hosts, the regional one first. The static build carries the same as a <meta> (tools/lib/static-csp.ts). */
+export const appCsp = (storage: readonly string[]): string =>
+  [
+    "default-src 'self'",
+    // scripts: our own bundle only (the map libraries are part of it). No inline, no eval, no other origin.
+    "script-src 'self'",
+    // stylesheets: our own + Google Fonts; inline style="" attributes only (no inline <style>)
+    "style-src 'self' https://fonts.googleapis.com",
+    "style-src-attr 'unsafe-inline'",
+    "font-src 'self' https://fonts.gstatic.com",
+    // images: our own, data:/blob: (generated), and presigned redirects to the data bucket
+    `img-src 'self' data: blob: ${storage.join(' ')}`,
+    // fetch: our own API, plus the data bucket's regional host for one thing only: the presigned PUT
+    // that sends an attachment straight to the upload quarantine (the URL is signed by the API)
+    `connect-src 'self' ${storage[0]}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+    // form-action deliberately unset: /oauth/authorize redirects to MCP clients' (localhost) callbacks
+    'upgrade-insecure-requests',
+  ].join('; ');
+
 /** CloudFront paths served by the API (everything else is the static app shell). */
 export const API_PATH_PATTERNS = ['/api/*', '/mcp', '/mcp/', '/oauth/*', '/.well-known/*', '/robots.txt', '/s/*'] as const;
 /** Of those, the share links: read without a sign-in, with headers of their own (`ShareHeaders`). */
@@ -165,25 +187,7 @@ export class Site extends Construct {
       `https://${props.dataBucket.bucketRegionalDomainName}`, // <bucket>.s3.us-east-1.amazonaws.com
       `https://${props.dataBucket.bucketDomainName}`, // <bucket>.s3.amazonaws.com (legacy global form)
     ];
-    const csp = [
-      "default-src 'self'",
-      // scripts: our own bundle only (the map libraries are part of it). No inline, no eval, no other origin.
-      "script-src 'self'",
-      // stylesheets: our own + Google Fonts; inline style="" attributes only (no inline <style>)
-      "style-src 'self' https://fonts.googleapis.com",
-      "style-src-attr 'unsafe-inline'",
-      "font-src 'self' https://fonts.gstatic.com",
-      // images: our own, data:/blob: (generated), and presigned redirects to the data bucket
-      `img-src 'self' data: blob: ${s3Hosts.join(' ')}`,
-      // fetch: our own API, plus the data bucket's regional host for one thing only: the presigned PUT
-      // that sends an attachment straight to the upload quarantine (the URL is signed by the API)
-      `connect-src 'self' ${s3Hosts[0]}`,
-      "object-src 'none'",
-      "base-uri 'self'",
-      "frame-ancestors 'none'",
-      // form-action deliberately unset: /oauth/authorize redirects to MCP clients' (localhost) callbacks
-      'upgrade-insecure-requests',
-    ].join('; ');
+    const csp = appCsp(s3Hosts);
 
     const securityHeaders = (comment: string, referrerPolicy: cloudfront.HeadersReferrerPolicy, contentSecurityPolicy: string): cloudfront.ResponseHeadersPolicyProps => ({
       comment,

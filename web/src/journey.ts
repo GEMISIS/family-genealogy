@@ -4,7 +4,8 @@
                      whole "map" when there is no geometry or no place the map knows), when, how, the summary,
                      how it is known, everyone who travelled, the documents, pictures, places to see and stories
      #journeys       every journey: dated ones by decade, then "Date not known"; the starting person's family or
-                     everyone; a search by ship, place or name
+                     everyone; a search by ship, place or name. Online the API narrows and searches the list and
+                     sends it a page at a time, with "Show the next …" under it
 
    Also here, for other modules: `v.journeysOf` (a person's journeys, for the profile and the life view), the
    card of one journey with its small map (a story's journey block, a proposal's preview), and the words every
@@ -19,8 +20,9 @@ import './ui.ts';
 import './start.ts';
 import { A, FH, addRoute, st, u, v } from './core.ts';
 import { journeyYear, journeysApi } from './journeys-api.ts';
+import { groupsOf, jumpsOf, listingOf } from './journey-list.ts';
 import { yearIn } from './year.ts';
-import type { Journey, JourneyBrief, JourneyDate, JourneyKind, JourneyMeans, JourneyPerson, JourneyPlace, JourneyRecord, JourneyRole } from './journeys-api.ts';
+import type { Journey, JourneyBrief, JourneyListing, JourneyQuestion, JourneyDate, JourneyKind, JourneyMeans, JourneyPerson, JourneyPlace, JourneyRecord, JourneyRole } from './journeys-api.ts';
 import { ANCHOR, ccOf, geometry, globeModule, placeSaid, stateOf, townOf } from './places.ts';
 import type { Globe, GlobeTarget, LonLat } from './globe.ts';
 import type { LightPerson, Media, StoreError } from './types.ts';
@@ -52,8 +54,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^(?:journeys|journey-.+)$/);
 const esc = u.esc;
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
 function cap(s: string): string { return s.charAt(0).toUpperCase() + s.slice(1); }
@@ -382,9 +382,17 @@ function journeyHtml(j: Journey, pictures: Media[]): string {
     '</div>';
 }
 
+/* What a journey's page reads of the record beyond the journey itself: its travellers and whom its places to see
+   concern. The cards of those places (story-draw.ts) and the picture viewer (photos.ts) still look their pictures up
+   among all of the record's, so a journey with pictures reads everyone and every picture first. */
+function ready(j: Journey): Promise<void> {
+  if (j.pictures.length || j.visits.some((e) => e.media)) return A.everyone();
+  return A.need(j.people.map((t) => t.person.id).concat(...j.visits.map((e) => (e.people || []).map((q) => q.id))));
+}
+
 v.journey = (id, seq) => {
   sweep();
-  u.whileLoading(u.main, 'Opening the journey…', journeysApi.get(id), { shape: 'lines', count: 6 }).then((j) => {
+  u.whileLoading(u.main, 'Opening the journey…', journeysApi.get(id).then((j) => (j ? ready(j).then(() => j) : j)), { shape: 'lines', count: 6 }).then((j) => {
     if (!A.current(seq)) return;
     if (!j) { u.problem('Journey not found', { message: 'There is no journey at this address. It may have been renamed or taken out of the record.' }, null); return; }
     const pictures: Media[] = [];
@@ -423,63 +431,121 @@ function row(j: JourneyBrief): string {
     (who || (dates && year !== null && dates !== String(year)) ? '<span class="jr-row-p">' + esc([who, year !== null && dates !== String(year) ? dates : ''].filter(Boolean).join(' · ')) + '</span>' : '') + '</span>' +
     (GRADE_WORD[j.grade] && j.grade !== 'confirmed' ? gradePill(j.grade) : '') + '</a></li>';
 }
+/* Rows asked for at a time, and when a century far down the list is jumped to; a search's length (the API's). */
+const PAGE = 100, PAGE_MOST = 200, QUERY_MOST = 200;
 v.journeys = (seq) => {
   const f: JourneysFilter = st.jf = { q: '', all: false, ...st.jf };
   const start = typeof A.start === 'function' ? A.start() : null, whose = start ? (A.startIsMe() ? 'Your' : A.firstName(start) + '’s') : '';
   u.show('<div class="wrap jr jr-all"><div class="tm-top">' + (typeof A.startSwitcher === 'function' ? A.startSwitcher() : '') +
     '<div class="page-h"><p class="jr-back"><a href="#times"><span aria-hidden="true">←</span> Places and times</a></p><h1>Journeys</h1><p>Moves, crossings and migrations on record: who went, from where to where, how, and how it is known.</p></div></div>' +
-    '<div class="pf jr-pf"><div class="pf-main"><div class="pf-f pf-q"><label for="jr-q">Search</label><input id="jr-q" type="search" placeholder="A ship, a place or a name" value="' + esc(f.q) + '"></div>' +
+    '<div class="pf jr-pf"><div class="pf-main"><div class="pf-f pf-q"><label for="jr-q">Search</label><input id="jr-q" type="search" placeholder="A ship, a place or a name"' + (st.api ? ' maxlength="' + QUERY_MOST + '"' : '') + ' value="' + esc(f.q) + '"></div>' +
     (start ? '<div class="pf-f"><span class="jr-pf-l" id="jr-whose-l">Whose journeys</span><div class="seg jr-seg" role="group" aria-labelledby="jr-whose-l"><button type="button" data-all="0" aria-pressed="' + !f.all + '">' + esc(whose) + ' family</button><button type="button" data-all="1" aria-pressed="' + f.all + '">Everyone</button></div></div>' : '') + '</div></div>' +
     '<p class="note jr-count" id="jr-count" role="status"></p><div id="jr-list"></div></div>');
   const root = u.main.querySelector<HTMLElement>('.jr-all');
   if (!root) return;
   if (typeof A.bindStartSwitcher === 'function') A.bindStartSwitcher(root);
   const box = u.el('jr-list'), count = u.el('jr-count'), search = u.el('jr-q', HTMLInputElement);
-  let all: JourneyBrief[] = [], hay: string[] = [], fam: Set<string> | null = null;
+  const alive = (): boolean => A.current(seq) && box.isConnected;
+  /* what the list says of itself, and its rows as far as they are held; `asked` goes up when the question changes, and
+     an answer to an earlier one is dropped */
+  let head: JourneyListing | null = null, rows: JourneyBrief[] = [], asked = 0, reading = false;
+  const question = (offset: number, limit: number): JourneyQuestion => ({ family: !!start && !f.all, leads: !!st.showLeads, q: f.q.trim(), offset, limit });
+  /* the read-only build holds every journey and everyone, and answers itself */
+  let built: JourneyBrief[] | null = null, fam: Set<string> | null = null;
+  const found = new Map<JourneyBrief, string>();
+  function here(all: JourneyBrief[]): JourneyListing {
+    const q = norm(f.q.trim()), mine = fam;
+    const matches = (j: JourneyBrief): boolean => { if (!q) return true; let text = found.get(j); if (text === undefined) found.set(j, (text = haystack(j))); return text.indexOf(q) >= 0; };
+    return listingOf(all, mine ? (j) => j.people.some((id) => mine.has(id)) : null, matches, !f.all);
+  }
+  function got(r: JourneyListing): void { head = r; rows = r.journeys; draw(); }
+  function failed(e: StoreError): void {
+    box.innerHTML = '<p class="field-err" role="alert">The journeys could not be read: ' + esc(e.message || 'something went wrong') + ' <button type="button" class="btn quiet small" id="jr-retry">Try again</button></p>';
+    u.el('jr-retry').addEventListener('click', () => { A.route(); });
+  }
+  function read(): void {
+    const n = ++asked;
+    reading = false;
+    if (built) { got(here(built)); return; }
+    const coming = st.api ? journeysApi.page(question(0, PAGE)) : journeysApi.list().then((all) => { built = all; fam = startFamily(); return here(all); });
+    u.whileLoading(box, 'Finding the journeys…', coming, { shape: 'rows', count: 8 }).then((r) => { if (n === asked && alive()) got(r); }, (e: StoreError) => { if (n === asked && alive()) failed(e); });
+  }
+  /* reads on until the row at `at` is held; false when the question has changed meanwhile */
+  function reach(at: number, size: number): Promise<boolean> {
+    const n = asked;
+    const step = (): Promise<boolean> => {
+      if (!head || n !== asked || !alive()) return Promise.resolve(false);
+      if (rows.length > at || rows.length >= head.total) return Promise.resolve(true);
+      return journeysApi.page(question(rows.length, size)).then((next) => {
+        if (n !== asked || !alive()) return false;
+        /* the record may have changed between two pages: nothing is listed twice */
+        const had = new Set(rows.map((j) => j.id)), more = next.journeys.filter((j) => !had.has(j.id));
+        head = next; rows = rows.concat(more);
+        return more.length ? step() : true;
+      });
+    };
+    return step();
+  }
+  /* the rows from `at` on, then `then`; a failure is said under the list, which keeps what it has */
+  function readOn(at: number, size: number, coming: (p: Promise<boolean>) => Promise<boolean>, then: () => void): void {
+    if (reading) return;
+    reading = true;
+    const n = asked;
+    coming(reach(at, size)).then((ok) => { if (!ok) return; reading = false; draw(); then(); }, (e: StoreError) => {
+      if (n !== asked || !alive()) return;
+      reading = false; draw();
+      const more = u.$('jr-more');
+      if (more) more.insertAdjacentHTML('beforeend', ' <span class="field-err" role="alert">The journeys could not be read: ' + esc(e.message || 'something went wrong') + '</span>');
+    });
+  }
   function draw(): void {
-    const q = norm(f.q.trim()), inFam = (j: JourneyBrief): boolean => !fam || j.people.some((id) => fam ? fam.has(id) : true);
-    const mine = all.filter(inFam).length;
-    /* a family with no journey of its own on record is shown everyone's rather than an empty page */
-    const everyone = f.all || !fam || !mine;
-    const list = all.filter((j, i) => (everyone || inFam(j)) && (!q || hay[i].indexOf(q) >= 0));
+    const r = head;
+    if (!r) return;
+    const everyone = r.everyone, q = f.q.trim();
     root?.querySelectorAll<HTMLElement>('[data-all]').forEach((b) => { b.setAttribute('aria-pressed', String((b.dataset.all === '1') === everyone)); });
-    if (!all.length) { count.textContent = ''; box.innerHTML = '<p class="note">No journey is on record yet.</p>'; return; }
-    count.textContent = (list.length === all.length ? plural(all.length, 'journey', 'journeys') : list.length + ' of ' + plural(all.length, 'journey', 'journeys')) +
-      (fam && !f.all && !mine ? '. None is of ' + whose.toLowerCase() + ' family, so everyone’s are shown' : '') + '.';
-    if (!list.length) {
-      box.innerHTML = '<p class="note">No journey matches' + (q ? ' “' + esc(f.q.trim()) + '”' : '') + (everyone ? '.' : ' in ' + esc(whose.toLowerCase()) + ' family.') +
+    if (!r.all) { count.textContent = ''; box.innerHTML = '<p class="note">No journey is on record yet.</p>'; return; }
+    /* a family with no journey of its own on record is shown everyone's rather than an empty page */
+    const said = (r.total === r.all ? plural(r.all, 'journey', 'journeys') : r.total + ' of ' + plural(r.all, 'journey', 'journeys')) +
+      (start && !f.all && !r.inFamily ? '. None is of ' + whose.toLowerCase() + ' family, so everyone’s are shown' : '') + '.';
+    if (count.textContent !== said) count.textContent = said;
+    if (!r.total) {
+      box.innerHTML = '<p class="note">No journey matches' + (q ? ' “' + esc(q) + '”' : '') + (everyone ? '.' : ' in ' + esc(whose.toLowerCase()) + ' family.') +
         ' <button type="button" class="btn quiet small" data-clear="1">' + (q ? 'Clear the search' : 'Show everyone’s') + '</button></p>';
       return;
     }
-    const groups: { title: string; id: string; list: JourneyBrief[] }[] = [];
-    list.forEach((j) => {
-      const y = journeyYear(j), d = y === null ? null : Math.floor(y / 10) * 10, id = d === null ? 'undated' : String(d), last = groups[groups.length - 1];
-      if (last && last.id === id) last.list.push(j); else groups.push({ id, title: d === null ? 'Date not known' : d + 's', list: [j] });
-    });
     /* a long list gets a way down it: one button for each century that has journeys, and one for the undated */
-    const jumps: [string, string][] = [];
-    groups.forEach((g) => { const label = g.id === 'undated' ? 'Date not known' : Math.floor(+g.id / 100) * 100 + 's'; if (!jumps.some((x) => x[0] === label)) jumps.push([label, g.id]); });
-    box.innerHTML = (list.length > 30 && jumps.length > 2 ? '<nav class="jr-jump" aria-label="Go to a century">' + jumps.map((x) => '<button type="button" class="btn quiet small" data-jump="' + x[1] + '">' + esc(x[0]) + '</button>').join('') + '</nav>' : '') +
-      groups.map((g) => '<section class="jr-dec" aria-labelledby="jr-dec-' + g.id + '"><h2 id="jr-dec-' + g.id + '" tabindex="-1">' + esc(g.title) + ' <span class="jr-n">' + g.list.length + '</span></h2>' +
-      (g.id === 'undated' ? '<p class="note">On record without a year, so they are not on the globe of Places and times.</p>' : '') + '<ul class="jr-rows">' + g.list.map(row).join('') + '</ul></section>').join('');
+    const jumps = jumpsOf(r.decades);
+    box.innerHTML = (r.total > 30 && jumps.length > 2 ? '<nav class="jr-jump" aria-label="Go to a century">' + jumps.map((x) => '<button type="button" class="btn quiet small" data-jump="' + x.id + '">' + esc(x.label) + '</button>').join('') + '</nav>' : '') +
+      groupsOf(r.decades, rows).map((g) => '<section class="jr-dec" aria-labelledby="jr-dec-' + g.id + '"><h2 id="jr-dec-' + g.id + '" tabindex="-1">' + esc(g.title) + ' <span class="jr-n">' + g.count + '</span></h2>' +
+      (g.id === 'undated' ? '<p class="note">On record without a year, so they are not on the globe of Places and times.</p>' : '') + '<ul class="jr-rows">' + g.rows.map(row).join('') + '</ul></section>').join('') +
+      (rows.length < r.total ? '<p id="jr-more" style="margin-top:14px"><button type="button" class="btn quiet" id="jr-more-btn">Show the next ' + Math.min(PAGE, r.total - rows.length) + '</button></p>' : '');
   }
-  search.addEventListener('input', u.debounce(() => { f.q = search.value; draw(); }, 140));
+  search.addEventListener('input', u.debounce(() => { f.q = search.value; read(); }, st.api ? 250 : 140));
   root.addEventListener('click', (e) => {
     const b = u.hit(e, '[data-all]');
-    if (b) { f.all = b.dataset.all === '1'; draw(); return; }
-    const jump = u.hit(e, '[data-jump]'), to = jump ? u.$('jr-dec-' + jump.dataset.jump) : null;
-    if (to) { to.scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' }); to.focus({ preventScroll: true }); return; }
-    if (u.hit(e, '[data-clear]')) { if (f.q.trim()) { f.q = ''; search.value = ''; } else f.all = true; draw(); search.focus(); }
+    if (b) { f.all = b.dataset.all === '1'; read(); return; }
+    if (u.hit(e, '#jr-more-btn')) {
+      const from = rows.length;
+      /* the first of the new rows takes the focus; the page stays where it is */
+      readOn(from, PAGE, (p) => u.whileLoading(u.el('jr-more'), 'Finding the journeys…', p), () => { box.querySelectorAll<HTMLElement>('.jr-row')[from]?.focus({ preventScroll: true }); });
+      return;
+    }
+    const jump = u.hit(e, '[data-jump]');
+    if (jump) {
+      const id = jump.dataset.jump || '', go = (): void => {
+        const to = u.$('jr-dec-' + id);
+        if (to) { to.scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' }); to.focus({ preventScroll: true }); }
+      };
+      if (u.$('jr-dec-' + id)) { go(); return; }
+      const at = head ? jumpsOf(head.decades).find((x) => x.id === id)?.at : undefined;
+      if (at === undefined || reading) return;
+      u.busy(jump, true, 'Finding…');
+      readOn(at, PAGE_MOST, (p) => p, go);
+      return;
+    }
+    if (u.hit(e, '[data-clear]')) { if (f.q.trim()) { f.q = ''; search.value = ''; } else f.all = true; read(); search.focus(); }
   });
-  u.whileLoading(box, 'Finding the journeys…', journeysApi.list(), { shape: 'rows', count: 8 }).then((list) => {
-    if (!A.current(seq) || !box.isConnected) return;
-    all = list; hay = list.map(haystack); fam = startFamily();
-    draw();
-  }, (e: StoreError) => {
-    if (!A.current(seq) || !box.isConnected) return;
-    box.innerHTML = '<p class="field-err" role="alert">The journeys could not be read: ' + esc(e.message || 'something went wrong') + ' <button type="button" class="btn quiet small" id="jr-retry">Try again</button></p>';
-    u.el('jr-retry').addEventListener('click', () => { A.route(); });
-  });
+  read();
   u.title('Journeys');
 };
 

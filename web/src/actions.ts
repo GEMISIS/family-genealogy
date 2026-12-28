@@ -4,6 +4,7 @@
 import './ui.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
+import { suggestionPeople } from './suggestion-people.ts';
 import type { FormError } from './ui.ts';
 import type { Action, ActionBase, ActionBrief, ActionDetail, ActionReportInput, ActionResource, ActionsData, ActionWhere, Attachment, PersonRef, ProposalInput, StoreError, SuggestionSource } from './types.ts';
 
@@ -63,8 +64,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^help(?:-.+)?$/);
 const esc = u.esc, show = u.show, field = u.field, val = u.val;
 function plural(n: number, one: string, many: string): string { return n + ' ' + (n === 1 ? one : many); }
 function out(url: string | undefined, text: string, cls?: string): string { const href = u.safeUrl(url); return href ? '<a' + (cls ? ' class="' + cls + '"' : '') + ' href="' + esc(href) + '" target="_blank" rel="noopener">' + text + '</a>' : ''; }
@@ -137,8 +136,12 @@ v.actionsBlock = (list) => {
 };
 
 /* ---------- the list ---------- */
+/* the list, with whom its steps concern: a card names each, and links to the address their name makes */
+function readActions(): Promise<ActionsData> {
+  return store.actions().then((d) => A.need(d.actions.flatMap((a) => (a.settles || []).map((q) => q.id))).then(() => d));
+}
 v.help = (seq) => {
-  u.pageWhile('Help wanted', 'Fetching the help-wanted list…', store.actions(), { shape: 'cards', count: 4 }).then((d) => { if (A.current(seq)) drawList(d); }, (e: StoreError) => { if (A.current(seq)) u.problem('The help-wanted list could not be opened', e, () => { A.route(); }); });
+  u.pageWhile('Help wanted', 'Fetching the help-wanted list…', readActions(), { shape: 'cards', count: 4 }).then((d) => { if (A.current(seq)) drawList(d); }, (e: StoreError) => { if (A.current(seq)) u.problem('The help-wanted list could not be opened', e, () => { A.route(); }); });
 };
 function drawList(d: ActionsData): void {
   const blank: HelpFilter = { kind: '', branch: '', who: '', status: 'todo' }, f = st.hf = Object.assign(blank, st.hf || {});
@@ -183,7 +186,7 @@ function drawList(d: ActionsData): void {
       const i = all.findIndex((x) => x.id === a.id); if (i >= 0) all[i] = a;
       draw();
       const next = u.main.querySelector<HTMLElement>('[data-id="' + a.id + '"] .actions a'); if (next) next.focus();
-    }, (err: StoreError) => { u.busy(b, false); const box = u.el('hf-err'); box.textContent = err.message; box.hidden = false; box.focus(); if (err.code === 'already_taken') store.actions().then((d2) => { all = d2.actions; draw(); }, () => { }); });
+    }, (err: StoreError) => { u.busy(b, false); const box = u.el('hf-err'); box.textContent = err.message; box.hidden = false; box.focus(); if (err.code === 'already_taken') readActions().then((d2) => { all = d2.actions; draw(); }, () => { }); });
   });
   draw(); u.title('Help wanted');
 }
@@ -299,8 +302,12 @@ function sourceRows(box: HTMLElement, prefix: string): SourceRows {
 }
 
 /* ---------- one action ---------- */
+/* one action, with everyone its page draws: whom it concerns, and whoever the reports so far name */
+function readAction(id: string): Promise<ActionDetail> {
+  return store.action(id).then((d) => A.need([...(d.action.settles || []).map((q) => q.id), ...(d.reports || []).flatMap(suggestionPeople)]).then(() => d));
+}
 v.helpAction = (id, seq) => {
-  u.whileLoading(u.main, 'Opening the step…', store.action(id), { shape: 'lines', count: 6 }).then((d) => { if (A.current(seq)) drawAction(d, seq); },
+  u.whileLoading(u.main, 'Opening the step…', readAction(id), { shape: 'lines', count: 6 }).then((d) => { if (A.current(seq)) drawAction(d, seq); },
     (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'Not on the list' : 'This step could not be opened', e.status === 404 ? { message: 'That step is not on the help-wanted list. It may have been finished and taken off.' } : e, e.status === 404 ? null : () => { A.route(); }); });
 };
 function drawAction(d: ActionDetail, seq: number): void {
@@ -325,7 +332,7 @@ function drawAction(d: ActionDetail, seq: number): void {
   u.title(a.title);
   if (!st.api) return;
 
-  function reload(): void { store.action(a.id).then((d2) => { if (A.current(seq)) drawAction(d2, seq); }, () => { A.route(); }); }
+  function reload(): void { readAction(a.id).then((d2) => { if (A.current(seq)) drawAction(d2, seq); }, () => { A.route(); }); }
   /* --- state: who has it --- */
   function drawState(): void {
     const box = u.el('ha-state'), s = a.state;

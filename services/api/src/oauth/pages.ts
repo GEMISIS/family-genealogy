@@ -9,6 +9,8 @@
  * they never show the site title (it may be a family name).
  */
 import type { HttpRes } from '../http';
+import type { SentTo } from './sent-to';
+import { hostNote } from './sent-to';
 
 export function esc(value: unknown): string {
   return String(value ?? '')
@@ -87,15 +89,17 @@ export interface ConsentView {
   clientName: string | null;
   /** For a client identified by a metadata URL: the host of that URL. */
   clientHost?: string;
-  /** Host (and port) the browser is sent to afterwards. */
+  /** Host (and port) the browser is sent to afterwards, and whether that is an address the site knows. */
   redirectHost: string;
-  redirectIsLoopback: boolean;
+  to: SentTo;
+  /** Allow was pressed without the tick that an unknown address asks for: the page is shown again, saying so. */
+  tickMissing?: boolean;
   /** The signed-in person's own name. */
   userName: string;
   /** Hidden fields of the form, in order. */
   fields: [name: string, value: string][];
   formAction: string;
-  /** An administrator is asking: offer that this app acts as one too (a tick, off). */
+  /** An administrator is asking: offer that this app acts as one too (a tick, off). Not for an address the site does not know: that is done on the account page, where it is asked twice. */
   offerAdmin: boolean;
 }
 
@@ -105,14 +109,23 @@ export function consentPage(v: ConsentView): HttpRes {
   const identity = v.clientHost
     ? `<li>The app is identified by the address <b>${esc(v.clientHost)}</b>. Its name is the app's own description.</li>`
     : '<li>The app gave this name itself when it registered. This site has not checked who made it.</li>';
-  const destination = v.redirectIsLoopback
+  const device = v.to.kind === 'device', unknown = v.to.kind !== 'device' && v.to.kind !== 'known';
+  const destination = device
     ? `<li>After you choose, your browser goes to an app on this device: <b>${esc(v.redirectHost)}</b>.</li>`
-    : `<li>After you choose, your browser goes to: <b>${esc(v.redirectHost)}</b>.</li>`;
-  const caution = v.redirectIsLoopback
+    : `<li>After you choose, your browser goes to: <b class="oa-host">${esc(v.redirectHost)}</b>, ${unknown ? '<b>which is not an address this site knows</b>' : `which is ${esc(hostNote(v.to))}`}.</li>`;
+  const caution = device
     ? '<p class="flash"><b>Check before you allow.</b> Only continue if you started connecting an app yourself, on this device, a moment ago. If this page appeared unexpectedly, choose Deny.</p>'
-    : '<p class="flash"><b>Check before you allow.</b> Only continue if you started connecting this app yourself and you recognise the address above. If this page appeared unexpectedly, choose Deny.</p>';
-  const unless = v.offerAdmin ? ', unless you switch that on below' : '';
-  const admin = v.offerAdmin
+    : unknown
+      ? '<p class="flash"><b>Check before you allow.</b> Anyone can give an app any name, Claude or ChatGPT too. Only the address is certain. If somebody sent you a link that opened this page, or you do not know the address, choose Deny.</p>'
+      : '<p class="flash"><b>Check before you allow.</b> Only continue if you started connecting this app yourself and you recognise the address above. If this page appeared unexpectedly, choose Deny.</p>';
+  // `required`: the browser itself does not send Allow without it (there is no script here); the server asks again (authorize.ts)
+  const sure = unknown
+    ? `${v.tickMissing ? '<p class="field-err" role="alert" id="oa-sure-err">Tick this box first, if it is true. Otherwise choose Deny.</p>\n' : ''}` +
+      `<label class="oa-sure" for="oa-sure"><input type="checkbox" id="oa-sure" name="sure" value="yes" required${v.tickMissing ? ' aria-invalid="true" aria-describedby="oa-sure-err"' : ''}><span>I started this myself just now, and I expect to be sent to <b class="oa-host">${esc(v.redirectHost)}</b></span></label>\n`
+    : '';
+  const offer = v.offerAdmin && !unknown;
+  const unless = offer ? ', unless you switch that on below' : '';
+  const admin = offer
     ? '<label class="switch" for="oa-admin"><input type="checkbox" id="oa-admin" name="admin" value="yes" aria-describedby="oa-admin-can"><span>Let this app act as an administrator</span></label>\n' +
       '<div id="oa-admin-can" class="note"><p>Leave it off unless you want this app to do an administrator’s work for you. With it on, the app can, in your name:</p>\n<ul>\n' +
       '<li>add to pages and change them at once, without a review;</li>\n' +
@@ -120,7 +133,9 @@ export function consentPage(v: ConsentView): HttpRes {
       '<li>see everyone’s accounts, with their email addresses, link them to people in the tree, and disable them;</li>\n' +
       '<li>make and withdraw invites.</li>\n</ul>\n' +
       '<p>You can switch it on or off for this app later, on your account page.</p></div>\n'
-    : '';
+    : v.offerAdmin
+      ? '<p class="note">This app cannot be made an administrator here, because this site does not know its address. If you are certain of it, you can do that afterwards on your account page.</p>\n'
+      : '';
   const body =
     '<h1>Connect an app</h1>\n' +
     `<p>Allow ${client} to read the family record and send suggestions as <b>${esc(v.userName)}</b>?</p>\n` +
@@ -132,10 +147,10 @@ export function consentPage(v: ConsentView): HttpRes {
     `<li>The app cannot change the record and has no administrator rights${unless}. It can never see your password.</li>\n` +
     '<li>Access lasts until you remove it, or until the app has gone unused for 60 days. You can remove it at any time under <a href="/oauth/connections">Connected apps</a>.</li>\n' +
     '</ul>\n' +
-    `<form method="post" action="${esc(v.formAction)}" class="form">\n${hidden}\n${admin}` +
+    `<form method="post" action="${esc(v.formAction)}" class="form">\n${hidden}\n${admin}${sure}` +
     '<div class="actions">\n' +
     '<button class="btn" type="submit" name="decision" value="allow">Allow</button>\n' +
-    '<button class="btn quiet" type="submit" name="decision" value="deny">Deny</button>\n' +
+    '<button class="btn quiet" type="submit" name="decision" value="deny" formnovalidate>Deny</button>\n' +
     '</div>\n</form>\n' +
     `<p class="note">Signed in as ${esc(v.userName)}. If that is not you, choose Deny and sign out on the site first.</p>`;
   return page(200, 'Connect an app', body);
@@ -146,10 +161,21 @@ export interface ConnectionView {
   /** Client name (unverified) or a neutral description. */
   client: string;
   detail: string;
+  /** Whether `client` is a name the app gave itself. */
+  named: boolean;
+  /** Where it sends people. */
+  to: SentTo;
   refreshed: string;
   lastUsed: string | null;
   /** It may act as an administrator at the moment. */
   admin: boolean;
+}
+
+/** "Calls itself Claude; sends you to claude.ai (Claude's own address)": the claim, then the fact. HTML. */
+function goesTo(c: ConnectionView): string {
+  const calls = c.named ? `Calls itself ${esc(c.client)}; ` : '';
+  const host = c.to.host ? `${calls}${c.named ? 'sends' : 'Sends'} you to <b class="oa-host">${esc(c.to.host)}</b> (${esc(hostNote(c.to))})` : calls ? `Calls itself ${esc(c.client)}` : '';
+  return host + (c.to.recorded ? '' : `${host ? '. ' : ''}Connected before this was recorded${c.to.host ? ', so the address is the one the app registered' : ': where it sends you is not known'}`);
 }
 
 export function connectionsPage(v: { userName: string; csrf: string; connections: ConnectionView[]; removed?: boolean }): HttpRes {
@@ -158,7 +184,7 @@ export function connectionsPage(v: { userName: string; csrf: string; connections
     .map(
       (c) =>
         '<li>\n' +
-        `<p><b>${esc(c.client)}</b><br><span class="note">${esc(c.detail)} · last renewed ${esc(day(c.refreshed))} · last used ${esc(day(c.lastUsed))}${c.admin ? ' · may act as an administrator' : ''}</span></p>\n` +
+        `<p><b>${esc(c.client)}</b><br><span class="note">${goesTo(c)}</span><br><span class="note">${esc(c.detail)} · last renewed ${esc(day(c.refreshed))} · last used ${esc(day(c.lastUsed))}${c.admin ? ' · may act as an administrator' : ''}</span></p>\n` +
         '<form method="post" action="/oauth/connections" class="form">\n' +
         `<input type="hidden" name="csrf" value="${esc(v.csrf)}">\n<input type="hidden" name="grant" value="${esc(c.id)}">\n` +
         '<button class="btn quiet small" type="submit">Remove access</button>\n</form>\n</li>',

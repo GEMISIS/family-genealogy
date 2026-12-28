@@ -292,7 +292,7 @@ const SIDE: Record<string, string> = { b: 'r', s: 'n' };
 u.avatar = (p, extra) => '<span class="avatar ' + u.sideClass(p) + (extra ? ' ' + extra : '') + '" aria-hidden="true">' + (p.photo ? '<img src="' + esc(p.photo) + '" alt="" loading="lazy">' : esc(u.initials(p))) + '</span>';
 const STATUS_WORD: Record<string, string> = { confirmed: 'Confirmed', probable: 'Probable', lead: 'Lead only', unknown: 'Name not yet found', rejected: 'Rejected' };
 u.statusWord = (s) => STATUS_WORD[s] || s;
-u.pill = (p) => (p.status ? '<span class="pill ' + esc(p.status) + '">' + u.statusWord(p.status) + '</span>' : '');
+u.pill = (p) => (p.status ? '<span class="pill ' + esc(p.status) + '">' + esc(u.statusWord(p.status)) + '</span>' : '');
 /* The lifespan under a name. The record's years read "1907 – 1970", "c. 1850 – aft. 1900", "d. 1890", and
    "b. 1961" for someone whose death is not on record. A living person has a lifespan like everyone else:
    "1961 – now"; "Living" alone only when no year is known. living/minor are only labels: nobody's details

@@ -99,6 +99,8 @@ if (st.api) {
     askLeave(() => { history.back(); });
     return true;
   });
+  /* signing out: asked before the session is ended, for nothing of it is kept afterwards */
+  A.leaving = (go) => { const l = here(); if (l && (l.dirty() || l.busy())) askLeave(go); else go(); };
   window.addEventListener('beforeunload', (e) => { const l = here(); if (l && (l.dirty() || l.busy())) e.preventDefault(); });
 }
 

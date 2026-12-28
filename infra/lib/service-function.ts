@@ -15,6 +15,8 @@ export interface ServiceFunctionProps {
   environment: Record<string, string>;
   memorySize?: number;
   timeout?: Duration;
+  /** The most of it that run at once (reserved concurrency). Not set: as many as the account's limit lets it. */
+  maxConcurrency?: number;
   /**
    * The function uses sharp (a native image library): it is installed beside the bundle for the
    * Lambda platform (Linux, arm64), whatever machine the stack is synthesized on.
@@ -87,6 +89,7 @@ export function serviceFunction(scope: Construct, id: string, props: ServiceFunc
     memorySize: props.memorySize ?? 256,
     timeout: props.timeout ?? Duration.seconds(5),
     environment: props.environment,
+    ...(props.maxConcurrency === undefined ? {} : { reservedConcurrentExecutions: props.maxConcurrency }),
     logGroup,
     tracing: lambda.Tracing.DISABLED,
   };

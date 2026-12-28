@@ -88,6 +88,15 @@ export function sessionCookies(tokens: AuthTokens, secure: boolean): string[] {
   return out;
 }
 
+/**
+ * Sent with whatever ends a session in a browser: it throws away its copies of the site's answers (the people list is
+ * kept there to be asked about by its ETag, and the addresses of pictures for an hour), which anyone at the same
+ * computer could read afterwards. Not "storage" or "cookies": a registration that waits for its code and an invite code
+ * being entered are kept there, the app itself takes away what it wrote (web/src/kept-keys.ts), and the session's
+ * cookies are cleared by name. It reaches this address only: pictures come from the storage bucket's own.
+ */
+export const FORGET_COPIES = { 'clear-site-data': '"cache"' } as const;
+
 /** The cookies that end a session in the browser. */
 export function clearSessionCookies(secure: boolean): string[] {
   return [

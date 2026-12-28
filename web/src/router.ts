@@ -16,6 +16,7 @@ import { MISSING, nav } from './nav.ts';
 import { SUGGEST_TABS } from './nav-core.ts';
 import { drawWhen } from './page-turn.ts';
 import { before, forgetEveryone, held, metaLoaded, needsEveryone } from './people-cache.ts';
+import { wipe } from './kept-keys.ts';
 import { setupSkip } from './setup-api.ts'; /* and what `User` says about the setup (settled, setup, unlinked) */
 import type { Meta, StoreError, Story, User } from './types.ts';
 
@@ -47,8 +48,10 @@ declare module './core.ts' {
     /** resolves true when the page is leaving for an OAuth request that was waiting for this sign-in */
     resumeOAuth(): Promise<boolean>;
     signOut(): void;
-    /** The session has been ended: shows the sign-in page, with `said` above the form. */
+    /** The session has been ended: the sign-in page, as a new page, with `said` (one of the app's own sentences) above the form. */
     signedOut(said: string): void;
+    /** Goes on with `go`, once a page with something unsaved has asked about it: set by the page that has (story-edit.ts). */
+    leaving?(go: () => void): void;
   }
 }
 
@@ -134,6 +137,7 @@ function toRegister(): void {
   nav.go('register', { replace: true });
 }
 function route(): void {
+  if (left) return;
   /* Home is the site's plain address: a link to #home lands here, and the address bar is tidied without loading
      the page again (the entry in the history is replaced, so Back still goes where it should). In API mode the
      same tidying puts an old address (/#photos) and a person by id (/people/<id>) into their clean form. */
@@ -330,13 +334,32 @@ function dropRecord(): void {
   store.invalidate(); forgetEveryone();
 }
 function forget(): void {
-  st.user = null; dropRecord();
+  st.user = null; dropRecord(); wipe();
   u.title('Sign in'); A.drawHeader();
 }
+/* The end of a session, or of what this account may see: on to another page of the site as a NEW page. Nothing that
+   was drawn or held comes along (the photo viewer with its names, the list under "Find a person", a script's memory),
+   and nothing of it is left on this one, which the browser may keep for its Back button. */
+let left = false;
+function leaveFor(page: 'login' | 'setup', said?: string): void {
+  if (left) return;
+  left = true; seq++; /* whatever a page still waits for is no longer drawn */
+  dropRecord(); st.user = null; wipe();
+  try { sessionStorage.removeItem('fh-email'); if (said) sessionStorage.setItem('fh-said', said); } catch (e) { /* the page says less */ }
+  document.title = FH.title || ''; document.body.replaceChildren();
+  window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+  location.replace(nav.href(page));
+}
+function takeSaid(): string | null { try { const said = sessionStorage.getItem('fh-said'); sessionStorage.removeItem('fh-said'); return said; } catch (e) { return null; } }
 store.onAuthRequired(() => {
   const was = !!st.user, h = nav.route();
+  if (was) {
+    if (h && !isPublic(h) && h !== 'home' && h !== MISSING) remember(h);
+    leaveFor('login', 'Your session ended. Sign in again to carry on where you were.');
+    return;
+  }
   forget();
-  if (was) st.flash = 'Your session ended. Sign in again to carry on where you were.';
+  st.flash = takeSaid();
   /* a person opening their invite link has no session yet: the link leads to the registration page, not to sign-in */
   if (inviteLink(h)) { toRegister(); return; }
   if (h && !isPublic(h) && h !== 'home' && h !== MISSING) remember(h);
@@ -391,11 +414,23 @@ A.resumeOAuth = () => {
     return true;
   });
 };
-A.signOut = () => {
-  store.logout().then(null, () => { }).then(() => { A.signedOut('You are signed out.'); });
-};
+A.signOut = () => { if (A.leaving) A.leaving(endSession); else endSession(); };
+function endSession(): void {
+  store.logout().then(() => { A.signedOut('You are signed out.'); }, (e: StoreError) => {
+    /* the server was not reached, so the session is as it was: a new page would open signed in */
+    if (e.status !== 0 && e.status !== 429 && e.status < 500) { A.signedOut('You are signed out.'); return; }
+    u.ask({ title: 'You are still signed in', body: '<p>The site could not be reached, so you were not signed out. Check your connection and try again.</p>', ok: 'Try again', cancel: 'Stay signed in' }).then((yes) => { if (yes) endSession(); });
+  });
+}
 /* the session is over: the sign-in page, saying why */
-A.signedOut = (said) => { forget(); st.flash = said; if (nav.route() === 'login') route(); else nav.go('login', { replace: true }); };
+A.signedOut = (said) => { leaveFor('login', said); };
+/* The account may no longer see the record (an administrator unlinked it a moment ago): what this page holds goes, and
+   the setup says how things stand. An account that is at its setup already is told by the page itself. */
+store.onUnsettled(() => {
+  if (!st.user || gated()) return false;
+  leaveFor('setup');
+  return true;
+});
 
 function start(): void {
   if (!st.api) { loadRecord().then(route, failLoad); return; }

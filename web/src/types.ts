@@ -1273,6 +1273,8 @@ export interface AssistantConnection {
   lastUsedAt: string | null;
   /** It may act as an administrator (never true for a member). */
   admin?: boolean;
+  /** Where it sends people, which is a fact (the name is its own claim): services/api/src/oauth/sent-to.ts. `recorded` false: worked out from what it registered. */
+  to: { host: string | null; kind: 'known' | 'device' | 'other' | 'unsure'; assistant: string | null; recorded: boolean };
 }
 
 /** The answer that creates a token: the only time its text is shown. */

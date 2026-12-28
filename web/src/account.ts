@@ -21,6 +21,7 @@ import type { Tabs, TabsDef } from './tabs.ts';
 import type { FormError } from './ui.ts';
 import type { OkAnswer, Relationship, ReportView, SignInStep, StoreError, Suggestion, SuggestionKind, User } from './types.ts';
 import { storyPitchCard } from './story-review.ts';
+import { suggestionPeople } from './suggestion-people.ts';
 
 /** A step of signing in as the API answers it: `SignInStep`, and "password" when the password just given was a
     temporary one (an account an administrator made): a new one is chosen before the second factor. */
@@ -91,8 +92,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^mine(?:-[a-z]+)?$/);
 const esc = u.esc, field = u.field, val = u.val;
 
 function isRecord(x: unknown): x is Record<string, unknown> { return typeof x === 'object' && x !== null; }
@@ -444,7 +443,7 @@ v.forgot = () => {
     if (u.showErrors(form, u.emailOk(email) ? [] : [{ id: 'fg-email', msg: email ? 'Enter a full email address, like name@example.com.' : 'Enter your email address.' }])) return;
     const btn = u.el('fg-go'); u.busy(btn, true, 'Sending…');
     store.forgot(email).then(() => {
-      remember('fh-email', email); st.flash = 'If an account uses ' + email + ', a reset code is on its way. Enter it below with your new password.'; nav.go('reset');
+      remember('fh-email', email); st.flash = 'If an account uses ' + email + ', a reset code is on its way (or there already, if you asked in the last few minutes). Enter it below with your new password.'; nav.go('reset');
     }, (e: StoreError) => { u.busy(btn, false); u.showErrors(form, errorFor(e)); });
   });
   u.title('Forgot your password?');
@@ -731,10 +730,13 @@ v.mine = (seq, tab) => {
   u.title('My suggestions');
   return false;
 };
+/* Who the cards name. A story as it was drafted is drawn by the story pages' code (stories.ts), which looks its people
+   and pictures up among all of the record's: a list with one in it reads everyone first. */
+function namedOn(list: Suggestion[]): Promise<void> { return list.some((s) => draftOf(s)) ? A.everyone() : A.need(list.flatMap(suggestionPeople)); }
 /* reads the list (again) and draws it into the page's panels (`root`, while it is on the screen); `said` is what was just done */
 function drawMine(root: HTMLElement, tabs: Tabs, said?: string): void {
   const alive = (): boolean => root.isConnected;
-  const asked = store.mySuggestions();
+  const asked = store.mySuggestions().then((list) => namedOn(list).then(() => list));
   Promise.all(MINE_TABS.map(([t]) => u.whileLoading(u.el('mine-c-' + t), 'Fetching your suggestions…', asked, { shape: 'cards', count: 3 }))).then(([list]) => {
     if (!alive()) return;
     list = list.slice().sort((a, b) => { return String(b.created || '').localeCompare(String(a.created || '')); });

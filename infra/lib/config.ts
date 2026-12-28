@@ -44,6 +44,12 @@ export interface DeployConfig {
    */
   webFirewall: boolean;
   /**
+   * The most requests the api function works on at the same time (its reserved concurrency), which caps what it can cost.
+   * Not set by default: a reservation has to leave 100 of the account's own limit unreserved, and a new AWS account may have a
+   * limit as low as 10, so that the deploy would fail (docs/deploy.md, "The firewall").
+   */
+  apiMaxConcurrency?: number;
+  /**
    * Days of point-in-time recovery kept by the Aurora DSQL cluster, 0 to 35. Default 7. Continuous
    * backup storage is billed and is not part of the free tier; 0 switches it off.
    */
@@ -61,6 +67,13 @@ export interface DeployConfig {
 
 export const INFRA_DIR = join(import.meta.dirname, '..');
 export const REPO_ROOT = join(INFRA_DIR, '..');
+
+/** `apiMaxConcurrency` as written; null or nothing: not set. Under 10 one page of the app would wait for itself. */
+export function maxConcurrency(v: unknown): number | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 10 || v > 1000) throw new Error('infra/config.json: "apiMaxConcurrency" must be a whole number from 10 to 1000, or left out');
+  return v;
+}
 
 export function loadConfig(): DeployConfig {
   const path = join(INFRA_DIR, 'config.json');
@@ -134,6 +147,7 @@ export function loadConfig(): DeployConfig {
   }
   if (raw.webFirewall !== undefined && typeof raw.webFirewall !== 'boolean') throw new Error('infra/config.json: "webFirewall" must be true or false');
   const webFirewall = raw.webFirewall !== false;
+  const apiMaxConcurrency = maxConcurrency(raw.apiMaxConcurrency);
   let dbRecoveryDays = 7;
   if (raw.dbRecoveryDays !== undefined) {
     if (typeof raw.dbRecoveryDays !== 'number' || !Number.isInteger(raw.dbRecoveryDays) || raw.dbRecoveryDays < 0 || raw.dbRecoveryDays > 35) {
@@ -150,5 +164,5 @@ export function loadConfig(): DeployConfig {
   }
   const offline = raw.offline === true || process.env.CI === 'true';
 
-  return { awsProfile, account, region, domainName, hostedZoneName, siteTitle, siteShortName, siteTagline, siteCredit, emailFrom, emailViaSes, budgetUsd, alertEmail, webFirewall, dbRecoveryDays, selfContributions, offline };
+  return { awsProfile, account, region, domainName, hostedZoneName, siteTitle, siteShortName, siteTagline, siteCredit, emailFrom, emailViaSes, budgetUsd, alertEmail, webFirewall, ...(apiMaxConcurrency === undefined ? {} : { apiMaxConcurrency }), dbRecoveryDays, selfContributions, offline };
 }
