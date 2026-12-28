@@ -3,7 +3,7 @@
    Every person here is invented. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SEEN, buildTree, confirmedAncestors, fadeLabels, genOf, hitTest, placeBoxes, placeLabels, project, yawToFront } from './tree3d-shape.ts';
+import { SEEN, SETTLE, buildTree, confirmedAncestors, fadeLabels, genOf, hitTest, placeBoxes, placeLabels, project, yawToFront } from './tree3d-shape.ts';
 import { planGrove } from './tree3d-grove.ts';
 import type { DescIn } from './tree3d-grove.ts';
 import type { Camera, LinePerson, TreeAncestor, TreeData, V3 } from './tree3d-shape.ts';
@@ -236,11 +236,11 @@ test('placeBoxes: where two ancestors’ names would cross, the nearer generatio
 });
 
 test('fadeLabels: no two names that are seen ever lie over one another, and a newcomer waits for its room', () => {
-  const boxes = [{ x: 0, y: 0, w: 100, h: 30 }, { x: 50, y: 10, w: 100, h: 30 }], alpha = new Float32Array([1, 0]);
+  const boxes = [{ x: 0, y: 0, w: 100, h: 30 }, { x: 50, y: 10, w: 100, h: 30 }], alpha = new Float32Array([1, 0]), wait = new Float32Array(2);
   const over = () => alpha[0] >= SEEN && alpha[1] >= SEEN;
   /* the second is wanted where the first stands: the first goes, quickly, and only then does the second come */
   let frames = 0, gone = 0, last = 1;
-  while (fadeLabels(alpha, new Set([1]), (i) => boxes[i], 16) && frames < 500) {
+  while (fadeLabels(alpha, wait, new Set([1]), (i) => boxes[i], 16) && frames < 500) {
     frames++;
     assert.ok(!over(), `both seen at frame ${frames}`);
     assert.ok(alpha[0] <= last, 'it does not come back');
@@ -253,12 +253,26 @@ test('fadeLabels: no two names that are seen ever lie over one another, and a ne
 
 test('fadeLabels: a name that leaves and would cross one already there is not drawn over it', () => {
   const boxes = [{ x: 0, y: 0, w: 100, h: 30 }, { x: 60, y: 0, w: 100, h: 30 }], alpha = new Float32Array([1, 1]);
-  fadeLabels(alpha, new Set([0]), (i) => boxes[i], 16);
+  const wait = new Float32Array(2);
+  fadeLabels(alpha, wait, new Set([0]), (i) => boxes[i], 16);
   assert.deepEqual([alpha[0], alpha[1]], [1, 0]);
   /* clear of the others it fades as it did, and a single drawing (no time passed) is at once as it should be */
   const apart = new Float32Array([1, 1]);
-  fadeLabels(apart, new Set([0]), (i) => ({ x: i * 200, y: 0, w: 100, h: 30 }), 16);
+  fadeLabels(apart, wait, new Set([0]), (i) => ({ x: i * 200, y: 0, w: 100, h: 30 }), 16);
   assert.ok(apart[1] > 0.8 && apart[1] < 1);
-  fadeLabels(apart, new Set([1]), (i) => ({ x: i * 200, y: 0, w: 100, h: 30 }), 0);
+  fadeLabels(apart, wait, new Set([1]), (i) => ({ x: i * 200, y: 0, w: 100, h: 30 }), 0);
   assert.deepEqual([apart[0], apart[1]], [0, 1]);
+});
+
+test('fadeLabels: a name wanted only for a moment never shows', () => {
+  const box = () => ({ x: 0, y: 0, w: 100, h: 30 }), alpha = new Float32Array(1), wait = new Float32Array(1);
+  /* wanted for a little less than it takes, then not, over and over */
+  for (let round = 0; round < 3; round++) {
+    for (let ms = 32; ms < SETTLE; ms += 32) fadeLabels(alpha, wait, new Set([0]), box, 32);
+    assert.equal(alpha[0], 0);
+    fadeLabels(alpha, wait, new Set(), box, 32);
+  }
+  let ms = 0;
+  while (alpha[0] < SEEN) { fadeLabels(alpha, wait, new Set([0]), box, 32); ms += 32; }
+  assert.ok(ms >= SETTLE && ms < SETTLE + 64, `shown after ${ms} ms`);
 });

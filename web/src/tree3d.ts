@@ -99,7 +99,8 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
   type Item = { t: 0 | 1 | 2; i: number; z: number };
   const items: Item[] = [];
   pieces.forEach((_, i) => { items.push({ t: 0, i, z: 0 }); }); model.leaves.forEach((_, i) => { items.push({ t: 1, i, z: 0 }); }); model.nodes.forEach((_, i) => { items.push({ t: 2, i, z: 0 }); });
-  const labelA = new Float32Array(model.nodes.length);
+  const labelA = new Float32Array(model.nodes.length), labelWait = new Float32Array(model.nodes.length);
+  let named: ReadonlySet<number> = new Set();
   const b = model.bounds, size = Math.max(b.rxz, (b.ymax - b.ymin) / 2), y0 = (b.ymin + b.ymax) / 2;
   const rand = rng(hashStr(model.nodes.length ? model.nodes[0].id : 'tree'));
   const motes = Array.from({ length: 22 }, () => ({ x: (rand() - 0.5) * 2 * b.rxz, y: b.ymin * 0.2 + rand() * (b.ymax - b.ymin * 0.2), z: (rand() - 0.5) * 2 * b.rxz, ph: rand() * TAU, sp: 0.4 + rand() * 0.8 }));
@@ -492,7 +493,7 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
     /* the trunk first, then the grove by generation (the children's trees and acorns, the marker, the grandchildren's …), then the ancestors nearest */
     const rank = (n: TreeNode): number => n.kind === 'self' ? -50 : n.kind === 'more' ? -41 : n.kind === 'grove' || n.kind === 'acorn' ? -46 + (-n.gen - 1) * 4 + (n.kind === 'acorn' ? 1 : 0) : 0;
     /* one already named keeps its place against one only a little better: names do not swap to and fro as it turns */
-    const held = (i: number): boolean => labelA[i] > 0.5;
+    const held = (i: number): boolean => named.has(i);
     const want = (i: number): number => { const n = model.nodes[i]; return (lit(i) ? -100 : rank(n)) + (nodeP[i].z - cam.dist) / size + (n.kind === 'anc' ? n.gen * 0.08 : 0) - (held(i) ? 0.3 : 0); };
     /* where two ancestors' names would cross, the nearer generation is named */
     const gen = (i: number): number => { const n = model.nodes[i]; return lit(i) || n.kind === 'self' ? -100 : n.kind === 'anc' ? n.gen : -50; };
@@ -505,7 +506,8 @@ export function createTree3d(o: Tree3dOptions): Tree3d {
       if (a && (kind === 'acorn' || kind === 'grove')) { const list = [0, 1], was = alt[i], order = was ? [was].concat(list.filter((x) => x !== was)) : list; alt[i] = order[a]; }
       keep.add(i);
     }
-    const fading = fadeLabels(labelA, keep, box, reduced() ? 0 : dt);
+    named = keep;
+    const fading = fadeLabels(labelA, labelWait, keep, box, reduced() ? 0 : dt);
     ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
     for (const i of all) {
       if (labelA[i] < SEEN) continue;

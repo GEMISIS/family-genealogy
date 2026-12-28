@@ -360,9 +360,11 @@ const near = (a: Box, b: Box, dx: number, dy: number): boolean => a.x < b.x + b.
 
 /** One step of the names coming and going. `alpha` (how much of each is seen) moves toward 1 for those in `keep` (whose
     boxes are clear of each other) and toward 0 for the rest, and no two that are seen ever lie over one another: one
-    that leaves goes quickly where a new one waits for its room, and at once if it would cross one already there.
-    `dt` 0: no time to fade in (a single drawing). → whether something is still on its way. */
-export function fadeLabels(alpha: Float32Array, keep: ReadonlySet<number>, box: (i: number) => Box, dt: number): boolean {
+    that leaves goes quickly where a new one waits for its room, and at once if it would cross one already there. A new
+    one shows only when it has been wanted for `SETTLE` ms on end (`wanted`, how long each unseen one has been), so
+    that a name wanted for a moment does not flash. `dt` 0: no time to fade in (a single drawing). → whether something
+    is still on its way. */
+export function fadeLabels(alpha: Float32Array, wanted: Float32Array, keep: ReadonlySet<number>, box: (i: number) => Box, dt: number): boolean {
   const there: Box[] = [], leaving: Box[] = [];
   let moving = false;
   const toward = (i: number, goal: number, ms: number): void => {
@@ -378,15 +380,21 @@ export function fadeLabels(alpha: Float32Array, keep: ReadonlySet<number>, box: 
   for (const i of out) {
     const b = box(i);
     if (there.some((o) => near(b, o, 0, 0)) || leaving.some((o) => near(b, o, 0, 0))) { alpha[i] = 0; continue; }
-    const wanted = [...keep].some((k) => near(b, box(k), 0, 0));
-    toward(i, 0, wanted ? 60 : 200);
+    const inTheWay = [...keep].some((k) => near(b, box(k), 0, 0));
+    toward(i, 0, inTheWay ? 60 : 200);
     if (alpha[i]) leaving.push(b);
   }
+  alpha.forEach((a, i) => { if (a >= SEEN || !keep.has(i)) wanted[i] = 0; });
   keep.forEach((i) => {
-    if (alpha[i] < SEEN && leaving.some((o) => near(box(i), o, 0, 0))) { alpha[i] = 0; moving = true; return; }
+    if (alpha[i] < SEEN) {
+      wanted[i] += dt;
+      if ((dt && wanted[i] < SETTLE) || leaving.some((o) => near(box(i), o, 0, 0))) { alpha[i] = 0; moving = true; return; }
+    }
     toward(i, 1, 200);
   });
   return moving;
 }
 /** Below this a name is not drawn. */
 export const SEEN = 0.02;
+/** How long a new name is wanted before it shows (ms). */
+export const SETTLE = 500;
