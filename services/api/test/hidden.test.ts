@@ -135,6 +135,10 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
   '/api/research/scope': (p) => p.map((x) => `?personId=${x}`), '/api/tree': (p) => p.map((x) => `?root=${x}&up=3&down=2&leads=1`), '/api/tree/relative': (p) => p.map((x) => `?from=${x}`), '/api/relationship': (p) => p.slice(1).flatMap((x) => [`?a=${p[0]}&b=${x}`, `?a=${x}&b=${p[0]}&as=${x}`]),
   '/api/search': () => ['?q=zan&limit=200', '?q=7%20Jul', '?limit=200', '?limit=200&as=kit'], '/api/sources': () => ['?limit=200'], '/api/sources/:n': () => ['1', '2', '5', '100001'], '/api/sources/:n/files': () => ['1', '2'],
   '/api/media/:id': () => ['m-gus', 'm-zan'], '/api/stories/:slug': (p) => ['the-alders', `the-alders?as=${p[0]}`], '/api/journeys/:id': () => ['zan-voyage'], '/api/actions/:id': () => ['act-order-cert'],
+  // (every place the family has, in years when those who are hidden were there; the globe's marks by their point and by their region)
+  '/api/family/places': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/family/homes': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/family/journeys': (p) => ['', ...p.map((x) => `?as=${x}`)],
+  '/api/family/people': (p) => ['', ...p.map((x) => `&as=${x}`)].flatMap((as) => [...[1910, 1935, 1950, 1965, 1980, 2024].map((y) => `?place=GB/ENG,GB/WLS,GB/,FR/,US/PA,US/,CZ/&year=${y}${as}`), ...['x:-1.50,54.50', 'r:GB/ENG', 'r:GB/', 'r:GB/WLS', 'r:US/PA', 'r:FR/'].map((h) => `?home=${h}${as}`)]),
+  '/api/family/events': (p) => ['', ...p.map((x) => `&as=${x}`)].flatMap((as) => [`?from=1000&to=2030&leads=1${as}`, `?spans=1900-1949,1950-2030&top=24&leads=1${as}`]),
   '/api/conflicts/:id': () => ['civil-war', 'world-war-2'], '/api/battles/:id': () => ['civil-war:shiloh'], '/api/enslaved/:id': () => ['none'], '/api/times': () => ['?year=1945', '?year=1965', '?year=1980', '?year=1864'],
 };
 /** The same for the tools that only read. */

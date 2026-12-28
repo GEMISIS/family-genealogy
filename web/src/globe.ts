@@ -615,6 +615,7 @@ export function create(o: GlobeOptions): Globe {
     }
 
     /* journeys: each grows from its origin (easing in and out over its second), an arrowhead at its tip saying which way */
+    LINES = [];
     for (const a of AR.values()) {
       if (a.a <= 0.001 || a.v <= 0) continue;
       const e = a.v >= 1 ? 1 : a.v * a.v * (3 - 2 * a.v), upto = e * a.total, coords: LonLat[] = [a.pts[0]];
@@ -625,6 +626,8 @@ export function create(o: GlobeOptions): Globe {
         break;
       }
       if (coords.length < 2) continue;
+      /* (all of a line that is still growing, so that a name does not move away as it comes) */
+      if (a.t) trace(a.pts, c0);
       const w = arcW(a.n), shape: GeoPermissibleObjects = { type: 'LineString', coordinates: coords };
       ctx.beginPath(); path(shape); ctx.strokeStyle = rgba(C.land, 0.85 * a.a); ctx.lineWidth = w + 2.8; ctx.stroke();
       if (a.dashed) ctx.setLineDash([w * 2.2 + 2, w * 1.6 + 2]);
@@ -721,21 +724,25 @@ export function create(o: GlobeOptions): Globe {
     const w = r * 0.86, top = y - r * 1.05, eave = y - r * 0.2, base = y + r * 0.78;
     ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x + w * 1.12, eave); ctx.lineTo(x + w * 0.82, eave); ctx.lineTo(x + w * 0.82, base); ctx.lineTo(x - w * 0.82, base); ctx.lineTo(x - w * 0.82, eave); ctx.lineTo(x - w * 1.12, eave); ctx.closePath();
   }
+  /* what the names keep clear of, as it was drawn in this frame: the figures and the houses of the backdrop (its rings are
+     small and read through a name), and the lines of the journeys, a point every few pixels */
+  let BADGES: Box[] = [], LINES: Pt[] = [];
   /* how many living relatives: a small figure to the upper right of each house (drawn last, over the year's outlines) */
   function drawCounts(): void {
     const a = homesA;
+    BADGES = [];
     if (a < 0.01) return;
     ctx.font = '700 9.5px ' + C.ui; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
     /* the largest first; a figure that would sit on another, or on another house, waits for the globe to be zoomed in */
     const taken: Array<[number, number, number, number]> = [];
-    for (const h of HOMES) if (h.vis && h.now) { const r = h.sr * 1.3; taken.push([h.sx - r, h.sy - r, h.sx + r, h.sy + r]); }
+    for (const h of HOMES) if (h.vis && h.now) { const r = h.sr * 1.3; taken.push([h.sx - r, h.sy - r, h.sx + r, h.sy + r]); BADGES.push([h.sx - r, h.sy - r, h.sx + r, h.sy + r, -1]); }
     const list = HOMES.filter((h) => h.vis && h.now > 1).sort((x, y) => y.now - x.now);
     for (const h of list) {
       const halo = h.sr * HALO, t = String(h.now), fx = h.sx + halo * 0.8, fy = h.sy - halo * 0.74;
       const tw = ctx.measureText(t).width, bw = max(12, tw + 6), box: [number, number, number, number] = [fx - bw / 2, fy - 6, fx + bw / 2, fy + 6];
       const own = h.sr * 1.3;
       if (taken.some((b) => !(b[0] === h.sx - own && b[1] === h.sy - own) && box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
-      taken.push(box);
+      taken.push(box); BADGES.push([box[0] - 1, box[1] - 1, box[2] + 1, box[3] + 1, -1]);
       ctx.beginPath(); ctx.arc(fx - bw / 2 + 6, fy, 6, PI / 2, PI * 1.5); ctx.arc(fx + bw / 2 - 6, fy, 6, PI * 1.5, PI / 2); ctx.closePath();
       ctx.fillStyle = rgba(C.dark ? C.land : C.ink, 0.92 * a); ctx.fill();
       ctx.strokeStyle = rgba(C.dark ? C.ink : C.land, 0.8 * a); ctx.lineWidth = 1; ctx.stroke();
@@ -791,6 +798,15 @@ export function create(o: GlobeOptions): Globe {
       if (on) { ctx.beginPath(); ctx.arc(h.sx, h.sy, (h.now ? h.sr * HALO : h.sr) + 3.5, 0, 2 * PI); ctx.strokeStyle = rgba(C.ink, 0.9); ctx.lineWidth = 1.5; ctx.stroke(); }
     }
   }
+  /* a line's points on the canvas, close enough together that none slips between two of them */
+  function trace(points: LonLat[], c0: LonLat): void {
+    let had: Pt | null = null;
+    for (const ll of points) {
+      const p = geoDistance(c0, ll) < PI / 2 ? proj(ll) : null;
+      if (p && had) { const n = min(200, Math.ceil(apartPx(had, p) / 5)); for (let i = 1; i <= n; i++) LINES.push([had[0] + (p[0] - had[0]) * i / n, had[1] + (p[1] - had[1]) * i / n]); }
+      had = p;
+    }
+  }
   /* the point a distance (radians) along an arc's route */
   function along(a: Arc, d: number): LonLat {
     if (d <= 0) return a.pts[0];
@@ -799,26 +815,37 @@ export function create(o: GlobeOptions): Globe {
   }
   /* a party of one is a fine line; each doubling adds to it, up to a width that still reads as a line */
   function arcW(n: number): number { return min(ARC_WIDEST, 1.5 + 1.05 * Math.log2(max(1, n))) * Math.pow(k, 0.22); }
-  /* names beside the largest markers, placed greedily so that none overlaps another label or a larger marker */
+  /* names beside the largest markers, placed greedily so that none overlaps another label, a marker, or a figure of the
+     backdrop, and none is crossed by a journey's line: where a line leaves no room for the name with what the place was
+     called then, the name stands alone; where it leaves none for that either, the name goes where the line does least */
   function labels(list: Mark[], rv: number): void {
     const n = min(list.length, 4 + Math.floor((k - 1) * 3)), boxes: Box[] = [], cx = W / 2, cy = H / 2;
     const inside = (x: number, y: number): boolean => (x - cx) * (x - cx) + (y - cy) * (y - cy) < rv * rv;
     ctx.font = NAME_FONT + C.ui; ctx.textBaseline = 'middle';
     /* other markers keep a little air around them, so a name never reads as belonging to its neighbour */
+    boxes.push(...BADGES);
     for (let i = 0; i < list.length; i++) boxes.push([list[i].sx - list[i].sr - 3, list[i].sy - list[i].sr - 3, list[i].sx + list[i].sr + 3, list[i].sy + list[i].sr + 3, i]);
     for (let i = 0; i < n; i++) {
       const m = list[i];
       if (m.fade < 0.6 || !m.name) continue;
-      const then = m.then ? 'then ' + m.then : '';
-      let w = ctx.measureText(m.name).width;
-      if (then) { ctx.font = THEN_FONT + C.ui; w = max(w, ctx.measureText(then).width); ctx.font = NAME_FONT + C.ui; }
-      const h = then ? 27 : 14, g = m.sr + 5;
-      let ok: Box | null = null;
-      const d = g * 0.72, tries: Pt[] = [[m.sx + g, m.sy - h / 2], [m.sx - g - w, m.sy - h / 2], [m.sx + d, m.sy - d - h], [m.sx + d, m.sy + d], [m.sx - d - w, m.sy - d - h], [m.sx - d - w, m.sy + d], [m.sx - w / 2, m.sy - g - h], [m.sx - w / 2, m.sy + g]];
-      for (let j = 0; j < tries.length && !ok; j++) {
-        const b: Box = [tries[j][0] - 2, tries[j][1] - 1, tries[j][0] + w + 2, tries[j][1] + h + 1, -1];
-        if (!inside(b[0], b[1]) || !inside(b[2], b[1]) || !inside(b[0], b[3]) || !inside(b[2], b[3])) continue;
-        if (!boxes.some((o2) => o2[4] !== i && b[0] < o2[2] && b[2] > o2[0] && b[1] < o2[3] && b[3] > o2[1])) ok = b;
+      let then = m.then ? 'then ' + m.then : '', ok: Box | null = null, least = Infinity;
+      const own = ctx.measureText(m.name).width;
+      /* outside the house that stands on the same point as well, when there is one */
+      let r = m.sr;
+      if (homesA > 0.01) for (const x of HOMES) if (x.vis && x.now && Math.abs(x.sx - m.sx) < 1.5 && Math.abs(x.sy - m.sy) < 1.5) r = max(r, outerR(x));
+      for (const old of then ? [then, ''] : ['']) {
+        if (ok && !least) break;
+        let w = own;
+        if (old) { ctx.font = THEN_FONT + C.ui; w = max(w, ctx.measureText(old).width); ctx.font = NAME_FONT + C.ui; }
+        const h = old ? 27 : 14, g = r + 5, d = g * 0.72;
+        const tries: Pt[] = [[m.sx + g, m.sy - h / 2], [m.sx - g - w, m.sy - h / 2], [m.sx + d, m.sy - d - h], [m.sx + d, m.sy + d], [m.sx - d - w, m.sy - d - h], [m.sx - d - w, m.sy + d], [m.sx - w / 2, m.sy - g - h], [m.sx - w / 2, m.sy + g]];
+        for (let j = 0; j < tries.length && least; j++) {
+          const b: Box = [tries[j][0] - 2, tries[j][1] - 1, tries[j][0] + w + 2, tries[j][1] + h + 1, -1];
+          if (!inside(b[0], b[1]) || !inside(b[2], b[1]) || !inside(b[0], b[3]) || !inside(b[2], b[3])) continue;
+          if (boxes.some((o2) => o2[4] !== i && b[0] < o2[2] && b[2] > o2[0] && b[1] < o2[3] && b[3] > o2[1])) continue;
+          const crossed = LINES.reduce((t, p) => t + (p[0] > b[0] && p[0] < b[2] && p[1] > b[1] && p[1] < b[3] ? 1 : 0), 0);
+          if (crossed < least) { least = crossed; ok = b; then = old; }
+        }
       }
       if (!ok) continue;
       boxes.push(ok);

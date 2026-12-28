@@ -8,26 +8,23 @@
                    static: data/history.json, when the build writes it: {events:[…]} (or the bare list) of
                    {id, title, kind, from, to, country, region, summary, url, importance}, the API's
                    `HistoricalEvent` (services/api/src/db/notebooks.ts).
-     residences()  api: GET /api/places/homes → {homes:{<person id>:[{year, endYear, place, cc, rg, lat, lon, basis}…]}}:
-                   every dated place of living of everyone in the record, at town level, in year order
-                   (services/api/src/db/tree-store.ts, `Home`). `basis` says what places them there: "home", a home
-                   on record that carries a year; "census", a census that counted them there in that year.
-                   static: data/homes.json, the same shape.
+     residences()  the read-only build's own: data/homes.json, {homes:{<person id>:[{year, endYear, place, cc, rg, lat, lon,
+                   basis}…]}}: every dated place of living, at town level, in year order (family-time.ts `Home`). Online
+                   nobody reads them all: what the page needs of them is in family-api.ts.
      conflicts()   the wars with their sides: api GET /api/conflicts; static data/conflicts.json
                    ({conflicts:[…]}, db/seed/conflicts.json as it is, battles included).
      battles(id)   the battles and sites of one war, with coordinates where the record has them:
                    api GET /api/conflicts/{id}; static: from the same file.
      livedText(ids) the "where they lived" text of a few people (the living with no dated home: where they are
-                   now). static: from the full records the read-only build already holds in memory. api: {}: the
-                   people index carries no such text and the page will not ask for a profile per person.
+                   now), from the full records the read-only build already holds in memory; {} online.
 
-   The page works a year out from these and the people index alone, so scrubbing never asks the server.
-   (GET /api/times?year= is not used: it reads the same homes, the same timeline and the same service records.)
+   (GET /api/times?year= is not used: the page reads any year out of the numbers of family-api.ts.)
    A file the build did not write answers empty: the page then shows no events, and everyone where they were
    born. Nothing is asked for twice in a visit. */
 import { FH } from './core.ts';
 import { api, enc, store } from './store.ts';
 import { nav } from './nav.ts';
+import type { Home } from './family-time.ts';
 
 /** The kinds the API knows; the page words anything else as "other". */
 export type HistoryKind = 'war' | 'migration' | 'settlement' | 'epidemic' | 'law' | 'disaster' | 'other';
@@ -63,22 +60,6 @@ interface EraRow extends Omit<HistoricalEvent, 'from' | 'to'> {
   span?: 1;
 }
 
-/** One dated place of living of one person. */
-export interface Home {
-  /** the year it is on record for */
-  year: number;
-  /** the last year of the stay, when the record says (never for a census: it speaks for its own year) */
-  endYear: number | null;
-  /** the place as written, a town at most */
-  place: string;
-  /** modern country and region, as birthplaces use them; "" when the place is not resolved */
-  cc: string;
-  rg: string;
-  lat: number | null;
-  lon: number | null;
-  /** what says they lived there then: a home on record that carries a year, or a census that counted them there */
-  basis: 'home' | 'census';
-}
 /** The dated places of living by person id, in year order. */
 export type Residences = Record<string, Home[]>;
 
@@ -197,10 +178,10 @@ export const timesApi = {
     p.catch(() => { events = null; });
     return p;
   },
-  /** The dated places of living by person; {} when the record has none (or the build wrote no file). */
+  /** The dated places of living by person, in the read-only build; {} when it wrote no file, and online. */
   residences(): Promise<Residences> {
     if (homes) return homes;
-    const p = STATIC ? file('homes.json').then(homesOf) : api<unknown>('GET', '/api/places/homes').then(homesOf);
+    const p = STATIC ? file('homes.json').then(homesOf) : Promise.resolve({});
     homes = p;
     p.catch(() => { homes = null; });
     return p;
