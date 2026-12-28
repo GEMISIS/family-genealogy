@@ -274,6 +274,9 @@ Is it whole? This reads all of it:
 npx tsx scripts/local-backup.ts --check /mnt/backup/family/2026-12-27T031500Z.fhbackup
 ```
 
+This and restoring ask for the passphrase, also when `site.conf` names its file: a backup does not know where that is. Where there is no terminal
+to ask at, add `--passphrase-file ~/family-backup-words`.
+
 **Restoring** makes a new data folder, which must be empty or not there; the old one is never touched:
 
 ```sh

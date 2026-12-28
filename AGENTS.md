@@ -62,7 +62,7 @@ Ask these together, in one message, and wait for the answers. Leave out what the
   the refusal is right: explain it and ask. That goes for `ALLOW_PLAIN_HTTP`, `ALLOW_PUBLIC_PROXY_RANGES`, `PROXY_ADDRESSES`, a backup with
   `--unencrypted`, and `--skip-checks`.
 - **Never give `scripts/db-migrate.ts` a flag you have not read about in the file.** It works on the live database and ignores what it does not
-  know. Only a bare `--dry-run`, as the last word, holds it back: `--dry-run=true` and `--dry-run yes` do not.
+  know. Only a bare `--dry-run`, as the last word, holds it back: `--dry-run=true`, `--help` and `--local` without a folder do not.
 - **No Docker.** The project does not use it, and nothing here needs it.
 - **Before any commit** in this repository: `npx tsx scripts/check-public.ts`. It finds private data that is about to be committed.
 - **Delete nothing you did not make**, and no cloud resource at all, without a yes.
@@ -77,8 +77,9 @@ this**: give them the command, with the `cd` to this folder in front, for a term
 1. Check, and install:
 
    ```sh
-   node --version        # v26 or newer; otherwise ask the person to install it from https://nodejs.org/
-   npm ci
+   node --version                        # v26 or newer; otherwise ask the person to install it from https://nodejs.org/
+   lsof -nP -iTCP:8787 -sTCP:LISTEN      # nothing; otherwise start with PORT=8791 npm run dev, and use that number everywhere
+   npm ci                                # a warning about install scripts is expected
    ```
 
 2. Start it in the background, with its output in a file outside the repository:
@@ -93,7 +94,6 @@ this**: give them the command, with the `cd` to this folder in front, for a term
    curl -s http://localhost:8787/api/health
    ```
 
-   Is the port taken? Start with `PORT=8791 npm run dev`, and use that number everywhere.
 4. Show the person the line `admin login` of the log. They open <http://localhost:8787>, sign in with it, and are asked for a code. It is
    in the log too: `[local] sign-in code for …`. Read it to them.
 5. Everything they do is in memory. This is never the place for a real family. To stop it, end the process that has the port:
@@ -132,7 +132,7 @@ dig +short NS <zone> @1.1.1.1
 ```
 
 **It is ready when** the first prints `<zone>.` and the second prints four names with `awsdns` in them. The first prints the next name in
-the alphabet when there is no such zone, so compare it.
+the alphabet when there is no such zone, so compare it. (No `dig`: `nslookup -type=NS <zone> 1.1.1.1`.)
 
 - *No zone, or no answer from `dig`*: stop. The person registers a domain, moves its DNS, or hands over one name under it:
   [docs/first-run.md](docs/first-run.md#a-domain) has the steps for each. A zone costs $0.50 a month, a domain is paid by the year, and
@@ -158,13 +158,13 @@ Change these in `infra/config.json`, and leave the rest as it is ([every field](
 
 `emailViaSes` stays `false`, also for somebody who wants SES now: the first deploy makes what SES has to verify, and fails with `true`.
 
-**Check it** without touching AWS. No error means that the settings can be used:
+**Check it** without touching AWS. It ends with `fine` when the settings can be used, and names the field when one cannot:
 
 ```sh
 npm run build:web && (cd infra && CI=true npx cdk synth --no-notices --quiet) && echo fine
 ```
 
-(`CI=true` belongs to this check alone. Never set it for a deploy.)
+The warning `Offline synth: placeholder hosted zone` is expected. `CI=true` belongs to this check alone: never set it for a deploy.
 
 ### B4. Prepare the account for CDK, once
 
@@ -183,7 +183,7 @@ Then the first command prints `CREATE_COMPLETE`.
 
 ### B5. Deploy
 
-**First look, without making anything.** With nobody to answer its question, the deploy checks the account and the domain, builds, shows
+**First look, without deploying anything.** With nobody to answer its question, the deploy checks the account and the domain, builds, shows
 what it would make, and stops:
 
 ```sh
@@ -300,7 +300,7 @@ Every setting is explained in the file. Change these lines, by the answers:
 
 ```sh
 npm run build:web
-nohup node --import tsx services/api/src/disk/serve.ts --config ~/family-site/site.conf > ~/family-site/site.log 2>&1 &
+nohup node --import tsx services/api/src/disk/serve.ts --config ~/family-site/site.conf >> ~/family-site/site.log 2>&1 &
 echo $! > ~/family-site/site.pid
 ```
 
@@ -327,6 +327,9 @@ To stop it: `kill "$(cat ~/family-site/site.pid)"`. The last line of the log is 
 npx tsx scripts/local-admin.ts --config ~/family-site/site.conf <email>
 ```
 
+Can they not open a terminal? Then run it yourself with `--password-file ~/family-site/first-password` at the end: the password goes into that new
+file, which they read and delete. Do not open it.
+
 **It worked when** it says `<email> is an administrator of <title>.` Then they:
 
 1. open the site's address with `/login`, sign in with the temporary password (it works for a day) and choose their own;
@@ -343,7 +346,7 @@ Make a passphrase nobody has seen, in a file only this user can read (or let the
 ```
 
 **Tell the person** to open that file and copy the passphrase somewhere that is not this machine. Without it nobody can read a backup. Then name
-it in `site.conf`, with its whole path (`~` does not work there): `BACKUP_PASSPHRASE_FILE=/home/<user>/family-backup-words`. Restart the site (C3) and
+it in `site.conf`, as `BACKUP_PASSPHRASE_FILE=` with its whole path, which `ls ~/family-backup-words` prints (`~` does not work there). Restart the site (C3) and
 make a backup:
 
 ```sh

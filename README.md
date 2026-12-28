@@ -15,20 +15,21 @@ A private website for your family's history: the tree, the stories, the places a
     <td><img src="docs/screenshots/photos.png" alt="A family photograph open in the viewer, with a box and a name on each face and the list of who is who beside it"><br><sub><b>Photos.</b> A name on every face.</sub></td>
     <td><img src="docs/screenshots/review.png" alt="The review: a relative's suggested changes to a page, each with its value before and after, its source, and buttons to keep it or not"><br><sub><b>Review.</b> What a relative suggests, before and after.</sub></td>
   </tr>
+</table>
+
+<table>
   <tr>
-    <td><img src="docs/screenshots/places-times.png" alt="Places and times: a globe showing where the family lived in 1893, above a timeline of the family and of history"><br><sub><b>Places and times.</b> Where everyone was in any year.</sub></td>
-    <td><img src="docs/screenshots/dark.png" alt="The home page with its tree, in dark colours"><br><sub><b>Dark</b>, when your computer is.</sub></td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/story.png" alt="A story with its cover picture, the people in it, and small numbers in the text that lead to its sources"><br><sub><b>Stories.</b> Written by relatives, with their sources.</sub></td>
-    <td><img src="docs/screenshots/assistant.png" alt="The account page's AI assistant tab: two connected assistants, each with a switch of its own, and the steps to connect another"><br><sub><b>Assistants.</b> Connect the one you already use.</sub></td>
+    <td width="36%"><img src="docs/screenshots/person.png" alt="A person's page: portrait, dates, life story with source marks, a line of their life over time, and their family at the side"><br><sub><b>A person.</b> Their life, with its sources.</sub></td>
+    <td width="23%"><img src="docs/screenshots/person-phone.png" alt="The same person's page on a phone, with the line of descent from them down to you"><br><sub><b>On a phone.</b> How you are related.</sub></td>
+    <td width="41%"><img src="docs/screenshots/story.png" alt="A story with its cover picture, the people in it, and small numbers in the text that lead to its sources"><br><sub><b>Stories.</b> Written by relatives, with their sources.</sub></td>
   </tr>
 </table>
 
 <table>
   <tr>
-    <td width="62%"><img src="docs/screenshots/person.png" alt="A person's page: portrait, dates, life story with source marks, a line of their life over time, and their family at the side"><br><sub><b>A person.</b> Their life, their family, and where each statement comes from.</sub></td>
-    <td width="38%"><img src="docs/screenshots/person-phone.png" alt="The same person's page on a phone, with the line of descent from them down to you"><br><sub><b>On a phone.</b> How you are related.</sub></td>
+    <td width="34%"><img src="docs/screenshots/places-times.png" alt="Places and times: a globe showing where the family lived in 1893, above a timeline of the family and of history"><br><sub><b>Places and times.</b> Where everyone was in any year.</sub></td>
+    <td width="29%"><img src="docs/screenshots/assistant.png" alt="The account page's AI assistant tab: two connected assistants, each with a switch of its own, and the steps to connect another"><br><sub><b>Assistants.</b> Connect the one you already use.</sub></td>
+    <td width="37%"><img src="docs/screenshots/dark.png" alt="The home page with its tree, in dark colours"><br><sub><b>Dark</b>, when your computer is.</sub></td>
   </tr>
 </table>
 
