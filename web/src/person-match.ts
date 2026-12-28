@@ -68,6 +68,11 @@ export interface MatchPerson {
   name: string;
   aka?: readonly string[];
 }
+/** The name someone was born with, where the record says it was another: whole where it is known whole ("Mary Ann Sedge"),
+    else the first name and the surname then. It is held in the parts of the name, and may be in no list of other names. */
+export function birthName(p: { given?: string; birthSurname?: string; nameAtBirth?: string }): string | undefined {
+  return p.nameAtBirth || (p.given && p.birthSurname ? p.given + ' ' + p.birthSurname : undefined);
+}
 export interface NameMatch<P extends MatchPerson> {
   person: P;
   /** the whole name is the same (what the server's namesake check counts) */
