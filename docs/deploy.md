@@ -1,21 +1,28 @@
-# First deploy
+# Deploying and running the site
 
-Everything runs from the repo root on your own machine with the AWS profile named in
-`infra/config.json` (normally `default`). Nothing deploys from CI. All scripts ignore ambient
+If this is your first time, start with [first-run.md](first-run.md): it goes from no AWS account and no tree to you signed in as
+the first person in your own, and explains the domain, the first administrator and email step by step. This guide is the
+reference behind it, and what you come back to later.
+
+Everything runs from the repository's root on your own machine with the AWS profile named in
+`infra/config.json`. Nothing deploys from CI. All scripts ignore ambient
 `AWS_ACCESS_KEY_ID`-style credentials and check that the profile's account is the one in
-`infra/config.json`.
+`infra/config.json`. (The commands below say `--profile default`: put the name of yours.)
 
-The order is: prerequisites → config → bootstrap CDK → deploy → migrate the database → import the
-family data → become the first admin → invite relatives. The site answers with errors until the
-migration (step 5) has run and shows an empty tree until the import (step 6) has.
+The order for a new site: prerequisites → config → bootstrap CDK → deploy → migrate the database → make the first administrator →
+sign in and add yourself → invite relatives. The site answers signing in with an error until the migration (step 5) has
+run. The record starts empty. Loading one from research files is [a separate matter](#if-you-keep-research-files), for
+those who have some.
 
 ## 1. Prerequisites
 
 - Node.js 26 or newer, npm 10+, AWS CLI v2. No Docker (esbuild is a dev dependency). Deploying works
   with any AWS CLI v2; the `aws dsql` commands under "Backups", "Rolling back" and "Tearing down"
   need one recent enough to list `--recovery-period-in-days` in `aws dsql update-cluster help`.
-- The AWS profile is signed in to the account that owns the Route 53 public hosted zone
-  (`family.example.org`), with administrator rights: besides deploying, it connects to the database
+- A domain, with its public hosted zone in Route 53 of the account you deploy to, and the domain's name servers pointing at that
+  zone. The site needs one: it cannot run on CloudFront's own address. How to get there from nothing, from a
+  domain registered elsewhere, or with one name under a domain whose DNS stays where it is: [first-run.md](first-run.md#a-domain).
+- The AWS profile is signed in to that account, with administrator rights: besides deploying, it connects to the database
   as its `admin` role to run migrations.
 
   ```sh
@@ -58,7 +65,8 @@ cp infra/config.example.json infra/config.json
 }
 ```
 
-`domainName` is the apex of the hosted zone (`family.example.org`), not a subdomain.
+`domainName` is the site's address: the name of the hosted zone itself, or a name inside it (`family.example.org` in the zone
+`example.org`). `region` has to be `us-east-1`.
 
 `siteShortName` is optional: a shorter name for the page header (at most 40 characters), shown before
 and after sign-in. Empty means the title is used.
@@ -68,7 +76,7 @@ codes); empty means `no-reply@<domainName>`. Its domain must be inside the hoste
 `emailViaSes` at `false` for now: see "Email (SES) and two-factor sign-in" below for when to switch
 it on.
 
-The last four are optional; a config without them works and gets the values shown.
+The rest are optional; a config without them works and gets the values shown.
 
 - `dbRecoveryDays`: how many days back the database can be restored to any moment (point-in-time
   recovery of the Aurora DSQL cluster), a whole number from 0 to 35. Its backup storage is billed and
@@ -79,12 +87,13 @@ The last four are optional; a config without them works and gets the values show
   "Alerts". Empty means the budget and the alarms exist and nobody is emailed.
 - `webFirewall`: a web firewall in front of the site that limits how many requests one address may
   make. It costs about $7 a month. `false` leaves it out. See "The firewall".
+- `siteTagline` and `siteCredit` (not in the list above): one line about the site for the card that messages show for its
+  link, and one line for the foot of the pages once someone has signed in.
 - `apiMaxConcurrency` (not in the list above: leave it out at first): the most requests the API function works on at
   once, a whole number from 10 to 1000. It caps what a flood can cost. A deploy fails when the account's own limit is not
   at least 100 above it; see "The firewall" for how to read that limit and what to choose.
 
-There is no `adminEmails` any more. A config that still has the key is accepted and the key is
-ignored: the first administrator is made in step 7. Keep personal email addresses out of git:
+No administrator is named here: the first one is made in step 6. Keep personal email addresses out of git:
 `infra/config.json` is git-ignored, and `alertEmail` belongs only there.
 
 Check that it synthesizes (this does the read-only hosted-zone lookup and writes
@@ -114,7 +123,10 @@ npm run deploy
 It refuses to start unless the AWS profile is named in `infra/config.json`, no AWS credentials or
 profile are set in the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
 `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`: unset them), and the account that profile signs in to is the
-`account` in the config (it asks STS). Then it prints the account alias and the last four digits of
+`account` in the config (it asks STS). It then checks what would otherwise fail in the middle of a deploy, or leave it waiting for hours:
+that the hosted zone exists, once, and that the public DNS points at it; that no CAA record keeps Amazon from issuing the
+certificate; that CDK is bootstrapped; and, with `emailViaSes` on, that SES has verified the domain. On a first deploy any of these
+stops it, with what to do; a site that runs already is only told about its domain (`--skip-checks` deploys all the same). Then it prints the account alias and the last four digits of
 the account id, the region and the domain, builds `services/api` and the browser app
 (`web/src` → `web/dist`), shows `cdk diff`, and deploys only after you type `deploy`. CDK then asks once more before adding IAM
 permissions (`--require-approval broadening`). The first deploy takes 10-20 minutes, mostly the
@@ -166,35 +178,6 @@ cd infra && CI=true npx cdk synth --quiet -c nag=true
 node -e 'const t=require("./cdk.out/FamilyHistoryStack.template.json");console.log(Object.keys(t.Resources).length)'
 ```
 
-**Deploying over a site that is already in use.** Self sign-up is switched off in the user pool and
-its two Lambda triggers are removed; nobody's account or password is touched, and people who are
-signed in stay signed in until their session runs out (at most a year). The database is new and
-empty, so do steps 5 and 6 straight after this deploy: until then the site cannot show the tree.
-
-**The deploy that gives the app client a secret** (the first one after 27 December 2026). A client's secret can only
-be set when it is made, so CloudFormation replaces the app client: it makes a new one, points the api function at it
-(`USER_POOL_CLIENT_ID`) and deletes the old one at the end, all in the one deploy. There is nothing to configure and
-no migration, and the secret appears nowhere: the function reads it from Cognito itself. What changes for people:
-
-- **Everyone is signed out once** and signs in again as usual. Accounts, passwords, authenticator apps and links to
-  the tree stay: they belong to the user pool, not to the client.
-- **Connected assistants and personal tokens keep working.** They are this site's own tokens; renewing one looks the
-  account up in the pool and never uses the app client.
-- Somebody halfway through signing in starts again. A registration code that was already emailed still works.
-- `UserPoolClientId` in the stack outputs changes. No script uses it (`create-account.ts` and `make-admin.ts` work on the
-  pool), but a note of your own that holds it is out of date.
-
-Afterwards check on the live site: sign in with password and second step; come back after more than an hour (the
-session renews itself without asking); sign out and in again; "Forgot your password?" with a second browser; register
-with a new invite; let a connected assistant that has been idle for over an hour answer a question. If signing in
-answers "Something went wrong", look for `"event":"error"` in the api function's log: `NotAuthorizedException` there
-means that Cognito refused the secret hash.
-
-**Assistants with administrator rights.** From the same deploy on, the rights are given to each assistant by itself,
-and by nothing else. An administrator switches on **May act as an administrator** once for each assistant that is to have
-them, on the Account page under *AI assistant* (or beside a personal token, under *Advanced*). Until then they are
-ordinary assistants. One that was given them already keeps them.
-
 Later deploys are the same command. Run step 5 again after any deploy that adds a migration. The
 site shell (`web/`) is uploaded by the stack and the CloudFront cache is invalidated on every deploy;
 `web/data/`, `web/p/` and `web/js/config.js` are never uploaded (`js/config.js` is generated as
@@ -224,190 +207,45 @@ The script is idempotent: run it as often as you like. Run it again after every 
 migration, and after any deploy whose diff replaces `ApiFnRole`, `ExportFnRole` or `CopyFnRole` (the mapping is to
 the role's ARN).
 
-Migration 019 (the site's own copies of cited web pages): deploy, then run the script straight after. It
-makes the table `fh.source_fetch` and the role `fh_copier`, and maps the role to the copy function that the deploy
-made. The migration may also go in before the deploy (older code does not mind it); the script then says that
-the role is not mapped, and has to be run once more after the deploy. Until both are done the copy function's
-runs fail and change nothing, the list of missing copies cannot be read, undoing the making of a source answers with an error, and a
-nightly export that falls in between fails. After it, the sources that were already added on the site are fetched by the
-next runs by themselves. To begin at once: `aws lambda invoke --function-name <CopyFunctionName> --invocation-type
-Event --profile default --region us-east-1 /dev/null`; the function's log then has a line `source_copies` with how many were kept and
-why others were not.
-
 After the migrations the same command loads the two generic seed files (general history, nothing
 about the family): the shared timeline from `db/seed/historical-events.json` into
 `fh.historical_event`, and wars with their sides and principal battles from
-`db/seed/conflicts.json` into `fh.conflict`, `fh.conflict_side` and `fh.battle`. Seed before the
-first import: the import ties the family's service records to the seed's wars, sides and battles. It is idempotent: an unchanged entry is not touched, a changed one updates its
+`db/seed/conflicts.json` into `fh.conflict`, `fh.conflict_side` and `fh.battle`. It is idempotent: an unchanged entry is not touched, a changed one updates its
 row, a seeded row the file no longer has is removed, and without the file nothing happens. To load it
 on its own, or to see what it would do: `npx tsx scripts/db-seed.ts [--dry-run]`.
 
-## 6. Import the family data
+## 6. Make the first administrator
 
-The tree goes into the database; pictures and saved sources go to S3.
-
-```sh
-npx tsx scripts/import-workspace.ts --dry-run      # what would change
-npx tsx scripts/import-workspace.ts                # write it
-```
-
-The data comes from your workspace: `FH_WORKSPACE` if set, else `./family-history`. The import reads
-the built files `<workspace>/site/data/*.json` and `<workspace>/api-data/copies.json`, and two
-research files when they are there, `research/_supplements/journeys.json` (journeys) and
-`research/_supplements/structured.json` (work, milestones, service detail, names, the people a family
-enslaved, other ties, conflicting evidence, organisations), and writes them to the database in
-batches. It is idempotent: a second run with nothing changed changes
-nothing, and a run that was interrupted can simply be started again. The JSON files themselves are
-no longer uploaded anywhere: the `data/` prefix of the data bucket is not used any more.
-
-Migration 010 (the life story as one document): run `npx tsx scripts/db-migrate.ts`, then deploy, then
-`npx tsx scripts/import-workspace.ts`, which fills `fh.person.narrative`. In that order: the new code needs
-the column, and code from before it would change `summary` and `biography` under a filled one. Until the
-import has run, the API composes the document when it is read.
-
-Then the files:
+Self sign-up is off, nobody can register without an invite, and only an administrator can make an invite on the site. So the first
+account is made from outside it, with your AWS access:
 
 ```sh
-npx tsx scripts/publish-data.ts --dry-run     # pictures: <workspace>/site/p/* -> s3://<DataBucketName>/media/
-npx tsx scripts/publish-data.ts
-npx tsx scripts/sync-archive.ts --dry-run     # saved copies: <workspace>/archive -> s3://<ArchiveBucketName>/
-npx tsx scripts/sync-archive.ts
+npx tsx scripts/create-account.ts you@example.org --admin
 ```
 
-Both upload only what changed and list it. A picture or a saved copy that you removed for good on the site is still in
-the workspace, and is not uploaded again: both ask the database which those are and say how many they left out (a number,
-never which). When the database cannot be asked they upload nothing; with `--dry-run` they say so and list the files all
-the same. `--delete` also removes objects that no longer exist
-locally (both buckets are versioned, so a removed object can be restored for a while).
+It makes the user in the Cognito user pool with a temporary password, which AWS emails and which works for a day, adds it to the
+`admins` group, and says what comes next. It touches no database, so it works on a site with nobody in it, and it can be run again: for a
+new temporary password, or to add an account that exists to the group. The same can be done by hand in the Cognito console:
+[first-run.md](first-run.md#or-in-the-aws-console) has the steps, and those of the first sign-in.
 
-Links in the workspace are not followed: a file there can be put in place by a research agent, and a link could name any
-file of your computer. Both scripts skip them, say how many there are and which, and leave alone what the bucket has under
-their names. When `site/p`, `archive` or a branch's `cache` is itself a link, `publish-data` and `sync-archive` stop (a
-linked `cache` is left out): put the folder itself there. The workspace as a whole may be reached through a link.
-
-`publish-data` publishes the pictures and nothing else, whatever its name says: it builds nothing,
-uploads no JSON, and ends by naming the import above as the next step. Its `--delete` removes only
-pictures that an earlier build put under `media/` and this build no longer has; run the import
-first, so that the database no longer points at them. Pictures that members added on the site are
-in the same prefix and are never touched. The invented family in `./sample` is published only when
-it is named (`--workspace sample` or `FH_WORKSPACE=sample`).
-
-A site that was deployed before the database existed still has the old JSON record in the data
-bucket, as `data/*.json`. Nothing reads those files any more, and nothing deletes them unless you
-ask:
-
-```sh
-npx tsx scripts/publish-data.ts --prune-old-record --dry-run   # lists data/<name>.json, deletes nothing
-npx tsx scripts/publish-data.ts --prune-old-record             # deletes them
-```
-
-A deleted file can be restored for 90 days (the data bucket keeps old versions that long); after
-that it is gone.
-
-The pages the site fetched itself are under `web/` in the same bucket and only there: the sync leaves that prefix
-alone, also with `--delete`.
-
-The archive holds the saved copy of every cited source. Signed-in relatives open a copy from the
-"Saved copy" marks beside each source: the API answers with a five-minute link to one object under
-`sources/` in the archive bucket. Which copies exist comes from `copies.json`, which the import
-loaded, so run the import and the archive sync together after a data build: a copy listed but not
-yet synced answers with S3's "not found" page. The same script uploads the page text researchers
-saved by hand (`research/<branch>/cache/*.txt`) to `cache/<branch>/`.
-
-Attachments (scans sent with a suggestion or a help-wanted report) are uploaded by the browser
-straight into `uploads/quarantine/` in the data bucket, exactly as sent (a phone photograph carries
-the GPS position of where it was taken). When the suggestion is sent each file leaves quarantine
-for `uploads/attached/`: a JPEG, PNG or TIFF is rewritten there by the image function with no
-metadata (no EXIF, GPS, XMP, IPTC, colour profile or text; turned upright; same pixel dimensions and
-format) and the original is deleted in every version; a PDF is moved unchanged. Approved files are
-copied from there to `uploads/approved/`, and an approved scan of a source is copied on into
-`sources/` in the archive bucket. Lifecycle rules (`infra/lib/storage.ts`): what is still in
-`uploads/quarantine/` after **3 days** (unused uploads) expires, and its older versions a day later;
-`uploads/attached/` (files of suggestions never approved) expires after 180 days, older versions a
-day later; expired delete markers under `uploads/` are removed.
-
-Attachments stored before pictures were rewritten (none on a new deployment): run
-`npx tsx scripts/strip-attachment-metadata.ts --dry-run`, read the list, then run it without
-`--dry-run`. It rewrites the JPEG, PNG and TIFF files under `uploads/approved/`, `uploads/attached/`
-and `sources/scan-*` (archive bucket) that still carry metadata, deletes their older versions, and
-leaves clean ones alone, so running it again changes nothing. It also counts what is in
-`uploads/quarantine/`: a suggestion sent before this change and still undecided has its files
-there, and the 3-day rule takes them, so decide such suggestions before deploying this change.
-
-## 7. Become the first admin
-
-Self sign-up is off, nobody can register without an invite, and only an administrator can make an
-invite on the site. So the first account is made from outside the site, by you, with your AWS
-access. There are two supported ways. Neither puts an email address into the stack, its
-configuration or the repository.
-
-### Way A: in the user pool (the Cognito console, or one script)
-
-In the Cognito console: **User pools → the family pool → Users → Create user**. Enter your email
-address, mark it verified, let Cognito send the invitation with a temporary password. Then open
-the user, **Add user to group → admins**. Optionally add the attribute `custom:person_id` with the
-`id` of your own entry in the tree, which links the account to you at once.
-
-The same from your machine:
-
-```sh
-npx tsx scripts/create-account.ts you@example.com --admin [--person <person id>] [--given <name>] [--family <name>]
-```
-
-Then on the site:
-
-1. Sign in with your email address and the temporary password from the email (it works for one
-   day). The site asks you to choose your own password.
-2. Set up two-factor sign-in: scan the QR code with an authenticator app (or type the key in) and
-   enter the six-digit code it shows. There is no session before this step has succeeded.
-3. If you gave a person id, the site asks "Is this you?" and shows that person's name, birth year
-   and parents. Say yes and the site is open. If you gave none, your account is **unlinked**: as an
-   administrator you have the admin pages and nothing else, and **Admin → Users** asks you to link
-   yourself (and any other unlinked account) to a person. Members without a link are instead asked
-   who they are at their first sign-in.
+An account made in the pool has no row in the database until its first sign-in, when the site makes it (`provision` in
+`services/api/src/deps.ts`). It is then **unlinked**: tied to nobody in the tree. An administrator adds themselves
+(`POST /api/setup/identity/add`): on an empty record that is the first page they see, and the person they add
+becomes the root the tree is built around (`docs/spec.md`, "Research scope and consent"). In a record that has people, the site
+first looks for them in it. `--person <person id>` (in the console: the attribute `custom:person_id`) says who an account is
+beforehand (it can be added to the user afterwards); the site then only asks "Is this you?".
 
 Admin rights are membership of the pool's `admins` group and nothing else: adding someone to the
 group in the console, or removing them, takes effect when their session next renews (at most an
 hour). The site's own **make admin / remove admin** buttons change the same group.
 
-### Way B: an invite made from your machine
-
-```sh
-npx tsx scripts/db-bootstrap-admin.ts --find "<your name>"           # look your person id up
-npx tsx scripts/db-bootstrap-admin.ts --person <person id> [--expires-days N]
-```
-
-`<person id>` is you in the tree (on the site it is the end of a person's page address,
-`#p-<id>`). The script writes one single-use invite for that person into the database (3 days
-unless you say otherwise, never more than 30) and prints the registration link. It refuses once
-the database has an administrator.
-
-1. Open the link. The registration page opens with the invite filled in: enter your email address,
-   a password and your names.
-2. The site emails you a registration code (sent by Cognito's default sender, about 50 emails a
-   day; check spam). Enter the code together with your password on the page where you registered.
-   The code works for one day; if it does not arrive or has run out, ask the page to send it again,
-   which issues a new one.
-3. Sign in and set up two-factor sign-in as above, and answer "Is this you?".
-4. Make that account an administrator:
-
-   ```sh
-   npx tsx scripts/make-admin.ts you@example.com
-   ```
-
-   The script adds the account to the pool's `admins` group and changes nothing else. Sign out and
-   in again (an open session would pick the group up by itself when it next renews, within an
-   hour): the admin pages (review queue, invites, users) are now in the menu.
-
-Everyone, you included, goes through a short setup at the first sign-in: "Is this you?", then
-optional steps for your own details, a profile picture and where you have lived. Each of those can
-be skipped and finished later from the account page.
-
 Further admins are made (and unmade) on the site under **Admin → Users**, which takes effect at
-once, or from the command line with the same script (`--remove` takes the role away), which takes
+once, or from the command line with `npx tsx scripts/make-admin.ts <email>` (`--remove` takes the role away), which takes
 effect when the account's session next renews (at most an hour). The script changes the `admins`
 group and nothing else. To be made an admin the account must exist and have completed its
 registration, and the script refuses to remove the last administrator.
+
+### When the only administrator loses their phone
 
 If you are the only admin and lose the phone with your authenticator app, nobody on the site can
 reset your two-factor sign-in. Do it with the AWS CLI (the pool id is the `UserPoolId` stack output),
@@ -422,7 +260,7 @@ aws cognito-idp admin-delete-software-token --profile default --user-pool-id <Us
 (Once emailed codes are on, add `--email-mfa-settings Enabled=false,PreferredMfa=false` to the first command.)
 A second admin makes this unnecessary.
 
-## 8. Invite relatives
+## 7. Invite relatives
 
 **Only administrators can invite**, and each invite is for one named person in the tree:
 **Admin → Invites → Invite a relative**, find the person, choose how many days the invite lasts
@@ -442,8 +280,8 @@ no removes the link and tells the administrators (a notice on the admin pages), 
 who they are instead. Members cannot change a link afterwards; **Admin → Users** has **Change**,
 **Remove link** and, for a link a member found themselves, **Confirm**.
 
-The other way to give someone an account is to create it in the user pool yourself (step 7, way A:
-the console or `scripts/create-account.ts`, with or without a person id). There is no way in that
+The other way to give someone an account is to create it in the user pool yourself (step 6:
+`scripts/create-account.ts` or the console, with or without a person id). There is no way in that
 does not start with an administrator: the user pool does not accept sign-ups, and the API creates
 an account only after it has checked an invite.
 
@@ -469,25 +307,6 @@ Each new member sets up two-factor sign-in at their first sign-in. When someone 
 or signs in with emailed codes and has forgotten their password: **Admin → Users → Reset
 two-factor**. Speak to them first: until they have set it up again, their password alone is enough
 to do so. The reset is recorded with your account and the time.
-
-## 9. Bring approved suggestions back to the research
-
-An approved suggestion is already part of the record: its patch became rows in the database when
-you approved it, and the import leaves such a record alone until the research itself changes it.
-Nothing has to be folded in for the site. To give the research workspace the same facts (a
-correction to carry into a findings file, a re-check to log, a scan to keep with the sources),
-export the tables to a private folder and read them there:
-
-```sh
-npx tsx scripts/db-export.ts --to <a private folder outside the repository>
-```
-
-It writes `<folder>/<date>/<table>.ndjson` for every table: `suggestion` (what was sent, its
-sources, the decision, a report's answers), `attachment` (the files sent with it and where each
-approved one is kept) and `change_log` (the record before and after each change) are the ones the
-research reads. The approved files themselves are in the data bucket under
-`uploads/approved/<suggestion id>/`. After changing the workspace, rebuild it and run the import
-of step 6 again.
 
 ## Email (SES) and two-factor sign-in
 
@@ -533,6 +352,129 @@ identity only), whether or not `emailViaSes` is on. Until SES production access 
 above), only notices to addresses on the site's own domain arrive; the rest are refused by SES, and
 each refusal is one `notice_failed` line in the api function's log. The change itself always goes
 through. Nothing needs switching on once access is granted.
+
+## If you keep research files
+
+**Optional.** Most sites never need this: their tree is made on the site. It is for a family whose research is already in files, in
+the shape of a *workspace* (README, "If you already keep research files"). The scripts here say so and stop when there is no workspace.
+
+The tree goes into the database; pictures and saved sources go to S3. Run the migration (step 5) first: it loads the
+general history that the import ties the family's service records to.
+
+```sh
+npx tsx scripts/import-workspace.ts --dry-run      # what would change
+npx tsx scripts/import-workspace.ts                # write it
+```
+
+The data comes from your workspace: `FH_WORKSPACE` if set, else `./family-history`. The import reads
+the built files `<workspace>/site/data/*.json` and `<workspace>/api-data/copies.json`, and two
+research files when they are there, `research/_supplements/journeys.json` (journeys) and
+`research/_supplements/structured.json` (work, milestones, service detail, names, the people a family
+enslaved, other ties, conflicting evidence, organisations), and writes them to the database in
+batches. It is idempotent: a second run with nothing changed changes
+nothing, and a run that was interrupted can simply be started again.
+
+Then the files:
+
+```sh
+npx tsx scripts/publish-data.ts --dry-run     # pictures: <workspace>/site/p/* -> s3://<DataBucketName>/media/
+npx tsx scripts/publish-data.ts
+npx tsx scripts/sync-archive.ts --dry-run     # saved copies: <workspace>/archive -> s3://<ArchiveBucketName>/
+npx tsx scripts/sync-archive.ts
+```
+
+Both upload only what changed and list it. A picture or a saved copy that you removed for good on the site is still in
+the workspace, and is not uploaded again: both ask the database which those are and say how many they left out (a number,
+never which). When the database cannot be asked they upload nothing; with `--dry-run` they say so and list the files all
+the same. `--delete` also removes objects that no longer exist
+locally (both buckets are versioned, so a removed object can be restored for a while).
+
+Links in the workspace are not followed: a file there can be put in place by a research agent, and a link could name any
+file of your computer. Both scripts skip them, say how many there are and which, and leave alone what the bucket has under
+their names. When `site/p`, `archive` or a branch's `cache` is itself a link, `publish-data` and `sync-archive` stop (a
+linked `cache` is left out): put the folder itself there. The workspace as a whole may be reached through a link.
+
+`publish-data` publishes the pictures and nothing else, whatever its name says: it builds nothing,
+uploads no JSON, and ends by naming the import above as the next step. Its `--delete` removes only
+pictures that an earlier build put under `media/` and this build no longer has; run the import
+first, so that the database no longer points at them. Pictures that members added on the site are
+in the same prefix and are never touched. The invented family in `./sample` is published only when
+it is named (`--workspace sample` or `FH_WORKSPACE=sample`).
+
+The pages the site fetched itself are under `web/` in the same bucket and only there: the sync leaves that prefix
+alone, also with `--delete`.
+
+The archive holds the saved copy of every cited source. Signed-in relatives open a copy from the
+"Saved copy" marks beside each source: the API answers with a five-minute link to one object under
+`sources/` in the archive bucket. Which copies exist comes from `copies.json`, which the import
+loaded, so run the import and the archive sync together after a data build: a copy listed but not
+yet synced answers with S3's "not found" page. The same script uploads the page text researchers
+saved by hand (`research/<branch>/cache/*.txt`) to `cache/<branch>/`.
+
+### The first administrator of an imported record
+
+`scripts/create-account.ts` (step 6) works here too, and `--person <your person id>` ties the account to you at once. The
+other way is an invite made from your machine for one person of the record:
+
+```sh
+npx tsx scripts/db-bootstrap-admin.ts --find "<your name>"           # look your person id up
+npx tsx scripts/db-bootstrap-admin.ts --person <person id> [--expires-days N]
+```
+
+`<person id>` is you in the tree (on the site it is the end of a person's page address,
+`#p-<id>`). The script writes one single-use invite for that person into the database (3 days
+unless you say otherwise, never more than 30) and prints the registration link. It refuses once
+the database has an administrator.
+
+1. Open the link. The registration page opens with the invite filled in: enter your email address,
+   a password and your names.
+2. The site emails you a registration code (sent by Cognito's default sender, about 50 emails a
+   day; check spam). Enter the code together with your password on the page where you registered.
+   The code works for one day; if it does not arrive or has run out, ask the page to send it again,
+   which issues a new one.
+3. Sign in, set up two-factor sign-in, and answer "Is this you?".
+4. Make that account an administrator:
+
+   ```sh
+   npx tsx scripts/make-admin.ts you@example.com
+   ```
+
+   The script adds the account to the pool's `admins` group and changes nothing else. Sign out and
+   in again (an open session would pick the group up by itself when it next renews, within an
+   hour): the admin pages (review queue, invites, users) are now in the menu.
+
+### Bring approved suggestions back to the research
+
+An approved suggestion is already part of the record: its patch became rows in the database when
+you approved it, and the import leaves such a record alone until the research itself changes it.
+Nothing has to be folded in for the site. To give the research workspace the same facts (a
+correction to carry into a findings file, a re-check to log, a scan to keep with the sources),
+export the tables to a private folder and read them there:
+
+```sh
+npx tsx scripts/db-export.ts --to <a private folder outside the repository>
+```
+
+It writes `<folder>/<date>/<table>.ndjson` for every table: `suggestion` (what was sent, its
+sources, the decision, a report's answers), `attachment` (the files sent with it and where each
+approved one is kept) and `change_log` (the record before and after each change) are the ones the
+research reads. The approved files themselves are in the data bucket under
+`uploads/approved/<suggestion id>/`. After changing the workspace, rebuild it and run the import
+above again.
+
+## Uploads
+
+Attachments (scans sent with a suggestion or a help-wanted report) are uploaded by the browser
+straight into `uploads/quarantine/` in the data bucket, exactly as sent (a phone photograph carries
+the GPS position of where it was taken). When the suggestion is sent each file leaves quarantine
+for `uploads/attached/`: a JPEG, PNG or TIFF is rewritten there by the image function with no
+metadata (no EXIF, GPS, XMP, IPTC, colour profile or text; turned upright; same pixel dimensions and
+format) and the original is deleted in every version; a PDF is moved unchanged. Approved files are
+copied from there to `uploads/approved/`, and an approved scan of a source is copied on into
+`sources/` in the archive bucket. Lifecycle rules (`infra/lib/storage.ts`): what is still in
+`uploads/quarantine/` after **3 days** (unused uploads) expires, and its older versions a day later;
+`uploads/attached/` (files of suggestions never approved) expires after 180 days, older versions a
+day later; expired delete markers under `uploads/` are removed.
 
 ## Alerts
 
@@ -813,3 +755,71 @@ To delete the kept resources too (irreversible), remove them by hand afterwards:
 - **The user pool**: turn off deletion protection and delete it.
 
 The CDK bootstrap stack (`CDKToolkit`) can stay; it costs next to nothing.
+
+## Upgrading an older deployment
+
+Only for a site that was deployed before the project was published. A new one needs none of this.
+
+**Deploying over a site that is already in use.** Self sign-up is switched off in the user pool and
+its two Lambda triggers are removed; nobody's account or password is touched, and people who are
+signed in stay signed in until their session runs out (at most a year). The database is new and
+empty, so migrate it (step 5) and import the record straight after this deploy: until then the site cannot show the tree.
+
+**The deploy that gives the app client a secret** (the first one after 27 December 2026). A client's secret can only
+be set when it is made, so CloudFormation replaces the app client: it makes a new one, points the api function at it
+(`USER_POOL_CLIENT_ID`) and deletes the old one at the end, all in the one deploy. There is nothing to configure and
+no migration, and the secret appears nowhere: the function reads it from Cognito itself. What changes for people:
+
+- **Everyone is signed out once** and signs in again as usual. Accounts, passwords, authenticator apps and links to
+  the tree stay: they belong to the user pool, not to the client.
+- **Connected assistants and personal tokens keep working.** They are this site's own tokens; renewing one looks the
+  account up in the pool and never uses the app client.
+- Somebody halfway through signing in starts again. A registration code that was already emailed still works.
+- `UserPoolClientId` in the stack outputs changes. No script uses it (`create-account.ts` and `make-admin.ts` work on the
+  pool), but a note of your own that holds it is out of date.
+
+Afterwards check on the live site: sign in with password and second step; come back after more than an hour (the
+session renews itself without asking); sign out and in again; "Forgot your password?" with a second browser; register
+with a new invite; let a connected assistant that has been idle for over an hour answer a question. If signing in
+answers "Something went wrong", look for `"event":"error"` in the api function's log: `NotAuthorizedException` there
+means that Cognito refused the secret hash.
+
+**Assistants with administrator rights.** From the deploy that gives the app client a secret on, the rights are given to each assistant by itself,
+and by nothing else. An administrator switches on **May act as an administrator** once for each assistant that is to have
+them, on the Account page under *AI assistant* (or beside a personal token, under *Advanced*). Until then they are
+ordinary assistants. One that was given them already keeps them.
+
+Migration 019 (the site's own copies of cited web pages): deploy, then run the script straight after. It
+makes the table `fh.source_fetch` and the role `fh_copier`, and maps the role to the copy function that the deploy
+made. The migration may also go in before the deploy (older code does not mind it); the script then says that
+the role is not mapped, and has to be run once more after the deploy. Until both are done the copy function's
+runs fail and change nothing, the list of missing copies cannot be read, undoing the making of a source answers with an error, and a
+nightly export that falls in between fails. After it, the sources that were already added on the site are fetched by the
+next runs by themselves. To begin at once: `aws lambda invoke --function-name <CopyFunctionName> --invocation-type
+Event --profile default --region us-east-1 /dev/null`; the function's log then has a line `source_copies` with how many were kept and
+why others were not.
+
+Migration 010 (the life story as one document): run `npx tsx scripts/db-migrate.ts`, then deploy, then
+`npx tsx scripts/import-workspace.ts`, which fills `fh.person.narrative`. In that order: the new code needs
+the column, and code from before it would change `summary` and `biography` under a filled one. Until the
+import has run, the API composes the document when it is read.
+
+A site that was deployed before the database existed still has the old JSON record in the data
+bucket, as `data/*.json`. Nothing reads those files any more, and nothing deletes them unless you
+ask:
+
+```sh
+npx tsx scripts/publish-data.ts --prune-old-record --dry-run   # lists data/<name>.json, deletes nothing
+npx tsx scripts/publish-data.ts --prune-old-record             # deletes them
+```
+
+A deleted file can be restored for 90 days (the data bucket keeps old versions that long); after
+that it is gone.
+
+Attachments stored before pictures were rewritten (none on a new deployment): run
+`npx tsx scripts/strip-attachment-metadata.ts --dry-run`, read the list, then run it without
+`--dry-run`. It rewrites the JPEG, PNG and TIFF files under `uploads/approved/`, `uploads/attached/`
+and `sources/scan-*` (archive bucket) that still carry metadata, deletes their older versions, and
+leaves clean ones alone, so running it again changes nothing. It also counts what is in
+`uploads/quarantine/`: a suggestion sent before this change and still undecided has its files
+there, and the 3-day rule takes them, so decide such suggestions before deploying this change.

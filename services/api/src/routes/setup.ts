@@ -42,6 +42,9 @@ export const setupRoutes: Route[] = [
   signedIn('POST', '/api/setup/identity/claim', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.claim(user, readJsonBody(req))))),
   // (c) nobody matched: {name, birthSurname?, born?, parents?, spouse?, relation}
   signedIn('POST', '/api/setup/identity/request', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.requestPerson(user, readJsonBody(req))))),
+  // (d) an administrator who is not in the tree adds themselves: {name, born?, birthSurname?, sex?, allowDuplicate?: true}
+  // (409 namesake_exists {candidates} while one of that name is in the record)
+  adminOnly('POST', '/api/setup/identity/add', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.addSelf(user, readJsonBody(req))))),
   // the steps after identity: {step: "details" | "picture" | "life", action: "done" | "skip"}
   signedIn('POST', '/api/setup/step', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.step(user, readJsonBody(req))))),
   // "May relatives research your branch of the family?": {consent: true} switches research consent on through

@@ -21,7 +21,7 @@ import { readWorkspace } from '../src/db/importer';
 import { inventedTree } from './invented';
 
 const sample = readWorkspace(join(import.meta.dirname, '..', '..', '..', 'sample')).people;
-const recordOf = (people: Person[], media: unknown[] = []) => buildSnapshot({ meta: {}, people, sources: [], media, stories: [] } as unknown as RawData, [], 'e');
+const recordOf = (people: Person[], media: unknown[] = []) => buildSnapshot({ meta: { built: '2026-01-01' }, people, sources: [], media, stories: [] } as unknown as RawData, [], 'e'); // (the read-only build is always of an imported record)
 type Snap = ReturnType<typeof recordOf>;
 const lightOf = (snap: Snap): LightPerson[] => snap.index.light as unknown as LightPerson[];
 const every = (n: number, step = 1): number[] => Array.from({ length: Math.ceil(n / step) }, (_, i) => i * step);

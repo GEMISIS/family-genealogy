@@ -6,14 +6,20 @@
 // infra/config.json and nothing else, ambient credentials are refused, the profile's account must be the
 // account of infra/config.json, and an offline (CI) config is never deployed. Then this script shows the
 // account (its alias and the last four digits of its id) and the stack diff, and asks you to type
-// "deploy". The first administrator is made afterwards (docs/deploy.md: scripts/create-account.ts or
+// "deploy". Before building it checks what would otherwise fail in the middle, or hang for hours: that the hosted zone
+// exists and the domain points at it, that CDK is bootstrapped, and that SES is ready when the pool is to use it
+// (scripts/lib/preflight.ts; reads only). `--skip-checks` deploys all the same. The first administrator is made afterwards (docs/first-run.md: scripts/create-account.ts or
 // scripts/db-bootstrap-admin.ts); nothing in the config names one.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { Resolver } from 'node:dns/promises';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { accountAlias, awsEnv, confirmDeploy, die, guard, lastFour, REPO_ROOT, runAwsCli, runTs, STACK_NAME } from './lib/common.ts';
-import type { ReadLine } from './lib/common.ts';
+import { accountAlias, awsEnv, confirmDeploy, die, guard, lastFour, readConfigFile, REPO_ROOT, runAwsCli, runTs, STACK_NAME } from './lib/common.ts';
+import type { ReadLine, RunAws } from './lib/common.ts';
+import { afterDeploy, hasWorkspace } from './lib/next.ts';
+import { cachedZones, checkBootstrap, checkDomain, checkEmail, settingsOf } from './lib/preflight.ts';
+import type { PublicDns } from './lib/preflight.ts';
 
 const INFRA = join(REPO_ROOT, 'infra');
 
@@ -39,6 +45,40 @@ const fromTerminal: ReadLine = (prompt) =>
     });
   });
 
+/** The public DNS, asked of public resolvers: the one of this network may remember an answer from before, or have its own. */
+function publicDns(): PublicDns {
+  const resolver = new Resolver({ timeout: 4000, tries: 2 });
+  resolver.setServers(['1.1.1.1', '8.8.8.8']);
+  // a name that is not there, or has no such record, is an answer; a server that does not answer is not
+  const none = <T>(e: unknown): T[] => {
+    const code = (e as { code?: string }).code;
+    if (code === 'ENOTFOUND' || code === 'ENODATA' || code === 'ESERVFAIL') return [];
+    throw e;
+  };
+  return {
+    ns: (name) => resolver.resolveNs(name).catch((e: unknown) => none<string>(e)),
+    caa: (name) => resolver.resolveCaa(name).then((r) => r.flatMap((x) => (typeof x.issue === 'string' ? [x.issue] : [])), (e: unknown) => none<string>(e)),
+  };
+}
+
+/** Whether the stack has never been deployed: there is none, or only what a first deploy that failed left behind. */
+function isFirst(aws: RunAws): boolean {
+  try {
+    const { Stacks } = JSON.parse(aws(['cloudformation', 'describe-stacks', '--stack-name', STACK_NAME])) as { Stacks?: { StackStatus?: string }[] };
+    return /^(CREATE_IN_PROGRESS|CREATE_FAILED|ROLLBACK|REVIEW|DELETE)/.test(Stacks?.[0]?.StackStatus ?? 'REVIEW');
+  } catch {
+    return true;
+  }
+}
+
+const cdkContext = (): unknown => {
+  try {
+    return JSON.parse(readFileSync(join(INFRA, 'cdk.context.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+};
+
 async function main(): Promise<void> {
   // --- guards ------------------------------------------------------------------------------------
   const { config, identity } = guard();
@@ -61,6 +101,20 @@ async function main(): Promise<void> {
   } else {
     console.error('map     : web/geo/countries-110m.json is missing: Places ships as lists only (geo: false)');
   }
+  // --- what would fail or hang half way through ------------------------------------------------------
+  const aws: RunAws = (args) => runAwsCli([...args, '--profile', config.awsProfile, '--region', config.region, '--output', 'json']);
+  const settings = settingsOf(readConfigFile(), config);
+  // a site that is not there yet has its certificate still to prove, and needs its first administrator afterwards
+  const first = isFirst(aws);
+  const site = [await checkDomain(settings, aws, publicDns(), cachedZones(cdkContext(), settings.hostedZoneName)), checkBootstrap(settings, aws)];
+  const email = checkEmail(settings, aws);
+  const doubts = site.flatMap((f) => f.problems);
+  for (const n of [...site.flatMap((f) => f.notes), ...email.notes, ...(first ? [] : doubts)]) console.error(`note    : ${n}`);
+  // (a site that runs has its certificate: what is odd about its domain is said, and does not stop an update)
+  const problems = [...(first ? doubts : []), ...email.problems];
+  for (const p of problems) console.error(`problem : ${p}`);
+  if (problems.length && !process.argv.includes('--skip-checks')) die(`not ready to deploy: ${problems.length === 1 ? 'put that right' : `put those ${problems.length} things right`} and run this again (or add --skip-checks to deploy all the same)`);
+  if (!problems.length) console.log('checks  : ok');
   console.log('');
 
   // --- build -------------------------------------------------------------------------------------
@@ -84,9 +138,7 @@ async function main(): Promise<void> {
 
   console.log('');
   console.log('Deployed. Outputs saved to infra/cdk-outputs.json.');
-  console.log('Next (docs/deploy.md): npx tsx scripts/db-migrate.ts, npx tsx scripts/import-workspace.ts (the record),');
-  console.log(`npx tsx scripts/publish-data.ts (the pictures), npx tsx scripts/sync-archive.ts (saved copies of sources), then the first`);
-  console.log(`administrator for https://${config.domainName}: npx tsx scripts/create-account.ts or npx tsx scripts/db-bootstrap-admin.ts.`);
+  for (const line of afterDeploy({ site: `https://${config.domainName}`, workspace: hasWorkspace(REPO_ROOT), first })) console.log(line);
 }
 
 main().catch((e: unknown) => die(e instanceof Error ? e.message : String(e)));

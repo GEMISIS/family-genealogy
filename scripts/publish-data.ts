@@ -1,3 +1,5 @@
+// Optional: only for a family that keeps its research in files. A site that starts empty never runs this.
+//
 // Publish the pictures of a built workspace to the private data bucket.
 //
 //   npx tsx scripts/publish-data.ts [--workspace <dir>] [--dry-run] [--delete] [--prune-old-record]
@@ -41,6 +43,7 @@ import { aws, die, need, parseArgs, REPO_ROOT, setup } from './lib/common.ts';
 import { folderIn, isPlain } from './lib/links.ts';
 import { actionsOf, chooseWorkspace, describePlan, MEDIA_PREFIX, nextStep, planPublish, PublishRefusal, readPictures, remoteListing } from './lib/pictures.ts';
 import type { ListRemote, PublishChoices } from './lib/pictures.ts';
+import { hasWorkspace, nothingToLoad } from './lib/next.ts';
 import { askRemoved, removedHere, RemovedUnknown } from './lib/removed.ts';
 
 const USAGE = 'usage: npx tsx scripts/publish-data.ts [--workspace <dir>] [--dry-run] [--delete] [--prune-old-record]';
@@ -63,6 +66,10 @@ const choices: PublishChoices = { dryRun: flags['dry-run'] === true, deleteStale
 // --- which workspace, and what it holds: before anything is asked of AWS --------------------------
 const DEFAULT_WORKSPACE = join(REPO_ROOT, 'family-history');
 const named = typeof flags.workspace === 'string' ? flags.workspace : process.env.FH_WORKSPACE;
+if (!named && !hasWorkspace(REPO_ROOT)) {
+  for (const line of nothingToLoad('picture')) console.log(line);
+  process.exit(0);
+}
 let WORKSPACE: string;
 try {
   WORKSPACE = chooseWorkspace(named ? resolve(named) : undefined, workspaceDir([]), join(REPO_ROOT, 'sample'));

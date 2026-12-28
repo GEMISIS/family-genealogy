@@ -157,7 +157,7 @@ function photosPage(n: number, of?: string | null): (words: string) => void {
     const total = l.total(), what = (total === 1 ? '1 picture' : total + ' pictures') + (who ? ' of ' + who.name : anc() ? ' of ' + (A.startIsMe() ? 'your ancestors' : A.firstName(start || {}) + '’s ancestors') : F.kind ? '' : ' in the whole record');
     note.textContent = instead || (total ? what : ''); instead = '';
     grid.innerHTML = total ? slice(l, 0, F.shown).map(tile).join('')
-      : '<p class="note ph-none">' + (l.inRecord() ? 'No pictures match this yet.' + (F.kind || anc() || who ? ' <button type="button" class="btn quiet" id="ph-all">Show every picture</button>' : '') : 'No pictures have been added to the record yet.') + '</p>';
+      : '<p class="note ph-none">' + (l.inRecord() ? 'No pictures match this yet.' + (F.kind || anc() || who ? ' <button type="button" class="btn quiet" id="ph-all">Show every picture</button>' : '') : 'No pictures have been added to the record yet.' + (st.api ? ' To add one, open a person’s page, choose Edit, then “Add to this page”.' : '')) + '</p>';
     const all = u.$('ph-all'); if (all) all.addEventListener('click', everything);
     more(l);
   }

@@ -8,6 +8,7 @@
  * something was written. What one profile needs beyond that (biography, evidence, the timeline
  * with its citations, a chapter's text) is fetched when it is asked for.
  */
+import { grownOnSite } from '../../../../web/src/grown.ts';
 import type { HiddenFields } from '../db/hidden';
 import { hides } from '../db/hidden';
 import { birthName } from '../../../../web/src/person-match.ts';
@@ -265,7 +266,10 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
   });
   for (const s of stories) for (const w of asArray<string>(s.was)) if (!storyBySlug.has(w)) storyBySlug.set(w, s);
 
-  const service = joinService(raw.service, index, sourceByN);
+  // A data build from before these lists existed has none, and the routes say so (404). A record that grew on the site was
+  // never built: it has them, with nothing in them yet.
+  const onSite = grownOnSite(raw.meta);
+  const service = joinService(raw.service ?? (onSite ? { wars: [], entries: [], likeness: [], people: 0, checked: 0 } : null), index, sourceByN);
   const serviceByPerson = new Map<string, ServiceEntry[]>();
   for (const e of service?.entries ?? []) {
     const key = e.person ?? e.via;
@@ -281,7 +285,7 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
   const wallById = new Map<string, Wall>();
   for (const w of walls?.walls ?? []) wallById.set(w.id, w);
   const meta = countedAgain(raw.meta, people, sources, walls);
-  const visit = joinVisit(raw.visit, index, mediaById);
+  const visit = joinVisit(raw.visit ?? (onSite ? { regions: [], entries: [], graves: [] } : null), index, mediaById);
   const visitByPerson = new Map<string, VisitEntry[]>();
   const visitById = new Map<string, VisitEntry>();
   for (const e of visit?.entries ?? []) {

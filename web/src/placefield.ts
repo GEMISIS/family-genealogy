@@ -46,7 +46,8 @@ const MOST = 300;
 let countries: string[] | null = null, asking: Promise<void> | null = null;
 /** What has to be waited for before the record's countries are known; null when nothing has. Asked once a visit. */
 export function placesReady(): Promise<void> | null {
-  if (countries) return null;
+  /* an administrator who is in nobody's place yet (setting up a new record): the record is closed to them, so nothing is asked */
+  if (countries || A.gated()) return null;
   if (!asking) {
     asking = store.knownPlaces({ limit: 1 }).then((r) => { countries = r.countries.map((c) => c[0]); });
     asking.catch(() => { asking = null; });
@@ -69,6 +70,7 @@ const partsOf = (r: KnownPlacesAnswer): KnownPlace[] => r.places.map((x) => ({ n
 function townsIn(cc: string, rg: string): Promise<Towns> {
   const k = cc + ' ' + rg, had = towns.get(k);
   if (had) return had;
+  if (A.gated()) return Promise.resolve({ known: [], all: true });
   const p = store.knownPlaces({ cc, rg, limit: MOST }).then((r) => { const t = { known: partsOf(r), all: r.places.length < MOST }; here.set(k, t); return t; });
   towns.set(k, p);
   p.catch(() => { towns.delete(k); });
@@ -181,7 +183,7 @@ export function placeWire(id: string): PlaceControl {
   let found: KnownPlace[] = [];
   const typing = asTyped<{ c: string; r: string; q: string }, KnownPlace[]>({
     pause: 200, key: (q) => JSON.stringify(q),
-    ask: (q) => store.knownPlaces({ q: q.q, cc: q.c, rg: q.r, limit: MOST }).then(partsOf),
+    ask: (q) => A.gated() ? Promise.resolve([]) : store.knownPlaces({ q: q.q, cc: q.c, rg: q.r, limit: MOST }).then(partsOf),
     show: (k) => { found = k; options(ours(k)); },
   });
   function options(k: KnownPlace[]): void {

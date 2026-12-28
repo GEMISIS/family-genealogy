@@ -1,5 +1,5 @@
 {
- "_": "Copy to family.config.json (git-ignored) and describe your own family. Every field is explained in README.md, 'Import your own tree'. This example is the invented family in sample/.",
+ "_": "Copy to family.config.json (git-ignored) and describe your own family. Every field is explained in docs/research-files.md. This example is the invented family in sample/.",
  "title": "Rowan and Linden family history",
  "shortName": "Rowan",
  "rootIds": [

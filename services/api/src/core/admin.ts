@@ -383,6 +383,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
         while (snap.index.pos.has(id) || (await db.query('SELECT 1 FROM fh.person WHERE id = $1', [id])).length) id = `${base}-${randomBytes(2).toString('hex')}`;
         input.id = id;
       }
+      // somebody with a name and nothing said of how sure it is: on a person's word, as on a page (never "name not yet found")
+      if (input.status === undefined || input.status === null || input.status === '') input.status = 'probable';
       const check = validatePatch({ op: 'addPerson', person: input }, patchContext(await tree.get()));
       if (!check.ok) return refuse(400, 'invalid_input', check.message);
       const [person] = await applyPatch(admin, check.ops, auditReason(body) ?? null);

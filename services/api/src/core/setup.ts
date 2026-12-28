@@ -49,10 +49,14 @@
  *      it (`likelyPeople`) and approve by linking one of them, or by making a person row (refused as
  *      `namesake_exists` while someone of the same full name is in the record, unless the page says
  *      `allowDuplicate`), or decline with a note. The member waits, still without family data.
+ *  (d) An administrator who is in nobody's place yet adds themselves (`addSelf`): there is no one they would have to ask,
+ *      and in a new record nobody to find. The person is made, linked (confirmed) and settled in one step.
+ *
+ * The first administrator to settle who they are in a record without a root person becomes its root (core/roots.ts).
  */
 import { randomBytes } from 'node:crypto';
 import type { DocStore } from '../db/documents';
-import { yearIn } from '../db/records';
+import { splitName, yearIn } from '../db/records';
 import type { Db, Row } from '../db/types';
 import { isDuplicate } from '../db/types';
 import { invitedAsPerson, joinedByGroup } from './invites';
@@ -62,6 +66,7 @@ import { writeAudit } from './audit';
 import type { Profile, ProfileService, SetupState } from './profile';
 import { SETUP_STATES, identitySettled, iso, researchOwed } from './profile';
 import { allowToday } from './rate';
+import { plantRoot } from './roots';
 import { otherNames } from './snapshot';
 import type { Snapshot, TreeService } from './snapshot';
 import { fold, squash } from './tree';
@@ -149,7 +154,11 @@ export interface SetupStatus {
     approvalFirst?: boolean;
     /** With `find`: there is no search for this account, only the request to the administrators. */
     askOnly?: boolean;
+    /** With `find`, for an administrator: they may add themselves (`addSelf`). `first`: the record has nobody in it yet, so there is nothing to search. */
+    addSelf?: 'first' | 'missing';
   };
+  /** The tree is built around this member (the record's root): their ancestors are open for research whatever they answer about their branch. */
+  root?: true;
   /** How a member's own entries are published: see `selfContributions` in the site's settings. */
   selfContributions: 'approve-first' | 'publish-then-review';
 }
@@ -177,6 +186,8 @@ export interface SetupService {
   claim(user: SessionUser, body: unknown): Promise<SetupStatus>;
   /** (c) Nobody matched: a request for the administrators. */
   requestPerson(user: SessionUser, body: unknown): Promise<SetupStatus>;
+  /** (d) An administrator with no person: adds themselves to the tree as `{name, born?, birthSurname?, sex?}`, linked and settled. */
+  addSelf(user: SessionUser, body: unknown): Promise<SetupStatus>;
   /** Moves past a step after identity: `{step, action: "done" | "skip"}`. */
   step(user: SessionUser, body: unknown): Promise<SetupStatus>;
   /** "Not now" to the research question: consent stays off and the answer's time is kept, so it is not asked again. ("Yes" is `saveAccount`.) */
@@ -445,9 +456,11 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
         const rule = await claimRule(user.sub, profile);
         if (rule !== 'at-once') identity.approvalFirst = true;
         if (rule === 'removed') identity.askOnly = true;
+        if (user.isAdmin) identity.addSelf = (await db.query('SELECT 1 FROM fh.person LIMIT 1')).length ? 'missing' : 'first';
       }
     }
-    return { state: owed ? 'research' : state, steps, settled, identity, selfContributions: deps.mode };
+    const root = settled && (await db.query('SELECT 1 FROM fh.person WHERE id = $1 AND generation = 0', [profile.personId])).length > 0;
+    return { state: owed ? 'research' : state, steps, settled, identity, selfContributions: deps.mode, ...(root ? { root: true as const } : {}) };
   }
 
   const done = async (user: SessionUser): Promise<SetupStatus> => {
@@ -508,8 +521,10 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       if (answer) {
         await db.tx(async (q) => {
           await q.execute("UPDATE fh.account SET identity_settled_at = $2, setup_state = 'details', updated_at = $2 WHERE id = $1 AND person_id = $3", [user.sub, nowIso(), personId]);
-          await writeAudit(q, now(), user, { action: 'identity-confirmed', kind: 'account', target: user.sub, reason: '', detail: { how: 'asked' } });
+          const root = user.isAdmin && (await plantRoot(q, personId, nowIso()));
+          await writeAudit(q, now(), user, { action: 'identity-confirmed', kind: 'account', target: user.sub, reason: '', detail: { how: 'asked', ...(root ? { root: true } : {}) } });
         });
+        if (user.isAdmin) tree.invalidate();
         deps.log?.('identity_confirmed', { sub: user.sub });
       } else {
         // "No, that is not me": the link goes, and the administrators hear of it
@@ -595,8 +610,10 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
             [user.sub, personId, at],
           );
           if (!linked) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
-          await writeAudit(q, now(), user, { action: 'identity-self-confirmed', kind: 'account', target: user.sub, reason: '', detail: { person: personId } });
+          const root = user.isAdmin && (await plantRoot(q, personId, at));
+          await writeAudit(q, now(), user, { action: 'identity-self-confirmed', kind: 'account', target: user.sub, reason: '', detail: { person: personId, ...(root ? { root: true } : {}) } });
         });
+        if (user.isAdmin) tree.invalidate();
       } catch (e) {
         // the same person claimed by two accounts at once: the unique rule lets one through
         if (isDuplicate(e)) return refuse(409, 'person_taken', 'That person is already linked to an account. Ask an administrator.');
@@ -622,6 +639,54 @@ export function createSetupService(deps: { db: Db; kv: KV; docs: DocStore; tree:
       });
       await notify({ type: 'identity-request', accountId: user.sub, refId: id });
       deps.log?.('identity_requested', { sub: user.sub });
+      return done(user);
+    },
+
+    async addSelf(user, body) {
+      if (!user.isAdmin) return refuse(403, 'forbidden', 'Only an administrator can add themselves. Tell the administrators who you are, and they add you.');
+      if (!isPlainObject(body)) return refuse(400, 'invalid_input', 'Give your full name.');
+      const name = asText(body.name, { min: 3, max: 120, noAngles: true });
+      const birthSurname = body.birthSurname === undefined || body.birthSurname === null || body.birthSurname === '' ? '' : asText(body.birthSurname, { max: 80, noAngles: true });
+      const born = body.born === undefined || body.born === null || body.born === '' ? '' : asText(body.born, { min: 4, max: 40 });
+      const sex = body.sex === undefined || body.sex === null || body.sex === '' ? null : body.sex === 'F' || body.sex === 'M' ? body.sex : undefined;
+      if (name === null || birthSurname === null || words(name).length < 2) return refuse(400, 'invalid_input', 'Give your full name: a first name and a surname.');
+      if (born === null || (born !== '' && yearIn(born) === null)) return refuse(400, 'invalid_input', 'Give your date of birth, or the year, or leave it empty.');
+      if (sex === undefined) return refuse(400, 'invalid_input', 'sex is F or M, or left out.');
+      const profile = await profiles.get(user.sub, { fresh: true });
+      if (typeof profile.personId === 'string' && profile.personId) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
+      if (body.allowDuplicate !== true) {
+        const { namesakes, candidates } = namesakeCandidates(await tree.get(), { name, birthSurname, born }, await linkedPeople());
+        if (namesakes.length) return refuse(409, 'namesake_exists', `${namesakeSaid(namesakes[0])} If that is you, link your account to them on the Accounts page; if not, send {allowDuplicate: true}.`, { candidates });
+      }
+      // making the person and linking the account are two steps: a second press of the button must not make a second person
+      const busy = { pk: `ADDSELF#${user.sub}`, sk: 'META' };
+      if (!(await kv.put({ ...busy, type: 'add-self', ttl: Math.floor(now() / 1000) + 60 }, { ifNotExists: true }))) return refuse(409, 'busy', 'You are being added already. Wait a moment, then open this page again.');
+      try {
+        const saying = <T>(p: Promise<T>): Promise<T> =>
+          p.catch((e: unknown) => {
+            const err = e as { status?: number; code?: string; message?: string };
+            return typeof err.status === 'number' ? refuse(err.status, String(err.code), String(err.message)) : Promise.reject(e);
+          });
+        // their own word about themselves, and there is nobody who knows better: confirmed
+        const person = await saying(deps.admin.createPerson(user, { person: { name, ...(sex ? { sex } : {}), ...(born ? { born: { d: born } } : {}), living: 1, status: 'confirmed', evidence: 'Entered by themselves.', parents: [] }, reason: 'Added themselves' }));
+        if (birthSurname) await saying(deps.admin.editPerson(user, person.id, { names: { birthSurname } }));
+        const at = nowIso(), parts = splitName(name);
+        await db.tx(async (q) => {
+          const linked = await q.execute(
+            "UPDATE fh.account SET person_id = $2, status = 'active', link_state = 'confirmed', link_decided_at = $3, link_decided_by = $1, identity_settled_at = $3, setup_state = 'details', given_name = COALESCE(given_name, $4), family_name = COALESCE(family_name, $5), birth_surname = COALESCE(birth_surname, $6), updated_at = $3 WHERE id = $1 AND person_id IS NULL",
+            [user.sub, person.id, at, parts.given, parts.surname, birthSurname || null],
+          );
+          if (!linked) return refuse(409, 'already_linked', 'Your account is tied to someone already.');
+          // a request they had sent to themselves is answered by this
+          await q.execute("UPDATE fh.identity_request SET status = 'approved', person_id = $2, decided_at = $3, decided_by = $1, updated_at = $3 WHERE account_id = $1 AND status = 'pending'", [user.sub, person.id, at]);
+          const root = await plantRoot(q, person.id, at);
+          await writeAudit(q, now(), user, { action: 'identity-confirmed', kind: 'account', target: user.sub, reason: '', detail: { how: 'added-themselves', person: person.id, ...(root ? { root: true } : {}) } });
+        });
+        tree.invalidate();
+        deps.log?.('identity_added_self', { sub: user.sub, personId: person.id });
+      } finally {
+        await kv.delete(busy.pk, busy.sk);
+      }
       return done(user);
     },
 

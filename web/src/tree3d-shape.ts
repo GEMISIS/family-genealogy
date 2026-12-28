@@ -266,10 +266,15 @@ export function buildTree(data: TreeData): TreeModel {
 /* ---------- the confirmed line ---------- */
 /** What the walk needs of a person: proven parents, sex, and how sure the record is of them. */
 export interface LinePerson { parents?: string[]; sex?: string; status?: string; possible?: number }
+/** Whether a person is sure enough to be drawn on Home's tree. `onSite`: in a record that grew on the site (grown.ts),
+    where everyone is entered on somebody's word. That is graded "probable" however well they know their own parents, and
+    a tree that waited for "confirmed" would stay bare whoever its owner adds. */
+export function sureOf(q: LinePerson, onSite: boolean): boolean { return !q.possible && (q.status === 'confirmed' || (onSite && q.status === 'probable')); }
 /** The confirmed ancestors of one person, by Ahnentafel number (father 2n, mother 2n + 1; the smaller number when
     someone is an ancestor twice). Only proven parent links are followed, and only to a parent graded
-    "confirmed" and not reached through a possible parent: the line stops at the first one who is not. */
-export function confirmedAncestors(start: string, get: (id: string) => LinePerson | undefined): { id: string; ahn: number }[] {
+    "confirmed" and not reached through a possible parent: the line stops at the first one who is not.
+    `onSite` (as in `sureOf`): a parent graded "probable" is on the line as well. */
+export function confirmedAncestors(start: string, get: (id: string) => LinePerson | undefined, onSite = false): { id: string; ahn: number }[] {
   const ahn = new Map<string, number>([[start, 1]]);
   let front = [start];
   while (front.length) {
@@ -278,7 +283,7 @@ export function confirmedAncestors(start: string, get: (id: string) => LinePerso
       const p = get(id), at = ahn.get(id) || 1;
       (p && p.parents ? p.parents : []).forEach((pid, i) => {
         const q = get(pid);
-        if (!q || pid === start || q.status !== 'confirmed' || q.possible) return;
+        if (!q || pid === start || !sureOf(q, onSite)) return;
         const n = at * 2 + (q.sex === 'F' ? 1 : q.sex === 'M' ? 0 : i), had = ahn.get(pid);
         if (had !== undefined && had <= n) return;
         ahn.set(pid, n); next.push(pid);

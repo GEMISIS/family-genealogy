@@ -13,6 +13,7 @@
    people index. Online, the list draws its covers from the list itself, and every other page asks for the people and
    pictures it names, by id, before it draws them (story-needs.ts). Nothing here writes: story-edit.ts does. */
 import './ui.ts';
+import { grownOnSite } from './grown.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import './start.ts';
 import type { Topology } from 'topojson-specification';
@@ -446,7 +447,7 @@ function storyCard(s: Story): string {
 v.stories = () => {
   const list = st.stories;
   tabPage('stories',
-    (list.length ? '<div class="sto-list">' + list.map(storyCard).join('') + '</div>' : '<p class="note sto-empty">The stories are still being written. The places to visit are ready.</p>') +
+    (list.length ? '<div class="sto-list">' + list.map(storyCard).join('') + '</div>' : '<p class="note sto-empty">' + (grownOnSite(st.meta) ? 'No story has been written yet. Yours can be the first.' : 'The stories are still being written. The places to visit are ready.') + '</p>') +
     (st.api && st.user ? '<aside class="sto-invite"><div><h2>Do you know a story?</h2><p>Write it down as you would tell it. An administrator reads it and adds it to the stories here.</p></div><a class="btn" href="#stories-write">Write a story</a></aside>' : ''));
   u.title('Stories');
   /* the read-only build: its list says nothing of how long a read each is, so it is counted from the text (in memory) */
@@ -469,6 +470,7 @@ v.storiesPlaces = (seq) => {
   u.whileLoading(panel, 'Finding the places to visit…', read, { shape: 'cards', count: 4 }).then((r) => {
     if (!A.current(seq)) return;
     if (!r[0]) { tabPage('places', '<p class="note sto-empty">The places to visit are not part of this copy of the family record yet.</p>'); return; }
+    if (!r[0].entries.length && grownOnSite(st.meta)) { tabPage('places', '<p class="note sto-empty">There are no places to visit yet. The list comes from research files, when a family keeps them; graves and homes are on each person’s page, and on <a href="#times">Places and times</a>.</p>'); return; }
     drawPlaces(r[0], r[1]);
   }, (e: StoreError) => {
     if (!A.current(seq) || !panel.isConnected) return;

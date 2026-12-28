@@ -21,6 +21,11 @@
  *    /people/abel-rowan-1915) gets the app shell, with its own files by absolute address as the deployment
  *    writes them (infra/lib/site.ts absoluteAssets), so a page at any depth loads.
  *
+ * `--empty` (`npm run dev:empty`) starts it as a new deployment is after its first migration: the schema and the
+ * general history, no people, no pictures, no sources. No workspace is looked for. The one account is what "Create
+ * user" in the Cognito console makes: in the user pool only, in the `admins` group, with a temporary password, no
+ * second step and no row in the database, so signing in walks the whole of the first administrator's way in.
+ *
  * Sign-in has its second factor here too: codes that would be emailed are printed on the console,
  * and authenticator codes are checked for real (memory/auth.ts).
  *
@@ -62,10 +67,11 @@ const repoRoot = resolve(here, '../../..');
 // private family-history/ folder when there is one, else the invented family in sample/, which is built on
 // first use. FH_DATA_DIR: another folder of built data (a private copy, while the real one is being rebuilt).
 const privateWorkspace = join(repoRoot, 'family-history');
+const empty = process.argv.includes('--empty');
 // a relative path is meant from where `npm run dev` was typed (npm runs this script inside services/api)
 const fromShell = (p: string): string => resolve(process.env.INIT_CWD ?? repoRoot, p);
-const workspace = process.env.FH_WORKSPACE ? fromShell(process.env.FH_WORKSPACE) : existsSync(join(privateWorkspace, 'research')) ? privateWorkspace : join(repoRoot, 'sample');
-const dataDir = process.env.FH_DATA_DIR ? fromShell(process.env.FH_DATA_DIR) : join(workspace, 'site/data');
+const workspace = empty ? join(tmpdir(), 'fh-local-empty') : process.env.FH_WORKSPACE ? fromShell(process.env.FH_WORKSPACE) : existsSync(join(privateWorkspace, 'research')) ? privateWorkspace : join(repoRoot, 'sample');
+const dataDir = process.env.FH_DATA_DIR && !empty ? fromShell(process.env.FH_DATA_DIR) : join(workspace, 'site/data');
 const mediaDir = join(workspace, 'site/p');
 const copiesFile = join(workspace, 'api-data/copies.json');
 const archiveDir = join(workspace, 'archive');
@@ -280,7 +286,7 @@ async function serveStatic(urlPath: string, res: ServerResponse): Promise<void> 
 }
 
 async function main(): Promise<void> {
-  if (!existsSync(join(dataDir, 'people.json'))) {
+  if (!empty && !existsSync(join(dataDir, 'people.json'))) {
     // nothing built yet: build the workspace once (a few seconds for the sample family)
     console.log(`No built data at ${dataDir}: building ${workspace} with tools/build.ts…`);
     try {
@@ -300,8 +306,11 @@ async function main(): Promise<void> {
   if (seed) await seedHistory(db, seed.rows, { nowMs: Date.now() });
   const wars = readConflictSeed();
   if (wars) await seedConflicts(db, wars, { nowMs: Date.now() });
-  const imported = await importWorkspace(db, readWorkspace(workspace, dataDir), { nowMs: Date.now(), resolve: await placeResolver() });
-  console.log(`[local] database ready in ${((Date.now() - started) / 1000).toFixed(1)} s: ${imported.people.total} people, ${imported.sources.total} sources (${imported.people.created} people new, ${imported.people.updated} changed)`);
+  if (empty) console.log('[local] database ready: an empty record');
+  else {
+    const imported = await importWorkspace(db, readWorkspace(workspace, dataDir), { nowMs: Date.now(), resolve: await placeResolver() });
+    console.log(`[local] database ready in ${((Date.now() - started) / 1000).toFixed(1)} s: ${imported.people.total} people, ${imported.sources.total} sources (${imported.people.created} people new, ${imported.people.updated} changed)`);
+  }
 
   const kv = new MemoryKV();
   const auth = new MemoryAuthProvider({
@@ -313,7 +322,9 @@ async function main(): Promise<void> {
   // codes (printed above, like every email), so signing in needs nothing but this terminal;
   // FH_DEV_MFA=setup seeds the admin without a second factor, to walk through enrolment instead.
   const adminMfa = process.env.FH_DEV_MFA === 'setup' ? undefined : 'email';
-  const adminUser = auth.seedUser({ email: ADMIN_EMAIL, password: adminPassword, givenName: 'Local', familyName: 'Admin', admin: true, mfa: adminMfa });
+  const adminUser = empty
+    ? auth.adminCreateUser({ email: ADMIN_EMAIL, temporaryPassword: adminPassword, admin: true })
+    : auth.seedUser({ email: ADMIN_EMAIL, password: adminPassword, givenName: 'Local', familyName: 'Admin', admin: true, mfa: adminMfa });
 
   const blobs = new FileBlobStore(dataDir, LOCAL_MEDIA, { 'data/copies.json': copiesFile }, uploadDir, LOCAL_UPLOAD);
   const origin = `http://localhost:${port}`;
@@ -351,10 +362,10 @@ async function main(): Promise<void> {
     return p && !p.died && p.minor !== 1 ? p : undefined;
   };
   const adults = snap.index.people.filter((p) => !p.died && p.minor !== 1 && p.living === 1);
-  const adminPerson = livingAdult(process.env.FH_DEV_ADMIN_IS) ?? livingAdult('owen-rowan') ?? adults[0];
-  if (!adminPerson) throw new Error('Nobody in this record can hold the admin account: it has no living adult.');
-  await db.tx((q) => insertAccount(q, { id: adminUser.sub, personId: adminPerson.id, email: ADMIN_EMAIL, givenName: 'Local', familyName: 'Admin', role: 'admin', status: 'active', invitedBy: 'local', settled: true }, new Date().toISOString()));
-  const invitee = [livingAdult(process.env.FH_DEV_INVITE_FOR), livingAdult('mabel-sedge'), ...adults].find((p) => p && p.id !== adminPerson.id);
+  const adminPerson = empty ? undefined : (livingAdult(process.env.FH_DEV_ADMIN_IS) ?? livingAdult('owen-rowan') ?? adults[0]);
+  if (!empty && !adminPerson) throw new Error('Nobody in this record can hold the admin account: it has no living adult. (npm run dev:empty starts with nobody at all.)');
+  if (adminPerson) await db.tx((q) => insertAccount(q, { id: adminUser.sub, personId: adminPerson.id, email: ADMIN_EMAIL, givenName: 'Local', familyName: 'Admin', role: 'admin', status: 'active', invitedBy: 'local', settled: true }, new Date().toISOString()));
+  const invitee = adminPerson && [livingAdult(process.env.FH_DEV_INVITE_FOR), livingAdult('mabel-sedge'), ...adults].find((p) => p && p.id !== adminPerson.id);
   const invite = invitee ? await createInvite(db, { personId: invitee.id, label: 'Local development', expiresDays: 7 }, adminUser.sub, Date.now()) : null;
 
   const onRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -389,12 +400,21 @@ async function main(): Promise<void> {
         '',
         `Family history, local mode: ${origin}`,
         `  web app      ${existsSync(join(webDir, 'index.html')) ? webDir : '(web/ has no index.html yet: placeholder page)'}`,
-        `  built data   ${dataDir} (imported into an in-process database)`,
-        `  saved copies ${existsSync(copiesFile) ? archiveDir : '(no api-data/copies.json yet: run tools/build.ts)'}`,
-        `  attachments  ${uploadDir}`,
-        `  admin login  ${ADMIN_EMAIL} / ${adminPassword}  (the account of ${adminPerson.name})`,
-        `  second step  ${adminMfa ? 'the sign-in code is printed here as "[local] sign-in code for …"' : 'set up an authenticator app at the first sign-in (FH_DEV_MFA=setup)'}`,
-        `  invite code  ${invite && invitee ? `${invite.code}  (for ${invitee.name}; works once, for 7 days)` : '(nobody else in this record can be invited: no other living adult)'}`,
+        ...(empty
+          ? [
+              '  the record   empty: nobody is in it yet, as on a new deployment',
+              `  attachments  ${uploadDir}`,
+              `  admin login  ${ADMIN_EMAIL} / ${adminPassword}  (a temporary password: the site asks for your own)`,
+              '  second step  choose emailed codes at the first sign-in: they are printed here as "[local] sign-in code for …"',
+            ]
+          : [
+              `  built data   ${dataDir} (imported into an in-process database)`,
+              `  saved copies ${existsSync(copiesFile) ? archiveDir : '(no api-data/copies.json yet: run tools/build.ts)'}`,
+              `  attachments  ${uploadDir}`,
+              `  admin login  ${ADMIN_EMAIL} / ${adminPassword}  (the account of ${adminPerson?.name})`,
+              `  second step  ${adminMfa ? 'the sign-in code is printed here as "[local] sign-in code for …"' : 'set up an authenticator app at the first sign-in (FH_DEV_MFA=setup)'}`,
+              `  invite code  ${invite && invitee ? `${invite.code}  (for ${invitee.name}; works once, for 7 days)` : '(nobody else in this record can be invited: no other living adult)'}`,
+            ]),
         '  Accounts and suggestions live in memory and are gone when this stops.',
         '',
       ].join('\n'),

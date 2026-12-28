@@ -21,6 +21,8 @@ import type { Placed } from './person-layout.ts';
 import { extrasOf } from './life-api.ts';
 import { aboutHeading, ownOf, partnerLines, partnersHeading, promptWords, statementOnly, bornWords } from './profile-core.ts';
 import { freeDialog } from './send-dialog.ts';
+import { grownOnSite, nextSteps } from './grown.ts';
+import type { NextStep } from './grown.ts';
 import { researchLineHtml } from './research-line.ts';
 import { addPerson } from './add-person.ts';
 import { profileApi } from './profile-api.ts';
@@ -59,6 +61,8 @@ declare module './core.ts' {
     pf?: Partial<PeopleFilter> | null;
     /** a line shown once at the top of the People page (an old address that leads there: router.ts) */
     peopleNote?: string | null;
+    /** "Add your parents" (Home, Tree): the family link the page opens its dialog for when editing starts, once (profile-edit.ts) */
+    editAdd?: 'parent' | null;
   }
   interface Views {
     /** wires the header search box (once) */
@@ -72,7 +76,7 @@ declare module './core.ts' {
     /** edit: the member's own page in edit mode (`/people/<slug>/edit`, api mode; profile-edit.ts) */
     person(id: string, seq: number, edit?: boolean): void;
     /** api mode: is this person open for suggestions? (direct line, a relative consented, or in no branch) */
-    researchLine(r: ScopeLine | null | undefined): string;
+    researchLine(r: ScopeLine | null | undefined, own?: boolean): string;
     people(): void;
     /** kinds of source, by id */
     KIND_LABEL: Record<string, string>;
@@ -147,10 +151,11 @@ function drawHome(h: HomeAnswer, seq: number): void {
   const lede = n.ancestors
     ? (own ? 'Everyone you come from' : 'Everyone ' + esc(first) + ' comes from') + ', as far back as the records go: ' + num(n.ancestors) + ' ' + (n.ancestors === 1 ? 'ancestor' : 'ancestors') + ' across ' + num(n.generations) + ' ' + (n.generations === 1 ? 'generation' : 'generations') +
       ' on the evidence' + (n.earliest ? ', back to about ' + n.earliest : '') + '.'
-    : 'No ancestors are on record for ' + (own ? 'you' : esc(first)) + ' yet. Look through the whole family on the People page.';
+    : 'No ancestors are on record for ' + (own ? 'you' : esc(first)) + ' yet.' + (Number(st.meta.people) > 1 ? ' Look through the whole family on the People page.' : '');
+  const next = own && st.api && st.user && st.user.isAdmin && grownOnSite(st.meta) ? nextSteps({ parents: p.parents.length, partners: (p.spouses || []).length, children: (st.KIDS[p.id] || []).length, birthplace: !!(p.born && p.born.p), people: Number(st.meta.people) || 0 }) : null;
   const cards: [string, string, string][] = [
     ['#tree', 'See the tree', (own ? 'Your' : esc(first) + '’s') + ' parents, grandparents and everyone before them.'],
-    ['#people', 'Find a person', 'Search ' + (st.meta.people ? num(Number(st.meta.people)) + ' people' : 'everyone') + ' by name or by place.'],
+    ['#people', 'Find a person', 'Search ' + (Number(st.meta.people) > 1 ? num(Number(st.meta.people)) + ' people' : 'everyone') + ' by name or by place.'],
     ['#times', 'Places and times', 'Where the family lived, and when.'],
     ['#stories', 'Stories', st.stories.length ? 'The family history, told in ' + (st.stories.length === 1 ? 'one chapter' : st.stories.length + ' chapters') + '.' : 'The family history, told branch by branch.'],
     ['#photos', 'Photos', 'Portraits, places and papers.'],
@@ -160,13 +165,30 @@ function drawHome(h: HomeAnswer, seq: number): void {
     '<div class="home-who"><a class="home-face" href="#p-' + esc(p.id) + '" aria-label="Open the profile of ' + esc(p.name) + '">' + avatar(p) + '</a>' +
     '<div class="home-name"><h1>' + esc(p.name) + '</h1><p class="home-years">' + esc([u.when(p), own ? 'This is you' : ''].filter(Boolean).join(' · ')) + '</p></div></div>' +
     '<p class="hero-lede">' + lede + (n.leads ? '<span class="home-leads">' + leadsSaid(n.leads) + ': the tree can show ' + (n.leads === 1 ? 'it' : 'them') + ', dashed. <a class="home-tree-link" href="#tree">Open the full tree</a></span>' : ' <a class="home-tree-link" href="#tree">Open the full tree</a>') + '</p>' +
-    '</section>' + homeTreeStage(p, own) +
+    '</section>' + (next ? growBox(p, next) : '') + homeTreeStage(p, own) +
     /* the numbers follow the tree they count */
     (stats.length ? '<dl class="home-stats home-stats-after" aria-label="In numbers, for ' + esc(whose) + ' family">' + stats.map((x) => '<div><dt>' + x[1] + '</dt><dd>' + esc(x[0]) + '</dd></div>').join('') + '</dl>' : '') +
     '<nav class="home-cards" aria-label="Where to go">' + cards.map((c) => '<a class="home-card" href="' + c[0] + '"><b>' + c[1] + '</b><span>' + c[2] + '</span></a>').join('') + '</nav></div>');
   mountHomeTree(p, own, h, seq);
   u.title('');
 }
+/* A record that began on the site and is still small: what its owner can do next, each a link to the page that does it.
+   What is there already is ticked and stays a link; the box goes once the tree has grown (grown.ts). */
+function growBox(p: LightPerson, steps: readonly NextStep[]): string {
+  const me = '#edit-' + esc(p.id);
+  const said: Record<NextStep['id'], [string, string, string]> = {
+    parents: [me, 'Add your parents', p.parents.length === 1 ? 'One is there. The other goes beside them, under Family.' : 'Their names are enough to start. Each one grows a limb of the tree.'],
+    family: [me, 'Add your partner and children', 'On your page: “Add to this page”, then who they are to you.'],
+    yourself: [me, 'Tell your own story', 'Where you were born, a picture, the homes and events of your life.'],
+    invite: ['#admin-invites', 'Invite a relative', 'Add them to the tree first; the invite is for that one person.'],
+  };
+  return '<section class="panel grow" aria-labelledby="grow-h"><h2 id="grow-h">' + (p.parents.length ? 'Your tree is growing' : 'Your tree starts with you') + '</h2><ol class="grow-list">' + steps.map((x) => {
+    const [href, title, words] = said[x.id];
+    return '<li' + (x.done ? ' class="done"' : '') + '><a href="' + href + '"' + (x.id === 'parents' && !x.done ? ' data-grow="parent"' : '') + '><b>' + title + '</b>' + (x.done ? '<span class="grow-tick">Done</span>' : '') + '<span>' + esc(x.done ? 'You can add more at any time.' : words) + '</span></a></li>';
+  }).join('') + '</ol></section>';
+}
+/* "Add your parents" opens the page with that question asked already (profile-edit.ts) */
+u.main.addEventListener('click', (e) => { if (u.hit(e, '[data-grow="parent"]')) st.editAdd = 'parent'; });
 function main(): HTMLElement { return u.main; }
 
 /* ---------- the tree on Home: the starting person's ancestry grown in 3D (tree3d.ts, loaded on demand) ---------- */
@@ -194,8 +216,8 @@ function homeTreeStage(p: LightPerson, own: boolean): string {
    not, or who is no more than a name, is left out: the descendant then stands alone). */
 type Tree3dDesc = import('./tree3d.ts').DescIn;
 type GroveFamily = import('./tree3d.ts').GroveFamily;
-function homeFamily(p: LightPerson, depth: number): Tree3dDesc[] {
-  const ok = (q: LightPerson | undefined): q is LightPerson => !!q && q.status === 'confirmed' && !q.possible;
+function homeFamily(p: LightPerson, depth: number, sure: (q: LightPerson) => boolean): Tree3dDesc[] {
+  const ok = (q: LightPerson | undefined): q is LightPerson => !!q && sure(q);
   const kidsOf = (id: string): LightPerson[] => (st.KIDS[id] || []).map(P).filter(ok).sort(byBirth);
   const seen = new Set<string>([p.id]);
   const one = (q: LightPerson, level: number): Tree3dDesc => {
@@ -219,18 +241,19 @@ function mountHomeTree(p: LightPerson, own: boolean, h: HomeAnswer, seq: number)
   const go = (lib: Tree3dModule): void => {
     if (!A.current(seq) || !document.contains(stage) || homeTree) return;
     const maxGen = homeGens(), wide = maxGen >= 6;
-    /* the confirmed line only: proven links, to parents graded confirmed; it stops at the first who is not */
-    const drawn = new Set(h.people.map((x) => x.id)), line = lib.confirmedAncestors(p.id, (id) => (drawn.has(id) ? P(id) : undefined)).filter((a) => lib.genOf(a.ahn) <= HOME_UP);
+    /* the confirmed line only: proven links, to parents graded confirmed; it stops at the first who is not (in a record
+       that grew on the site, whoever was entered as probable is on it too) */
+    const onSite = grownOnSite(st.meta), drawn = new Set(h.people.map((x) => x.id)), line = lib.confirmedAncestors(p.id, (id) => (drawn.has(id) ? P(id) : undefined), onSite).filter((a) => lib.genOf(a.ahn) <= HOME_UP);
     /* whoever is further up is only counted, at the twig their number leads to */
     const beyond = h.line.filter((ahn) => lib.genOf(ahn) > HOME_UP).map((ahn) => ({ id: '', name: '', years: '', ahn, rel: '' }));
     const ancestors = line.map((a) => { const q = P(a.id)!; return { id: a.id, name: q.name, years: u.when(q), ahn: a.ahn, rel: lib.genOf(a.ahn) <= maxGen ? A.rel(a.id) : '' }; }).concat(beyond);
-    const family = homeFamily(p, HOME_DOWN);
+    const family = homeFamily(p, HOME_DOWN, (q) => lib.sureOf(q, onSite));
     const model = lib.buildTree({ root: { id: p.id, name: p.name, years: u.when(p), rel: own ? 'you' : '' }, ancestors, family, wide, maxGen });
     /* the text alternative, and what Tab walks through: the same people, generation by generation, each a link; then the families */
     const byGen = new Map<number, typeof model.nodes>();
     model.nodes.forEach((x) => { if (x.kind !== 'anc') return; const l = byGen.get(x.gen) || []; l.push(x); byGen.set(x.gen, l); });
     const gens = [...byGen.keys()].sort((a, c) => a - c);
-    const said = (x: (typeof model.nodes)[number]): string => [x.name, x.years, x.rel, x.more ? x.more.toLocaleString('en-US') + ' more confirmed ' + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond, on the full tree' : ''].filter(Boolean).join(', ');
+    const said = (x: (typeof model.nodes)[number]): string => [x.name, x.years, x.rel, x.more ? x.more.toLocaleString('en-US') + (grownOnSite(st.meta) ? ' more ' : ' more confirmed ') + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond, on the full tree' : ''].filter(Boolean).join(', ');
     const named = new Map(model.nodes.map((x) => [x.id, x] as [string, (typeof model.nodes)[number]]));
     const link = (id: string): string => { const x = named.get(id); return x ? '<a href="#p-' + esc(x.id) + '" data-t3="' + esc(x.id) + '">' + esc([x.name, x.years, x.rel].filter(Boolean).join(', ')) + '</a>' : ''; };
     const g = model.grove, alone = g ? g.acorns.filter((a) => a.family < 0).map((a) => a.id) : [];
@@ -250,7 +273,7 @@ function mountHomeTree(p: LightPerson, own: boolean, h: HomeAnswer, seq: number)
         tip.innerHTML = x.kind === 'more'
           ? '<b>' + esc(x.name.charAt(0).toUpperCase() + x.name.slice(1)) + '</b><span>On the full tree</span>'
           : '<b>' + esc(x.name) + '</b>' + (x.years ? '<span>' + esc(x.years) + '</span>' : '') + (x.rel ? '<span>' + esc(x.rel.charAt(0).toUpperCase() + x.rel.slice(1)) + '</span>' : '') +
-            (x.more ? '<span class="t3-more">' + x.more.toLocaleString('en-US') + ' more confirmed ' + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond this twig</span>' : '');
+            (x.more ? '<span class="t3-more">' + x.more.toLocaleString('en-US') + (grownOnSite(st.meta) ? ' more ' : ' more confirmed ') + (x.more === 1 ? 'ancestor' : 'ancestors') + ' beyond this twig</span>' : '');
         tip.hidden = false; place(at);
       },
       onTrack: place,
@@ -409,7 +432,7 @@ function notInRecord(word: string, e: StoreError): void {
   });
 }
 /* api mode: is this person open for suggestions? (research-line.ts) */
-v.researchLine = (r) => researchLineHtml(r, esc);
+v.researchLine = (r, own) => researchLineHtml(r, esc, own);
 /* how each person of the small tree is shown: `here`, whose page it is; `start`, whom it counts from */
 function tieLook(tie: Tie, here: string, start: LightPerson): Look {
   const own = A.startIsMe();
@@ -520,7 +543,7 @@ function renderPerson(p: Person, srcs: Source[], media: Media[], research: Resea
     (acts ? '<div class="p-acts">' + acts + '</div>' : '') +
     /* the member's own page: what relatives suggested, waiting for their answer (approvals.ts); kept in both modes */
     (ownPage ? '<p class="pe-prompt" id="pe-prompt" role="status" hidden></p>' : '') +
-    (st.api ? v.researchLine(research) : '') + '</div></header>';
+    (st.api ? v.researchLine(research, !!st.user && st.user.personId === p.id) : '') + '</div></header>';
   /* the parts of the page: a wide window and a phone have them in different orders, and a phone folds two of them
      (person-parts.ts) */
   const partsOf = (ph: boolean): Parts => ({
@@ -774,7 +797,7 @@ v.people = () => {
 const KIND_LABEL: Record<string, string> = { vital: 'Birth, marriage and death records', census: 'Census', probate: 'Wills and estates', land: 'Land', court: 'Court', church: 'Church registers', military: 'Military', immigration: 'Immigration', obituary: 'Obituaries', newspaper: 'Newspapers', headstone: 'Graves', book: 'Books and journals', 'county-history': 'Local histories', 'compiled-tree': 'Compiled trees', 'archive-index': 'Archive indexes', museum: 'Museums', yearbook: 'Yearbooks', 'family-statement': 'Family statements', other: 'Other' };
 v.KIND_LABEL = KIND_LABEL;
 v.sources = () => {
-  show('<div class="wrap"><div class="page-h"><h1>Sources</h1><p>' + esc(st.meta.sources || '') + ' sources stand behind this record. “Read in full” means the page was opened and the claim checked against it; other marks say how far the check went.</p></div>' +
+  show('<div class="wrap"><div class="page-h"><h1>Sources</h1><p>' + (Number(st.meta.sources) ? esc(st.meta.sources) + (Number(st.meta.sources) === 1 ? ' source stands' : ' sources stand') + ' behind this record. ' : 'No source is on record yet. One joins this list when it is given for a fact: open a person’s page, choose Edit, and say how you know. ') + '“Read in full” means the page was opened and the claim checked against it; other marks say how far the check went.</p></div>' +
     '<div class="filters"><label class="sr" for="sf-q">Search sources</label><input id="sf-q" type="search" placeholder="Search titles and notes"><label class="sr" for="sf-k">Kind</label><select id="sf-k"><option value="">All kinds</option>' + Object.keys(KIND_LABEL).map((k) => '<option value="' + k + '">' + esc(KIND_LABEL[k]) + '</option>').join('') + '</select><label class="ck" for="sf-o"><input type="checkbox" id="sf-o"> Read in full only</label></div><div id="sf-res"><p class="note copy-sum" id="sf-copies" hidden></p><p class="note" id="sf-n" aria-live="polite"></p><ol class="srclist" id="sf-list" style="margin-top:14px;max-width:860px"></ol><p id="sf-more"></p></div></div>');
   const $ = u.el, search = $('sf-q', HTMLInputElement), kind = $('sf-k', HTMLSelectElement), opened = $('sf-o', HTMLInputElement);
   let seq = 0, offset = 0;

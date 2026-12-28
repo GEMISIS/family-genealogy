@@ -1,3 +1,5 @@
+// Optional: only for a family that keeps its research in files. A site that starts empty never runs this.
+//
 // Sync the cached source copies to the private archive bucket. The site opens them through
 // GET /api/sources/{n}/copy, which presigns a link to one object under sources/; which copies exist
 // is in the database (scripts/import-workspace.ts reads it from the workspace build), so run both after a data build.
@@ -25,10 +27,15 @@ import { workspaceDir } from '../tools/lib/workspace.ts';
 import { deployedDb } from './db-lib.ts';
 import { aws, die, need, parseArgs, REPO_ROOT, setup } from './lib/common.ts';
 import { folderIn, linkLines, linksUnder, withoutLinks } from './lib/links.ts';
+import { hasWorkspace, nothingToLoad } from './lib/next.ts';
 import { skippedLine } from './lib/pictures.ts';
 import { askRemoved, excluding, removedHere, RemovedUnknown } from './lib/removed.ts';
 
 const { flags } = parseArgs(process.argv.slice(2));
+if (flags.workspace === undefined && !hasWorkspace(REPO_ROOT)) {
+  for (const line of nothingToLoad('saved copy')) console.log(line);
+  process.exit(0);
+}
 const { config, outputs } = setup();
 const bucket = need(outputs, 'ArchiveBucketName');
 // the data workspace: FH_WORKSPACE, else ./family-history when it exists, else ./sample (tools/lib/workspace.ts)

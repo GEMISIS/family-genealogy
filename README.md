@@ -1,214 +1,237 @@
 # Family history
 
-A private website for one family's history, and the tools that build it from research files.
+A private website for one family's history: the tree, the stories, the places and the pictures, on your own address and
+in your own AWS account, open only to the relatives you invite.
 
-Relatives sign in and can browse the tree, read the stories written about each branch, see every
-source behind every statement (with a saved copy of each one), look at a map of where people
-were born, find who served in which war and which graves and buildings can be visited, and send
-corrections and scans back. An administrator reviews everything before it joins the record.
-An MCP server lets a relative's own AI assistant read the same record under the same rules.
+![A family's home page: a tree grown from their own ancestors, with the pages for people, places, stories and photographs around it](docs/screenshots/hero.png)
 
-Everything is TypeScript: the browser app, the Lambda, the infrastructure, the data build and the
-operator scripts. There is no JavaScript, Python or shell script in the repository, and the check
-below keeps it that way.
+*Every person, place and picture in these screenshots is invented.*
 
-Nothing about any real family is in this repository. The code is generic; the family lives in a
-separate, git-ignored workspace and one config file. An invented family in `sample/` stands in
-for it in the tests, the local server and the screenshots.
+<table>
+  <tr>
+    <td width="72%"><img src="docs/screenshots/home.png" alt="The home page: a tree in 3D whose limbs are the signed-in person's parents, grandparents and their parents, with the number of ancestors and generations found"><br><sub><b>Home.</b> The tree grows from whoever is signed in.</sub></td>
+    <td width="28%"><img src="docs/screenshots/home-phone.png" alt="The same home page on a phone, with the tree and the bar of pages at the bottom"><br><sub>And on a phone.</sub></td>
+  </tr>
+</table>
 
-> **Licence: MIT.** See [LICENSE](LICENSE). The code, the invented sample family in `sample/`, the
-> public reference data in `db/seed/` and the home-page image `web/img/oaks.jpg` (a generated image,
-> made with Muse by the project's author) are all covered by it. No family's own records are in
-> this repository. The two fonts in `services/api/assets/card/fonts`, which the link-preview cards are
-> drawn with (IM Fell English by Igino Marini, Source Serif 4 by Adobe), are not: they are under the
-> SIL Open Font License 1.1, whose text is beside each.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/tree-canopy.png" alt="The canopy: a fan chart of ancestors, the person at the centre and each generation a ring further out, coloured by side of the family"><br><sub><b>The canopy.</b> Every ancestor at once, generation by generation.</sub></td>
+    <td width="50%"><img src="docs/screenshots/tree-pedigree.png" alt="The pedigree: a chart of parents and grandparents as cards joined by lines, with empty places for those not yet found"><br><sub><b>The pedigree.</b> The same line as cards, with the gaps still to fill.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/places-times.png" alt="Places and times: a globe showing where the family lived in a chosen year, above a timeline of family events and history"><br><sub><b>Places and times.</b> Where everyone was in any year, and what was happening around them.</sub></td>
+    <td><img src="docs/screenshots/story.png" alt="A story with a picture, numbered marks that lead to its sources, and a map of the journey it tells"><br><sub><b>Stories.</b> Written by relatives, with their sources, pictures and maps.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/photos.png" alt="The photographs page: portraits, groups, headstones and documents in a grid"><br><sub><b>Photos.</b> Portraits, groups, headstones, papers, and who is in them.</sub></td>
+    <td><img src="docs/screenshots/review.png" alt="The review page: a suggested change shown as before and after, with its sources and buttons to accept or decline each part"><br><sub><b>Review.</b> What a relative suggests, before and after, with where it comes from.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/assistant.png" alt="An AI assistant answering a question about the family from the record, with links to the people it names"><br><sub><b>Assistants.</b> A relative's own AI assistant can read the record and propose what it finds.</sub></td>
+    <td><img src="docs/screenshots/dark.png" alt="A page of the site in dark colours"><br><sub><b>Dark</b>, when your computer is.</sub></td>
+  </tr>
+</table>
 
-## What is here
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/person.png" alt="A person's page: portrait, dates, life story, a line of their life over time, sources, and their family at the side"><br><sub><b>A person.</b> Their life, their family, and the source behind each statement.</sub></td>
+    <td width="25%"><img src="docs/screenshots/person-phone.png" alt="A person's page on a phone"><br><sub>On a phone.</sub></td>
+    <td width="25%"><img src="docs/screenshots/edit-phone.png" alt="Changing a date on a person's page on a phone, with the question: how do you know?"><br><sub>Adding a fact: how do you know?</sub></td>
+  </tr>
+</table>
 
-```
-web/                 the browser app: HTML, CSS and strict TypeScript (web/src), bundled by esbuild into ES modules
-                     (web/dist, git-ignored). One codebase, two modes: "static" (data files beside the page) and
-                     "api" (everything through /api, behind a login)
-services/api/        the AWS Lambda (TypeScript): site API, sign-in with two-factor, suggestions, admin, MCP, OAuth.
-                     `npm run dev` runs the same code locally with in-memory stand-ins for AWS
-infra/               AWS CDK app (TypeScript): one stack
-tools/               the data build (TypeScript, run with tsx): merges a workspace's research files into the JSON
-                     snapshot the site reads; photographs with sharp; the archive of saved sources
-sample/              an invented family in the workspace shape
-scripts/             deploy, db-migrate, import-workspace, publish-data (pictures), sync-archive, create-account,
-                     db-bootstrap-admin, make-admin, db-seed, db-export, check-public
-docs/                spec.md (the contract between the parts), deploy.md (first deploy and operations), mcp.md
-.github/workflows/   ci.yml: check-public, typecheck, tests, web build, offline cdk synth with cdk-nag (no deploy)
-```
+## What you can do with it
 
-### Architecture in brief
+- See your own tree grow as you add parents, grandparents and children, and anyone else's from where they stand.
+- Open a person and read their life: dates, homes, work, military service, journeys, pictures, and the life story.
+- Turn a globe to any year and see where the family was.
+- Write down a story as you would tell it, and tie it to the people and places in it.
+- Add photographs and say who is in them.
+- Correct something, and say how you know. Whoever looks after the site sees it as before and after, and decides.
+- Send a relative a link to a person or a story, with a proper preview in the message.
 
-- **Browser → CloudFront.** Static files come from a private S3 bucket; `/api/*`, `/mcp` and the
-  OAuth endpoints go to an HTTP API in front of one Lambda. There is no server to keep running.
-- **Sign-in** is Amazon Cognito behind the Lambda (the browser never talks to Cognito): invite
-  only, with a second factor for everyone, and session cookies that are `HttpOnly`.
-- **The record** is a SQL database (Aurora DSQL in AWS, PGlite in the local dev server): people,
-  family links, sources and their scans, pictures, accounts, invites, suggestions and a change log
-  with undo. `tools/build.ts` builds a workspace's research into JSON and
-  `scripts/import-workspace.ts` loads that into the database; changes approved on the site are real
-  row changes.
-- **Pictures, saved copies of sources and uploaded scans** are never public: the Lambda hands out
-  short-lived signed links to signed-in people.
+## What is different about it
 
-`docs/spec.md` has all of it in detail.
+- **Private by default.** Every page is behind a sign-in with a second step. There is no sign-up: an administrator invites
+  relatives. A link somebody shares shows a small preview for four hours, and opening the page still takes a sign-in.
+- **Nothing changes unseen.** What a member adds or corrects waits for an administrator, or for the person it is about. Changes
+  are kept in a log, and nearly all can be undone there.
+- **Every statement can carry its sources**, down to a single date. The site keeps its own copy of the web pages that are
+  cited, so that a source is still there when its page is gone.
+- **Relatives can bring their own AI assistant.** It connects through a standard connector (MCP), sees what that relative may
+  see, and proposes under the same rules; people decide.
+- **It is yours.** It runs in your own AWS account, on your domain, with no server to look after, for a few dollars
+  a month.
 
-## Run it locally with the sample family
+What it is not: a service for many families (one deployment is one family); something to run without an AWS account
+and a domain; or a site for a hundred thousand people (it is comfortable up to tens of thousands). For a small copy to
+keep offline there is a build that is read only, with no sign-in ([development](#development)).
 
-Requires Node.js 26 or newer. No AWS account is needed.
+## Try it in five minutes
+
+You need [Node.js](https://nodejs.org/) 26 or newer, and no AWS account. In a copy of this repository:
 
 ```sh
-npm install
-npm run dev          # builds the browser app (web/dist, with its development aids), then http://localhost:8787   (PORT=8791 npm run dev for another port)
+npm ci
+npm run dev
 ```
 
-The first run builds `sample/` (a few seconds), then serves the whole app in api mode with
-in-memory implementations of Cognito, DynamoDB and S3 and an in-process PostgreSQL database
-filled by the real import. It prints a seeded administrator login and
-an invite at start; emailed codes are printed to the terminal instead of being sent.
+It builds the site and an invented family, and serves both at <http://localhost:8787> (another port: `PORT=8791 npm run dev`).
+The terminal prints the address, a login and an invite:
 
-To see the static mode (no login, data beside the page):
+1. Open the address and sign in with the email address and the password on the line `admin login`.
+2. The site asks for a code. A real one would be emailed; here the terminal prints it: `[local] sign-in code for …`.
+3. You are Owen Rowan, administrator of a family that never was. Look around, change something, invite someone. It is all in
+   memory, and gone when you stop the server.
+
+To see what your own site looks like on its first day, with nobody in it:
 
 ```sh
-npx tsx tools/rebuild.ts sample          # builds sample/site (the data, then the browser app from web/src)
-npx http-server sample/site -p 8900      # or any static file server
+npm run dev:empty
 ```
 
-To try the site with a large record, make an invented family of any size (100 to 50,000 people) in the same
-workspace shape. The same `--seed` gives the same bytes; `--out` must be outside the repository or git-ignored
-(default: a folder under the system temp directory).
+Its password is a temporary one, as on a new site: choose your own, then *Email me a code each time instead*, sign in again, and
+**start your family tree**.
+
+## Set up your own
+
+You start with nothing but yourself. You need:
+
+- an AWS account, and the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) signed in to it
+  under a named profile;
+- **a domain** (required: the site cannot run on an address of Amazon's), with its hosted zone in Route 53. You can register one there,
+  move the DNS of one you have, or hand over a single name such as `family.example.org`;
+- Node.js 26 or newer.
+
+**[docs/first-run.md](docs/first-run.md) walks through all of it**, with the AWS console step by step. In short:
+
+```sh
+npm ci
+cp infra/config.example.json infra/config.json          # then fill it in: the table below
+cd infra && npx cdk bootstrap "aws://<account id>/us-east-1" --profile <your profile> && cd ..      # once for the account
+npm run deploy                                          # checks the domain first, shows what it will make, and asks
+npx tsx scripts/db-migrate.ts                           # makes the tables
+npx tsx scripts/create-account.ts you@example.org --admin
+```
+
+The last command makes you the first administrator, and AWS emails you a temporary password
+([the same in the AWS console](docs/first-run.md#or-in-the-aws-console)). Then:
+
+1. Sign in at `https://<your domain>/login`, choose your password, and scan the code with an authenticator app.
+2. The tree is empty and asks for you: **add yourself**. Home then shows what to do next: your parents, your partner and
+   children, your own story.
+3. Invite relatives under **Admin → Invites**. Each is invited as one person in the tree, so add them first.
+
+### The settings
+
+`infra/config.json` is ignored by git. The first six are what a new site needs; leave the rest as they are.
+
+| Field | What it is |
+| --- | --- |
+| `awsProfile` | The AWS CLI profile to deploy with. It is never taken from the environment |
+| `account` | Your 12-digit AWS account id. A profile of another account is refused |
+| `region` | `us-east-1`, the only one that works: the certificate of the site has to be there |
+| `domainName` | The site's address, such as `family.example.org` |
+| `hostedZoneName` | The Route 53 hosted zone it is in: the same name, or the one above (`example.org`) |
+| `siteTitle` | What the site is called |
+| `siteShortName` | A shorter name for the page header, at most 40 characters |
+| `siteTagline` | One line for the card that messages show for a link to the site |
+| `siteCredit` | One line at the foot of the pages, once signed in |
+| `emailFrom` | The address the site's mail comes from. Empty: `no-reply@<domainName>` |
+| `emailViaSes` | `false` at first: Cognito sends the invitations and codes, and the second step is an authenticator app. `true` once Amazon SES has verified the domain and granted production access: all mail then comes from your domain, and sign-in codes by email are offered ([how](docs/first-run.md#email)) |
+| `webFirewall` | `true`: a web firewall limits how many requests one address may make, so that one stranger cannot keep the family out. **About $7 a month**, most of what a small site costs. `false`: no such cost and no such limit |
+| `apiMaxConcurrency` | A cap on how many requests are worked on at once, and so on what a flood can cost: 10 to 1000. Leave it `null` until you have read your account's own limit, or the deploy fails ([what to choose](docs/deploy.md#the-firewall)) |
+| `dbRecoveryDays` | How many days back the database can be restored to any moment, 0 to 35. The backup is billed |
+| `budgetUsd` | A monthly budget for the whole AWS account that warns, and stops nothing |
+| `alertEmail` | Who is told when the budget is passed or something fails. Empty: nobody |
+| `selfContributions` | `approve-first`: what members add about themselves is shown to the others once approved. `publish-then-review`: at once, except pictures |
+| `offline` | `false`. `true` is for tests without AWS |
+
+### What it costs
+
+An estimate for a small family (up to about 200,000 requests a month), from Amazon's public prices for us-east-1 as read on 27 December
+2026. They change: look at the pages linked here before you rely on them.
+
+| | A month |
+| --- | --- |
+| [Web firewall](https://aws.amazon.com/waf/pricing/) (`webFirewall: false` leaves it out) | about $7.10 (about $7.40 from February 2027) |
+| [Route 53](https://aws.amazon.com/route53/pricing/), the hosted zone | $0.50 |
+| [Database](https://aws.amazon.com/rds/aurora/dsql/pricing/) (Aurora DSQL) | the first 100,000 units of work and 1 GB are free every month; its backups are billed by size |
+| [Sign-in](https://aws.amazon.com/cognito/pricing/) (Cognito) | free up to 10,000 people a month |
+| CloudFront, API Gateway, Lambda, S3, email | paid by use, which for one family is small; pictures and saved pages are billed by the gigabyte |
+
+The domain itself is paid by the year and depends on its ending. What a flood of requests could cost, and how to cap it, is in
+[docs/deploy.md](docs/deploy.md#the-firewall).
+
+### If you already keep research files
+
+Optional, and not needed for anything above. If your research is in files already (people, sources, photographs, saved
+pages), three scripts can load it: `import-workspace.ts`, `publish-data.ts` and `sync-archive.ts`. The shape of the folder and
+the build are in [docs/research-files.md](docs/research-files.md).
+
+### Connecting an AI assistant
+
+The site is also an MCP server, at `https://<your domain>/mcp`. A relative adds that address as a connector to Claude or another
+assistant and signs in as themselves. The assistant can search and read what they can, and send in findings with their
+sources, which wait for review like anyone's. Research is open for your own ancestors from the start; other
+branches open when someone in them says yes. [docs/mcp.md](docs/mcp.md) has the steps and the rules.
+
+## Development
+
+Everything is TypeScript, run directly by [tsx](https://tsx.is/) and bundled by esbuild.
+
+```
+web/            the browser app (web/src), one codebase for the site and for the read-only build
+services/api/   the API: one AWS Lambda for the site, sign-in, the assistants' server and OAuth. `npm run dev` runs the
+                same code on your machine, with stand-ins for AWS and PostgreSQL in the process
+infra/          the AWS CDK app: one stack
+db/             the schema (one file for each migration) and the general history every site starts with
+scripts/        deploy, migrate, accounts, exports, checks
+tools/          the build for research files
+sample/         the invented family
+docs/           spec.md (the contract between the parts), first-run.md, deploy.md, database.md, mcp.md, research-files.md
+```
+
+```sh
+npm run typecheck
+npm run test:tools                                      # the tools, the scripts and the web app
+npx tsx tools/build.ts --workspace sample               # once: some of the API's tests read it
+npm test --workspace services/api
+npx tsx scripts/check-public.ts                         # before every push
+```
+
+The infrastructure can be checked without an AWS account, as CI does: `cp infra/config.example.json infra/config.json` (when you have
+none of your own), then `cd infra && CI=true npx cdk synth --quiet -c nag=true`.
+
+A large invented family, of any size and always the same for the same seed, for trying things at scale:
 
 ```sh
 npx tsx scripts/invent-tree.ts --people 20000 --seed 1 --out /tmp/invented
-npx tsx tools/rebuild.ts /tmp/invented
 FH_WORKSPACE=/tmp/invented FH_DEV_ADMIN_IS=root-father FH_DEV_INVITE_FOR=root-grandmother npm run dev
 ```
 
-Checks:
+The read-only copy, with no sign-in and its data beside the pages (for a disk or a private server, not for the open web):
+`npx tsx tools/rebuild.ts sample`, then serve `sample/site` with any file server.
 
-```sh
-npm run typecheck                        # tools, scripts, web, then the two workspaces
-npm run test:tools                       # the data build (node:test through tsx)
-npm run typecheck && npm test            # the API
-cd infra && CI=true npx cdk synth --quiet -c nag=true   # offline synth with cdk-nag; no AWS credentials
-```
+House rules:
 
-## Import your own tree
+- TypeScript only: no JavaScript, Python or shell files.
+- **Nothing real in the repository**: no person, family, place, domain, email address or account of anyone's. Examples use the invented
+  family, `example.org` and the account `111111111111`. `scripts/check-public.ts` looks at what git would commit and fails otherwise;
+  CI runs it too.
+- The spec changes with the code: [docs/spec.md](docs/spec.md) is what the parts agree on.
 
-A **workspace** is a folder of research files; `sample/` shows every part of the shape.
+## Security
 
-```
-<workspace>/
-  research/_baseline/people.json     the tree you start from: [{id, name, years, parents, spouse, loc, branch, …}]
-  research/_baseline/sources.json    its sources: [null, [title, what it says, url], …] (a source's number is its index)
-  research/<branch>/findings.json    what research has added or corrected for one branch, with its sources
-  research/_supplements/*.json       cross-branch additions: military service, places to see, pictures
-  research/_actions.json             things only a person can do (order a certificate, ask a relative)
-  research/_walls/*.json             a file for every end of line: what was searched, what was not
-  research/_source-numbers.json      written by the build: the number each source has for good. Keep it with the
-                                     research (docs/spec.md "Source numbers")
-  stories/*.json                     the chapters
-  photos/                            original pictures (tools/photos.ts turns them into site images)
-  archive/                           a saved copy of every cited source (tools/archive.ts)
-```
+Please report a problem privately: [SECURITY.md](SECURITY.md). The model in brief: everything of the family is behind a sign-in
+with a second step, sessions are `HttpOnly` cookies the page cannot read, pictures and saved pages are handed out as links that last
+minutes, only administrators invite, members suggest and administrators (or the person concerned) decide, and an assistant has the rights
+of the relative who connected it and no more. The whole of it is in [docs/spec.md](docs/spec.md).
 
-A path written in one of these files (a picture's `file` or `src`) has to stay inside the workspace:
-`../`, an absolute path elsewhere and a link that leads out are refused. That includes a folder of
-the workspace that is itself a link to somewhere else; keep the files in the workspace.
+## Licence
 
-`tools/archive.ts`, `tools/archive-fallback.ts` and `tools/linkcheck.ts` fetch the addresses your
-sources cite. They refuse an address on your own machine or network, a redirect to one included.
-The browser pass of `archive-fallback.ts` checks only the first address: Chrome then follows
-redirects and loads what a page asks for by itself (`--no-browser` leaves it out).
-
-1. Make the workspace. The default private place is `family-history/` at the repo root, which
-   git ignores entirely; anywhere else works with `--workspace <dir>` or `FH_WORKSPACE`.
-2. Copy `family.config.example.json` to `family.config.json` (git-ignored) and describe your family:
-
-   | Field | What it is |
-   |---|---|
-   | `title` | The site's title |
-   | `shortName` | The one name the header and home page show, for example one surname (optional) |
-   | `rootIds`, `rootNames` | The people the tree is drawn for (usually the youngest generation) and what to call them |
-   | `rootParents` | `{father, mother}`: the two sides of the tree |
-   | `branches` | `[{id, label, side}]`: the research branches; `side` is `p` (father's) or `m` (mother's) |
-   | `defaultBranch`, `branchOf` | Where a person goes when nothing else says; fixed assignments by person id |
-   | `living`, `minors` | Person ids shown as living, and as children |
-   | `firstTree` | How the branch names of your baseline tree map to sides and branches |
-   | `names` | Extra first names to tell sex by, beyond the common ones built in |
-   | `home.states` | US states that count as "near home" in Places to see |
-   | `places` | Your own villages for the gazetteer (`towns`, `bareTowns`, `specialTowns`) |
-   | `basePhotos` | Pictures that came with the baseline tree |
-   | `publicCheck.allow` | See "Before you push" |
-
-3. Put your tree into `research/_baseline/`: the two JSON files, written by a small importer of your
-   own from whatever form your tree is in. An importer reads the other file as data and never runs
-   it: a web page's script run on your machine can do whatever you can, your AWS sign-in included.
-4. Build and look:
-
-   ```sh
-   npm run rebuild                  # or: npx tsx tools/build.ts  (data only)
-   npm run dev                      # serves your workspace when ./family-history exists
-   ```
-
-## Deploy to your own AWS account and domain
-
-You need an AWS account, a domain in a Route 53 public hosted zone in that account, and the AWS
-CLI signed in. `docs/deploy.md` is the step-by-step guide; in outline:
-
-```sh
-cp infra/config.example.json infra/config.json    # account, region, domain, hosted zone (no email address of anyone's)
-npm run deploy                                    # checks the account, builds, shows the diff, asks, deploys
-npx tsx scripts/db-migrate.ts                       # creates the database schema and loads the generic seeds
-npx tsx scripts/import-workspace.ts                 # loads the family record into the database
-npx tsx scripts/publish-data.ts                     # uploads the pictures
-npx tsx scripts/sync-archive.ts                     # uploads the saved copies of sources
-npx tsx scripts/create-account.ts you@example.com --admin --person <your person id>   # the first administrator
-```
-
-**The first administrator** is made in the Cognito user pool, by you, with your AWS access: with
-the command above or in the Cognito console (create the user, add it to the `admins` group). No
-email address goes into the configuration, the stack or the repository. Everyone after that joins
-with an invite an administrator makes on the site for one named person (single use, 30 days at
-most), or with an account an administrator creates the same way; everyone signs in with a second
-factor.
-
-`infra/config.json` is git-ignored. Sending email (confirmation, password reset, sign-in codes)
-needs Amazon SES production access for your domain, which AWS grants by hand: `docs/deploy.md`
-says what to ask for and what works before it is granted.
-
-## Before you push
-
-If you keep a private family in this checkout, run the check before every push:
-
-```sh
-npx tsx scripts/check-public.ts
-```
-
-It looks at exactly the files git would commit and fails if any of them contains a person's
-name, a surname, a person or branch id, or a town, county or burial ground from your private
-record; your deployment's domain; an AWS account id; an email address outside the documentation
-domains; a file under an ignored data path; anything shaped like a secret (AWS keys, private keys,
-bearer tokens and JWTs, `.env`-style assignments, Cognito ids, ARNs with a real account id); or a
-JavaScript, Python or shell file (`.js`, `.mjs`, `.cjs`, `.py`, `.sh`). Without a private record (a
-fresh clone, CI) it still checks paths, account ids, email addresses, secrets and file types.
-
-A surname or town that is also an ordinary word ("Page", "North") can be allowed by adding it to
-`publicCheck.allow` in `family.config.json`. That file is private, so the list cannot give away
-what it allows.
-
-To make git run it for you:
-
-```sh
-printf '#!/bin/sh\nexec npm run --silent check-public\n' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push
-```
-
-## Documents
-
-- `docs/spec.md`: the contract between the parts (data shapes, every API route, security model).
-- `docs/deploy.md`: first deploy, publishing data, becoming the first admin, inviting relatives, rolling back.
-- `docs/mcp.md`: connecting an AI assistant, for relatives.
+[MIT](LICENSE). That covers the code, the invented family in `sample/`, the reference data in `db/seed/`, the
+screenshots, and the home-page image `web/img/oaks.jpg` (a generated image, made with Muse by the project's author). The two
+fonts in `services/api/assets/card/fonts`, which the link-preview cards are drawn with (IM Fell English by Igino Marini, Source
+Serif 4 by Adobe), are under the SIL Open Font License 1.1, whose text is beside each.

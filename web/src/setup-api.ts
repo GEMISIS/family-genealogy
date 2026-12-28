@@ -77,6 +77,9 @@ export interface SetupIdentity {
   approvalFirst?: boolean;
   /** With `find`: no search, only the note to the administrators (one of them took the link away, or declined a request). */
   askOnly?: boolean;
+  /** With `find`, for an administrator: they add themselves to the tree instead of asking the administrators. `first`:
+      there is nobody in the record yet, so there is nothing to search either. */
+  addSelf?: 'first' | 'missing';
 }
 
 /** The answer of `GET /api/setup` and of every `POST /api/setup/*` except the search. */
@@ -89,6 +92,8 @@ export interface SetupStatus {
   identity: SetupIdentity;
   /** How a member's own entries are published. */
   selfContributions: 'approve-first' | 'publish-then-review';
+  /** The tree is built around this member: their ancestors are open for research whatever they answer about their branch. */
+  root?: true;
 }
 
 /** `POST /api/setup/identity/search`: `name` needs a first name and a surname, `born` a year. */
@@ -104,6 +109,16 @@ export interface SetupSearchResult {
   candidates: SetupCandidate[];
   /** Searches left today for this account. */
   attemptsLeft: number;
+}
+
+/** `POST /api/setup/identity/add` (administrators): who they are, for a tree they are not in yet. */
+export interface SetupAddSelf {
+  name: string;
+  birthSurname?: string;
+  born?: string;
+  sex?: string;
+  /** somebody of the same name is on record, and it is not them */
+  allowDuplicate?: true;
 }
 
 /** `POST /api/setup/identity/request`: free text; `name` and `relation` are required. */
@@ -161,6 +176,7 @@ export const setupApi = {
   search: (body: SetupSearch): Promise<SetupSearchResult> => api<SetupSearchResult>('POST', '/api/setup/identity/search', body),
   claim: (ref: string): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/identity/claim', { ref }),
   request: (body: SetupPersonRequest): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/identity/request', body),
+  addSelf: (body: SetupAddSelf): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/identity/add', body),
   /** Moves past one of the later steps. */
   step: (step: SetupLaterStep, action: 'done' | 'skip'): Promise<SetupStatus> => api<SetupStatus>('POST', '/api/setup/step', { step, action }),
   /** The research question: true switches research consent on (as the account page's switch does), false ("Not now")

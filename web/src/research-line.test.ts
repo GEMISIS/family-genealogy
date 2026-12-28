@@ -12,3 +12,10 @@ test('says why a page is open, or that it is closed', () => {
   assert.match(line({ open: false }), /^<p class="research closed">/);
   assert.equal(line(null), '');
 });
+
+test('on their own page the reader is told where to open it', () => {
+  const own = researchLineHtml({ open: false }, (s) => s, true);
+  assert.match(own, /^<p class="research closed">/);
+  assert.match(own, /href="#account-research"/);
+  assert.equal(researchLineHtml({ open: true, reason: 'unattached' }, (s) => s, true), line({ open: true, reason: 'unattached' }));
+});

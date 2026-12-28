@@ -2,6 +2,7 @@
    file, the block on a profile, and in api mode the report of a re-check (an ordinary suggestion, reviewed
    by an admin). The data comes through the store: walls(), wall(id). */
 import './ui.ts';
+import { grownOnSite } from './grown.ts';
 import { A, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { peopleNamed } from './suggestion-people.ts';
@@ -73,7 +74,7 @@ function drawList(d: WallsData): void {
   /* the store reads so many pages and no more (store.ts): the page says when lines were left out */
   const whole = Math.max(d.total || 0, all.length);
   const branches = (st.meta.branches || []).filter((b) => all.some((w) => w.group === b.id));
-  show('<div class="wrap"><div class="page-h"><h1>Where the trail stops</h1><p>' + (all.length ? plural(whole, 'line ends', 'lines end') + ' at someone whose parents are not known. Each has a file: what is known, which records exist for that place and time, exactly what has been searched and what it showed, including the searches that found nothing, a verdict, and a short list to check again when new material goes online. ' + (c.open || 0) + (c.open === 1 ? ' is' : ' are') + ' still open.' : 'A file is being written for every person at the top of a line: what is known, what has been searched and what it showed. None has been published yet.') + '</p></div>' + v.unknownTabs('walls') +
+  show('<div class="wrap"><div class="page-h"><h1>Where the trail stops</h1><p>' + (all.length ? plural(whole, 'line ends', 'lines end') + ' at someone whose parents are not known. Each has a file: what is known, which records exist for that place and time, exactly what has been searched and what it showed, including the searches that found nothing, a verdict, and a short list to check again when new material goes online. ' + (c.open || 0) + (c.open === 1 ? ' is' : ' are') + ' still open.' : (grownOnSite(st.meta) ? 'Every line of a family tree ends somewhere. For each end that has been researched, this page says what is known, what was searched and what it showed. There are none yet: they come from research files, when a family keeps them.' : 'A file is being written for every person at the top of a line: what is known, what has been searched and what it showed. None has been published yet.')) + '</p></div>' + v.unknownTabs('walls') +
     (whole > all.length ? '<p class="note">This list is cut short: it shows the first ' + all.length + ' of ' + whole + ' ends of line, and the filters search only those.</p>' : '') +
     (all.length ? '<div class="vd-chips" role="group" aria-label="Verdict"><button type="button" class="vd-btn" data-vd="" aria-pressed="' + !f.verdict + '">All <b>' + all.length + '</b></button>' + VERDICTS.map((k) => '<button type="button" class="vd-btn ' + k + '" data-vd="' + k + '" aria-pressed="' + (f.verdict === k) + '">' + esc(VERDICT[k]) + ' <b>' + ((c.verdict || {})[k] || 0) + '</b></button>').join('') + '</div>' +
       '<div class="filters"><label class="sr" for="wf-b">Branch of the family</label><select id="wf-b"><option value="">Every branch</option>' + branches.map((b) => '<option value="' + esc(b.id) + '"' + (b.id === f.branch ? ' selected' : '') + '>' + esc(b.label) + ' (' + ((c.branch || {})[b.id] || 0) + ')</option>').join('') + '</select>' +

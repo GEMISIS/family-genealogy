@@ -473,7 +473,8 @@ Tree
   Wherever the API returns a source it carries `copy: ["text","file","pdf","wayback"]` (the kinds that can be opened; absent when none).
 - `GET /api/sources/{n}/copy?kind=file|text|pdf|wayback` → `302` to a five-minute presigned link into the archive bucket
   (`404 not_found` unknown source, `404 no_copy` no copy of that kind, `400 bad_request` any other kind)
-- `GET /api/service` → service by war; `GET /api/visit` → places to see (both `404 not_found` while the published data predates them)
+- `GET /api/service` → service by war; `GET /api/visit` → places to see (both `404 not_found` while the published data predates them;
+  empty lists in a record that grew on the site: one with no `meta.built`, which only an import writes, `web/src/grown.ts`)
   - `GET /api/visit?ids=` or `?people=` → `{rev, as, total, entries: [VisitEntry], cast: [PersonView]}`: only the places of
     these ids, in the order asked, or the six that concern any of these people the most (`web/src/visit-rank.ts`, the
     rule for a story that names no place itself). At most 200 ids, else `400 bad_request`; `cast` is everyone they
@@ -701,7 +702,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
 - `routes/*.ts` — the HTTP routes above. `mcp/` — MCP JSON-RPC + tools. `oauth/` — OAuth server + token service.
 - `handler.ts` — the api Lambda's entry (routes by path); `imageHandler.ts` — the image function;
   `exportHandler.ts` — the nightly export. There are no Cognito triggers.
-- `local.ts` — `npm run dev`: a Node HTTP server on :8787 that serves `web/` in api mode and the API
+- `local.ts` — `npm run dev` (`npm run dev:empty`: a record with nobody in it, and one administrator made as the Cognito console makes one): a Node HTTP server on :8787 that serves `web/` in api mode and the API
   with the memory implementations and a PGlite database, migrated, seeded from `db/seed/` and filled by the real
   import from `<workspace>/site/data` (plus `<workspace>/api-data/copies.json` and the research's journeys and
   structured files); images from `<workspace>/site/p` and saved source copies from
@@ -794,7 +795,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       person whose tree it is, read only as far as that ancestor, and not at all for someone who is not one.
     - The read-only build reads the whole line from its files before the first drawing.
   - Home (`src/views.ts`) asks for `GET /api/home` and nothing else of the record. The numbers are the answer's. The tree
-    is grown from its people: the confirmed line is walked over them (`confirmedAncestors`), six generations at most, and
+    is grown from its people: the confirmed line is walked over them (`confirmedAncestors`; in a record that grew on the site,
+    where everyone stands on somebody's word, whoever is graded `probable` is on it too: `sureOf`), six generations at most, and
     the Ahnentafel numbers in `line` beyond those are only counted, at the twig they lead to ("12 more confirmed ancestors
     beyond"). Only where the answer says it is `truncated` are more descendants asked for, a generation at a time. The
     read-only build answers the same from its files.
@@ -1099,7 +1101,14 @@ suggestion is accepted for review only if the anchor is **in scope**:
 
 1. **Direct lines (always open).** The anchor is a direct ancestor of the root children (any
    depth, including people reached only through a lead), the spouse of one, or a **deceased**
-   child of one (an ancestor's brother or sister).
+   child of one (an ancestor's brother or sister). The root children are the people of generation 0: an import takes
+   them from `rootIds` of the family's configuration. A record that grew on the site has none to begin with, so **the
+   first administrator to settle who they are becomes its root** (`core/roots.ts` `plantRoot`: `generation = 0` in
+   their row, once, in the transaction that settles them, whether they added themselves, answered "Is this you?" or
+   found themselves). It is not worked out from who is an administrator today: a member made one later has not opened
+   their branch by it, and the root stays when the site is handed on. A record that has a root, hidden or not, is left
+   as it is. The root themselves are not on the direct line, and neither is a husband's or wife's family: those open
+   with consent.
 2. **A consented branch.** Some registered user with `researchConsent: true` has linked themselves
    to person L ("This is me"), **an admin has confirmed that link**, and the anchor is L, an ancestor
    of L, a descendant of L, or the spouse of any of those. Consent given by one member opens that branch to **every** signed-in
@@ -2309,8 +2318,9 @@ section is the detail. `docs/database.md` describes every table and query.
 ### Routes: first-sign-in setup (signed in; the only data routes open before identity is settled)
 
 - `GET /api/setup` → `{state, steps: [{id, status: "todo"|"current"|"done"|"skipped"}], settled, identity,
-  selfContributions}`. `identity` is one of `{mode: "confirm", person: {name, birthYear, parents: [names]}}`
-  (the account is tied to a person: ask), `{mode: "find", lastRequest?, approvalFirst?, askOnly?}` (unlinked: ask who they are),
+  selfContributions, root?: true}` (`root`: the tree is built around them, "Research scope and consent"). `identity` is one of `{mode: "confirm", person: {name, birthYear, parents: [names]}}`
+  (the account is tied to a person: ask), `{mode: "find", lastRequest?, approvalFirst?, askOnly?, addSelf?: "first"|"missing"}` (unlinked: ask who they are; `addSelf`, for an
+  administrator: they may add themselves; `first` while the record has nobody in it, when there is nothing to search),
   `{mode: "waiting", request: {id, status, note, created, decidedAt, details}}` (a request is with the admins;
   `details` is what the member sent, as they typed it, so any browser of theirs can show it), `{mode: "settled"}`.
 - `POST /api/setup/identity` `{confirm: true|false}` → the status. Yes settles identity (`state: "details"`).
@@ -2336,6 +2346,13 @@ section is the detail. `docs/database.md` describes every table and query.
   at once: a short-lived `IDREQUEST#<sub>`/`META` lets one through) and sends at most 5 a day (`429 too_many_attempts`).
 - `POST /api/setup/identity/request` `{name, birthSurname?, born?, parents?, spouse?, relation}` (free text;
   `name` and `relation` required) → the status with `identity.mode: "waiting"`. `409 already_requested`.
+- `POST /api/setup/identity/add` `{name, birthSurname?, born?, sex?: "F"|"M", allowDuplicate?}` (administrators only) → the
+  status, settled: an administrator with no person adds themselves. One step makes the person (living, `confirmed`,
+  on their own word), links the account (`confirmed`), settles it, fills the account's names where the user pool gave
+  none, and makes them the root of a record that has none. `409 namesake_exists {candidates}` while someone of that name is
+  on record, unless `allowDuplicate`; `409 already_linked`; `400 invalid_input`. It is the first page of a new site
+  ("Start your family tree"), and what the setup offers an administrator whom nobody in the record matches, in
+  place of a request to the administrators.
 - `POST /api/setup/step` `{step: "details"|"picture"|"life", action: "done"|"skip"}` → the status. Needs a
   settled identity (`409 identity_required`).
 - **The research question** (step `research`, between `details` and `picture`: the one step that affects other

@@ -8,6 +8,8 @@
  *   npx tsx scripts/import-workspace.ts [--workspace <dir>] [--dry-run] [--checksums]
  *   npx tsx scripts/import-workspace.ts --local <dir>     into a local PGlite database (no AWS)
  *
+ * Optional: only for a family that keeps its research in files. A site that starts empty never runs this.
+ *
  * The workspace is --workspace, else FH_WORKSPACE, else ./family-history. (The invented family in
  * ./sample is imported only when named: `--workspace sample`.) --checksums also records the size
  * and SHA-256 of each saved source copy found in <workspace>/archive. Pictures and saved copies
@@ -18,12 +20,17 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { importWorkspace, readWorkspace } from '../services/api/src/db/importer';
 import { REPO_ROOT, connect, loadPlaceResolver, parseFlags, run } from './db-lib';
+import { nothingToLoad } from './lib/next';
 import { within } from '../tools/lib/inside';
 
 run(async () => {
   const { flags } = parseFlags(process.argv.slice(2));
   const named = typeof flags.workspace === 'string' ? flags.workspace : process.env.FH_WORKSPACE;
   const workspace = resolve(named ?? join(REPO_ROOT, 'family-history'));
+  if (named === undefined && !existsSync(workspace)) {
+    for (const line of nothingToLoad('record')) console.log(line);
+    return 0;
+  }
   if (!existsSync(join(workspace, 'site', 'data', 'people.json'))) {
     console.error(`error: no built data in ${workspace}. Build it first (npx tsx tools/build.ts --workspace ${workspace}), or name another with --workspace.`);
     return 1;

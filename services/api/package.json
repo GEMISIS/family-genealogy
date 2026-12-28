@@ -7,6 +7,7 @@
   "description": "Site API, auth, suggestions, admin, MCP and OAuth (one Lambda), the nightly export, and the database layer they share",
   "scripts": {
     "dev": "tsx src/local.ts",
+    "dev:empty": "tsx src/local.ts --empty",
     "test": "vitest run --exclude test/tree-scale.test.ts && vitest run test/tree-scale.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsx build.ts"

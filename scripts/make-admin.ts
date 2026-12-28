@@ -20,7 +20,7 @@
 // and at once after signing out and in again. An administrator who changes the role on the site
 // (Admin → Users) changes the same group, and that takes effect at once.
 //
-// The first administrator: docs/deploy.md, step 7 (scripts/create-account.ts --admin makes the
+// The first administrator: docs/first-run.md (scripts/create-account.ts --admin makes the
 // account and adds it to the group in one step; this script is for an account that exists already).
 import { changeAdmin, readRequest, Refusal, USAGE, UsageError } from './lib/admins.ts';
 import type { AdminRequest } from './lib/admins.ts';

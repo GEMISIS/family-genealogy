@@ -146,8 +146,8 @@ function leadsSwitch(n?: number): string { return '<label class="ck tree-leads" 
 function noParents(p: LightPerson): string {
   const hidden = !st.showLeads && (p.leadParents || []).some((id) => st.P[id]);
   return '<div class="panel tree-none"><p><b>' + esc(p.name) + '’s parents are not on record yet</b>, so there is no tree of ' + esc(A.firstName(p)) + '’s ancestors to draw.</p>' +
-    '<p class="note">' + (hidden ? 'One possible parent is kept as an unproven lead: switch “Show unproven leads” on to see it. ' : '') + 'To see a tree, choose someone else with “Show someone else’s tree” above.</p>' +
-    '<p class="actions"><a class="btn" href="#p-' + esc(p.id) + '">Open ' + esc(A.firstName(p)) + '’s profile</a></p></div>';
+    '<p class="note">' + (hidden ? 'One possible parent is kept as an unproven lead: switch “Show unproven leads” on to see it. ' : '') + (Number(st.meta.people) > 1 ? 'To see a tree, choose someone else with “Show someone else’s tree” above.' : 'The tree grows upwards from here: parents first, then theirs.') + '</p>' +
+    '<p class="actions">' + (st.api && st.user && (st.user.isAdmin || st.user.personId === p.id) ? '<a class="btn" href="#edit-' + esc(p.id) + '" data-grow="parent">Add ' + (st.user.personId === p.id ? 'your' : esc(A.firstName(p)) + '’s') + ' parents</a>' : '') + '<a class="btn' + (st.api && st.user && (st.user.isAdmin || st.user.personId === p.id) ? ' quiet' : '') + '" href="#p-' + esc(p.id) + '">Open ' + esc(A.firstName(p)) + '’s profile</a></p></div>';
 }
 
 /* ---------- what is alive on the page (one chart, one card): put away when the page is drawn again or left ---------- */

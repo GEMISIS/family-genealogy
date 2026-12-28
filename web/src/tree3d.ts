@@ -25,14 +25,14 @@
    loop only while something moves, stops when the page is hidden or the canvas is off screen, and does
    not turn by itself under prefers-reduced-motion. The shape and the screen maths are in tree3d-shape.ts
    (no DOM; tested in tree3d.test.ts). */
-import { TRUNK_HEIGHT as H, TRUNK_RADIUS as TR0, buildTree, confirmedAncestors, genOf, hashStr, hitTest, placeBoxes, project, rng, yawToFront } from './tree3d-shape.ts';
+import { TRUNK_HEIGHT as H, TRUNK_RADIUS as TR0, buildTree, confirmedAncestors, genOf, hashStr, hitTest, placeBoxes, project, rng, sureOf, yawToFront } from './tree3d-shape.ts';
 import { buildGrove, buildMesh } from './tree3d-mesh.ts';
 import { createTreeGl } from './tree3d-gl.ts';
 import type { GlAcorn, GlColours, TreeGl } from './tree3d-gl.ts';
 import type { Box, V3, Camera, Projected, TreeModel, TreeNode } from './tree3d-shape.ts';
 import type { DescIn, GroveFamily } from './tree3d-grove.ts';
 /* the page builds the model with this module's own copy, so one import gives it everything */
-export { buildTree, confirmedAncestors, genOf };
+export { buildTree, confirmedAncestors, genOf, sureOf };
 export type { DescIn, GroveFamily, TreeModel, TreeNode };
 
 const TAU = Math.PI * 2;

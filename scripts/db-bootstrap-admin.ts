@@ -1,4 +1,7 @@
 /**
+ * For a site whose record was IMPORTED from research files, where the owner is in the tree already. (On a site that starts
+ * empty there is nobody to make an invite for: npx tsx scripts/create-account.ts <email> --admin, which works for both.)
+ *
  * The first administrator, without anyone's email address in the deployed stack: makes ONE invite
  * for a chosen person in the tree and prints the registration link. The owner opens the link,
  * registers, enters the emailed code, sets up two-factor sign-in, and then runs
@@ -22,6 +25,9 @@ run(async () => {
   const { flags } = parseFlags(process.argv.slice(2));
   const { db, where, config } = connect(flags);
   try {
+    if (!(await db.query('SELECT 1 FROM fh.person LIMIT 1')).length) {
+      throw new Error("there is nobody in the record yet, so nobody to make an invite for. Make yourself an administrator with\n    npx tsx scripts/create-account.ts you@example.org --admin\nand sign in: the site asks you to add yourself as the first person.");
+    }
     if (typeof flags.find === 'string') {
       const rows = await db.query<{ id: string; display_name: string; years_text: string | null }>('SELECT id, display_name, years_text FROM fh.person WHERE lower(display_name) LIKE $1 AND is_living AND NOT is_minor AND hidden_at IS NULL ORDER BY display_name LIMIT 20', [`%${flags.find.toLowerCase()}%`]);
       for (const r of rows) console.log(`${r.id.padEnd(40)} ${r.display_name}${r.years_text ? ` (${r.years_text})` : ''}`);
@@ -35,7 +41,7 @@ run(async () => {
       return 2;
     }
     const person = (await db.query<{ display_name: string; is_living: boolean; is_minor: boolean; death_date: string | null }>('SELECT display_name, is_living, is_minor, death_date FROM fh.person WHERE id = $1 AND hidden_at IS NULL', [personId]))[0];
-    if (!person) throw new Error(`nobody with the id "${personId}" is in the database (import the workspace first; --find "<name>" looks an id up)`);
+    if (!person) throw new Error(`nobody with the id "${personId}" is in the database (--find "<name>" looks an id up)`);
     if (person.death_date !== null || person.is_minor) throw new Error('an account belongs to someone living who is not a child');
     if ((await db.query("SELECT 1 FROM fh.account WHERE role = 'admin' AND status = 'active'")).length) throw new Error('there is an administrator already: invites are made on the site (Admin → Invites)');
     if ((await db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [personId])).length) throw new Error('that person already has an account');

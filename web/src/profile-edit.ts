@@ -193,6 +193,9 @@ export function mountProfileEdit(o: EditOptions): () => void {
     /* only the panel's own changes count, not the buttons put on it here */
     const ours = (n: Node): boolean => n instanceof HTMLElement && (n.classList.contains('pe-abs') || n.classList.contains('pe-wait-b') || n.classList.contains('pe-pen'));
     watch(q('.p-rail .fam'), (recs) => { if (recs.some((r) => Array.from(r.addedNodes).some((n) => !ours(n)) || Array.from(r.removedNodes).some((n) => !ours(n)))) again(); });
+    /* sent here to add somebody ("Add your parents", on Home and Tree): the question is asked at once */
+    const add = st.editAdd; st.editAdd = null;
+    if (add && (boss() || own())) addLink(add, q('[data-conn-add="' + add + '"]') || u.$('pe-add') || document.body);
   }
   /* editing ends: the page is as readers see it again */
   function end(): void {

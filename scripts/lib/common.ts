@@ -202,7 +202,7 @@ export function aws(config: DeployConfig, args: readonly string[], { text = fals
 /** Read infra/config.json as it is; checkTarget decides what it is good for. */
 export function readConfigFile(): unknown {
   const path = join(REPO_ROOT, 'infra', 'config.json');
-  if (!existsSync(path)) die(`${path} not found. Copy infra/config.example.json and fill it in (docs/deploy.md).`);
+  if (!existsSync(path)) die(`${path} not found. Copy infra/config.example.json and fill it in (docs/first-run.md).`);
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (e) {

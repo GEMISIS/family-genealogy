@@ -10,6 +10,7 @@ import { ancestorsOf, ancestryTiers, earliestBirth } from '../../../../web/src/a
 import type { StartAncestor } from '../../../../web/src/ancestry.ts';
 import { anchor, bare, relate, tieOf } from '../../../../web/src/kinship.ts';
 import type { Tie } from '../../../../web/src/kinship.ts';
+import { grownOnSite } from '../../../../web/src/grown.ts';
 import { confirmedAncestors } from '../../../../web/src/tree3d-shape.ts';
 import type { Viewer } from './relative';
 import { lightOf, viewerOf } from './relative';
@@ -369,7 +370,7 @@ export function homeView(snap: Snapshot, me: Viewer): HomeView {
     numbers: { ...ancestryOf(idx, me.id).summary, living, pictures },
     people: shown,
     truncated: people.size > shown.length,
-    line: confirmedAncestors(me.id, (id) => lightOf(idx, id)).slice(0, HOME_MAX_LINE).map((a) => a.ahn),
+    line: confirmedAncestors(me.id, (id) => lightOf(idx, id), grownOnSite(snap.meta)).slice(0, HOME_MAX_LINE).map((a) => a.ahn),
   };
 }
 

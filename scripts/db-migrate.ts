@@ -23,10 +23,11 @@ import { CONFLICT_SEED_FILE, HISTORY_SEED_FILE } from '../services/api/src/db/se
 import { connect, parseFlags, run } from './db-lib';
 import { seedConflictsFrom, seedFrom } from './db-seed';
 import { need } from './lib/common.ts';
+import { firstAdministrator } from './lib/next';
 
 run(async () => {
   const { flags } = parseFlags(process.argv.slice(2));
-  const { db, where, outputs } = connect(flags);
+  const { db, where, outputs, config } = connect(flags);
   console.log(`migrating ${where}`);
   try {
     const result = await migrate(db, { dryRun: flags['dry-run'] === true, log: (line) => console.log(`  ${line}`) });
@@ -48,6 +49,11 @@ run(async () => {
         console.log(`  database role ${role}: ${outcome === 'mapped' ? 'mapped to' : 'already mapped to'} the IAM role in stack output ${output}`);
       }
       console.log('  (a new grant can take up to an hour to reach a connection that is already open)');
+    }
+    // a new site: nobody has signed in, and nobody is in the record
+    if (config && flags['dry-run'] !== true && !(await db.query('SELECT 1 FROM fh.account LIMIT 1')).length) {
+      console.log('\nThe database is ready, and nobody has an account yet.');
+      for (const line of firstAdministrator(`https://${config.domainName}`)) console.log(line);
     }
   } finally {
     await db.close();

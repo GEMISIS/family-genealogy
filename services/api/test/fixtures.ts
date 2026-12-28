@@ -339,8 +339,15 @@ export async function closeDatabases(): Promise<void> {
   await Promise.all(all.map((db) => db.close().catch(() => undefined)));
 }
 
-/** `extras`: also publish service by war, places to see and the saved-copy list (a current data build). */
-export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review'; mailer?: Mailer; noticeTimeoutMs?: number; wait?: (ms: number) => Promise<void>; startCopies?: () => Promise<void>; partSizes?: { index?: number; media?: number; tags?: number }; treeRevalidateMs?: number } = {}): TestApp {
+/** A database as a new deployment has it after its first migration: the schema, and nobody in it. */
+function newDatabase(): PgliteDb {
+  const db = new PgliteDb({ from: () => emptyDatabase() });
+  opened.add(db);
+  return db;
+}
+
+/** `empty`: nothing was ever imported (`raw` and `extras` say nothing then). `extras`: also publish service by war, places to see and the saved-copy list (a current data build). */
+export function makeApp(opts: { raw?: RawData; empty?: boolean; idTokenTtl?: number; extras?: boolean; archive?: boolean; auth?: Pick<MemoryAuthOptions, 'emailCodes' | 'firstSignIn'>; selfContributions?: 'approve-first' | 'publish-then-review'; mailer?: Mailer; noticeTimeoutMs?: number; wait?: (ms: number) => Promise<void>; startCopies?: () => Promise<void>; partSizes?: { index?: number; media?: number; tags?: number }; treeRevalidateMs?: number } = {}): TestApp {
   let clock = START;
   const now = () => clock;
   const given = opts.raw ?? fixtureRaw();
@@ -355,7 +362,7 @@ export function makeApp(opts: { raw?: RawData; idTokenTtl?: number; extras?: boo
   if (given.journeys !== undefined) raw.journeys = given.journeys;
   if (given.structured !== undefined) raw.structured = given.structured;
   const kv = new MemoryKV(now);
-  const db = seededDatabase(raw);
+  const db = opts.empty ? newDatabase() : seededDatabase(raw);
   const blobs = new MemoryBlobStore();
   const archive = new MemoryBlobStore();
   archive.host = 'archive.invalid';
