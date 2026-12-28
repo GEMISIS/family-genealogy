@@ -50,6 +50,13 @@ export const profileRoutes: Route[] = [
       return state === 'waiting' || state === 'done' ? json(200, { sets: await deps.review.list(state) }) : error(400, 'bad_request', 'state must be waiting or done.');
     }),
   ),
+  // The same as the route below, for the administrators: one who is linked to nobody has no member route.
+  adminOnly('GET', '/api/admin/review/sets/:id', ({ params, user, deps }) =>
+    profiling(async () => {
+      const out = await deps.review.one(user, params.id);
+      return out ? json(200, out) : error(404, 'not_found', 'There is no such set of changes.');
+    }),
+  ),
   // One set as a diff: all of it for an administrator, else the pieces that wait for the member's own answer.
   signedIn('GET', '/api/review/sets/:id', ({ params, user, deps }) =>
     profiling(async () => {

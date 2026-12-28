@@ -6,6 +6,8 @@
 
    Opened from a person's page (profile-edit.ts), the administrators' queue (admin.ts) and the member's inbox
    (approvals.ts). The caller says where the pieces come from (`load`) and draws its own page again (`done`).
+   The dialog asks for the people its pieces name before it opens (admin-names.ts), so nothing in it fills in
+   afterwards.
 
    Nothing moves when something is chosen: a piece's buttons, its reason and its outcome share one row. */
 import './ui.ts';
@@ -14,7 +16,9 @@ import { hold } from './hold.ts';
 import { nav } from './nav.ts';
 import { profileApi } from './profile-api.ts';
 import type { DecisionResult } from './profile-api.ts';
-import { store } from './store.ts';
+import { api, enc, store } from './store.ts';
+import { familyLinesReady, linked, namesOnCards } from './admin-names.ts';
+import { placesReady } from './placefield.ts';
 import { changeDetails, nowWords, rowsHtml, sourcesHtml } from './change-card.ts';
 import { linksChanged } from './story-card.ts';
 import { DECLINE_REASONS, reasonProblem, sentWhen } from './profile-core.ts';
@@ -39,16 +43,18 @@ const esc = u.esc;
 /* ---------- where the pieces come from ---------- */
 type Answer = { set: ReviewSet | null; items: ReviewItem[]; otherPage?: string };
 /** Something that was there a moment ago may have been decided since: then there is nothing of it to show. */
-const oneSet = (ref: string): Promise<Answer | null> => profileApi.reviewSet(ref).then((r): Answer => r, (e: StoreError) => { if (e.status === 404 || e.code === 'not_found') return null; throw e; });
+const oneSet = (ref: string, read: (ref: string) => Promise<Answer> = profileApi.reviewSet): Promise<Answer | null> => read(ref).then((r): Answer => r, (e: StoreError) => { if (e.status === 404 || e.code === 'not_found') return null; throw e; });
+/* the same set by the administrators' own route: one who is linked to nobody has no member route */
+const adminSet = (ref: string): Promise<Answer | null> => oneSet(ref, (r) => api<Answer>('GET', '/api/admin/review/sets/' + enc(r)));
 const found = (x: (Answer | null)[]): ReviewGroup[] => groupsOf(x.filter((a): a is Answer => !!a));
 
 /** One entry of the administrators' queue. */
-export const loadRef = (ref: string): Promise<ReviewGroup[]> => oneSet(ref).then((a) => found([a]));
+export const loadRef = (ref: string): Promise<ReviewGroup[]> => adminSet(ref).then((a) => found([a]));
 /** Everything that waits on a person's page (an administrator). `review`: the page's own list, which also has the links sent for another page. */
 export function loadPage(personId: string, review: readonly ProfileChangeItem[]): Promise<ReviewGroup[]> {
   return profileApi.reviewSets().then((sets) => {
     const here = sets.filter((s) => s.target.kind === 'person' && s.target.id === personId);
-    return Promise.all(here.map((s) => oneSet(s.ref))).then((answers) => {
+    return Promise.all(here.map((s) => adminSet(s.ref))).then((answers) => {
       const elsewhere = review.filter((x) => !!x.setId && !here.some((s) => s.id === x.setId)).map((x): Answer => {
         const set = sets.find((s) => s.id === x.setId) || null;
         return { set, items: [{ ...x, kind: 'profile' }], ...(set && set.target.name ? { otherPage: set.target.name } : {}) };
@@ -60,7 +66,7 @@ export function loadPage(personId: string, review: readonly ProfileChangeItem[])
 /** What waits for the member's own answer: `items` as their page or their inbox has them. */
 export function loadMine(items: readonly ProfileChangeItem[]): Promise<ReviewGroup[]> {
   const refs = items.map((x) => x.setId || '').filter((x, i, l) => x && l.indexOf(x) === i), ids = new Set(items.map((x) => x.id));
-  return Promise.all(refs.map(oneSet)).then((answers) => found([
+  return Promise.all(refs.map((r) => oneSet(r))).then((answers) => found([
     ...answers.map((a) => a && { ...a, items: a.items.filter((x) => ids.has(x.id)) }),
     { set: null, items: items.filter((x) => !x.setId).map((x) => ({ ...x, kind: 'profile' as const })) },
   ]));
@@ -101,11 +107,16 @@ let showing = false;
 export function openReview(o: ReviewOptions): Promise<boolean> {
   if (showing) return Promise.resolve(true);
   showing = true;
-  return Promise.all([o.load(), nav.here()]).then(([groups, here]) => withSuggestions(groups).then((known) => {
+  return Promise.all([o.load(), nav.here()]).then(([groups, here]) => withSuggestions(groups).then((known) => namesToDraw(groups, known).then(() => {
     if (!groups.length || nav.here() !== here) { showing = false; return groups.length > 0; }
     show(o, groups, known);
     return true;
-  })).catch((e: unknown) => { showing = false; throw e; });
+  }))).catch((e: unknown) => { showing = false; throw e; });
+}
+/* what the pieces are drawn with: whom they name, and, for a suggestion that can be edited, what its form lists */
+function namesToDraw(groups: readonly ReviewGroup[], known: ReadonlyMap<string, Suggestion>): Promise<unknown> {
+  const items = groups.flatMap((g) => g.items), forms = known.size > 0;
+  return Promise.all([namesOnCards([...items, ...items.flatMap((i) => known.get(i.id) || [])]), forms ? familyLinesReady() : null, forms && linked() ? placesReady()?.catch(() => undefined) : null]);
 }
 /* the pieces of other kinds are drawn from the whole suggestion (its files, a report's answers) */
 function withSuggestions(groups: readonly ReviewGroup[]): Promise<Map<string, Suggestion>> {
@@ -426,7 +437,7 @@ function show(o: ReviewOptions, groups: ReviewGroup[], known: Map<string, Sugges
   /* what is still to be looked at is shown as the page is by now */
   function refresh(): Promise<void> {
     if (!pieces.some((p) => !p.fate)) return Promise.resolve();
-    return o.load().then((gs) => {
+    return o.load().then((gs) => namesOnCards(gs.flatMap((g) => g.items)).then(() => gs)).then((gs) => {
       const now = new Map(gs.flatMap((g) => g.items).map((i) => [i.id, i]));
       for (const p of pieces) {
         if (p.fate) continue;
