@@ -9,6 +9,8 @@ import { nameWords, sameName } from '../../../../web/src/person-match.ts';
 import type { MatchPerson } from '../../../../web/src/person-match.ts';
 import { foldSearch, knownPlaces, placesLike as placesIn, recordCountries } from '../../../../web/src/place-known.ts';
 import type { KnownPlace } from '../../../../web/src/place-known.ts';
+import { NEAR_KM, nearPlaces, placedNames } from '../../../../web/src/place-near.ts';
+import type { PlaceUse, PlacedName } from '../../../../web/src/place-near.ts';
 import { listJourneys } from './journeys';
 import type { JourneyBrief } from './journeys';
 import type { Viewer } from './relative';
@@ -95,6 +97,28 @@ function recordPlaces(snap: Snapshot): { known: KnownPlace[]; countries: [string
 export function placesLike(snap: Snapshot, ask: { q: string; cc: string; rg: string; limit: number }): { countries: [string, number][]; places: { name: string; cc: string; rg: string }[] } {
   const { known, countries } = recordPlaces(snap);
   return { countries, places: placesIn(known, ask) };
+}
+
+export const NEAR_DEFAULT_LIMIT = 3;
+export const NEAR_MAX_LIMIT = 10;
+
+const placed = new WeakMap<Snapshot, PlacedName[]>();
+function placedOf(snap: Snapshot): PlacedName[] {
+  let had = placed.get(snap);
+  if (had) return had;
+  const uses: PlaceUse[] = [];
+  for (const list of snap.homes.values()) for (const h of list) uses.push({ name: h.place ?? '', cc: h.cc ?? '', rg: h.cc ? (h.rg ?? '') : '', lat: h.lat, lon: h.lon, from: h.year, to: h.endYear });
+  for (const j of listJourneys(snap)) {
+    const [left, came] = [j.depart.year ?? j.arrive.year, j.arrive.year ?? j.depart.year];
+    for (const [p, year] of [[j.from, left], [j.to, came], ...j.via.map((v) => [v, left] as const)] as const) if (p) uses.push({ name: journeyPlaceName(p), cc: p.cc, rg: p.cc ? p.rg : '', lat: p.lat, lon: p.lon, from: year });
+  }
+  placed.set(snap, (had = placedNames(uses)));
+  return had;
+}
+
+/** The homes' and journeys' places nearest a position, for the picture forms (web/src/photo-hints.ts). A kilometre more than the page allows: the position comes rounded, and the page measures again from the exact one. */
+export function placesNear(snap: Snapshot, ask: { lat: number; lon: number; year: number | null; limit: number }): { name: string; lat: number; lon: number }[] {
+  return nearPlaces(placedOf(snap), ask.lat, ask.lon, { year: ask.year, within: NEAR_KM + 1, limit: ask.limit }).map(({ name, lat, lon }) => ({ name, lat, lon }));
 }
 
 // ---------------------------------------------------------------------------------------------

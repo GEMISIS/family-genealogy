@@ -159,10 +159,14 @@ async function tagging(run: () => Promise<HttpRes>): Promise<HttpRes> {
   }
 }
 /** What a tag request answers: the picture as it is now, and whether the change shows already. */
-const tagAnswer = (out: { applied: boolean; suggestionId?: string; personId?: string; person?: PersonBrief | null; view: object }): HttpRes =>
-  json(out.applied ? 200 : 202, { applied: out.applied, ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...(out.personId ? { personId: out.personId, ...(out.person ? { person: out.person } : {}) } : {}), ...out.view });
-/** A tag answer, with the person it made (`person`: a small record of them) when it made one. */
-const withPerson = async (deps: { tree: { get(): Promise<Snapshot> } }, out: { applied: boolean; suggestionId?: string; personId?: string; view: object }) => ({ ...out, person: out.personId ? briefById(await deps.tree.get(), out.personId) : null });
+const tagAnswer = (out: { applied: boolean; suggestionId?: string; personId?: string; person?: PersonBrief | null; rev?: number; view: object }): HttpRes =>
+  json(out.applied ? 200 : 202, { applied: out.applied, ...(out.rev === undefined ? {} : { rev: out.rev }), ...(out.suggestionId ? { suggestionId: out.suggestionId } : {}), ...(out.personId ? { personId: out.personId, ...(out.person ? { person: out.person } : {}) } : {}), ...out.view });
+/** A tag answer, with the person it made (`person`: a small record of them) when it made one, and the record's version once it was changed: what the page asks for next is then read from no older one. */
+const withPerson = async (deps: { tree: { get(): Promise<Snapshot> } }, out: { applied: boolean; suggestionId?: string; personId?: string; view: object }) => {
+  if (!out.applied) return { ...out, person: null };
+  const snap = await deps.tree.get();
+  return { ...out, person: out.personId ? briefById(snap, out.personId) : null, rev: snap.rev };
+};
 const noSuchPerson = (): HttpRes => error(404, 'not_found', 'That person is not in the record.');
 
 export const treeRoutes: Route[] = [
