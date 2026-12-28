@@ -787,9 +787,12 @@ export class CognitoAuthProvider implements AuthProvider {
    */
   async forgot(email: string): Promise<void> {
     await this.clientSecret();
-    // Not for a member whose mailbox is also their second factor (Cognito refuses these too).
+    // Not for a member whose mailbox is also their second factor (Cognito refuses these too). Nor, where codes go by
+    // email, for one who has no second step yet: their first sign-in sends its code to that same mailbox, so a reset
+    // sent there would make the mailbox alone enough. An administrator helps them sign in again.
     const user = await this.find(email);
-    if ((user?.UserMFASettingList ?? []).some(isEmailName)) return;
+    const steps = user?.UserMFASettingList ?? [];
+    if (steps.some(isEmailName) || (this.options.emailCodes === true && !!user && steps.length === 0)) return;
     try {
       await this.withSecret(async () => this.client.send(new ForgotPasswordCommand({ ClientId: this.clientId, SecretHash: await this.hash(email), Username: email })));
     } catch (e) {
