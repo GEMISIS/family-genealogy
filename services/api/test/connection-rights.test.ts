@@ -71,7 +71,7 @@ describe('the administrator right belongs to one connection', () => {
     expect(tick).toContain(TICK);
     expect(tick).not.toContain('checked');
     expect(plain.page).toContain('has no administrator rights, unless you switch that on below.');
-    for (const says of ['without a review', 'decide what relatives have sent', 'email addresses', 'disable them', 'make and withdraw invites']) expect(plain.page).toContain(says);
+    for (const says of ['without a review', 'decide what you or your own assistants sent (what relatives sent, you decide on the site)', 'email addresses', 'disable them', 'make and withdraw invites']) expect(plain.page).toContain(says);
     expect(await rights(t, plain.access)).toEqual([]);
     expect((await mcp(t, plain.access, 'tools/call', { name: 'list_accounts', arguments: {} })).body.result.isError).toBe(true);
 

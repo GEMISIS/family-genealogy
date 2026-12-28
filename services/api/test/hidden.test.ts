@@ -671,9 +671,10 @@ describe('the kinds without a page', () => {
     db.tx = (async (fn: any) => { db.tx = tx; await db.execute('UPDATE fh.suggestion SET hidden_at = now() WHERE id = $1', [late]); return tx(fn); }) as typeof db.tx;
     expect((await w.admin.post(`/api/admin/suggestions/${late}/decision`, { decision: 'approve' })).body.error).toBe('hidden');
 
-    // shown again, it is decided like any other
+    // shown again, it is a relative's like any other: an assistant is told that it is there, and an administrator decides it
     ok(await w.admin.post('/api/admin/unhide', { kind: 'suggestion', id: change1 }));
-    expect(await tool(helper, 'decide_review', { decisions: [{ id: change1, decision: 'keep' }] })).toContain('\\"kept\\":1');
+    expect(await tool(helper, 'decide_review', { decisions: [{ id: change1, decision: 'keep' }] })).toContain('sent by somebody else');
+    ok(await w.admin.post(`/api/admin/suggestions/${change1}/decision`, { decision: 'approve' }));
   });
 
   it('the scans sent with a suggestion go with what it was about: their rows, every stored file, and nobody else’s', async () => {

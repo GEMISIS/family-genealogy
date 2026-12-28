@@ -19,7 +19,7 @@ import { isRemoval } from './removals';
 import type { PersonBrief, Snapshot, TreeService } from './snapshot';
 import { briefById } from './snapshot';
 import type { SuggestionService, SuggestionSource } from './suggestions';
-import { replacedBy } from './suggestions';
+import { OF_OTHERS, ownPiece, replacedBy } from './suggestions';
 import type { SessionUser } from './types';
 import { isId, isPlainObject } from './validate';
 
@@ -45,6 +45,8 @@ export interface ReviewSet {
   target: { kind: SetTargetKind | 'other'; id: string | null; name: string | null; url: string | null };
   created: string;
   counts: SetCounts;
+  /** Asked for an administrator's assistant only: how many of the waiting pieces it may decide (`ownPiece`). */
+  own?: number;
 }
 
 /** A piece that is not a change to a page: a record, a journey, a chapter, a correction… */
@@ -70,8 +72,8 @@ export interface OtherItem {
 export type ReviewItem = (ProfileChangeItem & { kind: 'profile' }) | OtherItem;
 
 export interface ReviewService {
-  /** Administrator (the caller checks): newest first. `waiting`: anything still to decide, pseudo-sets included; `done`: the last 100 sets with nothing left to decide. */
-  list(state: 'waiting' | 'done'): Promise<ReviewSet[]>;
+  /** Administrator (the caller checks): newest first. `waiting`: anything still to decide, pseudo-sets included; `done`: the last 100 sets with nothing left to decide. `forAssistantOf`: with `own`, for that administrator's assistant. */
+  list(state: 'waiting' | 'done', opts?: { forAssistantOf?: SessionUser }): Promise<ReviewSet[]>;
   /**
    * One set and its pieces, in the order the page shows things. An administrator sees all of it (`asAdmin`: an
    * administrator's assistant says it asks as one); a member only the pieces that wait for their own answer.
@@ -90,7 +92,8 @@ export interface ReviewService {
    * `rest` is for what was read: `rest.reading` is the mark `one` gave the set (`readingOf`),
    * and a set that has gained a piece since is refused whole (400 reading_required, 409 set_changed). A piece that
    * wants an answer of its own (`ownAnswer`) is not kept with the others, as on the site, and comes back as
-   * `needs_own_answer`. (The site's own review never sends `rest`: it names every piece that was on the screen.)
+   * `needs_own_answer`. Through an assistant `rest` covers only what the administrator's own account sent: a piece of
+   * anybody else stays waiting and comes back as `sent_by_others`, whatever was asked. (The site's own review never sends `rest`: it names every piece that was on the screen.)
    */
   decide(admin: SessionUser, body: unknown, opts?: { via?: 'web' | 'mcp'; profileOnly?: boolean }): Promise<{ results: DecisionOutcome[]; set: { id: string; counts: SetCounts } | null }>;
 }
@@ -140,10 +143,11 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
     for (const r of rows) counts[stateOf(r)]++;
     return counts;
   };
+  const ownWaiting = (user: SessionUser, rows: readonly Row[]): number => rows.filter((r) => stateOf(r) === 'waiting' && ownPiece(user, r)).length;
   const LIGHT = 'SELECT id, kind, status, batch_id, author_id, decided_by, decided_role, note FROM fh.suggestion';
 
   /** Sets as the list shows them, with what became of their pieces (one that holds nothing is left out). */
-  async function describe(snap: Snapshot, sets: readonly Row[]): Promise<ReviewSet[]> {
+  async function describe(snap: Snapshot, sets: readonly Row[], helped?: SessionUser): Promise<ReviewSet[]> {
     if (!sets.length) return [];
     const pieces = new Map<string, Row[]>();
     for (const r of await selectIn<Row>(db, LIGHT, 'batch_id', sets.map((s) => String(s.id)), 'AND hidden_at IS NULL')) pieces.set(String(r.batch_id), [...(pieces.get(String(r.batch_id)) ?? []), r]);
@@ -155,7 +159,7 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
         const named = typeof s.target_id === 'string' ? s.target_id : null;
         const id = named !== null && kind === 'story' ? (snap.storyBySlug.get(named)?.slug ?? named) : named;
         const name = (kind === 'person' && id ? briefById(snap, id)?.name : undefined) ?? (typeof s.target_name === 'string' ? s.target_name : null);
-        return { id: String(s.id), ref: String(s.id), summary: String(s.summary), via: viaOf(s.via), author: authorOf(snap, persons, s.author_id, s.author_name), target: { kind, id, name, url: urlOf(kind, id) }, created: iso(s.created_at as Date) ?? '', counts: count(pieces.get(String(s.id)) as Row[]) };
+        return { id: String(s.id), ref: String(s.id), summary: String(s.summary), via: viaOf(s.via), author: authorOf(snap, persons, s.author_id, s.author_name), target: { kind, id, name, url: urlOf(kind, id) }, created: iso(s.created_at as Date) ?? '', counts: count(pieces.get(String(s.id)) as Row[]), ...(helped ? { own: ownWaiting(helped, pieces.get(String(s.id)) as Row[]) } : {}) };
       });
   }
 
@@ -221,16 +225,17 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
   const headerOf = async (id: string): Promise<Row | undefined> => (isId(id) ? (await db.query<Row>('SELECT * FROM fh.change_set WHERE id = $1', [id]))[0] : undefined);
 
   return {
-    async list(state) {
+    async list(state, opts) {
+      const helped = opts?.forAssistantOf;
       const snap = await tree.get();
       const newest = (a: { created: string; ref: string }, b: { created: string; ref: string }) => b.created.localeCompare(a.created) || b.ref.localeCompare(a.ref);
       if (state === 'done') {
         const sets = await db.query<Row>("SELECT c.* FROM fh.change_set c WHERE EXISTS (SELECT 1 FROM fh.suggestion s WHERE s.batch_id = c.id AND s.hidden_at IS NULL) AND NOT EXISTS (SELECT 1 FROM fh.suggestion s WHERE s.batch_id = c.id AND s.status = 'pending' AND s.hidden_at IS NULL) ORDER BY c.created_at DESC, c.id DESC LIMIT $1", [DONE_SHOWN]);
-        return (await describe(snap, sets)).sort(newest);
+        return (await describe(snap, sets, helped)).sort(newest);
       }
       const open = (await db.query<{ batch_id: string }>("SELECT DISTINCT batch_id FROM fh.suggestion WHERE status = 'pending' AND batch_id IS NOT NULL AND hidden_at IS NULL")).map((r) => r.batch_id);
-      const sets = open.length ? await describe(snap, await selectIn<Row>(db, 'SELECT * FROM fh.change_set', 'id', open)) : [];
-      return [...sets, ...(await singles(snap)).map((s) => s.set)].sort(newest);
+      const sets = open.length ? await describe(snap, await selectIn<Row>(db, 'SELECT * FROM fh.change_set', 'id', open), helped) : [];
+      return [...sets, ...(await singles(snap)).map((s) => (helped ? { ...s.set, own: ownWaiting(helped, s.rows) } : s.set))].sort(newest);
     },
 
     async one(user, ref, opts) {
@@ -261,15 +266,18 @@ export function createReviewService(deps: { db: Db; tree: TreeService; suggestio
       if (rest) {
         if (!(await headerOf(rest.setId))) throw new ProfileError(404, 'not_found', 'There is no such set of changes.');
         const named = new Set(list.map((d) => d.id));
-        const more = await db.query<Row>("SELECT id, batch_id, batch_seq, created_at FROM fh.suggestion WHERE batch_id = $1 AND status = 'pending' AND hidden_at IS NULL", [rest.setId]);
+        const more = await db.query<Row>("SELECT id, batch_id, batch_seq, created_at, author_id FROM fh.suggestion WHERE batch_id = $1 AND status = 'pending' AND hidden_at IS NULL", [rest.setId]);
         const others = inSentOrder(more).filter((r) => !named.has(String(r.id)));
         const alone = new Map<string, string>();
         const rows = await db.query<Row>('SELECT * FROM fh.suggestion WHERE batch_id = $1 AND hidden_at IS NULL', [rest.setId]);
         const ids = new Set(rows.map((r) => String(r.id)));
         checkReading(rest.reading, others.every((r) => ids.has(String(r.id))) ? [...ids] : null);
         if (rest.raw.decision === 'keep') for (const i of await itemsOf(admin, await tree.get(), rows, true)) if (ownAnswer(i)) alone.set(i.id, ownAnswer(i) as string);
-        for (const id of others.map((r) => String(r.id))) {
-          if (alone.has(id)) left.push({ id, outcome: 'refused', code: 'needs_own_answer', message: alone.get(id) });
+        for (const r of others) {
+          const id = String(r.id);
+          // (the store refuses it as well: here it is not even tried)
+          if (via === 'mcp' && !ownPiece(admin, r)) left.push({ id, outcome: 'refused', code: 'sent_by_others', message: OF_OTHERS });
+          else if (alone.has(id)) left.push({ id, outcome: 'refused', code: 'needs_own_answer', message: alone.get(id) });
           else entries.push({ id, raw: rest.raw });
         }
       }

@@ -642,8 +642,8 @@ month could come to, at the public prices of us-east-1 as read on 27 December 20
 | **Together** | | **about $4,900** ($160 a day, $7 an hour) |
 
 At the 50 a second there was before it was a tenth of that, and five machines could shut the family out. Requests that
-the firewall blocks cost only the last WAF and CloudFront cents. Someone who uses the API's own address (below) saves
-you those two lines and can do it from one machine.
+the firewall blocks cost only the last WAF and CloudFront cents. Someone who uses the API's own address (below) is refused
+there, which costs less than half of this, but can do it from one machine.
 
 **Capping the function.** `apiMaxConcurrency` is the most requests the function works on at once (Lambda's reserved
 concurrency; it costs nothing itself). It caps the line that can grow: a slow request, a cold start or a costly
@@ -669,17 +669,41 @@ used, look at `ConcurrentExecutions` of the api function in CloudWatch. To take 
 **Switching it off.** `"webFirewall": false` in `infra/config.json`, then `npm run deploy`: the web
 ACL and its alarm are removed and the charge stops. One client can then hold the whole site at `429`.
 
-**What it does not cover.** The HTTP API also answers at its own address,
-`https://<api id>.execute-api.us-east-1.amazonaws.com`, which does not pass CloudFront and so not the
-firewall. The site does not publish that address and the id is random, but it is not a secret that
-anything enforces. Someone who has it can reach every route past the per-address limits, use up the
-throttle that relatives share, and run up request charges up to what the throttle allows. (App registrations have a
-limit per address of their own, in the function, which holds there too.) They get no
-data by it: sessions, tokens, invites and the other checks are all in the function. Refused calls
-show in the API's access log like any other. If the address is ever abused, a new HTTP API (a new
-construct id in `infra/lib/api.ts`) gets a new address. Closing it for good would take a custom domain
-for the API that accepts only CloudFront's client certificate (mutual TLS), with the `execute-api`
-address switched off: a certificate to make and to renew, and not built.
+**The API's own address.** The HTTP API also has an address of its own,
+`https://<api id>.execute-api.us-east-1.amazonaws.com`, which does not pass CloudFront and so not the firewall. The site
+does not publish it. CloudFront adds a header, `x-fh-edge`, to everything it sends to the API (`customHeaders` of the one
+API origin in `infra/lib/site.ts`; it writes over one that a visitor sends), and the function answers `403 Forbidden` to
+a request without the right value before it does anything else (`services/api/src/handler.ts`).
+
+- *Closed by that*: every route. At that address nobody can guess at sign-ins, codes or invites past the limits per
+  address, register apps, or make the function work: nothing is read from the request, the database or the table.
+- *What remains*: the request itself. API Gateway cannot be told to turn it away, so a refused one still counts against
+  the throttle of 500 a second that relatives share, and still costs the gateway's request, a millisecond or two of the
+  function and its log lines: at the full throttle for a month about $2,000 of the $4,900 above. The function writes
+  `refused_at_own_address` at most once a minute from each warm copy of it, with nothing about the request; the refusals
+  are also in the gateway's access log, as `403`. If somebody has the address and floods it, a new HTTP API (a new construct
+  id in `infra/lib/api.ts`) gets a new address.
+
+The value is the last part of the stack's own id (`EDGE_KEY`; `infra/lib/family-history-stack.ts`). It is not in the
+repository, in an output or in anything the site sends out, and it is far too long to guess through the throttle, though a
+part of it is only the time the stack was made. It is an identifier all the same and no password: whoever can read the AWS account can see it (in the stack's ARN, on the tags of its resources, in the
+function's settings), and `cdk deploy` prints that ARN when it is done, so leave that line out when you show somebody a
+deploy. All it opens is this one door, past the limits per address: every route behind it still asks for a sign-in or a token.
+
+It never changes while the stack lives, so a deploy needs no order of its own. Only a stack that was last deployed
+**before CloudFront sent this header** needs two: the function changes within seconds and CloudFront takes minutes, and
+until it is done the site would refuse its own visitors. Deploy commit `1b2aa43` first (it sends the header and refuses
+nobody), wait until the distribution says **Deployed**, then deploy the newest. The same holds if you ever change the value:
+first a function that takes the old and the new one, then the header, then a function that takes the new one only.
+
+To see that the door is closed and the site is open (it prints two numbers, `403` and `200`, and neither the address nor the key):
+
+```sh
+API=$(aws apigatewayv2 get-apis --profile default --region us-east-1 \
+  --query "Items[?Description=='Family history site API, MCP and OAuth endpoints'].ApiEndpoint | [0]" --output text)
+curl -s -o /dev/null -w '%{http_code}\n' "$API/api/health"
+curl -s -o /dev/null -w '%{http_code}\n' "<SiteUrl>/api/health"
+```
 
 ## Backups
 

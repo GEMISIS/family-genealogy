@@ -72,9 +72,11 @@ export class FamilyHistoryStack extends Stack {
     });
     if (config.emailViaSes) auth.userPool.node.addDependency(mail.identity);
 
-    // What CloudFront shows the API to be believed about a viewer's address (services/api/src/core/caller.ts): the
-    // random part of this stack's own id. It is published nowhere, never changes, and needs no secret to be kept; all
-    // it could give away is an allowance counted per address.
+    // What CloudFront shows the API: without it the function refuses a request (services/api/src/handler.ts), and with it
+    // believes what is said of the viewer's address (services/api/src/core/caller.ts). It is the last part of this stack's
+    // own id: never published, the same for as long as the stack lives (so the two always agree, whichever is deployed
+    // first), and not in the repository. It is no password: who can read the account can read it, and all it opens is the
+    // way past the firewall's limits per address, with every sign-in still to be made.
     const edgeKey = Fn.select(2, Fn.split('/', Aws.STACK_ID));
 
     // --- api Lambda -------------------------------------------------------------------------------

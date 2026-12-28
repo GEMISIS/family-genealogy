@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureVisit, inviteFor, lendRights, makeApp, reimport, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, fixtureRaw, fixtureVisit, inviteFor, lendRights, makeApp, reimport, sentToWait, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const DEED = { ref: 'mill-deed', kind: 'citation', title: 'Deed of the mill', citation: 'Deed book 4, page 12' };
@@ -261,7 +261,7 @@ describe('through an assistant', () => {
   });
 
   it("an administrator's keeps words, marks and lines taken out, never a removal of it all nor a change with a new picture", async () => {
-    const { t, admin, lee } = await world();
+    const { t, admin } = await world();
     await write(admin, 'gus', FULL, GUS);
     const call = await assistant(t, admin);
     await lendRights(admin);
@@ -271,8 +271,9 @@ describe('through an assistant', () => {
     expect((await gallery(admin)).some((m) => m.id === 'm-gus')).toBe(true);
     expect((await send(null)).data.waiting).toBe(1);
 
-    const change = await write(lee, 'lee', `A hive.\n\n![](upload:${await uploadFile(t, lee)})`, null, { sources: self });
-    const kept = await call('decide_review', { decisions: [{ id: change.body.change.id, decision: 'keep' }] });
+    const plain = (await admin.post('/api/me/tokens', { label: 'Without the right' })).body.token as string;
+    const id = await sentToWait(t, plain, 'abe', { op: 'fields', fields: { narrative: `A hive.\n\n![](upload:${await uploadFile(t, admin)})` }, was: { narrative: null } });
+    const kept = await call('decide_review', { decisions: [{ id, decision: 'keep' }] });
     expect(JSON.stringify(kept)).toContain('needs a person');
     expect(await waiting(t)).toHaveLength(1);
   });

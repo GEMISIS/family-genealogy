@@ -490,11 +490,13 @@ describe('reviewing sets', () => {
       for (const body of [mail.subject, mail.text, mail.html]) expect(body).not.toMatch(/Written by|administrator wrote/);
       expect(mail.text).toMatch(/reasons? given, .*under My suggestions/);
     };
-    // an administrator's assistant: a set, and a change by itself
-    const byAssistant = await send('gus', ['Harwell', 'Tarrow']);
-    await said(() => review.decide(act, { decisions: byAssistant.results.map((r) => ({ id: r.id, decision: 'decline', note })) }, mcp));
+    // an administrator's assistant answers nobody but its own administrator, so what it writes reaches no relative
+    const toRead = await send('gus', ['Harwell', 'Tarrow']);
     const single = await edits.submit(asLee, 'gus', { ...home('Fairholt'), sources: [register] }, mcp);
-    await said(() => review.decide(act, { decisions: [{ id: single.change.id, decision: 'decline', note }] }, mcp));
+    t.outbox.length = 0;
+    const tried = await review.decide(act, { decisions: [...toRead.results, single.change].map((r) => ({ id: r.id, decision: 'decline', note })) }, mcp);
+    expect(tried.results.map((r) => r.code)).toEqual(['sent_by_others', 'sent_by_others', 'sent_by_others']);
+    expect(t.outbox).toEqual([]);
     // the person it is about, answering a set
     const byBea = await send('bea', ['Harwell', 'Tarrow']);
     await said(async () => expect((await bea.post('/api/me/approvals/decisions', { rest: { setId: byBea.set.id, reading: await readingAt(bea, byBea.set.id), decision: 'decline', note } })).status).toBe(200));
@@ -510,8 +512,10 @@ describe('reviewing sets', () => {
     expect(items.find((i: any) => i.id === second).candidates[0].personId).toBe('jan');
     const keep = { id: sam, decision: 'keep' };
     expect((await admin.post('/api/admin/review/decisions', { decisions: [keep] })).body.results).toMatchObject([{ id: sam, outcome: 'refused', code: 'namesake_exists' }]);
-    // not an assistant's to say
-    expect((await review.decide(await helper(), { decisions: [{ ...keep, allowDuplicate: true }] }, { via: 'mcp' })).results).toMatchObject([{ outcome: 'refused', code: 'namesake_exists' }]);
+    // not an assistant's to say, of what its own administrator sent either
+    const user = await helper();
+    const own = (await edits.submitSet(user, 'gus', { summary: SUMMARY, sources: [register], changes: [kin('child', 'birth', 'Sam Alder')] }, mcp)).results[0].id;
+    expect((await review.decide(user, { decisions: [{ id: own, decision: 'keep', allowDuplicate: true }] }, { via: 'mcp' })).results).toMatchObject([{ outcome: 'refused', code: 'namesake_exists' }]);
     t.outbox.length = 0;
     const done = await admin.post('/api/admin/review/decisions', { decisions: [{ ...keep, allowDuplicate: true }, { id: second, decision: 'keep', existingPersonId: 'jan' }, { id: lived, decision: 'keep' }] });
     expect(done.body.results).toMatchObject([{ outcome: 'applied' }, { outcome: 'applied' }, { outcome: 'applied' }]);
@@ -525,8 +529,8 @@ describe('reviewing sets', () => {
     const { t, admin, lee, edits, review, suggestions, helper, consent } = await world();
     await consent(lee);
     const [asLee, user] = [await bearer(t, lee), await helper()];
-    const uploadId = await uploadFile(t, lee);
-    const { set, results } = await edits.submitSet(asLee, 'gus', { summary: SUMMARY, sources: [register], changes: [home('Harwell'), { op: { op: 'picture-add', uploadId } }, fields({ died: { p: null } })] }, mcp);
+    const uploadId = await uploadFile(t, admin);
+    const { set, results } = await edits.submitSet(user, 'gus', { summary: SUMMARY, sources: [register], changes: [home('Harwell'), { op: { op: 'picture-add', uploadId } }, fields({ died: { p: null } })] }, mcp);
     const [added, picture, emptied] = results.map((r) => r.id);
     await expect(suggestions.decide(asLee, added, { decision: 'approve' }, { via: 'mcp' })).rejects.toMatchObject({ code: 'forbidden' });
     const kept = await review.decide(user, { rest: { setId: set.id, reading: readingOf(results.map((r) => r.id)), decision: 'keep' } }, { via: 'mcp' });
@@ -540,11 +544,11 @@ describe('reviewing sets', () => {
     expect(await review.one(user, set.id)).toBeNull();
     expect((await review.one(user, set.id, { asAdmin: true }))?.items).toHaveLength(3);
     // a scan or photograph attached to anything is looked at by a person as well
-    const scan = await uploadFile(t, lee);
-    const sent = await lee.post('/api/suggestions', { kind: 'correction', personId: 'gus', summary: 'His trade', sources: goodSources, attachments: [scan] });
+    const scan = await uploadFile(t, admin);
+    const sent = await admin.post('/api/suggestions', { kind: 'correction', personId: 'gus', summary: 'His trade', sources: goodSources, attachments: [scan] });
     expect((await review.decide(user, { decisions: [{ id: sent.body.suggestion.id, decision: 'keep' }] }, { via: 'mcp' })).results).toMatchObject([{ outcome: 'refused', code: 'needs_person' }]);
     // a set belongs to whoever opened it
-    await expect(suggestions.create(user, { kind: 'other', summary: 'A note', sources: goodSources }, { via: 'mcp', batchId: set.id })).rejects.toMatchObject({ code: 'unknown_set' });
+    await expect(suggestions.create(asLee, { kind: 'other', summary: 'A note', sources: goodSources }, { via: 'mcp', batchId: set.id })).rejects.toMatchObject({ code: 'unknown_set' });
   });
 
   it('an administrator who turns down what their own assistant sent has declined it, and a sender who takes theirs back has withdrawn it', async () => {

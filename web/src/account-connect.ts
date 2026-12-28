@@ -130,8 +130,8 @@ function stepsHtml(p: Product, url: string): string {
 }
 
 /* What an assistant may do once an administrator has let it act as one, and what it never may. */
-const ACT_CAN = 'With it on, the assistant can add to pages and change them at once, read what waits for review and decide it, see everyone’s accounts with their email addresses, link or disable them, and send invitations to named people.';
-const ACT_CANNOT = 'Anything that takes something away, and any picture, still waits for a person on the site. An assistant can never make or remove administrators, or delete accounts.';
+const ACT_CAN = 'With it on, the assistant can add to pages and change them at once, read what waits for review and decide what you or your own assistants sent, see everyone’s accounts with their email addresses, link or disable them, and send invitations to named people.';
+const ACT_CANNOT = 'What relatives send, anything that takes something away, and any picture still wait for a person on the site. An assistant can never make or remove administrators, or delete accounts.';
 
 /** The switch "May act as an administrator" of one connection: drawn for an administrator only. */
 export function rightSwitch(id: string, name: string, on: boolean): string {

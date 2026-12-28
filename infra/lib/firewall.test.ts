@@ -13,6 +13,7 @@ import { BLOCKED_HEADER } from '../../web/src/retry';
 import type { DeployConfig } from './config';
 import { maxConcurrency } from './config';
 import { FamilyHistoryStack } from './family-history-stack';
+import { API_PATH_PATTERNS } from './site';
 import { ANONYMOUS_LIMIT, ANONYMOUS_PATHS, ANONYMOUS_RULE, BLOCK_HEADER, FIREWALL_NAME, GENERAL_LIMIT, GENERAL_RULE, RATE_WINDOW_SEC } from './firewall';
 
 const webDir = mkdtempSync(join(tmpdir(), 'fh-web-'));
@@ -200,4 +201,35 @@ test('the function is given the key that CloudFront shows it, and it is written 
   const headers = (on.distribution.Origins as { OriginCustomHeaders?: { HeaderName: string; HeaderValue: unknown }[] }[]).flatMap((o) => o.OriginCustomHeaders ?? []);
   assert.deepEqual(headers, [{ HeaderName: 'x-fh-edge', HeaderValue: key }]);
   assert.ok(!JSON.stringify(on.template.toJSON().Outputs).includes('AWS::StackId'));
+});
+
+interface Behaviour { PathPattern?: string; TargetOriginId: string }
+interface Origin { Id: string; S3OriginConfig?: unknown; OriginCustomHeaders?: { HeaderName: string; HeaderValue: unknown }[] }
+/** The paths CloudFront sends on to anything but the site's own bucket without the header the function asks for. */
+const withoutTheKey = (d: { DefaultCacheBehavior: Behaviour; CacheBehaviors: Behaviour[]; Origins: Origin[] }): string[] =>
+  [d.DefaultCacheBehavior, ...d.CacheBehaviors].filter((b) => {
+    const to = d.Origins.find((o) => o.Id === b.TargetOriginId)!;
+    return !to.S3OriginConfig && !(to.OriginCustomHeaders ?? []).some((h) => h.HeaderName === 'x-fh-edge' && JSON.stringify(h.HeaderValue).includes('AWS::StackId'));
+  }).map((b) => b.PathPattern ?? '(default)');
+
+test('every path CloudFront sends to the API carries the key: one without it would be refused', () => {
+  const d = on.distribution;
+  assert.deepEqual(withoutTheKey(d), []);
+  // all of them go to the API and nothing else does
+  const api = d.Origins.filter((o: Origin) => !o.S3OriginConfig);
+  assert.equal(api.length, 1);
+  assert.match(JSON.stringify(api[0].DomainName), /execute-api/);
+  assert.deepEqual(d.CacheBehaviors.filter((b: Behaviour) => b.TargetOriginId === api[0].Id).map((b: Behaviour) => b.PathPattern), [...API_PATH_PATTERNS]);
+  // and the check sees one that is added beside them with an origin of its own
+  const { OriginCustomHeaders: _key, ...bare } = api[0];
+  assert.deepEqual(withoutTheKey({ ...d, Origins: [...d.Origins, { ...bare, Id: 'another' }], CacheBehaviors: [...d.CacheBehaviors, { PathPattern: '/new/*', TargetOriginId: 'another' }] }), ['/new/*']);
+});
+
+test('the api function is the only one the gateway reaches, and none has an address of its own', () => {
+  const [[apiFn]] = on.only('AWS::Lambda::Function').filter(([, f]) => f.Properties.Environment?.Variables?.EDGE_KEY);
+  const integrations = on.only('AWS::ApiGatewayV2::Integration').map(([, i]) => i.Properties.IntegrationUri);
+  assert.deepEqual(integrations, [{ 'Fn::GetAtt': [apiFn, 'Arn'] }]);
+  const gateway = on.only('AWS::Lambda::Permission').map(([, p]) => p.Properties).filter((p) => p.Principal === 'apigateway.amazonaws.com');
+  assert.deepEqual([...new Set(gateway.map((p) => JSON.stringify(p.FunctionName)))], [JSON.stringify({ 'Fn::GetAtt': [apiFn, 'Arn'] })]);
+  assert.equal(on.only('AWS::Lambda::Url').length, 0);
 });

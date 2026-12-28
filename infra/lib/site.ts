@@ -147,7 +147,7 @@ export interface SiteProps {
   webDir: string;
   /** Domain of the HTTP API's execute-api endpoint. */
   apiOriginDomain: string;
-  /** Sent to the API with every request, and known to it: what CloudFront says of the viewer's address can then be believed. */
+  /** Sent to the API with every request, and known to it: it refuses a request without it, and believes what CloudFront says of the viewer's address. */
   edgeKey: string;
   /** The data bucket: images are 302-redirected to presigned URLs on its S3 host. */
   dataBucket: s3.IBucket;

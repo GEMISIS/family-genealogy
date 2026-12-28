@@ -216,7 +216,10 @@ push (README, "Before you push").
   1,000, rate 500/s), one bucket for everyone: three dozen addresses at their limit leave a sixth of it to the family. The
   config's optional `apiMaxConcurrency` (not set by default) caps how many requests the api function works on at once. With `webFirewall: false` there are no per-address limits and the throttle
   is burst 50, rate 20/s: one anonymous client can use it up and hold the site at `429` for everyone. The API's own
-  `execute-api` address is outside the firewall (docs/deploy.md, "The firewall"). Login/registration errors are generic; a sign-in
+  `execute-api` address is outside the firewall, so the function refuses whatever comes that way: with `EDGE_KEY` set, a
+  request whose `x-fh-edge` is not that value (compared in constant time) gets `403`, `text/plain` `Forbidden`,
+  `cache-control: no-store`, before its path, cookies or body are looked at and before the app is built
+  (`services/api/src/handler.ts`; docs/deploy.md, "The firewall"). Without `EDGE_KEY`, as on the local server, nothing is refused. Login/registration errors are generic; a sign-in
   ends after 5 wrong second-factor codes and an account may try 30 codes a day (`429 too_many_attempts`), on
   top of Cognito's own lockout.
 - Living people and children: shown in full like everyone else (family decisions, 24 Dec 2026; see the
@@ -1609,9 +1612,9 @@ reference: `src/deps.ts` (`AppDeps`, the `deps` every route and the MCP/OAuth mo
   right now) unless its address has more than 10 of them waiting: the youngest of the address with the most go first.
   A table full of younger or approved ones answers `429` with `Retry-After`. One address registers at most 15 an hour
   and 40 a day (`429` too). **Which address** (`core/caller.ts`): CloudFront sends the API a header, `x-fh-edge`, whose
-  value only the stack and the function know (`EDGE_KEY`, the random part of the stack's id; CloudFront writes over one a
+  value only the stack and the function know (`EDGE_KEY`, the last part of the stack's id; CloudFront writes over one a
   viewer sends). With it, the address is the last entry of `X-Forwarded-For` that is not API Gateway's own peer: the one
-  CloudFront saw, whatever the viewer wrote before it. Without it, as at the API's own address, it is only what API
+  CloudFront saw, whatever the viewer wrote before it. Without it (a function that was given no key: one that has it refuses the request) it is only what API
   Gateway saw (`requestContext.http.sourceIp`), and no header is believed. An IPv6 address counts as its /64; kept is a
   hash. Registration documents over 8 kB are
   refused. A `client_id` that is an `https://` URL is a Client ID Metadata Document: the Lambda fetches it
@@ -4411,9 +4414,18 @@ person asked to agree gets one email for the set.
   `reading` that came with those).
 - The sender gets one email per set and call (how many were kept and not, and the reasons an administrator typed); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
-- Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, a change that would take anything out of the
+- **An assistant decides only what its own administrator sent** (`via: 'mcp'`; `ownPiece` in `core/suggestions.ts`): the
+  pieces whose recorded sender (`author_id`, written from the session or token they came with) is the account the
+  assistant acts for, whichever of its connections or tokens sent them, or its holder on the site. Anything else, from a
+  member, a member's assistant or another administrator, or with no sender on record, can be neither kept nor declined:
+  `refused`, `sent_by_others`, and it stays waiting. `rest` covers only the assistant's own part of a set and gives the
+  others back with that code. A member's text can therefore ask an assistant for no decision it could make. The tools say it:
+  `mayDecide` on every waiting piece; `mayDecide` and `onlyRead` (counts) on every entry of the queue; and
+  `waitForAPerson: {pieces, say, url}`, with the address of the review page, in `get_review_set` and `decide_review`. What
+  is applied at once, without waiting, is not touched by this.
+- Of those, a removal, a change that would take anything out of the
   record as it is at that moment (`takesAway`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
-  attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
+  attached may be declined through an assistant but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
 - A piece an administrator has hidden is decided by nobody until it is shown again: `409 hidden` on the site (`refused`,
   `hidden` in a list of decisions); to an assistant, to its sender and to whoever was asked it is `404 not_found`, as an
   id that does not exist. It is in no list or `reading`, and does not count against its sender's limits or as

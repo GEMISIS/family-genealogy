@@ -97,8 +97,8 @@ function rateRule(name: string, priority: number, limit: number, paths?: readonl
  *
  * A web ACL for CloudFront can only be made in us-east-1, which is where lib/config.ts keeps the whole stack.
  * There are no managed rule groups
- * and no logging: each would add a charge. It does not cover the API's own execute-api address (docs/deploy.md,
- * "The firewall").
+ * and no logging: each would add a charge. It does not cover the API's own execute-api address, where the
+ * function itself refuses everybody (docs/deploy.md, "The firewall").
  */
 export class Firewall extends Construct {
   readonly arn: string;

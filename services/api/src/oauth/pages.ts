@@ -129,7 +129,7 @@ export function consentPage(v: ConsentView): HttpRes {
     ? '<label class="switch" for="oa-admin"><input type="checkbox" id="oa-admin" name="admin" value="yes" aria-describedby="oa-admin-can"><span>Let this app act as an administrator</span></label>\n' +
       '<div id="oa-admin-can" class="note"><p>Leave it off unless you want this app to do an administrator’s work for you. With it on, the app can, in your name:</p>\n<ul>\n' +
       '<li>add to pages and change them at once, without a review;</li>\n' +
-      '<li>decide what relatives have sent for review;</li>\n' +
+      '<li>read what waits for review, and decide what you or your own assistants sent (what relatives sent, you decide on the site);</li>\n' +
       '<li>see everyone’s accounts, with their email addresses, link them to people in the tree, and disable them;</li>\n' +
       '<li>make and withdraw invites.</li>\n</ul>\n' +
       '<p>You can switch it on or off for this app later, on your account page.</p></div>\n'

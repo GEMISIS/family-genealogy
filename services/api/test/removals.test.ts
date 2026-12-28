@@ -11,7 +11,7 @@ import { isRemoval, takesAway, there } from '../src/core/removals';
 import { Plan } from '../src/db/sync';
 import { ITEM_KEYS, OPS } from '../src/mcp/update';
 import type { TestApp } from './fixtures';
-import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, signInAdmin, signUpRelative } from './fixtures';
+import { Client, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, sentToWait, signInAdmin, signUpRelative } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const raw = () => {
@@ -183,19 +183,18 @@ describe('every value an administrator\'s assistant can send', () => {
     expect(wrong).toEqual([]);
   }, 60_000);
 
-  it('what a member sends so is not kept through an assistant either', async () => {
+  it('what another assistant of theirs sent to wait is not kept through it either', async () => {
     const w = await world();
+    const plain = (await w.admin.post('/api/me/tokens', { label: 'Without the right' })).body.token as string;
+    const call = async (name: string, args: Record<string, unknown>) => (await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { csrf: false, origin: null, cookies: false, headers: { accept: 'application/json', authorization: `Bearer ${w.helper}`, 'mcp-protocol-version': '2025-11-25' } })).body.result;
     for (const [person, op] of [
       ['gus', { op: 'fields', fields: { born: { d: 'unknown' } }, was: { born: { d: '3 May 1950' } } }],
       ['gus', { op: 'life-edit', id: 'site-ev', item: { type: 'event', kind: 'work', title: 'Kept bees for the abbey', date: '1970', place: 'Marlow', toYear: null } }],
       ['sam', { op: 'service-edit', id: 's1', service: { unit: 'Co. B' }, was: {} }],
     ] as const) {
-      const sent = await w.bea.post(`/api/people/${person}/profile/changes`, { op, sources: [{ kind: 'link', url: 'https://example.org/a', title: 'A register' }] });
-      expect(sent.status, JSON.stringify(sent.body).slice(0, 200)).toBe(202);
-      const headers = { accept: 'application/json', authorization: `Bearer ${w.helper}`, 'mcp-protocol-version': '2025-11-25' };
-      const kept = await new Client(w.t.app).send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'decide_review', arguments: { decisions: [{ id: sent.body.change.id, decision: 'keep' }] } } }, { csrf: false, origin: null, cookies: false, headers });
-      expect(JSON.stringify(kept.body.result), JSON.stringify(op)).toContain('needs a person');
-      expect((await w.t.db.query<any>('SELECT status FROM fh.suggestion WHERE id = $1', [sent.body.change.id]))[0].status).toBe('pending');
+      const id = await sentToWait(w.t, plain, person, op);
+      expect((await call('decide_review', { decisions: [{ id, decision: 'keep' }] })).structuredContent.results, JSON.stringify(op)).toMatchObject([{ outcome: 'needs a person' }]);
+      expect((await w.t.db.query<any>('SELECT status FROM fh.suggestion WHERE id = $1', [id]))[0].status).toBe('pending');
     }
   });
 });

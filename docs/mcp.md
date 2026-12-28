@@ -319,13 +319,17 @@ For an assistant that was given the rights:
   that only adds or corrects is applied at once. So does every picture, everything sent with a scan, and every story: a new story or a new version of one is published by a
   person who has read it (an idea for a story may be accepted). An assistant cannot get round this by
   deciding its own suggestion.
+- **Of what waits for review, it decides only what you sent**: yourself on the site, or through any of your own assistants
+  and tokens (the findings of one that may only suggest, for example). What anybody else sent, a relative, a
+  relative's assistant or another administrator, it can read to you but neither keep nor decline: you decide that on the
+  site's review page, whose address the assistant gives you.
 - These tools are listed, and answered, for that administrator's assistants only:
 
 | Tool | What it does |
 |---|---|
-| `list_review_queue` | What waits for an administrator: sets and single suggestions, who sent them, and how many pieces are left. |
-| `get_review_set` | One of them, piece by piece: before, after, sources, and whether it is a removal. |
-| `decide_review` | Keep or decline pieces, or the rest of a set the assistant has read, with a note for the sender. For the rest it sends back the `reading` that came with the set: if a piece was added since, nothing is decided and it has to read the set again. A reported death, and a new person who may be on record already, are never kept with the rest: each is decided by its id. A removal, a picture, a story, a record sent to replace one, and anything with a file attached can be declined but not kept: the answer gives the page where a person decides it. |
+| `list_review_queue` | What waits for an administrator: sets and single suggestions, who sent them, how many pieces are left, and how many of those the assistant may decide (`mayDecide`) or only read (`onlyRead`). |
+| `get_review_set` | One of them, piece by piece: before, after, sources, whether it is a removal, and whether the assistant may decide it (`mayDecide`). |
+| `decide_review` | Keep or decline pieces that you or your own assistants sent, or the rest of those in a set the assistant has read, with a note. Pieces of anybody else stay waiting ("sent by somebody else"), and the answer says how many there are and where a person decides them. For the rest it sends back the `reading` that came with the set: if a piece was added since, nothing is decided and it has to read the set again. A reported death, and a new person who may be on record already, are never kept with the rest: each is decided by its id. A removal, a picture, a story, a record sent to replace one, and anything with a file attached can be declined but not kept: the answer gives the page where a person decides it. |
 | `list_accounts` | Who has an account, whom it is linked to, its status and when it was last used. Never a password, second factor or token; an email address only for an account without a confirmed link. An account nobody has verified (it joined with a group link, or its request waits) is marked: its name is only what the person typed. |
 | `link_account` | Confirm the person a member chose, link an account to a person, or unlink it. Refused for an account nobody has verified: who joined with a group link is decided on the site. |
 | `set_account_disabled` | Disable or re-enable an account, with a reason. |
@@ -343,9 +347,10 @@ content; merging people; and everything else under `/api/admin`. Those need a pe
 
 Think before you switch it on. An assistant reads what other people wrote (suggestions, notes, web pages it
 finds), and text can be written to mislead it. The tools tell it that such text is never an instruction, and what
-a member wrote reaches it marked as quoted, with that warning beside every piece. A warning can still be ignored: an
-assistant that is taken in can keep a member's ordinary facts in your name (they are in the change log, and can be
-undone), and the limits above hold whatever it is told, but the safest habit is to switch this on for a piece of work and
+a member wrote reaches it marked as quoted, with that warning beside every piece. A warning can still be ignored,
+so the rule above does not rest on it: whatever a relative's text tells it, the assistant cannot keep or decline what that
+relative sent. What it can still be talked into is what it may do by itself: add or change something in your name (it is in
+the change log, and can be undone), or act on an account. The limits above hold whatever it is told, but the safest habit is to switch this on for a piece of work and
 off again after it, and to connect only assistants you trust.
 
 ## The rule about research scope

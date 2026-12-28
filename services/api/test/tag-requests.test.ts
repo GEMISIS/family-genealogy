@@ -364,16 +364,15 @@ describe('the email when a request is turned down', () => {
     expect(declinedMail(t)).toEqual([]);
   });
 
-  it('turned down by an administrator\'s assistant: the member is told, without what the assistant wrote', async () => {
+  it('an administrator\'s assistant cannot turn down what a member asked: it waits, and nobody is told anything', async () => {
     const { t, admin, bea } = await world();
     await admin.patch('/api/media/m-gus/tags/gus', { region });
     const asked = await bea.post('/api/media/m-gus/tags/gus/replace', { personId: 'ned' });
     const { token } = (await admin.post('/api/me/tokens', { label: 'Agent', admin: true })).body;
     const helper = (await t.app.deps.bearerUser({ method: 'POST', path: '/mcp', query: {}, headers: { authorization: `Bearer ${token}` }, cookies: {}, body: null }))!;
-    await t.app.deps.suggestions.decide(helper, asked.body.suggestionId, { decision: 'reject', note: 'Written by a machine.' }, { via: 'mcp' });
-    const [mail] = declinedMail(t);
-    expect(mail.text).toContain('The reason given is under My suggestions.');
-    for (const body of [mail.subject, mail.text, mail.html]) expect(body).not.toMatch(/Written by|Why/);
+    for (const decision of ['reject', 'approve']) await expect(t.app.deps.suggestions.decide(helper, asked.body.suggestionId, { decision, note: 'Written by a machine.' }, { via: 'mcp' })).rejects.toMatchObject({ status: 403, code: 'sent_by_others' });
+    expect(declinedMail(t)).toEqual([]);
+    expect((await t.app.deps.suggestions.get(asked.body.suggestionId))?.status).toBe('pending');
   });
 
   it('renders the reason as text, never as markup', () => {
