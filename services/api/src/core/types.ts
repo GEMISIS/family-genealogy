@@ -506,6 +506,8 @@ export interface SessionUser {
   unlinked?: boolean;
   /** The second step this account signs in with, as the site recorded it; absent until one was used. */
   mfa?: 'totp' | 'email' | 'totp+email';
+  /** They have not said yet how they want to sign in from now on: the app asks once, after the first emailed code. */
+  choose?: true;
   /**
    * Whether "Is this you?" has been answered with yes for the person the account is tied to. Without
    * it the account gets no family data: only its own account and the setup routes (and, for an

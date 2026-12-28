@@ -179,7 +179,9 @@ async function editorNames(q: Queryable, id: string, row: Row): Promise<EditorNa
 
 /** An account removed for good takes its address with it: off the invitation it came with, and out of what the log says of that. */
 async function forgetAddress(q: Queryable, sub: string, at: string): Promise<void> {
-  for (const { id } of await q.query<{ id: string }>('UPDATE fh.invite SET email = NULL, updated_at = $2 WHERE used_by = $1 AND email IS NOT NULL RETURNING id', [sub, at])) {
+  for (const { id, email } of await q.query<{ id: string; email?: string | null }>('SELECT * FROM fh.invite WHERE used_by = $1', [sub])) {
+    if (!email) continue;
+    await q.execute('UPDATE fh.invite SET email = NULL, updated_at = $2 WHERE id = $1', [id, at]);
     for (const e of await q.query<Row>("SELECT id, detail FROM fh.change_log WHERE table_name = 'invite' AND row_id = $1", [id])) {
       if (!isPlainObject(e.detail) || !('to' in e.detail)) continue;
       const { to: _to, ...rest } = e.detail;
@@ -960,16 +962,17 @@ export function createAdminService(deps: AdminDeps): AdminService {
         if (!(await db.query('SELECT 1 FROM fh.account WHERE id = $1', [id])).length) return notFound('account');
         // the address the notice goes to, read while the identity still exists
         const address = (await deps.notices?.addressOf(id)) ?? null;
-        // sessions and agent tokens end first, then the identity, then the row; the person row stays
+        // sessions and agent tokens end first; then the row and the identity together, the identity last and inside the
+        // transaction: should either fail, both are still there (disabled) and it can be done again. The person row stays.
         await db.execute("UPDATE fh.account SET status = CASE WHEN person_id IS NULL THEN status ELSE 'disabled' END, updated_at = $2 WHERE id = $1", [id, at]);
         await deps.endSessions(id);
         await deps.auth.setDisabled(id, true).catch(() => undefined);
         await deps.tokens.revokeAllForUser(id);
-        await deps.auth.deleteUser(id);
         await db.tx(async (q) => {
           await q.execute('DELETE FROM fh.account WHERE id = $1', [id]);
           await forgetAddress(q, id, at);
           await writeAudit(q, nowMs, admin, { action: 'account-removed', kind: 'account', target: id, reason });
+          await deps.auth.deleteUser(id);
         });
         deps.forgetUser(id);
         deps.log?.('admin_removed', { kind, by: admin.sub });

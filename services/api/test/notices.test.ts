@@ -4,7 +4,7 @@
  * sent when the change fails; a mail service that fails or hangs never changes the route's answer.
  */
 import { describe, expect, it } from 'vitest';
-import { mailName, maskEmail, renderNotice, renderProfileMessage, renderTagDeclined, whenUtc } from '../src/core/notices';
+import { mailName, maskEmail, maskWhole, renderNotice, renderProfileMessage, renderTagDeclined, whenUtc } from '../src/core/notices';
 import type { Notice, ProfileMessage } from '../src/core/notices';
 import { totpNow } from '../src/core/totp';
 import type { Mailer } from '../src/ports';
@@ -262,7 +262,6 @@ describe('what a notice looks like', () => {
     { kind: 'email-codes-on' },
     { kind: 'email-codes-off' },
     { kind: 'second-step-reset' },
-    { kind: 'email-changed-old', newAddress: 'gardener.new@example.org' },
     { kind: 'email-changed-new' },
     { kind: 'admin-granted' },
     { kind: 'admin-removed' },
@@ -298,9 +297,12 @@ describe('what a notice looks like', () => {
 
   it('the old address hears of a new one only masked', () => {
     const newAddress = 'gardener.new@example.org';
-    const { subject, html, text } = renderNotice(SITE, { kind: 'email-changed-old', newAddress }, 0);
+    const { subject, html, text } = renderNotice(SITE, { kind: 'email-changed-old', newAddress, link: 'a.b', days: 7 }, 0);
     expect(maskEmail(newAddress)).toBe('g•••@example.org');
-    expect(html).toContain('g•••@example.org');
+    // (the host as well: whoever typed the address chose it, and it must say nothing to whoever reads this)
+    expect(html).toContain('g•••@e•••.org');
+    expect(html).not.toContain('@example.org');
+    expect(maskWhole('x@your-account-is-locked.example.org')).toBe('x•••@y•••.org');
     for (const s of [subject, html, text]) {
       expect(s).not.toContain(newAddress);
       expect(s).not.toContain('gardener');

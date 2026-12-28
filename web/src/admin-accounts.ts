@@ -203,8 +203,13 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
         { title: 'Make ' + name + ' an administrator?', body: '<p>' + esc(name) + ' is added to the <code>admins</code> group of the user pool. Administrators decide suggestions, which changes the record, see every account, and can invite, hide and remove.</p>', ok: 'Make administrator' },
         () => adminApi.setAdmin(x.sub, !x.isAdmin), x.isAdmin ? name + ' is no longer an administrator.' : name + ' is now an administrator.', ACCOUNT_REFUSED);
       /* one press for whatever keeps them out; the server knows whether codes are emailed here, and what to tell them */
-      else if (act === 'mfa') ask(b, { title: 'Help ' + name + ' sign in again?', body: '<p>For a forgotten password or a lost phone. <b>Be sure it is really ' + esc(name) + ' who is asking</b>: speak to them first.</p><p>They are signed out everywhere, an authenticator app they had stops working, and an email to <b>' + esc(x.email) + '</b> tells them what to do next.</p><p>Their assistants stay connected: “Sign out everywhere” ends those. The change log keeps that you did this, and when.</p>', ok: 'Help them sign in again' },
-        () => adminApi.resetMfa(x.sub).then((r) => { if (r.sent === false) throw Object.assign(new Error('Their second step is cleared, but the email to them could not be sent just now. Press the button again in a minute.'), { code: 'mail_failed', status: 502 }); }), 'We have emailed ' + name + ' what to do next. If it does not arrive, ask them to look in their spam folder.', ACCOUNT_REFUSED);
+      else if (act === 'mfa') {
+        formBox.hidden = true; formBox.innerHTML = '';
+        signOutDialog({ title: 'Help ' + name + ' sign in again?', body: '<p>For a forgotten password or a lost phone. <b>Be sure it is really ' + esc(name) + ' who is asking</b>: speak to them first.</p><p>They are signed out everywhere, an authenticator app they had stops working, and an email to <b>' + esc(x.email) + '</b> tells them what to do next.</p>',
+          tick: 'Also disconnect their assistants and personal tokens', ok: 'Help them sign in again', busy: 'One moment…', opener: b,
+          run: (assistants) => adminApi.resetMfa(x.sub, assistants).then((r) => { if (r.sent === false) throw Object.assign(new Error('Their second step is cleared, but the email to them could not be sent just now. Press the button again in a minute.'), { code: 'mail_failed', status: 502 }); }),
+          done: (assistants) => { done('We have emailed ' + name + ' what to do next' + (assistants ? ', and disconnected their assistants and personal tokens' : '') + '. If it does not arrive, ask them to look in their spam folder.')(); } });
+      }
       else if (act === 'out') {
         formBox.hidden = true; formBox.innerHTML = '';
         signOutDialog({ title: 'Sign ' + name + ' out everywhere?', body: '<p>' + esc(name) + ' is signed out of this site at once, on every device, and has to sign in again on each. Their password and two-factor sign-in stay as they are, and they are told by email.</p>',

@@ -20,7 +20,7 @@ import { FactAdminError, isFactType } from '../core/fact-admin';
 import { AccessError, inviteGroup, inviteLink, invitePerson, inviteView, invites, linkAccount, listAccounts, setAccountDisabled, signOutEverywhere, withdrawInvite } from '../core/accounts';
 import { writeAudit } from '../core/audit';
 import { GROUP_MAX_USES } from '../core/invites';
-import { inviteByEmail, sendAgain } from '../core/invitations';
+import { canInviteByEmail, inviteByEmail, sendAgain } from '../core/invitations';
 import { sendResetAgain } from '../core/reset-codes';
 import { HELP_DAYS, makeHelpLink } from '../core/sign-in-help';
 import { endIdTokens } from '../core/session';
@@ -72,7 +72,7 @@ export const adminRoutes: Route[] = [
   adminOnly('GET', '/api/admin/invites', async ({ deps }) => {
     const { list, snap } = await invites(deps);
     // canEmail: the site can send an invitation itself (else its administrators pass links on by hand)
-    return json(200, { invites: list.map((i) => inviteView(i, snap, deps.now())), canEmail: deps.config.emailCodes === true });
+    return json(200, { invites: list.map((i) => inviteView(i, snap, deps.now())), canEmail: await canInviteByEmail(deps) });
   }),
 
   // An invite is for one named person in the tree, works once, and expires: `expiresDays` is
@@ -206,15 +206,20 @@ export const adminRoutes: Route[] = [
   // for choosing a new password (core/sign-in-help.ts); `sent`: whether that email went out (if not, this can be done again).
   // Where they are not, the next sign-in, with the password, starts enrolment again, and until they
   // enrol the password alone opens enrolment.
+  // Their assistants and personal tokens go as well unless `assistants` is false, and the email says which it was.
   // Either way: check that the request really comes from the member before doing this.
-  adminOnly('POST', '/api/admin/users/:sub/mfa-reset', async ({ params, user, deps }) => {
+  adminOnly('POST', '/api/admin/users/:sub/mfa-reset', async ({ req, params, user, deps }) => {
+    const { assistants: tick } = readJsonBody(req);
     if (!isSub(params.sub)) return error(404, 'not_found');
+    if (tick !== undefined && typeof tick !== 'boolean') return error(400, 'invalid_input', 'assistants must be true or false.');
+    const assistants = tick !== false;
     if (params.sub === user.sub) return error(400, 'cannot_change_self', 'You cannot reset your own two-factor sign-in. Ask another admin.');
     const target = await deps.auth.getUser(params.sub);
     if (!target) return error(404, 'not_found');
     try {
       await deps.auth.resetMfa(params.sub);
     } catch (e) {
+      if (e instanceof AuthError && e.code === 'no_factor') return error(502, 'no_code', 'That could not be done just now. Nothing was changed: try again in a little while.');
       if (e instanceof AuthError) return error(404, 'not_found');
       throw e;
     }
@@ -223,12 +228,13 @@ export const adminRoutes: Route[] = [
     await endIdTokens(deps.kv, params.sub, nowMs);
     await deps.profiles.patch(params.sub, { mfa: null, mfaSetAt: null, mfaResetAt: new Date(nowMs).toISOString(), mfaResetBy: user.sub });
     deps.forgetUser(params.sub);
-    await writeAudit(deps.db, nowMs, user, { action: 'two-factor-reset', target: params.sub, reason: '' });
+    if (assistants) await deps.tokens.revokeAllForUser(params.sub);
+    await writeAudit(deps.db, nowMs, user, { action: 'two-factor-reset', target: params.sub, reason: '', detail: { assistants } });
     deps.log('mfa_reset', { target: params.sub, by: user.sub });
     // ("Forgot your password?" sent them nothing while their mailbox was the second step: they may ask again at once)
     await sendResetAgain(deps, target.email);
     // until they enrol again the password alone opens enrolment: the holder must know at once
-    const sent = await deps.notices.send(target.email, deps.config.emailCodes ? { kind: 'sign-in-help', link: await makeHelpLink(deps, params.sub), days: HELP_DAYS } : { kind: 'second-step-reset' });
+    const sent = await deps.notices.send(target.email, deps.config.emailCodes ? { kind: 'sign-in-help', link: await makeHelpLink(deps, params.sub), days: HELP_DAYS, assistants } : { kind: 'second-step-reset', assistants });
     return json(200, { ok: true, sent });
   }),
 

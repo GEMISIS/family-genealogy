@@ -52,7 +52,7 @@ describe('the whole journey', () => {
     expect((await join(c, code, 'weak')).body.error).toBe('weak_password');
     const chosen = await join(c, code);
     // no second proof of the mailbox by a registration code: the one code is that of the first sign-in, and Cognito insists on it
-    expect(chosen.body).toEqual({ next: 'code', factor: 'email', sentTo: 'b***@e***', canEmail: false, first: true });
+    expect(chosen.body).toEqual({ next: 'code', factor: 'email', sentTo: 'b***@e***', canEmail: false });
     expect(session(chosen)).toBe(false);
     expect((await c.get('/api/me')).status).toBe(401);
     expect(await accounts()).toMatchObject([{ person_id: 'bea', status: 'pending' }]);
@@ -64,7 +64,7 @@ describe('the whole journey', () => {
     expect(await accounts()).toEqual([{ person_id: 'bea', email: EMAIL, status: 'active', link_state: 'confirmed', setup_state: 'details' }]);
     expect((await list())[0]).toMatchObject({ status: 'used', usedBy: EMAIL, waiting: false });
     // Cognito sent them no email of its own: an invitation, and nothing else from the site either
-    expect(t.outbox).toHaveLength(1);
+    expect(mails()).toHaveLength(1);
 
     // everything a confirmed member can, from the first minute: the record, their own page at once, a suggestion about another
     expect((await c.get('/api/people/gus')).status).toBe(200);
@@ -163,7 +163,7 @@ describe('the link is one mailbox\'s', () => {
     await join(new Client(t.app), newest());
     t.advance(DAY);
     const c = new Client(t.app);
-    expect((await c.post('/api/auth/login', { email: EMAIL, password: PASSWORD })).body).toMatchObject({ next: 'code', first: true });
+    expect((await c.post('/api/auth/login', { email: EMAIL, password: PASSWORD })).body).toMatchObject({ next: 'code' });
     expect((await enter(c)).body.user).toMatchObject({ personId: 'bea', settled: true });
     expect(await accounts()).toMatchObject([{ status: 'active' }]);
   });
@@ -291,7 +291,7 @@ describe('addresses and people that have an account already', () => {
     expect(await t.auth.factorsOf(sub)).toEqual(['totp']);
     expect((await new Client(t.app).post('/api/auth/login', { email: EMAIL, password: PASSWORD })).status).toBe(200);
     expect((await new Client(t.app).post('/api/auth/login', { email: EMAIL, password: 'Another-Horse-7' })).status).toBe(401);
-    expect((await open(newest())).status).toBe(200); // (it names whom the email named, and nothing about the address)
+    expect((await open(newest())).body).toEqual(dead.body);
   });
 
   it('a user somebody made in the user pool, who has not signed in here: left as it is, and the administrator is told nothing the site does not show', async () => {

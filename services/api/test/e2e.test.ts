@@ -50,13 +50,13 @@ describe('the whole journey', () => {
     const conf = await c.post('/api/auth/confirm', { email, code: t.auth.lastCode(email), password: PASSWORD });
     expect(conf.status).toBe(200);
     // the sign-in goes straight on to its code: no session yet
-    expect(conf.body).toEqual({ ok: true, next: 'code', factor: 'email', sentTo: 'c***@f***', canEmail: false, first: true });
+    expect(conf.body).toEqual({ ok: true, next: 'code', factor: 'email', sentTo: 'c***@f***', canEmail: false });
     expect(c.cookie('fh_id')).toBeUndefined();
 
     // the password alone is not a session: it leads to the second factor
     const password = await c.post('/api/auth/login', { email: 'Cousin@Family.Test', password: PASSWORD });
     expect(password.status).toBe(200);
-    expect(password.body).toEqual({ next: 'code', factor: 'email', sentTo: 'c***@f***', canEmail: false, first: true });
+    expect(password.body).toEqual({ next: 'code', factor: 'email', sentTo: 'c***@f***', canEmail: false });
     expect(c.cookie('fh_id')).toBeUndefined();
     expect((await c.get('/api/me')).status).toBe(401);
 
@@ -199,6 +199,7 @@ describe('deny by default', () => {
         'GET /api/auth/mfa',
         'GET /api/auth/next',
         'GET /api/health',
+        'POST /api/auth/address-back',
         'POST /api/auth/confirm',
         'POST /api/auth/invitation',
         'POST /api/auth/join',
@@ -209,7 +210,6 @@ describe('deny by default', () => {
         'POST /api/auth/mfa/code',
         'POST /api/auth/new-password',
         'POST /api/auth/mfa/email',
-        'POST /api/auth/mfa/setup/email',
         'POST /api/auth/mfa/setup/totp',
         'POST /api/auth/mfa/setup/verify',
         'POST /api/auth/refresh',

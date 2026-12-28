@@ -218,8 +218,8 @@ export async function inviteGroup(deps: AppDeps, admin: By, input: { label?: unk
 
 /** Takes away the account that was begun with an emailed invite and never signed in, so that the invite is unused again. */
 export async function dropBegun(deps: AppDeps, inviteId: string): Promise<void> {
-  const begun = (await deps.db.query<{ id: string }>("SELECT a.id FROM fh.invite i JOIN fh.account a ON a.id = i.used_by WHERE i.id = $1 AND i.email IS NOT NULL AND a.status = 'pending'", [inviteId]))[0];
-  if (begun) await dropRegistration(deps, begun.id);
+  const begun = (await deps.db.query<{ account: string; email?: string | null }>("SELECT i.*, a.id AS account FROM fh.invite i JOIN fh.account a ON a.id = i.used_by WHERE i.id = $1 AND a.status = 'pending'", [inviteId]))[0];
+  if (begun && begun.email) await dropRegistration(deps, begun.account);
 }
 
 /** A registration that was never finished goes, with its user. False when it was finished in the meantime. */
@@ -345,7 +345,7 @@ export async function listAccounts(deps: AppDeps) {
       researchConsent: personId !== null && p.researchConsent === true,
       researchConsentAt: p.researchConsentAt ?? null,
       // two-factor sign-in as recorded at enrolment or, for a factor set up in the user pool, at its first use (null: not set up yet, or reset)
-      mfa: p.mfa ?? null,
+      mfa: p.mfa === 'choosing' ? ('email' as const) : (p.mfa ?? null),
       mfaSetAt: p.mfaSetAt ?? null,
       mfaResetAt: p.mfaResetAt ?? null,
       // the last time the account signed in or renewed its session (to the quarter hour)

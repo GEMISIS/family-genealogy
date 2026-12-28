@@ -6,7 +6,7 @@
    history) at once and kept in this tab until it has been used, so that a reload does not lose it. */
 import './ui.ts';
 import { st, u, v } from './core.ts';
-import { WEAK, authPage, nextStep, recall, remember } from './account.ts';
+import { WEAK, authPage, latestCode, nextStep, recall, remember } from './account.ts';
 import type { AuthStep } from './account.ts';
 import { api } from './store.ts';
 import type { StoreError } from './types.ts';
@@ -39,6 +39,7 @@ function passwordForm(o: { busy: string; send(password: string): Promise<AuthSte
     o.send(pw).then(nextStep).then(null, (err: StoreError) => {
       u.busy(btn, false); form.inert = false;
       if (err.code === o.gone) { o.over(err.message); return; }
+      if (err.code === 'too_many_codes') latestCode(form);
       u.showErrors(form, [err.code === 'weak_password' ? { id: 'new-pw', msg: WEAK } : { id: '', msg: err.message || 'Something went wrong. Try again.' }]);
     });
   });

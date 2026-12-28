@@ -165,6 +165,26 @@ async function endedMark(kv: KV, sub: string): Promise<EndedMark | null> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// every session but one
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The identity provider ends all sessions of an account or none. After a change of address the browser it was made in
+ * goes on and every other ends: from then on a refresh token is good only if it is that browser's or came with a sign-in
+ * since. Both are kept by their hash for as long as a refresh token can live; a second change starts the list anew (`gen`).
+ */
+const keptKey = (sub: string) => `SESSIONSKEPT#${sub}`;
+const tokenKey = (refreshToken: string) => `RT#${createHash('sha256').update(refreshToken, 'utf8').digest('hex')}`;
+const generation = async (kv: KV, sub: string): Promise<string | undefined> => (await kv.get<KVItem & { gen?: string }>(keptKey(sub), 'META'))?.gen;
+const keep = (kv: KV, sub: string, refreshToken: string, gen: string, nowMs: number) => kv.put({ pk: keptKey(sub), sk: tokenKey(refreshToken), type: 'session-kept', gen, ttl: Math.floor(nowMs / 1000) + REFRESH_MAX_AGE });
+
+export async function keepOnly(kv: KV, sub: string, refreshToken: string, nowMs: number): Promise<void> {
+  const gen = randomBytes(9).toString('base64url');
+  await keep(kv, sub, refreshToken, gen, nowMs);
+  await kv.put({ pk: keptKey(sub), sk: 'META', type: 'sessions-kept', gen, ttl: Math.floor(nowMs / 1000) + REFRESH_MAX_AGE });
+}
+
+// ---------------------------------------------------------------------------------------------
 // session → user
 // ---------------------------------------------------------------------------------------------
 
@@ -172,6 +192,11 @@ export type SessionResult =
   | { ok: true; user: SessionUser; claims: IdClaims }
   /** none: no cookie. expired: refresh and retry. invalid: sign in again. */
   | { ok: false; reason: 'none' | 'expired' | 'invalid' };
+
+/** The second step an account signs in with, for its holder: codes by email from the first one on, with the choice still to be made (`choose`). */
+export function secondStepOf(profile: Profile): Pick<SessionUser, 'mfa' | 'choose'> {
+  return profile.mfa === 'choosing' ? { mfa: 'email', choose: true } : profile.mfa ? { mfa: profile.mfa } : {};
+}
 
 /** Combines verified token claims with the stored profile. The profile wins for editable fields. */
 export function userFromClaims(claims: IdClaims, profile: Profile): SessionUser {
@@ -184,7 +209,7 @@ export function userFromClaims(claims: IdClaims, profile: Profile): SessionUser 
     personId: typeof profile.personId === 'string' && profile.personId ? profile.personId : null,
     linkStatus: linkStatusOf(profile),
     ...(profile.status === 'unlinked' ? { unlinked: true } : {}),
-    ...(profile.mfa ? { mfa: profile.mfa } : {}),
+    ...secondStepOf(profile),
     ...(profile.exists === true ? { settled: identitySettled(profile), setup: setupShown(profile) } : {}),
     // the admins group of the identity provider is the one source of truth, read from the verified token
     isAdmin: claims.groups.includes(ADMINS_GROUP),
@@ -287,6 +312,12 @@ export function createSessionService(deps: SessionDeps): SessionService {
     async begin(tokens, refreshToken) {
       try {
         const { sub, iat } = await deps.verifier.verify(tokens.idToken);
+        const gen = kv ? await generation(kv, sub) : undefined;
+        if (kv && gen !== undefined) {
+          // a renewal of a session from before all others were ended; a sign-in is a new one
+          if (refreshToken !== undefined && (await kv.get<KVItem & { gen?: string }>(keptKey(sub), tokenKey(refreshToken)))?.gen !== gen) return { ok: false, reason: 'invalid', tokens };
+          if (tokens.refreshToken) await keep(kv, sub, tokens.refreshToken, gen, (deps.now ?? Date.now)());
+        }
         const mark = await markOf(sub);
         if (kv && mark && iat < mark.before) {
           const held = tokens.refreshToken ?? refreshToken;

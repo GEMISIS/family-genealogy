@@ -381,8 +381,8 @@ export const adminApi = {
   setDisabled: (sub: string, disabled: boolean, reason?: string): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/disable', reason ? { disabled, reason } : { disabled }),
   /** Signs a member out of every browser; `assistants`: and ends their assistants and personal tokens. */
   signOut: (sub: string, assistants: boolean): Promise<OkAnswer> => api<OkAnswer>('POST', user(sub) + '/sign-out', { assistants }),
-  /** "Help them sign in again"; `sent`: the email that tells them what to do went out. */
-  resetMfa: (sub: string): Promise<OkAnswer & { sent?: boolean }> => api<OkAnswer & { sent?: boolean }>('POST', user(sub) + '/mfa-reset', {}),
+  /** "Help them sign in again"; `assistants`: and ends their assistants and personal tokens; `sent`: the email that tells them what to do went out. */
+  resetMfa: (sub: string, assistants: boolean): Promise<OkAnswer & { sent?: boolean }> => api<OkAnswer & { sent?: boolean }>('POST', user(sub) + '/mfa-reset', { assistants }),
   removeAccount: (sub: string, reason: string): Promise<{ removed: Removed }> => api<{ removed: Removed }>('POST', user(sub) + '/remove', { reason }),
   /** People by name, for an administrator whose own account is not linked yet (the ordinary search is closed to them). */
   people: (q: string, limit = 8): Promise<AdminPersonHit[]> => api<{ people: AdminPersonHit[] }>('GET', '/api/admin/people' + qs({ q, limit })).then((j) => j.people || []),

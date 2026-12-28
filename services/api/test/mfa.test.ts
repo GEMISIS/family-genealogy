@@ -104,9 +104,6 @@ describe('first sign-in: setting up the second factor', () => {
     const user = seed(t);
     const c = new Client(t.app);
     expect((await password(c)).body).toEqual({ next: 'setup', factors: ['totp'] });
-    const refused = await c.post('/api/auth/mfa/setup/email');
-    expect(refused.status).toBe(409);
-    expect(refused.body.error).toBe('email_code_unavailable');
     const key = await c.post('/api/auth/mfa/setup/totp');
     // asking for the backup changes nothing where it cannot exist
     expect((await c.post('/api/auth/mfa/setup/verify', { code: totpNow(key.body.secret, t.now()), emailBackup: true })).status).toBe(200);
@@ -175,8 +172,7 @@ describe('signing in with a second factor', () => {
     seed(t, 'email');
     const c = new Client(t.app);
     const first = await password(c);
-    // (`first`: nobody has signed in with it yet)
-    expect(first.body).toEqual({ next: 'code', factor: 'email', sentTo: 'r***@f***', canEmail: false, first: true });
+    expect(first.body).toEqual({ next: 'code', factor: 'email', sentTo: 'r***@f***', canEmail: false });
     const code = t.auth.lastCode(EMAIL)!;
     expect(code).toMatch(/^[0-9]{6}$/);
     expect(JSON.stringify(first.body)).not.toContain(code);
@@ -240,7 +236,7 @@ describe('signing in with a second factor', () => {
     await password(c);
     const code = t.auth.totpCode(EMAIL);
     const stranger = new Client(t.app);
-    for (const path of ['/api/auth/mfa/code', '/api/auth/mfa/email', '/api/auth/mfa/setup/totp', '/api/auth/mfa/setup/verify', '/api/auth/mfa/setup/email']) {
+    for (const path of ['/api/auth/mfa/code', '/api/auth/mfa/email', '/api/auth/mfa/setup/totp', '/api/auth/mfa/setup/verify']) {
       const r = await stranger.post(path, { code });
       expect(r.status, path).toBe(401);
       expect(r.body.error).toBe('signin_expired');

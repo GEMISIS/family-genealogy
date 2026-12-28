@@ -170,7 +170,7 @@ function toInvite(r: InviteRow): Invite {
     usedAt: iso(r.used_at),
     revokedAt: iso(r.revoked_at),
     email: r.email ?? null,
-    sentAt: iso(r.sent_at),
+    sentAt: iso(r.sent_at ?? null),
     ...(r.used_at !== null && r.used_status === 'pending' ? { waiting: true } : {}),
   };
 }
@@ -265,7 +265,8 @@ export async function createInvite(db: Queryable, input: CreateInviteInput, crea
   const email = input.email ?? null;
   const { code, hash } = await insertCode(
     db,
-    (hash) => db.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at, email, sent_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)', [hash, idOf(hash), personId, label || null, createdBy, expires, created, email, email === null ? null : created]),
+    // (the columns of migration 020 are named only for an invite that has something in them)
+    (hash) => email === null ? db.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)', [hash, idOf(hash), personId, label || null, createdBy, expires, created]) : db.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at, email, sent_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)', [hash, idOf(hash), personId, label || null, createdBy, expires, created, email, created]),
     email === null ? undefined : EMAILED_CODE_LENGTH,
   );
   return { id: idOf(hash), kind: 'person', code, personId, label, expiresAt: Math.floor(Date.parse(expires) / 1000), created, createdBy, usedBy: null, usedAt: null, revokedAt: null, email, sentAt: email === null ? null : created };
@@ -274,7 +275,8 @@ export async function createInvite(db: Queryable, input: CreateInviteInput, crea
 /** The row of an invite under another hash (the hash is its key, so it is written anew). False when it was used, revoked or changed in the meantime. */
 async function rehash(q: Queryable, row: InviteRow, hash: string, expires: Date | string, sent: Date | string | null, at: string): Promise<boolean> {
   if (!(await q.execute('DELETE FROM fh.invite WHERE code_hash = $1 AND used_at IS NULL AND revoked_at IS NULL', [row.code_hash]))) return false;
-  await q.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at, email, sent_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)', [hash, row.id, row.person_id, row.label, row.created_by, expires, row.created_at, at, row.email, sent]);
+  if (!row.email) await q.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)', [hash, row.id, row.person_id, row.label, row.created_by, expires, row.created_at, at]);
+  else await q.execute('INSERT INTO fh.invite (code_hash, id, person_id, label, created_by, expires_at, created_at, updated_at, email, sent_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)', [hash, row.id, row.person_id, row.label, row.created_by, expires, row.created_at, at, row.email, sent]);
   return true;
 }
 
@@ -359,7 +361,7 @@ export async function createGroupInvite(db: Queryable, input: CreateGroupInviteI
 /** Both kinds, newest first, group invites with who joined. Admin only: the caller is responsible for that check. */
 export async function listInvites(db: Queryable): Promise<Invite[]> {
   const rows = await db.query<InviteRow>(
-    'SELECT i.code_hash, i.id, i.person_id, i.label, i.created_by, i.expires_at, i.used_at, i.used_by, i.revoked_at, i.created_at, i.email, i.sent_at, a.email AS used_email, a.status AS used_status FROM fh.invite i LEFT JOIN fh.account a ON a.id = i.used_by ORDER BY i.created_at DESC, i.id LIMIT 500',
+    'SELECT i.*, a.email AS used_email, a.status AS used_status FROM fh.invite i LEFT JOIN fh.account a ON a.id = i.used_by ORDER BY i.created_at DESC, i.id LIMIT 500',
   );
   const groups = await db.query<GroupRow>('SELECT code_hash, id, label, max_uses, uses, created_by, expires_at, revoked_at, created_at FROM fh.group_invite ORDER BY created_at DESC, id LIMIT 200');
   const joined = new Map<string, InviteJoin[]>();
@@ -438,7 +440,7 @@ export async function findInvite(db: Queryable, code: unknown, nowMs: number): P
   const c = normalizeInviteCode(code);
   if (c.length < 8 || c.length > 40) return null;
   const hash = inviteHash(c);
-  const rows = await db.query<InviteRow>('SELECT code_hash, id, person_id, created_by, expires_at, used_at, used_by, revoked_at, email FROM fh.invite WHERE code_hash = $1', [hash]);
+  const rows = await db.query<InviteRow>('SELECT * FROM fh.invite WHERE code_hash = $1', [hash]);
   const r = rows[0];
   if (r) {
     if (r.revoked_at !== null || !(new Date(r.expires_at).getTime() > nowMs)) return null;
@@ -506,7 +508,49 @@ export async function invitedAsPerson(q: Queryable, accountId: string): Promise<
 
 /** Whether an account joined through an invitation the site emailed: who they are was settled with it, and they were not asked. */
 export async function invitedByEmail(q: Queryable, accountId: string): Promise<boolean> {
-  return (await q.query('SELECT 1 FROM fh.invite WHERE used_by = $1 AND email IS NOT NULL', [accountId])).length > 0;
+  return (await q.query<InviteRow>('SELECT * FROM fh.invite WHERE used_by = $1', [accountId])).some((r) => Boolean(r.email));
+}
+
+/** Whether this database can hold emailed invitations. One from before migration 020 cannot: everything else works on it. */
+export async function holdsAddresses(db: Queryable): Promise<boolean> {
+  try {
+    await db.query('SELECT email, sent_at FROM fh.invite LIMIT 0');
+    return true;
+  } catch (e) {
+    if (sqlState(e) === '42703') return false;
+    throw e;
+  }
+}
+
+/** Whether an invitation the site emailed to this address can still be taken up. Not inside a transaction (see `holdsAddresses`). */
+export async function addressInvited(db: Queryable, email: string, nowMs: number): Promise<boolean> {
+  try {
+    return (await db.query("SELECT 1 FROM fh.invite i LEFT JOIN fh.account a ON a.id = i.used_by WHERE i.email = $1 AND i.revoked_at IS NULL AND i.expires_at > $2 AND (i.used_at IS NULL OR a.status = 'pending')", [email, new Date(nowMs).toISOString()])).length > 0;
+  } catch (e) {
+    if (sqlState(e) === '42703') return false;
+    throw e;
+  }
+}
+
+/**
+ * An account that was begun with an emailed invitation and has not been signed in to yet, by its address. The invitation can be
+ * opened again until then and another password chosen, so the sign-in that finishes it has to be one that began with
+ * the password that holds. `at` says which that is: it is the row's own `updated_at`, moved on by every choice of a password
+ * (`beginAnew`), read before a password is checked, and compared in the very statement that makes the account active
+ * (`finishBegun`). So of a choice and a finish at the same moment the database lets one through.
+ */
+export interface Begun { id: string; at: string; invite: string; createdBy: string; personId: string }
+export async function begunAt(db: Queryable, email: string): Promise<Begun | null> {
+  const rows = await db.query<InviteRow & { account: string; begun_at: Date | string }>("SELECT i.*, a.id AS account, a.updated_at AS begun_at FROM fh.account a JOIN fh.invite i ON i.used_by = a.id WHERE a.email = $1 AND a.status = 'pending'", [email]);
+  const r = rows.find((x) => Boolean(x.email));
+  return r ? { id: r.account, at: iso(r.begun_at) as string, invite: r.id, createdBy: r.created_by, personId: r.person_id } : null;
+}
+/** Another password is being chosen for it: false when it has been finished (or is gone), and then the password is not to be touched. */
+export async function beginAnew(db: Queryable, accountId: string, nowMs: number): Promise<boolean> {
+  return (await db.execute("UPDATE fh.account SET updated_at = GREATEST($2::timestamptz, updated_at + interval '1 millisecond') WHERE id = $1 AND status = 'pending'", [accountId, new Date(nowMs).toISOString()])) === 1;
+}
+export async function finishBegun(db: Queryable, begun: Begun, at: string | undefined): Promise<boolean> {
+  return at !== undefined && (await db.execute("UPDATE fh.account SET status = 'active' WHERE id = $1 AND status = 'pending' AND updated_at = $2", [begun.id, at])) === 1;
 }
 
 /** The emailed code of a group registration was entered (or the account signed in): it can no longer be withdrawn as abandoned. */

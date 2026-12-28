@@ -83,6 +83,10 @@ export type AuthErrorCode =
   | 'gate'
   /** too many attempts */
   | 'limit'
+  /** the provider would not make codes by email this user's second factor: nobody gets on without one */
+  | 'no_factor'
+  /** another user has that address */
+  | 'taken'
   | 'unknown';
 
 /** The only error an AuthProvider throws on purpose. Its message is never shown to people. */
@@ -143,17 +147,17 @@ export interface AuthProvider {
    * Checks the password. Never returns tokens: two-factor sign-in is required for everyone, so the
    * answer is always what the second step is. Throws AuthError (`invalid`, `not_confirmed`, `limit`).
    * Where sign-in codes can be emailed they are what an account without a second factor gets, there and then: the
-   * answer is the `email` step, and `setup` only where they cannot be sent.
+   * answer is the `email` step, and `setup` only where they cannot be sent at all. If the provider will not have it for
+   * this user the sign-in ends (`no_factor`): the password alone never leads to setting a second factor up.
    */
   login(email: string, password: string): Promise<PendingSignIn>;
   /**
    * Answers a `password` step: the temporary password is replaced by one of the person's choosing.
    * The answer is the next step (two-factor enrolment or a code); never tokens that could be a
    * session. Throws AuthError: `password` (does not meet the policy, the step can be tried again),
-   * `expired`, `limit`. `enrolled`: the site has a second factor on record for them, which is left alone (as `login`
-   * does, this makes emailed codes the factor of an account that has none).
+   * `expired`, `limit`, `no_factor`. As with `login`, an account without a second factor gets emailed codes.
    */
-  newPassword(pending: PendingSignIn, password: string, enrolled?: boolean): Promise<PendingSignIn>;
+  newPassword(pending: PendingSignIn, password: string): Promise<PendingSignIn>;
   /** Marks the user's email as verified (they have shown that they receive mail there). */
   markEmailVerified(sub: string): Promise<void>;
   /**
@@ -171,32 +175,35 @@ export interface AuthProvider {
    */
   beginTotp(pending: PendingSignIn): Promise<{ secret: string; pending: PendingSignIn }>;
   /**
-   * Verifies the first code from the newly added authenticator. `emailBackup` also turns emailed
-   * codes on for this member (only where the provider offers them). Tokens: enrolled and signed in.
+   * Verifies the first code from the newly added authenticator. Tokens: enrolled and signed in.
    * A PendingSignIn: enrolled, one more step. `again`: enrolled, sign in again. Throws AuthError
    * (`code`, `expired`, `limit`).
    */
-  finishTotp(pending: PendingSignIn, code: string, opts: { emailBackup: boolean }): Promise<AuthTokens | PendingSignIn | 'again'>;
-  /**
-   * Makes emailed codes the member's second factor, from a `setup` step. The first code is sent
-   * when they sign in again.
-   */
-  setupEmail(pending: PendingSignIn): Promise<void>;
+  finishTotp(pending: PendingSignIn, code: string): Promise<AuthTokens | PendingSignIn | 'again'>;
   /**
    * Starts adding an authenticator app to the account of an open session (its refresh token): a new secret key. Nothing
-   * changes until `finishApp` has seen a code made with it. Throws AuthError (`invalid`: the session is over, `limit`).
+   * changes until `finishApp` has seen a code made with it. Throws AuthError (`invalid`: the session is over, or is not
+   * that of `sub`: this and the next three act only on the account the caller names, whatever the token says; `limit`).
    */
-  beginApp(refreshToken: string): Promise<{ secret: string }>;
+  beginApp(sub: string, refreshToken: string): Promise<{ secret: string }>;
   /** The first code of that app: it is a second factor from now on, in place of any app before, and with `emailBackup` beside emailed codes; without, in place of them. Throws AuthError (`code`, `invalid`, `limit`). */
-  finishApp(refreshToken: string, code: string, opts: { emailBackup: boolean }): Promise<void>;
+  finishApp(sub: string, refreshToken: string, code: string, opts: { emailBackup: boolean }): Promise<void>;
   /** Another password for the account of an open session, by whoever knows the one it has. Throws AuthError (`invalid`: the session is over or `current` is wrong, `password`, `limit`). */
-  changePassword(refreshToken: string, current: string, password: string): Promise<void>;
+  changePassword(sub: string, refreshToken: string, current: string, password: string): Promise<void>;
+  /** Whether this is the password of the account of an open session. Nothing is sent and nothing changes. Throws AuthError (`invalid`: the session is over, `limit`). */
+  checkPassword(sub: string, refreshToken: string, password: string): Promise<boolean>;
+  /** Codes by email become a user's one second factor, and any authenticator is forgotten. Nobody is signed out. Throws AuthError (`no_factor`, and then nothing has changed). */
+  useEmailCodes(sub: string): Promise<void>;
+  /** Whether anybody, waiting or not, has this address. */
+  hasUser(email: string): Promise<boolean>;
+  /** Gives a user another address, which they have proved is theirs. They sign in with it, and codes go there, from now on. Throws AuthError (`taken`). */
+  setEmail(sub: string, email: string): Promise<void>;
   /** The second factors a user has enrolled (empty before enrolment and after a reset). */
   factorsOf(sub: string): Promise<MfaFactor[]>;
   /**
    * Removes every second factor of a user and signs them out everywhere, so the next sign-in
    * starts enrolment again; where codes can be emailed, those are their second factor from here on.
-   * Throws AuthError(`invalid`) for an unknown user.
+   * Throws AuthError(`invalid`) for an unknown user, `no_factor` when they cannot be (and then nothing has changed).
    */
   resetMfa(sub: string): Promise<void>;
   refresh(refreshToken: string): Promise<AuthTokens>;
@@ -231,6 +238,8 @@ export interface IdClaims {
   /** Seconds since the epoch. */
   iat: number;
   exp: number;
+  /** When the holder signed in, password and second factor. A renewed token has the time of its sign-in, not of the renewal. */
+  authTime?: number;
 }
 
 export class TokenExpiredError extends Error {

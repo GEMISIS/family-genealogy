@@ -18,7 +18,7 @@ import { asText } from './validate';
 
 export const AUDIT_ACTIONS = [
   'suggestion-removed', 'attachment-removed', 'two-factor-reset', 'hidden', 'unhidden', 'removed',
-  'account-removed', 'account-disabled', 'account-enabled', 'signed-out-everywhere', 'role-changed', 'assistant-admin-changed', 'assistant-connected', 'invite-created', 'invite-link-made', 'invite-sent-again', 'invite-revoked',
+  'account-removed', 'account-disabled', 'account-enabled', 'signed-out-everywhere', 'address-changed', 'address-put-back', 'role-changed', 'assistant-admin-changed', 'assistant-connected', 'invite-created', 'invite-link-made', 'invite-sent-again', 'invite-revoked',
   'identity-confirmed', 'identity-declined', 'identity-self-confirmed', 'identity-claimed', 'identity-request-approved', 'identity-request-declined', 'link-confirmed', 'link-removed',
   'contribution-approved', 'contribution-declined', 'tag-request-declined', 'profile-change-declined',
   'share-created', 'share-stopped',

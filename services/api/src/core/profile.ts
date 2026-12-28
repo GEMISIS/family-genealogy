@@ -53,8 +53,9 @@ export interface Profile {
   researchConsentAt?: string | null;
   /** The admin whose invite this account registered with. */
   invitedBy?: string | null;
-  /** Second factor the member set up, as the site recorded it at enrolment: authenticator app, emailed codes or both. */
-  mfa?: 'totp' | 'email' | 'totp+email' | null;
+  /** Second factor the member set up, as the site recorded it at enrolment: authenticator app, emailed codes or both.
+      `choosing`: they signed in with an emailed code, which is their second step for the time being, and have not said yet whether it is to stay. */
+  mfa?: 'totp' | 'email' | 'totp+email' | 'choosing' | null;
   mfaSetAt?: string | null;
   /** ISO time and admin id of the last "Help them sign in again". */
   mfaResetAt?: string | null;
@@ -115,7 +116,7 @@ export function profileOf(r: AccountRow): Profile {
     researchConsent: r.research_consent === true,
     researchConsentAt: iso(r.research_consent_at),
     invitedBy: r.invited_by,
-    mfa: r.mfa === 'totp' || r.mfa === 'email' || r.mfa === 'totp+email' ? r.mfa : null,
+    mfa: r.mfa === 'totp' || r.mfa === 'email' || r.mfa === 'totp+email' || r.mfa === 'choosing' ? r.mfa : null,
     mfaSetAt: iso(r.mfa_set_at),
     mfaResetAt: iso(r.mfa_reset_at),
     mfaResetBy: r.mfa_reset_by,

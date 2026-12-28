@@ -33,11 +33,21 @@ export type Notice =
   | { kind: 'authenticator-set-up'; emailBackup?: boolean }
   | { kind: 'email-codes-on' }
   | { kind: 'email-codes-off' }
-  | { kind: 'second-step-reset' }
+  /** `assistants`: they and the personal tokens were ended with it. */
+  | { kind: 'second-step-reset'; assistants?: boolean }
   /** The same where sign-in codes are emailed: an administrator helps a member in again. `link`: the secret of the page that lets them choose a new password (core/sign-in-help.ts). */
-  | { kind: 'sign-in-help'; link: string; days: number }
-  /** To the old address. `newAddress` is shown masked only. */
-  | { kind: 'email-changed-old'; newAddress: string }
+  | { kind: 'sign-in-help'; link: string; days: number; assistants: boolean }
+  /** The password of an account that has just been joined was cleared, because another with the invitation's link had set theirs (routes/auth.ts `join`). */
+  | { kind: 'password-again'; link: string; days: number }
+  /** To the administrator whose invitation it was. */
+  | { kind: 'invitation-taken-up'; person: string; email: string }
+  /** To the address there is: another was asked for (core/address-change.ts). Shown masked only. */
+  | { kind: 'address-asked'; newAddress: string }
+  /** To the old address. `newAddress` is shown masked only; `link`: the secret of the page that puts the old one back. */
+  | { kind: 'email-changed-old'; newAddress: string; link: string; days: number }
+  /** The old address was put back: to it, and to the one that had taken its place. */
+  | { kind: 'address-put-back' }
+  | { kind: 'address-no-longer' }
   | { kind: 'email-changed-new' }
   | { kind: 'admin-granted' }
   | { kind: 'admin-removed' }
@@ -98,6 +108,12 @@ export function maskEmail(address: string): string {
   const at = address.lastIndexOf('@');
   if (at < 1) return '•••';
   return `${address[0]}•••${address.slice(at)}`;
+}
+
+/** The same with the host hidden too (`g•••@e•••.org`): whoever typed the address chose its host, which must not say anything to whoever reads the notice. */
+export function maskWhole(address: string): string {
+  const host = /@([^@.])[^@]*\.([a-z]{2,10})$/i.exec(address);
+  return host ? `${address[0]}•••@${host[1]}•••.${host[2]}` : '•••';
 }
 
 const origin = (site: NoticeSite) => site.siteOrigin.replace(/\/+$/, '');
@@ -195,7 +211,7 @@ function appRows(app: string | null | undefined, to: SentTo): [string, string][]
 /** A mail program makes a link of a host by itself: not of one whose dots stand apart. */
 const unlinked = (html: string): string => html.replace(/\.(?=[a-z0-9-])/gi, '<span>.</span>');
 
-function specOf(n: Exclude<Notice, { kind: 'sign-in-help' }>): Spec {
+function specOf(n: Exclude<Notice, LetterNotice>): Spec {
   switch (n.kind) {
     case 'password-changed':
       return { subject: 'Your password was changed', heading: 'Your password was changed', what: 'Password changed', lead: 'The password of your account on {site} was changed from your account page.', who: 'own' };
@@ -211,7 +227,7 @@ function specOf(n: Exclude<Notice, { kind: 'sign-in-help' }>): Spec {
         who: 'own',
       };
     case 'email-codes-on':
-      return { subject: 'Emailed sign-in codes were turned on', heading: 'Emailed sign-in codes were turned on', what: 'Emailed codes turned on', lead: 'Codes sent to this address can now be used as the second step of signing in to your account on {site}.', who: 'own' };
+      return { subject: 'Emailed sign-in codes were turned on', heading: 'Emailed sign-in codes were turned on', what: 'Emailed codes turned on', lead: 'Codes sent to this address are now the second step of signing in to your account on {site}. An authenticator app that was set up before does not work any more.', who: 'own' };
     case 'email-codes-off':
       return { subject: 'Emailed sign-in codes were turned off', heading: 'Emailed sign-in codes were turned off', what: 'Emailed codes turned off', lead: 'Codes sent to this address can no longer be used as the second step of signing in to your account on {site}.', who: 'own' };
     case 'second-step-reset':
@@ -220,11 +236,9 @@ function specOf(n: Exclude<Notice, { kind: 'sign-in-help' }>): Spec {
         heading: 'Your second sign-in step was reset',
         what: 'Second step reset by an administrator',
         lead: 'A family administrator reset the second step of signing in to your account on {site}, and you were signed out of every browser.',
-        more: ['The next time you sign in, you will be asked to set it up again, for example with an authenticator app on your phone.'],
+        more: ['The next time you sign in, you will be asked to set it up again, for example with an authenticator app on your phone.', ...(n.assistants === undefined ? [] : [CONNECTED(n.assistants)])],
         who: 'admin',
       };
-    case 'email-changed-old':
-      return { subject: 'Your email address was changed', heading: 'Your email address was changed', what: `Address changed to ${maskEmail(n.newAddress)}`, lead: 'The email address of your account on {site} was changed to a new one. Messages about your account now go there, not here.', who: 'own' };
     case 'email-changed-new':
       return { subject: 'This is now your sign-in address', heading: 'This is your new sign-in address', what: 'Email address changed', lead: 'This address is now the one you sign in to {site} with. Messages about your account will come here.', who: 'own' };
     case 'admin-granted':
@@ -302,19 +316,125 @@ export function renderInvitation(site: NoticeSite, what: Invitation): { subject:
   return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, `${by || 'A family administrator'} has invited you to join.`, heading, inner), text };
 }
 
-/** For a member an administrator is helping in again: what to do, in one button. Pure. */
-function renderSignInHelp(site: NoticeSite, n: { link: string; days: number }): { subject: string; html: string; text: string } {
+/** A letter with something to do in it, unlike a notice of what happened: an opening, what to do, one button at most, and the rest. Plain text in, both parts out. */
+interface Letter {
+  heading: string;
+  /** Default: the heading. */
+  subject?: string;
+  lead: string[];
+  rows?: [string, string][];
+  todo?: string[];
+  code?: string;
+  button?: { href: string; label: string };
+  after: string[];
+}
+function letter(site: NoticeSite, l: Letter): { subject: string; html: string; text: string } {
   const title = oneLine(site.siteTitle);
-  const heading = 'Let’s get you signed in again';
-  const href = `${origin(site)}/new-password#${n.link}`;
-  const lead = `A family administrator is helping you back into ${title}. You were signed out everywhere, and from now on the second step of signing in is a code sent to this address.`;
-  const steps3 = ['Choose a new password with the button below.', 'We email you a code.', 'Type it in, and you are back.'];
-  const once = `The button works once, for ${n.days} days. If you remember your password after all, you do not need it: just sign in at ${plainAddress(site)}.`;
-  const wrong = 'Did you not ask anybody for help? Then do not use the button, and tell a family administrator.';
-  const foot = 'This is an automatic message about your account. Replies to it are not read.';
-  const inner = [p(escapeHtml(lead)), steps(steps3.map(escapeHtml)), button(href, 'Choose a new password'), p(escapeHtml(once)), p(escapeHtml(wrong)), p(foot, `font-size:14px;color:${MUTED};margin:8px 0 0;`)].join('\n');
-  const text = [title, '', heading, '', lead, '', ...steps3.map((s, i) => `${i + 1}. ${s}`), '', 'Choose a new password:', href, '', once, '', wrong, '', foot, '', `${title} · ${plainAddress(site)}`].join('\n');
-  return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, 'Choose a new password, and we email you a code.', heading, inner), text };
+  const foot = 'This is an automatic message about an account. Replies to it are not read.';
+  const inner = [
+    ...l.lead.map((s) => p(escapeHtml(s))),
+    ...(l.rows ? [facts(l.rows.map(([k, v]) => [escapeHtml(k), escapeHtml(v)]))] : []),
+    ...(l.code ? [facts([['Your code', `<span style="font-size:26px;letter-spacing:4px;">${escapeHtml(l.code)}</span>`]])] : []),
+    ...(l.todo ? [steps(l.todo.map(escapeHtml))] : []),
+    ...(l.button ? [button(l.button.href, escapeHtml(l.button.label))] : []),
+    ...l.after.map((s) => p(escapeHtml(s))),
+    p(foot, `font-size:14px;color:${MUTED};margin:8px 0 0;`),
+  ].join('\n');
+  const text = [
+    title, '', l.heading, '',
+    ...l.lead.flatMap((s) => [s, '']),
+    ...(l.rows ? [...l.rows.map(([k, v]) => `${k}: ${v}`), ''] : []),
+    ...(l.code ? [`Your code: ${l.code}`, ''] : []),
+    ...(l.todo ? [...l.todo.map((s, i) => `${i + 1}. ${s}`), ''] : []),
+    ...(l.button ? [`${l.button.label}:`, l.button.href, ''] : []),
+    ...l.after.flatMap((s) => [s, '']),
+    foot, '', `${title} · ${plainAddress(site)}`,
+  ].join('\n');
+  return { subject: oneLine(`${l.subject ?? l.heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, l.lead[0].slice(0, 120), l.heading, inner), text };
+}
+
+const CONNECTED = (gone: boolean): string => (gone ? 'Assistants you had connected, and personal access tokens, were disconnected: connect them again on your account page.' : 'Assistants you have connected, and personal access tokens, still work.');
+
+type LetterNotice = Extract<Notice, { kind: 'sign-in-help' | 'password-again' | 'invitation-taken-up' | 'address-asked' | 'email-changed-old' | 'address-put-back' | 'address-no-longer' }>;
+const isLetter = (n: Notice): n is LetterNotice => ['sign-in-help', 'password-again', 'invitation-taken-up', 'address-asked', 'email-changed-old', 'address-put-back', 'address-no-longer'].includes(n.kind);
+
+function letterOf(site: NoticeSite, n: LetterNotice, atMs: number): Letter {
+  const title = oneLine(site.siteTitle), when = whenUtc(atMs);
+  switch (n.kind) {
+    // an administrator is helping a member in again: what to do, in one button
+    case 'sign-in-help':
+      return {
+        heading: 'Let’s get you signed in again',
+        lead: [`A family administrator is helping you back into ${title}. You were signed out everywhere, and from now on the second step of signing in is a code sent to this address.`],
+        todo: ['Choose a new password with the button below.', 'We email you a code.', 'Type it in, and you are back.'],
+        button: { href: `${origin(site)}/new-password#${n.link}`, label: 'Choose a new password' },
+        after: [`The button works once, for ${n.days} days. If you remember your password after all, you do not need it: just sign in at ${plainAddress(site)}.`, CONNECTED(n.assistants), 'Did you not ask anybody for help? Then do not use the button, and tell a family administrator.'],
+      };
+    // the one moment in which somebody else, with the invitation's link, could set a password on an account that had just been joined
+    case 'password-again':
+      return {
+        heading: 'Please choose your password again',
+        lead: [`While you were joining ${title}, somebody else opened the link in your invitation and chose a password of theirs. It does not work: we cleared it, and nobody but you has signed in. Yours was cleared with it.`],
+        todo: ['Choose a new password with the button below.', 'We email you a code.', 'Type it in, and you are back.'],
+        button: { href: `${origin(site)}/new-password#${n.link}`, label: 'Choose a new password' },
+        after: [`The button works once, for ${n.days} days. If you passed the invitation on to somebody, tell a family administrator.`],
+      };
+    // to the administrator who sent the invitation: a mistyped address is somebody's
+    case 'invitation-taken-up': {
+      const person = mailName(n.person, 120) || 'Somebody';
+      return {
+        heading: `${person} has joined`,
+        lead: [`The invitation you sent was taken up. Whoever has this mailbox now sees the family record as ${person}.`],
+        rows: [['Joined as', person], ['Address', n.email], ['When', when]],
+        after: ['If that is who you meant, there is nothing to do.', 'Not who you meant? Disable the account at once: open the Accounts page, find the address, and choose Manage, then Disable the account. Then invite the right address.'],
+        button: { href: `${origin(site)}/admin/users`, label: 'Open the Accounts page' },
+      };
+    }
+    case 'address-asked':
+      return {
+        heading: 'A new address was asked for',
+        lead: [`Somebody who is signed in to your account on ${title}, and knows your password, asked to change its email address. Nothing has changed yet: it does once a code sent to the new address has been typed in.`],
+        rows: [['New address', maskWhole(n.newAddress)], ['When', when]],
+        after: ['If this was you, there is nothing to do.', 'If it was not you: sign in, open Your account, Signing in, change your password and choose Sign out everywhere. Then tell a family administrator.'],
+      };
+    case 'email-changed-old':
+      return {
+        heading: 'Your email address was changed',
+        lead: [`Your account on ${title} has a new email address. You sign in with that one now, and codes and messages go there, not here.`],
+        rows: [['New address', maskWhole(n.newAddress)], ['When', when]],
+        after: [
+          'If this was you, there is nothing to do, and you can delete this email.',
+          `If it was not you, use the button within ${n.days} days. It puts this address back, signs everybody out on every device, disconnects assistants, and makes a code sent here the second step of signing in. Your password stays as it is: if it does not work any more, ask a family administrator to help you sign in again; if it does, change it.`,
+        ],
+        button: { href: `${origin(site)}/address-back#${n.link}`, label: 'This was not me: put my address back' },
+      };
+    case 'address-put-back':
+      return {
+        heading: 'Your address is back',
+        lead: [`This is the email address of your account on ${title} again. Everybody was signed out on every device, assistants were disconnected, and the second step of signing in is a code sent here.`],
+        rows: [['When', when]],
+        after: ['Whoever changed it knew your password. Sign in, open Your account, Signing in, and change it. If it does not work any more, ask a family administrator to help you sign in again.'],
+        button: { href: route(site, 'login'), label: 'Go to the sign-in page' },
+      };
+    case 'address-no-longer':
+      return {
+        heading: 'This address is not in use any more',
+        lead: [`This is no longer the email address of an account on ${title}: it was changed back to the one from before, with the link sent there.`],
+        rows: [['When', when]],
+        after: ['If you did not expect this, ask a family administrator about it.'],
+      };
+  }
+}
+
+/** The code that proves a new address (core/address-change.ts). Whoever has that mailbox may be a stranger to whoever typed it: it says nothing of the account, and nothing anybody typed. Pure. */
+export function renderAddressCode(site: NoticeSite, code: string): { subject: string; html: string; text: string } {
+  const title = oneLine(site.siteTitle);
+  return letter(site, {
+    heading: 'Confirm your new address',
+    lead: [`This address was given as the new email address of an account on ${title}. To make it so, type this code in on the page that asked for it. It works for half an hour.`],
+    code,
+    after: ['If this was not you, delete this email: nothing happens without the code. Please do not give it to anybody.'],
+  });
 }
 
 /** Who decided a suggestion, and how. A message about it has to be told: whose words the reason is cannot be read off it. */
@@ -460,7 +580,7 @@ export function renderProfileMessage(site: NoticeSite, m: ProfileMessage): { sub
 
 /** The subject, HTML and plain text of one notice. Pure. */
 export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { subject: string; html: string; text: string } {
-  if (notice.kind === 'sign-in-help') return renderSignInHelp(site, notice);
+  if (isLetter(notice)) return letter(site, letterOf(site, notice, atMs));
   const spec = specOf(notice);
   const title = oneLine(site.siteTitle);
   const when = whenUtc(atMs);
@@ -478,12 +598,12 @@ export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { 
     htmlNot.push(
       h2(spec.who === 'own' ? 'If this was not you' : 'If you did not ask for this'),
       steps([
-        `Reset your password straight away: open the <a href="${forgot}" style="color:${OAK};font-weight:bold;">sign-in page</a> and choose <strong>Forgot your password?</strong>`,
-        'Then sign in, open <strong>Your account</strong>, <strong>Signing in</strong>, and choose <strong>Sign out everywhere</strong>. A new password by itself does not sign out anyone who is signed in already, or disconnect an assistant.',
+        `Change your password straight away: sign in, open <strong>Your account</strong>, <strong>Signing in</strong>, and choose <strong>Change my password</strong>. If you cannot sign in, <a href="${forgot}" style="color:${OAK};font-weight:bold;">say that you forgot it</a>, or ask a family administrator to help you sign in again.`,
+        'Then choose <strong>Sign out everywhere</strong> on the same page. A new password by itself does not sign out anyone who is signed in already, or disconnect an assistant.',
         'Tell a family administrator, so they can check your account.',
       ]),
     );
-    textNot.push(spec.who === 'own' ? 'If this was not you:' : 'If you did not ask for this:', `1. Reset your password straight away: ${forgot}`, '2. Then sign in, open "Your account", "Signing in", and choose "Sign out everywhere". A new password by itself does not sign out anyone who is signed in already, or disconnect an assistant.', '3. Tell a family administrator, so they can check your account.');
+    textNot.push(spec.who === 'own' ? 'If this was not you:' : 'If you did not ask for this:', `1. Change your password straight away: sign in, open "Your account", "Signing in", and choose "Change my password". If you cannot sign in, say that you forgot it (${forgot}), or ask a family administrator to help you sign in again.`, '2. Then choose "Sign out everywhere" on the same page. A new password by itself does not sign out anyone who is signed in already, or disconnect an assistant.', '3. Tell a family administrator, so they can check your account.');
   } else {
     const ask = spec.who === 'final' ? 'If this comes as a surprise, please ask a family administrator about it.' : 'If it comes as a surprise, tell a family administrator.';
     htmlNot.push(p(ask));
@@ -544,6 +664,8 @@ export interface NoticeService {
   send(to: string | null | undefined, notice: Notice): Promise<boolean>;
   /** Sends an invitation, and says whether the mail service took it. Never throws. */
   invitation(to: string, what: Invitation): Promise<boolean>;
+  /** Sends the code that proves a new address. Never throws. */
+  addressCode(to: string, code: string): Promise<boolean>;
   /** The address of an account (the identity provider's, else the account row's), or null. Never throws. */
   addressOf(sub: string): Promise<string | null>;
   /** `addressOf` then `send`. */
@@ -615,6 +737,7 @@ export function createNoticeService(deps: NoticeDeps): NoticeService {
     addressOf,
     // (somebody waits for the answer: longer than for a notice beside something else that was done)
     invitation: (to, what) => deliver(to, 'invitation', () => renderInvitation(deps.site, what), timeoutMs * 3),
+    addressCode: (to, code) => deliver(to, 'address-code', () => renderAddressCode(deps.site, code)),
     async toAccount(sub, notice) {
       await send(await addressOf(sub), notice);
     },

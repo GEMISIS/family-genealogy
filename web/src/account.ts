@@ -4,7 +4,7 @@
    suggestions (one that still waits can be withdrawn, or opened in its dialog again to be changed and sent:
    send-dialog.ts). Changes themselves are made on each person's page. */
 import './ui.ts';
-import { A, addRoute, st, u, v } from './core.ts';
+import { A, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { draw as drawQr } from './qr.ts';
 import { shortAddress } from './profile-life-core.ts';
@@ -48,9 +48,7 @@ const authApi = {
   register: (f: Registration): Promise<{ next?: string }> => api<{ next?: string }>('POST', '/api/auth/register', f, AUTH),
   /** the emailed code proves the mailbox; the password becomes the account's password. With `next`, the sign-in has begun already. */
   confirm: (email: string, code: string, password: string): Promise<OkAnswer & AuthStep> => api<OkAnswer & AuthStep>('POST', '/api/auth/confirm', { email, code, password }, AUTH),
-  /* signed in: an authenticator app (its key, then its first code), and a new password by whoever knows the old one */
-  appSetup: (): Promise<TotpSetup> => api<TotpSetup>('POST', '/api/auth/app/setup', {}),
-  appVerify: (code: string, emailBackup: boolean): Promise<{ mfa: User['mfa'] }> => api<{ mfa: User['mfa'] }>('POST', '/api/auth/app/verify', { code, emailBackup }),
+  /* signed in: a new password by whoever knows the old one (the rest of how one signs in: own-sign-in.ts) */
   password: (current: string, password: string): Promise<OkAnswer> => api<OkAnswer>('POST', '/api/auth/password', { current, password }),
 };
 
@@ -64,8 +62,6 @@ declare module './core.ts' {
   interface State {
     /** the step this browser's sign-in is at (the server's last answer); null when none is under way */
     signin?: AuthStep | null;
-    /** they asked for an authenticator app on the page of their first emailed code: it is set up once that has been entered */
-    wantsApp?: boolean;
   }
   interface Views {
     /* the router hands every page its sequence number; these pages do not need it */
@@ -74,8 +70,6 @@ declare module './core.ts' {
     'signin-setup'(n?: number): void;
     /** the password was a temporary one: choose a new one */
     'signin-password'(n?: number): void;
-    /** signed in: an authenticator app in place of codes by email, or beside them */
-    authenticator(n?: number): void;
     register(n?: number): void;
     confirm(n?: number): void;
     forgot(n?: number): void;
@@ -159,6 +153,7 @@ v.login = () => {
       return nextStep(r); /* the password is only the first step */
     }).then(null, (e: StoreError) => {
       u.busy(btn, false);
+      if (e.code === 'too_many_codes') latestCode(form);
       let errs2 = errorFor(e);
       if (e.code === 'invalid_credentials' || e.status === 401 || e.status === 400) {
         errs2 = [{ id: 'login-password', msg: (e.message || 'Email or password is incorrect.') + (regWaiting().toLowerCase() === email.toLowerCase() ? ' A registration for this address is still waiting in this browser: finish it first with the code we emailed (the link is under the form).' : '') }];
@@ -177,7 +172,6 @@ export function nextStep(r: AuthStep): Promise<void> | undefined {
   const user = r && r.user;
   if (user) {
     st.signin = null;
-    if (st.wantsApp) { st.wantsApp = false; st.user = user; A.drawHeader(); nav.go('authenticator', { replace: true }); return; }
     return enter(user);
   }
   if (r && r.next === 'signin') { st.signin = null; go('login'); return; }
@@ -185,7 +179,9 @@ export function nextStep(r: AuthStep): Promise<void> | undefined {
   go(stepPage(r));
 }
 /* the session is there: on to the site */
-function enter(user: User): Promise<void> | undefined {
+export function enter(user: User): Promise<void> | undefined {
+  /* the mailbox was just proved for the first time: how they want to sign in from now on is asked before anything else (own-sign-in.ts comes back here) */
+  if (user.choose) { A.signedIn(user, true); return; }
   /* until "Is this you?" is settled there is only the setup: the OAuth pages treat such an account as signed out */
   if (user.settled === false) { A.signedIn(user, true); return; }
   /* an MCP client may be waiting for this sign-in (GET /oauth/authorize sent the browser here) */
@@ -208,6 +204,15 @@ function wrongStep(e: StoreError): boolean {
   signinState().then((s) => { go(stepPage(s)); }, (err: StoreError) => { if (!signinOver(err)) backToLogin(); });
   return true;
 }
+/* Several codes went to this address already and no other is sent for a while: where a sign-in still waits in this browser for the
+   latest one, its page is one press away. */
+export function latestCode(form: HTMLFormElement): void {
+  authApi.state().then((s) => {
+    if (s.next !== 'code' || s.factor !== 'email' || !form.isConnected || u.$('latest-code')) return;
+    st.signin = s;
+    form.insertAdjacentHTML('beforeend', '<p class="note" id="latest-code"><a href="#signin-code">Enter the latest code</a></p>');
+  }, () => { /* none waits here: the sentence itself says what to do */ });
+}
 function backToLogin(msg?: string): void { st.signin = null; st.flash = msg || 'That sign-in has run out. Please sign in again.'; go('login'); }
 /* true when the sign-in itself is over (too slow, too many wrong codes): back to the password */
 function signinOver(e: StoreError): boolean {
@@ -217,7 +222,7 @@ function signinOver(e: StoreError): boolean {
 }
 const LOST = 'New phone, or lost the one with your authenticator app? Ask a family administrator to help you sign in again: they have a button for it.';
 /* What it means to have codes by email and nothing else. Said where the choice is, and on the account page; an ordinary line. */
-const MAIL_ONLY = 'With codes by email only, if you ever forget your password you will need to ask the person who invited you to help you sign in again. An authenticator app avoids that';
+export const MAIL_ONLY = 'With codes by email only, if you ever forget your password you will need to ask the person who invited you to help you sign in again. An authenticator app avoids that';
 /* the same words to everyone, whoever they are and whatever they typed */
 const NO_MAIL = '<b>No email after a few minutes?</b> None is sent when sign-in codes come to the same address, or when the address has no account here. Ask the person who invited you, or another family administrator, to help you sign in again: they have a button for it, and you then get an email that says what to do.';
 
@@ -225,29 +230,26 @@ v['signin-code'] = () => {
   u.loading('One moment…');
   signinState().then((s) => {
     if (stepPage(s) !== 'signin-code') { go(stepPage(s)); return; }
-    const byEmail = s.factor === 'email', first = byEmail && s.first === true;
+    const byEmail = s.factor === 'email';
     authPage(byEmail ? 'Check your email' : 'Enter your code',
-      byEmail ? 'We sent a sign-in code to ' + (s.sentTo ? '<b>' + esc(s.sentTo) + '</b>' : 'your email address') + '. It can take a minute to arrive; check spam if it does not. The code works once.' + (first ? ' You are asked for one like it each time you sign in.' : '')
+      byEmail ? 'We sent a sign-in code to ' + (s.sentTo ? '<b>' + esc(s.sentTo) + '</b>' : 'your email address') + '. It can take a minute to arrive; check spam if it does not. The code works once.'
         : 'Open your authenticator app and enter the six-digit code it shows for this site.',
       '<form id="f-code" class="form" novalidate>' + u.formTop() +
       field({ id: 'mfa-code', label: byEmail ? 'Code from the email' : 'Code from the app', autocomplete: 'one-time-code', required: true, attrs: ' inputmode="numeric" spellcheck="false" maxlength="12"' }) +
       '<div class="actions"><button class="btn" type="submit" id="mfa-go">Sign in</button>' +
       (s.canEmail ? '<button class="btn quiet" type="button" id="mfa-email">Use an emailed code instead</button>' : '') + '</div>' +
-      /* the first time only: an app for whoever wants one. The code above is needed either way, and pressing "Sign in" is all there is to do without */
-      (first ? '<section class="mfa-step mfa-alt"><p class="note">' + esc(MAIL_ONLY) + ': set one up now, or later from your account page.</p><button class="btn quiet" type="submit" id="mfa-app">Use an authenticator app instead</button></section>' : '') + '</form>' +
+      '</form>' +
       (byEmail ? '' : '<p class="note mfa-lost">' + (s.canEmail ? '' : 'Signed up for emailed codes as a backup? Start again and choose “Use an emailed code instead” before entering a code. ') + esc(LOST) + '</p>'),
       '<a href="#login">Start again</a>');
     const form = u.el('f-code', HTMLFormElement), input = u.el('mfa-code', HTMLInputElement);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      const code = val('mfa-code').replace(/[\s-]/g, ''), app = u.$('mfa-app');
-      st.wantsApp = !!app && e.submitter === app;
-      if (u.showErrors(form, /^[0-9]{4,10}$/.test(code) ? [] : [{ id: 'mfa-code', msg: st.wantsApp ? 'Enter the code from the email first. The app is set up on the next page.' : byEmail ? 'Enter the code from the email: digits only.' : 'Enter the six digits your authenticator app shows.' }])) return;
-      const btn = st.wantsApp && app ? app : u.el('mfa-go'), other = btn === app ? u.el('mfa-go') : app;
-      u.busy(btn, true, 'Checking…'); if (other instanceof HTMLButtonElement) other.disabled = true;
+      const code = val('mfa-code').replace(/[\s-]/g, '');
+      if (u.showErrors(form, /^[0-9]{4,10}$/.test(code) ? [] : [{ id: 'mfa-code', msg: byEmail ? 'Enter the code from the email: digits only.' : 'Enter the six digits your authenticator app shows.' }])) return;
+      const btn = u.el('mfa-go'); u.busy(btn, true, 'Checking…');
       store.mfa.code(code).then(nextStep).then(null, (err: StoreError) => {
         if (signinOver(err) || wrongStep(err)) return;
-        u.busy(btn, false); if (other instanceof HTMLButtonElement) other.disabled = false;
+        u.busy(btn, false);
         /* after a code has been tried, the emailed code needs a fresh sign-in */
         const alt2 = u.$('mfa-email'); if (alt2 && err.code === 'invalid_code') { alt2.remove(); st.signin = { next: 'code', factor: 'totp', canEmail: false }; }
         u.showErrors(form, [{ id: err.code === 'invalid_code' ? 'mfa-code' : '', msg: err.message || 'That code did not work.' }]);
@@ -269,7 +271,7 @@ function groups(key: string): string { return key.replace(/(.{4})/g, '$1 ').trim
    same on a first sign-in where codes cannot be emailed and for somebody who is signed in. `backup`: the tick that keeps codes by email beside the app. */
 const BACKUP_HINT = 'With this on, a forgotten password cannot be reset by email (the same mailbox would open both locks): an administrator helps instead.';
 interface AppForm { backup: string; button: string; under: string; key: Promise<TotpSetup>; verify(code: string, backup: boolean): Promise<void>; over(e: StoreError): boolean }
-const appFormHtml = (o: Pick<AppForm, 'backup' | 'button' | 'under'>): string => '<form id="f-setup" class="form" novalidate>' + u.formTop() +
+export const appFormHtml = (o: Pick<AppForm, 'backup' | 'button' | 'under'>): string => '<form id="f-setup" class="form" novalidate>' + u.formTop() +
   '<section class="mfa-step"><h2 class="h3">1. Add this site to an authenticator app</h2>' +
   '<p class="note">Use any authenticator app on your phone (Google Authenticator, Microsoft Authenticator, 1Password, Authy and the like). In the app choose “add account”, then scan this code.</p>' +
   '<div class="mfa-qr" id="mfa-qr"></div>' +
@@ -278,7 +280,7 @@ const appFormHtml = (o: Pick<AppForm, 'backup' | 'button' | 'under'>): string =>
   field({ id: 'setup-code', label: 'Six-digit code', autocomplete: 'one-time-code', required: true, hint: 'It changes every 30 seconds.', attrs: ' inputmode="numeric" spellcheck="false" maxlength="7"' }) +
   (o.backup ? '<div class="mfa-backup"><label class="ck" for="setup-backup"><input type="checkbox" id="setup-backup" aria-describedby="setup-backup-hint"> ' + esc(o.backup) + '</label><p class="hint" id="setup-backup-hint">' + esc(BACKUP_HINT) + '</p></div>' : '') +
   '<button class="btn" type="submit" id="setup-go">' + esc(o.button) + '</button></section></form>' + o.under;
-function wireAppForm(o: Pick<AppForm, 'key' | 'verify' | 'over'>): void {
+export function wireAppForm(o: Pick<AppForm, 'key' | 'verify' | 'over'>): void {
   const form = u.el('f-setup', HTMLFormElement);
   Promise.all([u.whileLoading(u.el('mfa-qr'), 'Preparing your key…', o.key, { shape: 'panel', height: 220 }), u.whileLoading(u.el('mfa-key-box'), 'Preparing your key…', o.key, { shape: 'note' })]).then(([k]) => {
     const qr = u.$('mfa-qr'), box = u.$('mfa-key-box'); if (!qr || !box) return;
@@ -314,46 +316,18 @@ v['signin-setup'] = () => {
   u.loading('One moment…');
   signinState().then((s) => {
     if (s.next !== 'setup') { go(stepPage(s)); return; }
-    const email = (s.factors || []).indexOf('email') >= 0;
     authPage('Set up two-factor sign-in',
       'Everyone signs in here with a password and a second step, so that a guessed or leaked password is not enough to open the family record. Set yours up now; it takes a couple of minutes and is asked for at each sign-in.',
-      appFormHtml({ backup: email ? 'Also let me sign in with a code sent by email when my phone is not to hand' : '', button: 'Turn on two-factor sign-in',
-        under: email ? '<section class="mfa-step mfa-alt"><h2 class="h3">No authenticator app?</h2><p class="note">' + esc(MAIL_ONLY) + ', now or later from your account page.</p>' +
-          '<button class="btn quiet" type="button" id="setup-email">Email me a code each time instead</button><p class="field-err" id="setup-email-err" hidden></p></section>' : '' }),
+      appFormHtml({ backup: '', button: 'Turn on two-factor sign-in', under: '' }),
       '<a href="#login">Start again</a>');
     const over = (e: StoreError): boolean => signinOver(e) || wrongStep(e);
-    wireAppForm({ key: store.mfa.setupTotp(), over, verify: (code, backup) => store.mfa.setupVerify(code, backup).then((r) => {
+    wireAppForm({ key: store.mfa.setupTotp(), over, verify: (code) => store.mfa.setupVerify(code).then((r) => {
       if (r.next === 'signin') st.flash = 'Two-factor sign-in is set up. Sign in once more to finish.';
       return nextStep(r);
     }) });
-    const alt = u.$('setup-email');
-    if (alt) alt.addEventListener('click', () => {
-      u.busy(alt, true, 'Saving…');
-      store.mfa.setupEmail().then(() => { backToLogin('Emailed codes are on. Sign in again and we will email you your first code.'); },
-        (err: StoreError) => { if (over(err)) return; u.busy(alt, false); const m = u.el('setup-email-err'); m.textContent = err.message || 'That did not work. Try again.'; m.hidden = false; });
-    });
     u.title('Set up two-factor sign-in');
   }, (e: StoreError) => { if (!signinOver(e)) u.problem('Sign in', e); });
 };
-
-/* ---------- an authenticator app for somebody who is signed in ----------
-   Straight after the first emailed code (the site has not been opened yet: `st.loaded`), or from the account page. */
-v.authenticator = () => {
-  const me = st.user; if (!me) return;
-  const began = !st.loaded, onward = (said: string): void => { st.flash = said || null; if (began) { st.flash = null; void enter(st.user || me); } else nav.go('account-signin'); };
-  const byMail = me.mfa === 'email' || me.mfa === 'totp+email';
-  authPage(byMail ? 'Use an authenticator app' : 'Set up a new authenticator app',
-    byMail ? 'An app on your phone makes your sign-in codes, so nothing has to arrive by email. It takes a couple of minutes.' : 'The app you set up now takes the place of the one you have.',
-    appFormHtml({ backup: byMail ? 'Keep codes by email as well, for when my phone is not to hand' : '', button: 'Use this app from now on',
-      under: '<section class="mfa-step mfa-alt">' + (me.mfa === 'email' ? '<p class="note">' + esc(MAIL_ONLY) + ', now or later from your account page.</p>' : '') + '<button class="btn quiet" type="button" id="app-skip">' + (me.mfa === 'email' ? 'Not now, keep codes by email' : 'Not now') + '</button></section>' }), '');
-  wireAppForm({ key: authApi.appSetup(), over: (e) => e.code === 'signin', verify: (code, backup) => authApi.appVerify(code, backup).then((r) => {
-    st.user = Object.assign({}, st.user || me, { mfa: r.mfa });
-    onward('Your authenticator app is set up. You are asked for its code the next time you sign in.');
-  }) });
-  u.el('app-skip').addEventListener('click', () => { onward(''); });
-  u.title('Authenticator app');
-};
-if (st.api) addRoute({ match: 'authenticator', view: () => { v.authenticator(); }, nav: 'account', open: true });
 
 /* ---------- sign in with a temporary password: choose a new one ----------
    An account an administrator made directly starts with a password they handed over. It opens nothing but
@@ -548,10 +522,10 @@ v.account = (n, tab) => {
       field({ id: 'me-birth', label: 'Birth surname, if different', optional: true, autocomplete: 'off', value: me.birthSurname, hint: 'The surname you were born with, if you use a different one now.', attrs: ' maxlength="80"' }) +
       '<div><button class="btn" type="submit" id="me-go">Save my name</button></div></form>') +
     card('ac-sign', 'Signing in',
-      flash() +
+      '<div id="ac-said">' + flash() + '</div>' +
       '<p>You sign in as <b>' + esc(me.email || '') + '</b>, with your password and then a code ' + (me.mfa === 'email' ? 'we email you' : me.mfa === 'totp' ? 'from your authenticator app' : 'from your authenticator app or your email') + '.</p>' +
-      '<div class="ac-actions"><button type="button" class="btn quiet" id="ac-out">Sign out</button></div>' +
-      (me.mfa === 'email' ? '<div class="ac-everywhere"><h3 class="ac-sub">Codes by email</h3><p class="note" id="ac-mail-only">' + esc(MAIL_ONLY) + '.</p><div class="ac-actions"><a class="btn quiet" href="#authenticator">Set up an authenticator app</a></div></div>' : '') +
+      '<div class="ac-actions">' + (me.emailCodes ? '<a class="btn quiet" id="ac-address" href="#change-address">Change my email address</a>' : '') + '<button type="button" class="btn quiet" id="ac-out">Sign out</button></div>' +
+      '<div class="ac-everywhere"><h3 class="ac-sub">Where your code comes from</h3><p' + (me.mfa === 'email' ? ' class="note" id="ac-mail-only">' + esc(MAIL_ONLY) + '.' : '>Your authenticator app' + (me.mfa === 'totp+email' ? ', or your email when your phone is not to hand' : '') + '. With a new phone, set up the app again before you give the old one away.') + '</p><div class="ac-actions"><a class="btn quiet" id="ac-second" href="#second-step">Change how you sign in</a></div></div>' +
       '<div class="ac-everywhere"><h3 class="ac-sub">On every device</h3><p>Lost a device, or think someone else is signed in as you? This signs you out in every browser. Changing your password does not do that by itself.</p><div class="ac-actions"><button type="button" class="btn quiet" id="ac-out-all">Sign out everywhere</button></div></div>' +
       more('Change my password', '<form id="f-pass" class="form" novalidate>' + u.formTop() +
         '<input type="text" name="username" autocomplete="username" value="' + esc(me.email || '') + '" readonly hidden>' +

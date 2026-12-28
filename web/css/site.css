@@ -610,7 +610,7 @@ a.act:hover { box-shadow: var(--shadow); }
 
 /* ---- two-factor sign-in: the code page and first-time set-up ---- */
 .mfa-step { display: grid; gap: 12px; }
-.mfa-step + .mfa-step, .auth-card form + .mfa-alt { border-top: 1px solid var(--rule); padding-top: 16px; }
+.mfa-step + .mfa-step { border-top: 1px solid var(--rule); padding-top: 16px; }
 .mfa-step .h3 { margin-bottom: 0; }
 .mfa-qr { display: grid; place-items: center; min-height: 120px; }
 /* always black on white with its own margin, whatever the theme: that is what a phone camera reads */
@@ -623,7 +623,6 @@ a.act:hover { box-shadow: var(--shadow); }
 .mfa-backup { display: grid; gap: 4px; }
 .mfa-backup .ck { display: flex; gap: 8px; align-items: flex-start; font: 500 14.5px/1.45 var(--ui); cursor: pointer; }
 .mfa-backup .ck input { margin-top: 3px; flex: none; }
-.mfa-alt .btn { justify-self: start; }
 .mfa-backup .hint { margin-left: 26px; }
 .mfa-lost { margin-top: 2px; }
 #mfa-code, #setup-code { font: 600 22px/1.2 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .18em; max-width: 12ch; }
@@ -4070,7 +4069,16 @@ html.pd-lock.sh-open body { overflow: visible; }
 .setup-hello > p { margin: 0; max-width: 62ch; }
 .setup-hello .actions { align-items: center; gap: 10px 18px; }
 .setup-hello .linkish { font: 14px/1.4 var(--ui); color: var(--muted); min-height: 44px; }
-.auth-card .form .mfa-alt { border-top: 1px solid var(--rule); padding-top: 16px; }
+.ss-cards { display: grid; gap: 14px; }
+.back-does { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; font-size: 16px; }
+#ac-said:empty { display: none; }
+.ss-card { display: grid; gap: 10px; border: 1px solid var(--rule); border-radius: 12px; padding: 16px; }
+.ss-card h2, .ss-card p { margin: 0; }
+.ss-card h2 { font-size: 22px; line-height: 1.25; }
+.ss-card p:not(.note) { font-size: 16px; }
+.ss-card .btn { width: 100%; }
+#ss-err, #back-err { margin: 0; }
+#ss-err:empty, #back-err:empty { display: none; }
 .acct .ac-everywhere .note { margin: 0 0 10px; max-width: 62ch; }
 #inv-list .acts .btn { white-space: nowrap; }
 /* the page is as tall as it will be from the first draw, so that nothing under it moves when the form comes */

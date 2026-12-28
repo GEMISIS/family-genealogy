@@ -36,8 +36,7 @@ export interface StoreMfa {
   code(code: string): Promise<SignInStep>;
   emailInstead(): Promise<SignInStep>;
   setupTotp(): Promise<TotpSetup>;
-  setupVerify(code: string, emailBackup?: boolean | null): Promise<SignInStep>;
-  setupEmail(): Promise<SignInStep>;
+  setupVerify(code: string): Promise<SignInStep>;
 }
 
 export interface StoreAdmin {
@@ -741,8 +740,7 @@ const remote: Store = {
     code: (code) => call<SignInStep>('POST', '/api/auth/mfa/code', { code }, { auth: true }),
     emailInstead: () => call<SignInStep>('POST', '/api/auth/mfa/email', {}, { auth: true }),
     setupTotp: () => call<TotpSetup>('POST', '/api/auth/mfa/setup/totp', {}, { auth: true }),
-    setupVerify: (code, emailBackup) => call<SignInStep>('POST', '/api/auth/mfa/setup/verify', { code, emailBackup: !!emailBackup }, { auth: true }),
-    setupEmail: () => call<SignInStep>('POST', '/api/auth/mfa/setup/email', {}, { auth: true }),
+    setupVerify: (code) => call<SignInStep>('POST', '/api/auth/mfa/setup/verify', { code }, { auth: true }),
   },
   register: (f) => call<SignInStep>('POST', '/api/auth/register', f, { auth: true }),
   confirmEmail: (email, code) => call<OkAnswer>('POST', '/api/auth/confirm', { email, code }, { auth: true }),
@@ -811,7 +809,7 @@ const offline: Store = {
   suggest: unsupported, mySuggestions: unsupported,
   takeAction: unsupported, releaseAction: unsupported, noteAction: unsupported, reportAction: unsupported, proposeAction: unsupported, myProposals: unsupported,
   upload: unsupported, reportRecheck: unsupported,
-  mfa: { state: unsupported, code: unsupported, emailInstead: unsupported, setupTotp: unsupported, setupVerify: unsupported, setupEmail: unsupported },
+  mfa: { state: unsupported, code: unsupported, emailInstead: unsupported, setupTotp: unsupported, setupVerify: unsupported },
   admin: {
     suggestions: unsupported, removeSuggestion: unsupported, removeUpload: unsupported, decide: unsupported, invites: unsupported, createInvite: unsupported, emailInvite: unsupported, sendInviteAgain: unsupported,
     inviteLink: unsupported, revokeInvite: unsupported, proposals: unsupported, decideProposal: unsupported, actionStatus: unsupported, editAction: unsupported,

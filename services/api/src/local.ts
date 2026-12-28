@@ -324,7 +324,7 @@ async function main(): Promise<void> {
   const adminPassword = `${randomBytes(9).toString('base64url')}aA1`;
   // Two-factor sign-in is required here as in production. The seeded admin starts with emailed
   // codes (printed above, like every email), so signing in needs nothing but this terminal;
-  // FH_DEV_MFA=setup seeds the admin without a second factor, as an account that has never signed in.
+  // FH_DEV_MFA=setup seeds the admin without a second factor, as an account that has never signed in, and is asked how it wants to.
   const adminMfa = process.env.FH_DEV_MFA === 'setup' || !emailCodes ? undefined : 'email';
   const adminUser = empty
     ? auth.adminCreateUser({ email: ADMIN_EMAIL, temporaryPassword: adminPassword, admin: true })
@@ -369,6 +369,8 @@ async function main(): Promise<void> {
   const adminPerson = empty ? undefined : (livingAdult(process.env.FH_DEV_ADMIN_IS) ?? livingAdult('owen-rowan') ?? adults[0]);
   if (!empty && !adminPerson) throw new Error('Nobody in this record can hold the admin account: it has no living adult. (npm run dev:empty starts with nobody at all.)');
   if (adminPerson) await db.tx((q) => insertAccount(q, { id: adminUser.sub, personId: adminPerson.id, email: ADMIN_EMAIL, givenName: 'Local', familyName: 'Admin', role: 'admin', status: 'active', invitedBy: 'local', settled: true }, new Date().toISOString()));
+  // (an account that has said how it wants to sign in; FH_DEV_MFA=setup is one that has not)
+  if (adminPerson && adminMfa) await db.execute("UPDATE fh.account SET mfa = 'email' WHERE id = $1", [adminUser.sub]);
   const invitee = adminPerson && [livingAdult(process.env.FH_DEV_INVITE_FOR), livingAdult('mabel-sedge'), ...adults].find((p) => p && p.id !== adminPerson.id);
   const invite = invitee ? await createInvite(db, { personId: invitee.id, label: 'Local development', expiresDays: 7 }, adminUser.sub, Date.now()) : null;
 
@@ -409,7 +411,7 @@ async function main(): Promise<void> {
               '  the record   empty: nobody is in it yet, as on a new deployment',
               `  attachments  ${uploadDir}`,
               `  admin login  ${ADMIN_EMAIL} / ${adminPassword}  (a temporary password: the site asks for your own)`,
-              `  second step  ${emailCodes ? 'the sign-in code is printed here as "[local] sign-in code for …"' : 'set up an authenticator app at the first sign-in (FH_DEV_EMAIL_CODES=0)'}`,
+              `  second step  ${emailCodes ? 'the sign-in code is printed here as "[local] sign-in code for …"; then the site asks: an app, or codes by email' : 'set up an authenticator app at the first sign-in (FH_DEV_EMAIL_CODES=0)'}`,
             ]
           : [
               `  built data   ${dataDir} (imported into an in-process database)`,

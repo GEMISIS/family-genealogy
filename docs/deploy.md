@@ -267,11 +267,12 @@ A second admin makes this unnecessary.
 **Admin → Invites**, or **Invite to the site** on their page under **Admin → People**.
 
 **By email** (once `emailViaSes` is on, below). Choose the person, type their email address, add a few words if you like, and
-**Send the invitation**. The site emails them from your own domain; you are not shown the link. They open it, choose a password,
+**Send the invitation** (the address is asked for twice). The site emails them from your own domain; you are not shown the link. They open it, choose a password,
 type in the code the site then emails them, and are in, as that person: nothing waits for you. So check the address: whoever
 has that mailbox becomes that person. The invitation works for that address only, once, for as many days as you say (30 at
 most). The list underneath says where each went and what became of it; **Send again** makes a new link and ends the one before,
-and **Revoke** ends it, also after it was opened, until somebody has signed in with it. A mistyped address: invite the
+and **Revoke** ends it, also after it was opened, until somebody has signed in with it. When they have joined you get an email that says so: as whom,
+and at which address. If that is not who you meant, disable the account from there. A mistyped address: invite the
 same person again at the right one, and the first link stops working. One address is sent at most three a day.
 
 **By a link you send yourself.** Choose **Copy a link**, and create the invite. The link and its code are shown once: send one of
@@ -312,7 +313,8 @@ cannot be read and the site asks for JPEG or PNG.
 
 **When someone cannot get in** (a lost phone, or a forgotten password with codes by email): **Admin → Accounts → Manage →
 Help them sign in again**. Speak to them first, to be sure it is them who asks. They are signed out everywhere, and an email
-tells them what to do: with emailed codes on, a button for choosing a new password, which works once, for three days. With emailed codes
+tells them what to do: with emailed codes on, a button for choosing a new password, which works once, for three days. Their assistants and personal tokens are
+disconnected too, unless you take the tick off. With emailed codes
 off, they set up the authenticator app again at their next sign-in, and until then their password alone is enough to do so.
 It is recorded with your account and the time.
 
@@ -341,9 +343,9 @@ of Cognito's built-in sender, and that takes two things that cannot be done in o
    members) or with `aws sesv2 put-account-details`. AWS usually answers within a day.
 
 When both are done, set `"emailViaSes": true` in `infra/config.json` and run `npm run deploy`
-again. From then on the pool's emails come from `emailFrom` through SES; a new member's second step is a code by email, with
-nothing to choose or install; an authenticator app is there for whoever prefers one (at the first sign-in, or later on
-the account page, instead of emailed codes or beside them); and the Invites page sends invitations. Members who have an
+again. From then on the pool's emails come from `emailFrom` through SES; a new member first types in a code that was emailed to
+them, and is then asked how they want to sign in from then on: with an authenticator app, or with codes by email (one press, and nothing to
+install). Either can be changed later on the account page, as can the email address; and the Invites page sends invitations. Members who have an
 authenticator app keep it. (Do not switch it on earlier: the deploy fails if the identity is not verified, and in the
 sandbox the site could not email your relatives.) The first such deploy lets Cognito create its
 service-linked role for SES, which needs `iam:CreateServiceLinkedRole`; the CDK deploy role has it.
@@ -360,6 +362,29 @@ identity only), whether or not `emailViaSes` is on. Until SES production access 
 above), only notices to addresses on the site's own domain arrive; the rest are refused by SES, and
 each refusal is one `notice_failed` line in the api function's log. The change itself always goes
 through. Nothing needs switching on once access is granted.
+
+### The first real invitation
+
+A few things about Cognito can only be seen in a real pool; the site is built to refuse when they are not as expected. Try them once, on the day you switch
+emailed codes on, with an address of your own that has no account and a relative (or yourself, under another person) to be invited:
+
+1. **Send the invitation, open it, choose a password.** The page must ask for a code from your email. If it says *We could not send you a
+   sign-in code just now*, Cognito did not take codes by email for a new user: look for `email_codes_not_set` in the api function's log. Nobody can get in half
+   way, and links sent by hand end the same way until it is solved.
+2. **Type in the code, and stop** at "How do you want to sign in?". Close the browser and sign in again: password, code, the same
+   question. Choose codes by email. You are told by email that the person has joined.
+3. **Account page, Signing in, after a quarter of an hour**: *Change how you sign in* → *Set up an app* asks for the password (if it does not, renewing a
+   session moves its `auth_time`). The right password goes on; if it is refused as wrong, this pool does not let a password be "changed" to
+   itself, which is how the site checks it. Leave the page without finishing: the next sign-in must still be by email.
+4. **Sign in as somebody who had an authenticator app before**, for example yourself: the app's code is asked for, as ever, and no app is to be set up.
+   Begin *Set up a new app* and leave it: the old app must still work.
+5. **An account made with `scripts/create-account.ts`**: temporary password, a new one, then the emailed code. Not a refusal, and never straight in.
+6. **Change that account's address** to another of yours: the code comes to the new one, and signing in with the new address works at once, with the old one no
+   longer.
+7. **A session's cookie is no use for another account.** With the browser's developer tools change the account id at the front of the `fh_rt` cookie to
+   another account's and load `/api/auth/refresh` as the page does: it must answer 401.
+8. **Codes by the dozen.** The site sends an address at most 10 sign-in codes an hour. Whether Cognito stops sooner is not documented; if it does the page says
+   "too many attempts", and nothing is wrong.
 
 ### Mail that comes back
 
@@ -454,7 +479,7 @@ the database has an administrator.
    day; check spam). Enter the code together with your password on the page where you registered.
    The code works for one day; if it does not arrive or has run out, ask the page to send it again,
    which issues a new one.
-3. Finish the second step (a code by email, or an authenticator app while `emailViaSes` is off), and answer "Is this you?".
+3. Finish the second step (a code by email and then the question how you want to sign in; an authenticator app while `emailViaSes` is off), and answer "Is this you?".
 4. Make that account an administrator:
 
    ```sh
@@ -823,7 +848,8 @@ Event --profile default --region us-east-1 /dev/null`; the function's log then h
 why others were not.
 
 Migration 020 (the address of an emailed invitation: two empty columns) goes the other way round: **run the script first, then
-deploy**. The new code reads the columns whenever invites are listed or somebody registers; the code before it does not mind them.
+deploy**. The code before it does not mind the columns. Should the new code be there first, everything goes on as usual, but the Invites page
+offers no invitation by email until the script has been run.
 
 Migration 010 (the life story as one document): run `npx tsx scripts/db-migrate.ts`, then deploy, then
 `npx tsx scripts/import-workspace.ts`, which fills `fh.person.narrative`. In that order: the new code needs

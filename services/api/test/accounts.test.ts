@@ -64,7 +64,7 @@ describe('an account made directly in the user pool', () => {
     const { c, steps, last } = await firstSignIn(t, 'new@family.test');
     expect(steps[0].body).toEqual({ next: 'password' });
     // nothing to set up: the first code is on its way
-    expect(steps[1].body).toMatchObject({ next: 'code', factor: 'email', first: true });
+    expect(steps[1].body).toMatchObject({ next: 'code', factor: 'email' });
     expect(hasSession(steps[0]) || hasSession(steps[1])).toBe(false);
     expect(hasSession(last)).toBe(true);
     // the account row was made at this first sign-in, tied to the person the administrator named
@@ -87,7 +87,7 @@ describe('an account made directly in the user pool', () => {
     expect((await c.post('/api/auth/login', { email: 'new@family.test', password: TEMP })).body).toEqual({ next: 'password' });
     expect((await c.get('/api/auth/mfa')).body).toEqual({ next: 'password' });
     // two-factor cannot be reached around the password step
-    for (const path of ['/api/auth/mfa/code', '/api/auth/mfa/setup/totp', '/api/auth/mfa/setup/verify', '/api/auth/mfa/setup/email', '/api/auth/mfa/email']) {
+    for (const path of ['/api/auth/mfa/code', '/api/auth/mfa/setup/totp', '/api/auth/mfa/setup/verify', '/api/auth/mfa/email']) {
       const r = await c.post(path, { code: '123456' });
       expect(r.status, path).toBe(409);
       expect(hasSession(r)).toBe(false);
@@ -107,7 +107,7 @@ describe('an account made directly in the user pool', () => {
     t.auth.adminCreateUser({ email: 'perm@family.test', temporaryPassword: PASSWORD, permanent: true, personId: 'uma' });
     const c = new Client(t.app);
     const first = await c.post('/api/auth/login', { email: 'perm@family.test', password: PASSWORD });
-    expect(first.body).toMatchObject({ next: 'code', factor: 'email', first: true });
+    expect(first.body).toMatchObject({ next: 'code', factor: 'email' });
     expect((await secondFactor(t, c, 'perm@family.test', first)).body.user).toMatchObject({ personId: 'uma', settled: false });
   });
 

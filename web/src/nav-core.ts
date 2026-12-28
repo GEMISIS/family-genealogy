@@ -19,7 +19,7 @@ export const RAW_NAMES: PeopleNames = { slug: (id) => id, id: (w) => w };
 export const SUGGEST_TABS: readonly string[] = ['correction', 'addition', 'photo', 'journey', 'story'];
 /** The pages a signed-out visitor may open, by route, with their paths. */
 const SIGN_IN: Record<string, string> = {
-  login: '/login', register: '/register', forgot: '/forgot-password', reset: '/reset-password', confirm: '/confirm', join: '/join', helped: '/new-password',
+  login: '/login', register: '/register', forgot: '/forgot-password', reset: '/reset-password', confirm: '/confirm', join: '/join', helped: '/new-password', 'address-back': '/address-back',
   'signin-code': '/login/code', 'signin-setup': '/login/setup', 'signin-password': '/login/password',
 };
 /** Pages with one fixed path. The old addresses (places, service, gallery, visit, research) are listed too: an
@@ -28,7 +28,7 @@ const FIXED: Record<string, string> = {
   home: '/', people: '/people', tree: '/tree', 'tree-pedigree': '/tree/pedigree', times: '/places', places: '/places', service: '/places/wars',
   journeys: '/journeys', stories: '/stories', 'stories-places': '/stories/places', 'stories-write': '/stories/write', visit: '/stories/places',
   photos: '/photos', gallery: '/photos', sources: '/sources', walls: '/trail', research: '/trail', help: '/help', 'help-new': '/help/new',
-  account: '/account', 'my-story': '/my-story', mine: '/my-suggestions', authenticator: '/authenticator', approvals: '/changes-to-my-page', 'approvals-agreed': '/changes-to-my-page/agreed', suggest: '/suggest', setup: '/setup', admin: '/admin',
+  account: '/account', 'my-story': '/my-story', mine: '/my-suggestions', authenticator: '/authenticator', 'second-step': '/second-step', 'change-address': '/change-address', approvals: '/changes-to-my-page', 'approvals-agreed': '/changes-to-my-page/agreed', suggest: '/suggest', setup: '/setup', admin: '/admin',
   ...SIGN_IN,
 };
 /** The admin pages that are one word after `admin-`. */
@@ -147,7 +147,7 @@ export function pathToRoute(pathname: string, search: string, names: PeopleNames
     case 'confirm': return n === 1 ? 'confirm' : MISSING;
     case 'join': return n === 1 ? 'join' : MISSING;
     case 'new-password': return n === 1 ? 'helped' : MISSING;
-    case 'authenticator': return n === 1 ? 'authenticator' : MISSING;
+    case 'authenticator': case 'second-step': case 'change-address': case 'address-back': return n === 1 ? a : MISSING;
     default: return MISSING;
   }
 }

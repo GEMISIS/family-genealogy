@@ -26,7 +26,7 @@ import type { By, InviteeInput } from './accounts';
 import { accountPerson, checkInvitee, creating, dropBegun, dropRegistration, refuse } from './accounts';
 import { writeAudit } from './audit';
 import type { Invite, UsableInvite } from './invites';
-import { createInvite, findInvite, forgetInvite, renewEmailed, revokeEmailed } from './invites';
+import { createInvite, findInvite, forgetInvite, holdsAddresses, renewEmailed, revokeEmailed } from './invites';
 import { maskEmail } from './notices';
 import { allowToday, allowWithin } from './rate';
 import { asEmail, asText } from './validate';
@@ -42,8 +42,11 @@ export const INVITATION_WORDS_MAX = 300;
 
 const ID = /^[0-9a-f]{16}$/;
 
-function requireMail(deps: AppDeps): void {
-  if (deps.config.emailCodes !== true) refuse(409, 'mail_off', 'This site cannot email people who are not members yet. Copy a link and send it yourself.');
+/** Whether the site can send one: its mail goes to anyone, and its database has where to keep the address (migration 020). */
+export const canInviteByEmail = async (deps: AppDeps): Promise<boolean> => deps.config.emailCodes === true && (await holdsAddresses(deps.db));
+
+async function requireMail(deps: AppDeps): Promise<void> {
+  if (!(await canInviteByEmail(deps))) refuse(409, 'mail_off', 'This site cannot email people who are not members yet. Copy a link and send it yourself.');
 }
 
 async function countIt(deps: AppDeps, admin: By, email: string): Promise<void> {
@@ -88,7 +91,7 @@ async function addressTaken(deps: AppDeps, email: string): Promise<boolean> {
 
 /** Sends an invitation for one person to one address. The answer never has the code. */
 export async function inviteByEmail(deps: AppDeps, admin: By, input: InviteeInput & { email?: unknown; message?: unknown; label?: unknown }): Promise<Invite> {
-  requireMail(deps);
+  await requireMail(deps);
   const email = asEmail(input.email) ?? refuse(400, 'invalid_email', 'Enter a full email address, like name@example.org.');
   const words = wordsOf(input.message);
   // (an account of theirs that was begun with an earlier invitation and never finished is no account)
@@ -114,7 +117,7 @@ export async function inviteByEmail(deps: AppDeps, admin: By, input: InviteeInpu
 
 /** Sends an invitation again: a new link that lasts as long as the first did, and the one before stops working. */
 export async function sendAgain(deps: AppDeps, admin: By, id: unknown, input: { message?: unknown }): Promise<Invite> {
-  requireMail(deps);
+  await requireMail(deps);
   const words = wordsOf(input.message);
   const row = typeof id === 'string' && ID.test(id) ? (await deps.db.query<{ person_id: string; email: string | null; used_by: string | null; revoked: boolean; begun: boolean }>("SELECT i.person_id, i.email, i.used_by, i.revoked_at IS NOT NULL AS revoked, COALESCE(a.status = 'pending', false) AS begun FROM fh.invite i LEFT JOIN fh.account a ON a.id = i.used_by WHERE i.id = $1", [id]))[0] : undefined;
   if (!row || typeof id !== 'string') return refuse(404, 'not_found', 'There is no such invite.');
@@ -137,14 +140,20 @@ export async function sendAgain(deps: AppDeps, admin: By, id: unknown, input: { 
   return { ...renewed.invite, code: undefined };
 }
 
-/** An emailed invitation that can still be taken up, by its code: unused, or used by someone who has not finished their first sign-in. */
+/** An emailed invitation that can still be taken up, by its code: unused, or used by someone who has not finished their first sign-in; and with nobody in the way (an account of that address or person made since, or a user in the pool). */
 export async function openInvitation(deps: AppDeps, code: unknown): Promise<{ invite: UsableInvite & { email: string }; person: { id: string; name: string } } | null> {
   const invite = await findInvite(deps.db, code, deps.now());
   if (!invite || invite.email === null) return null;
   // they may have died, or been merged away, since
   const person = accountPerson(await deps.tree.get(), invite.personId);
   if (!person) return null;
-  if (invite.usedBy !== null && (await deps.profiles.get(invite.usedBy, { fresh: true })).status !== 'pending') return null;
+  if (invite.usedBy !== null) {
+    if ((await deps.profiles.get(invite.usedBy, { fresh: true })).status !== 'pending') return null;
+  } else {
+    if ((await addressTaken(deps, invite.email)) || (await deps.db.query('SELECT 1 FROM fh.account WHERE person_id = $1 AND email <> $2', [person.id, invite.email])).length) return null;
+    // (somebody who registers there and has not finished has a user, and makes way: any other is somebody's)
+    if (!(await deps.db.query('SELECT 1 FROM fh.account WHERE email = $1', [invite.email])).length && (await deps.auth.hasUser(invite.email))) return null;
+  }
   return { invite: { ...invite, email: invite.email }, person };
 }
 

@@ -931,6 +931,7 @@ function invitesPage(seq: number, r: InvitesRead): void {
     '<form id="f-inv" class="form" novalidate>' + u.formTop() +
     '<div data-for="email person"><div class="field" id="inv-who-box"></div></div>' +
     (canEmail ? '<div data-for="email">' + field({ id: 'inv-email', label: 'Their email address', type: 'email', autocomplete: 'off', required: true, hint: 'The invitation works for this address and no other.', attrs: ' inputmode="email" spellcheck="false" maxlength="254"' }) + '</div>' +
+      '<div data-for="email">' + field({ id: 'inv-email2', label: 'The same address again', type: 'email', autocomplete: 'off', required: true, hint: 'Typed twice, because a slip would let a stranger in.', attrs: ' inputmode="email" spellcheck="false" maxlength="254"' }) + '</div>' +
       '<div data-for="email">' + field({ id: 'inv-words', label: 'A few words from you', optional: true, textarea: true, rows: 2, hint: 'They stand in the email, in quotation marks. At most ' + INVITE_WORDS_MAX + ' characters.', attrs: ' maxlength="' + INVITE_WORDS_MAX + '"' }) + '</div>' : '') +
     '<div data-for="group">' + field({ id: 'inv-glabel', label: 'Name of the group', required: true, hint: 'For you, and for the list below. For example “Alder cousins”.', attrs: ' maxlength="80"' }) +
     field({ id: 'inv-places', label: 'How many people may join with it', type: 'number', value: String(GROUP_PLACES), required: true, hint: 'From 1 to ' + GROUP_MAX_PLACES + '. Once that many have joined, the link stops working.', attrs: ' min="1" max="' + GROUP_MAX_PLACES + '" step="1" inputmode="numeric"' }) + '</div>' +
@@ -940,7 +941,12 @@ function invitesPage(seq: number, r: InvitesRead): void {
     '<section class="panel"><h2 class="h3">Invites</h2><div id="inv-flash"></div><div id="inv-list"></div></section>';
   const form = u.el('f-inv', HTMLFormElement);
   u.wireForm(form);
-  const who2 = personPicker(u.el('inv-who-box'), { id: 'inv-who', label: 'Who is the invite for?', hint: 'Find the relative in the tree: someone living, who is not a child.', value: pre });
+  const who2 = personPicker(u.el('inv-who-box'), { id: 'inv-who', label: 'Who is the invite for?', hint: 'Find the relative in the tree: someone living, who is not a child.', value: pre, onChange: (p) => { forPerson(p); } });
+  /* whose address it is stands beside it, where a slip is noticed */
+  function forPerson(p: { name: string } | null): void {
+    const l = form.querySelector('label[for="inv-email2"]'); if (l) l.textContent = 'The same address again' + (p ? ', for ' + p.name : '');
+  }
+  forPerson(who2.get());
   let kind: InviteKind = canEmail ? 'email' : 'person';
   const KIND_NOTE: Record<InviteKind, string> = {
     email: 'The site sends the invitation, from the family’s own address. Whoever has that mailbox joins as the person you choose, <b>at once</b>: there is nothing for you to approve afterwards, so check the address. To send it yourself, choose <b>Copy a link</b> instead.',
@@ -974,6 +980,7 @@ function invitesPage(seq: number, r: InvitesRead): void {
       const person = who2.get(), email = kind === 'email' ? val('inv-email') : '', words = kind === 'email' ? val('inv-words') : '', label = val('inv-label');
       if (!person) errs.push({ id: 'inv-who', msg: 'Search for the relative and choose them from the list.' });
       if (kind === 'email' && !u.emailOk(email)) errs.push({ id: 'inv-email', msg: email ? 'Enter a full email address, like name@example.com.' : 'Enter their email address.' });
+      else if (kind === 'email' && val('inv-email2').toLowerCase() !== email.toLowerCase()) errs.push({ id: 'inv-email2', msg: val('inv-email2') ? 'The two addresses are not the same. Check both.' : 'Type the address once more.' });
       if (u.showErrors(form, errs) || !person) return;
       const sure = (living?: true): { livingConfirmed?: true } => (living ? { livingConfirmed: living } : {});
       send = () => askingIfLiving((living) => (email ? store.admin.emailInvite({ personId: person.id, email, expiresDays: days, ...(words ? { message: words } : {}), ...sure(living) }) :
@@ -984,7 +991,7 @@ function invitesPage(seq: number, r: InvitesRead): void {
     busy(btn, true, byMail ? 'Sending…' : 'Creating…'); form.inert = true;
     send().then((inv) => {
       done();
-      ['inv-label', 'inv-glabel', 'inv-email', 'inv-words'].forEach((id) => { const x = u.$(id); if (x instanceof HTMLInputElement || x instanceof HTMLTextAreaElement) x.value = ''; });
+      ['inv-label', 'inv-glabel', 'inv-email', 'inv-email2', 'inv-words'].forEach((id) => { const x = u.$(id); if (x instanceof HTMLInputElement || x instanceof HTMLTextAreaElement) x.value = ''; });
       who2.set(null);
       if (byMail) sentTo(inv, forWhom); else showInvite(inv, forWhom);
       drawInvites(seq);
@@ -994,7 +1001,7 @@ function invitesPage(seq: number, r: InvitesRead): void {
 }
 /* an invitation is on its way: to whom, and what happens now. There is no link to show */
 function sentTo(inv: Invite, name: string): void {
-  u.el('inv-new').innerHTML = '<div class="tokbox" role="status" tabindex="-1" id="inv-new-box"><p><b>Sent to ' + esc(inv.email || '') + '.</b> ' + esc(name) + ' can join with it until ' + esc(inviteDate(inv.expiresAt)) + ', and is in as soon as they have: you need do nothing more.</p>' +
+  u.el('inv-new').innerHTML = '<div class="tokbox" role="status" tabindex="-1" id="inv-new-box"><p><b>Sent to ' + esc(inv.email || '') + '.</b> ' + esc(name) + ' can join with it until ' + esc(inviteDate(inv.expiresAt)) + ', and is in as soon as they have. We email you when that happens.</p>' +
     '<p class="note">If they do not find it, ask them to look in their spam folder. You can send it again from the list below.</p></div>';
   u.el('inv-new-box').focus({ preventScroll: true });
 }

@@ -187,8 +187,9 @@ The database needs nothing from you: the site makes the account's row there at t
    asks for a password of your own: at least 10 characters with a capital, a small letter and a digit.
 2. The second step. On a new site it is an authenticator app: scan the square code with one on your phone (Google Authenticator, Microsoft
    Authenticator, 1Password, Authy and the like all do) and type the six digits it shows. Everyone who uses the site
-   does this, until its mail goes out from your own domain ([Email](#email)). From then on a new member is simply emailed a code: if you had
-   switched that on before this first sign-in, you type in the code from the email and need no app.
+   does this, until its mail goes out from your own domain ([Email](#email)). From then on it is two short pages: type in
+   the code that was emailed to you, and say how you want to sign in from now on, with an app or with codes by email. If you had switched
+   that on before this first sign-in, you get those two as well.
 3. **Start your family tree**: the site sees that there is nobody in it and asks for your name.
 
 Keep the phone. If you are the only administrator and lose it, the way back is by the AWS command line
@@ -208,8 +209,8 @@ Keep the phone. If you are the only administrator and lose it, the way back is b
 4. **Invite a relative**: add them to the tree first, then **Admin** → **Invites**, choose them, and send them the link. It works once,
    for that person, for as many days as you say. They choose a password, set up their own second step, and are asked
    "Is this you?". Once the site's mail goes out from your own domain ([Email](#email)) it is easier still: type their email address and
-   the site sends the invitation. They choose a password, type in one emailed code, and are in as themselves, with nothing for you to
-   approve.
+   the site sends the invitation. They choose a password, type in one emailed code, say how they want to sign in from then on, and are in as themselves, with nothing for you to
+   approve. You get an email when they have joined.
 
 Home's tree draws everyone you enter. If you load research files one day ([deploy.md](deploy.md#if-you-keep-research-files)),
 it draws only people the research has confirmed from then on.
@@ -251,8 +252,9 @@ AWS promises a first answer within 96 hours; the author of this project waited a
 answer it in the same case.
 
 **3. Switch it on.** Set `"emailViaSes": true` in `infra/config.json` and run `npm run deploy`. It checks both of the above first.
-From then on everyone new gets their codes by email, with nothing to choose; whoever has an authenticator app keeps it, and anyone can add
-one on their account page. One thing to know: somebody with codes by email only cannot reset a forgotten password alone, because the
+From then on everyone new proves their mailbox with an emailed code and then chooses: an authenticator app, or codes by email from then on.
+Whoever has an app keeps it, and anyone can change over on their account page (and change their email address there). Then go through
+[the first real invitation](deploy.md#the-first-real-invitation) once. One thing to know: somebody with codes by email only cannot reset a forgotten password alone, because the
 same mailbox would open both locks. You help them with one button (**Admin** → **Accounts** → **Manage** → **Help them sign in again**).
 
 **When mail comes back** (a mistyped address), Amazon wants you to notice. Set `alertEmail` and you are told of each:

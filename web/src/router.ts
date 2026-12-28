@@ -55,8 +55,8 @@ declare module './core.ts' {
   }
 }
 
-/* The pages a signed-out person may open. signin-password, signin-code and signin-setup are the later steps of signing in (account.ts); join and helped are the pages behind links the site emailed (invitation.ts) */
-const PUBLIC = ['login', 'register', 'confirm', 'forgot', 'reset', 'signin-code', 'signin-setup', 'signin-password', 'join', 'helped'] as const;
+/* The pages a signed-out person may open. signin-password, signin-code and signin-setup are the later steps of signing in (account.ts); join, helped and address-back are the pages behind links the site emailed (invitation.ts, own-sign-in.ts) */
+const PUBLIC = ['login', 'register', 'confirm', 'forgot', 'reset', 'signin-code', 'signin-setup', 'signin-password', 'join', 'helped', 'address-back'] as const;
 type PublicPage = (typeof PUBLIC)[number];
 function isPublic(h: string): h is PublicPage { return PUBLIC.some((p) => p === h); }
 let seq = 0;
@@ -65,6 +65,12 @@ A.current = (n) => n === seq;
    unlinked); the app does not ask in the first place. */
 function gated(): boolean { return st.api && !!st.user && st.user.settled === false; }
 A.gated = gated;
+/* Straight after the first emailed code there is one question before everything else: how they want to sign in from now on
+   (own-sign-in.ts). True when a visit to `h` leads there: always until the record is open, and later (a page that was asked
+   for by its address opens as usual) at the next visit to Home. */
+function choiceFirst(h: string): boolean {
+  return st.api && !!st.user && st.user.choose === true && h !== 'second-step' && h !== 'authenticator' && h !== 'address-back' && (!st.loaded || !h || h === 'home' || h === 'setup' || isPublic(h));
+}
 /* the first-sign-in setup has steps left (identity, or the later ones a member may skip) */
 /* an administrator tied to nobody who chose "Skip for now" on "Who are you?" (setup.ts): their landing page is the admin pages */
 function adminSkipped(): boolean { return gated() && !!st.user && st.user.isAdmin && st.user.unlinked === true && setupSkip.has(st.user.sub); }
@@ -76,7 +82,7 @@ A.drawHeader = () => {
   const mark = u.el('mark'), name = u.shortName();
   mark.innerHTML = '<span class="mark-t">' + u.esc(name) + '</span>';
   if (name !== u.siteTitle()) mark.setAttribute('aria-label', u.siteTitle() + ', home'); else mark.removeAttribute('aria-label');
-  const signed = !st.api || !!st.user, gate = gated(), admin = !!(st.api && st.user && st.user.isAdmin);
+  const signed = !st.api || !!st.user, asking = !!(st.user && st.user.choose) && !st.loaded, gate = gated() || asking, admin = !!(st.api && st.user && st.user.isAdmin) && !asking;
   document.body.classList.toggle('signed-out', !signed);
   /* before identity is settled: no way into the record from the header (no sections, no search). An
      administrator keeps their own menu, with the admin pages and the way back to the setup in it. */
@@ -158,6 +164,8 @@ function route(): void {
     if (!isPublic(hsh)) { if (hsh && hsh !== 'home' && hsh !== 'login' && hsh !== MISSING) remember(hsh); nav.go('login', { replace: true }); return; }
     v[hsh](n); setNav(''); focusMain(); return;
   }
+  if (choiceFirst(hsh)) { nav.go('second-step', { replace: true }); return; }
+  if (hsh === 'address-back') { v[hsh](n); setNav(''); focusMain(); return; } /* whoever is signed in here: the link says whose account it is about */
   const isAdmin = !!(st.user && st.user.isAdmin);
   /* The gate: identity is not settled. Only the setup (the page registered `open`) and, for an administrator,
      the admin pages (registered `admin`); every other hash goes to the setup. No view of the record runs, so
@@ -373,6 +381,11 @@ store.onAuthRequired(() => {
 function toSetup(): void { if (nav.route() === 'setup') route(); else nav.go('setup', { replace: true }); }
 A.signedIn = (user, fresh) => {
   st.user = user;
+  /* the question that comes first, and a reload of its pages: neither needs the record */
+  const at = nav.route();
+  if (user.choose && (at === 'second-step' || at === 'authenticator')) { A.drawHeader(); route(); return; }
+  if (user.choose && (fresh || gated() || !at || at === 'home' || at === 'setup' || (isPublic(at) && at !== 'address-back'))) { A.drawHeader(); nav.go('second-step', { replace: true }); return; }
+  if (at === 'address-back') { A.drawHeader(); route(); return; }
   /* identity not settled: the setup and nothing else. The record is not asked for. */
   if (gated()) {
     /* the page that was asked for (fh-next) is kept: the setup goes there when it is over */

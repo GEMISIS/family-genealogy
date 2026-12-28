@@ -25,14 +25,18 @@ describe('codes by email are what everyone starts with', () => {
     await c.post('/api/auth/register', { email: EMAIL, givenName: 'Bea', familyName: 'Alder', inviteCode: await inviteFor(t, 'bea') });
     const registration = t.auth.lastCode(EMAIL);
     const r = await c.post('/api/auth/confirm', { email: EMAIL, code: registration, password: PASSWORD });
-    expect(r.body).toMatchObject({ ok: true, next: 'code', factor: 'email', first: true });
+    expect(r.body).toMatchObject({ ok: true, next: 'code', factor: 'email' });
     expect(session(r)).toBe(false);
     expect((await c.get('/api/me')).status).toBe(401);
     const done = await code(t, c);
     expect(session(done)).toBe(true);
     // a hand-sent link may have reached somebody else: "Is this you?" is asked before anything of the family opens
     expect(done.body.user).toMatchObject({ personId: 'bea', linkStatus: 'confirmed', settled: false });
+    // codes by email are what they have for now; how they want to sign in from here on is still to be said
+    expect(done.body.user).toMatchObject({ mfa: 'email', choose: true });
+    expect((await c.post('/api/auth/second-step', { choice: 'email' })).body).toEqual({ ok: true, mfa: 'email' });
     expect(await mfaOf(t, done.body.user.sub)).toBe('email');
+    expect((await c.get('/api/me')).body.user.choose).toBeUndefined();
     // from then on nothing is new
     t.advance(60_000);
     expect((await login(new Client(t.app))).body).toEqual({ next: 'code', factor: 'email', sentTo: 'b***@f***', canEmail: false });
@@ -106,7 +110,9 @@ describe('an authenticator app instead, or as well', () => {
       expect((await new Client(t.app).post(path, { code: '123456' })).status).toBe(401);
       expect((await c.post(path, { code: '123456' }, { csrf: false })).status).toBe(403);
     }
-    // codes are counted with every other of the day
+    // a code without a setup that was begun here is not looked at; from then on codes are counted with every other of the day
+    expect((await c.post('/api/auth/app/verify', { code: '123456' })).body.error).toBe('password_needed');
+    await c.post('/api/auth/app/setup');
     for (let i = 0; i < 40; i++) await c.post('/api/auth/app/verify', { code: 'x' });
     expect((await c.post('/api/auth/app/verify', { code: '123456' })).status).toBe(429);
   });
@@ -167,7 +173,8 @@ describe('"Help them sign in again"', () => {
     expect(session(chosen)).toBe(false);
     expect((await c.get('/api/me')).status).toBe(401);
     expect((await code(t, c)).body.user.personId).toBe('bea');
-    expect(await mfaOf(t, sub)).toBe('email');
+    // (they are asked anew how they want to sign in)
+    expect(await mfaOf(t, sub)).toBe('choosing');
     // once
     expect((await choose(new Client(t.app), link, 'Third-Horse-55')).body.error).toBe('link_invalid');
     expect((await login(new Client(t.app), PASSWORD)).status).toBe(401);

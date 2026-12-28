@@ -1208,6 +1208,10 @@ export interface User {
   isAdmin: boolean;
   /** The second step they sign in with; absent until one has been used. */
   mfa?: 'totp' | 'email' | 'totp+email';
+  /** They have just proved their mailbox and not said yet how they want to sign in from now on (own-sign-in.ts asks). */
+  choose?: true;
+  /** The site can email codes to anybody: codes by email and another address are on offer. */
+  emailCodes?: true;
   /** "You may research my branch of the family". */
   researchConsent: boolean;
   /** ISO time the consent switch was last changed; null if it never was. */
@@ -1244,8 +1248,6 @@ export interface SignInStep {
   canEmail?: boolean;
   /** setup: what may be set up. */
   factors?: MfaFactor[];
-  /** code by email: this account has never been signed in to before, so the page says what is new and offers an app. */
-  first?: boolean;
   user?: User;
 }
 
