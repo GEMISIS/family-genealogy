@@ -748,7 +748,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `A.leadKids` and `A.stepKids` give the ids of `leadChildren` and `stepChildren`.
   - `A.everyone()` reads the whole index and all pictures in parts, once for all who ask, into `st.index`, `st.P`,
     `st.media` and `st.M`. A page that still needs them says so in its own module, `A.wholePage(<route word or
-    pattern>)`, and the router reads everyone before it calls one. The Tree, the Photos and the administrators' pages (below), the account page, the
+    pattern>)`, and the router reads everyone before it calls one. The Tree, the Photos, the Stories and the administrators' pages (below), My story, the account page, the
     sign-in pages, the setup, `/shared/…` and the redirects never do. A visit that opens at a whole page asks for
     everyone beside `meta`.
   - The journeys, "Where the trail stops", "Help wanted" and My suggestions hold only who they draw: each asks with
@@ -816,6 +816,25 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       `src/photos-api.ts`, for any page).
     - Who is in a picture is what the server says: someone hidden is in no answer. `GET /api/media/{id}`, read as each
       picture is shown, puts right marks that changed since the list was read.
+  - Stories (`src/stories.ts`, the writing page `src/story-edit.ts` and its desk `src/story-desk.ts`, a review's
+    before and after `src/story-review.ts`, a change to a life story `src/story-card.ts`, `src/story.ts` for My story)
+    need people and pictures only by id:
+    - One function lists what a text names (`src/story-named.ts`: the story's own people and cover, links and person
+      cards, pictures, and the same in the older blocks). Everything is asked for before it is drawn
+      (`src/story-needs.ts`, `needDrawing`): the people with `A.need`, with those on the cards of places and journeys,
+      and the pictures from the story's own answer (`refs.media`) or `GET /api/pictures?ids=`, with whoever is in them
+      (the viewer names them). A link is taken off only
+      when `A.absent` says there is nobody by that id (online the server has already left out what may not be seen).
+    - A caller that builds its HTML at once (a card of the review queue, a card or a pasted picture in the editor), or
+      that did not ask first for a card's person, travellers or place picture (a life story on a person's page, a
+      journey's places to see), gets a place, which is filled when what it shows has arrived.
+    - The list of stories draws each cover from its row's `heroMedia` and asks for nothing.
+    - Places to visit asks for the people it names while they are at most 400, so that each link carries the person's
+      name; with more, the links are by id (`/people/<id>`), which opens the same page.
+    - The editor's picture chooser is `GET /api/pictures?q=&first=<the story's people>&limit=24`; "Pictures of the
+      people in this story first" is said when the first of them names one.
+    - My story asks for the member's own person, those in their pictures and those on their moves, and calls
+      `placesReady()` before its forms.
   - Freshness: once an answer with a higher `rev` has been seen, people held from an older record still show and are
     asked for again at the next `A.need`; everyone is read again behind the next whole page, which does not wait.
     `A.reloadIndex()`, after a page's own change, reads `meta` and the chapters again and marks everything out of date;

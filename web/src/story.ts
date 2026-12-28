@@ -6,7 +6,10 @@
    (`mode`): with `approve-first` an entry is seen by its author and the administrators until an
    administrator approves the contribution; with `publish-then-review` it is seen by everyone at once.
    Places are towns: a street address is refused, here and by the API. A picture is checked before a byte
-   is sent (JPEG or PNG only, the size cap), and is only ever shown through the API's signed links. */
+   is sent (JPEG or PNG only, the size cap), and is only ever shown through the API's signed links.
+
+   Of the people in the tree it needs only the member's own person and those named in their pictures and moves, and
+   asks for them by id before it draws them. */
 import './ui.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
@@ -14,7 +17,7 @@ import { store } from './store.ts';
 import { setupApi } from './setup-api.ts';
 import { cropControl } from './crop.ts';
 import { dateControl, dateField, dateSureLock, dateValueCheck, dateValueSet, dateValueText, dateWire } from './datefield.ts';
-import { placeField, placeSend, placeWire } from './placefield.ts';
+import { placeField, placeSend, placeWire, placesReady } from './placefield.ts';
 import { panelAttrs, tabOf, tabsHtml, tabsLast, tabsLive, tabsWire } from './tabs.ts';
 import type { Tabs, TabsDef } from './tabs.ts';
 import { photoHints } from './photo-hints.ts';
@@ -38,8 +41,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^my-story(?:-[a-z]+)?$/);
 const esc = u.esc, field = u.field, val = u.val;
 
 /** Said at every place field before anything is typed, and again when the API answers `street_address`. */
@@ -98,8 +99,16 @@ function failed(form: HTMLElement, e: StoreError, at: { place?: string; file?: s
   else if (e.code === 'invalid_person' && at.people) id = at.people;
   u.showErrors(form, [{ id, msg }]);
 }
+/* the people a story of one's own names (the member, and those in their pictures) and what its place fields guess from */
+function ready(s: Story): Promise<void> {
+  return Promise.all([A.need([s.personId, ...s.pictures.flatMap((x) => x.people)]), placesReady()]).then(() => undefined);
+}
 function reload(cx: Ctx): Promise<void> {
-  return storyApi.get().then((s) => { cx.story = s; cx.draws.forEach((d) => { d(); }); });
+  return storyApi.get().then((s) => {
+    cx.story = s;
+    const draw = (): void => { cx.draws.forEach((d) => { d(); }); };
+    return ready(s).then(draw, draw);
+  });
 }
 /* after a change: read the story again and redraw; a failure to re-read is not a failure of the change */
 function changed(cx: Ctx, then: () => void, picture?: boolean): void {
@@ -296,7 +305,9 @@ function movesBlock(box: HTMLElement, cx: Ctx): Block {
   }
   /* the member's own journey suggestions: those they travel in themselves, without the ones they took back */
   function read(then?: () => void): void {
-    u.whileLoading(list, 'Looking for the moves you have sent…', store.mySuggestions(), { shape: 'rows', count: 3 }).then((all) => {
+    /* with those who travelled with the member */
+    const moves = store.mySuggestions().then((all) => A.need(all.flatMap((sg) => journeyDraftOf(sg)?.people.map((x) => x.id) || [])).then(() => all));
+    u.whileLoading(list, 'Looking for the moves you have sent…', moves, { shape: 'rows', count: 3 }).then((all) => {
       sent = all.filter((sg) => { const j = journeyDraftOf(sg); return !!j && !isWithdrawn(sg) && j.people.some((x) => x.id === cx.story.personId); }).sort((a, b) => String(a.created || '').localeCompare(String(b.created || '')));
       if (editing && !sent.some((sg) => editing !== null && sg.id === editing.id)) editing = null;
       draw(); if (then) then();
@@ -468,7 +479,7 @@ function metaWire(p: string, cx: Ctx, pic: StoryPicture | null, more: boolean): 
   dateWire(p + '-when');
   function drawPeople(): void {
     if (!people) return;
-    people.innerHTML = chosen.map((x) => '<li><span class="chip ' + u.sideClass(x) + '">' + u.avatar(x) + '<span class="chip-t"><span class="chip-n">' + esc(x.name) + '</span><span class="chip-y">' + esc(u.when(x) || x.rel || '') + '</span></span></span><button type="button" class="btn quiet small" data-rm="' + esc(x.id) + '">Remove<span class="sr"> ' + esc(x.name) + '</span></button></li>').join('');
+    people.innerHTML = chosen.map((x) => '<li><span class="chip ' + u.sideClass(x) + '">' + u.avatar(x) + '<span class="chip-t"><span class="chip-n">' + esc(x.name) + '</span><span class="chip-y">' + esc(u.when(x) || u.relOf(x)) + '</span></span></span><button type="button" class="btn quiet small" data-rm="' + esc(x.id) + '">Remove<span class="sr"> ' + esc(x.name) + '</span></button></li>').join('');
     people.hidden = !chosen.length;
   }
   if (more && people) {
@@ -799,7 +810,7 @@ v.myStory = (n, tab) => {
   stWant = want;
   u.title('My story');
   const tabs = drawFrame();
-  u.whileLoading(u.el('st-panels'), 'Opening your story…', storyApi.get(), { shape: 'cards', count: 3 }).then((story) => { if (A.current(n)) drawPage(story, tabs); }, (e: StoreError) => {
+  u.whileLoading(u.el('st-panels'), 'Opening your story…', storyApi.get().then((s) => ready(s).then(() => s)), { shape: 'cards', count: 3 }).then((story) => { if (A.current(n)) drawPage(story, tabs); }, (e: StoreError) => {
     if (!A.current(n) || toSetup(e)) return;
     u.problem('Your story could not be opened', e, () => { A.route(); });
   });
@@ -882,7 +893,7 @@ v.setupSteps = (n, status, refresh) => {
     '<h2 class="setup-q story-life-h" id="ss-h" tabindex="-1">Your life so far</h2><p class="story-life-p">Where you have lived, what has happened, and photographs. Add as much or as little as you like: each part can be added to several times, and all of it can be changed later from your account page.</p><div id="ss-body"></div>');
   const body = u.el('ss-body');
   function open(): void {
-    u.whileLoading(body, 'Opening your story…', storyApi.get(), { shape: 'panel', height: 240 }).then((story) => {
+    u.whileLoading(body, 'Opening your story…', storyApi.get().then((s) => ready(s).then(() => s)), { shape: 'panel', height: 240 }).then((story) => {
       if (!A.current(n) || !body.isConnected) return;
       const cx: Ctx = { story, fresh: 0, draws: [] };
       body.innerHTML = '';

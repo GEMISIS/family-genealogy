@@ -25,6 +25,7 @@ import { citedSources, draftSources, onlyGeneral, sourceTrouble, withoutTwins } 
 import type { DraftSource } from './story-sources.ts';
 import { usedSources, writtenOut } from './story-sourcing.ts';
 import { refsIn, storyDesk } from './story-desk.ts';
+import { canDraw, needDrawing } from './story-needs.ts';
 import { storyWording } from './story-wording.ts';
 import { STORY_MAX, canonicalStory, parseStory, plainRuns, serialiseStory, storyRefs } from './story-md.ts';
 import type { SourceMark } from './story-md.ts';
@@ -44,8 +45,6 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^stories-(?:write(?:-.+)?|edit-.+)$/);
 const esc = u.esc;
 
 /* ---------- what is kept in this tab until it is saved ---------- */
@@ -158,9 +157,18 @@ v.storyEdit = (seq, slug) => {
   }, (e: StoreError) => { if (A.current(seq)) u.problem(e.status === 404 ? 'Story not found' : 'This story could not be opened', e.status === 404 ? { message: 'There is no story at this address. It may have been renamed.' } : e, e.status === 404 ? null : () => { A.route(); }); });
 };
 
+const keptAs = (from: Start): string => keyFor(from.old ? 'draft:' + from.old.id : from.slug || 'new');
+
+/* the people and pictures the story, and what was typed of it, name are read before the page is drawn */
 function open(seq: number, from: Start): void {
+  const { doc } = from, back = kept(keptAs(from)), named = [doc, back && { hero: back.hero }, back && back.md], beside = { pictures: doc.gallery, waiting: doc.waiting };
+  if (canDraw(named, beside)) { page(seq, from); return; }
+  needDrawing(named, beside).then(() => { if (A.current(seq)) page(seq, from); }, (e: StoreError) => { if (A.current(seq)) u.problem('This story could not be opened', e, () => { A.route(); }); });
+}
+
+function page(seq: number, from: Start): void {
   const admin = !!st.user && st.user.isAdmin, { doc, old } = from, isNew = from.kind === 'new', waits = !!old && old.status === 'pending';
-  const was = doc.markdown ?? serialiseStory(textOf(doc)), key = keyFor(old ? 'draft:' + old.id : from.slug || 'new');
+  const was = doc.markdown ?? serialiseStory(textOf(doc)), key = keptAs(from);
   const first: Kept = { title: doc.title, kicker: doc.kicker || '', dek: doc.dek || '', hero: doc.hero ? 'picture:' + doc.hero : '', md: was, version: from.version, pictures: [], fresh: doc.fresh || [], general: onlyGeneral([...(doc.general || []), ...(doc.fresh || []).map((d) => d.ref)], citedSources(parseStory(was))) };
   const back = kept(key);
   let now: Kept = back || first, version = back && back.version ? back.version : from.version, ed: RichEditor | null = null, busy = false, ended = false;
@@ -206,7 +214,7 @@ function open(seq: number, from: Start): void {
   /* everyone in the story as it stands, for what is offered first */
   const people = (): string[] => { const named = storyRefs(parseStory(desk.markdown())).people; return doc.people.concat(named).filter((id, i, l) => l.indexOf(id) === i); };
   const desk = storyDesk({
-    words: storyWording(admin), max: STORY_MAX, label: 'The story', box, list: u.el('se-srcs-b'), was, now: now.md, known: doc.sources || {}, fresh: now.fresh, general: now.general, pictures: now.pictures, waiting: doc.waiting,
+    words: storyWording(admin), max: STORY_MAX, label: 'The story', box, list: u.el('se-srcs-b'), was, now: now.md, known: doc.sources || {}, fresh: now.fresh, general: now.general, pictures: now.pictures, waiting: doc.waiting, gallery: doc.gallery,
     people, alive, say, changed: () => { store_(); },
   }), { book } = desk, mediaOf = desk.picture;
 
@@ -278,6 +286,9 @@ function open(seq: number, from: Start): void {
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!ed || busy || !ed.settle()) return;
+    /* a picture pasted into the text may not have been looked up yet: then it is, and Save is pressed again */
+    const unread = desk.lookUp(desk.markdown(), now.hero);
+    if (unread) { unread.then(() => { if (alive()) form.requestSubmit(); }, () => { if (alive()) u.showErrors(form, [{ id: '', msg: 'The pictures of the story could not be checked. Try again.' }]); }); return; }
     const errs: FormError[] = [], b = body(errs);
     if (u.showErrors(form, errs)) return;
     if (same(read(), first) && !old) { done('Nothing had changed.', false); return; }
