@@ -85,6 +85,11 @@ test('the CloudFront function: clean addresses get the shell; the API, assets, t
   }
 });
 
+test('the CloudFront function: a picture whose id has a dot or a hyphen is still a page of the app', () => {
+  for (const uri of ['/photos/rowan--abel-rowan-headstone', '/photos/rowan--mill.1915', '/photos/abel_rowan.jpg', '/photos/of/abel-rowan-1915']) assert.equal(run(uri, 'GET').uri, '/index.html', uri);
+  assert.equal(run('/p/abel-rowan.jpg', 'GET').uri, '/p/abel-rowan.jpg');
+});
+
 test('absolute asset addresses: links, anchors and full URLs are left alone', () => {
   assert.equal(absoluteAssets('<link rel="stylesheet" href="css/site.css"><script src="dist/main.js"></script><img src="img/a.png">'), '<link rel="stylesheet" href="/css/site.css"><script src="/dist/main.js"></script><img src="/img/a.png">');
   const keep = '<a class="skip" href="#main">Skip</a><a href="#home">Home</a><link href="https://fonts.example/x" rel="stylesheet"><script src="/js/a.js"></script>';
@@ -139,7 +144,7 @@ test('the sign-in page has the very tags the API answers a share link with once 
 
 test('a self-hosted site is served as CloudFront serves it: the same pages at the same addresses, the same headers', () => {
   // (services/api/src/disk/server.ts answers by `servedAs`, `isApiPath` and `securityHeaders`)
-  for (const uri of ['/', '/photos', '/people/', '/people/abel-rowan-1915', '/invite', '/invite/', '/invite/abc', '/invites', '/css/site.css', '/css', '/dist/main.js', '/data/index', '/p/abc', '/people/abel.json', '/index.html', '/a/b.c/d', '//double', '/..', '/geo/states']) {
+  for (const uri of ['/', '/photos', '/people/', '/people/abel-rowan-1915', '/invite', '/invite/', '/invite/abc', '/invites', '/css/site.css', '/css', '/dist/main.js', '/data/index', '/p/abc', '/people/abel.json', '/index.html', '/a/b.c/d', '//double', '/..', '/geo/states', '/photos/rowan--mill.1915', '/photos/abel_rowan.jpg', '/photos/of/abel-rowan']) {
     if (isApiPath(uri)) continue;
     const here = servedAs(uri), there = run(uri, 'GET');
     const said = 'redirect' in here ? here.redirect : 'page' in here ? `/${here.page}.html` : here.file;

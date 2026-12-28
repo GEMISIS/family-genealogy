@@ -23,7 +23,7 @@ export { API_PATH_PATTERNS, INVITE_CARD_PATH, INVITE_PAGE_KEY, RESERVED_PATH_PRE
  * /invite/ is sent to /invite (a redirect keeps the #fragment, where the code is). The app's clean addresses
  * (/photos, /people/abel-rowan-1915) are its own routes: a GET or HEAD for a path with no file extension and not
  * under a reserved prefix gets the app shell (/index.html), with the same headers, while the address the browser
- * shows stays as it is. Everything else goes to the bucket unchanged; the function only ever rewrites to the shell.
+ * shows stays as it is. So does anything under /photos: a picture's address ends in its id, which may have a dot. Everything else goes to the bucket unchanged; the function only ever rewrites to the shell.
  */
 export const SPA_FALLBACK_CODE = [
   'function handler(event) {',
@@ -37,7 +37,7 @@ export const SPA_FALLBACK_CODE = [
   "  var first = uri.split('/')[1] || '';",
   '  if (reserved.indexOf(first) !== -1) { return req; }',
   "  var last = uri.substring(uri.lastIndexOf('/') + 1);",
-  "  if (last.indexOf('.') === -1) { req.uri = '/index.html'; }",
+  "  if (first === 'photos' || last.indexOf('.') === -1) { req.uri = '/index.html'; }",
   '  return req;',
   '}',
 ].join('\n');

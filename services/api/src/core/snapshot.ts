@@ -30,12 +30,12 @@ import type { StoryMdRefs } from './story-md';
 import { storyMdRefs } from './story-md';
 import type { Wall, WallsData } from './types';
 import { WALL_VERDICTS } from './types';
+import { MEDIA_NAME_RE } from './media-name';
 import type { Action, ActionsData, CopyKind, LightPerson, Media, Meta, Overlay, Person, RawData, ServiceData, ServiceEntry, Source, Story, VisitData, VisitEntry, VisitPerson } from './types';
 import { COPY_KINDS } from './types';
 
 export const MEDIA_ROUTE = '/api/media/file/';
-/** A media file name as the API accepts it: lower-case letters and digits, `.jpg`. */
-export const MEDIA_NAME_RE = /^[a-z0-9]{1,64}\.jpg$/;
+export { MEDIA_NAME_RE };
 /** `p/abc.jpg` → `abc.jpg`, or null if the path is not a plain media file. */
 export function mediaName(file: unknown): string | null {
   if (typeof file !== 'string') return null;

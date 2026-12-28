@@ -18,8 +18,13 @@ A **workspace** is a folder of research files; `sample/` shows every part of the
                                      research (docs/spec.md "Source numbers")
   stories/*.json                     the chapters
   photos/                            original pictures (tools/photos.ts turns them into site images)
+  photos/p/, photos/manifest.json    or pictures ready-made, with the list of who and what is in each
   archive/                           a saved copy of every cited source (tools/archive.ts)
 ```
+
+A ready-made picture is a file in `photos/p` that the manifest names as `p/<name>`. A name is lower-case letters,
+digits, `-` and `_` (the first a letter or a digit), at most 64 of them, then `.jpg`: `p/mill-house_1890.jpg`. The build
+refuses any other name, and says which file.
 
 A path written in one of these files (a picture's `file` or `src`) has to stay inside the workspace:
 `../`, an absolute path elsewhere and a link that leads out are refused. That includes a folder of

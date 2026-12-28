@@ -87,6 +87,8 @@ export function isAppPath(pathname: string): boolean {
   const parts = pathname.split('/').filter(Boolean);
   if (!parts.length) return true;
   if (RESERVED_PREFIXES.indexOf(parts[0]) >= 0) return false;
+  // a picture's address ends in its id, which may have a dot (as a file's name does): under /photos all is a page
+  if (parts[0] === 'photos') return true;
   return parts[parts.length - 1].indexOf('.') === -1;
 }
 

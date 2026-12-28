@@ -22,6 +22,7 @@
 import sharp, { type Metadata } from 'sharp';
 import type { BlobStore, CardWords, Crop, ImageJob, ImageProcessor, ImageResult, PreviewJob, PreviewResult, StripJob, StripResult } from '../ports';
 import { ImageError } from '../ports';
+import { MEDIA_KEY_RE } from './media-name';
 import { pictureSize, shareCard } from './share-card';
 import { squareIn } from './square';
 
@@ -81,7 +82,6 @@ export async function processImage(input: Uint8Array, crop?: Crop): Promise<Proc
 }
 
 const SOURCE_RE = /^uploads\/quarantine\/[A-Za-z0-9_-]{1,80}\.(?:jpg|png|tif|pdf)$/;
-const MEDIA_RE = /^media\/[a-z0-9]{1,64}\.jpg$/;
 
 /**
  * One job against a store: read, process, write both outputs, delete the original (every stored
@@ -89,7 +89,7 @@ const MEDIA_RE = /^media\/[a-z0-9]{1,64}\.jpg$/;
  * an upload in quarantine and the media prefix.
  */
 export async function runImageJob(store: BlobStore, job: ImageJob): Promise<ImageResult> {
-  if (!MEDIA_RE.test(job.imageKey) || !MEDIA_RE.test(job.avatarKey) || job.imageKey === job.avatarKey) throw new Error('BadImageJob');
+  if (!MEDIA_KEY_RE.test(job.imageKey) || !MEDIA_KEY_RE.test(job.avatarKey) || job.imageKey === job.avatarKey) throw new Error('BadImageJob');
   if (job.recrop) {
     if (job.sourceKey !== job.imageKey) throw new Error('BadImageJob');
     const cut = await cutAvatar(await store.getBytes(job.imageKey), job.crop);
@@ -136,7 +136,7 @@ export async function previewImage(input: Uint8Array | null, words: CardWords | 
 
 /** Reads one picture under media/ (when the target has one) and answers the card. The key and the words are checked here as well. */
 export async function runPreviewJob(store: BlobStore, job: PreviewJob): Promise<PreviewResult> {
-  if (job.sourceKey !== null && !MEDIA_RE.test(job.sourceKey)) throw new Error('BadImageJob');
+  if (job.sourceKey !== null && !MEDIA_KEY_RE.test(job.sourceKey)) throw new Error('BadImageJob');
   const short = (v: unknown): string => (typeof v === 'string' ? v.slice(0, 500) : '');
   const words = job.words ? { site: short(job.words.site), title: short(job.words.title), description: short(job.words.description) } : null;
   const { jpeg, lines } = await previewImage(job.sourceKey === null ? null : await store.getBytes(job.sourceKey), words);

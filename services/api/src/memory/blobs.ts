@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { COPY_PATH_RE } from '../core/copies';
+import { MEDIA_KEY_RE } from '../core/media-name';
 import type { BlobJson, BlobStore, PresignOptions, UploadOptions } from '../ports';
 
 /** An upload key as the local stores accept it: one file under the quarantine, attached or approved prefix. */
@@ -146,7 +147,7 @@ export class FileBlobStore implements BlobStore {
 
   async presign(key: string, _opts: PresignOptions): Promise<string> {
     if (this.uploadFile(key)) return this.uploadPath + key;
-    const m = /^media\/([a-z0-9]{1,64}\.jpg)$/.exec(key);
+    const m = MEDIA_KEY_RE.exec(key);
     if (!m) throw new Error('NoSuchKey');
     return this.mediaPath + m[1];
   }
@@ -188,7 +189,7 @@ export class FileBlobStore implements BlobStore {
 
   /** Pictures the local server processed live beside the uploads (`media/<name>.jpg` → `<uploadDir>/media/<name>.jpg`). */
   localMedia(key: string): string | null {
-    const m = /^media\/([a-z0-9]{1,64}\.jpg)$/.exec(key);
+    const m = MEDIA_KEY_RE.exec(key);
     return this.uploadDir && m ? join(this.uploadDir, 'media', m[1]) : null;
   }
 

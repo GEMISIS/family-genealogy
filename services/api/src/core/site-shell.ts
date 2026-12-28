@@ -86,13 +86,14 @@ export const isApiPath = (path: string): boolean => API_PATH_PATTERNS.some((p) =
 /**
  * What a path outside the API's is answered with: a page of the app, the invite links' page, the place /invite/ is sent
  * to, or the file of that name. The CloudFront function says the same in its own language (infra/lib/site.ts
- * `SPA_FALLBACK_CODE`; a test there holds the two together).
+ * `SPA_FALLBACK_CODE`; a test there holds the two together). A picture's address ends in its id, which may have a dot:
+ * under /photos everything is a page.
  */
 export function servedAs(path: string): { page: 'index' | 'invite' } | { redirect: string } | { file: string } {
   if (path === '/invite') return { page: 'invite' };
   if (path === '/invite/') return { redirect: '/invite' };
   const first = path.split('/')[1] ?? '';
-  if (path === '/index.html' || (!(RESERVED_PATH_PREFIXES as readonly string[]).includes(first) && !path.slice(path.lastIndexOf('/') + 1).includes('.'))) return { page: 'index' };
+  if (path === '/index.html' || first === 'photos' || (!(RESERVED_PATH_PREFIXES as readonly string[]).includes(first) && !path.slice(path.lastIndexOf('/') + 1).includes('.'))) return { page: 'index' };
   return { file: path };
 }
 

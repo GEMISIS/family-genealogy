@@ -338,14 +338,63 @@ export function placeLabels(boxes: Box[], width: number, height: number, max: nu
   return placeBoxes(boxes.map((b) => [b]), width, height, max).map((k) => k[0]);
 }
 export interface Box { x: number; y: number; w: number; h: number }
-/** The same, where each label may stand in one of several places (most wanted first), and none above `top`: → [label, which place] for each kept. */
-export function placeBoxes(options: Box[][], width: number, height: number, max: number, top = 2): [number, number][] {
-  const kept: Box[] = [], out: [number, number][] = [];
-  for (let i = 0; i < options.length && out.length < max; i++) {
-    const at = options[i].findIndex((b) => b.x >= 2 && b.y >= top && b.x + b.w <= width - 2 && b.y + b.h <= height - 2 &&
-      !kept.some((o) => b.x < o.x + o.w + 4 && o.x < b.x + b.w + 4 && b.y < o.y + o.h + 2 && o.y < b.y + b.h + 2));
-    if (at < 0) continue;
-    kept.push(options[i][at]); out.push([i, at]);
+/** The same, where each label may stand in one of several places (most wanted first), and none above `top`: → [label,
+    which place] for each kept. With `gens` (each label's generation back from the trunk): where every label in one's way
+    is of a generation further back, the nearer one has their room and they wait. */
+export function placeBoxes(options: Box[][], width: number, height: number, max: number, top = 2, gens?: number[]): [number, number][] {
+  let out: [number, number][] = [];
+  const inside = (b: Box): boolean => b.x >= 2 && b.y >= top && b.x + b.w <= width - 2 && b.y + b.h <= height - 2;
+  const clash = (b: Box, [k, at]: [number, number]): boolean => near(b, options[k][at], 4, 2);
+  for (let i = 0; i < options.length; i++) {
+    let at = out.length < max ? options[i].findIndex((b) => inside(b) && !out.some((o) => clash(b, o))) : -1;
+    if (at < 0 && gens) {
+      at = options[i].findIndex((b) => inside(b) && out.some((o) => clash(b, o)) && out.every((o) => !clash(b, o) || gens[o[0]] > gens[i]));
+      if (at >= 0) { const b = options[i][at]; out = out.filter((o) => !clash(b, o)); }
+    }
+    if (at >= 0) out.push([i, at]);
   }
   return out;
 }
+/** Whether two boxes are closer than `dx` across and `dy` down (0, 0: they overlap). */
+const near = (a: Box, b: Box, dx: number, dy: number): boolean => a.x < b.x + b.w + dx && b.x < a.x + a.w + dx && a.y < b.y + b.h + dy && b.y < a.y + a.h + dy;
+
+/** One step of the names coming and going. `alpha` (how much of each is seen) moves toward 1 for those in `keep` (whose
+    boxes are clear of each other) and toward 0 for the rest, and no two that are seen ever lie over one another: one
+    that leaves goes quickly where a new one waits for its room, and at once if it would cross one already there. A new
+    one shows only when it has been wanted for `SETTLE` ms on end (`wanted`, how long each unseen one has been), so
+    that a name wanted for a moment does not flash. `dt` 0: no time to fade in (a single drawing). → whether something
+    is still on its way. */
+export function fadeLabels(alpha: Float32Array, wanted: Float32Array, keep: ReadonlySet<number>, box: (i: number) => Box, dt: number): boolean {
+  const there: Box[] = [], leaving: Box[] = [];
+  let moving = false;
+  const toward = (i: number, goal: number, ms: number): void => {
+    alpha[i] += (goal - alpha[i]) * (dt ? 1 - Math.exp(-dt / ms) : 1);
+    if (Math.abs(goal - alpha[i]) > 0.01) moving = true; else alpha[i] = goal;
+    if (alpha[i] < SEEN) { if (goal) moving = true; else alpha[i] = 0; }
+  };
+  /* those already there and staying; then the leaving, strongest first; then the newcomers */
+  keep.forEach((i) => { if (alpha[i] >= SEEN) there.push(box(i)); });
+  const out: number[] = [];
+  alpha.forEach((a, i) => { if (a >= SEEN && !keep.has(i)) out.push(i); });
+  out.sort((a, b) => alpha[b] - alpha[a]);
+  for (const i of out) {
+    const b = box(i);
+    if (there.some((o) => near(b, o, 0, 0)) || leaving.some((o) => near(b, o, 0, 0))) { alpha[i] = 0; continue; }
+    const inTheWay = [...keep].some((k) => near(b, box(k), 0, 0));
+    toward(i, 0, inTheWay ? 60 : 200);
+    if (alpha[i]) leaving.push(b);
+  }
+  alpha.forEach((a, i) => { if (a >= SEEN || !keep.has(i)) wanted[i] = 0; });
+  keep.forEach((i) => {
+    if (alpha[i] < SEEN) {
+      wanted[i] += dt;
+      if ((dt && wanted[i] < SETTLE) || leaving.some((o) => near(box(i), o, 0, 0))) { alpha[i] = 0; moving = true; return; }
+    }
+    toward(i, 1, 200);
+  });
+  return moving;
+}
+/** Below this a name is not drawn. */
+export const SEEN = 0.02;
+/** How long a new name is wanted before it shows (ms). */
+export const SETTLE = 500;

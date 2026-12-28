@@ -151,6 +151,8 @@ test('a shared link: its page is the app\'s, the address a preview is read from 
   assert.equal(pathToRoute('/shared', ''), MISSING);
   assert.equal(pathToRoute('/shared/a/b', ''), MISSING);
   assert.equal(isAppPath('/shared/Ab3_x-9Zk'), true);
+  // a picture's id may have a dot or a hyphen, as a file's name does, and its address is still a page
+  for (const id of ['rowan--mill.1915', 'abel_rowan.jpg', 'rowan--abel-rowan-headstone']) assert.equal(pathToRoute('/photos/' + id, ''), 'photo-' + id, id);
   assert.equal(isAppPath('/s/Ab3_x-9Zk'), false);
 });
 
