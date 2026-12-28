@@ -126,8 +126,8 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
   // (what an uploaded or a waiting picture's file says is not text: whether they open is asked in their own cases)
   '/api/story/pictures/:id/file': null, '/api/uploads/:id/file': null, '/api/media/file/:name': null, '/api/sources/:n/files/:fileId': null, '/api/sources/:n/copy': null,
   '/api/me/story': () => [''], '/api/me/approvals': () => [''], '/api/suggestions': () => [''], '/api/shares': () => [''], '/api/review/sets/:id': () => [],
-  '/api/meta': () => [''], '/api/home': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/people': (p) => ['', ...p.map((x) => `&as=${x}`)].map((as) => `?ids=${EVERYONE}${as}`), '/api/index': () => ['', '?part=0', '?part=1'], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': (p) => ['', '?ids=v1,v2', ...p.map((x) => `?people=${x}`)], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
-  '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': (p) => ['', '?limit=50', '?q=zan', '?q=1935', '?ids=zan-voyage', ...p.flatMap((x) => [`?person=${x}`, `?family=1&as=${x}`, `?family=1&leads=1&as=${x}`])], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
+  '/api/meta': () => [''], '/api/home': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/people': (p) => ['', ...p.map((x) => `&as=${x}`)].map((as) => `?ids=${EVERYONE}${as}`), '/api/index': () => ['', '?part=0', '?part=1'], '/api/surnames': () => [''], '/api/stories': () => [''], '/api/service': () => [''], '/api/visit': (p) => ['', '?ids=v1,v2', '?limit=200', '?q=zan&limit=200', '?order=page', '?order=page&limit=1&offset=1', '?order=page&q=zan', '?order=page&rel=names', '?graves=~near', '?graves=US-PA', '?graves=~else', ...p.flatMap((x) => [`?people=${x}`, `?order=page&person=${x}`, `?first=${x}&limit=200`])], '/api/actions': () => [''], '/api/walls': () => ['?limit=200'],
+  '/api/media': () => ['', '?part=0'], '/api/media/tags': () => ['', '?part=0'], '/api/research/open': () => [''], '/api/journeys': (p) => ['', '?limit=50', '?q=zan', '?q=1935', '?ids=zan-voyage', '?match=words&q=zan%201935', ...p.flatMap((x) => [`?person=${x}`, `?first=${x}&limit=50`, `?family=1&as=${x}`, `?family=1&leads=1&as=${x}`])], '/api/journeys/arcs': () => [''], '/api/times/eras': () => [''], '/api/conflicts': () => [''], '/api/enslaved': () => [''],
   '/api/pictures': (p) => ['', '?all=1', '?q=zan', '?all=1&q=zan', '?ids=m-gus,m-zan', ...p.flatMap((x) => [`?person=${x}`, `?person=${x}&order=profile`, `?line=ancestors&leads=1&as=${x}`, `?first=${x}`])],
   '/api/namesakes': () => ['Gus Alder', 'Zandra Zanperson', 'Ivy Alder', 'Zanalias Alder', 'Zanfile Name', 'Zansite Name'].map((n) => `?name=${encodeURIComponent(n)}`), '/api/places/known': () => ['', '?limit=300', '?q=zan&limit=300'], 'POST /api/places/near': () => ['{"lat":54.5,"lon":-1.5,"limit":10}', '{"lat":54.51,"lon":-1.52,"year":1961,"limit":10}'],
   '/api/places': () => ['?scope=all'], '/api/places/births': () => [''], '/api/places/homes': () => [''], '/api/places/alive': () => [''],
@@ -135,6 +135,10 @@ const READS: Record<string, ((people: string[]) => string[]) | null> = {
   '/api/research/scope': (p) => p.map((x) => `?personId=${x}`), '/api/tree': (p) => p.map((x) => `?root=${x}&up=3&down=2&leads=1`), '/api/tree/relative': (p) => p.map((x) => `?from=${x}`), '/api/relationship': (p) => p.slice(1).flatMap((x) => [`?a=${p[0]}&b=${x}`, `?a=${x}&b=${p[0]}&as=${x}`]),
   '/api/search': () => ['?q=zan&limit=200', '?q=7%20Jul', '?limit=200', '?limit=200&as=kit'], '/api/sources': () => ['?limit=200'], '/api/sources/:n': () => ['1', '2', '5', '100001'], '/api/sources/:n/files': () => ['1', '2'],
   '/api/media/:id': () => ['m-gus', 'm-zan'], '/api/stories/:slug': (p) => ['the-alders', `the-alders?as=${p[0]}`], '/api/journeys/:id': () => ['zan-voyage'], '/api/actions/:id': () => ['act-order-cert'],
+  // (every place the family has, in years when those who are hidden were there; the globe's marks by their point and by their region)
+  '/api/family/places': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/family/homes': (p) => ['', ...p.map((x) => `?as=${x}`)], '/api/family/journeys': (p) => ['', ...p.map((x) => `?as=${x}`)],
+  '/api/family/people': (p) => ['', ...p.map((x) => `&as=${x}`)].flatMap((as) => [...[1910, 1935, 1950, 1965, 1980, 2024].map((y) => `?place=GB/ENG,GB/WLS,GB/,FR/,US/PA,US/,CZ/&year=${y}${as}`), ...['x:-1.50,54.50', 'r:GB/ENG', 'r:GB/', 'r:GB/WLS', 'r:US/PA', 'r:FR/'].map((h) => `?home=${h}${as}`)]),
+  '/api/family/events': (p) => ['', ...p.map((x) => `&as=${x}`)].flatMap((as) => [`?from=1000&to=2030&leads=1${as}`, `?spans=1900-1949,1950-2030&top=24&leads=1${as}`]),
   '/api/conflicts/:id': () => ['civil-war', 'world-war-2'], '/api/battles/:id': () => ['civil-war:shiloh'], '/api/enslaved/:id': () => ['none'], '/api/times': () => ['?year=1945', '?year=1965', '?year=1980', '?year=1864'],
 };
 /** The same for the tools that only read. */
@@ -1387,6 +1391,36 @@ describe('pictures, namesakes, places and journeys a page at a time', () => {
       await hide(one, target);
       for (const c of [one.lee, one.admin]) expect((await c.post('/api/places/near', { lat: 54.5, lon: -1.5, limit: 10 })).body.places, target.kind).toEqual([]);
     }
+  });
+
+  it('a hidden place to see, person, picture or journey is in no page, search or count of places to visit', async () => {
+    const w = await world();
+    const before = await get(w, '/api/visit?order=page');
+    expect(before).toMatchObject({ total: 2, all: 2, counts: { names: 1, unit: 1, context: 0 }, buried: 1 });
+    expect(before.entries[0].media).toBe('m-zan');
+    expect((await get(w, '/api/visit?q=regiment')).total).toBe(1);
+    // (a place to see is hidden by the research's row; hiding the picture is what has the record read again)
+    await w.t.db.execute("UPDATE fh.place_to_visit SET hidden_at = now() WHERE id = 'v2'");
+    await hide(w, { kind: 'media', id: 'm-zan' });
+    const after = await get(w, '/api/visit?order=page');
+    expect(after).toMatchObject({ total: 1, all: 1, counts: { names: 1, unit: 0, context: 0 } });
+    // Pennsylvania has only its burial ground now
+    expect(after.sections.find((s: { key: string }) => s.key === 'US-PA')).toMatchObject({ places: 0, grounds: 1 });
+    for (const q of ['regiment', 'gettysburg']) for (const more of ['', '&order=page']) expect(plain(await get(w, `/api/visit?q=${q}${more}`)), q).toEqual(plain(await get(w, `/api/visit?q=nonsense${more}`)));
+    expect((await get(w, '/api/visit?ids=v2')).entries).toEqual([]);
+    expect((await get(w, '/api/visit?order=page')).entries[0].media).toBeUndefined();
+    await hide(w, { kind: 'person', id: 'abe' });
+    expect(await get(w, '/api/visit?order=page')).toMatchObject({ buried: 0 });
+    expect((await get(w, '/api/visit?graves=US-PA')).total).toBe(0);
+    expect(plain(await get(w, '/api/visit?first=abe&limit=5'))).toEqual(plain(await get(w, '/api/visit?first=nobody&limit=5')));
+    const [hidden, none] = [await w.lee.get('/api/visit?person=abe'), await w.lee.get('/api/visit?person=nobody')];
+    expect([hidden.status, hidden.body]).toEqual([404, none.body]);
+    // the journeys a story editor finds
+    await hide(w, { kind: 'person', id: 'zed' });
+    for (const q of ['zandra', 'zanperson']) expect(plain(await get(w, `/api/journeys?match=words&q=${q}`)), q).toEqual(plain(await get(w, '/api/journeys?match=words&q=nonsense')));
+    expect(plain(await get(w, '/api/journeys?first=zed'))).toEqual(plain(await get(w, '/api/journeys?first=nobody')));
+    await hide(w, { kind: 'journey', id: 'zan-voyage' });
+    expect(plain(await get(w, '/api/journeys?match=words&q=zanvoyage'))).toEqual(plain(await get(w, '/api/journeys?match=words&q=nonsense')));
   });
 
   it('a hidden journey is in no list, count or decade; the family of a list follows the links that may be seen', async () => {

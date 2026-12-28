@@ -7,9 +7,8 @@
    `A.absent(id)` says whether the server knows nobody by that name. Most answers carry the people they name (a search,
    a profile's `cast`, a relationship): the store has shown them to `A.learn` by the time a page sees the answer.
 
-   A page that still reads the whole index, every picture, or counts over the family says so in its own module with
-   `A.wholePage(…)`: the router then loads everyone before it calls the page, once for the visit. The read-only build
-   always has everyone, and `A.need` resolves at once there. */
+   No page online loads everyone. The read-only build holds them from the start (`holdEveryone`), and `A.need` resolves
+   at once there. */
 import './ui.ts';
 import { A, st } from './core.ts';
 import { missed, watched } from './dev-reads.ts';
@@ -32,12 +31,8 @@ declare module './core.ts' {
     need(words: readonly (string | null | undefined)[], as?: string | null): Promise<void>;
     /** true only when the server has said that nobody has this id or address: ask with `A.need` first */
     absent(word: string): boolean;
-    /** Everyone (`st.index`, `st.P`) and every picture (`st.media`, `st.M`): for pages not converted yet. */
-    everyone(): Promise<void>;
-    /** Everyone is held, so `st.index` and `st.media` may be read. */
+    /** Everyone is held (the read-only build), so `st.index` and `st.media` may be read. */
     hasEveryone(): boolean;
-    /** Says that the pages of these routes still need everyone (the router's words: `tree`, `/^p-/`). */
-    wholePage(match: string | RegExp): void;
     /** Those who name this person only as a possible parent, and the stepchildren their page lists, by id (their
         children are in `st.KIDS`). Like it, they may name people still to be asked for. */
     leadKids(id: string): string[];
@@ -97,24 +92,14 @@ teach({
 A.learn = (answer) => { held.learn(answer); };
 A.need = (words, as) => held.need(words.filter((w): w is string => !!w), as === undefined ? looking.as : as);
 A.absent = held.absent;
-A.everyone = () => held.everyone(() => store.everyone(held.rev()));
+/** Everyone (`st.index`, `st.P`) and every picture (`st.media`, `st.M`): the read-only build, once, before its first page. */
+export function holdEveryone(): Promise<void> { return held.everyone(() => store.everyone()); }
 A.hasEveryone = () => !!held.whole();
 A.leadKids = held.leadKids;
 A.stepKids = held.stepKids;
 
-const wholePages: (string | RegExp)[] = [];
-A.wholePage = (match) => { wholePages.push(match); };
-/** Whether the page of a route still needs everyone. */
-export function needsEveryone(route: string): boolean { return wholePages.some((m) => (typeof m === 'string' ? m === route : m.test(route))); }
-/** What a page has to wait for before it is drawn; null when it can be drawn now. Everyone who is held but read from
-    an older record than the newest seen is no reason to wait: the page is drawn, and they are read again behind it.
-    Once the page itself knows the record changed (`A.reloadIndex`), it waits. */
+/** Whom a page has to wait for before it is drawn: whoever its address names; null when it can be drawn now. */
 export function before(route: string): Promise<void> | null {
-  if (needsEveryone(route)) {
-    const has = held.whole();
-    if (has === 'behind') A.everyone().catch(() => { /* asked again on the next page */ });
-    return has === 'fresh' || has === 'behind' ? null : A.everyone();
-  }
   const words = peopleIn(route);
   return held.ready(words) ? null : held.need(words);
 }

@@ -701,8 +701,8 @@ Tree
   most of its size. The assistant tools (`list_branches`) read them from the record. With `rev`, `as`,
   `you: PersonView | null` (the member's own person), `roots: PersonView[]` (the people at the centre: `gen` 0, else
   everyone on the root line; at most 50) and `anyLeads` (whether anyone in the record has a possible parent).
-- `GET /api/index` → `{etag, people:[light…]}` (send `ETag`; honour `If-None-Match` → 304). The app asks for it
-  in parts (next), and only for a page that still needs everyone ("What is loaded, and when").
+- `GET /api/index` → `{etag, people:[light…]}` (send `ETag`; honour `If-None-Match` → 304). No page asks for it
+  any more; it answers for one more release, for tabs opened before that, as do `/api/media` and `/api/places/homes`.
 - **Lists read in parts.** A Lambda answers at most 6 MB (after gzip and base64), so no list that grows with the
   family is fetched whole. `GET /api/index?part=N` → `{etag, rev, part, parts, total, people}`: the whole list cut,
   in its order, into parts of at most 1,000 people (`src/core/parts.ts`). `GET /api/media?part=N` is the same with
@@ -714,9 +714,8 @@ Tree
   `rev=<number>` with `part` says the newest record the asker has seen: an instance holding an older one reads the
   record again before answering. A `part` or `rev` that is not a whole number is `400 bad_request`, a part past the
   last `404 not_found`. Without `part` the three routes answer as above, whole.
-  The app (`web/src/parts.ts`) asks for part 0, then the rest at most four at a time, and joins them in order; a
-  part from another record (or one that is gone) starts the reading again, at most three times, after which it is a
-  load failure. It keeps the index's ETags: when every part answers 304 nothing has changed.
+  A reader asks for part 0, then the rest, and joins them in order; a part from another record (or one that is gone)
+  means that something was written in between, and the reading starts again.
 - **People a few at a time** (`src/core/viewer.ts`, `src/routes/people.ts`): what a page needs instead of everyone.
   - `PersonView`: the light record without `q` and `nsrc`, and with
     - `slug`: the word of their address, exactly what the browser builds from the whole index (`nav-core.ts`);
@@ -790,6 +789,23 @@ Tree
     these ids, in the order asked, or the six that concern any of these people the most (`web/src/visit-rank.ts`, the
     rule for a story that names no place itself). At most 200 ids, else `400 bad_request`; `cast` is everyone they
     concern; more in `total` than in `entries` says the answer was cut short by its size (about 850 kB).
+  - **A page at a time.** With any of `order`, `limit`, `offset`, `q`, `rg`, `person`, `rel`, `first` or `graves` (and
+    neither `ids` nor `people`): `{rev, as, total, offset, …}` with an `ETag`, `q` at most 200 characters. `limit` is
+    24 unless said, at most 200; a page may be shorter (about 850 kB with its people). The filters: `q`, words that
+    each have to be in the title, keeper, town, region or country, accents aside; `rg`, one region; `person`, what
+    concerns them (`404 not_found` as their page); `rel`, the kinds shown (`names,unit,context`). `cast=0` leaves
+    `cast` empty, for a picker that names nobody.
+    - As a search: `{…, entries, cast}`, in the record's order, or with `first=` (at most 200 ids) those concerning
+      most of those people first.
+    - `order=page`, the page "Places to visit": `entries` in its order (near home first, what names an ancestor before
+      context; then region by region; then what no region names: `web/src/visit-list.ts`, which the page uses too),
+      with `all`, `counts: {names, unit, context}` (of every place that answers, whichever kinds are shown),
+      `regions`, `unplaced`, `buried` (people in the burial grounds), `sections: [{key, places, grounds, buried}]`
+      (`key`: a region's id, `~near` or `~else`; grounds are counted only while "names" is shown) and `stories`
+      (by place, the chapters it belongs to). With `offset=0`, when the burial grounds name no more than 400 people,
+      `graves` holds them all and `cast` their people too.
+    - `graves=<section key>`: `{total, offset, graves}`, the burial grounds of one section, 40 unless `limit` says.
+      Their people go by the ids and names the record of places has.
 - `GET /api/media` → `[media with url]`; `GET /api/media/file/{name}` → 302 to a presigned URL
   (`Cache-Control: private, max-age=3000`; sign with a time bucket so the URL is stable for ~1 h).
   In JSON responses every media record carries `url` = `/api/media/file/<basename>` and people
@@ -845,6 +861,50 @@ Tree
     ("Taken near …?"): they send the position rounded to two decimals, about a kilometre, and measure again from the
     exact one, which stays in the browser; within 30 km the place is offered. It only reads, and is a `POST` so that the
     position travels in the body: an address is kept in logs and in a browser's history. Nothing logs a body.
+- **A family through the years** (`src/core/family.ts`, `src/routes/family.ts`): what "Places and times" draws, worked
+  out by the page's own code (`web/src/family-time.ts`, which the read-only build runs over its files:
+  `web/src/family-local.ts`). `as`, `rev`, `PersonView`, the `ETag` and its `304` are as under "People a few at a time";
+  the present year is part of the tag. The family is `as`, their direct ancestors by proven links, everyone descended
+  from any of those, and the husbands and wives of them all (whatever `leads` says); in a record with nobody to start
+  from, everyone. Who is alive in a year and where they were are the rules of `/api/times`, except that someone marked
+  living with no birth year counts in the present year, and nobody unproven is placed. Nothing hidden or removed is
+  named by any of them, nor counted.
+  - `GET /api/family/places` → `{rev, as, now, lives, first, undated, groups, born, present, then, events, names, kin, cast}`:
+    the numbers of every year at once and no name, so that a page moves through the years without asking again.
+    - `groups: [[cc, rg, basis, census, flags, changes]]`: people told apart only by their modern country and region
+      (`""` when not known), what places them there (`basis` 0 their birthplace, 1 a dated home, 2 a census, whose year is
+      `census`) and `flags` (1 the birthplace is a guess, 2 no death on record). `changes` is `[year, change, years
+      later, change, …]`: the sum up to a year is how many there were in it.
+    - `born: [[cc, rg, [year, how many, years later, how many, …]]]`: where those born in a year were in it.
+      `present: [[cc, rg, basis, census, flags, n]]`: the living with no birth year on record, in `now` only.
+    - `now` is the present year, `lives` how many are placed in time, `first` the earliest birth among them (or null),
+      `undated` how many have no birth year.
+    - `then: {names: [text], at: [[cc, rg, [from this year, index into names or -1, …]]]}`: what a birthplace was called,
+      by the birth nearest the year within twenty years. `names` as in `/api/places/births`.
+    - `events: [[year, births, marriages, moves, journeys, deaths, how many of the journeys are unproven leads]]`.
+    - `kin: [id]` (in `cast`): who served in a war beside a parent, a child, a brother or a sister, where the records of
+      that war name more than one side.
+  - `GET /api/family/homes` → `{rev, as, total, living, placed, homes: [[key, cc, rg, place, now, past, from, to]]}`: every
+    place they are known to have lived (`web/src/places-lived.ts` says what counts), for the globe's backdrop: how many
+    living relatives are there now, how many others lived there, and the years on record of those. `key` is
+    `x:<longitude>,<latitude>`, or `r:CC/RG` where the record names only a region or a country (a region the map has no
+    point for goes with its country: `web/src/map-places.ts`). `living` counts the family's living and `placed` those a
+    home on record places now. At most 4,000 places, the most lived in; `total` counts them all.
+  - `GET /api/family/journeys` → `{rev, as, total, journeys: [{id, title, from, to, via, depart, arrive, means, vessel,
+    grade, who, n}]}`: the journeys of `/api/journeys` that one of them made, in the same order, with who went as words:
+    `who` is the first traveller's name and `n` how many there were. `via` has the stops with coordinates only.
+  - `GET /api/family/people?place=<CC/RG,…>&year=&offset=&limit=` → `{rev, as, total, offset, here: [{id, basis, year?, town?,
+    end?, assumed?}], cast: [PersonView]}`: who was at those places (up to 100, `US/OH`, or `DE/` for those known only to be in
+    the country) in that year; by a dated home first, then by a census, then by birth, the oldest first in each.
+    With `home=<key>` instead, who has lived at one place of `/api/family/homes`: `here: [{id, now?: true, from?, to?}]`,
+    the first six of those there now, the first six of the others, then the rest of each. 40 a page, and no more.
+  - `GET /api/family/events?from=&to=&not=journeys|family&leads=&offset=&limit=` → `{rev, as, spans: [{from, to, total,
+    events}], cast}`: the family's own events of those years in order (births, marriages, moves, journeys, deaths:
+    `web/src/timeline-data.ts`), 200 a page and no more. `not` leaves out the journeys or everything else; `leads=1` lets
+    in the journeys that are unproven leads. With `spans=1870-1879,1880-1889&top=12` (up to 12 stretches, 24 of each) the
+    few of each that are told first: the direct line, then journeys, marriages and moves, then deaths and births.
+  - `400 bad_request` for a value that cannot be read. An answer stops at about 850 kB; the numbers of every year are about
+    730 kB (140 kB compressed) for 45,000 relatives over seven centuries in 35 regions.
 - `GET /api/stories` → list without `body`, each with `heroMedia` (the cover picture's media record, when it has
   one; without it `hero` is left out of the row too); `GET /api/stories/{slug}` → full story, with `rev`, `as` and `cast: [PersonView]` (the people it lists and
   its text links)
@@ -1040,8 +1100,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   `people(words, as)`, `home(as)` and `ancestors(id, {leads, after, limit, as})`, the three routes of "People a few at
   a time" (the static build answers them from its files, `src/local-people.ts`), `namesakes(name, {limit, exclude, as})`
   and `knownPlaces({q, cc, rg, limit})` (`GET /api/namesakes` and `GET /api/places/known`; a name of one word is nobody's
-  and is not asked about), and `everyone(rev)`: the index and
-  the pictures together. A request the gateway turned away (`429` with no `error` word: the throttle is one for the
+  and is not asked about), and in the read-only build `everyone()`: everyone and the pictures together. A request the gateway turned away (`429` with no `error` word: the throttle is one for the
   whole site) is sent again up to five times, 0.3 s later and then twice as long each time (`src/retry.ts`); the
   API's own `429` is shown at once. A `503` with no `error` word (the function at its `apiMaxConcurrency`) is asked again
   the same way for a `GET` that was refused within 3 s; one that took longer may be an answer that never came. So is the web firewall's (`X-FH-Blocked`), as "wait a few minutes": asking again
@@ -1068,12 +1127,20 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `roots`) and how they are tied (`tie`). What someone is to whoever is looking (`rel`, `gen`, `side`, `ahn`) is kept
     by `as` and never on the person in `st.P`, so the Tree page's lens (`A.lookFrom`) cannot leak into another page.
     `A.leadKids` and `A.stepKids` give the ids of `leadChildren` and `stepChildren`.
-  - `A.everyone()` reads the whole index and all pictures in parts, once for all who ask, into `st.index`, `st.P`,
-    `st.media` and `st.M`. A page that still needs them says so in its own module, `A.wholePage(<route word or
-    pattern>)`, and the router reads everyone before it calls one. Home, People, Sources, "Changes to your page", the
-    Tree, the Photos, the Stories and the administrators' pages (all below), My story, the account page, the sign-in
-    pages, the setup, `/shared/…` and the redirects never do. A visit that opens at a whole page asks for
-    everyone beside `meta`.
+  - No page reads everyone. The read-only build holds everyone and every picture from the start (`st.index`, `st.P`,
+    `st.media`, `st.M`; `A.hasEveryone()` is true only there).
+  - Places and times (`src/times.ts`, `src/timeline.ts`; what it asks is `src/family-api.ts`) opens with the numbers of
+    every year (`GET /api/family/places`), the journeys and the places lived in, beside the service records, the shared
+    timeline and the record of wars. The slider, Play, the wars and the eras then ask for nothing: any year is read out of
+    the numbers (`src/family-table.ts`).
+    - The names at a place are asked for when it is opened, 40 at a time with "Show the next 40" under them, with the
+      loading indicator in that place's own box. While the year moves with a place open, the names of the year before
+      stay, dimmed, and the year's own are asked for a quarter of a second after it rests (not while playing). The names
+      on a mark of the globe are asked for when its card is opened.
+    - The timeline draws an era at once from the counts of its years. The lines of its open decades are asked for in one
+      request when the year has come to rest in the era (or a second after it was entered, while Play goes on); "Show all" reads the decade 200 at a time.
+    - Who served in a war is asked for when "See who fought for whom" is pressed. The lines about close relatives on
+      opposite sides need only the few in `kin`.
   - The journeys, "Where the trail stops", "Help wanted" and My suggestions hold only who they draw: each asks with
     `A.need` for the people its own data names (travellers, ends of line, whom a step concerns, whom a suggestion
     names) before it draws. The list of journeys is narrowed, searched and paged by the API (`GET
@@ -1084,7 +1151,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     (`src/suggestion-people.ts`, `peopleNamed`); what a story draft among them shows is `needDrafts` of `src/stories.ts`. The
     page of a journey asks for the pictures of its places to see as a story does (`needDrawing`, below).
   - The setup's picture and life steps are drawn by My story's code (`src/story.ts`), which asks for what they need.
-  - The router waits before it calls a page: for everyone when the page is whole, else for the people its address
+  - The router waits before it calls a page for the people its address
     names (which is how a slug is resolved: until its person is held a slug passes through as it is, and a link to
     someone not held is `/people/<id>`). A page opened meanwhile is the one that is drawn (`src/page-turn.ts`).
   - The Tree pages (`src/tree.ts`; what they ask for and how the pages of a line are joined is `src/tree-line.ts`) ask
@@ -1172,23 +1239,29 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       and the pictures from the story's own answer (`refs.media`) or `GET /api/pictures?ids=`, with whoever is in them
       (the viewer names them). Of the places to visit and the journeys only its own are read (`storiesApi.placesOf`,
       `journeysNamed`): those its cards name came with it (`refs.visits`, `refs.journeys`), or for a draft are asked for by
-      id, and for a story that names no place `GET /api/visit?people=` picks them. The editor reads both lists whole, to
-      choose from. A link is taken off only
+      id, and for a story that names no place `GET /api/visit?people=` picks them. The editor reads the places and
+      journeys on the cards of the text by id (a pasted one when it is pasted), and its "Add a place" and "Add a
+      journey" tools search the record as the writer types, 200 ms after the typing pauses, 40 at a time, showing only
+      the answer to what is typed (`GET /api/visit?q=&first=` and `GET /api/journeys?q=&first=&match=words`, `first`
+      the story's people, so that what concerns them is offered before anything is typed). A link is taken off only
       when `A.absent` says there is nobody by that id (online the server has already left out what may not be seen).
     - A caller that builds its HTML at once (a card of the review queue, a card or a pasted picture in the editor), or
       that did not ask first for a card's person, travellers or place picture (a life story on a person's page), gets a
       place, which is filled when what it shows has arrived.
     - The list of stories draws each cover from its row's `heroMedia` and asks for nothing.
-    - Places to visit asks for the people it names while they are at most 400, so that each link carries the person's
-      name; with more, the links are by id (`/people/<id>`), which opens the same page.
+    - Places to visit asks for `GET /api/visit?order=page&limit=24`. A record that fits in that answer is then laid
+      out in the browser and its choices need nothing more. A larger one is read a page at a time: each section's
+      heading says how many it has, "Show more places" puts the next in under what is there, the burial grounds of a
+      section are asked for when it is opened, a changed choice asks for its first page, and a shared place further
+      down is read up to. Where the names on a page are by id (`/people/<id>`) the link opens the same page. The
+      read-only build draws it whole from `data/visit.json`.
     - The editor's picture chooser is `GET /api/pictures?q=&first=<the story's people>&limit=24`; "Pictures of the
       people in this story first" is said when the first of them names one.
     - My story asks for the member's own person, those in their pictures and those on their moves, and calls
       `placesReady()` before its forms.
   - Freshness: once an answer with a higher `rev` has been seen, people held from an older record still show and are
-    asked for again at the next `A.need`; everyone is read again behind the next whole page, which does not wait.
-    `A.reloadIndex()`, after a page's own change, reads `meta` and the chapters again and marks everything out of date;
-    it reads everyone too, before it resolves, only when the page showing is whole. More than 5,000 people asked for a
+    asked for again at the next `A.need`.
+    `A.reloadIndex()`, after a page's own change, reads `meta` and the chapters again and marks everything out of date. More than 5,000 people asked for a
     few at a time are not kept: opening another page lets go of those the page being left did not ask for.
   - Relationships (`src/start.ts`): while everyone is held they are worked out in the browser
     (`src/start-local.ts`), and otherwise put together from the server's short form: "your" goes after the last " of ",
@@ -1212,7 +1285,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   - `npm run dev` builds with `--dev`: a page that reads someone nobody asked for (or `st.index`, `st.media`) while only
     some people are held is named on the console, once, and in `window.fhMissed` (`src/dev-reads.ts`). The deployed
     bundle has none of it.
-  - The read-only build holds everyone from the start: `A.need` and `A.everyone` resolve at once.
+  - The read-only build holds everyone from the start: `A.need` resolves at once.
 - Views: overview with fan chart, pedigree, people, person, places, in uniform (`#service`), places to see
   (`#visit`), help wanted (`#help`, `#help-<action id>`, and in api mode `#help-new`), stories, gallery, sources,
   where the trail stops (`#walls`, `#wall-<person id>`; `#research`, once "Open questions", leads there) (`src/views.ts`, `src/places.ts`, `src/service.ts`,
@@ -2897,7 +2970,10 @@ section is the detail. `docs/database.md` describes every table and query.
   as `?reason=` or a JSON body `{reason}`; the citations that go with a link or a partnership are kept with the
   entry and come back when the removal is undone, where their sources are still in the record); `POST /api/admin/partnerships` `{a, b, kind?, startDate?, startPlace?,
   endDate?, endReason?, grade?, evidence?}`; `PATCH`/`DELETE /api/admin/partnerships/{id}`;
-  `GET /api/admin/links/unsourced` → `{parentLinks, partnerships, totals}`.
+  `GET /api/admin/links/unsourced` → `{parentLinks, partnerships, totals}`: the first 2000 of each, by name; with
+  `limit` (100 unless said, at most 200), `offset` or `list=parentLinks|partnerships`, that many of each list from
+  there, or of the one named (the other empty). `totals` always counts all. The page reads 100 of each and more of
+  either with "Show more".
 - Sources: `POST /api/admin/sources` `{title, url?, kind?, says?, quote?, checked?, heldBy?, reference?}`;
   `PATCH /api/admin/sources/{n}`; `POST /api/admin/sources/{n}/files` `{uploadId, page?}` (an **approved** upload
   becomes a scan of the source; `409 not_approved`); `PATCH /api/admin/source-files/{id}` `{page}`;
@@ -3494,8 +3570,8 @@ grade, people: [person ids], event}`.
   `{total, journeys: [JourneyBrief]}`, dated ones in order of time (a journey is placed at the year it
   left, else the year it arrived), then the undated. A range of years takes every journey under way in
   it and none without a year. `400 bad_request` for a bad filter, `404 not_found` for an unknown person.
-  - **A page at a time.** With any of `ids`, `family=1`, `q`, `limit`, `offset`, `leads` or `as` (without them the answer
-    is as above) → `{rev, as, total, offset, all, inFamily, everyone, decades: [[decade|null, count]], journeys:
+  - **A page at a time.** With any of `ids`, `family=1`, `q`, `limit`, `offset`, `leads`, `as`, `first`, `match` or
+    `cast` (without them the answer is as above) → `{rev, as, total, offset, all, inFamily, everyone, decades: [[decade|null, count]], journeys:
     [JourneyBrief], cast: [PersonView]}`, in the same order and with its `ETag`.
     - `family=1`: those with a traveller in the family of `as`: that person, their direct ancestors through proven
       links, everyone descended from any of those, and the husbands and wives of them all. When none is theirs,
@@ -3503,6 +3579,8 @@ grade, people: [person ids], event}`.
       the reader has possible parents switched on.
     - `ids`: only these journeys (at most 200 ids, else `400 bad_request`): what the cards of one story name.
     - `q`: the words, together, must be in the title, the ship, a place or a traveller's name, accents aside.
+      `match=words` (the story editor): each word somewhere in those or in the years.
+    - `first=` (at most 200 ids): those most of these people travelled on come first. `cast=0`: nobody in `cast`.
     - `all` counts the journeys the other filters leave, `inFamily` how many of those are the family's, `total` what
       the list holds; `decades` counts the whole list by decade, in its order (`null`: no year).
     - `cast` is everyone who travelled on those sent. `limit` is 100 unless said, at most 200; a page may be
@@ -3853,8 +3931,8 @@ earlier are written in where those routes are described; the rest is here.
   `GET /api/media/tags` → `{tags: {"<mediaId>": [{personId, region, label, order}]}}`: every tag that says more
   than "is in it", at once (the site reads them with the pictures, `GET /api/pictures`). `DELETE /api/media/{id}/tags/{personId}?reason=` keeps the reason with the change.
 - **Where people were living.** `GET /api/places/homes` → `{homes: {"<personId>": [{year, endYear, place, cc, rg,
-  lat, lon, basis}]}}`: every dated place of living of everyone in the record, at town level, in year order, so
-  a page can move everyone through time without a request per year. `basis` is `home` (a home on record that
+  lat, lon, basis}]}}`: every dated place of living of everyone in the record, at town level, in year order. (No page
+  asks for it any more: `GET /api/family/places` has the numbers of a family, and this answers for one more release.) `basis` is `home` (a home on record that
   carries a year: the research's, or the member's own once approved) or `census` (a census milestone that
   counted them there; `endYear` is null, and a census graded `rejected` is left out). Two of one person in one
   year are in the order the record writes them (a home's place in the `lived` text, a census's in the

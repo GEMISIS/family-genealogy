@@ -11,6 +11,9 @@
      between them the family's own events, decade by decade, each decade a disclosure with its count (the busiest
      three open at first), each event one line that sets the globe's year when chosen. The rest of the events
      that touched the family are under "More from these years".
+   - The page has the counts of every year already (family-table.ts), so an era and its decades are drawn at once. The
+     lines of the decades that are open are asked for together (family-api.ts `first`), when the year has come to rest
+     in the era; the rest of a decade 200 at a time, when somebody asks for all of it.
    - Filters (family events, history, wars, journeys) and which decades are open are kept for the visit.
    - The bar of eras stays in sight under the header while an era is read; a small button goes back to the globe
      once it is out of sight.
@@ -20,18 +23,20 @@ import { A, st, u } from './core.ts';
 import { nav } from './nav.ts';
 import { timesApi } from './times-api.ts';
 import type { Battle, Conflict } from './times-api.ts';
-import { countryName, placeSaid, regionName, townOf } from './places.ts';
+import { countryName, regionName, townOf } from './places.ts';
 import type { PlaceNames } from './places.ts';
-import { journeyRoute, startFamily } from './journey.ts';
-import type { JourneyBrief } from './journey.ts';
+import { EVENTS_PAGE, familyApi } from './family-api.ts';
+import type { EventKinds, FamilyJourney } from './family-api.ts';
+import type { FamilyTable } from './family-table.ts';
+import { journeyRoute } from './journey.ts';
 import { iconFor, lifeIcon } from './life-icons.ts';
 import { serviceExtras, serviceRow } from './service.ts';
 import type { HistoricalEvent } from './times-api.ts';
-import type { LightPerson, ServiceEntry, ServiceView, Source, War } from './types.ts';
+import type { ServiceEntry, ServiceView, Source, StoreError, War } from './types.ts';
 import {
-  aliveIn, balanceLine, battlesNamed, between, busiest, conflictOfWar, fateOf, oppositePairs, pairWords, serviceShort, sidesView, chooseMarks, decadesOf, entriesFor, eraAt, erasFor, familyEvents, familyLine, firstRows, inEra, isWarOf, journeysIn, leadEntry, whereIn, yearsSaid,
+  balanceLine, battlesNamed, busiest, conflictOfWar, fateOf, oppositePairs, pairWords, serviceShort, sidesView, chooseMarks, decadesOf, entriesFor, eraAt, erasFor, familyLine, inEra, isWarOf, journeysIn, leadEntry, yearsSaid,
 } from './timeline-data.ts';
-import type { Decade, Era, FamEvent, Mark, MarkEvent, SideCol, SideLine, SidesView, TLLife } from './timeline-data.ts';
+import type { Decade, Era, FamEvent, Mark, MarkEvent, SideCol, SideLine, SidesView, YearCounts } from './timeline-data.ts';
 
 /** What the page does for the timeline. */
 export interface TimelineHost {
@@ -49,22 +54,21 @@ export interface TimelineData {
   lo: number;
   hi: number;
   now: number;
-  /** the family placed in time (the page's rule), and those counted in the present year only */
-  lives: TLLife[];
-  presentOnly: TLLife[];
+  /** the family's numbers in every year */
+  family: FamilyTable;
   /** people of the family with no birth year */
   undated: number;
   history: HistoricalEvent[];
   service: ServiceView | null;
   svcError: string;
-  /** the named journeys of the family (null until they arrive), and how many have no date */
-  journeys: JourneyBrief[] | null;
+  /** the journeys of the family (null when they could not be read), and how many have no date */
+  journeys: FamilyJourney[] | null;
   noDate: number;
   names: PlaceNames;
   hasGlobe: boolean;
   leads: boolean;
-  /** the list of every place lived (times.ts livedHtml) */
-  lived: string;
+  /** the only people who can have stood against a close relative in a war (null: everyone is held) */
+  kin: ReadonlySet<string> | null;
 }
 /** The timeline of one visit. */
 export interface Timeline {
@@ -102,13 +106,15 @@ const esc = u.esc;
 function plural(n: number, one: string, many: string): string { return n.toLocaleString('en-US') + ' ' + (n === 1 ? one : many); }
 /* the first two sentences of a summary */
 function sentences(s: string, n = 2): string { const parts = s.replace(/([.!?])\s+(?=[A-Z“"(])/g, '$1\u0001').split('\u0001'); return parts.slice(0, n).join(' '); }
-function unproven(p: LightPerson): boolean { return !!p.possible || p.status === 'lead' || p.status === 'rejected'; }
+/* what a line of an event takes; and how long the year rests before an era's lines are asked for (one that is passed
+   through on the way to another is not), or how long at most after it was entered, when the year keeps moving (Play) */
+const ROW_PX = 28.3, REST = 220, REST_MOST = 900;
 
 /** Mounts the timeline in `box` (its content is replaced) for one visit of the page. */
 export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
-  let D: TimelineData | null = null, eras: Era[] = [], events: FamEvent[] = [], shown = -1, year = 0, said = -1, sayTimer = 0;
-  /* the person index and the family as the page has it, read once per drawing */
-  let family: Set<string> | null = null;
+  let D: TimelineData | null = null, eras: Era[] = [], shown = -1, year = 0, said = -1, sayTimer = 0, askTimer = 0, chosen = false, asking: { by: number; go: () => void } | null = null;
+  /* the lines read, by the stretch of years and what was asked for: the first few of it, or as many as have been read of all */
+  const rowsHeld = new Map<string, { events: FamEvent[]; all: boolean }>();
   const markCache = new Map<number, { major: Mark<LandEvent>[]; more: Mark<LandEvent>[] }>();
   let rowsByYear = new Map<number, HTMLElement[]>();
   const nowMarks: HTMLElement[] = [];
@@ -151,9 +157,10 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
   function chooseEra(i: number): void {
     const e = eras[i];
     if (!e) return;
+    chosen = true;
     if (eraAt(eras, host.year()) !== i) host.setYear(e.from); /* the page calls `year`, which shows it */
     else if (shown !== i) showEra(i);
-    said = i;
+    said = i; chosen = false;
   }
   el('tl-prev').addEventListener('click', () => { chooseEra(Math.max(0, shown - 1)); });
   el('tl-next').addEventListener('click', () => { chooseEra(Math.min(eras.length - 1, shown + 1)); });
@@ -171,9 +178,7 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
   function reveal(y: number): void {
     const d = panel.querySelector<HTMLElement>('.tl-dec[data-from="' + Math.max(Math.floor(y / 10) * 10, eras[shown] ? eras[shown].from : 0) + '"]');
     if (!d) { panel.scrollIntoView({ block: 'start', behavior: u.reduced() ? 'auto' : 'smooth' }); return; }
-    openDec(d, true);
-    const row = (rowsByYear.get(y) || [])[0] || d;
-    row.scrollIntoView({ block: 'center', behavior: u.reduced() ? 'auto' : 'smooth' });
+    openDec(d, true).then(() => { if (!d.isConnected) return; const row = (rowsByYear.get(y) || [])[0] || d; row.scrollIntoView({ block: 'center', behavior: u.reduced() ? 'auto' : 'smooth' }); });
   }
   /* the filters */
   box.querySelectorAll<HTMLElement>('[data-filter]').forEach((b) => { b.setAttribute('aria-pressed', String(K.off.indexOf(b.dataset.filter as Filter) < 0)); });
@@ -189,7 +194,8 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
     const dec = u.hit(e, '[data-dec]');
     if (dec) { const s = dec.closest<HTMLElement>('.tl-dec'); if (s) { const open = dec.getAttribute('aria-expanded') !== 'true'; openDec(s, open); K.dec[eraKey() + ':' + s.dataset.from] = open; keep(); } return; }
     const all = u.hit(e, '[data-allrows]');
-    if (all) { const s = all.closest<HTMLElement>('.tl-dec'); if (s) { s.dataset.all = '1'; fillDec(s); const first = s.querySelectorAll<HTMLElement>('.tl-row')[ROWS]; const b = first && first.querySelector<HTMLElement>('button'); if (b) b.focus(); } return; }
+    if (all) { const s = all.closest<HTMLElement>('.tl-dec'); if (s) readOn(s); return; }
+    if (u.hit(e, '[data-tlagain]')) { askOpen(0); return; }
     const more = u.hit(e, '[data-morenames]');
     if (more) { const rest = more.nextElementSibling; if (rest instanceof HTMLElement) { rest.hidden = false; more.remove(); const a = rest.querySelector<HTMLElement>('a'); if (a) a.focus(); } return; }
     const show = u.hit(e, '[data-show]');
@@ -208,30 +214,28 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
   function nameOf(cc: string, rg: string): string { const n = D ? D.names : undefined; return rg ? regionName(cc, rg, n) : countryName(cc, n); }
   function areaName(cc: string | null, rg: string | null): string { if (!cc) return 'Many countries'; return rg ? nameOf(cc, rg) + (cc === 'US' ? '' : ', ' + nameOf(cc, '')) : nameOf(cc, ''); }
   function person(id: string): string { const p = st.P[id]; return p ? '<a href="#p-' + esc(id) + '">' + esc(p.name) + '</a>' : ''; }
-  function ok(id: string): boolean { const p = st.P[id]; return !!p && !unproven(p) && (!family || family.has(id)); }
   function off(f: Filter): boolean { return K.off.indexOf(f) >= 0; }
-  function allLives(): TLLife[] { return D ? D.lives.concat(D.presentOnly) : []; }
+  /* the family's events of each year: all of them, or those the filters let through */
+  function counted(d: TimelineData, filtered: boolean): YearCounts[] {
+    const fam = !filtered || !off('fam'), jour = !filtered || !off('jour');
+    return d.family.events.map(({ year: y, counts: c, leads }) => ({ year: y, leads, counts: { birth: fam ? c.birth : 0, marriage: fam ? c.marriage : 0, move: fam ? c.move : 0, death: fam ? c.death : 0, journey: jour ? c.journey - (d.leads ? 0 : leads) : 0 } }));
+  }
+  function asked(): EventKinds { return { not: off('fam') ? 'family' : off('jour') ? 'journeys' : '', leads: !!D && D.leads }; }
 
   function draw(d: TimelineData): void {
     D = d;
     CTX = { d, host };
     if (!CF && !cfAsked) { cfAsked = true; timesApi.conflicts().then((c) => { CF = c; if (box.isConnected && shown >= 0) showEra(shown, true); }, () => { CF = []; }); }
-    family = startFamily();
-    events = familyEvents(d.lives, {
-      ok, direct: (id) => { const p = st.P[id]; return !!p && p.gen != null && p.gen >= 0; }, journeys: d.journeys || [], leads: d.leads,
-      placeSaid: (s, cc, rg) => placeSaid(s, cc, rg),
-    });
     markCache.clear();
     /* an era at the start with nobody alive, no event of the family and no war served in (the years before the first
        birth, when a war of the service records reaches further back) is left out; the next one then starts the record */
     eras = erasFor(d.lo, d.hi);
-    const wars = d.service ? d.service.wars.filter(isWarOf) : [];
-    while (eras.length > 1 && !aliveIn(allLives(), eras[0].from, eras[0].to) && !between(events, eras[0].from, eras[0].to).length && !wars.some((w) => w.from <= eras[0].to && (w.to ?? w.from) >= eras[0].from && entriesFor(d.service ? d.service.entries : [], w.id, d.leads).length)) eras.shift();
-    const lives = allLives(), counts = eras.map((e) => aliveIn(lives, e.from, e.to)), max = Math.max(1, ...counts);
+    const wars = d.service ? d.service.wars.filter(isWarOf) : [], all = counted(d, false);
+    while (eras.length > 1 && !d.family.aliveIn(eras[0].from, eras[0].to) && !decadesOf(all, eras[0].from, eras[0].to).length && !wars.some((w) => w.from <= eras[0].to && (w.to ?? w.from) >= eras[0].from && entriesFor(d.service ? d.service.entries : [], w.id, d.leads).length)) eras.shift();
+    const counts = eras.map((e) => d.family.aliveIn(e.from, e.to)), max = Math.max(1, ...counts);
     bar.innerHTML = eras.map((e, i) => '<button type="button" role="tab" id="tl-t-' + e.id + '" aria-controls="tl-panel" aria-selected="false" tabindex="-1" data-era="' + i + '">' +
       '<span class="tl-tab-t">' + esc(e.title) + '</span><span class="tl-tab-y">' + esc(yearsSaid(e.from, e.to, d.now)) + '</span>' +
       '<span class="tl-tab-n">' + plural(counts[i], 'alive', 'alive') + '</span><i class="tl-tab-bar" style="--w:' + (counts[i] / max).toFixed(3) + '" aria-hidden="true"></i></button>').join('');
-    const livedBox = u.$('tm-lived'); if (livedBox) livedBox.innerHTML = d.lived;
     footHtml();
     const i = eraAt(eras, host.year());
     shown = -1; year = host.year();
@@ -244,7 +248,7 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
   function marksOf(i: number): { major: Mark<LandEvent>[]; more: Mark<LandEvent>[] } {
     const had = markCache.get(i);
     if (had || !D) return had || { major: [], more: [] };
-    const e = eras[i], d = D, lives = allLives(), S = d.service;
+    const e = eras[i], d = D, S = d.service;
     const cands: LandEvent[] = d.history.filter((h) => inEra(h, e, d.lo)).map((h) => ({ id: h.id, title: h.title, kind: h.kind, from: h.from, to: h.to, country: h.country, region: h.region, importance: h.importance, war: h.war, summary: h.summary, url: h.url }));
     /* a war of the service records the shared timeline does not have is a landmark of its own */
     (S ? S.wars : []).forEach((w) => {
@@ -252,7 +256,7 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
       cands.push({ id: 'war:' + w.id, title: w.label, kind: 'war', from: w.from, to: w.to ?? d.hi, country: null, region: null, importance: 2, war: w.id, summary: '', url: '', synthetic: true });
     });
     const marks: Mark<LandEvent>[] = cands.map((c) => {
-      const wh = whereIn(lives, c.from, c.to), here = c.country ? wh.places.filter((w) => w.cc === c.country && (!c.region || w.rg === c.region)).reduce((t, w) => t + w.n, 0) : wh.alive;
+      const wh = d.family.whereIn(c.from, c.to), here = c.country ? wh.places.filter((w) => w.cc === c.country && (!c.region || w.rg === c.region)).reduce((t, w) => t + w.n, 0) : wh.alive;
       return { e: c, alive: wh.alive, here, served: c.war && S ? entriesFor(S.entries, c.war, d.leads).length : 0 };
     });
     const out = chooseMarks(marks);
@@ -271,12 +275,11 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
     if (tab && changed) { const l = tab.offsetLeft, r = l + tab.offsetWidth; if (l < bar.scrollLeft + 24 || r > bar.scrollLeft + bar.clientWidth - 24) bar.scrollTo({ left: Math.max(0, l - 32), behavior: u.reduced() ? 'auto' : 'smooth' }); }
     u.el('tl-prev', HTMLButtonElement).disabled = i <= 0; u.el('tl-next', HTMLButtonElement).disabled = i >= eras.length - 1;
 
-    const lives = allLives(), wh = whereIn(lives, e.from, e.to), marks = marksOf(i);
-    const evs = between(events, e.from, e.to).filter((x) => (x.kind === 'journey' ? !off('jour') : !off('fam')));
-    const decs = decadesOf(evs, e.from, e.to), open = busiest(decs, 3);
+    const wh = d.family.whereIn(e.from, e.to), marks = marksOf(i);
+    const decs = decadesOf(counted(d, true), e.from, e.to), open = busiest(decs, 3);
     const major = marks.major.filter((m) => (isWar(m.e) ? !off('war') : !off('hist')));
     const more = marks.more.filter((m) => (isWar(m.e) ? !off('war') : !off('hist')));
-    const famN = between(events, e.from, e.to), jN = famN.filter((x) => x.kind === 'journey').length;
+    const every = decadesOf(counted(d, false), e.from, e.to), famN = every.reduce((t, x) => t + x.n, 0), jN = every.reduce((t, x) => t + x.counts.journey, 0);
 
     /* the landmarks and the decades in year order: a landmark before the family's lines of the decade it began in */
     const items: string[] = [];
@@ -292,12 +295,12 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
     const scroll = window.scrollY;
     panel.innerHTML = '<header class="tl-era-h"><h2 id="tl-era-h" tabindex="-1">' + esc(e.title) + ' <span class="tl-era-y">' + esc(yearsSaid(e.from, e.to, now)) + '</span></h2>' +
       '<p class="tl-era-s">' + esc(familyLine(wh.alive, wh.places, { cc: null, rg: null }, nameOf).replace(/ alive,/, ' alive in these years,').replace(/ alive\.$/, ' alive in these years.')) + '</p>' +
-      '<p class="tl-era-k">' + [plural(marks.major.length, 'landmark', 'landmarks'), plural(famN.length - jN, 'family event', 'family events'), plural(jN, 'journey', 'journeys')].map((x) => '<span>' + x + '</span>').join('') + '</p></header>' +
+      '<p class="tl-era-k">' + [plural(marks.major.length, 'landmark', 'landmarks'), plural(famN - jN, 'family event', 'family events'), plural(jN, 'journey', 'journeys')].map((x) => '<span>' + x + '</span>').join('') + '</p></header>' +
       (items.length ? '<ol class="tl-track">' + items.join('') + '</ol>' : '<p class="note tl-none">' + (K.off.length ? 'Nothing to show with these filters.' : 'Nothing on record in these years.') + '</p>') +
       (more.length ? '<details class="tl-more"><summary>More from these years (' + more.length + ')</summary><ul class="tl-more-l">' + more.map(moreHtml).join('') + '</ul></details>' : '') +
       '<nav class="tl-pn" aria-label="Eras before and after">' + (eras[i - 1] ? '<button type="button" class="tl-pn-b prev" data-tlera="' + (i - 1) + '">' + ICON.prev + '<span><small>Earlier</small>' + esc(eras[i - 1].title) + '</span></button>' : '<span></span>') +
       (eras[i + 1] ? '<button type="button" class="tl-pn-b next" data-tlera="' + (i + 1) + '"><span><small>Later</small>' + esc(eras[i + 1].title) + '</span>' + ICON.next + '</button>' : '') + '</nav>';
-    panel.querySelectorAll<HTMLElement>('.tl-dec').forEach((s) => { if (s.querySelector('[aria-expanded="true"]')) fillDec(s); });
+    askOpen(changed && rowsHeld.size && !chosen ? REST : 0);
     indexRows();
     mark(year);
     /* drawn again in place (a filter, the data arriving): the page stays where it was */
@@ -308,7 +311,7 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
 
   function markHtml(m: Mark<LandEvent>): string {
     const e = m.e, d = D as TimelineData, war = isWar(e), id = 'tl-m-' + e.id.replace(/[^a-z0-9-]/gi, '-');
-    const lives = allLives(), wh = whereIn(lives, e.from, e.to), href = u.safeUrl(e.url);
+    const wh = d.family.whereIn(e.from, e.to), href = u.safeUrl(e.url);
     /* a landmark of the lesser kind (no service of the family, not of the first importance) is drawn smaller */
     const small = !m.served && e.importance < 3;
     const lines: string[] = ['<p>' + esc(familyLine(wh.alive, wh.places, { cc: e.country, rg: e.region }, nameOf)) + '</p>'];
@@ -340,7 +343,7 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
   function moreHtml(m: Mark<LandEvent>): string {
     const e = m.e, d = D as TimelineData, href = u.safeUrl(e.url);
     return '<li class="' + (isWar(e) ? 'k-war' : 'k-hist') + '"><details><summary><span class="tl-more-y">' + esc(yearsSaid(e.from, e.to, d.now)) + '</span><span class="tl-more-t">' + esc(e.title) + '</span><span class="tl-more-w">' + esc(areaName(e.country, e.region)) + '</span></summary>' +
-      (e.summary ? '<p>' + esc(e.summary) + '</p>' : '') + '<p class="note">' + esc(familyLine(m.alive, whereIn(allLives(), e.from, e.to).places, { cc: e.country, rg: e.region }, nameOf)) + '</p>' +
+      (e.summary ? '<p>' + esc(e.summary) + '</p>' : '') + '<p class="note">' + esc(familyLine(m.alive, d.family.whereIn(e.from, e.to).places, { cc: e.country, rg: e.region }, nameOf)) + '</p>' +
       '<p class="tl-mark-a">' + (d.hasGlobe ? '<button type="button" class="btn quiet small" data-show="' + esc(e.war || '') + '" data-year="' + e.from + '" data-cc="' + esc(e.country || '') + '" data-rg="' + esc(e.region || '') + '">' + ICON.globe + 'Show on the globe<span class="sr">: ' + esc(e.title) + '</span></button>' : '') +
       (href ? '<a href="' + esc(href) + '" target="_blank" rel="noopener">Read more<span class="sr"> about ' + esc(e.title) + '</span> <span aria-hidden="true">↗</span></a>' : '') + '</p></details></li>';
   }
@@ -353,23 +356,55 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
     const c = dec.counts, kinds = (['birth', 'marriage', 'move', 'journey', 'death'] as const).filter((k) => c[k]);
     return '<li class="tl-i tl-li-dec"><section class="tl-dec" data-from="' + dec.from + '" data-to="' + dec.to + '" aria-labelledby="' + id + '-h">' +
       '<h3 class="tl-dec-h" id="' + id + '-h"><button type="button" data-dec="1" aria-expanded="' + isOpen + '" aria-controls="' + id + '-b"><span class="tl-dec-n">The ' + label + '</span>' +
-      '<span class="tl-dec-c">' + plural(dec.events.length, 'event', 'events') + '</span><span class="tl-dec-k" aria-hidden="true">' + kinds.map((k) => '<span class="k-' + k + '">' + lifeIcon(iconFor(k === 'move' ? 'residence' : k), 15) + c[k] + '</span>').join('') + '</span>' +
+      '<span class="tl-dec-c">' + plural(dec.n, 'event', 'events') + '</span><span class="tl-dec-k" aria-hidden="true">' + kinds.map((k) => '<span class="k-' + k + '">' + lifeIcon(iconFor(k === 'move' ? 'residence' : k), 15) + c[k] + '</span>').join('') + '</span>' +
       '<span class="sr">: ' + kinds.map((k) => plural(c[k], COUNT_WORD[k][0], COUNT_WORD[k][1])).join(', ') + '</span><i class="tl-dec-chev" aria-hidden="true"></i></button></h3>' +
       '<div class="tl-dec-b" id="' + id + '-b"' + (isOpen ? '' : ' hidden') + '></div></section></li>';
   }
-  function openDec(s: HTMLElement, on: boolean): void {
+  function openDec(s: HTMLElement, on: boolean): Promise<void> {
     const b = s.querySelector<HTMLElement>('[data-dec]'), body = s.querySelector<HTMLElement>('.tl-dec-b');
-    if (!b || !body) return;
+    if (!b || !body) return Promise.resolve();
     b.setAttribute('aria-expanded', String(on)); body.hidden = !on;
-    if (on && !body.firstChild) fillDec(s);
+    return on && !body.querySelector('.tl-row') ? askOpen(0) : Promise.resolve();
+  }
+  function rowKey(from: number, to: number): string { const k = asked(); return [from, to, k.not, k.leads].join(); }
+  function decOf(s: HTMLElement): Decade | undefined { return decData.get(eraKey() + ':' + s.dataset.from); }
+  /* the lines of the decades that are open and have none: drawn at once when they have been read, else asked for together
+     (after a moment: the year may be on its way through) with the loading indicator in each, as high as its lines will be */
+  function askOpen(after: number): Promise<void> {
+    const waiting: { s: HTMLElement; body: HTMLElement; dec: Decade }[] = [];
+    clearTimeout(askTimer); asking = null;
+    panel.querySelectorAll<HTMLElement>('.tl-dec').forEach((s) => {
+      const body = s.querySelector<HTMLElement>('.tl-dec-b'), dec = decOf(s);
+      if (!body || body.hidden || !dec || body.querySelector('.tl-row')) return;
+      if (rowsHeld.has(rowKey(dec.from, dec.to))) fillDec(s); else waiting.push({ s, body, dec });
+    });
+    if (!waiting.length) return Promise.resolve();
+    const kinds = asked(), spans = waiting.map(({ dec }): [number, number] => [dec.from, dec.to]);
+    waiting.forEach(({ body, dec }) => { body.innerHTML = ''; body.style.minHeight = Math.round(Math.min(ROWS, dec.n) * ROW_PX) + 'px'; });
+    const coming = new Promise<void>((resolve) => { const go = (): void => { asking = null; resolve(); }; asking = { by: Date.now() + REST_MOST, go }; askTimer = window.setTimeout(go, after); }).then(() => familyApi.first(spans, ROWS, kinds)).then((got) => { got.forEach((g) => { const k = [g.from, g.to, kinds.not, kinds.leads].join(); if (!rowsHeld.has(k)) rowsHeld.set(k, { events: g.events, all: false }); }); });
+    return Promise.all(waiting.map(({ s, body }) => u.whileLoading(body, 'Finding what happened…', coming, { shape: 'panel' }).then(() => { body.style.minHeight = ''; if (body.isConnected && !body.querySelector('.tl-row')) fillDec(s); },
+      (e: StoreError) => { body.style.minHeight = ''; if (body.isConnected) body.innerHTML = '<p class="field-err" role="alert">The events could not be read: ' + esc(e.message || 'something went wrong') + ' <button type="button" class="btn quiet small" data-tlagain="1">Try again</button></p>'; }))).then(() => undefined);
   }
   function fillDec(s: HTMLElement): void {
-    const dec = decData.get(eraKey() + ':' + s.dataset.from), body = s.querySelector<HTMLElement>('.tl-dec-b');
-    if (!dec || !body) return;
-    const all = s.dataset.all === '1', rows = all ? dec.events : firstRows(dec.events, ROWS);
+    const dec = decOf(s), body = s.querySelector<HTMLElement>('.tl-dec-b'), had = dec && rowsHeld.get(rowKey(dec.from, dec.to));
+    if (!dec || !body || !had) return;
+    const rows = had.events, left = dec.n - rows.length, whole = Math.floor(dec.from / 10) * 10 + 's';
     body.innerHTML = '<ul class="tl-rows">' + rows.map(rowHtml).join('') + '</ul>' +
-      (rows.length < dec.events.length ? '<p class="tl-rows-more"><button type="button" class="linkish" data-allrows="1">Show all ' + dec.events.length + ' events of the ' + Math.floor(dec.from / 10) * 10 + 's</button> <span class="note">(' + rows.length + ' shown: the direct line, journeys, marriages and homes first)</span></p>' : '');
+      (left > 0 ? '<p class="tl-rows-more"><button type="button" class="linkish" data-allrows="1">' + (had.all ? 'Show the next ' + Math.min(left, EVENTS_PAGE) : 'Show all ' + dec.n + ' events of the ' + whole + (dec.n > EVENTS_PAGE ? ', ' + EVENTS_PAGE + ' at a time' : '')) + '</button> <span class="note">(' + rows.length + (had.all ? ' of ' + dec.n + ' shown' : ' shown: the direct line, journeys, marriages and homes first') + ')</span></p>' : '');
     indexRows(); mark(year);
+  }
+  /* all of a decade: from the first event on, a page at a time; the focus goes to the first line that was not there */
+  function readOn(s: HTMLElement): void {
+    const dec = decOf(s), more = s.querySelector<HTMLElement>('.tl-rows-more'), key = dec ? rowKey(dec.from, dec.to) : '', had = rowsHeld.get(key);
+    if (!dec || !more || !had) return;
+    const from = had.all ? had.events.length : 0, at = had.all ? from : ROWS;
+    u.whileLoading(more, 'Finding the rest…', familyApi.events(dec.from, dec.to, from, asked()), { shape: 'note' }).then((r) => {
+      rowsHeld.set(key, { events: (had.all ? had.events : []).concat(r.events), all: true });
+      if (!s.isConnected) return;
+      fillDec(s);
+      const b = s.querySelectorAll<HTMLElement>('.tl-row')[at]?.querySelector<HTMLElement>('button');
+      if (b) b.focus();
+    }, (e: StoreError) => { if (s.isConnected) more.insertAdjacentHTML('beforeend', ' <span class="field-err" role="alert">The rest could not be read: ' + esc(e.message || 'something went wrong') + '</span>'); });
   }
   function placeWords(x: FamEvent): string {
     if (x.kind === 'move') { const town = x.place ? townOf(x.place, x.cc, x.rg) : '', region = x.rg ? nameOf(x.cc, x.rg) : x.cc ? nameOf(x.cc, '') : ''; return town && region && town.indexOf(region) < 0 ? town + ', ' + region : town || region; }
@@ -401,16 +436,29 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
   /* the service records as a whole, the people and journeys that cannot be put in time, and the choice of unproven leads */
   function footHtml(): void {
     const d = D as TimelineData, S = d.service;
-    const leads = S ? S.entries.filter(leadEntry).length : 0, other = S ? S.wars.filter((w) => !isWarOf(w)) : [];
-    const otherHtml = other.map((w) => { const l = entriesFor(S ? S.entries : [], w.id, d.leads); return l.length ? '<li><b>' + esc(w.label) + '</b>' + (w.from ? ' <span class="note">' + esc(yearsSaid(w.from, w.to ?? w.from, d.now)) + '</span>' : ' <span class="note">not dated</span>') + ': ' + names(l.map((e) => (e.person && st.P[e.person] ? person(e.person) : esc(e.name))), 6, 'who served') + '</li>' : ''; }).join('');
-    foot.innerHTML = (S ? '<details class="tl-svc"><summary>About the service records</summary><p class="note">' + plural(S.entries.length, 'service record', 'service records') + ' for ' + plural(S.people, 'person', 'people') + ' in all. Each carries a grade: how sure it is that the man in the military record is the man in this family.' +
+    const leads = S ? S.entries.filter(leadEntry).length : 0, present = d.family.present.reduce((t, g) => t + g.n, 0);
+    const was = !!foot.querySelector('.tl-svc[open]');
+    foot.innerHTML = (S ? '<details class="tl-svc"' + (was ? ' open' : '') + '><summary>About the service records</summary><p class="note">' + plural(S.entries.length, 'service record', 'service records') + ' for ' + plural(S.people, 'person', 'people') + ' in all. Each carries a grade: how sure it is that the man in the military record is the man in this family.' +
       (S.checked ? ' A further ' + plural(S.checked, 'man', 'men') + ' of military age ' + (S.checked === 1 ? 'was' : 'were') + ' looked for and no service was found.' : '') + ' The wars are set out in their eras, with who served.</p>' +
       (leads ? '<p><label class="ck" for="tl-leads"><input type="checkbox" id="tl-leads"' + (d.leads ? ' checked' : '') + '> Show unproven leads (' + leads + ')</label></p>' : '') +
-      (otherHtml ? '<h3 class="h3">Other service</h3><p class="note">Militia and peacetime service, and service whose war is not identified.</p><ul class="tl-other">' + otherHtml + '</ul>' : '') + serviceExtras(S) + '</details>'
+      '<div id="tl-svc-more"></div></details>'
       : d.svcError ? '<p class="field-err">The service records could not be opened: ' + esc(d.svcError) + '</p>' : '') +
-      (d.undated ? '<p class="note">' + plural(d.undated, 'person in this family has', 'people in this family have') + ' no birth year on record and cannot be placed in time' + (d.presentOnly.length ? '; the ' + d.presentOnly.length + ' of them marked living are counted in ' + d.now + ' only' : '') + '.</p>' : '') +
+      (d.undated ? '<p class="note">' + plural(d.undated, 'person in this family has', 'people in this family have') + ' no birth year on record and cannot be placed in time' + (present ? '; the ' + present + ' of them marked living are counted in ' + d.now + ' only' : '') + '.</p>' : '') +
       (d.journeys && d.journeys.length ? '<p class="note"><a href="#journeys">All ' + d.journeys.length + ' journeys</a>' + (d.noDate ? ' · <a href="#journeys">' + plural(d.noDate, 'journey', 'journeys') + ' with no date</a>, which are not on the timeline' : '') + '</p>' : '');
+    if (was) footMore();
   }
+  /* the part of it that names people: written when it is opened, once they are here */
+  function footMore(): void {
+    const box = u.$('tl-svc-more'), S = D && D.service;
+    if (!box || !S || !D || box.firstChild) return;
+    const leads = D.leads, now = D.now, other = S.wars.filter((w) => !isWarOf(w)).map((w) => ({ w, l: entriesFor(S.entries, w.id, leads) })).filter((x) => x.l.length);
+    u.whileLoading(box, 'Finding who they were…', A.need(other.flatMap((x) => x.l.map((e) => e.person)).concat((S.likeness || []).map((l) => l.id))), { shape: 'note' }).then(() => {
+      if (!box.isConnected) return;
+      const html = other.map(({ w, l }) => '<li><b>' + esc(w.label) + '</b>' + (w.from ? ' <span class="note">' + esc(yearsSaid(w.from, w.to ?? w.from, now)) + '</span>' : ' <span class="note">not dated</span>') + ': ' + names(l.map((e) => (e.person && st.P[e.person] ? person(e.person) : esc(e.name))), 6, 'who served') + '</li>').join('');
+      box.innerHTML = (html ? '<h3 class="h3">Other service</h3><p class="note">Militia and peacetime service, and service whose war is not identified.</p><ul class="tl-other">' + html + '</ul>' : '') + serviceExtras(S);
+    }, (e: StoreError) => { if (box.isConnected) box.innerHTML = '<p class="field-err">The rest could not be read: ' + esc(e.message || 'something went wrong') + '</p>'; });
+  }
+  foot.addEventListener('toggle', (e) => { const d = e.target; if (d instanceof HTMLDetailsElement && d.open && d.classList.contains('tl-svc')) footMore(); }, true);
 
   /* ---------- the year from the page ---------- */
   function setYearFromPage(y: number): void {
@@ -418,6 +466,7 @@ export function timeline(box: HTMLElement, host: TimelineHost): Timeline {
     year = y;
     const i = eraAt(eras, y);
     if (i >= 0 && i !== shown) showEra(i);
+    else if (asking) { clearTimeout(askTimer); askTimer = window.setTimeout(asking.go, Math.max(0, Math.min(REST, asking.by - Date.now()))); }
     mark(y);
     /* the era said once, when the year has come to rest in a new one (never for an era chosen here) */
     clearTimeout(sayTimer);
@@ -478,7 +527,9 @@ function viewOf(w: War, entries: readonly ServiceEntry[]): SidesView { return si
 function countWords(c: SideCol): string { return String(c.people) + (c.leads ? ', and ' + c.leads + ' unproven' : ''); }
 function personLink(id: string): string { const p = st.P[id]; return p ? '<a href="#p-' + u.esc(id) + '">' + u.esc(p.name) + '</a>' : ''; }
 function pairsHtml(v: SidesView): string {
-  return oppositePairs(v, (id) => (st.P[id] ? st.P[id].parents || [] : [])).map((p) => '<p class="ws-pair">' + u.esc(pairWords(p, (id) => st.P[id] && st.P[id].sex)) + ' ' + personLink(p.a) + ' and ' + personLink(p.b) + ' served on opposite sides.</p>').join('');
+  /* (whoever is not among `kin` has no close relative in the war: their parents need not be here) */
+  const kin = CTX && CTX.d.kin;
+  return oppositePairs(v, (id) => ((!kin || kin.has(id)) && st.P[id] ? st.P[id].parents || [] : [])).map((p) => '<p class="ws-pair">' + u.esc(pairWords(p, (id) => st.P[id] && st.P[id].sex)) + ' ' + personLink(p.a) + ' and ' + personLink(p.b) + ' served on opposite sides.</p>').join('');
 }
 function chipsHtml(v: SidesView): string {
   return v.cols.concat(v.unknown ? [v.unknown] : []).filter((c) => c.people || c.leads).map((c) => '<span class="ws-chip' + (c.marker < 0 ? ' none' : '') + '">' + markHtml(c.marker) + '<span>' + u.esc(c.name) + '</span><b>' + u.esc(countWords(c)) + '</b></span>').join('');
@@ -533,11 +584,14 @@ function openSides(warId: string, opener: Element): void {
   W = { w, v, lines, ids, battles: [], back: opener, pushed: false, go: null, all: new Set(), pick: (v.cols[0] || v.unknown || { key: '' }).key, person: null, row: -1 };
   const d = dlg();
   u.el('ws-h').innerHTML = u.esc(w.label) + (w.from ? ' <span>' + u.esc(yearsSaid(w.from, w.to ?? w.from, CTX ? CTX.d.now : 9999)) + '</span>' : '');
-  drawSides();
+  u.el('ws-scroll').innerHTML = '';
   if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
   document.documentElement.classList.add('ws-lock');
   nav.set(nav.route(), { push: true, state: { fhSides: 1 } }); W.pushed = true;
   u.el('ws-h').focus();
+  /* everyone in it, and the relative whose profile a record without a person of its own is on: read before it is drawn */
+  const box = u.el('ws-scroll'), who = W;
+  u.whileLoading(box, 'Finding who served…', A.need(lines.map((l) => l.e.person || l.e.via)), { shape: 'rows', count: 4 }).then(() => { if (W === who) drawSides(); }, (e: StoreError) => { if (W === who) box.innerHTML = '<p class="field-err" role="alert">Who served could not be read: ' + u.esc(e.message || 'something went wrong') + '</p>'; });
   /* the battles the records name, with their places (the record of wars), when they have been read */
   const c = sidesFor(w).conflict, mine = W;
   if (c) timesApi.battles(c.id).then((bs) => { if (W !== mine) return; W.battles = battlesNamed(lines.filter((l) => !l.lead || leadsOn()), bs); if (!W.person) { const box = u.$('ws-fought'); if (box) box.outerHTML = foughtHtml(); } }, () => { /* told without them */ });

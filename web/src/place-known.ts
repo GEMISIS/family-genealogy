@@ -24,6 +24,14 @@ export function placeSaid(name: string, cc?: string, rg?: string): string {
   return said === 'Washington' && cc === 'US' && (rg === 'WA' || rg === 'DC') ? usStateName(rg) : said;
 }
 
+/** The town of a place as written ("Bremerhaven" of "Bremerhaven, Germany"); a place that is only a country
+    stays whole. "Washington" is never left standing bare: it keeps the part that says which one
+    ("Washington, D.C.", "Washington, Pennsylvania"). */
+export function townOf(name: string, cc?: string, rg?: string): string {
+  const parts = placeSaid(name, cc, rg).split(', ');
+  return /(^|\s)Washington$/.test(parts[0]) && parts.length > 1 ? parts[0] + ', ' + parts[1] : parts[0];
+}
+
 /** `births`: everyone's birthplace and its codes, as the index gives them. `others`: homes, then the ends and
     stops of journeys. A name counts once for its country, and every birth counts besides. */
 export function knownPlaces(births: readonly { bp?: string; bc?: string; br?: string }[], others: Iterable<{ name: string; cc: string; rg: string }>): { known: KnownPlace[]; count: Record<string, number> } {

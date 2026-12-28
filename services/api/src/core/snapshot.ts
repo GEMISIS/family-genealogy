@@ -85,6 +85,8 @@ export interface Snapshot {
   storyList: (Omit<Story, 'body'> & { minutes: number; places: string[] })[];
   /** By address: the current one, and every one the chapter had before (its `slug` is the current one). */
   storyBySlug: Map<string, Story>;
+  /** By address, what a chapter's text says of places to visit: those its place cards name, and everyone it is about (its list, its cards and links). */
+  storyTold: Map<string, { cards: string[]; about: string[] }>;
   /** Service by war, joined to the current people and sources; null when the data build predates it. */
   service: ServiceView | null;
   serviceByPerson: Map<string, ServiceEntry[]>;
@@ -144,7 +146,7 @@ export interface SnapshotExtra {
   namesOf?: Map<string, string[]>;
   hidden?: HiddenFields;
   /** The words in each chapter and the places it is about, by slug (for the list of chapters). */
-  storyStats?: Map<string, { words: number; places: string[] }>;
+  storyStats?: Map<string, { words: number; places: string[]; cards?: string[]; about?: string[] }>;
   /** The current year: a birth year after it is never shown as a lifespan. */
   nowYear?: number;
   /** The record's version number. */
@@ -328,6 +330,7 @@ export function buildSnapshot(raw: RawData, overlays: Overlay[], etag: string, e
     stories,
     storyList,
     storyBySlug,
+    storyTold: new Map(stories.map((s) => [s.slug, { cards: extra.storyStats?.get(s.slug)?.cards ?? [], about: extra.storyStats?.get(s.slug)?.about ?? asArray<string>(s.people) }])),
     service,
     serviceByPerson,
     visit,

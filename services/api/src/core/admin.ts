@@ -123,7 +123,8 @@ export interface AdminService {
   deleteLink(admin: SessionUser, childId: string, parentId: string, body: unknown): Promise<void>;
   putPartnership(admin: SessionUser, body: unknown, id?: string): Promise<Record<string, unknown>>;
   deletePartnership(admin: SessionUser, id: string, body: unknown): Promise<void>;
-  unsourcedLinks(): Promise<{ parentLinks: Record<string, unknown>[]; partnerships: Record<string, unknown>[]; totals: { parentLinks: number; unsourcedParentLinks: number; partnerships: number; unsourcedPartnerships: number } }>;
+  /** With `page`, `limit` rows of each list from `offset` (or of the one list named); without, the first 2000 of each. The totals are of all of them. */
+  unsourcedLinks(page?: { limit: number; offset: number; list?: 'parentLinks' | 'partnerships' }): Promise<{ parentLinks: Record<string, unknown>[]; partnerships: Record<string, unknown>[]; totals: { parentLinks: number; unsourcedParentLinks: number; partnerships: number; unsourcedPartnerships: number } }>;
   // sources, files, citations
   putSource(admin: SessionUser, body: unknown, n?: number): Promise<Source>;
   addSourceFile(admin: SessionUser, n: number, body: unknown): Promise<Record<string, unknown>>;
@@ -711,20 +712,22 @@ export function createAdminService(deps: AdminDeps): AdminService {
       );
     },
 
-    async unsourcedLinks() {
+    async unsourcedLinks(page) {
+      // (the ids settle names alike, so that no row is on two pages or on none)
+      const window = (list: 'parentLinks' | 'partnerships'): string => (!page ? 'LIMIT 2000' : page.list && page.list !== list ? 'LIMIT 0' : `LIMIT ${page.limit} OFFSET ${page.offset}`);
       // a link graded 'rejected' is a claim that was turned down, and a step relation follows from a
       // marriage (which has its own sources): neither is asked for a source here
       const links = await db.query<Row>(
         `SELECT l.child_id, l.parent_id, l.kind, l.grade, l.is_possible, c.display_name AS child_name, p.display_name AS parent_name
            FROM fh.parent_link l JOIN fh.person c ON c.id = l.child_id JOIN fh.person p ON p.id = l.parent_id
           WHERE l.grade <> 'rejected' AND l.kind <> 'step' AND NOT EXISTS (SELECT 1 FROM fh.citation x WHERE x.child_id = l.child_id AND x.parent_id = l.parent_id)
-          ORDER BY c.display_name, p.display_name LIMIT 2000`,
+          ORDER BY c.display_name, p.display_name, l.child_id, l.parent_id ${window('parentLinks')}`,
       );
       const partnerships = await db.query<Row>(
         `SELECT s.id, s.person_a_id, s.person_b_id, s.grade, a.display_name AS a_name, b.display_name AS b_name
            FROM fh.partnership s JOIN fh.person a ON a.id = s.person_a_id JOIN fh.person b ON b.id = s.person_b_id
           WHERE s.grade <> 'rejected' AND NOT EXISTS (SELECT 1 FROM fh.citation x WHERE x.partnership_id = s.id)
-          ORDER BY a.display_name, b.display_name LIMIT 2000`,
+          ORDER BY a.display_name, b.display_name, s.id ${window('partnerships')}`,
       );
       const n = async (sql: string) => Number((await db.query<{ n: number | string }>(sql))[0].n);
       return {

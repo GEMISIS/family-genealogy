@@ -4,8 +4,9 @@
    (profile-story.ts) both use it, and give it its boxes, what it starts from, and what is said of what is written
    (story-wording.ts); what is saved, and how, is theirs. Online only.
 
-   The people and pictures the text names are read, by id, before the editor is opened; one that comes later (a card
-   just added, or pasted) keeps its place until it is read (story-needs.ts). */
+   The people and pictures the text names, and the places to visit and journeys on its cards, are read, by id, before
+   the editor is opened; one that comes later (a card just added, or pasted) keeps its place until it is read
+   (story-needs.ts). The tools that add a place or a journey search the record as the writer types. */
 import './ui.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { st, u } from './core.ts';
@@ -14,6 +15,7 @@ import { needPictures, pictureOf, pictureSaid } from './photos-api.ts';
 import { canDraw, later, needDrawing } from './story-needs.ts';
 import type { Beside } from './story-needs.ts';
 import { namedBy } from './story-named.ts';
+import { asTyped } from './as-typed.ts';
 import { store } from './store.ts';
 import { journeyCard, journeyRoute, journeyWhen, journeysApi } from './journey.ts';
 import type { JourneyBrief } from './journey.ts';
@@ -32,12 +34,18 @@ import { openSheet, sheetOpen } from './story-sheet.ts';
 import type { Wording } from './story-wording.ts';
 import type { RichEditor } from './richtext.ts';
 import type { EditorView } from 'prosemirror-view';
-import type { LightPerson, Media, Source, VisitEntry } from './types.ts';
+import type { LightPerson, Media, Source, StoreError, VisitEntry } from './types.ts';
 
 const esc = u.esc;
 const P = (id: string): LightPerson | undefined => st.P[id];
 const known = <T>(x: T | null | undefined): x is T => x != null;
 const line = (id: string): string => u.val(id).replace(/\s+/g, ' ');
+
+/* places or journeys a search of theirs shows at a time */
+const FOUND = 40;
+/* one line of such a search */
+interface Choice { id: string; title: string; line: string }
+type Search = (q: string) => Promise<{ total: number; items: Choice[] }>;
 
 /* stands for a picture that is still being read */
 const HOLD = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=#';
@@ -109,6 +117,22 @@ export function storyDesk(o: DeskOptions): Desk {
   const { it } = o.words, NOTE: Record<CardKind, string> = { person: 'A line about them in this ' + it, place: 'Why it matters to this ' + it, journey: 'What it is to this ' + it };
   const added = new Map<string, NewPicture & { url: string }>(o.pictures.map((p) => [p.uploadId, { ...p, url: store.uploadHref(p.uploadId) }]));
   const visits = new Map<string, VisitEntry>(), journeys = new Map<string, JourneyBrief>();
+  /* the cards that have been looked up, found or not (`place:<id>`, `journey:<id>`) */
+  const lookedUp = new Set<string>();
+  /* what these cards are of, read by id; one that cannot be read is drawn as not there, and its line stays in the text */
+  function readCards(kind: 'place' | 'journey', ids: readonly string[]): Promise<void> {
+    const want = ids.filter((id, i) => ids.indexOf(id) === i && !lookedUp.has(kind + ':' + id));
+    if (!want.length) return Promise.resolve();
+    const p = kind === 'place' ? storiesApi.placesById(want).then((l) => { l.forEach((e) => { visits.set(e.id, e); }); }) : journeysApi.named(want).then((l) => { l.forEach((j) => { journeys.set(j.id, j); }); });
+    return p.then(() => { want.forEach((id) => { lookedUp.add(kind + ':' + id); }); }, () => undefined);
+  }
+  /* the searches of the tools: what concerns the people of the story comes first */
+  const findPlaces: Search = (q) => storiesApi.findPlaces(q, o.people(), FOUND).then((r) => ({
+    total: r.total, items: r.entries.map((e) => { visits.set(e.id, e); return { id: e.id, title: e.title, line: [e.institution, e.town, e.region].filter(Boolean).join(' · ') }; }),
+  }));
+  const findJourneys: Search = (q) => journeysApi.find(q, o.people(), FOUND).then((r) => ({
+    total: r.total, items: r.journeys.map((j) => { journeys.set(j.id, j); return { id: j.id, title: j.title, line: [journeyWhen(j), journeyRoute(j)].filter(Boolean).join(' · ') }; }),
+  }));
   let ed: RichEditor | null = null, L: Lib | null = null;
   const markdown = (): string => (ed ? ed.value() : o.now);
 
@@ -149,12 +173,12 @@ export function storyDesk(o: DeskOptions): Desk {
   const toText = (view: EditorView): (() => void) => () => { if (!view.isDestroyed) view.focus(); };
   function press(tool: string, view: EditorView): void {
     if (!L || sheetOpen()) return;
-    const t = L.text, near = new Set(o.people()), nearest = <T>(all: T[], who: (x: T) => string[]): T[] => all.map((x) => ({ x, n: who(x).filter((id) => near.has(id)).length })).sort((a, b) => b.n - a.n).map((y) => y.x);
+    const t = L.text;
     if (tool === 'picture') pictureFor('Add a picture', 'Add it to the ' + it, toText(view), (p) => { t.insertBlock(view, t.pictureNode(p.ref, p.caption.replace(/\s+/g, ' ').trim())); o.say('Picture added. Its caption is under it.'); });
     else if (tool === 'person') personSheet(t, view);
     else if (tool === 'source') book.cite(view);
-    else if (tool === 'place') listSheet(t, view, 'place', 'Add a place to visit', 'Find a place', 'The record has no places to visit yet.', nearest([...visits.values()], (e) => (e.people || []).map((q) => q.id)).map((e) => ({ id: e.id, title: e.title, line: [e.institution, e.town, e.region].filter(Boolean).join(' · ') })));
-    else listSheet(t, view, 'journey', 'Add a journey', 'Find a journey', 'The record has no journeys yet.', nearest([...journeys.values()], (j) => j.people).map((j) => ({ id: j.id, title: j.title, line: [journeyWhen(j), journeyRoute(j)].filter(Boolean).join(' · ') })));
+    else if (tool === 'place') listSheet(t, view, 'place', 'Add a place to visit', 'Find a place', 'The record has no places to visit yet.', findPlaces);
+    else listSheet(t, view, 'journey', 'Add a journey', 'Find a journey', 'The record has no journeys yet.', findJourneys);
   }
   const noteField = (label: string, value = ''): string => u.field({ id: 'se-note', label, optional: true, value, attrs: ' maxlength="' + DRAFT_LIMITS.note + '" autocomplete="off"' });
   /* a link to someone, or their card */
@@ -191,26 +215,46 @@ export function storyDesk(o: DeskOptions): Desk {
       },
     });
   }
-  /* a place to visit or a journey, from the record's own */
-  function listSheet(t: Lib['text'], view: EditorView, kind: 'place' | 'journey', heading: string, find: string, none: string, items: { id: string; title: string; line: string }[]): void {
+  /* A place to visit or a journey, from the record's own: searched as the writer types, once the typing pauses; only
+     the answer to what is typed now is shown (as-typed.ts). */
+  function listSheet(t: Lib['text'], view: EditorView, kind: 'place' | 'journey', heading: string, find: string, none: string, search: Search): void {
     let pick = '';
     openSheet({
-      title: heading, ok: items.length ? 'Add it to the ' + it : '', cancel: items.length ? 'Cancel' : 'Close', wide: true, closed: toText(view),
-      body: items.length ? '<div class="field"><label for="se-q">' + find + '</label><input type="search" id="se-q" autocomplete="off" spellcheck="false" placeholder="Words of its name"></div><ul class="srcf-hits se-list" id="se-list"></ul><p class="note" id="se-none" role="status"></p>' + noteField(NOTE[kind]) : '<p class="note">' + none + '</p>',
+      title: heading, ok: 'Add it to the ' + it, cancel: 'Cancel', wide: true, closed: toText(view),
+      body: '<div class="field"><label for="se-q">' + find + '</label><input type="search" id="se-q" autocomplete="off" spellcheck="false" placeholder="Words of its name"></div><div id="se-found"><ul class="srcf-hits se-list" id="se-list"></ul></div><p class="note" id="se-none" role="status"></p>' + noteField(NOTE[kind]),
       wire: (s) => {
-        if (!items.length) return;
-        const q = u.el('se-q', HTMLInputElement), list = u.el('se-list');
-        const draw = (): void => {
-          const want = q.value.toLowerCase().split(/\s+/).filter(Boolean), hits = items.filter((x) => want.every((w) => (x.title + ' ' + x.line).toLowerCase().includes(w)));
-          list.innerHTML = hits.slice(0, 40).map((x) => '<li><button type="button" class="srcf-hit" data-id="' + esc(x.id) + '" aria-pressed="' + (x.id === pick) + '"><span><b>' + esc(x.title) + '</b>' + (x.line ? '<small>' + esc(x.line) + '</small>' : '') + '</span></button></li>').join('');
-          u.el('se-none').textContent = hits.length ? (hits.length > 40 ? 'The first 40 of ' + hits.length + ': type to find others.' : '') : 'Nothing matches that.';
-        };
-        q.addEventListener('input', draw);
+        const q = u.el('se-q', HTMLInputElement), found = u.el('se-found'), list = u.el('se-list'), said = u.el('se-none');
+        const asked = asTyped<string, { total: number; items: Choice[] }>({
+          pause: 200,
+          key: (x) => x,
+          ask: (x) => {
+            said.textContent = '';
+            /* a slow answer: the indicator takes the place of the list, which is as tall as it was */
+            const p = u.whileLoading(found, 'Looking in the record…', search(x), { shape: 'rows', count: 3, height: found.offsetHeight || undefined });
+            p.catch((e: StoreError) => { if (found.isConnected && q.value.trim() === x) said.textContent = 'The record could not be searched: ' + e.message + ' Type again to try.'; });
+            return p;
+          },
+          show: (r, x) => {
+            if (!list.isConnected) return;
+            if (!r.total && !x) {
+              /* there is nothing to choose from */
+              s.form.querySelectorAll(':scope > .field, :scope > #se-found, :scope > #se-none').forEach((x) => { x.remove(); });
+              s.form.insertAdjacentHTML('beforeend', '<p class="note">' + none + '</p>');
+              s.ok.hidden = true;
+              const close = s.dlg.querySelector('.pd-foot [data-se="close"]'); if (close) close.textContent = 'Close';
+              return;
+            }
+            list.innerHTML = r.items.map((c) => '<li><button type="button" class="srcf-hit" data-id="' + esc(c.id) + '" aria-pressed="' + (c.id === pick) + '"><span><b>' + esc(c.title) + '</b>' + (c.line ? '<small>' + esc(c.line) + '</small>' : '') + '</span></button></li>').join('');
+            said.textContent = r.items.length ? (r.total > r.items.length ? 'The first ' + r.items.length + ' of ' + r.total + ': type to find others.' : '') : 'Nothing matches that.';
+            /* the dialog does not shrink as the words narrow the list */
+            if (!found.style.minHeight && r.items.length) found.style.minHeight = found.offsetHeight + 'px';
+          },
+        });
+        q.addEventListener('input', () => { asked.typed(q.value.trim()); });
         q.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
         list.addEventListener('click', (e) => { const b = u.hit<HTMLElement>(e, '[data-id]'); if (!b) return; pick = b.dataset.id || ''; list.querySelectorAll('[data-id]').forEach((x) => { x.setAttribute('aria-pressed', String(x === b)); }); });
-        draw();
+        asked.settled('').catch(() => { /* said under the box */ });
         if (window.matchMedia('(pointer: fine)').matches) q.focus();
-        void s;
       },
       submit: (s) => {
         if (!pick) { u.showErrors(s.form, [{ id: 'se-q', msg: 'Choose one first: press the one you want.' }]); return; }
@@ -246,20 +290,24 @@ export function storyDesk(o: DeskOptions): Desk {
   }
   /* the editor takes '' for a card of something that is not there, so one still being read says so itself */
   function card(kind: CardKind, id: string, note: string): string {
+    const gone = '<p class="st-gone">This is not in the record any more. Remove it.</p>';
+    /* a card that was pasted: what it is of is read by its id first */
+    if (kind !== 'person' && !(kind === 'place' ? visits : journeys).has(id) && !lookedUp.has(kind + ':' + id)) {
+      return later(readCards(kind, [id]).then(() => { const n = cardNeeds(kind, id); return needDrawing([{ people: n.people }], n.beside); }), () => drawCard(kind, id, note) || gone);
+    }
     const n = cardNeeds(kind, id), docs = [{ people: n.people }];
     if (canDraw(docs, n.beside)) return drawCard(kind, id, note);
-    return later(needDrawing(docs, n.beside), () => drawCard(kind, id, note) || '<p class="st-gone">This is not in the record any more. Remove it.</p>');
+    return later(needDrawing(docs, n.beside), () => drawCard(kind, id, note) || gone);
   }
   function open(): Promise<RichEditor | null> {
     const said = storyRefs(parseStory(o.now)).sources.concat(o.general.filter((m): m is number => typeof m === 'number'));
-    return Promise.all([editor(), storiesApi.visit(), journeysApi.list().then((l) => l, (): JourneyBrief[] => []), storiesApi.sources(said.filter((n) => !book.source(n)))]).then(([m, vis, js, src]) => {
+    /* the places to visit and journeys on its cards, by id */
+    const refs = [o.now, o.was].map((x) => storyRefs(parseStory(x)));
+    return Promise.all([editor(), readCards('place', refs.flatMap((r) => r.visits)), readCards('journey', refs.flatMap((r) => r.journeys)), storiesApi.sources(said.filter((n) => !book.source(n)))]).then(([m, , , src]) => {
       if (!o.alive()) return null;
       L = m;
-      (vis ? vis.entries : []).forEach((e) => { visits.set(e.id, e); });
-      js.forEach((j) => { journeys.set(j.id, j); });
       book.learn(src);
       /* everyone and every picture the text and its cards name, so that nothing is drawn as missing that is not */
-      const refs = [o.now, o.was].map((x) => storyRefs(parseStory(x)));
       return needDrawing([o.now, o.was, { people: o.people() }], {
         places: refs.flatMap((r) => r.visits).flatMap((id) => { const e = visits.get(id); return e ? [{ entry: e }] : []; }),
         journeys: Object.fromEntries(refs.flatMap((r) => r.journeys).flatMap((id) => { const j = journeys.get(id); return j ? [[id, j] as const] : []; })),
