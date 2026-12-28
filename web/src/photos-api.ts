@@ -5,13 +5,13 @@
    (a name on a headstone or a document) and a place in the row from left to right. A tag has no kind of its
    own: whether a mark is a face or a name on a stone is read from the picture's kind.
 
-   - `GET /api/media` lists every picture with the people in it (`people`) and, when somebody has said, where
-     it was taken (`place`, a town).
-   - `GET /api/media/tags` → `{tags: {"<media id>": [{personId, region, label, order}]}}`: every tag that says
-     more than "is in it", for all pictures at once.
+   - `GET /api/pictures` → the pictures asked for, a page at a time, each with the people in it (`people`), where
+     it was taken when somebody has said (`place`, a town), and `tags` (`[{personId, region, label, order}]`): every
+     tag that says more than "is in it". The people named come with them (`cast`), so they are held by the time the
+     answer is (people-cache.ts); one the server leaves out is not in the picture as far as this reader may know.
    - `POST /api/media/{id}/tags` `{personId, region?, label?, order?}`, `PATCH …/tags/{personId}`
      `{region?, label?, order?}`, `DELETE …/tags/{personId}?reason=` → 200 `{applied: true, media, tags, pending}`
-     for an administrator, 202 `{applied: false, suggestionId, media, tags, pending}` for a member, whose
+     (and `rev`, the record's version now) for an administrator, 202 `{applied: false, suggestionId, media, tags, pending}` for a member, whose
      request waits as a suggestion of kind `tag` (`proposed.tag = {op, mediaId, personId, region?, label?, order?}`).
    - `DELETE /api/media/{id}/tags/pending/{suggestionId}` → `{ok: true}`: the member takes back a tag of their
      own that still waits.
@@ -30,7 +30,12 @@
      (`GET /api/suggestions`), everyone's for an administrator from the review queue.
    - The static build has no routes: a picture's tags come with it in `data/media.json`
      (`tags: [{person: "<person id>", region: {x, y, w, h} | null, label?, order?}]`), read by `tagsIn`. */
-import { api, enc, everyPart, qs, store } from './store.ts';
+import { A, st } from './core.ts';
+import { api, enc, qs, store } from './store.ts';
+import { held } from './people-cache.ts';
+import { profileOrder, shownPictures } from './photo-kinds.ts';
+import { pictureCache } from './picture-cache.ts';
+import type { PicturePage } from './picture-list.ts';
 import type { NewPersonProposal, NewPersonRelation } from './person-match.ts';
 import type { Media, Suggestion } from './types.ts';
 
@@ -145,11 +150,24 @@ export interface TagBody {
   order?: number | null;
 }
 
-/** A picture as the listing gives it, with what the static build adds. */
+/** A picture as the listing gives it. */
 export type Photo = Media & {
-  /** static build: the people in the picture with their regions */
+  /** the people in the picture with their regions, as they came (read by `tagsIn`) */
   tags?: unknown;
 };
+
+/** Which pictures a list holds (services/api/src/routes/pictures.ts; the static build works the same out of its files). */
+export interface PictureAsk {
+  /** one person's; else the gallery's */
+  person?: string | null;
+  /** of the gallery, those naming an ancestor of the person the site counts from (possible ones too while leads are shown) */
+  ancestors?: boolean;
+  kind?: string;
+  /** a person's pictures as their profile shows them */
+  profile?: boolean;
+  /** a picture left out of the gallery that is listed all the same: the one an address names */
+  keep?: string;
+}
 
 function isRecord(x: unknown): x is Record<string, unknown> { return typeof x === 'object' && x !== null; }
 function frac(x: unknown): number | null { return typeof x === 'number' && isFinite(x) && x >= 0 && x <= 1 ? x : null; }
@@ -235,10 +253,10 @@ function whoBody(who: TagWho): Record<string, unknown> {
   return 'personId' in who ? { personId: who.personId } : { newPerson: who.newPerson, ...(who.allowDuplicate ? { allowDuplicate: true } : {}) };
 }
 
-/** The people of a picture: those with a mark (`marked`: the static build's own `tags`, or the API's tags
-    for that picture) and, after them, everyone else the picture lists, without a region. */
-export function tagsIn(m: Photo, marked?: PhotoTag[]): PhotoTag[] {
-  const tags = marked ? marked.slice() : tagList(m.tags), listed = m.people || [];
+/** The people of a picture: those with a mark (its `tags`) and, after them, everyone else the picture lists, without
+    a region. */
+export function tagsIn(m: Photo): PhotoTag[] {
+  const tags = tagList(m.tags), listed = m.people || [];
   /* someone listed but not marked is still in the picture */
   listed.forEach((id) => { if (!tags.some((t) => t.person === id)) tags.push({ person: id, region: null, label: null, order: null }); });
   return tags;
@@ -256,14 +274,49 @@ function waitingOf(s: Suggestion, mine: boolean): { mediaId: string; tag: Pendin
   return tag ? { mediaId: t.mediaId, tag } : null;
 }
 
+/* the read-only build: every picture is held */
+function pictureFile(a: PictureAsk, o: { offset?: number; around?: string; limit: number }): PicturePage<Photo> {
+  const keep = o.around || a.keep;
+  let list = shownPictures<Photo>(st.media, { who: a.person, anc: a.ancestors && !a.person ? new Set(A.ancestors().map((x) => x.id)) : null, kind: a.kind, keep });
+  if (a.profile && a.person) list = profileOrder(list, a.person);
+  const at = o.offset === undefined && o.around ? list.findIndex((m) => m.id === o.around) : 0;
+  if (at < 0) throw Object.assign(new Error('That picture is not in the record.'), { status: 404, code: 'not_found' });
+  const offset = o.offset ?? at - (at % o.limit);
+  return { rev: 0, total: list.length, offset, inRecord: st.media.length, pictures: list.slice(offset, offset + o.limit) };
+}
+
+/* what the server has said about each picture (picture-cache.ts), whichever page asked */
+const cache = pictureCache<Photo>(() => ({ who: st.user ? st.user.sub : '', rev: held.rev(), mark: held.mark() }));
+function heard(path: string, asked?: readonly string[]): Promise<PicturePage<Photo>> {
+  const mark = held.mark();
+  return api<PicturePage<Photo>>('GET', path).then((p) => {
+    /* (an answer cut short by its size says nothing of the ids after its last picture) */
+    const end = asked && p.pictures.length < p.total && p.pictures.length ? asked.indexOf(p.pictures[p.pictures.length - 1].id) + 1 : undefined;
+    cache.put(p.pictures, { rev: p.rev, mark }, asked && asked.slice(0, end));
+    return p;
+  });
+}
+/** The record's picture of this id, if it is known: what the server said of it, else the list of all pictures where a
+    page holds that. Undefined means "not asked for" as often as "not in the record": ask with `needPictures` first. */
+export function pictureOf(id: string): Photo | undefined { return (store.mode === 'static' ? undefined : cache.get(id)) || (A.hasEveryone() ? st.M[id] : undefined); }
+/** The server said that the record as it is now has no picture of this id (one that waits for an administrator, or was hidden). */
+export function pictureAbsent(id: string): boolean { return store.mode === 'static' ? !st.M[id] : cache.absent(id) && !cache.wanted([id]).length; }
+/** Resolves once the server has said of each of these pictures what the record has; the people in them come too. */
+export function needPictures(ids: readonly string[]): Promise<void> {
+  const want = store.mode === 'static' ? [] : cache.wanted(ids), part: string[] = [];
+  if (!want.length) return Promise.resolve();
+  let length = 0;
+  for (const id of want) { if (part.length && (part.length >= 100 || length + enc(id).length > 3500)) break; part.push(id); length += enc(id).length + 1; }
+  return heard('/api/pictures?ids=' + part.map(enc).join(',') + qs({ limit: part.length, rev: held.rev() || '' }).replace('?', '&'), part)
+    /* the rest, and whatever this answer left open; one that brought nothing new ends it */
+    .then(() => { const left = cache.wanted(want); return left.length && left.length < want.length ? needPictures(left) : undefined; });
+}
+
 export const photosApi = {
-  /** → every tag that says more than "is in it" (a region, the words written there, a place in the row), by picture */
-  tags: (): Promise<Record<string, PhotoTag[]>> =>
-    everyPart<{ tags?: unknown }>('/api/media/tags').then((parts) => {
-      const out: Record<string, PhotoTag[]> = {};
-      parts.forEach((j) => { const some = isRecord(j.tags) ? j.tags : {}; Object.keys(some).forEach((id) => { out[id] = tagList(some[id]); }); });
-      return out;
-    }),
+  /** → one page of a list of pictures (picture-list.ts holds the pages together) */
+  pictures: (a: PictureAsk, o: { offset?: number; around?: string; limit: number }): Promise<PicturePage<Photo>> =>
+    (store.mode === 'static' ? Promise.resolve().then(() => pictureFile(a, o))
+      : heard('/api/pictures' + qs({ person: a.person, line: a.ancestors ? 'ancestors' : '', leads: a.ancestors && st.showLeads, kind: a.kind, order: a.profile ? 'profile' : '', around: o.around || a.keep, offset: o.offset, limit: o.limit, rev: held.rev() || '' }))),
   /** → the tags that wait for an administrator, by picture: the caller's own; for an administrator, everyone's */
   waiting: (user: { sub: string; isAdmin: boolean }): Promise<Record<string, PendingTag[]>> =>
     (user.isAdmin ? api<{ suggestions?: Suggestion[] }>('GET', '/api/admin/suggestions' + qs({ status: 'pending' })).then((j) => j.suggestions || []) : store.mySuggestions()).then((list) => {

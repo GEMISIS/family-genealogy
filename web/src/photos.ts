@@ -20,8 +20,11 @@
      Approve or "Not right" with a reason the member is told; for someone new, "Already in the tree? … tag this
      person instead", "Add <name> to the tree and tag them" (the namesake check passed only by an explicit second
      step), and "Edit before adding".
-   - The marks of every picture (`GET /api/media/tags`) and the tags that wait are read once each time the
-     viewer is opened, not picture by picture.
+   - Pictures are asked for a page at a time (`GET /api/pictures`, picture-list.ts): the grid as the reader asks for
+     more, the viewer as they come near the end of what is held, in both directions. Each comes with its marks, and
+     the people named come with the page. Pictures another page opens the viewer with (a story's, a life's) are asked
+     about by id when it opens. Nobody is named before the people of the picture are here; who is left out of a
+     picture (someone hidden) is the server's doing. The tags that wait are read once each time the viewer is opened.
 
    A region is stored as fractions of the picture (photos-api.ts), and the outlines are positioned in per
    cent inside a box that has exactly the picture's size, so they stay on the same face at any width and
@@ -31,23 +34,28 @@ import './start.ts';
 import { A, addRoute, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { enc, store } from './store.ts';
-import { photosApi, tagsIn } from './photos-api.ts';
-import type { Candidate, DeclinedTag, NewPersonProposal, PendingTag, PhotoTag, PhotoView, Region, TagAnswer, TagBody, TagDecision } from './photos-api.ts';
+import { held } from './people-cache.ts';
+import { needPictures, photosApi, pictureAbsent, pictureOf, tagsIn } from './photos-api.ts';
+import type { Candidate, DeclinedTag, NewPersonProposal, PendingTag, Photo, PhotoTag, PhotoView, PictureAsk, Region, TagAnswer, TagBody, TagDecision } from './photos-api.ts';
+import { pictureList, wholeList } from './picture-list.ts';
+import type { PictureList } from './picture-list.ts';
 import { parentsLine, personDialog, personDialogOpen, proposedYears, relationWords } from './personfield.ts';
 import type { PersonChoice, SendResult } from './personfield.ts';
-import { candidateIds, proposalProblem, sameName } from './person-match.ts';
-import { isPaper, profileOrder, shownPictures } from './photo-kinds.ts';
+import { candidateAlso, candidateIds, proposalProblem } from './person-match.ts';
+import { isPaper, profileOrder } from './photo-kinds.ts';
 import { placeCard, placeTabs, readingRows, toPicture, toScreen, whereWords } from './photo-geometry.ts';
 import type { TabPlace } from './photo-geometry.ts';
 import type { Media, PersonLine, StoreError } from './types.ts';
 
 declare module './core.ts' {
   interface Views {
-    /** the Photos page; `of`: only the pictures of this person */
-    photos(of?: string | null): void;
-    /** Draws a person's pictures into `box` (their profile picture first, then by year), each opening the
-        viewer. Leaves `box` empty when there are none. Both modes. */
-    personPictures(personId: string, box: HTMLElement): void;
+    /** the Photos page (`n`: the page's turn, for `A.current`); `of`: only the pictures of this person */
+    photos(n: number, of?: string | null): void;
+    /** Asks for a person's pictures (their profile picture first, then by year) and draws the first twelve into `box`
+        when they are here, each opening the viewer. Leaves `box` empty when there are none; what it holds already
+        stays until then. `expected`: the pictures the page has reason to expect (the `media` of the person's answer):
+        their room is kept in the box meanwhile, so that nothing below it moves, and for someone with none nothing is asked. Both modes. */
+    personPictures(personId: string, box: HTMLElement, expected?: readonly Media[]): void;
     /** Opens the viewer on `list[i]`; left and right move through `list`. */
     lightbox(list: Media[], i: number): void;
     /** Shuts the viewer without touching the address (the router calls it before every page). */
@@ -55,10 +63,10 @@ declare module './core.ts' {
   }
 }
 
-/* these pages still need everyone (people-cache.ts) */
-A.wholePage(/^(?:photos|photos-of-.+|photo-.+)$/);
 const esc = u.esc;
 function known<T>(x: T | null | undefined): x is T { return x != null; }
+/* someone who can be named now, or whom the server says nobody is */
+function here(id: string): boolean { return !!held.P[id] || A.absent(id); }
 function clamp(x: number, lo: number, hi: number): number { return Math.max(lo, Math.min(hi, x)); }
 function namesOf(m: Media): string[] { return (m.people || []).map((id) => st.P[id]).filter(known).map((p) => p.name); }
 function listed(names: string[]): string { return names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]; }
@@ -69,17 +77,31 @@ function ratio(m: Media): number { return m.w && m.h ? m.w / m.h : 1; }
 /* Justified rows without measuring: a tile grows and is sized in proportion to its picture's shape, so
    every tile of a row comes out the same height. Very wide and very tall pictures are cropped to a
    moderate shape in the grid (the viewer shows them whole). */
+function shape(m: Media): string { return clamp(ratio(m), 0.66, 2.2).toFixed(3); }
 function tile(m: Media): string {
-  const ar = clamp(ratio(m), 0.66, 2.2);
-  return '<button type="button" class="ph-tile" data-media="' + esc(m.id) + '" style="--ar:' + ar.toFixed(3) + '"><img src="' + esc(u.img(m)) + '"' + (m.w && m.h ? ' width="' + esc(m.w) + '" height="' + esc(m.h) + '"' : '') + ' alt="' + esc(altOf(m)) + '" loading="lazy" decoding="async"></button>';
+  return '<button type="button" class="ph-tile" data-media="' + esc(m.id) + '" style="--ar:' + shape(m) + '"><img src="' + esc(u.img(m)) + '"' + (m.w && m.h ? ' width="' + esc(m.w) + '" height="' + esc(m.h) + '"' : '') + ' alt="' + esc(altOf(m)) + '" loading="lazy" decoding="async"></button>';
 }
-/* a click on a tile opens the viewer on that picture, within the pictures the grid shows */
-function wireGrid(grid: HTMLElement, list: () => Media[]): void {
+type Pictures = PictureList<Photo>;
+function picturesAsked(ask: PictureAsk): Pictures { return pictureList<Photo>((o) => photosApi.pictures(ask, o)); }
+/* The pictures of a list from `from` up to `to`, once they and the people named in them are here. → whether the list
+   is still the one it was (picture-list.ts) */
+function fetched(list: Pictures, from: number, to: number): Promise<boolean> {
+  return list.load(from, to).then((same) => A.need(slice(list, from, to).flatMap((m) => m.people || [])).then(() => same));
+}
+function slice(list: Pictures, from: number, to: number): Photo[] {
+  const out: Photo[] = [];
+  for (let i = from; i < Math.min(to, list.total()); i++) { const m = list.at(i); if (m) out.push(m); }
+  return out;
+}
+/* a click on a tile opens the viewer on that picture, within the list the grid shows the beginning of */
+function wireGrid(grid: HTMLElement, list: () => Pictures | null): void {
   grid.addEventListener('click', (e) => {
-    const b = u.hit(e, '[data-media]');
-    if (!b) return;
-    const l = list(), i = l.findIndex((m) => m.id === b.dataset.media);
-    if (i >= 0) openViewer(l, i);
+    const b = u.hit(e, '[data-media]'), l = list();
+    if (!b || !l) return;
+    const id = b.dataset.media || '', i = l.indexOf(id), n = V.read;
+    if (i >= 0) { openViewer(l, i); return; }
+    /* the list was read again since the grid was drawn, and this picture is further on now */
+    l.find(id, PAGE).then((at) => { if (at >= 0 && V.read === n && grid.isConnected) openViewer(l, at); }, () => { /* a second click asks again */ });
   });
 }
 
@@ -90,32 +112,70 @@ const KINDS: [string, string][] = [['', 'Everything'], ['portrait', 'Portraits']
 const F: { kind: string; anc: boolean; shown: number } = { kind: '', anc: false, shown: PAGE };
 function whoseAncestors(): string { return A.startIsMe() ? 'My ancestors' : A.firstName(A.start() || {}) + '’s ancestors'; }
 
-function photosPage(of?: string | null): void {
+/* the list last shown: coming back to the page asks for nothing while the record is the same */
+let last: { key: string; mark: number; list: Pictures } | null = null;
+nav.onChange(() => { if (st.api && !st.user) last = null; });
+function gallery(ask: PictureAsk): Pictures {
+  const start = A.start(), key = JSON.stringify([ask, ask.ancestors && [st.showLeads, start && start.id], st.user && st.user.sub]);
+  if (!last || last.key !== key || last.mark !== held.mark() || last.list.rev() !== held.rev()) last = { key, mark: held.mark(), list: picturesAsked(ask) };
+  return last.list;
+}
+
+/* → what to say above the pictures, when the address named one that is not in the record */
+function photosPage(n: number, of?: string | null): (words: string) => void {
   const who = of && st.P[of] ? st.P[of] : null, start = A.start();
   if (who) F.anc = false;
-  let shownList: Media[] = [];
+  let list: Pictures | null = null, turn = 0, instead = '';
   u.show('<div class="wrap photos"><div class="page-h"><h1>Photos</h1><p>The family’s pictures: portraits, groups, headstones and documents. Open a picture to see who is in it.</p></div>' +
     '<div class="ph-filters"><div class="seg ph-seg" role="group" aria-label="Kind of picture">' + KINDS.map((k) => '<button type="button" data-kind="' + k[0] + '" aria-pressed="' + (k[0] === F.kind) + '">' + k[1] + '</button>').join('') + '</div>' +
     '<div class="ph-who">' + (start ? '<div class="seg ph-seg" role="group" aria-label="Whose pictures"><button type="button" data-anc="0">Everyone</button><button type="button" data-anc="1">' + esc(whoseAncestors()) + '</button></div>' : '') +
     '<div class="field ph-pick" id="ph-pick"></div></div>' +
     '<div class="ph-start" id="ph-start" hidden>' + A.startSwitcher() + '</div></div>' +
     '<p class="note ph-n" id="ph-n" role="status"></p><div class="ph-grid" id="ph-grid"></div><p class="ph-more" id="ph-more"></p></div>');
-  const grid = u.el('ph-grid'), note = u.el('ph-n');
+  const grid = u.el('ph-grid'), note = u.el('ph-n'), foot = u.el('ph-more');
+  const anc = (): boolean => F.anc && !who;
+  const mine = (k: number): boolean => k === turn && A.current(n) && grid.isConnected;
+  const everything = (): void => { F.kind = ''; F.anc = false; F.shown = PAGE; if (who) nav.go('photos'); else photosPage(n); };
+  /* the pictures the filters ask for: what is there stays until they are here (or the indicator does) */
   function draw(): void {
-    const anc = F.anc && !who ? new Set(A.ancestors().map((a) => a.id)) : null;
-    const list = shownPictures(st.media, { who: who && who.id, anc, kind: F.kind });
-    shownList = list;
-    const part = list.slice(0, F.shown), n = list.length;
-    const what = (n === 1 ? '1 picture' : n + ' pictures') + (who ? ' of ' + who.name : anc ? ' of ' + (A.startIsMe() ? 'your ancestors' : A.firstName(start || {}) + '’s ancestors') : F.kind ? '' : ' in the whole record');
-    note.textContent = n ? what : '';
-    grid.innerHTML = part.length ? part.map(tile).join('')
-      : '<p class="note ph-none">' + (st.media.length ? 'No pictures match this yet.' + (F.kind || anc || who ? ' <button type="button" class="btn quiet" id="ph-all">Show every picture</button>' : '') : 'No pictures have been added to the record yet.') + '</p>';
-    u.el('ph-more').innerHTML = n > F.shown ? '<button type="button" class="btn quiet" id="ph-more-btn">Show more pictures (' + (n - F.shown) + ' left)</button>' : '';
-    const more = u.$('ph-more-btn'); if (more) more.addEventListener('click', () => { F.shown += PAGE; draw(); const next = grid.querySelectorAll<HTMLElement>('[data-media]')[F.shown - PAGE]; if (next) next.focus(); });
-    const all = u.$('ph-all'); if (all) all.addEventListener('click', () => { F.kind = ''; F.anc = false; F.shown = PAGE; if (who) nav.go('photos'); else photosPage(); });
+    const k = ++turn, l = gallery({ person: who && who.id, ancestors: anc(), kind: F.kind }), to = F.shown;
     u.main.querySelectorAll<HTMLElement>('[data-kind]').forEach((b) => { b.setAttribute('aria-pressed', String((b.dataset.kind || '') === F.kind)); });
-    u.main.querySelectorAll<HTMLElement>('[data-anc]').forEach((b) => { b.setAttribute('aria-pressed', String((b.dataset.anc === '1') === (!!anc))); });
-    u.el('ph-start').hidden = !anc;
+    u.main.querySelectorAll<HTMLElement>('[data-anc]').forEach((b) => { b.setAttribute('aria-pressed', String((b.dataset.anc === '1') === anc())); });
+    u.el('ph-start').hidden = !anc();
+    foot.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    u.whileLoading(grid, 'Fetching the pictures…', fetched(l, 0, to), { shape: 'tiles', height: grid.offsetHeight || undefined }).then(() => {
+      if (mine(k)) put(l);
+    }, (e: StoreError) => {
+      if (!mine(k) || e.code === 'signin') return;
+      list = null; last = null; note.textContent = instead; foot.innerHTML = '';
+      grid.innerHTML = '<p class="note ph-none" role="alert">' + esc(e.message) + ' <button type="button" class="btn quiet" id="ph-again">Try again</button></p>';
+      u.el('ph-again').addEventListener('click', draw);
+    });
+  }
+  function put(l: Pictures): void {
+    list = l;
+    const total = l.total(), what = (total === 1 ? '1 picture' : total + ' pictures') + (who ? ' of ' + who.name : anc() ? ' of ' + (A.startIsMe() ? 'your ancestors' : A.firstName(start || {}) + '’s ancestors') : F.kind ? '' : ' in the whole record');
+    note.textContent = instead || (total ? what : ''); instead = '';
+    grid.innerHTML = total ? slice(l, 0, F.shown).map(tile).join('')
+      : '<p class="note ph-none">' + (l.inRecord() ? 'No pictures match this yet.' + (F.kind || anc() || who ? ' <button type="button" class="btn quiet" id="ph-all">Show every picture</button>' : '') : 'No pictures have been added to the record yet.') + '</p>';
+    const all = u.$('ph-all'); if (all) all.addEventListener('click', everything);
+    more(l);
+  }
+  function more(l: Pictures, failed?: string): void {
+    const left = l.total() - F.shown;
+    foot.innerHTML = left > 0 ? (failed ? '<span class="note" role="alert">' + esc(failed) + '</span><br>' : '') + '<button type="button" class="btn quiet" id="ph-more-btn">Show more pictures (' + left + ' left)</button>' : '';
+    const b = u.$('ph-more-btn'); if (b) b.addEventListener('click', () => { grow(l, b); });
+  }
+  /* the next page goes in under what is there, and the focus to the first of it */
+  function grow(l: Pictures, btn: HTMLElement): void {
+    const k = ++turn, from = F.shown, to = from + PAGE;
+    if (!l.at(Math.min(to, l.total()) - 1)) u.busy(btn, true, 'Fetching more pictures…');
+    fetched(l, 0, to).then((same) => {
+      if (!mine(k)) return;
+      F.shown = to;
+      if (same) { grid.insertAdjacentHTML('beforeend', slice(l, from, to).map(tile).join('')); more(l); } else put(l);
+      const next = grid.querySelectorAll<HTMLElement>('[data-media]')[from]; if (next) next.focus();
+    }, (e: StoreError) => { if (mine(k) && e.code !== 'signin') more(l, e.message); });
   }
   u.picker(u.el('ph-pick'), {
     id: 'ph-of', label: 'Pictures of one person', placeholder: 'Type a name', value: who,
@@ -125,23 +185,41 @@ function photosPage(of?: string | null): void {
   u.main.querySelectorAll<HTMLElement>('[data-anc]').forEach((b) => {
     b.addEventListener('click', () => { F.anc = b.dataset.anc === '1'; F.shown = PAGE; if (who) nav.go('photos'); else draw(); });
   });
-  wireGrid(grid, () => shownList);
+  wireGrid(grid, () => list);
   A.bindStartSwitcher(u.main);
   draw();
   u.title(who ? 'Photos of ' + who.name : 'Photos');
+  return (words) => { if (list) note.textContent = words; else instead = words; };
 }
-v.photos = photosPage;
+v.photos = (n, of) => { photosPage(n, of); };
 
 /* ================= a person's pictures, on their profile ================= */
 const PROFILE_MAX = 12;
-function picturesOf(personId: string): Media[] { return profileOrder(shownPictures(st.media, { who: personId }), personId); }
-v.personPictures = (personId, box) => {
-  const list = picturesOf(personId), who = st.P[personId];
-  if (!list.length) { box.innerHTML = ''; return; }
-  box.innerHTML = '<section class="pp"><h2 class="h3">Pictures</h2><div class="ph-grid pp-grid">' + list.slice(0, PROFILE_MAX).map(tile).join('') + '</div>' +
-    (list.length > PROFILE_MAX ? '<p class="pp-more"><a class="btn quiet" href="#photos-of-' + esc(enc(personId)) + '">All ' + list.length + ' pictures' + (who ? ' of ' + esc(who.name) : '') + '</a></p>' : '') + '</section>';
-  const grid = box.querySelector<HTMLElement>('.pp-grid');
-  if (grid) wireGrid(grid, () => list);
+const pp = (tiles: string, more: string): string => '<section class="pp"><h2 class="h3">Pictures</h2><div class="ph-grid pp-grid">' + tiles + '</div>' + (more ? '<p class="pp-more">' + more + '</p>' : '') + '</section>';
+/* the last reading asked for in each box: a slower one before it is dropped */
+const asked = new WeakMap<HTMLElement, number>();
+v.personPictures = (personId, box, expected) => {
+  const n = (asked.get(box) || 0) + 1, list = picturesAsked({ person: personId, profile: true });
+  asked.set(box, n);
+  /* (a portrait may have been cut from a picture they are not named in) */
+  if (expected && !expected.length && !(held.P[personId] || {}).photo) { box.innerHTML = ''; return; }
+  /* the room they will take: empty tiles of the same shapes, and the line of the link */
+  if (expected && expected.length && !box.firstChild) {
+    box.innerHTML = pp(profileOrder(expected, personId).slice(0, PROFILE_MAX).map((m) => '<span class="ph-tile" style="--ar:' + shape(m) + '"></span>').join(''), expected.length > PROFILE_MAX ? '<span class="btn quiet" style="visibility:hidden">All</span>' : '');
+    const s = box.querySelector('section'); if (s) s.setAttribute('aria-busy', 'true');
+  }
+  Promise.all([fetched(list, 0, PROFILE_MAX), A.need([personId])]).then(() => {
+    if (asked.get(box) !== n || !box.isConnected) return;
+    const total = list.total(), who = st.P[personId];
+    if (!total) { box.innerHTML = ''; return; }
+    box.innerHTML = pp(slice(list, 0, PROFILE_MAX).map(tile).join(''), total > PROFILE_MAX ? '<a class="btn quiet" href="#photos-of-' + esc(enc(personId)) + '">All ' + total + ' pictures' + (who ? ' of ' + esc(who.name) : '') + '</a>' : '');
+    const grid = box.querySelector<HTMLElement>('.pp-grid');
+    if (grid) wireGrid(grid, () => list);
+  }, (e: StoreError) => {
+    if (asked.get(box) !== n || !box.isConnected || e.code === 'signin') return;
+    box.innerHTML = '<section class="pp"><h2 class="h3">Pictures</h2><p class="note" role="alert">' + esc(e.message) + ' <button type="button" class="btn quiet small">Try again</button></p></section>';
+    const again = box.querySelector('button'); if (again) again.addEventListener('click', () => { v.personPictures(personId, box, expected); });
+  });
 };
 
 /* ================= the viewer ================= */
@@ -186,7 +264,8 @@ interface Done {
   removed: boolean;
 }
 const V: {
-  list: Media[]; i: number; open: boolean; back: Element | null;
+  /** what left and right move through, the picture shown, and where in the list it is */
+  list: Pictures; m: Media; i: number; open: boolean; back: Element | null;
   /** the address was pushed when the viewer opened (Back closes it) or the page was opened at a picture's own address */
   pushed: boolean; routed: boolean;
   /** the address of the page the viewer was opened over, while `pushed` (where the browser's Back returns to) */
@@ -197,8 +276,12 @@ const V: {
   /** the box that is chosen (its card is open), and the box lit while the pointer or the focus is on it or on its
       line in the list: a mark's key (`markKey`) */
   hot: string | null; lit: string | null;
-  /** the online site: the marks of every picture and the tags that wait, by picture (null until they are read) */
-  marked: Record<string, PhotoTag[]> | null; waiting: Record<string, PendingTag[]> | null;
+  /** the people of the picture shown are on their way: nobody is named, and nothing can be marked, until they are here */
+  unready: boolean;
+  /** pictures further along are being fetched, and the reader waits for one */
+  going: boolean;
+  /** the tags that wait, by picture (null until they are read) */
+  waiting: Record<string, PendingTag[]> | null;
   /** the people of a picture as the answer to a change gave them */
   changed: Map<string, PhotoTag[]>;
   /** what waits on a picture as its own answer gave it (read each time a picture is shown; kept over the list for all pictures) */
@@ -209,24 +292,67 @@ const V: {
   dup: string | null; why: string | null; whyText: string;
   /** a link beside the message (the profile of someone just added) */
   link: { href: string; text: string } | null;
-  /** goes up each time the viewer opens: what was asked for an earlier opening is dropped */
+  /** goes up each time the viewer opens or shuts: what was asked for an earlier opening is dropped */
   read: number;
   draft: Draft | null; done: Done | null; msg: string; err: string;
-} = { list: [], i: 0, open: false, back: null, pushed: false, routed: false, under: '', z: 1, tx: 0, ty: 0, fw: 0, fh: 0, left: 0, top: 0, show: false, hot: null, lit: null, marked: null, waiting: null, changed: new Map(), fresh: {}, declined: {}, dup: null, why: null, whyText: '', link: null, read: 0, draft: null, done: null, msg: '', err: '' };
+} = { list: wholeList<Photo>([]), m: { id: '', file: '' }, i: 0, open: false, back: null, pushed: false, routed: false, under: '', z: 1, tx: 0, ty: 0, fw: 0, fh: 0, left: 0, top: 0, show: false, hot: null, lit: null, unready: false, going: false, waiting: null, changed: new Map(), fresh: {}, declined: {}, dup: null, why: null, whyText: '', link: null, read: 0, draft: null, done: null, msg: '', err: '' };
 try { V.show = localStorage.getItem('fh-who') === '1'; } catch (e) { }
 
-function cur(): Media { return V.list[V.i]; }
-/* an ordinary picture of the record (it has an address and can be tagged), not one that only a page holds */
-function inRecord(m: Media): boolean { return st.M[m.id] !== undefined; }
+function cur(): Media { return V.m; }
+/* a picture as the record has it: with its marks, and where it was taken */
+function recordOf(m: Media): Photo { return pictureOf(m.id) || m; }
+/* An ordinary picture of the record (it has an address and can be tagged), not one that only a page holds: what the
+   server said of this very picture, whichever page handed it over. Until it has, its address tells: a picture that
+   waits for an administrator is fetched through a route of its own. */
+function inRecord(m: Media): boolean {
+  if (pictureOf(m.id)) return true;
+  return !pictureAbsent(m.id) && !/^\/api\/story\/pictures\//.test(m.url || m.file);
+}
 function say(text: string): void { u.el('pv-live').textContent = text; }
 
 /* ---------- the people of the picture ---------- */
 function tagsOf(m: Media): PhotoTag[] {
-  const own = V.changed.get(m.id);
-  /* the static build's listing carries its own tags; online the marks of all pictures are read at once */
-  return (own || tagsIn(st.M[m.id] || m, st.api && V.marked ? V.marked[m.id] || [] : undefined)).filter((t) => st.P[t.person]);
+  return V.unready ? [] : everyTag(m).filter((t) => here(t.person) && st.P[t.person]);
 }
-function pendingOf(m: Media): PendingTag[] { return (V.waiting && V.waiting[m.id]) || []; }
+function everyTag(m: Media): PhotoTag[] { return V.changed.get(m.id) || tagsIn(recordOf(m)); }
+/* (a request is shown once everyone it names is here) */
+function pendingOf(m: Media): PendingTag[] { return ((!V.unready && V.waiting && V.waiting[m.id]) || []).filter((w) => requestNames(w).every(here)); }
+/* Everyone the viewer names beside a picture: those in it, those of the requests about it, the entries someone new may
+   be, and those entries' parents. → who is still to be asked for */
+function peopleOf(a: PhotoView): string[] {
+  return a.tags.map((t) => t.person).concat((a.pending as (PendingTag | DeclinedTag)[]).concat(a.declined).flatMap(requestNames));
+}
+function requestNames(w: PendingTag | DeclinedTag): string[] {
+  return [w.person, w.replaces, w.newPerson && w.newPerson.relative ? w.newPerson.relative.relativeId : null].filter(known).concat('candidates' in w ? w.candidates.map((c) => c.personId) : []);
+}
+function unknown(m: Media): string[] {
+  const pending = (V.waiting && V.waiting[m.id]) || [], away = peopleOf({ tags: everyTag(m), pending, declined: V.declined[m.id] || [] }).filter((id) => !here(id));
+  return away.length ? away : pending.flatMap((w) => w.candidates).flatMap((c) => (held.P[c.personId] || { parents: [] }).parents).filter((id) => !here(id));
+}
+/* What has to be waited for before a picture's names can be drawn; null when nothing has. */
+function gather(m: Media): Promise<void> | null {
+  const away = unknown(m);
+  if (!away.length) return null;
+  return A.need(away).then(() => { const up = unknown(m); return up.length ? A.need(up) : undefined; });
+}
+/* A picture another page brought (a story's, a life's) says less than the record does, and may be one that waits: it and
+   those near it in the list are asked for by id, with the people in them. */
+const NEAR = 40;
+function ask(m: Media): Promise<void> | null {
+  const bare = (x: Media | undefined): x is Media => !!x && !('tags' in x) && !('tags' in recordOf(x)) && !pictureAbsent(x.id);
+  if (!st.api || !bare(m)) return null;
+  const ids = [m.id];
+  for (let d = 1; d < NEAR && ids.length < NEAR; d++) [V.list.at(V.i + d), V.list.at(V.i - d)].forEach((x) => { if (bare(x)) ids.push(x.id); });
+  return needPictures(ids);
+}
+function ready(m: Media): Promise<void> | null {
+  const p = ask(m);
+  return p ? p.then(() => gather(m) || undefined) : gather(m);
+}
+/* an answer about a picture, handed on once the people it names are here (when they cannot be fetched, without them) */
+function named<T extends PhotoView | null>(p: Promise<T>): Promise<T> {
+  return p.then((a) => (a ? A.need(peopleOf(a)).then(() => a, () => a) : a));
+}
 /** Someone marked or named on a picture: a person's tag, or a tag with a box that waits for an administrator. */
 interface Mark {
   /** the person's id for a tag; "w:" and the request's id for a box that waits */
@@ -310,7 +436,7 @@ function requestWords(w: { op: PendingTag['op']; person: string | null; personNa
 /* ---------- drawing ---------- */
 function drawInfo(): void {
   const m = cur(), rec = inRecord(m), paper = isPaper(m), L = layout(m), admin = isAdmin(), can = canTag(m);
-  const place = (st.M[m.id] || m).place || '', page = u.safeUrl(m.page_url);
+  const place = recordOf(m).place || '', page = u.safeUrl(m.page_url);
   const boxed = new Set(L.all.filter((k) => k.wait).map((k) => (k.wait ? k.wait.id : ''))), loose = pendingOf(m).filter((w) => !boxed.has(w.id));
   const mine = loose.filter((w) => w.mine);
   const lit = (k: Mark): string => (V.hot === k.key ? ' hot' : '') + (V.lit === k.key ? ' lit' : '') + (k.wait || k.swap ? ' waiting' : '');
@@ -341,7 +467,7 @@ function drawInfo(): void {
   const pend = (list: PendingTag[]): string => list.map((w) => '<li><span>' + esc(requestWords(w)) + '<small>Waiting to be checked</small></span>' +
     '<button type="button" class="btn quiet small" data-withdraw="' + esc(w.id) + '">Withdraw<span class="sr"> your request: ' + esc(requestWords(w)) + '</span></button></li>').join('');
   /* the member's own requests that an administrator turned down: the reason in their words, and "Try again" */
-  const seen = declinedSeen(), declined = (V.declined[m.id] || []).filter((x) => !seen.has(x.id));
+  const seen = declinedSeen(), declined = (V.declined[m.id] || []).filter((x) => !seen.has(x.id) && requestNames(x).every(here));
   const turned = declined.map((x) => '<li class="pv-no"><span>' + esc(requestWords(x)) + '<small class="pv-no-s">Not accepted' + (x.decidedAt ? ' on ' + esc(u.date(x.decidedAt)) : '') + '. The administrator said:</small>' +
     '<q class="pv-no-q">' + esc(x.note || 'No reason was given.') + '</q></span><span class="pv-adm">' + (can && rec ? '<button type="button" class="btn small" data-again="' + esc(x.id) + '">Try again<span class="sr">: ' + esc(requestWords(x)) + '</span></button>' : '') +
     '<button type="button" class="btn quiet small" data-seen="' + esc(x.id) + '">Hide<span class="sr"> this answer</span></button></span></li>').join('');
@@ -352,11 +478,14 @@ function drawInfo(): void {
       (boxed && boxed.region ? '<button type="button" class="pv-find" data-find="' + esc(boxed.key) + '" aria-pressed="' + (V.hot === boxed.key) + '">Show<span class="sr"> it on the picture</span></button>' : '') + '</div>' + reviewHtml(w, 'l') + '</li>';
   }).join('');
   const theirs = pendingOf(m).filter((w) => !w.mine);
+  const head = '<h2 class="pv-cap" id="pv-cap">' + esc(m.caption || 'A picture without a caption') + '</h2>' +
+    (m.year || place ? '<p class="pv-meta">' + [m.year ? esc(m.year) : '', place ? '<span class="pv-place">Taken in ' + esc(place) + '</span>' : ''].filter(Boolean).join(' · ') + '</p>' : '');
+  /* the names are on their way: what stands under them waits too, so that nothing moves when they come */
+  if (V.unready) { INFO.innerHTML = head + '<section class="pv-who">' + u.waitHtml('Finding who is in it…', 'note') + '</section>'; return; }
   INFO.innerHTML =
     (V.msg ? '<p class="flash pv-flash" id="pv-flash" tabindex="-1">' + esc(V.msg) + (V.link ? ' <a class="btn quiet small" href="' + esc(V.link.href) + '">' + esc(V.link.text) + '</a>' : '') + (V.done ? ' <button type="button" class="btn quiet small" id="pv-undo">Undo</button>' : '') + '</p>' : '') +
     (V.err ? '<div class="form-err pv-err" role="alert"><p>' + esc(V.err) + '</p></div>' : '') +
-    '<h2 class="pv-cap" id="pv-cap">' + esc(m.caption || 'A picture without a caption') + '</h2>' +
-    (m.year || place ? '<p class="pv-meta">' + [m.year ? esc(m.year) : '', place ? '<span class="pv-place">Taken in ' + esc(place) + '</span>' : ''].filter(Boolean).join(' · ') + '</p>' : '') +
+    head +
     who +
     (mine.length || turned ? '<section class="pv-pending" aria-labelledby="pv-mine-h"><h3 id="pv-mine-h">Your requests</h3><ul>' + pend(mine) + turned + '</ul></section>' : '') +
     (theirs.length && admin ? '<section class="pv-pending pv-check" aria-labelledby="pv-chk-h"><h3 id="pv-chk-h">Tags to check</h3><ul>' + check(theirs) + '</ul><p><a class="btn quiet small" href="#admin">Open the admin pages</a></p></section>' : '') +
@@ -465,7 +594,7 @@ function fit(): void {
   const m = cur(); if (!m) return;
   const r = IMG.naturalWidth && IMG.naturalHeight ? IMG.naturalWidth / IMG.naturalHeight : ratio(m), natural = IMG.naturalWidth || m.w || 0;
   /* room for the arrows beside the picture where they are shown there (the wide layout) */
-  const pad = window.matchMedia('(min-width: 1000px)').matches && V.list.length > 1 ? 60 : 0, aw = Math.max(40, STAGE.clientWidth - pad * 2), ah = Math.max(40, STAGE.clientHeight - 16);
+  const pad = window.matchMedia('(min-width: 1000px)').matches && V.list.total() > 1 ? 60 : 0, aw = Math.max(40, STAGE.clientWidth - pad * 2), ah = Math.max(40, STAGE.clientHeight - 16);
   let w = Math.min(aw, ah * r);
   if (natural) w = Math.min(w, natural * 3);
   V.fw = w; V.fh = w / r; V.left = (STAGE.clientWidth - V.fw) / 2; V.top = (STAGE.clientHeight - V.fh) / 2;
@@ -501,40 +630,60 @@ function at(px: number, py: number): { x: number; y: number } { return toPicture
 function stagePoint(e: { clientX: number; clientY: number }): { x: number; y: number } { const r = STAGE.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
 
 /* ---------- one picture ---------- */
-function draw(): void {
-  const m = cur(), n = V.list.length;
-  V.z = 1; V.tx = V.ty = 0; V.hot = null; V.lit = null; zoomBack = null;
-  IMG.alt = altOf(m);
-  if (IMG.getAttribute('src') !== (u.full(m) || '')) { IMG.removeAttribute('src'); IMG.src = u.full(m) || ''; }
+function drawCount(): void {
+  const n = V.list.total();
   u.el('pv-count').textContent = n > 1 ? (V.i + 1) + ' of ' + n : '';
   DLG.querySelectorAll<HTMLElement>('[data-step]').forEach((b) => { b.hidden = n < 2; });
+}
+function draw(): void {
+  const m = cur(), n = V.list.total(), read = V.read, wait = ready(m), ordinary = inRecord(m);
+  V.z = 1; V.tx = V.ty = 0; V.hot = null; V.lit = null; zoomBack = null;
+  V.unready = !!wait;
+  if (IMG.getAttribute('src') !== (u.full(m) || '')) { IMG.removeAttribute('src'); IMG.src = u.full(m) || ''; }
+  drawCount();
+  const said = (): void => { IMG.alt = altOf(m); say((n > 1 ? 'Picture ' + (V.i + 1) + ' of ' + n + '. ' : '') + altOf(m)); };
+  if (wait) IMG.alt = m.caption || ''; else said();
   drawInfo(); drawTags(); fit();
   u.el('pv-side').scrollTop = 0;
   readOne(m);
-  say((n > 1 ? 'Picture ' + (V.i + 1) + ' of ' + n + '. ' : '') + altOf(m));
+  ahead();
+  if (!wait) return;
+  wait.then(() => '', (e: StoreError) => (e.code === 'signin' ? '' : 'The names could not all be fetched. ' + e.message)).then((err) => {
+    if (V.read !== read || !V.open || cur() !== m) return;
+    V.unready = false; V.err = err;
+    /* handed over as one that waits, and in the record by now */
+    if (!ordinary && inRecord(m)) { address(); readOne(m); }
+    said(); redraw();
+  });
 }
-/* The online site: where the people of every picture are marked, and the tags that wait, asked once when the
-   viewer opens. Until they arrive (and if they cannot be read) the listing's people stand. */
+/* the names again, once whoever they name now is here; not while a box is being drawn, nor for a picture gone by */
+function redrawReady(m: Media): void {
+  const n = V.read, again = (): void => { if (V.open && V.read === n && cur() === m && !V.unready && !V.draft && !personDialogOpen()) redraw(); }, wait = V.unready ? null : gather(m);
+  if (wait) wait.then(again, again); else again();
+}
+/* The online site: the tags that wait, asked once when the viewer opens. */
 function load(): void {
-  const user = st.user;
+  const user = st.user, n = V.read;
+  V.changed.clear(); V.fresh = {}; V.declined = {}; V.going = false;
   if (!st.api || !user) return;
-  const n = ++V.read, fresh = (): void => { if (V.open && V.read === n && !V.draft) redraw(); };
-  V.changed.clear(); V.fresh = {}; V.declined = {};
-  photosApi.tags().then((marked) => { if (V.read === n) { V.marked = marked; Object.keys(V.fresh).forEach((id) => { const t = V.changed.get(id); if (t && V.marked) V.marked[id] = t.filter((x) => x.region || x.label || x.order != null); }); fresh(); } }, () => { /* the listing's people stand */ });
   /* what a picture's own answer said is newer than the list for all pictures */
-  photosApi.waiting(user).then((waiting) => { if (V.read === n) { V.waiting = waiting; Object.keys(V.fresh).forEach((id) => { if (V.waiting) V.waiting[id] = V.fresh[id]; }); fresh(); } }, () => { /* nothing is shown as waiting */ });
+  photosApi.waiting(user).then((waiting) => { if (V.read === n) { V.waiting = waiting; Object.keys(V.fresh).forEach((id) => { if (V.waiting) V.waiting[id] = V.fresh[id]; }); redrawReady(cur()); } }, () => { /* nothing is shown as waiting */ });
 }
-/* One picture read again as it is shown (`GET /api/media/{id}`): what waits on it with the names and, for an
-   administrator, the entries someone new may be; and the caller's own requests on it that were turned down. */
+/* One picture read again as it is shown (`GET /api/media/{id}`): who is marked in it now, what waits on it with the
+   names and, for an administrator, the entries someone new may be; and the caller's own requests on it that were
+   turned down. */
 function readOne(m: Media): void {
   if (!st.api || !st.user || !inRecord(m)) return;
-  const id = m.id, n = V.read;
+  const id = m.id, n = V.read, sorted = (l: PhotoTag[]): string => JSON.stringify(l.map((t) => JSON.stringify([t.person, t.region, t.label, t.order])).sort());
   photosApi.view(id).then((a) => {
     if (V.read !== n || !V.open) return;
     const before = JSON.stringify([V.waiting ? V.waiting[id] || [] : [], V.declined[id] || []]);
+    /* (a picture nothing is known of yet is left to what is being asked about it) */
+    const moved = !V.unready && sorted(a.tags) !== sorted(everyTag(m));
     if (!V.waiting) V.waiting = {};
     V.waiting[id] = a.pending; V.fresh[id] = a.pending; V.declined[id] = a.declined;
-    if (cur().id === id && !V.draft && !personDialogOpen() && JSON.stringify([a.pending, a.declined]) !== before) redraw();
+    if (moved) V.changed.set(id, a.tags);
+    if (moved || JSON.stringify([a.pending, a.declined]) !== before) redrawReady(m);
   }, () => { /* the list for all pictures stands */ });
 }
 /* draws the list and the boxes again; the focus stays on the same control when it was on one (a picture read again while it is used) */
@@ -549,10 +698,51 @@ function focusKey(a: HTMLElement): string {
   const k = KEYS.find((x) => a.hasAttribute(x));
   return k ? (a.closest('#pv-card') ? '#pv-card ' : a.closest('#pv-info') ? '#pv-info ' : '') + a.localName + '[' + k + '="' + CSS.escape(a.getAttribute(k) || '') + '"]' : '';
 }
-function step(d: number): void {
-  if (V.list.length < 2 || V.draft) return;
-  V.i = (V.i + d + V.list.length) % V.list.length; V.msg = ''; V.err = ''; V.done = null; V.link = null; V.dup = null; V.why = null; V.whyText = '';
+function show(m: Media, i: number): void {
+  V.m = m; V.i = i; V.msg = ''; V.err = ''; V.done = null; V.link = null; V.dup = null; V.why = null; V.whyText = '';
   address(); draw();
+}
+function step(d: number): void {
+  const n = V.list.total(), i = (V.i + d + n) % (n || 1), next = V.list.at(i);
+  if (n < 2 || V.draft || V.going) return;
+  if (next) { show(next, i); return; }
+  /* further than what is held */
+  const read = V.read, stop = u.wait(STAGE, 'Fetching more pictures…', { over: true }), mine = (): boolean => V.open && V.read === read;
+  V.going = true; paint();
+  reach(d).catch((e: StoreError) => (e.code === 'signin' ? '' : e.message)).then((to) => stop().then(() => to)).then((to) => {
+    if (!mine()) return;
+    V.going = false;
+    if (V.draft || !to) return;
+    if (typeof to === 'string') { V.err = to; V.msg = ''; redraw(); return; }
+    show(to.m, to.i);
+  });
+}
+/* the picture `d` along from the one shown, fetched with those beyond it */
+async function reach(d: number): Promise<{ m: Media; i: number } | null> {
+  const list = V.list;
+  /* what is on its way already comes first: it may bring the picture */
+  await list.load(0, 0);
+  for (let k = 0; k < 3; k++) {
+    const n = list.total(), i = (V.i + d + n) % (n || 1), m = list.at(i);
+    if (m) return { m, i };
+    if (!n) return null;
+    if (!(await list.load(d > 0 ? i : i - PAGE + 1, d > 0 ? i + PAGE : i + 1))) await relocate();
+  }
+  return null;
+}
+/* the list was read again and is not what it was: where the picture shown is in it now (or was, when it has gone) */
+function relocate(): Promise<void> {
+  const list = V.list, m = cur();
+  return list.find(m.id, PAGE).then((i) => { if (V.list !== list || cur() !== m) return; V.i = i >= 0 ? i : Math.max(0, Math.min(V.i, list.total() - 1)); drawCount(); });
+}
+/* The reader is near the end of what is held, in either direction: more is fetched before they are there. */
+const AHEAD = 4;
+const fetching = new WeakSet<Pictures>();
+function ahead(): void {
+  const list = V.list, end = list.total() - 1, on = Math.min(end, V.i + AHEAD), back = Math.max(0, V.i - AHEAD);
+  if (fetching.has(list) || (list.at(on) && list.at(back))) return;
+  fetching.add(list);
+  list.load(list.at(back) ? V.i : V.i - PAGE, list.at(on) ? V.i : V.i + PAGE).then((same) => (same ? undefined : relocate())).catch(() => { /* asked again when the reader gets there */ }).then(() => { fetching.delete(list); });
 }
 
 /* ---------- opening, closing and the address ---------- */
@@ -565,23 +755,23 @@ function address(): void {
   if (V.routed || V.pushed) nav.set(to);
   else { V.under = nav.here(); nav.set(to, { push: true, state: { fhPhoto: 1 } }); V.pushed = true; }
 }
-function openViewer(list: Media[], i: number, routed?: boolean): void {
-  if (!list.length || i < 0 || i >= list.length) return;
-  const opening = !V.open;
+function openViewer(list: Pictures, i: number, routed?: boolean): void {
+  const m = list.at(i), opening = !V.open;
+  if (!m) return;
   if (opening) { V.back = document.activeElement; V.pushed = false; V.routed = !!routed; }
-  V.list = list; V.i = i; V.draft = null; V.msg = ''; V.err = ''; V.done = null; V.link = null; V.dup = null; V.why = null; V.whyText = '';
+  V.list = list; V.m = m; V.i = i; V.draft = null; V.msg = ''; V.err = ''; V.done = null; V.link = null; V.dup = null; V.why = null; V.whyText = '';
   SHEET.hidden = true; INFO.hidden = false;
   if (!DLG.open) { if (typeof DLG.showModal === 'function') DLG.showModal(); else DLG.setAttribute('open', ''); }
   V.open = true;
-  /* the marks of every picture are asked for first, so that the picture's own answer (asked as it is drawn) belongs to this opening */
-  if (opening) load();
+  /* first, so that the picture's own answer (asked as it is drawn) belongs to this opening */
+  if (opening) { V.read++; load(); }
   address(); viewport(); draw();
   u.el('pv-close').focus();
 }
 /* shuts the dialog; the address is the caller's business */
 function shut(): void {
   if (!V.open) return;
-  V.open = false; V.draft = null; V.done = null; V.msg = ''; V.err = '';
+  V.open = false; V.read++; V.going = false; V.draft = null; V.done = null; V.msg = ''; V.err = '';
   if (DLG.open) { if (typeof DLG.close === 'function') DLG.close(); else DLG.removeAttribute('open'); }
   V.hot = V.lit = null; CARD.hidden = true; CARD.innerHTML = '';
   IMG.removeAttribute('src'); TAGS.innerHTML = ''; SHEET.innerHTML = ''; SHEET.hidden = true; INFO.hidden = false;
@@ -598,7 +788,7 @@ function closeViewer(): void {
   if (pushed) { nav.skipNext(); history.back(); }
   else if (routed) nav.set('photos', { state: null });
 }
-v.lightbox = (list, i) => { openViewer(list, i); };
+v.lightbox = (list, i) => { openViewer(wholeList<Photo>(list), i); };
 v.closeLightbox = () => { V.pushed = V.routed = false; shut(); };
 /* The address changed while the viewer is open. Back (the phone's or the browser's) returns to the page the
    viewer was opened over: close the viewer and leave that page as it is, so the router is not asked to draw it
@@ -726,7 +916,7 @@ STAGE.addEventListener('pointermove', (e) => {
     if (!g.moved && Math.hypot(dx, dy) < 8) return;
     g.moved = true;
     if (V.z > 1.01) { V.tx = g.tx + dx; V.ty = g.ty + dy; place(); }
-    else if (V.list.length > 1) paint(dx); /* the picture follows the finger; letting go decides */
+    else if (V.list.total() > 1) paint(dx); /* the picture follows the finger; letting go decides */
   } else if (g.t === 'draw' && d) {
     if (!g.moved && Math.hypot((f.x - g.fx) * V.fw * V.z, (f.y - g.fy) * V.fh * V.z) < 10) return;
     if (!g.moved) { remember(); g.moved = true; }
@@ -753,7 +943,7 @@ function release(e: PointerEvent): void {
   if (was.t === 'pan') {
     if (!was.moved) { tap(p); return; }
     const dx = p.x - was.x, dy = p.y - was.y;
-    if (V.z <= 1.01) { if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.5) step(dx < 0 ? 1 : -1); else paint(); }
+    if (V.z <= 1.01) { if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.5 && !V.going) step(dx < 0 ? 1 : -1); else paint(); }
   } else if (was.t === 'draw' && d) {
     if (!was.moved) { remember(); setBox(defaultBox(was.fx, was.fy), true); }
     placed();
@@ -920,16 +1110,17 @@ function sheetError(text: string): void {
 }
 /* what the API answered becomes what the viewer shows, and the listing follows an administrator's change */
 function applied(m: Media, a: PhotoView): void {
-  const rec = st.M[m.id], was = rec ? (rec.people || []).join(' ') : '';
+  /* the same picture as each list has it: the viewer's, the grid's under it */
+  const copies = [m, recordOf(m), V.list.at(V.list.indexOf(m.id)), last ? last.list.at(last.list.indexOf(m.id)) : undefined].filter(known), was = everyTag(m).map((t) => t.person).sort().join(' ');
   V.changed.set(m.id, a.tags);
   if (!V.waiting) V.waiting = {};
   V.waiting[m.id] = a.pending; V.fresh[m.id] = a.pending;
   V.declined[m.id] = a.declined;
-  if (V.marked) V.marked[m.id] = a.tags.filter((t) => t.region || t.label || t.order != null);
-  if (!rec) return;
-  rec.people = a.tags.map((t) => t.person);
+  if (!inRecord(m)) return;
+  const people = a.tags.map((t) => t.person);
+  copies.forEach((x) => { if (x.people || 'tags' in x) x.people = people; if ('tags' in x) (x as Photo).tags = a.tags; });
   /* the record changed on the server: what is asked for next is read afresh */
-  if (rec.people.join(' ') !== was) store.invalidate();
+  if (people.slice().sort().join(' ') !== was) store.invalidate();
 }
 /* Someone was made on the server (an administrator's own tag, or an approval): the people index is read again, so
    their name shows on the picture and their profile has its address; then the picture is drawn again. */
@@ -951,21 +1142,22 @@ function leadHtml(m: Media, r: Region | null, words: string): string { return '<
 function quickIds(m: Media, not: string | null): { label: string; ids: string[] } {
   const tags = tagsOf(m), marked = new Set(tags.filter((t) => t.region).map((t) => t.person));
   const unplaced = tags.filter((t) => !t.region && t.person !== not).map((t) => t.person);
-  return { label: unplaced.length ? 'Named on this picture, and recent' : 'Recent', ids: unplaced.concat(recent().filter((id) => st.P[id] && id !== not && unplaced.indexOf(id) < 0 && !marked.has(id))).slice(0, 6) };
+  /* (the dialog asks for them, shows six, and leaves out whoever is no longer in the record) */
+  return { label: unplaced.length ? 'Named on this picture, and recent' : 'Recent', ids: unplaced.concat(recent().filter((id) => id !== not && unplaced.indexOf(id) < 0 && !marked.has(id))) };
 }
-/* the entries of the same name as someone proposed: the fallback when the server's `namesake_exists` lists no candidates */
-function namesakeIds(name: string, not: string | null): string[] {
-  return sameName(name, st.index.filter((p) => p.id !== not), 8).filter((h, _i, all) => h.whole || !all.some((x) => x.whole)).map((h) => h.person.id);
+/* Who the server says has the name of someone proposed already; the tree is asked when its refusal names nobody. */
+function namesakes(e: StoreError, name: string, not: string | null): SendResult | Promise<SendResult> {
+  const ids = candidateIds(e.body);
+  if (ids) return { namesakes: ids, also: candidateAlso(e.body) };
+  return store.namesakes(name, { limit: 8, exclude: not ? [not] : [] }).then((r) => ({ namesakes: r.whole.length ? r.whole : r.people.map((p) => p.id), also: r.also }), () => ({ namesakes: [] }));
 }
-/* the server's own candidates when its answer lists them (those the page knows), else null */
-function serverNamesakes(e: StoreError): string[] | null { const ids = candidateIds(e.body); const known = ids ? ids.filter((id) => !!st.P[id]) : []; return known.length ? known : null; }
 /* Sends who the box is: an add for a box being drawn, or ONE replace for "This is someone else". The dialog stays
    open until it is done; an administrator's namesake turns it to the dialog's namesake step. */
 function sendWho(m: Media, c: PersonChoice, how: { replacing?: string; region?: Region | null; again?: string | null }): Promise<SendResult> {
   const label = u.$('pv-label', HTMLInputElement), text = label ? label.value.replace(/[<>]/g, '').trim() : '', body: TagBody = {};
   if (how.region) body.region = how.region;
   if (text) body.label = text;
-  const job = how.replacing ? photosApi.replace(m.id, how.replacing, c, body) : photosApi.tag(m.id, c, body);
+  const job = named(how.replacing ? photosApi.replace(m.id, how.replacing, c, body) : photosApi.tag(m.id, c, body));
   const before = 'personId' in c ? tagsOf(m).find((t) => t.person === c.personId) || null : null;
   return job.then((a): SendResult => {
     const fresh = 'newPerson' in c, name = fresh ? c.newPerson.name : st.P[c.personId] ? st.P[c.personId].name : 'them';
@@ -980,8 +1172,8 @@ function sendWho(m: Media, c: PersonChoice, how: { replacing?: string; region?: 
     else V.msg = fresh ? 'Saved. ' + name + ' is now in the tree and named on this picture.' : 'Saved. Everyone in the family can now see that this is ' + name + '.';
     if (a.applied && a.personId && fresh) { V.link = { href: '#p-' + a.personId, text: 'Open ' + name + '’s profile' }; newPeople(); }
     return true;
-  }, (e: StoreError): SendResult => {
-    if (e.code === 'namesake_exists' && 'newPerson' in c) return { namesakes: serverNamesakes(e) || namesakeIds(c.newPerson.name, how.replacing || null) };
+  }, (e: StoreError): SendResult | Promise<SendResult> => {
+    if (e.code === 'namesake_exists' && 'newPerson' in c) return namesakes(e, c.newPerson.name, how.replacing || null);
     return { error: e.message };
   });
 }
@@ -1047,7 +1239,7 @@ function save(): void {
   const body: TagBody = { region: d.box };
   if (label) { const text = label.value.replace(/[<>]/g, '').trim(); if (text || (before && before.label)) body.label = text || null; }
   u.busy(btn, true, 'Saving…');
-  const job: Promise<TagAnswer> = d.moving ? photosApi.move(m.id, person.id, body) : photosApi.add(m.id, person.id, body);
+  const job: Promise<TagAnswer> = named(d.moving ? photosApi.move(m.id, person.id, body) : photosApi.add(m.id, person.id, body));
   job.then((a: TagAnswer) => {
     applied(m, a); addRecent(person.id);
     if (d.again) seeDeclined(d.again);
@@ -1071,7 +1263,7 @@ function undoDone(): void {
   else if (done.removed && b) job = photosApi.add(m.id, done.personId, { region: b.region, label: b.label, order: b.order });
   else if (b) job = photosApi.move(m.id, done.personId, { region: b.region, label: b.label });
   else job = photosApi.remove(m.id, done.personId);
-  job.then((a) => {
+  named(job).then((a) => {
     if (a) applied(m, a);
     V.done = null; V.msg = 'Undone.'; V.err = '';
     redraw(); say('Undone.');
@@ -1096,7 +1288,7 @@ function removeTag(personId: string): void {
     : { title: 'Ask to remove this name?', body: '<p>An administrator will be asked to take <b>' + esc(p.name) + '</b> off this picture. Until then nothing changes, and you can withdraw the request.</p>', ok: 'Ask to remove it' }).then((yes) => {
     if (!yes || !V.open || cur().id !== m.id) return;
     const input = u.$('pv-reason', HTMLInputElement), reason = input ? input.value.replace(/[<>]/g, '').trim() : '';
-    photosApi.remove(m.id, personId, reason).then((a) => {
+    named(photosApi.remove(m.id, personId, reason)).then((a) => {
       applied(m, a);
       V.hot = null;
       V.done = a.applied && before ? { mediaId: m.id, personId, before, suggestionId: null, removed: true } : null;
@@ -1172,7 +1364,7 @@ function decide(w: PendingTag, d: TagDecision, btn: HTMLElement): void {
   u.busy(btn, true, d.decision === 'approve' ? (naming ? 'Adding…' : 'Approving…') : 'Turning down…');
   photosApi.decide(w.id, d).then((out) => {
     const made = naming && out.personId ? out.personId : null;
-    return (made ? newPeople() : Promise.resolve()).then(() => photosApi.view(m.id)).then((a) => {
+    return (made ? newPeople() : Promise.resolve()).then(() => named(photosApi.view(m.id))).then((a) => {
       applied(m, a);
       V.hot = null; V.dup = null; V.why = null; V.whyText = ''; V.err = ''; V.done = null;
       V.link = made ? { href: '#p-' + made, text: 'Open ' + name + '’s profile' } : null;
@@ -1352,18 +1544,19 @@ DLG.addEventListener('cancel', (e) => { e.preventDefault(); if (Date.now() - esc
 new ResizeObserver(() => { if (V.open) fit(); }).observe(STAGE);
 
 /* ================= routes ================= */
-addRoute({ match: 'photos', view: () => { photosPage(); }, nav: 'photos', static: true });
-addRoute({ match: /^photos-of-(.+)$/, view: (_n, hit) => { photosPage(hit ? decodeURIComponent(hit[1]) : null); }, nav: 'photos', static: true });
+addRoute({ match: 'photos', view: (n) => { photosPage(n); }, nav: 'photos', static: true });
+addRoute({ match: /^photos-of-(.+)$/, view: (n, hit) => { photosPage(n, hit ? decodeURIComponent(hit[1]) : null); }, nav: 'photos', static: true });
 addRoute({ match: 'gallery', view: () => { nav.go('photos', { replace: true }); }, nav: 'photos', static: true });
-/* one picture's own address: the viewer over the Photos page, moving through every picture of the record */
+/* One picture's own address: the viewer over the Photos page, moving through every picture of the record. The page of
+   the list that has it is asked for, and the ones on either side as the reader goes. */
 addRoute({
   match: /^photo-(.+)$/, nav: 'photos', static: true,
-  view: (_n, hit) => {
-    const id = hit ? decodeURIComponent(hit[1]) : '', m = st.M[id];
-    photosPage();
-    if (!m) { u.el('ph-n').textContent = 'That picture is not in the record. It may have been removed.'; nav.set('photos', { state: null }); return; }
-    const all = shownPictures(st.media, { keep: id });
-    openViewer(all, all.indexOf(m), true);
+  view: (n, hit) => {
+    const id = hit ? decodeURIComponent(hit[1]) : '', say = photosPage(n), list = picturesAsked({ keep: id });
+    list.find(id, PAGE).then((i) => {
+      if (!A.current(n)) return;
+      if (i < 0) { say('That picture is not in the record. It may have been removed.'); nav.set('photos', { state: null }); return; }
+      openViewer(list, i, true);
+    }, (e: StoreError) => { if (A.current(n) && e.code !== 'signin') say('That picture could not be fetched. ' + e.message); });
   },
 });
-

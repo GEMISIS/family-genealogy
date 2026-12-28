@@ -502,6 +502,13 @@ Tree
     (`web/src/place-known.ts`). `countries` is every country of them, the most used first, whatever is asked.
     `places` are those whose town holds `q` (accents aside), in the country `cc` and region `rg` when given: the
     town typed first, then by town. `limit` is 20 unless said, at most 300.
+  - `GET /api/places/near?lat=&lon=&year=&limit=` → `{rev, places: [{name, lat, lon}]}`: the places of dated homes and
+    of the ends and stops of journeys that have coordinates, within 31 km of the position, nearest first
+    (`web/src/place-near.ts`); a name that reads as a street address is never one of them. `year` (optional) only
+    chooses between several names of one spot: the one used nearest to it. `limit` is 3 unless said, at most 10.
+    `400 bad_request` without a readable position. The picture forms ask it about a photo that says where it was taken
+    ("Taken near …?"): they send the position rounded to two decimals, about a kilometre, and measure again from the
+    exact one, which stays in the browser; within 30 km the place is offered.
 - `GET /api/stories` → list without `body`, each with `heroMedia` (the cover picture's media record, when it has
   one; without it `hero` is left out of the row too); `GET /api/stories/{slug}` → full story, with `rev`, `as` and `cast: [PersonView]` (the people it lists and
   its text links)
@@ -718,7 +725,7 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `A.leadKids` and `A.stepKids` give the ids of `leadChildren` and `stepChildren`.
   - `A.everyone()` reads the whole index and all pictures in parts, once for all who ask, into `st.index`, `st.P`,
     `st.media` and `st.M`. A page that still needs them says so in its own module, `A.wholePage(<route word or
-    pattern>)`; most pages of the record do for now. The Tree pages (below), the account page, the sign-in
+    pattern>)`; most pages of the record do for now. The Tree and the Photos pages (below), the account page, the sign-in
     pages, the setup before its later steps, `/shared/…` and the redirects do not. A visit that opens at a whole page asks for everyone beside `meta`.
   - The router waits before it calls a page: for everyone when the page is whole, else for the people its address
     names (which is how a slug is resolved: until its person is held a slug passes through as it is, and a link to
@@ -741,6 +748,27 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       so a change of width asks for nothing. Moved down to an ancestor, the trail back up comes from the line of the
       person whose tree it is, read only as far as that ancestor, and not at all for someone who is not one.
     - The read-only build reads the whole line from its files before the first drawing.
+  - The Photos pages (`src/photos.ts`; how the pages of a list are held together is `src/picture-list.ts`) ask for
+    pictures with `GET /api/pictures`, 60 at a time, and for nobody else than the people named in them, who come with them:
+    - The grid shows what has been asked for and "Show more pictures (N left)", counted from `total`; the next pictures
+      go in under those there. Going back to the page draws as many as it was left with, and asks for nothing while the
+      record is the same.
+    - A picture's own address asks for the page of the list that has it (`around=`). The viewer goes both ways through
+      the whole list, round its ends too: four pictures before the end of what is held it asks for the next 60, and a
+      reader who is there sooner sees the loading indicator over the picture, which stays.
+    - Every further page is asked for with one picture that is held already. When that one is not where it was, or
+      the list is not as long, the record has changed: the list is read again, and the viewer finds the picture it
+      shows in it.
+    - The pictures of a person's page (`v.personPictures`) are the first 12 of `order=profile`, with `total` for "All N
+      pictures". Given the `media` of the person's own answer it keeps their room in the page until they are here.
+    - A picture opened from another page (a story, a life, a journey) is asked about with `ids=`, together with those
+      near it in the same list, for its marks and the people in it, unless the server has said already. Its names are
+      drawn when those people are here. That answer also says whether it is a picture of the record, which has an
+      address and can be tagged, or one that only its page holds (it waits for an administrator). What is known of each picture is
+      kept for the visit (`src/picture-cache.ts`; `pictureOf(id)`, `pictureAbsent(id)` and `needPictures(ids)` of
+      `src/photos-api.ts`, for any page).
+    - Who is in a picture is what the server says: someone hidden is in no answer. `GET /api/media/{id}`, read as each
+      picture is shown, puts right marks that changed since the list was read.
   - Freshness: once an answer with a higher `rev` has been seen, people held from an older record still show and are
     asked for again at the next `A.need`; everyone is read again behind the next whole page, which does not wait.
     `A.reloadIndex()`, after a page's own change, reads `meta` and the chapters again and marks everything out of date;
@@ -2729,7 +2757,8 @@ anywhere: a tag exists only because somebody chose a person.
   1..200|null}` adds a tag (for someone already tagged: sets what is given).
   `PATCH /api/media/{id}/tags/{personId}` `{region?, label?, order?}` moves it (at least one field;
   `null` clears). `DELETE /api/media/{id}/tags/{personId}` removes it.
-  An administrator's request applies at once: `200 {applied: true, media, tags, pending}`. A member's
+  An administrator's request applies at once: `200 {applied: true, rev, media, tags, pending}` (`rev`: the record's
+  version after it, so that what the page asks for next is read from no older one). A member's
   becomes a suggestion of kind `tag`: `202 {applied: false, suggestionId, media, tags, pending}`, the
   tag unchanged and the request in `pending`. Errors: `400 invalid_tag` (a region not inside the
   picture or narrower than 0.5 %, a label with markup, a bad order, nothing to change), `404 not_found`
@@ -3282,7 +3311,7 @@ earlier are written in where those routes are described; the rest is here.
   or the individual themselves (`404` for someone not in the record). `q`, `place` and `holder` as before.
 - **Pictures.** `Media` has `place` (a town) when somebody has said where it was taken.
   `GET /api/media/tags` → `{tags: {"<mediaId>": [{personId, region, label, order}]}}`: every tag that says more
-  than "is in it", at once. `DELETE /api/media/{id}/tags/{personId}?reason=` keeps the reason with the change.
+  than "is in it", at once (the site reads them with the pictures, `GET /api/pictures`). `DELETE /api/media/{id}/tags/{personId}?reason=` keeps the reason with the change.
 - **Where people were living.** `GET /api/places/homes` → `{homes: {"<personId>": [{year, endYear, place, cc, rg,
   lat, lon, basis}]}}`: every dated place of living of everyone in the record, at town level, in year order, so
   a page can move everyone through time without a request per year. `basis` is `home` (a home on record that
