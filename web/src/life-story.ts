@@ -42,8 +42,8 @@ v.lifeStory = {
     const have = new Set((r.sources || []).map((s) => s.n));
     const missing = refs.sources.filter((n) => !have.has(n));
     if (!missing.length && !refs.visits.length && !refs.journeys.length) return drawable(words);
-    return Promise.all([missing.length ? storiesApi.sources(missing) : {}, refs.visits.length ? storiesApi.visit() : null, journeysNamed(refs.journeys)]).then(([sources, visit, journeys]) => {
-      read = { ...nothing(r.person.id), sources, places: (visit ? visit.entries : []).filter((e) => refs.visits.includes(e.id)).map((entry) => ({ entry })), journeys };
+    return Promise.all([missing.length ? storiesApi.sources(missing) : {}, refs.visits.length ? storiesApi.placesById(refs.visits) : [], journeysNamed(refs.journeys)]).then(([sources, visits, journeys]) => {
+      read = { ...nothing(r.person.id), sources, places: visits.filter((e) => refs.visits.includes(e.id)).map((entry) => ({ entry })), journeys };
       return drawable(words);
     });
   },
