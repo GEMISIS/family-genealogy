@@ -1,6 +1,6 @@
 # Family history
 
-A private website for one family's history: the tree, the stories, the places and the pictures, on your own address and
+A private website for your family's history, every branch of it: the tree, the stories, the places and the pictures, on your own address and
 in your own AWS account, open only to the relatives you invite.
 
 ![A family's home page: a tree grown from their own ancestors, with the pages for people, places, stories and photographs around it](docs/screenshots/hero.png)
@@ -61,12 +61,17 @@ in your own AWS account, open only to the relatives you invite.
   cited, so that a source is still there when its page is gone.
 - **Relatives can bring their own AI assistant.** It connects through a standard connector (MCP), sees what that relative may
   see, and proposes under the same rules; people decide.
+- **As tangled as real families are.** One site holds one shared record, and it takes whatever a family history holds: the
+  families of everyone who married in, second marriages, step-families and adoptions, branches that never meet, even a
+  family with no tie to yours at all. Each person who signs in sees it from where they stand: their own tree, their own
+  father's side and mother's side, how everyone is related to them, or that they are not.
 - **It is yours.** It runs in your own AWS account, on your domain, with no server to look after, for a few dollars
   a month.
 
-What it is not: a service for many families (one deployment is one family); something to run without an AWS account
-and a domain; or a site for a hundred thousand people (it is comfortable up to tens of thousands). For a small copy to
-keep offline there is a build that is read only, with no sign-in ([development](#development)).
+What it is not: separate private rooms on one site (everyone you invite can read the whole record, so two groups that should
+not see each other's need a site each); something to run without an AWS account and a domain; or a site for a hundred
+thousand people (it is comfortable up to tens of thousands). For a small copy to keep offline there is a build that is
+read only, with no sign-in ([development](#development)).
 
 ## Try it in five minutes
 
@@ -161,7 +166,7 @@ An estimate for a small family (up to about 200,000 requests a month), from Amaz
 | [Route 53](https://aws.amazon.com/route53/pricing/), the hosted zone | $0.50 |
 | [Database](https://aws.amazon.com/rds/aurora/dsql/pricing/) (Aurora DSQL) | the first 100,000 units of work and 1 GB are free every month; its backups are billed by size |
 | [Sign-in](https://aws.amazon.com/cognito/pricing/) (Cognito) | free up to 10,000 people a month |
-| CloudFront, API Gateway, Lambda, S3, email | paid by use, which for one family is small; pictures and saved pages are billed by the gigabyte |
+| CloudFront, API Gateway, Lambda, S3, email | paid by use, which for a family's site is small; pictures and saved pages are billed by the gigabyte |
 
 The domain itself is paid by the year and depends on its ending. What a flood of requests could cost, and how to cap it, is in
 [docs/deploy.md](docs/deploy.md#the-firewall).
