@@ -223,6 +223,34 @@ describe('GET /api/places/known', () => {
   });
 });
 
+describe('GET /api/places/near', () => {
+  const placedWorld = async () => {
+    const w = await world();
+    const put = (name: string, lat: number, lon: number) => w.t.db.execute("INSERT INTO fh.place (id, name, normalised_name, latitude, longitude) VALUES ($1, $2, $1, $3, $4)", [`pl-${name.toLowerCase()}`, name, lat, lon]);
+    await put('Millbrook', 40, -80);
+    await put('Tarrow', 40.1, -80);
+    await put('Dunmere', 41, -80);
+    await w.t.db.execute("UPDATE fh.event SET place_id = 'pl-millbrook' WHERE id = 'ned:h1'");
+    await w.t.db.execute("UPDATE fh.event SET place_id = 'pl-tarrow' WHERE id = 'gus:h1'");
+    await w.t.db.execute("UPDATE fh.event SET place_id = 'pl-dunmere' WHERE id = 'bea:h1'");
+    await w.t.db.execute('UPDATE fh.tree_version SET version = version + 1 WHERE id = 1');
+    w.t.app.deps.tree.invalidate();
+    return w;
+  };
+  it('answers with the few places of homes and journeys nearest a position, nearest first, and none too far away', async () => {
+    const { c } = await placedWorld();
+    const near = async (q: string) => (await c.get(`/api/places/near?${q}`)).body.places as { name: string; lat: number; lon: number }[];
+    expect(await near('lat=40.01&lon=-80')).toEqual([{ name: 'Millbrook', lat: 40, lon: -80 }, { name: 'Tarrow', lat: 40.1, lon: -80 }]);
+    expect((await near('lat=40.09&lon=-80&year=1950')).map((p) => p.name)).toEqual(['Tarrow', 'Millbrook']);
+    expect(await near('lat=40.01&lon=-80&limit=1')).toHaveLength(1);
+    expect(await near('lat=-40&lon=80')).toEqual([]);
+  });
+  it('refuses what is no position or no year', async () => {
+    const { c } = await world();
+    for (const bad of ['', 'lat=40', 'lat=91&lon=0', 'lat=0&lon=181', 'lat=x&lon=0', 'lat=1e1&lon=0', 'lat=0&lon=0&year=19']) expect((await c.get(`/api/places/near?${bad}`)).status, bad).toBe(400);
+  });
+});
+
 // ---------------------------------------------------------------------------------------------
 // journeys
 // ---------------------------------------------------------------------------------------------
@@ -341,7 +369,7 @@ describe('stories', () => {
 // every new answer
 // ---------------------------------------------------------------------------------------------
 
-const NEW = ['/api/namesakes?name=Gus%20Alder', '/api/places/known?q=y', '/api/journeys?family=1'];
+const NEW = ['/api/namesakes?name=Gus%20Alder', '/api/places/known?q=y', '/api/places/near?lat=40&lon=-80', '/api/journeys?family=1'];
 
 describe('every new answer', () => {
   it('is closed to the signed-out and to an account whose identity is not settled', async () => {

@@ -1,64 +1,34 @@
 /* What a chosen picture says about itself (exif.ts), offered in a picture form: the date it was taken goes into
    the date control when that is still empty, and a position is matched against the record's own places.
 
-   Nothing leaves the browser for this: the position is compared with the places the record already has with
-   coordinates (the dated places of living, times-api.ts `residences`, GET /api/places/homes; and the ends and
-   stops of journeys, journeys-api.ts `list`, GET /api/journeys), never sent to a map service. The nearest one within NEAR_KM is offered as a question the person answers with one tap; with
-   none that near, nothing is said about the place. */
+   No map service is asked: the position, rounded to about a kilometre, goes to the family's own site, which answers
+   with the few places nearest to it among those the record already has with coordinates (the dated homes, and the
+   ends and stops of journeys: GET /api/places/near, place-near.ts). The nearest one within NEAR_KM is offered as a
+   question the person answers with one tap; with none that near, nothing is said about the place. */
 import './ui.ts';
 import { u } from './core.ts';
 import { readPhotoFacts } from './exif.ts';
 import { dateText, dateValueSet, dateValueText } from './datefield.ts';
-import { placeSaid } from './places.ts';
-import { looksLikeStreetAddress } from './story-api.ts';
-import { timesApi } from './times-api.ts';
-import { journeysApi } from './journeys-api.ts';
-import type { JourneyPlace } from './journeys-api.ts';
+import { NEAR_KM, km } from './place-near.ts';
+import { api, qs } from './store.ts';
 import type { DateParts } from './datefield.ts';
 import type { PlaceControl } from './placefield.ts';
 
 const esc = u.esc;
-/** How far from a known place a picture may have been taken and still be offered that place. */
-export const NEAR_KM = 30;
 /** A camera date from this year on may be the day an older picture was scanned. */
 const SCAN_ERA = 2000;
 
 export const FILLED = 'Filled in from the photo. Change it if it is wrong.';
 export const SCAN = 'If this is a scan of an older picture, put the year it was really taken.';
 
-interface Known { name: string; lat: number; lon: number }
-let known: Promise<Known[]> | null = null;
-/* every place of living and of a journey that has coordinates, once per visit, by name; a list that cannot be read counts as empty */
-function places(): Promise<Known[]> {
-  if (known) return known;
-  const seen: Record<string, Known> = {};
-  const add = (place: string, cc: string, rg: string, lat: number | null | undefined, lon: number | null | undefined): void => {
-    if (lat == null || lon == null || !place) return;
-    const name = placeSaid(place, cc, rg);
-    if (name && !seen[name] && name.length <= 120 && !looksLikeStreetAddress(name)) seen[name] = { name, lat, lon };
-  };
-  const ends = (x: JourneyPlace | null): void => { if (x) add(x.name, x.cc, x.rg, x.lat, x.lon); };
-  const p = Promise.all([
-    timesApi.residences().then((by) => { Object.keys(by).forEach((id) => { by[id].forEach((h) => { add(h.place, h.cc, h.rg, h.lat, h.lon); }); }); }, () => undefined),
-    journeysApi.list().then((list) => { list.forEach((j) => { ends(j.from); ends(j.to); j.via.forEach(ends); }); }, () => undefined),
-  ]).then(() => Object.keys(seen).map((k) => seen[k]));
-  known = p;
-  /* nothing known (or nothing could be read): asked again for the next picture */
-  p.then((l) => { if (!l.length) known = null; }, () => { known = null; });
-  return p;
-}
-/** Great-circle distance in kilometres. */
-export function km(aLat: number, aLon: number, bLat: number, bLon: number): number {
-  const r = Math.PI / 180, dLat = (bLat - aLat) * r, dLon = (bLon - aLon) * r;
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(aLat * r) * Math.cos(bLat * r) * Math.sin(dLon / 2) ** 2;
-  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-/** The record's place nearest a position, if one is within NEAR_KM; null otherwise (or when the places cannot be read). */
-export function nearestPlace(lat: number, lon: number): Promise<string | null> {
-  return places().then((list) => {
-    let best: Known | null = null, gap = NEAR_KM;
-    list.forEach((k) => { const d = km(lat, lon, k.lat, k.lon); if (d <= gap) { gap = d; best = k; } });
-    return best ? (best as Known).name : null;
+/** The record's place nearest a position, if one is within NEAR_KM; null otherwise (or when it cannot be asked). `year`:
+    when the picture was taken, which says which name to give a town that has had several. */
+export function nearestPlace(lat: number, lon: number, year?: number): Promise<string | null> {
+  /* two decimals: about a kilometre. The exact position stays here, and picks among the places that come back */
+  return api<{ places: { name: string; lat: number; lon: number }[] }>('GET', '/api/places/near' + qs({ lat: lat.toFixed(2), lon: lon.toFixed(2), year })).then((r) => {
+    let best: string | null = null, gap = NEAR_KM;
+    r.places.forEach((k) => { const d = km(lat, lon, k.lat, k.lon); if (best === null ? d <= gap : d < gap) { gap = d; best = k.name; } });
+    return best;
   }, () => null);
 }
 
@@ -116,7 +86,7 @@ export function photoHints(ids: HintIds): PhotoHints {
         }
         const at = facts.place, typed = typedPlace();
         if (!at || (typed && typed !== filledPlace)) return;
-        nearestPlace(at.lat, at.lon).then((name) => {
+        nearestPlace(at.lat, at.lon, t ? t.year : undefined).then((name) => {
           if (!still() || !name) return;
           const typedNow = typedPlace();
           if (typedNow && typedNow !== filledPlace) return;
