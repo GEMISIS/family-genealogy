@@ -84,6 +84,11 @@ test('the CloudFront function: clean addresses get the shell; the API, assets, t
   }
 });
 
+test('the CloudFront function: a picture whose id has a dot or a hyphen is still a page of the app', () => {
+  for (const uri of ['/photos/rowan--abel-rowan-headstone', '/photos/rowan--mill.1915', '/photos/abel_rowan.jpg', '/photos/of/abel-rowan-1915']) assert.equal(run(uri, 'GET').uri, '/index.html', uri);
+  assert.equal(run('/p/abel-rowan.jpg', 'GET').uri, '/p/abel-rowan.jpg');
+});
+
 test('absolute asset addresses: links, anchors and full URLs are left alone', () => {
   assert.equal(absoluteAssets('<link rel="stylesheet" href="css/site.css"><script src="dist/main.js"></script><img src="img/a.png">'), '<link rel="stylesheet" href="/css/site.css"><script src="/dist/main.js"></script><img src="/img/a.png">');
   const keep = '<a class="skip" href="#main">Skip</a><a href="#home">Home</a><link href="https://fonts.example/x" rel="stylesheet"><script src="/js/a.js"></script>';

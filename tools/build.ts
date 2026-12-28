@@ -21,6 +21,7 @@ import { resolve } from './lib/workspace.ts';
 /* one reading of a name for the site, the import and this build (the module imports nothing) */
 import { composeNarrative } from '../services/api/src/core/narrative.ts';
 import { isId } from '../services/api/src/core/validate.ts';
+import { MEDIA_NAME_RE, MEDIA_NAME_RULE } from '../services/api/src/core/media-name.ts';
 import { birthSurnameFromParents, parseName, sameName } from '../services/api/src/core/name-parts.ts';
 import type { Side } from './lib/workspace.ts';
 import type { ActionsFile, ArchiveIndex, BasePerson, BaseSource, Findings, FindingsSource, HomeEntry, HomesData, JourneyPlace, LinkCheck, MediaItem, Meta, Overrides, PersonRecord,
@@ -44,6 +45,16 @@ const shown = (v: unknown): string => { const s = JSON.stringify(v) ?? 'nothing'
 function checkId(file: string, what: string, id: unknown): void { if (!isId(id)) faults.push(`${file}: malformed id of ${what}: ${shown(id)} (letters, digits, "-" and "_" only, at most 80)`); }
 /* a picture's id is made from its file's name, so it is longer and may have a dot: the same rule as the API's (routes/pictures.ts) */
 function checkPictureId(file: string, what: string, id: unknown): void { if (typeof id !== 'string' || !/^[A-Za-z0-9_.-]{1,200}$/.test(id)) faults.push(`${file}: malformed id of ${what}: ${shown(id)} (letters, digits, "-", "_" and "." only, at most 200)`); }
+/* A picture whose file has a name the site cannot serve would be left off every page without a word, so it is
+   refused here. A record of the manifest names its file, and its portrait, as "p/<name>". */
+function checkPictureFile(what: string, file: unknown): void { if (typeof file !== 'string' || !file.startsWith('p/') || !MEDIA_NAME_RE.test(file.slice(2))) faults.push(`photos/manifest.json: ${what}: ${JSON.stringify(file) ?? 'nothing'} is not a picture file the site can use (it is "p/<name>"; ${MEDIA_NAME_RULE})`); }
+/* the ready-made images (photos/p), by name; what an operating system leaves in a folder is not one of them */
+const readyDir = path.join(ROOT, 'photos/p');
+const ready = fs.existsSync(readyDir) ? fs.readdirSync(readyDir).filter(x => !x.startsWith('.') && x !== 'Thumbs.db' && x !== 'desktop.ini').sort() : [];
+for (const f of ready) {
+  if (!MEDIA_NAME_RE.test(f)) faults.push(`photos/p/${f}: not a file name the site can use (${MEDIA_NAME_RULE})`);
+  else if (!fs.lstatSync(path.join(readyDir, f)).isFile()) faults.push(`photos/p/${f}: not a plain file (a link or a folder is not copied)`);
+}
 function checkStatus(file: string, what: string, status: unknown): void { if (!STATUSES.has(status as string)) faults.push(`${file}: unknown status of ${what}: ${shown(status)} (it is one of ${[...STATUSES].join(', ')})`); }
 /* (an entry without an id is passed over, and one without a status keeps the one it has) */
 function checkPeople(file: string, people: { id?: string; status?: string }[]): void {
@@ -524,7 +535,12 @@ for (const p of P.values()) {
 /* ---------- media ---------- */
 let media: MediaItem[] = [];
 if (exists('photos/manifest.json')) {
-  media = (rd('photos/manifest.json') as MediaItem[]).filter(m => (m.people || []).every(id => P.has(canon(id)) || (log(`media ${m.id}: unknown person ${id}`), true)));
+  const listed = rd('photos/manifest.json') as MediaItem[];
+  listed.forEach((m, i) => {
+    checkPictureFile(`the file of picture ${i + 1}`, m.file);
+    if (m.avatar !== undefined && m.avatar !== null && m.avatar !== '') checkPictureFile(`the portrait of picture ${i + 1}`, m.avatar);
+  });
+  media = listed.filter(m => (m.people || []).every(id => P.has(canon(id)) || (log(`media ${m.id}: unknown person ${id}`), true)));
   /* tools/photos.ts gives every picture its own id; a manifest made otherwise (or before that) may not: the later
      of two gets `<id>--2` here, as the import would store it (tools/lib/media-ids.ts) */
   media.forEach((m, i) => { checkPictureId('photos/manifest.json', `picture ${i + 1}`, m.id); });
@@ -537,9 +553,17 @@ if (exists('photos/manifest.json')) {
 }
 fs.writeFileSync(path.join(ROOT, 'research/_raw-photos.json'), JSON.stringify(rawPhotos, null, 1));
 /* a workspace may carry its images ready-made (photos/p/*.jpg beside photos/manifest.json) instead of running
-   tools/photos.ts: they are copied into site/p as they are (not a link, which could name any file of this computer) */
-if (fs.existsSync(path.join(ROOT, 'photos/p'))) { fs.mkdirSync(path.join(ROOT, 'site/p'), { recursive: true });
-  for (const f of fs.readdirSync(path.join(ROOT, 'photos/p')).filter(x => /^[a-z0-9]{1,64}\.jpg$/.test(x) && fs.lstatSync(path.join(ROOT, 'photos/p', x)).isFile())) fs.copyFileSync(path.join(ROOT, 'photos/p', f), path.join(ROOT, 'site/p', f)); }
+   tools/photos.ts: they are copied into site/p as they are (not a link, which could name any file of this computer:
+   one is refused above, with every other file there that cannot be used) */
+stopAtFaults();
+if (fs.existsSync(readyDir)) { fs.mkdirSync(path.join(ROOT, 'site/p'), { recursive: true });
+  for (const f of ready) fs.copyFileSync(path.join(readyDir, f), path.join(ROOT, 'site/p', f)); }
+/* a picture named but nowhere to be found shows as a gap: said aloud (tools/photos.ts, which writes its own
+   manifest and images after a first build, is not waited for) */
+if (!fs.existsSync(path.join(ROOT, 'photos/original'))) {
+  const gone = [...new Set(media.flatMap(m => [m.file, m.avatar]).filter((f): f is string => Boolean(f)))].filter(f => !fs.existsSync(path.join(ROOT, 'site', f)));
+  for (const f of gone) console.warn(`photos/manifest.json: ${f} is not in photos/p: that picture will not show`);
+}
 
 /* ---------- stories ---------- */
 let stories: Story[] = [];

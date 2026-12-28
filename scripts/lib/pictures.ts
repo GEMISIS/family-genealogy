@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { MEDIA_NAME_RE, MEDIA_NAME_RULE } from '../../services/api/src/core/media-name.ts';
 import { linkLines } from './links.ts';
 
 /** Where pictures live in the data bucket. */
@@ -23,8 +24,8 @@ export const MEDIA_PREFIX = 'media/';
 /** Where the JSON record used to be published. Nothing reads it any more. */
 export const OLD_RECORD_PREFIX = 'data/';
 
-/** A file name the API serves (services/api/src/core/snapshot.ts MEDIA_NAME_RE). Anything else in site/p would never be shown. */
-export const SERVED_NAME = /^[a-z0-9]{1,64}\.jpg$/;
+/** A file name the API serves (services/api/src/core/media-name.ts). Anything else in site/p would never be shown. */
+export const SERVED_NAME = MEDIA_NAME_RE;
 /**
  * A name the data build gives a picture: `<7 hex>.jpg`, and `a<7 hex>.jpg` for a portrait crop
  * (tools/photos.ts). A picture a member adds on the site is `<24 hex>.jpg` / `<24 hex>a.jpg` in the
@@ -189,7 +190,7 @@ export function describePlan(plan: PublishPlan, choices: PublishChoices): string
   }
   if (plan.siteOwn.length) lines.push(`  ${count(plan.siteOwn.length, 'other object', 'other objects')} under ${MEDIA_PREFIX} did not come from a build (pictures members added on the site): never touched`);
   if (plan.notServable.length) {
-    lines.push(`  ${count(plan.notServable.length, 'file', 'files')} in the folder ${plan.notServable.length === 1 ? 'is' : 'are'} not a picture the site serves (<name>.jpg, lower-case letters and digits): skipped`);
+    lines.push(`  ${count(plan.notServable.length, 'file', 'files')} in the folder ${plan.notServable.length === 1 ? 'is' : 'are'} not a picture the site serves (${MEDIA_NAME_RULE}): skipped`);
     for (const n of plan.notServable) lines.push(`  ! ${n}`);
   }
   for (const line of linkLines(plan.links)) lines.push(`  ${line}`);

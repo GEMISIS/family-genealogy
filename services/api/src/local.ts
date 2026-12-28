@@ -277,8 +277,9 @@ async function serveStatic(urlPath: string, res: ServerResponse): Promise<void> 
   let file = resolve(webDir, '.' + (path.startsWith('/') ? path : '/' + path));
   if (file !== webDir && !file.startsWith(webDir + sep)) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');
   // the app's clean addresses: the shell (not under an asset folder, no file extension); the shell itself and the
-  // invite page (production serves the same shell there, with its own preview card) the same way
-  if ((!extname(file) && !RESERVED_FOLDERS.includes(parts[0] ?? '')) || path === '/index.html' || path === '/invite') {
+  // invite page (production serves the same shell there, with its own preview card) the same way. A picture's
+  // address ends in its id, which may have a dot: under /photos everything is a page
+  if (parts[0] === 'photos' || (!extname(file) && !RESERVED_FOLDERS.includes(parts[0] ?? '')) || path === '/index.html' || path === '/invite') {
     return send(res, 200, TYPES['.html'], absoluteAssets(await readFile(join(webDir, 'index.html'), 'utf8')));
   }
   if (!(await isFile(file))) return send(res, 404, 'text/plain; charset=utf-8', 'Not found');

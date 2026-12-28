@@ -295,7 +295,306 @@ names the file, the entry by its place, and the offending word alone.
   blocks are `{t:"h"|"p"|"fig"|"q"|"people"}`; the import converts them to typed blocks and to one markdown document: "Chapters as one markdown document";
   a citation is `[^n]` in a block's words or `src: [n]` on the block, `n` the source's number)
 - `media/<name>.jpg` in the data bucket — the files named by `media[].file` / `avatar` (key = `media/` + basename),
-  uploaded by `scripts/publish-data.ts`
+  uploaded by `scripts/publish-data.ts`. A name is `^[a-z0-9][a-z0-9_-]{0,63}\.jpg# Family history on AWS: build spec
+
+A private, login-gated family-history site at **family.example.org** (configurable), deployed with
+AWS CDK from a private GitHub repo. Everything about the family (names, dates, photos, stories)
+sits behind a login with a second factor. A relative joins with an invite an administrator made for
+them (one person, one use, at most 30 days), or with an account an administrator made in the user
+pool. Signed-in people can browse, search sub-trees, add to their own story, suggest additions with
+sources, and connect an MCP client. An admin approves suggestions before they become part of the
+record. The record itself lives in a SQL database (Aurora DSQL); nothing about the family is in git.
+
+This file is the contract between the parts. If you are building one part, build to this; if the
+contract is wrong or missing something, fix the spec in the same change and say so in your report.
+
+## Repo layout (repo root = this folder's parent)
+
+```
+tools/              the data build (TypeScript, run with tsx; generic, no family in it): build.ts merges a workspace's
+                    research into the built data, photos.ts makes the pictures, assemble-site.ts makes the static site,
+                    rebuild.ts runs the whole chain; tests beside them.
+                    Every tool takes the workspace from --workspace, FH_WORKSPACE, ./family-history when it exists,
+                    else ./sample, and the family config from --config, FH_CONFIG, <workspace>/family.config.json,
+                    else ./family.config.json (tools/lib/workspace.ts)
+sample/             an invented family in the workspace shape (31 people, five generations, a step-relation, a lead,
+                    living people, two placeholder pictures, sources, actions, walls, four journeys): what the tests,
+                    the local dev server and the screenshots use. Committed; its built output is git-ignored
+family.config.example.json   the family config, as the sample's (committed). family.config.json is the real one: git-ignored
+family-history/     the PRIVATE workspace: research, stories, photographs, archive, built output. Git-ignored entirely;
+                    nothing in the repository depends on it being there. A workspace has this shape:
+  research/         _baseline/{people,sources}.json (the first tree), <branch>/findings*.json, _supplements/ (hand-checked
+                    additions; and journeys.json and structured.json, which the database import reads), _walls/, _actions.json,
+                    _source-numbers.json (written by the build, and to be kept: "Source numbers")
+  stories/          one JSON per chapter; it cites the research's sources by their keys ("Citing sources in a chapter")
+  photos/           originals, and p/*.jpg + manifest.json once tools/photos.ts has run
+  site/data/*.json  built data (people, sources, media, stories, meta, places, service, visit, actions, walls) — rebuilt;
+                    the static site reads it, and it is what the database import loads
+  site/p/*.jpg      built images — rebuilt
+  api-data/*.json   built data for the API only (copies.json: which saved copy of each source exists);
+                    outside site/ on purpose, so the static artifact never carries it — rebuilt
+  archive/          the saved copies of every cited source (synced to the archive bucket)
+web/                the browser app: HTML, CSS and TypeScript (web/src), bundled by esbuild (web/build.ts,
+                    `npm run build:web`) into ES modules in web/dist (git-ignored). ONE codebase, two modes:
+                    static (data files beside the page; used for the Claude artifact) and
+                    api (everything through /api with a login; used on AWS)
+services/api/       the Lambdas (TypeScript): the site API (auth, tree, suggestions, admin, MCP server, OAuth), the
+                    image function (re-encodes uploaded pictures) and the nightly export
+db/                 schema/NNN_name.sql (the database migrations) and seed/*.json (generic history and wars; no family)
+infra/              AWS CDK app (TypeScript)
+scripts/            deploy, db-migrate, db-seed, import-workspace, db-verify-import, db-export, db-bootstrap-admin,
+                    create-account, make-admin, publish-data (pictures), sync-archive, check-public
+docs/               this spec, database.md, deploy.md, mcp.md
+.github/workflows/  ci.yml (check-public, typecheck, tests, web build, offline cdk synth with cdk-nag; no deploy)
+```
+
+The repository is TypeScript only: no `.js`, `.mjs`, `.py` or `.sh` files are committed (SQL migrations and JSON
+seed and sample data aside).
+
+Node 26 runtime for Lambda (`nodejs26.x`; the same major version is used for development, tests and CI), TypeScript strict, npm workspaces at the repo root
+(`infra`, `services/api`). No secrets, account ids or personal email addresses in git:
+deployment settings live in `infra/config.json` (git-ignored; `infra/config.example.json` is committed).
+
+**Nothing about one family is in git either.** Who the family is (title, the people at the root, branches, who
+is living, home states, their own villages for the gazetteer, the photographs of the first tree) is
+`family.config.json`; the record itself is the workspace. Code, tests, docs and screenshots use the invented
+family in `sample/`. `npx tsx scripts/check-public.ts` enforces it: it reads the private record when it is present
+and fails if any file git would commit holds a person's name, a surname, a person or branch id, a town, county or
+burial ground from it, the deployment's domain, an AWS account id, an email address outside the documentation
+domains, or a path under an ignored data path. States, countries and historical jurisdictions are geography and
+are not checked; an ordinary word that is also a family surname or town is allowed by listing it under
+`publicCheck.allow` in the private config (so the allow-list cannot leak what it allows). Run it before every
+push (README, "Before you push").
+
+## AWS architecture (single region: us-east-1)
+
+- **CloudFront** distribution on the custom domain (IPv4 only; ACM cert, Route 53 alias A in the
+  existing `family.example.org` hosted zone, looked up by name).
+  - default behaviour → **S3 site bucket** (private, OAC): the app shell only (`web/index.html`, `css/`, `img/`,
+    `geo/` and the built bundle `dist/`; not `src/`, `build.ts` or `tsconfig.json`), which
+    contains **no family data and no family names**. SPA fallback: a CloudFront Function on this
+    behaviour only (not distribution-wide 403/404 error pages, which would also replace the API's own
+    403/404 JSON with `index.html`) serves `/index.html` for a GET or HEAD whose path has no file
+    extension and is not under a reserved prefix (the app's clean addresses; see "Addresses" under
+    Browser app), `/invite.html` for `/invite`. A missing file with an extension (e.g. `/dist/nope.js`)
+    or a path under a reserved folder returns S3's 403.
+    The deployment never uploads `web/data/**`, `web/p/**` or `web/js/config.js`; it writes
+    `js/config.js` as `window.FH = {"mode":"api","title":<siteTitle>,"shortName":<siteShortName, when set>,"geo":<boolean>}` (`geo` = the map
+    geometry files `web/geo/*.json` are in the shell; the app never asks for them otherwise).
+  - `/api/*`, `/mcp`, `/oauth/*`, `/.well-known/*`, `/robots.txt`, `/s/*` (share links) → **API Gateway HTTP API** → one Lambda
+    (`services/api`), caching disabled, all cookies/query strings/headers except Host forwarded.
+  - security headers policy (applied to every response, API included, overriding the origin's; `/s/*` has a
+    stricter one, see "Share links"):
+    HSTS, nosniff, `X-Frame-Options: DENY`, referrer-policy same-origin,
+    `Permissions-Policy` (camera/mic/geolocation/payment off), `X-Robots-Tag: noindex, nofollow`, and
+    CSP: `default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com;
+    style-src-attr 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:
+    https://<data bucket>.s3.us-east-1.amazonaws.com https://<data bucket>.s3.amazonaws.com;
+    connect-src 'self' https://<data bucket>.s3.us-east-1.amazonaws.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; upgrade-insecure-requests`.
+    The one host in `connect-src` is there for one request: the presigned `PUT` that sends an attachment
+    straight to the upload quarantine (see "Help wanted"). `form-action` is still unset, as explained below.
+    **No third-party script source**: `script-src` is `'self'` alone. The map libraries the Places globe uses
+    (d3-array, d3-geo, topojson-client) are npm dependencies bundled into the app's own chunks, loaded only when
+    the map geometry files exist. The globe is our own code on a 2D canvas: no WebGL, no map tiles, no remote
+    images. The only other hosts in the policy are Google Fonts (stylesheet and font files) and the data bucket
+    (images and the one upload). The local dev server sends the same policy (minus HSTS,
+    `upgrade-insecure-requests` and the bucket hosts) so violations show up locally.
+    Consequences for code: no inline `<script>` or `<style>` elements and no `on*=` handlers anywhere
+    (including HTML the Lambda serves, e.g. the OAuth consent page — use `style="…"` attributes or
+    `/css/*.css`); `form-action` is deliberately not set because `POST /oauth/authorize` redirects to
+    MCP clients' (often `http://localhost`) callbacks.
+- **Aurora DSQL** cluster (single Region, serverless, no VPC, deletion protection, point-in-time recovery for
+  `dbRecoveryDays`): **the record**. People, links, sources, pictures' rows, chapters, journeys, the structured
+  records, accounts, invites, suggestions and the change log (`docs/database.md`). The functions sign in with IAM
+  (`dsql:DbConnect`) as the database roles `fh_api` (rows, never the schema), `fh_export` (read only) and `fh_copier` (sources and
+  their files only).
+- **S3 data bucket** (private, versioned, block public access, SSE): `media/*` images, `uploads/*`
+  (attachments) and `exports/<date>/*.ndjson` (the nightly export of every table, kept 35 days). Never exposed
+  through CloudFront; the Lambda hands out short-lived presigned URLs for images and attachments. Attachments
+  arrive by presigned `PUT` from the site's own pages into `uploads/quarantine/` (a CORS rule allows `PUT` with a
+  `content-type` header from the site origin only; a lifecycle rule expires that prefix after 3 days and its older
+  versions a day later); a sent suggestion's files are moved to `uploads/attached/` (pictures rewritten without
+  metadata; that prefix expires after 180 days, older versions a day later), and an approved attachment is copied
+  from there to `uploads/approved/<suggestion id>/`. Expired delete markers under `uploads/` are removed. No JSON of the record is kept here:
+  `data/*.json` of earlier deploys is read by nothing (`scripts/publish-data.ts --prune-old-record` removes it).
+- **S3 archive bucket** (private, versioned): cached copies of sources (`<workspace>/archive`),
+  synced by a script, scans an administrator attached to a source, and the pages the site fetched itself
+  (`web/`: "Pages cited on the site", under "Saved copies"). Never exposed through CloudFront: for a
+  signed-in person the Lambda hands out a five-minute presigned link to one object under `sources/`, `cache/` or `web/`
+  (`GET /api/sources/{n}/copy`, `GET /api/sources/{n}/files/{fileId}`). The Lambda writes there only to copy an
+  approved scan into `sources/`, and deletes there only when an administrator removes a file for good.
+- **DynamoDB** table (on-demand, PITR on, deletion protection, `pk`/`sk` strings, TTL attribute `ttl`
+  (epoch seconds), one GSI named **`gsi1`** with keys `gsi1pk`/`gsi1sk`, projection ALL): **only what expires by
+  itself**: a sign-in between the password and the second factor, a registration waiting for its code, rate
+  counters, personal and OAuth tokens, OAuth clients and codes. Nothing of the record, no accounts, no invites.
+- **Three Lambda functions** (Node 26, arm64): `api` (the site API, MCP and OAuth; 1024 MB, 29 s; keeps the tree
+  in memory), `image` (re-encodes an uploaded picture with sharp, strips all metadata, and rewrites an attached
+  picture without its metadata, and draws the card of a share link's preview; 1536 MB, 60 s; invoked by
+  `api` only) and `export` (the nightly export; 512 MB, 120 s; an EventBridge rule at 08:15 UTC).
+- **Cognito user pool**: email sign-in, **two-factor sign-in required** (MFA `ON`:
+  authenticator app, and emailed codes once the pool sends through SES; see "Two-factor sign-in and
+  invites"). **Self sign-up is off** (`AllowAdminCreateUserOnly`) and there are **no Lambda triggers**: a user
+  comes to exist only when the api Lambda creates one for a registration that carries an administrator's invite,
+  or when an administrator creates one in the pool directly (the console, or `scripts/create-account.ts`).
+  **The `admins` group is the source of truth for admin rights**: the API reads it from the verified ID token on
+  every request; putting a user in the group (console, `scripts/make-admin.ts`, or the Users page) makes them an
+  administrator, and nothing in the stack's configuration or environment names anyone. Custom attributes
+  `custom:birth_surname` and `custom:person_id` (who the account is in the tree, when an administrator sets it
+  at creation; the app client's tokens can neither read nor write it). One app client, **with a secret**, and only
+  `ALLOW_ADMIN_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH` (so the browser never talks to Cognito; the
+  Lambda does, with IAM). Without a secret a member could take their own refresh token to Cognito's public API and
+  change their address or second factor there, or delete their user, with no notice and no audit entry. The Lambda
+  reads the secret with `DescribeUserPoolClient` at the first call that needs it and keeps it for the life of the
+  function (when Cognito refuses the proof it is read again, at most once a minute, and if it was changed the call is
+  made once more); it is in no template, environment variable, output or log. Every call on the client proves it:
+  `SECRET_HASH` / `SecretHash` = base64(HMAC-SHA256(secret, username + client id)) over the username that call sends
+  (the address for the password, the reset and the emailed code; `USER_ID_FOR_SRP` for a challenge) and, for a
+  refresh, which sends none, over the user's `sub`; `RevokeToken` takes the secret itself. The refresh cookie
+  therefore holds `<sub>.<refresh token>` (`aws/cognito.ts`). A hash Cognito refuses is a `500` and an `error` line,
+  not "wrong password"; on a refresh it means the cookie was changed, and is an ordinary `401`.
+  Token revocation on; ID token 1 h (renewed silently); refresh token 365 days; a sign-in may wait 15 minutes between the
+  password and the second factor (`AuthSessionValidity`). Password: min 10, mixed case + digit. Account
+  recovery: email first, phone second (never "email only", which Cognito does not combine with emailed
+  sign-in codes).
+  Deletion protection on; `RETAIN` on stack delete.
+- Stateful things (the database cluster, buckets with data, table, user pool) use `RemovalPolicy.RETAIN`.
+- **Cost and failure watch** (`infra/lib/monitoring.ts`): a monthly AWS Budgets budget (`budgetUsd`) and alarms on
+  the API's errors, the nightly export and what becomes of the account's mail, emailed to `alertEmail` when one is set; with an `alertEmail` and the web
+  firewall on, one more on the requests the firewall blocks.
+- `infra/config.json`: `{ "awsProfile": "default", "account": "…", "region": "us-east-1",
+  "domainName": "family.example.org", "hostedZoneName": "family.example.org",
+  "siteTitle": "Family history", "siteShortName": "", "emailFrom": "", "emailViaSes": false, "dbRecoveryDays": 7, "budgetUsd": 10,
+  "alertEmail": "", "webFirewall": true, "selfContributions": "approve-first", "offline": false }`.
+  `apiMaxConcurrency` (optional, not set by default; 10 to 1000) is the api function's reserved concurrency.
+  `webFirewall` (default `true`) puts the web firewall in front of the distribution ("Sessions and security model").
+  `emailFrom` (default `no-reply@<domainName>`; its domain must be inside the hosted zone) is the sender of the
+  pool's emails; `emailViaSes` switches the pool from Cognito's built-in sender to SES and turns emailed
+  sign-in codes and emailed invitations on (leave it `false` until SES has verified the domain and granted production access). The site is served at the apex of
+  the hosted zone. `selfContributions` says whether what a member adds about themselves is shown to the family
+  at once (`publish-then-review`) or after an administrator's approval (`approve-first`); a picture waits for that
+  approval in either mode. **There is no
+  `adminEmails` and no email address of a person anywhere in the configuration**: the first administrator is made
+  in the user pool (docs/deploy.md, "Become the first admin"). `offline: true` (or env
+  `CI=true`) skips the Route 53 lookup so CI can synthesize without AWS credentials; such a template
+  is never deployed. The deploy script checks that the profile's account is the one in the config,
+  prints the account and asks before deploying.
+- **SES** (`infra/lib/email.ts`): one domain identity for the domain of `emailFrom`, with Easy DKIM, verified by
+  three CNAME records under `_domainkey` that the stack adds to the hosted zone. No MX record, no SPF/TXT record
+  and no custom MAIL FROM domain are created or changed. With `emailViaSes: false` the pool keeps sending with
+  the default Cognito sender (about 50 emails/day, which cannot carry sign-in codes); with `true` the pool's
+  `EmailConfiguration` points at the identity (`From: "<siteTitle>" <emailFrom>`) and `EMAIL_OTP` joins
+  `SOFTWARE_TOKEN_MFA` in `EnabledMfas`. The API's own mail carries a configuration set (`EMAIL_CONFIGURATION_SET`): Amazon
+  stops writing to an address that bounced or complained, and each of those is told to the alert topic when there is an
+  `alertEmail`. Two alarms watch the account's bounce and complaint rates, which count all of its mail. Stack outputs
+  `EmailIdentity`, `EmailFrom`.
+
+## Sessions and security model
+
+- Browser auth is cookie-based (BFF). Signing in is two steps for everyone: the password, then a second
+  factor (a code from an authenticator app or an emailed code). **The session cookies are set only when the
+  second factor has succeeded.** Between the two steps the browser holds one cookie, `fh_mfa` (a random handle;
+  `HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=900`), and the sign-in itself (with Cognito's
+  session string) waits in the table as `SIGNIN#<sha256(handle)>`/`META`; page script can read neither. After
+  the second factor the Lambda sets:
+  - `fh_id` = Cognito ID token; `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600`
+  - `fh_rt` = Cognito refresh token; `HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=31536000`
+- Every request to a protected route verifies `fh_id` (signature, issuer, audience, `token_use=id`,
+  expiry) with `aws-jwt-verify`. Expired → 401 `{error:"expired"}`; the app calls
+  `POST /api/auth/refresh` and retries once.
+- CSRF: all non-GET `/api/*` requests must carry header `X-FH: 1` and, when an `Origin` header
+  is present, it must equal the site origin. (`/oauth/token`, `/oauth/register`, `/mcp` are exempt:
+  they are not cookie-authenticated.)
+- MCP and API-by-token auth: `Authorization: Bearer <token>` where the token is an opaque random
+  string issued by our OAuth server or created as a personal access token. Only a SHA-256 hash is
+  stored. Bearer tokens are accepted only on `/mcp`.
+- Admin = member of Cognito group `admins` (claim `cognito:groups`).
+- Rate limits: a web firewall on the distribution (AWS WAF, `infra/lib/firewall.ts`; config `webFirewall`, default
+  `true`) limits each client address over 5 minutes: 150 requests to what needs no sign-in (`/api/auth/*`,
+  `/oauth/register`, `/oauth/token`, `/oauth/authorize`, `/s/*`; however the path is written) and 3,500 to anything
+  at all, the site's own files included. Over a limit
+  the answer is `429`, a line of plain text with `Retry-After` and `X-FH-Blocked: 1`. Behind it API Gateway throttles the whole API (burst
+  1,000, rate 500/s), one bucket for everyone: three dozen addresses at their limit leave a sixth of it to the family. The
+  config's optional `apiMaxConcurrency` (not set by default) caps how many requests the api function works on at once. With `webFirewall: false` there are no per-address limits and the throttle
+  is burst 50, rate 20/s: one anonymous client can use it up and hold the site at `429` for everyone. The API's own
+  `execute-api` address is outside the firewall, so the function refuses whatever comes that way: with `EDGE_KEY` set, a
+  request whose `x-fh-edge` is not that value (compared in constant time) gets `403`, `text/plain` `Forbidden`,
+  `cache-control: no-store`, before its path, cookies or body are looked at and before the app is built
+  (`services/api/src/handler.ts`; docs/deploy.md, "The firewall"). Without `EDGE_KEY`, as on the local server, nothing is refused. Login/registration errors are generic; a sign-in
+  ends after 5 wrong second-factor codes and an account may try 30 codes a day (`429 too_many_attempts`), on
+  top of Cognito's own lockout.
+- Living people and children: shown in full like everyone else (family decisions, 24 Dec 2026; see the
+  final section), within the research bounds. The data marks them `living: 1` / `minor: 1` only so the app
+  can say "Living"; neither the API nor the app holds anything back because of those flags.
+
+### How much one member can do in a day
+
+Every daily number, by account (a day is a UTC day; past it the answer is `429`, and nothing is written). What an
+assistant sends counts as its member's own. An administrator's own changes to a page have no daily number.
+
+| What | A day | Beside that | Where |
+|---|---|---|---|
+| Changes to one's own page that apply at once, each change of a set by itself; the square of one's own picture; an entry of My story where the site shows them at once | 100 together | 10 sources a change (20 for a life story) | `OWN_CHANGES_PER_DAY` |
+| Changes sent about other people's pages, family links and new people included | 20 | 5 waiting about one person | `OTHERS_CHANGES_PER_DAY`, `WAITING_PER_PERSON` |
+| Agreeing to changes others sent (turning one down is not counted) | 200 | | `ANSWERS_PER_DAY` |
+| Sets of changes | 30 | 10 waiting; 40 changes and 20 records each | `SETS_PER_DAY`, `MAX_SETS_WAITING` |
+| Files: uploads, and pictures and scans an assistant names by address | 30 | 15 MB each; 4 a call by address; 10 with one suggestion | `UPLOADS_PER_DAY` |
+| Cited pages the site copies by itself | 30 (300 for what an administrator adds or lets in) | 200 MB kept a day for one account | `COPIES_PER_DAY`, `ADMIN_COPIES_PER_DAY`, `BYTES_PER_DAY` |
+| Share links | 30 | | `SHARES_PER_DAY` |
+| Help-wanted steps taken | 40 | | `TAKES_PER_DAY` |
+| Notes on help-wanted steps | 60 | 2,000 characters each | `NOTES_PER_DAY` |
+| Looking for oneself in the setup | 6 | three candidates | `FIND_ATTEMPTS_PER_DAY` |
+| Codes asked for again while registering (by address) | 5 | | `MAX_RESENDS_PER_DAY` |
+| Second-factor codes tried (by address) | 30 | 5 wrong ones end a sign-in | `MAX_CODES_PER_DAY` |
+| Sign-in codes emailed to one address | 30 | 10 an hour; a right password only | `SIGN_IN_MAILS_PER_HOUR` |
+| Passwords chosen with one emailed invitation | 6 | | `CODES_PER_DAY` |
+| Changes of one's email address asked for | 5 | five tries a code, half an hour | `ADDRESS_ASKS_PER_DAY` |
+| Invites an administrator's assistant makes | 10 | | `ASSISTANT_INVITES_PER_DAY` |
+| Invitations one administrator sends by email, those sent again included | 20 | | `INVITATIONS_PER_DAY` |
+| Invitations one address is sent, by all administrators together | 3 | 8 in thirty days | `INVITATIONS_PER_ADDRESS`, `INVITATIONS_PER_ADDRESS_IN_30_DAYS` |
+
+Not by the day: 50 suggestions waiting (`MAX_PENDING_PER_USER`), 10 proposed help-wanted steps waiting, 10 personal
+access tokens, 200 entries and 100 pictures in My story.
+
+**What makes everyone read the record again.** Each running copy of the API keeps the record in memory and reads all of
+it again when `fh.tree_version` has moved, so whatever a member can repeat that moves it is among the numbers above:
+changes to one's own page and the square of a picture (100), changes to others' pages that apply at once, as a parent's
+do (20), agreeing to one (200), and copies of cited pages (once a run and at most once a minute, for at most 30 pages).
+What waits for somebody moves nothing. A change that applies at once moves it only when it changes something the copies
+keep: work, a milestone, About and the sources of a field are read with the page that shows them (`Plan.movesRecord`,
+`db/sync.ts`; `test/reloads.test.ts` holds it to what a load reads).
+
+## Built data (what the data build writes; the input of the database import)
+
+Produced by `tools/build.ts` in `<workspace>/site/data/` (and `api-data/`). The static site reads these files
+as they are. On AWS nothing reads them at run time: `scripts/import-workspace.ts` loads them into the database
+(`docs/database.md`), and the API serves the same shapes out of SQL. Below, `data/<name>.json` is the file
+`site/data/<name>.json`:
+
+The build stops, before it writes anything, at a person's `status` that is not one of the five below and at an id of a
+person or a picture, or a chapter's slug, that has anything but letters, digits, `-` and `_` in it (at most 80). It
+names the file, the entry by its place, and the offending word alone.
+
+- `data/meta.json` — `{title, rootNames:[..], built, people, ancestors, generations, sources, media, branches:[{id,label,side,summary,open:[..],rejected:[{claim,why}],count}] }`
+- `data/people.json` — array of full person records (see below)
+- `data/sources.json` — `[{n,title,says,quote?,url,kind,checked,from,dead?,kept?,wb?}]`
+  (`kept: 1` = a copy of the page is kept; `wb` = the address of the Internet Archive's capture). Only cited
+  sources are listed: `n` names a source ("Source numbers"), never its position in the list, and numbers are
+  missing between them
+- `data/service.json`, `data/visit.json` — military service by war, and places to see in person
+  (optional: the API and the app work without them; shapes under "Service, places to see and saved copies")
+- `data/actions.json` — the help-wanted list (optional; "Help wanted")
+- `data/walls.json` — a file for every end of line (optional; "Where the trail stops"); `meta.walls` = `{total, open}`
+- `api-data/copies.json` — **API only** (never part of the static site; the import stores it as rows of `fh.source_file`):
+  `{ "<source n>": {file?, text?, pdf?, wayback?} }`, each an object key in the archive bucket:
+  `sources/<file>`, or `cache/<branch>/<file>.txt` for page text a researcher saved by hand
+- `data/media.json` — `[{id,file:"p/abc.jpg",w,h,people:[ids],kind,caption,year?,credit?,page_url?,rights?,hidden?,avatarFor?,avatar?}]`
+- `data/stories.json` — `[{slug,was?:[slugs],order,branch,side,kicker,title,dek,hero,people:[ids],body:[blocks]}]` (the build's
+  blocks are `{t:"h"|"p"|"fig"|"q"|"people"}`; the import converts them to typed blocks and to one markdown document: "Chapters as one markdown document";
+  a citation is `[^n]` in a block's words or `src: [n]` on the block, `n` the source's number)
+- `media/<name>.jpg` in the data bucket — the files named by `media[].file` / `avatar` (key = `media/` + basename),
+ (`core/media-name.ts`, one rule for the
+  build, the API, the image function, the local server and the upload script); the build refuses a picture file it cannot
+  serve, naming it. An address under `/photos` is always a page of the app, since a picture's id may have a dot
 
 Person record (all optional except id/name/parents/spouses/src):
 `{id,name,sex:"M"|"F"|"U",side:"p"|"m"|"r",group,status:"confirmed"|"probable"|"lead"|"rejected"|"unknown",
