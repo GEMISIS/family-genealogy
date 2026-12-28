@@ -947,7 +947,10 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     digits, else 6 base-36 characters of its FNV-1a hash: so adding a person changes no one's address but a new
     namesake's pair (and the rare person whose slug is the new person's id). The server says each person's with
     the person (`slug`); the browser works them out itself only when it holds everyone. `/people/<id>` and the old `#p-<id>` always resolve and are replaced by the
-    slug form; a slug that matches nobody (a name corrected since, or a pair of namesakes that split) shows "Not in
+    slug form. When a name or a year of birth is corrected the slug changes with it: a page that is open goes to the new
+    address at once (no history step), and for the rest of the visit the old one leads there. A slug with a year that
+    matches nobody (`abel-rowan-1915`, the year put right since) leads to the one person of that very name in the record,
+    when there is just one. Any other that matches nobody (another name, or a pair of namesakes that split) shows "Not in
     the record" with a search box filled with the slug's words. Journeys and photos keep their ids; a story's
     slug follows its title, and a former one is replaced by the current ("The address of a story").
   - **Old addresses**: loading any old hash form (`/#photos`, `/#p-<id>`, `/#account-signin`) shows the page and

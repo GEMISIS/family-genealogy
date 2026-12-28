@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { MISSING, RAW_NAMES, birthYear, buildSlugs, clickTarget, heldNames, isAppPath, isInviteWord, isRoute, namesFor, pathToRoute, peopleIn, routeToPath, slugBase, slugSearch, slugWords } from './nav-core.ts';
+import { MISSING, RAW_NAMES, birthYear, buildSlugs, clickTarget, heldNames, isAppPath, isInviteWord, isRoute, namesFor, pathToRoute, peopleIn, routeToPath, slugBase, slugName, slugSearch, slugWords } from './nav-core.ts';
 import type { SlugPerson } from './nav-core.ts';
 
 const FAMILY: SlugPerson[] = [
@@ -137,6 +137,8 @@ test('namesakes, reserved words and ids each get a stable tag; a new person chan
 
 test('a slug that matches nobody: its words for the search box, and it passes through as it is', () => {
   assert.equal(slugSearch('abel-rowen-1915'), 'abel rowen');
+  /* the name an address with a year is made of, for someone whose year was put right since */
+  assert.deepEqual(['gus-rowan-1950', 'gus-rowan-1950-gus', 'gus-rowan', 'gus', '1950'].map(slugName), ['gus-rowan', 'gus-rowan', null, null, null]);
   assert.equal(names.id('abel-rowen-1915'), 'abel-rowen-1915');
   assert.equal(pathToRoute('/people/abel-rowen-1915', '', names), 'p-abel-rowen-1915');
   /* without the index (signed out) the words pass through, and are resolved once it is here */
@@ -181,14 +183,19 @@ test('slugs as people arrive one by one: known both ways once held, passed throu
   assert.equal(n.id('gus-rowan-1950'), 'gus-rowan-1950');
   n.put('gus', 'gus-rowan-1950');
   assert.deepEqual([n.id('gus-rowan-1950'), n.id('gus'), n.id('gus%2Drowan-1950'), n.slug('gus'), n.slug('abe')], ['gus', 'gus', 'gus', 'gus-rowan-1950', 'abe']);
-  /* a namesake was added: the address changed, and the old word names nobody */
+  /* a namesake was added, or a year put right: the address changed, and the old one leads to them for the rest of the visit */
   n.put('gus', 'gus-rowan-1950-gus');
-  assert.deepEqual([n.id('gus-rowan-1950'), n.id('gus-rowan-1950-gus')], ['gus-rowan-1950', 'gus']);
+  assert.deepEqual([n.id('gus-rowan-1950'), n.id('gus-rowan-1950-gus'), n.slug('gus')], ['gus', 'gus', 'gus-rowan-1950-gus']);
   /* the old word is someone else's now: letting go of the first does not lose it */
   n.put('abe', 'gus-rowan-1950'); n.drop('gus');
   assert.deepEqual([n.id('gus-rowan-1950'), n.id('gus-rowan-1950-gus')], ['abe', 'gus-rowan-1950-gus']);
   n.all(new Map([['kit', 'kit-rowan']]));
   assert.deepEqual([n.slug('abe'), n.id('kit-rowan')], ['abe', 'kit']);
+  n.all(new Map([['kit', 'kit-rowan-1911']]));
+  assert.deepEqual([n.id('kit-rowan'), n.id('kit-rowan-1911')], ['kit', 'kit']);
+  /* signed out: nothing is known of anyone */
+  n.all(new Map());
+  assert.equal(n.id('kit-rowan'), 'kit-rowan');
 });
 
 test('the people a route names: its page cannot be drawn before they are known', () => {

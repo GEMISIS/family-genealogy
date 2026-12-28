@@ -986,8 +986,8 @@ export function mountProfileEdit(o: EditOptions): () => void {
       const b = [back, 'pe-pen-' + at, 'pe-add'].map((x) => (x ? u.$(x) : null)).find((x) => !!x && x.getClientRects().length > 0);
       if (b) b.focus({ preventScroll: true });
       if (words || alert) saidAt(at, alert || words);
-      /* a corrected name is in the page's address too (once the dialog's own step is gone from the history) */
-      if (reindex) setTimeout(() => { if (alive() && !(D && D.open)) nav.set('edit-' + id); }, 400);
+      /* a corrected name or year of birth is in the page's address too (once the dialog's own step is gone from the history) */
+      setTimeout(() => { if (alive() && !(D && D.open)) nav.set('edit-' + id); }, 400);
     };
     const known = reindex ? (store.invalidate(), A.reloadIndex()) : Promise.resolve(), people = named();
     return known.then(() => people).then(() => o.redraw(undecorate)).then(show, show);
