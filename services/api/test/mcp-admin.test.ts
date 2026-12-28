@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ASSISTANT_INVITES_PER_DAY } from '../src/core/accounts';
 import { TOOLS } from '../src/mcp/tools';
 import type { TestApp } from './fixtures';
-import { Client, ORIGIN, fixtureRaw, goodSources, inviteFor, lendRights, makeApp, seedAccount, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, ORIGIN, fixtureRaw, goodSources, inviteFor, lendRights, makeApp, seedAccount, sentToWait, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const ADMIN_TOOLS = ['list_review_queue', 'get_review_set', 'decide_review', 'list_accounts', 'link_account', 'set_account_disabled', 'list_invites', 'create_invite', 'revoke_invite'];
@@ -19,7 +19,9 @@ async function world(on = true) {
   const bea = await signUpRelative(t, await inviteFor(t, 'bea'), 'bea@family.test', 'Bea', 'Alder');
   const [helper, member] = [await tokenOf(admin), await tokenOf(bea)];
   if (on) await lendRights(admin);
-  return { t, admin, bea, helper, member, me: await subOf(admin), beaSub: await subOf(bea) };
+  // another assistant of the administrator's, without the right: what it sends waits
+  const plain = await tokenOf(admin);
+  return { t, admin, bea, helper, member, plain, me: await subOf(admin), beaSub: await subOf(bea) };
 }
 
 async function rpc(t: TestApp, token: string, method: string, params: Record<string, unknown>): Promise<any> {
@@ -107,17 +109,17 @@ describe('the review queue', () => {
 
   it('lists what waits, reads a set piece by piece, and keeps pieces and the rest, but never a removal', async () => {
     const w = await world();
-    const { set: id } = (await tool(w, w.member, 'update_person', set())).data;
+    const { set: id } = (await tool(w, w.plain, 'update_person', set())).data;
     await w.bea.post('/api/people/sam/profile/changes', { op: home('Tarrow'), sources: [{ kind: 'link', url: 'https://example.org/a', title: 'A register' }] });
     const queue = (await tool(w, w.helper, 'list_review_queue')).data;
     expect(queue).toMatchObject({ total: 2, truncated: false, url: `${ORIGIN}/admin` });
-    expect(queue.queue.find((q: any) => q.ref === id)).toMatchObject({ about: { kind: 'person', id: 'gus', name: 'Gus Alder' }, summary: 'What the register says', from: 'Bea Alder', throughAssistant: true, counts: { waiting: 3 }, url: `${ORIGIN}/people/gus` });
-    expect(queue.queue.find((q: any) => q.ref === 'page:sam')).toMatchObject({ sentOnItsOwn: true, throughAssistant: false });
+    expect(queue.queue.find((q: any) => q.ref === id)).toMatchObject({ about: { kind: 'person', id: 'gus', name: 'Gus Alder' }, summary: 'What the register says', throughAssistant: true, counts: { waiting: 3 }, mayDecide: 3, onlyRead: 0, url: `${ORIGIN}/people/gus` });
+    expect(queue.queue.find((q: any) => q.ref === 'page:sam')).toMatchObject({ sentOnItsOwn: true, from: 'Bea Alder', throughAssistant: false, mayDecide: 0, onlyRead: 1 });
     expect((await tool(w, w.helper, 'get_review_set', { ref: 'page:sam' })).data.items).toHaveLength(1);
 
     const read = (await tool(w, w.helper, 'get_review_set', { ref: id })).data;
     const of = (what: RegExp) => read.items.find((i: any) => what.test(i.what));
-    expect(of(/Born/)).toMatchObject({ before: { born: { d: '3 May 1950' } }, after: { born: { d: '4 May 1950' } }, state: 'waiting', sources: goodSources, from: 'Bea Alder' });
+    expect(of(/Born/)).toMatchObject({ before: { born: { d: '3 May 1950' } }, after: { born: { d: '4 May 1950' } }, state: 'waiting', mayDecide: true, sources: goodSources });
     expect(of(/Born/)).not.toHaveProperty('removal');
     expect(of(/Ivy/)).toMatchObject({ removal: true, reason: 'Another couple.', after: null });
     expect(JSON.stringify([queue, read])).not.toContain('@family.test');
@@ -135,7 +137,7 @@ describe('the review queue', () => {
     expect((await w.t.db.query<any>('SELECT decided_by, decided_via FROM fh.suggestion WHERE id = $1', [of(/Born/).id]))[0]).toEqual({ decided_by: w.me, decided_via: 'mcp' });
     // turning a removal down is allowed, and the sender reads why
     expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: of(/Ivy/).id, decision: 'decline', note: 'They were married.' }] })).data).toMatchObject({ declined: 1 });
-    expect((await tool(w, w.member, 'list_my_suggestions')).data.sets[0]).toMatchObject({ applied: 2, declined: 1, waiting: 0, pieces: expect.arrayContaining([expect.objectContaining({ outcome: 'declined', note: 'They were married.' })]) });
+    expect((await tool(w, w.plain, 'list_my_suggestions')).data.sets[0]).toMatchObject({ applied: 2, declined: 1, waiting: 0, pieces: expect.arrayContaining([expect.objectContaining({ outcome: 'declined', note: 'They were married.' })]) });
     expect((await tool(w, w.helper, 'list_review_queue', { state: 'done' })).data.queue).toMatchObject([{ ref: id }]);
   });
 
@@ -148,13 +150,12 @@ describe('the review queue', () => {
 
   it('leaves to a person what replaces a record, empties part of an entry, or brings a picture', async () => {
     const w = await world();
-    const uploadId = await uploadFile(w.t, w.bea);
-    const source = [{ kind: 'link', url: 'https://example.org/a', title: 'A register' }];
-    const picture = (await w.bea.post('/api/people/gus/profile/changes', { op: { op: 'picture-add', uploadId, caption: 'Gus at the hives' } })).body.change.id;
-    const emptied = (await w.bea.post('/api/people/gus/profile/changes', { op: { op: 'picture-edit', mediaId: 'm-gus', picture: { caption: null }, was: { caption: 'Gus with his hives' } }, sources: source })).body.change.id;
+    const uploadId = await uploadFile(w.t, w.admin);
+    const picture = await sentToWait(w.t, w.plain, 'gus', { op: 'picture-add', uploadId, caption: 'Gus at the hives' });
+    const emptied = await sentToWait(w.t, w.plain, 'gus', { op: 'picture-edit', mediaId: 'm-gus', picture: { caption: null }, was: { caption: 'Gus with his hives' } });
     await tool(w, w.helper, 'update_person', { personId: 'sam', summary: 'His office', sources: goodSources, records: [{ type: 'milestone', kind: 'office', title: 'Parish clerk', date: '1920' }] });
     const clerk = (await w.t.db.query<any>("SELECT id FROM fh.event WHERE person_id = 'sam' AND title = 'Parish clerk'"))[0].id;
-    const replaced = (await w.bea.post('/api/suggestions', { kind: 'fact', summary: 'Only the title', sources: goodSources, fact: { type: 'milestone', id: clerk, person: 'sam', title: 'Clerk' } })).body.suggestion?.id ?? (await w.t.db.query<any>("SELECT id FROM fh.suggestion WHERE summary = 'Only the title'"))[0].id;
+    const replaced = (await w.admin.post('/api/suggestions', { kind: 'fact', summary: 'Only the title', sources: goodSources, fact: { type: 'milestone', id: clerk, person: 'sam', title: 'Clerk' } })).body.suggestion?.id ?? (await w.t.db.query<any>("SELECT id FROM fh.suggestion WHERE summary = 'Only the title'"))[0].id;
     const { data } = await tool(w, w.helper, 'decide_review', { decisions: [picture, emptied, replaced].map((id) => ({ id, decision: 'keep' })) });
     expect(data).toMatchObject({ kept: 0, notDecided: 3 });
     expect(data.results.map((r: any) => r.outcome)).toEqual(['needs a person', 'needs a person', 'needs a person']);
@@ -163,8 +164,8 @@ describe('the review queue', () => {
 
   it('never publishes a story: a draft waits for a person who has read it, while an idea for one may be accepted', async () => {
     const w = await world();
-    const draft = (await tool(w, w.member, 'propose_story', { title: 'The swarm that left', markdown: 'A swarm left the hives one June morning and two families spent a week quarrelling over it.', summary: 'The quarrel over a swarm.', sources: goodSources })).data;
-    const idea = (await tool(w, w.member, 'pitch_story', { pitch: 'A swarm left the hives and two families spent a week quarrelling over it.', why: 'Both families wanted the bees, and only one could keep them.' })).data;
+    const draft = (await tool(w, w.plain, 'propose_story', { title: 'The swarm that left', markdown: 'A swarm left the hives one June morning and two families spent a week quarrelling over it.', summary: 'The quarrel over a swarm.', sources: goodSources })).data;
+    const idea = (await tool(w, w.plain, 'pitch_story', { pitch: 'A swarm left the hives and two families spent a week quarrelling over it.', why: 'Both families wanted the bees, and only one could keep them.' })).data;
     expect(draft.status).toBe('pending');
     expect(idea.status).toBe('pending');
     const { data } = await tool(w, w.helper, 'decide_review', { decisions: [{ id: draft.id, decision: 'keep' }, { id: idea.id, decision: 'keep' }] });

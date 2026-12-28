@@ -209,6 +209,16 @@ export interface Suggestion extends SuggestionInput {
   profile?: ProfileChangeItem;
 }
 
+/**
+ * Whether an administrator's assistant may decide a piece: only one that same administrator's own account sent. That is
+ * read from the row (`author_id`, written from the session or the token it came with), never from what a caller says.
+ * Which of their assistants, tokens or connections sent it makes no difference, nor that they typed it on the site
+ * themselves: all of it is said in their name. Anybody else's words, another administrator's and those of a row
+ * without an author included, are a person's to answer, since they may be written to an assistant.
+ */
+export const ownPiece = (admin: { sub: string }, row: { author_id?: unknown }): boolean => admin.sub !== '' && row.author_id === admin.sub;
+export const OF_OTHERS = 'Somebody else sent this. An assistant decides only what its own administrator sent, themselves or through their assistants: an administrator decides this on the site.';
+
 /** A refusal with the HTTP status and error code the routes (and MCP tools) pass on. */
 export class SuggestionError extends Error {
   constructor(
@@ -726,8 +736,9 @@ export interface SuggestionService {
    * assistant 404, as an id nobody has).
    *
    * `via: 'mcp'`: the administrator's assistant decides. Needs `assistantAdmin` (403 forbidden),
-   * and never keeps a removal or a picture (403 needs_person: a person on the site decides those); it may turn
-   * one down. `quiet`: the sender is told by the caller (one message for a whole set).
+   * decides only what that administrator's own account sent, on the site or through any assistant of theirs (403
+   * sent_by_others, `ownPiece`), and never keeps a removal or a picture (403 needs_person: a person on the site
+   * decides those); it may turn one down. `quiet`: the sender is told by the caller (one message for a whole set).
    */
   decide(admin: SessionUser, id: string, body: unknown, opts?: { via?: 'web' | 'mcp'; quiet?: boolean }): Promise<Suggestion>;
   /**
@@ -1181,6 +1192,7 @@ export function createSuggestionService(deps: SuggestionServiceDeps): Suggestion
       // a draft for a story that has moved since is for the story where it is now
       const item = (await followStoryMoves(db, [sent]))[0]!;
       if (item.status !== 'pending') throw new SuggestionError(409, 'already_decided', 'That suggestion has already been decided.');
+      if (via === 'mcp' && !ownPiece(admin, item)) throw new SuggestionError(403, 'sent_by_others', OF_OTHERS);
       if (via === 'mcp' && input.decision === 'approve') {
         // a removal, a picture (or anything with a scan or photograph attached) is for a person to look at
         // (what keeping it would take out of the rows as they are is looked at once it is planned, `refuseTaking`)

@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { createGroupInvite } from '../src/core/invites';
 import type { TestApp } from './fixtures';
-import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, photo, reimport, signIn, signInAdmin, signUpRelative } from './fixtures';
+import { Client, PASSWORD, fixtureRaw, fixtureService, goodSources, inviteFor, lendRights, makeApp, photo, reimport, signIn, sentToWait, signInAdmin, signUpRelative } from './fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const structured = () => ({
@@ -28,7 +28,8 @@ async function world() {
   const tokenOf = async (c: Client) => (await c.post('/api/me/tokens', { label: 'Agent' })).body.token as string;
   const w = { t, admin, bea, member: await tokenOf(bea), helper: await tokenOf(admin) };
   await lendRights(admin);
-  return w;
+  // (another assistant of the administrator's, without the right: what it sends waits, and the first may decide it)
+  return { ...w, plain: await tokenOf(admin) };
 }
 type World = Awaited<ReturnType<typeof world>>;
 async function rpc(t: TestApp, token: string, method: string, params: Record<string, unknown>): Promise<any> {
@@ -132,13 +133,11 @@ describe('an account is for someone living', () => {
 });
 
 describe('what takes something away waits for a person, however it is dressed', () => {
-  const link = [{ kind: 'link', url: 'https://example.org/a', title: 'A register' }];
-  /** A change sent from the site by the member, and what the administrator's assistant makes of "keep". */
+  /** A change sent by an assistant of the administrator's that may only suggest, and what the one with the right makes of "keep". */
   async function kept(w: World, personId: string, op: Record<string, unknown>): Promise<string> {
-    const r = await w.bea.post(`/api/people/${personId}/profile/changes`, { op, sources: link });
-    expect(r.status, JSON.stringify(r.body)).toBe(202);
-    const { results } = await tool(w, w.helper, 'decide_review', { decisions: [{ id: r.body.change.id, decision: 'keep' }] });
-    if (results[0].outcome !== 'kept') await tool(w, w.helper, 'decide_review', { decisions: [{ id: r.body.change.id, decision: 'decline' }] });
+    const id = await sentToWait(w.t, w.plain, personId, op);
+    const { results } = await tool(w, w.helper, 'decide_review', { decisions: [{ id, decision: 'keep' }] });
+    if (results[0].outcome !== 'kept') await tool(w, w.helper, 'decide_review', { decisions: [{ id, decision: 'decline' }] });
     return results[0].outcome;
   }
 
@@ -163,13 +162,13 @@ describe('what takes something away waits for a person, however it is dressed', 
     const row = async () => (await w.t.db.query<any>("SELECT service_record_id, battle_id, presence, outcome, note, grade FROM fh.service_battle WHERE service_record_id = 's1'"))[0];
     const before = await row();
     for (const fact of [{ service: 's1', battle: before.battle_id }, { service_record: 's1', battle_id: before.battle_id }, { service: '', service_record_id: 's1', battle: null, battle_id: before.battle_id }]) {
-      const made = await w.bea.post('/api/suggestions', { kind: 'fact', summary: 'He was at the battle', sources: goodSources, personId: 'sam', fact: { type: 'service-battle', ...fact } });
+      const made = await w.admin.post('/api/suggestions', { kind: 'fact', summary: 'He was at the battle', sources: goodSources, personId: 'sam', fact: { type: 'service-battle', ...fact } });
       expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: made.body.suggestion.id, decision: 'keep' }] })).results).toMatchObject([{ outcome: 'needs a person' }]);
     }
     expect(await row()).toEqual(before);
     // one that is not on record is something new
     await w.t.db.execute("INSERT INTO fh.battle (id, conflict_id, name, kind, created_at) SELECT 'civil-war:marlow', conflict_id, 'Marlow', 'battle', now() FROM fh.battle WHERE id = $1", [before.battle_id]);
-    const fresh = await w.bea.post('/api/suggestions', { kind: 'fact', summary: 'He was there too', sources: goodSources, personId: 'sam', fact: { type: 'service-battle', service: 's1', battle: 'civil-war:marlow' } });
+    const fresh = await w.admin.post('/api/suggestions', { kind: 'fact', summary: 'He was there too', sources: goodSources, personId: 'sam', fact: { type: 'service-battle', service: 's1', battle: 'civil-war:marlow' } });
     expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: fresh.body.suggestion.id, decision: 'keep' }] })).results).toMatchObject([{ outcome: 'kept' }]);
   });
 
@@ -211,10 +210,10 @@ describe('the rest of a set is what was read of it', () => {
 
   it('a piece added after the reading stops it; read again, pieces first and then the rest', async () => {
     const w = await world();
-    const { set } = await tool(w, w.member, 'update_person', send('gus', home('Harwell'), { changes: [home('Harwell'), home('Marlow'), home('Tarrow')] }));
+    const { set } = await tool(w, w.plain, 'update_person', send('gus', home('Harwell'), { changes: [home('Harwell'), home('Marlow'), home('Tarrow')] }));
     const first = await tool(w, w.helper, 'get_review_set', { ref: set });
     expect(first.items).toHaveLength(3);
-    expect((await tool(w, w.member, 'propose_journey', { set_id: set, ...journey('A planted journey') })).refused).toBeUndefined();
+    expect((await tool(w, w.plain, 'propose_journey', { set_id: set, ...journey('A planted journey') })).refused).toBeUndefined();
     const rest = (reading: string | undefined, decision = 'keep') => tool(w, w.helper, 'decide_review', { rest: { setId: set, decision, ...(reading ? { reading } : {}) } });
     expect((await rest(undefined)).refused).toContain('reading');
     // nothing at all is decided, not even what is named beside it
@@ -227,12 +226,12 @@ describe('the rest of a set is what was read of it', () => {
     expect((await tool(w, w.helper, 'decide_review', { decisions: [{ id: planted.id, decision: 'decline' }] })).declined).toBe(1);
     // what was decided since does not make it another set
     expect(await rest(again.reading)).toMatchObject({ kept: 3, notDecided: 0, set: { counts: { waiting: 0, applied: 3, declined: 1 } } });
-    expect((await tool(w, w.member, 'list_journeys', { personId: 'sam' })).journeys.map((j: any) => j.title)).not.toContain('A planted journey');
+    expect((await tool(w, w.plain, 'list_journeys', { personId: 'sam' })).journeys.map((j: any) => j.title)).not.toContain('A planted journey');
   });
 
   it('a reported death, and someone who may be in the tree already, are not kept with the rest', async () => {
     const w = await world();
-    const { set } = await tool(w, w.member, 'update_person', send('tom', home('Harwell'), { changes: [home('Harwell'), { op: 'fields', fields: { died: { d: '3 May 2026' } } }] }));
+    const { set } = await tool(w, w.plain, 'update_person', send('tom', home('Harwell'), { changes: [home('Harwell'), { op: 'fields', fields: { died: { d: '3 May 2026' } } }] }));
     const read = await tool(w, w.helper, 'get_review_set', { ref: set });
     // what was sent with the report is the administrators' to look at as well (test/authz.test.ts)
     expect(read.items.map((i: any) => i.reportsADeath)).toEqual([true, true]);
@@ -243,7 +242,7 @@ describe('the rest of a set is what was read of it', () => {
     expect(await tool(w, w.helper, 'decide_review', { rest: { setId: set, reading: read.reading, decision: 'decline' } })).toMatchObject({ declined: 2 });
 
     const again = { op: 'connection-add', relation: 'child', kind: 'birth', other: { newPerson: { name: 'Sam Alder', born: '1880' } }, allowDuplicate: true, allowUnusual: true };
-    const other = (await tool(w, w.member, 'update_person', send('abe', home('Marlow'), { changes: [home('Marlow'), again] }))).set;
+    const other = (await tool(w, w.plain, 'update_person', send('abe', home('Marlow'), { changes: [home('Marlow'), again] }))).set;
     const pieces = await tool(w, w.helper, 'get_review_set', { ref: other });
     const namesake = pieces.items.find((i: any) => i.mayAlreadyBe);
     const kept = await tool(w, w.helper, 'decide_review', { rest: { setId: other, reading: pieces.reading, decision: 'keep' } });

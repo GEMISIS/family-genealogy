@@ -4414,9 +4414,18 @@ person asked to agree gets one email for the set.
   `reading` that came with those).
 - The sender gets one email per set and call (how many were kept and not, and the reasons an administrator typed); a change outside a
   set keeps its own message. This holds for `POST /api/admin/profile-changes/decisions` too.
-- Through an assistant (`via: 'mcp'`, `assistantAdmin` needed) a removal, a change that would take anything out of the
+- **An assistant decides only what its own administrator sent** (`via: 'mcp'`; `ownPiece` in `core/suggestions.ts`): the
+  pieces whose recorded sender (`author_id`, written from the session or token they came with) is the account the
+  assistant acts for, whichever of its connections or tokens sent them, or its holder on the site. Anything else, from a
+  member, a member's assistant or another administrator, or with no sender on record, can be neither kept nor declined:
+  `refused`, `sent_by_others`, and it stays waiting. `rest` covers only the assistant's own part of a set and gives the
+  others back with that code. A member's text can therefore ask an assistant for no decision it could make. The tools say it:
+  `mayDecide` on every waiting piece; `mayDecide` and `onlyRead` (counts) on every entry of the queue; and
+  `waitForAPerson: {pieces, say, url}`, with the address of the review page, in `get_review_set` and `decide_review`. What
+  is applied at once, without waiting, is not touched by this.
+- Of those, a removal, a change that would take anything out of the
   record as it is at that moment (`takesAway`), a record or journey sent to replace one on record (by its id, or by the service and the battle), a picture, or anything with a file
-  attached may be declined but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
+  attached may be declined through an assistant but not kept: `refused`, `needs_person`. `decidedVia` says how each was decided.
 - A piece an administrator has hidden is decided by nobody until it is shown again: `409 hidden` on the site (`refused`,
   `hidden` in a list of decisions); to an assistant, to its sender and to whoever was asked it is `404 not_found`, as an
   id that does not exist. It is in no list or `reading`, and does not count against its sender's limits or as
