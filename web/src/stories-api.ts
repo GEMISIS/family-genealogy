@@ -30,6 +30,8 @@ declare module './types.ts' {
     minutes?: number;
     /** the names on its maps (at most 12) */
     places?: string[];
+    /** the cover's picture, so that the list asks for no other */
+    heroMedia?: Media;
   }
 }
 
@@ -114,6 +116,8 @@ export interface StoryDoc {
   version?: string;
   /** new pictures that wait with a draft (their sender and the administrators can open them) */
   waiting?: Record<string, Media>;
+  /** the pictures of the record the chapter shows, when it came with them (`refs.media` of the API) */
+  gallery?: Record<string, Media>;
   body: StoryBlock[];
   /** the API's own count of the minutes it takes to read (a draft and the read-only build have none: readMinutes) */
   minutes?: number;
@@ -341,6 +345,7 @@ export function toDoc(x: unknown): StoryDoc {
   /* what the API sends with a chapter: the source records it cites or draws on */
   const refs = isRecord(s.refs) ? s.refs.sources : undefined, all = Array.isArray(s.sources) ? s.sources : isRecord(refs) ? Object.values(refs) : null;
   if (all) doc.sources = Object.fromEntries(all.filter(isSource).map((x) => [x.n, x]));
+  if (isRecord(s.refs) && isRecord(s.refs.media)) doc.gallery = s.refs.media as Record<string, Media>;
   const fresh = draftSources(s.newSources);
   if (Array.isArray(s.generalSources)) doc.general = numbers(s.generalSources) || [];
   if (fresh.length) doc.fresh = fresh;

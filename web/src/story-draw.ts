@@ -1,7 +1,10 @@
 /* How the document of a story, or of a life story, is drawn on a page: its pictures, its cards of people, places to visit
    and journeys, its links and its numbers. The Stories section (stories.ts), a person's page (life-story.ts), and the
    cards in the editor (story-desk.ts) all draw with this; story-md.ts has the walk through the document. Both modes;
-   nothing here writes. */
+   nothing here writes.
+
+   Whoever draws asks first for the people and pictures a text names (story-needs.ts). A link is taken off only when
+   the server knows nobody by its id; a card or a place's picture that was not asked for is filled in when it arrives. */
 import './ui.ts';
 import { A, st, u } from './core.ts';
 import { drawRoutes, journeyCard, journeyPlans, journeysApi } from './journey.ts';
@@ -9,11 +12,12 @@ import type { JourneyBrief } from './journey.ts';
 import { shareButton } from './share.ts';
 import { marksHtml } from './story-cites.ts';
 import type { Cites } from './story-cites.ts';
+import { later, lookedUp, needPictures, personSlot, pictureOf } from './story-needs.ts';
+import { held, looking } from './people-cache.ts';
 import type { StoryHooks } from './story-md.ts';
-import type { LightPerson, Media, VisitEntry } from './types.ts';
+import type { Media, VisitEntry } from './types.ts';
 
 const esc = u.esc;
-function P(id: string): LightPerson | undefined { return st.P[id]; }
 export function cap(s: string): string { return s.charAt(0).toUpperCase() + s.slice(1); }
 function out(url: string | undefined, text: string, cls?: string): string { const href = u.safeUrl(url); return href ? '<a' + (cls ? ' class="' + cls + '"' : '') + ' href="' + esc(href) + '" target="_blank" rel="noopener">' + text + '</a>' : ''; }
 /** What someone is to the starting person, as start.ts words it ('' when no link is on record). */
@@ -57,15 +61,17 @@ export function figureOf(ctx: Pick<Drawing, 'figs'>, m: Media, words: string, al
 export function pairs(m: Media): boolean { return !(m.w && m.h && m.w / m.h > 1.7); }
 
 /** The picture of the gallery, or one that waits with this draft. */
-export function mediaOf(ctx: Pick<Drawing, 'waiting'>, id: string): Media | undefined { return st.M[id] || (ctx.waiting || {})[id]; }
+export function mediaOf(ctx: Pick<Drawing, 'waiting'>, id: string): Media | undefined { return pictureOf(id) || (ctx.waiting || {})[id]; }
 
 /* ---------- person cards ---------- */
 export function personCard(id: string, note?: string): string {
-  const p = P(id); if (!p) return '';
-  const when = u.when(p), rel = relOf(id);
-  return '<a class="sto-person ' + u.sideClass(p) + '" href="#p-' + esc(p.id) + '">' + u.avatar(p) + '<span class="sto-person-t"><b>' + esc(p.name) + '</b>' +
-    (when ? '<span class="sto-person-y">' + esc(when) + '</span>' : '') + (rel ? '<span class="sto-person-r">' + esc(cap(rel)) + '</span>' : '') +
-    (note ? '<span class="sto-person-n">' + esc(note) + '</span>' : '') + '</span></a>';
+  return personSlot(id, (p) => {
+    if (!p) return '';
+    const when = u.when(p), rel = relOf(id);
+    return '<a class="sto-person ' + u.sideClass(p) + '" href="#p-' + esc(p.id) + '">' + u.avatar(p) + '<span class="sto-person-t"><b>' + esc(p.name) + '</b>' +
+      (when ? '<span class="sto-person-y">' + esc(when) + '</span>' : '') + (rel ? '<span class="sto-person-r">' + esc(cap(rel)) + '</span>' : '') +
+      (note ? '<span class="sto-person-n">' + esc(note) + '</span>' : '') + '</span></a>';
+  });
 }
 
 /* ---------- place-to-visit cards (the article and the Places tab draw the same card) ---------- */
@@ -79,16 +85,25 @@ interface PlaceCardOptions {
   /** with a Share button: on the Places tab, where the card is the place's own page */
   share?: boolean;
 }
+/** Someone a place or a burial ground names, by the name the record of places has for them. */
+export const concerned = (q: { id: string; name: string }): string => (A.absent(q.id) ? esc(q.name) : '<a href="#p-' + esc(q.id) + '">' + esc(q.name) + '</a>');
+/* The picture of a place ('' when the record has none). For a caller that did not ask for it first, its frame stands
+   at once, with its place among the pictures, and the picture comes into it. */
+function placePicture(figs: Media[], e: VisitEntry, id: string): string {
+  const button = (i: number, m: Media): string => '<button type="button" class="sto-place-img" data-fig="' + i + '" aria-label="Enlarge: ' + esc(m.caption || e.title) + '"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy"></button>';
+  const m = pictureOf(id);
+  if (m || lookedUp(id)) return m ? button(figs.push(m) - 1, m) : '';
+  const i = figs.push({ id, file: '' }) - 1;
+  return later(needPictures([id]), () => { const got = pictureOf(id); if (!got) return ''; figs[i] = got; return button(i, got); }, (mark) => '<span class="sto-place-img" ' + mark + '></span>');
+}
 export function placeCard(ctx: { figs: Media[] }, e: VisitEntry, o: PlaceCardOptions = {}): string {
-  const m = e.media ? st.M[e.media] : undefined, rows: [string, string][] = [], h = o.h || 'h3';
+  const rows: [string, string][] = [], h = o.h || 'h3', pic = e.media ? placePicture(ctx.figs, e, e.media) : '';
   if (e.visit_note) rows.push(['Visiting', esc(e.visit_note)]);
   if (e.catalogue) rows.push(['Reference', esc(e.catalogue)]);
-  const who = (e.people || []).map((q) => (P(q.id) ? '<a href="#p-' + esc(q.id) + '">' + esc(q.name) + '</a>' : esc(q.name))).join(', ');
+  const who = (e.people || []).map(concerned).join(', ');
   const link = out(e.url, 'Open its page <span aria-hidden="true">↗</span><span class="sr"> (opens in a new tab)</span>', 'btn quiet small');
   const share = o.share ? shareButton('place', e.id, e.title, 'small') : '';
-  let pic = '';
-  if (m) { const i = ctx.figs.push(m) - 1; pic = '<button type="button" class="sto-place-img" data-fig="' + i + '" aria-label="Enlarge: ' + esc(m.caption || e.title) + '"><img src="' + esc(u.img(m)) + '" alt="' + esc(m.caption || '') + '" loading="lazy"></button>'; }
-  return '<article class="sto-place rel-' + esc(e.relevance) + (m ? ' has-img' : '') + '">' + pic +
+  return '<article class="sto-place rel-' + esc(e.relevance) + (pic ? ' has-img' : '') + '">' + pic +
     '<div class="sto-place-b"><p class="eyebrow">' + esc(kindLabel(e.kind)) + (REL_LABEL[e.relevance] ? ' <span class="sto-place-rel">' + esc(REL_LABEL[e.relevance]) + '</span>' : '') + '</p>' +
     '<' + h + '>' + esc(e.title) + '</' + h + '>' +
     ([e.institution, whereOf(e)].some(Boolean) ? '<p class="sto-place-where">' + esc([e.institution, whereOf(e)].filter(Boolean).join(' · ')) + '</p>' : '') +
@@ -104,10 +119,17 @@ export function placeCard(ctx: { figs: Media[] }, e: VisitEntry, o: PlaceCardOpt
 function phone(): boolean { return !!window.matchMedia && window.matchMedia('(max-width: 600px)').matches; }
 /* a globe while the article has globes to give (a phone gets one) */
 export function globeLeft(ctx: Drawing): boolean { const yes = ctx.globes < (phone() ? 1 : 4); if (yes) ctx.globes++; return yes; }
+/* The card of a journey, with its travellers. For a caller that did not ask for them first it comes once they are
+   here, with its map: the card names only those who are held. */
+function storyJourney(j: JourneyBrief, note: string, noMap: boolean): string {
+  const card = (): string => journeyCard(j, { note, noMap });
+  if (held.ready(j.people, looking.as)) return card();
+  return later(A.need(j.people), () => { setTimeout(() => { drawJourneys(document, { journeys: { [j.id]: j } }, () => true); }); return card(); });
+}
 /** How a document is drawn on a page (story-md.ts has the walk through it). */
 export function drawHooks(ctx: Drawing): StoryHooks {
   return {
-    person: (id) => (P(id) ? '#p-' + id : ''),
+    person: (id) => (A.absent(id) ? '' : '#p-' + id),
     sources: (marks) => marksHtml(ctx.cites, marks),
     picture: (ref, caption, words) => {
       const m = mediaOf(ctx, ref.replace(/^picture:/, ''));
@@ -117,7 +139,7 @@ export function drawHooks(ctx: Drawing): StoryHooks {
       if (kind === 'person') return personCard(id, note);
       if (kind === 'place') { const sp = ctx.places.find((x) => x.entry.id === id); return sp ? placeCard(ctx, sp.entry, { note }) : ''; }
       const j = ctx.journeys[id];
-      return j ? journeyCard(j, { note, noMap: !globeLeft(ctx) }) : '';
+      return j ? storyJourney(j, note, !globeLeft(ctx)) : '';
     },
     row: (kind, html) => {
       if (kind === 'person') return '<div class="sto-people">' + html.join('') + '</div>';

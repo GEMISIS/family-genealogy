@@ -2,11 +2,17 @@
    links, the dialogs its tools open (story-sheet.ts, so the text never moves under them), and the live list of its
    sources (story-sourcing.ts). The page that writes a story (story-edit.ts) and the popup a life story is written in
    (profile-story.ts) both use it, and give it its boxes, what it starts from, and what is said of what is written
-   (story-wording.ts); what is saved, and how, is theirs. Online only. */
+   (story-wording.ts); what is saved, and how, is theirs. Online only.
+
+   The people and pictures the text names are read, by id, before the editor is opened; one that comes later (a card
+   just added, or pasted) keeps its place until it is read (story-needs.ts). */
 import './ui.ts';
 import { reloadIfUpdated } from './fresh.ts';
 import { st, u } from './core.ts';
-import { parentsLine, personPicker } from './personfield.ts';
+import { parentsLine, peopleReady, personPicker } from './personfield.ts';
+import { canDraw, later, lookedUp, needDrawing, needPictures, pictureOf } from './story-needs.ts';
+import type { Beside } from './story-needs.ts';
+import { namedBy } from './story-named.ts';
 import { store } from './store.ts';
 import { journeyCard, journeyRoute, journeyWhen, journeysApi } from './journey.ts';
 import type { JourneyBrief } from './journey.ts';
@@ -31,6 +37,9 @@ const esc = u.esc;
 const P = (id: string): LightPerson | undefined => st.P[id];
 const known = <T>(x: T | null | undefined): x is T => x != null;
 const line = (id: string): string => u.val(id).replace(/\s+/g, ' ');
+
+/* stands for a picture that is still being read */
+const HOLD = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=#';
 
 type Lib = { rich: typeof import('./richtext.ts'); text: typeof import('./story-text.ts') };
 let lib: Promise<Lib> | null = null;
@@ -62,6 +71,8 @@ export interface DeskOptions {
   pictures: readonly NewPicture[];
   /** new pictures that wait with a draft already sent */
   waiting?: Record<string, Media>;
+  /** pictures of the record that came with what is being changed */
+  gallery?: Record<string, Media> | null;
   /** the people it is about, those its text names included: what is theirs is offered first */
   people(): string[];
   /** who is in a new picture to begin with */
@@ -79,6 +90,9 @@ export interface Desk {
   markdown(): string;
   /** the picture behind a reference, or null when it is not there any more */
   picture(ref: string): { src: string; alt: string } | null;
+  /** reads the pictures `md` (and the cover) name that have not been looked up, before `picture` is asked about them;
+      null when there are none */
+  lookUp(md: string, cover?: string): Promise<void> | null;
   /** the new pictures `md` places, or that `also` refers to, as they are sent */
   pictures(md: string, also?: string): NewPicture[];
   /** the dialog that chooses a picture for another place than the text (a story's cover) */
@@ -105,13 +119,28 @@ export function storyDesk(o: DeskOptions): Desk {
   /* ---- pictures ---- */
   function mediaOf(ref: string): { src: string; alt: string } | null {
     if (ref.startsWith('upload:')) { const p = added.get(ref.slice(7)); return p ? { src: p.url, alt: p.caption || 'The new picture' } : null; }
-    const id = ref.slice(8), m: Media | undefined = st.M[id];
+    const id = ref.slice(8), m = pictureOf(id);
     if (m) return { src: u.full(m) || '', alt: m.caption || 'A picture' };
     const w = (o.waiting || {})[id];
-    return w ? { src: pictureSrc(id), alt: w.caption || 'The new picture' } : null;
+    if (w) return { src: pictureSrc(id), alt: w.caption || 'The new picture' };
+    if (lookedUp(id)) return null;
+    /* pasted in: it keeps its place, and is put there when it has been read */
+    const held = HOLD + encodeURIComponent(id);
+    needPictures([id]).then(() => {
+      o.box.querySelectorAll<HTMLImageElement>('img[src="' + held + '"]').forEach((img) => {
+        const now = mediaOf(ref);
+        if (now) { img.src = now.src; img.alt = now.alt; return; }
+        const gone = document.createElement('p'); gone.className = 'st-gone'; gone.textContent = 'This picture is not there any more. Remove it, or choose another.'; img.replaceWith(gone);
+      });
+    }, () => undefined);
+    return { src: held, alt: 'A picture' };
   }
+  const lookUp = (md: string, cover?: string): Promise<void> | null => {
+    const ids = namedBy(md, { hero: cover }).media.filter((id) => !lookedUp(id) && !(o.waiting || {})[id]);
+    return ids.length ? needPictures(ids) : null;
+  };
   const pictureFor = (title: string, ok: string, closed: () => void, chosen: (p: ChosenPicture) => void): void => {
-    pictureSheet({ title, ok, people: o.people(), words: o.words, tagged: o.tagged, closed, chosen: (p) => { if (p.added) added.set(p.added.uploadId, p.added); chosen(p); } });
+    pictureSheet({ title, ok, people: o.people(), words: o.words, tagged: o.tagged, alive: o.alive, closed, chosen: (p) => { if (p.added) added.set(p.added.uploadId, p.added); chosen(p); } });
   };
 
   /* ---- the tools ---- */
@@ -129,6 +158,9 @@ export function storyDesk(o: DeskOptions): Desk {
   const noteField = (label: string, value = ''): string => u.field({ id: 'se-note', label, optional: true, value, attrs: ' maxlength="' + DRAFT_LIMITS.note + '" autocomplete="off"' });
   /* a link to someone, or their card */
   function personSheet(t: Lib['text'], view: EditorView): void {
+    /* those it offers are read first, with their parents */
+    const wait = peopleReady([...o.people(), t.chosenWords(view.state)?.person]);
+    if (wait) { wait.then(() => { if (o.alive() && !view.isDestroyed && !sheetOpen()) personSheet(t, view); }, () => { o.say('The people of the ' + it + ' could not be read. Try again.'); }); return; }
     const at = t.chosenWords(view.state), radio = (val: string, on: boolean, words: string, small: string): string => '<label class="srcf-opt"><input type="radio" name="se-how" value="' + val + '"' + (on ? ' checked' : '') + '><span><b>' + words + '</b><small>' + small + '</small></span></label>';
     const some = o.people().map(P).filter(known).slice(0, 8);
     let who: { id: string; name: string } | null = at && at.person ? P(at.person) || null : null;
@@ -200,11 +232,22 @@ export function storyDesk(o: DeskOptions): Desk {
 
   /* ---- the editor ---- */
   const figs: Media[] = [];
-  function card(kind: CardKind, id: string, note: string): string {
+  /* what a card of each kind shows beside its own words */
+  function cardNeeds(kind: CardKind, id: string): { people: string[]; beside: Beside } {
+    const e = kind === 'place' ? visits.get(id) : undefined, j = kind === 'journey' ? journeys.get(id) : undefined;
+    return { people: kind === 'person' ? [id] : [], beside: { places: e ? [{ entry: e }] : [], journeys: j ? { [id]: j } : {} } };
+  }
+  function drawCard(kind: CardKind, id: string, note: string): string {
     if (kind === 'person') return personCard(id, note);
     if (kind === 'place') { const e = visits.get(id); return e ? placeCard({ figs }, e, { note }) : ''; }
     const j = journeys.get(id);
     return j ? journeyCard(j, { note, noMap: true, noLink: true }) : '';
+  }
+  /* the editor takes '' for a card of something that is not there, so one still being read says so itself */
+  function card(kind: CardKind, id: string, note: string): string {
+    const n = cardNeeds(kind, id), docs = [{ people: n.people }];
+    if (canDraw(docs, n.beside)) return drawCard(kind, id, note);
+    return later(needDrawing(docs, n.beside), () => drawCard(kind, id, note) || '<p class="st-gone">This is not in the record any more. Remove it.</p>');
   }
   function open(): Promise<RichEditor | null> {
     const said = storyRefs(parseStory(o.now)).sources.concat(o.general.filter((m): m is number => typeof m === 'number'));
@@ -214,6 +257,15 @@ export function storyDesk(o: DeskOptions): Desk {
       (vis ? vis.entries : []).forEach((e) => { visits.set(e.id, e); });
       js.forEach((j) => { journeys.set(j.id, j); });
       book.learn(src);
+      /* everyone and every picture the text and its cards name, so that nothing is drawn as missing that is not */
+      const refs = [o.now, o.was].map((x) => storyRefs(parseStory(x)));
+      return needDrawing([o.now, o.was, { people: o.people() }], {
+        places: refs.flatMap((r) => r.visits).flatMap((id) => { const e = visits.get(id); return e ? [{ entry: e }] : []; }),
+        journeys: Object.fromEntries(refs.flatMap((r) => r.journeys).flatMap((id) => { const j = journeys.get(id); return j ? [[id, j] as const] : []; })),
+        pictures: o.gallery, waiting: o.waiting,
+      }).then(() => m);
+    }).then((m) => {
+      if (!m || !o.alive()) return null;
       ed = m.rich.mountRichText(o.box, {
         value: o.was, label: o.label, onChange: () => { o.changed(); if (ed) book.draw(); },
         ext: m.text.storyText({
@@ -228,7 +280,7 @@ export function storyDesk(o: DeskOptions): Desk {
   }
 
   return {
-    book, open, markdown, picture: mediaOf,
+    book, open, markdown, picture: mediaOf, lookUp,
     pictures: (md, also) => { const used = new Set(refsIn(md).concat(also || [])); return [...added.values()].filter((p) => used.has('upload:' + p.uploadId)).map(({ url: _url, ...p }) => p); },
     choosePicture: (title, ok, chosen) => { pictureFor(title, ok, () => undefined, (p) => { chosen(p.ref); }); },
     copy: () => (ed && L ? L.text.copyOf(ed.view) : { html: '', text: '' }),

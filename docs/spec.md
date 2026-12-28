@@ -718,8 +718,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
     `A.leadKids` and `A.stepKids` give the ids of `leadChildren` and `stepChildren`.
   - `A.everyone()` reads the whole index and all pictures in parts, once for all who ask, into `st.index`, `st.P`,
     `st.media` and `st.M`. A page that still needs them says so in its own module, `A.wholePage(<route word or
-    pattern>)`; most pages of the record do for now. The Tree pages (below), the account page, the sign-in
-    pages, the setup before its later steps, `/shared/…` and the redirects do not. A visit that opens at a whole page asks for everyone beside `meta`.
+    pattern>)`; most pages of the record do for now. The Tree pages and the Stories pages (below), My story, the account
+    page, the sign-in pages, the setup before its later steps, `/shared/…` and the redirects do not. A visit that opens at a whole page asks for everyone beside `meta`.
   - The router waits before it calls a page: for everyone when the page is whole, else for the people its address
     names (which is how a slug is resolved: until its person is held a slug passes through as it is, and a link to
     someone not held is `/people/<id>`). A page opened meanwhile is the one that is drawn (`src/page-turn.ts`).
@@ -741,6 +741,24 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
       so a change of width asks for nothing. Moved down to an ancestor, the trail back up comes from the line of the
       person whose tree it is, read only as far as that ancestor, and not at all for someone who is not one.
     - The read-only build reads the whole line from its files before the first drawing.
+  - Stories (`src/stories.ts`, the writing page `src/story-edit.ts` and its desk `src/story-desk.ts`, a review's
+    before and after `src/story-review.ts`, a change to a life story `src/story-card.ts`, `src/story.ts` for My story)
+    need people and pictures only by id:
+    - One function lists what a text names (`src/story-named.ts`: the story's own people and cover, links and person
+      cards, pictures, and the same in the older blocks). Everything is asked for before it is drawn
+      (`src/story-needs.ts`, `needDrawing`): the people with `A.need`, with those on the cards of places and journeys,
+      and the pictures from the story's own answer (`refs.media`) or `GET /api/pictures?ids=`. A link is taken off only
+      when `A.absent` says there is nobody by that id (online the server has already left out what may not be seen).
+    - A caller that builds its HTML at once (a card of the review queue, a card or a pasted picture in the editor), or
+      that did not ask first for a card's person, travellers or place picture (a life story on a person's page, a
+      journey's places to see), gets a place, which is filled when what it shows has arrived.
+    - The list of stories draws each cover from its row's `heroMedia` and asks for nothing.
+    - Places to visit asks for the people it names while they are at most 400, so that each link carries the person's
+      name; with more, the links are by id (`/people/<id>`), which opens the same page.
+    - The editor's picture chooser is `GET /api/pictures?q=&first=<the story's people>&limit=24`; "Pictures of the
+      people in this story first" is said when the first of them names one.
+    - My story asks for the member's own person, those in their pictures and those on their moves, and calls
+      `placesReady()` before its forms.
   - Freshness: once an answer with a higher `rev` has been seen, people held from an older record still show and are
     asked for again at the next `A.need`; everyone is read again behind the next whole page, which does not wait.
     `A.reloadIndex()`, after a page's own change, reads `meta` and the chapters again and marks everything out of date;
