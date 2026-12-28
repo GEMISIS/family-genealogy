@@ -27,7 +27,7 @@ const digest = (s: string) => createHash('sha256').update(s, 'utf8').digest();
 export const fromTheSite = (shown: string | undefined, edgeKey: string): boolean => !!shown && timingSafeEqual(digest(shown), digest(edgeKey));
 
 /** One line in the counters: an IPv4 address, or the /64 of an IPv6 one (the least a single home is given). */
-function network(address: string): string {
+export function network(address: string): string {
   const kind = isIP(address);
   if (kind === 4) return address;
   if (kind !== 6) return 'unknown';

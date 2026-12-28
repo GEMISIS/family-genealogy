@@ -1,6 +1,6 @@
 /**
  * A small, entirely invented family used by every test, plus helpers to stand the whole API up
- * on the in-memory implementations and talk to it like a browser would (cookie jar included).
+ * on the in-memory implementations or on those of a self-hosted site (stores.ts) and talk to it like a browser would (cookie jar included).
  *
  *   abe (gen 5; possible father: zed) ── sam ─┬─ ned ─┬─ gus ─┬─ tom ─┬─ kit   (root children:
  *                         └ ike (brother)  eve ┘  ada ┘  ivy ┘  ana ┘  wren    kit and wren)
@@ -25,12 +25,12 @@ import { lambdaHandler } from '../src/handler';
 import type { ApiGatewayV2Event, ApiGatewayV2Result, HttpReq, HttpRes } from '../src/http';
 import type { MemoryAuthOptions } from '../src/memory/auth';
 import { MemoryAuthProvider } from '../src/memory/auth';
-import { MemoryBlobStore } from '../src/memory/blobs';
-import { MemoryKV } from '../src/memory/kv';
 import { MemoryMailer } from '../src/memory/mail';
 import type { WebAnswer } from '../src/memory/web';
 import { MemoryWebFetcher } from '../src/memory/web';
-import type { MailMessage, Mailer } from '../src/ports';
+import type { KV, MailMessage, Mailer } from '../src/ports';
+import type { TestBlobs } from './stores';
+import { closeStores, testStores } from './stores';
 import type { App } from '../src/router';
 import { createApp } from '../src/router';
 
@@ -270,13 +270,13 @@ export const EDGE_KEY = 'what-cloudfront-says';
 export interface TestApp {
   app: App;
   /** What expires by itself: tokens, pending sign-ins, rate counters. */
-  kv: MemoryKV;
+  kv: KV;
   /** The database of record: PostgreSQL in this process, migrated and filled by the real import. */
   db: PgliteDb;
   auth: MemoryAuthProvider;
-  blobs: MemoryBlobStore;
+  blobs: TestBlobs;
   /** The archive bucket of saved source copies (its fake presigned URLs are on `archive.invalid`). */
-  archive: MemoryBlobStore;
+  archive: TestBlobs;
   /** The test clock, milliseconds. Move it with `advance`. */
   now(): number;
   advance(ms: number): void;
@@ -337,6 +337,7 @@ export async function closeDatabases(): Promise<void> {
   const all = [...opened];
   opened.clear();
   await Promise.all(all.map((db) => db.close().catch(() => undefined)));
+  closeStores();
 }
 
 /** A database as a new deployment has it after its first migration: the schema, and nobody in it. */
@@ -361,12 +362,10 @@ export function makeApp(opts: { raw?: RawData; empty?: boolean; idTokenTtl?: num
   }
   if (given.journeys !== undefined) raw.journeys = given.journeys;
   if (given.structured !== undefined) raw.structured = given.structured;
-  const kv = new MemoryKV(now);
+  const { kv, accounts, blobs, archive } = testStores(now);
   const db = opts.empty ? newDatabase() : seededDatabase(raw);
-  const blobs = new MemoryBlobStore();
-  const archive = new MemoryBlobStore();
   archive.host = 'archive.invalid';
-  const auth = new MemoryAuthProvider({ now, idTokenTtl: opts.idTokenTtl, ...(opts.auth ?? {}) });
+  const auth = new MemoryAuthProvider({ now, store: accounts, idTokenTtl: opts.idTokenTtl, ...(opts.auth ?? {}) });
   // Every account belongs to a person. A test that seeds a user straight into the identity provider
   // gets the account row with it, as the account of the next living adult nobody has taken
   // (`seedAccount` names the person instead). The row is written before the next request is served.

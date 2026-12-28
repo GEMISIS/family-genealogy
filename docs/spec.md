@@ -7,6 +7,8 @@ them (one person, one use, at most 30 days), or with an account an administrator
 pool. Signed-in people can browse, search sub-trees, add to their own story, suggest additions with
 sources, and connect an MCP client. An admin approves suggestions before they become part of the
 record. The record itself lives in a SQL database (Aurora DSQL); nothing about the family is in git.
+The same site also runs without AWS, as one process on a machine of the operator's ("A site on a machine of one's own"). Where this
+file names an AWS service, that section says what stands in its place there.
 
 This file is the contract between the parts. If you are building one part, build to this; if the
 contract is wrong or missing something, fix the spec in the same change and say so in your report.
@@ -46,8 +48,10 @@ services/api/       the Lambdas (TypeScript): the site API (auth, tree, suggesti
 db/                 schema/NNN_name.sql (the database migrations) and seed/*.json (generic history and wars; no family)
 infra/              AWS CDK app (TypeScript)
 scripts/            deploy, db-migrate, db-seed, import-workspace, db-verify-import, db-export, db-bootstrap-admin,
-                    create-account, make-admin, publish-data (pictures), sync-archive, check-public
-docs/               this spec, database.md, deploy.md, mcp.md
+                    create-account, make-admin, publish-data (pictures), sync-archive, check-public; for a self-hosted
+                    site local-admin, local-backup, local-import
+self-host.example.conf   the settings of a self-hosted site, each explained (committed; the real one is in its data folder)
+docs/               this spec, database.md, deploy.md, self-hosting.md, mcp.md
 .github/workflows/  ci.yml (check-public, typecheck, tests, web build, offline cdk synth with cdk-nag; no deploy)
 ```
 
@@ -750,7 +754,12 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
   link with the content type and exact length signed in; `head`; `copy`; removal of every version),
   `ImageProcessor`. Two blob stores reach the routes:
   `deps.blobs` (the data bucket) and `deps.archive` (the archive bucket; optional).
-  Implementations: `aws/` (Cognito, DynamoDB, S3, Lambda) and `memory/` (in-process; used by tests and the local dev server).
+  Implementations: `aws/` (Cognito, DynamoDB, S3, Lambda), `disk/` (a self-hosted site: a folder and SQLite) and `memory/`
+  (in-process; used by tests and the local dev server). No file of `disk/`, `memory/`, `identity/` or `core/` imports `aws/`.
+- `identity/` — the site's own identity provider, behind the same `AuthProvider`: `provider.ts` (all the rules), `store.ts` (where its
+  accounts are: `memory/auth-store.ts` or `disk/auth-store.ts`), `passwords.ts` (scrypt), `keys.ts` (what its tokens are signed with).
+- `core/site-shell.ts` — headers, paths and pages of the site, for CloudFront (`infra/lib/site.ts`) and the self-hosted server alike;
+  `core/limits.ts` — the limits per address and how long files are kept, for the firewall and the buckets and for it alike.
 - `db/` — the database of record: `pg.ts` (Aurora DSQL through `pg`, an IAM token per connection) and `pglite.ts`
   (PostgreSQL in process, for tests and the local dev server) behind one `Db` interface; `migrate.ts` (the
   migration runner); `sync.ts` (a plan of row changes, cut into transactions under DSQL's limits, with the
@@ -774,6 +783,7 @@ person carries the profile URL `<siteOrigin>/people/<id>` (a clean address by id
 - `routes/*.ts` — the HTTP routes above. `mcp/` — MCP JSON-RPC + tools. `oauth/` — OAuth server + token service.
 - `handler.ts` — the api Lambda's entry (routes by path); `imageHandler.ts` — the image function;
   `exportHandler.ts` — the nightly export. There are no Cognito triggers.
+- `disk/serve.ts` — `npm run serve`: a self-hosted site.
 - `local.ts` — `npm run dev` (`npm run dev:empty`: a record with nobody in it, and one administrator made as the Cognito console makes one): a Node HTTP server on :8787 that serves `web/` in api mode and the API
   with the memory implementations and a PGlite database, migrated, seeded from `db/seed/` and filled by the real
   import from `<workspace>/site/data` (plus `<workspace>/api-data/copies.json` and the research's journeys and
@@ -1100,6 +1110,8 @@ another host. `js/config.js` sets `window.FH = {mode:"static"|"api", title?, geo
   token. Refuses an account that does not exist or is not `CONFIRMED`, and refuses to remove the last admin.
 - `scripts/db-export.ts` — runs the export by hand: invokes the export function, or with `--to <dir>` writes
   every table as NDJSON to a private folder (how approved suggestions and the change log come back to the research).
+- For a self-hosted site, with `--config <site.conf>` and no AWS: `scripts/local-admin.ts` (the first administrator; a temporary password
+  for somebody), `scripts/local-backup.ts` (makes, checks, restores and opens a backup), `scripts/local-keys.ts` (new keys), `scripts/local-import.ts` (brings a site over from AWS).
 - Invites are made on the admin page only (`POST /api/admin/invites`); there is no invite script.
   All read `infra/config.json` and the stack outputs, use the configured profile, and check that its account is the configured one.
 
@@ -1169,6 +1181,62 @@ What infra grants (least privilege; ask before relying on anything else):
   checked against its hash; a test holds the range and the lock together). Node 26, arm64, logs kept 1 month.
   If an entry file is missing, synth stops with a message; `-c allowMissingApi=true` synthesizes
   503/reject stubs for review only.
+
+## A site on a machine of one's own
+
+`npm run serve -- --config <data folder>/site.conf` (`services/api/src/disk/serve.ts`): the whole site as one Node process, for a family to rely
+on. The operator's guide is [self-hosting.md](self-hosting.md). The router, the routes, the MCP server and OAuth are the same code; what differs is
+behind the ports and in front of the router. `npm run dev` stays what it was, in memory and for developers.
+
+| On AWS | Here |
+|---|---|
+| Cognito | `identity/provider.ts` over `state/state.sqlite`; the tests and `npm run dev` run the same provider in memory |
+| DynamoDB | `disk/kv.ts`, a table of `state.sqlite` (`node:sqlite`, WAL, `synchronous=FULL`); what has run out is never read and swept hourly |
+| Aurora DSQL | PGlite in the process, in `database/`, with every commit flushed to the disk (`db/pglite.ts` `durable`); or a PostgreSQL server (`DATABASE_URL`, `db/postgres.ts`). Migrations run at the start, without the statements about database roles |
+| The two buckets | `disk/files.ts`, `files/data/` and `files/archive/` with the same keys. A file written over is kept as a version (90 and 365 days); `remove` takes every version |
+| Presigned S3 links | `disk/links.ts`: `/local-media/<key>`, `/local-archive/<key>`, and `/local-upload/<key>` for the one `PUT` of an upload |
+| The image function | `core/images.ts`, in the process, one picture at a time and eight waiting (`disk/pictures.ts`); beyond that `503 pictures_busy` |
+| SES, and Cognito's own mail | `disk/mail.ts` through `disk/smtp.ts`; the words are `core/email-templates.ts` for both |
+| The copy function, the nightly export, the buckets' lifecycle rules | `disk/jobs.ts`: timers, one run of each at a time. Exports go to `exports/<date>/`, 35 days of them |
+| CloudFront | `disk/server.ts`: the shell read into memory at the start, `servedAs` and `securityHeaders` of `core/site-shell.ts`. TLS is the operator's proxy |
+| The web firewall and the API's throttle | `disk/limits.ts`: the same two limits per place (an IPv4 address or an IPv6 /56), counted in memory, and `REQUESTS_PER_SECOND` (500, at least 420: three dozen places at their own limit) for the API as a whole; 50 requests under way and 100 connections for one place, 300 requests at once and 50 a second after that |
+
+**The settings** are one file, `site.conf` (`disk/config.ts`; every setting is in `self-host.example.conf`, which a test reads). An unknown name is a
+fault. It does not start: listening beyond this machine without a proxy, an `http` address that is not this machine's (both unless
+`ALLOW_PLAIN_HTTP=yes`, which warns each time), an `https` address without `PROXY_ADDRESSES`, mail or a database elsewhere without checked TLS.
+
+**Who is asking.** With `PROXY_ADDRESSES` a connection from any other address gets 403, and the visitor is the last address in `PROXY_HEADER` that is
+not a proxy's. Without it the visitor is the other end of the connection and no header is read.
+
+**Accounts.** Passwords: scrypt (N=2^15, r=8, p=3), two at once and forty waiting, four of them from one place, beyond that `limit`, which
+counts as no try; whoever has shown a session or comes from a place the account was signed in to from has a line and a runner of their own. One at an older cost is stored anew when it
+is next used. ID tokens: HS256 with a key of `keys.json`, named in the token (`kid`), replaced every 90 days, the one before believed for two hours
+more; audience the site's own id. Refresh tokens: 32 random bytes, kept as SHA-256, a year from the sign-in, not rotated (the pool does not either).
+Emailed codes and places are kept as HMACs. Wrong passwords: 10 in 15 minutes from one place for one address; 100 in an hour for one address from
+everywhere, which does not hold for a place that account was signed in to from in the last 180 days. A code for a new password: 8 digits, an hour, ten tries.
+Where codes are emailed, an account without a second step counts as having that one, so it gets no code for a new password. Authenticator keys are stored encrypted
+(AES-256-GCM, `Hider`). A sign-in under way ends with every change of the password or the second step. A registration code can be renewed or used only for an account that a registration made
+(`StoredUser.registration`), and only by the browser that began that very registration (`core/pending-registration.ts`, bound to the account's id).
+An address without an account costs the same hash and counts the same, and mail to somebody who has only typed an address is not waited for.
+
+**Links to files.** An HMAC over the method, the store, the key, the end, and how the file is delivered (or the type and exact size that may be sent). The
+file comes from the site's own origin here, so whatever its link says only JPEG, PNG, GIF, WebP and plain text open in the browser, everything
+else, PDF included, is a download, and all of it carries `default-src 'none'; sandbox`. An upload link takes one file once (`409` after that), three at a time for one account, and none when
+less than `KEEP_FREE_MB` would be left (`507 no_room`).
+
+**Without a mail server** (`config.mailless`) `POST /api/auth/register` and `/resend` answer with the registration code itself (`{next: "confirm", code}`), which
+the page enters by itself; where there is nothing to finish the answer has a code that will not work. `js/config.js` says `noMail: true`, and the
+pages speak of no email. `emailCodes` is false, so the second step is an authenticator app.
+
+**One process** has a data folder open at a time (a lock the system holds, `state/lock.sqlite`). A script that needs the running site's database asks
+through a table of `state.sqlite`, which only whoever may write in the folder can do.
+
+**A backup** (`disk/backup.ts`): the record in one transaction as the export writes it, then `state.sqlite`, the keys and settings, then the files, with
+a hash of each in `backup.json`; sealed into one file (`disk/seal.ts`: scrypt N=2^17, AES-256-GCM in pieces of 256 KiB, each bound to its place and to whether it is
+the last). It is read to its end before anything is restored, and only plain files with names a backup can have are taken. A running site is told the key of the one
+file, never the passphrase. `scripts/local-keys.ts --rotate` changes all keys and ends everything made with them (`disk/rotate.ts`). It is restored by `db/load.ts`: the migrations the export had, the rows, then the migrations since.
+
+The API's tests run on both sets of implementations (`npm test`, `npm run test:disk`; `test/stores.ts`).
 
 ## Research scope and consent (family rule; enforced by the API and the MCP server)
 
@@ -1974,7 +2042,7 @@ then with "(name typed by the account holder)" after it (`core/author-name.ts`).
     deleted (`uploads.forget`).
   - *What it is* is read from the first bytes (`fileTypeOf`: JPEG, PNG, TIFF, PDF), never from the
     `Content-Type` or the address. HTML, SVG, WebP and everything else are refused, with what to give instead.
-  - *How* (the port `WebFetcher`; `aws/web-fetch.ts`, and `memory/web.ts` for tests and the local server): https
+  - *How* (the port `WebFetcher`; `core/web-fetch.ts`, and `memory/web.ts` for tests and the local server): https
     on port 443, no user name or password, no address written as a number, no private name; the name is resolved
     once, by the connection, and every address it resolves to must be public (`core/public-address.ts`, the
     guard the client metadata documents share), so nothing can answer differently between the check and the
@@ -2343,7 +2411,7 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
 - **Limits.** 5 wrong codes end a sign-in; 30 code attempts per account per day; an authenticator code works once.
 - **MCP and OAuth** inherit all of it: `/oauth/authorize` rides the site session, which does not exist before the
   second factor (test: `test/oauth.test.ts` "inherits two-factor sign-in"). Bearer tokens are unaffected.
-- **Locally and in tests** the in-memory provider (`memory/auth.ts`) asks for the same steps and checks real TOTP
+- **Locally, in tests and on a self-hosted site** the site's own provider (`identity/provider.ts`; in memory: `memory/auth.ts`) asks for the same steps and checks real TOTP
   codes (`core/totp.ts`). The dev server emails codes by default, as a family's site does: it prints them
   (`[local] sign-in code for …`), and the link of an invitation or of a new password. `FH_DEV_EMAIL_CODES=0` is a site that
   cannot send them (an authenticator app for everyone, invites as links only). `FH_DEV_INVITE_FOR=<person id>` chooses

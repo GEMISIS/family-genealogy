@@ -11,9 +11,7 @@ import { Client, ORIGIN, PASSWORD, inviteFor, makeApp, seedAccount, signIn, sign
 const DAY = 86400_000, EMAIL = 'bea@example.org', OTHER = 'Strangers-Horse-1';
 const mailed = (t: TestApp) => {
   const codes: string[] = [];
-  const a = t.auth as unknown as { send(k: string, e: string): string };
-  const send = a.send.bind(a);
-  a.send = (k, e) => { codes.push(`${k}:${e}`); return send(k, e); };
+  t.auth.onSent = (kind, email) => codes.push(`${kind}:${email}`);
   return codes;
 };
 const login = (t: TestApp, password: string, email = EMAIL) => new Client(t.app).post('/api/auth/login', { email, password });

@@ -150,6 +150,8 @@ export interface AdminDeps {
   tokens: TokenService;
   /** Refuses the ID tokens an account has out, on every warm function at once (core/session.ts `endIdTokens`). */
   endSessions(sub: string): Promise<void>;
+  /** An account is gone: a browser that began a registration at its address has nothing to finish. */
+  registrationGone?(email: string): Promise<void>;
   uploads: UploadService;
   /** Removes a file sent with a suggestion for good, as its own route does (core/suggestions.ts). */
   removeAttachment: (admin: SessionUser, uploadId: string, body: unknown) => Promise<{ versions: number }>;
@@ -962,7 +964,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
 
       if (kind === 'account') {
         if (id === admin.sub) return refuse(400, 'cannot_change_self', 'You cannot remove your own account.');
-        if (!(await db.query('SELECT 1 FROM fh.account WHERE id = $1', [id])).length) return notFound('account');
+        const [row] = await db.query<{ email: string }>('SELECT email FROM fh.account WHERE id = $1', [id]);
+        if (!row) return notFound('account');
         // the address the notice goes to, read while the identity still exists
         const address = (await deps.notices?.addressOf(id)) ?? null;
         // sessions and agent tokens end first; then the row and the identity together, the identity last and inside the
@@ -977,6 +980,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
           await writeAudit(q, nowMs, admin, { action: 'account-removed', kind: 'account', target: id, reason });
           await deps.auth.deleteUser(id);
         });
+        // (a registration that was never finished may still be held by a browser: whoever has the address next is not its business)
+        await deps.registrationGone?.(row.email);
         deps.forgetUser(id);
         deps.log?.('admin_removed', { kind, by: admin.sub });
         await deps.notices?.send(address, { kind: 'account-removed' });

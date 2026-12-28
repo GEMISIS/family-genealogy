@@ -160,8 +160,8 @@ export function safeFileName(name: unknown, ext: string): string {
   return `${base || 'scan'}.${ext}`;
 }
 
-export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; images?: ImageProcessor; web?: WebFetcher; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): UploadService {
-  const { db, kv, blobs, now } = deps;
+export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; images?: ImageProcessor; web?: WebFetcher; perDay?: number; now: () => number; log?: (event: string, fields?: Record<string, unknown>) => void }): UploadService {
+  const { db, kv, blobs, now, perDay = UPLOADS_PER_DAY } = deps;
   const view = (u: UploadRow): Attachment => ({ id: u.id, name: u.name, type: u.content_type, size: Number(u.bytes) });
   const read = async (id: string): Promise<UploadRow | null> => {
     const row = (await db.query<UploadRow>('SELECT * FROM fh.attachment WHERE id = $1', [id]))[0];
@@ -203,8 +203,8 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
   };
 
   const spend = async (user: SessionUser): Promise<void> => {
-    if (await allowToday(kv, user.sub, 'upload', UPLOADS_PER_DAY, now())) return;
-    throw new SuggestionError(429, 'too_many_uploads', `You have attached ${UPLOADS_PER_DAY} files today, which is the daily limit. Try again tomorrow.`);
+    if (await allowToday(kv, user.sub, 'upload', perDay, now())) return;
+    throw new SuggestionError(429, 'too_many_uploads', `You have attached ${perDay} files today, which is the daily limit. Try again tomorrow.`);
   };
 
   /** The row of a new upload in quarantine. Its file is still to come. */

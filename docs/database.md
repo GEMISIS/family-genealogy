@@ -480,3 +480,6 @@ cluster); the nightly export of every table as newline-delimited JSON to
 `s3://<data bucket>/exports/<date>/`, kept 35 days; and the versioned buckets for the files.
 A removal for good deletes rows and every stored version of the files at once, but the recovery
 window and the exports still hold the removed rows until they age out (at most 35 days).
+
+A self-hosted site has the export in its data folder, and a backup of everything in one command
+([self-hosting.md](self-hosting.md#backups)); `services/api/src/db/load.ts` puts an export into an empty PostgreSQL database.

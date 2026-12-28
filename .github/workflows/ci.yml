@@ -62,7 +62,8 @@ jobs:
         run: npx cdk synth --no-notices --quiet -c nag=true
 
   # The API's tests are many, and each test file starts its own database: in four parts side by side, so that no one
-  # runner has to get through them all inside its time.
+  # runner has to get through them all inside its time. All of it twice: with accounts, short-lived records and files in
+  # memory, and on disk, as a self-hosted site has them (test/stores.ts).
   api-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -70,8 +71,10 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
+        stores: [memory, disk]
     env:
       CI: "true"
+      FH_TEST_STORES: ${{ matrix.stores }}
       GIT_DEFAULT_HASH: sha256
     steps:
       - uses: actions/checkout@v5
@@ -87,7 +90,7 @@ jobs:
       - name: the sample family, which some tests read as built
         run: npx tsx tools/build.ts --workspace sample
 
-      - name: services/api tests, part ${{ matrix.part }} of 4
+      - name: services/api tests (${{ matrix.stores }}), part ${{ matrix.part }} of 4
         working-directory: services/api
         run: npx vitest run --exclude test/tree-scale.test.ts --shard=${{ matrix.part }}/4
 

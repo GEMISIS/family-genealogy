@@ -1,7 +1,7 @@
 # Family history
 
 A private website for your family's history, every branch of it: the tree, the stories, the places and the pictures, on your own address and
-in your own AWS account, open only to the relatives you invite.
+in your own AWS account or on a machine of your own, open only to the relatives you invite.
 
 ![A family's home page: a tree grown from their own ancestors, with the pages for people, places, stories and photographs around it](docs/screenshots/hero.png)
 
@@ -66,11 +66,11 @@ in your own AWS account, open only to the relatives you invite.
   family with no tie to yours at all. Each person who signs in sees it from where they stand: their own tree, their own
   father's side and mother's side, how everyone is related to them, or that they are not.
 - **It is yours.** It runs in your own AWS account, on your domain, with no server to look after, for a few dollars
-  a month.
+  a month; or [on your own machine](#run-it-on-your-own-machine-instead), with no AWS at all.
 
 What it is not: separate private rooms on one site (everyone you invite can read the whole record, so two groups that should
-not see each other's need a site each); something to run without an AWS account and a domain; or a site for a hundred
-thousand people (it is comfortable up to tens of thousands). For a small copy to keep offline there is a build that is
+not see each other's need a site each); or a site for a hundred thousand people (it is comfortable up to tens of
+thousands). For a small copy to keep offline there is a build that is
 read only, with no sign-in ([development](#development)).
 
 ## Try it in five minutes
@@ -88,7 +88,8 @@ The terminal prints the address, a login and an invite:
 1. Open the address and sign in with the email address and the password on the line `admin login`.
 2. The site asks for a code. A real one would be emailed; here the terminal prints it: `[local] sign-in code for …`.
 3. You are Owen Rowan, administrator of a family that never was. Look around, change something, invite someone. It is all in
-   memory, and gone when you stop the server.
+   memory, and gone when you stop the server: this is for looking and for developing, never for a real family. (The way to run a
+   real site without AWS is [below](#run-it-on-your-own-machine-instead).)
 
 To see what your own site looks like on its first day, with nobody in it:
 
@@ -101,7 +102,8 @@ prints, and **start your family tree**.
 
 ## Set up your own
 
-You start with nothing but yourself. You need:
+On AWS, which is what the site was made for: nothing to keep running, and backups, HTTPS and mail are taken care of. (Without AWS: [on your
+own machine](#run-it-on-your-own-machine-instead).) You start with nothing but yourself. You need:
 
 - an AWS account, and the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) signed in to it
   under a named profile;
@@ -177,9 +179,24 @@ Optional, and not needed for anything above. If your research is in files alread
 pages), three scripts can load it: `import-workspace.ts`, `publish-data.ts` and `sync-archive.ts`. The shape of the folder and
 the build are in [docs/research-files.md](docs/research-files.md).
 
-### Connecting an AI assistant
+## Run it on your own machine instead
 
-The site is also an MCP server, at `https://<your domain>/mcp`. A relative adds that address as a connector to Claude or another
+The same site as one program on a home server, a small rented machine or a NAS: no AWS, no containers, only Node.js 26. Everything it
+keeps is in one folder.
+
+```sh
+npm ci
+mkdir -m 700 ~/family-site && cp self-host.example.conf ~/family-site/site.conf      # look through it
+npm run serve -- --config ~/family-site/site.conf                                     # http://localhost:8080
+npx tsx scripts/local-admin.ts --config ~/family-site/site.conf you@example.org       # in a second terminal: a temporary password
+```
+
+There is no monthly bill; in return the machine, HTTPS (a reverse proxy of your choice) and the backups are yours to look after, and email
+goes out only if you have a mail server. **[docs/self-hosting.md](docs/self-hosting.md) has all of it**, and how to bring a site over from AWS.
+
+## Connecting an AI assistant
+
+The site is also an MCP server, at `https://<your domain>/mcp`, wherever it runs. A relative adds that address as a connector to Claude or another
 assistant and signs in as themselves. The assistant can search and read what they can, and send in findings with their
 sources, which wait for review like anyone's. Research is open for your own ancestors from the start; other
 branches open when someone in them says yes. [docs/mcp.md](docs/mcp.md) has the steps and the rules.
@@ -190,14 +207,16 @@ Everything is TypeScript, run directly by [tsx](https://tsx.is/) and bundled by 
 
 ```
 web/            the browser app (web/src), one codebase for the site and for the read-only build
-services/api/   the API: one AWS Lambda for the site, sign-in, the assistants' server and OAuth. `npm run dev` runs the
-                same code on your machine, with stand-ins for AWS and PostgreSQL in the process
+services/api/   the API: one AWS Lambda for the site, sign-in, the assistants' server and OAuth. `npm run serve` runs the
+                same code as a site on your own machine (src/disk/); `npm run dev` runs it for developers, with everything
+                in memory (src/memory/) and an invented family
 infra/          the AWS CDK app: one stack
 db/             the schema (one file for each migration) and the general history every site starts with
-scripts/        deploy, migrate, accounts, exports, checks
+scripts/        deploy, migrate, accounts, exports, checks; local-*.ts: accounts, backups and moving in for a self-hosted site
 tools/          the build for research files
 sample/         the invented family
-docs/           spec.md (the contract between the parts), first-run.md, deploy.md, database.md, mcp.md, research-files.md
+docs/           spec.md (the contract between the parts), first-run.md, deploy.md, self-hosting.md, database.md, mcp.md,
+                research-files.md
 ```
 
 ```sh
@@ -205,6 +224,7 @@ npm run typecheck
 npm run test:tools                                      # the tools, the scripts and the web app
 npx tsx tools/build.ts --workspace sample               # once: some of the API's tests read it
 npm test --workspace services/api
+npm run test:disk --workspace services/api              # the same tests on what a self-hosted site keeps its data in
 npx tsx scripts/check-public.ts                         # before every push
 ```
 

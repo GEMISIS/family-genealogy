@@ -2,7 +2,8 @@
 
 This is for someone who has no family tree yet, no research files, and perhaps no AWS account. It ends with you signed in
 on your own address, as the first person in your tree. The short version is in the [README](../README.md#set-up-your-own);
-everything about running the site afterwards is in [deploy.md](deploy.md).
+everything about running the site afterwards is in [deploy.md](deploy.md). (Without AWS, on a machine of your own:
+[self-hosting.md](self-hosting.md).)
 
 The order matters. Each step needs the one before it:
 

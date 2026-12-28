@@ -12,54 +12,11 @@ import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import { Construct } from 'constructs';
 // the title and preview tags are written by one function here and in the API, whose share links (/s/*) fall back to them
 import { EDGE_HEADER } from '../../services/api/src/core/caller';
-import { SHARE_CARD_PATH, SHARE_DESCRIPTION, SHARE_PAGE_CSP, headTags, siteTags, type HeadTags } from '../../services/api/src/core/share-tags';
+import { SHARE_CARD_PATH, SHARE_DESCRIPTION, SHARE_PAGE_CSP } from '../../services/api/src/core/share-tags';
+// headers, paths and pages are the same for a site somebody runs on a machine of their own (services/api/src/disk/server.ts)
+import { API_PATH_PATTERNS, FIXED_HEADERS, HSTS_DAYS, INVITE_CARD_PATH, INVITE_PAGE_KEY, RESERVED_PATH_PREFIXES, SHARE_PATH_PATTERN, WEB_EXCLUDES, absoluteAssets, appCsp, inviteDescription, renderIndexHtml, renderInviteHtml, runtimeConfig } from '../../services/api/src/core/site-shell';
 
-export { SHARE_CARD_PATH, SHARE_DESCRIPTION };
-
-/** The Content-Security-Policy of the app's pages. `storage`: the data bucket's hosts, the regional one first. The static build carries the same as a <meta> (tools/lib/static-csp.ts). */
-export const appCsp = (storage: readonly string[]): string =>
-  [
-    "default-src 'self'",
-    // scripts: our own bundle only (the map libraries are part of it). No inline, no eval, no other origin.
-    "script-src 'self'",
-    // stylesheets: our own + Google Fonts; inline style="" attributes only (no inline <style>)
-    "style-src 'self' https://fonts.googleapis.com",
-    "style-src-attr 'unsafe-inline'",
-    "font-src 'self' https://fonts.gstatic.com",
-    // images: our own, data:/blob: (generated), and presigned redirects to the data bucket
-    `img-src 'self' data: blob: ${storage.join(' ')}`,
-    // fetch: our own API, plus the data bucket's regional host for one thing only: the presigned PUT
-    // that sends an attachment straight to the upload quarantine (the URL is signed by the API)
-    `connect-src 'self' ${storage[0]}`,
-    "object-src 'none'",
-    "base-uri 'self'",
-    "frame-ancestors 'none'",
-    // form-action deliberately unset: /oauth/authorize redirects to MCP clients' (localhost) callbacks
-    'upgrade-insecure-requests',
-  ].join('; ');
-
-/** CloudFront paths served by the API (everything else is the static app shell). */
-export const API_PATH_PATTERNS = ['/api/*', '/mcp', '/mcp/', '/oauth/*', '/.well-known/*', '/robots.txt', '/s/*'] as const;
-/** Of those, the share links: read without a sign-in, with headers of their own (`ShareHeaders`). */
-export const SHARE_PATH_PATTERN = '/s/*';
-
-/**
- * Never uploaded to the site bucket: family data lives only in the private data bucket.
- * Patterns are relative to web/ (CDK asset globs). js/config.js is generated below.
- */
-export const WEB_EXCLUDES = [
-  'data', 'data/**', 'p', 'p/**', 'js/config.js', '.DS_Store', '**/.DS_Store',
-  // the app's sources and build files: only the built bundle (web/dist, from `npm run build:web`) is deployed
-  'src', 'src/**', 'build.ts', 'tsconfig.json',
-];
-
-/**
- * First path segments that are never the app's pages: the API's (sent to the API by their own behaviours, listed
- * so that a bare /api is not answered with the shell), the shell's asset folders, the invite page and the share links
- * (/s/<token>; where they lead, /shared/<token>, is a page of the app). Kept in step with RESERVED_PREFIXES in
- * web/src/nav-core.ts.
- */
-export const RESERVED_PATH_PREFIXES = ['api', 'oauth', 'mcp', '.well-known', 'dist', 'css', 'img', 'js', 'geo', 'data', 'p', 'invite', 's'] as const;
+export { API_PATH_PATTERNS, INVITE_CARD_PATH, INVITE_PAGE_KEY, RESERVED_PATH_PREFIXES, SHARE_CARD_PATH, SHARE_DESCRIPTION, SHARE_PATH_PATTERN, WEB_EXCLUDES, absoluteAssets, appCsp, inviteDescription, renderIndexHtml, renderInviteHtml };
 
 /**
  * The viewer-request function of the static behaviour. /invite is the invite links' page (its own preview card);
@@ -84,53 +41,6 @@ export const SPA_FALLBACK_CODE = [
   '  return req;',
   '}',
 ].join('\n');
-
-/**
- * The shell's own files by absolute address (css/site.css → /css/site.css), so that the page works at any depth of
- * clean address (/people/abel-rowan-1915). Links, anchors (#main) and full URLs are left alone. The static build
- * keeps web/index.html's relative addresses: it is opened from any folder.
- */
-export function absoluteAssets(html: string): string {
-  return html.replace(/(<(?:link|script|img)\b[^>]*?\s(?:href|src)=")(?![a-z][a-z0-9+.-]*:|\/|#)([^"]+")/gi, (_m, a: string, b: string) => `${a}/${b}`);
-}
-
-/** The invite links' own card (scripts/share-card.ts writes it beside the main one). */
-export const INVITE_CARD_PATH = 'dist/share-card-invite.png';
-/**
- * Invite links are https://<site>/invite#<code>: the path gives them their own preview card (fetchers run no
- * JavaScript and never see the fragment), and the code stays in the fragment, which no server is sent. The page
- * is the same app shell, uploaded under this key; the CloudFront function serves it for /invite.
- */
-export const INVITE_PAGE_KEY = 'invite.html';
-
-/** What an invite link's card says. The short name reads as "the Rowan family history"; a full title is used as it is. */
-export function inviteDescription(title: string, shortName?: string): string {
-  const what = shortName && shortName.trim() ? `the ${shortName.trim()} family history` : title;
-  return `You have been invited to ${what}: a private record of the family tree, stories and photographs. Open the link to join.`;
-}
-
-/**
- * The public sign-in page with its title and link-preview tags filled in. Preview bots do not run
- * JavaScript, so this must be in the HTML served at /. Only the site title and generic words appear.
- * Without an image (CI has none) the card tags are left out.
- */
-export function renderIndexHtml(html: string, opts: { title: string; origin: string; withImage: boolean; tagline?: string }): string {
-  return renderShell(html, siteTags(opts));
-}
-
-/**
- * The page served at /invite: the same shell, with "You're invited" in its title and card. Names come from the
- * deployment's configuration only. Without its image (CI has none) the card tags are left out.
- */
-export function renderInviteHtml(html: string, opts: { title: string; shortName?: string; origin: string; withImage: boolean }): string {
-  const pageTitle = `You\u2019re invited \u00b7 ${opts.title}`;
-  return renderShell(html, { pageTitle, siteTitle: opts.title, description: inviteDescription(opts.title, opts.shortName), url: opts.origin + '/invite', image: opts.withImage ? `${opts.origin}/${INVITE_CARD_PATH}` : null, imageAlt: pageTitle });
-}
-
-function renderShell(html: string, tags: HeadTags): string {
-  // a function replacer: the values may contain "$"
-  return absoluteAssets(html).replace(/<title>[^<]*<\/title>/, () => headTags(tags));
-}
 
 /** Whether the link-preview card has been made (scripts/share-card.ts, before every deploy; CI has none). The API is told the same (`SHARE_CARD`). */
 export const hasShareCard = (webDir: string): boolean => existsSync(join(webDir, SHARE_CARD_PATH));
@@ -193,7 +103,7 @@ export class Site extends Construct {
       comment,
       securityHeadersBehavior: {
         strictTransportSecurity: {
-          accessControlMaxAge: Duration.days(730),
+          accessControlMaxAge: Duration.days(HSTS_DAYS),
           includeSubdomains: true,
           override: true,
         },
@@ -203,10 +113,7 @@ export class Site extends Construct {
         contentSecurityPolicy: { contentSecurityPolicy, override: true },
       },
       customHeadersBehavior: {
-        customHeaders: [
-          { header: 'X-Robots-Tag', value: 'noindex, nofollow', override: true },
-          { header: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=()', override: true },
-        ],
+        customHeaders: Object.entries(FIXED_HEADERS).map(([header, value]) => ({ header, value, override: true })),
       },
       removeHeaders: ['Server'],
     });
@@ -298,12 +205,9 @@ export class Site extends Construct {
         );
     // geo: whether the Places map geometry is part of the shell, so the app only asks for files that exist
     const hasGeo = hasWeb && existsSync(join(props.webDir, 'geo', 'countries-110m.json'));
-    const runtimeConfig = s3deploy.Source.data(
-      'js/config.js',
-      `window.FH = ${JSON.stringify({ mode: 'api', title: props.siteTitle, ...(props.siteShortName ? { shortName: props.siteShortName } : {}), geo: hasGeo })};\n`,
-    );
+    const config = s3deploy.Source.data('js/config.js', runtimeConfig({ title: props.siteTitle, shortName: props.siteShortName, geo: hasGeo }));
 
-    const sources = [shell, runtimeConfig];
+    const sources = [shell, config];
     if (hasIndex) {
       const template = readFileSync(indexPath, 'utf8');
       const html = renderIndexHtml(template, { title: props.siteTitle, origin: this.siteUrl, withImage: hasCard, tagline: props.siteTagline });

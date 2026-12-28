@@ -5,11 +5,11 @@
  *
  * Environment: DSQL_ENDPOINT, DSQL_DB_ROLE (fh_copier: sources and their files), ARCHIVE_BUCKET. Its role may
  * connect to the cluster and put objects under `web/`; it can read, list or delete nothing in the bucket.
- * What it fetches is chosen by members, so the guard on addresses is the fetcher's (aws/web-fetch.ts).
+ * What it fetches is chosen by members, so the guard on addresses is the fetcher's (core/web-fetch.ts).
  */
 import { dsqlFromEnv, jsonLog, requireEnv } from './aws/index';
 import { S3BlobStore } from './aws/s3';
-import { createWebFetcher } from './aws/web-fetch';
+import { createWebFetcher } from './core/web-fetch';
 import type { CopyRun, SourceCopyService } from './core/web-copies';
 import { createSourceCopyService } from './core/web-copies';
 

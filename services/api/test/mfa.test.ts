@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { base32Decode, base32Encode, totpAt, totpNow } from '../src/core/totp';
 import { MemoryAuthProvider } from '../src/memory/auth';
+import { testStores } from './stores';
 import type { KVItem } from '../src/ports';
 import type { Reply, TestApp } from './fixtures';
 import { ADMIN_EMAIL, Client, PASSWORD, makeApp, signIn, signInAdmin } from './fixtures';
@@ -410,7 +411,7 @@ describe('password reset and the second factor', () => {
     const both = seed(t, 'both', 'both@family.test');
     const anon = new Client(t.app);
     for (const email of ['app@family.test', 'mail@family.test', 'both@family.test']) expect((await anon.post('/api/auth/forgot', { email })).body).toEqual({ ok: true });
-    expect(t.auth.lastCode('app@family.test')).toMatch(/^[0-9]{6}$/);
+    expect(t.auth.lastCode('app@family.test')).toMatch(/^[0-9]{8}$/);
     expect(t.auth.lastCode('mail@family.test')).toBeUndefined();
     expect(t.auth.lastCode('both@family.test')).toBeUndefined();
     expect(byApp.sub).not.toBe(both.sub);
@@ -451,7 +452,7 @@ describe('what is written down', () => {
 
 describe('the in-memory provider on its own', () => {
   it('never returns tokens for a password, whatever the account has set up', async () => {
-    const auth = new MemoryAuthProvider();
+    const auth = new MemoryAuthProvider({ store: testStores(Date.now).accounts });
     for (const mfa of [undefined, 'totp', 'email', 'both'] as const) {
       auth.seedUser({ email: `${mfa ?? 'none'}@family.test`, password: PASSWORD, givenName: 'A', familyName: 'B', mfa });
       const step = await auth.login(`${mfa ?? 'none'}@family.test`, PASSWORD);
@@ -459,13 +460,13 @@ describe('the in-memory provider on its own', () => {
       // (nothing set up: a code by email, where one can be sent)
       expect(step.step).toBe(mfa === undefined ? 'email' : mfa === 'both' ? 'choose' : mfa);
     }
-    const without = new MemoryAuthProvider({ emailCodes: false });
+    const without = new MemoryAuthProvider({ store: testStores(Date.now).accounts, emailCodes: false });
     without.seedUser({ email: 'none@family.test', password: PASSWORD, givenName: 'A', familyName: 'B' });
     expect((await without.login('none@family.test', PASSWORD)).step).toBe('setup');
   });
 
   it('uses each session once and refuses a step that does not belong to it', async () => {
-    const auth = new MemoryAuthProvider();
+    const auth = new MemoryAuthProvider({ store: testStores(Date.now).accounts });
     auth.seedUser({ email: ADMIN_EMAIL, password: PASSWORD, givenName: 'A', familyName: 'B', mfa: 'both' });
     const choose = await auth.login(ADMIN_EMAIL, PASSWORD);
     await expect(auth.answerCode(choose, auth.totpCode(ADMIN_EMAIL))).rejects.toMatchObject({ code: 'expired' });

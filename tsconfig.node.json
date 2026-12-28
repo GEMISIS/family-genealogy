@@ -31,6 +31,7 @@
   "exclude": [
     "scripts/db-*.ts",
     "scripts/import-*.ts",
+    "scripts/local-*.ts",
     "scripts/strip-attachment-metadata.ts",
     "scripts/publish-data.ts",
     "scripts/sync-archive.ts",
