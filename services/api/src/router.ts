@@ -9,12 +9,14 @@
  *   4. `admin` routes: membership of the admins group (403);
  *   5. an account whose identity is not settled (not linked to a person, or "Is this you?" not yet
  *      answered): nothing but `GET /api/me`, signing out everywhere, how they sign in (`/api/auth/*`) and `/api/setup/*` (403 `unlinked` /
- *      `identity_required`), and for an admin the admin routes.
+ *      `identity_required`), and for an admin the admin routes. While a request of theirs waits for an administrator, the
+ *      routes of `WAITING` as well, on which they fill in the rest of their setup about themselves (core/waiting.ts).
  * `/s/*` (share links) is read without a sign-in and looks at no cookie or header (routes/shares.ts).
  * `/mcp`, `/oauth/*` and `/.well-known/*` go to their own modules, which do their own
  * authentication (bearer tokens, PKCE); the cookie CSRF rule does not apply to them.
  */
 import { FORGET_COPIES, csrfOk } from './core/session';
+import { isWaiting } from './core/waiting';
 import type { AppDeps, BaseDeps } from './deps';
 import { createDeps } from './deps';
 import type { HttpReq, HttpRes } from './http';
@@ -42,6 +44,23 @@ const healthRoutes: Route[] = [open('GET', '/api/health', async () => json(200, 
 
 // `oauthSiteRoutes`: GET /api/auth/next (where to go after signing in; set by /oauth/authorize)
 export const routes: readonly Route[] = [...healthRoutes, ...authRoutes, ...ownSignInRoutes, ...oauthSiteRoutes, ...meRoutes, ...setupRoutes, ...treeRoutes, ...peopleRoutes, ...pictureRoutes, ...lookupRoutes, ...familyRoutes, ...profileRoutes, ...suggestionRoutes, ...actionRoutes, ...shareRoutes, ...adminRoutes];
+
+/**
+ * What an account that waits for an administrator to say who it is reaches beside its setup: its own name, and its own
+ * homes, events and pictures. Each is about the caller alone, and says nothing of anybody in the record.
+ */
+export const WAITING: ReadonlySet<string> = new Set([
+  'PATCH /api/me',
+  'GET /api/me/story',
+  'POST /api/me/story/events',
+  'PATCH /api/me/story/events/:id',
+  'DELETE /api/me/story/events/:id',
+  'POST /api/me/story/pictures',
+  'PATCH /api/me/story/pictures/:id',
+  'DELETE /api/me/story/pictures/:id',
+  'GET /api/story/pictures/:id/file',
+  'POST /api/uploads',
+]);
 
 interface Compiled {
   route: Route;
@@ -110,6 +129,7 @@ export function createApp(base: BaseDeps): App {
     // Signing out everywhere, and how they sign in (routes/own-sign-in.ts), show nothing and are theirs to do whoever they turn out to be.
     const own = (route.path === '/api/me' && route.method === 'GET') || route.path === '/api/me/sign-out-everywhere' || route.path.startsWith('/api/auth/');
     if (session.user.settled === false && route.access !== 'admin' && !adminReview && !own && !route.path.startsWith('/api/setup')) {
+      if (WAITING.has(`${route.method} ${route.path}`) && (await isWaiting(deps.db, session.user.sub))) return { res: await route.handler({ req, deps, params, user: { ...session.user, waiting: true } }), route: route.path };
       // (the app does not ask in this state: a browser that does held the record until a moment ago)
       const res = session.user.unlinked
         ? error(403, 'unlinked', 'Your account is not linked to anyone in the family tree yet. Finish the first step of the setup, or ask an administrator to link it.', { headers: FORGET_COPIES })

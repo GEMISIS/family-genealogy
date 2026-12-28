@@ -126,6 +126,9 @@ describe('sign-in, setup and accounts', () => {
     const sub = (await lee.get('/api/me')).body.user.sub as string;
     await t.db.execute("INSERT INTO fh.identity_request (id, account_id, status, details, created_at, updated_at) VALUES ('req1', $1, 'pending', $2, now(), now())", [sub, JSON.stringify({ name: 'Lee Alder' })]);
     const minor = (await t.db.query<{ id: string }>('SELECT id FROM fh.person WHERE is_minor = true LIMIT 1'))[0]?.id;
+    // one that was linked meanwhile keeps its link: that is changed on the Accounts page
+    expect((await admin.post('/api/admin/identity/requests/req1/decision', { decision: 'approve', existingPersonId: 'tom' })).body.error).toBe('already_linked');
+    await t.app.deps.profiles.unlink(sub, sub);
     for (const who of ['abe', 'nobody', ...(minor ? [minor] : [])]) expect((await admin.post('/api/admin/identity/requests/req1/decision', { decision: 'approve', existingPersonId: who })).body.error, who).toBe('invalid_person');
     expect(await count(t, "identity_request WHERE id = 'req1' AND status = 'pending'")).toBe(1);
     // someone living and grown is accepted, and the member is asked once whether that is them

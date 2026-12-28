@@ -220,18 +220,23 @@ describe('an account that joined with a group invite and picks itself', () => {
     expect((await admin.get('/api/admin/invites')).body.invites[0].joined[0]).toMatchObject({ personId: 'bea', personName: 'Bea Alder', claimPersonId: null });
   });
 
-  it('"not them" leaves it unlinked, with no family data; it may look again', async () => {
+  it('"not them" leaves it unlinked, with no family data; the claim is a request to be added now', async () => {
     const t = makeApp();
     const admin = await signInAdmin(t);
     const invite = await group(t, 5);
     const c = await join(t, invite.code, 'stranger@family.test');
     await pickBea(c);
     const [request] = (await admin.get('/api/admin/identity')).body.requests;
+    t.advance(1000);
     expect((await admin.post(`/api/admin/identity/requests/${request.id}/decision`, { decision: 'decline', note: 'Not our Bea.' })).body.status).toBe('declined');
     expect((await accounts(t)).find((a) => a.email === 'stranger@family.test')).toMatchObject({ person_id: null, status: 'unlinked' });
     expect((await c.get('/api/index')).body.error).toBe('unlinked');
-    expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'find', approvalFirst: true, lastRequest: { status: 'declined', note: 'Not our Bea.', kind: 'claim' } });
-    // picking again waits for an administrator again
+    expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'waiting', request: { status: 'pending', kind: 'request', details: { name: 'Bea Alder', born: '1975', relation: '', notThem: { name: 'Bea Alder', note: 'Not our Bea.' } } } });
+    const [next] = (await admin.get('/api/admin/identity')).body.requests;
+    expect(next).toMatchObject({ kind: 'request', email: 'stranger@family.test' });
+    // that one declined too, it is over: picking again waits for an administrator again
+    expect((await admin.post(`/api/admin/identity/requests/${next.id}/decision`, { decision: 'decline', note: 'Call me.' })).body).toEqual({ id: next.id, status: 'declined', sub: next.sub });
+    expect((await c.get('/api/setup')).body.identity).toMatchObject({ mode: 'find', approvalFirst: true, lastRequest: { status: 'declined', note: 'Call me.', kind: 'request' } });
     const again = await pickBea(c);
     expect(again.body.identity.mode).toBe('waiting');
     expect((await c.get('/api/index')).body.error).toBe('unlinked');

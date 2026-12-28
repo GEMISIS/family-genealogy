@@ -2,16 +2,17 @@
  * The first-sign-in setup ("Is this you?", then the member's own details, picture and life), the
  * member's own story afterwards, and the administrators' side of both.
  *
- * `/api/setup/*` are the only data routes open to an account whose identity is not settled, and
+ * `/api/setup/*` are the only data routes open to any account whose identity is not settled, and
  * they show nothing of the family beyond what "Is this you?" needs: a name, a birth year and the
  * parents' names of at most three people who match what the member typed about themselves.
- * `/api/me/story/*` need a settled identity like every other family-data route.
+ * `/api/me/story/*` need a settled identity, or a request about it that waits for an administrator (the router's `WAITING`).
  */
 import { SetupError } from '../core/setup';
 import { StoryError } from '../core/story';
 import { identitySettled, linkStatusOf } from '../core/profile';
 import { writeAudit } from '../core/audit';
 import { isId, isSub } from '../core/validate';
+import { isWaiting } from '../core/waiting';
 import type { HttpRes } from '../http';
 import { error, json, readJsonBody } from '../http';
 import { saveAccount } from './me';
@@ -35,7 +36,12 @@ export const setupRoutes: Route[] = [
   // --- the setup ------------------------------------------------------------------------------------
   signedIn('GET', '/api/setup', ({ user, deps }) => answering(async () => json(200, await deps.setup.status(user)))),
   // (a) "Is this you?" about the person the account arrived tied to: {confirm: true | false}
-  signedIn('POST', '/api/setup/identity', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.confirmIdentity(user, readJsonBody(req))))),
+  signedIn('POST', '/api/setup/identity', ({ req, user, deps }) => answering(async () => {
+    const now = await deps.setup.confirmIdentity(user, readJsonBody(req));
+    // (consent they gave before opens their branch from here on)
+    deps.research.invalidate();
+    return json(200, now);
+  })),
   // (b) an unlinked account says who it is: {name, birthSurname?, born, parentName?} → at most three candidates
   signedIn('POST', '/api/setup/identity/search', ({ req, user, deps }) => answering(async () => json(200, await deps.setup.findMe(user, readJsonBody(req))))),
   // (b) "Yes, this is me": {ref}
@@ -54,7 +60,7 @@ export const setupRoutes: Route[] = [
       const consent = readJsonBody(req).consent;
       if (typeof consent !== 'boolean') return error(400, 'invalid_input', 'Answer with {consent: true} or {consent: false}.');
       if (!consent) return json(200, await deps.setup.declineResearch(user));
-      if (!identitySettled(await deps.profiles.get(user.sub, { fresh: true }))) return error(409, 'identity_required', 'Settle who you are first.');
+      if (!identitySettled(await deps.profiles.get(user.sub, { fresh: true })) && !(await isWaiting(deps.db, user.sub))) return error(409, 'identity_required', 'Settle who you are first.');
       const saved = await saveAccount(deps, user, {}, true);
       if (!saved.ok) return saved.res;
       deps.forgetUser(user.sub);
@@ -106,7 +112,11 @@ export const setupRoutes: Route[] = [
   }),
   // {decision: "approve", person: {name, …}, parents?: [ids], allowDuplicate?: true} | {decision: "approve", existingPersonId} | {decision: "decline", note?}
   // (making a person while one of the same full name is in the record: 409 namesake_exists {candidates} unless allowDuplicate)
-  adminOnly('POST', '/api/admin/identity/requests/:id/decision', ({ req, params, user, deps }) => answering(async () => json(200, await deps.setup.decideRequest(user, params.id, readJsonBody(req))))),
+  adminOnly('POST', '/api/admin/identity/requests/:id/decision', ({ req, params, user, deps }) => answering(async () => {
+    const decided = await deps.setup.decideRequest(user, params.id, readJsonBody(req));
+    deps.research.invalidate();
+    return json(200, decided);
+  })),
   // confirms a link a member made themselves: from then on their consent can open their branch
   adminOnly('POST', '/api/admin/users/:sub/link/confirm', async ({ params, user, deps }) => {
     if (!isSub(params.sub)) return error(404, 'not_found');

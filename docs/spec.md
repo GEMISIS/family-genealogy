@@ -250,6 +250,7 @@ assistant sends counts as its member's own. An administrator's own changes to a 
 | Help-wanted steps taken | 40 | | `TAKES_PER_DAY` |
 | Notes on help-wanted steps | 60 | 2,000 characters each | `NOTES_PER_DAY` |
 | Looking for oneself in the setup | 6 | three candidates | `FIND_ATTEMPTS_PER_DAY` |
+| What an account adds about itself while it waits for an administrator to say who it is | 120 changes; 15 uploads, 75 MB of them | at most 30 homes and events and 8 pictures in all until it is linked; pictures only, no documents | `WAITING_LIMITS` (`core/waiting.ts`) |
 | Codes asked for again while registering (by address) | 5 | | `MAX_RESENDS_PER_DAY` |
 | Second-factor codes tried (by address) | 30 | 5 wrong ones end a sign-in | `MAX_CODES_PER_DAY` |
 | Sign-in codes emailed to one address | 30 | 10 an hour; a right password only | `SIGN_IN_MAILS_PER_HOUR` |
@@ -547,6 +548,7 @@ assistant sends counts as its member's own. An administrator's own changes to a 
 | Help-wanted steps taken | 40 | | `TAKES_PER_DAY` |
 | Notes on help-wanted steps | 60 | 2,000 characters each | `NOTES_PER_DAY` |
 | Looking for oneself in the setup | 6 | three candidates | `FIND_ATTEMPTS_PER_DAY` |
+| What an account adds about itself while it waits for an administrator to say who it is | 120 changes; 15 uploads, 75 MB of them | at most 30 homes and events and 8 pictures in all until it is linked; pictures only, no documents | `WAITING_LIMITS` (`core/waiting.ts`) |
 | Codes asked for again while registering (by address) | 5 | | `MAX_RESENDS_PER_DAY` |
 | Second-factor codes tried (by address) | 30 | 5 wrong ones end a sign-in | `MAX_CODES_PER_DAY` |
 | Sign-in codes emailed to one address | 30 | 10 an hour; a right password only | `SIGN_IN_MAILS_PER_HOUR` |
@@ -2560,20 +2562,35 @@ login, payment or human-verification page is reported as `sign-in` or `blocked`,
   nothing: it becomes a pending identity request naming that person (`fh.identity_request.person_id`,
   `details.claim`), shown to administrators on the Identity page as "<email> says they are <name>: Approve / Not
   them" (counted on the Identity tab, with a notice `identity-claim`; nothing is emailed). Until then the account
-  is limited to `/api/me`, `/api/auth/*` and `/api/setup*` like every unlinked account, and the member sees a
-  holding page ("an administrator will confirm it is you, usually within a day"). Approving
-  (`{decision:"approve"}`) links the account, confirmed by the administrator and settled (the member said it is
+  reads nothing of the family's record, and the member goes on with the rest of the setup ("While somebody waits",
+  below). Approving (`{decision:"approve"}`) links the account, confirmed by the administrator and settled (the member said it is
   them); an administrator may instead link someone else (`existingPersonId`), who is then put to the member as
-  "Is this you?". "Not them" (`{decision:"decline"}`) leaves the account unlinked; the member may search again.
+  "Is this you?". "Not them" (`{decision:"decline"}`) makes a request to be added out of the claim.
   An account made in the user pool without a person keeps the immediate self-claim described under "Accounts":
   an administrator made it for one known address. Tests: `test/group-invites.test.ts`.
+- **While somebody waits** (`core/waiting.ts`). An account linked to nobody, with a pending `fh.identity_request` of either
+  kind, does the rest of the setup about itself. Its names and its answer about research are kept on the account; its homes,
+  events and pictures on a **provisional person**: a row of `fh.person` with the id `waiting <account id>`, hidden from the
+  first moment. The space makes it an id no route or tool takes (`isId`), nothing un-hides it, and it is in no list of
+  hidden people, no contribution queue, no change log and no notice; the towns it names are no `fh.place` rows. It is made by
+  the request, or by the first entry when the request is older. The router opens these routes to such an account
+  (`WAITING`), and no others beside `/api/me`, `/api/auth/*` and `/api/setup*`: `PATCH /api/me`, `GET /api/me/story`, the writes of
+  `/api/me/story/events` and `/api/me/story/pictures`, `GET /api/story/pictures/{id}/file` (its own pictures only) and
+  `POST /api/uploads` (pictures only). Nobody can be named in its pictures (`403 identity_required`), whether or not they are in the record.
+  *Linked*, by whatever way, all of it goes to that person in the same transaction, contributor, origin and review kept:
+  from then on it is an ordinary contribution, in the queue, the log and the notices; the provisional row is gone, and the steps they did stay
+  done. An entry sent at that very moment answers `409 decided_meanwhile`. *"Not them"* declines the claim and in the same transaction sends a request of the other
+  kind with what they had typed (`details.notThem: {name, note}`), so nothing is lost and the member is asked how they
+  are related; the administrator then adds them as a new person (settled at once), links them to somebody else ("Is this you?";
+  a No gives them back what no administrator has decided yet), or declines for good: the entries stay the account's alone.
+  *Removed*, the account takes the provisional person, its entries and every stored file with it. Tests: `test/waiting-setup.test.ts`, `test/hidden.test.ts`.
 - **What an administrator decided about an account, its member cannot undo.** Two more kinds of account are held
   the same way (`claimRule` in `core/setup.ts`). One that was invited or made as a particular person and answered
   "No, that is not me": it may search, but is offered only people whose recorded birth year is the one typed, never
   someone on the name alone (that would say who is living), and "Yes, this is me" waits for an administrator. One
   whose link an administrator took away, or whose request one declined: it has no search at all
   (`403 ask_administrator`; `identity.askOnly: true`) and tells the administrators who it is, and a choice it was
-  offered earlier waits like any other claim. (A group link's member may search again after "Not them": every claim
+  offered earlier waits like any other claim. (A group link's member may search again once a request of theirs was declined: every claim
   of theirs waits.)
 - **Invitations the site emails** (`core/invitations.ts`), where `emailViaSes` is on. `POST /api/admin/invites/email`
   `{personId, email, expiresDays, message?, label?, livingConfirmed?}` → `{invite}`, without a code: nobody is shown the
@@ -2793,7 +2810,7 @@ section is the detail. `docs/database.md` describes every table and query.
   confirmed by an admin; it opens no branch for research), `none` (unlinked).
 - **No family data before identity is settled.** `user.settled` is true once the account has a person and
   its member has answered "Is this you?" with yes. Until then every route except `GET /api/me`,
-  `POST /api/me/sign-out-everywhere` and `/api/setup/*` answers `403 identity_required` (or `403 unlinked` when there is no person), bearer tokens
+  `POST /api/me/sign-out-everywhere`, `/api/setup/*` and, while a request of theirs waits, the few of "While somebody waits" answers `403 identity_required` (or `403 unlinked` when there is no person), bearer tokens
   are not accepted, and the OAuth pages treat the account as signed out. An admin in that state also has
   `/api/admin/*`.
 
@@ -2844,15 +2861,16 @@ section is the detail. `docs/database.md` describes every table and query.
   owed, below) and, only for an unlinked account, `unlinked: true`.
   `PATCH /api/me` takes `givenName`, `familyName`, `birthSurname`, `researchConsent` (`personId` → `410 link_by_admin`).
 
-### Routes: first-sign-in setup (signed in; the only data routes open before identity is settled)
+### Routes: first-sign-in setup (signed in; open before identity is settled)
 
 - `GET /api/setup` → `{state, steps: [{id, status: "todo"|"current"|"done"|"skipped"}], settled, identity,
   selfContributions, root?: true}` (`root`: the tree is built around them, "Research scope and consent"). `identity` is one of `{mode: "confirm", person: {name, birthYear, parents: [names]}}`
   (the account is tied to a person: ask), `{mode: "find", lastRequest?, approvalFirst?, askOnly?, addSelf?: "first"|"missing"}` (unlinked: ask who they are; `addSelf`, for an
   administrator: they may add themselves; `first` while the record has nobody in it, when there is nothing to search),
-  `{mode: "waiting", request: {id, status, note, created, decidedAt, details}}` (a request is with the admins;
+  `{mode: "waiting", request: {id, status, kind, note, created, decidedAt, details}, added: {homes, events, pictures}}` (a request is with the admins, and
+  `state` and `steps` go on through the later steps with `settled: false`; `added`: how much is kept for them, also with `find` after a request was declined;
   `details` is what the member sent, as they typed it, so any browser of theirs can show it), `{mode: "settled"}`.
-- `POST /api/setup/identity` `{confirm: true|false}` → the status. Yes settles identity (`state: "details"`).
+- `POST /api/setup/identity` `{confirm: true|false}` → the status. Yes settles identity (`state: "details"`, or the step they had come to while they waited).
   No removes the link (the account is unlinked) and leaves an admin notice.
 - `POST /api/setup/identity/search` `{name, birthSurname?, born, parentName?}` →
   `{candidates: [{ref, name, birthYear, parents: [names]}], attemptsLeft}`: at most 3, never anyone who has died
@@ -2874,7 +2892,8 @@ section is the detail. `docs/database.md` describes every table and query.
 - An account has one request or claim with the administrators at a time (`409 already_requested`, also of many sent
   at once: a short-lived `IDREQUEST#<sub>`/`META` lets one through) and sends at most 5 a day (`429 too_many_attempts`).
 - `POST /api/setup/identity/request` `{name, birthSurname?, born?, parents?, spouse?, relation}` (free text;
-  `name` and `relation` required) → the status with `identity.mode: "waiting"`. `409 already_requested`.
+  `name` and `relation` required) → the status with `identity.mode: "waiting"`. `409 already_requested`, except from somebody
+  whose claim was turned down: it then fills in the request that waits because of it (20 times a day).
 - `POST /api/setup/identity/add` `{name, birthSurname?, born?, sex?: "F"|"M", allowDuplicate?}` (administrators only) → the
   status, settled: an administrator with no person adds themselves. One step makes the person (living, `confirmed`,
   on their own word), links the account (`confirmed`), settles it, fills the account's names where the user pool gave
@@ -2883,7 +2902,7 @@ section is the detail. `docs/database.md` describes every table and query.
   ("Start your family tree"), and what the setup offers an administrator whom nobody in the record matches, in
   place of a request to the administrators.
 - `POST /api/setup/step` `{step: "details"|"picture"|"life", action: "done"|"skip"}` → the status. Needs a
-  settled identity (`409 identity_required`).
+  settled identity, or a request that waits (`409 identity_required`).
 - **The research question** (step `research`, between `details` and `picture`: the one step that affects other
   people's work, so it comes early). "May relatives research your branch of the family?" with "If you say yes,
   other relatives who have signed in, and the AI assistants they connect, may look for more about you, your
@@ -2900,16 +2919,16 @@ section is the detail. `docs/database.md` describes every table and query.
   the app shows it after sign-in or on the front page, never in place of a page they asked for, with no list
   of steps and nothing else of the setup), and either answer opens the front page again. It never closes
   anything: the record stays open whatever the answer, and the request is refused only before identity is
-  settled. An account still waiting for an administrator (a group link's claim, a request) is not asked
-  until it is linked and settled.
+  settled. An account waiting for an administrator (a group link's claim, a request) is asked like any other; a yes
+  opens nothing before the account is linked by an administrator and its identity is settled (`openBranchOf`).
   `POST /api/setup/research` `{consent: true|false}` → the status. `true` switches research consent on through
   the very path of `PATCH /api/me {researchConsent: true}` (`saveAccount` in `routes/me.ts`: the same write,
   timestamp, `research_consent` log line and refresh of the open branches; `400 link_required` when the
   account's person is not in the record). `false` leaves consent off and sets `research_consent_at` if it was
   null (consent that is on is never switched off here: that is the account page's job). `409
-  identity_required` before identity is settled; `400 invalid_input` for anything but a boolean.
+  identity_required` before identity is settled, unless a request waits; `400 invalid_input` for anything but a boolean.
 
-### Routes: a member's own story (signed in, identity settled; always about the member's own person)
+### Routes: a member's own story (signed in, identity settled or a request about it waiting; always about the member's own person)
 
 - `GET /api/me/story` → `{personId, events: [StoryEvent], pictures: [StoryPicture], contribution: {id, status,
   note}|null, mode}`. `StoryEvent`: `{id, kind, date, year, endYear, place, text, review: "pending"|"approved"}`.
@@ -3004,10 +3023,12 @@ section is the detail. `docs/database.md` describes every table and query.
   punctuation and spacing aside) is in the record answers `409 namesake_exists` `{error, message, candidates}`
   (the namesakes first, those of that very name before those who also go by it, who have `also`: the name that
   matched; then the likely entries) and makes nothing, unless `allowDuplicate` is `true`. The names recorded on a
-  person's page (a married name, a spelling) and the name they were born with count like the record's own "also known as". Approving links the account and
-  does **not** settle it: every first link is confirmed by the member, so at their next request `GET /api/setup`
+  person's page (a married name, a spelling) and the name they were born with count like the record's own "also known as". Approving links the account, with
+  everything its member added while they waited. A person made for them, of what they wrote, settles it (`settled: true`; not when the request is from before there were
+  provisional persons and its member has not been back). Linked to somebody in the record they did not choose themselves, it is **not** settled: at their next request `GET /api/setup`
   is `{state: "confirm-identity", settled: false, identity: {mode: "confirm", person}}` and they answer
-  "Is this you?" once, also when the administrator made that person for them. (No: the link goes and the
+  "Is this you?" once. Declining a claim answers with `request`, the id of the request made of it. `409 already_linked` when the account was linked meanwhile,
+  `409 already_decided` also while another administrator is deciding it. (No: the link goes and the
   administrators get an `identity-declined` notice; the person row stays for them to deal with.)
   A notice goes when the request or contribution it announced has been decided.
   `GET /api/admin/notices` → `{notices: [{id, at, type, accountId, personId?, refId?}]}` (`type`:

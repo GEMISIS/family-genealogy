@@ -476,13 +476,8 @@ describe('"Is this you?"', () => {
     const approved = (await admin.post(`/api/admin/identity/requests/${second.id}/decision`, { decision: 'approve', person: { name: 'Zoe Quince', sex: 'F', born: { d: '4 Jul 1990' }, aka: ['Zoe Alder'] }, parents: ['lee', 'uma'] })).body;
     expect(approved).toMatchObject({ status: 'approved', sub, personId: 'zoe-quince' });
     expect((await admin.post(`/api/admin/identity/requests/${second.id}/decision`, { decision: 'decline' })).body.error).toBe('already_decided');
-    // The administrator made that person for her, and every first link is confirmed by the member:
-    // she is asked "Is this you?" once, and sees nothing of the family until she has said yes.
-    expect((await c.get('/api/me')).body.user).toMatchObject({ personId: 'zoe-quince', linkStatus: 'confirmed', settled: false });
-    expect((await c.get('/api/index')).body.error).toBe('identity_required');
-    expect((await c.get('/api/setup')).body).toMatchObject({ state: 'confirm-identity', settled: false, identity: { mode: 'confirm', person: { name: 'Zoe Quince', birthYear: 1990, parents: expect.arrayContaining(['Lee Alder', 'Uma Alder']) } } });
-    expect((await admin.get('/api/admin/users')).body.find((u: { sub: string }) => u.sub === sub)).toMatchObject({ personId: 'zoe-quince', settled: false, setup: 'confirm-identity' });
-    expect((await c.post('/api/setup/identity', { confirm: true })).body).toMatchObject({ settled: true, identity: { mode: 'settled' } });
+    // the person was made of what she wrote about herself: she is not asked whether that is her
+    expect((await c.get('/api/index')).status).toBe(200);
     expect((await c.get('/api/me')).body.user).toMatchObject({ personId: 'zoe-quince', settled: true });
     expect((await admin.get('/api/admin/users')).body.find((u: { sub: string }) => u.sub === sub)).toMatchObject({ settled: true });
     // the notices about her requests went when they were decided
@@ -561,7 +556,7 @@ describe('approving a request to be added when the person is already in the reco
     await c.post('/api/setup/identity/request', { name: 'Gil Quill', born: '1985', parents: 'Hal Fenn', relation: 'Grandson of Hal Fenn.' });
     return { c, sub: (await c.get('/api/me')).body.user.sub as string };
   }
-  const people = async (t: ReturnType<typeof makeApp>) => Number((await t.db.query<{ n: number }>('SELECT count(*)::int AS n FROM fh.person'))[0].n);
+  const people = async (t: ReturnType<typeof makeApp>) => Number((await t.db.query<{ n: number }>('SELECT count(*)::int AS n FROM fh.person WHERE hidden_at IS NULL'))[0].n);
 
   it('shows the administrators the likely entries, and linking one makes no new person', async () => {
     const t = quillApp();
@@ -729,7 +724,7 @@ describe('the research question in the setup', () => {
     expect((await uma.get('/api/me')).body.user).toMatchObject({ setup: 'done', researchConsent: true });
   });
 
-  it('an account waiting for an administrator (a group link\'s claim) is not asked before it is linked', async () => {
+  it('an account waiting for an administrator (a group link\'s claim) is asked meanwhile, and a yes opens nothing before it is linked', async () => {
     const t = makeApp();
     const admin = await signInAdmin(t);
     const { code } = await createGroupInvite(t.db, { label: 'Alder cousins', expiresDays: 7, maxUses: 3 }, 'fixture-admin', t.now());
@@ -741,17 +736,19 @@ describe('the research question in the setup', () => {
     if (!found.length) await admin.patch('/api/admin/people/lee', { fields: { born: { d: '1980' } } });
     const again = found.length ? found : (await c.post('/api/setup/identity/search', { name: 'Lee Alder', born: '1980' })).body.candidates;
     const held = (await c.post('/api/setup/identity/claim', { ref: again[0].ref })).body;
-    expect(held).toMatchObject({ settled: false, state: 'confirm-identity', identity: { mode: 'waiting' } });
+    expect(held).toMatchObject({ settled: false, state: 'details', identity: { mode: 'waiting' } });
     expect(ids({ body: held } as Reply)).toContain('research:todo');
-    expect((await c.get('/api/me')).body.user.setup).toBe('confirm-identity');
-    // the question cannot be answered before then either
-    expect((await c.post('/api/setup/research', { consent: true })).body.error).toBe('identity_required');
-    expect((await c.post('/api/setup/research', { consent: false })).body.error).toBe('identity_required');
-    expect(await account(t, 'cous@family.test')).toMatchObject({ research_consent: false, research_consent_at: null });
-    // approved: linked and settled; asked after the details like any new member
+    expect((await c.post('/api/setup/step', { step: 'details', action: 'done' })).body.state).toBe('research');
+    expect((await c.post('/api/setup/research', { consent: true })).body.state).toBe('picture');
+    expect(await account(t, 'cous@family.test')).toMatchObject({ research_consent: true });
+    // a name saved meanwhile leaves the answer as it is
+    expect((await c.patch('/api/me', { givenName: 'Cousin' })).status).toBe(200);
+    expect(await account(t, 'cous@family.test')).toMatchObject({ research_consent: true });
+    expect(await t.app.deps.profiles.consents()).toEqual([]);
+    // approved: linked and settled, at the step they had come to
     const req = (await admin.get('/api/admin/identity')).body.requests[0];
     expect((await admin.post(`/api/admin/identity/requests/${req.id}/decision`, { decision: 'approve' })).status).toBe(200);
-    expect((await c.get('/api/setup')).body.state).toBe('details');
-    expect((await c.post('/api/setup/step', { step: 'details', action: 'done' })).body.state).toBe('research');
+    expect((await c.get('/api/setup')).body.state).toBe('picture');
+    expect((await t.app.deps.profiles.consents()).map((x) => x.personId)).toEqual(['lee']);
   });
 });

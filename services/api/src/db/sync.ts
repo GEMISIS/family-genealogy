@@ -180,6 +180,11 @@ export class Plan {
     this.entries.push(entry);
   }
 
+  /** Drops the entries planned so far: what is written is not part of the record (core/waiting.ts). */
+  unlogged(): void {
+    this.entries.length = 0;
+  }
+
   /** How many of the entries planned so far are of a kind. */
   logged(is: (e: ChangeEntry) => boolean): number {
     return this.entries.filter(is).length;

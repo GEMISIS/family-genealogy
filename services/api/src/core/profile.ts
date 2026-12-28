@@ -19,6 +19,7 @@ import type { Db, Queryable, Row } from '../db/types';
 import { updateRow } from '../db/types';
 import type { ConsentLink } from './tree';
 import type { LinkStatus } from './types';
+import { answerRequests, settleOn, takeBack } from './waiting';
 
 export const SETUP_STATES = ['confirm-identity', 'details', 'picture', 'life', 'done'] as const;
 export type SetupState = (typeof SETUP_STATES)[number];
@@ -143,9 +144,9 @@ export function identitySettled(profile: Profile): boolean {
   return typeof profile.personId === 'string' && profile.personId !== '' && typeof profile.identitySettledAt === 'string';
 }
 
-/** The person whose branch this account opens for research, or null: an active account, its link an administrator's, with consent switched on. */
+/** The person whose branch this account opens for research, or null: an active account, its link an administrator's and its member's own word too, with consent switched on. */
 export function openBranchOf(profile: Profile): string | null {
-  return profile.exists !== false && profile.researchConsent === true && profile.status === 'active' && linkStatusOf(profile) === 'confirmed' ? (profile.personId as string) : null;
+  return profile.exists !== false && profile.researchConsent === true && profile.status === 'active' && identitySettled(profile) && linkStatusOf(profile) === 'confirmed' ? (profile.personId as string) : null;
 }
 
 /**
@@ -153,9 +154,10 @@ export function openBranchOf(profile: Profile): string | null {
  * consent off, and has never decided about it. `research_consent_at` is the time of the member's last
  * decision about research consent (switching it either way, or answering "Not now" in the setup), so a
  * member who has decided once, here or on the account page, is never asked again. It is never cleared.
+ * `goesOn`: somebody who waits for an administrator goes through the same steps meanwhile (core/setup.ts).
  */
-export function researchOwed(profile: Profile): boolean {
-  return identitySettled(profile) && profile.researchConsent !== true && !profile.researchConsentAt && (profile.setupState === 'picture' || profile.setupState === 'life' || profile.setupState === 'done');
+export function researchOwed(profile: Profile, goesOn = identitySettled(profile)): boolean {
+  return goesOn && profile.researchConsent !== true && !profile.researchConsentAt && (profile.setupState === 'picture' || profile.setupState === 'life' || profile.setupState === 'done');
 }
 
 /** The setup step an account is at as the API reports it (`user.setup`): the stored state, or `research` while that question is owed. */
@@ -233,7 +235,7 @@ export interface ProfileService {
   get(sub: string, opts?: { fresh?: boolean }): Promise<Profile>;
   /** Sets the given attributes (null removes a value). Does nothing for an account that does not exist. */
   patch(sub: string, attrs: ProfilePatch): Promise<Profile>;
-  /** Points the account at a person (an admin's decision); an unlinked account becomes active. Throws AccountError `person_taken` / `not_found`. */
+  /** Points the account at a person (an admin's decision), with whatever it added while it waited; an unlinked account becomes active. Throws AccountError `person_taken` / `not_found`. */
   relink(sub: string, personId: string, by: string): Promise<Profile>;
   /** Takes the account's person away: it is unlinked, its research consent off, and it sees no family data. */
   unlink(sub: string, by: string): Promise<Profile>;
@@ -263,6 +265,12 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
     const profile = rows.length ? profileOf(rows[0]) : { exists: false };
     remember(sub, profile);
     return profile;
+  };
+
+  /** The link is taken away before its member has said it is right: what they had added while they waited goes with them. */
+  const neverTheirs = async (q: Queryable, sub: string, at: string): Promise<void> => {
+    const was = (await q.query<{ person_id: string }>('SELECT person_id FROM fh.account WHERE id = $1 AND person_id IS NOT NULL AND identity_settled_at IS NULL', [sub]))[0];
+    if (was) await takeBack(q, sub, was.person_id, at);
   };
 
   return {
@@ -295,8 +303,15 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
           if (taken.length) throw new AccountError('person_taken', 'That person already has an account.');
           // an unlinked account becomes an ordinary one; a disabled or pending one stays as it is
           // The member is asked "Is this you?" about the new person at their next visit, and consent to
-          // research (which was about the branch of the person they were) starts switched off again.
-          return q.execute("UPDATE fh.account SET person_id = $2, status = CASE WHEN status = 'unlinked' THEN 'active' ELSE status END, link_state = 'confirmed', identity_settled_at = NULL, setup_state = 'confirm-identity', research_consent = false, research_consent_at = CASE WHEN research_consent THEN $3::timestamptz ELSE research_consent_at END, link_decided_at = $3, link_decided_by = $4, updated_at = $3 WHERE id = $1", [sub, personId, at, by]);
+          // research (which was about the branch of the person they were) starts switched off again. What an account
+          // that was nobody's said and did in its setup was about its member, and stays.
+          await neverTheirs(q, sub, at);
+          const linked = await q.execute("UPDATE fh.account SET person_id = $2, status = CASE WHEN status = 'unlinked' THEN 'active' ELSE status END, link_state = 'confirmed', identity_settled_at = NULL, setup_state = CASE WHEN person_id IS NULL THEN setup_state ELSE 'confirm-identity' END, research_consent = (research_consent AND person_id IS NULL), research_consent_at = CASE WHEN research_consent AND person_id IS NOT NULL THEN $3::timestamptz ELSE research_consent_at END, link_decided_at = $3, link_decided_by = $4, updated_at = $3 WHERE id = $1", [sub, personId, at, by]);
+          if (linked) {
+            await answerRequests(q, sub, personId, by, at);
+            await settleOn(q, sub, personId, now());
+          }
+          return linked;
         });
         if (!done) throw new AccountError('not_found', 'No such account.');
       } finally {
@@ -307,7 +322,10 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
 
     async unlink(sub, by) {
       const at = new Date(now()).toISOString();
-      const done = await db.execute("UPDATE fh.account SET person_id = NULL, status = 'unlinked', link_state = NULL, identity_settled_at = NULL, setup_state = 'confirm-identity', research_consent = false, research_consent_at = CASE WHEN research_consent THEN $2::timestamptz ELSE research_consent_at END, link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, at, by]);
+      const done = await db.tx(async (q) => {
+        await neverTheirs(q, sub, at);
+        return q.execute("UPDATE fh.account SET person_id = NULL, status = 'unlinked', link_state = NULL, identity_settled_at = NULL, setup_state = 'confirm-identity', research_consent = false, research_consent_at = CASE WHEN research_consent THEN $2::timestamptz ELSE research_consent_at END, link_decided_at = $2, link_decided_by = $3, updated_at = $2 WHERE id = $1", [sub, at, by]);
+      });
       cache.delete(sub);
       if (!done) throw new AccountError('not_found', 'No such account.');
       return read(sub);
@@ -320,7 +338,7 @@ export function createProfileService(deps: { db: Db; now: () => number }): Profi
 
     async consents() {
       const rows = await db.query<{ person_id: string | null; research_consent_at: Date | string | null; created_at: Date | string }>(
-        "SELECT person_id, research_consent_at, created_at FROM fh.account WHERE research_consent = true AND status = 'active' AND link_state = 'confirmed' AND person_id IS NOT NULL",
+        "SELECT person_id, research_consent_at, created_at FROM fh.account WHERE research_consent = true AND status = 'active' AND link_state = 'confirmed' AND person_id IS NOT NULL AND identity_settled_at IS NOT NULL",
       );
       return rows.map((r) => ({ personId: r.person_id as string, since: iso(r.research_consent_at) ?? iso(r.created_at) ?? '' }));
     },

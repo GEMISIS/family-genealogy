@@ -514,6 +514,11 @@ export interface SessionUser {
    * admin, the admin area).
    */
   settled?: boolean;
+  /**
+   * Set by the router alone, on the few routes it opens to an account that is linked to nobody and has a request with
+   * the administrators: what it adds goes to its provisional person (core/waiting.ts).
+   */
+  waiting?: true;
   /** Where the first-sign-in setup stands: confirm-identity, details, research, picture, life or done (`research` while that question is owed). */
   setup?: string;
   /** Always false for bearer-token callers: tokens never carry admin rights. */

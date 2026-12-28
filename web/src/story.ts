@@ -8,6 +8,9 @@
    Places are towns: a street address is refused, here and by the API. A picture is checked before a byte
    is sent (JPEG or PNG only, the size cap), and is only ever shown through the API's signed links.
 
+   Somebody who waits for an administrator to say who they are (setup.ts) fills in the same steps: the record is closed to
+   them (`A.gated()`), so there is no moving with others and nobody to name in a picture, and what they add is theirs alone.
+
    Of the people in the tree it needs only the member's own person and those named in their pictures and moves, and
    asks for them by id before it draws them. */
 import './ui.ts';
@@ -101,6 +104,7 @@ function failed(form: HTMLElement, e: StoreError, at: { place?: string; file?: s
 }
 /* the people a story of one's own names (the member, and those in their pictures) and what its place fields guess from */
 function ready(s: Story): Promise<void> {
+  if (A.gated()) return Promise.resolve();
   return Promise.all([A.need([s.personId, ...s.pictures.flatMap((x) => x.people)]), placesReady()]).then(() => undefined);
 }
 function reload(cx: Ctx): Promise<void> {
@@ -141,6 +145,7 @@ function whenOf(e: StoryEvent): string {
 /* The review state of one entry: what became of the contribution it was sent with (`status`). A declined entry
    stays with its author and the administrators. An approved one stays as it is while a change of it waits. */
 function reviewChip(e: { status: StoryStatus; waiting?: true }, story: Story): string {
+  if (A.gated()) return '<span class="status approved">Saved</span>';
   if (e.status === 'approved') return '<span class="status approved">' + (story.mode === 'publish-then-review' ? 'Visible to the family' : 'Approved') + '</span>' + (e.waiting ? ' <span class="status pending">Change waiting<span class="sr"> for an administrator</span></span>' : '');
   return e.status === 'declined' ? '<span class="status rejected">Declined</span>' : '<span class="status pending">Waiting for an administrator</span>';
 }
@@ -469,13 +474,13 @@ function metaHtml(p: string, pic: StoryPicture | null, more: boolean): string {
     '<div class="photo-note" id="' + p + '-when-note" aria-live="polite"></div>' +
     placeField(p + '-place', 'Where it was taken', { value: pic ? pic.place : '' }) +
     '<div class="photo-note" id="' + p + '-place-note" aria-live="polite"></div>' +
-    (more ? '<div class="field"><div id="' + p + '-who"></div><ul class="story-people" id="' + p + '-people" aria-label="The other people in this picture"></ul></div>' +
-      field({ id: p + '-cap', label: 'Caption', optional: true, textarea: true, rows: 2, hint: 'What the picture shows, in a sentence or two.', value: pic ? pic.caption : '', attrs: ' maxlength="400"' }) : '');
+    (more && !A.gated() ? '<div class="field"><div id="' + p + '-who"></div><ul class="story-people" id="' + p + '-people" aria-label="The other people in this picture"></ul></div>' : '') +
+    (more ? field({ id: p + '-cap', label: 'Caption', optional: true, textarea: true, rows: 2, hint: 'What the picture shows, in a sentence or two.', value: pic ? pic.caption : '', attrs: ' maxlength="400"' }) : '');
 }
 function metaWire(p: string, cx: Ctx, pic: StoryPicture | null, more: boolean): Meta {
   /* the member is always in their own picture: the API adds them, so they are not listed */
   let chosen: PersonLine[] = pic ? pic.people.filter((id) => id !== cx.story.personId).map(personOf) : [], touched = false;
-  const people = more ? u.el(p + '-people') : null, was = pic ? pic.takenDate : '', where = placeWire(p + '-place');
+  const people = more && !A.gated() ? u.el(p + '-people') : null, was = pic ? pic.takenDate : '', where = placeWire(p + '-place');
   dateWire(p + '-when');
   function drawPeople(): void {
     if (!people) return;
@@ -500,7 +505,7 @@ function metaWire(p: string, cx: Ctx, pic: StoryPicture | null, more: boolean): 
       const errs: FormError[] = [], when = dateValueCheck(p + '-when', errs, { ...PICTURE_DATE, original: was }), place = where.check(errs, { maxLen: 120 }).text, cap = more ? plain(p + '-cap', 'The caption', 400, errs) : '';
       const body: StoryPicturePatch = {};
       if (isNew) { if (when) body.takenDate = when; if (place) body.place = place; if (cap) body.caption = cap; if (chosen.length) body.people = chosen.map((c) => c.id); }
-      else { body.takenDate = when || null; body.place = place || null; if (more) { body.caption = cap || null; body.people = chosen.map((c) => c.id); } }
+      else { body.takenDate = when || null; body.place = place || null; if (more) { body.caption = cap || null; if (people) body.people = chosen.map((c) => c.id); } }
       return { body, errs };
     },
     dirty: () => !!(touched || dateValueText(p + '-when') !== was || where.dirty() || (more && val(p + '-cap') !== (pic ? pic.caption : ''))),
@@ -710,7 +715,7 @@ function profileBlock(box: HTMLElement, cx: Ctx, setup: SetupHooks | null): Bloc
 /* ---------- the other pictures ---------- */
 
 function picturesBlock(box: HTMLElement, cx: Ctx): Block {
-  box.innerHTML = heading('sx-h', 'More pictures') + '<p class="note">Photographs of you and your family: say when and where each was taken and who is in it.</p><div id="sx-list"></div><div id="sx-edit"></div><div id="sx-new"></div>';
+  box.innerHTML = heading('sx-h', 'More pictures') + '<p class="note">Photographs of you' + (A.gated() ? ': say when and where each was taken.' : ' and your family: say when and where each was taken and who is in it.') + '</p><div id="sx-list"></div><div id="sx-edit"></div><div id="sx-new"></div>';
   const list = u.el('sx-list'), edit = u.el('sx-edit'), fresh = u.el('sx-new');
   const others = (): StoryPicture[] => cx.story.pictures.filter((x) => !x.profile);
   const form = pictureForm(fresh, cx, { p: 'sx', profile: false, title: 'Add a picture', submit: 'Add this picture', saved: () => { u.okMsg(u.el('sx-form'), 'Added. Add another, or go on.'); focusOn('sx-file'); } });
@@ -843,10 +848,12 @@ function stepDetails(box: HTMLElement, hooks: SetupHooks): void {
 }
 
 function stepLife(box: HTMLElement, cx: Ctx, hooks: SetupHooks): void {
+  /* (a move goes to the family's journeys: it can be sent once the record is open) */
+  const moves = !A.gated();
   box.innerHTML = 
-    '<section class="panel" id="st-homes" aria-labelledby="sh-h"></section><section class="panel" id="st-moves" aria-labelledby="sm-h"></section><section class="panel" id="st-events" aria-labelledby="se-h"></section><section class="panel" id="st-pics" aria-labelledby="sx-h"></section>' +
+    '<section class="panel" id="st-homes" aria-labelledby="sh-h"></section>' + (moves ? '<section class="panel" id="st-moves" aria-labelledby="sm-h"></section>' : '') + '<section class="panel" id="st-events" aria-labelledby="se-h"></section><section class="panel" id="st-pics" aria-labelledby="sx-h"></section>' +
     '<form class="form" id="sl-form" novalidate>' + u.formTop() + '<div class="actions"><button class="btn" type="submit" id="sl-go">Finish</button><button class="btn quiet" type="button" id="sl-skip">Skip for now</button></div></form>';
-  const blocks = [homesBlock(u.el('st-homes'), cx), movesBlock(u.el('st-moves'), cx), eventsBlock(u.el('st-events'), cx), picturesBlock(u.el('st-pics'), cx)];
+  const blocks = [homesBlock(u.el('st-homes'), cx), ...(moves ? [movesBlock(u.el('st-moves'), cx)] : []), eventsBlock(u.el('st-events'), cx), picturesBlock(u.el('st-pics'), cx)];
   const form = u.el('sl-form', HTMLFormElement);
   let warned = '';
   u.el('sl-skip').addEventListener('click', () => { hooks.finish('skip', u.el('sl-skip'), form); });
@@ -890,7 +897,7 @@ v.setupSteps = (n, status, refresh) => {
   const vis = u.$('setup-vis') ? '' : '<p class="flash" id="st-vis">' + esc(visibility(status.selfContributions)) + '</p>';
   box.innerHTML = vis + (step === 'picture' ?
     '<section class="panel" aria-labelledby="ss-h"><h2 class="setup-q" id="ss-h" tabindex="-1">Your profile picture</h2><div id="ss-body"></div></section>' :
-    '<h2 class="setup-q story-life-h" id="ss-h" tabindex="-1">Your life so far</h2><p class="story-life-p">Where you have lived, what has happened, and photographs. Add as much or as little as you like: each part can be added to several times, and all of it can be changed later from your account page.</p><div id="ss-body"></div>');
+    '<h2 class="setup-q story-life-h" id="ss-h" tabindex="-1">Your life so far</h2><p class="story-life-p">Where you have lived, what has happened, and photographs. Add as much or as little as you like: each part can be added to several times, and all of it can be changed later' + (A.gated() ? '' : ' from your account page') + '.</p><div id="ss-body"></div>');
   const body = u.el('ss-body');
   function open(): void {
     u.whileLoading(body, 'Opening your story…', storyApi.get().then((s) => ready(s).then(() => s)), { shape: 'panel', height: 240 }).then((story) => {

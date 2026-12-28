@@ -45,7 +45,8 @@ export async function loadLifeEvent(q: Queryable, id: string): Promise<Row | nul
   return (await q.query<Row>(`SELECT ${LIFE_EVENT_COLUMNS.join(', ')} FROM fh.event WHERE id = $1 AND origin IN ('self', 'site')`, [id]))[0] ?? null;
 }
 
-async function planPlace(q: Queryable, plan: Plan, place: LifePlace | null | undefined, planned: Set<string>): Promise<void> {
+/** The shared row of a town, when it is new. */
+export async function planPlace(q: Queryable, plan: Plan, place: LifePlace | null | undefined, planned: Set<string>): Promise<void> {
   if (!place?.id || planned.has(place.id)) return;
   planned.add(place.id);
   if ((await q.query('SELECT 1 FROM fh.place WHERE id = $1', [place.id])).length) return;

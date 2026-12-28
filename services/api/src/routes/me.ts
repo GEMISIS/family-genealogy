@@ -13,6 +13,7 @@ import type { PersonBrief, Snapshot } from '../core/snapshot';
 import { briefById, personBrief } from '../core/snapshot';
 import { AccessError, recordAdminRight, recordConnection, requireLending, setConnectionAdmin, signOutEverywhere } from '../core/accounts';
 import { FORGET_COPIES, clearSessionCookies } from '../core/session';
+import { isWaiting } from '../core/waiting';
 import { GrantEndedError, TokenLimitError } from '../core/tokens';
 import type { SessionUser } from '../core/types';
 import { asText, isId } from '../core/validate';
@@ -83,13 +84,17 @@ export async function saveAccount(
   const current = await deps.profiles.get(user.sub, { fresh: true });
   const personId: string | null = typeof current.personId === 'string' && snap.index.pos.has(current.personId) ? current.personId : null;
 
+  // Somebody who waits for an administrator to say who they are gives their answer now: it opens nothing before they are
+  // linked and have said that it is them (core/profile.ts `openBranchOf`).
+  const waiting = !current.personId && (await isWaiting(deps.db, user.sub));
+
   // Consent opens the branch of the person this account belongs to. Without that person in the
   // record (hidden, say) there is no branch to open.
   const wasOn = current.researchConsent === true;
-  if (requested === true && personId === null) {
+  if (requested === true && personId === null && !waiting) {
     return { ok: false, res: error(400, 'link_required', 'Your account is not linked to anyone in the tree at the moment. Ask an administrator, then switch on research consent.') };
   }
-  const consent = personId === null ? false : requested !== undefined ? requested : wasOn;
+  const consent = personId === null && !waiting ? false : requested !== undefined ? requested : wasOn;
   const nowIso = new Date(deps.now()).toISOString();
   const attrs: ProfilePatch = { ...names, researchConsent: consent };
   if (consent !== wasOn) attrs.researchConsentAt = nowIso;

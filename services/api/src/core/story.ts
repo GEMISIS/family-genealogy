@@ -3,6 +3,10 @@
  * and other photographs of themselves and their family. All of it is about the member's own person
  * (entries about anyone else go through the ordinary suggestion flow, with sources).
  *
+ * An account that waits for an administrator to say who it is (`user.waiting`, which the router sets) has a provisional
+ * person of its own (core/waiting.ts), and everything here works on that one: what it adds always waits, is in no queue
+ * and no log, makes no town a place of the record, and nobody else can be named in its pictures.
+ *
  * Storage: residences and events are `fh.event` rows on the member's person, pictures are
  * `fh.media` rows linked through `fh.media_person` (the profile picture with `is_profile_picture`),
  * all with `origin = 'self'` and the contributing account.
@@ -49,6 +53,7 @@ import { squareIn } from './square';
 import type { TagService } from './tags';
 import type { SessionUser } from './types';
 import { asText, isId, isPlainObject } from './validate';
+import { WAITING_LIMITS, holdPlace, isProvisional, notProvisional, placeOfAccount } from './waiting';
 
 export class StoryError extends Error {
   constructor(
@@ -186,21 +191,40 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
   const nowIso = () => new Date(now()).toISOString();
   const confirmed = (user: SessionUser): boolean => user.isAdmin || user.linkStatus === 'confirmed';
   /** Whether what this member writes is shown at once. */
-  const reviewFor = (user: SessionUser): 'pending' | 'approved' => (mode === 'approve-first' || !confirmed(user) ? 'pending' : 'approved');
+  const reviewFor = (user: SessionUser): 'pending' | 'approved' => (user.waiting || mode === 'approve-first' || !confirmed(user) ? 'pending' : 'approved');
   /** A picture is looked at by an administrator before the family sees it, whatever the mode: at once is only what one of them adds. */
   const pictureReviewFor = (user: SessionUser): 'pending' | 'approved' => (user.isAdmin ? reviewFor(user) : 'pending');
 
   const actorOf = (user: SessionUser): Actor => ({ accountId: user.sub, kind: 'account', label: user.sub });
-  const me = (user: SessionUser): string => (user.personId && user.settled !== false ? user.personId : refuse(403, 'identity_required', 'Settle who you are in the tree first.'));
+  const me = (user: SessionUser): string => (user.waiting ? placeOfAccount(user.sub) : user.personId && user.settled !== false ? user.personId : refuse(403, 'identity_required', 'Settle who you are in the tree first.'));
 
-  function placeOf(v: unknown): { text: string | null; id: string | null; name: string } {
+  /**
+   * First in every transaction that writes. For an account that waits: its provisional person is there, and nobody has
+   * linked the account since the request came in.
+   */
+  async function hold(q: Queryable, user: SessionUser): Promise<void> {
+    if (user.waiting && !(await holdPlace(q, user.sub, nowIso()))) refuse(409, 'decided_meanwhile', 'An administrator has just decided who you are here. Open this page again, and carry on from there.');
+  }
+  /** Carries out what a member adds, changes or takes away. */
+  async function carryOut(q: Queryable, plan: Plan, user: SessionUser, bumpTree: boolean): Promise<void> {
+    if (user.waiting) plan.unlogged();
+    await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree });
+  }
+  /** What is seen by nobody but its author and the administrators changes nothing that is held in memory. */
+  const seenAnew = (user: SessionUser): void => {
+    if (!user.waiting) tree.invalidate();
+  };
+  const FULL = 'That is as much as you can add until an administrator has confirmed who you are. Everything you have added is kept, and you can add more after that.';
+
+  function placeOf(v: unknown, user: SessionUser): { text: string | null; id: string | null; name: string } {
     if (v === undefined || v === null || v === '') return { text: null, id: null, name: '' };
     const text = asText(v, { max: 120, noAngles: true });
     if (text === null) return refuse(400, 'invalid_input', 'The place must be plain text of at most 120 characters.');
     // town level: no street addresses, for the living above all
     if (looksLikeStreetAddress(text)) return refuse(400, 'street_address', 'Give the town or village, not a street address. Street addresses are not kept.');
     const name = placeName(text);
-    return { text, id: placeIdOf(name), name };
+    // (a town of somebody who waits becomes a place of the record once they are linked: core/waiting.ts `settleOn`)
+    return { text, id: user.waiting ? null : placeIdOf(name), name };
   }
   /** The shared place row for a town, made when it is new (no country, no coordinates: nothing is guessed). */
   async function ensurePlace(q: Queryable, place: { id: string | null; name: string }): Promise<void> {
@@ -219,7 +243,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
     return { id, fresh: true };
   }
   const told = async (user: SessionUser, personId: string, c: { id: string; fresh: boolean }) => {
-    if (c.fresh) await deps.notify?.({ type: 'contribution', accountId: user.sub, personId, refId: c.id });
+    if (c.fresh && !user.waiting) await deps.notify?.({ type: 'contribution', accountId: user.sub, personId, refId: c.id });
   };
 
   function eventFields(body: Record<string, unknown>, partial: boolean): Row {
@@ -330,6 +354,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
 
   /** One of the day's changes to the member's own page: of what is shown at once, and of what the image function is asked to do. */
   async function countToday(user: SessionUser): Promise<void> {
+    if (user.waiting && !(await allowToday(deps.kv, user.sub, 'waiting-change', WAITING_LIMITS.changesPerDay, now()))) refuse(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
     if (!user.isAdmin && !(await allowToday(deps.kv, user.sub, 'profile-own', OWN_CHANGES_PER_DAY, now()))) refuse(429, 'too_many_changes', 'That is a great many changes for one day. Carry on tomorrow.');
   }
 
@@ -396,9 +421,11 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
   // it was never part of the record and goes for good: the log says that it was, not what it said
   const logGone = (plan: Plan, id: string) => plan.log({ table: 'media', rowId: id, action: 'delete', before: null, after: null });
 
-  async function peopleIn(personId: string, v: unknown): Promise<string[]> {
-    const ids = [personId];
+  async function peopleIn(user: SessionUser, v: unknown): Promise<string[]> {
+    const ids = [me(user)];
     if (v === undefined || v === null) return ids;
+    // (nobody is looked up: whether somebody is in the record is not said either)
+    if (user.waiting) return Array.isArray(v) && !v.length ? ids : refuse(403, 'identity_required', 'You can say who else is in a picture once an administrator has confirmed who you are.');
     if (!Array.isArray(v) || v.length > 30) return refuse(400, 'invalid_input', 'people must be a list of at most 30 people from the tree.');
     const snap = await tree.get();
     for (const id of v) {
@@ -407,7 +434,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
     }
     return ids;
   }
-  function pictureFields(body: Record<string, unknown>): { row: Row; place?: { id: string | null; name: string } } {
+  function pictureFields(body: Record<string, unknown>, user: SessionUser): { row: Row; place?: { id: string | null; name: string } } {
     const row: Row = {};
     let place: { id: string | null; name: string } | undefined;
     if (body.caption !== undefined) {
@@ -423,7 +450,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       row.year = d;
     }
     if (body.place !== undefined) {
-      const p = placeOf(body.place);
+      const p = placeOf(body.place, user);
       row.place_text = p.text;
       row.place_id = p.id;
       place = p;
@@ -440,7 +467,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const pictures = await db.query<Row>("SELECT x.*, c.status AS contribution_status FROM fh.media x JOIN fh.contribution c ON c.id = x.contribution_id WHERE x.origin = 'self' AND x.contributed_by = $1 AND x.hidden_at IS NULL AND c.person_id = $2 ORDER BY x.taken_year NULLS LAST, x.created_at", [user.sub, personId]);
       const hidden = await hiddenFieldsOf(db, personId);
       const { index } = await tree.get();
-      const people = (await peopleOf(db, pictures.map((p) => String(p.id)))).filter((p) => index.pos.has(String(p.person_id)));
+      const people = (await peopleOf(db, pictures.map((p) => String(p.id)))).filter((p) => p.person_id === personId || index.pos.has(String(p.person_id)));
       const c = (await db.query<Row>('SELECT id, status, note FROM fh.contribution WHERE account_id = $1 AND person_id = $2 ORDER BY created_at DESC LIMIT 1', [user.sub, personId]))[0];
       const mine = pictures.map((p) => ({ ...pictureView(p, people), ...mark(String(p.id)) }));
       // a new choice of portrait that waits stands before the one the family sees until then
@@ -452,20 +479,22 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const personId = me(user);
       if (!isPlainObject(body)) return refuse(400, 'invalid_input', 'Send the entry as JSON.');
       const fields = eventFields(body, false);
-      const place = placeOf(body.place);
+      const place = placeOf(body.place, user);
       if (fields.kind === 'residence' && !place.text) return refuse(400, 'invalid_input', 'Say where: the town or village.');
       if (fields.kind !== 'residence' && !fields.text && !place.text) return refuse(400, 'invalid_input', 'Say what happened, in a sentence.');
       const id = newId(now(), 'self-');
       const review = reviewFor(user);
-      if (review === 'approved') await countToday(user);
+      if (review === 'approved' || user.waiting) await countToday(user);
       let made: { id: string; fresh: boolean } | undefined;
       await db.tx(async (q) => {
+        await hold(q, user);
+        if (user.waiting && Number((await q.query<{ n: number | string }>('SELECT count(*) AS n FROM fh.event WHERE person_id = $1', [personId]))[0].n) >= WAITING_LIMITS.entries) return refuse(429, 'too_many', FULL);
         if (Number((await q.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.event WHERE contributed_by = $1 AND origin = 'self'", [user.sub]))[0].n) >= MAX_STORY_EVENTS) return refuse(429, 'too_many', 'That is a great many entries. Remove some first.');
         made = await contributionFor(q, user, personId);
         // the row and its change-log entry, through the one writer of life lines (db/life-writer.ts)
         const plan = new Plan();
         await planLifeEvent(q, plan, { op: 'insert', place, row: { id, person_id: personId, kind: fields.kind, date_text: fields.date_text ?? null, year: fields.year ?? null, end_year: fields.end_year ?? null, place_id: place.id, place_text: place.text, text: fields.text ?? null, origin: 'self', position: 5000 + (now() % 100000), contributed_by: user.sub, contribution_id: made.id, review } });
-        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: review !== 'pending' });
+        await carryOut(q, plan, user, review !== 'pending');
       });
       if (made) await told(user, personId, made);
       if (review === 'approved') tree.invalidate();
@@ -477,7 +506,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const personId = me(user);
       if (!isPlainObject(body)) return refuse(400, 'invalid_input', 'Send the changes as JSON.');
       const fields = eventFields(body, true);
-      const place = body.place !== undefined ? placeOf(body.place) : undefined;
+      const place = body.place !== undefined ? placeOf(body.place, user) : undefined;
       if (place) Object.assign(fields, { place_id: place.id, place_text: place.text });
       const old = await ownEvent(db, user, id);
       if (old.review !== 'pending') {
@@ -487,19 +516,20 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       // the family does not see it yet: the changed entry is sent in its place, with whatever else is waiting
       const again = newId(now(), 'self-');
       const review = reviewFor(user);
-      if (review === 'approved') await countToday(user);
+      if (review === 'approved' || user.waiting) await countToday(user);
       let made: { id: string; fresh: boolean } | undefined;
       await db.tx(async (q) => {
+        await hold(q, user);
         const row = await ownEvent(q, user, id);
         if (row.review !== 'pending') return refuse(409, 'already_decided', DECIDED_MEANWHILE);
         made = await contributionFor(q, user, personId);
         const plan = new Plan();
         await planLifeEvent(q, plan, { op: 'delete', id });
         await planLifeEvent(q, plan, { op: 'insert', place: place ?? null, row: { ...row, ...fields, id: again, contribution_id: made.id, review } });
-        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: review !== 'pending' });
+        await carryOut(q, plan, user, review !== 'pending');
       });
       if (made) await told(user, personId, made);
-      tree.invalidate();
+      seenAnew(user);
       return { event: await eventNow(user, again), waiting: false };
     },
 
@@ -510,12 +540,13 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         return { waiting };
       }
       await db.tx(async (q) => {
+        await hold(q, user);
         if ((await ownEvent(q, user, id)).review !== 'pending') return refuse(409, 'already_decided', DECIDED_MEANWHILE);
         const plan = new Plan();
         await planLifeEvent(q, plan, { op: 'delete', id });
-        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: false });
+        await carryOut(q, plan, user, false);
       });
-      tree.invalidate();
+      seenAnew(user);
       return { waiting: false };
     },
 
@@ -524,8 +555,13 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       if (!deps.images) return refuse(503, 'unavailable', 'Pictures cannot be added at the moment.');
       if (!isPlainObject(body) || !isId(body.uploadId)) return refuse(400, 'invalid_input', 'Upload the picture first, then send {uploadId, …}.');
       const upload = await findPictureUpload({ db, blobs }, user.sub, body.uploadId, refuse);
-      const { row, place } = pictureFields(body);
-      const people = await peopleIn(personId, body.people);
+      const { row, place } = pictureFields(body, user);
+      const people = await peopleIn(user, body.people);
+      const full = async (q: Queryable): Promise<void> => {
+        if (user.waiting && Number((await q.query<{ n: number | string }>('SELECT count(*) AS n FROM fh.media_person WHERE person_id = $1', [personId]))[0].n) >= WAITING_LIMITS.pictures) refuse(429, 'too_many', FULL);
+      };
+      await full(db);
+      if (user.waiting) await countToday(user);
       if (Number((await db.query<{ n: number | string }>("SELECT count(*) AS n FROM fh.media WHERE contributed_by = $1 AND origin = 'self'", [user.sub]))[0].n) >= MAX_STORY_PICTURES) return refuse(429, 'too_many', 'That is a great many pictures. Remove some first.');
 
       const { imageKey, avatarKey, ...result } = await preparePicture({ db, images: deps.images }, upload, isPlainObject(body.crop) ? (body.crop as unknown as Crop) : undefined, refuse);
@@ -535,7 +571,9 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       // shown at once, it shows the member: anyone else in it is asked for, as every tag is
       const named = review === 'approved' ? [personId] : people;
       let made: { id: string; fresh: boolean } | undefined;
-      await db.tx(async (q) => {
+      const store = () => db.tx(async (q) => {
+        await hold(q, user);
+        await full(q);
         made = await contributionFor(q, user, personId);
         if (place) await ensurePlace(q, place);
         if (profile) await clearPortrait(q, user, personId, review === 'approved');
@@ -545,9 +583,16 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         await writePicture(q, stored, named, personId, profile);
         const plan = new Plan();
         logPicture(plan, stored, named);
-        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: review !== 'pending' });
+        await carryOut(q, plan, user, review !== 'pending');
         await q.execute('DELETE FROM fh.attachment WHERE id = $1', [upload.id]);
       });
+      try {
+        await store();
+      } catch (e) {
+        // no row says where these files are
+        for (const key of [imageKey, avatarKey]) await blobs.remove(key).catch(() => undefined);
+        throw e;
+      }
       if (made) await told(user, personId, made);
       if (review === 'approved') tree.invalidate();
       for (const p of people) if (!named.includes(p)) await onPage(() => deps.tags.change(user, { op: 'add', mediaId: id, personId: p }));
@@ -558,8 +603,8 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
     async updatePicture(user, id, body) {
       const personId = me(user);
       if (!isPlainObject(body)) return refuse(400, 'invalid_input', 'Send the changes as JSON.');
-      const { row, place } = pictureFields(body);
-      const people = body.people !== undefined ? await peopleIn(personId, body.people) : undefined;
+      const { row, place } = pictureFields(body, user);
+      const people = body.people !== undefined ? await peopleIn(user, body.people) : undefined;
       const old = await ownPicture(db, user, id);
       if (old.review !== 'pending') {
         const waiting = await changePicture(user, old, body, row, people);
@@ -567,6 +612,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         return { picture: await pictureNow(user, id), waiting };
       }
       // the family does not see it yet: the changed picture is sent in its place, with whatever else is waiting
+      if (user.waiting) await countToday(user);
       const cut = body.crop !== undefined ? await recut(user, old, body.crop) : null;
       const again = newId(now(), 'self-');
       const review = pictureReviewFor(user);
@@ -574,6 +620,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       let made: { id: string; fresh: boolean } | undefined;
       try {
         await db.tx(async (q) => {
+          await hold(q, user);
           const { contribution_status: _status, contribution_person: _person, ...stored } = await ownPicture(q, user, id);
           if (stored.review !== 'pending') return refuse(409, 'already_decided', DECIDED_MEANWHILE);
           made = await contributionFor(q, user, personId);
@@ -587,12 +634,12 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
           const next: Row = { ...stored, ...row, ...cut, id: again, contribution_id: made.id, review, updated_at: nowIso(), updated_by: user.sub, ...(body.profile !== undefined ? { kind: profile ? 'portrait' : 'photo' } : {}) };
           // (someone hidden is not among the people the member was shown, and stays in the picture)
           const had = inIt.map((p) => String(p.person_id));
-          const shown = people ? [...people, ...had.filter((p) => !index.pos.has(p))] : had;
+          const shown = people ? [...people, ...had.filter((p) => !people.includes(p) && !index.pos.has(p))] : had;
           await writePicture(q, next, shown, personId, profile);
           const plan = new Plan();
           logGone(plan, id);
           logPicture(plan, next, shown);
-          await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: review !== 'pending' });
+          await carryOut(q, plan, user, review !== 'pending');
         });
       } catch (e) {
         if (cut) await blobs.remove(cut.avatar_s3_key);
@@ -600,7 +647,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       }
       if (cut && old.avatar_s3_key) await blobs.remove(String(old.avatar_s3_key));
       if (made) await told(user, personId, made);
-      tree.invalidate();
+      seenAnew(user);
       return { picture: await pictureNow(user, again), waiting: false };
     },
 
@@ -613,6 +660,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       }
       let gone: { picture: Row; people: Row[] } | undefined;
       await db.tx(async (q) => {
+        await hold(q, user);
         const { contribution_status: _status, contribution_person: _person, ...picture } = await ownPicture(q, user, id);
         if (picture.review !== 'pending') return refuse(409, 'already_decided', DECIDED_MEANWHILE);
         gone = { picture, people: await q.query<Row>('SELECT * FROM fh.media_person WHERE media_id = $1', [id]) };
@@ -621,7 +669,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         await q.execute('DELETE FROM fh.media WHERE id = $1', [id]);
         const plan = new Plan();
         logGone(plan, id);
-        await plan.applyIn(q, { actor: actorOf(user), nowMs: now(), bumpTree: false });
+        await carryOut(q, plan, user, false);
       });
       try {
         // every stored version
@@ -631,19 +679,22 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
         // the store refuses: the rows go back, for they say where the files are
         const back = gone as unknown as { picture: Row; people: Row[] };
         await db.tx(async (q) => {
+          await hold(q, user);
           await insertRows(q, 'fh.media', Object.keys(back.picture), [back.picture]);
           if (back.people.length) await insertRows(q, 'fh.media_person', Object.keys(back.people[0]), back.people);
         });
         throw e;
       }
-      tree.invalidate();
+      seenAnew(user);
       return { waiting: false };
     },
 
     async pictureUrl(user, id, avatar) {
       if (!isId(id)) return null;
-      const row = (await db.query<Row>("SELECT s3_key, avatar_s3_key, contributed_by, review, hidden_at FROM fh.media WHERE id = $1 AND origin = 'self'", [id]))[0];
+      const row = (await db.query<Row>("SELECT m.s3_key, m.avatar_s3_key, m.contributed_by, m.review, m.hidden_at, c.person_id AS about FROM fh.media m LEFT JOIN fh.contribution c ON c.id = m.contribution_id WHERE m.id = $1 AND m.origin = 'self'", [id]))[0];
       if (!row) return null;
+      // somebody who waits has the pictures they added while they wait, and no others
+      if (user.waiting && row.about !== me(user)) return null;
       const mine = row.contributed_by === user.sub;
       if (row.hidden_at !== null && !user.isAdmin) return null;
       if (row.review === 'pending' && !mine && !user.isAdmin) return 'forbidden';
@@ -654,7 +705,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
     async queue(status) {
       const wanted = status === 'approved' || status === 'declined' ? status : 'pending';
       const snap = await tree.get();
-      const rows = await db.query<Row>('SELECT c.*, a.email, a.given_name, a.family_name, a.person_id AS linked_to FROM fh.contribution c JOIN fh.account a ON a.id = c.account_id WHERE c.status = $1 ORDER BY c.created_at LIMIT 200', [wanted]);
+      const rows = await db.query<Row>(`SELECT c.*, a.email, a.given_name, a.family_name, a.person_id AS linked_to FROM fh.contribution c JOIN fh.account a ON a.id = c.account_id WHERE c.status = $1 AND ${notProvisional('c.person_id')} ORDER BY c.created_at LIMIT 200`, [wanted]);
       const out: Record<string, unknown>[] = [];
       for (const c of rows) {
         const events = await db.query<Row>('SELECT x.*, (SELECT c.status FROM fh.contribution c WHERE c.id = x.contribution_id) AS contribution_status FROM fh.event x WHERE contribution_id = $1 ORDER BY year NULLS LAST, position', [c.id]);
@@ -693,7 +744,7 @@ export function createStoryService(deps: { db: Db; tree: TreeService; blobs: Blo
       const partial = someEvents !== null || somePictures !== null;
       const counts = await db.tx(async (q) => {
         const c = (await q.query<Row>('SELECT id, account_id, person_id, status FROM fh.contribution WHERE id = $1', [id]))[0];
-        if (!c) return refuse(404, 'not_found', 'No such contribution.');
+        if (!c || isProvisional(c.person_id)) return refuse(404, 'not_found', 'No such contribution.');
         if (c.status !== 'pending') return refuse(409, 'already_decided', 'That has already been decided.');
         // what is published is what was on the administrator's screen, never what was added or changed since
         if (status === 'approved' && !partial) return refuse(400, 'entries_required', 'Name the entries and pictures you have looked at ({events: [ids], pictures: [ids]}): those are approved, and anything added since goes on waiting.');

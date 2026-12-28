@@ -238,10 +238,10 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
 v.adminIdentity = (seq) => {
   u.show('<div class="wrap">' + A.adminTabs('admin-identity') + '<div id="idn-flash"></div>' +
     '<section class="panel idn-claims" aria-labelledby="idn-claim-h"><h2 class="h3" id="idn-claim-h">Is this them?</h2>' +
-    '<p class="note">A group link can be passed on, so when someone who joined with one picks themselves in the tree, nothing opens for them until you say it is them. The same goes for someone who said they are not the person you invited. If you are not sure, ask them, or ask a relative.</p><div id="idn-claim"></div></section>' +
+    '<p class="note">A group link can be passed on, so when someone who joined with one picks themselves in the tree, the family record stays closed to them until you say it is them. Meanwhile they fill in their own details. The same goes for someone who said they are not the person you invited. If you are not sure, ask them, or ask a relative.</p><div id="idn-claim"></div></section>' +
     '<section class="panel" aria-labelledby="idn-self-h"><h2 class="h3" id="idn-self-h">Links members made themselves</h2>' +
     '<p class="note">An account that arrived without a person asks its member who they are. When they find themselves in the tree the link counts for them at once, but it opens no branch for research until an administrator has confirmed it.</p><div id="idn-self"></div></section>' +
-    '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. Their account sees no family data until you have decided and, when you link it to a person, until they have answered “Is this you?” about that person.</p><div id="idn-req"></div><p class="note" id="idn-more" hidden></p></div>');
+    '<h2 class="h3 idn-h" id="idn-req-h">Requests to be added to the tree</h2><p class="note adm-lede">From members who could not find themselves. They fill in their own details meanwhile, which go to whoever you link them to. Their account sees no family data until you have decided and, when you link it to somebody already in the tree, until they have answered “Is this you?”.</p><div id="idn-req"></div><p class="note" id="idn-more" hidden></p></div>');
   drawIdentity(seq);
   u.title('Admin · identity');
 };
@@ -286,12 +286,20 @@ function drawIdentity(seq: number, said?: string, after?: string): void {
   }, (e: StoreError) => { const box = u.$('idn-self'); if (A.current(seq) && box) box.innerHTML = '<p class="field-err">The identity questions could not be loaded: ' + esc(e.message) + '</p>'; });
 }
 
+/* what they have filled in while they wait: how much, and nothing of what */
+function addedLine(x: IdentityRequest): string {
+  const a = x.added, one = (n: number, word: string): string[] => (n ? [n + ' ' + word + (n === 1 ? '' : 's')] : []);
+  const said = a ? [...one(a.homes, 'home'), ...one(a.events, 'life event'), ...one(a.pictures, 'picture')].join(', ') : '';
+  return said ? '<p class="note idn-added">Has added ' + said + ' meanwhile. You review them once the account is linked.</p>' : '';
+}
+
 /* One tap each: "<email> says they are <name>": approve, or not them. */
 function drawClaims(box: HTMLElement, claims: IdentityRequest[], accounts: Map<string, AdminAccount> | null, done: (said: string) => void): void {
   box.innerHTML = claims.length ? '<ul class="idn-claim-list">' + claims.map((x, i) => {
     const c = x.claim!, acct = accounts ? accounts.get(x.sub) : undefined, who = acct && acct.name ? acct.name + ' (' + x.email + ')' : x.email, pname = personName(c.personId, c.name);
     const about = (c.birthYear ? 'born ' + c.birthYear : 'year of birth not on record') + (c.parents.length ? ' · parents ' + c.parents.join(' and ') : '');
     return '<li><p><b>' + esc(who) + '</b> says they are <a href="#p-' + esc(c.personId) + '">' + esc(pname) + '</a> <span class="note">(' + esc(about) + ')' + (x.created ? ' · ' + esc(u.date(x.created)) : '') + '</span></p>' +
+      addedLine(x) +
       (c.hasAccount ? '<p class="note">' + esc(pname) + ' already has an account, so this cannot be approved. Say it is not them, or unlink the other account first.</p>' : '') +
       '<span class="actions">' + (c.hasAccount ? '' : '<button type="button" class="btn small" data-claim="ok" data-i="' + i + '">Approve<span class="sr">: ' + esc(who) + ' is ' + esc(pname) + '</span></button>') +
       '<button type="button" class="btn quiet small" data-claim="no" data-i="' + i + '">Not them<span class="sr">: ' + esc(who) + ' is not ' + esc(pname) + '</span></button></span>' +
@@ -305,7 +313,7 @@ function drawClaims(box: HTMLElement, claims: IdentityRequest[], accounts: Map<s
       const go = (): void => {
         busy(b, true, 'Saving…');
         adminApi.decideRequest(x.id, yes ? { decision: 'approve' } : { decision: 'decline' }).then(() => {
-          done(yes ? x.email + ' is now ' + pname + ' in the tree, and the family record is open to them.' : 'Noted: ' + x.email + ' is not ' + pname + '. Their account stays closed; they can look for themselves again or ask to be added.');
+          done(yes ? x.email + ' is now ' + pname + ' in the tree, and the family record is open to them.' : 'Noted: ' + x.email + ' is not ' + pname + '. They are among the requests to be added now, with everything they have filled in.');
         }, (e: StoreError) => {
           busy(b, false);
           if (e.code === 'already_decided' || e.code === 'not_found') { done(say(e, REQUEST_REFUSED)); return; }
@@ -313,7 +321,7 @@ function drawClaims(box: HTMLElement, claims: IdentityRequest[], accounts: Map<s
         });
       };
       if (yes) { go(); return; }
-      u.ask({ title: x.email + ' is not ' + pname + '?', body: '<p>Their account stays as it is: signed in, but with nothing of the family shown. They are told an administrator could not confirm it, and can look for themselves again or tell the administrators who they are.</p>', ok: 'Not them', cancel: 'Go back', danger: true }).then((sure) => { if (sure) go(); });
+      u.ask({ title: x.email + ' is not ' + pname + '?', body: '<p>They move to the requests to be added to the tree, below, and keep everything they have filled in. They are told they were not matched with this entry, and asked how they are related. You can then add them as a new person, or link them to somebody else.</p>', ok: 'Not them', cancel: 'Go back' }).then((sure) => { if (sure) go(); });
     });
   });
 }
@@ -347,6 +355,7 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
   const cands = x.candidates || [], ways = cands.length ? WAYS_AFTER : WAYS;
   const wrote: [string, string | undefined][] = [['Full name', d.name], ['Birth surname', d.birthSurname], ['Born', d.born], ['Parents', d.parents], ['Husband, wife or partner', d.spouse], ['How they are related', d.relation]];
   el.innerHTML = '<header class="card-h"><span class="status pending">Waiting for you</span><h2>' + esc(asked) + ' asks to be added</h2><p class="note">From the account of ' + esc(acct) + ' <span class="note">(' + esc(x.email) + ')</span>' + (x.created ? ' · sent ' + esc(u.date(x.created)) : '') + '</p></header>' +
+    (d.notThem ? '<p class="note">They said they were the ' + esc(d.notThem.name) + ' in the tree, and an administrator said they are not.' + (d.relation ? '' : ' They have been asked how they are related.') + '</p>' : '') + addedLine(x) +
     '<p class="fam-label">What they wrote</p><dl class="facts small">' + wrote.filter((w) => w[1]).map((w) => '<dt>' + w[0] + '</dt><dd>' + esc(w[1]) + '</dd>').join('') + '</dl>' +
     (cands.length ? '<p class="fam-label">Already in the record?</p><p class="hint">People whose names match what they wrote, closest first. Link the account to one of them rather than adding them a second time.</p><ul class="idn-cands">' +
       cands.map((c, i) => {
@@ -401,7 +410,7 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
         '<div class="two">' + field({ id: id('side'), label: 'Side of the family', options: sides, value: 'p' }) + field({ id: id('group'), label: 'Family line', options: lines, value: '' }) + '</div>' +
         (d.parents ? '<p class="hint">Their parents, as they wrote them: “' + esc(d.parents) + '”.</p>' : '') +
         '<div class="two"><div class="field" id="' + id('p1') + '-box"></div><div class="field" id="' + id('p2') + '-box"></div></div>' +
-        '<p class="hint">They are recorded as living, and the account is linked to the new person at once. ' + esc(acct) + ' still has to agree: ' + ASKED_AGAIN + '. Everything else about them can be added on the People page afterwards.</p>' +
+        '<p class="hint">They are recorded as living, and the account is linked to the new person at once, with whatever they have added. Everything else about them can be added on the People page afterwards.</p>' +
         '<div class="actions"><button type="submit" class="btn">Add to the tree and link the account</button></div></form>';
       const form = part(box, 'form', HTMLFormElement), go = part(form, 'button[type=submit]', HTMLButtonElement);
       const side = u.el(id('side'), HTMLSelectElement), line = u.el(id('group'), HTMLSelectElement);
@@ -443,10 +452,10 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
           const body: IdentityDecision = parents.length ? { decision: 'approve', person: person, parents: parents } : { decision: 'approve', person: person };
           if (anyway && body.decision === 'approve' && 'person' in body) body.allowDuplicate = true;
           busy(go, true, 'Adding…');
-          adminApi.decideRequest(x.id, body).then(() => {
+          adminApi.decideRequest(x.id, body).then((r) => {
             /* someone new is in the record: what is in memory is read again */
             store.invalidate(); A.reloadIndex();
-            done(name + ' was added to the tree and the account of ' + acct + ' is linked to them. They will be asked “Is this you?” at their next visit.');
+            done(name + ' was added to the tree and the account of ' + acct + ' is linked to them.' + (r.settled ? ' The family record is open to them.' : ' They will be asked “Is this you?” at their next visit.'));
           }, (e: StoreError) => {
             /* someone of that very name is in the record (the page may be older than the record): ask, then send again */
             if (e.code === 'namesake_exists' && !anyway) { busy(go, false); confirmSecond(e.message.replace(/ Link the account.*$/, '')); return; }
@@ -464,7 +473,7 @@ function requestCard(x: IdentityRequest, account: AdminAccount | undefined, done
     } else {
       const id = 'idn-d-' + rid;
       box.innerHTML = '<form class="form" novalidate>' + u.formTop() + field({ id: id, label: 'Note to ' + asked, optional: true, textarea: true, rows: 2, hint: 'They see it where they are asked who they are, and can send a new request.', attrs: ' maxlength="1000"' }) +
-        '<p class="hint">The account stays unlinked and sees no family data. Nothing is deleted.</p><div class="actions"><button type="submit" class="btn danger">Decline the request</button></div></form>';
+        '<p class="hint">The account stays unlinked and sees no family data. What they have added is kept for them alone, until the account is removed.</p><div class="actions"><button type="submit" class="btn danger">Decline the request</button></div></form>';
       const form = part(box, 'form', HTMLFormElement), go = part(form, 'button[type=submit]', HTMLButtonElement);
       form.addEventListener('submit', (e) => {
         e.preventDefault();

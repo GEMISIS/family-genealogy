@@ -2,7 +2,8 @@
 
    The shapes are those of services/api/src/core/setup.ts (`SetupStatus`, `PersonCard`, `Candidate`,
    `IdentityRequestView`) and the routes are those of services/api/src/routes/setup.ts. Nothing here
-   touches the family record: `/api/setup*` are the only data routes open before identity is settled. */
+   touches the family record: before identity is settled only `/api/setup*` are open, and, while a request about it waits
+   for an administrator, the member's own name, story and pictures (services/api/src/router.ts, `WAITING`). */
 import { api } from './store.ts';
 
 /** Where the setup stands. `confirm-identity` until the account's person is settled. `research` ("May relatives
@@ -41,6 +42,15 @@ export interface SetupRequestDetails {
   parents: string;
   spouse: string;
   relation: string;
+  /** They had said they were somebody in the tree, and an administrator says they are not: who that was, and the administrator's note. */
+  notThem?: { name: string; note: string };
+}
+
+/** How much a member has added about themselves while they wait. */
+export interface SetupAdded {
+  homes: number;
+  events: number;
+  pictures: number;
 }
 
 /** A request to the administrators from someone the record does not have yet. */
@@ -73,6 +83,9 @@ export interface SetupIdentity {
   welcome?: true;
   /** With `waiting`, when a request is pending (absent when the linked person cannot be shown: an administrator sorts it out). */
   request?: SetupIdentityRequest;
+  /** With a request that waits, or was declined: what they have added meanwhile, which is kept for them. While one waits, `state` says which
+      of the later steps they are at, and every one of them can be done. */
+  added?: SetupAdded;
   /** With `find`: the member's last request, already decided (declined, with its note). */
   lastRequest?: SetupIdentityRequest;
   /** With `find`: picking yourself waits for an administrator to confirm it (the account joined with a group link, or

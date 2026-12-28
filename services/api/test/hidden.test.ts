@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { MODERATED, PERSON_FIELDS } from '../src/core/admin';
+import { createGroupInvite } from '../src/core/invites';
 import type { Person, RawData } from '../src/core/types';
 import { buildSnapshot } from '../src/core/snapshot';
 import { importWorkspace, readWorkspace } from '../src/db/importer';
@@ -17,7 +18,7 @@ import { HIGHLIGHT_KINDS } from '../src/mcp/highlights';
 import { TOOLS } from '../src/mcp/tools';
 import { routes } from '../src/router';
 import type { TestApp } from './fixtures';
-import { Client, fixtureActions, fixtureCopies, fixtureMedia, fixturePeople, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, goodSources, inviteFor, lendRights, makeApp, reimport, signInAdmin, signUpRelative, uploadFile } from './fixtures';
+import { Client, PASSWORD, fixtureActions, fixtureCopies, fixtureMedia, fixturePeople, fixtureRaw, fixtureService, fixtureVisit, fixtureWalls, goodSources, inviteFor, lendRights, makeApp, reimport, signIn, signInAdmin, signUpRelative, uploadFile } from './fixtures';
 
 const self = [{ kind: 'self', note: 'Zannote of how I know' }];
 const register = [{ kind: 'link', url: 'https://example.org/register', title: 'Register' }];
@@ -480,6 +481,45 @@ describe('hidden means absent, removed means gone', () => {
     await reimport(w.t, family());
     expect(await told(), 'removed, after an import').toEqual([]);
     expect(await gone(), 'removed from storage, after an import').toEqual([]);
+  });
+});
+
+describe('somebody who waits for an administrator to say who they are', () => {
+  it('what they add is in no answer, list, count or search of anybody else, and no administrator unhides, edits or finds them', async () => {
+    const w = await world();
+    const before = await readAll(w, ['bea', 'lee']);
+    const { code } = await createGroupInvite(w.t.db, { label: 'Cousins', expiresDays: 7, maxUses: 3 }, 'fixture-admin', w.t.now());
+    const c = new Client(w.t.app);
+    await c.post('/api/auth/register', { email: 'zan@family.test', password: PASSWORD, givenName: 'Zanstranger', familyName: 'Alder', inviteCode: code });
+    ok(await c.post('/api/auth/confirm', { email: 'zan@family.test', code: w.t.auth.lastCode('zan@family.test'), password: PASSWORD }));
+    ok(await signIn(w.t, c, 'zan@family.test'));
+    ok(await c.post('/api/setup/identity/request', { name: 'Zanstranger Alder', relation: 'A cousin' }));
+    ok(await c.post('/api/me/story/events', { kind: 'residence', place: 'Zanwaiting Town, England', fromYear: 1999 }));
+    ok(await c.post('/api/me/story/events', { kind: 'work', text: 'Zanwaiting work', date: '1998' }));
+    const picture = ok(await c.post('/api/me/story/pictures', { uploadId: await uploadFile(w.t, c), caption: 'Zanwaiting picture', place: 'Zanwaiting Shore, Wales', profile: true })).body.picture.id as string;
+    w.t.app.deps.tree.invalidate();
+    const after = await readAll(w, ['bea', 'lee']);
+    // (a share link is made by asking for one)
+    // to the letter what it was: nothing named, and nothing counted either (but the number of a loaded record, which moves by itself)
+    const plain = (all: Map<string, string>) => new Map([...all].filter(([k]) => !k.endsWith('/api/shares')).map(([k, v]) => [k, v.replace(/"(rev|version)":\d+/g, '')]));
+    expect(plain(after)).toEqual(plain(before));
+    for (const who of [w.bea, w.lee]) expect((await who.get(`/api/story/pictures/${picture}/file`)).status).toBe(403);
+    // the place it is kept in has an id no route takes, from an administrator either
+    const { id } = await row(w, "SELECT id FROM fh.person WHERE hidden_by = 'waiting'");
+    const named = encodeURIComponent(String(id));
+    for (const who of [w.bea, w.lee, w.admin]) for (const path of [`/api/people/${named}`, `/api/people/${named}/life`, `/api/people/${named}/profile`, `/api/pictures?person=${named}`]) expect(JSON.stringify((await who.get(path)).body), path).not.toContain('Zan');
+    expect(JSON.stringify((await w.admin.get('/api/admin/hidden')).body)).not.toMatch(/waiting|Zan/);
+    expect((await w.admin.post('/api/admin/unhide', { kind: 'person', id })).status).toBe(404);
+    expect((await w.admin.post('/api/admin/remove', { kind: 'person', id, reason: 'x' })).status).toBe(404);
+    expect((await w.admin.get(`/api/admin/people/${named}`)).status).toBeGreaterThanOrEqual(400);
+    expect((await w.admin.post(`/api/admin/people/${named}/merge`, { into: 'bea', reason: 'x' })).status).toBe(400);
+    expect((await w.admin.post('/api/admin/people/bea/merge', { into: id, reason: 'x' })).status).toBe(400);
+    expect((await w.admin.post('/api/admin/links', { childId: 'bea', parentId: id })).status).toBeGreaterThanOrEqual(400);
+    expect(await row(w, "SELECT hidden_at IS NOT NULL AS hidden FROM fh.person WHERE hidden_by = 'waiting'")).toEqual({ hidden: true });
+    // nor in what the administrators review, or in the change log
+    for (const status of ['pending', 'approved', 'declined']) expect((await w.admin.get(`/api/admin/contributions?status=${status}`)).body.contributions).toEqual([]);
+    expect(JSON.stringify((await w.admin.get('/api/admin/changes')).body)).not.toContain('Zanwaiting');
+    expect(JSON.stringify((await w.admin.get('/api/admin/notices')).body)).not.toContain('"contribution"');
   });
 });
 

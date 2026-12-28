@@ -48,6 +48,7 @@ import type { PatchOp, Person, SessionUser, Source } from './types';
 import type { UploadService } from './uploads';
 import { UPLOAD_TYPES } from './uploads';
 import { asHttpUrl, asText, isId, isPlainObject } from './validate';
+import { dropPlace, filesOfPlace, isProvisional, notProvisional } from './waiting';
 
 /** A refusal with the HTTP status and error code the routes pass on. */
 export class AdminError extends Error {
@@ -890,6 +891,8 @@ export function createAdminService(deps: AdminDeps): AdminService {
       const at = new Date(nowMs).toISOString();
       const stamp = [hidden ? at : null, hidden ? admin.sub : null, at];
       let target = id;
+      // somebody who waits for an administrator to say who they are is decided about on the Identity page, and nowhere else
+      if (isProvisional(id)) return notFound('person');
       if (kind === 'account') {
         // hiding an account is disabling it: instant, and undone by enabling it again
         if (id === admin.sub) return refuse(400, 'cannot_change_self', 'You cannot disable your own account.');
@@ -959,6 +962,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
       let detail: Record<string, number | boolean | string> = {};
       let target = id;
       const ctx: RemovalContext = { actor: actorOf(admin), by: admin.sub, nowMs };
+      if (isProvisional(id)) return notFound('person');
 
       if (kind === 'upload' || kind === 'suggestion') return refuse(400, 'invalid_input', 'Uploads and suggestions are removed with their own routes: /api/admin/uploads/{id}/remove and /api/admin/suggestions/{id}/remove.');
 
@@ -974,18 +978,26 @@ export function createAdminService(deps: AdminDeps): AdminService {
         await deps.endSessions(id);
         await deps.auth.setDisabled(id, true).catch(() => undefined);
         await deps.tokens.revokeAllForUser(id);
+        // what it added while it waited goes with it, the files first: if the store refuses, the rows still say where they are
+        const files = await filesOfPlace(db, id);
+        for (const key of files) versions += await removeObject(deps.blobs, key, false);
+        let late: string[] = [];
         await db.tx(async (q) => {
+          late = (await filesOfPlace(q, id)).filter((key) => !files.includes(key));
+          await dropPlace(q, id);
+          await q.execute('DELETE FROM fh.identity_request WHERE account_id = $1', [id]);
           await q.execute('DELETE FROM fh.account WHERE id = $1', [id]);
           await forgetAddress(q, id, at);
           await writeAudit(q, nowMs, admin, { action: 'account-removed', kind: 'account', target: id, reason });
           await deps.auth.deleteUser(id);
         });
+        for (const key of late) await removeObject(deps.blobs, key, false);
         // (a registration that was never finished may still be held by a browser: whoever has the address next is not its business)
         await deps.registrationGone?.(row.email);
         deps.forgetUser(id);
         deps.log?.('admin_removed', { kind, by: admin.sub });
         await deps.notices?.send(address, { kind: 'account-removed' });
-        return { kind, id, versions: 0, detail };
+        return { kind, id, versions, detail };
       }
 
       if (kind === 'media') {
@@ -1082,7 +1094,7 @@ export function createAdminService(deps: AdminDeps): AdminService {
     },
 
     async hidden() {
-      const people = await db.query<Row>('SELECT id, display_name, hidden_at, hidden_by FROM fh.person WHERE hidden_at IS NOT NULL ORDER BY hidden_at DESC');
+      const people = await db.query<Row>(`SELECT id, display_name, hidden_at, hidden_by FROM fh.person WHERE hidden_at IS NOT NULL AND ${notProvisional('id')} ORDER BY hidden_at DESC`);
       const fields = await db.query<Row>('SELECT h.person_id, p.display_name, h.field, h.hidden_at, h.hidden_by FROM fh.hidden_field h JOIN fh.person p ON p.id = h.person_id ORDER BY h.hidden_at DESC');
       const media = await db.query<Row>('SELECT id, caption, hidden_at, hidden_by FROM fh.media WHERE hidden_at IS NOT NULL ORDER BY hidden_at DESC');
       const files = await db.query<Row>('SELECT f.id, f.source_id, f.role, f.page_number, f.original_name, f.hidden_at, f.hidden_by FROM fh.source_file f WHERE f.hidden_at IS NOT NULL ORDER BY f.hidden_at DESC');

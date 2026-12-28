@@ -7,7 +7,7 @@
    its address: addresses are kept in logs and in a browser's history. The nearest one within NEAR_KM is offered as a
    question the person answers with one tap; with none that near, nothing is said about the place. */
 import './ui.ts';
-import { u } from './core.ts';
+import { A, u } from './core.ts';
 import { readPhotoFacts } from './exif.ts';
 import { dateText, dateValueSet, dateValueText } from './datefield.ts';
 import { NEAR_KM, km } from './place-near.ts';
@@ -25,6 +25,8 @@ export const SCAN = 'If this is a scan of an older picture, put the year it was 
 /** The record's place nearest a position, if one is within NEAR_KM; null otherwise (or when it cannot be asked). `year`:
     when the picture was taken, which says which name to give a town that has had several. */
 export function nearestPlace(lat: number, lon: number, year?: number): Promise<string | null> {
+  /* (the record is closed to somebody who is still setting up: its places are not asked for) */
+  if (A.gated()) return Promise.resolve(null);
   /* two decimals: about a kilometre. The exact position stays here, and picks among the places that come back */
   return api<{ places: { name: string; lat: number; lon: number }[] }>('POST', '/api/places/near', { lat: Number(lat.toFixed(2)), lon: Number(lon.toFixed(2)), ...(year ? { year } : {}) }).then((r) => {
     let best: string | null = null, gap = NEAR_KM;

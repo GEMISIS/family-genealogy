@@ -390,6 +390,7 @@ export async function linkAccount(deps: AppDeps, admin: By, account: unknown, ch
       const person = accountPerson(snap, change.set) ?? refuse(400, 'invalid_person', 'Choose someone in the record who is living and not a child.');
       refuseUnlessLiving(snap, person.id, how, change.livingConfirmed);
       const saved = await deps.profiles.relink(sub, person.id, admin.sub);
+      await deps.setup.arrived(sub);
       changed();
       // (on the site the account row itself keeps who linked it and when; what an assistant does is always in the audit trail)
       if (how.via) await audit(deps, admin, how, { action: 'link-confirmed', kind: 'account', target: sub, reason: '', detail: { set: true } });

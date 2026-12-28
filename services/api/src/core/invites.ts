@@ -30,6 +30,7 @@ import type { Db, Queryable, Row } from '../db/types';
 import { isDuplicate, sqlState } from '../db/types';
 import { iso } from './profile';
 import { asText, isId } from './validate';
+import { placeOfAccount } from './waiting';
 
 export type InviteKind = 'person' | 'group';
 /** person invites: unused, used, expired, revoked. group invites: open (places left), full, expired, revoked. */
@@ -313,13 +314,14 @@ export async function forgetInvite(q: Queryable, id: string): Promise<void> {
 /**
  * Withdraws a registration that was never finished, inside the caller's transaction: a person invite's waiting account,
  * or a group invite's that never got past its code (it is unlinked, as every account made with a group invite is, and
- * has not signed in). Either gives its invite or place back. Asked here again: its code may have been entered a moment ago.
+ * has not signed in, so it has added nothing: core/waiting.ts). Either gives its invite or place back. Asked here again: its code may have been entered a moment ago.
  */
 export async function withdrawRegistration(q: Queryable, accountId: string, nowMs: number): Promise<boolean> {
   const n = await q.execute(
     `DELETE FROM fh.account WHERE id = $1 AND (status = 'pending'
-       OR (status = 'unlinked' AND last_seen_at IS NULL AND id IN (SELECT account_id FROM fh.invite_use WHERE account_id = $1 AND confirmed_at IS NULL)))`,
-    [accountId],
+       OR (status = 'unlinked' AND last_seen_at IS NULL AND id IN (SELECT account_id FROM fh.invite_use WHERE account_id = $1 AND confirmed_at IS NULL)))
+       AND NOT EXISTS (SELECT 1 FROM fh.person WHERE id = $2)`,
+    [accountId, placeOfAccount(accountId)],
   );
   if (!n) return false;
   await q.execute('UPDATE fh.invite SET used_at = NULL, used_by = NULL, updated_at = $2 WHERE used_by = $1', [accountId, new Date(nowMs).toISOString()]);

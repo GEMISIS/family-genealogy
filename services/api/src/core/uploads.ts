@@ -38,6 +38,7 @@ import { allowToday } from './rate';
 import { SuggestionError } from './suggestions';
 import type { Attachment, SessionUser } from './types';
 import { asText, isId, isPlainObject } from './validate';
+import { WAITING_LIMITS } from './waiting';
 import { FETCH_MS, fetchRefusal, fileTypeOf, inTime, notAFile } from './web-files';
 
 /** What may be attached: photographs, and the formats archives hand out for scans (TIFF, PDF). */
@@ -207,6 +208,14 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
     throw new SuggestionError(429, 'too_many_uploads', `You have attached ${perDay} files today, which is the daily limit. Try again tomorrow.`);
   };
 
+  /** Somebody who waits for an administrator to say who they are sends pictures of themselves, and fewer of them. */
+  const spendWaiting = async (user: SessionUser, type: string, size: number): Promise<void> => {
+    if (!ATTACHMENT_IMAGE_TYPES.has(type)) bad('Only JPEG and PNG pictures can be added.');
+    const { uploadsPerDay, megabytesPerDay } = WAITING_LIMITS;
+    if ((await allowToday(kv, user.sub, 'waiting-upload', uploadsPerDay, now())) && (await allowToday(kv, user.sub, 'waiting-upload-5mb', megabytesPerDay / 5, now(), Math.ceil(size / (5 * 1024 * 1024))))) return;
+    throw new SuggestionError(429, 'too_many_uploads', 'That is enough pictures for today. You can add more tomorrow, or once an administrator has confirmed who you are.');
+  };
+
   /** The row of a new upload in quarantine. Its file is still to come. */
   const announce = async (user: SessionUser, type: string, size: number, given: unknown): Promise<{ id: string; key: string; name: string }> => {
     const ext = UPLOAD_TYPES[type];
@@ -254,7 +263,8 @@ export function createUploadService(deps: { db: Db; kv: KV; blobs: BlobStore; im
       const size = body.size;
       if (typeof size !== 'number' || !Number.isInteger(size) || size < 1) return bad('The file is empty.');
       if (size > MAX_UPLOAD_BYTES) throw new SuggestionError(413, 'too_large', `A file can be at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`);
-      await spend(user);
+      if (user.waiting) await spendWaiting(user, type, size);
+      else await spend(user);
       const { id, key, name } = await announce(user, type, size, body.name);
       const url = await blobs.presignUpload(key, { expiresIn: UPLOAD_URL_SECONDS, contentType: type, contentLength: size });
       deps.log?.('upload_created', { type, size });

@@ -101,6 +101,8 @@ export interface IdentityRequestDetails {
   parents?: string;
   spouse?: string;
   relation?: string;
+  /** They had said they were somebody in the tree, and an administrator said they are not. */
+  notThem?: { name: string; note: string };
 }
 
 /** An entry already in the record that a request may be about (core/setup.ts `LikelyPerson`). */
@@ -122,6 +124,8 @@ export interface IdentityRequest {
   email: string;
   details: IdentityRequestDetails | null;
   created: string | null;
+  /** How much they have added about themselves while they wait (nothing of what: it is reviewed once the account is linked). */
+  added?: { homes: number; events: number; pictures: number };
   /** Likely existing entries, closest first, at most ten. */
   candidates?: IdentityCandidate[];
   /** `claim`: someone picked themselves in the tree and waits for you to approve it (they joined with a group link, or are not the person their account was made for). */
@@ -162,7 +166,7 @@ export interface IdentityDecided {
   status: 'approved' | 'declined';
   sub: string;
   personId?: string;
-  /** An approved claim: the member chose this person themselves, so they are not asked again. */
+  /** The member chose this person themselves, or the person was made of what they wrote, so they are not asked "Is this you?". */
   settled?: boolean;
 }
 
