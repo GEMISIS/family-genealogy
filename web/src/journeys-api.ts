@@ -8,7 +8,6 @@
      journeysApi.named(ids)      those of these ids, in brief (online only they are read, not the whole list)
      journeysApi.get(id)         one journey in full (null when it is not in the record)
      journeysApi.ofPerson(id)    the journeys one person made, in the same order
-     journeysApi.arcs()          the nameless arcs by decade, for playing through
 
    A journey without dates is a journey all the same: `depart.year`/`arrive.year` are null, `date` is "".
    Nothing here makes a date, a place or a means up. */
@@ -190,20 +189,6 @@ export interface JourneyRecord {
   stories: string[];
 }
 
-/** One row of the arcs: `[decade, fromCc, fromRg, fromLat, fromLon, toCc, toRg, toLat, toLon, journeys, people]`. */
-export type JourneyArcRow = [number, string, string, number | null, number | null, string, string, number | null, number | null, number, number];
-/** `GET /api/journeys/arcs`: every dated journey as a nameless arc by decade. */
-export interface JourneyArcs {
-  v: 1;
-  step: 10;
-  from: number;
-  to: number;
-  rows: JourneyArcRow[];
-  /** journeys left out because they have no year, or neither end is placed */
-  undated: number;
-  unplaced: number;
-}
-
 /** The year a journey is placed at: when it left, else when it arrived; null when neither is dated. */
 export function journeyYear(j: { depart: JourneyDate; arrive: JourneyDate }): number | null {
   return j.depart.year ?? j.arrive.year;
@@ -254,6 +239,7 @@ function stopsOf(x: unknown): JourneyStop[] {
   return out;
 }
 /* a journey in brief, from the API's brief (`via`, `people` as ids) or from a journey as the build writes it (`stops`, `people` as records) */
+export { briefOf as journeyRead };
 function briefOf(x: unknown): JourneyBrief | null {
   if (!isRecord(x) || !text(x.id)) return null;
   const kind = text(x.kind), means = text(x.means), via: JourneyPlace[] = [];
@@ -359,34 +345,10 @@ function file(): Promise<Built> {
   return p;
 }
 
-let briefs: Promise<JourneyBrief[]> | null = null, known: JourneyBrief[] | null = null, arcsP: Promise<JourneyArcs> | null = null;
+let briefs: Promise<JourneyBrief[]> | null = null, known: JourneyBrief[] | null = null;
 const details = new Map<string, Promise<Journey | null>>();
 /* some journeys asked for by id: what the server takes at once, and what the gateway takes of an address */
 const asked = new Map<string, Promise<JourneyBrief[]>>(), NAMED_AT_ONCE = 200, NAMED_LENGTH = 4000;
-
-/** The same arcs GET /api/journeys/arcs gives, worked out from the list (services/api/src/core/journeys.ts, `journeyArcs`). */
-export function arcsOf(journeys: readonly JourneyBrief[]): JourneyArcs {
-  const rows = new Map<string, JourneyArcRow>(), placed = (p: JourneyPlace | null): p is JourneyPlace => p !== null && (p.cc !== '' || p.lat !== undefined);
-  let undated = 0, unplaced = 0, from = 0, to = 0;
-  journeys.forEach((j) => {
-    const year = journeyYear(j);
-    if (year === null) { undated++; return; }
-    const a = j.from, b = j.to;
-    if (!placed(a) || !placed(b)) { unplaced++; return; }
-    const decade = Math.floor(year / 10) * 10;
-    const row: JourneyArcRow = [decade, a.cc, a.rg, a.lat ?? null, a.lon ?? null, b.cc, b.rg, b.lat ?? null, b.lon ?? null, 1, j.people.length];
-    const key = row.slice(0, 9).join('|'), same = rows.get(key);
-    if (same) { same[9]++; same[10] += j.people.length; } else rows.set(key, row);
-    if (!from || decade < from) from = decade;
-    if (decade > to) to = decade;
-  });
-  return { v: 1, step: 10, from, to, rows: Array.from(rows.values()).sort((x, y) => x[0] - y[0] || (x.slice(1, 9).join('|') < y.slice(1, 9).join('|') ? -1 : 1)), undated, unplaced };
-}
-function arcRow(x: unknown): JourneyArcRow | null {
-  if (!Array.isArray(x) || x.length < 11 || typeof x[0] !== 'number') return null;
-  const s = (i: number): string => text(x[i]), n = (i: number): number | null => (typeof x[i] === 'number' ? x[i] : null);
-  return [x[0], s(1), s(2), n(3), n(4), s(5), s(6), n(7), n(8), n(9) ?? 1, n(10) ?? 0];
-}
 
 /* one person's journeys, asked for and arrived */
 const theirs = new Map<string, Promise<JourneyBrief[]>>(), theirsNow = new Map<string, JourneyBrief[]>();
@@ -456,20 +418,6 @@ export const journeysApi = {
     p.catch(() => { details.delete(id); });
     return p;
   },
-  /** Every dated journey as a nameless arc by decade (`GET /api/journeys/arcs`; the read-only build works the same out from its file). */
-  arcs(): Promise<JourneyArcs> {
-    if (arcsP) return arcsP;
-    const empty: JourneyArcs = { v: 1, step: 10, from: 0, to: 0, rows: [], undated: 0, unplaced: 0 };
-    const p = STATIC ? journeysApi.list().then(arcsOf)
-      : api<Record<string, unknown>>('GET', '/api/journeys/arcs').then((j): JourneyArcs => {
-        const rows: JourneyArcRow[] = [];
-        list(j.rows).forEach((x) => { const r = arcRow(x); if (r) rows.push(r); });
-        return { v: 1, step: 10, from: typeof j.from === 'number' ? j.from : 0, to: typeof j.to === 'number' ? j.to : 0, rows, undated: typeof j.undated === 'number' ? j.undated : 0, unplaced: typeof j.unplaced === 'number' ? j.unplaced : 0 };
-      }, (e: unknown) => { if (missing(e)) return empty; throw e; });
-    arcsP = p;
-    p.catch(() => { arcsP = null; });
-    return p;
-  },
   /** After the record changed (a journey was approved): ask again next time. */
-  forget(): void { theirs.clear(); theirsNow.clear(); briefs = null; known = null; arcsP = null; built = null; details.clear(); asked.clear(); },
+  forget(): void { theirs.clear(); theirsNow.clear(); briefs = null; known = null; built = null; details.clear(); asked.clear(); },
 };

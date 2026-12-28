@@ -84,25 +84,10 @@ export interface TLLife {
 /** Where they were in a year: the latest stay that had begun. */
 export function stayAt(l: TLLife, y: number): TLStay { let s = l.stays[0]; for (const x of l.stays) if (x.from <= y) s = x; return s; }
 
-/** How many of the family were alive in some year of [from, to]. */
-export function aliveIn(lives: readonly TLLife[], from: number, to: number): number { let n = 0; for (const l of lives) if (l.born <= to && l.until >= from) n++; return n; }
-
 /** A place and how many of the family were there. `rg` is '' for a country as a whole. */
 export interface Where { cc: string; rg: string; n: number }
-/** Everyone alive in [from, to], each where they were as those years began (or at their birth, if later): by region, most first. */
-export function whereIn(lives: readonly TLLife[], from: number, to: number): { alive: number; places: Where[] } {
-  const by = new Map<string, Where>();
-  let alive = 0;
-  for (const l of lives) {
-    if (l.born > to || l.until < from) continue;
-    alive++;
-    const s = stayAt(l, Math.max(from, l.born));
-    if (!s.cc) continue;
-    const k = s.cc + '/' + s.rg, w = by.get(k);
-    if (w) w.n++; else by.set(k, { cc: s.cc, rg: s.rg, n: 1 });
-  }
-  return { alive, places: Array.from(by.values()).sort((a, b) => b.n - a.n || (a.cc + a.rg < b.cc + b.rg ? -1 : 1)) };
-}
+/** Places as they are named: most people first. */
+export function mostFirst(places: Iterable<Where>): Where[] { return Array.from(places).sort((a, b) => b.n - a.n || (a.cc + a.rg < b.cc + b.rg ? -1 : 1)); }
 /** The places inside an area (a country, or one region of it; null: the whole world). */
 export function inside(places: readonly Where[], cc: string | null, rg: string | null): Where[] {
   return cc ? places.filter((w) => w.cc === cc && (!rg || w.rg === rg)) : places.slice();
@@ -219,34 +204,34 @@ export function familyEvents(lives: readonly TLLife[], o: FamOptions): FamEvent[
   const order: Record<FamKind, number> = { birth: 0, marriage: 1, move: 2, journey: 3, death: 4 };
   return out.sort((a, b) => a.year - b.year || order[a.kind] - order[b.kind] || (a.key < b.key ? -1 : 1));
 }
-/** The events of [from, to] out of a list in year order (two binary searches: the list is built once). */
-export function between(events: readonly FamEvent[], from: number, to: number): FamEvent[] {
-  const first = (y: number): number => { let a = 0, b = events.length; while (a < b) { const m = (a + b) >> 1; if (events[m].year < y) a = m + 1; else b = m; } return a; };
-  return events.slice(first(from), first(to + 1));
-}
 
-/** One decade of an era (cut to the era's years) and its events. */
+/** How many events of each kind the family has in one year; `leads`: how many of the journeys are unproven leads. */
+export interface YearCounts { year: number; counts: Record<FamKind, number>; leads: number }
+/** One decade of an era (cut to the era's years) and how many events it has. */
 export interface Decade {
   from: number;
   to: number;
-  events: FamEvent[];
+  n: number;
   counts: Record<FamKind, number>;
 }
-function noCounts(): Record<FamKind, number> { return { birth: 0, marriage: 0, death: 0, move: 0, journey: 0 }; }
+export const FAM_KINDS: readonly FamKind[] = ['birth', 'marriage', 'move', 'journey', 'death'];
 /** The decades of an era that have events, earliest first: "the 1860s" of an era from 1861 runs 1861–1869. */
-export function decadesOf(events: readonly FamEvent[], from: number, to: number): Decade[] {
+export function decadesOf(years: readonly YearCounts[], from: number, to: number): Decade[] {
   const out: Decade[] = [];
-  let cur: Decade | null = null;
-  for (const e of between(events, from, to)) {
-    const d = Math.floor(e.year / 10) * 10;
-    if (!cur || cur.from !== Math.max(d, from)) { cur = { from: Math.max(d, from), to: Math.min(d + 9, to), events: [], counts: noCounts() }; out.push(cur); }
-    cur.events.push(e); cur.counts[e.kind]++;
+  for (const y of years) {
+    const n = FAM_KINDS.reduce((t, k) => t + y.counts[k], 0);
+    if (!n || y.year < from || y.year > to) continue;
+    const d = Math.floor(y.year / 10) * 10, start = Math.max(d, from);
+    let cur = out[out.length - 1];
+    if (!cur || cur.from !== start) out.push((cur = { from: start, to: Math.min(d + 9, to), n: 0, counts: { birth: 0, marriage: 0, move: 0, journey: 0, death: 0 } }));
+    cur.n += n;
+    FAM_KINDS.forEach((k) => { cur.counts[k] += y.counts[k]; });
   }
   return out;
 }
 /** The busiest `n` decades (most events; the earlier of two alike): those are open at first. */
 export function busiest(decades: readonly Decade[], n = 3): Set<number> {
-  return new Set(decades.slice().sort((a, b) => b.events.length - a.events.length || a.from - b.from).slice(0, n).map((d) => d.from));
+  return new Set(decades.slice().sort((a, b) => b.n - a.n || a.from - b.from).slice(0, n).map((d) => d.from));
 }
 /** The rows a decade shows before "Show all": the direct line first, then journeys, marriages and moves, then
     deaths and births; back in year order. */
@@ -342,7 +327,7 @@ export function sidesOf(w: War, list: readonly ServiceEntry[]): [string, Service
 /* ---------------------------------------------------------------- journeys */
 
 /** The journeys that began or ended in [from, to]. */
-export function journeysIn<J extends JourneyLite>(list: readonly J[], from: number, to: number, leads: boolean): J[] {
+export function journeysIn<J extends Pick<JourneyLite, 'depart' | 'arrive' | 'grade'>>(list: readonly J[], from: number, to: number, leads: boolean): J[] {
   return list.filter((j) => {
     if (j.grade === 'rejected' || (j.grade === 'lead' && !leads)) return false;
     const a = j.depart.year ?? j.arrive.year, b = j.arrive.year ?? a;

@@ -29,6 +29,7 @@ const roots = async (t: TestApp) => (await t.db.query<{ id: string }>('SELECT id
 
 /** What a read needs to be asked with, where it needs anything. */
 const QUERY: Record<string, string> = {
+  '/api/family/people': 'place=US/OH&year=1990', '/api/family/events': 'from=1900&to=2000',
   '/api/search': 'q=rowan', '/api/tree': 'root=ID', '/api/people': 'ids=ID', '/api/namesakes': 'name=Rowan+Alder', '/api/relationship': 'a=ID&b=ID', '/api/times': 'year=1990', '/api/research/scope': 'personId=ID',
 };
 

@@ -1,8 +1,9 @@
 /* Every place the family is known to have lived, for the backdrop of the Places and times globe (times.ts draws
    it with globe.ts setHomes). Pure: no DOM, so it is tested on its own (web/src/places-lived.test.ts).
 
-   What counts as having lived somewhere (times.ts gathers these facts from what the page already reads):
-     - a dated home or a census return that counted them there (GET /api/places/homes, data/homes.json);
+   What counts as having lived somewhere (family-time.ts `homesOf` gathers these facts, for the API and for the
+   read-only build):
+     - a dated home or a census return that counted them there;
      - the birthplace, unless the record only guesses at it;
      - the destination of a move from one home to another (a journey of kind migration or relocation, and an
        emigration or a return that did not go by ship), and its origin for a migration or relocation over land:

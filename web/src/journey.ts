@@ -28,7 +28,7 @@ import { needDrawing } from './story-needs.ts';
 import type { Globe, GlobeTarget, LonLat } from './globe.ts';
 import type { LightPerson, Media, StoreError } from './types.ts';
 
-export type { Journey, JourneyBrief, JourneyPerson, JourneyStop, JourneyPlace, JourneyDate, JourneyRecord, JourneyKind, JourneyMeans, JourneyRole, JourneyFile, JourneyArcs, JourneyArcRow } from './journeys-api.ts';
+export type { Journey, JourneyBrief, JourneyPerson, JourneyStop, JourneyPlace, JourneyDate, JourneyRecord, JourneyKind, JourneyMeans, JourneyRole, JourneyFile } from './journeys-api.ts';
 export { journeyYear, journeysApi } from './journeys-api.ts';
 
 /** What the list of journeys is set to; kept between visits. */

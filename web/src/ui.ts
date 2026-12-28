@@ -114,7 +114,7 @@ declare module './core.ts' {
     /** the chapters without their bodies, in order */
     stories: Story[];
     readonly media: Media[];
-    /** everyone, in the record's order: only once everyone is held (`A.everyone`) */
+    /** everyone, in the record's order: only where everyone is held (`A.hasEveryone`) */
     readonly index: LightPerson[];
     /** the signed-in person (api mode) */
     user: User | null;

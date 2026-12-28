@@ -4,16 +4,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ERAS, MAJOR, aliveIn, between, busiest, chooseMarks, decadesOf, diedYear, entriesFor, eraAt, erasFor, familyEvents, familyLine, firstRows, inEra, journeysIn, listWords, marriagePlace, sidesOf, stayAt, whereIn, yearsSaid,
+  ERAS, MAJOR, busiest, chooseMarks, decadesOf, diedYear, entriesFor, eraAt, erasFor, familyEvents, familyLine, firstRows, inEra, journeysIn, listWords, marriagePlace, sidesOf, stayAt, yearsSaid,
 } from './timeline-data.ts';
+import { familyTable } from './family-table.ts';
+import { placesOf } from './family-time.ts';
+import type { Life } from './family-time.ts';
 import { balanceLine, battlesNamed, conflictOfWar, fateOf, matchSide, oppositePairs, pairWords, serviceShort, sidesView, sidesWritten } from './timeline-data.ts';
-import type { FamEvent, JourneyLite, Mark, MarkEvent, TLLife } from './timeline-data.ts';
+import type { FamEvent, JourneyLite, Mark, MarkEvent, TLLife, Where, YearCounts } from './timeline-data.ts';
 type JourneyBrief = JourneyLite & Record<string, unknown>;
 import type { ServiceEntry, War } from './types.ts';
 
 function life(id: string, born: number, until: number, extra: Partial<TLLife['p']> = {}, stays: TLLife['stays'] = []): TLLife {
   return { p: { id, name: id, spouses: [], ...extra }, born, until, stays: [{ from: born, cc: extra.bc || '', rg: extra.br || '', basis: 'born' }, ...stays] };
 }
+/* the family's numbers, as the page has them */
+function whereIn(lives: TLLife[], from: number, to: number): { alive: number; places: Where[] } { return familyTable(placesOf({ now: 2026, lives: lives.map((l): Life => ({ ...l, assumed: false })), present: [], undated: 0 }, [], { then: { names: [], at: [] }, names: {} })).whereIn(from, to); }
 const NAMES: Record<string, string> = { 'US/OH': 'Ohio', 'US/PA': 'Pennsylvania', 'US/VA': 'Virginia', 'US/WA': 'Washington State', 'DE/': 'Germany', 'DE/HE': 'Hesse', 'US/': 'United States', 'GB/WLS': 'Wales' };
 const nameOf = (cc: string, rg: string): string => NAMES[cc + '/' + rg] || cc;
 
@@ -53,7 +58,6 @@ test('the family in time: alive, where, and the line about an event', () => {
     life('c', 1840, 1910, { bc: 'US', br: 'VA' }),
     life('d', 1870, 1950, { bc: 'US', br: 'PA' }),
   ];
-  assert.equal(aliveIn(L, 1861, 1865), 3);
   assert.equal(stayAt(L[1], 1851).cc, 'DE');
   assert.equal(stayAt(L[1], 1852).rg, 'OH');
   const w = whereIn(L, 1861, 1865);
@@ -108,13 +112,10 @@ test('family events: births, marriages once, deaths, moves and journeys; leads a
 
 test('decades: grouped, cut to the era, counted; the busiest open; a long decade cut short sensibly', () => {
   const mk = (year: number, kind: FamEvent['kind'], direct = false, n = 0): FamEvent => ({ key: kind + year + ':' + n, kind, year, who: [], place: '', cc: '', rg: '', direct });
-  const ev: FamEvent[] = [mk(1858, 'birth'), mk(1861, 'birth'), mk(1862, 'death'), mk(1862, 'marriage'), mk(1865, 'move'), mk(1866, 'birth')];
-  assert.deepEqual(between(ev, 1861, 1865).map((e) => e.year), [1861, 1862, 1862, 1865]);
-  const d = decadesOf(ev, 1861, 1865);
-  assert.equal(d.length, 1);
-  assert.deepEqual([d[0].from, d[0].to, d[0].events.length], [1861, 1865, 4]);
-  assert.deepEqual(d[0].counts, { birth: 1, marriage: 1, death: 1, move: 1, journey: 0 });
-  const wide = decadesOf([mk(1801, 'birth'), mk(1812, 'birth'), mk(1813, 'birth'), mk(1825, 'birth'), mk(1826, 'birth'), mk(1827, 'birth'), mk(1840, 'birth')], 1800, 1849);
+  const yc = (year: number, c: Partial<YearCounts['counts']>): YearCounts => ({ year, leads: 0, counts: { birth: 0, marriage: 0, move: 0, journey: 0, death: 0, ...c } });
+  const d = decadesOf([yc(1858, { birth: 1 }), yc(1861, { birth: 1 }), yc(1862, { death: 1, marriage: 1 }), yc(1865, { move: 1 }), yc(1866, { birth: 1 })], 1861, 1865);
+  assert.deepEqual(d, [{ from: 1861, to: 1865, n: 4, counts: { birth: 1, marriage: 1, death: 1, move: 1, journey: 0 } }]);
+  const wide = decadesOf([yc(1801, { birth: 1 }), yc(1812, { birth: 1 }), yc(1813, { birth: 1 }), yc(1825, { birth: 3 }), yc(1833, {}), yc(1840, { birth: 1 })], 1800, 1849);
   assert.deepEqual(wide.map((x) => x.from), [1800, 1810, 1820, 1840], 'only decades with events');
   assert.deepEqual(Array.from(busiest(wide, 2)).sort(), [1810, 1820]);
   assert.deepEqual(Array.from(busiest(wide, 3)).sort(), [1800, 1810, 1820], 'the earlier of two alike');
@@ -126,7 +127,7 @@ test('decades: grouped, cut to the era, counted; the busiest open; a long decade
   assert.equal(first.length, 5);
   assert.ok(first.some((e) => e.kind === 'journey') && first.some((e) => e.direct), 'the direct line and journeys first');
   assert.deepEqual(first.map((e) => e.year), first.map((e) => e.year).slice().sort((a, b) => a - b), 'and back in year order');
-  assert.equal(firstRows(ev, 12).length, ev.length);
+  assert.equal(firstRows(many, 40).length, many.length);
 });
 
 test('the major rule: wars served in always; importance; where the family lived; a few at least; the rest are more', () => {

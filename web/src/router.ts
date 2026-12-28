@@ -15,7 +15,7 @@ import { store } from './store.ts';
 import { MISSING, nav } from './nav.ts';
 import { SUGGEST_TABS } from './nav-core.ts';
 import { drawWhen } from './page-turn.ts';
-import { before, forgetEveryone, held, metaLoaded, needsEveryone } from './people-cache.ts';
+import { before, forgetEveryone, held, holdEveryone, metaLoaded } from './people-cache.ts';
 import { wipe } from './kept-keys.ts';
 import { setupSkip } from './setup-api.ts'; /* and what `User` says about the setup (settled, setup, unlinked) */
 import type { Meta, StoreError, Story, User } from './types.ts';
@@ -31,9 +31,8 @@ declare module './core.ts' {
     current(n: number): boolean;
     drawHeader(): void;
     route(): void;
-    /** The record changed on the server: its description and chapters are read again, and everyone too when the page
-        showing needs them. Whoever else is held is asked for again at the next `A.need`: a page that is not whole
-        and draws itself again after this asks first. */
+    /** The record changed on the server: its description and chapters are read again. Whoever is held is asked for again
+        at the next `A.need`: a page that draws itself again after this asks first. */
     reloadIndex(): Promise<void>;
     /** A session exists (the API said so, with the user): open the setup or the record. `fresh`: straight
         from the sign-in pages, rather than a page load that found a session. */
@@ -177,8 +176,7 @@ function route(): void {
     return;
   }
   if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password' || hsh === 'join' || hsh === 'helped')) { nav.go('home', { replace: true }); return; }
-  /* The people first: whoever the address names (a slug can only be read once its person is held), or everyone for a
-     page that still needs them. The page being left stays until they are here, or the indicator does; a page opened
+  /* The people first: whoever the address names (a slug can only be read once its person is held). The page being left stays until they are here, or the indicator does; a page opened
      meanwhile is the one that is drawn. An admin page asks for nothing when it is about to be refused. */
   const refused = !isAdmin && (/^admin/.test(hsh) || !!registered(hsh)?.def.admin), coming = st.loaded && !refused ? before(hsh) : null;
   const wait = coming && !u.main.querySelector(':scope > [data-ld]') ? u.whileLoading(u.main, 'Opening the family record…', coming) : coming;
@@ -304,10 +302,7 @@ function described([meta, stories]: [Meta, Story[]]): void { metaLoaded(meta); s
    and the chapters open it; the people come as pages ask for them. The read-only build holds everyone from the start. */
 function fetchRecord(): Promise<void> {
   if (gated()) return Promise.reject(Object.assign(new Error('Confirm who you are in the family tree first.'), { status: 403, code: 'identity_required' }));
-  const all = st.api ? null : A.everyone();
-  /* the page this visit opens at needs everyone: asked for at the same time rather than after (a failure is the page's to show) */
-  const at = nav.route();
-  if (st.api && !setupPending() && needsEveryone(isPublic(at) ? 'home' : at)) A.everyone().catch(() => { });
+  const all = st.api ? null : holdEveryone();
   return Promise.all([Promise.all([store.meta(), store.stories()]), all]).then(([r]) => {
     described(r);
     st.loaded = true; A.drawHeader();
@@ -320,7 +315,7 @@ function loadRecord(): Promise<void> {
 A.reloadIndex = () => {
   if (gated()) return Promise.resolve();
   store.invalidate(); held.stale();
-  return Promise.all([Promise.all([store.meta(), store.stories()]), needsEveryone(nav.route()) ? A.everyone() : null]).then(([r]) => { described(r); A.drawHeader(); }, () => { });
+  return Promise.all([store.meta(), store.stories()]).then((r) => { described(r); A.drawHeader(); }, () => { });
 };
 /* An image the API no longer serves means the record was republished while this page was open (file
    names change with their content). Fetch the record again, at most once a minute; views drawn after
