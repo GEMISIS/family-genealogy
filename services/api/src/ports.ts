@@ -1,6 +1,7 @@
 /**
- * The three things the service needs from the outside world. `aws/` implements them with Cognito,
- * DynamoDB and S3; `memory/` implements them in-process for tests and the local dev server.
+ * What the service needs from the outside world. `aws/` implements it with Cognito, DynamoDB, S3 and the rest; `disk/`
+ * with a folder on the machine a self-hosted site runs on (docs/self-hosting.md); `memory/` in-process, for tests and the
+ * developers' server.
  */
 
 // ---------------------------------------------------------------------------------------------
@@ -113,8 +114,10 @@ export interface NewUserInput {
  * `pending`: this email already has a registration in waiting (no new code was sent).
  * `exists`: a confirmed user already has this email; nothing was changed.
  * `held`: nobody has this email, but the caller's `maySend` said no; nothing was changed.
+ * `code`: only from a provider that has no way to send mail (a self-hosted site without a mail server): the
+ * registration code, for whoever is registering (routes/auth.ts, `mailless`).
  */
-export type CreateUserResult = { outcome: 'created' | 'pending'; sub: string } | { outcome: 'exists' | 'held' };
+export type CreateUserResult = { outcome: 'created' | 'pending'; sub: string; code?: string } | { outcome: 'exists' | 'held' };
 
 export interface AuthProvider {
   /**
@@ -139,8 +142,8 @@ export interface AuthProvider {
    * waiting), `password` (does not meet the policy), `limit`.
    */
   confirm(email: string, code: string, password: string): Promise<void>;
-  /** Emails a fresh registration code to a user still in waiting. Does nothing for anyone else. */
-  resend(email: string): Promise<void>;
+  /** Emails a fresh registration code to a user still in waiting. Does nothing for anyone else. `sub`: whose registration is meant, for a provider that can tell. A provider that cannot send mail answers with the code instead. */
+  resend(email: string, sub?: string): Promise<string | void>;
   /** Deletes a user (a registration that lost its invite, or an account an admin removes for good). Unknown users are fine. */
   deleteUser(sub: string): Promise<void>;
   /**
@@ -533,7 +536,7 @@ export interface WebFetchOptions {
 
 /**
  * One GET of an https address on the public internet, for a file a family member (or their
- * assistant) named. The real one (`aws/`) refuses anything that is not https on the default port,
+ * assistant) named. The real one (`core/web-fetch.ts`) refuses anything that is not https on the default port,
  * refuses every name that resolves to an address that is not public (loopback, private, link-local,
  * the metadata service, CGNAT, multicast, reserved: the same rule as oauth/cimd.ts), checks each
  * redirect the same way and follows only a few, sends no cookies and no credentials, names itself

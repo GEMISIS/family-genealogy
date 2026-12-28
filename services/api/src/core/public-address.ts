@@ -1,7 +1,7 @@
 /**
  * Which addresses are on the public internet, and a DNS lookup that gives no other: the guard of every
  * request this server makes to an address someone else chose (oauth/cimd.ts: the document an app names
- * itself by; aws/web-fetch.ts: a picture or a scan). Given to `https.request` as its `lookup`, the name is
+ * itself by; web-fetch.ts: a picture or a scan). Given to `https.request` as its `lookup`, the name is
  * resolved once, every address it resolves to is checked, and the connection goes to one of those very
  * addresses: there is no second resolution that could answer something else (DNS rebinding).
  *

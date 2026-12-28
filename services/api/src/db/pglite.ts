@@ -3,6 +3,8 @@
  * same `Db` interface as Aurora DSQL. One connection, so transactions run one after another; a
  * second `tx` waits for the first.
  */
+import { fsyncSync } from 'node:fs';
+import type { PGliteOptions } from '@electric-sql/pglite';
 import { PGlite } from '@electric-sql/pglite';
 import type { Db, Queryable, Row } from './types';
 import { bind, withRetry } from './types';
@@ -27,8 +29,39 @@ export interface PgliteOptions {
   from?: Blob | File | (() => Promise<Blob | File>);
   /** A folder to keep the database in between runs. Default: memory only. */
   dataDir?: string;
+  /**
+   * With `dataDir`: every commit is on the disk before it is answered (`fsync`), as in an ordinary PostgreSQL. PGlite itself
+   * runs without, so that a power cut (not a crash of the process) could damage the database: it starts PostgreSQL
+   * with `-F`, and its file system passes no flush on. Costs a few milliseconds a commit.
+   */
+  durable?: boolean;
   /** Runs once, before the first query (migrations, seeding). */
   prepare?: (db: Db) => Promise<void>;
+}
+
+/** The folder of a durable database: PGlite's own, with the flushes PostgreSQL asks for really made. */
+async function durableFolder(dataDir: string): Promise<Pick<PGliteOptions, 'fs' | 'startParams'>> {
+  const { NodeFS } = await import('@electric-sql/pglite/nodefs');
+  class Flushed extends NodeFS {
+    override async init(...args: Parameters<InstanceType<typeof NodeFS>['init']>): ReturnType<InstanceType<typeof NodeFS>['init']> {
+      const made = await super.init(...args);
+      const { preRun } = made.emscriptenOpts;
+      if (!Array.isArray(preRun)) throw new Error('PGlite does not start as it did: its flushes cannot be made.');
+      preRun.push((mod: unknown) => {
+        const nodefs = (mod as { NODEFS?: { stream_ops?: { fsync?: (stream: { nfd?: number }) => number } } }).NODEFS;
+        // (better not to start than to run on without: an update of PGlite would have moved it)
+        if (!nodefs?.stream_ops) throw new Error('PGlite does not start as it did: its flushes cannot be made.');
+        nodefs.stream_ops.fsync = ({ nfd }) => {
+          if (nfd !== undefined) fsyncSync(nfd);
+          return 0;
+        };
+      });
+      return made;
+    }
+  }
+  const given = (PGlite as unknown as { defaultStartParams?: string[] }).defaultStartParams;
+  if (!Array.isArray(given)) throw new Error('PGlite does not start as it did: its flushes cannot be made.');
+  return { fs: new Flushed(dataDir), startParams: [...given.filter((p) => p !== '-F'), '-c', 'fsync=on', '-c', 'wal_sync_method=fsync'] };
 }
 
 export class PgliteDb implements Db {
@@ -47,7 +80,8 @@ export class PgliteDb implements Db {
     if (this.pg) return Promise.resolve(this.pg);
     this.starting ??= (async () => {
       const from = typeof this.options.from === 'function' ? await this.options.from() : this.options.from;
-      const pg = new PGlite({ dataDir: this.options.dataDir, loadDataDir: from });
+      const { dataDir, durable } = this.options;
+      const pg = new PGlite(dataDir && durable ? { ...(await durableFolder(dataDir)), loadDataDir: from } : { dataDir, loadDataDir: from });
       await pg.waitReady;
       this.pg = pg;
       if (this.options.prepare) await this.options.prepare(this.unprepared());

@@ -17,8 +17,8 @@
 import type { IncomingMessage, RequestOptions } from 'node:http';
 import { lookup as dnsLookup } from 'node:dns';
 import { request } from 'node:https';
-import type { Resolver } from '../core/public-address';
-import { ADDRESS_NOT_PUBLIC, isGlobalAddress, publicFileUrl, publicLookup } from '../core/public-address';
+import type { Resolver } from './public-address';
+import { ADDRESS_NOT_PUBLIC, isGlobalAddress, publicFileUrl, publicLookup } from './public-address';
 import type { WebFetchOptions, WebFetcher, WebFile } from '../ports';
 import { WebFetchError } from '../ports';
 

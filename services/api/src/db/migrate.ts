@@ -80,6 +80,13 @@ export interface MigrateOptions {
   log?: (line: string) => void;
   /** Read and compare only: lists what would be applied. */
   dryRun?: boolean;
+  /**
+   * False: the statements that make the functions' database roles and give them their rights are left out. A self-hosted site
+   * signs in as the owner of its database and has no use for them (and that owner may not be allowed to make roles).
+   */
+  roles?: boolean;
+  /** Only these versions: what a record brought from elsewhere was written with (db/load.ts). */
+  only?: ReadonlySet<string>;
 }
 
 async function appliedVersions(db: Db): Promise<Map<string, string>> {
@@ -99,7 +106,8 @@ async function roleExists(db: Db, role: string): Promise<boolean> {
 
 export async function migrate(db: Db, opts: MigrateOptions = {}): Promise<MigrateResult> {
   const log = opts.log ?? (() => undefined);
-  const migrations = readMigrations(opts.dir);
+  const migrations = readMigrations(opts.dir).filter((m) => !opts.only || opts.only.has(m.version));
+  const forRoles = (statement: string) => opts.roles === false && (isGrant(statement) || statement.startsWith('-- @role '));
   const done = await appliedVersions(db);
   const result: MigrateResult = { applied: [], skipped: [], indexJobs: 0 };
 
@@ -118,6 +126,7 @@ export async function migrate(db: Db, opts: MigrateOptions = {}): Promise<Migrat
     }
     log(`applying ${label} (${m.statements.length} statements)`);
     for (const statement of m.statements) {
+      if (forRoles(statement)) continue;
       const role = /^-- @role ([a-z_]+)\n/.exec(statement)?.[1];
       if (role && (await roleExists(db, role))) continue;
       const rows = await db.query<{ job_id?: string }>(forDialect(statement, db.dialect));
@@ -135,7 +144,7 @@ export async function migrate(db: Db, opts: MigrateOptions = {}): Promise<Migrat
 
   // Privileges are granted on the tables that exist when GRANT runs, so they are granted again
   // whenever a migration has added some.
-  if (result.applied.length && !opts.dryRun) {
+  if (result.applied.length && !opts.dryRun && opts.roles !== false) {
     for (const m of migrations) for (const statement of m.statements) if (isGrant(statement)) await db.query(forDialect(statement, db.dialect));
   }
   return result;

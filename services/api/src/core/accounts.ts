@@ -14,6 +14,7 @@ import { AuthError } from '../ports';
 import type { AuditEntry } from './audit';
 import { writeAudit } from './audit';
 import type { Invite } from './invites';
+import { forgetRegistration } from './pending-registration';
 import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteStatus, joinedByGroup, listInvites, renewCode, revokeInvite, withdrawRegistration } from './invites';
 import type { Profile } from './profile';
 import { AccountError, identitySettled, linkStatusOf } from './profile';
@@ -224,7 +225,9 @@ export async function dropBegun(deps: AppDeps, inviteId: string): Promise<void> 
 
 /** A registration that was never finished goes, with its user. False when it was finished in the meantime. */
 export async function dropRegistration(deps: AppDeps, sub: string): Promise<boolean> {
+  const [row] = await deps.db.query<{ email: string }>('SELECT email FROM fh.account WHERE id = $1', [sub]);
   if (!(await deps.db.tx((q) => withdrawRegistration(q, sub, deps.now())))) return false;
+  if (row) await forgetRegistration(deps.kv, row.email);
   deps.profiles.forget(sub);
   await deps.auth.deleteUser(sub);
   return true;

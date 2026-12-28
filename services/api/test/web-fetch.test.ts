@@ -1,5 +1,5 @@
 /**
- * Fetching a file from an address somebody else chose (aws/web-fetch.ts, core/public-address.ts): which
+ * Fetching a file from an address somebody else chose (core/web-fetch.ts, core/public-address.ts): which
  * addresses are refused, that the connection goes to the address that was checked, and what stops an answer
  * that is too long, too slow or sends the request somewhere else. No network: the names are resolved by the
  * test, and every connection that is let through ends at a server of its own on this machine.
@@ -8,8 +8,8 @@ import { request as httpRequest, createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { WebFetchParts } from '../src/aws/web-fetch';
-import { MAX_REDIRECTS, USER_AGENT, createWebFetcher, webFetcher } from '../src/aws/web-fetch';
+import type { WebFetchParts } from '../src/core/web-fetch';
+import { MAX_REDIRECTS, USER_AGENT, createWebFetcher, webFetcher } from '../src/core/web-fetch';
 import { isGlobalAddress, isPublicAddress, publicFileUrl } from '../src/core/public-address';
 import { fileTypeOf, notAFile } from '../src/core/web-files';
 import { MemoryWebFetcher } from '../src/memory/web';

@@ -186,6 +186,19 @@ describe('every call on the app client proves the secret', () => {
     expect(w.of('RevokeToken')).toEqual([{ ClientId: CLIENT, ClientSecret: SECRET, Token: 'cognito.refresh.token' }]);
   });
 
+  it('no reset code for someone with no second step yet where codes go by email: the mailbox alone would be enough', async () => {
+    const codes = world({ AdminGetUser: USER }, SECRET, true);
+    await codes.auth.forgot(EMAIL);
+    expect(codes.of('ForgotPassword')).toEqual([]);
+    // with an authenticator app the mailbox is not the second step, and where codes do not go by email the first sign-in sets an app up
+    const app = world({ AdminGetUser: { ...USER, UserMFASettingList: ['SOFTWARE_TOKEN_MFA'] } }, SECRET, true);
+    await app.auth.forgot(EMAIL);
+    expect(app.of('ForgotPassword')).toHaveLength(1);
+    const off = world({ AdminGetUser: USER }, SECRET, false);
+    await off.auth.forgot(EMAIL);
+    expect(off.of('ForgotPassword')).toHaveLength(1);
+  });
+
   it('password reset: both calls, over the address they name', async () => {
     const w = world({ AdminGetUser: USER });
     await w.auth.forgot(EMAIL);

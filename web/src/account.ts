@@ -4,7 +4,7 @@
    suggestions (one that still waits can be withdrawn, or opened in its dialog again to be changed and sent:
    send-dialog.ts). Changes themselves are made on each person's page. */
 import './ui.ts';
-import { A, st, u, v } from './core.ts';
+import { A, FH, st, u, v } from './core.ts';
 import { nav } from './nav.ts';
 import { draw as drawQr } from './qr.ts';
 import { shortAddress } from './profile-life-core.ts';
@@ -45,7 +45,9 @@ const authApi = {
   /** where this browser's sign-in stands */
   state: (): Promise<AuthStep> => api<AuthStep>('GET', '/api/auth/mfa', undefined, AUTH),
   newPassword: (password: string): Promise<AuthStep> => api<AuthStep>('POST', '/api/auth/new-password', { password }, AUTH),
-  register: (f: Registration): Promise<{ next?: string }> => api<{ next?: string }>('POST', '/api/auth/register', f, AUTH),
+  /* (`code`: only from a site that has no mail: the code that would have been emailed) */
+  register: (f: Registration): Promise<{ next?: string; code?: string }> => api<{ next?: string; code?: string }>('POST', '/api/auth/register', f, AUTH),
+  newCode: (email: string): Promise<{ code?: string }> => api<{ code?: string }>('POST', '/api/auth/resend', { email }, AUTH),
   /** the emailed code proves the mailbox; the password becomes the account's password. With `next`, the sign-in has begun already. */
   confirm: (email: string, code: string, password: string): Promise<OkAnswer & AuthStep> => api<OkAnswer & AuthStep>('POST', '/api/auth/confirm', { email, code, password }, AUTH),
   /* signed in: a new password by whoever knows the old one (the rest of how one signs in: own-sign-in.ts) */
@@ -137,8 +139,8 @@ v.login = () => {
     field({ id: 'login-password', label: 'Password', type: 'password', autocomplete: 'current-password', required: true }) +
     '<button class="btn" type="submit" id="login-go">Sign in</button></form>' +
     /* an unconfirmed registration is refused like any wrong password: say what is missing, without saying whose */
-    '<p class="note auth-quiet" id="login-unconfirmed">Just registered? A registration has to be finished with the code we emailed before it can sign in' +
-    (regWaiting() ? ': <a href="#confirm">enter your code and choose your password</a>.' : ', in the browser you registered in.') + '</p>',
+    '<p class="note auth-quiet" id="login-unconfirmed">Just registered? A registration has to be finished with ' + (FH.noMail ? 'a password of your own' : 'the code we emailed') + ' before it can sign in' +
+    (regWaiting() ? ': <a href="#confirm">' + (FH.noMail ? '' : 'enter your code and ') + 'choose your password</a>.' : ', in the browser you registered in.') + '</p>',
     '<a href="#forgot">Forgot your password?</a><a href="#register">New here? Register with your invite</a>');
   const form = u.el('f-login', HTMLFormElement);
   form.addEventListener('submit', (e) => {
@@ -156,7 +158,7 @@ v.login = () => {
       if (e.code === 'too_many_codes') latestCode(form);
       let errs2 = errorFor(e);
       if (e.code === 'invalid_credentials' || e.status === 401 || e.status === 400) {
-        errs2 = [{ id: 'login-password', msg: (e.message || 'Email or password is incorrect.') + (regWaiting().toLowerCase() === email.toLowerCase() ? ' A registration for this address is still waiting in this browser: finish it first with the code we emailed (the link is under the form).' : '') }];
+        errs2 = [{ id: 'login-password', msg: (e.message || 'Email or password is incorrect.') + (regWaiting().toLowerCase() === email.toLowerCase() ? ' A registration for this address is still waiting in this browser: finish it first' + (FH.noMail ? '' : ' with the code we emailed') + ' (the link is under the form).' : '') }];
       }
       u.showErrors(form, errs2);
     });
@@ -374,6 +376,9 @@ const INVITE_MALFORMED = 'That is not a complete invite code. A code has 12 lett
 function inviteCode(typed: string): string { const m = /(?:#register-|\/invite\/?#)([A-Za-z0-9-]{8,60})/.exec(typed); return (m ? m[1] : typed).trim(); }
 function inviteMalformed(code: string): boolean { return !/^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{12}$/.test(code.toUpperCase().replace(/[^A-Z0-9]/g, '')); }
 
+/* On a site without mail: the code that finishes the registration made in this page, and whose it is. It is entered for them. */
+let handed: { email: string; code: string } | null = null;
+
 v.register = () => {
   const invited = recall('fh-invite');
   authPage('Register', 'Relatives join by invitation. An administrator makes each invite, for one person or for a group of relatives, and every invite expires.' +
@@ -381,13 +386,13 @@ v.register = () => {
     '<p class="eyebrow">Step 1 of 2 · your invite and your name</p>' +
     '<form id="f-reg" class="form" novalidate>' + u.formTop() +
     field({ id: 'reg-invite', label: 'Invite link or code', required: true, autocomplete: 'off', value: invited, attrs: ' spellcheck="false" autocapitalize="characters"', hint: 'The one an administrator sent you, for you alone. Capitals and dashes do not matter.' }) +
-    field({ id: 'reg-email', label: 'Email address', type: 'email', autocomplete: 'email', required: true, hint: 'We email a code to this address to finish registering. It is also what you sign in with.', attrs: ' inputmode="email" spellcheck="false"' }) +
+    field({ id: 'reg-email', label: 'Email address', type: 'email', autocomplete: 'email', required: true, hint: FH.noMail ? 'This is what you sign in with. The site sends no email.' : 'We email a code to this address to finish registering. It is also what you sign in with.', attrs: ' inputmode="email" spellcheck="false"' }) +
     '<div class="two">' + field({ id: 'reg-given', label: 'Given name', autocomplete: 'given-name', required: true, attrs: ' maxlength="80"' }) +
     field({ id: 'reg-family', label: 'Family name', autocomplete: 'family-name', required: true, attrs: ' maxlength="80"' }) + '</div>' +
     field({ id: 'reg-birth', label: 'Birth surname, if different', optional: true, autocomplete: 'off', hint: 'The surname you were born with, if you use a different one now.', attrs: ' maxlength="80"' }) +
-    '<p class="note">You choose your password on the next page, together with the code from the email.</p>' +
-    '<button class="btn" type="submit" id="reg-go">Email me a code</button></form>',
-    '<a href="#login">Already registered? Sign in</a>' + (regWaiting() ? '<a href="#confirm">Already have the emailed code? Finish registering</a>' : ''));
+    '<p class="note">You choose your password on the next page' + (FH.noMail ? '' : ', together with the code from the email') + '.</p>' +
+    '<button class="btn" type="submit" id="reg-go">' + (FH.noMail ? 'Go on' : 'Email me a code') + '</button></form>',
+    '<a href="#login">Already registered? Sign in</a>' + (regWaiting() ? '<a href="#confirm">' + (FH.noMail ? 'Begun already?' : 'Already have the emailed code?') + ' Finish registering</a>' : ''));
   const form = u.el('f-reg', HTMLFormElement);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -398,10 +403,11 @@ v.register = () => {
     if (!f.familyName) errs.push({ id: 'reg-family', msg: 'Enter your family name.' });
     if (u.showErrors(form, errs)) return;
     if (birth && birth.toLowerCase() !== f.familyName.toLowerCase()) f.birthSurname = birth;
-    const btn = u.el('reg-go'); u.busy(btn, true, 'Sending your code…');
-    authApi.register(f).then(() => {
+    const btn = u.el('reg-go'); u.busy(btn, true, FH.noMail ? 'One moment…' : 'Sending your code…');
+    authApi.register(f).then((r) => {
       remember('fh-email', f.email); remember('fh-invite', null); setRegWaiting(f.email);
-      st.flash = 'We emailed a code to ' + f.email + '.';
+      handed = r.code ? { email: f.email.toLowerCase(), code: r.code } : null;
+      if (!FH.noMail) st.flash = 'We emailed a code to ' + f.email + '.';
       nav.go('confirm');
     }, (e: StoreError) => {
       u.busy(btn, false);
@@ -416,35 +422,39 @@ v.register = () => {
 /* ---------- finish registering: the emailed code and a password ---------- */
 v.confirm = () => {
   const waiting = regWaiting(), email = waiting || recall('fh-email');
-  authPage('Finish registering', 'Enter the code we emailed' + (waiting ? ' to <b>' + esc(waiting) + '</b>' : '') + ' and choose your password. The email can take a minute to arrive; check spam if it does not.</p>' +
+  authPage('Finish registering', FH.noMail ? 'Choose the password you will sign in with, in the same browser you registered in.' : 'Enter the code we emailed' + (waiting ? ' to <b>' + esc(waiting) + '</b>' : '') + ' and choose your password. The email can take a minute to arrive; check spam if it does not.</p>' +
     '<p class="note" id="conf-same"><b>Use the same browser you registered in.</b> For your protection the code only counts in the browser, on the device, where the registration was made. If you have switched browser or device, or cleared your cookies since: with an invite made for you, <a href="#register">register again</a> here and enter the new code; with a link that was sent to a group, go back to the browser you began in, or register again a day later, or ask whoever invited you for an invite of your own.',
-    '<p class="eyebrow">Step 2 of 2 · your code and your password</p>' +
+    '<p class="eyebrow">Step 2 of 2 · ' + (FH.noMail ? '' : 'your code and ') + 'your password</p>' +
     '<form id="f-conf" class="form" novalidate>' + u.formTop() +
     field({ id: 'conf-email', label: 'Email address', type: 'email', autocomplete: 'username', value: email, required: true, attrs: ' inputmode="email" spellcheck="false"' }) +
-    field({ id: 'conf-code', label: 'Code from the email', autocomplete: 'one-time-code', required: true, attrs: ' inputmode="numeric" spellcheck="false" maxlength="40"' }) +
+    (FH.noMail ? '' : field({ id: 'conf-code', label: 'Code from the email', autocomplete: 'one-time-code', required: true, attrs: ' inputmode="numeric" spellcheck="false" maxlength="40"' })) +
     field({ id: 'conf-password', label: 'Choose a password', type: 'password', autocomplete: 'new-password', required: true, hint: esc(u.PW_RULE) }) +
-    '<div class="actions"><button class="btn" type="submit" id="conf-go">Finish registering</button><button class="btn quiet" type="button" id="conf-resend">Send a new code</button></div></form>',
+    '<div class="actions"><button class="btn" type="submit" id="conf-go">Finish registering</button>' + (FH.noMail ? '' : '<button class="btn quiet" type="button" id="conf-resend">Send a new code</button>') + '</div></form>',
     '<a href="#register">Register again</a><a href="#login">Back to sign in</a>');
   const form = u.el('f-conf', HTMLFormElement);
   function emailErr(): FormError | null { const typed = val('conf-email'); return u.emailOk(typed) ? null : { id: 'conf-email', msg: typed ? 'Enter a full email address, like name@example.com.' : 'Enter the email address you registered with.' }; }
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    const errs: FormError[] = [], ee = emailErr(), code = val('conf-code').replace(/\s+/g, ''), pw = u.el('conf-password', HTMLInputElement).value; if (ee) errs.push(ee);
-    if (!code) errs.push({ id: 'conf-code', msg: 'Enter the code from the email.' });
+    const errs: FormError[] = [], ee = emailErr(), email = val('conf-email'), code = FH.noMail ? '' : val('conf-code').replace(/\s+/g, ''), pw = u.el('conf-password', HTMLInputElement).value; if (ee) errs.push(ee);
+    if (!code && !FH.noMail) errs.push({ id: 'conf-code', msg: 'Enter the code from the email.' });
     const pp = u.pwProblem(pw); if (pp) errs.push({ id: 'conf-password', msg: pp });
     if (u.showErrors(form, errs)) return;
     const btn = u.el('conf-go'); u.busy(btn, true, 'Finishing…');
-    authApi.confirm(val('conf-email'), code, pw).then((r) => {
-      remember('fh-email', val('conf-email')); setRegWaiting(null);
+    /* (without mail: the code this page was given, or, once it has been loaded again, a new one, which only this browser gets) */
+    const own = handed && handed.email === email.toLowerCase() ? handed.code : '';
+    (FH.noMail ? (own ? Promise.resolve(own) : authApi.newCode(email).then((r) => r.code || '')) : Promise.resolve(code)).then((c) => authApi.confirm(email, c, pw)).then((r) => {
+      handed = null;
+      remember('fh-email', email); setRegWaiting(null);
       if (r.next === 'code') { st.flash = 'Your account is ready. To sign you in we have sent one more code: a new one, not the one you just used.'; void nextStep(r); return; }
       st.flash = 'Your account is ready. Sign in with the password you just chose; then comes the second step of signing in.'; nav.go('login');
     }, (e: StoreError) => {
       u.busy(btn, false);
-      u.showErrors(form, e.code === 'invalid_code' ? [{ id: 'conf-code', msg: 'That code did not work. Enter the newest code we emailed, in the same browser you registered in. If you no longer have that browser, register again: with an invite made for you at once, with a link for a group a day after the code was sent (or ask whoever invited you for an invite of your own). If this email address already has an account, sign in instead.' }] :
+      if (FH.noMail) handed = null;
+      u.showErrors(form, e.code === 'invalid_code' && FH.noMail ? [{ id: '', msg: 'That did not work. Finish in the browser you registered in, or register again there. If this email address already has an account, sign in instead.' }] : e.code === 'invalid_code' ? [{ id: 'conf-code', msg: 'That code did not work. Enter the newest code we emailed, in the same browser you registered in. If you no longer have that browser, register again: with an invite made for you at once, with a link for a group a day after the code was sent (or ask whoever invited you for an invite of your own). If this email address already has an account, sign in instead.' }] :
         e.code === 'weak_password' ? [{ id: 'conf-password', msg: WEAK }] : errorFor(e));
     });
   });
-  u.el('conf-resend').addEventListener('click', () => {
+  if (!FH.noMail) u.el('conf-resend').addEventListener('click', () => {
     const ee = emailErr(); if (ee) { u.showErrors(form, [ee]); return; }
     const btn = u.el('conf-resend'); u.busy(btn, true, 'Sending…');
     store.resend(val('conf-email')).then(() => { u.busy(btn, false); u.clearErrors(form); u.okMsg(form, 'If you registered ' + val('conf-email') + ' in this browser, a new code is on its way (a few are sent in a day at most). Only the newest code works.'); },
@@ -454,7 +464,9 @@ v.confirm = () => {
 };
 
 /* ---------- forgot / reset password ---------- */
+const NO_MAIL_HERE = 'This site sends no email, so a forgotten password cannot be reset from here. Ask whoever looks after the site for a temporary password: they make one on the machine it runs on. You then sign in with it, and choose your own.';
 v.forgot = () => {
+  if (FH.noMail) { authPage('Forgot your password?', NO_MAIL_HERE, '', '<a href="#login">Back to sign in</a>'); u.title('Forgot your password?'); return; }
   authPage('Forgot your password?', 'We will email you a code to set a new one.</p><p class="note">' + NO_MAIL,
     '<form id="f-forgot" class="form" novalidate>' + u.formTop() +
     field({ id: 'fg-email', label: 'Email address', type: 'email', autocomplete: 'email', value: recall('fh-email'), required: true, attrs: ' inputmode="email" spellcheck="false"' }) +
@@ -473,6 +485,7 @@ v.forgot = () => {
   u.title('Forgot your password?');
 };
 v.reset = () => {
+  if (FH.noMail) { v.forgot(); return; }
   authPage('Set a new password', '',
     '<p class="note">' + NO_MAIL + '</p><form id="f-reset" class="form" novalidate>' + u.formTop() +
     field({ id: 'rs-email', label: 'Email address', type: 'email', autocomplete: 'username', value: recall('fh-email'), required: true, attrs: ' inputmode="email" spellcheck="false"' }) +
@@ -532,7 +545,7 @@ v.account = (n, tab) => {
         field({ id: 'pass-now', label: 'Your password now', type: 'password', autocomplete: 'current-password', required: true }) +
         field({ id: 'pass-new', label: 'New password', type: 'password', autocomplete: 'new-password', required: true, hint: esc(u.PW_RULE) }) +
         '<div><button class="btn" type="submit" id="pass-go">Change my password</button></div></form>', 'ac-pass') +
-      more('Lost your phone, or forgot your password?', '<p>' + (me.mfa === 'totp' ? 'A forgotten password: <a href="#forgot">have a code emailed to you</a> to set a new one.' : 'A forgotten password: ask the person who invited you, or another family administrator, to help you sign in again. They have a button for it, and you then get an email that says what to do.') + '</p><p>' + esc(LOST) + '</p><p><b>Sign out</b> ends your session on this browser only.</p>')) +
+      more('Lost your phone, or forgot your password?', '<p>' + (FH.noMail ? 'A forgotten password: ask whoever looks after the site for a temporary one. This site sends no email.' : me.mfa === 'totp' ? 'A forgotten password: <a href="#forgot">have a code emailed to you</a> to set a new one.' : 'A forgotten password: ask the person who invited you, or another family administrator, to help you sign in again. They have a button for it, and you then get an email that says what to do.') + '</p><p>' + esc(LOST) + '</p><p><b>Sign out</b> ends your session on this browser only.</p>')) +
     card('ac-ai', 'Connect an AI assistant', connectHtml(!!me.isAdmin)) +
     card('ac-res', 'What your assistant may research', '<div id="me-consent-box"></div>' +
       more('More about this', '<p id="me-consent-more"></p><h3 class="ac-sub" id="ac-open-h">Where research is welcome now</h3><p>Suggestions, from you or an assistant, can be sent about these parts of the family. Everything else stays closed until someone in that branch switches this on.</p><div id="open-branches" aria-labelledby="ac-open-h"></div>')) +

@@ -32,7 +32,7 @@
  *  - a confirmation only counts in the browser that registered (the `fh_reg` cookie), so nobody can
  *    pre-register someone else's email and have the real owner confirm an account they control.
  */
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { UsableInvite } from '../core/invites';
 import { writeAudit } from '../core/audit';
 import { dropRegistration } from '../core/accounts';
@@ -41,13 +41,14 @@ import type { Begun } from '../core/invites';
 import { addressInvited, beginAnew, begunAt, confirmGroupUse, findInvite, finishBegun, spendGroupInvite, spendInvite, withdrawRegistration } from '../core/invites';
 import { insertAccount } from '../core/profile';
 import { HELP_DAYS, endHelp, helpedAccount, makeHelpLink } from '../core/sign-in-help';
+import { begunHere, forgetRegistration, noteRegistration } from '../core/pending-registration';
+import { registrationCode } from '../core/registration-code';
 import { splitName } from '../db/records';
 import { maySendReset, sendResetAgain } from '../core/reset-codes';
 import { allowToday, allowWithin, leftWithin } from '../core/rate';
 import {
   REFRESH_COOKIE,
   REGISTRATION_COOKIE,
-  REGISTRATION_MAX_AGE,
   SIGNIN_COOKIE,
   SIGNIN_MAX_AGE,
   clearRegistrationCookie,
@@ -109,20 +110,18 @@ export async function inSteps(deps: AppDeps, run: () => Promise<HttpRes>): Promi
 }
 
 const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
-const pendingKey = (email: string) => `PENDINGREG#${sha256(email)}`;
 
-function sameHash(a: string, b: string): boolean {
-  const x = Buffer.from(a, 'utf8');
-  const y = Buffer.from(b, 'utf8');
-  return x.length === y.length && timingSafeEqual(x, y);
-}
-
-/** Whether this browser is the one that made the registration waiting for `email` (the `fh_reg` cookie). */
-async function madeRegistration(req: HttpReq, deps: AppDeps, email: string): Promise<boolean> {
-  const nonce = req.cookies[REGISTRATION_COOKIE];
-  if (!nonce) return false;
-  const pending = await deps.kv.get<KVItem & { nonceHash?: string }>(pendingKey(email), 'META');
-  return typeof pending?.nonceHash === 'string' && sameHash(sha256(nonce), pending.nonceHash);
+/**
+ * The registration that waits at `email`, if this browser is the one that made it (the `fh_reg` cookie) and it is still that very
+ * one: not another's that has been begun there since, and not an account that somebody made there in another way.
+ */
+async function ownRegistration(req: HttpReq, deps: AppDeps, email: string): Promise<Waiting | null> {
+  const begun = await begunHere(deps.kv, email, req.cookies[REGISTRATION_COOKIE]);
+  if (!begun) return null;
+  const waiting = await waitingFor(deps, email);
+  if (!waiting) return null;
+  // (a record from before it named the account is good for its day where the code has to come out of the mailbox anyway)
+  return (begun === 'unbound' ? !deps.config.mailless : begun.sub === waiting.id) ? waiting : null;
 }
 
 const addressKey = (email: string) => `register-${sha256(email).slice(0, 32)}`;
@@ -131,6 +130,18 @@ const addressKey = (email: string) => `register-${sha256(email).slice(0, 32)}`;
 export async function maySendCode(deps: AppDeps, email: string, byGroup: boolean): Promise<boolean> {
   const ok = (!byGroup || (await allowToday(deps.kv, addressKey(email), 'group-code', GROUP_CODES_PER_DAY, deps.now()))) && (await allowToday(deps.kv, addressKey(email), 'code', CODES_PER_DAY, deps.now()));
   if (!ok) deps.log('register_code_limit');
+  return ok;
+}
+
+/**
+ * Where registration codes share one day's mail with the codes everybody signs in with (`config.codesPerInvite`): so many for one invite,
+ * whatever addresses are typed with it. A person's is for one; a group link's for each of its places twice, and a few.
+ */
+async function inviteMaySend(deps: AppDeps, invite: string): Promise<boolean> {
+  if (!deps.config.codesPerInvite) return true;
+  const [group] = await deps.db.query<{ max_uses: number }>('SELECT max_uses FROM fh.group_invite WHERE id = $1', [invite]);
+  const ok = await allowToday(deps.kv, `invite-${invite}`, 'code', CODES_PER_DAY + 2 * (group?.max_uses ?? 0), deps.now());
+  if (!ok) deps.log('register_invite_code_limit');
   return ok;
 }
 
@@ -175,12 +186,25 @@ function mayReplace(own: boolean, invite: UsableInvite, waiting: Waiting): boole
 }
 
 /** Emails a registration in waiting its next code, as often as a day allows; beyond that the newest one sent still works. */
-async function resendCode(deps: AppDeps, email: string): Promise<void> {
-  if (!(await maySendCode(deps, email, (await waitingFor(deps, email))?.byGroup === true))) return;
-  await deps.auth.resend(email);
+async function resendCode(deps: AppDeps, email: string, which: Waiting): Promise<string | void> {
+  if (!(await maySendCode(deps, email, which.byGroup))) return;
+  const [invite] = deps.config.codesPerInvite ? await deps.db.query<{ id: string }>('SELECT invite_id AS id FROM fh.invite_use WHERE account_id = $1 UNION ALL SELECT id FROM fh.invite WHERE used_by = $1', [which.id]) : [];
+  if (invite && !(await inviteMaySend(deps, invite.id))) return;
+  const code = await deps.auth.resend(email, which.id);
   // the registration is as fresh as its code: see `lapsed` above
-  await deps.db.execute("UPDATE fh.account SET updated_at = $2 WHERE email = $1 AND (status = 'pending' OR (status = 'unlinked' AND last_seen_at IS NULL))", [email, new Date(deps.now()).toISOString()]);
+  await deps.db.execute("UPDATE fh.account SET updated_at = $2 WHERE id = $1 AND (status = 'pending' OR (status = 'unlinked' AND last_seen_at IS NULL))", [which.id, new Date(deps.now()).toISOString()]);
+  return code;
 }
+
+/**
+ * On a site without any mail (a self-hosted one with no mail server, `config.mailless`) there is no mailbox to prove, and the invite is
+ * what admits somebody: the code goes back to the browser that registers, in the answer, and the page enters it. It is only ever
+ * the code of the registration this very request made, or of the one this browser made (`ownRegistration`): never of whatever is
+ * at an address. Where there is nothing to finish the answer holds a code all the same, one that will not work.
+ * (Whoever holds a valid invite can still find out whether an address has an account, by trying to finish: with a code from a
+ * mailbox they could not. That is accepted for a site without mail, and docs/self-hosting.md says so. A free address uses the invite, or a place of it, up.)
+ */
+const codeInAnswer = (deps: AppDeps, code: string | void): { code?: string } => (deps.config.mailless ? { code: code ?? registrationCode() } : {});
 
 export function tooMany(): HttpRes {
   return error(429, 'too_many_attempts', TOO_MANY);
@@ -431,21 +455,17 @@ export const authRoutes: Route[] = [
     const invite = await findInvite(deps.db, typeof body.inviteCode === 'string' ? body.inviteCode : '', nowMs);
     // (one that the site emailed is for the address it went to: POST /api/auth/join)
     if (!invite || invite.email !== null) return error(400, 'invite_invalid', BAD_INVITE);
-    const answer = async (pending: boolean) => {
-      // Same answer either way. Only a registration that is really waiting gets a pending record
+    const answer = async (account: string | null, code?: string | void) => {
+      // Same answer either way. Only a registration that is really waiting (`account`) gets a pending record
       // that the confirmation step will accept.
-      const nonce = randomBytes(32).toString('base64url');
-      if (pending) {
-        const item: KVItem = { pk: pendingKey(email), sk: 'META', type: 'pending-registration', nonceHash: sha256(nonce), ttl: Math.floor(deps.now() / 1000) + REGISTRATION_MAX_AGE };
-        await deps.kv.put(item);
-      }
-      return json(200, { next: 'confirm' }, { cookies: [registrationCookie(nonce, deps.config.secureCookies)] });
+      const nonce = account === null ? randomBytes(32).toString('base64url') : await noteRegistration(deps.kv, email, account, deps.now());
+      return json(200, { next: 'confirm', ...codeInAnswer(deps, code) }, { cookies: [registrationCookie(nonce, deps.config.secureCookies)] });
     };
     // An address that has an emailed invitation waiting joins with that and nothing else: with any other invite, which can name
     // any address, somebody could use up the codes it gets in a day. The answer is the usual one.
     if (invited) {
       deps.log('register_address_invited');
-      return answer(false);
+      return answer(null);
     }
     const failed = (e: unknown): HttpRes | null => {
       if (!(e instanceof AuthError)) return null;
@@ -459,15 +479,17 @@ export const authRoutes: Route[] = [
     // invite also in another browser). They get a fresh code; nothing else changes.
     const startingOver = async (sub: string | null): Promise<HttpRes> => {
       const account = sub ? await deps.profiles.get(sub, { fresh: true }) : null;
-      if (!account || account.exists !== true || account.email !== email) return error(400, 'invite_invalid', BAD_INVITE);
+      const waiting = await waitingFor(deps, email);
+      if (!account || account.exists !== true || account.email !== email || waiting?.id !== sub) return error(400, 'invite_invalid', BAD_INVITE);
+      let code: string | void = undefined;
       try {
-        await resendCode(deps, email);
+        code = await resendCode(deps, email, waiting);
       } catch (e) {
         const res = failed(e);
         if (res) return res;
         throw e;
       }
-      return answer(true);
+      return answer(waiting.id, code);
     };
     if (invite.kind === 'person' && invite.usedBy !== null) {
       const account = await deps.profiles.get(invite.usedBy, { fresh: true });
@@ -477,7 +499,7 @@ export const authRoutes: Route[] = [
       // only a registration of this very address with this link that has not been finished yet, and by the rules above
       const waiting = await waitingFor(deps, email);
       const here = waiting !== null && (await deps.db.query('SELECT 1 FROM fh.invite_use WHERE account_id = $1 AND invite_id = $2', [waiting.id, invite.id])).length > 0;
-      const own = here && (await madeRegistration(req, deps, email));
+      const own = here && (await ownRegistration(req, deps, email)) !== null;
       return startingOver(here && mayReplace(own, invite, waiting) && (own || (await mayHold(deps, email, invite.id))) ? waiting.id : null);
     }
     // one account per person: an invite for someone who already has one admits nobody
@@ -486,7 +508,7 @@ export const authRoutes: Route[] = [
     const byGroup = invite.kind === 'group';
     let created: CreateUserResult;
     try {
-      created = await deps.auth.createUser({ email, givenName, familyName, birthSurname }, async () => (!byGroup || (await mayHold(deps, email, invite.id))) && (await maySendCode(deps, email, byGroup)));
+      created = await deps.auth.createUser({ email, givenName, familyName, birthSurname }, async () => (!byGroup || (await mayHold(deps, email, invite.id))) && (await maySendCode(deps, email, byGroup)) && (await inviteMaySend(deps, invite.id)));
     } catch (e) {
       const res = failed(e);
       if (res) return res;
@@ -497,16 +519,17 @@ export const authRoutes: Route[] = [
       // What stays, stays exactly as it is: someone else's registration, an account past its code, or a user an
       // administrator made in the pool who has not signed in yet (it has no row).
       const stale = created.sub;
-      const own = await madeRegistration(req, deps, email);
+      const own = (await ownRegistration(req, deps, email)) !== null;
       const waiting = await waitingFor(deps, email);
       if (!waiting || waiting.id !== stale || !mayReplace(own, invite, waiting)) {
         deps.log('register_address_waiting');
-        return answer(false);
+        return answer(null);
       }
-      if (byGroup && !own && !(await mayHold(deps, email, invite.id))) return answer(false);
+      if (byGroup && !own && !(await mayHold(deps, email, invite.id))) return answer(null);
       // before anything is withdrawn: without a code left to send, what waits is worth more than nothing
-      if (!(await maySendCode(deps, email, byGroup))) return answer(own);
-      if (!(await deps.db.tx((q) => withdrawRegistration(q, stale, nowMs)))) return answer(false);
+      if (!(await maySendCode(deps, email, byGroup))) return answer(own ? waiting.id : null);
+      if (!(await deps.db.tx((q) => withdrawRegistration(q, stale, nowMs)))) return answer(null);
+      await forgetRegistration(deps.kv, email);
       deps.profiles.forget(stale);
       try {
         await deps.auth.deleteUser(stale);
@@ -518,7 +541,7 @@ export const authRoutes: Route[] = [
       }
     }
     // An email that already has an account, or has had its share of codes: left exactly as it was, and this invite is not spent.
-    if (created.outcome !== 'created') return answer(false);
+    if (created.outcome !== 'created') return answer(null);
 
     // The invite is spent (a group invite: one of its places taken) and the account is made, tied to the
     // invite's person or, for a group invite, to nobody yet, together or not at all.
@@ -537,7 +560,7 @@ export const authRoutes: Route[] = [
       throw e;
     }
     deps.log('registered', { sub, ...(invite.personId !== null ? { personId: invite.personId } : { group: true }), invite: invite.id });
-    return answer(true);
+    return answer(sub, created.code);
   }),
 
   // The emailed registration code proves the mailbox; the password sent with it becomes the password.
@@ -548,7 +571,8 @@ export const authRoutes: Route[] = [
     if (!email || !/^\S{4,99}$/.test(code)) return error(400, 'invalid_code', BAD_CODE);
     if (!passwordOk(body.password)) return error(400, 'weak_password', WEAK_PASSWORD);
 
-    if (!(await madeRegistration(req, deps, email))) return error(400, 'invalid_code', BAD_CODE);
+    const own = await ownRegistration(req, deps, email);
+    if (!own) return error(400, 'invalid_code', BAD_CODE);
     try {
       await deps.auth.confirm(email, code, body.password);
     } catch (e) {
@@ -559,12 +583,12 @@ export const authRoutes: Route[] = [
       }
       throw e;
     }
-    const activated = await deps.db.query<{ id: string }>("UPDATE fh.account SET status = 'active', updated_at = $2 WHERE email = $1 AND status = 'pending' RETURNING id", [email, new Date(deps.now()).toISOString()]);
+    const activated = await deps.db.query<{ id: string }>("UPDATE fh.account SET status = 'active', updated_at = $2 WHERE id = $1 AND status = 'pending' RETURNING id", [own.id, new Date(deps.now()).toISOString()]);
     for (const a of activated) deps.forgetUser(a.id);
     // a group invite's account is unlinked from the start: its registration is finished now
-    const joined = await deps.db.query<{ id: string }>("SELECT id FROM fh.account WHERE email = $1 AND status = 'unlinked'", [email]);
+    const joined = await deps.db.query<{ id: string }>("SELECT id FROM fh.account WHERE id = $1 AND status = 'unlinked'", [own.id]);
     if (joined.length) await confirmGroupUse(deps.db, joined.map((a) => a.id), deps.now());
-    await deps.kv.delete(pendingKey(email), 'META');
+    await forgetRegistration(deps.kv, email);
     const done = clearRegistrationCookie(deps.config.secureCookies);
     // where the second step is a code by email the sign-in goes straight on to it; an authenticator is set up from the sign-in page
     const next = deps.config.emailCodes ? await carryOn(req, deps, email, body.password, { ok: true }) : null;
@@ -667,14 +691,16 @@ export const authRoutes: Route[] = [
   // code counts in), and only so often. The answer is the same whether anything was sent or not.
   open('POST', '/api/auth/resend', async ({ req, deps }) => {
     const email = asEmail(readJsonBody(req).email);
-    if (email && (await madeRegistration(req, deps, email))) {
+    let code: string | void = undefined;
+    const own = email ? await ownRegistration(req, deps, email) : null;
+    if (email && own) {
       try {
-        await resendCode(deps, email);
+        code = await resendCode(deps, email, own);
       } catch (e) {
         if (!(e instanceof AuthError)) throw e;
       }
     }
-    return json(200, { ok: true });
+    return json(200, { ok: true, ...codeInAnswer(deps, code) });
   }),
 
   open('POST', '/api/auth/login', async ({ req, deps }) => {

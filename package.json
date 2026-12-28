@@ -12,6 +12,7 @@
   "scripts": {
     "dev": "npm run build:web -- --dev && npm run dev --workspace services/api",
     "dev:empty": "npm run build:web -- --dev && npm run dev:empty --workspace services/api",
+    "serve": "npm run build:web && npm run serve --workspace services/api --",
     "build": "npm run build:web && npm run build --workspace services/api",
     "build:web": "tsx web/build.ts",
     "rebuild": "tsx tools/rebuild.ts",

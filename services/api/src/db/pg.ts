@@ -15,7 +15,8 @@
 import { DsqlSigner } from '@aws-sdk/dsql-signer';
 import pg from 'pg';
 import type { Db, Queryable, Row } from './types';
-import { bind, withRetry } from './types';
+import { withRetry } from './types';
+import { wrap } from './postgres';
 
 export interface DsqlOptions {
   /** `<cluster id>.dsql.<region>.on.aws` */
@@ -30,22 +31,8 @@ export interface DsqlOptions {
   onRetry?: (attempt: number) => void;
 }
 
-// bigint columns (byte counts, the tree version) are far below 2^53: read them as numbers, like PGlite does
-pg.types.setTypeParser(20, (v: string) => Number(v));
-
 /** Connections are replaced before DSQL's own limit of 60 minutes. */
 const MAX_LIFETIME_SECONDS = 50 * 60;
-
-function wrap(client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount: number | null }> }): Queryable {
-  return {
-    async query<T extends Row = Row>(sql: string, params?: readonly unknown[]): Promise<T[]> {
-      return (await client.query(sql, bind(params))).rows as T[];
-    },
-    async execute(sql: string, params?: readonly unknown[]): Promise<number> {
-      return (await client.query(sql, bind(params))).rowCount ?? 0;
-    },
-  };
-}
 
 export class DsqlDb implements Db {
   readonly dialect = 'dsql' as const;
@@ -101,48 +88,6 @@ export class DsqlDb implements Db {
         client.release(broken);
       }
     }, this.options.onRetry);
-  }
-
-  close(): Promise<void> {
-    return this.pool.end();
-  }
-}
-
-/** node-postgres against an ordinary PostgreSQL server (a developer's own; never used in production). */
-export class PostgresDb implements Db {
-  readonly dialect = 'postgres' as const;
-  private readonly pool: pg.Pool;
-  private readonly direct: Queryable;
-
-  constructor(connectionString: string) {
-    this.pool = new pg.Pool({ connectionString, max: 2 });
-    this.pool.on('error', () => undefined);
-    this.direct = wrap(this.pool);
-  }
-
-  query<T extends Row = Row>(sql: string, params?: readonly unknown[]): Promise<T[]> {
-    return this.direct.query<T>(sql, params);
-  }
-
-  execute(sql: string, params?: readonly unknown[]): Promise<number> {
-    return this.direct.execute(sql, params);
-  }
-
-  tx<T>(fn: (tx: Queryable) => Promise<T>): Promise<T> {
-    return withRetry(async () => {
-      const client = await this.pool.connect();
-      try {
-        await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-        const result = await fn(wrap(client));
-        await client.query('COMMIT');
-        return result;
-      } catch (e) {
-        await client.query('ROLLBACK').catch(() => undefined);
-        throw e;
-      } finally {
-        client.release();
-      }
-    });
   }
 
   close(): Promise<void> {

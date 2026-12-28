@@ -20,6 +20,7 @@ import type { ProfileEditService } from './core/profile-changes';
 import { createProfileEditService } from './core/profile-changes';
 import { discardWaitingPicture } from './core/profile-life';
 import { waitingPicturesOf } from './core/story-pictures';
+import { forgetRegistration } from './core/pending-registration';
 import type { ProfileService } from './core/profile';
 import { createProfileService, identitySettled, insertAccount, linkStatusOf } from './core/profile';
 import type { ResearchService } from './core/research';
@@ -74,6 +75,12 @@ export interface AppConfig {
   shareCard?: boolean;
   /** The deployment sends its mail from its own domain, to anyone (infra's `emailViaSes`): sign-in codes are emailed, and invitations can be. */
   emailCodes?: boolean;
+  /** There is no mail at all (a self-hosted site without a mail server): registration codes go back to the page that registers (routes/auth.ts), and nothing else is sent. */
+  mailless?: boolean;
+  /** Registration codes are counted by invite as well as by address, since they share the day's mail with everybody's sign-in codes (a self-hosted site). */
+  codesPerInvite?: boolean;
+  /** Files one account may add in a day, where it is not core/uploads.ts's own number. */
+  uploadsPerDay?: number;
   /** False only for the local dev server on plain http. */
   secureCookies: boolean;
   /** What CloudFront puts on each request it sends on, so that its word on the viewer's address is believed (core/caller.ts). */
@@ -294,7 +301,7 @@ export function createDeps(base: BaseDeps): AppDeps {
   };
 
   const tokens = createTokenService({ kv, now, loadUser });
-  const uploads = createUploadService({ db, kv, blobs: base.blobs, images: base.images, web: base.web, now, log });
+  const uploads = createUploadService({ db, kv, blobs: base.blobs, images: base.images, web: base.web, perDay: base.config.uploadsPerDay, now, log });
   // an approved record's scans are filed under its source exactly as an administrator files one by hand
   // (`admin` is made below; this is only called once a decision is being made)
   // (`notices` is made below too; a turned-down picture tag is only told once a decision is being made)
@@ -317,7 +324,7 @@ export function createDeps(base: BaseDeps): AppDeps {
     log,
     timeoutMs: base.noticeTimeoutMs,
   });
-  const admin = createAdminService({ db, tree, auth, tokens, endSessions: (sub) => endIdTokens(kv, sub, now()), uploads, removeAttachment: (user, id, body) => suggestions.removeAttachment(user, id, body), blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
+  const admin = createAdminService({ db, tree, auth, tokens, endSessions: (sub) => endIdTokens(kv, sub, now()), registrationGone: (email) => forgetRegistration(kv, email), uploads, removeAttachment: (user, id, body) => suggestions.removeAttachment(user, id, body), blobs: base.blobs, archive: base.archive, now, log, forgetUser, notices });
 
   const mode = base.config.selfContributions ?? 'approve-first';
   const setup = createSetupService({ db, kv, docs, tree, profiles, admin, mode, now, log, forgetUser, declined: async (sub) => { await endIdTokens(kv, sub, now()); await tokens.revokeAllForUser(sub); } });

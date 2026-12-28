@@ -8,7 +8,7 @@ import { LambdaImageProcessor } from './images';
 import { SesMailer } from './mail';
 import { DynamoKV } from './dynamo';
 import { S3BlobStore } from './s3';
-import { createWebFetcher } from './web-fetch';
+import { createWebFetcher } from '../core/web-fetch';
 
 export { requireEnv };
 

@@ -11,6 +11,7 @@ import { App, Stack } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import { isApiPath, securityHeaders, servedAs } from '../../services/api/src/core/site-shell';
 import { STATIC_CSP } from '../../tools/lib/static-csp';
 import { headTags, siteTags } from '../../services/api/src/core/share-tags';
 import { API_PATH_PATTERNS, INVITE_CARD_PATH, RESERVED_PATH_PREFIXES, SHARE_CARD_PATH, SPA_FALLBACK_CODE, Site, absoluteAssets, appCsp, inviteDescription, renderIndexHtml, renderInviteHtml } from './site';
@@ -139,4 +140,40 @@ test('the sign-in page has the very tags the API answers a share link with once 
   const card = { title: 'Rowan family history', origin: ORIGIN, withImage: true, tagline: 'Four families, one record.' };
   assert.ok(renderIndexHtml(TEMPLATE, card).includes(headTags(siteTags(card))));
   assert.ok(headTags(siteTags(card)).includes('content="Four families, one record. Relatives join by invitation."'));
+});
+
+test('a self-hosted site is served as CloudFront serves it: the same pages at the same addresses, the same headers', () => {
+  // (services/api/src/disk/server.ts answers by `servedAs`, `isApiPath` and `securityHeaders`)
+  for (const uri of ['/', '/photos', '/people/', '/people/abel-rowan-1915', '/invite', '/invite/', '/invite/abc', '/invites', '/css/site.css', '/css', '/dist/main.js', '/data/index', '/p/abc', '/people/abel.json', '/index.html', '/a/b.c/d', '//double', '/..', '/geo/states', '/photos/rowan--mill.1915', '/photos/abel_rowan.jpg', '/photos/of/abel-rowan']) {
+    if (isApiPath(uri)) continue;
+    const here = servedAs(uri), there = run(uri, 'GET');
+    const said = 'redirect' in here ? here.redirect : 'page' in here ? `/${here.page}.html` : here.file;
+    assert.equal(said, there.statusCode === 301 ? there.headers?.location.value : there.uri, uri);
+  }
+  for (const uri of ['/api/me', '/mcp', '/mcp/', '/oauth/token', '/.well-known/x', '/robots.txt', '/s/abc']) assert.ok(isApiPath(uri), uri);
+  for (const uri of ['/api', '/mcpx', '/shared/abc', '/s', '/']) assert.ok(!isApiPath(uri), uri);
+
+  const stack = new Stack(new App(), 'H', { env: { account: '111111111111', region: 'us-east-1' } });
+  new Site(stack, 'Site', {
+    domainName: 'family.example', siteTitle: 'Rowan family history', webDir: '/nowhere', apiOriginDomain: 'api.example', edgeKey: 'a-key',
+    hostedZone: route53.HostedZone.fromHostedZoneAttributes(stack, 'Zone', { hostedZoneId: 'Z1', zoneName: 'family.example' }),
+    dataBucket: new s3.Bucket(stack, 'Data'),
+  });
+  const configs = Object.values(Template.fromStack(stack).findResources('AWS::CloudFront::ResponseHeadersPolicy')).map((r) => r.Properties.ResponseHeadersPolicyConfig);
+  for (const share of [false, true]) {
+    const c = configs.find((x) => (x.SecurityHeadersConfig.ReferrerPolicy.ReferrerPolicy === 'no-referrer') === share), sec = c.SecurityHeadersConfig;
+    const sent = {
+      'strict-transport-security': `max-age=${sec.StrictTransportSecurity.AccessControlMaxAgeSec}${sec.StrictTransportSecurity.IncludeSubdomains ? '; includeSubDomains' : ''}`,
+      ...(sec.ContentTypeOptions.Override ? { 'x-content-type-options': 'nosniff' } : {}),
+      'x-frame-options': sec.FrameOptions.FrameOption,
+      'referrer-policy': sec.ReferrerPolicy.ReferrerPolicy,
+      ...Object.fromEntries(c.CustomHeadersConfig.Items.map((h: { Header: string; Value: string }) => [h.Header.toLowerCase(), h.Value])),
+    };
+    const { 'content-security-policy': csp, ...own } = securityHeaders({ https: true, share });
+    assert.deepEqual(own, sent);
+    // (the storage's hosts apart: a self-hosted site's pictures come from the site itself)
+    assert.equal(csp, share ? sec.ContentSecurityPolicy.ContentSecurityPolicy : appCsp([]));
+  }
+  // on plain http, which only a home network has: nothing that would send a browser to an https that is not there
+  assert.ok(!/upgrade-insecure|undefined| ;/.test(JSON.stringify(securityHeaders({ https: false }))) && !('strict-transport-security' in securityHeaders({ https: false })));
 });

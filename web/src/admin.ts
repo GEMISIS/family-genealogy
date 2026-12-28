@@ -11,7 +11,7 @@
    linked yet gets the admin pages): each asks for the people its own data names before it draws them
    (admin-names.ts). */
 import './ui.ts';
-import { A, addRoute, st, u, v } from './core.ts';
+import { A, FH, addRoute, st, u, v } from './core.ts';
 import { store } from './store.ts';
 import { adminApi } from './admin-api.ts';
 import { recordApi } from './admin-record-api.ts';
@@ -925,7 +925,7 @@ function invitesPage(seq: number, r: InvitesRead): void {
   u.el('inv-all').innerHTML =
     '<section class="panel" aria-labelledby="inv-h"><h2 id="inv-h" class="h3">Invite relatives</h2>' +
     '<p class="note">Only administrators can invite, and every invite <b>expires</b> after the number of days you choose.</p>' +
-    (canEmail ? '' : '<p class="note" id="inv-nomail">The site cannot email an invitation itself yet: its mail does not go out from your own domain to everyone (<code>emailViaSes</code> in the settings, docs/first-run.md). Until then, make a link here and send it yourself.</p>') +
+    (canEmail ? '' : '<p class="note" id="inv-nomail">The site cannot email an invitation itself yet: ' + (FH.noMail ? 'it has no mail server (<code>SMTP_HOST</code> in its settings, docs/self-hosting.md)' : 'its mail does not go out from your own domain to everyone (<code>emailViaSes</code> in the settings, docs/first-run.md)') + '. Until then, make a link here and send it yourself.</p>') +
     '<div class="seg inv-kinds" role="group" aria-label="How to invite">' + KINDS.map(([k, word]) => '<button type="button" data-kind="' + k + '" aria-pressed="false">' + word + '</button>').join('') + '</div>' +
     '<p class="note" id="inv-kind-note"></p>' +
     '<form id="f-inv" class="form" novalidate>' + u.formTop() +

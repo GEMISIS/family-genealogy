@@ -2,13 +2,16 @@ import { Duration, RemovalPolicy } from 'aws-cdk-lib';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
+import { EXPORT_RETENTION_DAYS, OLD_VERSION_DAYS, UPLOAD_ATTACHED_DAYS, UPLOAD_QUARANTINE_DAYS } from '../../services/api/src/core/limits';
+
+// (how long things are kept is the same for a self-hosted site, whose own process sweeps its folder)
+export { EXPORT_RETENTION_DAYS, UPLOAD_ATTACHED_DAYS, UPLOAD_QUARANTINE_DAYS };
 
 /** Name of the table's single global secondary index (keys gsi1pk / gsi1sk). Part of the contract. */
 export const GSI1 = 'gsi1';
 
 /** Where the nightly database export is written in the data bucket, and how long it is kept. */
 export const EXPORT_PREFIX = 'exports/';
-export const EXPORT_RETENTION_DAYS = 35;
 
 /**
  * Attachments in the data bucket. quarantine/ holds what a browser has just uploaded, exactly as it
@@ -18,9 +21,7 @@ export const EXPORT_RETENTION_DAYS = 35;
  * upload row nobody used is forgotten after 2 days (services/api/src/core/uploads.ts UNATTACHED_DAYS).
  */
 export const UPLOAD_QUARANTINE_PREFIX = 'uploads/quarantine/';
-export const UPLOAD_QUARANTINE_DAYS = 3;
 export const UPLOAD_ATTACHED_PREFIX = 'uploads/attached/';
-export const UPLOAD_ATTACHED_DAYS = 180;
 
 /**
  * Stateful storage beside the database (infra/lib/database.ts holds the tree itself): the pictures,
@@ -65,8 +66,8 @@ export class Storage extends Construct {
         ],
       });
 
-    this.dataBucket = privateBucket('DataBucket', 90);
-    this.archiveBucket = privateBucket('ArchiveBucket', 365);
+    this.dataBucket = privateBucket('DataBucket', OLD_VERSION_DAYS.data);
+    this.archiveBucket = privateBucket('ArchiveBucket', OLD_VERSION_DAYS.archive);
 
     // Database exports: a night's export leaves after 35 days. The bucket is versioned, so that
     // expiry only puts a delete marker on top; the version underneath goes one day later, by this

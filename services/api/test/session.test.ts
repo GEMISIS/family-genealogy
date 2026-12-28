@@ -14,6 +14,7 @@ import type { HttpReq } from '../src/http';
 import { gunzipSync } from 'node:zlib';
 import { fromApiGatewayV2, gzipResult, parseCookies, toApiGatewayV2 } from '../src/http';
 import { MemoryAuthProvider } from '../src/memory/auth';
+import { testStores } from './stores';
 import type { IdClaims } from '../src/ports';
 import { fixtureRaw, seededDatabase } from './fixtures';
 
@@ -118,7 +119,7 @@ describe('session → user', () => {
     let clock = Date.parse('2026-06-01T00:00:00Z');
     const now = () => clock;
     const db = seededDatabase(fixtureRaw());
-    const auth = new MemoryAuthProvider({ now, idTokenTtl: ttl });
+    const auth = new MemoryAuthProvider({ now, store: testStores(now).accounts, idTokenTtl: ttl });
     const user = auth.seedUser({ email: 'rel@family.test', password: 'Correct-Horse-9', givenName: 'Rel', familyName: 'Ative' });
     // an identity is nothing without its account row: every account belongs to a person in the tree
     await insertAccount(db, { id: user.sub, personId: 'lee', email: user.email, status: 'active', settled: true }, new Date(now()).toISOString());

@@ -8,7 +8,9 @@
   "scripts": {
     "dev": "tsx src/local.ts",
     "dev:empty": "tsx src/local.ts --empty",
+    "serve": "tsx src/disk/serve.ts",
     "test": "vitest run --exclude test/tree-scale.test.ts && vitest run test/tree-scale.test.ts",
+    "test:disk": "vitest run -c vitest.disk.config.ts --exclude test/tree-scale.test.ts && vitest run -c vitest.disk.config.ts test/tree-scale.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsx build.ts"
   },

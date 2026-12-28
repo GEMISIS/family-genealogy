@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { ACCESS_TOKEN_TTL, MAX_PERSONAL_TOKENS, REFRESH_TOKEN_TTL, TokenLimitError, bearerFromRequest, createTokenService, hashToken } from '../src/core/tokens';
 import type { SessionUser } from '../src/core/types';
 import type { HttpReq } from '../src/http';
-import { MemoryKV } from '../src/memory/kv';
+import { testStores } from './stores';
 
 function setup() {
   let clock = Date.parse('2026-06-01T00:00:00Z');
   const now = () => clock;
-  const kv = new MemoryKV(now);
+  const { kv } = testStores(now);
   const users = new Map<string, SessionUser>();
   const add = (sub: string, isAdmin = false) =>
     users.set(sub, { sub, email: `${sub}@family.test`, givenName: 'G', familyName: 'F', birthSurname: '', personId: null, linkStatus: 'none', isAdmin, assistantAdmin: false, researchConsent: false, researchConsentAt: null });
