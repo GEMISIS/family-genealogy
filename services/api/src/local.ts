@@ -313,15 +313,19 @@ async function main(): Promise<void> {
   }
 
   const kv = new MemoryKV();
+  // As on a site whose mail goes out from its own domain: sign-in codes are emailed, and invitations can be. FH_DEV_EMAIL_CODES=0
+  // is a site as it is on its first day: an authenticator app for everyone, and invites as links only.
+  const emailCodes = process.env.FH_DEV_EMAIL_CODES !== '0';
   const auth = new MemoryAuthProvider({
+    emailCodes,
     // There is no mail server here: the code a real user would be emailed is printed instead.
     onCode: (kind, email, code) => console.log(`[local] ${kind === 'confirm' ? 'registration' : kind === 'reset' ? 'password reset' : 'sign-in'} code for ${email}: ${code}`),
   });
   const adminPassword = `${randomBytes(9).toString('base64url')}aA1`;
   // Two-factor sign-in is required here as in production. The seeded admin starts with emailed
   // codes (printed above, like every email), so signing in needs nothing but this terminal;
-  // FH_DEV_MFA=setup seeds the admin without a second factor, to walk through enrolment instead.
-  const adminMfa = process.env.FH_DEV_MFA === 'setup' ? undefined : 'email';
+  // FH_DEV_MFA=setup seeds the admin without a second factor, as an account that has never signed in.
+  const adminMfa = process.env.FH_DEV_MFA === 'setup' || !emailCodes ? undefined : 'email';
   const adminUser = empty
     ? auth.adminCreateUser({ email: ADMIN_EMAIL, temporaryPassword: adminPassword, admin: true })
     : auth.seedUser({ email: ADMIN_EMAIL, password: adminPassword, givenName: 'Local', familyName: 'Admin', admin: true, mfa: adminMfa });
@@ -330,7 +334,7 @@ async function main(): Promise<void> {
   const origin = `http://localhost:${port}`;
   const verbose = process.env.FH_LOG === '1';
   const app = createApp({
-    config: { siteOrigin: origin, extraOrigins: [`http://127.0.0.1:${port}`], siteTitle, ...(shortName ? { siteShortName: shortName } : {}), shareCard: existsSync(join(webDir, SHARE_CARD_PATH)), secureCookies: false },
+    config: { siteOrigin: origin, extraOrigins: [`http://127.0.0.1:${port}`], siteTitle, ...(shortName ? { siteShortName: shortName } : {}), shareCard: existsSync(join(webDir, SHARE_CARD_PATH)), emailCodes, secureCookies: false },
     auth,
     verifier: auth.verifier(),
     kv,
@@ -342,7 +346,7 @@ async function main(): Promise<void> {
     startCopies: async () => {
       setImmediate(() => void app.deps.copies.run().catch((e: unknown) => console.log(`[api] source_copies_failed ${e instanceof Error ? e.name : 'unknown'}`)));
     },
-    // security notices: one line each in this terminal, never sent
+    // what the site itself emails: one line each in this terminal, never sent (and the link, where the email is the only place it is)
     mailer: new ConsoleMailer(),
     web: process.env.FH_DEV_WEB === '1' ? createWebFetcher() : new MemoryWebFetcher(async (address) => {
       const name = /^https:\/\/files\.example\.org\/([A-Za-z0-9_-]+\.[a-z]{3,4})$/.exec(address)?.[1];
@@ -405,14 +409,14 @@ async function main(): Promise<void> {
               '  the record   empty: nobody is in it yet, as on a new deployment',
               `  attachments  ${uploadDir}`,
               `  admin login  ${ADMIN_EMAIL} / ${adminPassword}  (a temporary password: the site asks for your own)`,
-              '  second step  choose emailed codes at the first sign-in: they are printed here as "[local] sign-in code for …"',
+              `  second step  ${emailCodes ? 'the sign-in code is printed here as "[local] sign-in code for …"' : 'set up an authenticator app at the first sign-in (FH_DEV_EMAIL_CODES=0)'}`,
             ]
           : [
               `  built data   ${dataDir} (imported into an in-process database)`,
               `  saved copies ${existsSync(copiesFile) ? archiveDir : '(no api-data/copies.json yet: run tools/build.ts)'}`,
               `  attachments  ${uploadDir}`,
               `  admin login  ${ADMIN_EMAIL} / ${adminPassword}  (the account of ${adminPerson?.name})`,
-              `  second step  ${adminMfa ? 'the sign-in code is printed here as "[local] sign-in code for …"' : 'set up an authenticator app at the first sign-in (FH_DEV_MFA=setup)'}`,
+              `  second step  ${emailCodes ? 'the sign-in code is printed here as "[local] sign-in code for …"' : 'set up an authenticator app at the first sign-in (FH_DEV_EMAIL_CODES=0)'}`,
               `  invite code  ${invite && invitee ? `${invite.code}  (for ${invitee.name}; works once, for 7 days)` : '(nobody else in this record can be invited: no other living adult)'}`,
             ]),
         '  Accounts and suggestions live in memory and are gone when this stops.',

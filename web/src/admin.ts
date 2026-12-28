@@ -36,6 +36,8 @@ declare module './core.ts' {
     adminStatus?: SuggestionStatus;
     /** which contributions the contributions page lists */
     adminContrib?: ContributionStatus;
+    /** whom the Invites page opens with: "Invite" was pressed on their page */
+    inviteFor?: PersonLine | null;
   }
   interface Views {
     /** the review queue, with the notices */
@@ -883,7 +885,8 @@ const INVITE_WORD: Record<string, string> = { unused: 'Not used yet', used: 'Use
 const INVITE_REFUSED: Record<string, string> = {
   has_account: 'That person already has an account. Each person has one account, so there is nothing to invite them to; if they cannot sign in, look at their account on the Accounts page.',
   invalid_person: 'Choose the person this invite is for: someone living, who is not a child.',
-  invite_used: 'That invite has been used already, so there is nothing left to revoke.',
+  invite_used: 'That invite has been used or revoked already.',
+  address_has_account: 'That address has an account already: see the Accounts page. If they cannot get in, “Help them sign in again” is there.',
   not_found: 'That invite is no longer there.',
 };
 function inviteDate(v: number | string | null | undefined): string { return u.date(typeof v === 'number' && v < 1e12 ? new Date(v * 1000).toISOString() : v) || '—'; }
@@ -904,25 +907,42 @@ function showInvite(inv: Invite, forWhom: string): void {
   u.el('inv-new-copy-link').addEventListener('click', () => { u.copy(u.el('inv-new-link', HTMLInputElement), u.el('inv-new-copy-link')); });
   u.el('inv-new-box').focus({ preventScroll: true });
 }
-type InviteKind = 'person' | 'group';
+/* `email`: the site sends the invitation itself; `person`: a link for one person, and `group`: one for several, to be passed on by hand */
+type InviteKind = 'email' | 'person' | 'group';
+const INVITE_WORDS_MAX = 300;
 v.adminInvites = (seq) => {
-  u.show('<div class="wrap">' + A.adminTabs('admin-invites') +
+  u.show('<div class="wrap">' + A.adminTabs('admin-invites') + '<div id="inv-all"></div></div>');
+  u.title('Admin · invites');
+  /* what the page offers depends on whether the site can email an invitation, which the list says: both are drawn once it is here */
+  const asked = invitesRead();
+  u.whileLoading(u.el('inv-all'), 'Fetching the invites…', asked, { shape: 'panel', height: 360 }).then((r) => { if (A.current(seq)) invitesPage(seq, r); },
+    (e: StoreError) => { const box = u.$('inv-all'); if (A.current(seq) && box) box.innerHTML = '<p class="field-err">Invites could not be loaded: ' + esc(e.message) + '</p>'; });
+};
+function invitesPage(seq: number, r: InvitesRead): void {
+  const canEmail = r.canEmail, pre = st.inviteFor || null; st.inviteFor = null;
+  const KINDS: [InviteKind, string][] = [...(canEmail ? [['email', 'Send an email']] as [InviteKind, string][] : []), ['person', canEmail ? 'Copy a link instead' : 'One person'], ['group', canEmail ? 'A link for a group' : 'A group']];
+  u.el('inv-all').innerHTML =
     '<section class="panel" aria-labelledby="inv-h"><h2 id="inv-h" class="h3">Invite relatives</h2>' +
     '<p class="note">Only administrators can invite, and every invite <b>expires</b> after the number of days you choose.</p>' +
-    '<div class="seg inv-kinds" role="group" aria-label="Who the invite is for"><button type="button" data-kind="person" aria-pressed="true">One person</button><button type="button" data-kind="group" aria-pressed="false">A group</button></div>' +
+    (canEmail ? '' : '<p class="note" id="inv-nomail">The site cannot email an invitation itself yet: its mail does not go out from your own domain to everyone (<code>emailViaSes</code> in the settings, docs/first-run.md). Until then, make a link here and send it yourself.</p>') +
+    '<div class="seg inv-kinds" role="group" aria-label="How to invite">' + KINDS.map(([k, word]) => '<button type="button" data-kind="' + k + '" aria-pressed="false">' + word + '</button>').join('') + '</div>' +
     '<p class="note" id="inv-kind-note"></p>' +
     '<form id="f-inv" class="form" novalidate>' + u.formTop() +
-    '<div id="inv-person-part"><div class="field" id="inv-who-box"></div></div>' +
-    '<div id="inv-group-part" hidden>' + field({ id: 'inv-glabel', label: 'Name of the group', required: true, hint: 'For you, and for the list below. For example “Alder cousins”.', attrs: ' maxlength="80"' }) +
+    '<div data-for="email person"><div class="field" id="inv-who-box"></div></div>' +
+    (canEmail ? '<div data-for="email">' + field({ id: 'inv-email', label: 'Their email address', type: 'email', autocomplete: 'off', required: true, hint: 'The invitation works for this address and no other.', attrs: ' inputmode="email" spellcheck="false" maxlength="254"' }) + '</div>' +
+      '<div data-for="email">' + field({ id: 'inv-words', label: 'A few words from you', optional: true, textarea: true, rows: 2, hint: 'They stand in the email, in quotation marks. At most ' + INVITE_WORDS_MAX + ' characters.', attrs: ' maxlength="' + INVITE_WORDS_MAX + '"' }) + '</div>' : '') +
+    '<div data-for="group">' + field({ id: 'inv-glabel', label: 'Name of the group', required: true, hint: 'For you, and for the list below. For example “Alder cousins”.', attrs: ' maxlength="80"' }) +
     field({ id: 'inv-places', label: 'How many people may join with it', type: 'number', value: String(GROUP_PLACES), required: true, hint: 'From 1 to ' + GROUP_MAX_PLACES + '. Once that many have joined, the link stops working.', attrs: ' min="1" max="' + GROUP_MAX_PLACES + '" step="1" inputmode="numeric"' }) + '</div>' +
     '<div class="two">' + field({ id: 'inv-days', label: 'Expires after (days)', type: 'number', value: String(INVITE_DAYS), required: true, hint: 'The invite stops working after this many days: a whole number from 1 to ' + INVITE_MAX_DAYS + '.', attrs: ' min="1" max="' + INVITE_MAX_DAYS + '" step="1" inputmode="numeric"' }) +
-    '<div id="inv-note-part">' + field({ id: 'inv-label', label: 'Note for yourself', optional: true, hint: 'For example how you sent it.', attrs: ' maxlength="80"' }) + '</div></div>' +
+    '<div data-for="person">' + field({ id: 'inv-label', label: 'Note for yourself', optional: true, hint: 'For example how you sent it.', attrs: ' maxlength="80"' }) + '</div></div>' +
     '<button class="btn" type="submit" id="inv-go">Create the invite</button></form><div id="inv-new"></div></section>' +
-    '<section class="panel"><h2 class="h3">Invites</h2><div id="inv-flash"></div><div id="inv-list"></div></section></div>');
+    '<section class="panel"><h2 class="h3">Invites</h2><div id="inv-flash"></div><div id="inv-list"></div></section>';
   const form = u.el('f-inv', HTMLFormElement);
-  const who2 = personPicker(u.el('inv-who-box'), { id: 'inv-who', label: 'Who is the invite for?', hint: 'Find the relative in the tree: someone living, who is not a child.' });
-  let kind: InviteKind = 'person';
+  u.wireForm(form);
+  const who2 = personPicker(u.el('inv-who-box'), { id: 'inv-who', label: 'Who is the invite for?', hint: 'Find the relative in the tree: someone living, who is not a child.', value: pre });
+  let kind: InviteKind = canEmail ? 'email' : 'person';
   const KIND_NOTE: Record<InviteKind, string> = {
+    email: 'The site sends the invitation, from the family’s own address. Whoever has that mailbox joins as the person you choose, <b>at once</b>: there is nothing for you to approve afterwards, so check the address.',
     person: 'An invite for <b>one person in the tree</b> works <b>once</b>. Whoever registers with it becomes that person’s account, so send it only to them.',
     group: 'One link for <b>several relatives</b>, for example to share in a family chat. Each person who joins takes one place. Because a link can be passed on, nobody who joins this way sees anything of the family until <b>you approve who they say they are</b> (on the Identity page).',
   };
@@ -930,41 +950,53 @@ v.adminInvites = (seq) => {
     kind = k;
     buttons(document, '.inv-kinds [data-kind]').forEach((b) => { b.setAttribute('aria-pressed', String(b.dataset.kind === k)); });
     u.el('inv-kind-note').innerHTML = KIND_NOTE[k];
-    u.el('inv-person-part').hidden = k !== 'person'; u.el('inv-note-part').hidden = k !== 'person'; u.el('inv-group-part').hidden = k !== 'group';
+    form.querySelectorAll<HTMLElement>('[data-for]').forEach((x) => { x.hidden = (x.dataset.for || '').split(' ').indexOf(k) < 0; });
+    u.el('inv-go').textContent = k === 'email' ? 'Send the invitation' : 'Create the invite';
     u.showErrors(form, []);
   }
-  buttons(document, '.inv-kinds [data-kind]').forEach((b) => { b.addEventListener('click', () => { setKind(b.dataset.kind === 'group' ? 'group' : 'person'); }); });
-  setKind('person');
+  buttons(document, '.inv-kinds [data-kind]').forEach((b) => { b.addEventListener('click', () => { const k = KINDS.find((x) => x[0] === b.dataset.kind); if (k) setKind(k[0]); }); });
+  setKind(kind);
   const whole = (id: string): number => { const t = val(id); return /^[0-9]+$/.test(t) ? parseInt(t, 10) : NaN; };
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     /* an expiry is required: whole days, nothing else ("7.5" and "" are refused, not rounded or defaulted) */
     const days = whole('inv-days'), errs: FormError[] = [];
     if (!(days >= 1 && days <= INVITE_MAX_DAYS)) errs.push({ id: 'inv-days', msg: 'Choose how many days the invite works for, from 1 to ' + INVITE_MAX_DAYS + '.' });
-    let body: InviteInput, forWhom = '';
+    let send: () => Promise<Invite>, forWhom = '';
     if (kind === 'group') {
       const places = whole('inv-places'), label = val('inv-glabel');
       if (!label) errs.push({ id: 'inv-glabel', msg: 'Give the group a name, so you can tell the links apart.' });
       if (!(places >= 1 && places <= GROUP_MAX_PLACES)) errs.push({ id: 'inv-places', msg: 'Choose how many people may join, from 1 to ' + GROUP_MAX_PLACES + '.' });
       if (u.showErrors(form, errs)) return;
-      body = { kind: 'group', label: label, expiresDays: days, maxUses: places }; forWhom = label;
+      send = () => store.admin.createInvite({ kind: 'group', label: label, expiresDays: days, maxUses: places }); forWhom = label;
     } else {
-      const person = who2.get();
+      const person = who2.get(), email = kind === 'email' ? val('inv-email') : '', words = kind === 'email' ? val('inv-words') : '', label = val('inv-label');
       if (!person) errs.push({ id: 'inv-who', msg: 'Search for the relative and choose them from the list.' });
+      if (kind === 'email' && !u.emailOk(email)) errs.push({ id: 'inv-email', msg: email ? 'Enter a full email address, like name@example.com.' : 'Enter their email address.' });
       if (u.showErrors(form, errs) || !person) return;
-      body = { personId: person.id, expiresDays: days }; if (val('inv-label')) body.label = val('inv-label');
+      const sure = (living?: true): { livingConfirmed?: true } => (living ? { livingConfirmed: living } : {});
+      send = () => askingIfLiving((living) => (email ? store.admin.emailInvite({ personId: person.id, email, expiresDays: days, ...(words ? { message: words } : {}), ...sure(living) }) :
+        store.admin.createInvite({ personId: person.id, expiresDays: days, ...(label ? { label } : {}), ...sure(living) })));
       forWhom = person.name;
     }
-    const btn = u.el('inv-go'); busy(btn, true, 'Creating…');
-    askingIfLiving((living) => store.admin.createInvite(living && 'personId' in body ? { ...body, livingConfirmed: living } : body)).then((inv) => {
-      busy(btn, false); u.el('inv-label', HTMLInputElement).value = ''; u.el('inv-glabel', HTMLInputElement).value = ''; who2.set(null);
-      showInvite(inv, forWhom);
+    const btn = u.el('inv-go'), byMail = kind === 'email', done = (): void => { busy(btn, false); form.inert = false; };
+    busy(btn, true, byMail ? 'Sending…' : 'Creating…'); form.inert = true;
+    send().then((inv) => {
+      done();
+      ['inv-label', 'inv-glabel', 'inv-email', 'inv-words'].forEach((id) => { const x = u.$(id); if (x instanceof HTMLInputElement || x instanceof HTMLTextAreaElement) x.value = ''; });
+      who2.set(null);
+      if (byMail) sentTo(inv, forWhom); else showInvite(inv, forWhom);
       drawInvites(seq);
-    }, (e: StoreError) => { busy(btn, false); u.showErrors(form, [{ id: e.code === 'invalid_person' || e.code === 'invalid_person_chosen' || e.code === 'has_account' ? 'inv-who' : '', msg: say(e, INVITE_REFUSED) }]); });
+    }, (err: StoreError) => { done(); u.showErrors(form, [{ id: err.code === 'invalid_person' || err.code === 'invalid_person_chosen' || err.code === 'has_account' ? 'inv-who' : byMail && (err.code === 'invalid_email' || err.code === 'address_has_account' || err.code === 'too_many_to_address') ? 'inv-email' : '', msg: say(err, INVITE_REFUSED) }]); });
   });
-  drawInvites(seq);
-  u.title('Admin · invites');
-};
+  drawInvites(seq, undefined, r);
+}
+/* an invitation is on its way: to whom, and what happens now. There is no link to show */
+function sentTo(inv: Invite, name: string): void {
+  u.el('inv-new').innerHTML = '<div class="tokbox" role="status" tabindex="-1" id="inv-new-box"><p><b>Sent to ' + esc(inv.email || '') + '.</b> ' + esc(name) + ' can join with it until ' + esc(inviteDate(inv.expiresAt)) + ', and is in as soon as they have: you need do nothing more.</p>' +
+    '<p class="note">If they do not find it, ask them to look in their spam folder. You can send it again from the list below.</p></div>';
+  u.el('inv-new-box').focus({ preventScroll: true });
+}
 /* who joined with a group link, and where each of them stands */
 function joinedList(i: Invite): string {
   const list = i.joined || [];
@@ -977,30 +1009,35 @@ function joinedList(i: Invite): string {
     return '<li>' + who + (where ? ' <span class="note">' + where + '</span>' : '') + '</li>';
   }).join('') + '</ul>';
 }
-function drawInvites(seq: number, said?: string): void {
+interface InvitesRead { list: Invite[]; canEmail: boolean; accounts: Map<string, AdminAccount> | null }
+function invitesRead(): Promise<InvitesRead> {
   /* whoever joined with a group link is named by the answer, or else is asked for */
-  const asked = Promise.all([store.admin.invites(), accountsBySub().then((m) => m, () => null)]).then((r) => {
-    const joined = r[0].flatMap((i) => i.joined || []);
-    return Promise.all([needLinks(r[0].map((i) => (i.personName ? i.personId : null))), needNames(joined.flatMap((j) => [j.personId, j.claimPersonId]))]).then(() => r);
+  return Promise.all([store.admin.invites(), accountsBySub().then((m) => m, () => null)]).then(([{ invites: list, canEmail }, accounts]) => {
+    const joined = list.flatMap((i) => i.joined || []);
+    return Promise.all([needLinks(list.map((i) => (i.personName ? i.personId : null))), needNames(joined.flatMap((j) => [j.personId, j.claimPersonId]))]).then(() => ({ list, canEmail, accounts }));
   });
-  u.whileLoading(u.el('inv-list'), 'Fetching the invites…', asked, { shape: 'rows', count: 4 }).then((r) => {
+}
+/* `have`: what was read a moment ago, for the page's first drawing */
+function drawInvites(seq: number, said?: string, have?: InvitesRead): void {
+  (have ? Promise.resolve(have) : u.whileLoading(u.el('inv-list'), 'Fetching the invites…', invitesRead(), { shape: 'rows', count: 4 })).then(({ list, accounts }) => {
     if (!A.current(seq)) return;
-    const box = u.el('inv-list'), list = r[0], accounts = r[1];
+    const box = u.el('inv-list');
     /* for each invite: whether it has been used (by whom, when) or how many have joined, and the day it stops or stopped working */
     box.innerHTML = list.length ? '<table class="tbl"><caption class="sr">Invites</caption><thead><tr><th scope="col">For</th><th scope="col">Status</th><th scope="col">Expires</th><th scope="col">Created</th><th scope="col">Note</th><th scope="col"><span class="sr">Actions</span></th></tr></thead><tbody>' +
       list.map((i) => {
         const group = i.kind === 'group', pid = i.personId || '';
-        const name = group ? i.label : i.personName || pid, state = INVITE_WORD[i.status] || i.status, by = whoIs(accounts, i.createdBy);
+        const name = group ? i.label : i.personName || pid, state = i.status === 'used' && i.waiting ? 'Opened' : INVITE_WORD[i.status] || i.status, by = whoIs(accounts, i.createdBy);
         const detail = group ? esc(i.uses || 0) + ' of ' + esc(i.maxUses || 0) + ' places used' + (i.status === 'revoked' && i.revokedAt ? ' · revoked on ' + esc(u.date(i.revokedAt)) : '') :
-          i.status === 'used' ? 'by ' + esc(i.usedBy || 'someone') + (i.usedAt ? ' on ' + esc(u.date(i.usedAt)) : '') : i.status === 'revoked' && i.revokedAt ? 'on ' + esc(u.date(i.revokedAt)) : '';
-        const tone = i.status === 'used' || i.status === 'full' ? 'approved' : i.status === 'unused' || i.status === 'open' ? 'pending' : 'rejected';
+          i.status === 'used' && i.waiting ? 'by ' + esc(i.usedBy || 'someone') + ', who has not entered the emailed code yet' : i.status === 'used' ? 'by ' + esc(i.usedBy || 'someone') + (i.usedAt ? ' on ' + esc(u.date(i.usedAt)) : '') : i.status === 'revoked' && i.revokedAt ? 'on ' + esc(u.date(i.revokedAt)) : '';
+        const tone = i.waiting ? 'pending' : i.status === 'used' || i.status === 'full' ? 'approved' : i.status === 'unused' || i.status === 'open' ? 'pending' : 'rejected';
         const forCell = group ? '<div><b>Group:</b> ' + esc(name) + joinedList(i) + '</div>' :
-          '<div>' + (i.personName ? '<a href="#p-' + esc(pid) + '">' + esc(name) + '</a>' : esc(name) + ' <span class="note">(no longer in the record)</span>') + '</div>';
-        const live = i.status === 'unused' || i.status === 'open';
+          '<div>' + (i.personName ? '<a href="#p-' + esc(pid) + '">' + esc(name) + '</a>' : esc(name) + ' <span class="note">(no longer in the record)</span>') + (i.email ? '<br><span class="note">emailed to ' + esc(i.email) + (i.sentAt ? ' on ' + esc(u.date(i.sentAt)) : '') + '</span>' : '') + '</div>';
+        /* one that was emailed can be taken back, or sent again, until somebody has signed in with it */
+        const live = i.status === 'unused' || i.status === 'open' || (!!i.email && i.waiting === true), again = !!i.email && (live || i.status === 'expired');
         return '<tr><td data-th="For">' + forCell + '</td>' +
           '<td data-th="Status"><div><span class="status ' + tone + '">' + esc(state) + '</span>' + (detail ? '<br><span class="note">' + detail + '</span>' : '') + '</div></td>' +
           '<td data-th="Expires">' + esc(inviteDate(i.expiresAt)) + '</td><td data-th="Created"><div>' + esc(u.date(i.created) || '—') + (by ? '<br><span class="note">by ' + esc(by) + (i.viaAssistant ? ', through an assistant' : '') + '</span>' : i.viaAssistant ? '<br><span class="note">through an assistant</span>' : '') + '</div></td><td data-th="Note">' + esc(group ? '—' : i.label || '—') + '</td>' +
-          '<td class="acts">' + (live && i.viaAssistant ? '<button type="button" class="btn small" data-getlink="' + esc(i.id) + '" data-name="' + esc(name) + '">Get the link<span class="sr"> of the invite for ' + esc(name) + '</span></button>' : '') + (live ? '<button type="button" class="btn quiet small" data-revoke="' + esc(i.id) + '" data-name="' + esc(name) + '" data-kind="' + (group ? 'group' : 'person') + '">Revoke<span class="sr"> the invite ' + (group ? '“' + esc(name) + '”' : 'for ' + esc(name)) + '</span></button>' : '') + '</td></tr>';
+          '<td class="acts">' + (again ? '<button type="button" class="btn quiet small" data-again="' + esc(i.id) + '" data-name="' + esc(name) + '" data-email="' + esc(i.email || '') + '">Send again<span class="sr"> the invitation for ' + esc(name) + '</span></button>' : '') + (live && i.viaAssistant ? '<button type="button" class="btn small" data-getlink="' + esc(i.id) + '" data-name="' + esc(name) + '">Get the link<span class="sr"> of the invite for ' + esc(name) + '</span></button>' : '') + (live ? '<button type="button" class="btn quiet small" data-revoke="' + esc(i.id) + '" data-name="' + esc(name) + '" data-kind="' + (group ? 'group' : 'person') + '">Revoke<span class="sr"> the invite ' + (group ? '“' + esc(name) + '”' : 'for ' + esc(name)) + '</span></button>' : '') + '</td></tr>';
       }).join('') + '</tbody></table>' : '<p class="note">No invites yet.</p>';
     if (said) flashAt('inv-flash', said);
     /* an assistant that makes an invite is not given its link: it is made here, and a second one replaces the first */
@@ -1008,6 +1045,15 @@ function drawInvites(seq: number, said?: string): void {
       b.addEventListener('click', () => {
         busy(b, true, 'Making the link…');
         store.admin.inviteLink(b.dataset.getlink || '').then((inv) => { busy(b, false); showInvite(inv, b.dataset.name || ''); }, (e: StoreError) => { drawInvites(seq, say(e, INVITE_REFUSED)); });
+      });
+    });
+    buttons(box, '[data-again]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const name = b.dataset.name || '', to = b.dataset.email || '';
+        u.ask({ title: 'Send the invitation for ' + name + ' again?', body: '<p>A new email goes to <b>' + esc(to) + '</b>, with a new link that works for as many days as the first did. The link in the earlier email stops working.</p>', ok: 'Send it again', cancel: 'Go back' }).then((yes) => {
+          if (!yes) return; busy(b, true, 'Sending…');
+          store.admin.sendInviteAgain(b.dataset.again || '', '').then(() => { u.el('inv-new').innerHTML = ''; drawInvites(seq, 'Sent again to ' + to + '.'); }, (e: StoreError) => { drawInvites(seq, say(e, INVITE_REFUSED)); });
+        });
       });
     });
     buttons(box, '[data-revoke]').forEach((b) => {

@@ -160,11 +160,12 @@ test('with the firewall the throttle is roomier and no "no WAF" finding is ackno
 
 test('the alarm on blocked requests is made only when there is somewhere to send it', () => {
   const blocked = (s: ReturnType<typeof synth>) => s.only('AWS::CloudWatch::Alarm').map(([, a]) => a.Properties).filter((p) => p.Namespace === 'AWS/WAFV2');
-  assert.equal(on.only('AWS::CloudWatch::Alarm').length, 2);
+  // the api, the export, and the two on what becomes of the mail
+  assert.equal(on.only('AWS::CloudWatch::Alarm').length, 4);
   assert.equal(blocked(on).length, 0);
 
   const told = synth({ alertEmail: 'owner@family.example' });
-  assert.equal(told.only('AWS::CloudWatch::Alarm').length, 3);
+  assert.equal(told.only('AWS::CloudWatch::Alarm').length, 5);
   const [alarm] = blocked(told);
   assert.deepEqual([alarm.MetricName, alarm.Statistic, alarm.Period, alarm.Threshold, alarm.TreatMissingData], ['BlockedRequests', 'Sum', 300, 20, 'notBreaching']);
   assert.deepEqual(alarm.Dimensions, [{ Name: 'Rule', Value: 'ALL' }, { Name: 'WebACL', Value: FIREWALL_NAME }]);
@@ -175,7 +176,7 @@ test('switched off: no web ACL, no alarm for it, the lower throttle, and the fin
   const off = synth({ webFirewall: false, alertEmail: 'owner@family.example' });
   assert.equal(off.only('AWS::WAFv2::WebACL').length, 0);
   assert.equal(off.distribution.WebACLId, undefined);
-  assert.equal(off.only('AWS::CloudWatch::Alarm').length, 2);
+  assert.equal(off.only('AWS::CloudWatch::Alarm').length, 4);
   assert.deepEqual(off.throttle, { ThrottlingBurstLimit: 50, ThrottlingRateLimit: 20 });
   assert.equal(off.cfr2.length, 1);
   assert.match(off.cfr2[0], /webFirewall: false/);

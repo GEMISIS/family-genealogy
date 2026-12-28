@@ -388,7 +388,7 @@ export function makeApp(opts: { raw?: RawData; empty?: boolean; idTokenTtl?: num
   const files = new Map<string, WebAnswer>();
   const web = new MemoryWebFetcher(files);
   const inner = createApp({
-    config: { siteOrigin: ORIGIN, extraOrigins: [], siteTitle: 'Test family', secureCookies: true, edgeKey: EDGE_KEY, selfContributions: opts.selfContributions },
+    config: { siteOrigin: ORIGIN, extraOrigins: [], siteTitle: 'Test family', emailCodes: opts.auth?.emailCodes !== false, secureCookies: true, edgeKey: EDGE_KEY, selfContributions: opts.selfContributions },
     // the real image processing (sharp), run in this process against the in-memory bucket
     images: localImageProcessor(blobs),
     auth,

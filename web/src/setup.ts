@@ -13,6 +13,8 @@
      waiting   that note is with the administrators (the API gives back what was sent, in any browser)
      skipped   "Skip for now" on find: a page state only (setup-api.ts `setupSkip`), the record stays closed. A member
                sees a holding page; an administrator goes to the admin pages (the router sends them there later too)
+     welcome   they came with an invitation the site emailed: settled already, and not asked. Above the first of the later
+               steps the page says whose page is theirs, with a quiet "This is not me" (`welcomeHtml`)
      settled   the later steps (details, picture, life), drawn by story.ts through `v.setupSteps`
                into the element `SETUP_STEP_BOX`; this module draws the page around them
      research  between details and picture: "May relatives research your branch of the family?", two equal
@@ -90,22 +92,48 @@ function visibility(s: SetupStatus): string {
   return s.selfContributions === 'publish-then-review' ? 'What you write is visible to the family at once, and an administrator reviews it afterwards. A picture is seen by the family once an administrator has approved it.' :
     'What you add is visible to you and the administrators at once, and to the rest of the family after an administrator approves it.';
 }
-function shell(s: SetupStatus): HTMLElement {
-  const me = st.user, gate = A.gated(), one = alone(s), first = !s.settled && s.identity.addSelf === 'first';
-  u.show('<div class="wrap narrow setup' + (one ? ' setup-one' : '') + '"><div class="page-h"><h1>' + (one ? 'One question for you' : s.settled ? 'Tell the family about yourself' : first ? 'Start your family tree' : 'Welcome') + '</h1><p>' +
+/* whose page is theirs; everything else can wait */
+function welcomeHtml(p: SetupPersonCard): string {
+  const id = st.user && st.user.personId;
+  return '<section class="panel setup-hello" id="su-hello" aria-label="Who you are here"><p>In the family tree you are <b>' + esc(p.name) + '</b>. ' + (id ? '<a href="#p-' + esc(id) + '">Your own page</a> is there already, and what you add to it shows at once.' : '') + '</p>' +
+    '<div class="actions"><a class="btn quiet" href="#home">Look around first</a><button type="button" class="linkish" id="su-notme">This is not me</button></div>' +
+    '<p class="note">Or tell the family a little about yourself now. Each step can be skipped, and you can come back to them from your own menu.</p>' + u.formTop() + '</section>';
+}
+/* the link goes, an administrator is told, and they are asked who they are: from "Is this you?" or from the welcome */
+function askNotMe(name: string): Promise<boolean> {
+  return u.ask({ title: 'This is not you?', body: '<p>The link between your account and <b>' + esc(name) + '</b> is removed, and an administrator is told. You cannot put it back yourself: only an administrator can link your account to this person again.</p><p>Next you are asked who you are.</p>', ok: 'No, this is not me', cancel: 'Go back', danger: true });
+}
+function undone(n: number, s: SetupStatus): void {
+  /* the account is tied to nobody now: read it again before going on */
+  st.flash = 'The link has been removed and an administrator has been told.';
+  A.settle().then(() => { if (A.current(n)) apply(n, s, true); }, () => { if (A.current(n)) apply(n, s, true); });
+}
+function notMe(n: number, name: string, btn: HTMLElement, box: HTMLElement): void {
+  askNotMe(name).then((sure) => {
+    if (!sure || !A.current(n)) return;
+    u.busy(btn, true, 'One moment…');
+    setupApi.confirm(false).then((s) => { if (A.current(n)) undone(n, s); }, (e: StoreError) => { u.busy(btn, false); failed(box, e); });
+  });
+}
+function shell(n: number, s: SetupStatus): HTMLElement {
+  const me = st.user, gate = A.gated(), one = alone(s), first = !s.settled && s.identity.addSelf === 'first', hello = s.settled && s.identity.welcome ? s.identity.person : undefined;
+  u.show('<div class="wrap narrow setup' + (one ? ' setup-one' : '') + '"><div class="page-h"><h1>' + (one ? 'One question for you' : hello ? 'Welcome, ' + esc(hello.name.split(' ')[0]) : s.settled ? 'Tell the family about yourself' : first ? 'Start your family tree' : 'Welcome') + '</h1><p>' +
     (one ? 'Since you set up your account, one question has been added. Answer it once and you will not be asked again.' :
+      hello ? 'You are in. This is ' + esc(u.siteTitle()) + ', and you are part of it.' :
       s.settled ? 'A few short steps about you. Each one can be skipped, and you can come back to any of them later from your account page.' :
       first ? 'There is nobody in it yet, so it starts with you. Add yourself, and the tree grows from there: your parents and theirs, your partner, your children.' :
       'Before the family record opens, one thing has to be settled: who you are in the family tree. It takes a minute.') + '</p></div>' +
+    (hello ? welcomeHtml(hello) : '') +
     (one ? '' : stepList(s)) +
     (s.settled && s.state !== 'research' ? '<p class="setup-vis" id="setup-vis">' + esc(visibility(s)) + '</p>' : '') +
     '<div id="setup-body"></div>' +
     (gate ? '<div class="setup-foot">' + (first ? '<p class="note">Setting this up for somebody else? Add them on <a href="#admin-people">the admin pages</a>, then invite them.</p>' : me && me.isAdmin ? '<p class="note">You are an administrator: <a href="#admin">the admin pages</a> are open to you already, for example to link your own account on the Users page.</p>' : '') +
       '<p class="note">Signed in as <b>' + esc(me ? me.email : '') + '</b>.' + (first ? '' : ' Until this step is settled, nothing of the family record is shown.') + '</p><button type="button" class="btn quiet small" id="setup-out">Sign out</button> <button type="button" class="btn quiet small" id="setup-out-all">Sign out everywhere</button></div>' :
-      one ? '' : '<p class="note setup-later"><a href="#home">Leave the rest for later</a> and open the family record. You can pick this up again from your own menu (under your name, at the top right): “Finish setting up”.</p>') +
+      one || hello ? '' : '<p class="note setup-later"><a href="#home">Leave the rest for later</a> and open the family record. You can pick this up again from your own menu (under your name, at the top right): “Finish setting up”.</p>') +
     '</div>');
   const out = u.$('setup-out'); if (out) out.addEventListener('click', () => { A.signOut(); });
   const all = u.$('setup-out-all'); if (all) signOutSelf(all);
+  if (hello) u.el('su-notme').addEventListener('click', () => { notMe(n, hello.name, u.el('su-notme'), u.el('su-hello')); });
   return u.el('setup-body');
 }
 /* after an action the new step's heading takes the focus; on arrival the router has focused the page */
@@ -154,7 +182,7 @@ function draw(n: number, s: SetupStatus, moved: boolean): void {
     if (!st.user.isAdmin) { holdStep(moved); return; }
   }
   walked = true; lone = alone(s);
-  const box = shell(s), step = laterStep(s);
+  const box = shell(n, s), step = laterStep(s);
   if (s.settled && s.state === 'research') researchStep(n, box, s.root === true);
   else if (s.settled && step) later(n, s, step, box);
   else if (s.identity.mode === 'confirm' && s.identity.person) confirmStep(n, box, s.identity.person);
@@ -252,9 +280,7 @@ function confirmStep(n: number, box: HTMLElement, person: SetupPersonCard): void
     setupApi.confirm(confirm).then((s) => {
       if (!A.current(n)) return;
       if (confirm) { apply(n, s, true); return; }
-      /* the account is tied to nobody now: read it again before going on */
-      st.flash = 'The link has been removed and an administrator has been told.';
-      A.settle().then(() => { if (A.current(n)) apply(n, s, true); }, () => { if (A.current(n)) apply(n, s, true); });
+      undone(n, s);
     }, (e: StoreError) => {
       u.busy(btn, false);
       /* the link is gone already (an administrator removed it meanwhile): show where the account stands now */
@@ -264,8 +290,7 @@ function confirmStep(n: number, box: HTMLElement, person: SetupPersonCard): void
   }
   yes.addEventListener('click', () => { answer(yes, true); });
   no.addEventListener('click', () => {
-    u.ask({ title: 'This is not you?', body: '<p>The link between your account and <b>' + esc(person.name) + '</b> is removed, and an administrator is told. You cannot put it back yourself: only an administrator can link your account to this person again.</p><p>Next you are asked who you are.</p>', ok: 'No, this is not me', cancel: 'Go back', danger: true })
-      .then((sure) => { if (sure && A.current(n)) answer(no, false); });
+    askNotMe(person.name).then((sure) => { if (sure && A.current(n)) answer(no, false); });
   });
 }
 

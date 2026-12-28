@@ -55,8 +55,8 @@ declare module './core.ts' {
   }
 }
 
-/* The pages a signed-out person may open. signin-password, signin-code and signin-setup are the later steps of signing in (account.ts) */
-const PUBLIC = ['login', 'register', 'confirm', 'forgot', 'reset', 'signin-code', 'signin-setup', 'signin-password'] as const;
+/* The pages a signed-out person may open. signin-password, signin-code and signin-setup are the later steps of signing in (account.ts); join and helped are the pages behind links the site emailed (invitation.ts) */
+const PUBLIC = ['login', 'register', 'confirm', 'forgot', 'reset', 'signin-code', 'signin-setup', 'signin-password', 'join', 'helped'] as const;
 type PublicPage = (typeof PUBLIC)[number];
 function isPublic(h: string): h is PublicPage { return PUBLIC.some((p) => p === h); }
 let seq = 0;
@@ -129,10 +129,13 @@ function inviteLink(hsh: string): boolean {
   try { sessionStorage.setItem('fh-invite', m[1]); } catch (e) { }
   return true;
 }
+/* An invitation the site emailed has a page of its own (invitation.ts). Its code is twice as long as one that may have to be typed
+   (services/api/src/core/invites.ts EMAILED_CODE_LENGTH), which is how it is known before anything is asked of the server. */
+function emailed(): boolean { try { return /^[A-Z2-9]{24}$/.test(sessionStorage.getItem('fh-invite') || ''); } catch (e) { return false; } }
 /* On to the registration page, with the code taken out of the address (and of the history): from /invite#<code>
    back to the site's own address, without loading the page again. */
 function toRegister(): void {
-  if (nav.api) { nav.go('register', { replace: true }); return; }
+  if (nav.api) { nav.go(emailed() ? 'join' : 'register', { replace: true }); return; }
   if (atInvitePath()) { history.replaceState(null, '', location.pathname.replace(/invite\/?$/, '') + '#register'); route(); return; }
   nav.go('register', { replace: true });
 }
@@ -165,7 +168,7 @@ function route(): void {
     if (hsh !== 'setup') nav.go(adminSkipped() ? 'admin' : 'setup', { replace: true });
     return;
   }
-  if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password')) { nav.go('home', { replace: true }); return; }
+  if (st.api && (hsh === 'login' || hsh === 'register' || hsh === 'signin-code' || hsh === 'signin-setup' || hsh === 'signin-password' || hsh === 'join' || hsh === 'helped')) { nav.go('home', { replace: true }); return; }
   /* The people first: whoever the address names (a slug can only be read once its person is held), or everyone for a
      page that still needs them. The page being left stays until they are here, or the indicator does; a page opened
      meanwhile is the one that is drawn. An admin page asks for nothing when it is about to be refused. */

@@ -9,6 +9,8 @@
  */
 
 export interface EmailSite {
+  /** The pool emails sign-in codes, and they are the second step unless somebody chooses an app. */
+  emailCodes?: boolean;
   /** The site's name from config, e.g. "Family history". Escaped when it goes into HTML. */
   siteTitle: string;
   /** The site's origin, e.g. "https://example.org" (https only). */
@@ -117,7 +119,7 @@ export function invitationEmail(site: EmailSite): EmailTemplate {
       'Open the site with the button below.',
       'Sign in with your email address <strong>{username}</strong> and use the code above as your password.',
       'Choose a password of your own.',
-      'Set up the second step with an authenticator app on your phone. The site shows you how.',
+      site.emailCodes ? 'Type in the sign-in code we then email you: a new one, not the one above.' : 'Set up the second step with an authenticator app on your phone. The site shows you how.',
       'Confirm who you are in the family.',
     ]),
     button(login, 'Open the site'),
@@ -151,7 +153,7 @@ export function signInCodeEmail(site: EmailSite): EmailTemplate {
     codeBlock(),
     p('It works once, and only for a few minutes.'),
     p(
-      `Was this not you? Someone may know your password. Please <a href="${link(site, 'forgot')}" style="color:${OAK};font-weight:bold;">change your password</a> and tell a family administrator.`,
+      `Was this not you? Then somebody may know your password: tell a family administrator. If you can sign in at <a href="${link(site, 'login')}" style="color:${OAK};font-weight:bold;">${escapeHtml(plainAddress(site))}</a>, change it on your account page.`,
       `font-size:14px;color:${MUTED};`,
     ),
   ].join('\n');

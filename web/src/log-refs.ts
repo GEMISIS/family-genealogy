@@ -2,7 +2,7 @@
    them (admin-log.ts `rowName`, which reads the same columns). Pure: log-refs.test.ts. */
 
 /** What of an entry is read here (admin-api.ts `Change`). */
-export interface LogEntry { table: string; rowId: string; before: unknown; after: unknown }
+export interface LogEntry { table: string; rowId: string; before: unknown; after: unknown; invited?: { personId: string } }
 
 const record = (x: unknown): Record<string, unknown> => (typeof x === 'object' && x !== null && !Array.isArray(x) ? (x as Record<string, unknown>) : {});
 
@@ -13,6 +13,7 @@ export function logRefs(changes: readonly LogEntry[]): { people: string[]; pictu
     const str = (...keys: string[]): string => { for (const k of keys) { const x = row[k]; if (typeof x === 'string' && x) return x; } return ''; };
     const who = (...ids: string[]): void => { ids.forEach((id) => { if (id) people.add(id); }); };
     const couple = (id: string): void => { const two = id.split('~'); if (two.length === 2) who(...two); };
+    if (c.invited) who(c.invited.personId);
     if (c.table === 'person' || c.table === 'person-names') who(c.rowId);
     else if (c.table === 'field') who(c.rowId.slice(0, c.rowId.lastIndexOf('/')));
     else if (c.table === 'parent_link') who(...c.rowId.split('|'));

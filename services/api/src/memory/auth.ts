@@ -7,7 +7,8 @@
  * Two-factor sign-in is required, as in the pool: a password never yields tokens, only the next
  * step (enter the authenticator code, enter the emailed code, choose between them, or set one up).
  * Authenticator codes are real TOTP (core/totp.ts) and a code is refused once it has been used;
- * emailed codes go to `onCode` like the confirmation codes do.
+ * emailed codes go to `onCode` like the confirmation codes do. Where they can be sent (`emailCodes`) they are the
+ * second factor of whoever has none.
  *
  * Not for production: passwords are salted SHA-256 in memory and nothing is persisted.
  */
@@ -311,10 +312,8 @@ export class MemoryAuthProvider implements AuthProvider {
   /** What a correct password leads to for this user. */
   private challenge(u: StoredUser): PendingSignIn {
     const base = { username: u.sub };
-    if (u.mfa.size === 0) {
-      const factors: MfaFactor[] = this.emailCodes() ? ['totp', 'email'] : ['totp'];
-      return { ...base, step: 'setup', session: this.step(u, 'setup'), factors, via: this.opts.firstSignIn === 'tokens' ? 'token' : 'session' };
-    }
+    this.emailByDefault(u);
+    if (u.mfa.size === 0) return { ...base, step: 'setup', session: this.step(u, 'setup'), factors: ['totp'], via: this.opts.firstSignIn === 'tokens' ? 'token' : 'session' };
     const only = u.preferred ?? (u.mfa.size === 1 ? [...u.mfa][0] : undefined);
     if (only === 'totp') return { ...base, step: 'totp', session: this.step(u, 'totp'), factors: ['totp'] };
     if (only === 'email') return this.emailStep(u);
@@ -343,6 +342,13 @@ export class MemoryAuthProvider implements AuthProvider {
     this.endSessions(sub);
   }
 
+  /** Emailed codes, where they can be sent, for a user without a second factor. */
+  private emailByDefault(u: StoredUser): void {
+    if (u.mfa.size || !this.emailCodes()) return;
+    u.mfa = new Set<MfaFactor>(['email']);
+    u.preferred = 'email';
+  }
+
   private endSessions(sub: string): void {
     for (const [t, s] of this.refreshTokens) if (s === sub) this.refreshTokens.delete(t);
     for (const [id, s] of this.signIns) if (s.sub === sub) this.signIns.delete(id);
@@ -362,6 +368,27 @@ export class MemoryAuthProvider implements AuthProvider {
     return { outcome: 'created', sub: user.sub };
   }
 
+  async createInvited(input: NewUserInput, password: string): Promise<CreateUserResult> {
+    const email = input.email.toLowerCase();
+    if (this.users.has(email)) return { outcome: 'exists' };
+    if (!passwordPolicyOk(password)) throw new AuthError('password');
+    const user = this.newUser({ ...input, email, password });
+    user.status = 'CONFIRMED';
+    this.emailByDefault(user);
+    this.users.set(email, user);
+    return { outcome: 'created', sub: user.sub };
+  }
+
+  async setPassword(sub: string, password: string): Promise<void> {
+    const u = this.bySub(sub);
+    if (!u) throw new AuthError('invalid');
+    if (!passwordPolicyOk(password)) throw new AuthError('password');
+    u.salt = randomBytes(16).toString('hex');
+    u.passwordHash = this.hash(u.salt, password);
+    u.status = 'CONFIRMED';
+    delete u.confirmCode;
+  }
+
   async confirm(email: string, code: string, password: string): Promise<void> {
     const u = this.users.get(email.toLowerCase());
     if (!u || u.status !== 'FORCE_CHANGE_PASSWORD' || !this.codeMatches(u.confirmCode, code)) throw new AuthError('code');
@@ -370,6 +397,7 @@ export class MemoryAuthProvider implements AuthProvider {
     u.passwordHash = this.hash(u.salt, password);
     u.status = 'CONFIRMED';
     delete u.confirmCode;
+    this.emailByDefault(u);
   }
 
   async resend(email: string): Promise<void> {
@@ -397,7 +425,7 @@ export class MemoryAuthProvider implements AuthProvider {
     return this.challenge(u);
   }
 
-  async newPassword(pending: PendingSignIn, password: string): Promise<PendingSignIn> {
+  async newPassword(pending: PendingSignIn, password: string, _enrolled?: boolean): Promise<PendingSignIn> {
     const { u } = this.open(pending, ['password']);
     if (!passwordPolicyOk(password)) throw new AuthError('password');
     this.signIns.delete(pending.session);
@@ -453,6 +481,37 @@ export class MemoryAuthProvider implements AuthProvider {
     u.preferred = 'email';
   }
 
+  /** The keys handed out by `beginApp`, by user, until a code made with one is seen. */
+  private readonly newApps = new Map<string, string>();
+
+  private ofSession(refreshToken: string): StoredUser {
+    const u = this.bySub(this.refreshTokens.get(refreshToken) ?? '');
+    if (!u || !u.enabled) throw new AuthError('invalid');
+    return u;
+  }
+
+  async beginApp(refreshToken: string): Promise<{ secret: string }> {
+    const secret = base32Encode(randomBytes(20));
+    this.newApps.set(this.ofSession(refreshToken).sub, secret);
+    return { secret };
+  }
+
+  async finishApp(refreshToken: string, code: string, opts: { emailBackup: boolean }): Promise<void> {
+    const u = this.ofSession(refreshToken);
+    const secret = this.newApps.get(u.sub);
+    if (!secret || !this.totpOk(u, secret, code)) throw new AuthError('code');
+    this.newApps.delete(u.sub);
+    u.totpSecret = secret;
+    u.mfa = new Set<MfaFactor>(opts.emailBackup && this.emailCodes() ? ['totp', 'email'] : ['totp']);
+    u.preferred = u.mfa.size === 1 ? 'totp' : undefined;
+  }
+
+  async changePassword(refreshToken: string, current: string, password: string): Promise<void> {
+    const u = this.ofSession(refreshToken);
+    if (this.hash(u.salt, current) !== u.passwordHash) throw new AuthError('invalid');
+    await this.setPassword(u.sub, password);
+  }
+
   async factorsOf(sub: string): Promise<MfaFactor[]> {
     const u = this.bySub(sub);
     return u ? (['totp', 'email'] as MfaFactor[]).filter((f) => u.mfa.has(f)) : [];
@@ -465,6 +524,7 @@ export class MemoryAuthProvider implements AuthProvider {
     delete u.preferred;
     delete u.totpSecret;
     delete u.lastTotpStep;
+    this.emailByDefault(u);
     this.endSessions(sub);
   }
 

@@ -122,8 +122,8 @@ const TABLE_WORD: Record<string, string> = {
 };
 const ACTION_WORD: Record<string, string> = {
   create: 'Added', update: 'Changed', delete: 'Deleted', import: 'Imported', merge: 'Merged', undo: 'Undo', move: 'New address', hidden: 'Hidden', unhidden: 'Shown again', removed: 'Removed for good',
-  'suggestion-removed': 'Removed for good', 'attachment-removed': 'Removed for good', 'two-factor-reset': 'Two-factor sign-in reset', 'account-removed': 'Removed for good', 'account-disabled': 'Disabled', 'account-enabled': 'Enabled', 'signed-out-everywhere': 'Signed out everywhere',
-  'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed what an assistant may do', 'assistant-connected': 'Connected an assistant', 'invite-created': 'Created', 'invite-link-made': 'Link made', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
+  'suggestion-removed': 'Removed for good', 'attachment-removed': 'Removed for good', 'two-factor-reset': 'Helped to sign in again (second step reset)', 'account-removed': 'Removed for good', 'account-disabled': 'Disabled', 'account-enabled': 'Enabled', 'signed-out-everywhere': 'Signed out everywhere',
+  'role-changed': 'Role changed', 'assistant-admin-changed': 'Changed what an assistant may do', 'assistant-connected': 'Connected an assistant', 'invite-created': 'Created', 'invite-link-made': 'Link made', 'invite-sent-again': 'Sent again', 'invite-revoked': 'Revoked', 'identity-confirmed': 'Answered “Yes, this is me”', 'identity-declined': 'Answered “No, that is not me”', 'identity-self-confirmed': 'Found themselves in the tree',
   'identity-claimed': 'Picked themselves (waits for approval)', 'identity-request-approved': 'Request approved', 'identity-request-declined': 'Request declined (or “not them”)', 'link-confirmed': 'Link confirmed', 'link-removed': 'Unlinked', 'contribution-approved': 'Approved', 'contribution-declined': 'Declined',
   'share-created': 'Shared a link', 'share-stopped': 'Stopped a link’s preview',
   'web-file-fetched': 'Asked for', 'web-copy-wanted': 'Cited, to be copied',
@@ -133,6 +133,8 @@ const fetchSaid = (f: Fetched): string => '<p class="note">' + esc(fetchWords(f)
 const appSaid = (r: { name: string | null; to?: string; host?: string }): string => (r.name ? 'An app that calls itself <b>' + esc(r.name) + '</b>' : 'An app without a name') +
   (r.host ? ' and sends people to <b>' + esc(r.host) + '</b> (' + (r.to === 'known' ? 'an assistant’s own address' : r.to === 'device' ? 'an app on their own device' : 'not an address this site knows') + ')' : '');
 const connectedSaid = (r: { token: boolean; name: string | null; to?: string; host?: string }): string => '<p class="note">' + (r.token ? 'A personal access token was made: whatever has it' : appSaid(r)) + ' can read the family record as this account.</p>';
+/* an invitation the site emailed: for whom, and where it went */
+const invitedSaid = (r: { personId: string; to: string | null }): string => { const x = named(r.personId); return '<p class="note">For ' + (x ? '<a href="#p-' + esc(r.personId) + '">' + esc(x.line.name) + '</a>' : '<code>' + esc(r.personId) + '</code>') + (r.to ? ', emailed to <b>' + esc(r.to) + '</b>' : ', by email') + '.</p>'; };
 /* which of the account's assistants (or tokens) was let act as an administrator, or no longer */
 const rightSaid = (r: { on: boolean; one: boolean; name: string | null; to?: string; host?: string }): string => {
   const who = r.host ? appSaid(r) : r.name ? '<b>' + esc(r.name) + '</b>' : r.one ? 'One of their assistants' : 'Their assistants';
@@ -345,7 +347,7 @@ function entryCard(c: Change, accounts: Accounts, filtered: boolean, undo: (c: C
   el.innerHTML = '<header class="card-h"><p class="note"><time datetime="' + esc(c.at) + '">' + esc(stamp(c.at)) + '</time> · by ' + esc(byWhom(c, accounts)) + '</p>' +
     '<h2>' + esc(ACTION_WORD[c.action] || c.action) + ' <span class="log-kind">· ' + esc((TABLE_WORD[c.table] || c.table).toLowerCase()) + '</span> ' + name.html + '</h2>' +
     (c.undoneAt || c.suggestionId || c.undoes ? '<p class="log-tags">' + (c.undoneAt ? '<span class="status rejected">Undone ' + esc(u.date(c.undoneAt)) + '</span>' : '') + (c.suggestionId ? '<span class="status approved">From a suggestion</span>' : '') + (c.undoes ? '<span class="status">Takes back an earlier change</span>' : '') + '</p>' : '') + '</header>' +
-    (c.reason ? '<p class="admin-note"><b>Reason:</b> ' + esc(c.reason) + '</p>' : '') + (c.fetch ? fetchSaid(c.fetch) : '') + (c.right ? rightSaid(c.right) : '') + (c.connected ? connectedSaid(c.connected) : '') + content(c) +
+    (c.reason ? '<p class="admin-note"><b>Reason:</b> ' + esc(c.reason) + '</p>' : '') + (c.fetch ? fetchSaid(c.fetch) : '') + (c.right ? rightSaid(c.right) : '') + (c.connected ? connectedSaid(c.connected) : '') + (c.invited ? invitedSaid(c.invited) : '') + content(c) +
     /* the button is there for the entries the API says can be taken back (never what the import wrote) */
     '<div class="actions">' + (c.canUndo ? '<button type="button" class="btn quiet small" data-undo>Undo this change<span class="sr"> of ' + esc(stamp(c.at)) + ' to ' + esc(name.text) + '</span></button>' : '') +
     (filtered ? '' : '<a class="log-row" href="' + esc(logHref(c.table, c.rowId)) + '">Only this row<span class="sr">: ' + esc(name.text) + '</span></a>') + '</div><div class="log-undo" hidden></div>';

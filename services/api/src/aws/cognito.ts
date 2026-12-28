@@ -39,6 +39,16 @@
  *
  * The pool signs users in by email, so `Username` may be the email or the `sub` in admin calls.
  * Nothing here logs; errors are mapped to AuthError codes and their messages are dropped.
+ *
+ * Emailed codes are the second factor of whoever has not chosen another (`emailCodes`: the pool sends through SES), and
+ * the preference is always set in so many words (AdminSetUserMFAPreference), before the sign-in that needs it. What
+ * Cognito does for a user with an address and no preference depends on the pool's account recovery (its developer guide,
+ * "Details of MFA logic at user runtime"): it may send a code by itself, ask for an authenticator, or refuse the
+ * sign-in. With a preferred factor there is one answer. It is only ever set for a user who certainly has no factor (just
+ * made here, or sent to MFA_SETUP by Cognito): `UserMFASettingList` is not known to name an authenticator that was set up
+ * without a preference, so an empty one is no proof, and an existing authenticator is never put aside on the strength of it.
+ *
+ * An authenticator is added with the access token of a session (`beginApp`), once a code from the mailbox has opened it.
  */
 import {
   AdminAddUserToGroupCommand,
@@ -57,6 +67,7 @@ import {
   AdminUpdateUserAttributesCommand,
   AdminUserGlobalSignOutCommand,
   AssociateSoftwareTokenCommand,
+  ChangePasswordCommand,
   CognitoIdentityProviderClient,
   DescribeUserPoolClientCommand,
   ConfirmForgotPasswordCommand,
@@ -364,6 +375,50 @@ export class CognitoAuthProvider implements AuthProvider {
     }
   }
 
+  async createInvited(input: NewUserInput, password: string): Promise<CreateUserResult> {
+    if (await this.find(input.email)) return { outcome: 'exists' };
+    let sub = '';
+    try {
+      const out = await this.client.send(
+        new AdminCreateUserCommand({
+          UserPoolId: this.userPoolId,
+          Username: input.email,
+          // the link that led here arrived in this mailbox, and the first sign-in proves it once more
+          UserAttributes: [
+            { Name: 'email', Value: input.email },
+            { Name: 'email_verified', Value: 'true' },
+            { Name: 'given_name', Value: input.givenName },
+            { Name: 'family_name', Value: input.familyName },
+          ],
+          TemporaryPassword: registrationCode(),
+          MessageAction: 'SUPPRESS',
+        }),
+      );
+      sub = attr(out.User?.Attributes, 'sub') || (out.User?.Username ?? '');
+    } catch (e) {
+      if (errorName(e) === 'UsernameExistsException') return { outcome: 'exists' };
+      fail(e);
+    }
+    if (!sub) throw new AuthError('unknown');
+    try {
+      await this.setPassword(sub, password);
+      await this.setFactors(sub, false, true);
+    } catch (e) {
+      // half a user would keep the address from ever joining
+      await this.deleteUser(sub).catch(() => undefined);
+      throw e;
+    }
+    return { outcome: 'created', sub };
+  }
+
+  async setPassword(sub: string, password: string): Promise<void> {
+    try {
+      await this.client.send(new AdminSetUserPasswordCommand({ UserPoolId: this.userPoolId, Username: sub, Password: password, Permanent: true }));
+    } catch (e) {
+      fail(e, 'password');
+    }
+  }
+
   async confirm(email: string, code: string, password: string): Promise<void> {
     // 1. The code is the temporary password Cognito emailed. Only a user who is still waiting
     //    answers it with NEW_PASSWORD_REQUIRED; anything else is not a registration to finish.
@@ -386,6 +441,19 @@ export class CognitoAuthProvider implements AuthProvider {
     }
     // 3. Entering the emailed code proved the mailbox.
     await this.client.send(new AdminUpdateUserAttributesCommand({ UserPoolId: this.userPoolId, Username: email, UserAttributes: [{ Name: 'email_verified', Value: 'true' }] }));
+    await this.emailByDefault(email);
+  }
+
+  /** Emailed codes for a user who certainly has no second factor. False when they cannot be sent, or Cognito would not have it: the sign-in then goes on as it stands. */
+  private async emailByDefault(username: string): Promise<boolean> {
+    if (!this.options.emailCodes) return false;
+    try {
+      await this.setFactors(username, false, true);
+      return true;
+    } catch (e) {
+      this.options.log?.('email_codes_not_set', { name: errorName(e) || 'unknown' });
+      return false;
+    }
   }
 
   async resend(email: string): Promise<void> {
@@ -408,6 +476,16 @@ export class CognitoAuthProvider implements AuthProvider {
   }
 
   async login(email: string, password: string): Promise<PendingSignIn> {
+    let pending = await this.begin(email, password);
+    // nothing is set up: a code by email from here on, the first one now
+    if (pending.step === 'setup' && (await this.emailByDefault(pending.username))) pending = await this.begin(email, password);
+    // a choice Cognito offers because the account has an address, and not because its holder turned emailed codes on
+    if (pending.step === 'choose' && pending.factors.includes('email') && !((await this.find(email))?.UserMFASettingList ?? []).some(isEmailName)) pending = { ...pending, factors: pending.factors.filter((f) => f !== 'email') };
+    return pending;
+  }
+
+  /** The password, and what Cognito asks for next. */
+  private async begin(email: string, password: string): Promise<PendingSignIn> {
     let out;
     try {
       out = await this.withSecret(async () => this.client.send(
@@ -453,8 +531,20 @@ export class CognitoAuthProvider implements AuthProvider {
     return this.tokensOf(out.AuthenticationResult) ?? this.pendingOf(out, pending.username);
   }
 
-  async newPassword(pending: PendingSignIn, password: string): Promise<PendingSignIn> {
+  async newPassword(pending: PendingSignIn, password: string, enrolled = false): Promise<PendingSignIn> {
     if (pending.step !== 'password') throw new AuthError('expired');
+    if (!enrolled) await this.emailByDefault(pending.username);
+    const next = await this.replacePassword(pending, password);
+    if (next.step !== 'setup' || !(await this.emailByDefault(next.username))) return next;
+    try {
+      return await this.begin(next.username, password);
+    } catch (e) {
+      // the new password holds: they sign in with it
+      throw e instanceof AuthError && e.code !== 'limit' ? new AuthError('expired') : e;
+    }
+  }
+
+  private async replacePassword(pending: PendingSignIn, password: string): Promise<PendingSignIn> {
     let out;
     try {
       out = await this.withSecret(async () => this.client.send(
@@ -545,7 +635,8 @@ export class CognitoAuthProvider implements AuthProvider {
     }
     // the session VerifySoftwareToken returns is what satisfies the MFA_SETUP challenge
     const next = await this.respond(pending, 'MFA_SETUP', {}, verified.Session ?? pending.session);
-    if (emailBackup) await this.setFactors(pending.username, true, true);
+    // (said in so many words where there is another factor it could be taken for)
+    if (this.options.emailCodes) await this.setFactors(pending.username, true, emailBackup);
     return next;
   }
 
@@ -560,6 +651,46 @@ export class CognitoAuthProvider implements AuthProvider {
     }
   }
 
+  /** A fresh access token of the session, which is what Cognito takes for its own holder's second factor. */
+  private async accessOf(refreshToken: string): Promise<{ sub: string; token: string }> {
+    const held = openRefresh(refreshToken);
+    const token = (await this.renew(refreshToken)).AccessToken;
+    if (!held || !token) throw new AuthError('invalid');
+    return { sub: held.sub, token };
+  }
+
+  async beginApp(refreshToken: string): Promise<{ secret: string }> {
+    const { token } = await this.accessOf(refreshToken);
+    try {
+      const out = await this.client.send(new AssociateSoftwareTokenCommand({ AccessToken: token }));
+      if (out.SecretCode) return { secret: out.SecretCode };
+    } catch (e) {
+      failStep(e);
+    }
+    throw new AuthError('unknown');
+  }
+
+  async finishApp(refreshToken: string, code: string, opts: { emailBackup: boolean }): Promise<void> {
+    const { sub, token } = await this.accessOf(refreshToken);
+    let verified;
+    try {
+      verified = await this.client.send(new VerifySoftwareTokenCommand({ AccessToken: token, UserCode: code, FriendlyDeviceName: 'Authenticator app' }));
+    } catch (e) {
+      failStep(e);
+    }
+    if (verified.Status !== 'SUCCESS') throw new AuthError('code');
+    await this.setFactors(sub, true, opts.emailBackup && this.options.emailCodes === true);
+  }
+
+  async changePassword(refreshToken: string, current: string, password: string): Promise<void> {
+    const { token } = await this.accessOf(refreshToken);
+    try {
+      await this.client.send(new ChangePasswordCommand({ AccessToken: token, PreviousPassword: current, ProposedPassword: password }));
+    } catch (e) {
+      fail(e, 'password');
+    }
+  }
+
   async factorsOf(sub: string): Promise<MfaFactor[]> {
     const u = await this.find(sub);
     const names = u?.UserMFASettingList ?? [];
@@ -569,7 +700,7 @@ export class CognitoAuthProvider implements AuthProvider {
   async resetMfa(sub: string): Promise<void> {
     const input = { UserPoolId: this.userPoolId, Username: sub };
     try {
-      await this.setFactors(sub, false, false);
+      await this.setFactors(sub, false, this.options.emailCodes === true);
       try {
         // forgets the authenticator key itself, so the old phone stops being a factor for good
         await this.client.send(new AdminDeleteSoftwareTokenCommand(input));
@@ -585,6 +716,14 @@ export class CognitoAuthProvider implements AuthProvider {
   }
 
   async refresh(refreshToken: string): Promise<AuthTokens> {
+    const r = await this.renew(refreshToken);
+    if (!r.IdToken) throw new AuthError('invalid');
+    const tokens: AuthTokens = { idToken: r.IdToken, expiresIn: r.ExpiresIn ?? 3600 };
+    if (r.RefreshToken) tokens.refreshToken = `${openRefresh(refreshToken)?.sub}.${r.RefreshToken}`; // only when the pool rotates refresh tokens
+    return tokens;
+  }
+
+  private async renew(refreshToken: string): Promise<AuthenticationResultType> {
     const held = openRefresh(refreshToken);
     if (!held) throw new AuthError('invalid');
     let out;
@@ -602,11 +741,8 @@ export class CognitoAuthProvider implements AuthProvider {
       if (secretRefused(e)) throw new AuthError('invalid');
       fail(e, 'invalid');
     }
-    const r = out.AuthenticationResult;
-    if (!r?.IdToken) throw new AuthError('invalid');
-    const tokens: AuthTokens = { idToken: r.IdToken, expiresIn: r.ExpiresIn ?? 3600 };
-    if (r.RefreshToken) tokens.refreshToken = `${held.sub}.${r.RefreshToken}`; // only when the pool rotates refresh tokens
-    return tokens;
+    if (!out.AuthenticationResult) throw new AuthError('invalid');
+    return out.AuthenticationResult;
   }
 
   async revoke(refreshToken: string): Promise<void> {

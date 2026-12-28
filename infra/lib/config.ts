@@ -22,8 +22,8 @@ export interface DeployConfig {
   emailFrom: string;
   /**
    * false: the SES identity and its DKIM records exist, the user pool still sends with Cognito's
-   * built-in sender and offers the authenticator app only. true: the pool sends through SES and
-   * emailed sign-in codes are offered as well. Turn it on once SES shows the domain verified and
+   * built-in sender, and the second step is an authenticator app. true: the pool sends through SES,
+   * emailed sign-in codes are the second step unless somebody chooses an app, and invitations can be emailed. Turn it on once SES shows the domain verified and
    * production access is granted (docs/deploy.md).
    */
   emailViaSes: boolean;

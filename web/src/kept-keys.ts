@@ -22,7 +22,7 @@ const HARMLESS: readonly string[] = [
   'fh-tag-declined-seen', /* which turned-down requests were put away: the requests' own random ids */
   'fh-setup-skipped', /* the account that chose "Skip for now": it is to outlast a sign-out (setup-api.ts) */
   'fh-oauth-at', /* when the app last went back to a connection request */
-  'fh-reg', 'fh-invite', 'fh-email', /* a registration that waits for its code, an invite code being entered, and the address typed on these pages (at a sign-out router.ts takes that one away too) */
+  'fh-reg', 'fh-invite', 'fh-help', 'fh-email', /* a registration that waits for its code, an invite code being entered, the link for a new password while its page is open, and the address typed on these pages (at a sign-out router.ts takes that one away too) */
   'fh-next', /* the page a signed-out visit was heading for: an address, which the browser's history has as well */
   'fh-said', /* the sentence the sign-in page is to show, one of the app's own (router.ts) */
 ];

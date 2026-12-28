@@ -122,6 +122,14 @@ export interface AuthProvider {
    */
   createUser(input: NewUserInput, maySend?: () => Promise<boolean>): Promise<CreateUserResult>;
   /**
+   * Creates a user who can sign in at once with this password and a code sent to their address: for someone who
+   * opened an invitation that the site itself sent there. Nothing is emailed by this. `exists`: anybody has the
+   * address, waiting or not; nothing was changed. Throws AuthError (`password`, `limit`, `unknown`), and then no user is left.
+   */
+  createInvited(input: NewUserInput, password: string): Promise<CreateUserResult>;
+  /** Gives a user another password, for whoever the caller has decided may choose one. Nobody is signed in or out by it. Throws AuthError (`password`, `invalid`, `limit`). */
+  setPassword(sub: string, password: string): Promise<void>;
+  /**
    * Finishes a registration: the emailed code proves the mailbox, `password` becomes the password,
    * and the email is marked verified. Throws AuthError: `code` (wrong or expired code, or nothing
    * waiting), `password` (does not meet the policy), `limit`.
@@ -134,15 +142,18 @@ export interface AuthProvider {
   /**
    * Checks the password. Never returns tokens: two-factor sign-in is required for everyone, so the
    * answer is always what the second step is. Throws AuthError (`invalid`, `not_confirmed`, `limit`).
+   * Where sign-in codes can be emailed they are what an account without a second factor gets, there and then: the
+   * answer is the `email` step, and `setup` only where they cannot be sent.
    */
   login(email: string, password: string): Promise<PendingSignIn>;
   /**
    * Answers a `password` step: the temporary password is replaced by one of the person's choosing.
    * The answer is the next step (two-factor enrolment or a code); never tokens that could be a
    * session. Throws AuthError: `password` (does not meet the policy, the step can be tried again),
-   * `expired`, `limit`.
+   * `expired`, `limit`. `enrolled`: the site has a second factor on record for them, which is left alone (as `login`
+   * does, this makes emailed codes the factor of an account that has none).
    */
-  newPassword(pending: PendingSignIn, password: string): Promise<PendingSignIn>;
+  newPassword(pending: PendingSignIn, password: string, enrolled?: boolean): Promise<PendingSignIn>;
   /** Marks the user's email as verified (they have shown that they receive mail there). */
   markEmailVerified(sub: string): Promise<void>;
   /**
@@ -171,11 +182,21 @@ export interface AuthProvider {
    * when they sign in again.
    */
   setupEmail(pending: PendingSignIn): Promise<void>;
+  /**
+   * Starts adding an authenticator app to the account of an open session (its refresh token): a new secret key. Nothing
+   * changes until `finishApp` has seen a code made with it. Throws AuthError (`invalid`: the session is over, `limit`).
+   */
+  beginApp(refreshToken: string): Promise<{ secret: string }>;
+  /** The first code of that app: it is a second factor from now on, in place of any app before, and with `emailBackup` beside emailed codes; without, in place of them. Throws AuthError (`code`, `invalid`, `limit`). */
+  finishApp(refreshToken: string, code: string, opts: { emailBackup: boolean }): Promise<void>;
+  /** Another password for the account of an open session, by whoever knows the one it has. Throws AuthError (`invalid`: the session is over or `current` is wrong, `password`, `limit`). */
+  changePassword(refreshToken: string, current: string, password: string): Promise<void>;
   /** The second factors a user has enrolled (empty before enrolment and after a reset). */
   factorsOf(sub: string): Promise<MfaFactor[]>;
   /**
    * Removes every second factor of a user and signs them out everywhere, so the next sign-in
-   * starts enrolment again. Throws AuthError(`invalid`) for an unknown user.
+   * starts enrolment again; where codes can be emailed, those are their second factor from here on.
+   * Throws AuthError(`invalid`) for an unknown user.
    */
   resetMfa(sub: string): Promise<void>;
   refresh(refreshToken: string): Promise<AuthTokens>;
@@ -184,7 +205,7 @@ export interface AuthProvider {
   /**
    * Sends a reset code if the user exists. Resolves either way. A member who can sign in with
    * emailed codes gets none: the mailbox must not be both the way to a new password and the second
-   * factor, so they ask an admin to reset their two-factor sign-in first.
+   * factor, so they ask an administrator to help them sign in again (core/sign-in-help.ts).
    */
   forgot(email: string): Promise<void>;
   /** Sets a new password with the emailed code. Nobody is signed out by it: a session that is open stays open (`signOutEverywhere` ends them). */

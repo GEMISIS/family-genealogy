@@ -212,9 +212,10 @@ export interface NewAccount {
   invitedBy?: string | null;
   /**
    * true: the account starts past "Is this you?" and the rest of the setup (accounts made by
-   * scripts and tests). Default: it starts at the first step, without access to the record.
+   * scripts and tests). `details`: past "Is this you?" only, with the later steps still to come (an invitation the
+   * site emailed: core/invitations.ts). Default: it starts at the first step, without access to the record.
    */
-  settled?: boolean;
+  settled?: boolean | 'details';
 }
 
 /** Inserts an account row inside a transaction the caller holds (registration does it with the invite). */
@@ -222,7 +223,7 @@ export async function insertAccount(q: Queryable, a: NewAccount, nowIso: string)
   await q.execute(
     `INSERT INTO fh.account (id, person_id, email, role, status, given_name, family_name, birth_surname, invited_by, link_decided_at, link_decided_by, created_at, updated_at, link_state, identity_settled_at, setup_state)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15)`,
-    [a.id, a.personId, a.email, a.role ?? 'member', a.personId === null ? 'unlinked' : (a.status ?? 'pending'), a.givenName || null, a.familyName || null, a.birthSurname || null, a.invitedBy ?? null, a.personId === null ? null : nowIso, a.personId === null ? null : (a.invitedBy ?? null), nowIso, a.personId === null ? null : 'confirmed', a.settled && a.personId !== null ? nowIso : null, a.settled && a.personId !== null ? 'done' : 'confirm-identity'],
+    [a.id, a.personId, a.email, a.role ?? 'member', a.personId === null ? 'unlinked' : (a.status ?? 'pending'), a.givenName || null, a.familyName || null, a.birthSurname || null, a.invitedBy ?? null, a.personId === null ? null : nowIso, a.personId === null ? null : (a.invitedBy ?? null), nowIso, a.personId === null ? null : 'confirmed', a.settled && a.personId !== null ? nowIso : null, a.settled && a.personId !== null ? (a.settled === 'details' ? 'details' : 'done') : 'confirm-identity'],
   );
 }
 

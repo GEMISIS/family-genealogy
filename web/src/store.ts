@@ -18,7 +18,7 @@ import type { KnownPlacesAnswer, KnownPlacesAsk } from './place-known.ts';
 import type {
   AncestorsAnswer, HomeAnswer, PeopleAnswer,
   Action, ActionBase, ActionBrief, ActionDetail, ActionEdit, ActionNote, ActionReportAnswer, ActionReportInput, ActionsData, ActionsFile,
-  ActionStatusInput, Attachment, BirthEvents, Born, CopyKind, CreatedToken, DecisionInput, Invite, InviteInput, LightPerson,
+  ActionStatusInput, Attachment, BirthEvents, Born, CopyKind, CreatedToken, DecisionInput, InvitationInput, Invite, InviteInput, LightPerson,
   Media, Meta, OkAnswer, OpenResearch, Person, PersonalToken, AssistantConnection, PersonDetail, PersonRef, PersonWall, PlacesFile,
   ProfileUpdate, Proposal, ProposalDecisionInput, ProposalInput, RecheckInput, RegisterInput, Relationship,
   RemovedSuggestion, RemovedUpload, ResearchScope, SearchParams, SearchResult, ServiceData, ServiceView, SignInStep, Source, SourcesParams,
@@ -45,7 +45,12 @@ export interface StoreAdmin {
   removeSuggestion(id: string, reason: string): Promise<RemovedSuggestion>;
   removeUpload(id: string, reason: string): Promise<RemovedUpload>;
   decide(id: string, body: DecisionInput): Promise<{ suggestion?: Suggestion }>;
-  invites(): Promise<Invite[]>;
+  /** `canEmail`: the site can send an invitation itself. */
+  invites(): Promise<{ invites: Invite[]; canEmail: boolean }>;
+  /** Emails an invitation; its link is told to nobody. */
+  emailInvite(f: InvitationInput): Promise<Invite>;
+  /** Emails it again: a new link, and the one before stops working. */
+  sendInviteAgain(id: string, message: string): Promise<Invite>;
   /** → the invite with its `code`: the only time the code is shown */
   createInvite(f: InviteInput): Promise<Invite>;
   /** The link of an invite an assistant made (each time a new one). */
@@ -768,7 +773,9 @@ const remote: Store = {
     removeSuggestion: (id, reason) => call<RemovedSuggestion>('POST', '/api/admin/suggestions/' + enc(id) + '/remove', { reason }),
     removeUpload: (id, reason) => call<RemovedUpload>('POST', '/api/admin/uploads/' + enc(id) + '/remove', { reason }),
     decide: (id, body) => call<{ suggestion?: Suggestion }>('POST', '/api/admin/suggestions/' + enc(id) + '/decision', body).then((j) => { if (body.patch) { stale = true; delete cache.births; delete cache.service; delete cache.visit; } return j; }),
-    invites: () => call<Listed<Invite>>('GET', '/api/admin/invites').then((j) => list(j, 'invites')),
+    invites: () => call<{ invites: Invite[]; canEmail?: boolean }>('GET', '/api/admin/invites').then((j) => ({ invites: j.invites || [], canEmail: j.canEmail === true })),
+    emailInvite: (f) => call<{ invite: Invite }>('POST', '/api/admin/invites/email', f).then((j) => j.invite),
+    sendInviteAgain: (id, message) => call<{ invite: Invite }>('POST', '/api/admin/invites/' + enc(id) + '/send', message ? { message } : {}).then((j) => j.invite),
     createInvite: (f) => call<Invite & { invite?: Invite }>('POST', '/api/admin/invites', f).then((j) => j.invite || j),
     inviteLink: (id) => call<{ invite: Invite }>('POST', '/api/admin/invites/' + enc(id) + '/link').then((j) => j.invite),
     revokeInvite: (id) => call<OkAnswer>('DELETE', '/api/admin/invites/' + enc(id)),
@@ -806,7 +813,7 @@ const offline: Store = {
   upload: unsupported, reportRecheck: unsupported,
   mfa: { state: unsupported, code: unsupported, emailInstead: unsupported, setupTotp: unsupported, setupVerify: unsupported, setupEmail: unsupported },
   admin: {
-    suggestions: unsupported, removeSuggestion: unsupported, removeUpload: unsupported, decide: unsupported, invites: unsupported, createInvite: unsupported,
+    suggestions: unsupported, removeSuggestion: unsupported, removeUpload: unsupported, decide: unsupported, invites: unsupported, createInvite: unsupported, emailInvite: unsupported, sendInviteAgain: unsupported,
     inviteLink: unsupported, revokeInvite: unsupported, proposals: unsupported, decideProposal: unsupported, actionStatus: unsupported, editAction: unsupported,
   },
 };

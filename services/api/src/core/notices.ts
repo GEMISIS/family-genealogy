@@ -34,6 +34,8 @@ export type Notice =
   | { kind: 'email-codes-on' }
   | { kind: 'email-codes-off' }
   | { kind: 'second-step-reset' }
+  /** The same where sign-in codes are emailed: an administrator helps a member in again. `link`: the secret of the page that lets them choose a new password (core/sign-in-help.ts). */
+  | { kind: 'sign-in-help'; link: string; days: number }
   /** To the old address. `newAddress` is shown masked only. */
   | { kind: 'email-changed-old'; newAddress: string }
   | { kind: 'email-changed-new' }
@@ -193,12 +195,12 @@ function appRows(app: string | null | undefined, to: SentTo): [string, string][]
 /** A mail program makes a link of a host by itself: not of one whose dots stand apart. */
 const unlinked = (html: string): string => html.replace(/\.(?=[a-z0-9-])/gi, '<span>.</span>');
 
-function specOf(n: Notice): Spec {
+function specOf(n: Exclude<Notice, { kind: 'sign-in-help' }>): Spec {
   switch (n.kind) {
     case 'password-changed':
       return { subject: 'Your password was changed', heading: 'Your password was changed', what: 'Password changed', lead: 'The password of your account on {site} was changed from your account page.', who: 'own' };
     case 'password-reset':
-      return { subject: 'Your password was reset', heading: 'Your password was reset', what: 'Password reset', lead: 'The password of your account on {site} was reset with a code sent to this address.', who: 'own' };
+      return { subject: 'Your password was reset', heading: 'Your password was reset', what: 'Password reset', lead: 'The password of your account on {site} was reset with a code or a link sent to this address.', who: 'own' };
     case 'authenticator-set-up':
       return {
         subject: 'An authenticator app was set up for your account',
@@ -257,6 +259,62 @@ function specOf(n: Notice): Spec {
     case 'account-removed':
       return { subject: 'Your account was removed', heading: 'Your account was removed', what: 'Account removed by an administrator', lead: 'A family administrator removed your account on {site}. You can no longer sign in with this address. Your entry in the family record stays.', who: 'final' };
   }
+}
+
+/** What an invitation says. All of it is the record's, but for `words`, which an administrator typed on the site (core/invitations.ts: nothing an assistant sends gets here). */
+export interface Invitation {
+  code: string;
+  /** Whom they are invited as, and who invites them (null: an administrator the record does not name). */
+  person: string;
+  invitedBy: string | null;
+  /** Milliseconds: the link stops working. */
+  until: number;
+  words: string;
+}
+
+/** The invitation the site sends to a relative's address (core/invitations.ts). The link has its secret after the `#`, as one sent by hand, and so the same preview. Pure. */
+export function renderInvitation(site: NoticeSite, what: Invitation): { subject: string; html: string; text: string } {
+  const title = oneLine(site.siteTitle);
+  const heading = 'You’re invited';
+  const href = `${origin(site)}/invite#${what.code}`;
+  const person = mailName(what.person, 120) || 'a member of the family';
+  const by = mailName(what.invitedBy, 120);
+  const until = whenUtc(what.until).replace(/ at .*/, '');
+  const lead = `${by || 'A family administrator'} has invited you to ${title}: a private place for the family’s tree, stories and photographs, open only to relatives who are invited.`;
+  const words = what.words.replace(/[^\P{C}\n]/gu, '').trim();
+  const how = 'Choose a password, type in the code we then email you, and you are in. It takes about two minutes.';
+  const own = `The link is for you alone and works until ${until}. Please do not pass it on.`;
+  const wrong = `Not ${person}, or not expecting this? Then you can delete this email: nothing happens unless the link is used.`;
+  const foot = 'This is an automatic message. Replies to it are not read.';
+  const quiet = `font-size:14px;color:${MUTED};`;
+  const inner = [
+    p(escapeHtml(lead)),
+    facts([['You are', escapeHtml(person)], ...(by ? [['From', escapeHtml(by)] as [string, string]] : [])]),
+    ...(words ? [p(`“${escapeHtml(words).replace(/\n+/g, '<br>')}”`, `font-family:${SERIF};font-size:18px;`)] : []),
+    button(href, 'Accept the invitation'),
+    p(escapeHtml(how)),
+    p(escapeHtml(own)),
+    p(escapeHtml(wrong), quiet),
+    p(`If the button does not work, copy this address into your browser:<br><span style="word-break:break-all;">${escapeHtml(href)}</span>`, quiet),
+    p(foot, `${quiet}margin:8px 0 0;`),
+  ].join('\n');
+  const text = [title, '', heading, '', lead, '', `You are: ${person}`, ...(by ? [`From: ${by}`] : []), '', ...(words ? [`“${words}”`, ''] : []), 'Accept the invitation:', href, '', how, '', own, '', wrong, '', foot, '', `${title} · ${plainAddress(site)}`].join('\n');
+  return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, `${by || 'A family administrator'} has invited you to join.`, heading, inner), text };
+}
+
+/** For a member an administrator is helping in again: what to do, in one button. Pure. */
+function renderSignInHelp(site: NoticeSite, n: { link: string; days: number }): { subject: string; html: string; text: string } {
+  const title = oneLine(site.siteTitle);
+  const heading = 'Let’s get you signed in again';
+  const href = `${origin(site)}/new-password#${n.link}`;
+  const lead = `A family administrator is helping you back into ${title}. You were signed out everywhere, and from now on the second step of signing in is a code sent to this address.`;
+  const steps3 = ['Choose a new password with the button below.', 'We email you a code.', 'Type it in, and you are back.'];
+  const once = `The button works once, for ${n.days} days. If you remember your password after all, you do not need it: just sign in at ${plainAddress(site)}.`;
+  const wrong = 'Did you not ask anybody for help? Then do not use the button, and tell a family administrator.';
+  const foot = 'This is an automatic message about your account. Replies to it are not read.';
+  const inner = [p(escapeHtml(lead)), steps(steps3.map(escapeHtml)), button(href, 'Choose a new password'), p(escapeHtml(once)), p(escapeHtml(wrong)), p(foot, `font-size:14px;color:${MUTED};margin:8px 0 0;`)].join('\n');
+  const text = [title, '', heading, '', lead, '', ...steps3.map((s, i) => `${i + 1}. ${s}`), '', 'Choose a new password:', href, '', once, '', wrong, '', foot, '', `${title} · ${plainAddress(site)}`].join('\n');
+  return { subject: oneLine(`${heading} · ${title}`).slice(0, SUBJECT_MAX), html: layout(site, 'Choose a new password, and we email you a code.', heading, inner), text };
 }
 
 /** Who decided a suggestion, and how. A message about it has to be told: whose words the reason is cannot be read off it. */
@@ -402,6 +460,7 @@ export function renderProfileMessage(site: NoticeSite, m: ProfileMessage): { sub
 
 /** The subject, HTML and plain text of one notice. Pure. */
 export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { subject: string; html: string; text: string } {
+  if (notice.kind === 'sign-in-help') return renderSignInHelp(site, notice);
   const spec = specOf(notice);
   const title = oneLine(site.siteTitle);
   const when = whenUtc(atMs);
@@ -481,8 +540,10 @@ export function renderNotice(site: NoticeSite, notice: Notice, atMs: number): { 
 // ---------------------------------------------------------------------------------------------
 
 export interface NoticeService {
-  /** Sends one notice to `to`. Never throws, and waits at most the configured time. Nothing happens without an address. */
-  send(to: string | null | undefined, notice: Notice): Promise<void>;
+  /** Sends one notice to `to`. Never throws, and waits at most the configured time. Nothing happens without an address. Whether the mail service took it. */
+  send(to: string | null | undefined, notice: Notice): Promise<boolean>;
+  /** Sends an invitation, and says whether the mail service took it. Never throws. */
+  invitation(to: string, what: Invitation): Promise<boolean>;
   /** The address of an account (the identity provider's, else the account row's), or null. Never throws. */
   addressOf(sub: string): Promise<string | null>;
   /** `addressOf` then `send`. */
@@ -518,30 +579,32 @@ export function createNoticeService(deps: NoticeDeps): NoticeService {
     }
   };
 
-  const send = (to: string | null | undefined, notice: Notice): Promise<void> => deliver(to, notice.kind, () => renderNotice(deps.site, notice, deps.now()));
+  const send = (to: string | null | undefined, notice: Notice): Promise<boolean> => deliver(to, notice.kind, () => renderNotice(deps.site, notice, deps.now()));
 
-  const deliver = async (to: string | null | undefined, kind: string, render: () => { subject: string; html: string; text: string }): Promise<void> => {
+  const deliver = async (to: string | null | undefined, kind: string, render: () => { subject: string; html: string; text: string }, waitMs = timeoutMs): Promise<boolean> => {
     if (!to || !to.includes('@')) {
       deps.log('notice_failed', { notice: kind, reason: 'no_address' });
-      return;
+      return false;
     }
     if (!deps.mailer) {
       deps.log('notice_not_sent', { notice: kind, reason: 'no_mailer' });
-      return;
+      return false;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const message: MailMessage = { to, ...render() };
       const late = new Promise<'late'>((resolve) => {
-        timer = setTimeout(() => resolve('late'), timeoutMs);
+        timer = setTimeout(() => resolve('late'), waitMs);
         timer.unref?.();
       });
       const outcome = await Promise.race([deps.mailer.send(message).then(() => 'sent' as const), late]);
       if (outcome === 'late') deps.log('notice_failed', { notice: kind, reason: 'timeout' });
       else deps.log('notice_sent', { notice: kind });
+      return outcome === 'sent';
     } catch (e) {
       // the address is never logged, and nor is the provider's message (it can quote the address)
       deps.log('notice_failed', { notice: kind, reason: e instanceof Error ? e.name : 'unknown' });
+      return false;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -550,6 +613,8 @@ export function createNoticeService(deps: NoticeDeps): NoticeService {
   return {
     send,
     addressOf,
+    // (somebody waits for the answer: longer than for a notice beside something else that was done)
+    invitation: (to, what) => deliver(to, 'invitation', () => renderInvitation(deps.site, what), timeoutMs * 3),
     async toAccount(sub, notice) {
       await send(await addressOf(sub), notice);
     },

@@ -91,7 +91,8 @@ describe('migrations', () => {
       const result = await migrate(db);
       // 007 first (later migrations follow it)
       expect(result.applied.map((m) => m.slice(0, 3))[0]).toBe('007');
-      expect(await db.query('SELECT * FROM fh.invite ORDER BY id')).toEqual(before);
+      // (020 gives an invite an address and the time it was sent: none, for one that is there)
+      expect(await db.query('SELECT * FROM fh.invite ORDER BY id')).toEqual(before.map((r) => ({ ...r, email: null, sent_at: null })));
       expect((await db.query('SELECT id, person_id, status FROM fh.account'))).toEqual([{ id: 'acct-1', person_id: 'bea', status: 'active' }]);
       // the new tables, empty, with their rules: places 1 to 50, never more used than there are
       expect(await db.query('SELECT 1 FROM fh.group_invite')).toEqual([]);

@@ -4064,3 +4064,11 @@ html.pd-lock.sh-open body { overflow: visible; }
 .sh-lasts { font: 15px/1.5 var(--ui); }
 .sh-stop .btn { min-height: 44px; }
 .sh-err { font: 16px/1.5 var(--ui); }
+
+/* ---------- an emailed invitation taken up: who you are here, above the first step (setup.ts) ---------- */
+.setup-hello { display: grid; gap: 12px; margin-top: 14px; }
+.setup-hello > p { margin: 0; max-width: 62ch; }
+.setup-hello .actions { align-items: center; gap: 10px 18px; }
+.setup-hello .linkish { font: 14px/1.4 var(--ui); color: var(--muted); min-height: 44px; }
+.auth-card .form .mfa-alt { border-top: 1px solid var(--rule); padding-top: 16px; }
+.acct .ac-everywhere .note { margin: 0 0 10px; max-width: 62ch; }

@@ -184,6 +184,7 @@ export function userFromClaims(claims: IdClaims, profile: Profile): SessionUser 
     personId: typeof profile.personId === 'string' && profile.personId ? profile.personId : null,
     linkStatus: linkStatusOf(profile),
     ...(profile.status === 'unlinked' ? { unlinked: true } : {}),
+    ...(profile.mfa ? { mfa: profile.mfa } : {}),
     ...(profile.exists === true ? { settled: identitySettled(profile), setup: setupShown(profile) } : {}),
     // the admins group of the identity provider is the one source of truth, read from the verified token
     isAdmin: claims.groups.includes(ADMINS_GROUP),

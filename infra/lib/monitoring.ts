@@ -32,7 +32,8 @@ export interface MonitoringProps {
  * - Two CloudWatch alarms on the Lambda `Errors` metric: the api function (5 or more in 5 minutes)
  *   and the nightly export (any). `Errors` counts invocations that threw or timed out, not HTTP 4xx
  *   or 5xx answers the code returned on purpose.
- * - With an alert address and the web firewall, a third alarm: 20 or more requests blocked in 5 minutes.
+ * - Two alarms on the account's own standing with Amazon SES: how much of its mail bounced, and how much was reported.
+ * - With an alert address and the web firewall, one alarm more: 20 or more requests blocked in 5 minutes.
  * - With an alert address, one SNS topic with an email subscription as the alarms' action. Amazon
  *   SNS sends that address a confirmation link once; nothing is delivered until it is followed.
  *   Budget emails come from AWS Budgets directly and need no confirmation.
@@ -41,6 +42,9 @@ export class Monitoring extends Construct {
   readonly budget: CfnBudget;
   readonly apiErrors: cloudwatch.Alarm;
   readonly exportErrors: cloudwatch.Alarm;
+  /** The share of the account's mail that bounced, and that was complained about. */
+  readonly mailBounces: cloudwatch.Alarm;
+  readonly mailComplaints: cloudwatch.Alarm;
   /** Only when an alert address is configured. */
   readonly topic?: sns.Topic;
   /** Only with an alert address and the web firewall. */
@@ -83,6 +87,21 @@ export class Monitoring extends Construct {
     this.apiErrors = errorAlarm('ApiErrors', props.apiFn, 5, 'Family history: the api function failed 5 or more times in 5 minutes (threw or timed out).');
     this.exportErrors = errorAlarm('ExportErrors', props.exportFn, 1, 'Family history: the nightly database export to S3 failed.');
 
+    // Amazon SES may stop an account that writes to dead addresses or is reported as spam, and then nobody can sign in with a code.
+    // The rates are of all the account's mail, Cognito's sign-in codes included; the marks are those Amazon recommends an alarm at.
+    // Nothing sent reports nothing: the alarm stays as it was.
+    const mailAlarm = (alarmId: string, metricName: string, threshold: number, alarmDescription: string) =>
+      new cloudwatch.Alarm(this, alarmId, {
+        alarmDescription,
+        metric: new cloudwatch.Metric({ namespace: 'AWS/SES', metricName, period: Duration.hours(1), statistic: cloudwatch.Stats.AVERAGE }),
+        threshold,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.IGNORE,
+      });
+    this.mailBounces = mailAlarm('MailBounces', 'Reputation.BounceRate', 0.02, 'Family history: 2 % or more of the email sent came back (docs/deploy.md, "Mail that comes back").');
+    this.mailComplaints = mailAlarm('MailComplaints', 'Reputation.ComplaintRate', 0.001, 'Family history: 0.1 % or more of the email sent was reported as spam (docs/deploy.md, "Mail that comes back").');
+
     // --- where the alarms go ----------------------------------------------------------------------
     if (email) {
       this.topic = new sns.Topic(this, 'AlertTopic', {
@@ -108,6 +127,8 @@ export class Monitoring extends Construct {
       const action = new SnsAction(this.topic);
       this.apiErrors.addAlarmAction(action);
       this.exportErrors.addAlarmAction(action);
+      this.mailBounces.addAlarmAction(action);
+      this.mailComplaints.addAlarmAction(action);
       // made only where it can tell someone: the blocked requests are in the firewall's own metrics either way
       if (props.blockedRequests) {
         this.firewallBlocks = new cloudwatch.Alarm(this, 'FirewallBlocks', {

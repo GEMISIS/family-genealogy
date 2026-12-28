@@ -33,3 +33,10 @@ for (const [name, make, needsUsername] of cases) {
     assert.ok(!body.includes('.org//'));
   });
 }
+
+test('the email of a new account says what its second step is', () => {
+  assert.match(invitationEmail(site).body, /authenticator app on your phone/);
+  const codes = invitationEmail({ ...site, emailCodes: true }).body;
+  assert.doesNotMatch(codes, /authenticator/);
+  assert.match(codes, /sign-in code we then email you/);
+});

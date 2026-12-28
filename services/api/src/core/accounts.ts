@@ -14,7 +14,7 @@ import { AuthError } from '../ports';
 import type { AuditEntry } from './audit';
 import { writeAudit } from './audit';
 import type { Invite } from './invites';
-import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteStatus, joinedByGroup, listInvites, renewCode, revokeInvite } from './invites';
+import { INVITE_MAX_DAYS, InviteError, createGroupInvite, createInvite, inviteStatus, joinedByGroup, listInvites, renewCode, revokeInvite, withdrawRegistration } from './invites';
 import type { Profile } from './profile';
 import { AccountError, identitySettled, linkStatusOf } from './profile';
 import { allowToday } from './rate';
@@ -37,11 +37,11 @@ export class AccessError extends Error {
     this.name = 'AccessError';
   }
 }
-const refuse = (status: number, code: string, message: string): never => {
+export const refuse = (status: number, code: string, message: string): never => {
   throw new AccessError(status, code, message);
 };
 
-type By = Pick<SessionUser, 'sub'>;
+export type By = Pick<SessionUser, 'sub'>;
 export interface How {
   via?: 'assistant';
 }
@@ -104,7 +104,7 @@ async function refuseUnverified(deps: AppDeps, sub: string, how: How): Promise<v
 // invites
 // ---------------------------------------------------------------------------------------------
 
-/** An invite as the admin pages see it. The code is left out: it is shown once, in the answer that creates it. */
+/** An invite as the admin pages see it. The code is left out: it is shown once, in the answer that creates it (never, for one the site emailed). */
 export function inviteView(invite: Invite, snap: Snapshot, nowMs: number): Record<string, unknown> {
   if (invite.kind === 'group') {
     return {
@@ -121,6 +121,9 @@ export function inviteView(invite: Invite, snap: Snapshot, nowMs: number): Recor
       usedAt: null,
       revokedAt: invite.revokedAt,
       viaAssistant: false,
+      email: null,
+      sentAt: null,
+      waiting: false,
       maxUses: invite.maxUses,
       uses: invite.uses,
       joined: (invite.joined ?? []).map((j) => ({ ...j, personName: nameOf(snap, j.personId), claimPersonName: nameOf(snap, j.claimPersonId) })),
@@ -140,6 +143,10 @@ export function inviteView(invite: Invite, snap: Snapshot, nowMs: number): Recor
     usedAt: invite.usedAt,
     revokedAt: invite.revokedAt,
     viaAssistant: invite.viaAssistant === true,
+    // where the site sent it, for administrators' eyes (an assistant's list leaves it out: mcp/admin.ts)
+    email: invite.email,
+    sentAt: invite.sentAt,
+    waiting: invite.waiting === true,
   };
 }
 
@@ -162,7 +169,7 @@ export async function inviteLink(deps: AppDeps, admin: By, id: unknown): Promise
   return { ...invite, viaAssistant: true };
 }
 
-async function creating<T>(run: () => Promise<T>): Promise<T> {
+export async function creating<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {
@@ -171,14 +178,26 @@ async function creating<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** An invite for one named person: someone living who is not a child and has no account. It works once, and expires. */
-export async function invitePerson(deps: AppDeps, admin: By, input: { personId?: unknown; label?: unknown; expiresDays?: unknown; livingConfirmed?: unknown }, how: How = {}): Promise<Invite & { code: string }> {
+export interface InviteeInput {
+  personId?: unknown;
+  expiresDays?: unknown;
+  livingConfirmed?: unknown;
+}
+
+/** Whom an invite may be for, and how long it may last. `begun`: the account of theirs that does not count, because it was never finished and goes. */
+export async function checkInvitee(deps: AppDeps, input: InviteeInput, how: How = {}, begun?: string): Promise<{ person: { id: string; name: string }; days: number }> {
   const snap = await deps.tree.get();
   const person = accountPerson(snap, input.personId) ?? refuse(400, 'invalid_person', 'Choose the person in the tree this invite is for: someone living who is not a child.');
   const days = input.expiresDays;
   if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > INVITE_MAX_DAYS) return refuse(400, 'invalid_input', `Say how many days the invite lasts: expiresDays, a whole number from 1 to ${INVITE_MAX_DAYS}. Every invite expires.`);
-  if ((await deps.db.query('SELECT 1 FROM fh.account WHERE person_id = $1', [person.id])).length) refuse(409, 'has_account', 'That person already has an account.');
+  if ((await deps.db.query('SELECT 1 FROM fh.account WHERE person_id = $1 AND id <> $2', [person.id, begun ?? ''])).length) refuse(409, 'has_account', 'That person already has an account.');
   refuseUnlessLiving(snap, person.id, how, input.livingConfirmed);
+  return { person, days };
+}
+
+/** An invite for one named person: someone living who is not a child and has no account. It works once, and expires. */
+export async function invitePerson(deps: AppDeps, admin: By, input: InviteeInput & { label?: unknown }, how: How = {}): Promise<Invite & { code: string }> {
+  const { person, days } = await checkInvitee(deps, input, how);
   if (how.via && !(await allowToday(deps.kv, admin.sub, 'assistant-invites', ASSISTANT_INVITES_PER_DAY, deps.now()))) refuse(429, 'too_many_invites', `At most ${ASSISTANT_INVITES_PER_DAY} invites a day can be made through assistants. More can be made on the site, on the Invites page.`);
   const invite = await creating(() => createInvite(deps.db, { personId: person.id, label: input.label, expiresDays: days }, admin.sub, deps.now()));
   await audit(deps, admin, how, { action: 'invite-created', target: invite.id, reason: '', detail: { days } });
@@ -197,8 +216,24 @@ export async function inviteGroup(deps: AppDeps, admin: By, input: { label?: unk
   return invite;
 }
 
+/** Takes away the account that was begun with an emailed invite and never signed in, so that the invite is unused again. */
+export async function dropBegun(deps: AppDeps, inviteId: string): Promise<void> {
+  const begun = (await deps.db.query<{ id: string }>("SELECT a.id FROM fh.invite i JOIN fh.account a ON a.id = i.used_by WHERE i.id = $1 AND i.email IS NOT NULL AND a.status = 'pending'", [inviteId]))[0];
+  if (begun) await dropRegistration(deps, begun.id);
+}
+
+/** A registration that was never finished goes, with its user. False when it was finished in the meantime. */
+export async function dropRegistration(deps: AppDeps, sub: string): Promise<boolean> {
+  if (!(await deps.db.tx((q) => withdrawRegistration(q, sub, deps.now())))) return false;
+  deps.profiles.forget(sub);
+  await deps.auth.deleteUser(sub);
+  return true;
+}
+
 export async function withdrawInvite(deps: AppDeps, admin: By, id: unknown, how: How = {}): Promise<void> {
   if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) return refuse(404, 'not_found', 'There is no such invite.');
+  // an emailed one that was opened, and whose first sign-in was never finished, can still be taken back
+  await dropBegun(deps, id);
   try {
     await revokeInvite(deps.db, id, admin.sub, deps.now());
   } catch (e) {

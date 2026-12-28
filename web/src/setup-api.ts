@@ -68,6 +68,9 @@ export interface SetupIdentity {
   /** With `confirm`: the person the account is tied to (by an invite, or by an administrator: also the person an
       administrator found or made in answer to a request). The member answers once; nothing is settled before. */
   person?: SetupPersonCard;
+  /** With `settled`: they came with an invitation the site emailed, and were told who they are (`person`) instead of being asked.
+      `confirm(false)` ("This is not me") is still taken. */
+  welcome?: true;
   /** With `waiting`, when a request is pending (absent when the linked person cannot be shown: an administrator sorts it out). */
   request?: SetupIdentityRequest;
   /** With `find`: the member's last request, already decided (declined, with its note). */

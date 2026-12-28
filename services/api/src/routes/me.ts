@@ -40,6 +40,8 @@ export function userView(user: SessionUser, snap: Snapshot): Omit<SessionUser, '
     // settled: "Is this you?" answered with yes (false: only the setup is open). setup: the step the first-sign-in setup is at.
     ...(user.settled !== undefined ? { settled: user.settled, setup: user.setup } : {}),
     isAdmin: user.isAdmin,
+    // the second step they sign in with, for their account page (absent until one is on record)
+    ...(user.mfa ? { mfa: user.mfa } : {}),
     researchConsent: linked && user.researchConsent,
     researchConsentAt: user.researchConsentAt,
   };

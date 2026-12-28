@@ -504,6 +504,8 @@ export interface SessionUser {
    * admin area only.
    */
   unlinked?: boolean;
+  /** The second step this account signs in with, as the site recorded it; absent until one was used. */
+  mfa?: 'totp' | 'email' | 'totp+email';
   /**
    * Whether "Is this you?" has been answered with yes for the person the account is tied to. Without
    * it the account gets no family data: only its own account and the setup routes (and, for an
