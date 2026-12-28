@@ -95,7 +95,7 @@ function visibility(s: SetupStatus): string {
 /* whose page is theirs; everything else can wait */
 function welcomeHtml(p: SetupPersonCard): string {
   const id = st.user && st.user.personId;
-  return '<section class="panel setup-hello" id="su-hello" aria-label="Who you are here"><p>In the family tree you are <b>' + esc(p.name) + '</b>. ' + (id ? '<a href="#p-' + esc(id) + '">Your own page</a> is there already, and what you add to it shows at once.' : '') + '</p>' +
+  return '<section class="panel setup-hello" id="su-hello" aria-label="Who you are here"><p>In the family tree you are <b>' + esc(p.name) + '</b>. ' + (id ? '<a href="#p-' + esc(id) + '">Your own page</a> is there already.' : '') + '</p>' +
     '<div class="actions"><a class="btn quiet" href="#home">Look around first</a><button type="button" class="linkish" id="su-notme">This is not me</button></div>' +
     '<p class="note">Or tell the family a little about yourself now. Each step can be skipped, and you can come back to them from your own menu.</p>' + u.formTop() + '</section>';
 }

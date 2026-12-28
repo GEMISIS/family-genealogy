@@ -160,18 +160,18 @@ suggestions (empty after the deploy); a DynamoDB table for things that expire (t
 rate counters, sign-ins waiting for their second factor); a data bucket (pictures, uploads, database
 exports) and an archive bucket (saved copies of sources).
 
-**The stack in numbers.** One stack, `FamilyHistoryStack`: **62 resources** and 19 outputs in the
+**The stack in numbers.** One stack, `FamilyHistoryStack`: **65 resources** and 19 outputs in the
 template of an offline synth (27 December 2026, `alertEmail` empty, `webFirewall` on). By kind: 1 Aurora DSQL
 cluster, 1 DynamoDB table, 3 S3 buckets (site, data, archive) with their 3 bucket policies, 1
-Cognito user pool with 1 app client and 1 group, 1 SES email identity, 1 CloudFront distribution
+Cognito user pool with 1 app client and 1 group, 1 SES email identity with 1 configuration set, 1 CloudFront distribution
 with 1 function, 1 origin access control and 2 response-headers policies, 1 web ACL (the firewall), 1 ACM certificate, 4
 Route 53 record sets, 1 HTTP API (API, integration, route, stage), 6 Lambda functions (the api,
 image, copy and export functions, and two helpers CDK uses to upload the site and to empty the site
 bucket on deletion) with 6 IAM roles, 5 IAM policies, 6 log groups and 3 Lambda permissions, 1
-setting for how the copy function is invoked, 2 EventBridge rules (the nightly export, the copies of cited pages), 2 CloudWatch alarms, 1 budget, 2 custom resources and the
+setting for how the copy function is invoked, 2 EventBridge rules (the nightly export, the copies of cited pages), 4 CloudWatch alarms, 1 budget, 2 custom resources and the
 CDK metadata resource. A deployment with an `alertEmail` adds the alert topic, its policy, its
-email subscription and, with the firewall on, a third alarm (66 resources). `webFirewall: false`
-leaves out the web ACL and that alarm (61, or 64 with an `alertEmail`). To count again after a change:
+email subscription, where returned mail is told of and, with the firewall on, one more alarm (70 resources). `webFirewall: false`
+leaves out the web ACL and that alarm (64, or 68 with an `alertEmail`). To count again after a change:
 
 ```sh
 cd infra && CI=true npx cdk synth --quiet -c nag=true
@@ -248,7 +248,7 @@ registration, and the script refuses to remove the last administrator.
 ### When the only administrator loses their phone
 
 If you are the only admin and lose the phone with your authenticator app, nobody on the site can
-reset your two-factor sign-in. Do it with the AWS CLI (the pool id is the `UserPoolId` stack output),
+help you sign in again. Do it with the AWS CLI (the pool id is the `UserPoolId` stack output),
 then sign in with your password and set it up again:
 
 ```sh
@@ -257,27 +257,34 @@ aws cognito-idp admin-set-user-mfa-preference --profile default --user-pool-id <
 aws cognito-idp admin-delete-software-token --profile default --user-pool-id <UserPoolId> --username you@example.com
 ```
 
-(Once emailed codes are on, add `--email-mfa-settings Enabled=false,PreferredMfa=false` to the first command.)
+(Once emailed codes are on, add `--email-mfa-settings Enabled=true,PreferredMfa=true` to the first command: your next sign-in
+then asks for a code sent to your address.)
 A second admin makes this unnecessary.
 
 ## 7. Invite relatives
 
-**Only administrators can invite**, and each invite is for one named person in the tree:
-**Admin → Invites → Invite a relative**, find the person, choose how many days the invite lasts
-(an expiry is required, 30 days at most), **Create the invite**. The code and a link that opens the
-registration page with the code filled in are shown once: send one of them to that person and to
-nobody else. An invite works for one registration and then stops; the list underneath shows each
-invite as not used yet, used (by which email address, and when), expired or revoked. An unused
-invite can be revoked.
+**Only administrators can invite**, and each invite is for one named person in the tree. Add them to the tree first; then
+**Admin → Invites**, or **Invite to the site** on their page under **Admin → People**.
 
-What the person you invited does: open the link, enter an email address, a password and their
-names; enter the registration code the site emails them, together with the password (the code works
-for one day, and the page can send a new one); sign in and set up two-factor sign-in.
+**By email** (once `emailViaSes` is on, below). Choose the person, type their email address, add a few words if you like, and
+**Send the invitation**. The site emails them from your own domain; you are not shown the link. They open it, choose a password,
+type in the code the site then emails them, and are in, as that person: nothing waits for you. So check the address: whoever
+has that mailbox becomes that person. The invitation works for that address only, once, for as many days as you say (30 at
+most). The list underneath says where each went and what became of it; **Send again** makes a new link and ends the one before,
+and **Revoke** ends it, also after it was opened, until somebody has signed in with it. A mistyped address: invite the
+same person again at the right one, and the first link stops working. One address is sent at most three a day.
 
-Whoever registers with an invite becomes that person's account. At their first sign-in the site
-shows them that person's name, birth year and parents and asks "Is this you?": yes opens the site;
+**By a link you send yourself.** Choose **Copy a link**, and create the invite. The link and its code are shown once: send one of
+them to that person and to nobody else. An invite works for one registration and then stops. What the person does: open the link, enter an email
+address and their names; enter the registration code the site emails them, together with a password of their choosing (the code works
+for one day, and the page can send a new one); and then the second step of signing in: one more emailed code, or an
+authenticator app while `emailViaSes` is off.
+
+Whoever registers with such a link becomes that person's account. Because a link can end up with somebody else, the site
+first shows them that person's name, birth year and parents and asks "Is this you?": yes opens the site at once;
 no removes the link and tells the administrators (a notice on the admin pages), and they are asked
-who they are instead. Members cannot change a link afterwards; **Admin → Users** has **Change**,
+who they are instead. Somebody invited by email is not asked; they are told whose page is theirs, with a "This is not me" that
+does the same. Members cannot change a link afterwards; **Admin → Users** has **Change**,
 **Remove link** and, for a link a member found themselves, **Confirm**.
 
 The other way to give someone an account is to create it in the user pool yourself (step 6:
@@ -303,15 +310,16 @@ administrator has approved it, whatever the setting. Every picture is re-encoded
 it (metadata such as the GPS position is dropped and the upload is deleted); photos saved as HEIC
 cannot be read and the site asks for JPEG or PNG.
 
-Each new member sets up two-factor sign-in at their first sign-in. When someone loses their phone,
-or signs in with emailed codes and has forgotten their password: **Admin → Users → Reset
-two-factor**. Speak to them first: until they have set it up again, their password alone is enough
-to do so. The reset is recorded with your account and the time.
+**When someone cannot get in** (a lost phone, or a forgotten password with codes by email): **Admin → Accounts → Manage →
+Help them sign in again**. Speak to them first, to be sure it is them who asks. They are signed out everywhere, and an email
+tells them what to do: with emailed codes on, a button for choosing a new password, which works once, for three days. With emailed codes
+off, they set up the authenticator app again at their next sign-in, and until then their password alone is enough to do so.
+It is recorded with your account and the time.
 
 ## Email (SES) and two-factor sign-in
 
-Two-factor sign-in is required from the first deploy, with an authenticator app. A second kind of
-second factor, a code sent by email, needs the user pool to send its email through Amazon SES instead
+Two-factor sign-in is required from the first deploy, with an authenticator app. Codes sent by email, which ask
+nothing of a relative but their mailbox, and invitations sent by the site itself, need the site to send its email through Amazon SES instead
 of Cognito's built-in sender, and that takes two things that cannot be done in one deploy:
 
 1. **The domain must be verified.** The stack creates the SES identity for the domain of `emailFrom`
@@ -333,17 +341,17 @@ of Cognito's built-in sender, and that takes two things that cannot be done in o
    members) or with `aws sesv2 put-account-details`. AWS usually answers within a day.
 
 When both are done, set `"emailViaSes": true` in `infra/config.json` and run `npm run deploy`
-again. From then on the pool's emails come from `emailFrom` through SES, and people setting up
-two-factor sign-in may choose emailed codes, either instead of an authenticator app or as a backup
-to it. (Do not switch it on earlier: the deploy fails if the identity is not verified, and in the
+again. From then on the pool's emails come from `emailFrom` through SES; a new member's second step is a code by email, with
+nothing to choose or install; an authenticator app is there for whoever prefers one (at the first sign-in, or later on
+the account page, instead of emailed codes or beside them); and the Invites page sends invitations. Members who have an
+authenticator app keep it. (Do not switch it on earlier: the deploy fails if the identity is not verified, and in the
 sandbox the site could not email your relatives.) The first such deploy lets Cognito create its
 service-linked role for SES, which needs `iam:CreateServiceLinkedRole`; the CDK deploy role has it.
 
-What members should know about emailed codes: Cognito never sends a password-reset code to a mailbox
-that is also the second factor, so someone who signs in with emailed codes (alone or as a backup)
-cannot use "Forgot your password?" on their own. An admin resets their two-factor sign-in first;
-they then reset the password and set two-factor up again. With an authenticator app only, password
-reset by email works as before.
+What members should know about emailed codes: no password-reset code goes to a mailbox
+that is also the second step, for then the mailbox alone would open the account. So someone who signs in with emailed codes (alone or as a backup)
+cannot use "Forgot your password?" on their own, and the site says so where they sign in. An administrator helps them:
+"When someone cannot get in", above. With an authenticator app only, password reset by email works.
 
 **Security notices.** The API emails an account holder when their password was reset, their second
 step was set up or reset, their admin rights changed, or their account was disabled, enabled or
@@ -352,6 +360,20 @@ identity only), whether or not `emailViaSes` is on. Until SES production access 
 above), only notices to addresses on the site's own domain arrive; the rest are refused by SES, and
 each refusal is one `notice_failed` line in the api function's log. The change itself always goes
 through. Nothing needs switching on once access is granted.
+
+### Mail that comes back
+
+Amazon asks a sender to notice bounces (the address does not exist) and complaints (somebody pressed "spam"), and to stop writing
+there; an account whose rates stay high is stopped, and then no code reaches anybody. For a family that means one thing above
+all: type a relative's address with care. What the stack does:
+
+- The site's own mail (invitations and notices) carries a *configuration set*. Amazon writes no more to an address that
+  bounced or complained, and with an `alertEmail` you get a message about each, as Amazon writes it: look for `"eventType"` and
+  the address after `"destination"`. For a bounced invitation, send another to the right address.
+- Two alarms watch the rates of the whole account, the sign-in codes of Cognito included, at the marks Amazon recommends: 2 %
+  bounced, 0.1 % complained. In a small family one bounce is easily more than 2 %; it is worth a look and no more.
+- To write again to an address that is on Amazon's list (it was full, or reported by mistake): **Amazon SES → Suppression list**.
+
 
 ## If you keep research files
 
@@ -432,7 +454,7 @@ the database has an administrator.
    day; check spam). Enter the code together with your password on the page where you registered.
    The code works for one day; if it does not arrive or has run out, ask the page to send it again,
    which issues a new one.
-3. Sign in, set up two-factor sign-in, and answer "Is this you?".
+3. Finish the second step (a code by email, or an authenticator app while `emailViaSes` is off), and answer "Is this you?".
 4. Make that account an administrator:
 
    ```sh
@@ -478,7 +500,7 @@ day later; expired delete markers under `uploads/` are removed.
 
 ## Alerts
 
-The stack always creates a budget and two alarms, and emails about them only if `alertEmail` is set:
+The stack always creates a budget and four alarms, and emails about them only if `alertEmail` is set:
 
 - **A monthly cost budget** of `budgetUsd` US dollars (AWS Budgets), for the whole account. Emails
   when the month's spending passes 80 % and 100 % of it, and when the month is forecast to end above
@@ -486,6 +508,7 @@ The stack always creates a budget and two alarms, and emails about them only if 
 - **An alarm on the api function**: 5 or more failed invocations in 5 minutes (it threw or timed
   out; an error page the API answered on purpose does not count).
 - **An alarm on the nightly database export**: any failed run.
+- **Two alarms on the account's email**: 2 % bounced, 0.1 % reported as spam. See "Mail that comes back".
 
 With an `alertEmail` and the firewall on there is one more:
 
@@ -798,6 +821,9 @@ nightly export that falls in between fails. After it, the sources that were alre
 next runs by themselves. To begin at once: `aws lambda invoke --function-name <CopyFunctionName> --invocation-type
 Event --profile default --region us-east-1 /dev/null`; the function's log then has a line `source_copies` with how many were kept and
 why others were not.
+
+Migration 020 (the address of an emailed invitation: two empty columns) goes the other way round: **run the script first, then
+deploy**. The new code reads the columns whenever invites are listed or somebody registers; the code before it does not mind them.
 
 Migration 010 (the life story as one document): run `npx tsx scripts/db-migrate.ts`, then deploy, then
 `npx tsx scripts/import-workspace.ts`, which fills `fh.person.narrative`. In that order: the new code needs

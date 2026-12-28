@@ -154,12 +154,12 @@ function drawUnlinked(seq: number, list: UnlinkedAccount[]): void {
 /* an email address in a table: it may go onto a second line after the "@" or before a full stop, never in the middle of a word */
 function mail(s: string): string { return '<span class="acc-mail">' + esc(s).replace('@', '@<wbr>').replace(/\./g, '<wbr>.') + '</span>'; }
 /* How an account came to be linked to its person, and what is still owed. Three states: an administrator's link
-   the member has agreed to, an administrator's link the member has not yet answered "Is this you?" about, and a
+   that stands (the member said yes, or came with an invitation the site emailed and was told), an administrator's link the member has not yet answered "Is this you?" about, and a
    link the member found themselves, which waits for an administrator. */
 function linkSaid(x: AdminAccount): string {
   if (x.linkStatus === 'pending') return '<span class="status pending">Found by the member</span><br><span class="note">Waiting for an administrator to confirm</span>';
   if (!x.settled) return '<span class="status pending">Linked by an administrator</span><br><span class="note">Waiting for the member to answer “Is this you?”</span>';
-  return '<span class="note">Linked by an administrator, confirmed by the member</span>';
+  return '<span class="note">Linked by an administrator</span>';
 }
 function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
   const self = !!st.user && x.sub === st.user.sub, name = x.name || x.email, off = x.status === 'DISABLED', pid = safeId(x.sub);
@@ -167,7 +167,7 @@ function managePanel(x: AdminAccount, cell: HTMLElement, seq: number): void {
   const btn = (act: string, label: string, cls?: string): string => '<button type="button" class="btn ' + (cls === undefined ? 'quiet ' : cls) + 'small" data-do="' + act + '">' + label + '</button>';
   const group = (title: string, text: string, acts: string): string => '<div class="acc-group"><h3 class="fam-label">' + title + '</h3><p class="note">' + text + '</p><div class="actions">' + acts + '</div></div>';
   let h = group('In the tree', x.personId ? (waits ? esc(name) + ' found themselves in the tree as ' + esc(pname) + '. Until you confirm it, the link opens no branch for research.' :
-    x.settled ? 'Linked to ' + esc(pname) + ' by an administrator; ' + esc(name) + ' has confirmed it.' : 'Linked to ' + esc(pname) + ' by an administrator. ' + esc(name) + ' has not answered “Is this you?” yet: until they answer yes, they see no family data.') : 'Not linked to anyone: this account sees no family data.',
+    x.settled ? 'Linked to ' + esc(pname) + ' by an administrator.' : 'Linked to ' + esc(pname) + ' by an administrator. ' + esc(name) + ' has not answered “Is this you?” yet: until they answer yes, they see no family data.') : 'Not linked to anyone: this account sees no family data.',
     (x.personId && waits ? btn('confirm', 'Confirm the link', '') : '') + btn('link', x.personId ? 'Link to someone else' : 'Link to a person') + (x.personId && !self ? btn('unlink', 'Unlink') : ''));
   if (self) h += '<div class="acc-group"><h3 class="fam-label">Your own account</h3><p class="note">Another administrator changes your role, helps you when you cannot sign in, and disables or removes this account: you cannot do those to yourself.</p></div>';
   else {

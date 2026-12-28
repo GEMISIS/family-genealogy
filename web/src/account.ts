@@ -217,7 +217,7 @@ function signinOver(e: StoreError): boolean {
 }
 const LOST = 'New phone, or lost the one with your authenticator app? Ask a family administrator to help you sign in again: they have a button for it.';
 /* What it means to have codes by email and nothing else. Said where the choice is, and on the account page; an ordinary line. */
-const MAIL_ONLY = 'With codes by email only, if you ever forget your password you will need to ask the person who invited you, or another family administrator, to help you sign in again. An authenticator app in their place avoids that';
+const MAIL_ONLY = 'With codes by email only, if you ever forget your password you will need to ask the person who invited you to help you sign in again. An authenticator app avoids that';
 /* the same words to everyone, whoever they are and whatever they typed */
 const NO_MAIL = '<b>No email after a few minutes?</b> None is sent when sign-in codes come to the same address, or when the address has no account here. Ask the person who invited you, or another family administrator, to help you sign in again: they have a button for it, and you then get an email that says what to do.';
 
@@ -234,7 +234,7 @@ v['signin-code'] = () => {
       '<div class="actions"><button class="btn" type="submit" id="mfa-go">Sign in</button>' +
       (s.canEmail ? '<button class="btn quiet" type="button" id="mfa-email">Use an emailed code instead</button>' : '') + '</div>' +
       /* the first time only: an app for whoever wants one. The code above is needed either way, and pressing "Sign in" is all there is to do without */
-      (first ? '<section class="mfa-step mfa-alt"><p class="note">' + esc(MAIL_ONLY) + ': you can set one up now, or later from your account page.</p><button class="btn quiet" type="submit" id="mfa-app">Use an authenticator app instead</button></section>' : '') + '</form>' +
+      (first ? '<section class="mfa-step mfa-alt"><p class="note">' + esc(MAIL_ONLY) + ': set one up now, or later from your account page.</p><button class="btn quiet" type="submit" id="mfa-app">Use an authenticator app instead</button></section>' : '') + '</form>' +
       (byEmail ? '' : '<p class="note mfa-lost">' + (s.canEmail ? '' : 'Signed up for emailed codes as a backup? Start again and choose “Use an emailed code instead” before entering a code. ') + esc(LOST) + '</p>'),
       '<a href="#login">Start again</a>');
     const form = u.el('f-code', HTMLFormElement), input = u.el('mfa-code', HTMLInputElement);
@@ -318,7 +318,7 @@ v['signin-setup'] = () => {
     authPage('Set up two-factor sign-in',
       'Everyone signs in here with a password and a second step, so that a guessed or leaked password is not enough to open the family record. Set yours up now; it takes a couple of minutes and is asked for at each sign-in.',
       appFormHtml({ backup: email ? 'Also let me sign in with a code sent by email when my phone is not to hand' : '', button: 'Turn on two-factor sign-in',
-        under: email ? '<section class="mfa-step mfa-alt"><h2 class="h3">No authenticator app?</h2><p class="note">' + esc(MAIL_ONLY) + ': you can add one later from your account page.</p>' +
+        under: email ? '<section class="mfa-step mfa-alt"><h2 class="h3">No authenticator app?</h2><p class="note">' + esc(MAIL_ONLY) + ', now or later from your account page.</p>' +
           '<button class="btn quiet" type="button" id="setup-email">Email me a code each time instead</button><p class="field-err" id="setup-email-err" hidden></p></section>' : '' }),
       '<a href="#login">Start again</a>');
     const over = (e: StoreError): boolean => signinOver(e) || wrongStep(e);
@@ -345,7 +345,7 @@ v.authenticator = () => {
   authPage(byMail ? 'Use an authenticator app' : 'Set up a new authenticator app',
     byMail ? 'An app on your phone makes your sign-in codes, so nothing has to arrive by email. It takes a couple of minutes.' : 'The app you set up now takes the place of the one you have.',
     appFormHtml({ backup: byMail ? 'Keep codes by email as well, for when my phone is not to hand' : '', button: 'Use this app from now on',
-      under: '<section class="mfa-step mfa-alt">' + (me.mfa === 'email' ? '<p class="note">' + esc(MAIL_ONLY) + ': now, or later from your account page.</p>' : '') + '<button class="btn quiet" type="button" id="app-skip">' + (me.mfa === 'email' ? 'Not now, keep codes by email' : 'Not now') + '</button></section>' }), '');
+      under: '<section class="mfa-step mfa-alt">' + (me.mfa === 'email' ? '<p class="note">' + esc(MAIL_ONLY) + ', now or later from your account page.</p>' : '') + '<button class="btn quiet" type="button" id="app-skip">' + (me.mfa === 'email' ? 'Not now, keep codes by email' : 'Not now') + '</button></section>' }), '');
   wireAppForm({ key: authApi.appSetup(), over: (e) => e.code === 'signin', verify: (code, backup) => authApi.appVerify(code, backup).then((r) => {
     st.user = Object.assign({}, st.user || me, { mfa: r.mfa });
     onward('Your authenticator app is set up. You are asked for its code the next time you sign in.');
@@ -499,8 +499,8 @@ v.forgot = () => {
   u.title('Forgot your password?');
 };
 v.reset = () => {
-  authPage('Set a new password', NO_MAIL,
-    '<form id="f-reset" class="form" novalidate>' + u.formTop() +
+  authPage('Set a new password', '',
+    '<p class="note">' + NO_MAIL + '</p><form id="f-reset" class="form" novalidate>' + u.formTop() +
     field({ id: 'rs-email', label: 'Email address', type: 'email', autocomplete: 'username', value: recall('fh-email'), required: true, attrs: ' inputmode="email" spellcheck="false"' }) +
     field({ id: 'rs-code', label: 'Reset code from the email', autocomplete: 'one-time-code', required: true, attrs: ' inputmode="numeric" spellcheck="false"' }) +
     field({ id: 'rs-password', label: 'New password', type: 'password', autocomplete: 'new-password', required: true, hint: esc(u.PW_RULE) }) +

@@ -51,7 +51,7 @@ run(async () => {
     console.log(`  for      ${person.display_name}`);
     console.log(`  expires  in ${days} day${days === 1 ? '' : 's'}; works once`);
     console.log(`  link     ${origin}/#register-${invite.code}`);
-    console.log('Open the link, register, enter the emailed code, set up two-factor sign-in.');
+    console.log('Open the link, register, enter the emailed code, and finish the second step of signing in.');
     console.log('Then make that account an administrator:  npx tsx scripts/make-admin.ts <the email you registered with>');
     return 0;
   } finally {

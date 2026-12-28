@@ -911,7 +911,7 @@ function showInvite(inv: Invite, forWhom: string): void {
 type InviteKind = 'email' | 'person' | 'group';
 const INVITE_WORDS_MAX = 300;
 v.adminInvites = (seq) => {
-  u.show('<div class="wrap">' + A.adminTabs('admin-invites') + '<div id="inv-all"></div></div>');
+  u.show('<div class="wrap">' + A.adminTabs('admin-invites') + '<div id="inv-all" class="waits"></div></div>');
   u.title('Admin · invites');
   /* what the page offers depends on whether the site can email an invitation, which the list says: both are drawn once it is here */
   const asked = invitesRead();
@@ -920,7 +920,8 @@ v.adminInvites = (seq) => {
 };
 function invitesPage(seq: number, r: InvitesRead): void {
   const canEmail = r.canEmail, pre = st.inviteFor || null; st.inviteFor = null;
-  const KINDS: [InviteKind, string][] = [...(canEmail ? [['email', 'Send an email']] as [InviteKind, string][] : []), ['person', canEmail ? 'Copy a link instead' : 'One person'], ['group', canEmail ? 'A link for a group' : 'A group']];
+  const KINDS: [InviteKind, string][] = [...(canEmail ? [['email', 'Email']] as [InviteKind, string][] : []), ['person', canEmail ? 'Copy a link' : 'One person'], ['group', canEmail ? 'Group link' : 'A group']];
+  u.el('inv-all').classList.remove('waits');
   u.el('inv-all').innerHTML =
     '<section class="panel" aria-labelledby="inv-h"><h2 id="inv-h" class="h3">Invite relatives</h2>' +
     '<p class="note">Only administrators can invite, and every invite <b>expires</b> after the number of days you choose.</p>' +
@@ -942,7 +943,7 @@ function invitesPage(seq: number, r: InvitesRead): void {
   const who2 = personPicker(u.el('inv-who-box'), { id: 'inv-who', label: 'Who is the invite for?', hint: 'Find the relative in the tree: someone living, who is not a child.', value: pre });
   let kind: InviteKind = canEmail ? 'email' : 'person';
   const KIND_NOTE: Record<InviteKind, string> = {
-    email: 'The site sends the invitation, from the family’s own address. Whoever has that mailbox joins as the person you choose, <b>at once</b>: there is nothing for you to approve afterwards, so check the address.',
+    email: 'The site sends the invitation, from the family’s own address. Whoever has that mailbox joins as the person you choose, <b>at once</b>: there is nothing for you to approve afterwards, so check the address. To send it yourself, choose <b>Copy a link</b> instead.',
     person: 'An invite for <b>one person in the tree</b> works <b>once</b>. Whoever registers with it becomes that person’s account, so send it only to them.',
     group: 'One link for <b>several relatives</b>, for example to share in a family chat. Each person who joins takes one place. Because a link can be passed on, nobody who joins this way sees anything of the family until <b>you approve who they say they are</b> (on the Identity page).',
   };
@@ -1028,7 +1029,7 @@ function drawInvites(seq: number, said?: string, have?: InvitesRead): void {
         const group = i.kind === 'group', pid = i.personId || '';
         const name = group ? i.label : i.personName || pid, state = i.status === 'used' && i.waiting ? 'Opened' : INVITE_WORD[i.status] || i.status, by = whoIs(accounts, i.createdBy);
         const detail = group ? esc(i.uses || 0) + ' of ' + esc(i.maxUses || 0) + ' places used' + (i.status === 'revoked' && i.revokedAt ? ' · revoked on ' + esc(u.date(i.revokedAt)) : '') :
-          i.status === 'used' && i.waiting ? 'by ' + esc(i.usedBy || 'someone') + ', who has not entered the emailed code yet' : i.status === 'used' ? 'by ' + esc(i.usedBy || 'someone') + (i.usedAt ? ' on ' + esc(u.date(i.usedAt)) : '') : i.status === 'revoked' && i.revokedAt ? 'on ' + esc(u.date(i.revokedAt)) : '';
+          i.status === 'used' && i.waiting ? (i.email ? 'the' : 'by ' + esc(i.usedBy || 'someone') + ', the') + ' emailed code is not entered yet' : i.status === 'used' ? (i.email ? '' : 'by ' + esc(i.usedBy || 'someone') + ' ') + (i.usedAt ? 'on ' + esc(u.date(i.usedAt)) : '') : i.status === 'revoked' && i.revokedAt ? 'on ' + esc(u.date(i.revokedAt)) : '';
         const tone = i.waiting ? 'pending' : i.status === 'used' || i.status === 'full' ? 'approved' : i.status === 'unused' || i.status === 'open' ? 'pending' : 'rejected';
         const forCell = group ? '<div><b>Group:</b> ' + esc(name) + joinedList(i) + '</div>' :
           '<div>' + (i.personName ? '<a href="#p-' + esc(pid) + '">' + esc(name) + '</a>' : esc(name) + ' <span class="note">(no longer in the record)</span>') + (i.email ? '<br><span class="note">emailed to ' + esc(i.email) + (i.sentAt ? ' on ' + esc(u.date(i.sentAt)) : '') + '</span>' : '') + '</div>';

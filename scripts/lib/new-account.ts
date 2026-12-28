@@ -78,7 +78,7 @@ export function makeAccount(account: NewAccount, pool: string, site: string, run
     ? [`Sign in at ${site}/login (sign out first if you are signed in: the rights come with a new sign-in).`]
     : [
         `Sign in at ${site}/login with ${email} and the temporary password. The site asks for a password of your own.`,
-        'Set up the second step: scan the code with an authenticator app on your phone, and type the six digits it shows.',
+        'The second step: type in the code the site emails you or, while its mail does not go out from your own domain, scan the picture with an authenticator app and type the six digits it shows.',
         personId
           ? `Say whether you are ${personId}: the site shows that person and asks.`
           : admin

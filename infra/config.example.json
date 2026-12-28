@@ -15,7 +15,7 @@
   "siteCredit": "",
   "_emailFrom": "Optional. The address registration-code, password-reset and sign-in code emails come from. Its domain must be inside the hosted zone; the stack verifies that domain with Amazon SES by adding three DKIM CNAME records (nothing else in the zone is touched). Empty means no-reply@<domainName>.",
   "emailFrom": "",
-  "_emailViaSes": "Leave false for the first deploy: the SES identity is created and two-factor sign-in is required with an authenticator app. Set true and deploy again once SES shows the domain as verified AND production access has been granted (docs/first-run.md, \"Email\"): the user pool then sends its email through SES and members may choose emailed sign-in codes.",
+  "_emailViaSes": "Leave false for the first deploy: the SES identity is created and two-factor sign-in is required with an authenticator app. Set true and deploy again once SES shows the domain as verified AND production access has been granted (docs/first-run.md, \"Email\"): the user pool then sends its email through SES, the second step is a code by email unless somebody chooses an authenticator app, and invitations can be emailed from the Invites page.",
   "emailViaSes": false,
   "_dbRecoveryDays": "Optional, default 7. Days of point-in-time recovery kept by the Aurora DSQL cluster, a whole number from 0 to 35. The backup storage is billed and is not part of the free tier; 0 switches point-in-time recovery off (the nightly export to S3 is made either way).",
   "dbRecoveryDays": 7,

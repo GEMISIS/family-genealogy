@@ -370,7 +370,8 @@ key-value store (`TOKENADMIN#<sub>`, see `docs/spec.md`, "Change sets, and what 
 
 **`invite`** — key `code_hash` (SHA-256 of the code; the code itself is never stored). `id`,
 `person_id` → person, `label`, `created_by`, `expires_at` (required), `used_at`, `used_by`,
-`revoked_at`, `revoked_by`. An invite for one named person, used once.
+`revoked_at`, `revoked_by`, `email` and `sent_at` (migration 020: the address the site emailed it to, which
+alone can use it, and when last; null for a link sent by hand). An invite for one named person, used once.
 
 **`group_invite`** (migration 007) — an invite for a group of relatives: key `code_hash` (the hash
 only, as for `invite`), `id`, `label` (required: "Alder cousins"), `max_uses` (1 to 50), `uses`

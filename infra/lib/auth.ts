@@ -161,7 +161,7 @@ export class Auth extends Construct {
       'cognito-idp:AdminSetUserPassword',
       'cognito-idp:AdminInitiateAuth',
       // two-factor sign-in: answer the challenge, record a member's choice of factor, and the
-      // admin's "Reset two-factor" (AssociateSoftwareToken and VerifySoftwareToken take the
+      // admin's "Help them sign in again" (AssociateSoftwareToken and VerifySoftwareToken take the
       // sign-in session, not IAM)
       'cognito-idp:AdminRespondToAuthChallenge',
       'cognito-idp:AdminSetUserMFAPreference',

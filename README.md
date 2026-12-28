@@ -91,8 +91,8 @@ To see what your own site looks like on its first day, with nobody in it:
 npm run dev:empty
 ```
 
-Its password is a temporary one, as on a new site: choose your own, then *Email me a code each time instead*, sign in again, and
-**start your family tree**.
+Its password is a temporary one, as on a new site: choose your own, type in the code the terminal
+prints, and **start your family tree**.
 
 ## Set up your own
 
@@ -118,10 +118,12 @@ npx tsx scripts/create-account.ts you@example.org --admin
 The last command makes you the first administrator, and AWS emails you a temporary password
 ([the same in the AWS console](docs/first-run.md#or-in-the-aws-console)). Then:
 
-1. Sign in at `https://<your domain>/login`, choose your password, and scan the code with an authenticator app.
+1. Sign in at `https://<your domain>/login`, choose your password, and scan the code with an authenticator app (or, once the site's mail
+   goes out from your domain, type in the code it emails you).
 2. The tree is empty and asks for you: **add yourself**. Home then shows what to do next: your parents, your partner and
    children, your own story.
-3. Invite relatives under **Admin → Invites**. Each is invited as one person in the tree, so add them first.
+3. Invite relatives under **Admin → Invites**. Each is invited as one person in the tree, so add them first. With `emailViaSes` on
+   the site emails the invitation, and they are in after a password and one code; without it you copy a link and send it.
 
 ### The settings
 
@@ -139,12 +141,12 @@ The last command makes you the first administrator, and AWS emails you a tempora
 | `siteTagline` | One line for the card that messages show for a link to the site |
 | `siteCredit` | One line at the foot of the pages, once signed in |
 | `emailFrom` | The address the site's mail comes from. Empty: `no-reply@<domainName>` |
-| `emailViaSes` | `false` at first: Cognito sends the invitations and codes, and the second step is an authenticator app. `true` once Amazon SES has verified the domain and granted production access: all mail then comes from your domain, and sign-in codes by email are offered ([how](docs/first-run.md#email)) |
+| `emailViaSes` | `false` at first: Cognito sends the registration codes, the second step is an authenticator app, and you pass invite links on yourself. `true` once Amazon SES has verified the domain and granted production access: all mail then comes from your domain, the second step is a code by email (an app for whoever prefers one), and the site sends invitations ([how](docs/first-run.md#email)) |
 | `webFirewall` | `true`: a web firewall limits how many requests one address may make, so that one stranger cannot keep the family out. **About $7 a month**, most of what a small site costs. `false`: no such cost and no such limit |
 | `apiMaxConcurrency` | A cap on how many requests are worked on at once, and so on what a flood can cost: 10 to 1000. Leave it `null` until you have read your account's own limit, or the deploy fails ([what to choose](docs/deploy.md#the-firewall)) |
 | `dbRecoveryDays` | How many days back the database can be restored to any moment, 0 to 35. The backup is billed |
 | `budgetUsd` | A monthly budget for the whole AWS account that warns, and stops nothing |
-| `alertEmail` | Who is told when the budget is passed or something fails. Empty: nobody |
+| `alertEmail` | Who is told when the budget is passed, something fails or an email comes back. Empty: nobody |
 | `selfContributions` | `approve-first`: what members add about themselves is shown to the others once approved. `publish-then-review`: at once, except pictures |
 | `offline` | `false`. `true` is for tests without AWS |
 

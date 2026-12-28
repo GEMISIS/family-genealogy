@@ -56,7 +56,7 @@ export interface Profile {
   /** Second factor the member set up, as the site recorded it at enrolment: authenticator app, emailed codes or both. */
   mfa?: 'totp' | 'email' | 'totp+email' | null;
   mfaSetAt?: string | null;
-  /** ISO time and admin id of the last "Reset two-factor". */
+  /** ISO time and admin id of the last "Help them sign in again". */
   mfaResetAt?: string | null;
   mfaResetBy?: string | null;
   /** Set by an admin: every session of this account is refused. */

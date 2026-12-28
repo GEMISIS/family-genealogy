@@ -365,8 +365,10 @@ store.onAuthRequired(() => {
   st.flash = takeSaid();
   /* a person opening their invite link has no session yet: the link leads to the registration page, not to sign-in */
   if (inviteLink(h)) { toRegister(); return; }
-  if (h && !isPublic(h) && h !== 'home' && h !== MISSING) remember(h);
-  if (nav.route() === 'login') route(); else nav.go('login', { replace: true });
+  /* a page for somebody signed out that was opened by its address (a link in an email, or a reload half way) is that page */
+  if (isPublic(h)) { route(); return; }
+  if (h && h !== 'home' && h !== MISSING) remember(h);
+  nav.go('login', { replace: true });
 });
 function toSetup(): void { if (nav.route() === 'setup') route(); else nav.go('setup', { replace: true }); }
 A.signedIn = (user, fresh) => {

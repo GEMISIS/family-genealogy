@@ -341,7 +341,7 @@ What an assistant does to invites, links and accounts goes through the same chec
 entry in the audit trail says `via: assistant`. It can never change an administrator's account, neither the
 one it acts for nor another's.
 
-**Not offered, on purpose**: group invites; making or unmaking an administrator; removing an account;
+**Not offered, on purpose**: group invites; sending an invitation by email (it is a person who says whose mailbox it is), or seeing the address one went to; making or unmaking an administrator; removing an account;
 approving who somebody is when they joined with a group link; resetting a second factor; hiding or removing
 content; merging people; and everything else under `/api/admin`. Those need a person on the site.
 
