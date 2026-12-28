@@ -13,6 +13,8 @@ What you take on in exchange for having no monthly bill:
   and invite links you pass on yourself.
 - One machine is one machine: when it is down, the site is.
 
+An AI coding agent can set this up with you: point it at [AGENTS.md](../AGENTS.md).
+
 (`npm run dev` is something else: the developers' server with an invented family, all in memory and gone when it stops.)
 
 1. [What you need](#what-you-need)
@@ -271,6 +273,9 @@ Is it whole? This reads all of it:
 ```sh
 npx tsx scripts/local-backup.ts --check /mnt/backup/family/2026-12-27T031500Z.fhbackup
 ```
+
+This and restoring ask for the passphrase, also when `site.conf` names its file: a backup does not know where that is. Where there is no terminal
+to ask at, add `--passphrase-file ~/family-backup-words`.
 
 **Restoring** makes a new data folder, which must be empty or not there; the old one is never touched:
 

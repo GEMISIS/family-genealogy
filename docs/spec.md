@@ -71,7 +71,7 @@ burial ground from it, the deployment's domain, an AWS account id, an email addr
 domains, or a path under an ignored data path. States, countries and historical jurisdictions are geography and
 are not checked; an ordinary word that is also a family surname or town is allowed by listing it under
 `publicCheck.allow` in the private config (so the allow-list cannot leak what it allows). Run it before every
-push (README, "Before you push").
+push ([research-files.md](research-files.md#before-you-push)).
 
 ## AWS architecture (single region: us-east-1)
 
